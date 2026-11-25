@@ -115,6 +115,8 @@ REASON_FUNCTION_BASE = "a refinement over a function type has no binder to check
 REASON_TUPLE_UNDECOMPOSED = (
     "a tuple component is decomposed only at a function's or a closure's "
     "entry, a return and an apply_fn argument")
+REASON_BELOW_BINDER = (
+    "a binder checks its component's head, not a refinement below it")
 REASON_UNWRITTEN = (
     "the check has no written type to bind: the refinement is written over "
     "a generic declaration's type parameter, or nowhere")
@@ -453,6 +455,18 @@ def pattern_nodes(pat: ast.Pattern) -> Iterator[ast.Pattern]:
     if isinstance(pat, ast.ConstructorPattern):
         for sub in pat.sub_patterns:
             yield from pattern_nodes(sub)
+
+
+def _written_component(source: Source) -> ast.Expr | None:
+    """The expression *source* names where it is written in place: its
+    value taken apart along the steps through constructor applications;
+    ``None`` where a step takes apart a value not built there."""
+    node = source.value
+    for _ctor, i in source.steps:
+        if not (isinstance(node, ast.ConstructorCall) and i < len(node.args)):
+            return None
+        node = node.args[i]
+    return node
 
 
 def _pattern_steps(
@@ -1794,6 +1808,7 @@ class _Builder:
                     scrutinee, declared, self.effective, self.ftypes,
                     self.ctors, self.narrows_nat):
                 self._tree_rows(tree, pattern, source=source)
+            self._binder_path_rows(pattern, declared, source)
             return
         if not isinstance(pattern, ast.ConstructorPattern):
             return
@@ -1826,6 +1841,42 @@ class _Builder:
                     sources, i, ctor_name, declared, self.effective, self.sem,
                     self.ftypes, self.ctors, self.narrows_nat):
                 self._tree_rows(tree, sub, source=source)  # pragma: no mutate — equivalent: a composite walk's row is found by its node, and the verifier's lookups by source (`_rows_taking`, `_value_rows`) never take it (589 programs verify alike with source None)
+            self._binder_path_rows(sub, declared, source)
+
+    def _binder_path_rows(
+        self, binder: ast.Node, declared: Type, source: Source,
+    ) -> None:
+        """Rule 1 (#1542, spec §2.6.4): a binder gives its component the
+        declared type at every path below the head, so each refinement the
+        declared type writes there and the component's own type does not is
+        a row at the binder, unguarded (a binder's check reads the head
+        alone).  The verifier records it from its source (the value the
+        binder takes apart, along the source's steps)."""
+        written = _written_component(source)
+        if written is not None and all(
+                isinstance(leaf, (ast.ConstructorCall, ast.NullaryConstructor,
+                                  ast.ArrayLit))
+                for leaf in narrowing.value_leaves(written)):
+            # A component built in place: the hand-down holds each of its
+            # constructions' components to the declared type, a row at each.
+            return
+        sem = self._source_type(source)
+        for p, rty in self._refined_paths(_strip(declared), _strip(sem), ()):
+            self.add("refine_bind", binder, target=rty, path=p,
+                     guard=unguarded(REASON_BELOW_BINDER), source=source)
+
+    def _source_type(self, source: Source) -> Type | None:
+        """The type of the component *source* names: its value's, taken
+        apart along its steps; ``None`` where a step names no field."""
+        ty: Type | None = self.sem(source.value)
+        for ctor, i in source.steps:
+            base = _strip(ty)
+            if isinstance(base, AdtType) and base.name == "Tuple":
+                ty = base.type_args[i] if i < len(base.type_args) else None
+                continue
+            fields = self.ftypes(ctor, base) if base is not None else None
+            ty = fields[i] if fields is not None and i < len(fields) else None
+        return ty
 
     @staticmethod
     def _binder_of(
@@ -1873,6 +1924,7 @@ class _Builder:
                         sources, i, ctor_name, declared, self.effective,
                         self.sem, self.ftypes, self.ctors, self.narrows_nat):
                     self._tree_rows(tree, te, source=source)
+            self._binder_path_rows(te, declared, source)
 
     def _destructure_ctor(self, stmt: ast.LetDestruct, src_ty: Type | None) -> str | None:
         if stmt.constructor == "Tuple":

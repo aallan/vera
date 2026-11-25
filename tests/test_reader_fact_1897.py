@@ -134,7 +134,7 @@ SOURCES = ("param", "call", "let", "binder", "destructure", "ifjoin",
 POSITIONS = ("let", "field", "tcomp", "put", "call", "apply", "return",
              "mbind", "destrp")
 READERS = ("bind", "ref", "wild", "destr", "none")
-#: The positions #1542 owns: a binder below the head with no record.
+#: The binder positions below the head (#1542), whose programs carry a helper.
 NO_RECORD_1542 = ("mbind", "destrp")
 
 
@@ -1233,14 +1233,12 @@ def test_no_narrowing_is_proved_from_its_readers_fact(cell: Cell) -> None:
     verified = _verify(source)
     line = _line(source, site)
     records = _site_records(verified, source, line, cell.position)
-    if cell.position in NO_RECORD_1542:
-        # #1542's: a binder below the head has no record yet.
-        assert records == [], records
-    else:
-        assert records, f"no record at line {line}"
-        assert "verified" not in records, records
+    # A binder below the head (`mbind`, `destrp`) is recorded since #1542's
+    # sweep, as every other position is.
+    assert records, f"no record at line {line}"
+    assert "verified" not in records, records
     ran = _run(source, [VIOLATING])
-    if ran.trap is None and cell.position not in NO_RECORD_1542:
+    if ran.trap is None:
         # Delivered: verification refused the program, disclosed the
         # narrowing (`tier3_unguarded`, E506), or claimed a check the module
         # does not hold, which `vera verify` reports as the E541 error

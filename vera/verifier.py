@@ -326,6 +326,15 @@ class _FnFrame:
     #: function is done (`_leave_hand_down_rows`).
     hand_down: list[tuple[ast.Expr, list[obligation_table.Row]]] = field(
         default_factory=list)
+    #: Each site of rows below a value's head, with the value the binding
+    #: walk met it at and the outcome decided there (#1542 rule 3), for the
+    #: sweep that records every such row no position discharged
+    #: (`ContractVerifier._sweep_below_head`).
+    below_head: list[tuple[ast.Expr, list[obligation_table.Row],
+                           tuple[str, Counterexample | None, str]]] = field(
+        default_factory=list)
+    #: The keys of the values those rows take (computed once).
+    below_head_keys: set[object] | None = None
     #: The narrowing rows' values, by the key of the node the translation
     #: meets them at, each with the constructor steps down to the narrowed
     #: component (#1897, `ContractVerifier._note_narrowing`).
@@ -1389,6 +1398,49 @@ def _source_component(source: obligation_table.Source) -> ast.Node | None:
         else:
             return None
     return node
+
+
+def _walked_evaluation(row: obligation_table.Row) -> bool:
+    """Whether the binding walk is where *row* is evaluated: the body, or a
+    handler clause's copy (the clause's body is walked once, and a record
+    there names every copy's row; #1542 line 4)."""
+    return row.evaluation[:1] in (obligation_table.BODY, ("clause",))
+
+
+def _below_head_rows(frame: _FnFrame) -> list[obligation_table.Row]:
+    """*frame*'s refinement rows below a value's head that the binding walk
+    evaluates (#1542 rule 3)."""
+    return [r for r in frame.rows or ()
+            if r.kind == "refine_bind" and r.path and _walked_evaluation(r)]
+
+
+def _project_components(
+    term: object, steps: tuple[str, ...],
+) -> tuple[z3.ExprRef, list[z3.ExprRef]] | None:
+    """*term*'s component along *steps* (``Ctor.i``), with the recognizer
+    of each step whose sort has several constructors; ``None`` where a step
+    is a carrier's element or names no field of the term's sort."""
+    guards: list[z3.ExprRef] = []
+    cur = term
+    for step in steps:
+        m = re.fullmatch(r"(.+)\.(\d+)", step)
+        if m is None:
+            return None
+        name, i = m.group(1), int(m.group(2))
+        try:
+            sort = cur.sort()  # type: ignore[attr-defined]
+            n = sort.num_constructors()
+        except (AttributeError, z3.Z3Exception):
+            return None
+        k = next((j for j in range(n)
+                  if sort.constructor(j).name() == name
+                  or sort.constructor(j).name().endswith("$" + name)), None)
+        if k is None or i >= sort.constructor(k).arity():
+            return None
+        if n > 1:
+            guards.append(sort.recognizer(k)(cur))
+        cur = sort.accessor(k, i)(cur)
+    return cast(z3.ExprRef, cur), guards
 
 
 def _construction_skeleton(expr: ast.Expr) -> Iterator[ast.Expr]:
@@ -4717,6 +4769,7 @@ class ContractVerifier:
             self._fn_frames.append(frame)
             try:
                 self._verify_fn_contracts(decl, parent_where_group, enclosing)
+                self._sweep_below_head(frame)
                 self._leave_hand_down_rows(frame)
             finally:
                 self._fn_frames.pop()
@@ -8824,6 +8877,7 @@ class ContractVerifier:
                     held = self._value_rows(node, frame.rows)
                     if held:
                         reached.append((node, held))
+                    self._note_below_head(frame, node, smt, path)
             if (return_leaves and isinstance(node, ast.Expr)
                     and obligation_table.ObligationTable._key(node)
                     in return_leaves):
@@ -8844,9 +8898,97 @@ class ContractVerifier:
         body's evaluation, bar a composite walk's and a return's."""
         key = obligation_table.ObligationTable._key(node)
         return [r for r in rows if r.kind in ("refine_bind", "nat_bind")
-                and not r.path and r.evaluation == obligation_table.BODY
+                and not r.path and _walked_evaluation(r)
                 and r.source is None and not self._walked(r)
                 and obligation_table.ObligationTable._key(r.node) == key]
+
+    def _note_below_head(
+        self, frame: _FnFrame, node: ast.Expr, smt: SmtContext, path: _Path,
+    ) -> None:
+        """Decide, where the walk meets it, each row below the head that
+        takes the value *node* (#1542 rule 3): the component, read off the
+        value's term along the binder's steps and the row's path, against
+        the row's refinement, under the facts in force here.  The outcome is
+        kept for :meth:`_sweep_below_head`, which records it for each row no
+        position discharged."""
+        if frame.below_head_keys is None:
+            frame.below_head_keys = {
+                obligation_table.ObligationTable._key(
+                    r.source.value if r.source is not None else r.node)
+                for r in _below_head_rows(frame)}
+        key = obligation_table.ObligationTable._key(node)
+        if key not in frame.below_head_keys:
+            return
+        sites: dict[tuple[object, ...], list[obligation_table.Row]] = {}
+        for r in _below_head_rows(frame):
+            if obligation_table.ObligationTable._key(
+                    r.source.value if r.source is not None else r.node) == key:
+                sites.setdefault((r.content_key, r.path), []).append(r)
+        val = smt.translate_expr(node, path.env)
+        for site_rows in sites.values():
+            frame.below_head.append((node, site_rows, self._decide_below_head(
+                node, val, site_rows[0], list(path.facts), smt)))
+
+    def _decide_below_head(
+        self, node: ast.Expr, val: object, row: obligation_table.Row,
+        facts: list[object], smt: SmtContext,
+    ) -> tuple[str, Counterexample | None, str]:
+        """``(status, counterexample, reason)`` of one row below the head:
+        ``verified``, ``violated``, or ``tier3`` with why."""
+        steps = tuple(f"{c}.{i}" for c, i in (
+            row.source.steps if row.source is not None else ())) + row.path
+        projected = (None if val is None
+                     else _project_components(val, steps))
+        # The row's refinement as the checker recorded it, read over the
+        # linked program the solver translates (#1694).
+        target = self._linked_type(row.target)
+        pred = (None if projected is None or target is None
+                else self._translate_refined_predicate(
+                    smt, target, projected[0]))
+        if projected is None or pred is None:
+            return "tier3", None, self._nested_unstatable_reason(row.target)
+        guards = projected[1]
+        goal = z3.Implies(z3.And(*guards), pred) if guards else pred
+        result = smt.check_valid(goal, facts, own=val)
+        if self._refuted_only_over_a_placeholder(
+                smt, val, z3.Not(goal), result, facts):
+            return "tier3", None, _PLACEHOLDER_REFINEMENT_REASON
+        if result.status in ("verified", "violated"):
+            return result.status, result.counterexample, ""
+        return "tier3", None, self._undecided_reason(result.status)
+
+    def _sweep_below_head(self, frame: _FnFrame) -> None:
+        """Record every refinement row below a value's head that no position
+        discharged, once the function is done (#1542 rule 3, spec §2.6.4),
+        from the outcome the walk decided where it met the value
+        (:meth:`_note_below_head`): a proof, a refusal (E505), or Tier 3,
+        which `_settle_rows` discloses (E506) where no check guards the row.
+        It reads the table's rows, not a list of positions, so a row at any
+        position is reached: a binder, an array element, a ``map_insert``
+        or ``set_add`` argument, a clause's value."""
+        done = {i for rec in frame.made for i in rec.rows}
+        decl = frame.decl
+        for node, rows, (status, cex, reason) in frame.below_head:
+            if any(r.id in done for r in rows):
+                continue
+            ids = tuple(r.id for r in rows)
+            site = ("pattern binder" if rows[0].source is not None
+                    else "component position")
+            if status == "verified":
+                self._record_obligation(
+                    decl.name, "refine_bind", node, "verified", rows=ids)
+            elif status == "violated":
+                self._record_obligation(
+                    decl.name, "refine_bind", node, "violated",
+                    error_code="E505", counterexample=cex, rows=ids)
+                self._report_nested_refinement(
+                    decl, node, rows[0].target, site, cex)
+            else:
+                self._record_obligation(
+                    decl.name, "refine_bind", node, "tier3",
+                    error_code="E506", rows=ids)
+                self._note_static_reason(self.obligations[-1], reason)
+                self._report_refined_runtime(decl, node, site, reason)
 
     def _discharge_unbound_values(
         self, frame: _FnFrame,
@@ -11313,9 +11455,8 @@ class ContractVerifier:
             return ()
         return self._instantiated_field_types(ctor, ty)
 
-    def _all_leaves_construct(
-        self, expr: ast.Expr, smt: SmtContext, slot_env: SlotEnv,
-    ) -> bool:
+    @classmethod
+    def _all_leaves_construct(cls, expr: ast.Expr) -> bool:
         """Whether EVERY value-producing leaf of *expr* builds its value HERE
         (#1410) — the one exclusion the nested-refinement obligation makes.
 
@@ -11329,46 +11470,29 @@ class ContractVerifier:
         `consume`'s postcondition proved, and the run took the other arm and
         refuted it.
 
-        A leaf is a construction syntactically (`ConstructorCall`,
-        `NullaryConstructor`, `ArrayLit` — the last invisible to the term test,
-        since an array term is not a datatype constructor application) or by
-        its TERM, which is the only half that sees a ``let``-bound constructor
-        arriving as a slot reference.  Asking the term per LEAF rather than
-        over the whole expression is what lets the two halves compose: a leaf
-        is never a branch, so :py:func:`_is_locally_constructed`'s ``ite``
-        recursion cannot re-introduce the ``any`` this method exists to avoid.
+        A leaf is a construction SYNTACTICALLY (`ConstructorCall`,
+        `NullaryConstructor`, `ArrayLit`), whose own fields are its rows, and
+        by nothing else (#1542 rule 4).  A slot bound to a construction
+        counted by its term once, and no row of the construction was ever
+        held to this position's type: `let @Tuple<Int, Int> = Tuple(sc(x),
+        0)` handed on as `@Tuple<Small, Int>` was obligated nowhere.  Its
+        position's query reads the construction through the slot's term.
         """
         if isinstance(expr, ast.Block):
             return (expr.expr is not None
-                    and self._all_leaves_construct(expr.expr, smt, slot_env))
+                    and cls._all_leaves_construct(expr.expr))
         if isinstance(expr, ast.IfExpr):
             return (expr.else_branch is not None
-                    and self._all_leaves_construct(
-                        expr.then_branch, smt, slot_env)
-                    and self._all_leaves_construct(
-                        expr.else_branch, smt, slot_env))
+                    and cls._all_leaves_construct(expr.then_branch)
+                    and cls._all_leaves_construct(expr.else_branch))
         if isinstance(expr, ast.MatchExpr):
             return bool(expr.arms) and all(
-                self._all_leaves_construct(arm.body, smt, slot_env)
-                for arm in expr.arms)
-        if isinstance(expr, (ast.ConstructorCall, ast.NullaryConstructor,
-                             ast.ArrayLit)):
-            return True
-        if isinstance(expr, ast.HandleExpr):
-            # The construction descent does not enter a handler's body, so a
-            # construction inside one carries no record of its own, and the
-            # value the handle translates to — its body's, for a `State`
-            # handler whose clauses each resume once (#1696) — must not
-            # stand in for one: the obligation stays with this position.
-            return False
-        val = smt.translate_expr(expr, slot_env)
-        if val is None:
-            return False
-        try:
-            sort = val.sort()
-        except (AttributeError, z3.Z3Exception):  # pragma: no cover
-            return False
-        return _is_locally_constructed(val, sort)
+                cls._all_leaves_construct(arm.body) for arm in expr.arms)
+        # A `handle` is no construction: the construction descent does not
+        # enter a handler's body, so a construction inside one carries no
+        # record of its own, and the obligation stays with this position.
+        return isinstance(expr, (ast.ConstructorCall, ast.NullaryConstructor,
+                                 ast.ArrayLit))
 
     def _nested_refinement_formal(
         self, arg: ast.Expr, formal: Type | None,
@@ -12094,7 +12218,7 @@ class ContractVerifier:
         if (not self._has_nested_refinement(formal_ty)
                 or not self._rows_taking(value_node, "refine_bind")):
             return
-        if self._all_leaves_construct(value_node, smt, slot_env):
+        if self._all_leaves_construct(value_node):
             if site == "return type" and value_node is decl.body:
                 # #1695: the return type's component rows, which code
                 # generation checks at the return, hold by the body's
