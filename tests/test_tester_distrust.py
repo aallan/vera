@@ -39,7 +39,6 @@ import z3
 
 from vera import ast
 from vera import tester as tester_module
-from vera.smt import SmtContext
 from vera.cli import USAGE, cmd_errors, cmd_test
 from vera.errors import ERROR_CODES
 from vera.introspect import errors_payload
@@ -792,8 +791,10 @@ class TestUnexercisedProofs:
     ) -> None:
         """A solver that gives up has shown nothing about the bounds.
 
-        Only the generator's context is replaced, so the verifier still proves
-        `add1` while every check the generator makes answers `unknown`.
+        Only the generator's solver is replaced, so the verifier still proves
+        `add1` while every check the generator makes answers `unknown`.  The
+        search runs in a fresh context (#1785), so the replaced solver is
+        the one `solver_in_fresh_context` hands the generator.
         """
         class _GivesUp:
             def __init__(self, solver: z3.Solver) -> None:
@@ -805,12 +806,10 @@ class TestUnexercisedProofs:
             def __getattr__(self, name: str) -> object:
                 return getattr(self._solver, name)
 
-        class _GivingUpContext(SmtContext):
-            def __init__(self, *args: Any, **kwargs: Any) -> None:
-                super().__init__(*args, **kwargs)
-                self.solver = _GivesUp(self.solver)  # type: ignore[assignment]
-
-        monkeypatch.setattr(tester_module, "SmtContext", _GivingUpContext)
+        real = tester_module.solver_in_fresh_context
+        monkeypatch.setattr(
+            tester_module, "solver_in_fresh_context",
+            lambda solver, timeout_ms: _GivesUp(real(solver, timeout_ms)))
         result = _run(SRC_ADD1, distrust=True)
         f = _fn(result, "add1")
         assert (f.category, f.proved, f.trials_run) == ("verified", True, 0)
