@@ -122,14 +122,16 @@ def _tested(path: Path, *, distrust: bool) -> TestResult:
 
 
 def _treatment(f: FunctionTestResult) -> tuple[object, ...]:
-    """What the mode decided about a function's result, for the mode
-    differential: its classification, and that no trial carries what only
-    a distrusted function may (an attribution, a refutation).  Not the
-    trials: Z3 draws each run's inputs, and two runs of one process can
-    draw them apart (#1785), so the failing inputs and their counts are no
-    measure of the mode."""
+    """Everything a function's result reports, for the mode differential:
+    its classification, its trials (counts, and each failing trial whole),
+    and that no trial carries what only a distrusted function may (an
+    attribution, a refutation).  A trial list is a function of the query
+    (#1785), so two runs that draw different inputs differ."""
     return (
         f.fn_name, f.category, f.reason, f.proved, sorted(f.unchecked),
+        f.trials_run, f.trials_passed, f.trials_failed,
+        [(t.args, t.status, t.message, t.trap_kind, t.attribution,
+          len(t.refutes)) for t in f.failures],
         all(not t.attribution and not t.refutes for t in f.failures),
     )
 
@@ -258,12 +260,14 @@ def _result(inputs: list[int], attribution: str = "") -> FunctionTestResult:
         1000 - len(failures), len(failures), failures)
 
 
-def test_the_mode_differential_reads_the_mode_not_the_inputs_z3_drew() -> None:
-    """Two runs of one process can draw a function's inputs apart (#1785:
-    the night of 2026-10-31 saw `ch06_assert_assume`'s `guarded` differ by
-    its trials alone), so over an undistrusted function the differential
-    compares what the mode decided, never the trials."""
-    assert _treatment(_result([0, -1, 7])) == _treatment(_result([3, -9]))
+def test_the_mode_differential_reads_the_trials_too() -> None:
+    """A trial list is a function of the query (#1785), so the two modes
+    draw an undistrusted function the same inputs, and the differential
+    compares the trials too: two runs that drew different inputs (the
+    night of 2026-10-31 saw `ch06_assert_assume`'s `guarded` differ by its
+    trials alone) differ."""
+    assert _treatment(_result([0, -1, 7])) != _treatment(_result([3, -9]))
+    assert _treatment(_result([0, -1, 7])) == _treatment(_result([0, -1, 7]))
     assert _treatment(_result([0])) != _treatment(_result([0], attribution="the guard at 5:3"))
     assert _treatment(_result([0])) != _treatment(
         FunctionTestResult("guarded", "tested", "Tier 3 contract (runtime check)",
@@ -273,7 +277,7 @@ def test_the_mode_differential_reads_the_mode_not_the_inputs_z3_drew() -> None:
 def test_an_undistrusted_function_carries_no_attribution_in_either_mode() -> None:
     """Agreement is not the invariant: two runs each attributing a trial
     of a function neither distrusts agree, and both are wrong."""
-    _assert_undistrusted(_result([0, 2]), _result([5]))
+    _assert_undistrusted(_result([0, 2]), _result([0, 2]))
     attributed = _result([0], attribution="the guard at 5:3")
     assert _treatment(attributed) == _treatment(attributed)
     with pytest.raises(AssertionError, match="carries an attribution"):

@@ -355,6 +355,8 @@ For `private fn foo(@Int -> @Int)` with `ensures(@Int.result > @Int.0)` and the 
   See: Chapter 6, Section 6.4.1 "Verification Condition (VC) Generation"
 ```
 
+A counterexample's values, the fix computed from them, and the trial inputs `vera test` generates depend only on the program and the compiler, never on what the process verified or tested before. Where the values cannot be reproduced within the solver's budget, they are withheld, and the line under the header says so: `A counterexample was found; its values are withheld because they could not be reproduced.`
+
 ## 6.5 Runtime Contract Checking
 
 When a contract cannot be verified statically (Tier 3), the compiler inserts a runtime check:
