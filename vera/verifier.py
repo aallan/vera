@@ -6207,10 +6207,6 @@ class ContractVerifier:
             # the tail of a longer list); with no outer there is nothing a
             # later reference could read in its place.
             val = self._fresh_slot_var(smt, stmt.type_expr)
-            if val is not None:
-                # #1897: the stand-in a narrowing binds is the narrowed value
-                # (a handler clause's binder the walk cannot read, say).
-                self._note_narrowed_binder(stmt.value, (), val, smt)
             if val is None and type_name is not None:
                 stale = env.resolve(type_name, 0)
                 if stale is not None:
@@ -9321,12 +9317,6 @@ class ContractVerifier:
                         # Non-literal / untranslatable component: a fresh var
                         # invalidates the stale outer binding (PR #748).
                         slot_val = self._fresh_slot_var(smt, te)
-                        if slot_val is not None:
-                            # #1897: a narrowed component is the narrowed
-                            # value, whatever stands in for it here.
-                            self._note_narrowed_binder(
-                                stmt.value, ((stmt.constructor, i),),
-                                slot_val, smt)
                     if slot_val is not None:
                         pushed.append((type_name, slot_val))
                         # #746: seed the source component type's fact over
@@ -12727,24 +12717,6 @@ class ContractVerifier:
         return any(self._may_hold_function(f, seen)
                    for c in adt.constructors.values()
                    for f in c.field_types or ())
-
-    def _note_narrowed_binder(
-        self, value: ast.Expr, steps: tuple[tuple[str, int], ...],
-        stand_in: object, smt: SmtContext,
-    ) -> None:
-        """Record *stand_in*, what a walk binds where it cannot read the
-        value, as narrowed when a narrowing row takes *value* at *steps*
-        or below them (#1897): the binder's type is that narrowing's, and it
-        is established where every such row is checked."""
-        frame = self._fn_frames[-1] if self._fn_frames else None
-        if frame is None or not frame.rows:
-            return
-        at = _narrowed_at(frame).get(
-            obligation_table.ObligationTable._key(value))
-        below = [checked for s, checked in at or ()
-                 if s[:len(steps)] == steps]
-        if below:
-            smt.note_narrowed(cast("z3.ExprRef", stand_in), all(below))
 
     def _holds_narrowed(
         self, part: ast.Expr, env: SlotEnv, smt: SmtContext, frame: _FnFrame,
