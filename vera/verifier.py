@@ -11691,7 +11691,9 @@ class ContractVerifier:
             field_types = self._payload_field_types(ctor.name(), base)
             if field_types is None or len(field_types) != ctor.arity():
                 continue
-            recognizer = sort.recognizer(i)(term) if count > 1 else None
+            recognizer = (sort.recognizer(i)(term)
+                          if count >  # pragma: no mutate — equivalent: for a sort with one constructor the recognizer holds of every value, so `Implies(is-C(x), f)` and `f` are the same to the solver; measured (rows digest SAME)
+                          1 else None)
             for j, field_ty in enumerate(field_types):
                 for fact in self._invariant_at(
                         smt, field_ty, sort.accessor(i, j)(term),
