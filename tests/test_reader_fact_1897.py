@@ -55,6 +55,7 @@ record) for the lane that adds them.
 
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import re
 import textwrap
@@ -66,6 +67,7 @@ import pytest
 import z3
 
 from tests import pipeline
+from vera import ast, fold
 from vera import smt as smt_mod
 from vera import verifier as verifier_mod
 from vera.reconcile import reconcile
@@ -2834,3 +2836,144 @@ def test_kills_1933_a_term_with_no_declaration_is_not_built_here() -> None:
     not a construction performed here."""
     assert verifier_mod._is_built_here(z3.Var(0, z3.IntSort())) is False
 
+
+# The term sites' `own=` and the binder note are controls no program
+# reaches yet: a binder's head row gets no record, so its term is never
+# noted (#1542).  Each cell builds the situation by hand on a real
+# `SmtContext` and calls the real function.
+UNIT = textwrap.dedent("""\
+    type Pos = { @Int | @Int.0 > 0 };
+
+    public fn k(@Option<Int> -> @Int)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      let @Option<Pos> = @Option<Int>.0;
+      0
+    }
+    """)
+
+
+def _unit() -> tuple[verifier_mod.ContractVerifier, Any]:
+    typed = pipeline.check(UNIT).typed
+    v = verifier_mod.ContractVerifier(typed, source=UNIT)
+    v.register_program(typed.program)
+    decl = next(t.decl for t in typed.program.declarations
+                if isinstance(t.decl, ast.FnDecl))
+    return v, decl
+
+
+def _owned(fact: Callable[[Any], Any], kept: bool) -> tuple[Any, Any]:
+    """A context in which a term is noted narrowed by a narrowing (checked
+    when *kept*) and holds the fact read off that type, kept or withheld,
+    owned by the term."""
+    smt = smt_mod.SmtContext()
+    t = z3.Int("narrowed")
+    smt.note_narrowed(t, established=kept)
+    if kept:
+        smt.assume_narrowed([fact(t)], {t.get_id()})
+    else:
+        smt.withhold_narrowed([fact(t)], {t.get_id()})
+    return smt, t
+
+
+def _projected_nat(kept: bool) -> list[str]:
+    v, decl = _unit()
+    smt, t = _owned(lambda x: x >= 0, kept)
+    v._check_nat_binding_obligation_term(
+        decl, t, smt, [], site="unit", node=decl.body)
+    return [_status(o) for o in v.obligations]
+
+
+def _projected_refinement(kept: bool) -> list[str]:
+    v, decl = _unit()
+    smt, t = _owned(lambda x: x > 0, kept)
+    pos = v.env.type_aliases["Pos"].resolved_type
+    v._check_refined_binding_obligation_term(
+        decl, t, pos, smt, [], site="unit", node=decl.body)
+    return [_status(o) for o in v.obligations]
+
+
+def test_kills_1933_a_projected_nat_reads_not_its_own_fact() -> None:
+    """`_check_nat_binding_obligation_term` asks its query with `own=` the
+    projected term: the fact the term's own narrowing published is not a
+    premise, so the bind is refuted (E503), never `verified` from a kept
+    fact nor Tier 3 from a withheld one."""
+    assert _projected_nat(kept=True) == ["violated/E503"]
+    assert _projected_nat(kept=False) == ["violated/E503"]
+
+
+def test_kills_1933_a_projected_refinement_reads_not_its_own_fact() -> None:
+    """`_check_refined_binding_obligation_term`, as the `@Nat` site: E505."""
+    assert _projected_refinement(kept=True) == ["violated/E505"]
+    assert _projected_refinement(kept=False) == ["violated/E505"]
+
+
+def _binder_note(steps: tuple[tuple[str, int], ...], frames: int = 1,
+                 checked: bool = False) -> tuple[Any, Any, list[Any]]:
+    """Call `_note_narrowed_binder` on a stand-in for `@Option<Int>.0`,
+    the value the unchecked `let @Option<Pos>` narrowing row takes (taken
+    as checked when *checked*), with *frames* frames of `k` open; the
+    stand-in owns a withheld fact."""
+    v, decl = _unit()
+    rows = v._table.rows_of_function(decl)
+    if checked:
+        rows = [dataclasses.replace(
+            r, guard=dataclasses.replace(r.guard, check=True))
+            for r in rows]
+    value = next(
+        n for n in fold.walk(decl.body)
+        if isinstance(n, ast.SlotRef) and n.type_name == "Option")
+    smt = smt_mod.SmtContext()
+    stand_in = z3.Int("stand_in")
+    fact = stand_in > 0
+    smt.withhold_narrowed([fact], {stand_in.get_id()})
+    v._fn_frames.extend(
+        verifier_mod._FnFrame(decl, rows) for _ in range(frames))
+    v._note_narrowed_binder(value, steps, stand_in, smt)
+    return smt, stand_in, [fact]
+
+
+def test_kills_1933_a_binder_under_a_narrowing_is_noted_its_owner() -> None:
+    """A binder the walk cannot read, under the unchecked row's value: the
+    stand-in is noted narrowed and unestablished, so the fact it owns is
+    dropped from its own query (refuted, not `disclosed`) and read by any
+    other (`disclosed`, Tier 3)."""
+    smt, stand_in, (fact,) = _binder_note(())
+    assert stand_in.get_id() in smt._narrowed_ids
+    assert stand_in.get_id() in smt.unestablished_narrowed_ids()
+    assert smt.check_valid(fact, [], own=stand_in).status == "violated"
+    assert smt.check_valid(fact, []).status == "disclosed"
+
+
+def test_kills_1933_a_binder_under_a_checked_narrowing_is_established(
+) -> None:
+    """Under a checked row the stand-in is noted narrowed and established:
+    its own query still drops the fact it owns."""
+    smt, stand_in, (fact,) = _binder_note((), checked=True)
+    assert stand_in.get_id() in smt._narrowed_ids
+    assert stand_in.get_id() not in smt.unestablished_narrowed_ids()
+    assert smt.check_valid(fact, [], own=stand_in).status == "violated"
+
+
+def test_kills_1933_a_binder_under_an_open_inner_frame_is_noted() -> None:
+    """The innermost open frame is the one read: with two open, the note
+    is made as with one."""
+    smt, stand_in, _ = _binder_note((), frames=2)
+    assert stand_in.get_id() in smt.unestablished_narrowed_ids()
+
+
+def test_kills_1933_a_binder_beside_the_narrowed_component_is_not_noted(
+) -> None:
+    """Steps that no row's steps begin with: nothing is noted, so the
+    stand-in's own query reads its fact as any query does."""
+    smt, stand_in, (fact,) = _binder_note((("Some", 0),))
+    assert stand_in.get_id() not in smt._narrowed_ids
+    assert smt.check_valid(fact, [], own=stand_in).status == "disclosed"
+
+
+def test_kills_1933_a_binder_outside_a_function_is_not_noted() -> None:
+    """No frame open: nothing is noted."""
+    smt, stand_in, _ = _binder_note((), frames=0)
+    assert stand_in.get_id() not in smt._narrowed_ids
