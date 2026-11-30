@@ -10831,7 +10831,7 @@ class ContractVerifier:
                 )
             return
 
-        result = smt.check_valid(goal, list(assumptions), own=val)
+        result = smt.check_valid(goal, list(assumptions))
 
         if result.status == "verified":
             # #1460: the PROOF is taken first, and the opaque-shadow gate
