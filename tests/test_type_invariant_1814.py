@@ -2238,6 +2238,27 @@ def test_kills_1928_a_nested_arrays_element_quantifier_is_a_range_part() -> None
     assert isinstance(ran.trap, WasmTrapError), ran
 
 
+def test_kills_1928_a_nested_arrays_inner_elements_are_held_by_the_guard() -> None:
+    """`Array<Nat>` as an element states something through its type
+    argument alone (an `Array` has no constructor to read): the guard holds
+    the inner elements, so a callee whose `ensures` restates the inner
+    element does not prove the caller's narrowing of it (`violated`, and
+    `k(0)` traps on its check).  Reading the element type's arguments as
+    stating nothing drops the outer quantifier, and the narrowing is
+    `verified`."""
+    arr = "@Array<Array<Nat>>.0"
+    ens = (f"if array_length({arr}) > 0 then {{ if array_length({arr}[0]) > 0 "
+           f"then {{ {arr}[0][0] >= 0 }} else {{ true }} }} else {{ true }}")
+    source = (_fn("private", "g(@Array<Array<Nat>> -> @Int)", ens, "0") + "\n"
+              + _fn("public", "k(@Int -> @Int)", "true", "g([[@Int.0 - 1]])"))
+    statuses = _statuses(source)
+    narrowed = [status for kind, status, _ in statuses["k"]
+                if kind == "nat_bind"]
+    assert narrowed and all(s != "verified" for s in narrowed), statuses
+    ran = pipeline.run(source, "k", [0], file=FILE)
+    assert isinstance(ran.trap, WasmTrapError), ran
+
+
 @pytest.mark.parametrize(
     "cell", [pytest.param(c, id=".".join(c)) for c in _REACH_CELLS])
 def test_a_call_guards_what_the_callee_assumed(
