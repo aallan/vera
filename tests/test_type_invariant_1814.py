@@ -2411,16 +2411,13 @@ def test_kills_1928_a_parameters_unfolding_counts_its_own_type() -> None:
     assert _compared_status(_compared_program(3, boxed=True)) == "verified"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "#1897: a nested `match` on a `let`-bound construction proves the "
-    "construction's own narrowing: the inner pattern's `Nat` binder is "
-    "assumed `>= 0` of the term the construction gave it.  It is `verified` "
-    "two levels down already, before this change and with it (the "
-    "subtraction's `int_overflow` row too; on main the narrowing alone), "
-    "so it is not the recursive unfolding's class"))
 def test_repro_1928_a_let_bound_construction_matched_four_deep() -> None:
     """A construction four deep bound by a `let`, then matched to its last
-    field: the narrowing is not `verified`, and `k(0)` traps."""
+    field: the narrowing is not `verified`, and `k(0)` traps.  The inner
+    arm's `Nat` binder is read off a value built here, so its fact is
+    withheld from the construction's own narrowing (#1897).  Before that
+    rule the row was `verified` two levels down already, so the shape was
+    never the recursive unfolding's class."""
     reads = "@Nat.0"
     for _ in range(3):
         reads = f"match @Chain.0 {{ End -> 0, Link(@Nat, @Chain) -> {reads} }}"

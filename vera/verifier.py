@@ -13089,9 +13089,15 @@ class ContractVerifier:
             return []
         if owners:
             # Disclosed and narrowed: withheld as disclosed, and kept from
-            # the narrowing's own query as well.
+            # the narrowing's own query as well.  The narrowing is one of
+            # the reasons, and the only one where the value is disclosed
+            # for its producer's unchecked row alone (#1928,
+            # `SmtContext._inherit_disclosure`, which records none): the
+            # note then names the narrowing, and a disclosed call's reason
+            # beside it gets the neutral wording a mix gets.
             smt.withhold_narrowed(cast("list[z3.ExprRef]", facts), owners)
             self._tainted_sites.extend(smt.disclosed_term_sites(term))
+            self._tainted_reasons.add("narrowed")
             return []
         # Attribute it.  A syntactic hit recorded its own site as it consulted
         # the manifest; a TERM hit's site was parked on the value when the
