@@ -11957,7 +11957,6 @@ class ContractVerifier:
         # fast path's body translation models.
         smt._call_binding_hook = self._call_binding_facts
         smt._call_result_facts_hook = self._call_result_facts
-        smt._call_result_note_hook = self._note_minted
         smt._narrowing_hook = self._note_narrowing
         smt._generic_callee_hook = self._generic_callee_info
         # #1525: the same types as the main path, a construction's and an
@@ -12047,7 +12046,7 @@ class ContractVerifier:
 
                 reason=self._refined_bail_reason(ret_type, body_expr))
             return
-        result = smt.check_valid(goal, list(assumptions), own=body_expr)
+        result = smt.check_valid(goal, list(assumptions))
         if result.status == "verified":
             self._record_obligation(
                 decl.name, "refine_bind", decl.body, "verified")

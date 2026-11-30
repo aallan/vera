@@ -2519,3 +2519,31 @@ def test_kills_1933_a_disclosed_demotion_is_not_called_a_narrowing() -> None:
         + "This one was disclosed instead — the run reported it as neither "
         "proved nor guarded — so a proof resting on it is a Tier-3 truth, "
         "not a Tier-1 proof."]
+
+
+# =====================================================================
+# A generic function's concrete refined return (`_check_generic_refined_return`)
+# =====================================================================
+
+# Never instantiated, so the fast path alone decides the return: the payload
+# the `match` reads was narrowed by the `let` (an `Option` payload's row, no
+# check covers it), so the return's fact is withheld, never established.
+GENERIC_RETURN_OVER_A_NARROWING = POS + textwrap.dedent("""\
+    public forall<T> fn h(@T, @Option<Int> -> @Pos)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      let @Option<Pos> = @Option<Int>.0;
+      match @Option<Pos>.0 { Some(@Int) -> @Int.0, None -> 1 }
+    }
+    """)
+
+
+def test_kills_1933_a_generic_return_reads_no_narrowed_fact() -> None:
+    """The fast path records the narrowings it translates
+    (`_narrowing_hook`): without it the return is `verified` from the
+    payload's `Pos` fact, which the unchecked `let` never established."""
+    verified = _verify(GENERIC_RETURN_OVER_A_NARROWING)
+    assert sorted(_status(o) for o in verified.obligations
+                  if o.kind == "refine_bind") == ["tier3/E506"]
