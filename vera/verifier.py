@@ -2642,7 +2642,9 @@ class ContractVerifier:
         # the ranges where a row producing its value has no check.
         smt._type_ranges_hook = (
             lambda ctx, ty, term: self._invariant_at(
-                ctx, ty, term, head=True, seen=frozenset()))
+                ctx, ty, term,
+                head=True,  # pragma: no mutate — equivalent: `_invariant_at` reads *head* only when *ranged* or *ranges* is given, and this hook passes neither; measured (full digest SAME)
+                seen=frozenset()))
         smt._unchecked_producer_hook = self._produces_unchecked
         # #1468: and let a generic call's precondition be read off the clone
         # it calls, at its instantiation.  Stateless (reads the typed
@@ -4724,8 +4726,12 @@ class ContractVerifier:
             f for f in refined_param_assumptions if z3.is_expr(f))
         smt.standing_parameters = tuple(
             (var, ty) for (_n, var), ty in zip(
-                entry_params, param_types, strict=True)
-            if z3.is_expr(var) and ty is not None)
+                entry_params, param_types,
+                strict=True,  # pragma: no mutate — equivalent: entry_params gets one entry per param_types element (the loop above zips them strictly), so strictness changes nothing; measured (full digest SAME)
+            )
+            if z3.is_expr(var)
+            and  # pragma: no mutate — equivalent: every entry var is a declared z3 constant (`_declare_value`) and no written type is None (`_written_type` raises), so both operands are always true; measured (full digest SAME)
+            ty is not None)
         # #1763: the scope a `requires` clause is read in, so a fix can
         # offer a clause only where it means at entry what it means at
         # the site it is computed from.  Held on the context, which a reset
@@ -11620,7 +11626,11 @@ class ContractVerifier:
         *ranged* None the walk states ranges alone: no refinement over a
         data type, no array's elements.  *ranges* receives the ids of the
         range parts (:py:meth:`_type_invariant`)."""
-        if ty is None or not smt.type_is_regular(ty):
+        if (ty is None
+                or  # pragma: no mutate — equivalent: a checked program's types are regular (E129 refuses one that is not), and for ty None every branch below returns []; measured (full digest SAME)
+                not smt.type_is_regular(
+                    ty,  # pragma: no mutate — equivalent: `type_is_regular(None)` is True, as it is for every type of a checked program (E129); measured (full digest SAME)
+                )):
             return []
         facts: list[z3.ExprRef] = []
         if ranged is not None and isinstance(ty, RefinedType) and not head:

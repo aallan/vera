@@ -841,7 +841,9 @@ class SmtContext:
         # (`check_valid`'s *in_range*: an `int_overflow`, `nat_sub` or
         # `nat_bind` row's), false for every other.  One translation of the
         # call, one import, two guards.
-        self._range_premise = z3.Bool("$call_range_premise")
+        self._range_premise = z3.Bool(
+            "$call_range_premise",  # pragma: no mutate — equivalent: the constant is read only through this attribute, so its name (or z3's own) changes no query; measured (full digest SAME)
+        )
         # #1363: declared-type facts whose OWN obligation resolved
         # not-proved-not-guarded.  Held apart from the solver rather than
         # asserted into it, so a goal is first asked WITHOUT them: anything
@@ -3857,7 +3859,10 @@ class SmtContext:
         const = z3.Const(self._named(f"_opaque_{tag}", node, key), sort)
         self._stand_ins[key] = const
         self._taint(const)
-        facts = (self._base_facts(const, ty) if base_only
+        facts = (self._base_facts(
+                     const,
+                     ty,  # pragma: no mutate — equivalent: a base_only stand-in is a handle, never arithmetic, so `_invariant_facts` below restates a `Nat`'s `>= 0` as the same term; measured (full digest SAME)
+                 ) if base_only
                  else self._type_facts(const, ty))
         if not _is_arithmetic(node):
             # An arithmetic node's stand-in is the value the operation
@@ -4936,7 +4941,9 @@ class SmtContext:
         parameter's range is not evidence of the argument's.
         """
         result = self._check_refutation(
-            goal, assumptions, in_range=in_range, tainted=False)
+            goal, assumptions, in_range=in_range,
+            tainted=  # pragma: no mutate — equivalent: *tainted* is read only for truth, so None and False ask the same; measured (full digest SAME)
+            False)
         if result.status == "verified" or not self._tainted_facts:
             return result
         with_tainted = self._check_refutation(
@@ -5080,10 +5087,10 @@ class SmtContext:
         goal: z3.ExprRef,
         assumptions: list[z3.ExprRef],
         *,
+        in_range: bool,
         tainted: bool,
     ) -> SmtResult:
         """One refutation attempt, with or without the tainted facts (#1363).
-        in_range: bool,
 
         A `sat` is a counterexample unless the refutation rests on a
         stand-in (#1696, R4): the goal, an assumption or a path condition
@@ -5162,10 +5169,10 @@ class SmtContext:
     @contextlib.contextmanager
     def _premises(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef], tainted: bool,
+        *, in_range: bool,
     ) -> Iterator[None]:
         """A solver scope holding one refutation's premises: *assumptions*,
         the path conditions, the tainted facts when *tainted*, and the
-        *, in_range: bool,
         recorded facts of every placeholder the query reads, and the call
         bindings' range premise fixed by the query's kind, *in_range*
         (`check_valid`'s, #1928)."""
