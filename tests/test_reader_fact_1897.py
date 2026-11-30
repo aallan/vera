@@ -2458,3 +2458,64 @@ def _assert_call_env_matches(
     unchecked = [r for name, r in lineages if name == names[1]]
     assert unchecked and all(r is not None and r[0] and r[1]
                              for r in unchecked), lineages
+
+
+# =====================================================================
+# The rationale a demotion carries (`_disclosed_demotion_rationale`)
+# =====================================================================
+
+_RATIONALE_OPENING = (
+    "A declared-type fact is sound to assume once the obligation "
+    "establishing it is discharged. ")
+
+# A same-module producer the run could neither prove nor guard (#1406's
+# shape): `f`'s `ensures` rests on `mk`'s disclosed payload, no narrowing.
+DISCLOSED_IN_MODULE = textwrap.dedent("""\
+    type PosInt = { @Int | @Int.0 > 0 };
+
+    private fn mk(@Float64 -> @Option<PosInt>)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      let @Option<Int> = Some(float_to_int(@Float64.0)); @Option<Int>.0
+    }
+
+    public fn f(@Float64 -> @Int)
+      requires(true)
+      ensures(@Int.result > 0)
+      effects(pure)
+    {
+      match mk(@Float64.0) {
+        Some(@PosInt) -> @PosInt.0,
+        None -> 41
+      }
+    }
+    """)
+
+
+def _e534_rationales(source: str) -> list[str]:
+    verified = _verify(source)
+    return [d.rationale for d in [*verified.errors, *verified.warnings]
+            if d.error_code == "E534"]
+
+
+def test_kills_1933_a_narrowing_demotion_names_the_narrowing() -> None:
+    """A fact only a narrowing in this function publishes: the rationale
+    names that narrowing's own obligation, sentence for sentence."""
+    assert _e534_rationales(ISSUE) == [
+        _RATIONALE_OPENING
+        + "This one is read off a type a narrowing in this function gave "
+        "the value, and only that narrowing's own obligation, discharged "
+        "without it, establishes it — so a proof resting on it is a Tier-3 "
+        "truth, not a Tier-1 proof."]
+
+
+def test_kills_1933_a_disclosed_demotion_is_not_called_a_narrowing() -> None:
+    """A same-module disclosed producer and no narrowing: the disclosed
+    sentence, never the narrowing's."""
+    assert _e534_rationales(DISCLOSED_IN_MODULE) == [
+        _RATIONALE_OPENING
+        + "This one was disclosed instead — the run reported it as neither "
+        "proved nor guarded — so a proof resting on it is a Tier-3 truth, "
+        "not a Tier-1 proof."]
