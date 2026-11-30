@@ -774,3 +774,122 @@ def test_kills_1928_the_never_check_keeps_the_range_premise() -> None:
         (f"@Int.1 + Random.random_int(0, 10) * 0 - {_MAX}", "tier3")], (
         _rows(verified, "nat_bind"))
     assert "E503" not in _codes(verified), _codes(verified)
+
+
+# =====================================================================
+# `head_facts`: an unrefined value's head states nothing
+# =====================================================================
+
+
+def _stated_of(monkeypatch: pytest.MonkeyPatch, name: str) -> list[list[str]]:
+    """Record, unchanged, what `_declared_type_facts` states of *name*."""
+    stated: list[list[str]] = []
+    declared = ContractVerifier._declared_type_facts
+
+    def recorded(self: Any, smt: Any, ty: Any, var: Any) -> Any:
+        facts = declared(self, smt, ty, var)
+        if str(var) == name:
+            stated.append([str(f) for f in facts])
+        return facts
+
+    monkeypatch.setattr(ContractVerifier, "_declared_type_facts", recorded)
+    return stated
+
+
+_NAT_K = ("public fn k(@Nat -> @Int)\n  requires(true)\n  ensures(true)\n"
+          "  effects(pure)\n{\n  nat_to_int(@Nat.0)\n}\n")
+
+
+def test_a_nat_parameter_states_its_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The control for the cell below: with no disclosure, the gate
+    establishes what `Nat` states, and the parameter's premise holds it."""
+    stated = _stated_of(monkeypatch, "@Nat.0")
+    _verify(_NAT_K)
+    assert stated == [["@Nat.0 >= 0", f"@Nat.0 <= {_MAX}"]], stated
+
+
+def test_kills_1928_a_disclosed_nat_parameter_states_nothing_by_its_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unrefined `@Nat` carries nothing in its head: its `>= 0` comes
+    from the type's walk, through the gate, which withholds it for a
+    disclosed parameter.  A head that stated the base's `>= 0` would hand
+    it past the gate."""
+    _disclose_parameters(monkeypatch, "@Nat")
+    stated = _stated_of(monkeypatch, "@Nat.0")
+    _verify(_NAT_K)
+    assert stated, stated
+    assert all(facts == [] for facts in stated), stated
+
+
+# =====================================================================
+# `_verify_fn_contracts` and `_call_binding_facts`: the held premises
+# =====================================================================
+
+
+def _guard_parts(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Record, unchanged, every part each call's guard keeps."""
+    seen: list[list[str]] = []
+    binding = ContractVerifier._call_binding_facts
+
+    def recorded(self: Any, *args: Any, **kwargs: Any) -> Any:
+        facts, ranges = binding(self, *args, **kwargs)
+        seen.append([str(f) for f in (*facts, *ranges)])
+        return facts, ranges
+
+    monkeypatch.setattr(ContractVerifier, "_call_binding_facts", recorded)
+    return seen
+
+
+def test_kills_1928_a_parameter_passed_on_leaves_no_guard_part(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`g(@Nat.0)` passes `k`'s own `@Nat` parameter to a `@Nat`
+    parameter: every part of the guard (`>= 0`, `<= max`) is one of `k`'s
+    standing premises, so the guard keeps none of them."""
+    seen = _guard_parts(monkeypatch)
+    _verify(
+        "private fn g(@Nat -> @Int)\n  requires(true)\n  ensures(true)\n"
+        "  effects(pure)\n{\n  nat_to_int(@Nat.0)\n}\n\n"
+        "public fn k(@Nat -> @Int)\n  requires(true)\n  ensures(true)\n"
+        "  effects(pure)\n{\n  g(@Nat.0)\n}\n")
+    assert seen, seen
+    assert all(parts == [] for parts in seen), seen
+
+
+def test_kills_1928_a_call_guard_tags_no_element_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call's guard stands under an implication, so the element range of
+    `g`'s `@Array<Nat>` it builds over the argument is not tagged
+    `ELEMENT` for the premise screen."""
+    inside = [False]
+    tagged: list[str] = []
+    calls: list[int] = []
+    binding = ContractVerifier._call_binding_facts
+    tag = SmtContext.tag_axiom
+
+    def recorded(self: Any, *args: Any, **kwargs: Any) -> Any:
+        inside[0] = True
+        calls.append(1)
+        try:
+            return binding(self, *args, **kwargs)
+        finally:
+            inside[0] = False
+
+    def tagging(self: Any, fact: Any, *args: Any, **kwargs: Any) -> Any:
+        if inside[0]:
+            tagged.append(str(fact))
+        return tag(self, fact, *args, **kwargs)
+
+    monkeypatch.setattr(ContractVerifier, "_call_binding_facts", recorded)
+    monkeypatch.setattr(SmtContext, "tag_axiom", tagging)
+    _verify(
+        "private fn g(@Array<Nat> -> @Int)\n  requires(true)\n"
+        "  ensures(true)\n  effects(pure)\n{\n  0\n}\n\n"
+        "public fn k(@Array<Nat> -> @Int)\n  requires(true)\n"
+        "  ensures(true)\n  effects(pure)\n{\n  g(@Array<Nat>.0)\n}\n")
+    assert calls, calls
+    assert tagged == [], tagged
