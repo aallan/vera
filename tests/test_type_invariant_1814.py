@@ -2206,11 +2206,13 @@ def test_kills_1928_a_recursion_is_counted_by_its_own_type() -> None:
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "unsound at this head (W177, not yet filed): the walk unfolds a "
-    "recursive type `_RECURSIVE_UNFOLDING` levels below the head, so the "
-    "guard does not hold the field four levels down, the callee's "
-    "restating `ensures` proves the caller's narrowing `verified`, and "
-    "`k(0)` traps"))
+    "#1897: a narrowing in a constructor's field is proved from the fact "
+    "of the callee that reads it.  The call's guard holds a recursive "
+    "type's fields `_RECURSIVE_UNFOLDING` levels below the head, so four "
+    "levels down the callee's restating `ensures` is assumed with no guard "
+    "on the field: the caller's narrowing is `verified` and `k(0)` traps.  "
+    "False at every depth before this change, which closes the first "
+    "three"))
 def test_kills_1928_a_nat_field_four_levels_down_is_held_by_the_guard() -> None:
     """The level below the deepest unfolded: a deeper unfolding (a larger
     bound, or a count of the other types' keys) passes, which this strict
