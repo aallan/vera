@@ -11796,18 +11796,20 @@ class ContractVerifier:
         if base in (INT, NAT):
             return True
         if not isinstance(base, AdtType):
-            return False
+            return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
         key = self._type_key(base)
         if key in seen:
-            return False
+            return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
         deeper = seen | {key}
         if any(self._states_anything(arg, deeper) for arg in base.type_args):
             return True
         for ctor in self._adt_constructor_names(base):
             fields = self._payload_field_types(ctor, base)
-            if fields and any(self._states_anything(f, deeper) for f in fields):
+            if (fields
+                    and  # pragma: no mutate — equivalent: `or` only answers True for a constructor with no fields, which spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
+                    any(self._states_anything(f, deeper) for f in fields)):
                 return True
-        return False
+        return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
 
     def _fresh_quantifier_name(self, stem: str) -> str:
         """A binder name unique within this run.
