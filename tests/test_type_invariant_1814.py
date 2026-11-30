@@ -3237,3 +3237,56 @@ def test_kills_1928_an_unchecked_nat_bind_discloses_its_stand_in() -> None:
                        "kc": [("verified", "")]}, statuses
     assert [(s, c) for k, s, c in statuses["ks"] if k == "nat_bind"] == [
         ("verified", "")], statuses
+
+
+# A call in a handler clause's body is answered by the handlers around the
+# handler, never by that handler's own clauses (#1928): the inner `Exn`
+# clause's `throw` goes to the outer handler, whose clause has no row, so
+# the `apply_fn` stand-in holding it states its `Pos` and `need`'s
+# precondition proves, though the inner clause itself holds an unchecked
+# `nat_bind` (`string_slice`'s clamped argument, E504).
+_CLAUSE_CALL_ANSWERED_OUTSIDE_1928 = """\
+type Pos = { @Int | @Int.0 > 0 };
+
+type MkP = fn(Int -> Pos) effects(pure);
+
+private fn need(@Int -> @Int)
+  requires(@Int.0 > 0)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0
+}
+
+public fn main(@MkP, @Int -> @Int)
+  requires(@Int.0 >= 0)
+  ensures(true)
+  effects(pure)
+{
+  handle[Exn<Int>] {
+    throw(@Int) -> { 1 }
+  } in {
+    handle[Exn<Int>] {
+      throw(@Int) -> {
+        let @Int = string_length(string_slice("abcdef", @Int.0, 3));
+        need(apply_fn(@MkP.0, if @Int.0 > 3 then { throw(@Int.0) } else { 2 }))
+      }
+    } in {
+      throw(@Int.0)
+    }
+  }
+}
+"""
+
+
+def test_kills_1928_a_call_in_a_clause_is_not_answered_by_its_own_handler(
+) -> None:
+    """`need`'s call in the inner clause is proved: the `throw` under the
+    stand-in is answered by the outer, clean clause alone (a map that
+    scopes the clause's calls in its own handler discloses the stand-in,
+    E532)."""
+    statuses = _statuses(_CLAUSE_CALL_ANSWERED_OUTSIDE_1928)
+    assert [(s, c) for k, s, c in statuses["main"] if k == "call_pre"] == [
+        ("verified", "")], statuses
+    assert [(s, c) for k, s, c in statuses["main"] if k == "nat_bind"] == [
+        ("tier3_unguarded", "E504")], statuses
