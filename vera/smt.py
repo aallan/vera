@@ -3870,9 +3870,9 @@ class SmtContext:
             # produces it has a check.  What holds by representation (the
             # base's `>= 0`, the ranges) is stated; the rest is withheld as
             # `ContractVerifier._established_facts` withholds it, offered on
-            # the second attempt only.
-            stated_ids = {f.get_id() for f in (
-                *self._base_facts(const, ty), *self._ranges(const, ty))}
+            # the second attempt only.  The ranges hold the base's fact: a
+            # `Nat`'s are its `>= 0` and its ceiling (`_invariant_at`).
+            stated_ids = {f.get_id() for f in self._ranges(const, ty)}
             self._tainted_facts.extend(
                 f for f in facts if f.get_id() not in stated_ids)
             facts = [f for f in facts if f.get_id() in stated_ids]
