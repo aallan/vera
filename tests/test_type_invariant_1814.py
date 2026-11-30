@@ -2412,7 +2412,7 @@ def test_kills_1928_a_parameters_unfolding_counts_its_own_type() -> None:
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "a nested `match` on a `let`-bound construction proves the "
+    "#1897: a nested `match` on a `let`-bound construction proves the "
     "construction's own narrowing: the inner pattern's `Nat` binder is "
     "assumed `>= 0` of the term the construction gave it.  It is `verified` "
     "two levels down already, before this change and with it (the "
