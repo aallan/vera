@@ -10635,7 +10635,7 @@ class ContractVerifier:
             return
 
         obligation = val >= 0
-        result = smt.check_valid(obligation, list(assumptions), own=val)
+        result = smt.check_valid(obligation, list(assumptions))
 
         if self._refuted_only_over_a_placeholder(
                 smt, val, val < 0, result, assumptions):
