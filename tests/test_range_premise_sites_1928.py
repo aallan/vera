@@ -25,11 +25,14 @@ that leaves the range at a boundary, where the run traps.
 
 from __future__ import annotations
 
+import gc
 from typing import Any
 
 import pytest
+import z3
 
 from tests import pipeline
+from vera.smt import AxiomKind, SmtContext
 from vera.verifier import ContractVerifier
 
 INT_MAX = 2**63 - 1
@@ -481,3 +484,26 @@ def test_repro_a_disclosed_stand_in_states_its_range() -> None:
     rows = _rows(verified, "ensures")
     assert rows == [(f"@Int.result <= {_MAX}", "verified")], rows
     assert "E534" not in _codes(verified), _codes(verified)
+
+
+# =====================================================================
+# `SmtContext.tag_axiom`: a tagged axiom's id is held while the context lives
+# =====================================================================
+
+
+def test_kills_1928_a_tagged_axioms_id_is_not_handed_to_a_later_term() -> None:
+    """The tag is keyed by the ast id, and Z3 recycles the id of a term
+    nothing holds.  The context holds the tagged term, so once every other
+    reference is gone a fresh term never takes its id and is never read as
+    a tagged axiom (without the holder, the fourth fresh term took it)."""
+    smt = SmtContext()
+    i = z3.Int("tagged_i")
+    axiom = z3.ForAll([i], z3.Implies(i > 0, i >= 1))
+    smt.tag_axiom(axiom, AxiomKind.ELEMENT, "tagged")
+    noted = axiom.get_id()
+    del axiom
+    gc.collect()
+    for n in range(200):
+        term = z3.Int(f"fresh_{n}") + n
+        assert term.get_id() != noted, (n, term)
+        assert smt.registered_axiom(term) is None, (n, term)
