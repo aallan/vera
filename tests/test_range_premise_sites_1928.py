@@ -755,3 +755,22 @@ def test_kills_1928_a_stand_in_element_range_keeps_an_undecided_slice_inside(
     assert "E540" not in _codes(verified), _codes(verified)
     assert _rows(verified, "ensures") == [("@Nat.result >= 0", "verified")], (
         _rows(verified, "ensures"))
+
+
+def test_kills_1928_the_never_check_keeps_the_range_premise() -> None:
+    """`let @Nat = @Int.1 + <stand-in> - <max>`: the refutation rests on the
+    stand-in, so the row asks whether the value can never be a `Nat`.  That
+    question is a range one too: `c`'s postcondition (`@Int.0 + 1 <= <max>`)
+    holds only where its argument is in range, and with that premise the
+    value can be one (at `@Int.0 = <max>`), so the row is Tier 3.  Asked
+    without the range premise, `c`'s fact is unguarded, the value is never a
+    `Nat`, and the row is a false E503 resting on a fact the callee's
+    parameter range alone proved."""
+    verified = _verify(_BELOW_MAX + _k(
+        "@Int -> @Int", "true",
+        f"  let @Int = c(@Int.0 + 1);\n"
+        f"  let @Nat = @Int.1{_STAND_IN} - {_MAX};\n  0", "<Random>"))
+    assert _rows(verified, "nat_bind") == [
+        (f"@Int.1 + Random.random_int(0, 10) * 0 - {_MAX}", "tier3")], (
+        _rows(verified, "nat_bind"))
+    assert "E503" not in _codes(verified), _codes(verified)
