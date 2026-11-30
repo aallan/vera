@@ -12117,7 +12117,7 @@ class ContractVerifier:
                 # Tier-3 E506 with `_undecided_reason("disclosed")`'s wording.
                 local_assumptions.extend(self._established_facts(
                     [src_fact], source=node, term=term, smt=smt))
-        result = smt.check_valid(goal, local_assumptions, own=term)
+        result = smt.check_valid(goal, local_assumptions)
         if self._refuted_only_over_a_placeholder(
                 smt, term, z3.Not(goal), result, local_assumptions):
             # The `@Nat` twin's gate (#1480 review): a sub-pattern bind over
