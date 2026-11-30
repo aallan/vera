@@ -63,6 +63,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 import pytest
+import z3
 
 from tests import pipeline
 from vera import smt as smt_mod
@@ -2636,3 +2637,200 @@ def test_kills_1933_a_generic_return_over_a_noted_call_reads_not_its_own_fact(
     verified = _verify(source)
     line = _line(source, "let @Option<Pos> = @Option<Int>.0;")
     assert _at_line(verified, line) == ["violated/E505"]
+
+
+# A `match` on a binder of a `let`-bound construction reads a value built
+# here (`_is_built_here`): its scrutinee is an accessor over that
+# construction, so the inner arm's field fact is the field's own narrowing
+# goal and is never assumed.  `k(0)` binds `-1` to the inner `@Nat`.
+CHAIN = textwrap.dedent("""\
+    private data Chain {
+      End,
+      Link(Nat, Chain)
+    }
+
+    """)
+CHAIN_POS = textwrap.dedent("""\
+    private data Chain {
+      End,
+      Link({ @Int | @Int.0 > 0 }, Chain)
+    }
+
+    """)
+
+
+def _chain_program(data: str, let: str, body: str) -> str:
+    return data + textwrap.dedent("""\
+        public fn k(@Int -> @Int)
+          requires(true)
+          ensures(true)
+          effects(pure)
+        {
+          LET
+          BODY
+        }
+        """).replace("LET", let).replace("BODY", body)
+
+
+TWO_LEVELS = "let @Chain = Link(5, Link(@Int.0 - 1, End));"
+
+
+def _chain_rows(source: str, let: str, kind: str = "nat_bind") -> list[str]:
+    return _at_line(_verify(source), _line(source, let), kind)
+
+
+def test_repro_a_nested_match_on_a_built_value_reads_not_its_own_fact(
+) -> None:
+    """Two levels: the inner arm's `@Nat` fact about the second field was
+    the narrowing `@Int.0 - 1`'s own goal.  Refuted (E503), not
+    `verified`."""
+    source = _chain_program(CHAIN, TWO_LEVELS, (
+        "match @Chain.0 { End -> 0, Link(@Nat, @Chain) -> match @Chain.0"
+        " { End -> 0, Link(@Nat, @Chain) -> @Nat.0 } }"))
+    assert _chain_rows(source, TWO_LEVELS) == ["violated/E503"]
+
+
+def test_repro_a_three_level_match_on_a_built_value() -> None:
+    """Three levels: the accessor is followed through each construction."""
+    let = "let @Chain = Link(5, Link(6, Link(@Int.0 - 1, End)));"
+    source = _chain_program(CHAIN, let, (
+        "match @Chain.0 { End -> 0, Link(@Nat, @Chain) -> match @Chain.0"
+        " { End -> 0, Link(@Nat, @Chain) -> match @Chain.0"
+        " { End -> 0, Link(@Nat, @Chain) -> @Nat.0 } } }"))
+    assert _chain_rows(source, let) == ["violated/E503"]
+
+
+def test_repro_a_nested_match_through_a_let_on_a_built_value() -> None:
+    """The inner scrutinee reached through a `let` of the outer binder is
+    the same accessor term."""
+    source = _chain_program(CHAIN, TWO_LEVELS, textwrap.indent(
+        textwrap.dedent("""\
+            match @Chain.0 {
+              End -> 0,
+              Link(@Nat, @Chain) -> {
+                let @Chain = @Chain.0;
+                match @Chain.0 { End -> 0, Link(@Nat, @Chain) -> @Nat.0 }
+              }
+            }"""), "  ").lstrip())
+    assert _chain_rows(source, TWO_LEVELS) == ["violated/E503"]
+
+
+def test_repro_a_nested_match_on_a_built_refined_field() -> None:
+    """The refined-field twin: the inner arm's `@Int.0 > 0` fact was the
+    second field's own refinement goal.  Refuted (E505); the literal
+    field stays `verified`."""
+    source = _chain_program(CHAIN_POS, TWO_LEVELS, (
+        "match @Chain.0 { End -> 0, Link(@Int, @Chain) -> match @Chain.0"
+        " { End -> 0, Link(@Int, @Chain) -> @Int.0 } }"))
+    assert _chain_rows(source, TWO_LEVELS, "refine_bind") == [
+        "verified", "violated/E505"]
+
+
+def test_repro_a_nested_match_on_a_built_value_reading_no_field() -> None:
+    """The inner arm binds the field and does not read it: the fact was
+    asserted all the same, so the narrowing still proved itself."""
+    source = _chain_program(CHAIN, TWO_LEVELS, (
+        "match @Chain.0 { End -> 0, Link(@Nat, @Chain) -> match @Chain.0"
+        " { End -> 0, Link(@Nat, @Chain) -> 1 } }"))
+    assert _chain_rows(source, TWO_LEVELS) == ["violated/E503"]
+
+
+CHAIN_OVER_A_PARAMETER = CHAIN + textwrap.dedent("""\
+    private fn id(@Nat -> @Int)
+      requires(true)
+      ensures(@Int.result == @Nat.0)
+      effects(pure)
+    {
+      @Nat.0
+    }
+
+    public fn k(@Chain -> @Int)
+      requires(true)
+      ensures(@Int.result >= 0)
+      effects(pure)
+    {
+      let @Chain = Link(5, @Chain.0);
+      match @Chain.0 { End -> 0, Link(@Nat, @Chain) -> match @Chain.0 { End -> 0, Link(@Nat, @Chain) -> id(@Nat.0) } }
+    }
+    """)
+
+
+def test_a_parameter_wrapped_here_and_read_back_keeps_its_facts() -> None:
+    """The cost the rule must not pay: `Link_1(Link(5, @Chain.0))` is the
+    parameter, which no narrowing here built, so the inner arm's `@Nat`
+    fact stands and the `ensures` that needs it stays `verified`.  The
+    term is simplified before the accessor is followed; followed raw, the
+    construction under it withheld the fact (E500)."""
+    verified = _verify(CHAIN_OVER_A_PARAMETER)
+    line = _line(CHAIN_OVER_A_PARAMETER, "ensures(@Int.result >= 0)")
+    assert _at_line(verified, line, "ensures") == ["verified"]
+
+
+BRANCH_BUILT = textwrap.dedent("""\
+    private data Chain {
+      End,
+      Link(Nat, Chain)
+    }
+
+    public fn k(@Chain, @Int -> @Int)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      let @Chain = if @Int.0 < 10 then { Link(5, Link(@Int.0 - 1, End)) } else { Link(6, Link(@Int.0 - 2, End)) };
+      match @Chain.0 { End -> 0, Link(@Nat, @Chain) -> match INNER { End -> 0, Link(@Nat, @Chain) -> @Nat.0 } }
+    }
+    """)
+BRANCH_LET = ("let @Chain = if @Int.0 < 10 then { Link(5, Link(@Int.0 - 1, End)) }"
+              " else { Link(6, Link(@Int.0 - 2, End)) };")
+
+
+def _branch_rows(inner: str) -> list[str]:
+    """The `let`'s `@Nat` rows, by column: the narrowing `@Int.0 - 1`,
+    under `@Int.0 < 10`, then `@Int.0 - 2`, under `@Int.0 >= 10`, which
+    holds."""
+    source = BRANCH_BUILT.replace("INNER", inner)
+    verified = _verify(source)
+    rows = sorted((o.column, _status(o)) for o in verified.obligations
+                  if o.kind == "nat_bind"
+                  and o.line == _line(source, BRANCH_LET))
+    return [s for _, s in rows]
+
+
+def test_repro_a_nested_match_on_an_accessor_of_a_branch() -> None:
+    """The construction is a branch's, so simplification leaves the inner
+    scrutinee an accessor of an `ite`: it is followed to the
+    construction, and the first narrowing is refuted (E503)."""
+    assert _branch_rows("@Chain.0") == ["violated/E503", "verified"]
+
+
+def test_repro_a_nested_match_on_a_branch_over_an_accessor() -> None:
+    """A branch between the inner binder and a parameter: an `ite` one of
+    whose arms is that accessor, followed on either arm."""
+    assert _branch_rows(
+        "(if @Int.0 < 10 then { @Chain.0 } else { @Chain.2 })") == [
+        "violated/E503", "verified"]
+
+
+def test_repro_a_nested_match_on_a_branch_whose_then_arm_is_the_accessor(
+) -> None:
+    """The twin with the accessor on the branch's `then` arm, as the solver
+    keeps it (its condition, `@Int.0 >= 10`, is in the form simplification
+    leaves): both arms are followed, not the `else` alone."""
+    source = BRANCH_BUILT.replace(
+        "Link(@Int.0 - 1, End)) } else { Link(6, Link(@Int.0 - 2, End))",
+        "Link(@Int.0 - 20, End)) } else { Link(6, Link(5, End))").replace(
+        "if @Int.0 < 10", "if @Int.0 >= 10").replace(
+        "INNER", "(if @Int.0 >= 10 then { @Chain.0 } else { @Chain.2 })")
+    let = _line(source, source.splitlines()[10])
+    verified = _verify(source)
+    assert sorted(_status(o) for o in verified.obligations
+                  if o.kind == "nat_bind" and o.line == let) == [
+        "violated/E503"]
+
+
+def test_kills_1933_a_term_with_no_declaration_is_not_built_here() -> None:
+    """A bound variable (a quantifier's) has no declaration to read: it is
+    not a construction performed here."""
+    assert verifier_mod._is_built_here(z3.Var(0, z3.IntSort())) is False
+

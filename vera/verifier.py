@@ -838,6 +838,51 @@ def _is_locally_constructed(term: object, sort: object) -> bool:
         return False
 
 
+def _is_built_here(term: object) -> bool:
+    """True when *term* is, or is read out of, a construction performed here
+    (#1897): :py:func:`_is_locally_constructed` widened through the
+    accessors a nested pattern or a nested ``match`` reads with.
+
+    A ``match`` on a binder of a ``let``-bound construction has a scrutinee
+    like ``Link_1(Link(5, Link(@Int.0 - 1, End)))``: an accessor applied to a
+    construction, which is neither a constructor application nor an ``ite``,
+    so :py:func:`_is_locally_constructed` answers no.  Yet the value it reads
+    is that construction's component, whose narrowing obligations are still
+    outstanding, and a field fact read off its declared type reduces by the
+    accessor axioms to those obligations' own goals (``Link_0(Link_1(...))
+    >= 0`` IS ``@Int.0 - 1 >= 0``).  Asserted with no owner, it proved the
+    field's own narrowing.
+
+    The term is simplified before the accessor is followed, so an accessor
+    of a construction is the component it names: a parameter wrapped here
+    and read back out (``Link_1(Link(5, @Chain.0))``) is the parameter,
+    whose facts stand, and a component that is itself a construction is
+    answered as one.  Only what simplification leaves an accessor of
+    something else is followed down to its argument, and an ``ite`` on
+    either arm, as :py:func:`_is_locally_constructed` takes it.
+
+    It answers yes wherever :py:func:`_is_locally_constructed` does, so it
+    only withholds more.
+    """
+    try:
+        if _is_locally_constructed(term, term.sort()):  # type: ignore[attr-defined]
+            return True
+        simple: Any = z3.simplify(term)
+        if _is_locally_constructed(simple, simple.sort()):
+            return True
+        decl = simple.decl()
+        if decl.kind() == z3.Z3_OP_DT_ACCESSOR:
+            # An accessor simplification could not resolve: of a variable,
+            # or of an `ite` whose arms differ.  It reads a value built here
+            # exactly when its argument is one.
+            return _is_built_here(simple.arg(0))
+        if decl.kind() == z3.Z3_OP_ITE:
+            return any(_is_built_here(simple.arg(i)) for i in (1, 2))
+    except (AttributeError, z3.Z3Exception):
+        return False
+    return False
+
+
 def _linked_alias_maps(
     program: ast.Program,
 ) -> tuple[dict[str, ast.TypeExpr], dict[str, tuple[str, ...]]]:
@@ -13165,14 +13210,14 @@ class ContractVerifier:
         sub-pattern — so it terminates without a backstop (CR PR-review).
 
         Carries the anti-circularity test in its term form: a scrutinee that is
-        constructed HERE — directly, or on either arm of a branch — yields no
-        facts (#1332).  The test answers on the scrutinee this call was given,
-        which in practice means the outer one: the recursion hands each nested
-        level an ACCESSOR applied to that term, and an accessor application is
-        neither a constructor application nor an ``ite``, so a nested level's
-        answer is always "not constructed here".  A nested field of a locally
-        constructed scrutinee is already covered, because the outer call
-        returned before recursing."""
+        constructed HERE — directly, on either arm of a branch, or as a
+        component read out of such a construction — yields no facts (#1332,
+        #1897).  The last leg is the one a nested level needs: this call's own
+        recursion hands a nested pattern an ACCESSOR applied to the outer term,
+        but a nested ``match`` on a binder of a ``let``-bound construction is
+        a separate call whose scrutinee is already such an accessor
+        (``Link_1(Link(5, Link(@Int.0 - 1, End)))``), and
+        :py:func:`_is_built_here` reads through it to the construction."""
         if scrut_term is None:
             return []
         field_types = self._instantiated_field_types(pattern.name, scrut_ty)
@@ -13185,7 +13230,7 @@ class ContractVerifier:
             return []
         if idx is None:
             return []
-        if _is_locally_constructed(scrut_term, sort):
+        if _is_built_here(scrut_term):
             # #1332: the scrutinee was BUILT here, so its components are the
             # concrete arguments of that construction — each still carrying its
             # own narrowing obligation.  A source fact read off the declared
