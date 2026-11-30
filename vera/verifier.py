@@ -1870,7 +1870,9 @@ class ContractVerifier:
             if component is not None:
                 held = [f for f in self._established_facts(
                     self._parameter_premise(
-                        smt, component, term, standing=False).range_parts(),
+                        smt, component, term,
+                        standing=False,  # pragma: no mutate — equivalent: *standing* only tags facts for the premise screen, and these are built with a fresh bound name, so no premise it reads shares an id with them; measured (digest SAME with the standing argument left out of the log)
+                    ).range_parts(),
                     source=None, term=term, smt=smt) if z3.is_expr(f)]
             facts.extend(f for f in premise.range_free()
                          if not self._premise_held(smt, f))
