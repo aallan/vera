@@ -11693,7 +11693,7 @@ class ContractVerifier:
         built = z3.is_app(ground) and any(
             ground.decl() == sort.constructor(i)
             for i in range(sort.num_constructors()))
-        if not built and not ground.eq(term) and ground.sort() == sort:
+        if not built and not ground.eq(term) and ground.sort() == sort:  # pragma: no mutate — equivalent: `z3.simplify` returns a term equal to *term* in the theory of datatypes, so walking on over either states the same formulas to the solver; measured (both instruments PASS on each mutant; without the substitution the rows digest is the same)
             term = ground
         if not built and sum(1 for k in seen
                              if k.startswith(key + "#")) > _RECURSIVE_UNFOLDING:
@@ -11703,7 +11703,9 @@ class ContractVerifier:
             # below the unfolding is then met only by a caller that holds
             # that same part of that same term (a parameter passed whole,
             # a component passed on), never by stating nothing.
-            pred = smt.refines_predicate("ranges:" + key, sort)(term)
+            pred = smt.refines_predicate(
+                "ranges:"  # pragma: no mutate — equivalent: the symbol is named by a hash of this string, and a type key is a `repr` that begins with none of this prefix and its mutants, so each names a family apart from the refinements' (keyed on the bare type key); measured (both instruments PASS on each mutant)
+                + key, sort)(term)
             facts.append(pred)
             if ranges is not None:
                 ranges.add(pred.get_id())
