@@ -2218,6 +2218,26 @@ def test_kills_1928_a_nat_field_four_levels_down_is_held_by_the_guard() -> None:
     _assert_the_narrowing_is_not_proved(_restating_program(4))
 
 
+def test_kills_1928_a_nested_arrays_element_quantifier_is_a_range_part() -> None:
+    """An `Array<Array<Nat>>`'s element quantifier holds the inner array's
+    element quantifier alone, whose facts are all range parts, so the whole
+    quantifier is one: the guard asks it of the `Nat` rows only, and the
+    caller's `ensures`, which needs the callee's, is proved although the
+    literal's element `@Int.0 - 1` is not shown to be a `Nat` (its own row
+    is refuted, and the run of `k(0)` traps on its check).  Taken for a
+    fact every query requires, it refutes that `ensures`."""
+    source = (_fn("private", "g(@Array<Array<Nat>> -> @Int)",
+                  "@Int.result == 0", "0") + "\n"
+              + _fn("public", "k(@Int -> @Int)", "@Int.result == 0",
+                    "g([[@Int.0 - 1]])"))
+    statuses = _statuses(source)
+    rows = [(kind, status) for kind, status, _ in statuses["k"]]
+    assert ("ensures", "verified") in rows, statuses
+    assert ("nat_bind", "violated") in rows, statuses
+    ran = pipeline.run(source, "k", [0], file=FILE)
+    assert isinstance(ran.trap, WasmTrapError), ran
+
+
 @pytest.mark.parametrize(
     "cell", [pytest.param(c, id=".".join(c)) for c in _REACH_CELLS])
 def test_a_call_guards_what_the_callee_assumed(
