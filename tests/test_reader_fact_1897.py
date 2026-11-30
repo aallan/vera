@@ -18,10 +18,9 @@ table lists one exactly where the value's own type does not state the
 refinement its position writes) is the producer of every fact a reader takes
 off that type, so the translation records the narrowed value
 (`ContractVerifier._note_narrowing`): at the row's value, at the component a
-binder row takes apart, at a join whose leaf narrows, and at a built-in's
-result over a narrowed value (a store, a read back out of it).  A stand-in a
-walk binds where it cannot read the value carries its base's facts alone
-(`SmtContext.bound_stand_in`), so there is no fact over it to withhold.  The one gate every reader
+binder row takes apart, at the stand-in a walk binds where it cannot read the
+value, at a join whose leaf narrows, and at a built-in's result over a
+narrowed value (a store, a read back out of it).  The one gate every reader
 asks, `_established_facts`, withholds a fact over a term that holds a
 narrowed value, as it withholds a disclosed producer's: offered only on a
 second attempt, so a goal that needs it is Tier 3 (E534, E532), and the
@@ -758,9 +757,9 @@ def test_repro_a_handle_value_whose_leaves_narrow_is_narrowed() -> None:
 
 def test_repro_a_clause_binder_the_walk_cannot_read_is_narrowed() -> None:
     """A `let` narrowing inside a handler clause binds a stand-in (the
-    clause's parameter does not translate), which carries its base's facts
-    alone: the `Option` payload's row is unchecked, so the `@Nat` narrowing
-    the reader's fact would prove is Tier 3, never `verified`."""
+    clause's parameter does not translate), and the stand-in is the
+    narrowed value: the `Option` payload's row is unchecked, so the `@Nat`
+    narrowing the reader's fact would prove is Tier 3, never `verified`."""
     source = POS_MK_OPTION + textwrap.dedent("""\
         public fn go(@Int -> @Int)
           requires(true)
