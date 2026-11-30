@@ -129,8 +129,10 @@ _I64_MIN = -(2**63)
 _I64_MAX = 2**63 - 1
 
 #: #1814: how many times the invariant walk re-enters a recursive type below
-#: its first occurrence.  Each unfolded level is a true fact of every value,
-#: so a bound is a weaker statement, never a wrong one.  A Z3 recursive
+#: its first occurrence in a value it can only name (a construction's own
+#: levels are not counted).  Each unfolded level is a true fact of every
+#: value, and below the bound the walk states the type's ranges as one opaque
+#: part, so a guard there requires what a premise there assumed.  A Z3 recursive
 #: function stating every level was measured instead: a satisfiable query
 #: over it (a refuted goal two elements down a list) took 93 s where this
 #: takes 0.14 s.
@@ -11681,10 +11683,32 @@ class ContractVerifier:
         # (unique on the path), so the keys with this one's prefix count
         # the levels of this type above it.
         key = self._type_key(base)
-        if sum(1 for k in seen
-               if k.startswith(key + "#")) > _RECURSIVE_UNFOLDING:
+        # A position whose term simplifies to a constructor application is
+        # a construction's own level: a construction is finite, so it is
+        # unfolded whole and its levels are not counted.  Counting starts
+        # at a value the walk can only name (a parameter, a stand-in), and
+        # an accessor over a construction is simplified to the value it
+        # names, so the premise and a call's guard cut at the same term.
+        ground = z3.simplify(term)
+        built = z3.is_app(ground) and any(
+            ground.decl() == sort.constructor(i)
+            for i in range(sort.num_constructors()))
+        if not built and not ground.eq(term) and ground.sort() == sort:
+            term = ground
+        if not built and sum(1 for k in seen
+                             if k.startswith(key + "#")) > _RECURSIVE_UNFOLDING:
+            # Below the cutoff the type still states its ranges of the
+            # value, so the walk states them as one opaque part of their
+            # own predicate family, recorded as a range: a call's guard
+            # below the unfolding is then met only by a caller that holds
+            # that same part of that same term (a parameter passed whole,
+            # a component passed on), never by stating nothing.
+            pred = smt.refines_predicate("ranges:" + key, sort)(term)
+            facts.append(pred)
+            if ranges is not None:
+                ranges.add(pred.get_id())
             return facts
-        deeper = seen | {f"{key}#{len(seen)}"}
+        deeper = seen if built else seen | {f"{key}#{len(seen)}"}
         count = sort.num_constructors()
         for i in range(count):
             ctor = sort.constructor(i)
