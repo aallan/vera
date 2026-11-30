@@ -429,6 +429,44 @@ def test_kills_1928_a_let_nat_refuted_for_every_placeholder_value_is_violated(
     assert "E503" in _codes(verified), _codes(verified)
 
 
+_WRAP = """\
+private fn wrap(@Int -> @Option<Int>)
+  requires(true)
+  ensures(@Option<Int>.result == Some(@Int.0))
+  effects(pure)
+{
+  Some(@Int.0)
+}
+
+type NonNeg = { @Int | @Int.0 >= 0 };
+
+"""
+
+
+def test_kills_1928_a_refined_placeholder_re_ask_omits_the_range_premise(
+        ) -> None:
+    """A nested refinement's re-ask is a refined binding's: asked without
+    the range premise.  The join holds a destructure's shadow, so its
+    `wrap(0 - @Int.3)` payload's refutation is re-asked over every shadow
+    value; `c` states `@Int.3 >= 1` of `<max> - @Int.3 + 1` unguarded by
+    its range, so the payload `0 - @Int.3` is negative and the row is
+    `violated` (E505).  Asked under the range premise it is not proved,
+    and the row would be the placeholder's E506."""
+    verified = _verify(_BELOW_MAX + _MKT + _WRAP + _k(
+        "@Int -> @Int", "true",
+        f"  let @Int = c({_MAX} - @Int.0 + 1);\n"
+        "  let Tuple<@Int, @Int> = mkt(@Int.1);\n"
+        "  let @Option<NonNeg> = if @Int.3 > 1000 then {\n"
+        "    Some(@Int.0 - @Int.0 - @Int.3)\n"
+        "  } else {\n"
+        "    wrap(0 - @Int.3)\n"
+        "  };\n"
+        "  0"))
+    rows = _rows(verified, "refine_bind")
+    assert ("wrap(0 - @Int.3) [Some.0]", "violated") in rows, rows
+    assert "E506" not in _codes(verified), _codes(verified)
+
+
 # =====================================================================
 # `_no_new_trap`: a fix's `requires` traps on no new input
 # =====================================================================
