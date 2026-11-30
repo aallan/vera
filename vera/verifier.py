@@ -11664,15 +11664,15 @@ class ContractVerifier:
             return facts
         if not isinstance(sort, z3.DatatypeSortRef):
             return facts
+        # A recursive position is unfolded a bounded number of times: each
+        # level the walk enters adds its type's key suffixed by its depth
+        # (unique on the path), so the keys with this one's prefix count
+        # the levels of this type above it.
         key = self._type_key(base)
-        if key in seen:
-            # A recursive position: unfolded a bounded number of times.
-            entered = sum(1 for k in seen
-                          if k == key or k.startswith(key + "#"))
-            if entered > _RECURSIVE_UNFOLDING:
-                return facts
-            key = f"{key}#{len(seen)}"
-        deeper = seen | {key}
+        if sum(1 for k in seen
+               if k.startswith(key + "#")) > _RECURSIVE_UNFOLDING:
+            return facts
+        deeper = seen | {f"{key}#{len(seen)}"}
         count = sort.num_constructors()
         for i in range(count):
             ctor = sort.constructor(i)

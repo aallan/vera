@@ -2155,6 +2155,69 @@ def test_a_nat_field_narrowed_into_a_call_is_not_proved_by_the_callee(
     assert isinstance(ran.trap, WasmTrapError), (ran, rows)
 
 
+def _assert_the_narrowing_is_not_proved(source: str) -> None:
+    """`k`'s `nat_bind` row for `@Int.0 - 1` is not `verified`, and `k(0)`
+    traps on the check it keeps."""
+    verified = pipeline.verify(source, file=FILE)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    rows = [(o.kind, o.expr_text, o.status) for o in verified.obligations
+            if o.fn_name == "k"]
+    narrowed = [s for kd, e, s in rows
+                if kd == "nat_bind" and e == "@Int.0 - 1"]
+    assert narrowed and all(s != "verified" for s in narrowed), rows
+    ran = pipeline.run(source, "k", [0], file=FILE)
+    assert isinstance(ran.trap, WasmTrapError), (ran, rows)
+
+
+def test_kills_1928_a_nat_field_three_levels_down_is_held_by_the_guard() -> None:
+    """The deepest level the walk unfolds (`_RECURSIVE_UNFOLDING` levels
+    below the head): the guard holds the field there, so the callee's
+    restating `ensures` does not prove the caller's narrowing.  One level
+    fewer (the bound met at `>=`, or each level counted twice) makes the
+    row `verified` and the run traps."""
+    _assert_the_narrowing_is_not_proved(_restating_program(3))
+
+
+_BOX = "private data Box {\n  Box(Chain)\n}\n\n"
+
+
+def _boxed_restating_program(depth: int) -> str:
+    """:py:func:`_restating_program` with the chain inside a `Box`, so the
+    walk enters another type before the recursive one."""
+    read = "@Nat.0 >= 0"
+    field = "Link(@Int.0 - 1, End)"
+    for _ in range(depth - 1):
+        read = (f"match @Chain.0 {{ End -> true, Link(@Nat, @Chain) -> "
+                f"{read} }}")
+        field = f"Link(5, {field})"
+    ens = (f"match @Box.0 {{ Box(@Chain) -> match @Chain.0 {{ End -> true, "
+           f"Link(@Nat, @Chain) -> {read} }} }}")
+    return (_CHAIN + _BOX + _fn("private", "g(@Box -> @Int)", ens, "0")
+            + "\n" + _fn("public", "k(@Int -> @Int)", "true",
+                         f"g(Box({field}))"))
+
+
+def test_kills_1928_a_recursion_is_counted_by_its_own_type() -> None:
+    """A chain inside a `Box`: the unfolding counts the chain's own levels,
+    not the `Box` above them, so the field three levels into the chain is
+    held.  A key every type shares counts the `Box` as a level of the
+    chain, and the row is `verified` while the run traps."""
+    _assert_the_narrowing_is_not_proved(_boxed_restating_program(3))
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "unsound at this head (W177, not yet filed): the walk unfolds a "
+    "recursive type `_RECURSIVE_UNFOLDING` levels below the head, so the "
+    "guard does not hold the field four levels down, the callee's "
+    "restating `ensures` proves the caller's narrowing `verified`, and "
+    "`k(0)` traps"))
+def test_kills_1928_a_nat_field_four_levels_down_is_held_by_the_guard() -> None:
+    """The level below the deepest unfolded: a deeper unfolding (a larger
+    bound, or a count of the other types' keys) passes, which this strict
+    xfail reports."""
+    _assert_the_narrowing_is_not_proved(_restating_program(4))
+
+
 @pytest.mark.parametrize(
     "cell", [pytest.param(c, id=".".join(c)) for c in _REACH_CELLS])
 def test_a_call_guards_what_the_callee_assumed(
