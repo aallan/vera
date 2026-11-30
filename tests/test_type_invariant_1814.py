@@ -3196,3 +3196,44 @@ public fn f(@Array<Nat> -> @Int)
     codes = [d.error_code for d in verified.errors]
     assert "E538" in codes, (codes, [(o.kind, o.status)
                                      for o in verified.obligations])
+
+
+# A `nat_bind` row with no check under a stand-in (#1928): `string_slice`
+# clamps its `@Nat` argument, so an `@Int` handed to it narrows at a row no
+# check guards.  The `apply_fn` stand-in holding that argument is disclosed:
+# its `Pos` refinement is offered on the second attempt only (E534), while
+# the same call over a `@Nat` argument narrows nowhere and proves.
+_NAT_BIND_UNCHECKED_1928 = """\
+type Pos = { @Int | @Int.0 > 0 };
+
+type MkP = fn(Int -> Pos) effects(pure);
+
+public fn ks(@MkP, @Int -> @Int)
+  requires(@Int.0 >= 0)
+  ensures(@Int.result > 0)
+  effects(pure)
+{
+  apply_fn(@MkP.0, string_length(string_slice("abcdef", @Int.0, 3)))
+}
+
+public fn kc(@MkP, @Nat -> @Int)
+  requires(true)
+  ensures(@Int.result > 0)
+  effects(pure)
+{
+  apply_fn(@MkP.0, string_length(string_slice("abcdef", @Nat.0, 3)))
+}
+"""
+
+
+def test_kills_1928_an_unchecked_nat_bind_discloses_its_stand_in() -> None:
+    """`ks`'s `ensures` rests on the stand-in's refinement, and a row that
+    produces the stand-in's value is a `nat_bind` with no check: E534's,
+    not proved.  `kc`, with no narrowing, proves."""
+    statuses = _statuses(_NAT_BIND_UNCHECKED_1928)
+    ensures = {fn: [(s, c) for k, s, c in statuses[fn] if k == "ensures"]
+               for fn in ("ks", "kc")}
+    assert ensures == {"ks": [("tier3", "E534")],
+                       "kc": [("verified", "")]}, statuses
+    assert [(s, c) for k, s, c in statuses["ks"] if k == "nat_bind"] == [
+        ("verified", "")], statuses
