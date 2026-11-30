@@ -545,3 +545,184 @@ def test_kills_1928_a_tagged_axioms_id_is_not_handed_to_a_later_term() -> None:
         term = z3.Int(f"fresh_{n}") + n
         assert term.get_id() != noted, (n, term)
         assert smt.registered_axiom(term) is None, (n, term)
+
+
+# =====================================================================
+# `_declared_type_facts`: a nested stand-in, and a disclosed parameter
+# =====================================================================
+
+
+def test_kills_1928_a_payload_stand_in_leaves_its_parameter_unrefutable() -> None:
+    """`U`'s predicate has no term (`int_to_float`), so the payload's fact
+    holds a stand-in and the parameter is registered as one no refutation
+    may rest on, though its head holds none.  Every `U` is positive, so
+    `@Int.result > 0` is true: the solver's `0` is a value the type forbids,
+    and the row is undecided (E522), never violated."""
+    verified = _verify(
+        "type U = { @Int | int_to_float(@Int.0) > 0.0 };\n\n"
+        "public data UBox {\n  UBox(U)\n}\n\n"
+        "public fn k(@UBox -> @Int)\n  requires(true)\n"
+        "  ensures(@Int.result > 0)\n  effects(pure)\n{\n"
+        "  match @UBox.0 {\n    UBox(@U) -> @U.0\n  }\n}\n")
+    assert _rows(verified, "ensures") == [("@Int.result > 0", "tier3")], (
+        _rows(verified, "ensures"))
+    assert "E500" not in _codes(verified), _codes(verified)
+
+
+def _disclose_parameters(monkeypatch: pytest.MonkeyPatch, prefix: str) -> None:
+    """Each parameter whose slot name starts with *prefix* is declared as a
+    disclosed value: the condition `_declared_type_facts` asks the gate
+    about, which a parameter meets where it acquires a disclosed site
+    through cross-module widening, and which no single-module program
+    meets."""
+    declare = ContractVerifier._declare_value
+
+    def disclosed(self: Any, smt: Any, name: str, *args: Any,
+                  **kwargs: Any) -> Any:
+        var = declare(self, smt, name, *args, **kwargs)
+        if name.startswith(prefix) and z3.is_expr(var):
+            smt._disclosed_terms.append(var)
+        return var
+
+    monkeypatch.setattr(ContractVerifier, "_declare_value", disclosed)
+
+
+def _first_element(ty: str, ensures: str, body: str) -> str:
+    return (("type Pos = { @Int | @Int.0 > 0 };\n\n" if "Pos" in ty else "")
+            + f"public fn k(@Array<{ty}> -> @Int)\n"
+            f"  requires(array_length(@Array<{ty}>.0) > 0)\n"
+            f"  ensures({ensures})\n  effects(pure)\n{{\n  {body}\n}}\n")
+
+
+def test_kills_1928_a_disclosed_parameter_withholds_its_nested_refinements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The element refinement of a disclosed `@Array<Pos>` is withheld, so
+    `@Int.result > 0` is not proved at Tier 1 (E534 on the second
+    attempt)."""
+    _disclose_parameters(monkeypatch, "@Array<")
+    verified = _verify(_first_element(
+        "Pos", "@Int.result > 0", "@Array<Pos>.0[0]"))
+    assert _rows(verified, "ensures") == [("@Int.result > 0", "tier3")], (
+        _rows(verified, "ensures"))
+
+
+def test_kills_1928_a_disclosed_parameter_withholds_its_type_invariant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What `@Array<Nat>` states of its elements (`>= 0`) is withheld for a
+    disclosed parameter, so `@Int.result >= 0` is not proved at Tier 1."""
+    _disclose_parameters(monkeypatch, "@Array<")
+    verified = _verify(_first_element(
+        "Nat", "@Int.result >= 0", "nat_to_int(@Array<Nat>.0[0])"))
+    assert _rows(verified, "ensures") == [("@Int.result >= 0", "tier3")], (
+        _rows(verified, "ensures"))
+
+
+# =====================================================================
+# `_call_binding_facts` and `_component_type`: a component's held ranges
+# =====================================================================
+
+
+_BOX_CALL = (
+    "public data Box {\n  Box(Nat)\n}\n\n"
+    "private fn g(@Nat -> @Int)\n  requires(true)\n  ensures(true)\n"
+    "  effects(pure)\n{\n  nat_to_int(@Nat.0)\n}\n\n"
+    "public fn k(@Box -> @Int)\n  requires(true)\n  ensures(true)\n"
+    "  effects(pure)\n{\n  match @Box.0 {\n    Box(@Nat) -> g(@Nat.0)\n  }\n}\n")
+
+
+def _guard_ranges(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """Record, unchanged, the range parts each call's guard keeps."""
+    seen: list[list[str]] = []
+    binding = ContractVerifier._call_binding_facts
+
+    def recorded(self: Any, *args: Any, **kwargs: Any) -> Any:
+        facts, ranges = binding(self, *args, **kwargs)
+        seen.append([str(f) for f in ranges])
+        return facts, ranges
+
+    monkeypatch.setattr(ContractVerifier, "_call_binding_facts", recorded)
+    return seen
+
+
+def test_kills_1928_a_disclosed_component_keeps_its_range_in_the_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`g(@Nat.0)` passes a component of `@Box.0`; with the parameter
+    disclosed, what its premise states of the component is not
+    established, so the component's `<= max` is not held and stays in
+    the call's guard."""
+    _disclose_parameters(monkeypatch, "@Box")
+    seen = _guard_ranges(monkeypatch)
+    _verify(_BOX_CALL)
+    assert seen, seen
+    assert all(r == [f"Box$Box_0(@Box.0) <= {_MAX}"] for r in seen), seen
+
+
+def _unreadable(monkeypatch: pytest.MonkeyPatch, ctor: str) -> None:
+    """`_payload_field_types` answers None for *ctor*: what it documents
+    for a constructor whose field types do not resolve at the
+    instantiation in hand, which no program measured meets."""
+    fields = ContractVerifier._payload_field_types
+
+    def unread(self: Any, name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == ctor:
+            return None
+        return fields(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(ContractVerifier, "_payload_field_types", unread)
+
+
+def test_kills_1928_an_unread_component_type_holds_no_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `Box`'s field types unread, `@Nat.0` has no component type: no
+    range is held for it, and the call's guard keeps its `<= max`."""
+    _unreadable(monkeypatch, "Box$Box")
+    seen = _guard_ranges(monkeypatch)
+    _verify(_BOX_CALL)
+    assert seen, seen
+    assert all(r == [f"Box$Box_0(@Box.0) <= {_MAX}"] for r in seen), seen
+
+
+def test_kills_1928_an_unread_constructor_is_skipped_and_the_rest_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `A`'s field types unread, `_invariant_at` states nothing of
+    `A`'s field and still states `B`'s, the constructor after it."""
+    _unreadable(monkeypatch, "Two$A")
+    stated: list[list[str]] = []
+    declared = ContractVerifier._declared_type_facts
+
+    def recorded(self: Any, smt: Any, ty: Any, var: Any) -> Any:
+        facts = declared(self, smt, ty, var)
+        if str(var) == "@Two.0":
+            stated.append([str(f) for f in facts])
+        return facts
+
+    monkeypatch.setattr(ContractVerifier, "_declared_type_facts", recorded)
+    _verify("public data Two {\n  None2,\n  A(Nat),\n  B(Nat)\n}\n\n"
+            "public fn k(@Two -> @Int)\n  requires(true)\n  ensures(true)\n"
+            "  effects(pure)\n{\n  0\n}\n")
+    assert stated, stated
+    for facts in stated:
+        assert not any("Two$A_0" in f for f in facts), facts
+        assert sum("Two$B_0(@Two.0)" in f for f in facts) == 2, facts
+
+
+# =====================================================================
+# `_element_instances`: a node that is no application is skipped
+# =====================================================================
+
+
+def test_kills_1928_the_element_instance_walk_skips_a_quantifier() -> None:
+    """The kept premises are documented quantifier-free; one that is not
+    is skipped whole, so an index term under its binder yields no
+    instance and the ground `index(a, 3)` yields one."""
+    index = z3.Function("index", z3.IntSort(), z3.IntSort(), z3.IntSort())
+    a, i, j = z3.Ints("a i j")
+    axiom = z3.ForAll([i], index(a, i) >= 0)
+    ground = [index(a, z3.IntVal(3)) > 1, z3.ForAll([j], index(a, j + 1) > 0)]
+    instances = ContractVerifier._element_instances([(axiom, "index")], ground)
+    assert [str(t) for t in instances] == ["index(a, 3) >= 0"], instances
