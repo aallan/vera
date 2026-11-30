@@ -10697,7 +10697,8 @@ class ContractVerifier:
         gives the diagnostic location.
         """
         obligation = term >= 0  # type: ignore[operator]
-        result = smt.check_valid(obligation, list(assumptions))
+        result = smt.check_valid(
+            obligation, list(assumptions), own=term)
         if self._refuted_only_over_a_placeholder(
                 smt, term, term < 0,  # type: ignore[operator]
                 result, assumptions):
