@@ -726,3 +726,32 @@ def test_kills_1928_the_element_instance_walk_skips_a_quantifier() -> None:
     ground = [index(a, z3.IntVal(3)) > 1, z3.ForAll([j], index(a, j + 1) > 0)]
     instances = ContractVerifier._element_instances([(axiom, "index")], ground)
     assert [str(t) for t in instances] == ["index(a, 3) >= 0"], instances
+
+
+# =====================================================================
+# `_type_invariant`: a stand-in's element range is tagged for the screen
+# =====================================================================
+
+
+def test_kills_1928_a_stand_in_element_range_keeps_an_undecided_slice_inside(
+) -> None:
+    """The closure's `Array<Nat>` result is a stand-in, which carries its
+    type's element range through `_type_invariant_hook` as a fact of its
+    own.  The recursive measure's rank axioms leave the premise screen's
+    stage 1 undecided; tagged `ELEMENT`, the range is instantiated by
+    stage 2 and the slice stays inside the fragment (Tier 1).  Untagged it
+    is a foreign quantifier, and every row is withheld (E540)."""
+    verified = _verify(
+        "private data List<T> {\n  Nil,\n  Cons(T, List<T>)\n}\n\n"
+        "public fn k(@List<Int>, @Int -> @Nat)\n  requires(@Int.0 > 0)\n"
+        "  ensures(@Nat.result >= 0)\n  decreases(@List<Int>.0)\n"
+        "  effects(pure)\n{\n"
+        "  let @Array<Nat> = apply_fn(fn(@Unit -> @Array<Nat>) effects(pure)"
+        " { [1, 2, 3] }, ());\n"
+        "  match @List<Int>.0 {\n    Nil -> 0,\n"
+        "    Cons(@Int, @List<Int>) -> if nat_to_int(@Array<Nat>.0[0]) < 0"
+        " then {\n      5\n    } else {\n      1 + k(@List<Int>.0, @Int.1)\n"
+        "    }\n  }\n}\n")
+    assert "E540" not in _codes(verified), _codes(verified)
+    assert _rows(verified, "ensures") == [("@Nat.result >= 0", "verified")], (
+        _rows(verified, "ensures"))
