@@ -836,12 +836,12 @@ class SmtContext:
         # binding holds what its arguments' types state of a value by
         # representation or by construction (ranges, a `Nat`'s `>= 0` inside
         # the type; never a refinement) under this constant (`_call_binding`), and
-        # every query fixes it (`_premises`): true for a query asking what a
-        # type states of a value (`check_valid`'s *in_range*: an
-        # `int_overflow`, `nat_sub` or `nat_bind` row's), false for every
-        # other.  One translation of the call, one import, two guards.
+        # every query fixes it (`_premises`, from the *in_range* each query
+        # passes): true for a query asking what a type states of a value
+        # (`check_valid`'s *in_range*: an `int_overflow`, `nat_sub` or
+        # `nat_bind` row's), false for every other.  One translation of the
+        # call, one import, two guards.
         self._range_premise = z3.Bool("$call_range_premise")
-        self._asking_range = False
         # #1363: declared-type facts whose OWN obligation resolved
         # not-proved-not-guarded.  Held apart from the solver rather than
         # asserted into it, so a goal is first asked WITHOUT them: anything
@@ -4935,15 +4935,12 @@ class SmtContext:
         (``_range_premise``): a callee's postcondition proved from its
         parameter's range is not evidence of the argument's.
         """
-        saved, self._asking_range = self._asking_range, in_range
-        try:
-            result = self._check_refutation(goal, assumptions, tainted=False)
-            if result.status == "verified" or not self._tainted_facts:
-                return result
-            with_tainted = self._check_refutation(
-                goal, assumptions, tainted=True)
-        finally:
-            self._asking_range = saved
+        result = self._check_refutation(
+            goal, assumptions, in_range=in_range, tainted=False)
+        if result.status == "verified" or not self._tainted_facts:
+            return result
+        with_tainted = self._check_refutation(
+            goal, assumptions, in_range=in_range, tainted=True)
         if with_tainted.status == "verified":
             return SmtResult(status="disclosed")
         return result
@@ -5086,6 +5083,7 @@ class SmtContext:
         tainted: bool,
     ) -> SmtResult:
         """One refutation attempt, with or without the tainted facts (#1363).
+        in_range: bool,
 
         A `sat` is a counterexample unless the refutation rests on a
         stand-in (#1696, R4): the goal, an assumption or a path condition
@@ -5120,7 +5118,8 @@ class SmtContext:
             # second.  The `float_to_int_domain` precedent: a symbolic
             # floating-point argument is Tier 3 without asking.
             return SmtResult(status="opaque")
-        with self._premises(goal, assumptions, tainted):
+        with self._premises(
+                goal, assumptions, tainted, in_range=in_range):
             self.solver.add(z3.Not(goal))
             result = self.solver.check()
             # Extract the model BEFORE popping: a Z3 model is only valid
@@ -5150,9 +5149,10 @@ class SmtContext:
             return SmtResult(status="unknown")
         if not (self._rests_on_a_stand_in(goal)
                 or self._chosen_for_a_stand_in(
-                    goal, assumptions, tainted, model)):
+                    goal, assumptions, tainted, model, in_range=in_range)):
             return SmtResult(status="violated", counterexample=ce)
-        with self._premises(goal, assumptions, tainted):
+        with self._premises(
+                goal, assumptions, tainted, in_range=in_range):
             self.solver.add(goal)
             never = self.solver.check() == z3.unsat
         if never:
@@ -5165,11 +5165,13 @@ class SmtContext:
     ) -> Iterator[None]:
         """A solver scope holding one refutation's premises: *assumptions*,
         the path conditions, the tainted facts when *tainted*, and the
+        *, in_range: bool,
         recorded facts of every placeholder the query reads, and the call
-        bindings' range premise fixed by the query's kind (#1928)."""
+        bindings' range premise fixed by the query's kind, *in_range*
+        (`check_valid`'s, #1928)."""
         self.solver.push()
         try:
-            self.solver.add(self._range_premise if self._asking_range
+            self.solver.add(self._range_premise if in_range
                             else z3.Not(self._range_premise))
             for a in assumptions:
                 self.solver.add(a)
@@ -5206,7 +5208,7 @@ class SmtContext:
 
     def _chosen_for_a_stand_in(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
-        tainted: bool, model: z3.ModelRef,
+        tainted: bool, model: z3.ModelRef, *, in_range: bool,
     ) -> bool:
         """Whether the refutation *model* witnesses rests on a value the
         solver CHOSE for a term no refutation may rest on (#1696, R4): a
@@ -5245,7 +5247,8 @@ class SmtContext:
                 self.solver.pop()
         if not free:
             return False
-        with self._premises(goal, assumptions, tainted):
+        with self._premises(
+                goal, assumptions, tainted, in_range=in_range):
             for const, value in free:
                 self.solver.push()
                 try:
