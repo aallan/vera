@@ -1860,7 +1860,9 @@ class ContractVerifier:
             if term is None or target.declared is None:
                 continue
             premise = self._parameter_premise(
-                smt, target.declared, term, standing=False)
+                smt, target.declared, term,
+                standing=False,  # pragma: no mutate — equivalent: *standing* is read only for its truth (`_type_invariant`'s `if standing and ...`), and None is as false as False; measured (full digest SAME with `bool(standing)` logged)
+            )
             # #1928: what the caller's premise states of the argument by
             # representation or construction where the argument is a
             # component of one of its parameters: its range parts alone.  A

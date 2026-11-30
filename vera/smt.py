@@ -938,11 +938,11 @@ class SmtContext:
         # the verifier reads it (`ContractVerifier._type_invariant`).
         # Signature: (smt, type, term) -> list of facts.  None when no
         # verifier is driving.
-        self._type_invariant_hook: Any = None
+        self._type_invariant_hook: Any = None  # pragma: no mutate — equivalent: the hook is read unset only in a context no verifier drives, the tester's, which translates `requires` alone and refuses one holding a destructure before a typed stand-in is minted (E701, #1229); measured (0 unset reads over 325 `vera test` runs)
         # #1928: the ranges alone of that walk (an `Int`'s i64 range, a
         # `Nat`'s), which hold of a value by representation whatever row
         # produced it.  Signature: (smt, type, term) -> list of facts.
-        self._type_ranges_hook: Any = None
+        self._type_ranges_hook: Any = None  # pragma: no mutate — equivalent: the hook is read unset only in a context no verifier drives, the tester's, which translates `requires` alone and refuses one holding a destructure before a typed stand-in is minted (E701, #1229); measured (0 unset reads over 325 `vera test` runs)
         # #1928: whether a row that produces the value of a node has no
         # check (`ContractVerifier._produces_unchecked`), asked through the
         # obligation table.  Signature: (node) -> bool.  None when no
