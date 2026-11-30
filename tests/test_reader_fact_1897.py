@@ -2383,6 +2383,37 @@ def test_repro_call_env_matches_the_whole_argument_vector(
     `narrowed_nodes`, which is keyed by node).  Each call's returned
     environment must hold, at every argument, the term its key names, and
     the unchecked call's lineage must name its narrowed id."""
+    _assert_call_env_matches(monkeypatch, CALL_ENV_TWO_SITES, kept=(0, 1))
+
+
+# The same two sites with a `Unit` parameter between the two kept arguments:
+# the result's key holds two ids for three arguments, so only `_call_env`'s
+# dropping of the zero-size position (as `_translate_call_args` drops it)
+# lines the key up with the arguments (#1933 review).
+CALL_ENV_UNIT_BETWEEN = CALL_ENV_TWO_SITES.replace(
+    "private fn f(@Int, @Option<Pos> -> @Pos)",
+    "private fn f(@Int, @Unit, @Option<Pos> -> @Pos)").replace(
+    "requires(f(1, @Option<Pos>.0) > 0)",
+    "requires(f(1, (), @Option<Pos>.0) > 0)")
+
+
+def test_repro_call_env_drops_a_zero_size_argument_between_kept_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With `f(1, (), @Option<Pos>.0)`, both call sites' environments hold
+    the key's two ids at the first and third arguments, in order, and the
+    unchecked call's result keeps its narrowed lineage (#1933 review)."""
+    assert CALL_ENV_UNIT_BETWEEN.count("(), @Option<Pos>.0") == 1
+    _assert_call_env_matches(monkeypatch, CALL_ENV_UNIT_BETWEEN, kept=(0, 2))
+
+
+def _assert_call_env_matches(
+    monkeypatch: pytest.MonkeyPatch, source: str, kept: tuple[int, ...],
+) -> None:
+    """Spy each `_call_f` environment `_call_env` returns in *source*: it
+    must hold, at each argument position in *kept*, in order, the id the
+    result's key names; and the second site's (unchecked) result must keep
+    its narrowed lineage."""
     cv = verifier_mod.ContractVerifier
     orig_env = vars(cv)["_call_env"].__func__
     orig_lineage = cv._call_lineage
@@ -2400,7 +2431,8 @@ def test_repro_call_env_matches_the_whole_argument_vector(
             f"_call_f_{expr.span.line}_{expr.span.column}"].items()
             if s == name)
         got: list[int | None] = []
-        for arg in expr.args:
+        assert len(expr.args) == max(kept) + 1, expr.args
+        for arg in (expr.args[i] for i in kept):
             met = (None if env is None else frame.met.get(
                 (verifier_mod.obligation_table.ObligationTable._key(arg),
                  id(env))))
@@ -2417,7 +2449,7 @@ def test_repro_call_env_matches_the_whole_argument_vector(
 
     monkeypatch.setattr(cv, "_call_env", staticmethod(env_spy))
     monkeypatch.setattr(cv, "_call_lineage", lineage_spy)
-    _verify(CALL_ENV_TWO_SITES)
+    _verify(source)
     assert len({key for key, _ in seen}) >= 2, seen
     assert all(list(key) == got for key, got in seen), seen
     # The second call site's result is the second name minted at the node.
