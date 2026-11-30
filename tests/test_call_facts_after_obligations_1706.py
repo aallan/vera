@@ -764,7 +764,7 @@ def test_kills_a_result_without_its_nested_facts() -> None:
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "#1931: what is established is decided while the facts are assumed, "
+    "#1938: what is established is decided while the facts are assumed, "
     "before a row's status is known, so an argument's narrowing that is "
     "proved but has no check counts as unestablished and the callee's "
     "postcondition is withheld"))
