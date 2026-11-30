@@ -2547,3 +2547,92 @@ def test_kills_1933_a_generic_return_reads_no_narrowed_fact() -> None:
     verified = _verify(GENERIC_RETURN_OVER_A_NARROWING)
     assert sorted(_status(o) for o in verified.obligations
                   if o.kind == "refine_bind") == ["tier3/E506"]
+
+
+# =====================================================================
+# `check_valid`'s *own* at a binding's and a generic return's query
+# =====================================================================
+
+# `f`'s postcondition about its result is withheld where its argument holds
+# an unestablished narrowing (the `Option` payload's row, unchecked), and
+# conditioned on that argument's fact, which the earlier reader publishes
+# (withheld too).  Offered both, a query proves `f(...) > 0`: that is the
+# premise *own* drops, and the goal's only proof.
+OWN_CALLEE = POS + textwrap.dedent("""\
+    private fn mk(@Int -> @Option<Int>)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      Some(@Int.0)
+    }
+
+    private fn f(@Option<Pos> -> @Int)
+      requires(true)
+      ensures(@Int.result > 0)
+      effects(pure)
+    {
+      match @Option<Pos>.0 { Some(@Pos) -> @Pos.0, None -> 1 }
+    }
+
+    """)
+OWN_READER = ("let @Int = match @Option<Pos>.0 "
+              "{ Some(@Int) -> @Int.0, None -> 1 };")
+
+
+def _own_program(bind: str, tail: str) -> str:
+    return OWN_CALLEE + textwrap.dedent(f"""\
+        public fn go(@Int -> @Int)
+          requires(@Int.0 > 0)
+          ensures(true)
+          effects(pure)
+        {{
+          let @Option<Pos> = mk(@Int.0);
+          {OWN_READER}
+          {bind}
+          {tail}
+        }}
+        """)
+
+
+def test_kills_1933_a_nat_let_over_a_noted_call_reads_not_its_own_fact(
+) -> None:
+    """`let @Nat = f(...)`: the query drops the withheld postcondition of
+    the value it binds, so the bind is refuted (E503), never `disclosed`
+    (Tier 3) from it, and never `verified`."""
+    source = _own_program("let @Nat = f(@Option<Pos>.0);",
+                          "nat_to_int(@Nat.0)")
+    verified = _verify(source)
+    line = _line(source, "let @Nat = f(@Option<Pos>.0);")
+    assert _at_line(verified, line, "nat_bind") == ["violated/E503"]
+
+
+def test_kills_1933_a_refined_let_over_a_noted_call_reads_not_its_own_fact(
+) -> None:
+    """`let @Pos = f(...)`: as the `@Nat` bind, at a refinement: E505."""
+    source = _own_program("let @Pos = f(@Option<Pos>.0);", "@Pos.0")
+    verified = _verify(source)
+    line = _line(source, "let @Pos = f(@Option<Pos>.0);")
+    assert _at_line(verified, line) == ["violated/E505"]
+
+
+GENERIC_RETURN_OVER_A_NOTED_CALL = OWN_CALLEE + textwrap.dedent(f"""\
+    public forall<T> fn h(@T, @Option<Int> -> @Pos)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {{
+      let @Option<Pos> = @Option<Int>.0;
+      {OWN_READER}
+      f(@Option<Pos>.0)
+    }}
+    """)
+
+
+def test_kills_1933_a_generic_return_over_a_noted_call_reads_not_its_own_fact(
+) -> None:
+    """The generic fast path's return query, as the binds': E505."""
+    source = GENERIC_RETURN_OVER_A_NOTED_CALL
+    verified = _verify(source)
+    line = _line(source, "let @Option<Pos> = @Option<Int>.0;")
+    assert _at_line(verified, line) == ["violated/E505"]
