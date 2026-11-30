@@ -12746,7 +12746,9 @@ class ContractVerifier:
         below = [checked for s, checked in at or ()
                  if s[:len(steps)] == steps]
         if below:
-            smt.note_narrowed(cast("z3.ExprRef", stand_in), all(below))
+            smt.note_narrowed(
+                cast("z3.ExprRef", stand_in),  # pragma: no mutate — equivalent: `typing.cast` returns its value unchanged, its type argument is read by mypy alone (the value's own mutants crash every note: measured)
+                all(below))
 
     def _holds_narrowed(
         self, part: ast.Expr, env: SlotEnv, smt: SmtContext, frame: _FnFrame,
