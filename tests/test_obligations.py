@@ -1098,22 +1098,119 @@ class TestObligationKinds:
         unsatisfiable predicate asserted at base level makes the solver UNSAT and
         discharges every obligation vacuously.  Pin the wiring instead.
         """
-        import pathlib as _pathlib
+        import ast as _ast
+        import inspect as _inspect
+        import textwrap as _textwrap
 
-        import vera.smt
+        from vera.smt import SmtContext
 
-        src = _pathlib.Path(vera.smt.__file__).read_text(encoding="utf-8")
+        # Read off `_assume_callee_facts` alone, and its `take` alone, so a
+        # match elsewhere in `vera/smt.py` (the nested-return hook states the
+        # same guarded call) cannot stand in for `take`'s.
+        tree = _ast.parse(_textwrap.dedent(
+            _inspect.getsource(SmtContext._assume_callee_facts)))
+        takes = [n for n in _ast.walk(tree)
+                 if isinstance(n, _ast.FunctionDef) and n.name == "take"]
+        assert len(takes) == 1, "`_assume_callee_facts` defines one `take`"
+        take = takes[0]
+        src = _ast.unparse(tree)
         # Asserted through `assume`, the one writer of the solver's base
         # context, which states a guarded binder over its projection (#1480).
-        assert "self.assume(self._guard_fact(z3_post))" in src, (
-            "the callee postcondition must be guarded by the path conditions"
+        # Both go through `take`, which assumes the guarded fact or, where
+        # the result is noted unestablished, withholds the guarded fact
+        # (#1897): neither branch states it bare.
+        assert "take(z3_post)" in src and "take(fact)" in src, (
+            "the callee postcondition and the refined-return predicate must "
+            "go through `take`"
         )
-        assert "self.assume(self._guard_fact(fact))" in src, (
-            "the refined-return predicate must be guarded by the path conditions"
-        )
+        # Every fact `take` publishes, to the base context or the withheld
+        # pool, is `_guard_fact` of its parameter, and it publishes both ways.
+        published = sorted(
+            (call.func.attr, _ast.unparse(call.args[0]))
+            for call in _ast.walk(take)
+            if isinstance(call, _ast.Call)
+            and isinstance(call.func, _ast.Attribute)
+            and call.func.attr in ("assume", "withhold_narrowed", "add"))
+        assert published == [
+            ("assume", "self._guard_fact(fact)"),
+            ("withhold_narrowed", "[self._guard_fact(fact)]"),
+        ], published
         for bare in ("self.solver.add(z3_post)", "self.solver.add(fact)",
                      "self.assume(z3_post)", "self.assume(fact)"):
             assert bare not in src, f"bare, unguarded assumption: {bare}"
+
+    def test_callee_facts_under_a_dead_branch_reach_no_obligation(self) -> None:
+        """The producer itself, by behaviour: a callee fact that is false, met
+        under a branch that never runs, must not reach the caller's base
+        solver by either route (the `ensures` and the refined return), and
+        whatever the producer publishes outside `take` counts too.
+
+        `never_r`'s refined return and `never_e`'s `ensures` both state
+        `false`; each is called only where `@Int.0 > 5 && @Int.0 < 5`.
+        Guarded, the fact is `Implies(cond, false)`, which says nothing the
+        caller's false `ensures(@Int.result >= 5)` can use, so it is
+        violated.  Assumed bare (an aliased `self.assume(raw)` beside `take`
+        is enough), the base solver is UNSAT and the `ensures` is no longer
+        `violated`.  The control calls a satisfiable refined return under a
+        branch that does run, and the caller proves from it, so the fact is
+        taken where it holds.
+        """
+        def caller_post(callee: str) -> str:
+            result = self._verify_source(
+                callee
+                + "\npublic fn main(@Int -> @Int)\n"
+                "  requires(true)\n"
+                "  ensures(@Int.result >= 5)\n"
+                "  effects(pure)\n"
+                "{\n"
+                "  if @Int.0 > 5 && @Int.0 < 5 then "
+                "{ let @Int = never(@Int.0); () } else { () };\n"
+                "  @Int.0\n"
+                "}\n")
+            rows = [o.status for o in result.obligations
+                    if o.fn_name == "main" and o.kind == "ensures"]
+            assert len(rows) == 1, rows
+            return rows[0]
+
+        never_r = (
+            "private fn never(@Int -> @{ @Int | false })\n"
+            "  requires(@Int.0 > 5 && @Int.0 < 5)\n"
+            "  ensures(true)\n"
+            "  effects(pure)\n"
+            "{\n"
+            "  @Int.0\n"
+            "}\n")
+        never_e = (
+            "private fn never(@Int -> @Int)\n"
+            "  requires(@Int.0 > 5 && @Int.0 < 5)\n"
+            "  ensures(false)\n"
+            "  effects(pure)\n"
+            "{\n"
+            "  @Int.0\n"
+            "}\n")
+        assert caller_post(never_r) == "violated", (
+            "the refined return's `false` escaped its dead branch")
+        assert caller_post(never_e) == "violated", (
+            "the callee's `ensures(false)` escaped its dead branch")
+
+        control = self._verify_source(
+            "private fn pos(@Int -> @{ @Int | @Int.0 > 5 })\n"
+            "  requires(@Int.0 > 5)\n"
+            "  ensures(true)\n"
+            "  effects(pure)\n"
+            "{\n"
+            "  @Int.0\n"
+            "}\n"
+            "\n"
+            "public fn main(@Int -> @Int)\n"
+            "  requires(true)\n"
+            "  ensures(@Int.result >= 5)\n"
+            "  effects(pure)\n"
+            "{\n"
+            "  if @Int.0 > 5 then { pos(@Int.0) } else { 5 }\n"
+            "}\n")
+        assert [o.status for o in control.obligations
+                if o.fn_name == "main" and o.kind == "ensures"] == ["verified"]
 
     def test_let_nat_subtraction_records_once(self) -> None:
         """A violating call as a @Nat-subtraction operand in a let RHS
