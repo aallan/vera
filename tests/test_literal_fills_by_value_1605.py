@@ -358,6 +358,45 @@ def test_repro_a_division_by_zero_leaves_int_alone() -> None:
     assert _instances(pipeline.check(source)) == ["idg:Int"]
 
 
+# A generic constructor's field whose type argument a sibling fixed at `Nat`
+# takes a call at `Int` as a narrowing checked where the field is built: the
+# field holds a `Nat`, and a binder taking it apart narrows nothing, so no
+# check stands there that no obligation accounts for (W004; W203 find 2).
+_TWO = ("private data Two<A> { MkTwo(A, A) }\n\n"
+        "private data Three<A> { MkThree(A, A, A) }\n\n")
+
+_FIELD_FIXED_BY_A_SIBLING = (
+    ("match MkTwo(@Nat.0, idg(0 - 1)) {\n"
+     "    MkTwo(@Nat, @Nat) -> nat_to_int(@Nat.0)\n  }",
+     ("trap", _TRAP_NAT)),
+    ("match MkTwo(idg(0 - 1), @Nat.0) {\n"
+     "    MkTwo(@Nat, @Nat) -> nat_to_int(@Nat.1)\n  }",
+     ("trap", _TRAP_NAT)),
+    ("match MkThree(@Nat.0, idg(0 - 1), 5) {\n"
+     "    MkThree(@Nat, @Nat, @Nat) -> nat_to_int(@Nat.1)\n  }",
+     ("trap", _TRAP_NAT)),
+    ("match MkTwo(@Nat.0, second(0 - 3, 5)) {\n"
+     "    MkTwo(@Nat, @Nat) -> nat_to_int(@Nat.0)\n  }", 5),
+    ("let MkTwo<@Nat, @Nat> = MkTwo(@Nat.0, idg(0 - 1));\n"
+     "  nat_to_int(@Nat.0)", ("trap", _TRAP_NAT)),
+    ("match Some(MkTwo(@Nat.0, idg(0 - 1))) {\n"
+     "    Some(MkTwo(@Nat, @Nat)) -> nat_to_int(@Nat.0),\n    None -> 0\n  }",
+     ("trap", _TRAP_NAT)),
+)
+
+
+def test_repro_a_field_a_sibling_fixed_is_checked_where_it_is_built() -> None:
+    for body, ran in _FIELD_FIXED_BY_A_SIBLING:
+        source = _TWO + _main(body)
+        verified = pipeline.verify(source, reconcile=True)
+        assert [d.error_code for d in verified.warnings
+                if d.error_code == "W004"] == [], body
+        call = "second(0 - 3, 5)" if "second" in body else "idg(0 - 1)"
+        assert [o.expr_text for o in verified.result.obligations
+                if o.kind == "nat_bind"] == [call], body
+        assert _outcome(source, 5, 0) == ("run", ran), body
+
+
 # ---------------------------------------------------------------------
 # The matrix
 # ---------------------------------------------------------------------
