@@ -88,7 +88,11 @@ refined parameter is the position.
 Two generator checks stand beside them, so a cell written wrongly fails
 rather than vanishes: the program type-checks (unless `FRONT` names it), and
 the run at the satisfying argument returns the satisfying component, while
-the run at the violating argument either traps or returns the violating one.
+the run at the violating argument either returns the violating one or traps
+with the trap the target narrowing raises (`_target_traps`) beside a row of
+the component that checks or refuses it: another trap is no evidence for
+the cell.  An expected failure fails by its tracked outcome alone
+(`TrackedOutcome`): any other failure at such a cell is a failure.
 """
 
 from __future__ import annotations
@@ -385,33 +389,96 @@ def _alias_fault(cell: Cell, variant: str = "open") -> str | None:
     the issue that names it: the cell is a strict expected failure, so one
     that comes to pass fails until its rule changes.  None for every plain
     cell."""
-    if cell.head != "alias":
-        return None
-    if (cell.position == "mbind" and cell.source in ("inplace", "join")) or (
-            cell.position == "subpattern" and cell.source == "inplace"):
+    if _reconciles_apart(cell):
         return ("#1946: a `match` over a construction at a refined alias "
                 "head: the reconciliation reports a check no record claims "
                 "(W004) or a claim no check answers (E541)")
-    if cell.component == "nat":
-        stored = cell.position in ("array", "map_insert", "map_key",
-                                   "set_add")
-        if variant == "open" and (
-                cell.position in ("mbind", "subpattern")
-                or (cell.position == "destructure"
-                    and cell.source != "inplace")
-                or (stored and (cell.source in ("call", "param", "letbound")
-                                or cell.shape != "tuple")
-                    and not (cell.position == "array"
-                             and cell.source in ("call", "param",
-                                                 "letbound")))):
-            return ("#1945: a `Nat` component below a refined alias head has "
-                    "no row at a binder or a store: the run delivers the "
-                    "violating component and nothing is recorded")
-    if variant != "open" and cell.position in ("map_key", "set_add") and (
-            cell.component != "notred" or cell.source == "letbound"):
+    if _nat_unrecorded(cell, variant):
+        return ("#1945: a `Nat` component below a refined alias head has "
+                "no row at a binder or a store: the run delivers the "
+                "violating component and nothing is recorded")
+    if _head_true_discloses(cell, variant):
         return ("#1943: the alias head's own `true` at a `Map` key or a "
                 "`Set` element is disclosed (E506)")
     return None
+
+
+def _reconciles_apart(cell: Cell) -> bool:
+    """`_alias_fault`'s #1946 rule: a `match` over a construction at an
+    alias head, whose reconciliation reports `W004` or `E541`."""
+    return cell.head == "alias" and (
+        (cell.position == "mbind" and cell.source in ("inplace", "join"))
+        or (cell.position == "subpattern" and cell.source == "inplace"))
+
+
+def _nat_unrecorded(cell: Cell, variant: str = "open") -> bool:
+    """`_alias_fault`'s #1945 rule: a `Nat` component below an alias head
+    with no row at a binder or a store, delivered at the violating
+    argument."""
+    if cell.head != "alias" or cell.component != "nat" or variant != "open":
+        return False
+    stored = cell.position in ("array", "map_insert", "map_key", "set_add")
+    return (cell.position in ("mbind", "subpattern")
+            or (cell.position == "destructure" and cell.source != "inplace")
+            or (stored and (cell.source in ("call", "param", "letbound")
+                            or cell.shape != "tuple")
+                and not (cell.position == "array"
+                         and cell.source in ("call", "param", "letbound"))))
+
+
+def _head_true_discloses(cell: Cell, variant: str) -> bool:
+    """`_alias_fault`'s #1943 rule: the alias head's own `true` at a `Map`
+    key or a `Set` element, disclosed (`E506`) at P4."""
+    return (cell.head == "alias" and variant != "open"
+            and cell.position in ("map_key", "set_add")
+            and (cell.component != "notred" or cell.source == "letbound"))
+
+
+class TrackedOutcome(AssertionError):
+    """The outcome an expected-failure cell's reason names, and no other.
+
+    Every expected-failure mark in this file is `raises=TrackedOutcome`,
+    and only the assertion of the tracked outcome raises it: a front-end
+    refusal, a generator check, a setup error or any other property failing
+    at such a cell is a failure, not an expected one (W207, T2)."""
+
+
+def _expect_failure(reason: str) -> Any:
+    return pytest.mark.xfail(strict=True, raises=TrackedOutcome,
+                             reason=reason)
+
+
+def _tracked(failed: bool, why: str) -> None:
+    """Raise `TrackedOutcome` when the tracked outcome *failed*."""
+    if failed:
+        raise TrackedOutcome(why)
+
+
+def _violating_tracked(cell: Cell) -> str | None:
+    """The property an expected failure of `test_at_the_violating_argument`
+    fails by: `P3` for #1946 (the reconciliation reports `E541` or
+    `W004`), `P1` for #1945 (the violating component delivered with no row
+    at all), in `_alias_fault`'s order; None for every other cell."""
+    if _reconciles_apart(cell):
+        return "P3"
+    if _nat_unrecorded(cell):
+        return "P1"
+    return None
+
+
+def _p4_tracked(cell: Cell, variant: str) -> frozenset[str]:
+    """The diagnostics an expected failure of
+    `test_a_provable_component_is_proved` reports: `E506` where the
+    hand-down or the alias head's `true` is disclosed, `E541` and `W004`
+    where #1946's reconciliation fault stands.  A cell under both may
+    report either's.  Empty for every cell that is no expected failure."""
+    codes: set[str] = set()
+    if (variant == "literal" and cell.id in HAND_DOWN_DISCLOSES) or (
+            _head_true_discloses(cell, variant)):
+        codes.add("E506")
+    if _reconciles_apart(cell):
+        codes |= {"E541", "W004"}
+    return frozenset(codes)
 
 
 # =====================================================================
@@ -481,12 +548,43 @@ def _checked_front_end(cell: Cell, source: str) -> bool:
 
 def _alias_xfail(cell: Cell, variant: str = "open") -> list[Any]:
     reason = _alias_fault(cell, variant)
-    return ([pytest.mark.xfail(strict=True, reason=reason)]
-            if reason is not None else [])
+    return [_expect_failure(reason)] if reason is not None else []
 
 
-@pytest.mark.parametrize("cell", [
-    pytest.param(c, id=c.id, marks=_alias_xfail(c)) for c in CELLS])
+#: The trap a target narrowing raises: a `Nat` component's guard, and a
+#: refinement's check at the construction written at the position (the
+#: hand-down's) or at `take`'s refined parameter (the call control's).
+NAT_GUARD = ("nat_guard", "Negative value bound into a @Nat slot")
+CONSTRUCTOR = {"tuple": "Tuple", "option": "Some", "data": "W",
+               "nested": "Some"}
+
+
+def _target_traps(cell: Cell) -> frozenset[tuple[str, str]]:
+    """The (kind, first message line) of each trap the target narrowing at
+    *cell*'s position raises at the violating argument."""
+    comp = COMPONENTS[cell.component]
+    refined = (HELD if cell.head == "alias"
+               else SHAPES[cell.shape].form.format(C=comp.name))
+    traps = set()
+    if cell.position == "call":
+        traps.add(("contract_violation",
+                   f"Refinement violation in take(@{refined} -> @Int)"))
+    if cell.component == "nat":
+        traps.add(NAT_GUARD)
+    elif cell.source in ("inplace", "join"):
+        traps.add(("contract_violation",
+                   f"Refinement violation in {CONSTRUCTOR[cell.shape]}(…) "
+                   "construction"))
+    return frozenset(traps)
+
+
+def _violating_param(cell: Cell) -> Any:
+    reason = _alias_fault(cell)
+    assert (reason is None) == (_violating_tracked(cell) is None), cell.id
+    return pytest.param(cell, id=cell.id, marks=_alias_xfail(cell))
+
+
+@pytest.mark.parametrize("cell", [_violating_param(c) for c in CELLS])
 def test_at_the_violating_argument(cell: Cell) -> None:
     """P1, P2 and P3 at an argument that violates `C` at the component."""
     source, position = _program(cell)
@@ -501,7 +599,18 @@ def test_at_the_violating_argument(cell: Cell) -> None:
     delivered = ran.trap is None
     statuses = {o.status for o in rows}
     why = _describe(verified, rows)
+    tracked = _violating_tracked(cell)
+    if not delivered:
+        # A stopped run counts for the cell only as the target's: the trap
+        # is the one the target narrowing raises, and the component has a
+        # row that checks or refuses it.  Any other trap stops the run
+        # before the position is tested at all.
+        assert ran.trap is not None
+        trap = (ran.trap.kind, str(ran.trap).splitlines()[0])
+        assert trap in _target_traps(cell), (trap, why)
+        assert statuses & {"tier3", "timeout", "violated"}, (trap, why)
     # P1: a delivery stands beside a refusal or a disclosure at the component.
+    _tracked(tracked == "P1" and delivered and not rows, why)
     assert not delivered or statuses & {"violated", "tier3_unguarded"}, why
     # P2: no row at the delivered component is proved beside a delivery.  A
     # join's other arm holds a literal `C` admits; its own row is proved,
@@ -511,6 +620,7 @@ def test_at_the_violating_argument(cell: Cell) -> None:
     assert not delivered or not proved, why
     # P3: every claim has its check and every check its claim.
     codes = {d.error_code for d in verified.diagnostics}
+    _tracked(tracked == "P3" and bool(codes & {"E541", "W004"}), why)
     assert not codes & {"E541", "W004"}, why
 
 
@@ -527,13 +637,16 @@ def test_at_the_satisfying_argument(cell: Cell) -> None:
     assert ran.value == comp.seen_satisfying
 
 
-@pytest.mark.parametrize(("cell", "variant"), [
-    pytest.param(
-        c, v, id=f"{c.id}-{v}",
-        marks=[pytest.mark.xfail(strict=True, reason=_hand_down_reason(c))]
-        if v == "literal" and c.id in HAND_DOWN_DISCLOSES
-        else _alias_xfail(c, v))
-    for c, v in P4_CELLS])
+def _p4_param(cell: Cell, variant: str) -> Any:
+    marks = ([_expect_failure(_hand_down_reason(cell))]
+             if variant == "literal" and cell.id in HAND_DOWN_DISCLOSES
+             else _alias_xfail(cell, variant))
+    assert bool(marks) == bool(_p4_tracked(cell, variant)), (cell.id, variant)
+    return pytest.param(cell, variant, id=f"{cell.id}-{variant}", marks=marks)
+
+
+@pytest.mark.parametrize(("cell", "variant"),
+                         [_p4_param(c, v) for c, v in P4_CELLS])
 def test_a_provable_component_is_proved(cell: Cell, variant: str) -> None:
     """P4: a component the solver can prove satisfies `C` is proved at
     every row, and the program verifies with no error and no warning."""
@@ -544,6 +657,9 @@ def test_a_provable_component_is_proved(cell: Cell, variant: str) -> None:
     rows = _rows(verified, _line(source, position),
                  _head_texts(cell, variant))
     why = _describe(verified, rows)
+    reported = {d.error_code for d in (*verified.errors, *verified.warnings)}
+    tracked = _p4_tracked(cell, variant)
+    _tracked(bool(tracked) and bool(reported) and reported <= tracked, why)
     assert not verified.errors, why
     assert not verified.warnings, why
     statuses = {o.status for o in rows}
