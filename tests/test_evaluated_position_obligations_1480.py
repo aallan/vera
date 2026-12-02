@@ -3488,6 +3488,47 @@ def test_a_nested_refinement_over_a_placeholder_is_disclosed() -> None:
     assert _run(src, "main", [-3]).trap_kind is None
 
 
+#: The sweep of rows below a head (#1542 rule 3) records what
+#: `_decide_below_head` decided.  A binder's component narrowed below its
+#: head, over a value the verifier cannot state (a `match` over a map
+#: read), has no countermodel but the stand-in's: disclosed, not refused.
+#: The binder that then reads the component checks its head, so the
+#: violating run stops there.
+_BELOW_A_HEAD_OVER_A_STAND_IN = """\
+type Small = { @Int | @Int.0 < 10 };
+
+public fn go(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match map_get(map_insert(map_new(), 1, Tuple(@Int.0, 0)), 1) {
+    Some(@Tuple<Int, Int>) -> {
+      let Tuple<@Tuple<Small, Int>, @Int> = Tuple(@Tuple<Int, Int>.0, 0);
+      let Tuple<@Small, @Int> = @Tuple<Small, Int>.0;
+      @Small.0
+    },
+    None -> 0
+  }
+}
+"""
+
+
+def test_a_narrowing_below_a_head_over_a_stand_in_is_disclosed() -> None:
+    src = _BELOW_A_HEAD_OVER_A_STAND_IN
+    v = _verify(src)
+    line = _at(src, "let Tuple<@Tuple<Small, Int>, @Int>")[0]
+    assert sorted(
+        f"{o.status}/{o.error_code}" for o in v.obligations
+        if o.kind == "refine_bind" and o.line == line
+    ) == ["tier3_unguarded/E506"], (
+        [(o.kind, o.status, o.error_code, o.line, o.column)
+         for o in v.obligations])
+    assert v.ok, v.errors
+    assert _run(src, "go", [3]).value == 3
+    assert "Refinement violation" in _run(src, "go", [50]).trap_message
+
+
 # ---------------------------------------------------------------------
 # The refinement predicate, at every guard position
 # ---------------------------------------------------------------------
@@ -3720,7 +3761,8 @@ def _records_violated(node: object) -> bool:
 #: for every such value).  "gate": `_refuted_only_over_a_placeholder` or the
 #: opaque-shadow re-ask; "two-check": refused only when the violation itself
 #: is valid, i.e. for every value; "no placeholder": a position #1480 records
-#: nothing at, or a literal value.
+#: nothing at, or a literal value; "decided: F": the site records the status
+#: `F` returned, and `F` is behind the gate (the scan follows the hop).
 _VIOLATED_SITES = {
     "_verify_fn_contracts": "no placeholder: the function's own `ensures` "
                             "and refined return, recorded before #1480",
@@ -3741,13 +3783,23 @@ _VIOLATED_SITES = {
     "_reject_or_excuse_concrete_violation": "no placeholder: a literal",
     "_check_generic_refined_return": "no placeholder: a generic's return",
     "_check_refined_binding_obligation_term": "gate",
+    # #1542 rule 3: the sweep of rows below a head records the outcome the
+    # walk decided where it met the value.
+    "_sweep_below_head": "decided: _decide_below_head",
 }
+
+
+def _is_method_call(name: str) -> object:
+    return lambda n: (isinstance(n.func, _pyast.Attribute)
+                      and n.func.attr == name)
 
 
 def test_every_refusal_is_classified_against_a_placeholder() -> None:
     sites = _enclosing_functions("vera/verifier.py", _records_violated)
     assert set(sites) == set(_VIOLATED_SITES), set(sites) ^ set(
         _VIOLATED_SITES)
+    gated = _enclosing_functions(
+        "vera/verifier.py", _is_method_call("_refuted_only_over_a_placeholder"))
     for name, how in _VIOLATED_SITES.items():
         source = sites[name]
         if how == "gate":
@@ -3755,6 +3807,18 @@ def test_every_refusal_is_classified_against_a_placeholder() -> None:
                     or "_contains_opaque_shadow(" in source), name
         elif how == "two-check":
             assert source.count("check_valid(") >= 2, name
+        elif how.startswith("decided: "):
+            # The status is the decider's: the decider is behind the gate,
+            # its outcomes reach the site through one list, and the one
+            # place that fills the list calls the decider.
+            decider = how.removeprefix("decided: ")
+            assert decider in gated, name
+            assert "frame.below_head" in source, name
+            fills = _enclosing_functions(
+                "vera/verifier.py", lambda n: _pyast.unparse(n.func).endswith(
+                    ".below_head.append"))
+            assert len(fills) == 1, set(fills)
+            assert all(f"self.{decider}(" in s for s in fills.values()), name
     # The call-site refusals are built in the SMT layer, each behind the
     # placeholder test.
     calls = _enclosing_functions(

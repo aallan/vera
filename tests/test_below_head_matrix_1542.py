@@ -42,8 +42,8 @@ THE MATRIX.  A generated program per cell (`_program`), crossing:
   run that delivered it).  An alias cell has its plain cell's expected
   outcome, with the head's own records left out of the component's
   (`_head_texts`); the cells that fail for another mechanism are strict
-  expected failures by rule (`_alias_fault`, and `_hand_down_discloses`'s
-  alias branch);
+  expected failures by rule, each citing the issue that names its
+  mechanism (`_alias_fault`, and `_hand_down_discloses`'s alias branch);
 * the argument: one that violates `C` at the component, and one that
   satisfies it.
 
@@ -95,7 +95,7 @@ from __future__ import annotations
 
 import functools
 import itertools
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
@@ -342,36 +342,56 @@ def _hand_down_discloses(cell: Cell) -> bool:
         return True
     if cell.position in ("array", "map_insert"):
         # Under an alias head the hand-down discloses a tuple's component
-        # there too, one constructor deeper (measured, not yet filed).
+        # there too, one constructor deeper: the construction's refined head
+        # row stops the descent (#1945).
         return cell.head == "alias" or cell.shape != "tuple"
     if cell.head == "alias":
         # And an `Option` payload or a `Wrap` field one constructor deep at
         # a `let`, a call argument and a binder (a tuple's component is
-        # proved there).
+        # proved there): below the alias the constructor's argument takes no
+        # refined target (#1945).
         return cell.shape != "tuple"
     return cell.shape == "nested"
 
 
-#: The P4 cells #1943 leaves disclosed, as strict expected failures: a cell
-#: that comes to pass fails until it leaves this set.
+#: The P4 cells the hand-down leaves disclosed, as strict expected failures:
+#: a cell that comes to pass fails until it leaves this set.
 HAND_DOWN_DISCLOSES = frozenset(
     cell.id for cell, variant in P4_CELLS
     if variant == "literal" and _hand_down_discloses(cell))
 
 
+def _hand_down_reason(cell: Cell) -> str:
+    """The issue a cell of `HAND_DOWN_DISCLOSES` waits on.  A cell whose
+    plain twin is disclosed too is #1943's.  A cell disclosed for its alias
+    head alone is #1945's: the refined head stops the component's requirement
+    reaching the literal.  Such a cell at a `match` binder also meets
+    `_alias_fault`'s first rule, and its reason names both."""
+    if _hand_down_discloses(replace(cell, head="plain")):
+        return ("#1943: a literal two constructors deep or stored in a "
+                "collection is left undecided, and disclosed where no "
+                "check exists")
+    reason = ("#1945: below a refined alias head a component's requirement "
+              "is not handed down to the literal, which is disclosed (E506) "
+              "where it is provable")
+    also = _alias_fault(cell, "literal")
+    return f"{reason}; and {also}" if also else reason
+
+
 def _alias_fault(cell: Cell, variant: str = "open") -> str | None:
     """Why an alias cell fails for a mechanism other than the one this
     axis was added for (a head query's record claiming a component's row,
-    #1542 review round 1), each measured over the whole axis and not yet
-    filed: the cell is a strict expected failure, so one that comes to pass
-    fails until its rule changes.  None for every plain cell."""
+    #1542 review round 1), each measured over the whole axis and cited by
+    the issue that names it: the cell is a strict expected failure, so one
+    that comes to pass fails until its rule changes.  None for every plain
+    cell."""
     if cell.head != "alias":
         return None
     if (cell.position == "mbind" and cell.source in ("inplace", "join")) or (
             cell.position == "subpattern" and cell.source == "inplace"):
-        return ("a `match` over a construction at a refined alias head: "
-                "the reconciliation reports a check no record claims (W004) "
-                "or a claim no check answers (E541)")
+        return ("#1946: a `match` over a construction at a refined alias "
+                "head: the reconciliation reports a check no record claims "
+                "(W004) or a claim no check answers (E541)")
     if cell.component == "nat":
         stored = cell.position in ("array", "map_insert", "map_key",
                                    "set_add")
@@ -384,13 +404,13 @@ def _alias_fault(cell: Cell, variant: str = "open") -> str | None:
                     and not (cell.position == "array"
                              and cell.source in ("call", "param",
                                                  "letbound")))):
-            return ("a `Nat` component below a refined alias head has no "
-                    "row at a binder or a store: the run delivers the "
+            return ("#1945: a `Nat` component below a refined alias head has "
+                    "no row at a binder or a store: the run delivers the "
                     "violating component and nothing is recorded")
     if variant != "open" and cell.position in ("map_key", "set_add") and (
             cell.component != "notred" or cell.source == "letbound"):
-        return ("the alias head's own `true` at a `Map` key or a `Set` "
-                "element is disclosed (E506)")
+        return ("#1943: the alias head's own `true` at a `Map` key or a "
+                "`Set` element is disclosed (E506)")
     return None
 
 
@@ -510,11 +530,7 @@ def test_at_the_satisfying_argument(cell: Cell) -> None:
 @pytest.mark.parametrize(("cell", "variant"), [
     pytest.param(
         c, v, id=f"{c.id}-{v}",
-        marks=[pytest.mark.xfail(
-            strict=True,
-            reason="#1943: a literal two constructors deep or stored in a "
-                   "collection is left undecided, and disclosed where no "
-                   "check exists")]
+        marks=[pytest.mark.xfail(strict=True, reason=_hand_down_reason(c))]
         if v == "literal" and c.id in HAND_DOWN_DISCLOSES
         else _alias_xfail(c, v))
     for c, v in P4_CELLS])

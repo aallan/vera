@@ -393,10 +393,21 @@ DISCLOSED_BUILT: dict[tuple[str, str], str] = {
     **{(b, p): "a composite element refinement is not checked by the "
                "element loop"
        for b in ("arr_nested", "arr_tuple") for p in POSITIONS},
-    # A tuple component below a stored value (#1861 review).
+    # A tuple component below a stored value (#1861 review).  Two levels
+    # below a returned tuple the table listed the row and nothing recorded
+    # it, one level below it was disclosed; the sweep of rows below a head
+    # (#1542) records both, beside the return's own check of the component.
     **{("tuple_nested", p): "a construction store checks a component's "
                             "head, not a tuple component below it"
-       for p in POSITIONS if p != "ret_tuple"},
+       for p in POSITIONS},
+    # A store call a destructuring `let` takes apart.  The pattern hands its
+    # value no type, so nothing lists the stored value there (a plain `let`
+    # and a return hand theirs down, and the store is checked), and the
+    # binder's row below its head has no check (#1542).  An array literal in
+    # the same place is taken apart, and its element's store is checked.
+    **{(b, "tuple_comp"): "a binder checks its component's head, not a "
+                          "refinement below it"
+       for b in ("set_elem", "map_elem", "map_key", *STORE_TEXT)},
 }
 
 
