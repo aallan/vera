@@ -24,7 +24,8 @@ from vera.checker.registration import (
 )
 from vera.types import (
     INT,
-    LITERAL_HOLE,
+    INT_MAX,
+    INT_MIN,
     NAT,
     PRIMITIVES,
     REMOVED_ALIASES,
@@ -50,6 +51,8 @@ from vera.types import (
     fresh_typevar_origin,
     is_unknown_like,
     is_literal_hole,
+    literal_hole,
+    meet_literal_holes,
     merge_inferred_types,
     written_effect,
     pretty_type,
@@ -198,6 +201,44 @@ def is_literal_only(expr: ast.Expr) -> bool:
     if isinstance(expr, ast.BinaryExpr) and expr.op in _LITERAL_ARITH:
         return is_literal_only(expr.left) and is_literal_only(expr.right)
     return False
+
+
+def literal_value(expr: ast.Expr) -> int | None:
+    """The value of *expr*, a literal-only expression (:func:`is_literal_only`),
+    as the run time computes it (spec §4.2, #1605): exact integer
+    arithmetic, `/` truncating toward zero and `%` taking the dividend's
+    sign (`i64.div_s`, `i64.rem_s`).  `None` where the run time computes no
+    value: a division by zero, or a negation or an operation whose result is
+    outside `Int`'s range, which traps.  A literal's own range is E149's
+    (§4.2), so a literal is read as written."""
+    if isinstance(expr, ast.IntLit):
+        return expr.value
+    if isinstance(expr, ast.UnaryExpr):
+        operand = literal_value(expr.operand)
+        return None if operand is None else _in_int_range(-operand)
+    if not isinstance(expr, ast.BinaryExpr):  # pragma: no cover — defensive: the one caller asks `is_literal_only` first
+        return None
+    left, right = literal_value(expr.left), literal_value(expr.right)
+    if left is None or right is None:
+        return None
+    if expr.op == ast.BinOp.ADD:
+        return _in_int_range(left + right)
+    if expr.op == ast.BinOp.SUB:
+        return _in_int_range(left - right)
+    if expr.op == ast.BinOp.MUL:
+        return _in_int_range(left * right)
+    if right == 0:
+        return None
+    quotient = abs(left) // abs(right) * (1 if (left < 0) == (right < 0)
+                                          else -1)
+    if expr.op == ast.BinOp.DIV:
+        return _in_int_range(quotient)
+    return left - right * quotient
+
+
+def _in_int_range(value: int) -> int | None:
+    """*value*, or `None` where it is outside `Int`'s range."""
+    return value if INT_MIN <= value <= INT_MAX else None
 
 
 class ResolutionMixin:
@@ -1108,8 +1149,9 @@ class ResolutionMixin:
     def _literal_soft_type(self, expr: ast.Expr, ty: Type | None,
                            ) -> Type | None:
         """*ty*, the type synthesized for *expr*, with every position a
-        LITERAL decided replaced by :data:`~vera.types.LITERAL_HOLE`
-        (#1541, #1565).
+        LITERAL decided replaced by a literal hole
+        (:func:`~vera.types.literal_hole`; #1541, #1565), the one of the
+        literals' values (:func:`literal_value`; #1605).
 
         A position is a literal's when its `Int` or `Nat` came from integer
         literals alone: a literal-only expression (`0`, `0 - 3`), an `if`,
@@ -1124,7 +1166,8 @@ class ResolutionMixin:
             return ty
         if (isinstance(ty, PrimitiveType) and ty.name in ("Int", "Nat")
                 and is_literal_only(expr)):
-            return LITERAL_HOLE
+            return literal_hole(literal_value(expr),
+                                alone=isinstance(expr, ast.IntLit))
         if isinstance(expr, ast.Block):
             return self._literal_soft_type(expr.expr, ty)
         if isinstance(expr, ast.IfExpr):
@@ -1607,12 +1650,17 @@ class ResolutionMixin:
 def _meet_literal_holes(parts: tuple[Type | None, ...], ty: Type) -> Type:
     """The positions of *ty* that are a literal's in EVERY one of *parts*
     (the branches of an `if` or `match`, an array literal's elements) are
-    holes; every other position is *ty*'s own."""
+    holes, the one whose types hold every part's values (#1605); every
+    other position is *ty*'s own."""
     known = [p for p in parts if p is not None]
     if len(known) != len(parts):
         return ty
-    if known and all(is_literal_hole(p) for p in known):
-        return LITERAL_HOLE
+    holes = [p for p in known if is_literal_hole(p)]
+    if holes and len(holes) == len(known):
+        hole = holes[0]
+        for other in holes[1:]:
+            hole = meet_literal_holes(hole, other)
+        return hole
     adts = [p for p in known if isinstance(p, AdtType)  # pragma: no mutate — equivalent: the meet is asked of a join's parts, and a part that is a data type has the join's name and arity wherever the join is accepted; a join of two names or arities is refused (E301, E302, E162) with the same codes whether or not the filter reads them (probed)
             and isinstance(ty, AdtType) and p.name == ty.name
             and len(p.type_args) == len(ty.type_args)]
