@@ -244,6 +244,27 @@ public fn f(@Nat, @Int -> @Nat)
                 pipeline.check(source))
 
 
+def test_repro_a_map_value_literal_is_narrowed_where_the_map_binds() -> None:
+    """`map_insert(map_new(), "k", -3)` at `Map<String, Nat>`: the -3
+    leaves `Int` alone and `map_new()` and `"k"` fix nothing of `V`, so the
+    call is at `V = Int` and the narrowing is the binding's, Tier 3 and
+    checked, as the key's is (`map_insert(map_new(), -3, "v")` at
+    `Map<Nat, String>`) and `set_add(set_new(), -3)`'s at `Set<Nat>`."""
+    for value in ("-3", "0 - 3"):
+        _traps_at_the_binding(
+            f'let @Map<String, Nat> = map_insert(map_new(), "k", {value});'
+            "\n  7")
+
+
+def test_repro_a_map_value_beside_an_int_receiver() -> None:
+    """The receiver fixes `V` at `Int` itself: no context completes
+    anything, and the narrowing is still the binding's."""
+    _traps_at_the_binding(
+        "let @Map<String, Int> = map_new();\n"
+        '  let @Map<String, Nat> = map_insert(@Map<String, Int>.0, "k", -3);'
+        "\n  7")
+
+
 def test_repro_byte_context_fills_a_literal() -> None:
     """A `Byte` context completes what a literal in `0 .. 255` leaves open
     (E170 before)."""
