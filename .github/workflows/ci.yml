@@ -195,6 +195,23 @@ jobs:
     # the listing fails the gate.
     outputs:
       cells: ${{ strategy.job-total }}
+    # The account runs five macOS jobs at once.  A cell asked for beyond
+    # that waits in GitHub's own queue, and one that waits too long there
+    # is dropped without running ("The job was not acquired by Runner of
+    # type hosted even after multiple attempts"), which fails matrix-gate:
+    # the nightly runs of 30 November and 1 December 2026 each lost the
+    # cell that had waited 82 and 85 minutes.  So the two macOS images'
+    # cells of one Python version share a group, which runs one and holds
+    # the other back inside the workflow, where nothing drops it.  Three
+    # macOS cells run at once, the watched `macos-latest` takes a fourth
+    # runner, and the fifth is spare.  A cell of any other system is alone
+    # in its group and starts with the run.  The group is the run's own,
+    # so a cell waits for a cell of its own run alone, and it holds no
+    # more than two cells: a third arrival would take the waiting one's
+    # place and cancel it (tests/test_nightly_matrix_workflow.py).
+    concurrency:
+      group: ${{ github.run_id }}-test-${{ matrix.slot || matrix.os }}-${{ matrix.python-version }}
+      cancel-in-progress: false
     permissions:
       contents: read
     strategy:
@@ -228,6 +245,13 @@ jobs:
           - os: ubuntu-24.04-arm
             python-version: "3.12"
             advisory: true
+          # The macOS cells' concurrency slot (`concurrency` above).  An
+          # entry that names an image alone adds its key to each of that
+          # image's cells and makes no cell of its own.
+          - os: macos-15
+            slot: macos
+          - os: macos-26
+            slot: macos
 
     runs-on: ${{ matrix.os }}
     # No PYTHONUTF8 env: #645 made text I/O UTF-8 without the PEP-540 backstop
