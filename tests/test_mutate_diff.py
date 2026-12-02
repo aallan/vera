@@ -310,9 +310,10 @@ class TestTheWindow:
 
     def test_the_rule_at_context_zero_names_the_pull_requests_own_lines(self) -> None:
         assert md.rule(0) == ("the mutants whose node starts on a line the diff adds or on the "
-                              "line that follows a point where it removes lines, or on the first "
-                              "line of a call, match, assignment, operation, comparison, "
-                              "conditional expression or lambda that spans one of those lines")
+                              "line that follows a point where it removes lines and adds none, "
+                              "or on the first line of a call, match, assignment, operation, "
+                              "comparison, conditional expression or lambda that spans one of "
+                              "those lines")
 
     @pytest.mark.parametrize(("span", "joins"), [
         ((3, 9), True),      # holds the window's first lines
@@ -3313,9 +3314,10 @@ class TestEndToEnd:
         assert [(f["held"], f["window"]) for f in record["functions"]] == [(5, 2)]
         summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
         assert ("Selection: the mutants whose node starts on a line the diff adds or on the line "
-                "that follows a point where it removes lines, or on the first line of a call, match, "
-                "assignment, operation, comparison, conditional expression or lambda that spans "
-                "one of those lines. 1 function(s) hold 5 mutant(s), 2 of them in the window; "
+                "that follows a point where it removes lines and adds none, or on the first line "
+                "of a call, match, assignment, operation, comparison, conditional expression or "
+                "lambda that spans one of those lines. 1 function(s) hold 5 mutant(s), 2 of them "
+                "in the window; "
                 "mutmut generated 2, decided 2, and 1 survived.") in summary
 
     def test_no_in_process_test_for_any_mutant_is_not_observable_and_passes(

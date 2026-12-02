@@ -223,7 +223,7 @@ ENCLOSING_KINDS = ("Call", "Match", "Assign", "AnnAssign", "AugAssign", "BinaryO
 def rule(context: int) -> str:
     """The selection rule's name, as the summary prints it."""
     lines = ("on a line the diff adds or on the line that follows a point where it removes "
-             "lines" if context == 0 else
+             "lines and adds none" if context == 0 else
              f"within {context} line{'s' if context != 1 else ''} of a line the diff adds or "
              "of a point where it removes lines")
     return (f"the mutants whose node starts {lines}, or on the first line of a call, match, "
