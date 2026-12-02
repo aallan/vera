@@ -1197,15 +1197,25 @@ def test_repro_a_let_bound_tuple_at_a_closure_argument_is_checked_at_the_call(
             in str(ran.trap)), ran.trap
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "issue 1542's line: a value let-bound from a construction at an "
-    "unrefined type counts as built at the site (`_all_leaves_construct`), "
-    "so the verifier records nothing for the check the call holds (W004)"))
 def test_repro_a_let_bound_tuple_at_a_closure_argument_has_its_record_1542(
 ) -> None:
+    """The check the call holds has its record (#1542 rule 3): the slot
+    bound to a construction still counts as built at the site, so the
+    closure argument records nothing, and the sweep below a value's head
+    records the component Tier 3 (`E506`, guarded by that check) where the
+    reconciliation reported `W004` before."""
     verified = pipeline.verify(_LET_BOUND_TUPLE, reconcile=True)
     assert verified.ran, verified.checked.errors
-    assert "W004" not in {d.error_code for d in verified.warnings}
+    assert verified.ok
+    line = _LET_BOUND_TUPLE.splitlines().index(
+        "  apply_fn(@F.0, @Tuple<Int, Int>.0)") + 1
+    assert [(o.status, o.error_code, o.line, o.expr_text)
+            for o in verified.obligations if o.kind == "refine_bind"] == [
+                ("tier3", "E506", line, "@Tuple<Int, Int>.0 [Tuple.0]")]
+    assert {d.error_code for d in verified.warnings} == {"E506"}
+    reconciled = verified.reconciled
+    assert reconciled is not None and reconciled.reconciliation is not None
+    assert reconciled.reconciliation.mismatches == []
 
 
 _REFINED_TUPLE_FORMAL = """\

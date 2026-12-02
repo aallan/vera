@@ -1731,15 +1731,21 @@ _UNLISTED_CALLEE = POS + "type MkO = fn(Int -> Option<Int>) effects(pure);\n\n" 
     """)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "issue 1542: a value let-bound from a construction at an unrefined type "
-    "counts as built at the site, so the callee's `let @Option<Pos> = "
-    "@Option<Int>.0` has no row and its table does not answer for the "
-    "value it returns"))
 def test_repro_a_callee_whose_narrowing_has_no_row_is_not_trusted() -> None:
+    """The callee's `let @Option<Pos> = @Option<Int>.0` over a slot bound to
+    a construction has its record now: the sweep below a value's head
+    (#1542 rule 3) refuses the payload (`E505`, its one refusal), and the
+    caller's `let @Nat` over the call's payload is Tier 3, not proved from
+    it."""
     source = _UNLISTED_CALLEE
+    verified = _verify(source)
+    narrowing = _line(source, "let @Option<Pos> = @Option<Int>.0;")
+    assert _at_line(verified, narrowing) == ["violated/E505"]
+    assert [(d.error_code, d.location.line)
+            for d in verified.diagnostics if d.severity == "error"] == [
+                ("E505", narrowing)]
     nat = _line(source, "let @Nat = @Int.0 - 1;")
-    assert _at_line(_verify(source), nat, "nat_bind") != ["verified"]
+    assert _at_line(verified, nat, "nat_bind") == ["tier3"]
 
 
 # An effect operation's result is not noted by the function-wide rule (a
@@ -1793,15 +1799,26 @@ def test_repro_a_get_in_the_body_reads_back_the_put_narrowing() -> None:
 
 
 def test_repro_the_two_open_fixtures_verify_run_and_hold_their_row() -> None:
-    """What the two expected failures above take as given, outside them: a
-    strict expected failure counts any failure of its body as the one it
-    names, so a fixture that stopped verifying, or whose row went missing,
-    would pass as expected.  Each fixture verifies with no error, its run
-    stops on the `@Nat` check of the `let`, and that line has its one
-    `nat_bind` row; the row's status alone is the expected failure."""
+    """What the expected failure above takes as given, outside it: a strict
+    expected failure counts any failure of its body as the one it names, so
+    a fixture that stopped verifying, or whose row went missing, would pass
+    as expected.  `_STATE_IN_BODY` verifies with no error, its run stops on
+    the `@Nat` check of the `let`, and that line has its one `nat_bind`
+    row; the row's status alone is the expected failure.
+
+    `_UNLISTED_CALLEE` is refused now (#1542 rule 3): its one error is the
+    `E505` at the callee's `let @Option<Pos> = @Option<Int>.0`, and its run
+    still stops on the same `@Nat` check, which keeps its one row."""
     for source in (_UNLISTED_CALLEE, _STATE_IN_BODY):
         verified = _verify(source)
-        assert verified.ok
+        if source is _UNLISTED_CALLEE:
+            narrowing = _line(source, "let @Option<Pos> = @Option<Int>.0;")
+            assert not verified.ok
+            assert [(d.error_code, d.location.line)
+                    for d in verified.diagnostics
+                    if d.severity == "error"] == [("E505", narrowing)]
+        else:
+            assert verified.ok
         ran = pipeline.run(source, "main_go", [0], file=FILE)
         assert ran.trap is not None, ran.value
         assert str(ran.trap).startswith(_OWN_CHECK["nat"]), str(ran.trap)

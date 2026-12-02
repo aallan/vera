@@ -9,11 +9,11 @@ binder (a destructure's, a `match` binder's, a sub-pattern's).  By rule 3
 the verifier records each such row that no position discharged, by one
 sweep once the function is done (`ContractVerifier._sweep_below_head`),
 from the value the row takes, in the row's own evaluation (the body or a
-handler clause's copy, line 4): a proof, a refusal (`E505`), or Tier 3,
-disclosed (`E506`) where no check guards the row.  By rule 4 a slot bound to
-a construction is not a construction: only a construction written at the
-position is excluded, so a `let`-bound construction handed on at a refined
-type is asked at the position.
+handler clause's copy): a proof, a refusal (`E505`), or Tier 3, disclosed
+(`E506`) where no check guards the row.  A slot bound to a construction
+still counts as built at the position it is handed to, so that position
+records nothing; the sweep records its component instead (the site its
+diagnostic names is "a component position").
 
 Each repro below was silent before: verify passed with no record of the
 component, and the run returned the violating component (or trapped at a
@@ -197,9 +197,10 @@ def test_repro_a_set_add_elements_component_is_refuted() -> None:
 
 
 def test_repro_a_let_bound_construction_at_a_let_is_refuted() -> None:
-    """Rule 4: a slot bound to a construction is no construction at the
-    position: `Tuple(sc(x), 0)` bound at `Tuple<Int, Int>` and handed on at
-    `Tuple<Small, Int>` is asked there, and refuted."""
+    """Rule 3: `Tuple(sc(x), 0)` bound at `Tuple<Int, Int>` and handed on
+    at `Tuple<Small, Int>`: the `let` counts the slot as built there and
+    records nothing, and the sweep refutes the component (its `E505` names
+    a component position)."""
     src = _go("  let @Tuple<Int, Int> = Tuple(sc(@Int.0), 0);\n"
               "  let @Tuple<Small, Int> = @Tuple<Int, Int>.0;\n"
               "  rd(@Tuple<Small, Int>.0)\n")
@@ -210,11 +211,12 @@ def test_repro_a_let_bound_construction_at_a_let_is_refuted() -> None:
 
 
 def test_repro_a_let_bound_construction_through_apply_fn_is_refuted() -> None:
-    """Rule 4, the design's FALSE1: the same slot applied to a function
+    """Rule 3, the design's FALSE1: the same slot applied to a function
     value at `Tuple<Small, Int>`.  Before, verify passed with no record and
     the closure argument's check trapped (a Tier 1 the run refuted); now
-    the argument is refuted, and the check still traps.  (The closure's
-    own entry row is proved: its parameter is the closure's.)"""
+    the sweep refutes the component (its `E505` names a component
+    position), and the check still traps.  (The closure's own entry row is
+    proved: its parameter is the closure's.)"""
     src = ("type FT = fn(Tuple<Small, Int> -> Int) effects(pure);\n"
            + _go("  let @Tuple<Int, Int> = Tuple(sc(@Int.0), 0);\n"
                  "  let @FT = fn(@Tuple<Small, Int> -> @Int) effects(pure) {\n"

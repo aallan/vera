@@ -1403,7 +1403,7 @@ def _source_component(source: obligation_table.Source) -> ast.Node | None:
 def _walked_evaluation(row: obligation_table.Row) -> bool:
     """Whether the binding walk is where *row* is evaluated: the body, or a
     handler clause's copy (the clause's body is walked once, and a record
-    there names every copy's row; #1542 line 4)."""
+    there names every copy's row; #1542 rule 3)."""
     return row.evaluation[:1] in (obligation_table.BODY, ("clause",))
 
 
