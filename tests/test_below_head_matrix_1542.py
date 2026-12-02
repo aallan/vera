@@ -33,6 +33,17 @@ THE MATRIX.  A generated program per cell (`_program`), crossing:
   names a constructor (`@Color.0 != Red`; taken from
   `tests/test_type_invariant_1814.py`, since neither the repros nor
   `tests/test_handler_value_guards_1542.py` has one);
+* the head (2): the composite itself, unrefined, and a refined alias over
+  it whose own predicate is `true` (`type Held = { @Tuple<Small, Int> |
+  true };`).  The alias's head row stands at the position beside the
+  component's; its query decides `true` and nothing below it, so its
+  record never names the component's row (#1542 review round 1: keyed
+  where it was made, it did, and the component read `verified` beside the
+  run that delivered it).  An alias cell has its plain cell's expected
+  outcome, with the head's own records left out of the component's
+  (`_head_texts`); the cells that fail for another mechanism are strict
+  expected failures by rule (`_alias_fault`, and `_hand_down_discloses`'s
+  alias branch);
 * the argument: one that violates `C` at the component, and one that
   satisfies it.
 
@@ -164,6 +175,10 @@ SHAPES = {
 POSITIONS = ("let", "call", "destructure", "mbind", "subpattern", "array",
              "map_insert", "map_key", "set_add")
 SOURCES = ("call", "param", "letbound", "inplace", "join")
+#: The head: the composite itself (unrefined), or a refined alias over it
+#: whose own predicate is `true` (`HELD`).
+HEADS = ("plain", "alias")
+HELD = "Held"
 #: The sources whose component the solver sees (P4).
 VISIBLE = ("letbound", "inplace", "join")
 #: A join's condition, false at every argument a cell runs, so the run
@@ -184,11 +199,15 @@ class Cell:
     source: str
     shape: str
     component: str
+    head: str = "plain"
 
     @property
     def id(self) -> str:
+        # A plain cell keeps the id it had before the head axis, so the
+        # sample's pins and `HAND_DOWN_DISCLOSES` name the same cells.
         return "-".join((self.position, self.source, self.shape,
-                         self.component))
+                         self.component)
+                        + ((self.head,) if self.head != "plain" else ()))
 
 
 def _fn(name: str, param: str, ret: str, body: str,
@@ -196,6 +215,41 @@ def _fn(name: str, param: str, ret: str, body: str,
     vis = "public" if public else "private"
     return (f"{vis} fn {name}({param} -> {ret})\n  requires(true)\n"
             f"  ensures(true)\n  effects(pure)\n{{\n  {body}\n}}")
+
+
+def _value(cell: Cell, variant: str) -> tuple[str, str, list[str], str]:
+    """`inner`'s parameter, `go`'s argument, the statements before the
+    position, and the value the position is given."""
+    comp = COMPONENTS[cell.component]
+    shape = SHAPES[cell.shape]
+    base = shape.form.format(C=comp.base)
+    leaf = comp.literal if variant == "literal" else comp.leaf
+    assert leaf is not None
+    built = shape.build.format(e=leaf)
+    if cell.source == "call":
+        return "@Int", "@Int.0", [], "mk(@Int.0)"
+    if cell.source == "param":
+        return f"@{base}", "mk(@Int.0)", [], f"@{base}.0"
+    if cell.source == "letbound":
+        return "@Int", "@Int.0", [f"let @{base} = {built};"], f"@{base}.0"
+    if cell.source == "join":
+        other = shape.build.format(e=comp.admitted)
+        return "@Int", "@Int.0", [], (
+            f"(if {JOIN_CONDITION} then {{ {other} }} else {{ {built} }})")
+    return "@Int", "@Int.0", [], built
+
+
+def _head_texts(cell: Cell, variant: str = "open") -> frozenset[str]:
+    """The texts of the head's own records at an alias cell's position: the
+    binder's (`@Held`) and the value's as written.  The head's predicate is
+    `true`, so its record is no record of the component; a plain cell has
+    no head row."""
+    if cell.head == "plain":
+        return frozenset()
+    value = _value(cell, variant)[3]
+    if value.startswith("(") and value.endswith(")"):
+        value = value[1:-1]
+    return frozenset({f"@{HELD}", value})
 
 
 def _program(cell: Cell, variant: str = "open") -> tuple[str, str]:
@@ -207,24 +261,13 @@ def _program(cell: Cell, variant: str = "open") -> tuple[str, str]:
     shape = SHAPES[cell.shape]
     C = comp.name
     refined = shape.form.format(C=C)
+    heads = []
+    if cell.head == "alias":
+        # The composite under a refined head whose own predicate is
+        # trivially true: the component's refinement stands below it.
+        heads, refined = [f"type {HELD} = {{ @{refined} | true }};"], HELD
     base = shape.form.format(C=comp.base)
-    leaf = comp.literal if variant == "literal" else comp.leaf
-    assert leaf is not None
-    built = shape.build.format(e=leaf)
-
-    inner_param, go_arg, pre = "@Int", "@Int.0", []
-    if cell.source == "call":
-        value = "mk(@Int.0)"
-    elif cell.source == "param":
-        inner_param, go_arg, value = f"@{base}", "mk(@Int.0)", f"@{base}.0"
-    elif cell.source == "letbound":
-        pre, value = [f"let @{base} = {built};"], f"@{base}.0"
-    elif cell.source == "join":
-        other = shape.build.format(e=comp.admitted)
-        value = (f"(if {JOIN_CONDITION} then {{ {other} }} "
-                 f"else {{ {built} }})")
-    else:
-        value = built
+    inner_param, go_arg, pre, value = _value(cell, variant)
 
     R = f"@{refined}"
     reads_array = (f"if array_length(@Array<{refined}>.0) > 0 then "
@@ -257,7 +300,7 @@ def _program(cell: Cell, variant: str = "open") -> tuple[str, str]:
         assert comp.path is not None
         body = [f"if {comp.path} then {{", *body, "} else { 0 }"]
 
-    parts = [*comp.decls, "public data Wrap<T> { W(T) }"]
+    parts = [*comp.decls, "public data Wrap<T> { W(T) }", *heads]
     if comp.base == "Color":
         parts.append(_fn("col", "@Int", "@Color",
                          "if @Int.0 > 0 then { Green } else { Red }"))
@@ -276,7 +319,7 @@ def _program(cell: Cell, variant: str = "open") -> tuple[str, str]:
 
 
 CELLS = [Cell(*c) for c in itertools.product(
-    POSITIONS, SOURCES, SHAPES, COMPONENTS)]
+    POSITIONS, SOURCES, SHAPES, COMPONENTS, HEADS)]
 P4_CELLS = [
     (cell, variant) for cell in CELLS for variant in ("literal", "path")
     if cell.source in VISIBLE
@@ -298,6 +341,13 @@ def _hand_down_discloses(cell: Cell) -> bool:
     if cell.position in ("set_add", "map_key"):
         return True
     if cell.position in ("array", "map_insert"):
+        # Under an alias head the hand-down discloses a tuple's component
+        # there too, one constructor deeper (measured, not yet filed).
+        return cell.head == "alias" or cell.shape != "tuple"
+    if cell.head == "alias":
+        # And an `Option` payload or a `Wrap` field one constructor deep at
+        # a `let`, a call argument and a binder (a tuple's component is
+        # proved there).
         return cell.shape != "tuple"
     return cell.shape == "nested"
 
@@ -307,6 +357,41 @@ def _hand_down_discloses(cell: Cell) -> bool:
 HAND_DOWN_DISCLOSES = frozenset(
     cell.id for cell, variant in P4_CELLS
     if variant == "literal" and _hand_down_discloses(cell))
+
+
+def _alias_fault(cell: Cell, variant: str = "open") -> str | None:
+    """Why an alias cell fails for a mechanism other than the one this
+    axis was added for (a head query's record claiming a component's row,
+    #1542 review round 1), each measured over the whole axis and not yet
+    filed: the cell is a strict expected failure, so one that comes to pass
+    fails until its rule changes.  None for every plain cell."""
+    if cell.head != "alias":
+        return None
+    if (cell.position == "mbind" and cell.source in ("inplace", "join")) or (
+            cell.position == "subpattern" and cell.source == "inplace"):
+        return ("a `match` over a construction at a refined alias head: "
+                "the reconciliation reports a check no record claims (W004) "
+                "or a claim no check answers (E541)")
+    if cell.component == "nat":
+        stored = cell.position in ("array", "map_insert", "map_key",
+                                   "set_add")
+        if variant == "open" and (
+                cell.position in ("mbind", "subpattern")
+                or (cell.position == "destructure"
+                    and cell.source != "inplace")
+                or (stored and (cell.source in ("call", "param", "letbound")
+                                or cell.shape != "tuple")
+                    and not (cell.position == "array"
+                             and cell.source in ("call", "param",
+                                                 "letbound")))):
+            return ("a `Nat` component below a refined alias head has no "
+                    "row at a binder or a store: the run delivers the "
+                    "violating component and nothing is recorded")
+    if variant != "open" and cell.position in ("map_key", "set_add") and (
+            cell.component != "notred" or cell.source == "letbound"):
+        return ("the alias head's own `true` at a `Map` key or a `Set` "
+                "element is disclosed (E506)")
+    return None
 
 
 # =====================================================================
@@ -338,11 +423,14 @@ def _line(source: str, text: str) -> int:
     return lines[0]
 
 
-def _rows(verified: pipeline.Verified, line: int) -> list[Any]:
+def _rows(verified: pipeline.Verified, line: int,
+          heads: frozenset[str] = frozenset()) -> list[Any]:
     """The component's records: every `refine_bind` and `nat_bind` record
-    on the position's line."""
+    on the position's line, bar an alias head's own (*heads*: a record of
+    the head's `true` is none of the component's)."""
     return [o for o in verified.obligations
-            if o.kind in ("refine_bind", "nat_bind") and o.line == line]
+            if o.kind in ("refine_bind", "nat_bind") and o.line == line
+            and o.expr_text not in heads]
 
 
 def _describe(verified: pipeline.Verified, rows: list[Any]) -> str:
@@ -371,7 +459,14 @@ def _checked_front_end(cell: Cell, source: str) -> bool:
 # =====================================================================
 
 
-@pytest.mark.parametrize("cell", CELLS, ids=[c.id for c in CELLS])
+def _alias_xfail(cell: Cell, variant: str = "open") -> list[Any]:
+    reason = _alias_fault(cell, variant)
+    return ([pytest.mark.xfail(strict=True, reason=reason)]
+            if reason is not None else [])
+
+
+@pytest.mark.parametrize("cell", [
+    pytest.param(c, id=c.id, marks=_alias_xfail(c)) for c in CELLS])
 def test_at_the_violating_argument(cell: Cell) -> None:
     """P1, P2 and P3 at an argument that violates `C` at the component."""
     source, position = _program(cell)
@@ -379,7 +474,7 @@ def test_at_the_violating_argument(cell: Cell) -> None:
         return
     comp = COMPONENTS[cell.component]
     verified = _verify(source)
-    rows = _rows(verified, _line(source, position))
+    rows = _rows(verified, _line(source, position), _head_texts(cell))
     ran = _run(source, comp.violating)
     # The generator check: a run that does not stop returns the component.
     assert ran.trap is not None or ran.value == comp.seen_violating, ran.value
@@ -420,7 +515,8 @@ def test_at_the_satisfying_argument(cell: Cell) -> None:
             reason="#1943: a literal two constructors deep or stored in a "
                    "collection is left undecided, and disclosed where no "
                    "check exists")]
-        if v == "literal" and c.id in HAND_DOWN_DISCLOSES else [])
+        if v == "literal" and c.id in HAND_DOWN_DISCLOSES
+        else _alias_xfail(c, v))
     for c, v in P4_CELLS])
 def test_a_provable_component_is_proved(cell: Cell, variant: str) -> None:
     """P4: a component the solver can prove satisfies `C` is proved at
@@ -429,7 +525,8 @@ def test_a_provable_component_is_proved(cell: Cell, variant: str) -> None:
     if _checked_front_end(cell, source):
         return
     verified = _verify(source)
-    rows = _rows(verified, _line(source, position))
+    rows = _rows(verified, _line(source, position),
+                 _head_texts(cell, variant))
     why = _describe(verified, rows)
     assert not verified.errors, why
     assert not verified.warnings, why

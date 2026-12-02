@@ -2280,8 +2280,18 @@ class ContractVerifier:
         span_node: ast.Node | None = None,
         rows: tuple[int, ...] | None = None,
         expr_text: str | None = None,
+        components: bool = False,
     ) -> None:
         """Reify one obligation at its discharge site.
+
+        A record claims only the rows its query decided (#1542).  Keyed
+        where it is made (no *rows*), a ``refine_bind`` or ``nat_bind``
+        record names the rows of the value's head alone (no ``path``): its
+        query decides the declared type's own predicate and nothing below
+        it.  *components* says the query decided the refinements below the
+        head as well (the nested-refinement discharge), so the record names
+        those rows too.  A row below the head no record names is recorded
+        from its own outcome (:meth:`_sweep_below_head`).
 
         Called at the moment an obligation's outcome is known, never
         altering discharge order or solver state.  The reified obligation
@@ -2361,6 +2371,9 @@ class ContractVerifier:
                     kind, node, span_node, at.call if at is not None else None,
                     frame.rows, frame.decl,
                     contract=node if kind == "call_pre" else None)
+                if hit and not components and kind in (
+                        "refine_bind", "nat_bind"):
+                    hit = [r for r in hit if not r.path]
                 record.rows = tuple(row.id for row in hit or ())
                 if hit and len({(r.content_key, r.path) for r in hit}) > 1 and (
                         self._leaf_rows_branch):
@@ -8747,6 +8760,9 @@ class ContractVerifier:
                             "the refinements its elements carry are checked "
                             "at no boundary this position reaches"
                         ),
+                        # Undecided at every row the binder has, below
+                        # its head too (`any_path` above).
+                        components=True,
                     )
                 else:
                     self._record_refined_bind_tier3(
@@ -8756,6 +8772,7 @@ class ContractVerifier:
                             "delivers, which no throw or put site pins, so "
                             "there is no term to test it against"
                         ),
+                        components=True,
                     )
             elif self._binder_rows(clause.params[0], "nat_bind", any_path=True):
                 self._record_nat_bind_tier3(
@@ -8766,6 +8783,7 @@ class ContractVerifier:
                         "delivers, which no throw or put site pins, so "
                         "there is no term to test it against"
                     ),
+                    components=True,
                 )
             elif refined_rows:
                 # #1430: the refinement may be written one level IN — on an
@@ -8784,6 +8802,7 @@ class ContractVerifier:
                         "delivers, which no throw or put site pins, so "
                         "there is no term to test its elements against"
                     ),
+                    components=True,
                 )
 
     #: The tail ``resume(v)``'s argument (#1203): the lowering rule's
@@ -12270,7 +12289,7 @@ class ContractVerifier:
                     o.status == "verified" for o in fields)
                 self._record_obligation(
                     decl.name, "refine_bind", value_node,
-                    "verified" if held else "tier3")
+                    "verified" if held else "tier3", components=True)
             return
         # #1430 stage 1b: a carrier boundary that carries an element-wise
         # runtime guard makes an undecided element obligation GUARDED —
@@ -12298,6 +12317,7 @@ class ContractVerifier:
                     "decidable fragment, so there is no term to test the "
                     "target type's nested refinements against"
                 ),
+                components=True,
             )
             return
         goal_facts, complete = self._nested_refinement_facts(
@@ -12306,6 +12326,7 @@ class ContractVerifier:
             self._record_refined_bind_tier3(
                 decl, value_node, site,
                 reason=self._nested_unstatable_reason(formal_ty),
+                components=True,
             )
             return
         # #1716: no premise from the value's type.  The facts a value's
@@ -12329,20 +12350,24 @@ class ContractVerifier:
             self._record_refined_bind_tier3(
                 decl, value_node, site,
                 reason=_PLACEHOLDER_REFINEMENT_REASON,
+                components=True,
             )
             return
         if result.status == "verified" and complete:
             self._record_obligation(
-                decl.name, "refine_bind", value_node, "verified")
+                decl.name, "refine_bind", value_node, "verified",
+                components=True)
         elif result.status == "verified":
             self._record_refined_bind_tier3(
                 decl, value_node, site,
                 reason=self._nested_unstatable_reason(formal_ty),
+                components=True,
             )
         elif result.status == "violated":
             self._record_obligation(
                 decl.name, "refine_bind", value_node, "violated",
                 error_code="E505", counterexample=result.counterexample,
+                components=True,
             )
             self._report_nested_refinement(
                 decl, value_node, formal_ty, site, result.counterexample)
@@ -12350,6 +12375,7 @@ class ContractVerifier:
             self._record_refined_bind_tier3(
                 decl, value_node, site,
                 reason=self._undecided_reason(result.status),
+                components=True,
             )
 
     @staticmethod
@@ -12649,6 +12675,7 @@ class ContractVerifier:
         site: str,
         *,
         reason: str,
+        components: bool = False,
     ) -> None:
         """Record a Tier-3 ``refine_bind`` outcome — the predicate was not
         discharged statically — distinguishing codegen-guarded boundary sites
@@ -12675,7 +12702,10 @@ class ContractVerifier:
 
         Required and non-EMPTY: an empty string is a caller that has not
         decided wearing the shape of one that has, and it renders the same
-        broken sentence a missing reason would."""
+        broken sentence a missing reason would.
+
+        *components*: the query left undecided was the refinements below
+        the head (:meth:`_record_obligation`)."""
         if not reason:
             raise ValueError(
                 "a refinement Tier-3 demotion emits an E506 that must say "
@@ -12685,7 +12715,7 @@ class ContractVerifier:
         # is `tier3`, and `_settle_rows` discloses it where the row has none.
         self._record_obligation(
             decl.name, "refine_bind", value_node, "tier3",
-            error_code="E506",
+            error_code="E506", components=components,
         )
         self._note_static_reason(self.obligations[-1], reason)
         self._report_refined_runtime(decl, value_node, site, reason)
@@ -14599,9 +14629,12 @@ class ContractVerifier:
         status: ObligationStatus,
         *,
         reason: str | None = None,
+        components: bool = False,
     ) -> None:
         """Record a Tier-3 nat_bind outcome (untranslatable value or solver
-        timeout), *status* ``tier3`` or ``timeout``.
+        timeout), *status* ``tier3`` or ``timeout``.  *components*: the
+        record leaves the rows below the head undecided too
+        (:meth:`_record_obligation`).
 
         Whether a runtime check guards the site is its row's, in the
         obligation table (#1695): :meth:`_settle_rows` keeps the record where
@@ -14617,7 +14650,8 @@ class ContractVerifier:
         # Whether a check guards the site is its row's (#1695): the record
         # is `tier3` (or `timeout`), and `_settle_rows` discloses it where
         # the row has none.
-        self._record_obligation(decl.name, "nat_bind", value_node, status)
+        self._record_obligation(decl.name, "nat_bind", value_node, status,
+                                components=components)
         if reason:
             self._note_static_reason(self.obligations[-1], reason)
 

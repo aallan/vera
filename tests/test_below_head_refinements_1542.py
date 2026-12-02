@@ -262,6 +262,92 @@ def test_repro_a_let_bound_construction_through_apply_fn_is_refuted() -> None:
         ("trap", "Refinement violation in closure argument (tuple component)"))
 
 
+#: A refined head over a composite with a refined component: the head's
+#: predicate is trivially true, and `Small` stands below it.
+_TAGGED = "type Tagged = { @Tuple<Small, Int> | true };\n"
+
+
+def test_repro_a_refined_heads_component_at_a_destructure_binder_is_refuted(
+) -> None:
+    """A record claims only the rows its query decided.  The binder's head
+    query decides `Tagged`'s own predicate (`true`) and nothing below it;
+    keyed by the binder's component value, it also claimed the binder's
+    `[Tuple.0]` row, so the row read `verified` though `mk` establishes no
+    `Small`, the sweep, which had refuted it, skipped it, and the run
+    delivered 50 at `Small`."""
+    src = _TAGGED + _go(
+        "  let Tuple<@Tagged, @Int> = Tuple(mk(@Int.0), 1);\n"
+        "  rd(@Tagged.0)\n")
+    assert _outcome(src, 50) == (
+        False, ["E505"],
+        [("verified", "", "@Tagged"),
+         ("violated", "E505", "@Tagged [Tuple.0]")],
+        ("value", 50))
+
+
+def test_repro_a_refined_heads_component_at_a_match_binder_is_refuted(
+) -> None:
+    """The same at a `match` binder over an opaque value."""
+    src = _TAGGED + _go(
+        "  match mk(@Int.0) {\n"
+        "    @Tagged -> rd(@Tagged.0)\n"
+        "  }\n")
+    assert _outcome(src, 50) == (
+        False, ["E505"],
+        [("verified", "", "@Tagged"),
+         ("violated", "E505", "@Tagged [Tuple.0]")],
+        ("value", 50))
+
+
+def test_repro_a_refined_heads_component_at_a_sub_pattern_binder_is_refuted(
+) -> None:
+    """The same at a sub-pattern binder over a value no construction is
+    written for: the head query is recorded at the value the pattern takes
+    apart, and claimed the binder's component row from there."""
+    src = _TAGGED + (
+        "private fn wrap(@Tuple<Int, Int> -> @Option<Tuple<Int, Int>>)\n"
+        "  requires(true)\n"
+        "  ensures(true)\n"
+        "  effects(pure)\n"
+        "{\n"
+        "  Some(@Tuple<Int, Int>.0)\n"
+        "}\n\n") + _go(
+        "  match wrap(mk(@Int.0)) {\n"
+        "    Some(@Tagged) -> rd(@Tagged.0),\n"
+        "    None -> 0\n"
+        "  }\n")
+    assert _outcome(src, 50) == (
+        False, ["E505"],
+        [("verified", "", "@Tagged"),
+         ("violated", "E505", "@Tagged [Tuple.0]")],
+        ("value", 50))
+
+
+def test_repro_a_refined_heads_component_at_an_array_element_is_refuted(
+) -> None:
+    """The same at an array literal's element, where the head row and the
+    component row stood together before #1542's binder rows: the element's
+    head query claimed the component, which `main` recorded `verified`."""
+    src = _TAGGED + _go(
+        "  let @Array<Tagged> = [mk(@Int.0)];\n"
+        "  array_length(@Array<Tagged>.0)\n")
+    assert _outcome(src, 50) == (
+        False, ["E505"],
+        [("verified", "", "mk(@Int.0)"),
+         ("violated", "E505", "mk(@Int.0) [Tuple.0]")],
+        ("value", 1))
+
+
+def test_a_refined_heads_row_alone_at_a_binder_is_its_head_querys() -> None:
+    """A refined head over a composite with no refined component has a head
+    row alone, and the head query's record is that row's, as before."""
+    src = ("type Pair = { @Tuple<Int, Int> | true };\n" + _go(
+        "  let Tuple<@Pair, @Int> = Tuple(mk(@Int.0), 1);\n"
+        "  rd(@Pair.0)\n"))
+    assert _outcome(src, 50) == (
+        True, [], [("verified", "", "@Pair")], ("value", 50))
+
+
 _WHERE_HELPER = """\
 where {
   fn helper(@Int -> @Int)
