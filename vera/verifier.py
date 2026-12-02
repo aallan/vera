@@ -11455,8 +11455,9 @@ class ContractVerifier:
             return ()
         return self._instantiated_field_types(ctor, ty)
 
-    @classmethod
-    def _all_leaves_construct(cls, expr: ast.Expr) -> bool:
+    def _all_leaves_construct(
+        self, expr: ast.Expr, smt: SmtContext, slot_env: SlotEnv,
+    ) -> bool:
         """Whether EVERY value-producing leaf of *expr* builds its value HERE
         (#1410) — the one exclusion the nested-refinement obligation makes.
 
@@ -11470,29 +11471,46 @@ class ContractVerifier:
         `consume`'s postcondition proved, and the run took the other arm and
         refuted it.
 
-        A leaf is a construction SYNTACTICALLY (`ConstructorCall`,
-        `NullaryConstructor`, `ArrayLit`), whose own fields are its rows, and
-        by nothing else (#1542 rule 4).  A slot bound to a construction
-        counted by its term once, and no row of the construction was ever
-        held to this position's type: `let @Tuple<Int, Int> = Tuple(sc(x),
-        0)` handed on as `@Tuple<Small, Int>` was obligated nowhere.  Its
-        position's query reads the construction through the slot's term.
+        A leaf is a construction syntactically (`ConstructorCall`,
+        `NullaryConstructor`, `ArrayLit` — the last invisible to the term test,
+        since an array term is not a datatype constructor application) or by
+        its TERM, which is the only half that sees a ``let``-bound constructor
+        arriving as a slot reference.  Asking the term per LEAF rather than
+        over the whole expression is what lets the two halves compose: a leaf
+        is never a branch, so :py:func:`_is_locally_constructed`'s ``ite``
+        recursion cannot re-introduce the ``any`` this method exists to avoid.
         """
         if isinstance(expr, ast.Block):
             return (expr.expr is not None
-                    and cls._all_leaves_construct(expr.expr))
+                    and self._all_leaves_construct(expr.expr, smt, slot_env))
         if isinstance(expr, ast.IfExpr):
             return (expr.else_branch is not None
-                    and cls._all_leaves_construct(expr.then_branch)
-                    and cls._all_leaves_construct(expr.else_branch))
+                    and self._all_leaves_construct(
+                        expr.then_branch, smt, slot_env)
+                    and self._all_leaves_construct(
+                        expr.else_branch, smt, slot_env))
         if isinstance(expr, ast.MatchExpr):
             return bool(expr.arms) and all(
-                cls._all_leaves_construct(arm.body) for arm in expr.arms)
-        # A `handle` is no construction: the construction descent does not
-        # enter a handler's body, so a construction inside one carries no
-        # record of its own, and the obligation stays with this position.
-        return isinstance(expr, (ast.ConstructorCall, ast.NullaryConstructor,
-                                 ast.ArrayLit))
+                self._all_leaves_construct(arm.body, smt, slot_env)
+                for arm in expr.arms)
+        if isinstance(expr, (ast.ConstructorCall, ast.NullaryConstructor,
+                             ast.ArrayLit)):
+            return True
+        if isinstance(expr, ast.HandleExpr):
+            # The construction descent does not enter a handler's body, so a
+            # construction inside one carries no record of its own, and the
+            # value the handle translates to — its body's, for a `State`
+            # handler whose clauses each resume once (#1696) — must not
+            # stand in for one: the obligation stays with this position.
+            return False
+        val = smt.translate_expr(expr, slot_env)
+        if val is None:
+            return False
+        try:
+            sort = val.sort()
+        except (AttributeError, z3.Z3Exception):  # pragma: no cover
+            return False
+        return _is_locally_constructed(val, sort)
 
     def _nested_refinement_formal(
         self, arg: ast.Expr, formal: Type | None,
@@ -12218,7 +12236,7 @@ class ContractVerifier:
         if (not self._has_nested_refinement(formal_ty)
                 or not self._rows_taking(value_node, "refine_bind")):
             return
-        if self._all_leaves_construct(value_node):
+        if self._all_leaves_construct(value_node, smt, slot_env):
             if site == "return type" and value_node is decl.body:
                 # #1695: the return type's component rows, which code
                 # generation checks at the return, hold by the body's
