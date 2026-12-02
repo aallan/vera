@@ -326,6 +326,19 @@ class _FnFrame:
     #: function is done (`_leave_hand_down_rows`).
     hand_down: list[tuple[ast.Expr, list[obligation_table.Row]]] = field(
         default_factory=list)
+    #: Each site of rows below a value's head, with the value the binding
+    #: walk met it at and the outcome decided there (#1542 rule 3), for the
+    #: sweep that records every such row no position discharged
+    #: (`ContractVerifier._sweep_below_head`).
+    below_head: list[tuple[ast.Expr, list[obligation_table.Row],
+                           tuple[str, Counterexample | None, str]]] = field(
+        default_factory=list)
+    #: The keys of the values those rows take (computed once).
+    below_head_keys: set[object] | None = None
+    #: The ids of the rows below the head of a `match` arm's binders: each
+    #: is decided inside its own arm, under the arm's facts
+    #: (`ContractVerifier._note_arm_below_head`), not at the scrutinee.
+    below_head_in_arm: set[int] = field(default_factory=set)
     #: The narrowing rows' values, by the key of the node the translation
     #: meets them at, each with the constructor steps down to the narrowed
     #: component (#1897, `ContractVerifier._note_narrowing`).
@@ -1391,6 +1404,49 @@ def _source_component(source: obligation_table.Source) -> ast.Node | None:
     return node
 
 
+def _walked_evaluation(row: obligation_table.Row) -> bool:
+    """Whether the binding walk is where *row* is evaluated: the body, or a
+    handler clause's copy (the clause's body is walked once, and a record
+    there names every copy's row; #1542 rule 3)."""
+    return row.evaluation[:1] in (obligation_table.BODY, ("clause",))
+
+
+def _below_head_rows(frame: _FnFrame) -> list[obligation_table.Row]:
+    """*frame*'s refinement rows below a value's head that the binding walk
+    evaluates (#1542 rule 3)."""
+    return [r for r in frame.rows or ()
+            if r.kind == "refine_bind" and r.path and _walked_evaluation(r)]
+
+
+def _project_components(
+    term: object, steps: tuple[str, ...],
+) -> tuple[z3.ExprRef, list[z3.ExprRef]] | None:
+    """*term*'s component along *steps* (``Ctor.i``), with the recognizer
+    of each step whose sort has several constructors; ``None`` where a step
+    is a carrier's element or names no field of the term's sort."""
+    guards: list[z3.ExprRef] = []
+    cur = term
+    for step in steps:
+        m = re.fullmatch(r"(.+)\.(\d+)", step)
+        if m is None:
+            return None
+        name, i = m.group(1), int(m.group(2))
+        try:
+            sort = cur.sort()  # type: ignore[attr-defined]
+            n = sort.num_constructors()
+        except (AttributeError, z3.Z3Exception):
+            return None
+        k = next((j for j in range(n)
+                  if sort.constructor(j).name() == name
+                  or sort.constructor(j).name().endswith("$" + name)), None)
+        if k is None or i >= sort.constructor(k).arity():
+            return None
+        if n > 1:
+            guards.append(sort.recognizer(k)(cur))
+        cur = sort.accessor(k, i)(cur)
+    return cast(z3.ExprRef, cur), guards
+
+
 def _construction_skeleton(expr: ast.Expr) -> Iterator[ast.Expr]:
     """The nodes a requirement on *expr*'s value reaches by the table's
     hand-down: each value leaf (:func:`narrowing.value_leaves`) and, below a
@@ -2228,8 +2284,18 @@ class ContractVerifier:
         span_node: ast.Node | None = None,
         rows: tuple[int, ...] | None = None,
         expr_text: str | None = None,
+        components: bool = False,
     ) -> None:
         """Reify one obligation at its discharge site.
+
+        A record claims only the rows its query decided (#1542).  Keyed
+        where it is made (no *rows*), a ``refine_bind`` or ``nat_bind``
+        record names the rows of the value's head alone (no ``path``): its
+        query decides the declared type's own predicate and nothing below
+        it.  *components* says the query decided the refinements below the
+        head as well (the nested-refinement discharge), so the record names
+        those rows too.  A row below the head no record names is recorded
+        from its own outcome (:meth:`_sweep_below_head`).
 
         Called at the moment an obligation's outcome is known, never
         altering discharge order or solver state.  The reified obligation
@@ -2309,6 +2375,9 @@ class ContractVerifier:
                     kind, node, span_node, at.call if at is not None else None,
                     frame.rows, frame.decl,
                     contract=node if kind == "call_pre" else None)
+                if hit and not components and kind in (
+                        "refine_bind", "nat_bind"):
+                    hit = [r for r in hit if not r.path]
                 record.rows = tuple(row.id for row in hit or ())
                 if hit and len({(r.content_key, r.path) for r in hit}) > 1 and (
                         self._leaf_rows_branch):
@@ -4717,6 +4786,11 @@ class ContractVerifier:
             self._fn_frames.append(frame)
             try:
                 self._verify_fn_contracts(decl, parent_where_group, enclosing)
+                # Its last step verified the `where` helpers, each under
+                # the helper's own scope.  What follows records this
+                # function's rows, so the scope is this function's again.
+                self._bind_fn_scope(decl, enclosing)
+                self._sweep_below_head(frame)
                 self._leave_hand_down_rows(frame)
             finally:
                 self._fn_frames.pop()
@@ -6260,8 +6334,15 @@ class ContractVerifier:
         # narrowing taken — the screen's budget is the discharge budget
         # everywhere else, because a screen that skips what it cannot afford
         # certifies exactly the contradictions worth hiding behind (#1457
-        # review, High 2).
-        if not any(
+        # review, High 2).  A proof the walk decided for a row below a
+        # value's head counts though no record holds it yet: the sweep
+        # writes it after this check (`_sweep_below_head`), and
+        # `_settle_rows` demotes it with the rest once the code is set.
+        frame = self._fn_frames[-1] if self._fn_frames else None
+        decided = frame is not None and frame.decl is decl and any(
+            outcome[0] == "verified" for _, _, outcome in frame.below_head
+        )
+        if not decided and not any(
             o.status == "verified" for o in self.obligations[obl_start:]
         ):
             return
@@ -8690,6 +8771,9 @@ class ContractVerifier:
                             "the refinements its elements carry are checked "
                             "at no boundary this position reaches"
                         ),
+                        # Undecided at every row the binder has, below
+                        # its head too (`any_path` above).
+                        components=True,
                     )
                 else:
                     self._record_refined_bind_tier3(
@@ -8699,6 +8783,7 @@ class ContractVerifier:
                             "delivers, which no throw or put site pins, so "
                             "there is no term to test it against"
                         ),
+                        components=True,
                     )
             elif self._binder_rows(clause.params[0], "nat_bind", any_path=True):
                 self._record_nat_bind_tier3(
@@ -8709,6 +8794,7 @@ class ContractVerifier:
                         "delivers, which no throw or put site pins, so "
                         "there is no term to test it against"
                     ),
+                    components=True,
                 )
             elif refined_rows:
                 # #1430: the refinement may be written one level IN — on an
@@ -8727,6 +8813,7 @@ class ContractVerifier:
                         "delivers, which no throw or put site pins, so "
                         "there is no term to test its elements against"
                     ),
+                    components=True,
                 )
 
     #: The tail ``resume(v)``'s argument (#1203): the lowering rule's
@@ -8824,6 +8911,7 @@ class ContractVerifier:
                     held = self._value_rows(node, frame.rows)
                     if held:
                         reached.append((node, held))
+                    self._note_below_head(frame, node, smt, path)
             if (return_leaves and isinstance(node, ast.Expr)
                     and obligation_table.ObligationTable._key(node)
                     in return_leaves):
@@ -8847,6 +8935,165 @@ class ContractVerifier:
                 and not r.path and r.evaluation == obligation_table.BODY
                 and r.source is None and not self._walked(r)
                 and obligation_table.ObligationTable._key(r.node) == key]
+
+    def _note_below_head(
+        self, frame: _FnFrame, node: ast.Expr, smt: SmtContext, path: _Path,
+    ) -> None:
+        """Decide, where the walk meets it, each row below the head that
+        takes the value *node* (#1542 rule 3): the component, read off the
+        value's term along the binder's steps and the row's path, against
+        the row's refinement, under the facts in force here.  The outcome is
+        kept for :meth:`_sweep_below_head`, which records it for each row no
+        position discharged."""
+        if frame.below_head_keys is None:
+            frame.below_head_keys = {
+                obligation_table.ObligationTable._key(
+                    r.source.value if r.source is not None else r.node)
+                for r in _below_head_rows(frame)}
+        key = obligation_table.ObligationTable._key(node)
+        if key not in frame.below_head_keys:
+            return
+        rows = [r for r in _below_head_rows(frame)
+                if r.id not in frame.below_head_in_arm
+                and obligation_table.ObligationTable._key(
+                    r.source.value if r.source is not None else r.node) == key]
+        if rows:
+            self._decide_below_head_sites(
+                frame, node, smt.translate_expr(node, path.env), rows,
+                list(path.facts), smt)
+
+    def _decide_below_head_sites(
+        self, frame: _FnFrame, node: ast.Expr, val: object,
+        rows: list[obligation_table.Row], facts: list[object],
+        smt: SmtContext,
+    ) -> None:
+        """Group *rows*, each taking the value *node* (whose term is *val*),
+        into sites (one per binder and path) and keep each site's outcome,
+        decided under *facts* and the path conditions in force, for
+        :meth:`_sweep_below_head`."""
+        sites: dict[tuple[object, ...], list[obligation_table.Row]] = {}
+        for r in rows:
+            sites.setdefault((r.content_key, r.path), []).append(r)
+        for site_rows in sites.values():
+            frame.below_head.append((node, site_rows, self._decide_below_head(
+                node, val, site_rows[0], facts, smt)))
+
+    def _arm_below_head_rows(
+        self, expr: ast.MatchExpr,
+    ) -> list[list[obligation_table.Row]] | None:
+        """The rows below the head of each arm's binders of *expr* (the
+        arm's own binding pattern and every sub-pattern binder), one list per
+        arm, marked as decided in their arm (:meth:`_note_arm_below_head`)
+        so the scrutinee's position does not decide them; ``None`` where the
+        binding walk notes no row below a head here."""
+        frame = self._fn_frames[-1] if self._fn_frames else None
+        if (self._evaluated_at is not None or frame is None
+                or frame.rows is None):
+            return None
+        scrutinee = obligation_table.ObligationTable._key(expr.scrutinee)
+        below = [r for r in _below_head_rows(frame)
+                 if r.source is not None
+                 and obligation_table.ObligationTable._key(
+                     r.source.value) == scrutinee]
+        per_arm: list[list[obligation_table.Row]] = []
+        for match_arm in expr.arms:
+            binders = {obligation_table.ObligationTable._key(n)
+                       for n in obligation_table.pattern_nodes(
+                           match_arm.pattern)
+                       if isinstance(n, ast.BindingPattern)}
+            mine = [r for r in below
+                    if obligation_table.ObligationTable._key(r.node)
+                    in binders]
+            frame.below_head_in_arm.update(r.id for r in mine)
+            per_arm.append(mine)
+        return per_arm
+
+    def _note_arm_below_head(
+        self, rows: list[obligation_table.Row], scrutinee: ast.Expr,
+        scrutinee_z3: object, path: _Path, smt: SmtContext,
+    ) -> None:
+        """Decide one `match` arm's rows below its binders' heads inside the
+        arm (#1542 rule 3): the arm's condition and the negation of every
+        exact earlier arm are on the path conditions, as they are for the
+        head narrowing of the same binders, and the scrutinee's term is the
+        one the arm's condition is stated over (with none, each row is
+        Tier 3, as at the scrutinee's position)."""
+        frame = self._fn_frames[-1] if self._fn_frames else None
+        if not rows or frame is None:
+            return
+        self._decide_below_head_sites(
+            frame, scrutinee, scrutinee_z3, rows, list(path.facts), smt)
+
+    def _decide_below_head(
+        self, node: ast.Expr, val: object, row: obligation_table.Row,
+        facts: list[object], smt: SmtContext,
+    ) -> tuple[str, Counterexample | None, str]:
+        """``(status, counterexample, reason)`` of one row below the head:
+        ``verified``, ``violated``, or ``tier3`` with why."""
+        steps = tuple(f"{c}.{i}" for c, i in (
+            row.source.steps if row.source is not None else ())) + row.path
+        projected = (None if val is None
+                     else _project_components(val, steps))
+        # The row's refinement as the checker recorded it, read over the
+        # linked program the solver translates (#1694).
+        target = self._linked_type(row.target)
+        pred = (None if projected is None or target is None
+                else self._translate_refined_predicate(
+                    smt, target, projected[0]))
+        if projected is None or pred is None:
+            return "tier3", None, self._nested_unstatable_reason(row.target)
+        guards = projected[1]
+        goal = z3.Implies(z3.And(*guards), pred) if guards else pred
+        # The narrowing this row is the obligation of is the binder's: its
+        # value is the component the source's steps take apart, and a fact
+        # read off the binder's declared type is this row's own goal
+        # (#1897's *own*), never a premise of it.  Over the whole source
+        # value, which no narrowing gave a type, nothing was excluded, and
+        # the binder's own fact read back "proved" the row (disclosed).
+        binder = (None if row.source is None or not row.source.steps
+                  else _project_components(val, tuple(
+                      f"{c}.{i}" for c, i in row.source.steps)))
+        own = val if binder is None else binder[0]
+        result = smt.check_valid(goal, facts, own=own)
+        if self._refuted_only_over_a_placeholder(
+                smt, val, z3.Not(goal), result, facts):
+            return "tier3", None, _PLACEHOLDER_REFINEMENT_REASON
+        if result.status in ("verified", "violated"):
+            return result.status, result.counterexample, ""
+        return "tier3", None, self._undecided_reason(result.status)
+
+    def _sweep_below_head(self, frame: _FnFrame) -> None:
+        """Record every refinement row below a value's head that no position
+        discharged, once the function is done (#1542 rule 3, spec §2.6.4),
+        from the outcome the walk decided where it met the value
+        (:meth:`_note_below_head`): a proof, a refusal (E505), or Tier 3,
+        which `_settle_rows` discloses (E506) where no check guards the row.
+        It reads the table's rows, not a list of positions, so a row at any
+        position is reached: a binder, an array element, a ``map_insert``
+        or ``set_add`` argument, a clause's value."""
+        done = {i for rec in frame.made for i in rec.rows}
+        decl = frame.decl
+        for node, rows, (status, cex, reason) in frame.below_head:
+            if any(r.id in done for r in rows):
+                continue
+            ids = tuple(r.id for r in rows)
+            site = ("pattern binder" if rows[0].source is not None
+                    else "component position")
+            if status == "verified":
+                self._record_obligation(
+                    decl.name, "refine_bind", node, "verified", rows=ids)
+            elif status == "violated":
+                self._record_obligation(
+                    decl.name, "refine_bind", node, "violated",
+                    error_code="E505", counterexample=cex, rows=ids)
+                self._report_nested_refinement(
+                    decl, node, rows[0].target, site, cex)
+            else:
+                self._record_obligation(
+                    decl.name, "refine_bind", node, "tier3",
+                    error_code="E506", rows=ids)
+                self._note_static_reason(self.obligations[-1], reason)
+                self._report_refined_runtime(decl, node, site, reason)
 
     def _discharge_unbound_values(
         self, frame: _FnFrame,
@@ -9723,6 +9970,9 @@ class ContractVerifier:
     def _binding_match(
         self, decl: ast.FnDecl, expr: ast.MatchExpr, path: _Path, smt: SmtContext,
     ) -> Iterator[tuple[ast.Node, _Path]]:
+        # The rows below the heads of the arms' binders are decided in their
+        # arms, so they are marked before the scrutinee's position is met.
+        arm_rows = self._arm_below_head_rows(expr)
         yield expr.scrutinee, path
         scrutinee_z3 = smt.translate_expr(expr.scrutinee, path.env)
         for index, match_arm in enumerate(expr.arms):
@@ -9791,6 +10041,12 @@ class ContractVerifier:
                         decl, expr.scrutinee, scrutinee_z3,
                         match_arm.pattern, smt, path.env, path.facts,
                     )
+                if arm_rows is not None:
+                    # #1542 rule 3: under the same facts as the head
+                    # narrowings above.
+                    self._note_arm_below_head(
+                        arm_rows[index], expr.scrutinee, scrutinee_z3, path,
+                        smt)
                 # A downstream narrowing that depends on a binding's own
                 # invariant discharges from the arm's facts instead of
                 # reporting a false E503 (CR).
@@ -12114,7 +12370,7 @@ class ContractVerifier:
                     o.status == "verified" for o in fields)
                 self._record_obligation(
                     decl.name, "refine_bind", value_node,
-                    "verified" if held else "tier3")
+                    "verified" if held else "tier3", components=True)
             return
         # #1430 stage 1b: a carrier boundary that carries an element-wise
         # runtime guard makes an undecided element obligation GUARDED —
@@ -12142,6 +12398,7 @@ class ContractVerifier:
                     "decidable fragment, so there is no term to test the "
                     "target type's nested refinements against"
                 ),
+                components=True,
             )
             return
         goal_facts, complete = self._nested_refinement_facts(
@@ -12150,6 +12407,7 @@ class ContractVerifier:
             self._record_refined_bind_tier3(
                 decl, value_node, site,
                 reason=self._nested_unstatable_reason(formal_ty),
+                components=True,
             )
             return
         # #1716: no premise from the value's type.  The facts a value's
@@ -12173,20 +12431,24 @@ class ContractVerifier:
             self._record_refined_bind_tier3(
                 decl, value_node, site,
                 reason=_PLACEHOLDER_REFINEMENT_REASON,
+                components=True,
             )
             return
         if result.status == "verified" and complete:
             self._record_obligation(
-                decl.name, "refine_bind", value_node, "verified")
+                decl.name, "refine_bind", value_node, "verified",
+                components=True)
         elif result.status == "verified":
             self._record_refined_bind_tier3(
                 decl, value_node, site,
                 reason=self._nested_unstatable_reason(formal_ty),
+                components=True,
             )
         elif result.status == "violated":
             self._record_obligation(
                 decl.name, "refine_bind", value_node, "violated",
                 error_code="E505", counterexample=result.counterexample,
+                components=True,
             )
             self._report_nested_refinement(
                 decl, value_node, formal_ty, site, result.counterexample)
@@ -12194,6 +12456,7 @@ class ContractVerifier:
             self._record_refined_bind_tier3(
                 decl, value_node, site,
                 reason=self._undecided_reason(result.status),
+                components=True,
             )
 
     @staticmethod
@@ -12493,6 +12756,7 @@ class ContractVerifier:
         site: str,
         *,
         reason: str,
+        components: bool = False,
     ) -> None:
         """Record a Tier-3 ``refine_bind`` outcome — the predicate was not
         discharged statically — distinguishing codegen-guarded boundary sites
@@ -12519,7 +12783,10 @@ class ContractVerifier:
 
         Required and non-EMPTY: an empty string is a caller that has not
         decided wearing the shape of one that has, and it renders the same
-        broken sentence a missing reason would."""
+        broken sentence a missing reason would.
+
+        *components*: the query left undecided was the refinements below
+        the head (:meth:`_record_obligation`)."""
         if not reason:
             raise ValueError(
                 "a refinement Tier-3 demotion emits an E506 that must say "
@@ -12529,7 +12796,7 @@ class ContractVerifier:
         # is `tier3`, and `_settle_rows` discloses it where the row has none.
         self._record_obligation(
             decl.name, "refine_bind", value_node, "tier3",
-            error_code="E506",
+            error_code="E506", components=components,
         )
         self._note_static_reason(self.obligations[-1], reason)
         self._report_refined_runtime(decl, value_node, site, reason)
@@ -12860,6 +13127,22 @@ class ContractVerifier:
         which function is under verification, and called at the ONE place that
         knows: the entry to :py:meth:`_verify_fn`.
         """
+        self._bind_fn_scope(decl, enclosing)
+        self._tainted_sites = []
+
+    def _bind_fn_scope(
+        self, decl: ast.FnDecl, enclosing: tuple[ast.FnDecl, ...],
+    ) -> None:
+        """Bind the three names of *decl*'s lexical scope and nothing else.
+
+        :py:meth:`_set_fn_scope` is this and a fresh citation list, at a
+        function's entry.  :py:meth:`_verify_fn` binds the scope a second
+        time once the function's ``where`` helpers are verified, each of
+        which bound its own: what the function records after them (the rows
+        below a head, the hand-down's) is the function's, and a record made
+        under a helper's scope is keyed as a helper's, where a caller that
+        looks the function up by its own name does not find it.
+        """
         self._scope_fn_names = frozenset(
             wfn.name
             for group in (decl, *enclosing)
@@ -12878,7 +13161,6 @@ class ContractVerifier:
         # function's own name, so a helper and its owner are indistinguishable
         # by it.
         self._scope_is_helper = bool(enclosing)
-        self._tainted_sites = []
 
     def _result_disclosed_key(self, name: str, *, is_helper: bool) -> str:
         """The key a forwarding function's disclosure is recorded under (F3).
@@ -14428,9 +14710,12 @@ class ContractVerifier:
         status: ObligationStatus,
         *,
         reason: str | None = None,
+        components: bool = False,
     ) -> None:
         """Record a Tier-3 nat_bind outcome (untranslatable value or solver
-        timeout), *status* ``tier3`` or ``timeout``.
+        timeout), *status* ``tier3`` or ``timeout``.  *components*: the
+        record leaves the rows below the head undecided too
+        (:meth:`_record_obligation`).
 
         Whether a runtime check guards the site is its row's, in the
         obligation table (#1695): :meth:`_settle_rows` keeps the record where
@@ -14446,7 +14731,8 @@ class ContractVerifier:
         # Whether a check guards the site is its row's (#1695): the record
         # is `tier3` (or `timeout`), and `_settle_rows` discloses it where
         # the row has none.
-        self._record_obligation(decl.name, "nat_bind", value_node, status)
+        self._record_obligation(decl.name, "nat_bind", value_node, status,
+                                components=components)
         if reason:
             self._note_static_reason(self.obligations[-1], reason)
 
