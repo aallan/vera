@@ -1558,11 +1558,11 @@ Each program is held to the generator's contract and four differentials:
 | (3) Distrust | `vera test --distrust` reports no refuted proof (E703), no trap it cannot attribute, and no failing trial | a Tier 1 proof, or a true contract, contradicted at run time |
 | (4) Warm | the program and the four edits `program_generator.edits` writes for it (a literal moved inside its interval, a `let` added, a non-commutative pair's operands swapped, a function added with a call to it, a `requires` tightened inside its callers' arguments, a contract broken and then restored) go in order to one `VerificationSession`, as the language server sends a document's text, and each text alone to a fresh session; the two report the same obligations, with the same statuses at the same places, and the same diagnostics | a warm session that replays a stale verdict |
 
-A counterexample is the model the solver returned, one of the many that refute
-a clause, and one text can meet two of them
-([#1785](https://github.com/aallan/vera/issues/1785)), so the warm differential
-compares a diagnostic without its counterexample's values; an edit whose two
-sessions differ in a counterexample alone is in #1785's class.
+A counterexample's values are read from the query in a new solver context, so
+they are the same after any history
+([#1785](https://github.com/aallan/vera/issues/1785)), and the warm differential
+compares each diagnostic whole: an edit whose two sessions differ in a
+counterexample's values alone disagrees.
 
 **Known classes.**  `KNOWN_CLASSES` reads `scripts/check_reconciliation.py`'s
 `KNOWN` as classes, each by its mismatch's kind, obligation and emitter and by
@@ -1587,14 +1587,10 @@ value's type off the typed program, so no such class is open: the fold and
 handler shapes make no find, and the classification's cells hold it to these
 rules over a class they inject.
 A find at those shapes that does not vanish under the `let` is reported.
-A warm find whose two sessions differ in a counterexample alone is in #1785's
-class: the differences seen came in a four-worker run, after other programs,
-and not when the seed ran alone in a new process, so the mechanism is not
-established and the class has no pin.
 A find inside a known class is counted under its issue, with its class and the
 evidence in its record, and fails nothing; the night's report gives each class
-its count, its programs and its first seeds.  The one class left is #1785's;
-the reconciliation classes are retired, and each one's repro cell reports
+its count, its programs and its first seeds.  No known class is left: the
+reconciliation classes are retired, and each one's repro cell reports
 nothing.
 
 **Where it runs.**  Every pull request runs the contract and the four
