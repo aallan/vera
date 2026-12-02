@@ -1240,9 +1240,10 @@ class ResolutionMixin:
            the closure `fn(@Int, @Int -> @Int)` fixes `array_fold`'s `U`
            before the accumulator literal `0` can;
         2. the type the call's result is expected at, which fills a hole
-           still open whatever the signs of the literals at it
-           (`let @Nat = id(5)` is `id` at `Nat`, and so is
-           `let @Nat = second(-3, 5)`, whose -3 is then refuted);
+           still open with a type that holds the hole's literals
+           (`let @Nat = id(5)` is `id` at `Nat`; `let @Nat =
+           second(-3, 5)` is `second` at `Int`, the -3 being no `Nat`,
+           and the narrowing is the binding's; #1605);
         3. `Int`, the literals' own type.
 
         Returns ``(mapping, soft)``.  *soft* is the same mapping with the
