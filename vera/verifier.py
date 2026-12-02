@@ -8898,7 +8898,7 @@ class ContractVerifier:
         body's evaluation, bar a composite walk's and a return's."""
         key = obligation_table.ObligationTable._key(node)
         return [r for r in rows if r.kind in ("refine_bind", "nat_bind")
-                and not r.path and _walked_evaluation(r)
+                and not r.path and r.evaluation == obligation_table.BODY
                 and r.source is None and not self._walked(r)
                 and obligation_table.ObligationTable._key(r.node) == key]
 
