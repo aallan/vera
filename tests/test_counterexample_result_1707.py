@@ -97,9 +97,15 @@ def _counterexample(source: str) -> dict[str, str]:
 
 def _literal(value: str) -> str:
     """A printed model value as Vera source: `False` -> `false`, a negative
-    literal parenthesised as a subtraction."""
+    literal parenthesised as a subtraction, the least `Int` as one whose
+    operands are `Int` literals (9223372036854775808 is none)."""
     value = {"False": "false", "True": "true"}.get(value, value)
-    return re.sub(r"(?<![\w.])-(\d+)", r"(0 - \1)", value)
+    return re.sub(
+        r"(?<![\w.])-(\d+)",
+        lambda m: ("(0 - 9223372036854775807 - 1)"
+                   if m.group(1) == "9223372036854775808"
+                   else f"(0 - {m.group(1)})"),
+        value)
 
 
 def _run(source: str) -> str:

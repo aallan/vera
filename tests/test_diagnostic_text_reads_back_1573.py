@@ -1019,7 +1019,7 @@ def test_e526_says_the_operation_and_the_divisor_whole(op: str, word: str) -> No
         + f"{{\n  @Int.1 {op} (@Int.0 - 1)\n}}\n", "E526")
     assert description == (
         f"Integer {word} in 'f' may divide by zero.\n  Counterexample:\n"
-        "      @Int.0 = 1\n      @Int.1 = 0")
+        "      @Int.0 = 1\n      @Int.1 = -9223372036854775808")
     assert fix == (
         "Add a precondition ruling out a zero divisor: "
         "`requires(@Int.0 - 1 != 0)`.  Alternatively guard the operation "

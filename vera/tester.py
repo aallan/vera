@@ -32,7 +32,7 @@ from vera.obligations.cache import walk_nodes
 from vera.obligations.core import ProofObligation
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera.slots import fn_slot_scope
-from vera.smt import SlotEnv, SmtContext
+from vera.smt import SlotEnv, SmtContext, solver_in_fresh_context
 from vera.trap_registry import TRAP_EMITTERS
 from vera.types import BOOL, BYTE, FLOAT64, INT, NAT, STRING, UNIT, PrimitiveType, Type, base_type, pretty_type
 
@@ -2192,18 +2192,24 @@ def _generate_inputs_and_search(
     inputs: list[list[int | float | str]] = []
     seen: set[tuple[int | float | str, ...]] = set()
 
+    # The search runs in a fresh context (#1785): each model it reads is
+    # a function of the precondition, not of the terms the process freed
+    # before, so the trial list is too.
+    solver = solver_in_fresh_context(smt.solver, smt._timeout_ms)
+    z3_vars = [var.translate(solver.ctx) for var in z3_vars]
+
     # Boundary seeding
-    _seed_boundaries(smt, z3_vars, var_types, inputs, seen)
+    _seed_boundaries(solver, z3_vars, var_types, inputs, seen)
 
     # Diversity loop
     search: z3.CheckSatResult | None = None
     while len(inputs) < count:
-        result = smt.solver.check()
+        result = solver.check()
         search = result
         if result != z3.sat:
             break  # unsat or unknown → stop
 
-        model = smt.solver.model()
+        model = solver.model()
         values = _extract_values(model, z3_vars, var_types)
         key = tuple(values)
         if key not in seen:
@@ -2215,13 +2221,13 @@ def _generate_inputs_and_search(
             var != model.evaluate(var, model_completion=True)
             for var in z3_vars
         ])
-        smt.solver.add(block)
+        solver.add(block)
 
     return inputs, search
 
 
 def _seed_boundaries(
-    smt: SmtContext,
+    solver: z3.Solver,
     z3_vars: list[z3.ExprRef],
     var_types: list[Type],
     inputs: list[list[int | float | str]],
@@ -2233,33 +2239,34 @@ def _seed_boundaries(
             for sval in _BOUNDARY_STRING:
                 term = literals.string_term(sval)
                 assert term is not None, sval  # noqa: S101 — ASCII seeds
-                smt.solver.push()
-                smt.solver.add(var == term)
-                if smt.solver.check() == z3.sat:
-                    model = smt.solver.model()
+                term = term.translate(var.ctx)
+                solver.push()
+                solver.add(var == term)
+                if solver.check() == z3.sat:
+                    model = solver.model()
                     values = _extract_values(model, z3_vars, var_types)
                     key = tuple(values)
                     if key not in seen:
                         seen.add(key)
                         inputs.append(values)
-                smt.solver.pop()
+                solver.pop()
             continue
 
         if bt == FLOAT64:
             for fval in _BOUNDARY_FLOAT64:
-                smt.solver.push()
+                solver.push()
                 # #797: Float64 is a FloatingPoint sort now, so constrain with an
                 # FP literal at the var's sort (a Real literal is a sort
                 # mismatch).  Structural `==` pins the exact value.
-                smt.solver.add(var == z3.FPVal(fval, var.sort()))
-                if smt.solver.check() == z3.sat:
-                    model = smt.solver.model()
+                solver.add(var == z3.FPVal(fval, fps=var.sort(), ctx=var.ctx))
+                if solver.check() == z3.sat:
+                    model = solver.model()
                     values = _extract_values(model, z3_vars, var_types)
                     key = tuple(values)
                     if key not in seen:
                         seen.add(key)
                         inputs.append(values)
-                smt.solver.pop()
+                solver.pop()
             continue
 
         boundaries: list[int | bool]
@@ -2273,20 +2280,20 @@ def _seed_boundaries(
             boundaries = list(_BOUNDARY_INT)
 
         for ival in boundaries:
-            smt.solver.push()
+            solver.push()
             if bt == BOOL:
-                smt.solver.add(var == z3.BoolVal(ival))
+                solver.add(var == z3.BoolVal(ival, var.ctx))
             else:
-                smt.solver.add(var == ival)
+                solver.add(var == ival)
 
-            if smt.solver.check() == z3.sat:
-                model = smt.solver.model()
+            if solver.check() == z3.sat:
+                model = solver.model()
                 values = _extract_values(model, z3_vars, var_types)
                 key = tuple(values)
                 if key not in seen:
                     seen.add(key)
                     inputs.append(values)
-            smt.solver.pop()
+            solver.pop()
 
 
 def _extract_values(
