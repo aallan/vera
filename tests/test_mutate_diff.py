@@ -2473,10 +2473,18 @@ class TestOutcome:
         assert md.outcome(0, rows, None) == "Incomplete: mutants of the diff were left undecided."
 
     def test_a_survivor_is_listed_whatever_stopped_the_run(self) -> None:
+        """A listing says, after the survivors, why the run did not decide
+        every mutant, whether the budget stopped it or the engine left one
+        undecided; a run that decided them all says nothing more."""
+        decided = self._rows({f"{F}1": "survived", f"{F}2": "killed"}, "x_free")
+        assert md.exit_code(decided, stopped=None) == 0
+        assert md.outcome(0, decided, None) == (
+            "Listed: 1 mutant(s) on the lines this pull request wrote survive the lane's tests.")
         rows = self._rows({f"{F}1": "survived", f"{F}2": "not checked"}, "x_free")
         assert md.exit_code(rows, stopped=None) == 0
         assert md.outcome(0, rows, None) == (
-            "Listed: 1 mutant(s) on the lines this pull request wrote survive the lane's tests.")
+            "Listed: 1 mutant(s) on the lines this pull request wrote survive the lane's tests; "
+            "mutants of the diff were left undecided.")
         assert md.exit_code(rows, stopped="budget") == 0
         assert md.outcome(0, rows, "budget") == (
             "Listed: 1 mutant(s) on the lines this pull request wrote survive the lane's tests; "

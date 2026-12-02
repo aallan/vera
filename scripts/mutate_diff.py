@@ -1626,7 +1626,8 @@ def render(record: Mapping[str, Any]) -> str:
 
 def outcome(code: int, rows: Sequence[UnitResult], stopped: str | None) -> str:
     """The headline: what the run decided.  An exit 0 with survivors lists
-    them, with the reason the run did not finish where the run stopped short.
+    them, with the reason the run did not decide every mutant where it did
+    not: the budget stopped it, or the engine left a mutant undecided.
     An exit 0 claims every mutant killed or timed out only when every changed
     function had mutants and an in-process test reached them and the run
     decided every mutant; otherwise it says what was not tested, or that the
@@ -1636,7 +1637,7 @@ def outcome(code: int, rows: Sequence[UnitResult], stopped: str | None) -> str:
     if code == 0 and survivors:
         listed = (f"Listed: {survivors} mutant(s) on the lines this pull request wrote survive "
                   "the lane's tests")
-        if stopped is not None and unfinished is not None:
+        if unfinished is not None:
             return f"{listed}; {unfinished}."
         return f"{listed}."
     if code == 0 and unfinished is not None:
