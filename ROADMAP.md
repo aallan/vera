@@ -35,7 +35,7 @@ The stage's four remaining releases:
 | Release | What |
 |---|---|
 | [v0.2.9](https://github.com/aallan/vera/milestone/8) | The negation fix ([#1875](https://github.com/aallan/vera/issues/1875)), the nightly mutation sweep's results on one standing issue, tail calls under a postcondition ([#1851](https://github.com/aallan/vera/issues/1851)), the rest of the stage's bugs and the language-server batch. |
-| [v0.2.10](https://github.com/aallan/vera/milestone/14) | Housekeeping and the mutation sweep's declared oracle, with [#1838](https://github.com/aallan/vera/issues/1838) closing once the sweep meets its targets. |
+| [v0.2.10](https://github.com/aallan/vera/milestone/14) | Housekeeping. |
 | [v0.2.11](https://github.com/aallan/vera/milestone/11) | The testing-hygiene batch. |
 | [v0.2.12](https://github.com/aallan/vera/milestone/12) | The host and runtime bugs; Stage 29 follows at v0.3.0. |
 
@@ -57,6 +57,7 @@ The release that derives each fact once, plus the changes to what the language a
 | [#1525](https://github.com/aallan/vera/issues/1525) | **Derive each fact once**: a resolved program representation shared by the checker, the verifier and code generation, so no two of them re-derive a fact and disagree; code generation's remaining readers of a written type are its last lines. |
 | [#294](https://github.com/aallan/vera/issues/294) | A row variable in a parameter's function type may be carried, but applying such a function value under a concrete row is refused at check, with a fix that names the concrete row to write. |
 | [#1396](https://github.com/aallan/vera/issues/1396) | Spec question: whether a repeated contract clause (two identical `requires`) is refused, warned about or accepted; decide it and state it in the spec. |
+| [#1941](https://github.com/aallan/vera/issues/1941) | The mutation lanes run a hand-kept list of test files, and most of the tests that import the verifier or the solver are outside it; decide how a module's tests are selected, with the cost of each way measured. |
 
 The release pull request re-measures the scorecard below and carries one section stating the supported fragment, the trusted components, the runtime enforcement and the refusals, beside the scorecard, and v0.3.0 ships when every target is met.  VeraBench re-runs on v0.3.0 with fresh generation, verify@1 beside pass@1 and adversarial inputs, and the landing page quotes that run.
 
