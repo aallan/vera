@@ -265,8 +265,10 @@ def test_the_mode_differential_reads_the_trials_too() -> None:
     draw an undistrusted function the same inputs, and the differential
     compares the trials too: two runs that drew different inputs (the
     night of 2026-10-31 saw `ch06_assert_assume`'s `guarded` differ by its
-    trials alone) differ."""
+    trials alone) differ.  The second pair has as many trials each, so its
+    counts agree and one argument alone decides it."""
     assert _treatment(_result([0, -1, 7])) != _treatment(_result([3, -9]))
+    assert _treatment(_result([0, -1, 7])) != _treatment(_result([0, -1, 8]))
     assert _treatment(_result([0, -1, 7])) == _treatment(_result([0, -1, 7]))
     assert _treatment(_result([0])) != _treatment(_result([0], attribution="the guard at 5:3"))
     assert _treatment(_result([0])) != _treatment(

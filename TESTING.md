@@ -1559,10 +1559,13 @@ Each program is held to the generator's contract and four differentials:
 | (4) Warm | the program and the four edits `program_generator.edits` writes for it (a literal moved inside its interval, a `let` added, a non-commutative pair's operands swapped, a function added with a call to it, a `requires` tightened inside its callers' arguments, a contract broken and then restored) go in order to one `VerificationSession`, as the language server sends a document's text, and each text alone to a fresh session; the two report the same obligations, with the same statuses at the same places, and the same diagnostics | a warm session that replays a stale verdict |
 
 A counterexample's values are read from the query in a new solver context, so
-they are the same after any history
-([#1785](https://github.com/aallan/vera/issues/1785)), and the warm differential
-compares each diagnostic whole: an edit whose two sessions differ in a
-counterexample's values alone disagrees.
+the values a diagnostic lists are the same after any history
+([#1785](https://github.com/aallan/vera/issues/1785)).  Where that context's
+check does not return `sat` inside the query's budget, the diagnostic lists no
+value and says they are withheld; its verdict, code and location stand.  The
+warm differential compares each diagnostic whole: an edit whose two sessions
+differ in a counterexample's values alone disagrees, and so does one where a
+single session withheld them.
 
 **Known classes.**  `KNOWN_CLASSES` reads `scripts/check_reconciliation.py`'s
 `KNOWN` as classes, each by its mismatch's kind, obligation and emitter and by
