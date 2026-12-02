@@ -3849,20 +3849,16 @@ class SmtContext:
         # Tier 3.
         if self._call_result_facts_hook is not None:
             withheld_from = len(self._tainted_facts)
+            kept_from = len(self._narrowed_facts)
             for fact in self._call_result_facts_hook(
                     callee_info, call_node, ret_var, self):
                 self.assume(self._guard_fact(fact))
-            # The hook's gate withholds them bare where the result is noted
-            # unestablished; held as the kept ones are assumed, under the
-            # branch and the call's binding.
-            for i in range(withheld_from, len(self._tainted_facts)):
-                fact = self._tainted_facts[i]
-                key = self._withheld_owners.get(fact.get_id())
-                if key is None:
-                    continue  # a disclosed producer's, held as #1363 holds it
-                guarded = self._guard_fact(fact)
-                self._tainted_facts[i] = guarded
-                self._withheld_owners[guarded.get_id()] = key
+            # The hook's gate keeps them where the result's own narrowing is
+            # checked and withholds them where the result is noted
+            # unestablished, as it read them either way; held as the
+            # returned ones are assumed, under the branch and the call's
+            # binding.
+            self._hold_published(kept_from, withheld_from, self._guard_fact)
 
     # -----------------------------------------------------------------
     # Stand-ins: what the translation has no term for (#1696)
@@ -4538,19 +4534,10 @@ class SmtContext:
         # of the argument outright: a kept one on the first attempt of every
         # later query (PR #1933 review), a withheld one on the second, as
         # #1706 closed for the facts the arm returns.
-        for i in range(kept_from, len(self._narrowed_facts)):
-            fact, kept_by = self._narrowed_facts[i]
-            self._narrowed_facts[i] = (self._under_call_bindings(
-                fact if guard is None else z3.Implies(guard, fact)), kept_by)
-        for i in range(withheld_from, len(self._tainted_facts)):
-            fact = self._tainted_facts[i]
-            owners = self._withheld_owners.get(fact.get_id())
-            if owners is None:
-                continue  # a disclosed producer's, held as #1363 holds it
-            held = self._under_call_bindings(
-                fact if guard is None else z3.Implies(guard, fact))
-            self._tainted_facts[i] = held
-            self._withheld_owners[held.get_id()] = owners
+        self._hold_published(
+            kept_from, withheld_from,
+            lambda fact: self._under_call_bindings(
+                fact if guard is None else z3.Implies(guard, fact)))
         return list(facts) if facts else []
 
     def _translate_match(
@@ -5146,6 +5133,33 @@ class SmtContext:
         key = frozenset(owners)
         for fact in facts:
             self._narrowed_facts.append((fact, key))
+
+    def _hold_published(
+        self, kept_from: int, withheld_from: int,
+        scope: Callable[[z3.ExprRef], z3.ExprRef],
+    ) -> None:
+        """Put the facts the reader gate published past the two marks into
+        the form *scope* gives a fact (#1897): the kept ones
+        (`assume_narrowed`) and the withheld ones a narrowing owns alike.
+
+        The gate stores both as it reads them, and only the site that asked
+        knows the scope they hold in: the branch, the arm, the bindings of
+        the calls being modelled.  A site that scopes the facts it is handed
+        back and not these leaves a kept one a premise of every later query
+        on any path, and a withheld one a premise of every retry.  Both
+        lists move here, so no site scopes one and not the other (PR #1933
+        review)."""
+        for i in range(kept_from, len(self._narrowed_facts)):
+            fact, kept_by = self._narrowed_facts[i]
+            self._narrowed_facts[i] = (scope(fact), kept_by)
+        for i in range(withheld_from, len(self._tainted_facts)):
+            fact = self._tainted_facts[i]
+            owners = self._withheld_owners.get(fact.get_id())
+            if owners is None:
+                continue  # a disclosed producer's, held as #1363 holds it
+            held = scope(fact)
+            self._tainted_facts[i] = held
+            self._withheld_owners[held.get_id()] = owners
 
     def note_narrowed(
         self, term: z3.ExprRef, established: bool = True,

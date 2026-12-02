@@ -1733,20 +1733,15 @@ _UNLISTED_CALLEE = POS + "type MkO = fn(Int -> Option<Int>) effects(pure);\n\n" 
     """)
 
 
-@pytest.mark.xfail(strict=True, reason=(
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
     "issue 1542: a value let-bound from a construction at an unrefined type "
     "counts as built at the site, so the callee's `let @Option<Pos> = "
     "@Option<Int>.0` has no row and its table does not answer for the "
     "value it returns"))
 def test_repro_a_callee_whose_narrowing_has_no_row_is_not_trusted() -> None:
     source = _UNLISTED_CALLEE
-    verified = _verify(source)
-    assert verified.ok
-    ran = pipeline.run(source, "main_go", [0], file=FILE)
-    assert ran.trap is not None, ran.value
-    assert str(ran.trap).startswith(_OWN_CHECK["nat"]), str(ran.trap)
     nat = _line(source, "let @Nat = @Int.0 - 1;")
-    assert _at_line(verified, nat, "nat_bind") != ["verified"]
+    assert _at_line(_verify(source), nat, "nat_bind") != ["verified"]
 
 
 # An effect operation's result is not noted by the function-wide rule (a
@@ -1791,16 +1786,29 @@ _STATE_IN_BODY = POS + "type MkO = fn(Int -> Option<Int>) effects(pure);\n\n" + 
     """)
 
 
-@pytest.mark.xfail(strict=True, reason=_STATE_UNCHECKED_GET)
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason=_STATE_UNCHECKED_GET)
 def test_repro_a_get_in_the_body_reads_back_the_put_narrowing() -> None:
     source = _STATE_IN_BODY
-    verified = _verify(source)
-    assert verified.ok
-    ran = pipeline.run(source, "main_go", [0], file=FILE)
-    assert ran.trap is not None, ran.value
-    assert str(ran.trap).startswith(_OWN_CHECK["nat"]), str(ran.trap)
     nat = _line(source, "let @Nat = @Int.0 - 1;")
-    assert _at_line(verified, nat, "nat_bind") == ["tier3"]
+    assert _at_line(_verify(source), nat, "nat_bind") == ["tier3"]
+
+
+def test_repro_the_two_open_fixtures_verify_run_and_hold_their_row() -> None:
+    """What the two expected failures above take as given, outside them: a
+    strict expected failure counts any failure of its body as the one it
+    names, so a fixture that stopped verifying, or whose row went missing,
+    would pass as expected.  Each fixture verifies with no error, its run
+    stops on the `@Nat` check of the `let`, and that line has its one
+    `nat_bind` row; the row's status alone is the expected failure."""
+    for source in (_UNLISTED_CALLEE, _STATE_IN_BODY):
+        verified = _verify(source)
+        assert verified.ok
+        ran = pipeline.run(source, "main_go", [0], file=FILE)
+        assert ran.trap is not None, ran.value
+        assert str(ran.trap).startswith(_OWN_CHECK["nat"]), str(ran.trap)
+        nat = _line(source, "let @Nat = @Int.0 - 1;")
+        assert len(_at_line(verified, nat, "nat_bind")) == 1
 
 
 # =====================================================================
@@ -2290,7 +2298,7 @@ def test_repro_a_callees_int_postcondition_a_later_row_needs() -> None:
     verified = _verify(source)
     assert verified.ok
     nat = _line(source, "let @Nat = n(@Option<Pos>.0) - 1;")
-    assert _at_line(verified, nat, "nat_bind") != ["verified"]
+    assert _at_line(verified, nat, "nat_bind") == ["tier3"]
     ran = pipeline.run(source, "main_go", [0], file=FILE)
     assert ran.trap is not None, ran.value
 
@@ -2405,6 +2413,89 @@ def test_a_kept_fact_proves_nothing_where_its_call_is_not_made(
     ran = pipeline.run(source, "go", [VIOLATING], file=FILE)
     assert ran.trap is not None, ran.value
     assert str(ran.trap).startswith("Postcondition violation in"), str(ran.trap)
+
+
+#: A call's result with a checked narrowing of its own: `mk`'s result is
+#: `consume`'s argument, narrowed at its first component by a row the call
+#: checks, and `mk`'s return type states a refinement there too.  The
+#: callee's fact about that component is kept, owned by the result.
+_KEPT_OF_A_RESULT = textwrap.dedent("""\
+    type Big = { @Int | @Int.0 > 100 };
+
+    type Half = { @Int | @Int.0 > 50 };
+
+    private fn mk(@Int -> @Tuple<Big, Int>)
+      requires(@Int.0 > 100)
+      ensures(true)
+      effects(pure)
+    {
+      Tuple(@Int.0, 0)
+    }
+
+    private fn consume(@Tuple<Half, Int> -> @Int)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      0
+    }
+
+    public fn go(@Int -> @Int)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      if @Int.0 > 100 then {
+        consume(mk(@Int.0))
+      } else {
+        0
+      }
+    }
+    """)
+
+
+def test_repro_a_fact_kept_of_a_call_result_is_held_under_its_branch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #1933 review (c4769929599): the refinement inside `mk`'s return
+    type is a fact about a call made on one branch.  Returned or withheld,
+    it is held under that branch and the bindings of the calls being
+    modelled (`SmtContext._guard_fact`); kept, because the result's own
+    narrowing is checked, it was stored as the gate published it, a premise
+    of every later query on either branch.  No row moves by it (the fact is
+    about a result no other branch names), so the cell reads the stored
+    form: when the next query runs, each fact kept on the branch is an
+    implication whose conclusion is the fact as published."""
+    published: list[tuple[Any, int, Any]] = []
+    read: list[tuple[Any, Any]] = []
+    keep = smt_mod.SmtContext.assume_narrowed
+    check = smt_mod.SmtContext.check_valid
+
+    def keeping(self: Any, facts: Any, owners: Any) -> None:
+        at = len(self._narrowed_facts)
+        keep(self, facts, owners)
+        if self._path_conditions:
+            published.extend(
+                (self, at + i, fact) for i, fact in enumerate(facts))
+
+    def checking(self: Any, *args: Any, **kwargs: Any) -> Any:
+        for ctx, i, fact in published:
+            stored = (self._narrowed_facts[i][0]
+                      if ctx is self and i < len(self._narrowed_facts)
+                      else None)
+            read.append((fact, stored))
+        published.clear()
+        return check(self, *args, **kwargs)
+
+    monkeypatch.setattr(smt_mod.SmtContext, "assume_narrowed", keeping)
+    monkeypatch.setattr(smt_mod.SmtContext, "check_valid", checking)
+    verified = _verify(_KEPT_OF_A_RESULT)
+    assert verified.ok
+    assert read, "the cell keeps no fact on a branch"
+    for fact, stored in read:
+        assert stored is not None, f"no query read the kept fact {fact}"
+        assert z3.is_implies(stored) and stored.arg(1).eq(fact), (
+            f"kept without its branch: {stored}")
 
 
 #: One call node, `f(1, @Option<Pos>.0)` in `g`'s `requires`, translated at
