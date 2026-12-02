@@ -272,22 +272,20 @@ FORMS: dict[str, Form] = {
         "Tuple(Some(1), if eq(Some(1), Some(head_ord([]))) then "
         "{ 1 } else { 2 })", ()),
     # A destructure's bindings are the type its generic call is expected
-    # at: `idg` at `Tuple<Nat, Nat>`, and the -3 is refuted, in a branch as
-    # outside one.
+    # at, which completes only what the literals leave open (#1605): the 1
+    # takes `Nat`, the -3 leaves `Int` alone, so `idg` is at
+    # `Tuple<Nat, Int>` and the narrowing is the destructure's, Tier 3 and
+    # checked where the value binds (no E503), in a branch as outside one.
     "let_destructure_nat": Form(
         "tuple", "Tuple(None, { let Tuple<@Nat, @Nat> = "
         "idg(Tuple(1, 0 - 3)); 5 })",
         "Tuple(Some(1), { let Tuple<@Nat, @Nat> = "
-        "idg(Tuple(1, 0 - 3)); 5 })", ("E503",), "verify"),
+        "idg(Tuple(1, 0 - 3)); 5 })", (), "verify"),
     "let_destructure_nat_in_field": Form(
         "q", "MkQ(None, { let Tuple<@Nat, @Nat> = idg(Tuple(1, 0 - 3)); 5 }, "
         "5)",
         "MkQ(Some(1), { let Tuple<@Nat, @Nat> = idg(Tuple(1, 0 - 3)); 5 }, "
-        "5)", ("E503",), "verify"),
-    # A generic call's argument whose literal the instantiation types
-    # (`pick` at `Nat` from its other argument): checked against that
-    # instantiation, a type of the context's, the -3 is refuted, in a
-    # constructor's field beside a sibling as outside one.
+        "5)", (), "verify"),
     # A constructor's field expectation from the sibling completed a
     # nested `None`, and the constructor's inference read it back as an
     # argument's type, fixing `B` and so `head_ord` (PR 1907, fourth
@@ -300,10 +298,16 @@ FORMS: dict[str, Form] = {
         "MkW(None, head_ord([]), none_any(()))", ("E613",)),
     "nested_array_feeds_inference": Form(
         "v", "MkV([], head_ord([]))", "MkV([], head_ord([]))", ("E613",)),
+    # A generic call nested in another's argument (`pick` at `Nat` from its
+    # other argument): `pick`'s instance is the context `idg` is expected
+    # at, which completes only what the literal leaves open (#1605), and
+    # the -3 leaves `Int` alone, so `idg` is at `Int` and the narrowing is
+    # the argument's, of `idg`'s result, Tier 3 and checked (no E503), in a
+    # constructor's field beside a sibling as outside one.
     "generic_callee_hole_in_field": Form(
         "q", "MkQ(None, { let @Nat = 1; pick(@Nat.0, idg(0 - 3)) }, 5)",
         "MkQ(Some(1), { let @Nat = 1; pick(@Nat.0, idg(0 - 3)) }, 5)",
-        ("E503",), "verify"),
+        (), "verify"),
 }
 
 #: Each site that hands down a type of its own, in a constructor's field
@@ -908,30 +912,36 @@ def test_repro_an_ability_operation_s_constructor_argument_meets_its_parameter()
         assert _instances(source) == frozenset({("head_ord", ("Int",))}), body
 
 
-def test_repro_a_destructure_s_bindings_are_its_call_s_expected_type() -> None:
+def test_repro_a_destructure_s_bindings_complete_what_its_literals_leave_open() -> None:
     """`let Tuple<@Nat, @Nat> = idg(Tuple(1, 0 - 3))`: the bindings are the
-    type the call is expected at, so `idg` is built at `Tuple<Nat, Nat>`
-    and the -3 is refuted (E503, a violated `nat_bind`), as
-    `let @Nat = idg(0 - 3)` is; and so in a constructor's field beside a
-    sibling, where the destructure's type is still its own."""
+    type the call is expected at, which completes only what the literals
+    leave open (#1605): the 1 takes `Nat` and the -3 leaves `Int` alone, so
+    `idg` is built at `Tuple<Nat, Int>` and the narrowing is the
+    destructure's, Tier 3 and checked (no E503), as
+    `let @Nat = idg(0 - 3)`'s is the binding's; and so in a constructor's
+    field beside a sibling, where the destructure's type is still its
+    own."""
     plain = _program("int", "let Tuple<@Nat, @Nat> = idg(Tuple(1, 0 - 3)); "
                             "@Nat.0")
-    assert _instances(plain) == frozenset({("idg", ("Tuple<Nat, Nat>",))})
+    assert _instances(plain) == frozenset({("idg", ("Tuple<Nat, Int>",))})
     codes, rows = _verified(plain)
-    assert codes == ("E503",) and ("nat_bind", "violated") in rows, rows
+    assert codes == () and ("nat_bind", "tier3") in rows, rows
+    assert ("nat_bind", "violated") not in rows, rows
     in_field = _program("q", JOINS["if_sibling_first"].format(
         sib="@Q<Int, Int>.0",
         open_=FORMS["let_destructure_nat_in_field"].open_))
-    assert _instances(in_field) == frozenset({("idg", ("Tuple<Nat, Nat>",))})
-    assert _verified(in_field)[0] == ("E503",)
+    assert _instances(in_field) == frozenset({("idg", ("Tuple<Nat, Int>",))})
+    assert _verified(in_field)[0] == ()
 
 
-def test_repro_a_generic_call_s_literal_meets_its_instantiation() -> None:
+def test_repro_a_generic_call_s_negative_literal_keeps_int_in_its_instantiation() -> None:
     """`pick(@Nat.0, idg(0 - 3))`: `pick` is at `Nat`, and its argument is
-    checked again against that instantiation (#1541), so `idg` is at `Nat`
-    and the -3 refuted (E503): outside a branch, in a constructor's field
-    beside a sibling, and through a parameter a `None` leaves partly open
-    (`Tuple<Nat, Option<T>>`, #1010)."""
+    checked again against that instantiation (#1541), which completes only
+    what the literal leaves open (#1605): the -3 leaves `Int` alone, so
+    `idg` is at `Int` and the narrowing is the argument's, of `idg`'s
+    result, Tier 3 and checked (no E503): outside a branch, in a
+    constructor's field beside a sibling, and through a parameter a `None`
+    leaves partly open (`Tuple<Nat, Option<T>>`, #1010)."""
     outside = _program("int", "{ let @Nat = 1; pick(@Nat.0, idg(0 - 3)); 0 }")
     partial = _program("int", "{ let @Nat = 1; pick(Tuple(idg(0 - 3), None), "
                               "Tuple(@Nat.0, None)); 0 }")
@@ -939,8 +949,9 @@ def test_repro_a_generic_call_s_literal_meets_its_instantiation() -> None:
         sib="@Q<Int, Int>.0",
         open_=FORMS["generic_callee_hole_in_field"].open_))
     for source in (outside, partial, in_field):
-        assert ("idg", ("Nat",)) in _instances(source), source
-        assert _verified(source)[0] == ("E503",), source
+        assert ("idg", ("Int",)) in _instances(source), source
+        codes, rows = _verified(source)
+        assert codes == () and ("nat_bind", "tier3") in rows, (source, rows)
 
 
 def test_repro_an_index_s_literal_context_keeps_the_sibling_s_origin() -> None:

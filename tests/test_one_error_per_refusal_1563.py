@@ -818,18 +818,24 @@ _LITERAL_ROUTES = {
 
 
 def _literal_route(route: str, literal: str) -> str:
-    return (_ID_FN + f"private fn f(@Bool -> @Int)\n{_SIG}{{\n  "
+    return (_ID_FN + f"public fn f(@Bool -> @Int)\n{_SIG}{{\n  "
             + _LITERAL_ROUTES[route].replace("L", literal) + "\n}\n")
 
 
-def test_repro_a_negative_literal_meets_its_nat_context_through_every_route() -> None:
+def test_repro_a_negative_literal_is_narrowed_where_it_binds_through_every_route() -> None:
     """The literal-hole meet and overlay carry a literal's softness through
-    an array literal, an `if`, a tuple and a generic call's recorded result,
-    so a `Nat` context fixes `id` at `Nat` and `0 - 3` there is refused
-    (E503) on every route, while `2` is clean."""
+    an array literal, an `if`, a tuple and a generic call's recorded result.
+    A negative literal leaves `Int` alone (#1605), so the `Nat` context
+    completes nothing: `id` is at `Int` on every route, the narrowing is the
+    binding's, checked where the value binds (no E503; the run traps), and
+    `2`, which `Nat` holds, is clean."""
     for route in _LITERAL_ROUTES:
-        verified = pipeline.verify(_literal_route(route, "0 - 3"))
-        assert "E503" in [d.error_code for d in verified.errors], route
+        source = _literal_route(route, "0 - 3")
+        verified = pipeline.verify(source)
+        assert not verified.errors, (
+            route, [d.error_code for d in verified.errors])
+        ran = pipeline.run(source, "f", [1])
+        assert ran.trap is not None and ran.trap.kind == "nat_guard", route
         clean = pipeline.verify(_literal_route(route, "2"))
         assert not clean.errors, (route, [d.error_code for d in clean.errors])
 
