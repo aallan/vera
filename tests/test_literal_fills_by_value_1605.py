@@ -205,6 +205,57 @@ def test_repro_index_beside_a_negative_element() -> None:
     assert _outcome(source) == ("run", 5)
 
 
+def _nat_rows(source: str) -> list[str]:
+    """The node of each `nat_bind` row `vera verify` records, its path
+    (`[Tuple.1]`) cut."""
+    verified = pipeline.verify(source)
+    return [re.sub(r" \[[\w .]+\]$", "", o.expr_text)
+            for o in verified.result.obligations if o.kind == "nat_bind"]
+
+
+# An index read's expected type is the element's, and the narrowing is the
+# binding's, of the element read: the array the index reads is held to
+# nothing, so an element it does not read is never checked (W203 find 1).
+_INDEX_BESIDE_A_NEGATIVE = (
+    "array_reverse([Tuple(1, 0 - 3), Tuple(1, 5)])[0]",
+    "idg([Tuple(1, 0 - 3), Tuple(1, 5)])[1]",
+    "array_reverse([Tuple(1, 0 - 3, 2), Tuple(1, 5, 2)])[0]",
+    "[Tuple(idg(1), idg(0 - 3)), Tuple(1, 5)][1]",
+    "(if true then { array_reverse([Tuple(1, 0 - 3), Tuple(1, 5)]) } "
+    "else { arev([Tuple(1, 0 - 3), Tuple(1, 5)]) })[0]",
+    "array_reverse([[Tuple(1, 0 - 3)], [Tuple(1, 5)]])[0][0]",
+)
+
+
+def test_repro_an_index_reads_one_tuple_beside_a_negative_one() -> None:
+    for read in _INDEX_BESIDE_A_NEGATIVE:
+        ty = "Tuple<Nat, Nat, Nat>" if "2)" in read else "Tuple<Nat, Nat>"
+        source = _main(f"let @{ty} = {read};\n  7")
+        assert _outcome(source) == ("run", 7), read
+        assert _nat_rows(source) == [read], read
+
+
+def test_repro_an_index_reads_one_payload_beside_a_negative_one() -> None:
+    read = ("array_reverse([Tuple(1, Some(0 - 3)), Tuple(1, Some(5))])[0]")
+    source = _main(f"let @Tuple<Nat, Option<Nat>> = {read};\n  7")
+    assert _outcome(source) == ("run", 7)
+    assert _nat_rows(source) == [read]
+
+
+def test_repro_an_index_reads_one_array_beside_a_negative_one() -> None:
+    read = "array_reverse([[Tuple(1, 0 - 3)], [Tuple(1, 5)]])[0]"
+    source = _main(f"let @Array<Tuple<Nat, Nat>> = {read};\n  7")
+    assert _outcome(source) == ("run", 7)
+    assert _nat_rows(source) == [read]
+
+
+def test_repro_an_index_reading_the_negative_traps_where_it_binds() -> None:
+    read = "array_reverse([Tuple(1, 5), Tuple(1, 0 - 3)])[0]"
+    source = _main(f"let @Tuple<Nat, Nat> = {read};\n  7")
+    assert _outcome(source) == ("run", ("trap", _TRAP_NAT))
+    assert _nat_rows(source) == [read]
+
+
 def test_repro_destructure() -> None:
     _traps_at_the_binding("let Tuple<@Nat, @Nat> = idg(Tuple(1, 0 - 3));\n  7")
 

@@ -1511,6 +1511,40 @@ def literal_takes_context(soft: Type, context: Type) -> bool:
     return False
 
 
+def literal_context(soft: Type | None, ty: Type, context: Type) -> Type:
+    """The part of *context* that a value of type *ty* takes from it
+    without being narrowed (W203, #1605): *context*'s type where *soft*
+    (*ty* with each position its literals decided a hole,
+    ``ResolutionMixin._literal_soft_type``) holds a hole whose values that
+    type holds (:func:`literal_takes_context`), and where *ty* left the
+    position open; *ty*'s own type at every other position.
+
+    An index read's expected type is the element's: the array it reads is
+    held to nothing, the narrowing being the binding's, of the element
+    read.  Checked against this, the array's literals still take the
+    element's type where it holds their values, and no element is held to
+    a type it does not have."""
+    if is_literal_hole(soft):
+        return context if literal_takes_context(soft, context) else ty
+    if is_unknown_like(ty) or _is_fresh_typevar(ty):
+        return context
+    base = context
+    while isinstance(base, RefinedType):
+        base = base.base
+    if (isinstance(ty, AdtType) and isinstance(base, AdtType)
+            and ty.name == base.name
+            and len(ty.type_args) == len(base.type_args)):
+        softs: tuple[Type | None, ...] = (
+            soft.type_args
+            if (isinstance(soft, AdtType) and soft.name == ty.name
+                and len(soft.type_args) == len(ty.type_args))
+            else (None,) * len(ty.type_args))
+        return ty.with_args(tuple(
+            literal_context(s, t, c)
+            for s, t, c in zip(softs, ty.type_args, base.type_args)))
+    return ty
+
+
 def fill_literal_holes(ty: Type, source: Type | None) -> Type:
     """*ty* with each literal hole replaced by the integer type at the same
     position of *source*, where that type holds the value of every literal

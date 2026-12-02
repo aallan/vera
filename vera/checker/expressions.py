@@ -46,6 +46,7 @@ from vera.types import (
     is_effect_subtype,
     is_subtype,
     NAT,
+    literal_context,
     literal_takes_context,
     numeric_join,
     NUMERIC_TYPES,
@@ -1090,9 +1091,15 @@ class ExpressionsMixin:
                 expr.collection, expected=AdtType("Array", (expected,)))
             if again is not None:
                 coll_ty = again
-        if expected is not None:
+        if expected is not None and coll_ty is not None:
+            # The array is held to nothing: the narrowing is the binding's,
+            # of the element read, so the context is the element's type only
+            # where the array's literals take it, never one an element it
+            # does not read would be checked against (W203, #1605).
             coll_ty = self._check_in_literal_context(
-                expr.collection, coll_ty, AdtType("Array", (expected,)))
+                expr.collection, coll_ty, literal_context(
+                    self._literal_soft_type(expr.collection, coll_ty),
+                    coll_ty, AdtType("Array", (expected,))))
         idx_ty = self._synth_expr(expr.index)
         if coll_ty is None or idx_ty is None:
             return None
