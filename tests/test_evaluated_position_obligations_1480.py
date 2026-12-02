@@ -3789,6 +3789,69 @@ _VIOLATED_SITES = {
 }
 
 
+def _below_head_appends(path: str) -> list[tuple[object, object]]:
+    """Each `.below_head.append(...)` call node in *path*, with its
+    innermost enclosing function."""
+    import pathlib
+
+    text = (pathlib.Path(__file__).resolve().parent.parent / path).read_text(
+        encoding="utf-8")
+    tree = _pyast.parse(text)
+    found: list[tuple[object, object]] = []
+    for fn in _pyast.walk(tree):
+        if not isinstance(fn, _pyast.FunctionDef):
+            continue
+        # The calls of *fn* itself, not of a function nested in it.
+        stack = list(_pyast.iter_child_nodes(fn))
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (_pyast.FunctionDef, _pyast.AsyncFunctionDef,
+                                 _pyast.Lambda)):
+                continue
+            if (isinstance(node, _pyast.Call)
+                    and isinstance(node.func, _pyast.Attribute)
+                    and node.func.attr == "append"
+                    and _pyast.unparse(node.func.value).endswith(
+                        ".below_head")):
+                found.append((node, fn))
+            stack.extend(_pyast.iter_child_nodes(node))
+    return found
+
+
+def _appends_the_deciders_outcome(
+        call: object, fn: object, decider: str) -> bool:
+    """Whether *call* appends ``(value, rows, outcome)`` whose outcome is
+    the call ``self.<decider>(...)`` itself, or a name *fn* binds to exactly
+    that call and to nothing else."""
+    args = call.args  # type: ignore[attr-defined]
+    if (len(args) != 1 or call.keywords  # type: ignore[attr-defined]
+            or not isinstance(args[0], _pyast.Tuple)
+            or len(args[0].elts) != 3):
+        return False
+    outcome = args[0].elts[2]
+
+    def is_decider(n: object) -> bool:
+        return (isinstance(n, _pyast.Call)
+                and _pyast.unparse(n.func) == f"self.{decider}")
+
+    if is_decider(outcome):
+        return True
+    if not isinstance(outcome, _pyast.Name):
+        return False
+    bindings = [n for n in _pyast.walk(fn)  # type: ignore[arg-type]
+                if isinstance(n, _pyast.Name) and n.id == outcome.id
+                and isinstance(n.ctx, (_pyast.Store, _pyast.Del))]
+    assigns = [n for n in _pyast.walk(fn)  # type: ignore[arg-type]
+               if isinstance(n, _pyast.Assign) and len(n.targets) == 1
+               and isinstance(n.targets[0], _pyast.Name)
+               and n.targets[0].id == outcome.id]
+    params = {a.arg for a in _pyast.walk(fn)  # type: ignore[arg-type]
+              if isinstance(a, _pyast.arg)}
+    return (outcome.id not in params
+            and len(bindings) == 1 and len(assigns) == 1
+            and is_decider(assigns[0].value))
+
+
 def _is_method_call(name: str) -> object:
     return lambda n: (isinstance(n.func, _pyast.Attribute)
                       and n.func.attr == name)
@@ -3809,16 +3872,16 @@ def test_every_refusal_is_classified_against_a_placeholder() -> None:
             assert source.count("check_valid(") >= 2, name
         elif how.startswith("decided: "):
             # The status is the decider's: the decider is behind the gate,
-            # its outcomes reach the site through one list, and the one
-            # place that fills the list calls the decider.
+            # its outcomes reach the site through one list, and every call
+            # that fills the list appends the decider's result.
             decider = how.removeprefix("decided: ")
             assert decider in gated, name
             assert "frame.below_head" in source, name
-            fills = _enclosing_functions(
-                "vera/verifier.py", lambda n: _pyast.unparse(n.func).endswith(
-                    ".below_head.append"))
-            assert len(fills) == 1, set(fills)
-            assert all(f"self.{decider}(" in s for s in fills.values()), name
+            fills = _below_head_appends("vera/verifier.py")
+            assert fills, name
+            for call, fn in fills:
+                assert _appends_the_deciders_outcome(call, fn, decider), (
+                    fn.name, _pyast.unparse(call))
     # The call-site refusals are built in the SMT layer, each behind the
     # placeholder test.
     calls = _enclosing_functions(

@@ -609,6 +609,13 @@ def test_at_the_violating_argument(cell: Cell) -> None:
         trap = (ran.trap.kind, str(ran.trap).splitlines()[0])
         assert trap in _target_traps(cell), (trap, why)
         assert statuses & {"tier3", "timeout", "violated"}, (trap, why)
+    # P3 where it is not the tracked outcome, before any tracked outcome is
+    # raised: at a P1-tracked cell an `E541` or a `W004` is a failure, not
+    # hidden behind the expected one.
+    codes = {d.error_code for d in verified.diagnostics}
+    apart = bool(codes & {"E541", "W004"})
+    if tracked != "P3":
+        assert not apart, why
     # P1: a delivery stands beside a refusal or a disclosure at the component.
     _tracked(tracked == "P1" and delivered and not rows, why)
     assert not delivered or statuses & {"violated", "tier3_unguarded"}, why
@@ -619,9 +626,8 @@ def test_at_the_violating_argument(cell: Cell) -> None:
         cell.source == "join" and o.expr_text == comp.admitted)]
     assert not delivered or not proved, why
     # P3: every claim has its check and every check its claim.
-    codes = {d.error_code for d in verified.diagnostics}
-    _tracked(tracked == "P3" and bool(codes & {"E541", "W004"}), why)
-    assert not codes & {"E541", "W004"}, why
+    _tracked(tracked == "P3" and apart, why)
+    assert not apart, why
 
 
 @pytest.mark.parametrize("cell", CELLS, ids=[c.id for c in CELLS])
