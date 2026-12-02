@@ -24,13 +24,22 @@ The rule the checker follows:
 
 1. every integer literal, and every literal-only expression, is an `@Int`;
 2. a type argument a literal would fix is fixed first by the call's other
-   arguments, then by the type its result is expected at, whatever the
-   literals' signs; when neither constrains it, it is `Int`.
+   arguments, then completed by the type its result is expected at, which
+   never overrides what the arguments fix; and a literal leaves open every
+   integer type that holds its value (#1605): a negative one leaves `Int`
+   alone, so a `@Nat` context completes nothing and the call is at `Int`.
+   When nothing constrains it, it is `Int`.
 
-A program that is genuinely wrong stays refused: a negative literal whose
-context is `@Nat` is a narrowing, obligated and refused (E503) — #1541's
-`get_nat(id(W(0 - 3)))` among them, a tuple destructure's and a refinement
-of `Nat`'s context too, and a negative literal beside a non-negative one.
+A negative literal written at a `@Nat` position itself (no generic call
+between), or at a position a `@Nat` sibling argument fixes, is the literal's
+own narrowing, refuted (E503).  One that reaches a `@Nat` context only
+through a generic call is not: the call is at `Int`, and the narrowing is
+the binding's (or the argument's, or the return's) of the call's result,
+Tier 3 through the stand-in callee and checked where the value binds, so
+the run traps there (`Negative value bound into a @Nat slot`) where the
+negative value is the one that binds, and returns the value where it is
+not (#1605) — #1541's `get_nat(id(W(0 - 3)))` among them, a tuple
+destructure's and a refinement of `Nat`'s context too.
 
 With `0 - 3` an `@Int`, `@Nat.0 + (0 - 3)` is a `Nat + Int`: an `@Int`
 operation on the value the `@Nat` holds (PR #1583 review, #1588).  The last
@@ -97,6 +106,16 @@ def _run(source: str, fn: str, args: list[int]) -> int | str:
     if ran.trap is not None:
         return f"trap: {ran.trap}"
     return ran.value
+
+
+def _trap_kind(source: str, fn: str = "f", args: list[int] | None = None,
+               ) -> str | None:
+    """The kind of the trap the run ends in (`nat_guard` for the check
+    where a negative value binds into a `@Nat`), or ``None`` if it
+    returns."""
+    ran = pipeline.run(_compile(source), fn, args or [0],
+                       capture_stderr=False)
+    return None if ran.trap is None else ran.trap.kind
 
 
 def _fn(body: str, ret: str = "Int", param: str = "Int") -> str:
@@ -208,11 +227,15 @@ class TestIssue1541:
         assert _codes(source) == []
         assert _run(source, "f", [0]) == -3
 
-    def test_escape_stays_refused(self) -> None:
-        # `W(0 - 3)` meets `@Wrap<Nat>` through `id`'s result: the literal's
-        # context is `@Nat`, so -3 is a narrowing the verifier refutes.
+    def test_escape_is_checked_where_it_is_passed(self) -> None:
+        # `W(0 - 3)` meets `@Wrap<Nat>` only through `id`'s result, and a
+        # negative literal leaves `Int` alone (#1605): `id` is at
+        # `Wrap<Int>`, and the narrowing is the argument's, of `id`'s
+        # result, into `get_nat`'s `Wrap<Nat>`: Tier 3 through the stand-in
+        # `id`, and checked where it is passed, so the run traps.
         source = _WRAP + _fn("get_nat(id(W(0 - 3)))", ret="Nat")
-        assert "E503" in _codes(source)
+        assert _codes(source) == []
+        assert _trap_kind(source) == "nat_guard"
 
     def test_escape_built_at_the_site_stays_refused(self) -> None:
         source = _WRAP + _fn("get_nat(W(0 - 3))", ret="Nat")
@@ -231,11 +254,15 @@ class TestIssue1541:
         assert _codes(source) == []
         assert _run(source, "f", [0]) == -3
 
-    def test_nat_context_still_refuses_a_negative_literal(self) -> None:
-        # The context decides the type argument: an expected `@Nat` makes
-        # `id` a `Nat` function, and -3 cannot be one.
+    def test_nat_context_checks_a_negative_value_where_it_binds(
+            self) -> None:
+        # An expected `@Nat` completes only what `id`'s argument leaves
+        # open, and -3 leaves `Int` alone (#1605): `id` is at `Int`, and
+        # the narrowing is the binding's, of `id`'s result, checked where
+        # it binds, so the run traps there.
         source = _ID + _fn("let @Nat = id(0 - 3);\n  @Nat.0", ret="Nat")
-        assert "E503" in _codes(source)
+        assert _codes(source) == []
+        assert _trap_kind(source) == "nat_guard"
 
     def test_a_nat_argument_fixes_the_instantiation(self) -> None:
         # A genuine `@Nat` argument is a constraint, not a default: `T` is
@@ -251,17 +278,22 @@ class TestIssue1541:
         assert "E503" in _codes(source)
 
 
-    def test_nested_generic_call_in_a_nat_field_is_refused(self) -> None:
-        # The `@Nat` sibling fixes `MkTwo`'s `A`; `id(0 - 1)` is then checked
-        # against that field, so its own instantiation is `Nat` and -1 is a
-        # narrowing (without the field re-check it verified clean and
-        # trapped).
+    def test_nested_generic_call_in_a_nat_field_is_checked_at_the_field(
+            self) -> None:
+        # The `@Nat` sibling fixes `MkTwo`'s `A`, so `id(0 - 1)` is expected
+        # at `Nat`; but the -1 is `id`'s own argument, which leaves `Int`
+        # alone (#1605), so `id` is at `Int` and the narrowing is the
+        # field's, of `id`'s result: Tier 3 through the stand-in `id`, and
+        # checked where the field is built, so the run traps.  (A literal
+        # the sibling fixes directly, `MkTwo(@Nat.0, 0 - 1)`, is still the
+        # literal's own narrowing, refuted.)
         source = """private data Two<A> { MkTwo(A, A) }
 """ + _ID + _fn(
             "match MkTwo(@Nat.0, id(0 - 1)) {\n"
             "    MkTwo(@Nat, @Nat) -> nat_to_int(@Nat.0)\n  }",
             param="Nat")
-        assert "E503" in _codes(source)
+        assert _codes(source) == []
+        assert _trap_kind(source) == "nat_guard"
 
     def test_refined_context_checks_the_literal(self) -> None:
         # A literal whose context is a refinement meets the predicate: the
@@ -497,8 +529,11 @@ class TestLiteralClassMatrix:
 
 # A literal whose context is `@Nat`: the type its result is expected at, a
 # `@Nat` sibling argument, a closure's `@Nat` parameter, a `@Box<Nat>` or an
-# `@Array<Nat>` consumer.  A non-negative literal runs; a negative one is
-# refused (E503) — the context decides, in both directions.
+# `@Array<Nat>` consumer.  A non-negative literal runs.  A negative one is
+# refused (E503) where a sibling fixes its position at `Nat` or it is written
+# at a `Nat` position; where the context reaches it only through a generic
+# call's result, the call is at `Int` and the run traps where the value
+# binds (#1605).
 _NAT_PRELUDE = _HOSTS_PRELUDE + """
 private fn nat_of(@Nat -> @Nat)
   requires(true)
@@ -587,18 +622,38 @@ _NAT_CELLS = [
 ]
 
 
+#: The hosts whose literal is the literal's own narrowing (#1605): its
+#: position is fixed at `Nat` (or `Small`) by a sibling argument (`second`'s
+#: other `@T`, `array_fold`'s `@Nat` closure, the array literal's
+#: `nat_of(3)` element), or it is written at a `Nat` position with no
+#: generic call between (`nats_of([L])`).  Every other host reaches the
+#: `Nat` context only through a generic call's result.
+_NAT_FIXED_AT_THE_LITERAL = frozenset({
+    "tuple_sibling", "small_sibling", "nat_sibling", "nat_closure",
+    "nat_element_sibling", "nat_array_consumer",
+})
+
+
 class TestNatContextMatrix:
     @pytest.mark.parametrize(
         ("name", "source", "value"), _NAT_CELLS,
         ids=[c[0] for c in _NAT_CELLS])
     def test_context_decides(self, name: str, source: str,
                              value: int) -> None:
-        # The expected type fixes the type argument whatever the
-        # literals' signs (spec §4.2), so `second(Tuple(1, 2), Tuple(5, L))`
-        # under a `Tuple<@Nat, @Nat>` destructure is `second` at
-        # `Tuple<Nat, Nat>`, and a negative `L` is refused as in every other
-        # context.
+        # The expected type completes what a call's arguments leave open
+        # and never overrides what they fix, and a negative literal leaves
+        # `Int` alone (spec §4.2, #1605).  So where a sibling fixes the
+        # literal's position at `Nat`, or the literal is written at a `Nat`
+        # position, a negative one is refused; where the `Nat` context
+        # reaches it only through a call's result (`let Tuple<@Nat, @Nat> =
+        # second(Tuple(1, 2), Tuple(5, L))`), the call is at `Int` and the
+        # narrowing is the binding's (or the argument's), of the result,
+        # checked where it binds: the run traps.
         if value < 0:
+            if name.split("-")[1] not in _NAT_FIXED_AT_THE_LITERAL:
+                assert _codes(source) == [], name
+                assert _trap_kind(source) == "nat_guard", name
+                return
             # A `Small` sibling meets the literal at the refinement itself,
             # whose predicate refutes it first (E505).
             refusals = ({"E503", "E505"} if name.endswith("-small_sibling")
@@ -615,8 +670,11 @@ class TestNatContextMatrix:
 # parameter; the call is written plainly, nested, as a pipe, as a pipe
 # inside a call, or as an element read out of an array it returns; and
 # between the two sit `if`, `match` and block tails, one or two deep.
-# Every combination is generated: a non-negative literal runs, a negative
-# one is refused (E503) whatever the route.
+# Every combination is generated: a non-negative literal runs; a negative
+# one leaves `Int` alone, so the `Nat` context completes nothing and every
+# route's call is at `Int` (#1605): the narrowing is the binding's (or the
+# argument's), of the call's result, checked where the value binds, and the
+# run traps there whatever the route.
 _ROUTE_CONSUMERS = {
     # name -> (the literal's carrier, a non-negative default of the same
     # type, the body over the routed expression E)
@@ -718,7 +776,10 @@ class TestNatContextThroughEveryRoute:
     def test_context_decides(self, name: str, source: str,
                              value: int) -> None:
         if value < 0:
-            assert "E503" in _codes(source), name
+            # Every route reaches the literal through a generic call
+            # (#1605): verified, and checked where the value binds.
+            assert _codes(source) == [], name
+            assert _trap_kind(source) == "nat_guard", name
             return
         assert _codes(source) == [], name
         _shape, consumer, call, route = name.split("-")
@@ -732,9 +793,10 @@ class TestNatContextThroughEveryRoute:
 
 # A negative literal beside the value that is read (PR #1583 review): at
 # the same type argument as a non-negative one, or in an array element the
-# read does not return.  Each program returns 5, as on `main`: the `Nat`
-# context does not fix the type argument, so the literal is no narrowing,
-# and the value read is narrowed into the `Nat` as any `Int` is.
+# read does not return.  Each program returns 5, as on `main`: a negative
+# literal leaves `Int` alone, so the `Nat` context completes nothing and the
+# call is at `Int` (#1605); the literal is no narrowing, and the value read
+# is narrowed into the `Nat` where it binds, as any `Int` is.
 _BESIDE_PRELUDE = _NAT_PRELUDE + """
 private forall<T> fn last_of(@Array<T>, @T -> @T)
   requires(true)
@@ -843,13 +905,13 @@ def _dropped_at_compile(name: str) -> bool:
 class TestANegativeLiteralBesideTheValueRead:
     """A negative literal beside the non-negative value a call returns.
 
-    The type the call's result is expected at fixes the type argument its
-    literals leave open, whatever their signs (spec §4.2 rule 2): in a
-    `@Nat` context the call is instantiated at `Nat` and the negative
-    literal is a refuted narrowing (E503), though the value read is 5; in an
-    `@Int` context it is instantiated at `Int` and returns 5.  Before
-    v0.2.3 a scalar `@Nat` context did not fix it, and every cell verified
-    and returned 5."""
+    The type the call's result is expected at completes what its arguments
+    leave open, and a literal leaves open every integer type that holds its
+    value (spec §4.2, #1605): the -3 leaves `Int` alone, so in a `@Nat`
+    context as in an `@Int` one the call is at `Int`, and the narrowing is
+    the binding's (or the argument's), of the value read, which is 5.  Every
+    cell verifies and returns 5, as before v0.2.3; from v0.2.3 until #1605
+    the `@Nat` context fixed the call at `Nat` and refused the -3 (E503)."""
 
     def test_the_matrix_generates_every_cell(self) -> None:
         assert len(_BESIDE_CELLS) == len(_BESIDE_LITERALS) * (
@@ -860,11 +922,10 @@ class TestANegativeLiteralBesideTheValueRead:
 
     @pytest.mark.parametrize(("name", "source"), _BESIDE_CELLS,
                              ids=[c[0] for c in _BESIDE_CELLS])
-    def test_the_context_fixes_the_type_argument(
+    def test_the_value_read_is_narrowed_where_it_binds(
             self, name: str, source: str) -> None:
-        if name.split("-")[2] != "int_let":
-            assert _codes(source) == ["E503"], name
-            return
+        # Whatever the consumer (`@Nat` or `@Int`), the call is at `Int`
+        # and returns the 5 (#1605).
         assert _codes(source) == [], name
         if not _dropped_at_compile(name):
             assert _run(source, "f", [0]) == 5, name
@@ -880,10 +941,14 @@ def _fn_ensures(body: str, ret: str, ensures: str) -> str:
 # A negative literal beside a non-negative one where a collection holds
 # them (PR #1583 review).  An `Array`, a `Set` or a `Map` holds every
 # element its call was given, so under an `@Array<Nat>` context the -3
-# reaches the value, and a whole `Array<Int>` bound into it would be
-# neither obligated nor guarded (#1542): a fold, a find, a filter, a map
-# or `nat_to_string` would read the -3 out of a `@Nat` with no trap.  The
-# context therefore decides the type argument, and the -3 is refused.
+# reaches the value: a fold, a find, a filter, a map or `nat_to_string`
+# would read the -3 out of a `@Nat` if nothing checked it.  A negative
+# literal leaves `Int` alone, so the context completes nothing and the call
+# is at `Int` (#1605); the narrowing of its `Array<Int>` result into the
+# `@Array<Nat>` is the binding's, a `Nat` below the head, which is checked
+# (a `nat_bind` row, every element) where it binds, so the run traps before
+# any read.  The array literal written at the binding with no call between
+# (`[-3, 5]`) is the literal's own narrowing, and is refused (E503).
 _COLLECTION_SOURCES = {
     "rev": "array_reverse([5, {L}])",
     "app": "array_append([{L}], 5)",
@@ -936,15 +1001,22 @@ def _collection_cells() -> list[tuple[str, str]]:
 _COLLECTION_CELLS = _collection_cells()
 
 
-class TestAMixedCollectionIsRefused:
+class TestAMixedCollectionIsCheckedWhereItBinds:
     def test_the_matrix_generates_every_cell(self) -> None:
         assert len(_COLLECTION_CELLS) == 2 * len(_COLLECTION_SOURCES) * len(
             _COLLECTION_READS)
 
     @pytest.mark.parametrize(("name", "source"), _COLLECTION_CELLS,
                              ids=[c[0] for c in _COLLECTION_CELLS])
-    def test_refused(self, name: str, source: str) -> None:
-        assert "E503" in _codes(source), name
+    def test_refused_at_the_site_or_trapped_at_the_binding(
+            self, name: str, source: str) -> None:
+        if name.split("-")[1] == "lit":
+            # Written at the `Array<Nat>` itself, no call between.
+            assert "E503" in _codes(source), name
+            return
+        # Through a call at `Int` (#1605): checked where the result binds.
+        assert _codes(source) == [], name
+        assert _trap_kind(source) == "nat_guard", name
 
     @pytest.mark.parametrize("body", [
         # A `Set`'s element and a `Map`'s value and key are collections'
@@ -965,7 +1037,11 @@ class TestAMixedCollectionIsRefused:
     ], ids=["set_add", "set_second", "map_value", "map_key", "tuple_field",
             "option_field", "argument"])
     def test_other_collections_and_routes(self, body: str) -> None:
-        assert "E503" in _codes(_NAT_PRELUDE + _fn(body, ret="Nat")), body
+        # Each reaches the `Nat` through a call at `Int` (#1605): verified,
+        # and checked where the collection binds (or is passed).
+        source = _NAT_PRELUDE + _fn(body, ret="Nat")
+        assert _codes(source) == [], body
+        assert _trap_kind(source) == "nat_guard", body
 
     @pytest.mark.parametrize("body", [
         "let @Array<Nat> = array_slice([{L}, 5], 1, 2);\n  7",
@@ -974,36 +1050,40 @@ class TestAMixedCollectionIsRefused:
         "let @Option<Array<Nat>> = second(Some([{L}]), Some([5]));\n  7",
     ], ids=["slice", "slice_of_reverse", "second", "second_option"])
     @pytest.mark.parametrize("literal", ["-3", "0 - 3"])
-    def test_a_collection_without_the_negative_is_refused_too(
+    def test_a_collection_without_the_negative_runs(
             self, body: str, literal: str) -> None:
-        """The expected type fixes the type argument whatever the
-        literals' signs (spec §4.2, #1605): the value is `[5]`, but the
-        call is at `Nat`, so the negative literal is a narrowing into
-        `@Nat` and is refused."""
+        """#1605's own programs: the negative literal leaves `Int` alone,
+        so the expected `Nat` completes nothing and the call is at `Int`;
+        the value bound is `[5]`, which the binding's check passes, and the
+        program returns 7.  From v0.2.3 until #1605 the context fixed the
+        call at `Nat` and the -3 was refused (E503)."""
         source = _NAT_PRELUDE + _fn(body.replace("{L}", literal), ret="Nat")
-        assert "E503" in _codes(source), body
+        assert _codes(source) == [], body
+        assert _run(source, "f", [0]) == 7, body
 
     @pytest.mark.parametrize("literal", ["-3", "0 - 3"])
-    def test_an_element_read_through_nested_indexes_is_refused_too(
+    def test_an_element_read_through_nested_indexes_is_narrowed_where_it_binds(
             self, literal: str) -> None:
-        """The expected `Nat` reaches the type argument through each index
-        and fixes it whatever the literals' signs (spec §4.2), so the 5
-        read from `[[L, 5]]` at `[0][1]` is refused, as the whole inner
-        array read at `[0]` is.  On the u64 `Nat` the scalar read left the
-        type argument to its literals, and returned 5."""
+        """The calls are at `Int` (the negative literal leaves `Int` alone,
+        #1605), and the narrowing is the binding's, of the value read: the
+        5 read from `[[L, 5]]` at `[0][1]` binds and returns, and the whole
+        inner array `[L, 5]` read at `[0]` traps where it binds into the
+        `@Array<Nat>`."""
         read = _NAT_PRELUDE + _fn(
             f"let @Nat = array_reverse([[{literal}, 5]])[0][1];\n"
             "  nat_to_int(@Nat.0)")
-        assert "E503" in _codes(read)
+        assert _codes(read) == []
+        assert _run(read, "f", [0]) == 5
         whole = _NAT_PRELUDE + _fn(
             f"let @Array<Nat> = array_reverse([[{literal}, 5]])[0];\n"
             "  nat_to_int(array_length(@Array<Nat>.0))")
-        assert "E503" in _codes(whole)
+        assert _codes(whole) == []
+        assert _trap_kind(whole) == "nat_guard"
 
     def test_a_non_negative_element_read_through_nested_indexes_runs(
             self) -> None:
-        """The refusal's nearest accepted neighbour: the same read with
-        every literal non-negative verifies and returns the element."""
+        """The nearest neighbour with every literal non-negative: the calls
+        are at `Nat`, and the read verifies and returns the element."""
         read = _NAT_PRELUDE + _fn(
             "let @Nat = array_reverse([[3, 5]])[0][1];\n"
             "  nat_to_int(@Nat.0)")
@@ -1012,12 +1092,15 @@ class TestAMixedCollectionIsRefused:
 
 
 # A negative literal beside a non-negative one at a scalar position (PR
-# #1583 review), where the call does return the negative.  The expected
-# `Nat` fixes the type argument whatever the literals' signs (spec §4.2),
-# so the negative literal is a narrowing into `@Nat` and is refused (E503),
-# as at a collection's element.  On the u64 `Nat` a scalar position left the
-# type argument to its literals: the call verified clean, and the run
-# trapped on the `@Nat` guard or a callee's refinement at entry.
+# #1583 review), where the call does return the negative.  A negative
+# literal leaves `Int` alone, so the expected `Nat` completes nothing and the
+# call is at `Int` (spec §4.2, #1605): the narrowing is the binding's (or
+# the argument's, or the return's), of the call's result, Tier 3 through the
+# stand-in callee, and checked where the value binds, so every cell verifies
+# and the run traps on the `@Nat` guard, or on a callee's refinement of a
+# `Nat` component at entry.  The literal is no narrowing of its own.  As on
+# the u64 `Nat`; from v0.2.3 until #1605 the context fixed the call at `Nat`
+# and the negative literal was refused (E503).
 _TRADE_PRELUDE = _BESIDE_PRELUDE + """
 private fn at1(@Array<Nat> -> @Nat)
   requires(array_length(@Array<Nat>.0) > 1)
@@ -1112,102 +1195,97 @@ private fn nat_lt(@Nat -> @Bool)
 }
 """
 
-# name -> (body over the literal L, return type, ensures, refused).
+# name -> (body over the literal L, return type, ensures).
 _TRADE_CELLS_SPEC = {
     "let": ("let @Nat = second(5, {L});\n  nat_to_int(@Nat.0)", "Int",
-            "true", True),
+            "true"),
     "let_pos": ("let @Nat = second(5, {L});\n  nat_pos(@Nat.0)", "Int",
-                "true", True),
-    "ret_nat": ("second(5, {L})", "Nat", "@Nat.result >= 0", True),
-    "ret_nat_pin": ("second(5, {L})", "Nat", "@Nat.result == 5", True),
-    "arg": ("nat_to_int(nat_of(second(5, {L})))", "Int", "true", True),
-    "arg_pos": ("nat_pos(second(5, {L}))", "Int", "true", True),
+                "true"),
+    "ret_nat": ("second(5, {L})", "Nat", "@Nat.result >= 0"),
+    "ret_nat_pin": ("second(5, {L})", "Nat", "@Nat.result == 5"),
+    "arg": ("nat_to_int(nat_of(second(5, {L})))", "Int", "true"),
+    "arg_pos": ("nat_pos(second(5, {L}))", "Int", "true"),
     "arg_lt": ("if nat_lt(second(5, {L})) then { 1 } else { 0 }", "Int",
-               "true", True),
+               "true"),
     "destr": ("let Tuple<@Nat, @Nat> = second(Tuple(1, 2), Tuple(5, {L}));"
-              "\n  nat_to_int(@Nat.0)", "Int", "true", True),
+              "\n  nat_to_int(@Nat.0)", "Int", "true"),
     "destr_pos": ("let Tuple<@Nat, @Nat> = second(Tuple(1, 2), "
-                  "Tuple(5, {L}));\n  nat_pos(@Nat.0)", "Int", "true", True),
+                  "Tuple(5, {L}));\n  nat_pos(@Nat.0)", "Int", "true"),
     "field": ("let Tuple<@Nat, @Nat> = Tuple(1, second(5, {L}));\n"
-              "  nat_to_int(@Nat.0)", "Int", "true", True),
+              "  nat_to_int(@Nat.0)", "Int", "true"),
     "idx": ("let @Nat = array_reverse([{L}, 5])[1];\n  nat_to_int(@Nat.0)",
-            "Int", "true", True),
-    "idx_pos": ("nat_pos(array_reverse([{L}, 5])[1])", "Int", "true", True),
+            "Int", "true"),
+    "idx_pos": ("nat_pos(array_reverse([{L}, 5])[1])", "Int", "true"),
     "arrelem": ("let @Array<Nat> = [second(5, {L})];\n"
-                "  nat_to_int(@Array<Nat>.0[0])", "Int", "true", True),
+                "  nat_to_int(@Array<Nat>.0[0])", "Int", "true"),
     "pipe": ("let @Nat = (5) |> second({L});\n  nat_to_int(@Nat.0)", "Int",
-             "true", True),
+             "true"),
     "if": ("let @Nat = if @Int.0 == 1000 then { 1 } else "
-           "{ second(5, {L}) };\n  nat_to_int(@Nat.0)", "Int", "true", True),
+           "{ second(5, {L}) };\n  nat_to_int(@Nat.0)", "Int", "true"),
     "match": ("let @Nat = match @Int.0 { 1000 -> 1, _ -> second(5, {L}) };"
-              "\n  nat_to_int(@Nat.0)", "Int", "true", True),
+              "\n  nat_to_int(@Nat.0)", "Int", "true"),
     "block": ("let @Nat = { second(5, {L}) };\n  nat_to_int(@Nat.0)", "Int",
-              "true", True),
+              "true"),
     "last": ("let @Nat = last_of([5, {L}], 1);\n  nat_to_int(@Nat.0)", "Int",
-             "true", True),
+             "true"),
     "tup_callee": ("let @Tuple<Nat, Nat> = second(Tuple(1, 5), "
                    "Tuple(1, {L}));\n  tsnd_int(@Tuple<Nat, Nat>.0)", "Int",
-                   "true", True),
+                   "true"),
     "tup_callee_nat": ("tsnd(second(Tuple(1, 5), Tuple(1, {L})))", "Nat",
-                       "true", True),
+                       "true"),
     "opt_callee": ("let @Option<Nat> = second(Some(5), Some({L}));\n"
-                   "  opt_get(@Option<Nat>.0)", "Int", "true", True),
-    "opt_arg": ("opt_get(second(Some(5), Some({L})))", "Int", "true", True),
+                   "  opt_get(@Option<Nat>.0)", "Int", "true"),
+    "opt_arg": ("opt_get(second(Some(5), Some({L})))", "Int", "true"),
     "box_callee": ("let @Box<Nat> = second(MkBox(5), MkBox({L}));\n"
-                   "  box_get(@Box<Nat>.0)", "Int", "true", True),
+                   "  box_get(@Box<Nat>.0)", "Int", "true"),
     "arr_at1": ("let @Array<Nat> = array_reverse([{L}, 5]);\n"
-                "  nat_to_int(at1(@Array<Nat>.0))", "Int", "true", True),
-    "arr_at1_ret": ("at1(array_reverse([{L}, 5]))", "Nat", "true", True),
+                "  nat_to_int(at1(@Array<Nat>.0))", "Int", "true"),
+    "arr_at1_ret": ("at1(array_reverse([{L}, 5]))", "Nat", "true"),
     "arr_at1_int": ("let @Array<Nat> = array_reverse([{L}, 5]);\n"
-                    "  at1_int(@Array<Nat>.0)", "Int", "true", True),
-    "arr_total": ("total(array_reverse([{L}, 5]))", "Nat", "true", True),
-    "arr_total_int": ("total_int(array_reverse([{L}, 5]))", "Int", "true",
-                      True),
-    "arr_min": ("min_int(array_reverse([{L}, 5]))", "Int", "true", True),
+                    "  at1_int(@Array<Nat>.0)", "Int", "true"),
+    "arr_total": ("total(array_reverse([{L}, 5]))", "Nat", "true"),
+    "arr_total_int": ("total_int(array_reverse([{L}, 5]))", "Int", "true"),
+    "arr_min": ("min_int(array_reverse([{L}, 5]))", "Int", "true"),
     "arr_append": ("let @Array<Nat> = array_append([5], {L});\n"
-                   "  at1_int(@Array<Nat>.0)", "Int", "true", True),
+                   "  at1_int(@Array<Nat>.0)", "Int", "true"),
     "arr_concat": ("let @Array<Nat> = array_concat([5], [{L}]);\n"
-                   "  at1_int(@Array<Nat>.0)", "Int", "true", True),
+                   "  at1_int(@Array<Nat>.0)", "Int", "true"),
     "arr_map": ("let @Array<Nat> = array_reverse([{L}, 5]);\n"
                 "  let @Array<Int> = array_map(@Array<Nat>.0, fn(@Nat -> "
                 "@Int) effects(pure) { nat_to_int(@Nat.0) });\n"
-                "  @Array<Int>.0[1]", "Int", "true", True),
+                "  @Array<Int>.0[1]", "Int", "true"),
     "arr_tup": ("let @Array<Tuple<Nat, Nat>> = array_reverse([Tuple(1, {L}), "
                 "Tuple(1, 5)]);\n  tsnd_int(@Array<Tuple<Nat, Nat>>.0[1])",
-                "Int", "true", True),
+                "Int", "true"),
     "arr_opt": ("let @Array<Option<Nat>> = array_reverse([Some({L}), "
                 "Some(5)]);\n  opt_get(@Array<Option<Nat>>.0[1])", "Int",
                 # `Some(-3)` is built at its own `Option<Int>`, so no
-                # expected type reaches the literal.  An `Option` pattern's
-                # `@Nat` bind guards it, as here; a read through
-                # `option_unwrap_or` binds nothing and returns the -3
-                # (#1542).
-                "true", False),
+                # expected type reaches the literal; the reversed
+                # `Array<Option<Int>>` is checked where it binds into the
+                # `@Array<Option<Nat>>`, a `Nat` below the head.
+                "true"),
     "tup_arr": ("let @Tuple<Array<Nat>, Nat> = Tuple(array_reverse([{L}, 5]),"
                 " 1);\n  match @Tuple<Array<Nat>, Nat>.0 { Tuple(@Array<Nat>,"
-                " @Nat) -> at1_int(@Array<Nat>.0) }", "Int", "true", True),
+                " @Nat) -> at1_int(@Array<Nat>.0) }", "Int", "true"),
     "opt_arr": ("let @Option<Array<Nat>> = Some(array_reverse([{L}, 5]));\n"
                 "  match @Option<Array<Nat>>.0 { Some(@Array<Nat>) -> "
-                "at1_int(@Array<Nat>.0), None -> 0 }", "Int", "true", True),
+                "at1_int(@Array<Nat>.0), None -> 0 }", "Int", "true"),
 }
 
 _TRADE_CELLS = [
     (f"{lk}-{name}", _TRADE_PRELUDE + _fn_ensures(
-        body.replace("{L}", literal), ret, ensures), refused)
+        body.replace("{L}", literal), ret, ensures))
     for lk, literal in sorted({"neg": "-3", "sub": "0 - 3"}.items())
-    for name, (body, ret, ensures, refused) in sorted(
+    for name, (body, ret, ensures) in sorted(
         _TRADE_CELLS_SPEC.items())
 ]
 
 
-class TestANegativeLiteralBesideANonNegativeOneIsRefused:
-    @pytest.mark.parametrize(("name", "source", "refused"), _TRADE_CELLS,
+class TestANegativeLiteralBesideANonNegativeOneTrapsWhereItBinds:
+    @pytest.mark.parametrize(("name", "source"), _TRADE_CELLS,
                              ids=[c[0] for c in _TRADE_CELLS])
-    def test_refused_or_trapped(self, name: str, source: str,
-                                refused: bool) -> None:
-        if refused:
-            assert "E503" in _codes(source), name
-            return
+    def test_verified_and_trapped(self, name: str, source: str) -> None:
+        # Every cell reaches the `Nat` through a call at `Int` (#1605).
         assert _codes(source) == [], name
         outcome = _run(source, "f", [0])
         assert isinstance(outcome, str) and outcome.startswith("trap"), (
