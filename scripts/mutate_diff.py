@@ -26,12 +26,13 @@ mutmut over the lines of those functions near the diff:
    only, and the script checks the file's ``ast`` and line count are
    unchanged.
 3. Inside those units, mutmut generates only the mutants whose node starts
-   in the window: within two lines (``--context``) of a line the diff adds,
-   or of a point where it removes lines and adds none, or on the first line
-   of a node of :data:`ENCLOSING_KINDS` that spans such a line, since mutmut
+   in the window: on a line the diff adds, or on the line that follows a
+   point where it removes lines and adds none (``--context N`` widens both
+   to N lines either side), or on the first line of a node of
+   :data:`ENCLOSING_KINDS` that spans such a line, since mutmut
    places a mutant on the line its node starts on, and some nodes' mutants
    change a line further down (a call's argument, a ``match``'s ``case``).
-   A one-line edit inside a long function so mutates the lines near it, not
+   A one-line edit inside a long function so mutates the line it wrote, not
    the function: the 330 mutants of the four functions pull request #1760
    changed ran out the budget at 97 decided (CI run 39664225706).  The
    engine is this script run with ``--as-engine`` (:func:`engine_main`),
@@ -68,18 +69,20 @@ generated, decided and surviving; the first ``MAX_SHOWN_SURVIVORS``
 survivors' ``mutmut show`` diffs; and a JSON record (``--json``) that lists
 every survivor.
 
-The exit code is red for a defect and green for an unfinished run.  It is 1
-when a mutant of the diff survives, whatever else stopped the run; 2 when the
-run itself failed, whether or not the budget ran out first: the engine
+The check is red only when the run itself failed.  A mutant of the diff
+that survives is listed, never failed: the headline says ``Listed:`` and a
+``::notice::`` annotation repeats it on the pull request (MUTATION.md § CI
+says what is owed for one).  The code is 2 when the run itself failed,
+survivors or not, and whether or not the budget ran out first: the engine
 failed or counted no window, mutmut reported a mutant of a function the lane
 did not map to the diff or more or fewer of a function's mutants than its
 window holds, or the lane itself failed before mutmut decided anything; and
-0 otherwise, a run the budget stopped included.
-An exit 0 says what it decided in the headline: every mutant killed or timed
-out, or how many functions no in-process test reaches, or, where the budget
-ran out or a mutant was left undecided (``not checked``, ``suspicious``,
-``segfault``, interrupted), that the run is incomplete, which a
-``::warning::`` annotation repeats on the pull request.
+0 otherwise, survivors and a run the budget stopped included.
+An exit 0 says what it decided in the headline: the survivors it lists, or
+every mutant killed or timed out, or how many functions no in-process test
+reaches, or, where the budget ran out or a mutant was left undecided (``not
+checked``, ``suspicious``, ``segfault``, interrupted), that the run is
+incomplete, which a ``::warning::`` annotation repeats on the pull request.
 A function no in-process test reaches has every mutant ``no tests``: it is
 reported as not observable in process, the rule MUTATION.md states for
 ``cli.py``, and does not fail the run.
@@ -164,8 +167,9 @@ NO_TESTS_SENTENCE = "could not find any test case for any mutant"
 
 DEFAULT_BUDGET_S = 2400
 
-#: Lines either side of a changed line whose mutants the lane keeps.
-CONTEXT_LINES = 2
+#: Lines either side of a changed line whose mutants the lane keeps: none,
+#: so the window is the lines the pull request wrote.
+CONTEXT_LINES = 0
 
 #: The variable that names the window file for the engine's ``run``.
 WINDOW_ENV = "MUTATE_DIFF_WINDOW"
@@ -174,7 +178,7 @@ WINDOW_ENV = "MUTATE_DIFF_WINDOW"
 ENGINE_ARG = "--as-engine"
 
 #: The exit status of an engine that cannot apply the window: an engine
-#: failure to the lane, never a survivor's 1.
+#: failure to the lane, never mistaken for mutmut's own exit status.
 NO_WINDOW_EXIT = 3
 
 #: The engine's ``count`` command (:func:`count_units`): how many mutants
@@ -218,10 +222,13 @@ ENCLOSING_KINDS = ("Call", "Match", "Assign", "AnnAssign", "AugAssign", "BinaryO
 
 def rule(context: int) -> str:
     """The selection rule's name, as the summary prints it."""
-    return (f"the mutants whose node starts within {context} line{'s' if context != 1 else ''} "
-            "of a line the diff adds or of a point where it removes lines, or on the first "
-            "line of a call, match, assignment, operation, comparison, conditional expression "
-            "or lambda that spans one of those lines")
+    lines = ("on a line the diff adds or on the line that follows a point where it removes "
+             "lines and adds none" if context == 0 else
+             f"within {context} line{'s' if context != 1 else ''} of a line the diff adds or "
+             "of a point where it removes lines")
+    return (f"the mutants whose node starts {lines}, or on the first line of a call, match, "
+            "assignment, operation, comparison, conditional expression or lambda that spans "
+            "one of those lines")
 
 #: Seconds for each short engine command (``results``, ``show``, ``--version``).
 ENGINE_CALL_TIMEOUT_S = 300
@@ -399,12 +406,14 @@ def parse_diff(text: str) -> list[FileChange]:
 def window(change: FileChange, context: int = CONTEXT_LINES) -> frozenset[int]:
     """The head lines whose mutants the lane keeps: those within ``context``
     lines of a line the change adds, or of a point where it removes lines
-    and adds none (between head lines ``n`` and ``n + 1``)."""
+    and adds none (between head lines ``n`` and ``n + 1``).  At context 0
+    the window is the lines the change wrote: each line it adds, and for a
+    removal the line that now follows it, ``n + 1``."""
     lines: set[int] = set()
     for line in change.added:
         lines.update(range(line - context, line + context + 1))
     for after in change.deleted_after:
-        lines.update(range(after + 1 - context, after + context + 1))
+        lines.update(range(after + 1 - context, after + max(context, 1) + 1))
     return frozenset(n for n in lines if n >= 1)
 
 
@@ -1426,12 +1435,11 @@ def failed(stopped: str | None, failure: str) -> str:
 
 
 def exit_code(rows: Sequence[UnitResult], *, stopped: str | None) -> int:
-    """1: a survivor, whatever stopped the run; 2: the run itself failed (the
-    engine, or a mutant the lane did not map); 0 otherwise, an incomplete run
-    (the budget ran out, a mutant left undecided) included."""
-    statuses = {status for row in rows for status, n in row.counts.items() if n}
-    if "survived" in statuses:
-        return 1
+    """2: the run itself failed (the engine, or a mutant the lane did not
+    map), survivors or not; 0 otherwise, survivors and an incomplete run (the
+    budget ran out, a mutant left undecided) included.  The lane lists a
+    survivor; it never fails the run for one."""
+    del rows  # the code depends on how the run stopped alone
     if stopped in ("engine", "unmapped"):
         return 2
     return 0
@@ -1458,6 +1466,15 @@ def _incomplete(rows: Sequence[UnitResult], stopped: str | None) -> str | None:
 
 
 _COLUMNS = ("killed", "timeout", "survived")
+
+#: What the summary prints above the survivors it lists: what a listed
+#: mutant is, and what is owed for one (MUTATION.md § CI).
+LISTED_PREFACE = (
+    "A listed mutant is one that no test of the lane's selection failed on.  The selection is "
+    "the `[tool.mutmut]` list and the test files this pull request changes, so a test outside "
+    "it may still fail on the mutant: run the tests that pin the line before writing a new "
+    "one.  A mutant that makes the compiler accept, assume or prove more, or check less, gets "
+    "a test that fails on it.  Any other stays listed.  The list never holds a merge.")
 
 
 def selection_line(window_: Mapping[str, Any]) -> str:
@@ -1518,6 +1535,8 @@ def render(record: Mapping[str, Any]) -> str:
     survivors = [s for row in functions for s in row["survivors"]]
     if survivors:
         out.append("### Survivors")
+        out.append("")
+        out.append(LISTED_PREFACE)
         out.append("")
         shown = [s for s in survivors if s["diff"]]
         for survivor in shown:
@@ -1606,11 +1625,21 @@ def render(record: Mapping[str, Any]) -> str:
 
 
 def outcome(code: int, rows: Sequence[UnitResult], stopped: str | None) -> str:
-    """The headline: what the run decided.  An exit 0 claims every mutant
-    killed or timed out only when every changed function had mutants and an
-    in-process test reached them and the run decided every mutant; otherwise
-    it says what was not tested, or that the run is incomplete."""
+    """The headline: what the run decided.  An exit 0 with survivors lists
+    them, with the reason the run did not decide every mutant where it did
+    not: the budget stopped it, or the engine left a mutant undecided.
+    An exit 0 claims every mutant killed or timed out only when every changed
+    function had mutants and an in-process test reached them and the run
+    decided every mutant; otherwise it says what was not tested, or that the
+    run is incomplete."""
     unfinished = _incomplete(rows, stopped)
+    survivors = sum(len(r.survivors) for r in rows)
+    if code == 0 and survivors:
+        listed = (f"Listed: {survivors} mutant(s) on the lines this pull request wrote survive "
+                  "the lane's tests")
+        if unfinished is not None:
+            return f"{listed}; {unfinished}."
+        return f"{listed}."
     if code == 0 and unfinished is not None:
         return f"Incomplete: {unfinished}."
     if code == 0:
@@ -1630,18 +1659,16 @@ def outcome(code: int, rows: Sequence[UnitResult], stopped: str | None) -> str:
         if skipped:
             parts.append(f"{skipped} mutant(s) skipped by the engine")
         return "Pass: no mutant survived; " + "; ".join(parts) + "."
-    if code == 1:
-        n = sum(len(r.survivors) for r in rows)
-        if stopped is not None and unfinished is not None:
-            return f"Fail: {n} mutant(s) of the diff survive; {unfinished}."
-        return f"Fail: {n} mutant(s) of the diff survive."
     return f"Incomplete: {unfinished or 'the run stopped short'}."
 
 
 def annotation(code: int, headline: str) -> str | None:
-    """The workflow command that marks a green check whose run did not
-    finish, on the pull request beside the check; None for a red check or a
-    finished run."""
+    """The workflow command that marks a green check on the pull request
+    beside it: a notice for one that lists survivors, a warning for one whose
+    run did not finish; None for a red check or a finished run with nothing
+    listed."""
+    if code == 0 and headline.startswith("Listed:"):
+        return f"::notice title=mutation (diff)::{headline}"
     if code == 0 and headline.startswith("Incomplete:"):
         return f"::warning title=mutation (diff)::{headline}"
     return None

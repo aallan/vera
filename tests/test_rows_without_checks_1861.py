@@ -393,10 +393,21 @@ DISCLOSED_BUILT: dict[tuple[str, str], str] = {
     **{(b, p): "a composite element refinement is not checked by the "
                "element loop"
        for b in ("arr_nested", "arr_tuple") for p in POSITIONS},
-    # A tuple component below a stored value (#1861 review).
+    # A tuple component below a stored value (#1861 review).  Two levels
+    # below a returned tuple the table listed the row and nothing recorded
+    # it, one level below it was disclosed; the sweep of rows below a head
+    # (#1542) records both, beside the return's own check of the component.
     **{("tuple_nested", p): "a construction store checks a component's "
                             "head, not a tuple component below it"
-       for p in POSITIONS if p != "ret_tuple"},
+       for p in POSITIONS},
+    # A store call a destructuring `let` takes apart.  The pattern hands its
+    # value no type, so nothing lists the stored value there (a plain `let`
+    # and a return hand theirs down, and the store is checked), and the
+    # binder's row below its head has no check (#1542).  An array literal in
+    # the same place is taken apart, and its element's store is checked.
+    **{(b, "tuple_comp"): "a binder checks its component's head, not a "
+                          "refinement below it"
+       for b in ("set_elem", "map_elem", "map_key", *STORE_TEXT)},
 }
 
 
@@ -1197,15 +1208,25 @@ def test_repro_a_let_bound_tuple_at_a_closure_argument_is_checked_at_the_call(
             in str(ran.trap)), ran.trap
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "issue 1542's line: a value let-bound from a construction at an "
-    "unrefined type counts as built at the site (`_all_leaves_construct`), "
-    "so the verifier records nothing for the check the call holds (W004)"))
 def test_repro_a_let_bound_tuple_at_a_closure_argument_has_its_record_1542(
 ) -> None:
+    """The check the call holds has its record (#1542 rule 3): the slot
+    bound to a construction still counts as built at the site, so the
+    closure argument records nothing, and the sweep below a value's head
+    records the component Tier 3 (`E506`, guarded by that check) where the
+    reconciliation reported `W004` before."""
     verified = pipeline.verify(_LET_BOUND_TUPLE, reconcile=True)
     assert verified.ran, verified.checked.errors
-    assert "W004" not in {d.error_code for d in verified.warnings}
+    assert verified.ok
+    line = _LET_BOUND_TUPLE.splitlines().index(
+        "  apply_fn(@F.0, @Tuple<Int, Int>.0)") + 1
+    assert [(o.status, o.error_code, o.line, o.expr_text)
+            for o in verified.obligations if o.kind == "refine_bind"] == [
+                ("tier3", "E506", line, "@Tuple<Int, Int>.0 [Tuple.0]")]
+    assert {d.error_code for d in verified.warnings} == {"E506"}
+    reconciled = verified.reconciled
+    assert reconciled is not None and reconciled.reconciliation is not None
+    assert reconciled.reconciliation.mismatches == []
 
 
 _REFINED_TUPLE_FORMAL = """\

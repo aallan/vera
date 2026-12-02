@@ -134,7 +134,7 @@ SOURCES = ("param", "call", "let", "binder", "destructure", "ifjoin",
 POSITIONS = ("let", "field", "tcomp", "put", "call", "apply", "return",
              "mbind", "destrp")
 READERS = ("bind", "ref", "wild", "destr", "none")
-#: The positions #1542 owns: a binder below the head with no record.
+#: The binder positions below the head (#1542), whose programs carry a helper.
 NO_RECORD_1542 = ("mbind", "destrp")
 
 
@@ -1233,14 +1233,12 @@ def test_no_narrowing_is_proved_from_its_readers_fact(cell: Cell) -> None:
     verified = _verify(source)
     line = _line(source, site)
     records = _site_records(verified, source, line, cell.position)
-    if cell.position in NO_RECORD_1542:
-        # #1542's: a binder below the head has no record yet.
-        assert records == [], records
-    else:
-        assert records, f"no record at line {line}"
-        assert "verified" not in records, records
+    # A binder below the head (`mbind`, `destrp`) is recorded since #1542's
+    # sweep, as every other position is.
+    assert records, f"no record at line {line}"
+    assert "verified" not in records, records
     ran = _run(source, [VIOLATING])
-    if ran.trap is None and cell.position not in NO_RECORD_1542:
+    if ran.trap is None:
         # Delivered: verification refused the program, disclosed the
         # narrowing (`tier3_unguarded`, E506), or claimed a check the module
         # does not hold, which `vera verify` reports as the E541 error
@@ -1733,15 +1731,21 @@ _UNLISTED_CALLEE = POS + "type MkO = fn(Int -> Option<Int>) effects(pure);\n\n" 
     """)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "issue 1542: a value let-bound from a construction at an unrefined type "
-    "counts as built at the site, so the callee's `let @Option<Pos> = "
-    "@Option<Int>.0` has no row and its table does not answer for the "
-    "value it returns"))
 def test_repro_a_callee_whose_narrowing_has_no_row_is_not_trusted() -> None:
+    """The callee's `let @Option<Pos> = @Option<Int>.0` over a slot bound to
+    a construction has its record now: the sweep below a value's head
+    (#1542 rule 3) refuses the payload (`E505`, its one refusal), and the
+    caller's `let @Nat` over the call's payload is Tier 3, not proved from
+    it."""
     source = _UNLISTED_CALLEE
+    verified = _verify(source)
+    narrowing = _line(source, "let @Option<Pos> = @Option<Int>.0;")
+    assert _at_line(verified, narrowing) == ["violated/E505"]
+    assert [(d.error_code, d.location.line)
+            for d in verified.diagnostics if d.severity == "error"] == [
+                ("E505", narrowing)]
     nat = _line(source, "let @Nat = @Int.0 - 1;")
-    assert _at_line(_verify(source), nat, "nat_bind") != ["verified"]
+    assert _at_line(verified, nat, "nat_bind") == ["tier3"]
 
 
 # An effect operation's result is not noted by the function-wide rule (a
@@ -1795,15 +1799,26 @@ def test_repro_a_get_in_the_body_reads_back_the_put_narrowing() -> None:
 
 
 def test_repro_the_two_open_fixtures_verify_run_and_hold_their_row() -> None:
-    """What the two expected failures above take as given, outside them: a
-    strict expected failure counts any failure of its body as the one it
-    names, so a fixture that stopped verifying, or whose row went missing,
-    would pass as expected.  Each fixture verifies with no error, its run
-    stops on the `@Nat` check of the `let`, and that line has its one
-    `nat_bind` row; the row's status alone is the expected failure."""
+    """What the expected failure above takes as given, outside it: a strict
+    expected failure counts any failure of its body as the one it names, so
+    a fixture that stopped verifying, or whose row went missing, would pass
+    as expected.  `_STATE_IN_BODY` verifies with no error, its run stops on
+    the `@Nat` check of the `let`, and that line has its one `nat_bind`
+    row; the row's status alone is the expected failure.
+
+    `_UNLISTED_CALLEE` is refused now (#1542 rule 3): its one error is the
+    `E505` at the callee's `let @Option<Pos> = @Option<Int>.0`, and its run
+    still stops on the same `@Nat` check, which keeps its one row."""
     for source in (_UNLISTED_CALLEE, _STATE_IN_BODY):
         verified = _verify(source)
-        assert verified.ok
+        if source is _UNLISTED_CALLEE:
+            narrowing = _line(source, "let @Option<Pos> = @Option<Int>.0;")
+            assert not verified.ok
+            assert [(d.error_code, d.location.line)
+                    for d in verified.diagnostics
+                    if d.severity == "error"] == [("E505", narrowing)]
+        else:
+            assert verified.ok
         ran = pipeline.run(source, "main_go", [0], file=FILE)
         assert ran.trap is not None, ran.value
         assert str(ran.trap).startswith(_OWN_CHECK["nat"]), str(ran.trap)
@@ -3207,3 +3222,59 @@ def test_kills_1933_a_bound_nat_reads_not_its_own_fact() -> None:
     `verified` from a kept fact nor Tier 3 from a withheld one."""
     assert _bound_nat(kept=True) == ["violated/E503"]
     assert _bound_nat(kept=False) == ["violated/E503"]
+
+
+_NARROWED_AGAIN = SMALL + textwrap.dedent("""\
+    private fn mk(@Int -> @Tuple<Int, Int>)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      Tuple(@Int.0, 0)
+    }
+
+    private fn pair_of(@Tuple<Int, Int> -> @Tuple<Tuple<Int, Int>, Int>)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      Tuple(@Tuple<Int, Int>.0, 0)
+    }
+
+    public fn go(@Int -> @Int)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      let Tuple<@Tuple<Small, Int>, @Int> = pair_of(mk(@Int.0));
+      let Tuple<@Int, @Int> = @Tuple<Small, Int>.0;
+      let @Small = @Int.1;
+      @Small.0
+    }
+    """)
+
+
+def test_kills_1542_a_seed_over_a_destructure_narrowed_component_is_withheld(
+) -> None:
+    """A destructure narrows a component (a `Tuple<Int, Int>` taken at
+    `@Tuple<Small, Int>`), a second destructure reads it, and what it read
+    is narrowed again.  The first destructure's row (#1542) is one
+    `_narrowed_at` indexes, so the component's stand-in is noted narrowed
+    and unestablished and the second destructure's seed (the source
+    component type's fact, #746) is withheld by the shared gate: the second
+    narrowing is left to its check, never proved from the first.  With the
+    seed appended past the gate that record is `verified`; before the row
+    existed nothing was noted, and it was `verified` with the program
+    accepted."""
+    verified = _verify(_NARROWED_AGAIN)
+    first = _line(
+        _NARROWED_AGAIN,
+        "let Tuple<@Tuple<Small, Int>, @Int> = pair_of(mk(@Int.0));")
+    again = _line(_NARROWED_AGAIN, "let @Small = @Int.1;")
+    assert _at_line(verified, first) == ["violated/E505"]
+    assert _at_line(verified, again) == ["tier3/E506"]
+    assert [(d.error_code, d.location.line)
+            for d in verified.diagnostics if d.severity == "error"] == [
+                ("E505", first)]
+    assert _run(_NARROWED_AGAIN, [VIOLATING]).trap is not None
+    assert _run(_NARROWED_AGAIN, [3]).value == 3

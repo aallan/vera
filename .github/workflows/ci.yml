@@ -116,8 +116,10 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python scripts/ci_changes.py "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
 
-  # The pull request's suite: Python 3.12 on Linux in three shards and on
-  # Windows in two.  A test belongs to the shard its node id hashes to
+  # The pull request's suite: Python 3.12 on Linux and on Windows, in four
+  # shards each.  A round ends with its slowest cell, and a cell's time is
+  # its platform's suite over the count, so the count is what bounds a
+  # round.  A test belongs to the shard its node id hashes to
   # (tests/shard.py), so the shards are the suite between them and no
   # durations file needs keeping.  Each shard runs the class-instrument
   # matrices' weekly sample, and every cell of one whose file or deciding
@@ -140,11 +142,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, shard: 1, shards: 3 }
-          - { os: ubuntu-24.04, shard: 2, shards: 3 }
-          - { os: ubuntu-24.04, shard: 3, shards: 3 }
-          - { os: windows-2025-vs2026, shard: 1, shards: 2 }
-          - { os: windows-2025-vs2026, shard: 2, shards: 2 }
+          - { os: ubuntu-24.04, shard: 1, shards: 4 }
+          - { os: ubuntu-24.04, shard: 2, shards: 4 }
+          - { os: ubuntu-24.04, shard: 3, shards: 4 }
+          - { os: ubuntu-24.04, shard: 4, shards: 4 }
+          - { os: windows-2025-vs2026, shard: 1, shards: 4 }
+          - { os: windows-2025-vs2026, shard: 2, shards: 4 }
+          - { os: windows-2025-vs2026, shard: 3, shards: 4 }
+          - { os: windows-2025-vs2026, shard: 4, shards: 4 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

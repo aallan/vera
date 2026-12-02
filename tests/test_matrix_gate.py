@@ -275,8 +275,8 @@ class TestTheListing:
         assert verdict.failed == ()
 
     def test_the_shards_are_not_cells(self) -> None:
-        """A pull request's run lists five shards of the suite, each a
-        required check of its own; none of them is a cell of the full
+        """A pull request's run lists the shards of the suite (five in the
+        recorded run), each a required check of its own; none is a cell of the full
         matrix, so a red shard beside a green matrix is not the gate's."""
         shards = [job for job in _recorded(PULL_REQUEST)["jobs"] if "shard" in job["name"]]
         assert len(shards) == 5, shards
@@ -757,7 +757,7 @@ class TestTheWorkflow:
 
     def test_no_shard_is_a_cell(self) -> None:
         names = _cell_names("shard")
-        assert len(names) == 5, sorted(names)
+        assert len(names) == 8, sorted(names)
         for name in names:
             assert not mg.CELL.fullmatch(name), name
 
