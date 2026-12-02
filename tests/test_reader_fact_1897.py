@@ -58,6 +58,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import re
+import sys
 import textwrap
 from collections import Counter
 from dataclasses import dataclass
@@ -466,13 +467,28 @@ def _verified_records(verified: pipeline.Verified) -> Counter[Record]:
                    for o in verified.obligations if o.status == "verified")
 
 
+def _no_destructure_seed(self: Any, smt: Any, source_ty: Any,
+                         term: Any) -> object | None:
+    """`_term_source_fact` with the one fact a destructuring `let` seeds
+    over its components (`_binding_block`) withheld: every other caller
+    (a projected binding's premise, a `match` binder's) is answered as
+    before."""
+    if sys._getframe(1).f_code.co_name == "_binding_block":
+        return None
+    return _ORIGINAL_SEED(self, smt, source_ty, term)
+
+
 @pytest.fixture
 def withheld_readers(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every reader fact withheld: a `match` arm states nothing off the
-    scrutinee's declared type."""
+    scrutinee's declared type, and a destructuring `let` (the `destr`
+    reader) seeds nothing over its components."""
     monkeypatch.setattr(
         verifier_mod.ContractVerifier, "_subpattern_source_facts",
         lambda self, scrutinee, scrutinee_z3, pattern, smt: [])
+    monkeypatch.setattr(
+        verifier_mod.ContractVerifier, "_term_source_fact",
+        _no_destructure_seed)
 
 
 # =====================================================================
@@ -1177,7 +1193,14 @@ def _translations(source: str, monkeypatch: pytest.MonkeyPatch) -> int:
 
     with monkeypatch.context() as m:
         m.setattr(SmtContext, "translate_expr", counting)
-        pipeline.verify(source, file=FILE)
+        # The fixture type-checks (`_verify` asserts it) and its body
+        # reaches the solver: a narrowing row and a translation at least,
+        # so two programs that stop before verification cannot compare as
+        # zero against zero.
+        verified = _verify(source)
+    assert any(o.kind == "refine_bind" for o in verified.obligations), [
+        (o.kind, o.status) for o in verified.obligations]
+    assert count[0] > 0
     return count[0]
 
 
@@ -1264,18 +1287,62 @@ def test_every_proof_survives_with_the_readers_facts_withheld(
     assert ran.trap is not None, extra
 
 
+SEEDED = SMALL + textwrap.dedent("""\
+    public fn seeded(@Tuple<Small, Int> -> @Int)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      let Tuple<@Int, @Int> = @Tuple<Small, Int>.0;
+      let @Small = @Int.1;
+      @Small.0
+    }
+
+    public fn entry(@Small -> @Int)
+      requires(true)
+      ensures(@Int.result < 10)
+      effects(pure)
+    {
+      @Small.0
+    }
+    """)
+
+
+def test_the_differential_withholds_a_destructure_seed(
+    withheld_readers: None,
+) -> None:
+    """The control for the differential's patch: the `let @Small` over the
+    destructured first component is proved only from the fact the
+    destructuring `let` seeds over that component (a fresh variable), so
+    the patch takes that proof away and lifting it gives it back;
+    `entry`'s `ensures`, proved from its parameter's type, is proved under
+    both, so the patch withholds no entry fact."""
+    without = _verified_records(_verify(SEEDED))
+    with_facts = _verified_with_facts(SEEDED)
+    small = _line(SEEDED, "let @Small = @Int.1;")
+    seeded = [r for r in with_facts if r[0] == "refine_bind" and r[1] == small]
+    assert len(seeded) == 1, with_facts
+    assert sorted((with_facts - without).elements()) == seeded
+    entry = [r for r in without if r[0] == "ensures"
+             and r[4] == "@Int.result < 10"]
+    assert len(entry) == 1, without
+
+
 def _verified_with_facts(source: str) -> Counter[Record]:
     """The verified records with the readers' facts in force: the
-    fixture's patch is lifted for this one verification."""
-    patched = verifier_mod.ContractVerifier._subpattern_source_facts
-    verifier_mod.ContractVerifier._subpattern_source_facts = _ORIGINAL_READER
+    fixture's patches are lifted for this one verification."""
+    cls = verifier_mod.ContractVerifier
+    patched = cls._subpattern_source_facts, cls._term_source_fact
+    cls._subpattern_source_facts = _ORIGINAL_READER
+    cls._term_source_fact = _ORIGINAL_SEED
     try:
         return _verified_records(_verify(source))
     finally:
-        verifier_mod.ContractVerifier._subpattern_source_facts = patched
+        cls._subpattern_source_facts, cls._term_source_fact = patched
 
 
 _ORIGINAL_READER = verifier_mod.ContractVerifier._subpattern_source_facts
+_ORIGINAL_SEED = verifier_mod.ContractVerifier._term_source_fact
 
 
 def test_the_matrix_is_the_product() -> None:
@@ -2069,9 +2136,13 @@ def test_a_flow_keeps_the_narrowings_lineage(
             assert rows == ["violated/E505"], (cell.id, rows)
     else:
         # 3: nothing withheld that holds.
+        # The direct flow is the yardstick, and it proves: a checked or
+        # proved narrowing read where it is made establishes the fact, so a
+        # direct refusal is a refusal of a valid program, not a baseline.
         direct = _flow_verdicts(FlowCell("direct", cell.shape, cell.consumer,
                                          cell.narrowing))[1]
-        assert used in (["verified"], direct), (cell.id, used, direct)
+        assert direct == ["verified"], (cell.id, direct)
+        assert used == ["verified"], (cell.id, used, direct)
 
 
 
@@ -2915,13 +2986,17 @@ def _binder_note(steps: tuple[tuple[str, int], ...], frames: int = 1,
     """Call `_note_narrowed_binder` on a stand-in for `@Option<Int>.0`,
     the value the unchecked `let @Option<Pos>` narrowing row takes (taken
     as checked when *checked*), with *frames* frames of `k` open; the
-    stand-in owns a withheld fact."""
+    stand-in owns a withheld fact.  Every frame but the innermost holds the
+    row as the other kind (checked where the innermost's is unchecked, and
+    the reverse), so a note read off an outer frame differs from one read
+    off the innermost."""
     v, decl = _unit()
-    rows = v._table.rows_of_function(decl)
-    if checked:
-        rows = [dataclasses.replace(
-            r, guard=dataclasses.replace(r.guard, check=True))
-            for r in rows]
+    unchecked = v._table.rows_of_function(decl)
+    as_checked = [dataclasses.replace(
+        r, guard=dataclasses.replace(r.guard, check=True))
+        for r in unchecked]
+    rows, outer = (as_checked, unchecked) if checked else (
+        unchecked, as_checked)
     value = next(
         n for n in fold.walk(decl.body)
         if isinstance(n, ast.SlotRef) and n.type_name == "Option")
@@ -2930,7 +3005,9 @@ def _binder_note(steps: tuple[tuple[str, int], ...], frames: int = 1,
     fact = stand_in > 0
     smt.withhold_narrowed([fact], {stand_in.get_id()})
     v._fn_frames.extend(
-        verifier_mod._FnFrame(decl, rows) for _ in range(frames))
+        verifier_mod._FnFrame(decl, outer) for _ in range(frames - 1))
+    if frames:
+        v._fn_frames.append(verifier_mod._FnFrame(decl, rows))
     v._note_narrowed_binder(value, steps, stand_in, smt)
     return smt, stand_in, [fact]
 
@@ -2959,9 +3036,13 @@ def test_kills_1933_a_binder_under_a_checked_narrowing_is_established(
 
 def test_kills_1933_a_binder_under_an_open_inner_frame_is_noted() -> None:
     """The innermost open frame is the one read: with two open, the note
-    is made as with one."""
+    is made as with one, from the innermost's row, not the outer's (which
+    holds the row as the other kind)."""
     smt, stand_in, _ = _binder_note((), frames=2)
     assert stand_in.get_id() in smt.unestablished_narrowed_ids()
+    smt, stand_in, _ = _binder_note((), frames=2, checked=True)
+    assert stand_in.get_id() in smt._narrowed_ids
+    assert stand_in.get_id() not in smt.unestablished_narrowed_ids()
 
 
 def test_kills_1933_a_binder_beside_the_narrowed_component_is_not_noted(
