@@ -1852,13 +1852,12 @@ class _Builder:
         a row at the binder, unguarded (a binder's check reads the head
         alone).  The verifier records it from its source (the value the
         binder takes apart, along the source's steps)."""
-        written = _written_component(source)
-        if written is not None and all(
-                isinstance(leaf, (ast.ConstructorCall, ast.NullaryConstructor,
-                                  ast.ArrayLit))
-                for leaf in narrowing.value_leaves(written)):
-            # A component built in place: the hand-down holds each of its
-            # constructions' components to the declared type, a row at each.
+        if isinstance(_written_component(source), (
+                ast.ConstructorCall, ast.NullaryConstructor, ast.ArrayLit)):
+            # A component constructed at its place: the hand-down holds that
+            # construction's components to the declared type, a row at each.
+            # A construction reached through a join or a block is not handed
+            # down at a binder, so the binder's own row stands for it.
             return
         sem = self._source_type(source)
         for p, rty in self._refined_paths(_strip(declared), _strip(sem), ()):

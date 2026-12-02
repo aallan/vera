@@ -666,6 +666,7 @@ class TestTheWiring:
 MARKED_FILES = (
     "test_array_literal_elements_1584.py",
     "test_array_literal_open_position_1668.py",
+    "test_below_head_matrix_1542.py",
     "test_below_head_refinements_1542.py",
     "test_binder_position_generator.py",
     "test_boundary_guard_correctness_1466.py",

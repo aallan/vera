@@ -1,0 +1,446 @@
+"""A refinement below a composite's head is never delivered in silence: the
+class instrument for #1542's below-head positions.
+
+THE CLASS.  A value whose own type is unrefined below its head (a
+`Tuple<Int, Int>`, an `Option<Int>`, a `Wrap<Int>`, a `Tuple<Option<Int>,
+Int>`) is given a type that writes a refinement below the head (`Tuple<Small,
+Int>` with `type Small = { @Int | @Int.0 < 10 }`) at a position.  At a
+destructuring `let` binder, a `match` binder, a sub-pattern binder, an
+array-literal element, a `map_insert` value or key and a `set_add` element
+the obligation table listed no row and the verifier recorded none: `vera verify`
+was clean and the run delivered 50 at `Small`.  The table lists a row at
+each such position and the verifier records every such row, so each position
+ends refused (`E505`, the row `violated`), checked (a run-time check stops the
+run) or disclosed (`E506`, the row `tier3_unguarded`).
+
+THE MATRIX.  A generated program per cell (`_program`), crossing:
+
+* the position (9): a plain `let` and a call argument (controls: positions
+  the verifier already named), a destructuring `let` binder, a `match`
+  binder, a sub-pattern binder, an array-literal element, a `map_insert`
+  value and key, a `set_add` element (the handler-clause positions are
+  `tests/test_handler_value_guards_1542.py`'s);
+* the source (5): an opaque call's result, a parameter, a slot bound by `let`
+  to a construction at the unrefined type, a construction written in place
+  (a control: the hand-down lists it), and a join of two constructions (an
+  `if` with one in each arm: the hand-down reaches a join's arms at every
+  position but a binder's component, where the binder's own row stands);
+* the shape (4): `Tuple<C, Int>`, `Option<C>`, a user data type's field
+  (`Wrap<C>`), nested two deep (`Tuple<Option<C>, Int>`);
+* the component `C` (4): `Small` (the solver decides it), `Nat`, `Short`
+  (outside the solver's fragment; taken from
+  `tests/test_below_head_refinements_1542.py`) and `NotRed`, whose predicate
+  names a constructor (`@Color.0 != Red`; taken from
+  `tests/test_type_invariant_1814.py`, since neither the repros nor
+  `tests/test_handler_value_guards_1542.py` has one);
+* the argument: one that violates `C` at the component, and one that
+  satisfies it.
+
+The position stands on one line of its own, the component's rows are the
+`refine_bind` and `nat_bind` records on that line, and every program returns
+the component it delivered (`obs`), so a run that returns the violating
+component is a delivery.  A cell the language refuses is not skipped: `FRONT`
+names the front-end code, and that cell asserts `vera check` fails with
+exactly it.
+
+THE ORACLE, four properties, asserted per cell:
+
+* P1, no silent delivery: at the violating argument a run that returns the
+  violating component stands beside a refusal (a `violated` row at the
+  component) or a disclosure (a `tier3_unguarded` row at the component); every
+  cell is refused, checked or disclosed.
+* P2, no false Tier 1: no `refine_bind` or `nat_bind` row at the component is
+  `verified` beside a run that delivers the violating component.
+* P3, the accounts agree: the reconciled `vera verify` reports no `E541` and
+  no `W004`.
+* P4, the fix refuses nothing it can prove: with the component a literal that
+  satisfies `C`, or under a path condition that implies it, verification
+  reports no error and no warning, no row at the component is refused or
+  disclosed, and (for a `let`-bound construction, whose rows are the
+  verifier's own) there is a row and every one is `verified`.  P4 applies
+  only where the solver decides `C` (`Small`, `NotRed`, and `Nat`'s half
+  without the `verified` rows: a `Nat` row below the head is the `Nat`
+  walk's, checked at run time) and only where the component is visible to it
+  (the `let`-bound, in-place and join sources: an opaque call's result and a
+  parameter are refuted at `C`, rightly); the path condition only for the
+  `Int` ones.  A construction written in place or in a join's arm is the
+  hand-down's, which keeps a run-time check (`tier3`) below two heads or in a
+  store even for a literal, so it holds the first half only; and where no
+  check exists for that literal (`NotRed`, over a data type) the hand-down
+  discloses it, which `HAND_DOWN_DISCLOSES` names as strict expected
+  failures.
+
+The readers (`rd`, `obs`) take the unrefined type, so no boundary of theirs
+checks the delivered value; the call-argument control calls `take`, whose
+refined parameter is the position.
+
+Two generator checks stand beside them, so a cell written wrongly fails
+rather than vanishes: the program type-checks (unless `FRONT` names it), and
+the run at the satisfying argument returns the satisfying component, while
+the run at the violating argument either traps or returns the violating one.
+"""
+
+from __future__ import annotations
+
+import functools
+import itertools
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from tests import pipeline
+
+pytestmark = pytest.mark.matrix(
+    decides=["vera/verifier.py", "vera/obligations/table.py"])
+
+FILE = "below_head_matrix_1542.vera"
+
+
+@dataclass(frozen=True)
+class Component:
+    name: str
+    base: str
+    decls: tuple[str, ...]
+    #: The component's expression over `inner`'s `@Int.0`.
+    leaf: str
+    violating: int
+    satisfying: int
+    #: What `obs` returns at the violating and at the satisfying argument.
+    seen_violating: int
+    seen_satisfying: int
+    #: The body of `obs(@C -> @Int)`.
+    obs: str
+    #: A literal that satisfies the refinement (P4), or None.
+    literal: str | None
+    #: A path condition over `@Int.0` that implies it (P4), or None.
+    path: str | None
+    #: A literal the refinement admits: a join's other arm.
+    admitted: str
+
+
+COMPONENTS = {
+    "small": Component(
+        "Small", "Int", ("type Small = { @Int | @Int.0 < 10 };",), "@Int.0",
+        50, 3, 50, 3, "@Int.0", "3", "@Int.0 < 5", "3"),
+    "nat": Component(
+        "Nat", "Int", (), "@Int.0", -5, 3, -5, 3, "@Int.0", "3",
+        "@Int.0 >= 0", "3"),
+    "short": Component(
+        "Short", "Int",
+        ("type Short = { @Int | string_length(to_string(@Int.0)) < 3 };",),
+        "@Int.0", 5000, 5, 5000, 5, "@Int.0", None, None, "5"),
+    "notred": Component(
+        "NotRed", "Color",
+        ("private data Color { Red, Green, Blue }",
+         "type NotRed = { @Color | @Color.0 != Red };"),
+        "col(@Int.0)", -5, 3, 99, 1,
+        "match @Color.0 { Red -> 99, Green -> 1, Blue -> 2 }", "Green",
+        None, "Green"),
+}
+
+
+@dataclass(frozen=True)
+class Shape:
+    #: The type, over the component type.
+    form: str
+    #: The construction, over the component expression.
+    build: str
+    #: The arms of `rd`'s match, over the component type.
+    arms: str
+
+
+SHAPES = {
+    "tuple": Shape("Tuple<{C}, Int>", "Tuple({e}, 0)",
+                   "Tuple(@{C}, _) -> obs(@{C}.0)"),
+    "option": Shape("Option<{C}>", "Some({e})",
+                    "Some(@{C}) -> obs(@{C}.0), None -> 0"),
+    "data": Shape("Wrap<{C}>", "W({e})", "W(@{C}) -> obs(@{C}.0)"),
+    "nested": Shape("Tuple<Option<{C}>, Int>", "Tuple(Some({e}), 0)",
+                    "Tuple(Some(@{C}), _) -> obs(@{C}.0), "
+                    "Tuple(None, _) -> 0"),
+}
+
+POSITIONS = ("let", "call", "destructure", "mbind", "subpattern", "array",
+             "map_insert", "map_key", "set_add")
+SOURCES = ("call", "param", "letbound", "inplace", "join")
+#: The sources whose component the solver sees (P4).
+VISIBLE = ("letbound", "inplace", "join")
+#: A join's condition, false at every argument a cell runs, so the run
+#: takes the arm that builds the component from the argument.
+JOIN_CONDITION = "@Int.0 == 7777"
+
+#: (position, shape) -> the front-end code the language refuses it with.
+#: Empty: every one of the 512 programs type-checks (a `Set` and a `Map`
+#: take each shape, an array each element, a `match` each binder).  A cell
+#: the checker comes to refuse fails `_checked_front_end` until it is named
+#: here with its code.
+FRONT: dict[tuple[str, str], str] = {}
+
+
+@dataclass(frozen=True)
+class Cell:
+    position: str
+    source: str
+    shape: str
+    component: str
+
+    @property
+    def id(self) -> str:
+        return "-".join((self.position, self.source, self.shape,
+                         self.component))
+
+
+def _fn(name: str, param: str, ret: str, body: str,
+        public: bool = False) -> str:
+    vis = "public" if public else "private"
+    return (f"{vis} fn {name}({param} -> {ret})\n  requires(true)\n"
+            f"  ensures(true)\n  effects(pure)\n{{\n  {body}\n}}")
+
+
+def _program(cell: Cell, variant: str = "open") -> tuple[str, str]:
+    """The cell's program and its position's line.  *variant* is `open`
+    (the component is the leaf, decided by the argument), `literal` (the
+    component is a literal satisfying `C`) or `path` (the position stands
+    under a path condition implying `C`)."""
+    comp = COMPONENTS[cell.component]
+    shape = SHAPES[cell.shape]
+    C = comp.name
+    refined = shape.form.format(C=C)
+    base = shape.form.format(C=comp.base)
+    leaf = comp.literal if variant == "literal" else comp.leaf
+    assert leaf is not None
+    built = shape.build.format(e=leaf)
+
+    inner_param, go_arg, pre = "@Int", "@Int.0", []
+    if cell.source == "call":
+        value = "mk(@Int.0)"
+    elif cell.source == "param":
+        inner_param, go_arg, value = f"@{base}", "mk(@Int.0)", f"@{base}.0"
+    elif cell.source == "letbound":
+        pre, value = [f"let @{base} = {built};"], f"@{base}.0"
+    elif cell.source == "join":
+        other = shape.build.format(e=comp.admitted)
+        value = (f"(if {JOIN_CONDITION} then {{ {other} }} "
+                 f"else {{ {built} }})")
+    else:
+        value = built
+
+    R = f"@{refined}"
+    reads_array = (f"if array_length(@Array<{refined}>.0) > 0 then "
+                   f"{{ rd(@Array<{refined}>.0[0]) }} else {{ 0 }}")
+    body = {
+        "let": [f"let {R} = {value};", f"rd({R}.0)"],
+        "call": [f"take({value})"],
+        "destructure": [f"let Tuple<{R}, @Int> = Tuple({value}, 1);",
+                        f"rd({R}.0)"],
+        "mbind": [f"match {value} {{ {R} -> rd({R}.0) }}"],
+        "subpattern": [f"match Some({value}) {{ Some({R}) -> rd({R}.0), "
+                       "None -> 0 }"],
+        "array": [f"let @Array<{refined}> = [{value}];", reads_array],
+        "map_insert": [
+            f"let @Map<Int, {refined}> = map_insert(map_new(), 1, {value});",
+            f"match map_get(@Map<Int, {refined}>.0, 1) {{ Some({R}) -> "
+            f"rd({R}.0), None -> 0 }}"],
+        "map_key": [
+            f"let @Map<{refined}, Int> = map_insert(map_new(), {value}, 1);",
+            f"let @Array<{refined}> = map_keys(@Map<{refined}, Int>.0);",
+            reads_array],
+        "set_add": [
+            f"let @Set<{refined}> = set_add(set_new(), {value});",
+            f"let @Array<{refined}> = set_to_array(@Set<{refined}>.0);",
+            reads_array],
+    }[cell.position]
+    position_line = body[0]
+    body = pre + body
+    if variant == "path":
+        assert comp.path is not None
+        body = [f"if {comp.path} then {{", *body, "} else { 0 }"]
+
+    parts = [*comp.decls, "public data Wrap<T> { W(T) }"]
+    if comp.base == "Color":
+        parts.append(_fn("col", "@Int", "@Color",
+                         "if @Int.0 > 0 then { Green } else { Red }"))
+    parts += [
+        _fn("mk", "@Int", f"@{base}", shape.build.format(e=comp.leaf)),
+        # The readers take the unrefined type, so no boundary of theirs
+        # checks what the position delivers; `take` is the call control's.
+        _fn("obs", f"@{comp.base}", "@Int", comp.obs),
+        _fn("rd", f"@{base}", "@Int",
+            f"match @{base}.0 {{ {shape.arms.format(C=comp.base)} }}"),
+        _fn("take", R, "@Int", f"rd({R}.0)"),
+        _fn("inner", inner_param, "@Int", "\n  ".join(body)),
+        _fn("go", "@Int", "@Int", f"inner({go_arg})", public=True),
+    ]
+    return "\n\n".join(parts) + "\n", position_line
+
+
+CELLS = [Cell(*c) for c in itertools.product(
+    POSITIONS, SOURCES, SHAPES, COMPONENTS)]
+P4_CELLS = [
+    (cell, variant) for cell in CELLS for variant in ("literal", "path")
+    if cell.source in VISIBLE
+    and getattr(COMPONENTS[cell.component], variant) is not None]
+
+
+def _hand_down_discloses(cell: Cell) -> bool:
+    """Whether the hand-down discloses the literal `Green` at *cell*'s
+    `NotRed` component, which it proves one constructor deep (#1943): two
+    constructors deep at a `let`, a call argument and a binder, anywhere but
+    a tuple's component in an array element or a `Map` value, and at every
+    `Set` element and `Map` key.  A join's component at a destructuring or a sub-pattern
+    binder is not the hand-down's: the binder's own row decides it."""
+    if cell.component != "notred" or cell.source not in ("inplace", "join"):
+        return False
+    if cell.source == "join" and cell.position in ("destructure",
+                                                   "subpattern"):
+        return False
+    if cell.position in ("set_add", "map_key"):
+        return True
+    if cell.position in ("array", "map_insert"):
+        return cell.shape != "tuple"
+    return cell.shape == "nested"
+
+
+#: The P4 cells #1943 leaves disclosed, as strict expected failures: a cell
+#: that comes to pass fails until it leaves this set.
+HAND_DOWN_DISCLOSES = frozenset(
+    cell.id for cell, variant in P4_CELLS
+    if variant == "literal" and _hand_down_discloses(cell))
+
+
+# =====================================================================
+# Helpers
+# =====================================================================
+
+
+def _front(cell: Cell) -> str | None:
+    return FRONT.get((cell.position, cell.shape))
+
+
+@functools.lru_cache(maxsize=None)
+def _verify(source: str) -> pipeline.Verified:
+    return pipeline.verify(source, file=FILE, reconcile=True)
+
+
+def _run(source: str, arg: int) -> pipeline.Ran:
+    ran = pipeline.run(source, "go", [arg], file=FILE)
+    assert ran.compiled is not None and ran.compiled.ok, (
+        [(d.error_code, d.description[:80]) for d in ran.compiled.errors]
+        if ran.compiled is not None else "no compile")
+    return ran
+
+
+def _line(source: str, text: str) -> int:
+    lines = [n for n, ln in enumerate(source.splitlines(), 1)
+             if ln.strip() == text.strip()]
+    assert len(lines) == 1, (text, lines)
+    return lines[0]
+
+
+def _rows(verified: pipeline.Verified, line: int) -> list[Any]:
+    """The component's records: every `refine_bind` and `nat_bind` record
+    on the position's line."""
+    return [o for o in verified.obligations
+            if o.kind in ("refine_bind", "nat_bind") and o.line == line]
+
+
+def _describe(verified: pipeline.Verified, rows: list[Any]) -> str:
+    return (f"rows={[(o.kind, o.status, o.error_code, o.expr_text) for o in rows]} "
+            f"codes={sorted({d.error_code for d in verified.diagnostics})}")
+
+
+def _checked_front_end(cell: Cell, source: str) -> bool:
+    """Assert the front end's verdict on *cell*: it refuses exactly with
+    `FRONT`'s code where `FRONT` names one, and accepts the program
+    otherwise.  True when the cell is a front-end cell."""
+    checked = pipeline.check(source, file=FILE)
+    code = _front(cell)
+    if code is not None:
+        assert not checked.ok
+        assert sorted({d.error_code for d in checked.errors}) == [code], [
+            (d.error_code, d.description[:80]) for d in checked.errors]
+        return True
+    assert checked.ok, [(d.error_code, d.description[:80])
+                        for d in checked.errors]
+    return False
+
+
+# =====================================================================
+# The matrix
+# =====================================================================
+
+
+@pytest.mark.parametrize("cell", CELLS, ids=[c.id for c in CELLS])
+def test_at_the_violating_argument(cell: Cell) -> None:
+    """P1, P2 and P3 at an argument that violates `C` at the component."""
+    source, position = _program(cell)
+    if _checked_front_end(cell, source):
+        return
+    comp = COMPONENTS[cell.component]
+    verified = _verify(source)
+    rows = _rows(verified, _line(source, position))
+    ran = _run(source, comp.violating)
+    # The generator check: a run that does not stop returns the component.
+    assert ran.trap is not None or ran.value == comp.seen_violating, ran.value
+    delivered = ran.trap is None
+    statuses = {o.status for o in rows}
+    why = _describe(verified, rows)
+    # P1: a delivery stands beside a refusal or a disclosure at the component.
+    assert not delivered or statuses & {"violated", "tier3_unguarded"}, why
+    # P2: no row at the delivered component is proved beside a delivery.  A
+    # join's other arm holds a literal `C` admits; its own row is proved,
+    # rightly, and is not the delivered component's.
+    proved = [o for o in rows if o.status == "verified" and not (
+        cell.source == "join" and o.expr_text == comp.admitted)]
+    assert not delivered or not proved, why
+    # P3: every claim has its check and every check its claim.
+    codes = {d.error_code for d in verified.diagnostics}
+    assert not codes & {"E541", "W004"}, why
+
+
+@pytest.mark.parametrize("cell", CELLS, ids=[c.id for c in CELLS])
+def test_at_the_satisfying_argument(cell: Cell) -> None:
+    """The generator check at an argument that satisfies `C`: the run
+    returns the component, so no check stops a value `C` admits."""
+    source, _position = _program(cell)
+    if _checked_front_end(cell, source):
+        return
+    comp = COMPONENTS[cell.component]
+    ran = _run(source, comp.satisfying)
+    assert ran.trap is None, str(ran.trap).splitlines()[0]
+    assert ran.value == comp.seen_satisfying
+
+
+@pytest.mark.parametrize(("cell", "variant"), [
+    pytest.param(
+        c, v, id=f"{c.id}-{v}",
+        marks=[pytest.mark.xfail(
+            strict=True,
+            reason="#1943: a literal two constructors deep or stored in a "
+                   "collection is left undecided, and disclosed where no "
+                   "check exists")]
+        if v == "literal" and c.id in HAND_DOWN_DISCLOSES else [])
+    for c, v in P4_CELLS])
+def test_a_provable_component_is_proved(cell: Cell, variant: str) -> None:
+    """P4: a component the solver can prove satisfies `C` is proved at
+    every row, and the program verifies with no error and no warning."""
+    source, position = _program(cell, variant)
+    if _checked_front_end(cell, source):
+        return
+    verified = _verify(source)
+    rows = _rows(verified, _line(source, position))
+    why = _describe(verified, rows)
+    assert not verified.errors, why
+    assert not verified.warnings, why
+    statuses = {o.status for o in rows}
+    assert not statuses & {"violated", "tier3_unguarded", "timeout"}, why
+    if cell.component == "nat" or cell.source != "letbound":
+        # Only the half above holds here: a `Nat` row below the head is the
+        # `Nat` walk's, checked at run time and never decided by the
+        # solver; and a construction written in place or in a join's arm is
+        # the hand-down's, which keeps its run-time check (`tier3`) at a
+        # component below two heads or in a store even for a literal.
+        return
+    assert rows, why
+    assert statuses == {"verified"}, why

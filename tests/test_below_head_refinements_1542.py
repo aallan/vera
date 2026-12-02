@@ -159,6 +159,38 @@ def test_repro_a_sub_pattern_binders_component_is_refuted() -> None:
         ("value", 50))
 
 
+def test_repro_a_binder_over_a_block_that_constructs_is_refuted() -> None:
+    """Rule 1's one exclusion is a construction written at the binder's
+    component itself, which the hand-down takes apart.  A block that ends in
+    a construction is not handed down at a binder, so the binder's own row
+    stands for it."""
+    src = _go("  let Tuple<@Tuple<Small, Int>, @Int> = Tuple({\n"
+              "    let @Bool = @Int.0 > 100;\n"
+              "    Tuple(@Int.0, 0)\n"
+              "  }, 1);\n"
+              "  rd(@Tuple<Small, Int>.0)\n")
+    assert _outcome(src, 50) == (
+        False, ["E505"],
+        [("violated", "E505", "@Tuple<Small, Int> [Tuple.0]")],
+        ("value", 50))
+
+
+def test_repro_a_binder_over_a_match_whose_arms_construct_is_refuted() -> None:
+    """The same at a sub-pattern binder, through a `match` with a
+    construction in each arm: neither arm's component had a row."""
+    src = _go("  match Some(match @Int.0 > 100 {\n"
+              "    true -> Tuple(3, 0),\n"
+              "    false -> Tuple(@Int.0, 0)\n"
+              "  }) {\n"
+              "    Some(@Tuple<Small, Int>) -> rd(@Tuple<Small, Int>.0),\n"
+              "    None -> 0\n"
+              "  }\n")
+    assert _outcome(src, 50) == (
+        False, ["E505"],
+        [("violated", "E505", "@Tuple<Small, Int> [Tuple.0]")],
+        ("value", 50))
+
+
 def test_repro_an_array_literals_element_component_is_refuted() -> None:
     """Rule 3: an array literal's element at `Tuple<Small, Int>`: the
     table lists the row (no store decomposes the tuple) and the sweep
