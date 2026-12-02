@@ -10727,7 +10727,14 @@ class ContractVerifier:
                 return
             facts = self._established_facts(
                 [pred], source=None, term=fresh, smt=smt)
-            if not facts:  # pragma: no cover — a fresh value is never disclosed
+            if not facts:
+                # #1897: in a function whose table holds an unchecked
+                # narrowing the fresh value is noted unestablished as it is
+                # minted, so its own predicate is withheld and no guarded
+                # value is recorded for it.  The call translation's withheld
+                # route (`SmtContext._assume_callee_facts`) rests on this:
+                # with no guarded value recorded there, its facts need no
+                # rewrite over projections.
                 return
             smt.assume_of_value(
                 fresh, z3.Implies(guard, z3.And(fresh == term, *facts)))
