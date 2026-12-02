@@ -2998,3 +2998,40 @@ def test_repro_a_withheld_callee_postcondition_names_the_narrowing() -> None:
         "the value, and only that narrowing's own obligation, discharged "
         "without it, establishes it — so a proof resting on it is a Tier-3 "
         "truth, not a Tier-1 proof."]
+
+
+VALUE_UNIT = textwrap.dedent("""\
+    public fn n(@Int -> @Int)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      @Int.0
+    }
+    """)
+
+
+def _bound_nat(kept: bool) -> list[str]:
+    """`_check_nat_binding_obligation` on `@Int.0`, the slot bound to a term
+    a narrowing gave its type (checked when *kept*); the term owns the fact
+    read off that type, kept or withheld."""
+    typed = pipeline.check(VALUE_UNIT).typed
+    v = verifier_mod.ContractVerifier(typed, source=VALUE_UNIT)
+    v.register_program(typed.program)
+    decl = next(t.decl for t in typed.program.declarations
+                if isinstance(t.decl, ast.FnDecl))
+    value = next(n for n in fold.walk(decl.body)
+                 if isinstance(n, ast.SlotRef))
+    smt, t = _owned(lambda x: x >= 0, kept)
+    v._check_nat_binding_obligation(
+        decl, value, smt, smt_mod.SlotEnv().push("Int", t), [], site="unit")
+    return [_status(o) for o in v.obligations]
+
+
+def test_kills_1933_a_bound_nat_reads_not_its_own_fact() -> None:
+    """`_check_nat_binding_obligation` asks its query with `own=` the bound
+    value, as the term site does: the fact that value's own narrowing
+    published is not a premise, so the bind is refuted (E503), never
+    `verified` from a kept fact nor Tier 3 from a withheld one."""
+    assert _bound_nat(kept=True) == ["violated/E503"]
+    assert _bound_nat(kept=False) == ["violated/E503"]
