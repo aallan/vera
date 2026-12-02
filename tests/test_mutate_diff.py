@@ -216,27 +216,77 @@ class TestDiffParse:
 # ---------------------------------------------------------------------------
 
 
+def _deletion(after: int) -> Any:
+    """A change that removes lines after head line ``after`` and adds none."""
+    return md.FileChange(old_path="vera/m.py", new_path="vera/m.py", added=frozenset(),
+                         removed=frozenset({40, 41}), deleted_after=frozenset({after}))
+
+
+#: A head of six lines: a call over lines 2 to 5 inside a function, from
+#: which a base line between 3 and 4 (an argument) was removed.
+CALL_LOST_AN_ARGUMENT = _src("""
+    def f(x):
+        y = g(
+            x,
+            x + 1,
+        )
+        return y
+""")
+
+
 class TestTheWindow:
-    """Within two lines of a line the diff adds, or of a point where it
-    removes lines and adds none.  mutmut places a mutant on the line its
-    node starts on, and generates only those the window keeps."""
+    """The lines the pull request wrote: each line the diff adds, and, for a
+    point where it removes lines and adds none, the line that now follows
+    the removal.  mutmut places a mutant on the line its node starts on, and
+    generates only those the window keeps.  ``--context N`` widens it to N
+    lines either side."""
+
+    def test_the_default_window_is_the_pull_requests_own_lines(self) -> None:
+        assert md.CONTEXT_LINES == 0
+        assert md.window(_change("vera/m.py", {10, 21, 22})) == frozenset({10, 21, 22})
+
+    def test_a_removal_at_context_zero_keeps_the_line_that_follows_it(self) -> None:
+        """`@@ -40,2 +42,0 @@` removes two lines after head line 42: the
+        line that now follows the removal, 43, is the one the change wrote."""
+        assert md.window(_deletion(42), 0) == frozenset({43})
+        assert md.window(_deletion(42)) == frozenset({43})
+
+    def test_a_removal_inside_a_multi_line_statement_keeps_its_first_line(self) -> None:
+        """An argument removed between lines 3 and 4 of a call that spans
+        lines 2 to 5: the window holds line 4, and the call's first line,
+        where mutmut places the call's mutants, joins it."""
+        named = md.window(_deletion(3), 0)
+        assert named == frozenset({4})
+        assert named | md.first_lines([(2, 5)], named) == frozenset({2, 4})
+
+    def test_a_removal_inside_a_multi_line_statement_by_libcsts_spans(self) -> None:
+        pytest.importorskip("libcst")
+        named = md.window(_deletion(3), 0)
+        spans = md.enclosing_spans(CALL_LOST_AN_ARGUMENT)
+        assert named | md.first_lines(spans, named) == frozenset({2, 4})
+
+    def test_a_whole_statement_removed_keeps_the_statement_after_it(self) -> None:
+        """`y = g(...)` removed whole from between lines 1 and 2 of
+        ``def f(x):\\n    return y``: line 2 now follows the removal."""
+        named = md.window(_deletion(1), 0)
+        assert named == frozenset({2})
+        assert named | md.first_lines([], named) == frozenset({2})
 
     def test_an_added_line_keeps_two_lines_either_side(self) -> None:
-        assert md.window(_change("vera/m.py", {10})) == frozenset(range(8, 13))
+        assert md.window(_change("vera/m.py", {10}), 2) == frozenset(range(8, 13))
 
     def test_an_added_block_keeps_two_lines_beyond_each_end(self) -> None:
-        assert md.window(_change("vera/m.py", {21, 22, 23})) == frozenset(range(19, 26))
+        assert md.window(_change("vera/m.py", {21, 22, 23}), 2) == frozenset(range(19, 26))
 
     def test_a_pure_deletion_keeps_two_lines_either_side_of_its_point(self) -> None:
-        change = md.FileChange(old_path="vera/m.py", new_path="vera/m.py", added=frozenset(),
-                               removed=frozenset({40, 41}), deleted_after=frozenset({42}))
-        assert md.window(change) == frozenset({41, 42, 43, 44})
+        assert md.window(_deletion(42), 2) == frozenset({41, 42, 43, 44})
+        assert md.window(_deletion(42), 1) == frozenset({42, 43})
 
     def test_two_changes_close_together_make_one_window(self) -> None:
-        assert md.window(_change("vera/m.py", {4, 9})) == frozenset(range(2, 12))
+        assert md.window(_change("vera/m.py", {4, 9}), 2) == frozenset(range(2, 12))
 
     def test_the_window_starts_at_the_first_line(self) -> None:
-        assert md.window(_change("vera/m.py", {1})) == frozenset({1, 2, 3})
+        assert md.window(_change("vera/m.py", {1}), 2) == frozenset({1, 2, 3})
 
     @pytest.mark.parametrize("context", [0, 1, 5])
     def test_the_context_is_the_lines_kept_either_side(self, context: int) -> None:
@@ -257,6 +307,13 @@ class TestTheWindow:
                               "of a call, match, assignment, operation, comparison, conditional "
                               "expression or lambda that spans one of those lines")
         assert "within 1 line of" in md.rule(1)
+
+    def test_the_rule_at_context_zero_names_the_pull_requests_own_lines(self) -> None:
+        assert md.rule(0) == ("the mutants whose node starts on a line the diff adds or on the "
+                              "line that follows a point where it removes lines and adds none, "
+                              "or on the first line of a call, match, assignment, operation, "
+                              "comparison, conditional expression or lambda that spans one of "
+                              "those lines")
 
     @pytest.mark.parametrize(("span", "joins"), [
         ((3, 9), True),      # holds the window's first lines
@@ -2330,29 +2387,30 @@ class TestTally:
 
 # (description, statuses over the diff's mutants, whether the engine
 # stopped short, the exit code)
-# Red for a defect, green for an unfinished run (the maintainer, 2026-10-21):
-# 1 on a survivor, whatever else the run did; 2 when the engine fails or
-# mutmut reports a mutant the lane did not map; 0 otherwise, a run the budget
-# stopped and a mutant left undecided included, which the headline reports.
+# The lane lists survivors and fails only when the run itself failed: 2 when
+# the engine fails or mutmut reports a mutant the lane did not map, survivors
+# or not; 0 otherwise, survivors, a run the budget stopped and a mutant left
+# undecided included, which the headline reports.  No case gives 1.
 DECISIONS = [
     ("every mutant killed", ["killed", "killed"], None, 0),
     ("killed and timed out", ["killed", "timeout"], None, 0),
     ("caught by the type checker", ["caught by type check"], None, 0),
-    ("one survivor", ["killed", "survived"], None, 1),
+    ("one survivor", ["killed", "survived"], None, 0),
     ("not observable in process", ["no tests", "no tests"], None, 0),
     ("skipped by the engine", ["skipped", "killed"], None, 0),
     ("a mutant never run", ["killed", "not checked"], None, 0),
     ("an interrupted mutant", ["check was interrupted by user"], None, 0),
     ("a suspicious exit", ["suspicious"], None, 0),
     ("a killed process", ["segfault"], None, 0),
-    ("a survivor in a run cut short", ["survived", "not checked"], None, 1),
+    ("a survivor in a run cut short", ["survived", "not checked"], None, 0),
     ("the budget stopped it", ["killed"], "budget", 0),
     ("the budget stopped it with every decided mutant caught",
      ["killed", "timeout", "not checked"], "budget", 0),
-    ("a survivor before the budget stopped it", ["survived", "not checked"], "budget", 1),
+    ("a survivor before the budget stopped it", ["survived", "not checked"], "budget", 0),
     ("the engine stopped it", [], "engine", 2),
-    ("a survivor before the engine stopped", ["survived"], "engine", 1),
+    ("a survivor before the engine stopped", ["survived"], "engine", 2),
     ("a mutant the lane did not map", ["killed"], "unmapped", 2),
+    ("a survivor beside a mutant the lane did not map", ["survived"], "unmapped", 2),
     ("nothing to mutate", [], None, 0),
 ]
 
@@ -2415,16 +2473,46 @@ class TestOutcome:
         assert md.exit_code(rows, stopped=None) == 0
         assert md.outcome(0, rows, None) == "Incomplete: mutants of the diff were left undecided."
 
-    def test_a_survivor_fails_whatever_stopped_the_run(self) -> None:
+    def test_a_survivor_is_listed_whatever_stopped_the_run(self) -> None:
+        """A listing says, after the survivors, why the run did not decide
+        every mutant, whether the budget stopped it or the engine left one
+        undecided; a run that decided them all says nothing more."""
+        decided = self._rows({f"{F}1": "survived", f"{F}2": "killed"}, "x_free")
+        assert md.exit_code(decided, stopped=None) == 0
+        assert md.outcome(0, decided, None) == (
+            "Listed: 1 mutant(s) on the lines this pull request wrote survive the lane's tests.")
         rows = self._rows({f"{F}1": "survived", f"{F}2": "not checked"}, "x_free")
-        assert md.outcome(1, rows, None) == "Fail: 1 mutant(s) of the diff survive."
-        assert md.outcome(1, rows, "budget") == (
-            "Fail: 1 mutant(s) of the diff survive; the budget ran out before every "
-            "mutant was decided.")
+        assert md.exit_code(rows, stopped=None) == 0
+        assert md.outcome(0, rows, None) == (
+            "Listed: 1 mutant(s) on the lines this pull request wrote survive the lane's tests; "
+            "mutants of the diff were left undecided.")
+        assert md.exit_code(rows, stopped="budget") == 0
+        assert md.outcome(0, rows, "budget") == (
+            "Listed: 1 mutant(s) on the lines this pull request wrote survive the lane's tests; "
+            "the budget ran out before every mutant was decided.")
 
-    def test_only_an_unfinished_pass_is_annotated(self) -> None:
-        """A green check whose run did not finish carries a warning on the
-        pull request; a red one, or a finished pass, says nothing more."""
+    def test_a_survivor_in_a_failed_run_is_no_listing(self) -> None:
+        """The run's own failure outranks its survivors: exit 2, and the
+        headline says the run is incomplete."""
+        rows = self._rows({f"{F}1": "survived"}, "x_free")
+        assert md.exit_code(rows, stopped="engine") == 2
+        assert md.outcome(2, rows, "engine") == (
+            "Incomplete: the engine stopped before every mutant was decided.")
+
+    @pytest.mark.parametrize("case", DECISIONS, ids=[c[0] for c in DECISIONS])
+    def test_no_headline_fails_a_survivor(self, case: tuple[Any, ...]) -> None:
+        _, statuses, stopped, _code = case
+        results = {f"{F}{i}": s for i, s in enumerate(statuses, start=1)}
+        rows = md.tally([_unit("x_free")], results) if statuses else []
+        headline = md.outcome(md.exit_code(rows, stopped=stopped), rows, stopped)
+        assert headline.split(":")[0] in ("Pass", "Incomplete", "Listed")
+        assert headline.startswith("Listed:") == ("survived" in statuses
+                                                  and stopped not in ("engine", "unmapped"))
+
+    def test_a_listing_is_a_notice_and_an_unfinished_pass_a_warning(self) -> None:
+        """A green check that lists survivors carries a notice on the pull
+        request, one whose run did not finish a warning; a red one, or a
+        finished pass, says nothing more."""
         incomplete = self._rows({f"{F}1": "killed", f"{F}2": "not checked"}, "x_free")
         assert md.annotation(0, md.outcome(0, incomplete, "budget")) == (
             "::warning title=mutation (diff)::Incomplete: the budget ran out before every "
@@ -2432,7 +2520,12 @@ class TestOutcome:
         finished = self._rows({f"{F}1": "killed"}, "x_free")
         assert md.annotation(0, md.outcome(0, finished, None)) is None
         survivor = self._rows({f"{F}1": "survived"}, "x_free")
-        assert md.annotation(1, md.outcome(1, survivor, "budget")) is None
+        assert md.annotation(0, md.outcome(0, survivor, None)) == (
+            "::notice title=mutation (diff)::Listed: 1 mutant(s) on the lines this pull request "
+            "wrote survive the lane's tests.")
+        assert md.annotation(0, md.outcome(0, survivor, "budget")) == (
+            "::notice title=mutation (diff)::Listed: 1 mutant(s) on the lines this pull request "
+            "wrote survive the lane's tests; the budget ran out before every mutant was decided.")
         assert md.annotation(2, md.outcome(2, finished, "engine")) is None
 
 
@@ -3043,16 +3136,39 @@ class TestEndToEnd:
         assert [f["qualname"] for f in record["functions"]] == ["kept"]
         assert calls and all(c["git_dir"] is None for c in calls)
 
-    def test_a_survivor_fails_the_run_and_is_shown(self, repo: Path, tmp_path: Path) -> None:
+    def test_a_survivor_is_listed_and_shown_and_the_run_passes(
+        self, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+    ) -> None:
         results = "    vera.m.x_kept__mutmut_1: killed\n    vera.m.x_kept__mutmut_2: survived\n"
         code, record, calls = _main(repo, tmp_path, results)
-        assert code == 1
-        assert record["exit_code"] == 1
+        assert code == 0
+        assert record["exit_code"] == 0
+        headline = ("Listed: 1 mutant(s) on the lines this pull request wrote survive the "
+                    "lane's tests.")
+        assert record["outcome"] == headline
+        assert f"::notice title=mutation (diff)::{headline}" in capsys.readouterr().out.splitlines()
         (unit,) = record["functions"]
         assert unit["path"] == "vera/m.py" and unit["qualname"] == "kept"
         assert unit["counts"] == {"killed": 1, "survived": 1}
         assert unit["survivors"][0]["name"] == "vera.m.x_kept__mutmut_2"
         assert "-    return x + 1" in unit["survivors"][0]["diff"]
+        summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+        assert f"### Survivors\n\n{md.LISTED_PREFACE}\n\n`vera.m.x_kept__mutmut_2`" in summary
+
+    def test_the_summary_says_what_a_listed_mutant_is(self) -> None:
+        assert md.LISTED_PREFACE == (
+            "A listed mutant is one that no test of the lane's selection failed on.  The "
+            "selection is the `[tool.mutmut]` list and the test files this pull request "
+            "changes, so a test outside it may still fail on the mutant: run the tests that "
+            "pin the line before writing a new one.  A mutant that makes the compiler accept, "
+            "assume or prove more, or check less, gets a test that fails on it.  Any other "
+            "stays listed.  The list never holds a merge.")
+
+    def test_a_run_with_no_survivor_prints_no_preface(self, repo: Path, tmp_path: Path) -> None:
+        code, _record, _ = _main(repo, tmp_path, "    vera.m.x_kept__mutmut_1: killed\n")
+        assert code == 0
+        summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+        assert "### Survivors" not in summary and "A listed mutant" not in summary
 
     def test_the_engine_runs_the_diffs_functions_in_the_scratch_tree(
         self, repo: Path, tmp_path: Path,
@@ -3084,14 +3200,14 @@ class TestEndToEnd:
 
     def test_the_engines_run_is_handed_the_window_alone(self, repo: Path, tmp_path: Path) -> None:
         """The run is handed each narrowed file's window, inside the units
-        the diff changes: `kept` spans lines 1 and 2, and the edit is line 2.
-        `results` and `show` are not."""
+        the diff changes: `kept` spans lines 1 and 2, and the edit is line 2,
+        the window's one line.  `results` and `show` are not."""
         code, record, calls = _main(repo, tmp_path, "    vera.m.x_kept__mutmut_1: killed\n")
         assert code == 0
         (run,) = [c for c in calls if c["args"][0] == "run"]
-        assert run["window"]["lines"] == {"vera/m.py": [1, 2]} and run["window"]["context"] == 2
+        assert run["window"]["lines"] == {"vera/m.py": [2]} and run["window"]["context"] == 0
         assert all(c["window"] is None for c in calls if c["args"][0] != "run")
-        assert record["window"]["lines"] == {"vera/m.py": [1, 2]}
+        assert record["window"]["lines"] == {"vera/m.py": [2]}
 
     def test_the_engine_is_handed_eighty_columns_whatever_the_lanes_terminal(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -3108,8 +3224,8 @@ class TestEndToEnd:
         self, tmp_path: Path,
     ) -> None:
         """The lane's case: one line edited in the middle of a long function.
-        The engine is handed the two lines either side of the edit, not the
-        function's other lines."""
+        The engine is handed the line the edit wrote, not the function's
+        other lines."""
         root = tmp_path / "long"
         (root / "vera").mkdir(parents=True)
         (root / "pyproject.toml").write_text(
@@ -3127,7 +3243,7 @@ class TestEndToEnd:
         code, record, calls = _main(root, tmp_path, "    vera.m.x_long__mutmut_1: killed\n")
         assert code == 0
         (run,) = [c for c in calls if c["args"][0] == "run"]
-        assert run["window"]["lines"] == {"vera/m.py": [9, 10, 11, 12, 13]}
+        assert run["window"]["lines"] == {"vera/m.py": [11]}
 
     def test_an_engine_that_counted_no_window_stops_the_run_short(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -3191,15 +3307,17 @@ class TestEndToEnd:
                            json.dumps({"vera/m.py": {"x_kept": {"held": 5, "window": 2}}}))
         results = "    vera.m.x_kept__mutmut_1: killed\n    vera.m.x_kept__mutmut_2: survived\n"
         code, record, _ = _main(repo, tmp_path, results)
-        assert code == 1
+        assert code == 0
+        assert record["window"]["context"] == 0
         assert record["window"]["selection"] == {
             "functions": 1, "held": 5, "window": 2, "generated": 2, "decided": 2, "survived": 1}
         assert [(f["held"], f["window"]) for f in record["functions"]] == [(5, 2)]
         summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
-        assert ("Selection: the mutants whose node starts within 2 lines of a line the diff adds "
-                "or of a point where it removes lines, or on the first line of a call, match, "
-                "assignment, operation, comparison, conditional expression or lambda that spans "
-                "one of those lines. 1 function(s) hold 5 mutant(s), 2 of them in the window; "
+        assert ("Selection: the mutants whose node starts on a line the diff adds or on the line "
+                "that follows a point where it removes lines and adds none, or on the first line "
+                "of a call, match, assignment, operation, comparison, conditional expression or "
+                "lambda that spans one of those lines. 1 function(s) hold 5 mutant(s), 2 of them "
+                "in the window; "
                 "mutmut generated 2, decided 2, and 1 survived.") in summary
 
     def test_no_in_process_test_for_any_mutant_is_not_observable_and_passes(
@@ -3385,7 +3503,7 @@ class TestEndToEnd:
         monkeypatch.setattr(md, "MAX_SHOWN_SURVIVORS", 3)
         results = "".join(f"    vera.m.x_kept__mutmut_{i}: survived\n" for i in range(1, 6))
         code, record, calls = _main(repo, tmp_path, results)
-        assert code == 1
+        assert code == 0
         (unit,) = record["functions"]
         assert [s["name"] for s in unit["survivors"]] == [f"vera.m.x_kept__mutmut_{i}" for i in range(1, 6)]
         assert [bool(s["diff"]) for s in unit["survivors"]] == [True, True, True, False, False]
@@ -3412,16 +3530,20 @@ class TestEndToEnd:
         assert f"**{headline}**" in (tmp_path / "summary.md").read_text(encoding="utf-8")
         assert f"::warning title=mutation (diff)::{headline}" in out.splitlines()
 
-    def test_a_survivor_the_budget_cut_short_fails(
+    def test_a_survivor_the_budget_cut_short_is_listed(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
     ) -> None:
         monkeypatch.setenv("FAKE_RUN_SLEEP", "60")
         results = "    vera.m.x_kept__mutmut_1: survived\n    vera.m.x_kept__mutmut_2: not checked\n"
         code, record, _ = _main(repo, tmp_path, results, budget=1)
-        assert (code, record["exit_code"], record["stopped"]) == (1, 1, "budget")
-        assert record["outcome"].startswith("Fail: 1 mutant(s) of the diff survive")
-        assert "::warning" not in capsys.readouterr().out
+        assert (code, record["exit_code"], record["stopped"]) == (0, 0, "budget")
+        headline = ("Listed: 1 mutant(s) on the lines this pull request wrote survive the "
+                    "lane's tests; the budget ran out before every mutant was decided.")
+        assert record["outcome"] == headline
+        out = capsys.readouterr().out
+        assert "::warning" not in out
+        assert f"::notice title=mutation (diff)::{headline}" in out.splitlines()
 
     @pytest.mark.parametrize(
         ("results", "env", "code", "stopped"),
@@ -3436,7 +3558,7 @@ class TestEndToEnd:
             pytest.param("    vera.m.x_kept__mutmut_1: killed\n    vera.m.x_other__mutmut_1: survived\n",
                          {}, 2, "unmapped", id="a survivor of a function the lane did not map"),
             pytest.param("    vera.m.x_kept__mutmut_1: survived\n    vera.m.x_other__mutmut_1: killed\n",
-                         {}, 1, "unmapped", id="a survivor of the diff and an unmapped mutant"),
+                         {}, 2, "unmapped", id="a survivor of the diff and an unmapped mutant"),
         ],
     )
     def test_a_failure_after_the_budget_ran_out_is_still_red(
@@ -3446,8 +3568,8 @@ class TestEndToEnd:
     ) -> None:
         """The budget leaves a run only incomplete.  A failure of the engine
         or of the mapping found after it outranks it, so the run is red, as
-        the same failure is with no budget stop; a survivor of the diff
-        outranks both."""
+        the same failure is with no budget stop, survivors of the diff or
+        not."""
         monkeypatch.setenv("FAKE_RUN_SLEEP", "60")
         if "FAKE_RESULTS_SLEEP" in env:
             monkeypatch.setattr(md, "ENGINE_CALL_TIMEOUT_S", 1)
@@ -3455,7 +3577,8 @@ class TestEndToEnd:
             monkeypatch.setenv(name, value)
         got, record, _ = _main(repo, tmp_path, results, budget=1)
         assert (got, record["exit_code"], record["stopped"]) == (code, code, stopped)
-        assert "::warning" not in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "::warning" not in out and "::notice" not in out
 
     def test_a_finished_run_carries_no_warning(
         self, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str],
@@ -3638,7 +3761,8 @@ class TestWorkflow:
     def test_no_step_reads_the_scripts_exit_status(self) -> None:
         """The job's status is the script's exit status and nothing else:
         no step's condition reads the script's outcome, so an exit 0 from an
-        incomplete run is a green check and an exit 1 or 2 a red one."""
+        incomplete run or a run that lists survivors is a green check and an
+        exit 2 a red one."""
         steps = self._job()["steps"]
         conditions = [str(s["if"]) for s in steps if "if" in s]
         assert conditions == ["always()"]
