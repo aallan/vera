@@ -1139,6 +1139,79 @@ class TestObligationKinds:
                      "self.assume(z3_post)", "self.assume(fact)"):
             assert bare not in src, f"bare, unguarded assumption: {bare}"
 
+    def test_callee_facts_under_a_dead_branch_reach_no_obligation(self) -> None:
+        """The producer itself, by behaviour: a callee fact that is false, met
+        under a branch that never runs, must not reach the caller's base
+        solver by either route (the `ensures` and the refined return), and
+        whatever the producer publishes outside `take` counts too.
+
+        `never_r`'s refined return and `never_e`'s `ensures` both state
+        `false`; each is called only where `@Int.0 > 5 && @Int.0 < 5`.
+        Guarded, the fact is `Implies(cond, false)`, which says nothing the
+        caller's false `ensures(@Int.result >= 5)` can use, so it is
+        violated.  Assumed bare (an aliased `self.assume(raw)` beside `take`
+        is enough), the base solver is UNSAT and the `ensures` is no longer
+        `violated`.  The control calls a satisfiable refined return under a
+        branch that does run, and the caller proves from it, so the fact is
+        taken where it holds.
+        """
+        def caller_post(callee: str) -> str:
+            result = self._verify_source(
+                callee
+                + "\npublic fn main(@Int -> @Int)\n"
+                "  requires(true)\n"
+                "  ensures(@Int.result >= 5)\n"
+                "  effects(pure)\n"
+                "{\n"
+                "  if @Int.0 > 5 && @Int.0 < 5 then "
+                "{ let @Int = never(@Int.0); () } else { () };\n"
+                "  @Int.0\n"
+                "}\n")
+            rows = [o.status for o in result.obligations
+                    if o.fn_name == "main" and o.kind == "ensures"]
+            assert len(rows) == 1, rows
+            return rows[0]
+
+        never_r = (
+            "private fn never(@Int -> @{ @Int | false })\n"
+            "  requires(@Int.0 > 5 && @Int.0 < 5)\n"
+            "  ensures(true)\n"
+            "  effects(pure)\n"
+            "{\n"
+            "  @Int.0\n"
+            "}\n")
+        never_e = (
+            "private fn never(@Int -> @Int)\n"
+            "  requires(@Int.0 > 5 && @Int.0 < 5)\n"
+            "  ensures(false)\n"
+            "  effects(pure)\n"
+            "{\n"
+            "  @Int.0\n"
+            "}\n")
+        assert caller_post(never_r) == "violated", (
+            "the refined return's `false` escaped its dead branch")
+        assert caller_post(never_e) == "violated", (
+            "the callee's `ensures(false)` escaped its dead branch")
+
+        control = self._verify_source(
+            "private fn pos(@Int -> @{ @Int | @Int.0 > 5 })\n"
+            "  requires(@Int.0 > 5)\n"
+            "  ensures(true)\n"
+            "  effects(pure)\n"
+            "{\n"
+            "  @Int.0\n"
+            "}\n"
+            "\n"
+            "public fn main(@Int -> @Int)\n"
+            "  requires(true)\n"
+            "  ensures(@Int.result >= 5)\n"
+            "  effects(pure)\n"
+            "{\n"
+            "  if @Int.0 > 5 then { pos(@Int.0) } else { 5 }\n"
+            "}\n")
+        assert [o.status for o in control.obligations
+                if o.fn_name == "main" and o.kind == "ensures"] == ["verified"]
+
     def test_let_nat_subtraction_records_once(self) -> None:
         """A violating call as a @Nat-subtraction operand in a let RHS
         is visited by THREE translation passes (body, walker env
