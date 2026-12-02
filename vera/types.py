@@ -1525,7 +1525,14 @@ def literal_context(soft: Type | None, ty: Type, context: Type) -> Type:
     element's type where it holds their values, and no element is held to
     a type it does not have."""
     if is_literal_hole(soft):
-        return context if literal_takes_context(soft, context) else ty
+        if not literal_takes_context(soft, context):
+            return ty
+        # A refinement gives its base, as `fill_literal_holes` does: the
+        # literal takes the type that holds its value, and the array an
+        # index reads is held to nothing, so it carries no narrowing.
+        while isinstance(context, RefinedType):
+            context = context.base
+        return context
     if is_unknown_like(ty) or _is_fresh_typevar(ty):
         return context
     base = context

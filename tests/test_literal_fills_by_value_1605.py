@@ -712,3 +712,14 @@ def test_cell(name: str, value: str, position: str, context: str,
         verified = pipeline.verify(source, reconcile=True)
         assert [d.error_code for d in verified.warnings
                 if d.error_code == "W004"] == [], name
+
+
+def test_repro_an_index_into_a_literal_array_gives_the_array_no_row() -> None:
+    """`let @Tuple<Small, Small> = arev([Tuple(1, 1), Tuple(1, 0)])[1];`
+    narrows the element the index reads, so that element's two components
+    are the binding's rows.  The array is held to nothing: a literal in it
+    takes the refinement's base from its context, never the refinement, so
+    the element the index does not read has no row (it had two)."""
+    source = _cell_source("zero", "index_tuple", "Small", "none")
+    assert "arev([Tuple(1, 1), Tuple(1, 0)])[1]" in source
+    assert _binding_rows(source) == ["tier3_unguarded/E506"] * 2
