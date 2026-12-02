@@ -26,7 +26,10 @@ the literal's own narrowing, still refuted (E503).
 The instrument: literal value (each integer type's ends, literal-only
 expressions of each sign) x where the literal sits in the call (the whole
 argument, an `Option`, an array element, a tuple's components, a nested
-call, an index, a pipe, a destructure) x the context's type (`Nat`, a
+call, an index, a pipe, a destructure; an index read of an array of
+tuples, of tuples holding an `Option`, of nested arrays, whose literal sits
+in the element not read; a generic constructor's field taken apart by a
+`match` binder and by a destructuring `let`) x the context's type (`Nat`, a
 refinement of `Nat`, `Byte`, `Int`, none) x a sibling argument (none,
 `@Nat`, `@Int`).  Each cell asserts the instance the call records, the
 verdict of `vera verify`, and what the run returns or the trap it ends in,
@@ -54,6 +57,7 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/checker/resolution.py",
     "vera/checker/expressions.py",
     "vera/types.py",
+    "vera/obligations/table.py",
 ])
 
 _SIG = "  requires(true)\n  ensures(true)\n  effects(pure)\n"
@@ -483,7 +487,33 @@ _POSITIONS: dict[str, tuple[str, str, str]] = {
     "destructure": ("idg(Tuple({L}, {L}))",
                     "pick(Tuple({S}, {S}), Tuple({L}, {L}))",
                     "Tuple<{C}, {C}>"),
+    # An index read of a generic call's array whose elements hold two
+    # integer positions (W203 find 1): the literal sits in the element NOT
+    # read, beside a `1` in the other position, and the element read holds
+    # `1`s (or the sibling, at the literal's position).  The sibling comes
+    # first, as at `index`.
+    "index_tuple": ("arev([Tuple(1, 1), Tuple(1, {L})])[1]",
+                    "arev([Tuple(1, {S}), Tuple(1, {L})])[1]",
+                    "Tuple<{C}, {C}>"),
+    "index_option": ("arev([Tuple(1, Some(1)), Tuple(1, Some({L}))])[1]",
+                     "arev([Tuple(1, Some({S})), Tuple(1, Some({L}))])[1]",
+                     "Tuple<{C}, Option<{C}>>"),
+    "index_nested": ("arev([[Tuple(1, 1)], [Tuple(1, {L})]])[1][0]",
+                     "arev([[Tuple(1, {S})], [Tuple(1, {L})]])[1][0]",
+                     "Tuple<{C}, {C}>"),
+    # A generic constructor's field taken apart by a binder (W203 find 2):
+    # the sibling fixes the constructor's parameter, and the literal is an
+    # argument of `idg`, a call of its own, at that field.
+    "field_match": ("MkTwo(idg({L}), idg({L}))", "MkTwo({S}, idg({L}))",
+                    "Two<{C}>"),
+    "field_destructure": ("MkTwo(idg({L}), idg({L}))",
+                          "MkTwo({S}, idg({L}))", "Two<{C}>"),
 }
+
+#: The positions whose literal sits in an element the index does not read.
+_INDEX_BESIDE = ("index_tuple", "index_option", "index_nested")
+#: The positions a binder takes a generic constructor's field apart at.
+_FIELDS = ("field_match", "field_destructure")
 
 _CONTEXTS = ("Nat", "Small", "Byte", "Int", "none")
 _SIBLINGS = {"none": None, "nat": "@Nat.0", "int": "@Int.0"}
@@ -491,7 +521,12 @@ _SIBLINGS = {"none": None, "nat": "@Nat.0", "int": "@Int.0"}
 #: A `Byte` context reaches a literal in an array literal's element or a
 #: tuple's component nowhere, a generic call or none (`let @Array<Byte> =
 #: [1, 2]` is E170): those cells are not this rule's.
-_BYTE_UNREACHED = ("element", "tuple", "index", "destructure")
+#: A field's type is the constructor's parameter, which a sibling fixes at
+#: `Nat` or `Int` and a match scrutinee's (or a destructure's) context does
+#: not reach, so a `Byte` binder over it is refused (E314, E170): not this
+#: rule's either.
+_BYTE_UNREACHED = ("element", "tuple", "index", "destructure",
+                   *_INDEX_BESIDE, *_FIELDS)
 
 
 def _cell_source(value: str, position: str, context: str,
@@ -501,42 +536,105 @@ def _cell_source(value: str, position: str, context: str,
     call = plain if _SIBLINGS[sibling] is None else with_sibling
     call = call.replace("{L}", literal).replace(
         "{S}", _SIBLINGS[sibling] or "")
+    data = _TWO if position in _FIELDS else ""
     if context == "none":
-        return _main(f"let @Nat = array_length([{call}]);\n  7")
+        return data + _main(f"let @Nat = array_length([{call}]);\n  7")
     if position == "destructure":
         return _main(f"let Tuple<@{context}, @{context}> = {call};\n  7")
+    if position == "field_destructure":
+        return data + _main(
+            f"let MkTwo<@{context}, @{context}> = {call};\n  7")
+    if position == "field_match":
+        return data + _main(f"match {call} {{\n"
+                            f"    MkTwo(@{context}, @{context}) -> 7\n  }}")
     return _main(f"let @{binding.replace('{C}', context)} = {call};\n  7")
 
 
-def _expected(value: str, position: str, context: str, sibling: str,
-              ) -> tuple[str, tuple[str, object]]:
-    """The rule's instance (the integer type the call is at) and outcome:
-    a literal refuted where it is passed (E503, once for each time it is
-    written), or the binding's check of the value where it binds."""
+def _rule_instance(value: str, context: str) -> str:
+    """The integer type a call whose arguments fix nothing is at: the
+    context's where the literal's value holds it, `Int` otherwise."""
     _text, v, alone = _VALUES[value]
-    written = 2 if position in ("tuple", "destructure") else 1
+    if context in ("Nat", "Small") and v >= 0:
+        return "Nat"
+    if context == "Byte" and alone and 0 <= v <= 255:
+        return "Byte"
+    return "Int"
+
+
+def _expected_instances(value: str, position: str, context: str,
+                        sibling: str) -> set[str]:
+    """Every integer type the calls of the cell are at."""
+    if position in _FIELDS:
+        # `idg`'s context is the field's type: the parameter the sibling
+        # fixed, or none (a match scrutinee is checked at no expected type).
+        field = {"nat": "Nat", "int": "Int", "none": "none"}[sibling]
+        return {_rule_instance(value, field)}
     if sibling != "none":
         inst = "Nat" if sibling == "nat" else "Int"
-    elif context in ("Nat", "Small") and v >= 0:
-        inst = "Nat"
-    elif context == "Byte" and alone and 0 <= v <= 255:
-        inst = "Byte"
     else:
-        inst = "Int"
+        inst = _rule_instance(value, context)
+    if position in _INDEX_BESIDE:
+        # The other position holds `1`s alone: the context completes it.
+        return {inst, _rule_instance("five", context)}
+    return {inst}
+
+
+def _expected_field(value: str, position: str, context: str,
+                    sibling: str) -> tuple[str, object]:
+    """A field a binder takes apart.  The argument `idg(L)` is narrowed
+    into a field the sibling fixed at `Nat` where it is built, checked
+    there; each binder narrows its field into the binder's type.  A match
+    binder is Tier 3, checked where it binds, a refinement checked whole; a
+    destructure's binder over the sibling's field reads a parameter the
+    solver knows nothing of, so it is decided there and refuted where it
+    narrows (E503 into `Nat`, E505 into `Small`), as `let @Nat = @Int.0`
+    is."""
+    v = _VALUES[value][1]
+    field_nat = sibling == "nat"
+    if position == "field_destructure" and context != "none":
+        if context == "Small":
+            return ("verify", ["E505"])
+        if context == "Nat" and not field_nat:
+            return ("verify", ["E503"])
+    if field_nat and v < 0:
+        return ("run", ("trap", _TRAP_NAT))
+    if context == "Small" and (v < 0 or v >= 100):
+        return ("run", ("trap", _TRAP_REFINE))
+    if context == "Nat" and v < 0:
+        return ("run", ("trap", _TRAP_NAT))
+    return ("run", 7)
+
+
+def _expected(value: str, position: str, context: str, sibling: str,
+              ) -> tuple[set[str], tuple[str, object]]:
+    """The rule's instances (the integer types the calls are at) and
+    outcome: a literal refuted where it is passed (E503, once for each time
+    it is written), or the binding's check of the value where it binds."""
+    _text, v, _alone = _VALUES[value]
+    insts = _expected_instances(value, position, context, sibling)
+    if position in _FIELDS:
+        return insts, _expected_field(value, position, context, sibling)
+    inst = "Nat" if sibling == "nat" else (
+        "Int" if sibling == "int" else _rule_instance(value, context))
+    written = 2 if position in ("tuple", "destructure") else 1
     if context == "Byte" and inst != "Byte":
-        return inst, ("check", ["E170"])
+        return insts, ("check", ["E170"])
     if inst == "Nat" and v < 0:
-        return inst, ("verify", ["E503"] * written)
+        return insts, ("verify", ["E503"] * written)
+    if position in _INDEX_BESIDE:
+        # The element read holds `1`s and the sibling (0 at `f(0, 0)`): it
+        # is in every context's range, whatever the literal beside it.
+        return insts, ("run", 7)
     if _disclosed_below_the_head(position, context):
-        return inst, ("run", 7)
+        return insts, ("run", 7)
     if context == "Small" and v < 0 and position == "destructure":
         # A destructure's binder is checked against the refinement whole.
-        return inst, ("run", ("trap", _TRAP_REFINE))
+        return insts, ("run", ("trap", _TRAP_REFINE))
     if context in ("Nat", "Small") and v < 0:
-        return inst, ("run", ("trap", _TRAP_NAT))
+        return insts, ("run", ("trap", _TRAP_NAT))
     if context == "Small" and v >= 100:
-        return inst, ("run", ("trap", _TRAP_REFINE))
-    return inst, ("run", 7)
+        return insts, ("run", ("trap", _TRAP_REFINE))
+    return insts, ("run", 7)
 
 
 def _disclosed_below_the_head(position: str, context: str) -> bool:
@@ -545,7 +643,12 @@ def _disclosed_below_the_head(position: str, context: str) -> bool:
     is not taken apart at a `let`.  A binding that narrows there has no
     check to emit, so its row is disclosed (an unguarded E506) and the value
     binds as it is, whatever it is: a 255 or a -3 at `Small` runs on."""
-    return context == "Small" and position in ("option", "element", "tuple")
+    return context == "Small" and position in (
+        "option", "element", "tuple", *_INDEX_BESIDE)
+
+
+#: How many components a disclosed binding narrows below its head.
+_DISCLOSED_ROWS = {"tuple": 2, **{p: 2 for p in _INDEX_BESIDE}}
 
 
 def _binding_rows(source: str) -> list[str]:
@@ -564,6 +667,16 @@ _CELLS = [
     for s in _SIBLINGS
     if not (c == "Byte" and p in _BYTE_UNREACHED)
     and not (c == "none" and p == "destructure")
+    # An ADT destructure's binder types complete nothing of its right-hand
+    # side (`let MkTwo<@Nat, @Nat> = MkTwo(idg(5), idg(5))` is `idg` at
+    # `Int`, main alike), where a `Tuple` destructure's do: with no sibling
+    # the rule's instance is not derivable here (W204 hand-over, Q1).
+    and not (p == "field_destructure" and s == "none" and c != "none")
+    # A literal in an `Option` payload of an array element, beside a
+    # sibling `@Nat` that fixes it, is left Tier 3 and traps where the same
+    # literal in a tuple component is refuted (E503), main alike: which the
+    # verifier owes is not this rule's to say (W204 hand-over, Q2).
+    and not (p == "index_option" and s == "nat")
 ]
 
 
@@ -584,13 +697,18 @@ def test_the_matrix_spans_the_class() -> None:
 def test_cell(name: str, value: str, position: str, context: str,
               sibling: str) -> None:
     source = _cell_source(value, position, context, sibling)
-    inst, outcome = _expected(value, position, context, sibling)
+    insts, outcome = _expected(value, position, context, sibling)
     found = {m for rec in _instances(pipeline.check(source))
              if not rec.startswith("array_length")
              for m in re.findall(r"\b(Int|Nat|Byte)\b", rec)}
-    assert found == {inst}, (name, _instances(pipeline.check(source)))
+    assert found == insts, (name, _instances(pipeline.check(source)))
     assert _outcome(source) == outcome, name
     if _disclosed_below_the_head(position, context) and outcome[0] == "run":
-        written = 2 if position == "tuple" else 1
+        written = _DISCLOSED_ROWS.get(position, 1)
         assert _binding_rows(source) == ["tier3_unguarded/E506"] * written, (
             name)
+    if position in _FIELDS and outcome[0] == "run":
+        # W203 find 2: no check stands that no obligation accounts for.
+        verified = pipeline.verify(source, reconcile=True)
+        assert [d.error_code for d in verified.warnings
+                if d.error_code == "W004"] == [], name
