@@ -673,3 +673,111 @@ def test_a_provable_component_is_proved(cell: Cell, variant: str) -> None:
         return
     assert rows, why
     assert statuses == {"verified"}, why
+
+
+# =====================================================================
+# The arm's condition (#1542 review round 3)
+# =====================================================================
+#
+# A `match` arm's binder rows below the head are decided inside the arm,
+# under the arm's condition and the negation of every exact earlier arm,
+# as the head narrowing of the same binder is.  A separate block, because
+# the generator above builds one value at one position: here the scrutinee
+# pairs the shape (over `Int`) with a sibling `Int`, and the component is
+# `Small` only where the sibling is (or is not) `3`, which only the arm
+# knows: by (i) a sibling literal in the pattern (a sub-pattern binder) or
+# (ii) an earlier arm's negation (a sub-pattern and a `match` binder).
+# Each proved cell (P4) has a twin whose `requires` gives the component
+# only on the other side of the arm's fact, refused at a value the arm
+# takes (P1, P2, P3).  The source is a slot bound to a construction or a
+# parameter (whose `requires` reads the component by a `match`).
+
+#: (position, the arm's fact) the arm's condition takes.
+ARM_FACTS = (("subpattern", "sibling"), ("subpattern", "earlier"),
+             ("mbind", "earlier"))
+#: The pattern that binds the component of each shape over `Int`.
+COMPONENT_PATTERN = {"tuple": "Tuple(@Int, _)", "option": "Some(@Int)",
+                     "data": "W(@Int)", "nested": "Tuple(Some(@Int), _)"}
+ARM_CELLS = [
+    (position, fact, source, shape, twin)
+    for (position, fact), source, shape, twin in itertools.product(
+        ARM_FACTS, ("param", "letbound"), SHAPES, (False, True))]
+
+
+def _arm_program(position: str, fact: str, source: str, shape: str,
+                 twin: bool) -> tuple[str, str]:
+    """The arm cell's program and its arm's line.  The `requires` gives
+    `Small` where the sibling is `3` (`eq`) or where it is not (`ne`): the
+    arm's fact is the sibling being `3` (a sibling literal) or not (past
+    an earlier arm on `3`), and a twin takes the other."""
+    sh = SHAPES[shape]
+    S, R = sh.form.format(C="Int"), sh.form.format(C="Small")
+    T, TR = f"Tuple<{S}, Int>", f"Tuple<{R}, Int>"
+    eq = (fact == "sibling") != twin
+    if source == "letbound":
+        param, req = "@Int, @Int", (
+            f"@Int.0 {'!=' if eq else '=='} 3 || @Int.1 < 10")
+        pre = f"let @{T} = Tuple({sh.build.format(e='@Int.1')}, @Int.0);\n  "
+        call = "inner(@Int.1, @Int.0)"
+    else:
+        pat = COMPONENT_PATTERN[shape]
+        given = (f"Tuple({pat}, 3) -> @Int.0 < 10, _ -> true" if eq else
+                 f"Tuple({pat}, 3) -> true, Tuple({pat}, _) -> @Int.0 < 10, "
+                 "_ -> true")
+        param, req, pre = f"@{T}", f"match @{T}.0 {{ {given} }}", ""
+        call = f"inner(Tuple({sh.build.format(e='@Int.1')}, @Int.0))"
+    first = f"Tuple(@{S}, 3) -> 0,"
+    arm, rest = {
+        ("subpattern", "sibling"): (
+            f"Tuple(@{R}, 3) -> rd(@{R}.0),", "_ -> 0"),
+        ("subpattern", "earlier"): (
+            f"Tuple(@{R}, @Int) -> rd(@{R}.0)", ""),
+        ("mbind", "earlier"): (
+            f"@{TR} -> match @{TR}.0 {{ Tuple(@{S}, @Int) -> rd(@{S}.0) }}",
+            ""),
+    }[(position, fact)]
+    arms = [arm, rest] if fact == "sibling" else [first, arm]
+    body = (f"{pre}match @{T}.0 {{\n    "
+            + "\n    ".join(a for a in arms if a) + "\n  }")
+    go_req = f"@Int.0 {'!=' if eq else '=='} 3 || @Int.1 < 10"
+    parts = [*COMPONENTS["small"].decls, "public data Wrap<T> { W(T) }",
+             _fn("obs", "@Int", "@Int", "@Int.0"),
+             _fn("rd", f"@{S}", "@Int",
+                 f"match @{S}.0 {{ {sh.arms.format(C='Int')} }}"),
+             _fn("inner", param, "@Int", body).replace(
+                 "requires(true)", f"requires({req})"),
+             _fn("go", "@Int, @Int", "@Int", call, public=True).replace(
+                 "requires(true)", f"requires({go_req})")]
+    return "\n\n".join(parts) + "\n", arm
+
+
+@pytest.mark.parametrize(
+    ("position", "fact", "source", "shape", "twin"), ARM_CELLS,
+    ids=["-".join(("arm", p, f, s, sh, "twin" if t else "proved"))
+         for p, f, s, sh, t in ARM_CELLS])
+def test_a_component_given_by_the_arms_fact(
+        position: str, fact: str, source: str, shape: str,
+        twin: bool) -> None:
+    """P4 where the arm's fact gives the component `Small`; its twin, where
+    the fact gives nothing, refused at a value the arm takes (P1, P2, P3)."""
+    source_text, arm = _arm_program(position, fact, source, shape, twin)
+    assert pipeline.check(source_text, file=FILE).ok
+    verified = _verify(source_text)
+    rows = _rows(verified, _line(source_text, arm))
+    why = _describe(verified, rows)
+    statuses = {o.status for o in rows}
+    codes = {d.error_code for d in verified.diagnostics}
+    assert not codes & {"E541", "W004"}, why
+    # A value the arm takes: the sibling `3` (a sibling literal) or not.
+    sibling = 3 if fact == "sibling" else 5
+    ran = pipeline.run(source_text, "go", [50 if twin else 3, sibling],
+                       file=FILE)
+    assert ran.trap is None, str(ran.trap).splitlines()[0]
+    if not twin:
+        assert ran.value == 3
+        assert not verified.errors and not verified.warnings, why
+        assert rows and statuses == {"verified"}, why
+        return
+    assert ran.value == 50
+    assert not verified.ok and "E505" in codes, why
+    assert "violated" in statuses and "verified" not in statuses, why

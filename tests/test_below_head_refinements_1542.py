@@ -436,3 +436,118 @@ def test_repro_a_hand_down_row_is_filed_under_its_function_past_a_where_helper(
         "  helper(set_size(@Set<Pos>.0))\n"
         "}\n" + _WHERE_HELPER)
     assert _scoped(src) == [("s", "", "refine_bind", "tier3", "")]
+
+
+def _arm(requires: str, scrutinee: str, value: str, arms: str) -> str:
+    """`go(@Int, @Int)` under *requires*, binding *value* at *scrutinee*'s
+    type and matching it with *arms*."""
+    return (
+        "type Small = { @Int | @Int.0 < 10 };\n\n"
+        "public fn go(@Int, @Int -> @Int)\n"
+        f"  requires({requires})\n"
+        "  ensures(true)\n"
+        "  effects(pure)\n"
+        "{\n"
+        f"  let @{scrutinee} = {value};\n"
+        f"  match @{scrutinee}.0 {{\n{arms}  }}\n"
+        "}\n")
+
+
+def _outcome2(src: str, args: list[int]) -> Outcome:
+    """`_outcome` for `go(@Int, @Int)`."""
+    verified = pipeline.verify(src, reconcile=True)
+    codes = sorted({d.error_code for d in verified.diagnostics})
+    records = sorted(
+        (o.status, o.error_code or "", o.expr_text)
+        for o in verified.obligations
+        if o.kind in ("refine_bind", "nat_bind"))
+    ran = pipeline.run(src, fn="go", args=args)
+    run: tuple[str, object] = (
+        ("trap", str(ran.trap).splitlines()[0]) if ran.trap is not None
+        else ("value", ran.value))
+    return verified.ok, codes, records, run
+
+
+_PAIR = "Tuple<Tuple<Int, Int>, Int>"
+_PAIR_VALUE = "Tuple(Tuple(@Int.1, 0), @Int.0)"
+_SIBLING_ARMS = "    Tuple(@Tuple<Small, Int>, 3) -> 1,\n    _ -> 0\n"
+_EARLIER_ARMS = ("    Tuple(@Tuple<Int, Int>, 3) -> 0,\n"
+                 "    @Tuple<Tuple<Small, Int>, Int> -> 1\n")
+
+
+def test_repro_a_sub_pattern_binders_row_is_proved_from_a_sibling_literal(
+) -> None:
+    """A sub-pattern binder's row below its head is decided inside its arm:
+    the arm is taken only when the sibling is `3`, and then the `requires`
+    gives the component `Small`.  Decided at the scrutinee, with no arm's
+    fact, the row was refused (`E505`) for a program that never binds a
+    violating component."""
+    src = _arm("@Int.0 != 3 || @Int.1 < 10", _PAIR, _PAIR_VALUE,
+               _SIBLING_ARMS)
+    assert _outcome2(src, [5, 3]) == (
+        True, [], [("verified", "", "@Tuple<Small, Int> [Tuple.0]")],
+        ("value", 1))
+
+
+def test_repro_a_sub_pattern_binders_row_with_no_fact_is_still_refuted(
+) -> None:
+    """The twin: the arm's fact gives nothing about the component, so the
+    row is refuted at a value the arm takes, as before."""
+    src = _arm("true", _PAIR, _PAIR_VALUE, _SIBLING_ARMS)
+    assert _outcome2(src, [50, 3]) == (
+        False, ["E505"],
+        [("violated", "E505", "@Tuple<Small, Int> [Tuple.0]")],
+        ("value", 1))
+
+
+def test_repro_a_match_binders_row_is_proved_from_an_earlier_arms_negation(
+) -> None:
+    """A `match` binder's row below its head is decided under the negation
+    of the exact earlier arm: the second arm is taken only when the sibling
+    is not `3`, and then the `requires` gives the component `Small`."""
+    src = _arm("@Int.0 == 3 || @Int.1 < 10", _PAIR, _PAIR_VALUE,
+               _EARLIER_ARMS)
+    assert _outcome2(src, [50, 3]) == (
+        True, [],
+        [("verified", "", "@Tuple<Tuple<Small, Int>, Int> [Tuple.0.Tuple.0]")],
+        ("value", 0))
+
+
+def test_repro_a_match_binders_row_past_an_earlier_arm_is_still_refuted(
+) -> None:
+    """The twin: the earlier arm's negation gives nothing about the
+    component, so the row is refuted at a value the second arm takes."""
+    src = _arm("@Int.0 != 3 || @Int.1 < 10", _PAIR, _PAIR_VALUE,
+               _EARLIER_ARMS)
+    assert _outcome2(src, [50, 5]) == (
+        False, ["E505"],
+        [("violated", "E505",
+          "@Tuple<Tuple<Small, Int>, Int> [Tuple.0.Tuple.0]")],
+        ("value", 1))
+
+
+_OPT = "Tuple<Tuple<Int, Int>, Option<Int>>"
+_OPT_VALUE = ("Tuple(Tuple(@Int.1, 0), "
+              "if @Int.0 == 0 then { None } else { Some(@Int.0) })")
+_NONE_ARMS = "    Tuple(@Tuple<Small, Int>, None) -> 1,\n    _ -> 0\n"
+
+
+def test_repro_a_sub_pattern_binders_row_is_proved_from_a_sibling_constructor(
+) -> None:
+    """The arm is taken only when the sibling is `None`, which the value is
+    only when the second argument is `0`, and then the `requires` gives the
+    component `Small`."""
+    src = _arm("@Int.0 != 0 || @Int.1 < 10", _OPT, _OPT_VALUE, _NONE_ARMS)
+    assert _outcome2(src, [50, 1]) == (
+        True, [], [("verified", "", "@Tuple<Small, Int> [Tuple.0]")],
+        ("value", 0))
+
+
+def test_repro_a_sub_pattern_binders_row_past_a_sibling_constructor_is_refuted(
+) -> None:
+    """The twin: `None` gives nothing about the component."""
+    src = _arm("@Int.0 == 0 || @Int.1 < 10", _OPT, _OPT_VALUE, _NONE_ARMS)
+    assert _outcome2(src, [50, 0]) == (
+        False, ["E505"],
+        [("violated", "E505", "@Tuple<Small, Int> [Tuple.0]")],
+        ("value", 1))

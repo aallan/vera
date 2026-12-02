@@ -335,6 +335,10 @@ class _FnFrame:
         default_factory=list)
     #: The keys of the values those rows take (computed once).
     below_head_keys: set[object] | None = None
+    #: The ids of the rows below the head of a `match` arm's binders: each
+    #: is decided inside its own arm, under the arm's facts
+    #: (`ContractVerifier._note_arm_below_head`), not at the scrutinee.
+    below_head_in_arm: set[int] = field(default_factory=set)
     #: The narrowing rows' values, by the key of the node the translation
     #: meets them at, each with the constructor steps down to the narrowed
     #: component (#1897, `ContractVerifier._note_narrowing`).
@@ -8942,15 +8946,76 @@ class ContractVerifier:
         key = obligation_table.ObligationTable._key(node)
         if key not in frame.below_head_keys:
             return
+        rows = [r for r in _below_head_rows(frame)
+                if r.id not in frame.below_head_in_arm
+                and obligation_table.ObligationTable._key(
+                    r.source.value if r.source is not None else r.node) == key]
+        if rows:
+            self._decide_below_head_sites(
+                frame, node, smt.translate_expr(node, path.env), rows,
+                list(path.facts), smt)
+
+    def _decide_below_head_sites(
+        self, frame: _FnFrame, node: ast.Expr, val: object,
+        rows: list[obligation_table.Row], facts: list[object],
+        smt: SmtContext,
+    ) -> None:
+        """Group *rows*, each taking the value *node* (whose term is *val*),
+        into sites (one per binder and path) and keep each site's outcome,
+        decided under *facts* and the path conditions in force, for
+        :meth:`_sweep_below_head`."""
         sites: dict[tuple[object, ...], list[obligation_table.Row]] = {}
-        for r in _below_head_rows(frame):
-            if obligation_table.ObligationTable._key(
-                    r.source.value if r.source is not None else r.node) == key:
-                sites.setdefault((r.content_key, r.path), []).append(r)
-        val = smt.translate_expr(node, path.env)
+        for r in rows:
+            sites.setdefault((r.content_key, r.path), []).append(r)
         for site_rows in sites.values():
             frame.below_head.append((node, site_rows, self._decide_below_head(
-                node, val, site_rows[0], list(path.facts), smt)))
+                node, val, site_rows[0], facts, smt)))
+
+    def _arm_below_head_rows(
+        self, expr: ast.MatchExpr,
+    ) -> list[list[obligation_table.Row]] | None:
+        """The rows below the head of each arm's binders of *expr* (the
+        arm's own binding pattern and every sub-pattern binder), one list per
+        arm, marked as decided in their arm (:meth:`_note_arm_below_head`)
+        so the scrutinee's position does not decide them; ``None`` where the
+        binding walk notes no row below a head here."""
+        frame = self._fn_frames[-1] if self._fn_frames else None
+        if (self._evaluated_at is not None or frame is None
+                or frame.rows is None):
+            return None
+        scrutinee = obligation_table.ObligationTable._key(expr.scrutinee)
+        below = [r for r in _below_head_rows(frame)
+                 if r.source is not None
+                 and obligation_table.ObligationTable._key(
+                     r.source.value) == scrutinee]
+        per_arm: list[list[obligation_table.Row]] = []
+        for match_arm in expr.arms:
+            binders = {obligation_table.ObligationTable._key(n)
+                       for n in obligation_table.pattern_nodes(
+                           match_arm.pattern)
+                       if isinstance(n, ast.BindingPattern)}
+            mine = [r for r in below
+                    if obligation_table.ObligationTable._key(r.node)
+                    in binders]
+            frame.below_head_in_arm.update(r.id for r in mine)
+            per_arm.append(mine)
+        return per_arm
+
+    def _note_arm_below_head(
+        self, rows: list[obligation_table.Row], scrutinee: ast.Expr,
+        scrutinee_z3: object, path: _Path, smt: SmtContext,
+    ) -> None:
+        """Decide one `match` arm's rows below its binders' heads inside the
+        arm (#1542 rule 3): the arm's condition and the negation of every
+        exact earlier arm are on the path conditions, as they are for the
+        head narrowing of the same binders, and the scrutinee's term is the
+        one the arm's condition is stated over (with none, each row is
+        Tier 3, as at the scrutinee's position)."""
+        frame = self._fn_frames[-1] if self._fn_frames else None
+        if not rows or frame is None:
+            return
+        self._decide_below_head_sites(
+            frame, scrutinee, scrutinee_z3, rows, list(path.facts), smt)
 
     def _decide_below_head(
         self, node: ast.Expr, val: object, row: obligation_table.Row,
@@ -9898,6 +9963,9 @@ class ContractVerifier:
     def _binding_match(
         self, decl: ast.FnDecl, expr: ast.MatchExpr, path: _Path, smt: SmtContext,
     ) -> Iterator[tuple[ast.Node, _Path]]:
+        # The rows below the heads of the arms' binders are decided in their
+        # arms, so they are marked before the scrutinee's position is met.
+        arm_rows = self._arm_below_head_rows(expr)
         yield expr.scrutinee, path
         scrutinee_z3 = smt.translate_expr(expr.scrutinee, path.env)
         for index, match_arm in enumerate(expr.arms):
@@ -9966,6 +10034,12 @@ class ContractVerifier:
                         decl, expr.scrutinee, scrutinee_z3,
                         match_arm.pattern, smt, path.env, path.facts,
                     )
+                if arm_rows is not None:
+                    # #1542 rule 3: under the same facts as the head
+                    # narrowings above.
+                    self._note_arm_below_head(
+                        arm_rows[index], expr.scrutinee, scrutinee_z3, path,
+                        smt)
                 # A downstream narrowing that depends on a binding's own
                 # invariant discharges from the arm's facts instead of
                 # reporting a false E503 (CR).
