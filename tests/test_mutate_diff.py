@@ -3191,14 +3191,14 @@ class TestEndToEnd:
 
     def test_the_engines_run_is_handed_the_window_alone(self, repo: Path, tmp_path: Path) -> None:
         """The run is handed each narrowed file's window, inside the units
-        the diff changes: `kept` spans lines 1 and 2, and the edit is line 2.
-        `results` and `show` are not."""
+        the diff changes: `kept` spans lines 1 and 2, and the edit is line 2,
+        the window's one line.  `results` and `show` are not."""
         code, record, calls = _main(repo, tmp_path, "    vera.m.x_kept__mutmut_1: killed\n")
         assert code == 0
         (run,) = [c for c in calls if c["args"][0] == "run"]
-        assert run["window"]["lines"] == {"vera/m.py": [1, 2]} and run["window"]["context"] == 2
+        assert run["window"]["lines"] == {"vera/m.py": [2]} and run["window"]["context"] == 0
         assert all(c["window"] is None for c in calls if c["args"][0] != "run")
-        assert record["window"]["lines"] == {"vera/m.py": [1, 2]}
+        assert record["window"]["lines"] == {"vera/m.py": [2]}
 
     def test_the_engine_is_handed_eighty_columns_whatever_the_lanes_terminal(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -3215,8 +3215,8 @@ class TestEndToEnd:
         self, tmp_path: Path,
     ) -> None:
         """The lane's case: one line edited in the middle of a long function.
-        The engine is handed the two lines either side of the edit, not the
-        function's other lines."""
+        The engine is handed the line the edit wrote, not the function's
+        other lines."""
         root = tmp_path / "long"
         (root / "vera").mkdir(parents=True)
         (root / "pyproject.toml").write_text(
@@ -3234,7 +3234,7 @@ class TestEndToEnd:
         code, record, calls = _main(root, tmp_path, "    vera.m.x_long__mutmut_1: killed\n")
         assert code == 0
         (run,) = [c for c in calls if c["args"][0] == "run"]
-        assert run["window"]["lines"] == {"vera/m.py": [9, 10, 11, 12, 13]}
+        assert run["window"]["lines"] == {"vera/m.py": [11]}
 
     def test_an_engine_that_counted_no_window_stops_the_run_short(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
