@@ -3222,3 +3222,59 @@ def test_kills_1933_a_bound_nat_reads_not_its_own_fact() -> None:
     `verified` from a kept fact nor Tier 3 from a withheld one."""
     assert _bound_nat(kept=True) == ["violated/E503"]
     assert _bound_nat(kept=False) == ["violated/E503"]
+
+
+_NARROWED_AGAIN = SMALL + textwrap.dedent("""\
+    private fn mk(@Int -> @Tuple<Int, Int>)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      Tuple(@Int.0, 0)
+    }
+
+    private fn pair_of(@Tuple<Int, Int> -> @Tuple<Tuple<Int, Int>, Int>)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      Tuple(@Tuple<Int, Int>.0, 0)
+    }
+
+    public fn go(@Int -> @Int)
+      requires(true)
+      ensures(true)
+      effects(pure)
+    {
+      let Tuple<@Tuple<Small, Int>, @Int> = pair_of(mk(@Int.0));
+      let Tuple<@Int, @Int> = @Tuple<Small, Int>.0;
+      let @Small = @Int.1;
+      @Small.0
+    }
+    """)
+
+
+def test_kills_1542_a_seed_over_a_destructure_narrowed_component_is_withheld(
+) -> None:
+    """A destructure narrows a component (a `Tuple<Int, Int>` taken at
+    `@Tuple<Small, Int>`), a second destructure reads it, and what it read
+    is narrowed again.  The first destructure's row (#1542) is one
+    `_narrowed_at` indexes, so the component's stand-in is noted narrowed
+    and unestablished and the second destructure's seed (the source
+    component type's fact, #746) is withheld by the shared gate: the second
+    narrowing is left to its check, never proved from the first.  With the
+    seed appended past the gate that record is `verified`; before the row
+    existed nothing was noted, and it was `verified` with the program
+    accepted."""
+    verified = _verify(_NARROWED_AGAIN)
+    first = _line(
+        _NARROWED_AGAIN,
+        "let Tuple<@Tuple<Small, Int>, @Int> = pair_of(mk(@Int.0));")
+    again = _line(_NARROWED_AGAIN, "let @Small = @Int.1;")
+    assert _at_line(verified, first) == ["violated/E505"]
+    assert _at_line(verified, again) == ["tier3/E506"]
+    assert [(d.error_code, d.location.line)
+            for d in verified.diagnostics if d.severity == "error"] == [
+                ("E505", first)]
+    assert _run(_NARROWED_AGAIN, [VIOLATING]).trap is not None
+    assert _run(_NARROWED_AGAIN, [3]).value == 3
