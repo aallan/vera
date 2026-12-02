@@ -138,6 +138,11 @@ _SPY = (
     "with a wrapper that calls the real one and keeps the WAT, so the compile "
     "it calls is the tester's own, measured where the tester makes it"
 )
+_SOLVER_HISTORY = (
+    "builds a named solver history and then asks for a shown model; a pytest "
+    "worker's interpreter already holds a history of its own, so each "
+    "history starts a fresh interpreter"
+)
 
 #: The drivers that stay, ``"tests/<file>::<helper>"`` (a method as
 #: ``Class.method``) to the reason.
@@ -160,6 +165,7 @@ ALLOWED: Mapping[str, str] = {
     "tests/test_resolver.py::_resolve_ok": _RESOLVER_UNIT,
     "tests/test_resolver.py::_resolve_err": _RESOLVER_UNIT,
     "tests/test_resolver.py::TestResolverErrorCodes._errors": _RESOLVER_UNIT,
+    "tests/test_solver_history_1785.py::_run": _SOLVER_HISTORY,
     "tests/test_tester_artifacts.py::_cmd_test_capturing_wat": _SPY,
     "tests/test_verifier_cross_module_disclosure.py::_verify_checked": _VERIFY_ALONE,
     "tests/test_xmod_span_collision.py::_compile_main": _MODULE_TABLES_WITHHELD,

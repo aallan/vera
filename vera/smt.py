@@ -185,6 +185,12 @@ class Counterexample:
     values: Mapping[str, z3.ExprRef]
     shown: tuple[tuple[str, str], ...]
     result: str | None = None
+    #: #1785: the refutation's values could not be reproduced in a fresh
+    #: context (:func:`solver_in_fresh_context`), so none is listed: the
+    #: block says so in :data:`WITHHELD_COUNTEREXAMPLE`, and no value is
+    #: read from the shared context's model, which the process's history
+    #: chose.
+    withheld: bool = False
 
     def value(self, name: str) -> z3.ExprRef | None:
         """The model's value of the input *name*."""
@@ -192,7 +198,10 @@ class Counterexample:
 
     def lines(self, result_name: str | None = None) -> list[str]:
         """Each listed input as ``name = literal`` (or the no-literal note),
-        then ``result_name = literal`` when a name is given."""
+        then ``result_name = literal`` when a name is given; the one
+        withheld sentence when the values were withheld."""
+        if self.withheld:
+            return [WITHHELD_COUNTEREXAMPLE]
         listed = list(self.shown)
         if result_name is not None and self.result is not None:
             listed.append((result_name, self.result))
@@ -205,6 +214,34 @@ class Counterexample:
         if self.result is not None:
             out["@result"] = self.result
         return out
+
+
+#: #1785: the counterexample block's one line when the fresh context did
+#: not reproduce the refutation (a timeout there, or a translation Z3
+#: refused).  The verdict, code, location and status stand as found.
+WITHHELD_COUNTEREXAMPLE = (
+    "A counterexample was found; its values are withheld because they "
+    "could not be reproduced.")
+
+
+def solver_in_fresh_context(solver: z3.Solver, timeout_ms: int) -> z3.Solver:
+    """A solver in a new `z3.Context` holding *solver*'s assertions,
+    translated, with the budget *timeout_ms* (#1785).
+
+    Z3 numbers each term from its context's id generator, which hands
+    freed ids back first, so in the shared context the ids a query's terms
+    take, and with them the model Z3 picks among the satisfying ones,
+    depend on every term the process freed before.  A new context has
+    freed none: its ids, and the model, are a function of the query.  So
+    every model a user is shown is read here: a refutation's
+    (`SmtContext._check_refutation`) and the tester's input search
+    (`vera.tester._generate_inputs_and_search`)."""
+    ctx = z3.Context()
+    fresh = z3.Solver(ctx=ctx)
+    fresh.set("timeout", timeout_ms)
+    for assertion in solver.assertions():
+        fresh.add(assertion.translate(ctx))
+    return fresh
 
 
 @dataclass
@@ -5384,7 +5421,7 @@ class SmtContext:
             model: z3.ModelRef | None = None
             if result == z3.sat:
                 model = self.solver.model()
-                ce = self._extract_counterexample(model)
+                ce = self._reproduced_counterexample()
 
         if result == z3.unsat:
             return SmtResult(status="verified")
@@ -5518,6 +5555,23 @@ class SmtContext:
                 finally:
                     self.solver.pop()
         return False
+
+    def _reproduced_counterexample(self) -> Counterexample:
+        """The counterexample of the refutation on the solver now, read
+        from a model found in a fresh context (#1785), so a function of the
+        query and not of the process's history.  The shared context's
+        model decided the verdict and is never shown: where the fresh check
+        is not `sat` or Z3 refuses the translation, the values are
+        withheld (:data:`WITHHELD_COUNTEREXAMPLE`)."""
+        try:
+            fresh = solver_in_fresh_context(self.solver, self._timeout_ms)
+            model = (fresh.model().translate(self.solver.ctx)
+                     if fresh.check() == z3.sat else None)
+        except z3.Z3Exception:
+            model = None
+        if model is None:
+            return Counterexample(values={}, shown=(), withheld=True)
+        return self._extract_counterexample(model)
 
     def _extract_counterexample(
         self, model: z3.ModelRef

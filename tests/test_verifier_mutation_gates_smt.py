@@ -770,7 +770,7 @@ private fn abs_neg_s387(@Int -> @Int)
     def test_builtin_min_upper_bound_satisfies_and_lower_violates(self) -> None:
         """``min(@Int.0, 10)`` is always ``<= 10`` (satisfies ``requires(@Int.0
         <= 10)``) but NOT always ``>= 0`` (violates ``requires(@Int.0 >= 0)``,
-        CE ``@Int.0 = -1``).  The pair pins ``min`` = ``If(a <= b, a, b)``: a
+        CE ``@Int.0 = -9223372036854775808``).  The pair pins ``min`` = ``If(a <= b, a, b)``: a
         mutation of ``<=`` to ``>=`` turns ``min`` into ``max``, which would
         flip BOTH verdicts (``max(x,10) >= 10`` discharges the lower bound and
         can exceed the upper)."""
@@ -798,12 +798,13 @@ private fn min_ge_s387(@Int -> @Int)
         o = self._by_fn_kind(neg, "min_ge_s387", "call_pre")
         assert o.status == "violated", o.status
         assert o.error_code == "E501", o.error_code
-        assert o.counterexample == {"@Int.0": "-1", "@result": "0"}, o.counterexample
+        assert o.counterexample == {
+            "@Int.0": "-9223372036854775808", "@result": "0"}, o.counterexample
 
     def test_builtin_max_lower_bound_satisfies_and_upper_violates(self) -> None:
         """Mirror of ``min``: ``max(@Int.0, 0)`` is always ``>= 0`` (satisfies
         the lower bound) but NOT always ``<= 10`` (violates the upper, CE
-        ``@Int.0 = 11``).  Pins ``max`` = ``If(a >= b, a, b)``: the ``>=``→``<=``
+        ``@Int.0 = 15``).  Pins ``max`` = ``If(a >= b, a, b)``: the ``>=``→``<=``
         mutation turns it into ``min`` and flips both verdicts."""
         ok = _verify(self._NEEDS_GE0 + """
 private fn max_ge_s387(@Int -> @Int)
@@ -829,7 +830,7 @@ private fn max_le_s387(@Int -> @Int)
         o = self._by_fn_kind(neg, "max_le_s387", "call_pre")
         assert o.status == "violated", o.status
         assert o.error_code == "E501", o.error_code
-        assert o.counterexample == {"@Int.0": "11", "@result": "0"}, o.counterexample
+        assert o.counterexample == {"@Int.0": "15", "@result": "0"}, o.counterexample
 
     # =================================================================
     # _translate_call (built-ins): array_length / string_length —
@@ -968,8 +969,8 @@ private fn cv_ok_s387(@Nat -> @Int)
         """A refutable precondition (``@Int.0 >= 0`` passed an unconstrained
         Int) maps to ``violated`` WITH a counterexample — pins ``check_valid``'s
         ``sat → SmtResult(violated, ce)`` arm AND the model-before-pop ordering
-        (a witness, not a base-context default).  CE is the forced witness
-        ``@Int.0 = -1``."""
+        (a witness, not a base-context default, which is 0).  CE is the
+        witness ``@Int.0 = -9223372036854775808``."""
         result = _verify(self._NEEDS_GE0 + """
 private fn cv_neg_s387(@Int -> @Int)
   requires(true) ensures(true) effects(pure)
@@ -978,7 +979,8 @@ private fn cv_neg_s387(@Int -> @Int)
         o = self._by_fn_kind(result, "cv_neg_s387", "call_pre")
         assert o.status == "violated", o.status
         assert o.error_code == "E501", o.error_code
-        assert o.counterexample == {"@Int.0": "-1", "@result": "0"}, o.counterexample
+        assert o.counterexample == {
+            "@Int.0": "-9223372036854775808", "@result": "0"}, o.counterexample
 
     def test_extract_counterexample_enumerates_all_vars(self) -> None:
         """``needs_big(@Int.0 + @Int.1)`` against ``requires(@Int.0 >= 100)``
