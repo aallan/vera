@@ -47,6 +47,7 @@ import re
 import pytest
 
 from tests import pipeline
+from vera import ast, fold
 from vera.types import pretty_type
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -295,25 +296,71 @@ public fn f(@Nat, @Int -> @Nat)
                 pipeline.check(source))
 
 
-def test_repro_a_map_value_literal_is_narrowed_where_the_map_binds() -> None:
-    """`map_insert(map_new(), "k", -3)` at `Map<String, Nat>`: the -3
-    leaves `Int` alone and `map_new()` and `"k"` fix nothing of `V`, so the
-    call is at `V = Int` and the narrowing is the binding's, Tier 3 and
-    checked, as the key's is (`map_insert(map_new(), -3, "v")` at
-    `Map<Nat, String>`) and `set_add(set_new(), -3)`'s at `Set<Nat>`."""
+def _call_type(source: str, callee: str) -> str:
+    """The type the checker gives the one call of the built-in *callee*:
+    a built-in records no instance, so its type arguments are read off the
+    call's own type (`Map<String, Int>` is `V = Int`)."""
+    typed = pipeline.check(source).typed
+    found: list[str] = []
+
+    def visit(node: object) -> None:
+        if isinstance(node, ast.FnCall) and node.name == callee:
+            ty = typed.semantic_type(node)
+            found.append("-" if ty is None else pretty_type(ty))
+        for child in fold.children(node):
+            visit(child)
+
+    for decl in typed.program.declarations:
+        if isinstance(getattr(decl, "decl", None), ast.FnDecl):
+            visit(decl.decl.body)
+    assert len(found) == 1, (callee, found)
+    return found[0]
+
+
+def _narrowings(source: str) -> list[tuple[str, str]]:
+    """`(node, status)` of each `nat_bind` row `vera verify` records, the
+    node's path (`[map value]`) cut."""
+    verified = pipeline.verify(source)
+    return [(re.sub(r" \[[\w .]+\]$", "", o.expr_text), o.status)
+            for o in verified.result.obligations if o.kind == "nat_bind"]
+
+
+# Rule B fixes the call's typing alone: the -3 leaves `Int` alone, so each
+# store below is at `Int`, and the verdict is the verifier's at the binding.
+# Its construction descent decides a stored map value statically (refuted:
+# E503, as an array element is), and never visits a map key or a set
+# element, which stay Tier 3 and trap at the store (issue #1943).
+def test_repro_a_map_value_literal_is_refused_where_the_store_is_decided(
+) -> None:
     for value in ("-3", "0 - 3"):
-        _traps_at_the_binding(
-            f'let @Map<String, Nat> = map_insert(map_new(), "k", {value});'
-            "\n  7")
+        stored = _main(f'let @Map<String, Nat> = map_insert(map_new(), "k", '
+                       f"{value});\n  7")
+        assert _call_type(stored, "map_insert") == "Map<String, Int>", value
+        assert _outcome(stored) == ("verify", ["E503"]), value
+        assert _narrowings(stored) == [(value, "violated")], value
+        key = _main(f"let @Map<Nat, String> = map_insert(map_new(), {value}, "
+                    '"v");\n  7')
+        assert _call_type(key, "map_insert") == "Map<Int, String>", value
+        assert _outcome(key) == ("run", ("trap", _TRAP_NAT)), value
+        assert _narrowings(key) == [(value, "tier3")], value
+        element = _main(f"let @Set<Nat> = set_add(set_new(), {value});\n  7")
+        assert _call_type(element, "set_add") == "Set<Int>", value
+        assert _outcome(element) == ("run", ("trap", _TRAP_NAT)), value
+        assert _narrowings(element) == [(value, "tier3")], value
 
 
-def test_repro_a_map_value_beside_an_int_receiver() -> None:
-    """The receiver fixes `V` at `Int` itself: no context completes
-    anything, and the narrowing is still the binding's."""
-    _traps_at_the_binding(
+def test_repro_a_map_value_beside_an_int_receiver_is_refused() -> None:
+    """The receiver fixes `V` at `Int` itself, no context completes
+    anything, and the stored value is refuted where the verifier decides
+    the store; the receiver's own narrowing is Tier 3."""
+    source = _main(
         "let @Map<String, Int> = map_new();\n"
         '  let @Map<String, Nat> = map_insert(@Map<String, Int>.0, "k", -3);'
         "\n  7")
+    assert _call_type(source, "map_insert") == "Map<String, Int>"
+    assert _outcome(source) == ("verify", ["E503"])
+    assert sorted(_narrowings(source)) == [
+        ("-3", "violated"), ("@Map<String, Int>.0", "tier3")]
 
 
 def test_repro_byte_context_fills_a_literal() -> None:

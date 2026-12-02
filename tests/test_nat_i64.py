@@ -1019,6 +1019,12 @@ class _Instantiation:
     #: closure's `@Nat`, the `Map<Nat, _>` or `Set<Nat>` a key is looked up
     #: in, a `@Nat` beside it), whatever the argument.
     fixed_by_a_sibling: bool = False
+    #: Whether the argument is a value the verifier's construction descent
+    #: decides where it is stored (a `map_insert` value, as an array
+    #: literal's element is): it is held to the declared `Nat` whatever
+    #: instance the call is at, so a value the solver refutes is refused
+    #: there.  A map key and a set element are not visited (#1943).
+    decided_at_the_store: bool = False
 
 
 _MAP_NAT_KEY = 'let @Map<Nat, String> = map_insert(map_new(), 2, "v");\n  '
@@ -1053,7 +1059,8 @@ _BUILTIN_AT_NAT: dict[tuple[str, int], _Instantiation] = {
         "@Int -> @Int",
         'let @Map<String, Nat> = map_insert(map_new(), "k", ARG);\n'
         '  match map_get(@Map<String, Nat>.0, "k") {\n'
-        "    Some(@Int) -> @Int.0,\n    None -> 7\n  }")),
+        "    Some(@Int) -> @Int.0,\n    None -> 7\n  }"),
+        decided_at_the_store=True),
     ("map_get", 1): _Instantiation(_fn(
         "@Int -> @Int",
         _MAP_NAT_KEY + "match map_get(@Map<Nat, String>.0, ARG) {\n"
@@ -1181,9 +1188,13 @@ def test_an_argument_at_a_nat_instantiation_is_a_narrowing(
     else:
         # A negative literal leaves `Int` alone (#1605): where no sibling
         # fixes the call at `Nat`, the call is at `Int`, and the narrowing
-        # is its result's, Tier 3 through the call, guarded.
+        # is its result's, Tier 3 through the call, guarded.  A value the
+        # verifier decides where it is stored is held to the declared `Nat`
+        # whatever the call's instance, and refused where the solver refutes
+        # it (E503).
         at_int = (arg.literal_only and arg.value < 0
-                  and not inst.fixed_by_a_sibling)
+                  and not inst.fixed_by_a_sibling
+                  and not inst.decided_at_the_store)
         status = ("tier3" if not arg.decided or at_int
                   else "violated" if arg.value < 0 else "verified")
         assert statuses == [status]
