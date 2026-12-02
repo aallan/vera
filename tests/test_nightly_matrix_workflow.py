@@ -302,3 +302,70 @@ def test_every_cell_records_the_image_it_ran_on() -> None:
     assert keep["with"]["overwrite"] is True
     assert keep["continue-on-error"] is True
     assert {"test", "watch"} <= set(jobs["matrix-gate"]["needs"])
+
+
+# ---------------------------------------------------------------------------
+# The full matrix asks for no more macOS runners than run at once
+# ---------------------------------------------------------------------------
+
+#: The macOS jobs GitHub runs at once for this account.  The nightly runs of
+#: 25 November to 1 December 2026 each asked for seven together (six cells of
+#: the full matrix and the watched `macos-latest`): five started, and the
+#: other two waited in GitHub's own queue until one finished, over an hour
+#: later.  A job that waited 74 minutes there was served; one that waited 82
+#: (run 46421553468) and one that waited 85 (run 46735253579) were dropped,
+#: "The job was not acquired by Runner of type hosted even after multiple
+#: attempts", and matrix-gate failed on a cell that never ran.
+MACOS_RUNNERS = 5
+
+
+def _is_macos(cell: dict[str, object]) -> bool:
+    return str(cell["matrix.os"]).startswith("macos")
+
+
+def _test_groups(run: str) -> dict[str, list[dict[str, object]]]:
+    """The full matrix's cells by the concurrency group each runs in, in the
+    run numbered *run*."""
+    job = _load(CI)["jobs"]["test"]
+    assert "concurrency" in job, "each cell of the full matrix takes its runner as the run starts"
+    groups: dict[str, list[dict[str, object]]] = {}
+    for cell in _matrix_cells(job):
+        group = render(str(job["concurrency"]["group"]), {"github.run_id": run, **cell})
+        groups.setdefault(group, []).append(cell)
+    return groups
+
+
+def test_the_full_matrix_asks_for_no_more_macos_runners_than_run_at_once() -> None:
+    """A concurrency group runs one job and holds one more back inside the
+    workflow, where no queue drops it.  Every macOS cell of the full matrix
+    is in a group of macOS cells, and the groups, with the watched macOS
+    cells that take a runner each beside them, are no more than the
+    runners."""
+    jobs = _load(CI)["jobs"]
+    macos = [cells for cells in _test_groups("1").values() if any(map(_is_macos, cells))]
+    assert macos and all(_is_macos(cell) for cells in macos for cell in cells)
+    watched = [cell for cell in _matrix_cells(jobs["watch"]) if _is_macos(cell)]
+    assert watched and "concurrency" not in jobs["watch"]
+    assert len(macos) + len(watched) <= MACOS_RUNNERS, (len(macos), len(watched))
+
+
+def test_no_group_of_the_full_matrix_holds_a_third_cell() -> None:
+    """A group keeps one job waiting: a third arrival takes the place of the
+    one already waiting, which is cancelled, and matrix-gate fails on a
+    cancelled cell.  A running cell is never cancelled for a later one."""
+    job = _load(CI)["jobs"]["test"]
+    groups = _test_groups("1")
+    assert max(len(cells) for cells in groups.values()) <= 2, groups
+    assert job["concurrency"]["cancel-in-progress"] is False
+
+
+def test_only_the_macos_cells_of_the_full_matrix_wait() -> None:
+    """A cell of any other system is alone in its group, so it starts with
+    the run as it did, every cell is in a group, and two runs share none: a
+    cell waits for a cell of its own run alone."""
+    groups = _test_groups("1")
+    for cells in groups.values():
+        if not _is_macos(cells[0]):
+            assert len(cells) == 1, cells
+    assert sum(map(len, groups.values())) == len(_matrix_cells(_load(CI)["jobs"]["test"]))
+    assert not set(groups) & set(_test_groups("2"))
