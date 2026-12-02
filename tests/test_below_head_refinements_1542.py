@@ -115,6 +115,23 @@ def test_repro_a_destructure_binders_component_is_refuted() -> None:
         ("value", 50))
 
 
+def test_repro_a_destructure_binders_component_read_by_a_match_is_refuted() -> None:
+    """Rule 3's query names the binder's own value: the destructure gives
+    its component `Tuple<Small, Int>`, a `match` then reads it, and that
+    narrowing publishes the declared type's fact over the component.  The
+    fact is the row's own goal, so the sweep's query never reads it; read
+    back, it "proved" the row from itself and the row was only disclosed
+    (`E506`) where the same value at a `let` is refused."""
+    src = _go("  let Tuple<@Tuple<Small, Int>, @Int> = Tuple(mk(@Int.0), 1);\n"
+              "  match @Tuple<Small, Int>.0 {\n"
+              "    Tuple(@Int, @Int) -> @Int.1\n"
+              "  }\n")
+    assert _outcome(src, 50) == (
+        False, ["E505"],
+        [("violated", "E505", "@Tuple<Small, Int> [Tuple.0]")],
+        ("value", 50))
+
+
 def test_repro_a_match_binders_payload_is_disclosed() -> None:
     """Rule 1: a `match` binder at `Option<Short>` below the head; the
     solver cannot decide `Short`, and no check reads the payload."""

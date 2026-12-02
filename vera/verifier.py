@@ -8949,7 +8949,17 @@ class ContractVerifier:
             return "tier3", None, self._nested_unstatable_reason(row.target)
         guards = projected[1]
         goal = z3.Implies(z3.And(*guards), pred) if guards else pred
-        result = smt.check_valid(goal, facts, own=val)
+        # The narrowing this row is the obligation of is the binder's: its
+        # value is the component the source's steps take apart, and a fact
+        # read off the binder's declared type is this row's own goal
+        # (#1897's *own*), never a premise of it.  Over the whole source
+        # value, which no narrowing gave a type, nothing was excluded, and
+        # the binder's own fact read back "proved" the row (disclosed).
+        binder = (None if row.source is None or not row.source.steps
+                  else _project_components(val, tuple(
+                      f"{c}.{i}" for c, i in row.source.steps)))
+        own = val if binder is None else binder[0]
+        result = smt.check_valid(goal, facts, own=own)
         if self._refuted_only_over_a_placeholder(
                 smt, val, z3.Not(goal), result, facts):
             return "tier3", None, _PLACEHOLDER_REFINEMENT_REASON
