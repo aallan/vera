@@ -72,9 +72,11 @@ def _tracked(prefix: str) -> list[str]:
 # so a job rename here would leave a required check no job reports.
 REQUIRED = (
     "typecheck", "lint", "wheel-preflight", "browser-parity", "security", "eager-gc",
-    "test (ubuntu-24.04, 3.12, shard 1/3)", "test (ubuntu-24.04, 3.12, shard 2/3)",
-    "test (ubuntu-24.04, 3.12, shard 3/3)", "test (windows-2025-vs2026, 3.12, shard 1/2)",
-    "test (windows-2025-vs2026, 3.12, shard 2/2)", "matrix-gate",
+    "test (ubuntu-24.04, 3.12, shard 1/4)", "test (ubuntu-24.04, 3.12, shard 2/4)",
+    "test (ubuntu-24.04, 3.12, shard 3/4)", "test (ubuntu-24.04, 3.12, shard 4/4)",
+    "test (windows-2025-vs2026, 3.12, shard 1/4)", "test (windows-2025-vs2026, 3.12, shard 2/4)",
+    "test (windows-2025-vs2026, 3.12, shard 3/4)", "test (windows-2025-vs2026, 3.12, shard 4/4)",
+    "matrix-gate",
 )
 
 # The jobs that stand down on a pull request whose every file is inert, at
@@ -360,6 +362,14 @@ class TestEveryRequiredCheckReports:
         reported = _reported(_workflow(), EVENTS[event])
         missing = [name for name in REQUIRED if name not in reported]
         assert missing == [], f"{event}: no job reports {missing}"
+
+    def test_every_shard_cell_is_a_required_check(self) -> None:
+        """The converse, for the suite: a cell the settings do not list runs
+        and gates nothing, so its part of the suite could fail on a pull
+        request that then merges.  A cell added to the shard job is added to
+        the list here, and to the repository's settings with it."""
+        cells = _names(_workflow()["jobs"]["shard"], "shard")
+        assert sorted(set(cells) - set(REQUIRED)) == []
 
     def test_a_skipped_matrix_job_would_not(self) -> None:
         """The premise of the step-level filter, on a synthetic job: skipped

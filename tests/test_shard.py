@@ -1,8 +1,8 @@
 """Sharding (tests/shard.py): `--shard=K/N` runs the K-th of N parts of the
 collection.
 
-A pull request runs the suite on Linux in three shards and on Windows in
-two, so the shards have to be the suite between them: over one collection
+A pull request runs the suite in four shards on Linux and four on
+Windows, so the shards have to be the suite between them: over one collection
 every test lands in exactly one shard, whatever else selected it, and in the
 same shard on every run.  Three layers:
 
@@ -11,7 +11,8 @@ same shard on every run.  Three layers:
    the same in any process whatever its hash seed, pinned on known ids.
 2. **The plugin** — pytest run in a subprocess over synthetic files with the
    plugin and the matrix sample loaded by `-p`: the shards of a collection
-   are disjoint and their union is the collection, for two and three shards,
+   are disjoint and their union is the collection, for two, three and four
+   shards (four is the lane's count),
    after a `-k` selection and after the matrix sample (which is drawn from
    the whole collection, so a shard holds its share of one sample); the same
    shards on a second run under another hash seed; under xdist a shard runs
@@ -201,7 +202,7 @@ def _assert_a_partition(whole: list[str], parts: list[list[str]]) -> None:
 class TestThePlugin:
     _FULL = ("--collect-only", "-q", "--matrix=full")
 
-    @pytest.mark.parametrize("count", [2, 3])
+    @pytest.mark.parametrize("count", [2, 3, 4])
     def test_the_shards_are_the_collection(self, tmp_path: Path, count: int) -> None:
         whole = _collected(_pytest(tmp_path, *self._FULL))
         assert len(whole) == _WHOLE
