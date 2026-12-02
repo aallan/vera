@@ -25,8 +25,9 @@ handed over by the entry's path, as `vera` resolves them:
   for it go, in order, to one warm `VerificationSession` as the language
   server sends them, and each text alone to a fresh session; the two report
   the same obligations, with the same statuses at the same places, and the
-  same diagnostics, edit by edit.  Two sessions that differ in a
-  counterexample alone make a find of #1785's class.
+  same diagnostics, whole, edit by edit: a counterexample's values are a
+  function of the query (#1785), so two sessions that differ in them alone
+  disagree.
 
 A find of (1), (2) or (3) that vanishes once each value code generation
 types by its own reading is bound in place by a `let` of the type the
@@ -896,21 +897,11 @@ def _obligation_prints(result: object) -> list[tuple[str, str, str, int, int, st
             for o in result.obligations]  # type: ignore[attr-defined]
 
 
-#: The class of a warm differential's find in which the two sessions differ
-#: in a counterexample alone (#1785): the model the solver returns is one of
-#: many that refute a clause, and the differences seen came in a four-worker
-#: run, after other programs, and not when the seed ran alone in a new
-#: process.  The mechanism is not established, and no seed shows one in a
-#: new process, so the class has no pin: it is counted, and fails nothing.
-WARM_MODEL_ISSUE = "#1785"
-WARM_MODEL_SHAPE = "a counterexample the warm session and a fresh one model apart"
-
-
 def _diagnostic_prints(result: object) -> list[tuple[str, str, str, str, int, int]]:
-    """Each diagnostic, its description without a counterexample's values:
-    a counterexample is a model the solver chose, and two sessions that
-    differ in it alone make a find of #1785's class, not a disagreement."""
-    return [(d.severity, d.error_code or "", _without_model(d.description),
+    """Each diagnostic, its description whole: a counterexample's values
+    are a function of the query (#1785), so a warm session and a fresh one
+    that show different values disagree."""
+    return [(d.severity, d.error_code or "", d.description,
              d.location.file or "", d.location.line, d.location.column)
             for d in result.diagnostics]  # type: ignore[attr-defined]
 
@@ -992,17 +983,7 @@ def warm_finds(
         answer = session.verify_source(text, file=path)
         replayed += session.last_run_stats.replayed_fns
         alone = fresh().verify_source(text, file=path)
-        found = _disagreements(n, edit.name, answer, alone)
-        if not any(f.signature == ("diagnostics",) for f in found) and [
-                d.description for d in answer.diagnostics] != [
-                d.description for d in alone.diagnostics]:
-            found.append(Find(
-                "warm", ("diagnostics", "counterexample"),
-                f"edit {n} ({edit.name}): the two sessions report the same "
-                f"diagnostics with different counterexamples",
-                known=WARM_MODEL_ISSUE, cls=WARM_MODEL_SHAPE,
-                evidence="the diagnostics agree without their counterexamples"))
-        finds += found
+        finds += _disagreements(n, edit.name, answer, alone)
     if stats is not None:
         stats["warm_edits"] = stats.get("warm_edits", 0) + len(edits) - 1
         stats["warm_replayed_fns"] = stats.get("warm_replayed_fns", 0) + replayed
@@ -2843,12 +2824,12 @@ def test_the_warm_differential_reports_a_diagnostic_disagreement(
     assert f"edit {broken} ({edits[broken].name})" in finds[0].detail
 
 
-def test_a_counterexample_that_differs_alone_is_counted_under_1785(
+def test_a_counterexample_that_differs_alone_is_a_disagreement(
         tmp_path: Path) -> None:
     """A warm session whose answer to the edit that breaks a contract
-    differs from a fresh session's in a counterexample's values alone makes
-    a find of #1785's class, counted and failing nothing; no disagreement.
-    The class has no pin: no seed shows it in a new process."""
+    differs from a fresh session's in a counterexample's values alone
+    disagrees with it: the values are a function of the query (#1785), so
+    the find is a diagnostics disagreement no known class excuses."""
     prog = next(p for p in map(gen.generate, range(50))
                 if any(e.name.startswith("break") for e in gen.edits(p)))
     edits = gen.edits(prog)
@@ -2870,10 +2851,9 @@ def test_a_counterexample_that_differs_alone_is_counted_under_1785(
             return out
 
     finds = warm_finds(prog, tmp_path / "remodelled", warm=Remodelled, edits=edits)  # type: ignore[arg-type]
-    model = [f for f in finds if f.signature == ("diagnostics", "counterexample")]
-    assert [(f.known, f.cls) for f in model] == [(WARM_MODEL_ISSUE, WARM_MODEL_SHAPE)], finds
-    assert f"edit {broken} ({edits[broken].name})" in model[0].detail
-    assert [f for f in finds if not f.known] == [], finds
+    unknown = [f for f in finds if not f.known]
+    assert [f.signature for f in unknown] == [("diagnostics",)], finds
+    assert f"edit {broken} ({edits[broken].name})" in unknown[0].detail
 
 
 def test_the_edits_keep_the_program_well_formed() -> None:

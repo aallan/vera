@@ -1257,7 +1257,7 @@ public fn f(@Odd -> @Int)
         "  Precondition: requires(@Int.0 > 0)",
         "  At this call site: @Int.0 > 0",
         "  Counterexample:",
-        "      @Int.0 = 0"], found[0].description
+        "      @Int.0 = -6882980853002207233"], found[0].description
 
 
 _BOOL_NARROWS = _PRELUDE + """

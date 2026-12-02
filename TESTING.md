@@ -1116,7 +1116,7 @@ A new test parses, checks, verifies, compiles, runs or contract-tests a program 
 
 ### A test starts a process only where the process boundary is what it measures
 
-A test drives the pipeline in process: a stage call where it reads a stage's result, and `pipeline.cli()` where it reads what a command prints or the status it exits with, which `vera.cli.main` writes, in process, to streams that write as a process's text-mode stdout does, reading its stdin from a pipe or a file as a process reads it.  A new test starts `vera` as a process only where the boundary is what it measures, and `scripts/check_test_drivers.py`'s `ALLOWED` list names each helper that does, with the reason: the CLI smoke (`CLI_SMOKE` and `CLI_EXIT_SHAPES` in `tests/test_conformance.py`), which runs a few corpus programs, and a program for each exit the corpus lacks, through `python -m vera.cli` and holds each command's exit status and output to the in-process CLI's, byte for byte; a sweep of `PYTHONHASHSEED`, which an interpreter fixes when it starts; a program that faults the host interpreter, or never stops, whose failure only a child turns into an exit status or a timeout; a deadline that is itself the assertion; and a scratch copy of the compiler, which only another interpreter imports.  `tests/test_cli.py`, the CLI's own suite, crosses the boundary too.
+A test drives the pipeline in process: a stage call where it reads a stage's result, and `pipeline.cli()` where it reads what a command prints or the status it exits with, which `vera.cli.main` writes, in process, to streams that write as a process's text-mode stdout does, reading its stdin from a pipe or a file as a process reads it.  A new test starts `vera` as a process only where the boundary is what it measures, and `scripts/check_test_drivers.py`'s `ALLOWED` list names each helper that does, with the reason: the CLI smoke (`CLI_SMOKE` and `CLI_EXIT_SHAPES` in `tests/test_conformance.py`), which runs a few corpus programs, and a program for each exit the corpus lacks, through `python -m vera.cli` and holds each command's exit status and output to the in-process CLI's, byte for byte; a sweep of `PYTHONHASHSEED`, which an interpreter fixes when it starts; a program that faults the host interpreter, or never stops, whose failure only a child turns into an exit status or a timeout; a deadline that is itself the assertion; a solver history built before a shown model is asked for, which only a fresh interpreter starts without one of its own; and a scratch copy of the compiler, which only another interpreter imports.  `tests/test_cli.py`, the CLI's own suite, crosses the boundary too.
 
 Each stage call and each `pipeline.cli()` call runs under a budget, as a process runs under its caller's timeout: `budget_s=` seconds, or 120 when the caller passes none, and a file whose calls had another timeout as processes passes that.  A test whose own work takes longer names a budget with the `budget(seconds)` marker, and `tests/conftest.py` runs the whole test under it, so each call in the test that passes no `budget_s=` runs under the test's budget in place of 120, and a call that passes one keeps its own.  A `stress`-marked test that names none runs under 600 s, since at scale one call can take longer than 120 s on a slow runner.  A call still running at the end of its budget ends the process, after writing every thread's traceback to the stderr the run started with, which `tests/conftest.py` hands the watchdog at `pytest_configure`; under pytest-xdist the report names the test the worker was running, and a plain `pytest` run without xdist ends there, with that traceback and no summary.
 
@@ -1558,11 +1558,14 @@ Each program is held to the generator's contract and four differentials:
 | (3) Distrust | `vera test --distrust` reports no refuted proof (E703), no trap it cannot attribute, and no failing trial | a Tier 1 proof, or a true contract, contradicted at run time |
 | (4) Warm | the program and the four edits `program_generator.edits` writes for it (a literal moved inside its interval, a `let` added, a non-commutative pair's operands swapped, a function added with a call to it, a `requires` tightened inside its callers' arguments, a contract broken and then restored) go in order to one `VerificationSession`, as the language server sends a document's text, and each text alone to a fresh session; the two report the same obligations, with the same statuses at the same places, and the same diagnostics | a warm session that replays a stale verdict |
 
-A counterexample is the model the solver returned, one of the many that refute
-a clause, and one text can meet two of them
-([#1785](https://github.com/aallan/vera/issues/1785)), so the warm differential
-compares a diagnostic without its counterexample's values; an edit whose two
-sessions differ in a counterexample alone is in #1785's class.
+A counterexample's values are read from the query in a new solver context, so
+the values a diagnostic lists are the same after any history
+([#1785](https://github.com/aallan/vera/issues/1785)).  Where that context's
+check does not return `sat` inside the query's budget, the diagnostic lists no
+value and says they are withheld; its verdict, code and location stand.  The
+warm differential compares each diagnostic whole: an edit whose two sessions
+differ in a counterexample's values alone disagrees, and so does one where a
+single session withheld them.
 
 **Known classes.**  `KNOWN_CLASSES` reads `scripts/check_reconciliation.py`'s
 `KNOWN` as classes, each by its mismatch's kind, obligation and emitter and by
@@ -1587,14 +1590,10 @@ value's type off the typed program, so no such class is open: the fold and
 handler shapes make no find, and the classification's cells hold it to these
 rules over a class they inject.
 A find at those shapes that does not vanish under the `let` is reported.
-A warm find whose two sessions differ in a counterexample alone is in #1785's
-class: the differences seen came in a four-worker run, after other programs,
-and not when the seed ran alone in a new process, so the mechanism is not
-established and the class has no pin.
 A find inside a known class is counted under its issue, with its class and the
 evidence in its record, and fails nothing; the night's report gives each class
-its count, its programs and its first seeds.  The one class left is #1785's;
-the reconciliation classes are retired, and each one's repro cell reports
+its count, its programs and its first seeds.  No known class is left: the
+reconciliation classes are retired, and each one's repro cell reports
 nothing.
 
 **Where it runs.**  Every pull request runs the contract and the four

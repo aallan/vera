@@ -122,7 +122,9 @@ def z3_float(value: z3.ExprRef) -> float:
         return math.nan
     if fp.isInf():
         return -math.inf if fp.isNegative() else math.inf
-    f = float(z3.simplify(z3.fpToReal(fp)).as_fraction())
+    # In the value's own context: the tester reads its models in a fresh
+    # one (#1785), and `fpToReal` defaults to the shared context.
+    f = float(z3.simplify(z3.fpToReal(fp, fp.ctx)).as_fraction())
     return -0.0 if (f == 0.0 and fp.isNegative()) else f
 
 
