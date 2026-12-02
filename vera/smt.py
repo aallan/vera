@@ -966,6 +966,13 @@ class SmtContext:
         # follow that note.  Signature: (call_node, result_z3, smt) -> None.
         # None when no verifier is driving (pure-SMT tests).
         self._call_result_note_hook: Any = None
+        # Optional hook (injected by the verifier) told when a callee's fact
+        # about a call's result is withheld for the unchecked narrowings
+        # the result is made from (#1897), so the demotion it may cause
+        # names that narrowing as its reason, as a type fact the verifier
+        # withholds does.  Signature: () -> None.  None when no verifier is
+        # driving (pure-SMT tests).
+        self._narrowed_withheld_hook: Any = None
         # #1814: what a type states of a value at every position the head
         # and nested-refinement facts do not reach (an `Int`'s range, a
         # `Nat` component, an `Array` element, a recursive position), as
@@ -3773,6 +3780,8 @@ class SmtContext:
                 self.assume(self._guard_fact(fact))
             else:
                 self.withhold_narrowed([self._guard_fact(fact)], held)
+                if self._narrowed_withheld_hook is not None:
+                    self._narrowed_withheld_hook()
 
         # Assume callee postconditions about the return variable
         saved_result = self._result_var

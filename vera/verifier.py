@@ -2769,6 +2769,10 @@ class ContractVerifier:
         # #1897: and note a call's result before the callee's facts about
         # it are assumed, so they follow the note (`_note_minted`).
         smt._call_result_note_hook = self._note_minted
+        # ... and record the narrowing as the reason when the callee's facts
+        # about such a result are withheld, so an E534 the withholding
+        # causes names it (`_disclosed_demotion_rationale`).
+        smt._narrowed_withheld_hook = self._record_narrowed_reason
         # #1897: and let the translation record each value a narrowing row of
         # the function under verification gives a type its own does not
         # state, so a fact read off that type is withheld from the
@@ -13178,6 +13182,13 @@ class ContractVerifier:
         # collected env leaves free is never read as another's.
         frame.met[(key, id(env))] = (env, term)
         self._note_minted(expr, term, smt, env)
+
+    def _record_narrowed_reason(self) -> None:
+        """A fact about a call's result was withheld for the unchecked
+        narrowings the result is made from (#1897; the SMT layer's
+        ``_narrowed_withheld_hook``): the narrowing is a reason, as where
+        `_established_facts` withholds a type fact for one."""
+        self._tainted_reasons.add("narrowed")
 
     def _note_minted(
         self, expr: ast.Expr, term: object, smt: SmtContext,

@@ -2977,3 +2977,24 @@ def test_kills_1933_a_binder_outside_a_function_is_not_noted() -> None:
     """No frame open: nothing is noted."""
     smt, stand_in, _ = _binder_note((), frames=0)
     assert stand_in.get_id() not in smt._narrowed_ids
+
+
+def test_repro_a_withheld_callee_postcondition_names_the_narrowing() -> None:
+    """`ok`'s `ensures` about its result is withheld by the call's
+    translation (`SmtContext._assume_callee_facts`), not by the verifier,
+    because the result is made from the unchecked `apply_fn` narrowing,
+    and nothing else in `go` withholds a fact.  The E534 rationale names
+    that narrowing, not a disclosed producer; the rows are as they were."""
+    source = _callee_program("ok(@Option<Pos>.0)")
+    verified = _verify(source)
+    ensures = [_status(o) for o in verified.obligations
+               if o.fn_name == "go" and o.kind == "ensures"]
+    assert ensures == ["tier3/E534"], ensures
+    unchecked = _line(source, "let @Option<Pos> = apply_fn(@MkO.0, @Int.0);")
+    assert _at_line(verified, unchecked) == ["tier3_unguarded/E506"]
+    assert _e534_rationales(source) == [
+        _RATIONALE_OPENING
+        + "This one is read off a type a narrowing in this function gave "
+        "the value, and only that narrowing's own obligation, discharged "
+        "without it, establishes it — so a proof resting on it is a Tier-3 "
+        "truth, not a Tier-1 proof."]
