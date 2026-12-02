@@ -260,3 +260,93 @@ def test_repro_a_let_bound_construction_through_apply_fn_is_refuted() -> None:
         [("verified", "", "@Tuple<Small, Int> [Tuple.0]"),
          ("violated", "E505", "@Tuple<Int, Int>.0 [Tuple.0]")],
         ("trap", "Refinement violation in closure argument (tuple component)"))
+
+
+_WHERE_HELPER = """\
+where {
+  fn helper(@Int -> @Int)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    @Int.0
+  }
+}
+"""
+
+
+def _swept_in_a_callee(helper: bool) -> str:
+    """`prod` narrows a closure's result at a destructure's binder, a row
+    the sweep records (undecided over the closure's result, so disclosed),
+    and `go` proves its postcondition from `prod`'s result.  `prod` has a
+    `where` helper when *helper*."""
+    return (
+        "type Small = { @Int | @Int.0 < 10 };\n"
+        "type Mk = fn(Int -> Tuple<Int, Int>) effects(pure);\n\n"
+        "private fn prod(@Mk, @Int -> @Tuple<Small, Int>)\n"
+        "  requires(true)\n"
+        "  ensures(true)\n"
+        "  effects(pure)\n"
+        "{\n"
+        "  let Tuple<@Tuple<Small, Int>, @Int> ="
+        " Tuple(apply_fn(@Mk.0, @Int.0), 1);\n"
+        "  @Tuple<Small, Int>.0\n"
+        "}\n" + (_WHERE_HELPER if helper else "") + "\n"
+        "public fn go(@Mk, @Int -> @Int)\n"
+        "  requires(true)\n"
+        "  ensures(@Int.result < 10)\n"
+        "  effects(pure)\n"
+        "{\n"
+        "  match prod(@Mk.0, @Int.0) {\n"
+        "    Tuple(@Small, @Int) -> @Small.0\n"
+        "  }\n"
+        "}\n")
+
+
+def _scoped(src: str) -> list[tuple[str, str, str, str, str]]:
+    """Each record that is not a proof, with the function and the owner it
+    is filed under."""
+    return sorted(
+        (o.fn_name, o.owner, o.kind, o.status, o.error_code or "")
+        for o in pipeline.verify(src, reconcile=True).obligations
+        if o.status != "verified")
+
+
+def test_repro_a_swept_row_is_filed_under_its_function_past_a_where_helper(
+) -> None:
+    """The sweep runs once the function's `where` helpers are verified, each
+    of which bound its own scope.  Its record is the function's all the
+    same: filed under `prod` with no owner, so `go`, which looks `prod` up
+    by its own name, finds the disclosure and its postcondition is demoted
+    (`E534`) as it is with no helper.  Filed under the helper's scope, the
+    record was `prod`'s with `prod` as owner, a helper's key, and `go`'s
+    postcondition was proved from the disclosed type."""
+    expected = [
+        ("go", "", "ensures", "tier3", "E534"),
+        ("go", "", "refine_bind", "tier3", ""),
+        ("prod", "", "refine_bind", "tier3", "E506"),
+        ("prod", "", "refine_bind", "tier3_unguarded", "E506"),
+    ]
+    assert _scoped(_swept_in_a_callee(helper=False)) == expected
+    assert _scoped(_swept_in_a_callee(helper=True)) == expected
+    helpers = {(o.fn_name, o.owner) for o in pipeline.verify(
+        _swept_in_a_callee(helper=True)).obligations
+        if o.fn_name == "helper"}
+    assert helpers == {("helper", "prod")}
+
+
+def test_repro_a_hand_down_row_is_filed_under_its_function_past_a_where_helper(
+) -> None:
+    """The hand-down's record is made after the helpers too, and is the
+    function's: no owner, where the helper's scope gave it `s`."""
+    src = (
+        "type Pos = { @Int | @Int.0 > 0 };\n\n"
+        "public fn s(@Int -> @Int)\n"
+        "  requires(true)\n"
+        "  ensures(true)\n"
+        "  effects(pure)\n"
+        "{\n"
+        "  let @Set<Pos> = set_add(set_new(), @Int.0);\n"
+        "  helper(set_size(@Set<Pos>.0))\n"
+        "}\n" + _WHERE_HELPER)
+    assert _scoped(src) == [("s", "", "refine_bind", "tier3", "")]

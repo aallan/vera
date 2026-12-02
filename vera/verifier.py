@@ -4769,6 +4769,10 @@ class ContractVerifier:
             self._fn_frames.append(frame)
             try:
                 self._verify_fn_contracts(decl, parent_where_group, enclosing)
+                # Its last step verified the `where` helpers, each under
+                # the helper's own scope.  What follows records this
+                # function's rows, so the scope is this function's again.
+                self._bind_fn_scope(decl, enclosing)
                 self._sweep_below_head(frame)
                 self._leave_hand_down_rows(frame)
             finally:
@@ -13012,6 +13016,22 @@ class ContractVerifier:
         which function is under verification, and called at the ONE place that
         knows: the entry to :py:meth:`_verify_fn`.
         """
+        self._bind_fn_scope(decl, enclosing)
+        self._tainted_sites = []
+
+    def _bind_fn_scope(
+        self, decl: ast.FnDecl, enclosing: tuple[ast.FnDecl, ...],
+    ) -> None:
+        """Bind the three names of *decl*'s lexical scope and nothing else.
+
+        :py:meth:`_set_fn_scope` is this and a fresh citation list, at a
+        function's entry.  :py:meth:`_verify_fn` binds the scope a second
+        time once the function's ``where`` helpers are verified, each of
+        which bound its own: what the function records after them (the rows
+        below a head, the hand-down's) is the function's, and a record made
+        under a helper's scope is keyed as a helper's, where a caller that
+        looks the function up by its own name does not find it.
+        """
         self._scope_fn_names = frozenset(
             wfn.name
             for group in (decl, *enclosing)
@@ -13030,7 +13050,6 @@ class ContractVerifier:
         # function's own name, so a helper and its owner are indistinguishable
         # by it.
         self._scope_is_helper = bool(enclosing)
-        self._tainted_sites = []
 
     def _result_disclosed_key(self, name: str, *, is_helper: bool) -> str:
         """The key a forwarding function's disclosure is recorded under (F3).
