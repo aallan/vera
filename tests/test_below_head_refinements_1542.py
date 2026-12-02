@@ -551,3 +551,50 @@ def test_repro_a_sub_pattern_binders_row_past_a_sibling_constructor_is_refuted(
         False, ["E505"],
         [("violated", "E505", "@Tuple<Small, Int> [Tuple.0]")],
         ("value", 1))
+
+
+# ---------------------------------------------------------------------------
+# A swept proof is screened with the function's other proofs
+# ---------------------------------------------------------------------------
+
+
+def _only_swept_proof(assume: str) -> str:
+    """A function whose one provable row is below a `match` binder's head:
+    its `ensures` is a run-time check, so no proof is on record when the
+    premise screen runs."""
+    return (
+        "type Small = { @Int | @Int.0 < 10 };\n\n"
+        "public fn go(@Tuple<Tuple<Int, Int>, Int>, @Int -> @Int)\n"
+        "  ensures(sqrt(3.0) > 1.0)\n"
+        "  effects(pure)\n"
+        "{\n"
+        f"{assume}"
+        "  match @Tuple<Tuple<Int, Int>, Int>.0 {\n"
+        "    Tuple(@Tuple<Small, Int>, 3) -> 1,\n"
+        "    _ -> 0\n"
+        "  }\n"
+        "}\n")
+
+
+def test_repro_a_swept_proof_under_contradictory_premises_is_refused() -> None:
+    """The sweep records after the premise screen runs.  `assume(false)`
+    entails every goal, so the row's proof is the contradiction's, and the
+    screen counts a proof the walk decided and the sweep has yet to record:
+    the function is refused (E538) and the row is demoted with the rest."""
+    rows = [
+        (o.kind, o.status, o.error_code or "")
+        for o in pipeline.verify(
+            _only_swept_proof("  assume(false);\n"), reconcile=True).obligations
+    ]
+    assert ("refine_bind", "tier3_unguarded", "E538") in rows, rows
+    assert not any(status == "verified" for _, status, _ in rows), rows
+
+
+def test_repro_a_swept_row_under_consistent_premises_is_still_refuted() -> None:
+    """The twin: with no contradiction the screen changes nothing, and the
+    component, any `Int`, is refuted."""
+    rows = [
+        (o.kind, o.status, o.error_code or "")
+        for o in pipeline.verify(_only_swept_proof(""), reconcile=True).obligations
+    ]
+    assert ("refine_bind", "violated", "E505") in rows, rows

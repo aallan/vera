@@ -6334,8 +6334,15 @@ class ContractVerifier:
         # narrowing taken — the screen's budget is the discharge budget
         # everywhere else, because a screen that skips what it cannot afford
         # certifies exactly the contradictions worth hiding behind (#1457
-        # review, High 2).
-        if not any(
+        # review, High 2).  A proof the walk decided for a row below a
+        # value's head counts though no record holds it yet: the sweep
+        # writes it after this check (`_sweep_below_head`), and
+        # `_settle_rows` demotes it with the rest once the code is set.
+        frame = self._fn_frames[-1] if self._fn_frames else None
+        decided = frame is not None and frame.decl is decl and any(
+            outcome[0] == "verified" for _, _, outcome in frame.below_head
+        )
+        if not decided and not any(
             o.status == "verified" for o in self.obligations[obl_start:]
         ):
             return
