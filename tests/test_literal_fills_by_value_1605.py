@@ -723,3 +723,21 @@ def test_repro_an_index_into_a_literal_array_gives_the_array_no_row() -> None:
     source = _cell_source("zero", "index_tuple", "Small", "none")
     assert "arev([Tuple(1, 1), Tuple(1, 0)])[1]" in source
     assert _binding_rows(source) == ["tier3_unguarded/E506"] * 2
+
+
+def _call_instances(source: str) -> list[str]:
+    return [rec for rec in _instances(pipeline.check(source))
+            if not rec.startswith("array_length")]
+
+
+def test_repro_a_mixed_tuple_takes_nat_at_the_position_that_holds_it() -> None:
+    """The matrix compares a call's instance by the integer types it names,
+    which cannot tell `Tuple<Nat, Int>` from `Tuple<Int, Nat>`.  This pins
+    the order: the component that is non-negative in every element is `Nat`
+    and the one a negative literal sits in is `Int`, at either position."""
+    source = _cell_source("minus1", "index_tuple", "Nat", "none")
+    assert "arev([Tuple(1, 1), Tuple(1, -1)])[1]" in source
+    assert _call_instances(source) == ["arev:Tuple<Nat, Int>"]
+    mirrored = source.replace("Tuple(1, -1)", "Tuple(-1, 1)")
+    assert mirrored != source
+    assert _call_instances(mirrored) == ["arev:Tuple<Int, Nat>"]

@@ -1287,9 +1287,14 @@ class TestANegativeLiteralBesideANonNegativeOneTrapsWhereItBinds:
     def test_verified_and_trapped(self, name: str, source: str) -> None:
         # Every cell reaches the `Nat` through a call at `Int` (#1605).
         assert _codes(source) == [], name
-        outcome = _run(source, "f", [0])
-        assert isinstance(outcome, str) and outcome.startswith("trap"), (
-            name, outcome)
+        # The trap is the check where the negative value meets the `Nat`:
+        # the bind's guard, or, where the value is a call's argument
+        # (`tup_callee_nat`), the callee's parameter check.  Any trap would
+        # not do: `ret_nat_pin`'s postcondition also fails on the negative
+        # result, and must not stand in for the guard.
+        expected = ("contract_violation" if name.endswith("-tup_callee_nat")
+                    else "nat_guard")
+        assert _trap_kind(source, "f", [0]) == expected, name
 
 
 # A literal cannot have the enclosing function's rigid type parameter:
