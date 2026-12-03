@@ -390,9 +390,9 @@ def _alias_fault(cell: Cell, variant: str = "open") -> str | None:
     that comes to pass fails until its rule changes.  None for every plain
     cell."""
     if _reconciles_apart(cell):
-        return ("#1946: a `match` over a construction at a refined alias "
-                "head: the reconciliation reports a check no record claims "
-                "(W004) or a claim no check answers (E541)")
+        return ("#1946: a `match` over a join of constructions at a refined "
+                "alias head: the reconciliation reports a claim no check "
+                "answers (E541)")
     if _nat_unrecorded(cell, variant):
         return ("#1945: a `Nat` component below a refined alias head has "
                 "no row at a binder or a store: the run delivers the "
@@ -404,21 +404,29 @@ def _alias_fault(cell: Cell, variant: str = "open") -> str | None:
 
 
 def _reconciles_apart(cell: Cell) -> bool:
-    """`_alias_fault`'s #1946 rule: a `match` over a construction at an
-    alias head, whose reconciliation reports `W004` or `E541`."""
-    return cell.head == "alias" and (
-        (cell.position == "mbind" and cell.source in ("inplace", "join"))
-        or (cell.position == "subpattern" and cell.source == "inplace"))
+    """`_alias_fault`'s #1946 rule: a `match` over a join of constructions
+    at an alias head, whose reconciliation reports `E541` (each leaf's row
+    recorded `tier3`, and no leaf checked).  A construction written in place
+    (at a `match` binder or a sub-pattern binder) reported `W004`, the
+    binder's checked row with no record, until the settle gave a row no step
+    decided its record (#1542): that row is `tier3` now, and those cells
+    hold."""
+    return (cell.head == "alias" and cell.position == "mbind"
+            and cell.source == "join")
 
 
 def _nat_unrecorded(cell: Cell, variant: str = "open") -> bool:
     """`_alias_fault`'s #1945 rule: a `Nat` component below an alias head
     with no row at a binder or a store, delivered at the violating
-    argument."""
+    argument.  A construction written in place at a `match` or sub-pattern
+    binder is not one: its component's row is recorded and checked where it
+    is built (the binder's own row was #1946's `W004` until #1542's settle
+    gave it its record)."""
     if cell.head != "alias" or cell.component != "nat" or variant != "open":
         return False
     stored = cell.position in ("array", "map_insert", "map_key", "set_add")
-    return (cell.position in ("mbind", "subpattern")
+    return ((cell.position in ("mbind", "subpattern")
+             and cell.source != "inplace")
             or (cell.position == "destructure" and cell.source != "inplace")
             or (stored and (cell.source in ("call", "param", "letbound")
                             or cell.shape != "tuple")
@@ -456,8 +464,8 @@ def _tracked(failed: bool, why: str) -> None:
 
 def _violating_tracked(cell: Cell) -> str | None:
     """The property an expected failure of `test_at_the_violating_argument`
-    fails by: `P3` for #1946 (the reconciliation reports `E541` or
-    `W004`), `P1` for #1945 (the violating component delivered with no row
+    fails by: `P3` for #1946 (the reconciliation reports `E541`), `P1`
+    for #1945 (the violating component delivered with no row
     at all), in `_alias_fault`'s order; None for every other cell."""
     if _reconciles_apart(cell):
         return "P3"
@@ -469,15 +477,15 @@ def _violating_tracked(cell: Cell) -> str | None:
 def _p4_tracked(cell: Cell, variant: str) -> frozenset[str]:
     """The diagnostics an expected failure of
     `test_a_provable_component_is_proved` reports: `E506` where the
-    hand-down or the alias head's `true` is disclosed, `E541` and `W004`
-    where #1946's reconciliation fault stands.  A cell under both may
-    report either's.  Empty for every cell that is no expected failure."""
+    hand-down or the alias head's `true` is disclosed, `E541` where #1946's
+    reconciliation fault stands.  A cell under both may report either's.
+    Empty for every cell that is no expected failure."""
     codes: set[str] = set()
     if (variant == "literal" and cell.id in HAND_DOWN_DISCLOSES) or (
             _head_true_discloses(cell, variant)):
         codes.add("E506")
     if _reconciles_apart(cell):
-        codes |= {"E541", "W004"}
+        codes.add("E541")
     return frozenset(codes)
 
 
@@ -625,8 +633,12 @@ def test_at_the_violating_argument(cell: Cell) -> None:
     proved = [o for o in rows if o.status == "verified" and not (
         cell.source == "join" and o.expr_text == comp.admitted)]
     assert not delivered or not proved, why
-    # P3: every claim has its check and every check its claim.
-    _tracked(tracked == "P3" and apart, why)
+    # P3: every claim has its check and every check its claim.  The tracked
+    # outcome is the join's `E541` alone: a `W004` is a failure at every
+    # cell, the tracked ones included, so one cannot return behind the
+    # expected failure.
+    assert "W004" not in codes, why
+    _tracked(tracked == "P3" and "E541" in codes, why)
     assert not apart, why
 
 

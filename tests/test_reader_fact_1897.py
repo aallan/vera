@@ -2723,10 +2723,13 @@ GENERIC_RETURN_OVER_A_NARROWING = POS + textwrap.dedent("""\
 def test_kills_1933_a_generic_return_reads_no_narrowed_fact() -> None:
     """The fast path records the narrowings it translates
     (`_narrowing_hook`): without it the return is `verified` from the
-    payload's `Pos` fact, which the unchecked `let` never established."""
+    payload's `Pos` fact, which the unchecked `let` never established.
+    The `let`'s own payload row, which no step of the fast path decides, is
+    disclosed beside it (#1542), as the concrete twin's is."""
     verified = _verify(GENERIC_RETURN_OVER_A_NARROWING)
     assert sorted(_status(o) for o in verified.obligations
-                  if o.kind == "refine_bind") == ["tier3/E506"]
+                  if o.kind == "refine_bind") == [
+                      "tier3/E506", "tier3_unguarded/E506"]
 
 
 # =====================================================================
@@ -2811,11 +2814,14 @@ GENERIC_RETURN_OVER_A_NOTED_CALL = OWN_CALLEE + textwrap.dedent(f"""\
 
 def test_kills_1933_a_generic_return_over_a_noted_call_reads_not_its_own_fact(
 ) -> None:
-    """The generic fast path's return query, as the binds': E505."""
+    """The generic fast path's return query, as the binds': E505.  The
+    `let`'s payload row is another row on that line, undecided and
+    disclosed (#1542)."""
     source = GENERIC_RETURN_OVER_A_NOTED_CALL
     verified = _verify(source)
     line = _line(source, "let @Option<Pos> = @Option<Int>.0;")
-    assert _at_line(verified, line) == ["violated/E505"]
+    assert _at_line(verified, line) == [
+        "tier3_unguarded/E506", "violated/E505"]
 
 
 # A `match` on a binder of a `let`-bound construction reads a value built
