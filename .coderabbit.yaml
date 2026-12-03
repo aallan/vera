@@ -261,8 +261,6 @@ reviews:
       enabled: false
     biome:
       enabled: false
-    oxlint:
-      enabled: false
     hadolint:
       enabled: false
     clippy:

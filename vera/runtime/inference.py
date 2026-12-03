@@ -776,7 +776,7 @@ def _read_error_body(http_err: HTTPError, *, held: HeldKeys) -> str:
         return "(unreadable response body)"
     if len(raw) > _ERROR_BODY_CAP:
         cut = _character_cut(raw, _ERROR_BODY_CAP)
-        head =raw[:cut].decode("utf-8", errors="replace")  # pragma: no mutate — equivalent: utf-8 is the default codec, and codec names are case-insensitive
+        head = raw[:cut].decode("utf-8", errors="replace")  # pragma: no mutate — equivalent: utf-8 is the default codec, and codec names are case-insensitive
         # #1854: redacted at the cut, before it is stripped, so a secret the
         # cap split is read where it was split.  Marked unconditionally,
         # because the marker states a fact about the READ — we stopped at
