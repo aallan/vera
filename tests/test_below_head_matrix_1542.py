@@ -633,8 +633,12 @@ def test_at_the_violating_argument(cell: Cell) -> None:
     proved = [o for o in rows if o.status == "verified" and not (
         cell.source == "join" and o.expr_text == comp.admitted)]
     assert not delivered or not proved, why
-    # P3: every claim has its check and every check its claim.
-    _tracked(tracked == "P3" and apart, why)
+    # P3: every claim has its check and every check its claim.  The tracked
+    # outcome is the join's `E541` alone: a `W004` is a failure at every
+    # cell, the tracked ones included, so one cannot return behind the
+    # expected failure.
+    assert "W004" not in codes, why
+    _tracked(tracked == "P3" and "E541" in codes, why)
     assert not apart, why
 
 
