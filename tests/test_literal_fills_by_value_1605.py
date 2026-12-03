@@ -422,6 +422,15 @@ def test_repro_a_refined_composite_context_gives_its_base_to_a_literal() -> None
     # A value the base's position does not hold is still no `Byte`.
     assert _outcome(_REFINED_COMPOSITES + _main(
         "let @ByteOpt = idg(Some(256));\n  7")) == ("check", ["E170"])
+    # The refinement is met where the value binds, not dropped with the
+    # layer the fill takes off: a predicate no value satisfies is a
+    # narrowing checked at run time, and the run stops at the binding.
+    # `true` above cannot show this, holding of every value.
+    failing = ("type NoOpt = { @Option<Byte> | false };\n\n"
+               + _main("let @NoOpt = idg(Some(5));\n  7"))
+    assert _instances(pipeline.check(failing)) == ["idg:Option<Byte>"]
+    assert _rows(failing) == {("refine_bind", "tier3")}
+    assert _outcome(failing) == ("run", ("trap", _TRAP_REFINE))
 
 
 def test_repro_a_division_by_zero_leaves_int_alone() -> None:
