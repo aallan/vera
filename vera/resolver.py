@@ -186,20 +186,21 @@ class ModuleResolver:
         resolved: list[ResolvedModule] = []
         seen: set[tuple[str, ...]] = set()
 
-        def _emit(mod: ResolvedModule, *, direct: bool) -> None:
+        def _emit(mod: ResolvedModule) -> None:
             if mod.path in seen:
                 return
             seen.add(mod.path)
-            # ``mod`` is cached with ``direct=True`` (the dataclass default);
-            # re-tag it so a transitively-reached module is not treated as a
-            # direct import by the importer's namespace injection.
-            resolved.append(mod if direct else replace(mod, direct=False))
+            resolved.append(mod)
 
         for mod in direct:
             if mod is not None:
-                _emit(mod, direct=True)
+                _emit(mod)
+        # ``mod`` is cached with ``direct=True`` (the dataclass default);
+        # re-tag it so a transitively-reached module is not treated as a
+        # direct import by the importer's namespace injection.  A module
+        # the direct loop emitted is already in ``seen``.
         for mod in self._cache.values():
-            _emit(mod, direct=False)
+            _emit(replace(mod, direct=False))
 
         # A refused import of a path the program still binds (another
         # importer's import of it was accepted) binds nothing for its own

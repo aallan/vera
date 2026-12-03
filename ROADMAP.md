@@ -14,7 +14,7 @@ Ordering derives from the design principles ([DESIGN.md](DESIGN.md)): verificati
 
 [TESTING.md](TESTING.md#overview) counts the tests, the conformance programs and the examples.  [KNOWN_ISSUES.md](KNOWN_ISSUES.md) tracks the open bugs, plus the *limitations* the stages below retire.
 
-v0.3.0 is the sound base (Stage 29), reached through v0.2.9 to v0.2.12, the rest of Stage 28, whose first release, v0.2.8, is in [HISTORY.md](HISTORY.md).  The feature release follows it in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
+v0.3.0 is the sound base (Stage 29), reached through v0.2.10 to v0.2.13, the rest of Stage 28, whose first two releases, v0.2.8 and v0.2.9, are in [HISTORY.md](HISTORY.md).  The feature release follows it in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
 
 ## The bug queue
 
@@ -22,7 +22,7 @@ A bug class outranks stage work, so the open [`bug`-labelled issues](https://git
 
 Bugs in a mechanism cluster close in the stage that removes their mechanism and carry that release's [milestone](https://github.com/aallan/vera/milestones); a bug outside a cluster carries the milestone of the release that fixes it.
 
-## Stage 28: Decomposition and the spec (v0.2.9 to v0.2.12)
+## Stage 28: Decomposition and the spec (v0.2.10 to v0.2.13)
 
 *Readable parts, and a spec that states the language.*
 
@@ -34,10 +34,10 @@ The stage's four remaining releases:
 
 | Release | What |
 |---|---|
-| [v0.2.9](https://github.com/aallan/vera/milestone/8) | The negation fix ([#1875](https://github.com/aallan/vera/issues/1875)), the nightly mutation sweep's results on one standing issue, tail calls under a postcondition ([#1851](https://github.com/aallan/vera/issues/1851)), the rest of the stage's bugs and the language-server batch. |
-| [v0.2.10](https://github.com/aallan/vera/milestone/14) | Housekeeping. |
+| [v0.2.10](https://github.com/aallan/vera/milestone/14) | Housekeeping, and the diagnostics whose text states what the site does not support ([#1953](https://github.com/aallan/vera/issues/1953)). |
 | [v0.2.11](https://github.com/aallan/vera/milestone/11) | The testing-hygiene batch. |
-| [v0.2.12](https://github.com/aallan/vera/milestone/12) | The host and runtime bugs; Stage 29 follows at v0.3.0. |
+| [v0.2.12](https://github.com/aallan/vera/milestone/12) | The host and runtime bugs. |
+| [v0.2.13](https://github.com/aallan/vera/milestone/15) | One rule for the checker's joins and expected types, where each site has its own ([#1952](https://github.com/aallan/vera/issues/1952)); Stage 29 follows at v0.3.0. |
 
 | Change | What |
 |---|---|
@@ -55,6 +55,7 @@ The release that derives each fact once, plus the changes to what the language a
 | Issue | What |
 |---|---|
 | [#1525](https://github.com/aallan/vera/issues/1525) | **Derive each fact once**: a resolved program representation shared by the checker, the verifier and code generation, so no two of them re-derive a fact and disagree; code generation's remaining readers of a written type are its last lines. |
+| [#1951](https://github.com/aallan/vera/issues/1951) | A narrowing's position, row, outcome and diagnostic are derived from one table and checked against each other over a whole program, where each position has code of its own. |
 | [#294](https://github.com/aallan/vera/issues/294) | A row variable in a parameter's function type may be carried, but applying such a function value under a concrete row is refused at check, with a fix that names the concrete row to write. |
 | [#1396](https://github.com/aallan/vera/issues/1396) | Spec question: whether a repeated contract clause (two identical `requires`) is refused, warned about or accepted; decide it and state it in the spec. |
 | [#1941](https://github.com/aallan/vera/issues/1941) | The mutation lanes run a hand-kept list of test files, and most of the tests that import the verifier or the solver are outside it; decide how a module's tests are selected, the sweep's declared oracle among the ways, with the cost of each way measured. |

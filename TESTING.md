@@ -7,16 +7,16 @@ Vera's testing infrastructure, coverage data and test conventions.
 <!-- render_status:begin status -->
 | Metric | Value |
 |--------|-------|
-| **Tests** | 60,005 collected from 308 test files, which hold 317,798 lines |
-| **Conformance programs** | 273 in `tests/conformance/manifest.json`: 0 at `parse`, 76 at `check`, 20 at `verify`, 177 at `run`; 64 of them negative fixtures (`expected_error`) |
+| **Tests** | 95,603 collected from 340 test files, which hold 357,575 lines |
+| **Conformance programs** | 278 in `tests/conformance/manifest.json`: 0 at `parse`, 81 at `check`, 20 at `verify`, 177 at `run`; 69 of them negative fixtures (`expected_error`) |
 | **Example programs** | 44 in `examples/` |
-| **Corpus programs** | 324 `.vera` files under `examples/` and `tests/conformance/`, recursively |
+| **Corpus programs** | 329 `.vera` files under `examples/` and `tests/conformance/`, recursively |
 | **Built-in functions** | 168, as `vera builtins` lists them |
 | **Effects** | 10, as `vera effects` lists them |
 | **Spec chapters** | 14 in `spec/` |
-| **Pre-commit hooks** | 30 in `.pre-commit-config.yaml`: 28 at commit, 2 at push |
-| **CI jobs** | 16 in `.github/workflows/ci.yml`; the `shard` job's matrix has 5 cells; the `test` job's matrix has 13 cells; the `watch` job's matrix has 4 cells |
-| **Gate scripts** | 24 `scripts/check_*.py` |
+| **Pre-commit hooks** | 32 in `.pre-commit-config.yaml`: 30 at commit, 2 at push |
+| **CI jobs** | 16 in `.github/workflows/ci.yml`; the `shard` job's matrix has 8 cells; the `test` job's matrix has 13 cells; the `watch` job's matrix has 4 cells |
+| **Gate scripts** | 26 `scripts/check_*.py` |
 
 Written by `scripts/render_status.py` from the tree.  The tests are counted by a collection, `pytest --collect-only -o addopts= --matrix=full`, which includes the stress tests and every class-instrument cell, not by a run, so a run's passed, skipped and xfailed split is not recorded here.
 <!-- render_status:end status -->
@@ -37,29 +37,29 @@ The measures [ROADMAP.md](ROADMAP.md)'s Stage 29 holds v0.3.0 to, each beside th
 <!-- render_status:begin scorecard -->
 | Measure | v0.2.0, the audit (2026-10-06) | Now | Measured over |
 |---------|---------------------------|-----|---------------|
-| Open `soundness` bugs | 14 (≥17 by definition) | 3 | the tracker, 2026-11-13 09:23 UTC |
-| Open bugs | 82 | 22 | the tracker, 2026-11-13 09:23 UTC |
+| Open `soundness` bugs | 14 (≥17 by definition) | 9 | the tracker, 2026-12-03 03:55 UTC |
+| Open bugs | 82 | 26 | the tracker, 2026-12-03 03:55 UTC |
 | Backend `_infer_*` functions | 29 | 0 | the tree |
 | Pipeline entry points with an optional semantic table | 3 | 0 | the tree |
 | Same-named `Nat`/`Int` helpers in `vera/verifier.py` and `vera/wasm/` | 12 | 1 | the tree |
 | Explicit `guarded=` claims by the verifier | 38 | 0 | the tree |
-| Hand-rolled `isinstance` dispatchers over `Expr` | 191 | 157 | the tree |
+| Hand-rolled `isinstance` dispatchers over `Expr` | 191 | 174 | the tree |
 | Functions over 500 lines | 17 | 10 | the tree |
 | Host built-ins hand-mirrored across hosts | 53 × 2, plus WASI | 39 × 2, plus none | the tree |
-| Gate scripts that exist only to sync copies | 8 of 23 | 4 of 24 | the tree |
-| CI wall time per pull-request push | 57 min | 36.3 min | 20 pull-request runs, 2026-11-12 to 2026-11-13 |
-| Runner-minutes per pull-request push | 375 | 131 | 20 pull-request runs, 2026-11-12 to 2026-11-13 |
-| Fix pull requests, median: CI runs | 6 | 6 | 10 pull requests merged since v0.2.7 (2026-11-06), to 2026-11-13 |
-| Fix pull requests, median: hours to merge | 11.0 | 8.3 | 10 pull requests merged since v0.2.7 (2026-11-06), to 2026-11-13 |
-| Suite in the pull-request gate: tests | 30,095 | 28,938 | the tree |
-| Suite in the pull-request gate: worker-seconds | 9,037 | 2,376 | a run of 28,935 tests, 2026-11-12 23:16 UTC |
-| Subprocess share of suite time | 52% | 23.9% | a run of 28,935 tests, 2026-11-12 23:16 UTC |
-| Conformance entries with golden output | 0 of 256 | 176 of 273; every run-level entry, one of them by exit status only | the tree |
+| Gate scripts that exist only to sync copies | 8 of 23 | 4 of 26 | the tree |
+| CI wall time per pull-request push | 57 min | 36.7 min | 20 pull-request runs, 2026-11-30 to 2026-12-03 |
+| Runner-minutes per pull-request push | 375 | 147 | 20 pull-request runs, 2026-11-30 to 2026-12-03 |
+| Fix pull requests, median: CI runs | 6 | 6 | 29 pull requests merged since v0.2.8 (2026-11-13), to 2026-12-03 |
+| Fix pull requests, median: hours to merge | 11.0 | 6.1 | 29 pull requests merged since v0.2.8 (2026-11-13), to 2026-12-03 |
+| Suite in the pull-request gate: tests | 30,095 | 34,907 | the tree |
+| Suite in the pull-request gate: worker-seconds | 9,037 | 3,214 | a run of 34,906 tests, 2026-12-03 01:41 UTC |
+| Subprocess share of suite time | 52% | 17.0% | a run of 34,906 tests, 2026-12-03 01:41 UTC |
+| Conformance entries with golden output | 0 of 256 | 176 of 278; every run-level entry, one of them by exit status only | the tree |
 | Program generator with differentials | none | every pull request, nightly | the tree |
 | `vera test` executes proved functions | no | yes, in CI | the tree |
-| Statement coverage | 96.2% | 96.68% | Codecov, the post-merge run of `559ca8f` (2026-11-13) |
-| Spec words | 86,558 | 91,418 | the tree |
-| Issue links in the spec | 175 | 123 | the tree |
+| Statement coverage | 96.2% | 96.84% | Codecov, the post-merge run of `2ee3575` (2026-12-03) |
+| Spec words | 86,558 | 98,053 | the tree |
+| Issue links in the spec | 175 | 119 | the tree |
 
 What each row counts, as the v0.2.0 column counted it:
 
@@ -87,7 +87,7 @@ What each row counts, as the v0.2.0 column counted it:
 - **Spec words**: the whitespace-separated words of `spec/*.md`.
 - **Issue links in the spec**: the `https://github.com/aallan/vera/issues/N` links in `spec/*.md`.
 
-Measured for v0.2.8 by `scripts/render_status.py`.  The v0.2.0 column is the audit's measurement of 6508cc32, taken on 2026-10-06 and held in `scripts/scorecard.py`.  `scripts/check_doc_counts.py --release` measures the tree's rows again; the others change from one moment to the next, so it asks of each only that it states the window it was measured over.
+Measured for v0.2.9 by `scripts/render_status.py`.  The v0.2.0 column is the audit's measurement of 6508cc32, taken on 2026-10-06 and held in `scripts/scorecard.py`.  `scripts/check_doc_counts.py --release` measures the tree's rows again; the others change from one moment to the next, so it asks of each only that it states the window it was measured over.
 <!-- render_status:end scorecard -->
 
 ## Running Tests
@@ -134,28 +134,32 @@ One row per test file: its tests as a full collection counts them (the stress te
 | File | Tests | Lines | What it covers |
 |------|------:|------:|----------------|
 | `test_adt_eq_reject_928.py` | 23 | 411 | Regression tests for #928 — ``==`` / ``!=`` / ``eq`` on a non-``Eq``-derivable type is a *silent wrong result*, the severest failure class (the equality sibling of #921). |
+| `test_adt_field_facts_909.py` | 17 | 346 | A fact about a value holds through a data type's field (#909). |
 | `test_adt_float64_eq_871.py` | 9 | 295 | Regression tests for #871 — ADT equality with Float64 fields must model the runtime's per-field ``f64.eq``, not Z3's structural datatype ``=``. |
 | `test_adt_membership_scope_1253.py` | 5 | 356 | #1253: codegen's ADT membership is the module's, not the whole program's. |
 | `test_adt_ord_reject_921.py` | 40 | 641 | Regression tests for #921 — ``compare`` / ordering on a user ADT is a *silent wrong result*, the severest failure class. |
 | `test_alias_application_refinement_base_1237.py` | 11 | 379 | A parameterised alias APPLICATION substitutes its arguments (#1237). |
 | `test_ambiguous_import_refusal_1304.py` | 39 | 1,210 | #1304: two imports supplying one bare name are refused, in every namespace. |
 | `test_array_literal_elements_1584.py` | 633 | 569 | Every element of an array literal has the literal's element type (#1584). |
-| `test_array_literal_open_position_1668.py` | 1,692 | 1,378 | The type an array literal, an `if` or a `match` is given takes every part of it into account, an open position included (#1668). |
+| `test_array_literal_open_position_1668.py` | 1,694 | 1,436 | The type an array literal, an `if` or a `match` is given takes every part of it into account, an open position included (#1668). |
 | `test_array_map_slot_closure_1056.py` | 10 | 227 | Regression tests for #1056 — a fn-typed slot handed to ``array_map`` / ``array_mapi`` as the closure argument. |
 | `test_ast.py` | 139 | 1,148 | Tests for the Vera AST layer (vera.ast + vera.transform). |
 | `test_await_ci.py` | 210 | 664 | The release goes on only from CI's successful run on its commit. |
+| `test_below_head_matrix_1542.py` | 4,008 | 801 | A refinement below a composite's head is never delivered in silence: the class instrument for #1542's below-head positions. |
+| `test_below_head_refinements_1542.py` | 26 | 600 | Every refinement row below a value's head is named by a record (#1542's remaining lines). |
 | `test_binder_position_generator.py` | 223 | 895 | The class instrument: every binder position, every refinement kind. |
 | `test_binder_positions.py` | 56 | 433 | The binder-position registry is held to the AST, and to the guard table. |
-| `test_boundary_guard_correctness_1466.py` | 992 | 2,273 | The class instrument: every guarded position, every WASM representation. |
-| `test_browser.py` | 437 | 5,300 | Parity tests: Python/wasmtime vs Node.js/JS-runtime. |
+| `test_binders_held_to_is_subtype_1896.py` | 799 | 1,181 | Every position that binds or passes a value at a written type holds the value to `is_subtype(value, written)` in the direction it flows (#1896). |
+| `test_boundary_guard_correctness_1466.py` | 992 | 2,338 | The class instrument: every guarded position, every WASM representation. |
+| `test_browser.py` | 439 | 5,342 | Parity tests: Python/wasmtime vs Node.js/JS-runtime. |
 | `test_budget_marker_1670.py` | 9 | 172 | A test runs under the budget its marker names (#1670). |
 | `test_build_site.py` | 62 | 926 | Tests for the site-asset tooling: scripts/build_site.py and scripts/check_site_assets.py. |
-| `test_builtin_registry.py` | 1,729 | 1,580 | The built-in registry, `vera/builtins.py`, held to every phase that reads it (#735). |
+| `test_builtin_registry.py` | 1,734 | 1,580 | The built-in registry, `vera/builtins.py`, held to every phase that reads it (#735). |
 | `test_builtin_typevar_collision_970.py` | 61 | 840 | Regression tests for #970 — a user ``forall<T>`` var colliding *by name* with a built-in generic's internal type-variable name. |
 | `test_byte_literal_joins_1212.py` | 25 | 715 | #1212: a `@Byte` literal inside a value-position join lowers at i32. |
 | `test_bytes_1711.py` | 34 | 909 | Bytes in, out and through: the six operations of issue #1711. |
 | `test_cache_dependency_closure_1441.py` | 37 | 1,312 | #1441 — the warm session's cache key must cover what a proof actually reads. |
-| `test_call_facts_after_obligations_1706.py` | 445 | 1,022 | A call's facts are assumed only where its arguments fit the callee's parameters (#1706). |
+| `test_call_facts_after_obligations_1706.py` | 446 | 1,050 | A call's facts are assumed only where its arguments fit the callee's parameters (#1706). |
 | `test_callee_contract_scope_1220_1225_1226.py` | 39 | 1,374 | A callee's contract is READ in the callee's own module (#1220, #1225, #1226). |
 | `test_check_changelog_fragments.py` | 51 | 227 | Tests for scripts/check_changelog_fragments.py (#1529). |
 | `test_check_changelog_updated.py` | 92 | 911 | Tests for scripts/check_changelog_updated.py. |
@@ -165,8 +169,10 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_check_examples_readme.py` | 15 | 190 | Tests for scripts/check_examples_readme.py's Demonstrates-column gate. |
 | `test_check_examples_run.py` | 115 | 1,353 | Tests for scripts/check_examples_run.py — the harness gate that RUNS the examples. |
 | `test_check_explicit_encoding.py` | 54 | 254 | Unit tests for `scripts/check_explicit_encoding.py` (#645). |
+| `test_check_history_rows.py` | 21 | 175 | Unit tests for `scripts/check_history_rows.py` (#1880). |
 | `test_check_implies_compile.py` | 1,527 | 3,787 | A program `vera check` accepts is a program code generation builds. |
-| `test_check_limitations_sync.py` | 35 | 696 | Tests for scripts/check_limitations_sync.py: the issues its state check queries, and its Bugs-section reader. |
+| `test_check_limitations_sync.py` | 35 | 699 | Tests for scripts/check_limitations_sync.py: the issues its state check queries, and its Bugs-section reader. |
+| `test_check_pragma_placement.py` | 98 | 308 | Tests for `scripts/check_pragma_placement.py` (#1838): the gate accepts a `# pragma: no mutate` only in a shape it places by a local rule, filed under its own line, and refuses every other shape with a message saying where to write it. |
 | `test_check_record_assertions.py` | 26 | 288 | Tests for scripts/check_record_assertions.py, the gate that keeps the guard-and-trap assertions on the record. |
 | `test_check_test_drivers.py` | 72 | 515 | Tests for scripts/check_test_drivers.py, the gate that keeps one pipeline driver. |
 | `test_check_wheel_availability.py` | 5 | 111 | The wheel-availability gate tells a Python without pip from a lost platform (#1743). |
@@ -179,8 +185,8 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_checker_int_nat.py` | 8 | 151 | Regression tests for #755 — mixed ``Int <op> Nat`` arithmetic must type as ``Int``, not ``Nat``. |
 | `test_checker_modules.py` | 242 | 2,638 | Tests for the Vera type checker — modules (module calls, cross-module typing, visibility, builtin redefinition). |
 | `test_checker_patterns.py` | 59 | 885 | Tests for the Vera type checker — patterns (pattern matching, exhaustiveness, match-arm typing, bidirectional inference, typed holes). |
-| `test_checker_types.py` | 251 | 3,860 | Tests for the Vera type checker — types (primitive types, ADTs, generics, constructors, arrays, tuples, refinement, literal ranges). |
-| `test_ci_changes.py` | 84 | 607 | scripts/ci_changes.py, and the path filter ci.yml builds on it. |
+| `test_checker_types.py` | 251 | 3,862 | Tests for the Vera type checker — types (primitive types, ADTs, generics, constructors, arrays, tuples, refinement, literal ranges). |
+| `test_ci_changes.py` | 85 | 617 | scripts/ci_changes.py, and the path filter ci.yml builds on it. |
 | `test_clause_binder_guard_1445.py` | 19 | 486 | The handler-clause binder is obligated and guarded (#1445, #1448). |
 | `test_cli.py` | 273 | 4,636 | Tests for vera.cli — command-line interface. |
 | `test_clone_body_declaring_module_1241_1243.py` | 5 | 313 | #1241 + #1243: an imported clone's body calls its OWN module's functions. |
@@ -192,7 +198,7 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_codegen_alias_adt_name_width_1309.py` | 112 | 388 | #1309 — a `type` alias whose name is also a registered ADT name. |
 | `test_codegen_alias_of_adt_eq_show_1085.py` | 49 | 1,102 | Tests for #1085 / #1086 / #1087 — the alias-of-ADT / forall-Eq / bare-Future dispatch cluster (siblings of the #1076/#1077 ground-spelling family). |
 | `test_codegen_alias_typeargs_eq_1076.py` | 34 | 501 | Tests for #1076 / #1077 / #1078 — the Eq-dispatch ground-spelling cluster. |
-| `test_codegen_arrays.py` | 242 | 4,431 | Tests for vera.codegen — arrays (Byte type, array literals/bounds/length/range/concat, compound arrays, array utilities). |
+| `test_codegen_arrays.py` | 243 | 4,446 | Tests for vera.codegen — arrays (Byte type, array literals/bounds/length/range/concat, compound arrays, array utilities). |
 | `test_codegen_calls.py` | 32 | 1,396 | Tests for vera.codegen — calls (statement-position unit calls, tail-call optimization, pair-typed closure params and captures). |
 | `test_codegen_closures.py` | 63 | 1,947 | Tests for vera.codegen — Closures. |
 | `test_codegen_collections.py` | 69 | 1,153 | Tests for vera.codegen — collections (Map and Set collections, wrapper-handle bit-31 tagging). |
@@ -210,7 +216,7 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_codegen_host_effects.py` | 71 | 1,136 | Tests for vera.codegen — host_effects (Html/Http/Inference host effects, provider dispatch, postcondition host-import propagation). |
 | `test_codegen_infrastructure.py` | 26 | 507 | Tests for vera.codegen — infrastructure (module assembly, execute error paths, unsupported-construct skips, builtin shadowing, typed holes, E602 reasons, example round-trips). |
 | `test_codegen_interpolation.py` | 35 | 977 | Tests for vera.codegen — interpolation (string interpolation and the E615 loud inference-fallthrough channel). |
-| `test_codegen_invariant_e699.py` | 5 | 259 | Regression test for the CodegenInvariantError -> [E699] contract (#657). |
+| `test_codegen_invariant_e699.py` | 5 | 271 | Regression test for the CodegenInvariantError -> [E699] contract (#657). |
 | `test_codegen_io.py` | 42 | 821 | Tests for vera.codegen — io (IO operations and the host-imported Markdown/Regex builtins). |
 | `test_codegen_json.py` | 116 | 1,118 | Tests for vera.codegen — json (Json collection and typed accessors). |
 | `test_codegen_match_literal_arms.py` | 28 | 367 | A literal match arm compares at the SCRUTINEE's representation. |
@@ -232,15 +238,17 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_codegen_typeparam_unit_wildcard_1060.py` | 31 | 933 | Tests for #1060 — wildcard over a type-parameter field instantiated to Unit. |
 | `test_codegen_where_helper_mangling_991.py` | 13 | 551 | #991: duplicate ``where``-helper names crash WAT assembly on the non-generic path (``duplicate func identifier``) — and pre-#978 a colliding grandchild was silently dropped, binding its call to a same-named top-level function. |
 | `test_codegen_zero_size_fields_1043.py` | 22 | 472 | Tests for #1043 — registered constructor layouts erase zero-size fields. |
-| `test_composite_coercion_guards.py` | 2,775 | 1,252 | A composite value's `Int` component coerced to a `Nat` component traps. |
+| `test_command_line_1872.py` | 1,637 | 907 | The command line takes what each command lists, and refuses the rest (#1872). |
+| `test_composite_coercion_guards.py` | 2,776 | 1,254 | A composite value's `Int` component coerced to a `Nat` component traps. |
 | `test_composite_postcondition_eq_912.py` | 16 | 461 | Regression tests for #912 — a composite (ADT / Option / Tuple) equality in ``ensures`` position must lower its RUNTIME check to STRUCTURAL equality, so a postcondition ``vera verify`` proves at Tier 1 does not spuriously TRAP at run. |
-| `test_conformance.py` | 1,440 | 725 | Conformance test suite — spec-anchored feature validation. |
+| `test_conformance.py` | 1,465 | 789 | Conformance test suite — spec-anchored feature validation. |
 | `test_conformance_run_reach.py` | 84 | 174 | A run-level conformance program's run reaches what its header names (#1645). |
 | `test_construction_guards_1426.py` | 44 | 1,560 | Construction-position refinement guards (#1426). |
 | `test_constructor_field_target.py` | 8 | 243 | A constructor argument's instantiated field type is recorded as its target. |
+| `test_context_reaches_every_construct_1812.py` | 2,189 | 699 | The type a context names reaches every construct it types (#1812). |
 | `test_contract_predicate_degradation_922.py` | 9 | 229 | Regression tests for #922 — a non-Eq composite ``==`` / ``hash`` / ``show`` in a CONTRACT-PREDICATE position must degrade to a clean diagnostic (E613 for a non-derivable ``==``, E602 for an unsupported ``hash`` / ``show``), NEVER escape as an uncaught Python traceback at compile. |
 | `test_contract_purity_1708.py` | 341 | 801 | A contract predicate performs no effect, whatever its function's row names (#1708). |
-| `test_counterexample_result_1707.py` | 12 | 160 | A refuted postcondition's counterexample prints the result the body gives at the printed input (#1707). |
+| `test_counterexample_result_1707.py` | 12 | 166 | A refuted postcondition's counterexample prints the result the body gives at the printed input (#1707). |
 | `test_cross_namespace_ctor_1436.py` | 240 | 2,381 | #1436 — a constructor name is resolved in the namespace that uses it. |
 | `test_data_namespace_contention_1312.py` | 20 | 813 | #1312 / #1317 / #1694 — two namespaces' same-named data types. |
 | `test_db_effect.py` | 9 | 136 | Tests for the ``<DB>`` effect (#229) — contract-verified SQL via host imports. |
@@ -248,12 +256,13 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_db_runtime.py` | 21 | 302 | Tests for the ``<DB>`` host binding (#229, S3) — ``vera/runtime/db.py``. |
 | `test_declared_by_the_emitter_1744.py` | 78 | 573 | A module declares the `State` cells and `Exn` tags its emitted code uses, and a handler's block declares the result its arms leave (#1744). |
 | `test_declared_widths_1525.py` | 511 | 551 | A value declared at a type the program writes is laid out by the type the checker resolved it to (#1525). |
-| `test_destructure_checked_against_source_1545.py` | 963 | 1,193 | A destructuring `let` is checked as the constructor pattern it is (#1545). |
-| `test_diagnostic_codes_1490.py` | 129 | 1,374 | Every diagnostic carries a registered code, and none is built by hand (#1490, #1793). |
+| `test_destructure_checked_against_source_1545.py` | 963 | 1,194 | A destructuring `let` is checked as the constructor pattern it is (#1545). |
+| `test_diagnostic_codes_1490.py` | 128 | 1,391 | Every diagnostic carries a registered code, and none is built by hand (#1490, #1793). |
 | `test_diagnostic_fields.py` | 98 | 1,618 | Unit tests for `scripts/check_diagnostic_fields.py` (#682). |
-| `test_diagnostic_text_reads_back_1573.py` | 1,159 | 1,270 | What a diagnostic prints is the program's own text (#1573, #1853, #1851). |
-| `test_disclosure_taint_follows_value_1406.py` | 129 | 2,306 | #1406 / #1407 — a disclosed fact's taint follows the VALUE, not the syntax. |
-| `test_distrust_corpus.py` | 227 | 310 | `vera test --distrust` over the corpus: a Tier-1 proof must survive a run. |
+| `test_diagnostic_placement_1636.py` | 133 | 764 | A diagnostic's location and the source it quotes are built in one place (#1636, with #1632 and #1860 folded in). |
+| `test_diagnostic_text_reads_back_1573.py` | 1,154 | 1,257 | What a diagnostic prints is the program's own text (#1573, #1853, #1851). |
+| `test_disclosure_taint_follows_value_1406.py` | 129 | 2,316 | #1406 / #1407 — a disclosed fact's taint follows the VALUE, not the syntax. |
+| `test_distrust_corpus.py` | 228 | 329 | `vera test --distrust` over the corpus: a Tier-1 proof must survive a run. |
 | `test_doc_annotations.py` | 97 | 1,101 | Tests for scripts/doc_annotations.py — inline fence markers (#538, #1481). |
 | `test_doc_builtin_shadowing.py` | 11 | 183 | Tests for scripts/check_doc_builtin_shadowing.py (#819). |
 | `test_dropped_entry_1183_1186.py` | 21 | 534 | #1183 + #1186 — a dropped entry function must never be silently replaced. |
@@ -262,24 +271,25 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_element_facts_statable_1430.py` | 75 | 2,006 | #1430 — the nested-refinement goal is STATABLE for carriers the structural walk cannot decompose. |
 | `test_emitted_checks_1479.py` | 50 | 597 | The per-module record of emitted runtime checks (#1479). |
 | `test_engine_failure_matrix.py` | 226 | 332 | The class instrument for what stops a mutation run (scripts/mutate_diff.py). |
+| `test_entry_and_body_1851.py` | 93 | 1,256 | A function with a check after its body is an entry and a body (#1851). |
 | `test_eq_contract_874.py` | 13 | 398 | Regression tests for #874 — the ``eq`` / ``compare`` ability operations in contract position (``requires`` / ``ensures``) must lower to their canonical operator form, so a contract that ``vera check`` accepts also *compiles*, *runs*, and *verifies at Tier 1*. |
-| `test_error_body_cut_1526.py` | 52 | 241 | An HTTP error body cut at the read cap is cut at a character (#1526). |
-| `test_errors.py` | 66 | 705 | Error message tests — verify LLM-oriented diagnostic quality. |
-| `test_evaluated_position_obligations_1480.py` | 1,580 | 4,717 | Every runtime check the compiled program performs has an obligation (#1480). |
+| `test_error_body_cut_1526.py` | 52 | 244 | An HTTP error body cut at the read cap is cut at a character (#1526). |
+| `test_errors.py` | 61 | 677 | Error message tests — verify LLM-oriented diagnostic quality. |
+| `test_evaluated_position_obligations_1480.py` | 1,581 | 4,844 | Every runtime check the compiled program performs has an obligation (#1480). |
 | `test_examples_ephemeris.py` | 12 | 370 | Pins for `examples/ephemeris.vera` — the tree's only floating-point program. |
 | `test_execute_characterization.py` | 24 | 507 | Characterization harness for ``execute()`` — the #421 decomposition gate. |
 | `test_exn_boundary_cut_1526.py` | 75 | 184 | The quoted String of an uncaught exception is cut at a character (#1526). |
 | `test_exn_throw_payload_1268.py` | 42 | 1,025 | ``throw``'s payload is obligated AND guarded like every other narrowing site (#1268). |
-| `test_expected_type_fixes_open_1684.py` | 613 | 2,162 | An expected type fixes what a value's arguments or elements leave open, and a type variable two arguments give different types takes one type whichever comes first (#1684, lines 1 and 5, find (a)). |
-| `test_expected_type_premise_1716.py` | 563 | 843 | An established fact comes from a value's own leaves (#1716). |
+| `test_expected_type_fixes_open_1684.py` | 616 | 2,244 | An expected type fixes what a value's arguments or elements leave open, and a type variable two arguments give different types takes one type whichever comes first (#1684, lines 1 and 5, find (a)). |
+| `test_expected_type_premise_1716.py` | 563 | 846 | An established fact comes from a value's own leaves (#1716). |
 | `test_expr_fold.py` | 127 | 1,625 | The class instrument for `vera/fold.py`: one traversal, one scope walk. |
 | `test_family_naming.py` | 66 | 1,618 | The State/Exn cell FAMILY is the cell the checker typed (#1209). |
 | `test_field_layout_one_source_1466.py` | 7 | 245 | One layout table, proved behaviourally: widen it and every walk follows. |
 | `test_fits_one_variable_one_type_1684.py` | 103 | 1,507 | A call argument whose type leaves a type variable open takes one type for it, and a function compiled before its variable had a type fits no other (#1684). |
-| `test_fix_texts_apply_and_clear.py` | 324 | 1,934 | A diagnostic's fix, applied as written, clears it (#1778, #1763). |
+| `test_fix_texts_apply_and_clear.py` | 344 | 2,366 | A diagnostic's fix, applied as written, clears it (#1778, #1763). |
 | `test_float64_builtins_807.py` | 81 | 455 | #807 — Tier-1 Z3 modeling for the modelable Float64 builtins deferred from #797: `float_clamp`, `int_to_float`, `float_to_int`. |
 | `test_float64_fp.py` | 10 | 250 | Regression tests for #797 — @Float64 contracts via Z3's FloatingPoint sort. |
-| `test_formatter.py` | 574 | 3,639 | Tests for vera.formatter — canonical code formatter. |
+| `test_formatter.py` | 579 | 3,639 | Tests for vera.formatter — canonical code formatter. |
 | `test_function_type_instance_1783.py` | 57 | 297 | A generic instantiated at a function type is compiled and runs (#1783). |
 | `test_gate_placement.py` | 83 | 1,165 | Every gate the local hook runs also runs in CI. |
 | `test_gc_free_blocks_1718.py` | 19 | 804 | The collector never marks a block on the free list (#1718). |
@@ -289,103 +299,121 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_generic_where_helper_990.py` | 10 | 332 | #990: a ``forall<T>`` where-helper under a NON-generic parent never gets monomorphized — check and verify are green, but compile emits a dangling call. |
 | `test_git_hermetic.py` | 3 | 121 | The suite never acts on a repository it inherits (PR #1484). |
 | `test_grammar_alignment.py` | 91 | 753 | Tests for the grammar rule-name drift gate (scripts/check_grammar_alignment.py). |
-| `test_guard_completeness.py` | 61 | 2,009 | Guard completeness — the sites the verifier OBLIGATES and codegen must runtime-check (#765, #757, #1036, #754, #1222). |
+| `test_guard_completeness.py` | 62 | 2,036 | Guard completeness — the sites the verifier OBLIGATES and codegen must runtime-check (#765, #757, #1036, #754, #1222). |
 | `test_handle_exn_divergent_result_1276.py` | 10 | 347 | #1276: a ``handle[Exn]`` whose clause body AND handled body both diverge must still emit a block WASM accepts in a result-expecting context. |
 | `test_handler_join_1794.py` | 17 | 315 | #1794: an `Exn` handler's value is the join of its body's and its clauses'. |
 | `test_handler_op_ownership_1284.py` | 15 | 419 | #1284: whose declaration a bare ``get``/``put`` call site denotes. |
 | `test_handler_signature_1442.py` | 25 | 504 | #1442 — ``validate_handler`` must read the handler's VERA types. |
+| `test_handler_value_guards_1542.py` | 481 | 1,081 | A value at a handler position is held to its type where the obligation table says it is (#1542's handle-value and `resume` lines). |
 | `test_html.py` | 4 | 159 | Tests for docs/index.html code samples — parse, check, and verify. |
 | `test_import_time_wasmtime_1745.py` | 2 | 112 | No test module constructs a wasmtime object at import time (#1745). |
 | `test_import_visibility_entry_point_1244.py` | 6 | 251 | #1244: one program, one verdict — whatever file `vera check` was given. |
 | `test_imported_trap_source_map_1189.py` | 8 | 312 | #1189 — an imported function's trap frame must name ITS module's file. |
+| `test_index_nothing_types_1862.py` | 932 | 931 | No value has the checker's unknown type with no diagnostic behind it (#1862). |
 | `test_infer_vera_type_join_1286.py` | 26 | 528 | #1286: the Vera-level type namers must join over `if` / `match`, not read one branch. |
-| `test_inference_response_shapes_1333.py` | 164 | 2,129 | #1333 — `Inference.complete` must parse provider responses by SHAPE, not by position. |
+| `test_inference_response_shapes_1333.py` | 164 | 2,132 | #1333 — `Inference.complete` must parse provider responses by SHAPE, not by position. |
 | `test_int_overflow.py` | 6 | 133 | Regression tests for #798 — @Int/@Nat arithmetic overflow obligations. |
 | `test_int_overflow_codegen.py` | 62 | 643 | Runtime overflow-trap codegen tests for #798 (Stage 3). |
 | `test_int_overflow_differential.py` | 263 | 393 | Verifier<->codegen classification differential for #798 (Stage 3, RISK 6/7). |
 | `test_interpolation_resolved_type_1347.py` | 33 | 201 | #1347 — interpolation decides on the RESOLVED type, not the spelling. |
 | `test_introspect.py` | 39 | 221 | Tests for ``vera.introspect`` — the registry payloads behind ``vera builtins/effects/errors --json`` (#539). |
-| `test_join_recorded_type_1716.py` | 1,564 | 2,283 | A join is recorded at the facts its arms share (#1716). |
+| `test_join_recorded_type_1716.py` | 1,564 | 2,264 | A join is recorded at the facts its arms share (#1716). |
 | `test_json_accept_domain_1306_1308.py` | 97 | 720 | ``json_parse``'s accept domain (#1306, #1308). |
 | `test_keyed_string_hash_1736.py` | 39 | 892 | A `String` key's hash in the persistent `Map` and `Set` is keyed for each instantiation (#1736). |
+| `test_let_destruct_link_name.py` | 50 | 236 | A destructuring `let` names its constructor by its link name (#1924). |
 | `test_lexical_fn_scope_1299.py` | 53 | 1,430 | #1299: codegen's bare-call ownership table must be the CALL SITE's scope. |
 | `test_literal_branch_join_1756.py` | 1,286 | 348 | A join of an `@Int` branch with a `@Nat` branch is an `@Int`, so binding it into a `@Nat` position is obligated (#1756). |
-| `test_literal_typing_from_context_1541_1565.py` | 3,125 | 1,561 | Every integer literal is an `Int`, and a generic call's type argument is fixed by the call's other arguments, then by the type its result is expected at (#1541, #1565). |
+| `test_literal_fills_by_value_1605.py` | 2,085 | 772 | A literal leaves open every integer type that holds its value (#1605). |
+| `test_literal_typing_from_context_1541_1565.py` | 3,125 | 1,644 | Every integer literal is an `Int`, and a generic call's type argument is fixed by the call's other arguments, then by the type its result is expected at (#1541, #1565). |
 | `test_lowering_boundary.py` | 384 | 2,020 | What code generation can lower is decided once, and the checker refuses the rest. |
-| `test_lsp.py` | 329 | 5,462 | Tests for vera/lsp/ — transport skeleton + coordinate layer (#222 Phase C). |
+| `test_lsp.py` | 329 | 5,467 | Tests for vera/lsp/ — transport skeleton + coordinate layer (#222 Phase C). |
+| `test_lsp_gate_status_1610.py` | 58 | 134 | The `vera/proposeEdit` gate over the whole status table (#1610). |
+| `test_lsp_positions_1788.py` | 400 | 922 | Every place the language server turns a compiler location into a protocol position (#1788, #1637). |
 | `test_markdown.py` | 94 | 610 | Unit tests for the Python Markdown parser and renderer (§9.7.3). |
-| `test_match_unknown_scrutinee_1671.py` | 617 | 561 | A `match` over a scrutinee already in error is not judged for coverage (#1671). |
+| `test_match_unknown_scrutinee_1671.py` | 617 | 562 | A `match` over a scrutinee already in error is not judged for coverage (#1671). |
 | `test_matrix_gate.py` | 351 | 813 | The matrix gate (scripts/matrix_gate.py): the required check that holds a pull request to the full test matrix exactly when it raises `[project].version`. |
 | `test_matrix_issue.py` | 86 | 383 | A failed cell of the full test matrix files an issue (ci.yml `matrix-issue`). |
-| `test_matrix_sample.py` | 71 | 732 | The `matrix` marker's sample (tests/matrix_sample.py). |
+| `test_matrix_sample.py` | 71 | 761 | The `matrix` marker's sample (tests/matrix_sample.py). |
+| `test_memory_follows_reads_1900.py` | 71 | 856 | A module declares memory when it holds a memory instruction, and every artifact the compiler builds is validated where it is built (#1900). |
 | `test_module_environment_1493.py` | 120 | 795 | A module is compiled in ITS OWN namespace, imports included (#1493, #1275). |
 | `test_module_generic_collision_1281.py` | 22 | 847 | #1281: two modules' PROVABLY DISTINCT generics are not refused. |
 | `test_module_generic_namespace_1274.py` | 21 | 833 | #1274: a module generic that does not own the importer's bare name must be reached under its module-qualified ``mod$<path>$name`` identity. |
+| `test_module_identity_1904.py` | 139 | 1,381 | A module path names one file in a program, and a file is one module under one path (#1904, spec §8.6.2). |
 | `test_module_shadowed_generic_effect_op_1310.py` | 4 | 397 | #1310: a qualified-only (shadowed) module generic's instantiation discovery had no effect-operation registry at all, unlike the unshadowed discovery walk #1207 already fixed. |
 | `test_mono_effect_op_naming_1207.py` | 9 | 339 | #1207: mono discovery and the WASM call-rewrite name ONE clone. |
-| `test_mutate_diff.py` | 248 | 3,625 | Tests for scripts/mutate_diff.py, the mutation lane scoped to a diff. |
-| `test_mutate_sweep.py` | 280 | 3,844 | Tests for scripts/mutate_sweep.py, the nightly mutation sweep over all of vera/. |
+| `test_mutate_diff.py` | 279 | 3,803 | Tests for scripts/mutate_diff.py, the mutation lane scoped to a diff. |
+| `test_mutate_sweep.py` | 348 | 4,848 | Tests for scripts/mutate_sweep.py, the nightly mutation sweep over all of vera/. |
 | `test_mutual_recursive_sorts_881.py` | 15 | 310 | Regression tests for #881 — mutually-recursive ``data`` declarations must not crash ``vera verify`` with a raw ``RecursionError`` during Z3 sort construction. |
 | `test_name_resolution_spine_1316.py` | 161 | 2,150 | #1316 / #1321 / #1331 — ONE name-resolution spine, asked in the DECLARING namespace. |
-| `test_named_traps_1479.py` | 375 | 1,927 | Every runtime trap names its cause (#1479). |
+| `test_named_traps_1479.py` | 376 | 1,971 | Every runtime trap names its cause (#1479). |
 | `test_naming_env_provenance_1208.py` | 44 | 2,117 | Every consumer renders against the env the CHECKER rendered under (#1208). |
+| `test_narrower_closure_refused_1885.py` | 3,046 | 2,196 | A function value whose parameter is narrower than the function type it reaches is refused at check (#1885, spec §2.8). |
 | `test_nat_bind_construction_soundness_1332.py` | 42 | 735 | #1332: a `@Nat` tuple-component narrowing at CONSTRUCTION is obligated, never assumed. |
-| `test_nat_i64.py` | 716 | 1,651 | `Nat` is the non-negative i64 that spec §2.2 defines, and every integer literal is an `Int` (v0.2.3). |
+| `test_nat_i64.py` | 716 | 1,726 | `Nat` is the non-negative i64 that spec §2.2 defines, and every integer literal is an `Int` (v0.2.3). |
 | `test_nat_narrowing_return_differential.py` | 136 | 2,945 | Verifier<->codegen behavioural differential for #758 — the @Int -> @Nat narrowing obligation at the RETURN position. |
+| `test_negation_overflow_1875.py` | 225 | 478 | A unary negation of an `Int` is `0 - x`: one `int_overflow` row, one guard (#1875). |
 | `test_nested_container_guards.py` | 2,387 | 334 | A component type reaches a NESTED container literal (R-1412 F3, PR #1606). |
 | `test_nested_ctor_sort_1360.py` | 30 | 650 | #1360: a `Tuple` nested inside a constructor translates, and `--json` always envelopes. |
 | `test_nested_handler_clause_ops.py` | 28 | 994 | #1211: a clause body's bare op belongs to the ENCLOSING context. |
-| `test_nested_patterns_1697.py` | 335 | 1,323 | A nested pattern is read to its full depth, by the exhaustiveness check and by the verifier's arm condition (#1697). |
+| `test_nested_patterns_1697.py` | 336 | 1,336 | A nested pattern is read to its full depth, by the exhaustiveness check and by the verifier's arm condition (#1697). |
 | `test_new_state_family_1285.py` | 13 | 394 | #1285: which cell ``new(State<T>)`` reads under a multi-``State`` row. |
-| `test_nightly_matrix_workflow.py` | 17 | 304 | The nightly full matrix is a workflow of its own, and every gating job runs on a pinned image. |
+| `test_nightly_matrix_workflow.py` | 20 | 371 | The nightly full matrix is a workflow of its own, and every gating job runs on a pinned image. |
 | `test_nightly_stress_workflow.py` | 11 | 413 | Contract test for #1328: the nightly stress workflow's marker selection must actually collect every ``@pytest.mark.stress`` test, not just whichever file the invocation happens to name. |
 | `test_nonregular_data_rejected_1429.py` | 44 | 799 | #1429 — a non-regularly recursive `data` declaration is refused at CHECK. |
-| `test_obligation_table_1695.py` | 3,664 | 2,877 | One obligation table (#1695, ROADMAP Stage 27): every obligation record and every emitted guard come from one table entry. |
-| `test_obligations.py` | 791 | 1,924 | Tests for vera/obligations/ — reified obligations + warm session (#222 Phase A). |
+| `test_obligation_table_1695.py` | 3,678 | 2,963 | One obligation table (#1695, ROADMAP Stage 27): every obligation record and every emitted guard come from one table entry. |
+| `test_obligations.py` | 792 | 2,021 | Tests for vera/obligations/ — reified obligations + warm session (#222 Phase A). |
 | `test_one_classifier_1503.py` | 351 | 856 | #1503 — every guard and every obligation reads a component where it is built. |
-| `test_one_error_per_refusal_1563.py` | 153 | 847 | A judgement made on a value an earlier diagnostic already refused reports nothing further (#1563, the checker's lines). |
-| `test_one_fit_at_every_site_1684.py` | 115 | 1,116 | Every site that holds a value to a required type asks the one fit, once per value (#1684, the open lines of 2026-11-04). |
+| `test_one_error_per_refusal_1563.py` | 153 | 854 | A judgement made on a value an earlier diagnostic already refused reports nothing further (#1563, the checker's lines). |
+| `test_one_fit_at_every_site_1684.py` | 115 | 1,118 | Every site that holds a value to a required type asks the one fit, once per value (#1684, the open lines of 2026-11-04). |
 | `test_operation_row_1702.py` | 660 | 1,258 | An effect operation is held to the row in force, wherever it is performed (#1702). |
 | `test_overflow_fails_closed_1417.py` | 4 | 164 | An operand with no type the table can read is guarded as an `Int` (#1417). |
 | `test_parse_error_instructions_1348_1349.py` | 15 | 177 | #1349 / #1348 — the parser's fallback, brought up to the project's bar. |
 | `test_parser.py` | 179 | 1,472 | Parser tests — verify that valid Vera programs parse without error. |
-| `test_pattern_scrutinee_agreement_1315_1320.py` | 63 | 584 | #1315 / #1320 — a pattern must be able to match the scrutinee's type. |
+| `test_pattern_scrutinee_agreement_1315_1320.py` | 63 | 585 | #1315 / #1320 — a pattern must be able to match the scrutinee's type. |
 | `test_per_owner_adt_identity_1317.py` | 61 | 2,255 | #1317 / #187 (data half) / #1694 — per-owner ADT identity. |
 | `test_persistent_map_set_1676.py` | 1,250 | 1,568 | `Map` and `Set` as structural persistent collections in generated code (#1676). |
 | `test_phantom_generic_instances_1271.py` | 14 | 342 | #1271: discovery inside a still-generic scope must not instantiate a callee at an ENCLOSING scope's type VARIABLE. |
-| `test_pipe_desugar.py` | 729 | 1,504 | A pipe is the call it stands for. |
-| `test_pipeline.py` | 589 | 955 | tests/pipeline.py, the suite's one driver for the compiler pipeline. |
+| `test_pipe_desugar.py` | 734 | 1,504 | A pipe is the call it stands for. |
+| `test_pipeline.py` | 595 | 973 | tests/pipeline.py, the suite's one driver for the compiler pipeline. |
+| `test_pragma_placement_matrix.py` | 2,474 | 433 | The class instrument of `scripts/check_pragma_placement.py` (#1838): a generated matrix whose every source the gate accepts is judged by mutmut's own `PragmaVisitor`. |
 | `test_prelude.py` | 22 | 472 | Tests for vera.prelude — standard prelude injection. |
 | `test_prelude_adt_namespace_1277.py` | 4 | 244 | #1277: a module's data type named like a prelude type, after #1469. |
 | `test_prelude_decl_stamp_1287.py` | 4 | 224 | #1287: the prelude's declaration block is a fact about the prelude. |
 | `test_prelude_diagnostics.py` | 8 | 274 | Tests for #851 — prelude combinator skip-warnings (E602/E600). |
 | `test_prelude_named_imports_1559.py` | 66 | 327 | #1559 — an imported data type named like a prelude type, now reserved. |
-| `test_program_generator.py` | 120 | 3,135 | The program generator's four differentials: what checks compiles and loads with every public function exported; every obligation record has its guard and every guard its record; a Tier 1 proof meets no runtime violation on generated inputs; a warm verification session agrees with a fresh one edit by edit. |
+| `test_program_generator.py` | 120 | 3,117 | The program generator's four differentials: what checks compiles and loads with every public function exported; every obligation record has its guard and every guard its record; a Tier 1 proof meets no runtime violation on generated inputs; a warm verification session agrees with a fresh one edit by edit. |
+| `test_range_premise_sites_1928.py` | 35 | 895 | The queries that ask under a call's range premise (#1928), one cell a site. |
+| `test_reader_fact_1897.py` | 9,110 | 3,286 | A narrowing is never proved from the fact its own reader reads (#1897). |
 | `test_readme.py` | 2 | 79 | Tests for README.md code samples — the parse stage of every Vera block. |
-| `test_reconciliation.py` | 394 | 1,480 | The verifier's runtime-guard claims reconciled with the checks code generation emits (the audit's T2a): :mod:`vera.reconcile`, ``vera verify``, which runs the join unless ``--no-reconcile``, and the corpus gate ``scripts/check_reconciliation.py``. |
+| `test_reconciliation.py` | 399 | 1,479 | The verifier's runtime-guard claims reconciled with the checks code generation emits (the audit's T2a): :mod:`vera.reconcile`, ``vera verify``, which runs the join unless ``--no-reconcile``, and the corpus gate ``scripts/check_reconciliation.py``. |
 | `test_refinement_binder_convergence_1208.py` | 16 | 444 | Codegen's refinement guard and :mod:`vera.naming` share ONE derivation. |
 | `test_refinement_chain_convergence.py` | 63 | 385 | The two refinement-chain oracles answer the same question. |
 | `test_release.py` | 86 | 1,230 | Release-policy tests for ``scripts/release.py`` (#481). |
-| `test_render_lists.py` | 69 | 888 | scripts/render_lists.py, which writes the lists that have one source. |
+| `test_render_lists.py` | 69 | 890 | scripts/render_lists.py, which writes the lists that have one source. |
 | `test_render_status.py` | 50 | 824 | scripts/render_status.py, which writes TESTING.md's generated status. |
+| `test_replaced_diagnostics_whole_1636.py` | 101 | 4,721 | Every diagnostic whose placement #1636 rebuilt, pinned whole. |
 | `test_reserved_container_names_1547.py` | 61 | 217 | #1547 — the built-in container names are reserved (E158). |
-| `test_resolver.py` | 20 | 602 | Tests for vera.resolver — module resolution. |
+| `test_resolver.py` | 22 | 647 | Tests for vera.resolver — module resolution. |
 | `test_resolver_1694.py` | 131 | 1,453 | One resolver: every name resolved once (#1694, #1469; ROADMAP Stage 25). |
-| `test_result_reference_type_1517.py` | 224 | 885 | A result reference names the function's return type (#1517). |
+| `test_result_reference_type_1517.py` | 224 | 886 | A result reference names the function's return type (#1517). |
+| `test_rows_without_checks_1861.py` | 836 | 1,496 | A row the obligation table holds guardable for which the compiled module holds no check (#1861): `vera verify` refuses a correct program with E541. |
 | `test_runtime_traps.py` | 99 | 3,259 | Runtime trap categorisation + stdout-on-trap preservation. |
 | `test_safe_divide_example.py` | 3 | 77 | `safe_divide`, the flagship example, proves its division whole. |
 | `test_scorecard.py` | 63 | 960 | scripts/scorecard.py, the scorecard rows of TESTING.md's generated status. |
+| `test_secret_redaction_1854.py` | 3,282 | 1,227 | No part of a secret the host holds reaches a message (#1854). |
 | `test_self_qualified_calls_1558.py` | 259 | 1,656 | #1558 — a module's qualified call to its own function. |
 | `test_serve.py` | 8 | 189 | End-to-end tests for the #305 ``vera serve`` driver. |
-| `test_shard.py` | 35 | 312 | Sharding (tests/shard.py): `--shard=K/N` runs the K-th of N parts of the collection. |
-| `test_short_circuit_1501.py` | 132 | 835 | `&&`, `\|\|` and `==>` short-circuit, in compiled code and in the verifier (#1501). |
+| `test_shard.py` | 36 | 313 | Sharding (tests/shard.py): `--shard=K/N` runs the K-th of N parts of the collection. |
+| `test_short_circuit_1501.py` | 132 | 839 | `&&`, `\|\|` and `==>` short-circuit, in compiled code and in the verifier (#1501). |
+| `test_sibling_provenance_1866.py` | 406 | 1,429 | A sibling's type is no expected type: a branch is judged as the same value outside one (#1866). |
 | `test_single_source_type_names.py` | 51 | 1,128 | #1327 / #1357 / #1365 / #1366: one source for an expression's type. |
 | `test_slot_naming.py` | 56 | 812 | Rule table for :mod:`vera.naming` — the ONE slot/family naming renderer. |
 | `test_slot_naming_blast_radius.py` | 15 | 316 | The measured blast radius of the #1208 slot-naming core flip. |
 | `test_slot_naming_differential.py` | 6 | 979 | Differential gate: the CHECKER must render what :mod:`vera.naming` renders. |
+| `test_solver_history_1785.py` | 204 | 574 | #1785: what a user is shown is a function of the query, not of the process. |
 | `test_soundness_392.py` | 36 | 576 | Regression tests for the #392 smt.py / verifier soundness audit. |
-| `test_source_boundary_chars_1790.py` | 156 | 545 | A byte-order mark at the start of a source, and characters nobody can see in one (#1790). |
-| `test_source_encoding_1728_1666.py` | 178 | 881 | A source that is not UTF-8, and a string escape that names a surrogate (#1666, #1728). |
+| `test_source_boundary_chars_1790.py` | 156 | 546 | A byte-order mark at the start of a source, and characters nobody can see in one (#1790). |
+| `test_source_encoding_1728_1666.py` | 178 | 883 | A source that is not UTF-8, and a string escape that names a surrogate (#1666, #1728). |
 | `test_sql_provenance_309.py` | 79 | 781 | Tests for the SQL literal-provenance checker (#309) — SQL injection as a compile-time error. |
 | `test_state_clause_semantics.py` | 27 | 693 | #976 option C: ``handle[State<T>]`` clause bodies EXECUTE with intrinsic-hybrid semantics. |
 | `test_state_exn_registration.py` | 30 | 1,331 | #1210: State/Exn host-import registration must cover the whole handler. |
@@ -395,17 +423,20 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_termination_rule.py` | 788 | 1,866 | Every recursive function proves it terminates or says it may not (#1492). |
 | `test_tester.py` | 17 | 442 | Tests for vera.tester — contract-driven test engine. |
 | `test_tester_artifacts.py` | 1 | 93 | `vera test` must thread the #747/#820 checker artifacts into BOTH the verifier and codegen (FIX 2, PR #986 review). |
-| `test_tester_coverage.py` | 49 | 1,414 | Tests for vera.tester — Coverage gap tests. |
-| `test_tester_distrust.py` | 205 | 3,126 | `vera test --distrust`: execute the functions the verifier proved. |
-| `test_trial_argument_labels_1757.py` | 24 | 269 | A trial's arguments are labelled as the source names them (#1757). |
-| `test_type_renderer_1505.py` | 461 | 627 | One type renderer: a type argument has no `@` (#1505; ROADMAP Stage 26). |
+| `test_tester_coverage.py` | 47 | 1,373 | Tests for vera.tester — Coverage gap tests. |
+| `test_tester_distrust.py` | 205 | 3,129 | `vera test --distrust`: execute the functions the verifier proved. |
+| `test_trial_argument_labels_1757.py` | 24 | 267 | A trial's arguments are labelled as the source names them (#1757). |
+| `test_type_invariant_1814.py` | 962 | 3,497 | What a type states of a value, at every position the solver reads (#1814). |
+| `test_type_renderer_1505.py` | 466 | 627 | One type renderer: a type argument has no `@` (#1505; ROADMAP Stage 26). |
 | `test_typed_program_1525.py` | 48 | 1,076 | One typed program: the type-level members of #1525 (ROADMAP Stage 26). |
-| `test_typed_program_1679.py` | 3,011 | 1,445 | One typed program: a judgment that depends on a generic's instantiation is made at check (#1679; ROADMAP Stage 26). |
+| `test_typed_program_1679.py` | 3,056 | 1,445 | One typed program: a judgment that depends on a generic's instantiation is made at check (#1679; ROADMAP Stage 26). |
 | `test_types.py` | 82 | 443 | Unit tests for vera.types — type operations. |
+| `test_undecided_rows_1542.py` | 346 | 454 | No obligation row of a settled function is left without a record (#1542's remaining lines, by mechanism). |
 | `test_unresolved_names_1489.py` | 57 | 605 | Every type and effect name resolves, or check refuses it (#1489, #1506). |
-| `test_untranslatable_rule_1696.py` | 187 | 1,481 | One rule for an expression the verifier cannot translate (#1696). |
+| `test_untranslatable_rule_1696.py` | 187 | 1,480 | One rule for an expression the verifier cannot translate (#1696). |
+| `test_value_text_1871_1768.py` | 303 | 1,397 | A value a diagnostic quotes is written as the program would write it (#1871, #1768). |
 | `test_value_type_dispatch_1534_1539.py` | 86 | 492 | Show and hash dispatch on the VALUE's type, not on the compiling namespace's reading of its name (#1534, #1539). |
-| `test_verifier_adt_decreases.py` | 22 | 975 | Tests for vera.verifier — adt_decreases (match/ADT verification, decreases measures, mutual recursion). |
+| `test_verifier_adt_decreases.py` | 22 | 987 | Tests for vera.verifier — adt_decreases (match/ADT verification, decreases measures, mutual recursion). |
 | `test_verifier_assert_subpattern_facts.py` | 52 | 2,648 | One derivation of what a `match` arm means, read by every walk (#1403). |
 | `test_verifier_budget.py` | 36 | 306 | The configurable Z3 budget (#1350). |
 | `test_verifier_call_arg_payload_1410.py` | 51 | 2,144 | Stream V3 — a call ARGUMENT establishes its parameter's nested refinements. |
@@ -414,20 +445,20 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_verifier_coverage.py` | 91 | 1,650 | Additional coverage tests for vera/smt.py and vera/verifier.py. |
 | `test_verifier_cross_module_disclosure.py` | 42 | 1,784 | Stream V — #1363's demotion has to cross a module boundary (#1399). |
 | `test_verifier_fresh_scope.py` | 45 | 1,145 | Tests for vera.verifier — fresh-scope obligation walking (#779, #985). |
-| `test_verifier_mutation_gates_smt.py` | 52 | 1,320 | Tests for vera.verifier — mutation_gates_smt (#387 mutation-hardening: verifier gates and SMT translation). |
+| `test_verifier_mutation_gates_smt.py` | 52 | 1,322 | Tests for vera.verifier — mutation_gates_smt (#387 mutation-hardening: verifier gates and SMT translation). |
 | `test_verifier_mutation_obligations.py` | 38 | 894 | Tests for vera.verifier — mutation_obligations (#387 mutation-hardening: obligation-record completeness and projection helpers). |
 | `test_verifier_nat_obligations.py` | 84 | 1,775 | Tests for vera.verifier — nat_obligations (@Nat subtraction-underflow (#520) and binding-site narrowing (#552) obligations). |
 | `test_verifier_nested_ctor_sort_918.py` | 14 | 417 | Regression: same-ADT self-nested constructor sort selection (#918). |
 | `test_verifier_nullary_ctor_sort_994.py` | 11 | 228 | Regression: bare nullary-constructor sort selection in ``==``/``!=`` (#994 F1). |
-| `test_verifier_premise_consistency_1451.py` | 203 | 3,501 | A function's premise set is checked for satisfiability before it is trusted (#1451). |
+| `test_verifier_premise_consistency_1451.py` | 211 | 3,723 | A function's premise set is checked for satisfiability before it is trusted (#1451). |
 | `test_verifier_primitive_ops.py` | 39 | 661 | Tests for vera.verifier — primitive_ops (division/modulo-by-zero (E526) and array index-bounds (E527) obligations (#680)). |
 | `test_verifier_reads_the_typed_program_1525.py` | 103 | 698 | The verifier reads every type from the typed program (#1525). |
 | `test_verifier_refined_sort_derivation.py` | 9 | 491 | One sort for a refined payload, wherever a term is rebuilt (#1421). |
 | `test_verifier_refinement_chain_1434.py` | 15 | 659 | A refinement over a refinement means the conjunction of its predicates (#1434). |
-| `test_verifier_refinements.py` | 92 | 2,504 | Tests for vera.verifier — refinements (refined param sorts, refinement-predicate translation and verification (#746)). |
+| `test_verifier_refinements.py` | 92 | 2,507 | Tests for vera.verifier — refinements (refined param sorts, refinement-predicate translation and verification (#746)). |
 | `test_verifier_shadow_audits.py` | 72 | 1,402 | Tests for vera.verifier — shadow_audits (per-monomorphization verification (#732) and the #680 shadow/projection audit battery). |
 | `test_verifier_sort_name_collision_884.py` | 5 | 203 | Regression: injective Z3 datatype sort names (#884). |
-| `test_verifier_truth_consult_status.py` | 31 | 1,172 | Stream B — the verifier consults the statuses it computes. |
+| `test_verifier_truth_consult_status.py` | 31 | 1,170 | Stream B — the verifier consults the statuses it computes. |
 | `test_verifier_where_helper_scope_991.py` | 5 | 228 | #991 (verifier facet): the verifier resolved a bare call to a ``where``-helper through the flat, last-wins ``env.functions`` lookup, so in a diamond shape — two sibling helpers each carrying a nested helper of the SAME name but a DIFFERENT postcondition — it assumed the WRONG helper's ``ensures`` at the call site and reported a false E500 against a correct program. |
 | `test_version.py` | 5 | 80 | `vera.__version__` is the version `pyproject.toml` states, read once. |
 | `test_warning_severity_1513.py` | 80 | 1,202 | #1513 — a check-stage warning is one whose program compiles and runs. |
@@ -441,6 +472,7 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_xmod_artifact_collection.py` | 5 | 204 | Opt-in collection of ``CheckArtifacts.module_artifacts`` (PR #997 review). |
 | `test_xmod_span_collision.py` | 3 | 147 | Cross-module span-collision false-guard (PROBE 5, PR #986 review). |
 | `test_xmod_where_helper_import_991.py` | 3 | 155 | #991 round 4 (PR #1013 review): a non-generic where-helper's name must no longer suppress a same-named IMPORT's bare emission. |
+| `test_zero_size_operands_1870.py` | 779 | 1,430 | An operand with no WebAssembly value, at every lowering (#1870). |
 <!-- render_status:end test-files -->
 
 ## Conformance Suite
@@ -481,7 +513,7 @@ Most programs are at the `run` level: they compile and execute, producing correc
 A conformance program skips every stage past its declared level: a `check`-level program skips `verify` and `run`, and a `verify`-level one skips `run`.  The table below is generated at release by calling each stage method of `tests/test_conformance.py` on each manifest entry, so it is the suite's own decision rather than a restatement of that rule, and the message is the one pytest reports.  The suite's other skips are platform- or tool-gated and documented beside the tests that declare them.
 
 <!-- render_status:begin skipped-tests -->
-The suite skips 172 conformance-stage tests:
+The suite skips 182 conformance-stage tests:
 
 | Test | Program | Declared level | Message | What the program is |
 |------|---------|----------------|---------|---------------------|
@@ -512,8 +544,14 @@ The suite skips 172 conformance-stage tests:
 | `test_verify[ch04_match_nested_missing]` | `ch04_match_nested_missing.vera` | `check` | check-only | A case missing inside a nested constructor pattern is a checker error (#1697); negative: `expected_error: E311` |
 | `test_run[ch04_match_nested_missing]` | `ch04_match_nested_missing.vera` | `check` | check-only | A case missing inside a nested constructor pattern is a checker error (#1697); negative: `expected_error: E311` |
 | `test_run[ch04_nested_option_ctor]` | `ch04_nested_option_ctor.vera` | `verify` | verify-only | Nested same-ADT constructor sort selection (#918) |
+| `test_verify[ch04_pattern_binder_narrower_row_rejected]` | `ch04_pattern_binder_narrower_row_rejected.vera` | `check` | check-only | A binding pattern at a function type with a narrower effect row than its value's is a checker error (#1896); negative: `expected_error: E314` |
+| `test_run[ch04_pattern_binder_narrower_row_rejected]` | `ch04_pattern_binder_narrower_row_rejected.vera` | `check` | check-only | A binding pattern at a function type with a narrower effect row than its value's is a checker error (#1896); negative: `expected_error: E314` |
+| `test_verify[ch04_pattern_binder_type_parameter_rejected]` | `ch04_pattern_binder_type_parameter_rejected.vera` | `check` | check-only | A binding pattern claiming a concrete type of a value typed by the function's own type parameter is a checker error (#1896); negative: `expected_error: E314` |
+| `test_run[ch04_pattern_binder_type_parameter_rejected]` | `ch04_pattern_binder_type_parameter_rejected.vera` | `check` | check-only | A binding pattern claiming a concrete type of a value typed by the function's own type parameter is a checker error (#1896); negative: `expected_error: E314` |
 | `test_verify[ch04_pattern_ctor_over_container_rejected]` | `ch04_pattern_ctor_over_container_rejected.vera` | `check` | check-only | A constructor pattern over a scrutinee whose type declares no such constructor is a checker error (#1315); negative: `expected_error: E314` |
 | `test_run[ch04_pattern_ctor_over_container_rejected]` | `ch04_pattern_ctor_over_container_rejected.vera` | `check` | check-only | A constructor pattern over a scrutinee whose type declares no such constructor is a checker error (#1315); negative: `expected_error: E314` |
+| `test_verify[ch04_pattern_head_over_type_parameter_rejected]` | `ch04_pattern_head_over_type_parameter_rejected.vera` | `check` | check-only | A constructor pattern over a value typed by the function's own type parameter is a checker error (#1896); negative: `expected_error: E314` |
+| `test_run[ch04_pattern_head_over_type_parameter_rejected]` | `ch04_pattern_head_over_type_parameter_rejected.vera` | `check` | check-only | A constructor pattern over a value typed by the function's own type parameter is a checker error (#1896); negative: `expected_error: E314` |
 | `test_verify[ch04_pattern_literal_type_rejected]` | `ch04_pattern_literal_type_rejected.vera` | `check` | check-only | A literal pattern whose type is not the scrutinee's is a checker error (#1320); negative: `expected_error: E314` |
 | `test_run[ch04_pattern_literal_type_rejected]` | `ch04_pattern_literal_type_rejected.vera` | `check` | check-only | A literal pattern whose type is not the scrutinee's is a checker error (#1320); negative: `expected_error: E314` |
 | `test_run[ch04_primitive_obligations]` | `ch04_primitive_obligations.vera` | `verify` | verify-only | Primitive operation safety obligations (#680) |
@@ -522,6 +560,8 @@ The suite skips 172 conformance-stage tests:
 | `test_run[ch05_apply_fn_typing]` | `ch05_apply_fn_typing.vera` | `verify` | verify-only | apply_fn typing as a checker special form (#854) |
 | `test_verify[ch05_decreases_float_rejected]` | `ch05_decreases_float_rejected.vera` | `check` | check-only | A Float64 decreases measure has no well-founded ordering and is a checker error (#1172); negative: `expected_error: E127` |
 | `test_run[ch05_decreases_float_rejected]` | `ch05_decreases_float_rejected.vera` | `check` | check-only | A Float64 decreases measure has no well-founded ordering and is a checker error (#1172); negative: `expected_error: E127` |
+| `test_verify[ch05_generic_argument_parameter_row_rejected]` | `ch05_generic_argument_parameter_row_rejected.vera` | `check` | check-only | A generic call's argument whose function type takes a narrower effect row in a parameter is a checker error (#1896); negative: `expected_error: E202` |
+| `test_run[ch05_generic_argument_parameter_row_rejected]` | `ch05_generic_argument_parameter_row_rejected.vera` | `check` | check-only | A generic call's argument whose function type takes a narrower effect row in a parameter is a checker error (#1896); negative: `expected_error: E202` |
 | `test_verify[ch05_reserved_contextual_keyword_fn_rejected]` | `ch05_reserved_contextual_keyword_fn_rejected.vera` | `check` | check-only | A function named after a contextual grammar keyword is a checker error (#1296); negative: `expected_error: E153` |
 | `test_run[ch05_reserved_contextual_keyword_fn_rejected]` | `ch05_reserved_contextual_keyword_fn_rejected.vera` | `check` | check-only | A function named after a contextual grammar keyword is a checker error (#1296); negative: `expected_error: E153` |
 | `test_verify[ch05_reserved_fn_name_rejected]` | `ch05_reserved_fn_name_rejected.vera` | `check` | check-only | A function named after a reserved contract state form is a checker error (#1181); negative: `expected_error: E153` |
@@ -543,6 +583,8 @@ The suite skips 172 conformance-stage tests:
 | `test_run[ch06_quantifier_predicate_signature]` | `ch06_quantifier_predicate_signature.vera` | `check` | check-only | A quantifier predicate whose parameter is a type parameter is a checker error (#1506); negative: `expected_error: E179` |
 | `test_verify[ch07_bare_effect_op_rejected]` | `ch07_bare_effect_op_rejected.vera` | `check` | check-only | Bare (unqualified) effect-op call the WASM backend cannot route is a checker error; negative: `expected_error: E217` |
 | `test_run[ch07_bare_effect_op_rejected]` | `ch07_bare_effect_op_rejected.vera` | `check` | check-only | Bare (unqualified) effect-op call the WASM backend cannot route is a checker error; negative: `expected_error: E217` |
+| `test_verify[ch07_clause_param_type_rejected]` | `ch07_clause_param_type_rejected.vera` | `check` | check-only | A handler clause's parameter at a type the operation's value does not fit is a checker error (#1896); negative: `expected_error: E342` |
+| `test_run[ch07_clause_param_type_rejected]` | `ch07_clause_param_type_rejected.vera` | `check` | check-only | A handler clause's parameter at a type the operation's value does not fit is a checker error (#1896); negative: `expected_error: E342` |
 | `test_run[ch07_cross_module_contracts]` | `ch07_cross_module_contracts.vera` | `verify` | verify-only | Cross-module contract verification |
 | `test_verify[ch07_cross_module_contracts_lib]` | `ch07_cross_module_contracts_lib.vera` | `check` | check-only | Cross-module contract library |
 | `test_run[ch07_cross_module_contracts_lib]` | `ch07_cross_module_contracts_lib.vera` | `check` | check-only | Cross-module contract library |
