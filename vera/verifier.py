@@ -4182,9 +4182,12 @@ class ContractVerifier:
                         (*shared.rows, *(row.id for row in site_rows))))
                     continue
             if not recs:
-                # A row no discharge reached has no record: the identity
-                # cells name it, and the join reports its check (W004).
-                continue
+                # A site no step of the verification decided (a binder in a
+                # measure, a clause binder whose payload mixes `@Nat` with a
+                # refined component, #1542): it is not proved, so its record
+                # is Tier 3, and the row's guard below keeps it where a check
+                # answers the row and discloses it where none does.
+                recs = [self._undecided_record(decl, site_rows[0])]
             met = self._meet_status([r.status for r in recs])
             if met == "tier3" and any(r.status == "timeout" for r in recs) and all(
                     r.status in ("timeout", "verified") for r in recs):
@@ -4246,6 +4249,31 @@ class ContractVerifier:
         self.obligations[start:] = [
             o for o in self.obligations[start:] if id(o) not in own_ids
         ] + kept + settled
+
+    def _undecided_record(
+        self, decl: ast.FnDecl, row: obligation_table.Row,
+    ) -> ProofObligation:
+        """The record of *row*'s site where no step of verifying *decl*
+        decided it: ``tier3``, located at the row, with no outcome a solver
+        gave.  :meth:`_settle_rows` names the site's rows on it and gives it
+        the status the row's guard allows (:meth:`_guarded_by_row`)."""
+        site = _site_span(row.node)
+        record = ProofObligation(
+            fn_name=decl.name,
+            kind=row.kind,
+            expr_text=row.content_key[2],
+            status="tier3",
+            line=site.line if site else 0,
+            column=site.column if site else 0,
+            file=self._current_file,
+            owner=self._scope_owner if self._scope_is_helper else "",
+            end_line=site.end_line if site else 0,
+            end_column=site.end_column if site else 0,
+            rows=(row.id,),
+        )
+        self._note_static_reason(
+            record, "no step of the verification decided it")
+        return record
 
     def _note_static_reason(self, rec: ProofObligation, reason: str) -> None:
         """Keep *reason*, why *rec* was not discharged statically, for the
