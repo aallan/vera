@@ -678,8 +678,11 @@ class TestIssueColumnScoping:
         # instantiation class #1679 on 2026-10-16.  #1426 left it when
         # #1602's row left the table (#1695's second half); #1695 joined it
         # when its own row left: three rows still cite it as the class
-        # their fix belongs to.
-        prose_only: set[int] = {1695}
+        # their fix belongs to.  #1695 left it with #1605's row, the last
+        # to cite it, and the file holds no prose-only citation: the set is
+        # empty until a row cites an issue that is not its own, and the last
+        # assertion below fails on the day one does.
+        prose_only: set[int] = set()
         narrow: set[int] = set()
         wide: set[int] = set()
         for header in ("## Limitations", "## Bugs"):

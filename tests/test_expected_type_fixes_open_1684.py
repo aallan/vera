@@ -2128,18 +2128,22 @@ def test_repro_a_module_qualified_open_call_takes_the_element_type() -> None:
         assert _instances(source, "none_ord") == {("Int",)}, body
 
 
-def test_repro_an_index_read_into_a_nat_meets_its_literals() -> None:
-    """`let @Nat = array_reverse([0 - 3, 5])[0]`: the index is checked
-    against `Array<Nat>`, so the `0 - 3` element is a narrowing into `Nat`,
-    refuted at `vera verify` (E503), as `let @Nat = id(0 - 3)` is (PR
-    #1583); `[3, 5]` in its place verifies."""
+def test_repro_an_index_read_into_a_nat_narrows_the_value_read() -> None:
+    """`let @Nat = array_reverse([0 - 3, 5])[0]`: the index is expected at
+    `Nat`, but the `0 - 3` element leaves `Int` alone (#1605), so the
+    `Nat` completes nothing and `array_reverse` is at `Int`; the narrowing
+    is the binding's, of the element read, which is 5: it verifies and
+    returns 5, as `let @Nat = id(0 - 3)` verifies and traps where it binds.
+    `[3, 5]` in its place is at `Nat`, and verifies and returns 5 too."""
     def program(literal: str) -> str:
-        return _fn("f", "@Unit", "Nat",
-                   f"let @Nat = array_reverse({literal})[0];\n@Nat.0")
-    refuted = pipeline.verify(program("[0 - 3, 5]"))
-    assert [e.error_code for e in refuted.errors] == ["E503"], [
-        e.format() for e in refuted.errors]
-    assert pipeline.verify(program("[3, 5]")).errors == ()
+        return _fn("main", "@Unit", "Nat",
+                   f"let @Nat = array_reverse({literal})[0];\n@Nat.0",
+                   visibility="public")
+    for literal in ("[0 - 3, 5]", "[3, 5]"):
+        source = program(literal)
+        verified = pipeline.verify(source)
+        assert verified.errors == (), [e.format() for e in verified.errors]
+        assert pipeline.run(source).value == 5, literal
 
 
 def test_repro_three_arguments_two_of_which_agree_still_join() -> None:

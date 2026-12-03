@@ -529,14 +529,21 @@ public fn f(@Int -> @Nat)
 """
 
 
-def test_rule_an_expected_nat_fixes_a_type_argument_whatever_the_signs() -> None:
-    """The rule #1605 meets: the type a call's result is expected at fixes
-    a type argument its literals leave open, whatever their signs (spec
-    §4.2 rule 2), so `let @Array<Nat> = array_slice([-3, 5], 1, 2)` makes
-    `[-3, 5]` an `Array<Nat>` and the -3 a refuted narrowing (E503), though
-    the slice holds no negative; with `[3, 5]` it verifies and runs."""
+def test_rule_an_expected_nat_completes_only_what_the_literals_leave_open(
+) -> None:
+    """#1605's rule: the type a call's result is expected at completes what
+    its arguments leave open and never overrides what they fix, and a
+    literal leaves open every integer type that holds its value (spec
+    §4.2).  The -3 leaves `Int` alone, so `let @Array<Nat> =
+    array_slice([-3, 5], 1, 2)` is `array_slice` at `Int`, and the
+    narrowing is the binding's, of the slice: Tier 3 through the call, and
+    checked where it binds, which the slice `[5]` passes, so it returns 5.
+    (From v0.2.3 until #1605 the context fixed the call at `Nat` and the -3
+    was refuted, E503.)  With `[3, 5]` it verifies and runs as well."""
     verified = pipeline.verify(_SLICE_IN_NAT_CONTEXT)
-    assert _codes(verified) == ["E503"]
+    assert _codes(verified) == []
+    assert ("nat_bind", "tier3") in _kinds(verified)
+    assert _value(_SLICE_IN_NAT_CONTEXT, "f", 0) == 5
     accepted = _SLICE_IN_NAT_CONTEXT.replace("[-3, 5]", "[3, 5]")
     assert pipeline.verify(accepted).ok
     assert _value(accepted, "f", 0) == 5
@@ -597,6 +604,13 @@ def test_repro_1628_a_nat_widened_into_a_builtin_needs_no_check() -> None:
 #    and its guard traps; a non-negative one records nothing.  In a refined
 #    context it is the refinement's narrowing (`refine_bind`, E505 refuted).
 #    Anywhere else it is the `Int` it is.
+# 4. A literal that reaches the `@Nat` only through a generic call's result
+#    is no narrowing of its own (#1605): a negative literal leaves `Int`
+#    alone, so the context completes nothing and the call is at `Int`; the
+#    narrowing is the call result's, where it binds, is returned or is
+#    passed: Tier 3 through the stand-in callee (`nat_bind` tier3, no E503),
+#    and its guard traps.  A literal whose position a `@Nat` sibling
+#    argument fixes is still the literal's own narrowing (rule 3).
 
 
 @dataclass(frozen=True)
@@ -637,9 +651,11 @@ _WRAP = ("private forall<T> fn wrap(@T -> @Array<T>)\n  requires(true)\n"
 _G_NAT = _fn("@Nat -> @Nat", "@Nat.0", name="g", vis="private") + "\n"
 _NB = "private data NB { NB(Nat) }\n\n"
 
-#: A generic call whose type argument the `@Nat` it is returned or bound
-#: into fixes, `ARG` its argument: each is a site the instantiated `@Nat`
-#: formal makes a narrowing.  `f(0)` returns the argument's value.
+#: A generic call whose result is returned or bound into a `@Nat`, `ARG`
+#: its argument.  `f(0)` returns the argument's value.  Where nothing but the
+#: `@Nat` the result reaches fixes the type argument, a negative literal
+#: argument leaves the call at `Int` (#1605); a `@Nat` sibling argument fixes
+#: it at `Nat` whatever the literal (`_SIBLING_FIXED_SITES`).
 _GENERIC_AT_NAT: dict[str, str] = {
     "a @Nat return": _PICK + _fn("@Int -> @Nat", "pick(ARG, 5)"),
     "an if arm at a @Nat return": _PICK + _fn(
@@ -655,6 +671,9 @@ _GENERIC_AT_NAT: dict[str, str] = {
         "let @Int = pick(ARG, string_length(\"ab\"));\n  @Int.0"),
 }
 
+#: The sites whose type argument a `@Nat` sibling argument fixes.
+_SIBLING_FIXED_SITES = frozenset({"a generic beside a @Nat argument"})
+
 
 @dataclass(frozen=True)
 class _Context:
@@ -667,6 +686,9 @@ class _Context:
     target: str
     #: How many times the literal is written.
     occurrences: int = 1
+    #: Whether the literal reaches the `@Nat` only through a generic call's
+    #: result, nothing else fixing the call's type argument (rule 4).
+    through_call: bool = False
     #: What `f(0)` returns for the literal's value (a trap kind as `!kind`).
     run: Callable[[int], object] = lambda v: v
 
@@ -709,7 +731,7 @@ _CONTEXTS: dict[str, _Context] = {
     # formal and the result is one, so nothing is read back unchecked.
     "generic argument at an expected @Nat": _Context(
         _ID + _fn("@Int -> @Int", "let @Nat = id(LIT);\n  nat_to_int(@Nat.0)"),
-        "nat"),
+        "nat", through_call=True),
     "generic argument with no expected type": _Context(
         _ID + _fn("@Int -> @Int", "if id(LIT) == 0 then { 0 } else { 1 }"),
         "none", run=lambda v: int(v != 0)),
@@ -718,35 +740,37 @@ _CONTEXTS: dict[str, _Context] = {
     # refuted and guarded there, whether the result is returned, returned
     # through an arm or a closure, or bound.
     **{f"generic argument at {site}": _Context(
-        source.replace("ARG", "LIT"), "nat")
+        source.replace("ARG", "LIT"), "nat",
+        through_call=site not in _SIBLING_FIXED_SITES)
        for site, source in _GENERIC_AT_NAT.items()},
     "generic argument piped at a @Nat return": _Context(
-        _PICK + _fn("@Int -> @Nat", "LIT |> pick(5)"), "nat"),
+        _PICK + _fn("@Int -> @Nat", "LIT |> pick(5)"), "nat",
+        through_call=True),
     # The call's clone is at `Nat` (#1679), the type the result is bound or
     # stored at: nothing is read back unchecked.
     "generic call bound by a let @Nat": _Context(
         _PICK + _fn("@Int -> @Int",
                     "let @Nat = pick(LIT, 5);\n  nat_to_int(@Nat.0)"),
-        "nat"),
+        "nat", through_call=True),
     "generic call as a @Nat argument": _Context(
         _PICK + _G_NAT + _fn("@Int -> @Int", "nat_to_int(g(pick(LIT, 5)))"),
-        "nat"),
+        "nat", through_call=True),
     "generic call as a @Nat constructor field": _Context(
         _NB + _PICK + _fn(
             "@Int -> @Int",
             "match NB(pick(LIT, 5)) {\n    NB(@Nat) -> nat_to_int(@Nat.0)\n"
             "  }"),
-        "nat"),
+        "nat", through_call=True),
     "generic call as a @Nat array element": _Context(
         _PICK + _fn("@Int -> @Int",
                     "let @Array<Nat> = [pick(LIT, 5)];\n"
                     "  array_length(@Array<Nat>.0)"),
-        "nat", run=lambda v: 1),
+        "nat", run=lambda v: 1, through_call=True),
     "generic call as a @Nat tuple component": _Context(
         _PICK + _fn("@Int -> @Int",
                     "let Tuple<@Nat, @Bool> = Tuple(pick(LIT, 5), true);\n"
                     "  nat_to_int(@Nat.0)"),
-        "nat"),
+        "nat", through_call=True),
     "literal pattern over @Int": _Context(
         _fn("@Int -> @Int", "match @Int.0 {\n    LIT -> 1,\n    _ -> 0\n  }"),
         "pattern", run=lambda v: int(v == 0)),
@@ -816,6 +840,12 @@ def _literal_rule(context: _Context, v: int) -> _Verdict:
         return _Verdict(check=("E149",) * context.occurrences)
     run = context.run(v)
     if context.target == "nat":
+        if v < 0 and context.through_call:
+            # Rule 4 (#1605): the call is at `Int`, and the narrowing is its
+            # result's, Tier 3 through the stand-in callee, guarded.
+            return _Verdict(obligations=(("nat_bind", "tier3"),),
+                            checks=frozenset({"nat_guard"}),
+                            run="!nat_guard")
         if v < 0:
             return _Verdict(verify=("E503",),
                             obligations=(("nat_bind", "violated"),),
@@ -871,12 +901,19 @@ def test_a_literal_in_every_context(context: str, literal: str) -> None:
 # A generic call instantiated at `Nat`
 # =====================================================================
 #
-# A type argument that only literals would fix takes the type the call's
-# result is expected at (spec §4.2), so `pick(-3, 5)` returned into a `@Nat`
-# is `pick` at `Nat`, and its `-3` narrows into the instantiated `@Nat`
-# formal.  Every argument a generic call passes at a `Nat` formal is that
-# binding site, whatever the callee (a user generic, a prelude one, a
-# built-in) and wherever the call's result goes.  A generic body computes no
+# A type argument its arguments leave open takes the type the call's result
+# is expected at (spec §4.2), so `pick(3 - 1, 5)` returned into a `@Nat` is
+# `pick` at `Nat`, and its `3 - 1` narrows into the instantiated `@Nat`
+# formal.  A literal leaves open only the integer types that hold its value
+# (#1605): `pick(-3, 5)` returned into a `@Nat` is `pick` at `Int`, so no
+# formal is a `Nat`, and the narrowing is the call result's, where it is
+# returned or bound: Tier 3 through the stand-in callee, guarded, the run
+# trapping there.  A `@Nat` sibling argument (a closure's `@Nat`, the `Map`
+# or `Set` a key is looked up in) fixes the call at `Nat` whatever the
+# literal, and the literal is refuted at the formal.  Every argument a
+# generic call passes at a `Nat` formal is that binding site, whatever the
+# callee (a user generic, a prelude one, a built-in) and wherever the call's
+# result goes.  A generic body computes no
 # `T` of its own (no ability gives a type variable arithmetic), so what a
 # call at `Nat` returns came in through such an argument, and the argument is
 # where it is checked.  The rule, for an argument whose value at `f(0)` is v:
@@ -901,33 +938,40 @@ _REPRO_GENERIC_RETURN = _PICK + _fn("@Int -> @Nat", "pick(-3, 5)") + "\n" + _fn(
 def test_repro_a_negative_literal_through_a_generic_at_a_nat_return_traps(
 ) -> None:
     """`pick(-3, 5)` returned from a `@Nat` function, and from a closure's
-    `@Nat` return, is `pick` at `Nat`: the verifier refutes the `-3` at the
-    argument, and the run traps there, where it printed -3 (PR #1700
+    `@Nat` return, is `pick` at `Int` (the -3 leaves `Int` alone, #1605):
+    each return narrows the call's result, Tier 3 through the stand-in
+    `pick`, and the run traps there, where it printed -3 (PR #1700
     review)."""
     verified = pipeline.verify(_REPRO_GENERIC_RETURN)
-    assert [(d.error_code, d.location.line, d.location.column)
-            for d in verified.errors] == [("E503", 14, 8), ("E503", 22, 61)]
+    assert _codes(verified) == []
+    assert _kinds(verified) == [("nat_bind", "tier3")] * 2
     assert _trap_kind(_REPRO_GENERIC_RETURN, "f", 0) == "nat_guard"
     assert _trap_kind(_REPRO_GENERIC_RETURN, "g", 0) == "nat_guard"
 
 
 def test_repro_id_of_a_literal_subtraction_at_a_nat_return_traps() -> None:
     """`id(0 - 3)` returned from a `@Nat` function returned -3 on `main` too:
-    the argument narrows into `id`'s `@Nat` formal, and is guarded there."""
+    `id` is at `Int` (#1605), and the return narrows its result, Tier 3,
+    guarded there."""
     source = _ID + _fn("@Int -> @Nat", "id(0 - 3)")
-    assert _codes(pipeline.verify(source)) == ["E503"]
+    verified = pipeline.verify(source)
+    assert _codes(verified) == []
+    assert ("nat_bind", "tier3") in _kinds(verified)
     assert _trap_kind(source, "f", 0) == "nat_guard"
 
 
 def test_repro_a_generic_stores_no_negative_in_a_nat_collection() -> None:
-    """`wrap(-3)` bound at `@Array<Nat>` is `wrap` at `Nat`, which stores its
-    argument in the array: the argument is checked before it is stored, so
-    the element read back at `@Int` is never -3."""
+    """`wrap(-3)` bound at `@Array<Nat>` is `wrap` at `Int` (#1605), which
+    stores its argument in the array: the binding checks the `Array<Int>`
+    it returns, every element (a `Nat` below the head), so the element read
+    back at `@Int` is never -3."""
     source = _WRAP + _fn(
         "@Int -> @Int",
         "let @Array<Nat> = wrap(-3);\n  let @Int = @Array<Nat>.0[0];\n"
         "  @Int.0")
-    assert _codes(pipeline.verify(source)) == ["E503"]
+    verified = pipeline.verify(source)
+    assert _codes(verified) == []
+    assert ("nat_bind", "tier3") in _kinds(verified)
     assert _trap_kind(source, "f", 0) == "nat_guard"
 
 
@@ -944,12 +988,16 @@ class _Argument:
     decided: bool = True
     #: Whether binding it into a `@Nat` is a narrowing.
     narrows: bool = True
+    #: Whether it is a literal-only expression, typed by its value (#1605).
+    literal_only: bool = False
 
 
 _INSTANTIATED_ARGUMENTS: dict[str, _Argument] = {
-    "a negative literal": _Argument("-3", -3),
-    "a literal subtraction below zero": _Argument("0 - 3", -3),
-    "a literal subtraction above zero": _Argument("3 - 1", 2),
+    "a negative literal": _Argument("-3", -3, literal_only=True),
+    "a literal subtraction below zero": _Argument(
+        "0 - 3", -3, literal_only=True),
+    "a literal subtraction above zero": _Argument(
+        "3 - 1", 2, literal_only=True),
     "an undecided join with a negative arm": _Argument(
         f"if {_UNDECIDED} then {{ 1 }} else {{ 0 - 1 }}", -1, decided=False),
     # The condition is a stand-in, and the join of two non-negative arms is
@@ -967,6 +1015,16 @@ class _Instantiation:
     source: str
     #: What `f(0)` returns for an argument of value v >= 0.
     run: Callable[[int], object] = lambda v: v
+    #: Whether a sibling argument fixes the type variable at `Nat` (a
+    #: closure's `@Nat`, the `Map<Nat, _>` or `Set<Nat>` a key is looked up
+    #: in, a `@Nat` beside it), whatever the argument.
+    fixed_by_a_sibling: bool = False
+    #: Whether the argument is a value the verifier's construction descent
+    #: decides where it is stored (a `map_insert` value, as an array
+    #: literal's element is): it is held to the declared `Nat` whatever
+    #: instance the call is at, so a value the solver refutes is refused
+    #: there.  A map key and a set element are not visited (#1943).
+    decided_at_the_store: bool = False
 
 
 _MAP_NAT_KEY = 'let @Map<Nat, String> = map_insert(map_new(), 2, "v");\n  '
@@ -984,7 +1042,7 @@ _BUILTIN_AT_NAT: dict[tuple[str, int], _Instantiation] = {
     ("array_fold", 1): _Instantiation(_fn(
         "@Int -> @Nat",
         "array_fold([1, 2], ARG, fn(@Nat, @Int -> @Nat) effects(pure) "
-        "{ @Nat.0 })")),
+        "{ @Nat.0 })"), fixed_by_a_sibling=True),
     ("async", 0): _Instantiation(_fn(
         "@Int -> @Int",
         "let @Future<Nat> = async(ARG);\n"
@@ -1001,20 +1059,21 @@ _BUILTIN_AT_NAT: dict[tuple[str, int], _Instantiation] = {
         "@Int -> @Int",
         'let @Map<String, Nat> = map_insert(map_new(), "k", ARG);\n'
         '  match map_get(@Map<String, Nat>.0, "k") {\n'
-        "    Some(@Int) -> @Int.0,\n    None -> 7\n  }")),
+        "    Some(@Int) -> @Int.0,\n    None -> 7\n  }"),
+        decided_at_the_store=True),
     ("map_get", 1): _Instantiation(_fn(
         "@Int -> @Int",
         _MAP_NAT_KEY + "match map_get(@Map<Nat, String>.0, ARG) {\n"
         "    Some(@String) -> 1,\n    None -> 0\n  }"),
-        run=lambda v: int(v == 2)),
+        run=lambda v: int(v == 2), fixed_by_a_sibling=True),
     ("map_contains", 1): _Instantiation(_fn(
         "@Int -> @Bool",
         _MAP_NAT_KEY + "map_contains(@Map<Nat, String>.0, ARG)"),
-        run=lambda v: int(v == 2)),
+        run=lambda v: int(v == 2), fixed_by_a_sibling=True),
     ("map_remove", 1): _Instantiation(_fn(
         "@Int -> @Int",
         _MAP_NAT_KEY + "map_size(map_remove(@Map<Nat, String>.0, ARG))"),
-        run=lambda v: int(v != 2)),
+        run=lambda v: int(v != 2), fixed_by_a_sibling=True),
     ("set_add", 1): _Instantiation(_fn(
         "@Int -> @Int",
         "let @Set<Nat> = set_add(set_new(), ARG);\n"
@@ -1022,10 +1081,10 @@ _BUILTIN_AT_NAT: dict[tuple[str, int], _Instantiation] = {
         "  let @Int = @Array<Nat>.0[0];\n  @Int.0")),
     ("set_contains", 1): _Instantiation(_fn(
         "@Int -> @Bool", _SET_NAT + "set_contains(@Set<Nat>.0, ARG)"),
-        run=lambda v: int(v == 2)),
+        run=lambda v: int(v == 2), fixed_by_a_sibling=True),
     ("set_remove", 1): _Instantiation(_fn(
         "@Int -> @Int", _SET_NAT + "set_size(set_remove(@Set<Nat>.0, ARG))"),
-        run=lambda v: int(v != 2)),
+        run=lambda v: int(v != 2), fixed_by_a_sibling=True),
     ("option_unwrap_or", 1): _Instantiation(_fn(
         "@Int -> @Nat", "option_unwrap_or(None, ARG)")),
     ("result_unwrap_or", 1): _Instantiation(_fn(
@@ -1033,7 +1092,8 @@ _BUILTIN_AT_NAT: dict[tuple[str, int], _Instantiation] = {
 }
 
 _INSTANTIATIONS: dict[str, _Instantiation] = {
-    **{f"a user generic at {site}": _Instantiation(source)
+    **{f"a user generic at {site}": _Instantiation(
+        source, fixed_by_a_sibling=site in _SIBLING_FIXED_SITES)
        for site, source in _GENERIC_AT_NAT.items()},
     "a user generic storing it in an Array<T>": _Instantiation(_WRAP + _fn(
         "@Int -> @Int",
@@ -1126,7 +1186,16 @@ def test_an_argument_at_a_nat_instantiation_is_a_narrowing(
     if not arg.narrows:
         assert (statuses, codes, guards) == ([], [], [])
     else:
-        status = ("tier3" if not arg.decided
+        # A negative literal leaves `Int` alone (#1605): where no sibling
+        # fixes the call at `Nat`, the call is at `Int`, and the narrowing
+        # is its result's, Tier 3 through the call, guarded.  A value the
+        # verifier decides where it is stored is held to the declared `Nat`
+        # whatever the call's instance, and refused where the solver refutes
+        # it (E503).
+        at_int = (arg.literal_only and arg.value < 0
+                  and not inst.fixed_by_a_sibling
+                  and not inst.decided_at_the_store)
+        status = ("tier3" if not arg.decided or at_int
                   else "violated" if arg.value < 0 else "verified")
         assert statuses == [status]
         assert codes == (["E503"] if status == "violated" else [])
@@ -1198,27 +1267,25 @@ _REFINED_AT_NAT = ("type PosNat = { @Nat | @Nat.0 > 0 };\n\n" + _PICK
 
 def test_a_negative_argument_at_a_refined_instantiation_over_nat_traps(
         tmp_path: Path) -> None:
-    """`pick(-3, 5)` at `@PosNat`: the argument narrows into the
-    refinement's `Nat` base, so the verifier refutes it there (`nat_bind`,
-    E503) and the module checks its sign where the call passes it
-    (`nat_guard`), while the refined binding of the result keeps its own
-    record and predicate check (`refine_bind`, `contract_violation`).  The
-    join pairs each record with its check, and the run traps at the
-    argument (PR #1700 review)."""
+    """`pick(-3, 5)` at `@PosNat`: the -3 leaves `Int` alone, so `pick` is at
+    `Int` (#1605) and no argument narrows; the narrowing is the return's, of
+    the call's result, into the refinement: its record (`refine_bind`, Tier
+    3, disclosed E506 as at `pick(7, 5)`) and its predicate check
+    (`contract_violation`), which -3 fails.  The join pairs the record with
+    its check, and the run traps at the return (PR #1700 review)."""
     path = tmp_path / "refined.vera"
     path.write_text(_REFINED_AT_NAT, encoding="utf-8")
     run = reconcile_file(path)
     assert run.verify_result is not None and run.compile_result is not None
     assert [(d.error_code, d.location.line, d.location.column)
-            for d in run.verify_result.diagnostics] == [
-        ("E503", 16, 8), ("E506", 16, 3)]
+            for d in run.verify_result.diagnostics] == [("E506", 16, 3)]
     assert [(o.kind, o.status) for o in run.verify_result.obligations
             if o.kind not in ("requires", "ensures")] == [
-        ("nat_bind", "violated"), ("refine_bind", "tier3")]
+        ("refine_bind", "tier3")]
     assert sorted(c.kind for c in run.compile_result.emitted_checks) == [
-        "contract_violation", "nat_guard"]
+        "contract_violation"]
     assert run.mismatches == []
-    assert _trap_kind(_REFINED_AT_NAT, "f", 0) == "nat_guard"
+    assert _trap_kind(_REFINED_AT_NAT, "f", 0) == "contract_violation"
 
 
 # =====================================================================
@@ -1410,9 +1477,17 @@ def test_a_byte_pattern_at_255_is_accepted_beside_256() -> None:
     "generic argument at an expected @Nat",
 ])
 def test_zero_into_a_nat_is_accepted_beside_minus_one(context: str) -> None:
-    """A negative literal narrowed into `@Nat` is refuted (E503); zero, the
-    nearest value the narrowing holds, verifies with nothing refuted."""
-    assert _codes(pipeline.verify(_neighbour(context, "-1"))) == ["E503"]
+    """A negative literal narrowed into `@Nat` is refuted (E503); one that
+    reaches it only through a generic call is the call result's narrowing
+    (#1605), Tier 3 and guarded.  Zero, the nearest value the narrowing
+    holds, verifies with nothing refuted."""
+    minus_one = pipeline.verify(_neighbour(context, "-1"))
+    if _CONTEXTS[context].through_call:
+        assert _codes(minus_one) == []
+        assert _kinds(minus_one) == [("nat_bind", "tier3")]
+        assert _trap_kind(_neighbour(context, "-1"), "f", 0) == "nat_guard"
+    else:
+        assert _codes(minus_one) == ["E503"]
     accepted = _neighbour(context, "0")
     verified = pipeline.verify(accepted)
     assert verified.ok and _kinds(verified) == []

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeGuard
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
@@ -1387,24 +1387,72 @@ def contains_unknown(ty: Type) -> bool:
 
 
 #: The hole a LITERAL leaves in an argument's type while a call's type
-#: arguments are inferred (#1541, #1565).
+#: arguments are inferred (#1541, #1565), one for each set of integer types
+#: the literals' values are in (#1605).
 #:
 #: An integer literal is an `Int` that takes its type from its context (spec
 #: §4.2), so the `Int` the checker synthesizes for `0`, or for `0 - 3`, is
 #: the literal's type only when nothing else fixes the position.  During
-#: inference each such position is this placeholder instead: a fresh var
-#: (`$` in the name), so any sibling binding a declared type supplies fills
-#: it by the same #293 precedence a nullary constructor's hole already has.
-#: A position nothing else filled is then given the type the call's result
-#: is expected at, and failing that `Int`, the literals' own type — see
-#: `ResolutionMixin._infer_type_args_in_context`.  The sign of a literal
-#: decides none of it.  Never leaves inference.
+#: inference each such position is one of these placeholders instead: a
+#: fresh var (`$` in the name), so any sibling binding a declared type
+#: supplies fills it by the same #293 precedence a nullary constructor's
+#: hole already has.  A position nothing else filled is then given the type
+#: the call's result is expected at where that type holds the value of every
+#: literal there, and failing that `Int`, the literals' own type — see
+#: `ResolutionMixin._infer_type_args_in_context`.  Never leaves inference.
+#:
+#: `LITERAL_HOLE` is a literal written alone whose value is in `0 .. 255`,
+#: which `Byte`, `Nat` and `Int` hold (a `Byte` context types a literal, not
+#: arithmetic over literals, spec §4.2); `LITERAL_HOLE_NAT` any other
+#: non-negative value, which `Nat` and `Int` hold; `LITERAL_HOLE_INT` a
+#: negative value, or one the run time does not compute
+#: (:func:`literal_hole`), which `Int` alone holds.
 LITERAL_HOLE = TypeVar("$lit")
+LITERAL_HOLE_NAT = TypeVar("$lit_nat")
+LITERAL_HOLE_INT = TypeVar("$lit_int")
+
+#: The integer types each hole's values are in, by the hole's name.
+_LITERAL_HOLE_TYPES: dict[str, frozenset[str]] = {
+    LITERAL_HOLE.name: frozenset({"Byte", "Nat", "Int"}),
+    LITERAL_HOLE_NAT.name: frozenset({"Nat", "Int"}),
+    LITERAL_HOLE_INT.name: frozenset({"Int"}),
+}
+
+#: The largest value `Int` and `Nat` hold, and the smallest `Int` does.
+INT_MAX = 2 ** 63 - 1
+INT_MIN = -(2 ** 63)
 
 
-def is_literal_hole(ty: Type) -> bool:
-    """True iff *ty* is the literal hole."""
-    return isinstance(ty, TypeVar) and ty.name == LITERAL_HOLE.name
+def literal_hole(value: int | None, *, alone: bool) -> TypeVar:
+    """The hole of a literal position whose value is *value*, `None` where
+    the run time computes no value for it (a division by zero, or a value
+    outside `Int`'s range, which traps); *alone* where the position is a
+    literal written alone, not arithmetic over literals."""
+    if value is None or value < 0:
+        return LITERAL_HOLE_INT
+    if alone and value <= 255:
+        return LITERAL_HOLE
+    return LITERAL_HOLE_NAT
+
+
+def is_literal_hole(ty: Type | None) -> TypeGuard[TypeVar]:
+    """True iff *ty* is a literal hole, of any value."""
+    return isinstance(ty, TypeVar) and ty.name in _LITERAL_HOLE_TYPES
+
+
+def literal_hole_holds(hole: TypeVar, ty: Type) -> bool:
+    """Whether the literal hole *hole*'s values are all values of *ty*, an
+    integer type (a refinement's caller passes its base: the predicate is
+    the narrowing the literal then meets where it is bound)."""
+    return (isinstance(ty, PrimitiveType)
+            and ty.name in _LITERAL_HOLE_TYPES[hole.name])
+
+
+def meet_literal_holes(a: TypeVar, b: TypeVar) -> TypeVar:
+    """The hole of a position two literal holes share: the one whose types
+    hold the values of both (each hole's set holds the next's)."""
+    return (a if _LITERAL_HOLE_TYPES[a.name] <= _LITERAL_HOLE_TYPES[b.name]
+            else b)
 
 
 def default_literal_holes(ty: Type) -> Type:
@@ -1438,56 +1486,103 @@ def contains_literal_hole(ty: Type) -> bool:
     return False
 
 
-def literal_meets_nat(soft: Type, context: Type) -> bool:
-    """True iff *context* holds a `Nat`, or a refinement of one, at a
-    position where *soft* holds a literal hole, at any depth of a composite
-    (#1541, PR #1583 review).
+def literal_takes_context(soft: Type, context: Type) -> bool:
+    """True iff *context* holds a `Nat` or a `Byte`, or a refinement of
+    one, at a position where *soft* holds a literal hole whose values it
+    holds, at any depth of a composite (#1541, PR #1583 review, #1605).
 
     *soft* is a generic call's result with each position its literals
     decided a hole (``ResolutionMixin._literal_soft_type``).  Inferred
     without *context*, such a position is the literals' own `Int`; checked
-    against *context* it is a `Nat`, and each literal there meets it as the
-    narrowing it is — refuted where the literal is negative, which only
-    checking the call against *context* puts on the record.  The checker
-    admits `Int` where `Nat` is expected and leaves the non-negativity to
-    the verifier, so this is the question :func:`is_subtype` does not
-    answer."""
+    against *context* it is the `Nat` or `Byte` there, which the verifier
+    then proves of each literal where it is passed.  A position whose
+    literals' values the type does not hold (a negative one at a `Nat`)
+    keeps its `Int`, and the narrowing is the binding's, of the call's
+    result."""
     while isinstance(context, RefinedType):
         context = context.base
     if is_literal_hole(soft):
-        return isinstance(context, PrimitiveType) and context.name == "Nat"
+        return literal_hole_holds(soft, context) and context != INT
     if (isinstance(soft, AdtType) and isinstance(context, AdtType)
             and soft.name == context.name
             and len(soft.type_args) == len(context.type_args)):
-        return any(literal_meets_nat(h, c)
+        return any(literal_takes_context(h, c)
                    for h, c in zip(soft.type_args, context.type_args))
     return False
 
 
+def literal_context(soft: Type | None, ty: Type, context: Type) -> Type:
+    """The part of *context* that a value of type *ty* takes from it
+    without being narrowed (W203, #1605): *context*'s type where *soft*
+    (*ty* with each position its literals decided a hole,
+    ``ResolutionMixin._literal_soft_type``) holds a hole whose values that
+    type holds (:func:`literal_takes_context`), and where *ty* left the
+    position open; *ty*'s own type at every other position.
+
+    An index read's expected type is the element's: the array it reads is
+    held to nothing, the narrowing being the binding's, of the element
+    read.  Checked against this, the array's literals still take the
+    element's type where it holds their values, and no element is held to
+    a type it does not have."""
+    if is_literal_hole(soft):
+        if not literal_takes_context(soft, context):
+            return ty
+        # A refinement gives its base, as `fill_literal_holes` does: the
+        # literal takes the type that holds its value, and the array an
+        # index reads is held to nothing, so it carries no narrowing.
+        while isinstance(context, RefinedType):
+            context = context.base
+        return context
+    if is_unknown_like(ty) or _is_fresh_typevar(ty):
+        return context
+    base = context
+    while isinstance(base, RefinedType):
+        base = base.base
+    if (isinstance(ty, AdtType) and isinstance(base, AdtType)
+            and ty.name == base.name
+            and len(ty.type_args) == len(base.type_args)):
+        softs: tuple[Type | None, ...] = (
+            soft.type_args
+            if (isinstance(soft, AdtType) and soft.name == ty.name
+                and len(soft.type_args) == len(ty.type_args))
+            else (None,) * len(ty.type_args))
+        return ty.with_args(tuple(
+            literal_context(s, t, c)
+            for s, t, c in zip(softs, ty.type_args, base.type_args)))
+    return ty
+
+
 def fill_literal_holes(ty: Type, source: Type | None) -> Type:
-    """*ty* with each literal hole replaced by the `Int` or `Nat` at the
-    same position of *source*.
+    """*ty* with each literal hole replaced by the integer type at the same
+    position of *source*, where that type holds the value of every literal
+    at the hole (:func:`literal_hole_holds`; #1605).
 
     A hole aligned with a refinement takes the refinement's integer base.
     A hole whose aligned position in *source* is anything else — missing,
-    another type — stays a hole, so a later source (or the final default)
-    decides it: a literal is never given a type it cannot have.  A
-    refinement is not adopted into the instantiation: the literal still
-    meets it as the target of the argument it sits in, and adopting it
-    would give the whole construction the refined type, which a join with
-    a sibling of the base type then reads as its own.
+    another type, an integer type that does not hold the literals' values —
+    stays a hole, so a later source (or the final default) decides it: a
+    literal is never given a type it cannot have, and the expected type
+    never overrides what the literals' values fix.  A refinement is not
+    adopted into the instantiation: the literal still meets it as the
+    target of the argument it sits in, and adopting it would give the whole
+    construction the refined type, which a join with a sibling of the base
+    type then reads as its own.
     """
     if is_literal_hole(ty):
         # A refinement's integer base is the literal's type there (PR #1583
-        # review): `let @Small = id(0 - 3)` over a refinement of `Nat` is
-        # `id` at `Nat`, where the -3 is refused as `let @Nat = id(0 - 3)`
-        # is.  The refinement itself is not adopted (above).
+        # review): `let @Small = id(5)` over a refinement of `Nat` is `id`
+        # at `Nat`, where the 5 meets the predicate as `let @Small = 5`
+        # does.  The refinement itself is not adopted (above).
         while isinstance(source, RefinedType):
             source = source.base
-        if (isinstance(source, PrimitiveType)
-                and source.name in ("Int", "Nat")):
+        if source is not None and literal_hole_holds(ty, source):
             return source
         return ty
+    # A refinement of a composite gives its base too: the holes below take
+    # the types at their positions in it, and the refinement is met where
+    # the value binds, as it is for a value of the base type.
+    while isinstance(source, RefinedType):
+        source = source.base
     if (isinstance(ty, AdtType) and isinstance(source, AdtType)
             and ty.name == source.name
             and len(ty.type_args) == len(source.type_args)):
@@ -1550,9 +1645,11 @@ def merge_inferred_types(
     # Between two holes, a literal's (#1541) outranks a nullary
     # constructor's: the literal still has a type to fall back on, and the
     # other hole has none, so keeping it would leave the variable unresolved.
+    # Two literals' holes meet at the one whose types hold both values
+    # (#1605: `second(-3, 5)` leaves `Int` alone open).
     if _is_fresh_typevar(a):
         if is_literal_hole(a) and is_literal_hole(b):
-            return (a, False)
+            return (meet_literal_holes(a, b), False)
         if is_literal_hole(a) and _is_fresh_typevar(b):
             return (a, False)
         if is_literal_hole(a):

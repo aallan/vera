@@ -625,6 +625,25 @@ class _Builder:
     def narrows_nat(self, e: ast.Expr) -> bool:
         return narrowing.nat_narrowing(e, self.is_nat_expr)
 
+    def narrows_component(self, e: ast.Expr) -> bool:
+        """Whether a constructor's argument *e*, the source of a component
+        a binder takes apart, narrows into a `@Nat` binder: as
+        :meth:`narrows_nat`, bar an argument the construction narrows into
+        a `Nat` field under a check of its own (a type parameter's field
+        that a sibling argument fixed at `Nat`, #1605).  That field holds a
+        `Nat`, checked where it is built, so the binder reads a `Nat` and
+        no second check stands at it that no obligation accounts for
+        (W004; W203 find 2)."""
+        if not self.narrows_nat(e):
+            return False
+        if not _is_nat(self.target(e)):
+            return True
+        evaluation = self._evaluation[-1]
+        return not any(
+            row.node is e and row.kind == "nat_bind" and not row.path
+            and row.guard.check and row.evaluation == evaluation
+            for row in self.rows)
+
     def narrows_nat_join(self, e: ast.Expr) -> bool:
         """A join narrows where any value leaf does: the checker types the
         join at the expected type and masks a narrowing arm.  A leaf the
@@ -1835,7 +1854,7 @@ class _Builder:
                                 _c: str = ctor_name) -> bool | None:
                     return narrowing.declared_component_is_nat(
                         leaf, idx, _c, self.sem, self.ftypes, _is_nat)
-                if narrowing.component_narrows(sources, i, self.narrows_nat, leaf_is_nat):
+                if narrowing.component_narrows(sources, i, self.narrows_component, leaf_is_nat):
                     self.add("nat_bind", sub, target=NAT, source=source)
             for tree in narrowing.component_coercion(
                     sources, i, ctor_name, declared, self.effective, self.sem,
@@ -1916,7 +1935,7 @@ class _Builder:
                                 _c: str = ctor_name) -> bool | None:
                     return narrowing.declared_component_is_nat(
                         leaf, idx, _c, self.sem, self.ftypes, _is_nat)
-                if narrowing.component_narrows(sources, i, self.narrows_nat, leaf_is_nat):
+                if narrowing.component_narrows(sources, i, self.narrows_component, leaf_is_nat):
                     self.add("nat_bind", te, target=NAT, source=source)
             if ctor_name is not None:
                 for tree in narrowing.component_coercion(

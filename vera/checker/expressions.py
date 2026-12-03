@@ -46,7 +46,8 @@ from vera.types import (
     is_effect_subtype,
     is_subtype,
     NAT,
-    literal_meets_nat,
+    literal_context,
+    literal_takes_context,
     numeric_join,
     NUMERIC_TYPES,
     ORDERABLE_TYPES,
@@ -1072,9 +1073,12 @@ class ExpressionsMixin:
         An element expected at a type is read from an array of that type:
         where the collection's literals decided an element that *expected*
         makes a `Nat`, the collection is checked against it
-        (:meth:`_check_in_literal_context`; PR #1583 review), so
-        `let @Nat = array_reverse([0 - 3, 5])[0]` is refused (E503) as
-        `let @Nat = id(0 - 3)` is."""
+        (:meth:`_check_in_literal_context`; PR #1583 review).  A literal
+        takes only a type that holds its value (#1605), so in
+        `let @Nat = array_reverse([0 - 3, 5])[0]` the negative element
+        keeps the array at `Array<Int>`, and the binding narrows the one
+        element it reads: the program verifies with a run-time check and
+        returns 5."""
         coll_ty = self._synth_expr(expr.collection)
         # An element expected at a type is read from an array of that
         # type: a collection whose element type nothing fixed (an empty
@@ -1090,9 +1094,15 @@ class ExpressionsMixin:
                 expr.collection, expected=AdtType("Array", (expected,)))
             if again is not None:
                 coll_ty = again
-        if expected is not None:
+        if expected is not None and coll_ty is not None:
+            # The array is held to nothing: the narrowing is the binding's,
+            # of the element read, so the context is the element's type only
+            # where the array's literals take it, never one an element it
+            # does not read would be checked against (W203, #1605).
             coll_ty = self._check_in_literal_context(
-                expr.collection, coll_ty, AdtType("Array", (expected,)))
+                expr.collection, coll_ty, literal_context(
+                    self._literal_soft_type(expr.collection, coll_ty),
+                    coll_ty, AdtType("Array", (expected,))))
         idx_ty = self._synth_expr(expr.index)
         if coll_ty is None or idx_ty is None:
             return None
@@ -1390,10 +1400,12 @@ class ExpressionsMixin:
         # #1541, PR #1583 review: a tuple destructure's bindings are the
         # type its source is expected at, as a `let`'s declared type is,
         # whatever the source's form: a generic call (a pipe is one), or one
-        # reached through `if`, `match` and block tails or an index.  So
-        # `let Tuple<@Nat, @Nat> = id(Tuple(1, 0 - 3))` is refused (E503)
-        # as `let @Nat = id(0 - 3)` is, and so is the same call in an `if`
-        # branch.
+        # reached through `if`, `match` and block tails or an index.  A
+        # literal takes only a type that holds its value (#1605), so in
+        # `let Tuple<@Nat, @Nat> = id(Tuple(1, 0 - 3))` the call is at
+        # `Tuple<Nat, Int>` and the second binding narrows: the program
+        # verifies with a run-time check, and the run stops where the
+        # negative value binds, as `let @Nat = id(0 - 3)` does.
         if tuple_shape:
             self._check_in_literal_context(
                 stmt.value, value_ty, AdtType("Tuple", tuple(resolved_types)))
@@ -1407,15 +1419,19 @@ class ExpressionsMixin:
                                   component: bool = False) -> Type | None:
         """*expr*, synthesized as *ty* without an expected type, checked
         again against *context* where a generic call it reaches let its
-        literals fix a position that *context* makes a `Nat`
-        (:meth:`_call_literal_meets_nat`; #1541, PR #1583 review).
+        literals fix a position that *context* makes a `Nat` or a `Byte`
+        holding their values (:meth:`_call_literal_takes_context`; #1541,
+        PR #1583 review, #1605).
 
         `if`, `match`, a block, a tuple, an array literal and an index each
         thread the expected type to the call, which then places each literal
-        at the type *context* gives it, where it is a narrowing the verifier
-        obligates — refuted where the literal is negative (E503).  A literal
-        the source builds directly is not re-checked: the destructure's or
-        the binding's own narrowing reads it where it is.
+        at the type *context* gives it, where the verifier proves it.  A
+        position whose literals' values *context*'s type does not hold (a
+        negative one at a `Nat`) keeps its `Int`, and the narrowing is the
+        binding's, of the value, in a generic function's body and outside
+        one alike.  A literal the source builds directly is not re-checked:
+        the destructure's or the binding's own narrowing reads it where it
+        is.
 
         So is a call whose type holds a variable it left open (`T$n`,
         `none_ord(())`'s `Option<T>`): *context* is the type it is expected
@@ -1445,47 +1461,45 @@ class ExpressionsMixin:
         left_open = (isinstance(expr, open_kinds)
                      and contains_fresh_typevar(ty)
                      and not contains_unknown(context))
-        if not left_open and (
-                not self._call_literal_meets_nat(expr, context)
-                or contains_typevar(context)  # pragma: no mutate — the mutant's verdict is the stronger one: without the test a negative literal reached through an open call inside a `forall` body's `Array<Tuple<T, Nat>>` is refuted at verify (E503), as the concrete form is; that is issue #1605's rule, and a cell now would pin the weaker verdict
-        ):
+        if not left_open and not self._call_literal_takes_context(
+                expr, context):
             return ty
         return self._synth_expr(expr, expected=context)
 
-    def _call_literal_meets_nat(self, expr: ast.Expr, context: Type) -> bool:
+    def _call_literal_takes_context(self, expr: ast.Expr, context: Type) -> bool:
         """Whether a generic call that *expr* evaluates to, or builds into
         the value, fixed a type argument from its literals where *context*
-        holds a `Nat`
-        (:func:`literal_meets_nat` over the recorded soft result).  Read
+        holds a `Nat` or a `Byte` that holds their values
+        (:func:`literal_takes_context` over the recorded soft result).  Read
         through a block's result, the branches of an `if` and the arms of a
         `match`, a tuple's fields, an array literal's elements, and the
         array an index reads."""
         while isinstance(context, RefinedType):
             context = context.base
         if isinstance(expr, ast.Block):
-            return self._call_literal_meets_nat(expr.expr, context)
+            return self._call_literal_takes_context(expr.expr, context)
         if isinstance(expr, ast.IfExpr):
             return any(
-                self._call_literal_meets_nat(branch, context)
+                self._call_literal_takes_context(branch, context)
                 for branch in (expr.then_branch, expr.else_branch))
         if isinstance(expr, ast.MatchExpr):
-            return any(self._call_literal_meets_nat(arm.body, context)
+            return any(self._call_literal_takes_context(arm.body, context)
                        for arm in expr.arms)
         if isinstance(expr, ast.IndexExpr):
-            return self._call_literal_meets_nat(
+            return self._call_literal_takes_context(
                 expr.collection, AdtType("Array", (context,)))
         if (isinstance(expr, ast.ConstructorCall) and expr.name == "Tuple"
                 and isinstance(context, AdtType) and context.name == "Tuple"
                 and len(context.type_args) == len(expr.args)):
-            return any(self._call_literal_meets_nat(a, c)
+            return any(self._call_literal_takes_context(a, c)
                        for a, c in zip(expr.args, context.type_args))
         if (isinstance(expr, ast.ArrayLit) and isinstance(context, AdtType)
                 and context.name == "Array" and len(context.type_args) == 1):
-            return any(self._call_literal_meets_nat(e, context.type_args[0])
+            return any(self._call_literal_takes_context(e, context.type_args[0])
                        for e in expr.elements)
         if isinstance(expr, (ast.FnCall, ast.ModuleCall)):
             soft = self._literal_soft_results.get(ast.span_key(expr))
-            return soft is not None and literal_meets_nat(soft, context)
+            return soft is not None and literal_takes_context(soft, context)
         return False
 
     # -----------------------------------------------------------------
