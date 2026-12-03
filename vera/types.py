@@ -1578,6 +1578,11 @@ def fill_literal_holes(ty: Type, source: Type | None) -> Type:
         if source is not None and literal_hole_holds(ty, source):
             return source
         return ty
+    # A refinement of a composite gives its base too: the holes below take
+    # the types at their positions in it, and the refinement is met where
+    # the value binds, as it is for a value of the base type.
+    while isinstance(source, RefinedType):
+        source = source.base
     if (isinstance(ty, AdtType) and isinstance(source, AdtType)
             and ty.name == source.name
             and len(ty.type_args) == len(source.type_args)):

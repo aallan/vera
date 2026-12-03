@@ -404,6 +404,26 @@ def test_repro_a_byte_holds_no_other_value() -> None:
         assert _outcome(_main(body)) == ("check", ["E170"]), body
 
 
+_REFINED_COMPOSITES = "type ByteOpt = { @Option<Byte> | true };\n\n"
+
+
+def test_repro_a_refined_composite_context_gives_its_base_to_a_literal() -> None:
+    """A context that is a refinement of a composite completes a literal
+    below it as the composite does: the hole takes the type at its position
+    in the refinement's base, and the refinement is met at the binding
+    (E170 before, beside `let @Option<Byte> = idg(Some(5))`, which checked;
+    CodeRabbit on PR #1956).  `Byte` is the context because no default
+    gives it: an instance at `Byte` is one the context filled."""
+    plain = _main("let @Option<Byte> = idg(Some(5));\n  7")
+    assert _instances(pipeline.check(plain)) == ["idg:Option<Byte>"]
+    option = _REFINED_COMPOSITES + _main("let @ByteOpt = idg(Some(5));\n  7")
+    assert _instances(pipeline.check(option)) == ["idg:Option<Byte>"]
+    assert _outcome(option) == ("run", 7)
+    # A value the base's position does not hold is still no `Byte`.
+    assert _outcome(_REFINED_COMPOSITES + _main(
+        "let @ByteOpt = idg(Some(256));\n  7")) == ("check", ["E170"])
+
+
 def test_repro_a_division_by_zero_leaves_int_alone() -> None:
     source = _main("let @Nat = idg(7 / 0);\n  7")
     assert _instances(pipeline.check(source)) == ["idg:Int"]

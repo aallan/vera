@@ -1073,9 +1073,12 @@ class ExpressionsMixin:
         An element expected at a type is read from an array of that type:
         where the collection's literals decided an element that *expected*
         makes a `Nat`, the collection is checked against it
-        (:meth:`_check_in_literal_context`; PR #1583 review), so
-        `let @Nat = array_reverse([0 - 3, 5])[0]` is refused (E503) as
-        `let @Nat = id(0 - 3)` is."""
+        (:meth:`_check_in_literal_context`; PR #1583 review).  A literal
+        takes only a type that holds its value (#1605), so in
+        `let @Nat = array_reverse([0 - 3, 5])[0]` the negative element
+        keeps the array at `Array<Int>`, and the binding narrows the one
+        element it reads: the program verifies with a run-time check and
+        returns 5."""
         coll_ty = self._synth_expr(expr.collection)
         # An element expected at a type is read from an array of that
         # type: a collection whose element type nothing fixed (an empty
@@ -1397,10 +1400,12 @@ class ExpressionsMixin:
         # #1541, PR #1583 review: a tuple destructure's bindings are the
         # type its source is expected at, as a `let`'s declared type is,
         # whatever the source's form: a generic call (a pipe is one), or one
-        # reached through `if`, `match` and block tails or an index.  So
-        # `let Tuple<@Nat, @Nat> = id(Tuple(1, 0 - 3))` is refused (E503)
-        # as `let @Nat = id(0 - 3)` is, and so is the same call in an `if`
-        # branch.
+        # reached through `if`, `match` and block tails or an index.  A
+        # literal takes only a type that holds its value (#1605), so in
+        # `let Tuple<@Nat, @Nat> = id(Tuple(1, 0 - 3))` the call is at
+        # `Tuple<Nat, Int>` and the second binding narrows: the program
+        # verifies with a run-time check, and the run stops where the
+        # negative value binds, as `let @Nat = id(0 - 3)` does.
         if tuple_shape:
             self._check_in_literal_context(
                 stmt.value, value_ty, AdtType("Tuple", tuple(resolved_types)))
