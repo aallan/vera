@@ -707,6 +707,14 @@ def test_an_arms_fact_proves_a_row_only_on_a_path_that_took_the_arm(
     if position != "same_path":
         assert status != "verified"
         return
+    # The positive control: on the arm's own path its fact proves the
+    # function's `ensures`, for a lone arm and for an arm ahead of a
+    # default alike, so withholding an arm's facts on every path fails
+    # here.  The operation rows are checked at run time on this path too.
+    if kind == "ensures":
+        assert status == "verified", status
     if status == "verified":
         ran = pipeline.run(program, "main_go", [-3], file=FILE)
+        assert ran.ok or ran.trap is not None, [
+            d.format() for d in ran._refusal()]
         assert ran.trap is None or trap not in str(ran.trap).lower()
