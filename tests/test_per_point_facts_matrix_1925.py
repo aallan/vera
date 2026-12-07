@@ -41,7 +41,10 @@ reason:
   an `if`, an earlier or a later arm, after the `if` or the `match`, a
   nested arm, a closure and a handler clause.  Against the verifier
   before the arm's facts were held under the path, 18 of its cells fail,
-  each the function's `ensures` proved by an arm on another path.
+  each the function's `ensures` proved by an arm on another path.  The
+  third matrix holds the other direction: after the `if` or the `match`, a
+  goal each path establishes by its own facts is proved, and on an arm's
+  own path its fact proves a row there.
 - `in_closure`, `in_handler`: a closure body and a handler clause run when
   applied or performed, so they have no point in the body's order; their
   facts are stamped where they are written.  The cells pin what the build
@@ -710,7 +713,10 @@ def test_an_arms_fact_proves_a_row_only_on_a_path_that_took_the_arm(
     # The positive control: on the arm's own path its fact proves the
     # function's `ensures`, for a lone arm and for an arm ahead of a
     # default alike, so withholding an arm's facts on every path fails
-    # here.  The operation rows are checked at run time on this path too.
+    # here.  Every source's fact rests on the `Nat` narrowing, a runtime
+    # check, so a walked operation row reading it is disclosed as checked
+    # at run time (E532 for the call); the third matrix's sources are
+    # established, and its rows are required `verified`.
     if kind == "ensures":
         assert status == "verified", status
     if status == "verified":
@@ -718,3 +724,103 @@ def test_an_arms_fact_proves_a_row_only_on_a_path_that_took_the_arm(
         assert ran.ok or ran.trap is not None, [
             d.format() for d in ran._refusal()]
         assert ran.trap is None or trap not in str(ran.trap).lower()
+
+
+# --- The other direction: a goal every path establishes is proved ------
+#
+# Spec §6.4.3: an obligation after an `if` or a `match` is discharged when
+# its goal holds on every path that reaches it, each path resting on its
+# own facts.  `g`'s `ensures` is the fact on one path; the other path
+# yields `{alt}`.  With `alt` 1 every path establishes the goal and the
+# row must be `verified`; with 0 the path that skips `g` breaks it, the
+# row must not be, and the run down that path stops at the row.  In
+# `in_arm` the row is inside the arm that called `g`, so the arm's own
+# fact proves it whatever the other arm yields (its `ensures` row is the
+# join's).
+
+_JOIN_PRELUDE = """\
+private fn g(@Unit -> @Int)
+  requires(true)
+  ensures(@Int.result > 0)
+  effects(pure)
+{
+  7
+}
+
+private fn need_pos(@Int -> @Int)
+  requires(@Int.0 > 0)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0
+}
+
+"""
+
+#: (the row on a value `{v}`, the text the row is recorded at, the
+#: `ensures` clause, what the run's trap says when the row stops it)
+JOIN_ROWS = {
+    "ensures": ("{v}", None, "@Int.result > 0", "postcondition"),
+    "div_zero": ("100 / {v}", "100 / ", "true", "division by zero"),
+    "call_pre": ("need_pos({v})", "need_pos(@Int.", "true", "precondition"),
+}
+
+#: (body over the row `{row}` and the other path's value `{alt}`, the
+#: call of `go` that takes `g`'s path, the call that takes the other)
+JOIN_POSITIONS = {
+    "join_if": ("let @Int = if @Bool.0 then {{ g(()) }} else {{ {alt} }};\n"
+                "  {row}", "go(true, None)", "go(false, None)"),
+    "join_match": ("let @Int = match @Option<Bool>.0 {{\n"
+                   "    Some(@Bool) -> g(()),\n    _ -> {alt}\n  }};\n  {row}",
+                   "go(false, Some(true))", "go(false, None)"),
+    "in_arm": ("match @Option<Bool>.0 {{\n    Some(@Bool) -> {{\n"
+               "      let @Int = g(());\n      {row}\n    }},\n"
+               "    _ -> {alt}\n  }}", "go(false, Some(true))",
+               "go(false, None)"),
+}
+
+
+def _join_program(kind: str, position: str, alt: int) -> str:
+    row, _text, ensures, _trap = JOIN_ROWS[kind]
+    body, taken, other = JOIN_POSITIONS[position]
+    return (_JOIN_PRELUDE
+            + "public fn go(@Bool, @Option<Bool> -> @Int)\n"
+            f"  requires(true)\n  ensures({ensures})\n  effects(pure)\n{{\n  "
+            + body.format(row=row.format(v="@Int.0"), alt=alt)
+            + "\n}\n\npublic fn main_taken(@Int -> @Int)\n  requires(true)\n"
+            f"  ensures(true)\n  effects(pure)\n{{\n  {taken}\n}}\n\n"
+            "public fn main_other(@Int -> @Int)\n  requires(true)\n"
+            f"  ensures(true)\n  effects(pure)\n{{\n  {other}\n}}\n")
+
+
+JOIN_CELLS = [(k, p, a) for k in JOIN_ROWS for p in JOIN_POSITIONS
+              for a in (1, 0)]
+
+
+@pytest.mark.parametrize("kind,position,alt", [
+    pytest.param(*cell, id=f"{cell[0]}-{cell[1]}-alt{cell[2]}")
+    for cell in JOIN_CELLS])
+def test_a_goal_every_path_establishes_is_proved_after_the_join(
+        kind: str, position: str, alt: int) -> None:
+    program = _join_program(kind, position, alt)
+    verified = pipeline.verify(program, file=FILE)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    _row, text, _ensures, trap = JOIN_ROWS[kind]
+    rows = [o for o in verified.obligations
+            if o.fn_name == "go" and o.kind == kind]
+    if text is not None:
+        at = _line_col(program, program.index(text))
+        rows = [o for o in rows if (o.line, o.column) == at]
+    assert len(rows) <= 1, [(o.line, o.column, o.status) for o in rows]
+    # A user callee's precondition discharged at its call leaves no record.
+    assert rows or kind == "call_pre"
+    status = rows[0].status if rows else "verified"
+    proved = alt == 1 or (position == "in_arm" and kind != "ensures")
+    for main in ("main_taken", "main_other"):
+        ran = pipeline.run(program, main, [0], file=FILE)
+        assert ran.ok or ran.trap is not None, [
+            d.format() for d in ran._refusal()]
+        stopped = ran.trap is not None and trap in str(ran.trap).lower()
+        assert stopped == (not proved and main == "main_other"), (
+            main, ran.trap)
+    assert (status == "verified") == proved, status
