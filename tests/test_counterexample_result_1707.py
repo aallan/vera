@@ -108,11 +108,45 @@ def _literal(value: str) -> str:
         value)
 
 
-def _run(source: str) -> str:
-    """What `vera run --fn probe` prints for *source*'s `probe`."""
-    ran = pipeline.run(source, "probe", [], file="twin.vera")
-    assert ran.ok, ran.trap
-    return str(ran.execution.value)
+def _run_twin(shape: str, args: str) -> pipeline.Ran:
+    """*shape*'s function with its `ensures` made `true`, called at *args*
+    by a `probe` of no arguments, as `vera run --fn probe` runs it."""
+    decls, name, sig, _, body, _ = _SHAPES[shape]
+    ret = sig.rsplit("-> @", 1)[1]
+    twin = (decls + _fn(name, sig, "true", body)
+            + f"\npublic fn probe(@Unit -> @{ret})\n  requires(true)\n"
+              f"  ensures(true)\n  effects(pure)\n{{\n  {name}({args})\n}}\n")
+    return pipeline.run(twin, "probe", [], file="twin.vera")
+
+
+_INT_MIN = -(2 ** 63)
+_INT_MAX = 2 ** 63 - 1
+
+
+def _assert_printed_result_is_the_run(
+        printed: str, ret: str, ran: pipeline.Ran) -> None:
+    """The printed `@T.result` is what the body gives at the printed input.
+
+    The verifier's `Int` is unbounded, so a refuted `ensures` can be
+    printed at an input where the body's value lies outside `Int`'s range;
+    the body then has no value there, and the run must trap with an integer
+    overflow.  The rule lives here and not in one shape because the solver
+    picks the input: `no_match` met it under z3-solver 5.4.2.0, and
+    `wildcard_arm`, `nested_if` and `three_arms` can land on an overflowing
+    input the same way under a later solver.
+    """
+    printed = {"False": "false", "True": "true"}.get(printed, printed)
+    if ret == "Int" and not _INT_MIN <= int(printed) <= _INT_MAX:
+        assert not ran.ok, (printed, ran.execution.value)
+        assert ran.trap is not None and ran.trap.kind == "overflow", (
+            printed, ran.trap)
+        return
+    assert ran.ok, (printed, ran.trap)
+    value = str(ran.execution.value)
+    if ret == "Bool":
+        # A returned `Bool` is its WASM `i32`.
+        value = {"1": "true", "0": "false"}.get(value, value)
+    assert printed == value, (printed, value)
 
 
 @pytest.mark.parametrize("shape", sorted(_SHAPES))
@@ -124,16 +158,37 @@ def test_the_printed_result_is_the_bodys_value_at_the_printed_input(
     result_key = f"@{ret}.result"
     assert result_key in ce, ce
     args = ", ".join(_literal(ce[slot]) for slot in inputs)
-    twin = (decls + _fn(name, sig, "true", body)
-            + f"\npublic fn probe(@Unit -> @{ret})\n  requires(true)\n"
-              f"  ensures(true)\n  effects(pure)\n{{\n  {name}({args})\n}}\n")
-    ran = _run(twin)
-    if ret == "Bool":
-        # A returned `Bool` is its WASM `i32`.
-        ran = {"1": "true", "0": "false"}.get(ran, ran)
-    printed = {"False": "false", "True": "true"}.get(
-        ce[result_key], ce[result_key])
-    assert printed == ran, (ce, ran)
+    _assert_printed_result_is_the_run(
+        ce[result_key], ret, _run_twin(shape, args))
+
+
+def test_repro_a_printed_result_above_int_is_an_overflowing_run() -> None:
+    """The nightly's counterexample for `bar` under z3-solver 5.4.2.0, with
+    no solver involved: `@Int.0 = 9223372036854775806` beside
+    `@Int.result = 9223372036854775816`, above the greatest `Int`, so the
+    body has no value there and the run traps with an integer overflow."""
+    ran = _run_twin("no_match", "9223372036854775806")
+    _assert_printed_result_is_the_run("9223372036854775816", "Int", ran)
+
+
+def test_an_in_range_printed_result_beside_a_trapped_run_fails() -> None:
+    """Inside `Int`'s range the run must return the printed value: a trap
+    there is a failure, not the overflow the rule above accepts."""
+    ran = _run_twin("no_match", "9223372036854775806")
+    assert not ran.ok
+    with pytest.raises(AssertionError):
+        _assert_printed_result_is_the_run("5", "Int", ran)
+
+
+def test_an_out_of_range_printed_result_beside_a_returned_value_fails() -> None:
+    """Outside `Int`'s range the run must trap: a run that returned a value
+    there is a failure, whatever the value."""
+    ran = _run_twin("no_match", "3")
+    assert ran.ok and str(ran.execution.value) == "13"
+    with pytest.raises(AssertionError):
+        _assert_printed_result_is_the_run("9223372036854775816", "Int", ran)
+    with pytest.raises(AssertionError):
+        _assert_printed_result_is_the_run("-9223372036854775809", "Int", ran)
 
 
 def test_repro_1707_a_match_prints_the_arm_it_took() -> None:

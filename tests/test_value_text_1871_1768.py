@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from pathlib import Path
 
 import pytest
@@ -1238,7 +1239,9 @@ public fn f(@Int -> @Int)
 
 def test_repro_a_call_in_a_predicate_names_the_type_not_a_function() -> None:
     """A call's precondition refuted in a refinement predicate is placed in
-    the type (`in 'Odd'`), not in a function of that name."""
+    the type (`in 'Odd'`), not in a function of that name.  The
+    counterexample's value is the solver's choice, so only its property (an
+    `Int` not above 0) is asserted."""
     verified = pipeline.verify(_PRELUDE + """
 type Odd = { @Int | need(@Int.0) > 0 };
 
@@ -1252,12 +1255,15 @@ public fn f(@Odd -> @Int)
 """)
     found = [d for d in verified.diagnostics if d.error_code == "E501"]
     assert len(found) == 1, verified.diagnostics
-    assert found[0].description.split("\n")[:5] == [
+    lines = found[0].description.split("\n")
+    assert lines[:4] == [
         "Call to 'need' in 'Odd' may violate the callee's precondition.",
         "  Precondition: requires(@Int.0 > 0)",
         "  At this call site: @Int.0 > 0",
-        "  Counterexample:",
-        "      @Int.0 = -6882980853002207233"], found[0].description
+        "  Counterexample:"], found[0].description
+    value = re.fullmatch(r"      @Int\.0 = (-?\d+)", lines[4])
+    assert value is not None, found[0].description
+    assert int(value.group(1)) <= 0, found[0].description
 
 
 _BOOL_NARROWS = _PRELUDE + """
