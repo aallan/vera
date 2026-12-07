@@ -7226,8 +7226,9 @@ class ContractVerifier:
             try:
                 with smt.call_outcomes_discarded():
                     callee_env = self._callee_env_at(decl, site, smt)
-                # #1925: the measure's rows are evaluated before the call.
-                with smt.at_row(site.node, inclusive=False):
+                # #1925: the measure is compared after the arguments,
+                # before the call's precondition check and the call.
+                with smt.at_measure(site.node):
                     self._walk_evaluated(
                         decl, list(contract.exprs), smt, callee_env,
                         assumptions,
@@ -9107,9 +9108,13 @@ class ContractVerifier:
                   else _project_components(val, tuple(
                       f"{c}.{i}" for c, i in row.source.steps)))
         own = val if binder is None else binder[0]
-        result = smt.check_valid(goal, facts, own=own)
-        if self._refuted_only_over_a_placeholder(
-                smt, val, z3.Not(goal), result, facts):
+        # #1925: a binding's row, at the value it binds (an arm binder's
+        # at the scrutinee), with the facts learned up to it.
+        with smt.at_row(node, inclusive=True):
+            result = smt.check_valid(goal, facts, own=own)
+            placeholder = self._refuted_only_over_a_placeholder(
+                smt, val, z3.Not(goal), result, facts)
+        if placeholder:
             return "tier3", None, _PLACEHOLDER_REFINEMENT_REASON
         if result.status in ("verified", "violated"):
             return result.status, result.counterexample, ""

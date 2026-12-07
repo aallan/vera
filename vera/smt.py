@@ -253,16 +253,18 @@ def evaluation_order(root: ast.Node) -> dict[int, tuple[int, int]]:
     after its body.  A fact learned at a node holds from its exit; a row
     at a node is asked before it (spec §6.4.3).
 
-    The counter steps by two, so every number is even and the odd number
-    below a node's exit is its run point: after its last child, before it
-    finishes (`at_run_point`), where a call's precondition is checked."""
+    The counter steps by three, so the two numbers below a node's exit
+    belong to no other node: two below is its measure point, where a
+    recursive call's measure is compared after its arguments
+    (`at_measure`), and one below its run point, where a call's
+    precondition is checked before the callee runs (`at_run_point`)."""
     order: dict[int, tuple[int, int]] = {}
     enters: dict[int, int] = {}
     counter = 0
     stack: list[tuple[ast.Node, bool]] = [(root, False)]
     while stack:
         node, done = stack.pop()
-        counter += 2
+        counter += 3
         if done:
             order[id(node)] = (enters[id(node)], counter)
             continue
@@ -1052,12 +1054,19 @@ class SmtContext:
         # `_row_limit` is the point a walked row's queries are made at
         # (`at_row`); `_stamp_override` is the stamp of a fact learned by
         # code that is not translating the node it holds from (`stamped_at`).
+        # `_expanding` counts the nodes outside the order under translation
+        # inside an ordered one (a callee's contract, expanded at its call),
+        # and `_at_run` is set while a call's precondition is checked at its
+        # run point (`at_run_point`): a query an expansion makes outside a
+        # precondition check is made after its call (`_query_limit`).
         self._point_order: dict[int, tuple[int, int]] | None = None
         self._node_stack: list[int] = []
         self._trackers: dict[int, z3.BoolRef] = {}
         self._fact_stamps: dict[int, tuple[z3.ExprRef, int | None]] = {}
         self._row_limit: tuple[int, bool] | None = None
         self._stamp_override: int | None = None
+        self._expanding = 0
+        self._at_run = False
         # #1814: what a type states of a value at every position the head
         # and nested-refinement facts do not reach (an `Int`'s range, a
         # `Nat` component, an `Array` element, a recursive position), as
@@ -2118,8 +2127,11 @@ class SmtContext:
         """
         ordered = (self._point_order is not None
                    and id(expr) in self._point_order)
+        expanding = not ordered and bool(self._node_stack)
         if ordered:
             self._node_stack.append(id(expr))
+        elif expanding:
+            self._expanding += 1
         try:
             arm = _SMT_ARMS.get(type(expr))
             term = None if arm is None else arm(self, expr, env)
@@ -2132,6 +2144,8 @@ class SmtContext:
         finally:
             if ordered:
                 self._node_stack.pop()
+            elif expanding:
+                self._expanding -= 1
 
     # -----------------------------------------------------------------
     # Per-point facts (#1925)
@@ -2188,19 +2202,40 @@ class SmtContext:
     @contextlib.contextmanager
     def at_run_point(self, node: object) -> Iterator[None]:
         """Stamp the facts learned in the block at *node*'s run point, the
-        odd number below its exit (`evaluation_order`): after its last
-        child, before it finishes.  A call's precondition is checked there,
-        so a fact the check's own translation learns (a call written inside
-        the precondition, its `ensures`) is read by the call's own row,
-        which is asked before the exit, and by no row of an argument."""
-        saved = self._stamp_override
+        number below its exit (`evaluation_order`): after its last child
+        and its measure, before it finishes.  A call's precondition is
+        checked there, so a fact the check's own translation learns (a call
+        written inside the precondition, its `ensures`) is read by the
+        call's own row, which is asked before the exit, and by no row of an
+        argument or of the call's measure.  A call outside the order (one
+        written in a contract) leaves the point the block is already at."""
+        saved = self._stamp_override, self._at_run
         found = self._point_of(node)
         if found is not None:
             self._stamp_override = found[1] - 1
+            self._at_run = True
         try:
             yield
         finally:
-            self._stamp_override = saved
+            self._stamp_override, self._at_run = saved
+
+    @contextlib.contextmanager
+    def at_measure(self, node: object) -> Iterator[None]:
+        """Make the block the walk of a recursive call *node*'s measure:
+        its facts are stamped at the call's measure point, two below its
+        exit (`evaluation_order`), after the arguments the measure reads,
+        and its queries read the facts up to that point, so a later operand
+        of the measure reads an earlier one's facts and no query reads the
+        facts of the call's precondition check, made after the measure."""
+        saved = self._stamp_override, self._row_limit
+        found = self._point_of(node)
+        if found is not None:
+            self._stamp_override = found[1] - 2
+            self._row_limit = (found[1] - 2, True)
+        try:
+            yield
+        finally:
+            self._stamp_override, self._row_limit = saved
 
     def _current_stamp(self) -> int | None:
         """The stamp of a fact learned now: the one `stamped_at` gives,
@@ -2219,10 +2254,14 @@ class SmtContext:
     def _query_limit(self) -> tuple[int, bool] | None:
         """The point a query is made at: inside the translation of an
         ordered node (a call's precondition, checked as its call is
-        translated), before that node's own facts; else the walked row's
+        translated), before that node's own facts; inside a callee's
+        contract expanded there outside a precondition check (its `ensures`
+        assumed after the call, a call written in it checked), after the
+        call, with the facts its exit holds; else the walked row's
         (`at_row`); else None, every fact."""
         if self._node_stack and self._point_order is not None:
-            return (self._point_order[self._node_stack[-1]][1], False)
+            exit_point = self._point_order[self._node_stack[-1]][1]
+            return (exit_point, bool(self._expanding) and not self._at_run)
         return self._row_limit
 
     @staticmethod
@@ -6029,6 +6068,8 @@ class SmtContext:
         self._fact_stamps.clear()
         self._row_limit = None
         self._stamp_override = None
+        self._expanding = 0
+        self._at_run = False
         self._guarded_values.clear()  # and the guarded binders' projections
         self._reach_extras.clear()
         self._disclosed_terms.clear()  # #1406: ditto — see the docstring

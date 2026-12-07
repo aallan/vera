@@ -426,6 +426,44 @@ def test_a_fact_held_at_two_points_keeps_the_later_stamp() -> None:
     assert smt._stamp_of_held(fact) == 4
 
 
+def test_a_fact_held_at_an_earlier_point_then_a_later_keeps_the_later() -> None:
+    smt = _stamped_context()
+    smt._node_stack[-1] = list(smt._point_order or {})[0]
+    fact = z3.Int("y2") > 0
+    smt.stamp_held(fact)
+    assert smt._stamp_of_held(fact) == 2
+    smt._node_stack[-1] = list(smt._point_order or {})[1]
+    smt.stamp_held(fact)
+    assert smt._stamp_of_held(fact) == 4
+
+
+def test_a_fact_held_at_a_point_and_then_at_none_keeps_its_point() -> None:
+    """A fact held at a point and again outside any point is not read as
+    holding everywhere: the record keeps the point it is known from."""
+    smt = _stamped_context()
+    fact = z3.Int("y3") > 0
+    smt.stamp_held(fact)
+    smt._node_stack.clear()
+    smt.stamp_held(fact)
+    assert smt._stamp_of_held(fact) == 4
+
+
+def test_a_narrowed_fact_is_held_at_its_point_and_keeps_it_when_scoped(
+) -> None:
+    """`assume_narrowed` stamps what it holds, and `_hold_published`'s
+    scoped rewrite of it carries the stamp: an unstamped rewrite would be
+    read by every query, the rows before the narrowing among them."""
+    smt = _stamped_context()
+    fact = z3.Int("n") >= 0
+    smt.assume_narrowed([fact], {1})
+    assert smt._stamp_of_held(fact) == 4
+    smt._hold_published(0, len(smt._tainted_facts),
+                        lambda f: z3.Implies(z3.Bool("arm"), f))
+    scoped = smt._narrowed_facts[0][0]
+    assert not scoped.eq(fact)
+    assert smt._stamp_of_held(scoped) == 4
+
+
 def test_reset_clears_every_piece_of_per_point_state() -> None:
     smt = _stamped_context()
     smt.assume(z3.Int("z") > 0)
@@ -553,3 +591,129 @@ def test_the_parts_of_an_expression_run_in_written_order(
     ran = pipeline.run(source, "main", [], file=FILE)
     assert ran.trap is None, ran.trap
     assert ran.stdout == "123\n"
+
+
+# =====================================================================
+# A row below a binder's head is a binding's row: it reads the facts up
+# to the value it binds, not a call the arm makes after it.
+# =====================================================================
+
+_LT10 = """\
+private fn lt10(@Int -> @Nat)
+  requires(true)
+  ensures(nat_to_int(@Nat.result) == 9 - @Int.0)
+  effects(pure)
+{
+  let @Nat = 9 - @Int.0;
+  @Nat.0
+}
+
+type Small = { @Int | @Int.0 < 10 };
+
+public fn go(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Tuple<Int, Int> = Tuple(@Int.0, 0);
+  match @Tuple<Int, Int>.0 {
+    @Tuple<Small, Int> -> nat_to_int(lt10(@Int.0))
+  }
+}
+"""
+
+
+def test_repro_a_binder_below_its_head_is_not_proved_by_a_later_call(
+) -> None:
+    """The arm binds `@Tuple<Small, Int>` off a `Tuple<Int, Int>`, so its
+    first component must be below 10; `lt10`'s `Nat` result says so of
+    `@Int.0`, but `lt10` runs after the binder.  At 50 no check reads the
+    component, the binder holds `Tuple(50, 0)` as a `Tuple<Small, Int>`,
+    and the run stops in `lt10`, after it."""
+    verified = _verify(_LT10)
+    status, code = _row(verified, "go", "refine_bind", 19, 5)
+    assert status != "verified"
+    assert code == "E505"
+    ran = pipeline.run(_LT10, "go", [50], file=FILE)
+    assert ran.trap is not None
+    assert ran.trap.frames[0].func == "lt10"
+
+
+# =====================================================================
+# Two queries made inside a contract read the facts its own expansion
+# learned: a call in a callee's postcondition, after the call, and a later
+# operand of a recursive call's measure.
+# =====================================================================
+
+_NESTED_ENSURES = """\
+private fn k(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == 1)
+  effects(pure)
+{
+  1
+}
+
+private fn h(@Int -> @Int)
+  requires(@Int.0 > 0)
+  ensures(@Int.result == @Int.0)
+  effects(pure)
+{
+  @Int.0
+}
+
+private fn f(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == h(k(@Int.0)))
+  effects(pure)
+{
+  h(k(@Int.0))
+}
+
+public fn caller(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == 1)
+  effects(pure)
+{
+  f(0)
+}
+"""
+
+
+def test_a_call_in_a_callees_ensures_reads_what_its_argument_learned(
+) -> None:
+    """At `f(0)`, `f`'s postcondition is assumed after the call, and
+    `h`'s precondition in it is checked over `k(0)`, whose `ensures` the
+    same expansion learned: `caller`'s postcondition is proved from it."""
+    verified = _verify(_NESTED_ENSURES)
+    assert _row(verified, "caller", "ensures", 27, 3)[0] == "verified"
+    assert verified.ok
+
+
+_MEASURE = """\
+private fn gp(@Int -> @Nat)
+  requires(true)
+  ensures(nat_to_int(@Nat.result) == @Int.0 - 1)
+  effects(pure)
+{
+  let @Nat = @Int.0 - 1;
+  @Nat.0
+}
+
+public fn tail2(@Nat -> @Int)
+  requires(true)
+  ensures(true)
+  decreases(@Nat.0 + 0 * nat_to_int(gp(@Nat.0)) + 0 * (100 / @Nat.0))
+  effects(pure)
+{
+  if @Nat.0 == 0 then { 0 } else { tail2(@Nat.0 - 1) }
+}
+"""
+
+
+def test_a_measure_operand_reads_what_an_earlier_operand_learned() -> None:
+    """At the tail call the measure's `gp(@Nat.0)` runs before its
+    division, and `gp`'s `Nat` result says its argument is at least 1, so
+    the divisor is not zero where the division runs."""
+    verified = _verify(_MEASURE)
+    assert _row(verified, "tail2", "div_zero", 13, 56)[0] == "verified"

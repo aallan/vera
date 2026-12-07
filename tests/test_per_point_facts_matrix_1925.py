@@ -54,7 +54,7 @@ row feeds, and after an `if` or a `match`.
 from __future__ import annotations
 
 import functools
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pytest
 
@@ -343,36 +343,35 @@ def _program(row: Row, source: Source, body: str) -> str:
             f"  t({S}, None)\n}}\n")
 
 
+def _unique(body: str, text: str) -> int:
+    """Where *text* starts in *body*, which holds it once."""
+    assert body.count(text) == 1, (text, body)
+    return body.index(text)
+
+
 def _anchor(row: Row, body: str) -> tuple[str, int, int]:
     """The text the row's obligation is recorded at, and where it starts
-    in *body*: (text, offset into body, length)."""
+    in *body*, the cell's body with its fact masked (`_masked`), so a fact
+    that holds the row's own text (the `assert` source beside an `assert`
+    row) is not read as the row: (text, offset into body, length)."""
     if row.kind == "ensures":
         return ("", -1, 0)
     if row.kind == "assert":
         text = f"assert({S} <= 7)"
-        return (text, body.index(text), len(text))
-    if row.kind == "refine_bind":
-        for lead in ("let @Small = ", "take_small("):
-            at = body.find(lead)
-            if at >= 0:
-                start = at + len(lead)
-                end = body.index(";" if lead.startswith("let") else ",",
-                                 start)
-                return (body[start:end], start, end - start)
-        raise AssertionError(body)
-    if row.kind == "nat_bind":
-        for lead in ("let @Nat = ", "take_nat("):
-            at = body.find(lead)
-            if at >= 0:
-                start = at + len(lead)
-                end = body.index(";" if lead.startswith("let") else ",",
-                                 start)
-                return (body[start:end], start, end - start)
+        return (text, _unique(body, text), len(text))
+    leads = {"refine_bind": ("let @Small = ", "take_small("),
+             "nat_bind": ("let @Nat = ", "take_nat(")}.get(row.kind)
+    if leads is not None:
+        for lead in leads:
+            if lead not in body:
+                continue
+            start = _unique(body, lead) + len(lead)
+            end = body.index(";" if lead.startswith("let") else ",", start)
+            return (body[start:end], start, end - start)
         raise AssertionError(body)
     found = "abs(7) - abs(@Subj.0)" if row.kind == "nat_sub" else row.expr
     assert found is not None
-    text = found
-    return (text, body.index(text), len(text))
+    return (found, _unique(body, found), len(found))
 
 
 def _line_col(program: str, offset: int) -> tuple[int, int]:
@@ -402,8 +401,17 @@ def _cells() -> list[tuple[str, str, str]]:
 
 CELLS = _cells()
 
+def _masked(row: Row, source: Source, position: str) -> str:
+    """The cell's body with its fact replaced by as many `#`: the same
+    offsets, and no copy of the row's text inside the fact."""
+    body = _body(row, replace(source, fact="#" * len(source.fact)),
+                 position)
+    assert body is not None
+    return body
+
+
 def _row_status(verified: pipeline.Verified, row: Row, program: str,
-                body: str) -> str:
+                masked: str, body: str) -> str:
     """The status of the cell's own row: the obligation of *row*'s kind in
     `t` recorded at the row's text (the innermost, where an enclosing node
     of the same kind starts at the same place)."""
@@ -412,7 +420,7 @@ def _row_status(verified: pipeline.Verified, row: Row, program: str,
     if row.kind == "ensures":
         assert len(rows) == 1, rows
         return str(rows[0].status)
-    _text, offset, _length = _anchor(row, body)
+    _text, offset, _length = _anchor(row, masked)
     at = _line_col(program, program.index(body) + offset)
     found = [o for o in rows if (o.line, o.column) == at]
     assert found, (at, [(o.line, o.column, o.status) for o in rows])
@@ -432,7 +440,12 @@ def _signature(ran: pipeline.Ran) -> tuple[str, str, str] | None:
 
 
 def _run_at_eight(program: str) -> pipeline.Ran:
-    return pipeline.run(program, "main_t", [8], file=FILE)
+    """`main_t(8)`, which compiled and either returned or trapped: a
+    program code generation refuses has no signature to compare."""
+    ran = pipeline.run(program, "main_t", [8], file=FILE)
+    assert ran.ok or ran.trap is not None, [
+        d.format() for d in ran._refusal()]
+    return ran
 
 
 @functools.cache
@@ -456,7 +469,8 @@ def test_a_row_is_proved_only_by_facts_before_it(
     program = _program(row, src, body)
     verified = pipeline.verify(program, file=FILE)
     assert verified.ran, [d.format() for d in verified.checked.errors]
-    status = _row_status(verified, row, program, body)
+    status = _row_status(verified, row, program,
+                         _masked(row, src, position), body)
     if not _precedes(row, position):
         assert status != "verified"
         return
