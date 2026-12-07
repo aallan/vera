@@ -1229,6 +1229,7 @@ class ResolutionMixin:
         result_type: Type | None = None,
         expected: Type | None = None,
         conflicts: set[str] | None = None,
+        refused: frozenset[int] = frozenset(),
     ) -> tuple[dict[str, Type], dict[str, Type]]:
         """Infer a call's type arguments, a literal taking its type from
         its context (spec §4.2; #1541, #1565).
@@ -1258,6 +1259,14 @@ class ResolutionMixin:
         variable a nested call left unresolved reaches here as a hole
         already, made one where the nested call's type is formed
         (``_check_fn_call_with_info``; #1679, PR #1791 review).
+
+        *refused* holds the positions of the arguments that were refused:
+        an error was reported while each was checked, and it is typed
+        `Unknown`.  A variable of such an argument's parameter that
+        nothing else fixes is `Unknown`, which no consumer of the call's
+        result judges, so the refusal stands alone (#1922).  The type
+        alone never decides it: a typed hole is `Unknown` with a warning
+        and no error behind it.
         """
         mapping: dict[str, Type] = {}
         pinned: list[tuple[int, _Pin]] = []
@@ -1293,7 +1302,11 @@ class ResolutionMixin:
                 filled = self._join(ctx_ty, bound)
                 if filled is not None and not contains_fresh_typevar(filled):
                     mapping[tv] = filled
-        holed = [tv for tv, b in mapping.items() if contains_literal_hole(b)]
+        for index in sorted(refused):
+            for tv in sorted(_variable_names(param_types[index])):
+                if tv in forall_vars and tv not in mapping:
+                    mapping[tv] = UnknownType()
+        holed =[tv for tv, b in mapping.items() if contains_literal_hole(b)]
         if holed:
             if (expected is not None and result_type is not None
                     and not isinstance(expected, UnknownType)):
@@ -1646,6 +1659,19 @@ class ResolutionMixin:
                 mapping, conflicts, polarity=inner, pins=pins)
             if pins is not None:
                 pins.path.pop()
+
+
+def _variable_names(ty: Type) -> set[str]:
+    """The names of the type variables *ty* holds, at any depth."""
+    ty = base_type(ty)
+    if isinstance(ty, TypeVar):
+        return {ty.name}
+    if isinstance(ty, AdtType):
+        return {v for a in ty.type_args for v in _variable_names(a)}
+    if isinstance(ty, FunctionType):
+        return {v for part in (*ty.params, ty.return_type)
+                for v in _variable_names(part)}
+    return set()
 
 
 def _meet_literal_holes(parts: tuple[Type | None, ...], ty: Type) -> Type:

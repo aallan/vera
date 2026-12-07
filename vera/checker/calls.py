@@ -1168,11 +1168,18 @@ class CallsMixin:
             conflicts: set[str] = set()
             # #1541/#1565: an argument's literals take their type from the
             # call's other arguments, then from the type the result is
-            # expected at, and only then from their own values.
+            # expected at, and only then from their own values.  An
+            # argument refused (an error reported while it was checked, and
+            # typed `Unknown`) binds the variables nothing else fixes to
+            # `Unknown` (#1922).
+            refused = frozenset(
+                i for i, held in enumerate(helds)
+                if held is not None and not held.clean
+                and isinstance(held.ty, UnknownType))
             mapping, soft_mapping = self._infer_type_args_in_context(
                 fn_info.forall_vars, fn_info.param_types, arg_types, args,
                 result_type=fn_info.return_type, expected=expected,
-                conflicts=conflicts)
+                conflicts=conflicts, refused=refused)
             self._record_instantiation(node, fn_info, mapping)
             if mapping:
                 call_effect = substitute_effect(fn_info.effect, dict(mapping))

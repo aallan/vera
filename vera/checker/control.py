@@ -727,7 +727,11 @@ class ControlFlowMixin:
             spec_ref='Chapter 4, Section 4.8 "Conditional Expressions"',
             error_code="E301",
         )
-        return then_ty  # use then-branch type as best guess
+        # A refused join has no type: `Unknown`, which no consumer judges,
+        # so the refusal stands alone (#1922).  Neither branch's type is
+        # the `if`'s, and a consumer judging one would report a mismatch
+        # by the order of the branches.
+        return UnknownType()
 
     def _check_match(self, expr: ast.MatchExpr, *,
                      expected: Type | None = None) -> Type | None:
@@ -758,6 +762,7 @@ class ControlFlowMixin:
         in_error = isinstance(base_type(scrutinee_ty), UnknownType)
 
         result_type: Type | None = None
+        refused = False
         arm_types: list[tuple[ast.Expr, Type]] = []
         for arm in expr.arms:
             # Check pattern and collect bindings.  A binder's fix may name
@@ -811,6 +816,7 @@ class ControlFlowMixin:
                     # Both types are inferred, so an open position shows
                     # as `?` (`pretty_inferred_type`): an arm synthesized
                     # again, as a call argument is, then reports once.
+                    refused = True
                     self._error(
                         arm.body if hasattr(arm, 'body') else expr,
                         f"Match arm type {pretty_inferred_type(arm_ty)} is "
@@ -828,7 +834,10 @@ class ControlFlowMixin:
                 self._names_refused_ctor(arm.pattern) for arm in expr.arms)):
             self._check_exhaustiveness(expr, scrutinee_ty, in_error=in_error,
                                        after_error=after_error)
-        if result_type is None:
+        # A refused join has no type (#1922): `Unknown`, which no consumer
+        # judges, so each E302 stands alone; the arms before a refused one
+        # are no more the `match`'s type than the arms after it.
+        if result_type is None or refused:
             return UnknownType()
         self._complete_arms(arm_types, result_type)
         return self._value_join(result_type, arm_types)
