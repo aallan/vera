@@ -60,7 +60,7 @@ reviews:
 
   auto_review:
     enabled: true
-    auto_incremental_review: true
+    auto_incremental_review: false
     drafts: false
     # Review PRs targeting integration/release branches too, not just main —
     # the vX.Y.Z burndowns merge fix PRs into release/** before landing on

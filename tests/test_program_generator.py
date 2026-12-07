@@ -1354,6 +1354,15 @@ def test_the_differentials_hold_over_the_pinned_seeds(seed: int, tmp_path: Path)
     hold(seed, tmp_path)
 
 
+def test_repro_seed_5501256_a_tail_call_beside_a_handler_arm(tmp_path: Path) -> None:
+    """A nightly find (#1932, filed as #1936): `f5`'s arm
+    ending in a tail call stands before an arm holding a `handle[Exn<Nat>]`
+    and a checked subtraction, and the tail-call tripwire, counting no
+    `try_table` as a block, refused it with E699.  The contract and the
+    four differentials hold of it."""
+    hold(5501256, tmp_path)
+
+
 def _programs_in_a_process(seeds: Sequence[int], hash_seed: str) -> list[dict[str, str]]:
     """The programs *seeds* write in a fresh interpreter whose string hashes
     are seeded with *hash_seed*: the process boundary is what this measures,
