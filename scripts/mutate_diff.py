@@ -631,12 +631,13 @@ def mutant_glob(path: str, key: str) -> str:
 def mutant_targets(path: str, key: str) -> list[str]:
     """mutmut's arguments for one unit: its glob, which selects every mutant
     the window generates for it, and its first mutant by name.  mutmut reads
-    the clean run's tests off the arguments (``tests_for_mutant_names``): a
-    glob is matched against the functions' names, which hold no
-    ``__mutmut_``, so it adds no test, and a run of globs alone runs the
-    whole selection clean; a name adds its function's covering tests
-    (#1838).  The name selects a mutant the glob already does, or none when
-    the window holds none of the unit's."""
+    the clean run's tests off the arguments (``tests_for_mutant_names``).
+    Under mutmut 3.8.1 a glob is matched against the functions' names, which
+    hold no ``__mutmut_``, so it adds no test, and a run of globs alone runs
+    the whole selection clean; a name adds its function's covering tests
+    (#1838).  mutmut 3.10.0 gives a glob its function's tests too, and the
+    name then adds none.  The name selects a mutant the glob already does,
+    or none when the window holds none of the unit's."""
     return [mutant_glob(path, key), f"{module_name(path)}.{key}__mutmut_1"]
 
 
