@@ -895,7 +895,7 @@ class SmtContext:
         # call's arguments owe the callee's parameters, one entry per call
         # being modelled (a call inside a callee's `ensures` nests).  Every
         # fact the translation assumes about the call is assumed under them
-        # (`_guard_fact`, `_under_call_bindings`), so an obligation over an
+        # (`_guard_fact`), so an obligation over an
         # argument cannot be discharged by the facts of the call it feeds.
         # Empty outside a call's translation, where nothing reads it.
         self._call_bindings: list[z3.ExprRef] = []
@@ -3761,7 +3761,7 @@ class SmtContext:
         in its `requires` (translated under the binding in
         :meth:`_check_call_preconditions`) as in its `ensures`, the arm facts
         a `match` on a parameter assumes about the argument's term included
-        (``_under_call_bindings``).  Ordering the call's own
+        (``_guard_fact``).  Ordering the call's own
         obligations before step 5 was not taken: it leaves every obligation
         the walk discharges after the body to those facts, a `let` narrowing
         of the same value among them.
@@ -4843,14 +4843,16 @@ class SmtContext:
         # #1897: a fact the hook keeps (`assume_narrowed`) or withholds
         # because a narrowing gave the scrutinee its type is the fact the
         # arm would assume, so it is held in the form the arm assumes it
-        # (below): under the arm's condition and the bindings of the calls
-        # being modelled.  Held bare, a callee's `requires` `match` read it
-        # of the argument outright: a kept one on the first attempt of every
-        # later query (PR #1933 review), a withheld one on the second, as
-        # #1706 closed for the facts the arm returns.
+        # (below): under the path to the `match`, the arm's condition and
+        # the bindings of the calls being modelled (`_guard_fact`).  Held
+        # bare, a callee's `requires` `match` read it of the argument
+        # outright: a kept one on the first attempt of every later query
+        # (PR #1933 review), a withheld one on the second, as #1706 closed
+        # for the facts the arm returns.  Held without the path, it was
+        # read in the other branch of an `if` and after it (#1925).
         self._hold_published(
             kept_from, withheld_from,
-            lambda fact: self._under_call_bindings(
+            lambda fact: self._guard_fact(
                 fact if guard is None else z3.Implies(guard, fact)))
         return list(facts) if facts else []
 
@@ -4910,19 +4912,19 @@ class SmtContext:
                 z3.And(*[z3.Not(pc) for pc in preceding_conds])
                 if preceding_conds else None)
             for f in last_facts:
-                self._path_conditions.append(f)
                 # Global implication: the fact holds whenever THIS (default)
-                # arm is taken — i.e. no preceding pattern matched — so the
-                # refined-RETURN goal (checked after this match translates,
-                # once path conditions have popped) can use `arm-taken =>
-                # fact`, not only the in-arm precondition checks that read
-                # `_path_conditions` live (CR PR-review).  Empty preceding ⇒
-                # irrefutable arm ⇒ unconditional.
-                if preceding_conds:
-                    self.assume(self._under_call_bindings(z3.Implies(
-                        z3.And(*[z3.Not(pc) for pc in preceding_conds]), f)))
-                else:
-                    self.assume(self._under_call_bindings(f))
+                # arm is taken — the path to the `match` reached and no
+                # preceding pattern matched, both in the path conditions
+                # `_guard_fact` reads — so the refined-RETURN goal (checked
+                # after this match translates, once path conditions have
+                # popped) can use `arm-taken => fact`, not only the in-arm
+                # precondition checks that read `_path_conditions` live (CR
+                # PR-review), and a row on a path that does not take the
+                # arm cannot (#1925).
+                self.assume(self._guard_fact(f))
+        # Pushed after every one is assumed, so no fact is guarded by
+        # itself (`_guard_fact` reads the path conditions).
+        self._path_conditions.extend(last_facts)
         result = self.translate_expr(arms[-1].body, last_env)
         for _ in last_facts:
             self._path_conditions.pop()
@@ -4962,12 +4964,13 @@ class SmtContext:
                     expr.scrutinee, scrutinee, arm.pattern, cond)
                 for f in arm_facts:
                     # Global implication `arm-matched => fact` (see the
-                    # default-arm note) so the refined-return goal sees it
-                    # after the path conditions pop, while the live
-                    # `_path_conditions` push covers in-arm precondition
-                    # checks.
-                    self.assume(self._under_call_bindings(z3.Implies(cond, f)))
-                    self._path_conditions.append(f)
+                    # default-arm note), the arm's condition and the path
+                    # to the `match` among the path conditions, so the
+                    # refined-return goal sees it after the path conditions
+                    # pop, while the live `_path_conditions` push covers
+                    # in-arm precondition checks.
+                    self.assume(self._guard_fact(f))
+            self._path_conditions.extend(arm_facts)
             arm_body = self.translate_expr(arm.body, arm_env)
             for _ in arm_facts:
                 self._path_conditions.pop()
@@ -5305,10 +5308,10 @@ class SmtContext:
         UNSAT, and *every* obligation discharges vacuously — including the E501s
         this translator exists to raise.
 
-        `_translate_match` already guards its injected facts this way
-        (`solver.add(z3.Implies(cond, f))`); the call translator did not.
-        Guarding keeps each fact exactly as strong as the path that earned it
-        (PR #953 review).
+        A `match` arm's facts are guarded the same way (#1925): held under
+        the arm's condition alone, they reached the other branch of an
+        enclosing `if` and the code after the `match`.  Guarding keeps each
+        fact exactly as strong as the path that earned it (PR #953 review).
 
         A fact is equally only as strong as the ARGUMENTS that earned it
         (#1706): the callee guarantees it of arguments that fit its
@@ -5320,19 +5323,6 @@ class SmtContext:
         conditions = [*self._path_conditions, *self._call_bindings]
         if conditions:
             return z3.Implies(z3.And(*conditions), fact)
-        return fact
-
-    def _under_call_bindings(self, fact: z3.ExprRef) -> z3.ExprRef:
-        """*fact* under the bindings of the calls being modelled (#1706).
-
-        For the facts a `match` in a callee's contract assumes about its
-        scrutinee: inside a call's translation that scrutinee is the
-        callee's parameter, its term the actual argument, and the binder
-        facts its declared type gives are what the argument owes.  Outside a
-        call's translation there are no bindings and *fact* is unchanged.
-        """
-        if self._call_bindings:
-            return z3.Implies(z3.And(*self._call_bindings), fact)
         return fact
 
     def check_valid(

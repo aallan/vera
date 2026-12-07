@@ -34,10 +34,17 @@ reason:
 - `branch_before`: the fact is learned in the other branch of an `if`
   before the row, on runs that do not reach the row.  The path decides
   these, not the order: a call's facts are held under the path to the
-  call, so no source here proves such a row.  A `match` arm's facts hold
-  only under the arm's own condition (#1925's third route); the shapes in
-  which that proves a row are the two strict expected failures at the end
-  of this file.
+  call, so no source here proves such a row.  A `match` arm's facts are
+  held under the path as well (#1925's third route); the shapes in which
+  an arm's fact reaches a row are the second matrix at the end of this
+  file, over the row's path and the arm's position: the other branch of
+  an `if`, an earlier or a later arm, after the `if` or the `match`, a
+  nested arm, a closure and a handler clause.  Against the verifier
+  before the arm's facts were held under the path, 18 of its cells fail,
+  each the function's `ensures` proved by an arm on another path.  The
+  third matrix holds the other direction: after the `if` or the `match`, a
+  goal each path establishes by its own facts is proved, and on an arm's
+  own path its fact proves a row there.
 - `in_closure`, `in_handler`: a closure body and a handler clause run when
   applied or performed, so they have no point in the body's order; their
   facts are stamped where they are written.  The cells pin what the build
@@ -494,11 +501,11 @@ def test_the_matrix_covers_every_row_kind_position_and_source() -> None:
 
 
 # =====================================================================
-# The path to an arm (#1925's third route), which this slice leaves: a
-# `match` arm's facts hold under the arm's own condition and not under the
-# path to the `match`, so they reach the other branch of an `if`.  The
-# shapes the matrix's sources do not reach, pinned as strict expected
-# failures until the arm's facts are held under the path.
+# The path to an arm (#1925's third route): a fact learned in a `match`
+# arm holds on the paths that take the arm, so it proves a row only on
+# such a path.  Before, an arm's facts were held under the arm's own
+# condition and not under the path to the `match`, so they reached the
+# other branch of an `if`.  The two route programs, then the class.
 # =====================================================================
 
 _R3_IF_DIV = """\
@@ -509,7 +516,7 @@ private fn mkt(@Int -> @Tuple<Int, Int>)
   ensures(true)
   effects(pure)
 {
-  Tuple(@Int.0, 0)
+  Tuple(@Int.0 + 5, 0)
 }
 
 public fn go(@Int -> @Int)
@@ -564,24 +571,18 @@ public fn main_go(@Int -> @Int)
 }
 """
 
-_PATH_REASON = (
-    "an arm's facts hold under the arm's own condition, not the path to "
-    "the `match`, so they reach the other branch of an `if` (#1925's third "
-    "route, which the facts' points do not decide)")
-
-
-@pytest.mark.xfail(strict=True, reason=_PATH_REASON)
 def test_repro_an_arm_fact_in_the_other_branch_does_not_reach_a_division() -> None:
     """`mkt` states nothing of its result, so the division refutes at a
-    first component of 10; the `then` branch's narrowing to `Small` makes
-    it a runtime check instead."""
+    first component of 10, which the `else` branch reaches at 5; the
+    `then` branch's narrowing to `Small` made it a runtime check."""
     verified = pipeline.verify(_R3_IF_DIV, file=FILE)
     rows = [(o.status, o.error_code) for o in verified.obligations
             if o.fn_name == "go" and o.kind == "div_zero"]
     assert rows == [("violated", "E526")]
+    ran = pipeline.run(_R3_IF_DIV, "go", [5], file=FILE)
+    assert ran.trap is not None and "division by zero" in str(ran.trap).lower()
 
 
-@pytest.mark.xfail(strict=True, reason=_PATH_REASON)
 def test_repro_an_arm_fact_in_the_other_branch_does_not_prove_the_ensures() -> None:
     verified = pipeline.verify(_R3_IF_ENSURES, file=FILE)
     rows = [o.status for o in verified.obligations
@@ -589,3 +590,237 @@ def test_repro_an_arm_fact_in_the_other_branch_does_not_prove_the_ensures() -> N
     ran = pipeline.run(_R3_IF_ENSURES, "main_go", [-3], file=FILE)
     assert ran.trap is not None and "postcondition" in str(ran.trap).lower()
     assert rows == ["violated"]
+
+
+# The class: a row reads the first component of a tuple parameter, and an
+# arm learns that the component is non-negative, at each position relative
+# to the row's path.  `go`'s run passes the component -3, and the Option
+# that takes the row's path.
+
+_ARM_PRELUDE = """\
+type Pos = { @Int | @Int.0 > 0 };
+type IntToInt = fn(Int -> Int) effects(pure);
+
+private fn need(@Tuple<Pos, Int> -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  1
+}
+
+private fn need_nn(@Int -> @Int)
+  requires(@Int.0 >= 0)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0
+}
+
+"""
+
+#: The arm's fact, as an expression of type `Int`: a `match` on the
+#: component narrowed to `Nat` (its check makes the fact established), and
+#: the same after the call whose argument check states `Pos` of it.
+ARM_SOURCES = {
+    "nat_arm": ("{ let @Tuple<Nat, Int> = @Tuple<Int, Int>.0; match "
+                "@Tuple<Nat, Int>.0 { Tuple(@Nat, @Int) -> "
+                "nat_to_int(@Nat.0) } }"),
+    "first_arm": ("{ let @Tuple<Nat, Int> = @Tuple<Int, Int>.0; match "
+                  "@Tuple<Nat, Int>.0 { Tuple(@Nat, @Int) -> "
+                  "nat_to_int(@Nat.0), _ -> 0 } }"),
+    "checked_arm": ("{ let @Int = need(@Tuple<Int, Int>.0); "
+                    "let @Tuple<Nat, Int> = @Tuple<Int, Int>.0; match "
+                    "@Tuple<Nat, Int>.0 { Tuple(@Nat, @Int) -> "
+                    "nat_to_int(@Nat.0) } }"),
+}
+
+#: The row's path returns the component, `@Int.{i}`; the row kind's own
+#: row is on that path, ahead of the return.  (path expression, the text
+#: the row is recorded at, what the run's trap says when the row stops it)
+ARM_ROWS = {
+    "ensures": ("@Int.{i}", None, "postcondition"),
+    "call_pre": ("{{ let @Int = need_nn(@Int.{i}); @Int.{j} }}", "need_nn(@Int.",
+                 "precondition"),
+    "div_zero": ("{{ let @Int = 100 / (@Int.{i} + 3); @Int.{j} }}", "100 / (",
+                 "division by zero"),
+}
+
+#: (body, the Option the run passes).  `{r}` is the row's path with the
+#: component at `@Int.1`, `{r2}` after one more `let @Int`.
+ARM_POSITIONS = {
+    # The control: the fact is learned on the row's path, before it.
+    "same_path": ("let @Int = {f};\n  {r2}", "None"),
+    "other_branch": ("if @Int.1 > 5 then {{ {f} }} else {{ {r} }}", "None"),
+    "earlier_arm": ("match @Option<Bool>.0 {{\n    Some(@Bool) -> {f},\n"
+                    "    None -> {r}\n  }}", "None"),
+    "later_arm": ("match @Option<Bool>.0 {{\n    Some(@Bool) -> {r},\n"
+                  "    None -> {f}\n  }}", "Some(true)"),
+    "after_if": ("let @Int = if @Int.1 > 5 then {{ {f} }} else {{ 0 }};\n"
+                 "  {r2}", "None"),
+    "after_match": ("let @Int = match @Option<Bool>.0 {{\n"
+                    "    Some(@Bool) -> {f},\n    None -> 0\n  }};\n  {r2}",
+                    "None"),
+    "nested_arm": ("match @Option<Bool>.0 {{\n    Some(@Bool) -> if @Bool.0 "
+                   "then {{ {f} }} else {{ {r} }},\n    None -> 0\n  }}",
+                   "Some(false)"),
+    "in_closure": ("let @IntToInt = fn(@Int -> @Int) effects(pure) "
+                   "{{ {f} }};\n  {r}", "None"),
+    "in_handler": ("let @Int = handle[Exn<Int>] {{\n    throw(@Int) -> {{ {f} }}\n"
+                   "  }} in {{ 0 }};\n  {r2}", "None"),
+}
+
+
+def _arm_program(kind: str, source: str, position: str) -> str:
+    path, _text, _trap = ARM_ROWS[kind]
+    body, option = ARM_POSITIONS[position]
+    return (_ARM_PRELUDE
+            + "public fn go(@Tuple<Int, Int>, @Option<Bool> -> @Int)\n"
+            "  requires(true)\n  ensures(@Int.result >= 0)\n  effects(pure)\n"
+            "{\n  let Tuple<@Int, @Int> = @Tuple<Int, Int>.0;\n  "
+            + body.format(f=ARM_SOURCES[source],
+                          r=path.format(i=1, j=2), r2=path.format(i=2, j=3))
+            + "\n}\n\npublic fn main_go(@Int -> @Int)\n  requires(true)\n"
+            "  ensures(true)\n  effects(pure)\n{\n"
+            f"  go(Tuple(@Int.0, 0), {option})\n}}\n")
+
+
+ARM_CELLS = [(k, p, s) for k in ARM_ROWS for p in ARM_POSITIONS
+             for s in ARM_SOURCES]
+
+
+@pytest.mark.parametrize("kind,position,source", [
+    pytest.param(*cell, id="-".join(cell)) for cell in ARM_CELLS])
+def test_an_arms_fact_proves_a_row_only_on_a_path_that_took_the_arm(
+        kind: str, position: str, source: str) -> None:
+    program = _arm_program(kind, source, position)
+    verified = pipeline.verify(program, file=FILE)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    _path, text, trap = ARM_ROWS[kind]
+    rows = [o for o in verified.obligations
+            if o.fn_name == "go" and o.kind == kind]
+    if text is not None:
+        at = _line_col(program, program.index(text))
+        rows = [o for o in rows if (o.line, o.column) == at]
+    assert len(rows) <= 1, [(o.line, o.column, o.status) for o in rows]
+    # A user callee's precondition discharged at its call leaves no record
+    # (its check is in the callee's prologue): no row is a proof.
+    assert rows or kind == "call_pre"
+    status = rows[0].status if rows else "verified"
+    if position != "same_path":
+        assert status != "verified"
+        return
+    # The positive control: on the arm's own path its fact proves the
+    # function's `ensures`, for a lone arm and for an arm ahead of a
+    # default alike, so withholding an arm's facts on every path fails
+    # here.  Every source's fact rests on the `Nat` narrowing, a runtime
+    # check, so a walked operation row reading it is disclosed as checked
+    # at run time (E532 for the call); the third matrix's sources are
+    # established, and its rows are required `verified`.
+    if kind == "ensures":
+        assert status == "verified", status
+    if status == "verified":
+        ran = pipeline.run(program, "main_go", [-3], file=FILE)
+        assert ran.ok or ran.trap is not None, [
+            d.format() for d in ran._refusal()]
+        assert ran.trap is None or trap not in str(ran.trap).lower()
+
+
+# --- The other direction: a goal every path establishes is proved ------
+#
+# Spec §6.4.3: an obligation after an `if` or a `match` is discharged when
+# its goal holds on every path that reaches it, each path resting on its
+# own facts.  `g`'s `ensures` is the fact on one path; the other path
+# yields `{alt}`.  With `alt` 1 every path establishes the goal and the
+# row must be `verified`; with 0 the path that skips `g` breaks it, the
+# row must not be, and the run down that path stops at the row.  In
+# `in_arm` the row is inside the arm that called `g`, so the arm's own
+# fact proves it whatever the other arm yields (its `ensures` row is the
+# join's).
+
+_JOIN_PRELUDE = """\
+private fn g(@Unit -> @Int)
+  requires(true)
+  ensures(@Int.result > 0)
+  effects(pure)
+{
+  7
+}
+
+private fn need_pos(@Int -> @Int)
+  requires(@Int.0 > 0)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0
+}
+
+"""
+
+#: (the row on a value `{v}`, the text the row is recorded at, the
+#: `ensures` clause, what the run's trap says when the row stops it)
+JOIN_ROWS = {
+    "ensures": ("{v}", None, "@Int.result > 0", "postcondition"),
+    "div_zero": ("100 / {v}", "100 / ", "true", "division by zero"),
+    "call_pre": ("need_pos({v})", "need_pos(@Int.", "true", "precondition"),
+}
+
+#: (body over the row `{row}` and the other path's value `{alt}`, the
+#: call of `go` that takes `g`'s path, the call that takes the other)
+JOIN_POSITIONS = {
+    "join_if": ("let @Int = if @Bool.0 then {{ g(()) }} else {{ {alt} }};\n"
+                "  {row}", "go(true, None)", "go(false, None)"),
+    "join_match": ("let @Int = match @Option<Bool>.0 {{\n"
+                   "    Some(@Bool) -> g(()),\n    _ -> {alt}\n  }};\n  {row}",
+                   "go(false, Some(true))", "go(false, None)"),
+    "in_arm": ("match @Option<Bool>.0 {{\n    Some(@Bool) -> {{\n"
+               "      let @Int = g(());\n      {row}\n    }},\n"
+               "    _ -> {alt}\n  }}", "go(false, Some(true))",
+               "go(false, None)"),
+}
+
+
+def _join_program(kind: str, position: str, alt: int) -> str:
+    row, _text, ensures, _trap = JOIN_ROWS[kind]
+    body, taken, other = JOIN_POSITIONS[position]
+    return (_JOIN_PRELUDE
+            + "public fn go(@Bool, @Option<Bool> -> @Int)\n"
+            f"  requires(true)\n  ensures({ensures})\n  effects(pure)\n{{\n  "
+            + body.format(row=row.format(v="@Int.0"), alt=alt)
+            + "\n}\n\npublic fn main_taken(@Int -> @Int)\n  requires(true)\n"
+            f"  ensures(true)\n  effects(pure)\n{{\n  {taken}\n}}\n\n"
+            "public fn main_other(@Int -> @Int)\n  requires(true)\n"
+            f"  ensures(true)\n  effects(pure)\n{{\n  {other}\n}}\n")
+
+
+JOIN_CELLS = [(k, p, a) for k in JOIN_ROWS for p in JOIN_POSITIONS
+              for a in (1, 0)]
+
+
+@pytest.mark.parametrize("kind,position,alt", [
+    pytest.param(*cell, id=f"{cell[0]}-{cell[1]}-alt{cell[2]}")
+    for cell in JOIN_CELLS])
+def test_a_goal_every_path_establishes_is_proved_after_the_join(
+        kind: str, position: str, alt: int) -> None:
+    program = _join_program(kind, position, alt)
+    verified = pipeline.verify(program, file=FILE)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    _row, text, _ensures, trap = JOIN_ROWS[kind]
+    rows = [o for o in verified.obligations
+            if o.fn_name == "go" and o.kind == kind]
+    if text is not None:
+        at = _line_col(program, program.index(text))
+        rows = [o for o in rows if (o.line, o.column) == at]
+    assert len(rows) <= 1, [(o.line, o.column, o.status) for o in rows]
+    # A user callee's precondition discharged at its call leaves no record.
+    assert rows or kind == "call_pre"
+    status = rows[0].status if rows else "verified"
+    proved = alt == 1 or (position == "in_arm" and kind != "ensures")
+    for main in ("main_taken", "main_other"):
+        ran = pipeline.run(program, main, [0], file=FILE)
+        assert ran.ok or ran.trap is not None, [
+            d.format() for d in ran._refusal()]
+        stopped = ran.trap is not None and trap in str(ran.trap).lower()
+        assert stopped == (not proved and main == "main_other"), (
+            main, ran.trap)
+    assert (status == "verified") == proved, status
