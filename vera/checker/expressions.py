@@ -1542,6 +1542,7 @@ class ExpressionsMixin:
             "the anonymous function's effects clause and to the row of the "
             "function type it is given", eff)
 
+        self._closure_rows.append((len(self._fn_scope_stack), expr.effect))
         self.env.push_scope()
         for param_te, param_ty in zip(expr.params, param_types):
             tname = self._type_expr_to_slot_name(param_te)
@@ -1560,6 +1561,7 @@ class ExpressionsMixin:
         if lifted:
             self._closure_handler_marks.pop()
         self.env.pop_scope()
+        self._closure_rows.pop()
 
         performed = self._effect_ops_used
         self.env.current_effect_row = saved_effect
@@ -2608,10 +2610,15 @@ class ExpressionsMixin:
         # the formatter's structural form, as E189 writes them (#1887): a
         # resolved effect's rendering expands an alias and elides a
         # refinement's predicate (`State<{@Int | ...}>` does not parse), and
-        # the fix is pasted.  The function's row is its written one; a
-        # contract is read outside every `handle`, so it is the row in scope.
-        written = (self._fn_scope_stack[-1].effect
-                   if self._fn_scope_stack else None)
+        # the fix is pasted.  The row in scope is the innermost closure's
+        # written row, where the form is in a closure of the function's own,
+        # and the function's otherwise; a contract is read outside every
+        # `handle`.
+        written: ast.EffectRow | None = (
+            self._fn_scope_stack[-1].effect if self._fn_scope_stack else None)
+        if (self._closure_rows
+                and self._closure_rows[-1][0] == len(self._fn_scope_stack)):
+            written = self._closure_rows[-1][1]
 
         def _render(e: EffectInstance) -> str:
             if not e.type_args:
@@ -2624,7 +2631,7 @@ class ExpressionsMixin:
                 else [] if written is not None
                 else [_render(e) for e in declared])
         have = ", ".join(sorted(refs)) or "pure"
-        row = ", ".join([*refs, named])
+        row_text = ", ".join([*refs, named])
         self._error(
             expr,
             f"{form}({named}) names an effect this function does not "
@@ -2637,7 +2644,7 @@ class ExpressionsMixin:
                 f"function, so there is no state for the contract to refer to."
             ),
             fix=(
-                f"Add {named} to the effects row — effects(<{row}>) — or "
+                f"Add {named} to the effects row — effects(<{row_text}>) — or "
                 f"name a family the row already declares."
             ),
             spec_ref='Chapter 7, Section 7.9 "Effect-Contract Interaction"',

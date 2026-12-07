@@ -15,7 +15,7 @@ verifier and code generation read this one set.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any
 
@@ -666,6 +666,10 @@ class _Refusal:
     #: ability constraint's), which the root call's fix traces back to the
     #: root's variables (#1910); ``None`` where the judgment names none.
     var: str | None = None
+    #: Whether a type built from others (`Option<T>`) can pass the
+    #: judgment: ``Eq``'s, derived structurally, and no other ability's,
+    #: which only primitive types satisfy.
+    composite: bool = True
 
 
 _ABILITY_RATIONALE = (
@@ -736,7 +740,7 @@ def _ability_refusals(template: Template, inst: Instance,
             f"type '{_type_text(ty)}' does not satisfy ability '{ability}', "
             f"which '{_bare(inst.key)}' requires of {constraint.type_var}: "
             f"only {phrase} support {ability}", f"supports '{ability}'",
-            var=constraint.type_var))
+            var=constraint.type_var, composite=ability == "Eq"))
     return found
 
 
@@ -929,38 +933,81 @@ def _hidden_at(root: Template, at: tuple[str, ...] | None,
 class _FixedInBody:
     """A failing variable no type argument of the root call reaches: the
     template *caller* instantiates *callee* at a type of its own, so the
-    instance fails whatever the root call is instantiated at."""
+    instance fails whatever the root call is instantiated at.  *opened*
+    where the call fixes none of *variables* (callee's), which it leaves
+    at the phantom type."""
+
+    caller: str
+    callee: str
+    opened: bool = False
+    variables: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _Grown:
+    """A failing variable the template *caller* instantiates *callee*'s at
+    a type built from one of its own (`Option<T>` for `T`), for a judgment
+    no such type passes: no type argument of the root call clears it."""
 
     caller: str
     callee: str
 
 
-def _failing_root_variables(path: Sequence[Instance], var: str,
-                            flows: Sequence[_Flow],
-                            ) -> frozenset[str] | _FixedInBody:
+def _left_open(callee: Template, record: Instantiation | None,
+               variables: Iterable[str]) -> bool:
+    """Whether the call *record* records fixes none of *callee*'s
+    *variables*: each is unmapped, or mapped to a variable of no template
+    (a hole, which the phantom type fills)."""
+    if record is None:
+        return False
+    names = _recorded_names(callee, record)
+    return all(
+        (ty := record.mapping.get(names.get(v, ""))) is None
+        or isinstance(base_type(ty), TypeVar) for v in variables)
+
+
+def _failing_root_variables(
+        path: Sequence[Instance], var: str, flows: Sequence[_Flow], *,
+        composite: bool = True,
+        templates: Mapping[str, Template] | None = None,
+        recorded: Mapping[int, Instantiation] | None = None,
+) -> frozenset[str] | _FixedInBody | _Grown | None:
     """The variables of the root instance ``path[0]`` the variable *var* of
     the failing instance ``path[-1]`` is instantiated from, traced back
     along *path* through the *flows* of the calls between each instance and
     the next (#1910); or, where none reaches it, the call that fixes it in
-    a body.  A variable of an ancestor of an instance (a ``where`` helper's
-    parent's) stays as it is until the path reaches its owner."""
+    a body (or leaves it open, by *recorded*); or, for a judgment no type
+    built from others passes (not *composite*), the call that builds one;
+    ``None`` where no variable of the root is found.  A variable of an
+    ancestor of an instance (a ``where`` helper's parent's) stays as it is
+    until the path reaches its owner."""
     tracked = {(path[-1].key, var)}
     for caller, callee in reversed(list(zip(path, path[1:]))):
         calls = {key for key, inst in caller.calls.items() if inst is callee}
-        reached = {flow.source for flow in flows
-                   if flow.call.node_id in calls and flow.target in tracked}
+        used = [flow for flow in flows
+                if flow.call.node_id in calls and flow.target in tracked]
+        reached = {flow.source for flow in used}
         kept = {pair for pair in tracked if pair[0] != callee.key}
         if not (reached or kept):
-            return _FixedInBody(caller.key, callee.key)
+            own = tuple(sorted(v for _, v in tracked))
+            template = (templates or {}).get(callee.key)
+            opened = template is not None and all(
+                _left_open(template, (recorded or {}).get(key), own)
+                for key in calls)
+            return _FixedInBody(caller.key, callee.key, opened, own)
+        if not composite and any(flow.grows for flow in used):
+            return _Grown(caller.key, callee.key)
         tracked = kept | reached
-    return frozenset(v for owner, v in tracked if owner == path[0].key)
+    return frozenset(v for owner, v in tracked
+                     if owner == path[0].key) or None
 
 
 def _call_fix(call: ast.Node, source: str, root: Template, needs: str, *,
               result: Type | None = None,
               record: Instantiation | None = None,
               hidden: frozenset[str] = frozenset(),
-              failing: frozenset[str] | _FixedInBody | None = None) -> str:
+              failing: frozenset[str] | _FixedInBody | _Grown | None = None,
+              ) -> str:
     """The root call's fix: instantiate its generic at Int, which every
     judgment here holds for, written as the call with each argument whose
     formal holds one of the generic's type parameters replaced by a value
@@ -989,12 +1036,33 @@ def _call_fix(call: ast.Node, source: str, root: Template, needs: str, *,
     arguments whose parameters hold one; where a failing variable is one
     no parameter holds, the fix is the parameter's or the binding's, for
     each variable no parameter holds; and where none reaches the judgment,
-    the fix is at the call in a body that fixes it."""
+    the fix is at the call in a body that fixes it, or leaves it open (a
+    :class:`_FixedInBody`), or builds a type no root argument clears (a
+    :class:`_Grown`)."""
     generic = _bare(root.decl.name)
     advice = f"Instantiate '{generic}' at a type that {needs}, Int for example"
     text = span_text(source, call.span)
     args: tuple[ast.Expr, ...] = getattr(call, "args", ())  # pragma: no mutate — every root call holds its arguments (a spy over the typed program's tests: 0 of 54 without)
     variables = frozenset(root.decl.forall_vars or ())
+    if isinstance(failing, _Grown):
+        caller, callee = _bare(failing.caller), _bare(failing.callee)
+        return (f"No argument of '{text or generic}' fixes the type "
+                f"'{callee}' is instantiated at: '{caller}' instantiates it "
+                f"at a type built from one of its own, and no type built "
+                f"from others {needs}, whatever the call instantiates "
+                f"'{generic}' at.  Where '{caller}' calls '{callee}', pass "
+                f"a type that {needs} itself, one of those the message "
+                f"names, not one built from another.")
+    if isinstance(failing, _FixedInBody) and failing.opened:
+        caller, callee = _bare(failing.caller), _bare(failing.callee)
+        own = ", ".join(failing.variables)
+        return (f"No argument of '{text or generic}' fixes the type "
+                f"'{callee}' is instantiated at: where '{caller}' calls it, "
+                f"nothing fixes {own}, so that call instantiates it at "
+                f"{type_arg_name(PHANTOM_TYPE)}, whatever the call "
+                f"instantiates '{generic}' at.  Fix {own} where '{caller}' "
+                f"calls '{callee}', with an argument or a binding of its "
+                f"result at a type that {needs}, Int for example.")
     if isinstance(failing, _FixedInBody):
         caller, callee = _bare(failing.caller), _bare(failing.callee)
         return (f"No argument of '{text or generic}' fixes the type "
@@ -1002,7 +1070,7 @@ def _call_fix(call: ast.Node, source: str, root: Template, needs: str, *,
                 f"at a type of its own, whatever the call instantiates "
                 f"'{generic}' at.  Instantiate '{callee}' at a type that "
                 f"{needs} where '{caller}' calls it, Int for example.")
-    wanted = failing or variables
+    wanted = variables if failing is None else failing
     held = frozenset(v for v in variables if any(
         _mentions(formal, frozenset({v})) for formal in root.decl.params))
     if wanted - held:
@@ -1197,12 +1265,15 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
             while queue:
                 inst = queue.pop(0)
                 for refusal in of(inst):
-                    failing: frozenset[str] | _FixedInBody | None = None
+                    failing: (frozenset[str] | _FixedInBody | _Grown
+                              | None) = None
                     if refusal.var is not None and recorded is not None:
                         if flows is None:
                             flows = _flows(templates, recorded)
                         failing = _failing_root_variables(
-                            paths[id(inst)], refusal.var, flows)
+                            paths[id(inst)], refusal.var, flows,
+                            composite=refusal.composite,
+                            templates=templates, recorded=recorded)
                     fix = (refusal.fix if refusal.fix is not None
                            else _call_fix(
                                node, source, templates[root.key],

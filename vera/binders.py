@@ -127,13 +127,15 @@ GUARD_SITES: dict[str, SiteGuards] = {
 
 
 #: The sites whose run-time check is a function's own guard rather than one
-#: at the site: a parameter's at the callee's entry, a return's at its exit.
+#: at the site: a parameter's at the callee's entry, a return's at its exit,
+#: and a closure's argument at the call where the closure is a value a
+#: variable holds, or at its entry where it is written in place.
 _BOUNDARY_CHECKS: dict[str, str] = {
     "return type": "at the function's boundary, where it returns",
     "call argument": "at the callee's boundary, where it receives the "
                      "argument",
-    "closure argument": "at the closure's boundary, where it receives the "
-                        "argument",
+    "closure argument": "where the closure is applied to the argument, at "
+                        "the call or at the closure's entry",
     "closure return": "at the closure's boundary, where it returns",
 }
 

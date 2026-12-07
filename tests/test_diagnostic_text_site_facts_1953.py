@@ -148,6 +148,34 @@ E613_SHAPES: dict[str, tuple[str, str, tuple[str, str]]] = {
     "traced_fixed_in_body": (_H_ORD + "\n" + _fn(
         "f", "@U", "@Int", "h(true)", forall="forall<U>"),
         "f(false)", ("body", "h(true)")),
+    # The callee's variable is one the call in the body leaves open, at the
+    # phantom type: no argument of the root call reaches it.
+    "traced_open_in_body": (_H_HOLE + "\n" + _fn(
+        "f", "@U", "@Int", "h(());\n  0", forall="forall<U>"),
+        "f(false)", ("open", "h(())")),
+    # The body builds a type from the root's variable that no type passes
+    # Ord at: no argument of the root call clears it, Int included.
+    "traced_grown": (_H_ORD + "\n" + _fn(
+        "f", "@U, @T", "@Int", "h(Some(@T.0))", forall="forall<T, U>"),
+        "f(false, true)", ("grown", "h(Some(@T.0))")),
+}
+
+#: The edit in the body each body form's fix asks for, as the program
+#: makes it.
+_BODY_EDITS = {
+    "body": ("h(true)", "h(0)"),
+    "open": ("h(());", "let @Option<Int> = h(());"),
+    "grown": ("h(Some(@T.0))", "h(0)"),
+}
+
+#: What each body form's fix must say, the root's rewrite at Int excluded.
+_BODY_TEXTS = {
+    "body": r"Instantiate 'h' at a type that supports 'Ord' where 'f' calls "
+            r"it",
+    "open": r"where 'f' calls it, nothing fixes A, so that call "
+            r"instantiates it at Bool.*Fix A where 'f' calls 'h'",
+    "grown": r"'f' instantiates it at a type built from one of its own, "
+             r"and no type built from others supports 'Ord'",
 }
 
 
@@ -176,9 +204,9 @@ def _e613_apply(shape: str, source: str, fix: str) -> str:
         values = ", ".join("1" for _ in variables)
         return (source.replace("fn f(", f"fn f({params}, ")
                 .replace(f"{call}", f"f({values}, {call[2:]}"))
-    assert re.search(r"Instantiate 'h' at a type that supports 'Ord' where "
-                     r"'f' calls it", fix), fix
-    return source.replace("h(true)", "h(0)")
+    assert re.search(_BODY_TEXTS[form], fix), fix
+    old, new = _BODY_EDITS[form]
+    return source.replace(old, new)
 
 
 @pytest.mark.parametrize("shape", sorted(E613_SHAPES))
@@ -200,6 +228,8 @@ def test_e613_names_the_edit_for_the_failing_variable(shape: str) -> None:
         assert f"No argument of '{call}' fixes {written}," in fix, fix
     else:
         assert "replace '" not in fix and "'h'" in fix, fix
+        if form == "grown":
+            assert "Int" not in fix, fix
     applied = _e613_apply(shape, source, fix)
     assert applied != source, fix
     assert not _diagnostics("E613", applied), fix
@@ -279,6 +309,36 @@ def test_the_expected_type_renders_a_minted_variable_as_unknown(
         assert message.format(expected=expected) in [
             d.description for d in diagnostics if d.error_code == code]
 
+
+#: A built-in's variable no parameter of the call mentions (`map_new`'s
+#: `K` and `V`, minted `K#b#f3`): the call leaves it open, so the expected
+#: slot renders it `?` too, the ability operation's (E241) included.
+FREE_BUILTIN: dict[str, tuple[str, str]] = {
+    "map": ("map_new()", "Map<?, ?>"),
+    "nested": ("Some(map_new())", "Option<Map<?, ?>>"),
+}
+
+FREE_SLOTS = {
+    **MISMATCH_SLOTS,
+    "E241": ("let @Bool = eq({value}, true);",
+             "Argument 1 of 'eq' has type Bool, expected {expected}."),
+}
+
+
+@pytest.mark.parametrize("where", sorted(FREE_BUILTIN))
+@pytest.mark.parametrize("code", sorted(FREE_SLOTS))
+def test_the_expected_type_renders_a_free_builtin_variable_as_unknown(
+        code: str, where: str) -> None:
+    """At main, `eq(map_new(), true)` read "expected Map<K, V>", naming
+    variables the program never wrote."""
+    value, expected = FREE_BUILTIN[where]
+    body, message = FREE_SLOTS[code]
+    source = _MINTED_HELPERS + _fn(
+        "main", "@Int", "@Int", body.format(value=value) + "\n  0",
+        vis="public")
+    assert message.format(expected=expected) in [
+        d.description for d in pipeline.check(source).diagnostics
+        if d.error_code == code]
 
 def test_every_expected_slot_of_a_call_mismatch_renders_through_one_reader() -> None:
     """The census: each mismatch in `vera/checker/calls.py` that renders a
@@ -369,11 +429,11 @@ E506_SITES: dict[str, str] = {
 }
 
 @pytest.mark.parametrize("site", ["return type", "call argument",
-                                  "closure argument", "closure return"])
+                                  "closure return"])
 def test_a_boundary_site_names_whose_boundary(site: str) -> None:
     """A parameter's or a return's check is a function's own guard: the
     rationale names whose (the callee's for an argument, the closure's for
-    a closure) and where, from `binders.check_place`."""
+    a closure's return) and where, from `binders.check_place`."""
     d = _the("E506", _POS + E506_SITES[site], "verify")
     owner = {"return type": "function", "call argument": "callee"}.get(
         site, "closure")
@@ -400,12 +460,44 @@ def test_e506_names_the_place_its_check_stands(site: str) -> None:
     ran = pipeline.run(source, "go", [-2.0])
     assert ran.trap is not None, site
     sentence = d.rationale.split("Codegen emits", 1)[1]
-    if _BOUNDARY_TRAP.search(str(ran.trap)):
+    if site == "closure argument":
+        assert "at the call or at the closure's entry" in sentence, (
+            d.rationale)
+    elif _BOUNDARY_TRAP.search(str(ran.trap)):
         assert "boundary" in sentence, d.rationale
     else:
         assert "boundary" not in sentence, d.rationale
         assert f"guard at the {site} itself, so" in sentence, d.rationale
 
+
+#: A closure a variable holds, applied to a narrowed argument: its check
+#: stands at the call, where the closure written in place checks at its
+#: entry (`E506_SITES["closure argument"]`).
+_CLOSURE_HELD = (
+    "type Take = fn(PosInt -> Int) effects(pure);\n\n"
+    + _fn("use", "@Take, @Float64", "@Int",
+          "apply_fn(@Take.0, float_to_int(@Float64.0))")
+    + "\n" + _go("use(fn(@PosInt -> @Int) effects(pure) { @PosInt.0 }, "
+                 "@Float64.0)"))
+
+
+@pytest.mark.parametrize("source", [E506_SITES["closure argument"],
+                                    _CLOSURE_HELD],
+                         ids=["written in place", "held by a variable"])
+def test_a_closure_argument_names_both_places(source: str) -> None:
+    """A closure argument's check stands at the closure's entry for a
+    closure written in place, and at the call for one a variable holds:
+    the rationale names both, and the trap is at one of them."""
+    d = _the("E506", _POS + source, "verify")
+    assert d.description.startswith(
+        "Refinement predicate at a closure argument in "), d.description
+    assert ("guard where the closure is applied to the argument, at the "
+            "call or at the closure's entry, so" in d.rationale), d.rationale
+    ran = pipeline.run(_POS + source, "go", [-2.0])
+    assert ran.trap is not None
+    trap = str(ran.trap)
+    assert (_BOUNDARY_TRAP.search(trap)
+            or "Refinement violation in closure argument" in trap), trap
 
 # =====================================================================
 # E177: the effect reference as the program writes it
@@ -472,6 +564,22 @@ def test_e177_writes_the_effect_and_its_row_as_written(
     pasted = source.replace(f"effects({declared})", f"effects({row_text})")
     assert _clean(pasted), d.fix
 
+
+@pytest.mark.parametrize("outer", ["<State<Int>>", "<IO, State<Int>>"])
+@pytest.mark.parametrize("form", ["old", "new"])
+def test_e177_in_a_closure_writes_the_closure_row(form: str,
+                                                  outer: str) -> None:
+    """A form inside a closure is held to the closure's row, which is the
+    row the description and the fix write, not the function's around it:
+    a `pure` closure under a function that declares the cell."""
+    source = _fn("f", "@Int", "@Int", "@Int.0", vis="public", effects=outer,
+                 ensures=("forall(@Int, 1, fn(@Int -> @Bool) effects(pure) "
+                          f"{{ {form}(State<Int>) == 0 }})"))
+    d = _the("E177", source)
+    assert d.description == (f"{form}(State<Int>) names an effect this "
+                             "function does not declare. Declared: pure."), (
+        d.description)
+    assert "effects(<State<Int>>) — or" in d.fix, d.fix
 
 # =====================================================================
 # E009: a character with no glyph is named
