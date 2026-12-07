@@ -367,4 +367,3 @@ def test_repro_1922_a_refusal_beside_a_hole_is_a_refused_argument() -> None:
     assert not checked.ok
     assert sorted(_shown(checked)) == [
         ("error", "E200", 4, 46), ("warning", "W001", 4, 35)]
-
