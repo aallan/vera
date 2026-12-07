@@ -2382,6 +2382,10 @@ CORRECT: use escape sequences:
 "line one\nline two"
 ```
 
+### A no-break space between tokens
+
+Only the space, the tab and the newline separate tokens. Code copied from a rendered page or a chat window often carries a no-break space (U+00A0), which looks like a space and is refused with `E006`, which names it: replace it with a space.
+
 ### A `Map` or `Set` type written without its type arguments
 
 WRONG: the binding's type names no key, value or element type (`E170`):
@@ -4239,7 +4243,12 @@ STRING_LIT: /\"([^\"\\]|\\.)*\"/
 // Whitespace and Comments (ignored)
 // =====================================================================
 
-%ignore /\s+/
+// Spec 1.2: the space, the tab and the newline separate tokens (#1853).
+// Not `\s`, which on text is Unicode's 29 code points: any other is no
+// token, so E006 names it.  The carriage return stays: a file's are line
+// ends by the reader's rule (spec 1.8 rule 10), and a text handed to
+// `parse` whole (stdin off Windows) keeps them.
+%ignore /[ \t\n\r]+/
 %ignore /--[^\n]*/
 // Block comments are nestable (spec 1.3) and are resolved by
 // vera/lexical.py before parsing -- a regex cannot count depth.

@@ -19,7 +19,9 @@ Conventions:
 
 ```ebnf
 // Whitespace and comments (skipped)
-WS: /\s+/
+// The space, the tab and the newline (Section 1.2); a carriage return is
+// read as a line end.  No other whitespace character separates tokens.
+WS: /[ \t\n\r]+/
 LINE_COMMENT: /--[^\n]*/
 // Block comments nest (Section 1.3), so they are not a regular language and
 // have no regex form.  The reference implementation removes them in

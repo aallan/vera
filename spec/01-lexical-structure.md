@@ -8,7 +8,7 @@ Source text is a sequence of Unicode code points. The lexer processes these into
 
 ## 1.2 Whitespace and Line Structure
 
-Whitespace (spaces, tabs, newlines) separates tokens but is not significant to the grammar, with one exception: at least one whitespace character is required between adjacent identifier-like tokens.
+Whitespace (spaces, tabs, newlines) separates tokens but is not significant to the grammar, with one exception: at least one whitespace character is required between adjacent identifier-like tokens. Any other whitespace character between tokens, a no-break space (U+00A0) or a line separator (U+2028) among them, is an error (`E006`); inside a string literal or a comment it is content.
 
 Vera does not use significant indentation. All block structure is delimited by braces `{}`.
 

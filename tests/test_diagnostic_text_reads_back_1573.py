@@ -589,7 +589,9 @@ def test_the_divisor_fix_parenthesises_a_pipe() -> None:
 # The quoted source line (#1853)
 # ---------------------------------------------------------------------------
 
-#: The characters `str.splitlines` cuts at and the lexer reads inside a line.
+#: The characters `str.splitlines` cuts at and the lexer reads inside a line:
+#: in a comment or a string literal, since between tokens they are E006
+#: (#1853), so the programs below hold each in a comment.
 _LINE_BREAKERS = ["\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85",
                   " ", " "]
 
@@ -614,7 +616,7 @@ def test_source_lines_agree_with_splitlines_on_newlines() -> None:
 
 _CHECK_ERROR = (
     "public fn f(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
-    "  effects(pure)\n{{{char}\n  @Bool.0\n}}\n")
+    "  effects(pure)\n{{ -- a{char}b\n  @Bool.0\n}}\n")
 
 
 @pytest.mark.parametrize("char", _LINE_BREAKERS, ids=_ids(_LINE_BREAKERS))
@@ -629,7 +631,7 @@ def test_the_checker_quotes_the_line_its_location_names(char: str) -> None:
 def test_the_parser_quotes_the_line_its_location_names(char: str) -> None:
 
     source = ("public fn f(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
-              f"  effects(pure)\n{{{char}\n  0 @\n}}\n")
+              f"  effects(pure)\n{{ -- a{char}b\n  0 @\n}}\n")
     parsed = pipeline.parse(source)
     assert not parsed.ok
     diag = parsed.diagnostics[0]
@@ -640,7 +642,7 @@ def test_the_parser_quotes_the_line_its_location_names(char: str) -> None:
 @pytest.mark.parametrize("char", _LINE_BREAKERS, ids=_ids(_LINE_BREAKERS))
 def test_the_verifier_quotes_the_line_its_location_names(char: str) -> None:
     source = ("public fn f(@Int -> @Int)\n  requires(true)\n"
-              f"  ensures(true)\n  effects(pure)\n{{{char}\n"
+              f"  ensures(true)\n  effects(pure)\n{{ -- a{char}b\n"
               "  @Int.0 / 0\n}\n")
     verified = pipeline.verify(source)
     e526 = [d for d in verified.errors if d.error_code == "E526"]

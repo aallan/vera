@@ -20,8 +20,9 @@ cannot see):
   code point and name, `U+200B (zero width space)`.  The matrix crosses the
   characters the lexer refuses with the positions (line 1 column 1 after a
   mark, mid-line, end of file); the same characters inside a string literal
-  or a comment stay accepted, and the Zs, Zl and Zp characters stay
-  whitespace, as at base.
+  or a comment stay accepted.  The Zs, Zl and Zp characters were whitespace
+  to the lexer here; since #1853 they are E006 too, named the same way
+  (`test_whitespace_between_tokens_1853.py` holds their class).
 """
 
 from __future__ import annotations
@@ -238,8 +239,8 @@ def test_fmt_prints_a_marked_file_without_the_mark(tmp_path: Path) -> None:
 # --- E006 names a character nobody can see ---------------------------------
 
 #: The characters the lexer refuses that have no glyph, across the
-#: categories it refuses (Cf and Cc).  A Zs, Zl or Zp character is
-#: whitespace to the lexer and never reaches E006 (see the last cell).
+#: categories it refuses (Cf and Cc).  The Zs, Zl and Zp characters the
+#: lexer refuses since #1853 are named the same way (see the last cell).
 INVISIBLE = [
     "\ufeff",  # Cf, the byte-order mark itself
     "\u200b",  # Cf, zero width space
@@ -346,13 +347,16 @@ def test_the_same_characters_in_a_string_or_a_comment_stay_data(
 @pytest.mark.parametrize("char", ["\u00a0", "\u1680", "\u2003", "\u3000",
                                   "\u2028", "\u2029"],
                          ids=lambda c: f"U+{ord(c):04X}")
-def test_whitespace_characters_stay_whitespace(char: str) -> None:
-    """Unchanged from base: the Zs, Zl and Zp characters are whitespace to
-    the lexer (the grammar's `%ignore /\\s+/`, Python's Unicode `\\s`) and
-    are not E006.  Pinned, not endorsed: spec 1.2 lists spaces, tabs and
-    newlines."""
-    parse(char + _FN, file="x.vera")
-    parse(_FN.replace("  0\n", "  0" + char + "\n", 1), file="x.vera")
+def test_whitespace_characters_are_named_by_e006(char: str) -> None:
+    """Since #1853 the Zs, Zl and Zp characters other than the space are
+    not whitespace to the lexer (spec 1.2 lists spaces, tabs and newlines):
+    E006 names each, as it names the characters above."""
+    for source in (char + _FN, _FN.replace("  0\n", "  0" + char + "\n", 1)):
+        with pytest.raises(VeraError) as info:
+            parse(source, file="x.vera")
+        d = info.value.diagnostic
+        assert d.error_code == "E006", d
+        assert _glyphless_name(char) in d.description, d.description
 
 
 # --- E024's locator ignores the mark the reader ignores ---------------------
