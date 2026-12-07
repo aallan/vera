@@ -987,8 +987,11 @@ def diagnose_lark_error(
     # to an expression instead of an effect reference (#1173).  Checked
     # before the token-shaped patterns below because the argument can be
     # anything, including a character the lexer rejects outright
-    # (`old($x)` raises UnexpectedCharacters, not UnexpectedToken).
-    if isinstance(exc, (UnexpectedToken, UnexpectedCharacters)):
+    # (`old($x)` raises UnexpectedCharacters, not UnexpectedToken).  A
+    # whitespace character the lexer refuses is no argument: it is E006,
+    # which names it (#1853).
+    if isinstance(exc, UnexpectedToken) or (
+            isinstance(exc, UnexpectedCharacters) and not exc.char.isspace()):
         at_fault = _contract_state_arg_at_fault(source, exc.pos_in_stream)
         if at_fault is not None:
             keyword, keyword_offset = at_fault

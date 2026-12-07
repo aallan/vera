@@ -58,6 +58,12 @@ _FN2 = ("public fn two(@Unit -> @Int)\n  requires(true)\n  ensures(true)\n"
         "  effects(pure)\n{\n  2\n}\n")
 _PRINT = ("public fn main(@Unit -> @Unit)\n  requires(true)\n  ensures(true)\n"
           "  effects(<IO>)\n{\n  IO.print(\"a{c}b\")\n}\n")
+#: `old(` and `new(` take an effect reference, and a failure at their
+#: argument is diagnosed by a pattern of its own (E030, E031) ahead of E006.
+_STATE = ("public fn bump(@Unit -> @Unit)\n  requires(true)\n"
+          "  ensures(new(State<Int>) == old(State<Int>) + 1)\n"
+          "  effects(<State<Int>>)\n{\n  let @Int = get(());\n"
+          "  put(@Int.0 + 1);\n  ()\n}\n")
 
 #: Each place the lexer can meet a code point, as the source holding *c*
 #: there.  The structural places are between tokens; the content places are
@@ -68,6 +74,8 @@ STRUCTURAL: dict[str, Callable[[str], str]] = {
     "file-end": lambda c: _FN + c,
     "for-a-newline-between-declarations": lambda c: _FN[:-1] + c + _FN2,
     "a-blank-line-of-it-alone": lambda c: _FN + c + "\n" + _FN2,
+    "after-old-paren": lambda c: _STATE.replace("old(", "old(" + c),
+    "after-new-paren": lambda c: _STATE.replace("new(", "new(" + c),
 }
 CONTENT: dict[str, Callable[[str], str]] = {
     "string-literal": lambda c: _PRINT.replace("{c}", c),
@@ -140,6 +148,25 @@ def test_repro_a_no_break_space_between_fn_and_main_is_e006(
         "Replace it with a space: only the space, the tab and the newline "
         "separate tokens. Text copied from a rendered page often carries a "
         "no-break space."), d
+
+
+def test_repro_a_no_break_space_after_old_is_e006_and_a_dollar_stays_e030(
+) -> None:
+    """The contract-state pattern (E030 for `old(`, E031 for `new(`) is
+    tried first; a refused whitespace character is no argument, so it
+    reaches E006, while `old($x)` keeps its own diagnosis."""
+    for keyword, at in (("old", 3), ("new", 3)):
+        parsed = pipeline.parse(
+            _STATE.replace(keyword + "(", keyword + "( "), file="x.vera")
+        [d] = parsed.diagnostics
+        assert d.error_code == "E006", d
+        assert d.location.line == at, d
+        assert "U+00A0 (no-break space)" in d.description, d
+    for keyword, code in (("old", "E030"), ("new", "E031")):
+        parsed = pipeline.parse(
+            _STATE.replace(keyword + "(", keyword + "($"), file="x.vera")
+        [d] = parsed.diagnostics
+        assert d.error_code == code, d
 
 
 # --- The class instrument ---------------------------------------------------
