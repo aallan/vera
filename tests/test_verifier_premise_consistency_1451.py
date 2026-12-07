@@ -2558,7 +2558,7 @@ public fn f(@List<Int>, @Array<Int> -> @Nat)
     original = vmod.ContractVerifier._enforce_premise_consistency
 
     def capture(self, decl, smt, obl_start, contract, assumed):  # type: ignore[no-untyped-def]
-        facts = (*smt.solver.assertions(), *assumed)
+        facts = (*smt.base_assertions(), *assumed)
         quantifier_free = [f for f in facts if not self._has_quantifier(f)]
         ground_seen.append(any(
             ">= 0" in str(f) and "length" in str(f)
@@ -2625,7 +2625,7 @@ public fn f(@Array<Int> -> @Int)
 
     def capture(self, decl, smt, obl_start, contract, assumed):  # type: ignore[no-untyped-def]
         outside.append(self._outside_decidable_fragment(
-            (*smt.solver.assertions(), *assumed), smt.registered_axiom))
+            (*smt.base_assertions(), *assumed), smt.registered_axiom))
         return original(self, decl, smt, obl_start, contract, assumed)
 
     vmod.ContractVerifier._enforce_premise_consistency = capture  # type: ignore[assignment]
@@ -3127,7 +3127,7 @@ public fn caller(@Int -> @Int)
     def capture(self, decl, smt, obl_start, contract, assumed):  # type: ignore[no-untyped-def]
         if decl.name == "caller":
             captured["outside"] = self._outside_decidable_fragment(
-                (*smt.solver.assertions(), *assumed),
+                (*smt.base_assertions(), *assumed),
             )
         return original(self, decl, smt, obl_start, contract, assumed)
 
@@ -3343,7 +3343,9 @@ def test_1451_a_truncated_scan_denies_the_licence_too() -> None:
     f = z3.Function("f", z3.IntSort(), z3.IntSort())
     deep = f(f(f(f(x)))) > 0
     verifier = object.__new__(vmod.ContractVerifier)
-    smt = SimpleNamespace(solver=z3.Solver(), registered_axiom=lambda f: None)
+    solver = z3.Solver()
+    smt = SimpleNamespace(solver=solver, base_assertions=solver.assertions,
+                          registered_axiom=lambda f: None)
     smt.solver.add(deep)
 
     original = vmod._QUANTIFIER_SCAN_NODES
@@ -3357,8 +3359,10 @@ def test_1451_a_truncated_scan_denies_the_licence_too() -> None:
         # the sentinel on both sides, so an intersection answers "disjoint"
         # either way (#1457 review).  Here the oversized term is the only
         # QUANTIFIED fact and the guard must still refuse.
+        held = z3.Solver()
         quantified = SimpleNamespace(
-            solver=z3.Solver(), registered_axiom=lambda f: None)
+            solver=held, base_assertions=held.assertions,
+            registered_axiom=lambda f: None)
         quantified.solver.add(z3.ForAll([x], f(f(f(f(x)))) >= 0))
         quantified.solver.add(z3.Int("plain") > 0)
         assert verifier._premise_halves_disjoint(quantified, []) is False
@@ -3396,7 +3400,9 @@ def test_repro_the_halves_skip_the_instantiated_axioms_and_scan_the_rank_one() -
             if kind is None or not axiom.eq(fact):
                 return None
             return SimpleNamespace(kind=kind, symbol="f")
-        smt = SimpleNamespace(solver=z3.Solver(), registered_axiom=registered)
+        solver = z3.Solver()
+        smt = SimpleNamespace(solver=solver, base_assertions=solver.assertions,
+                              registered_axiom=registered)
         smt.solver.add(axiom)
         smt.solver.add(f(z3.Int("y")) > 0)
         return bool(verifier._premise_halves_disjoint(smt, []))
@@ -3670,7 +3676,7 @@ def test_1451_every_corpus_quantified_premise_has_a_regime() -> None:
     original = vmod.ContractVerifier._enforce_premise_consistency
 
     def capture(self, decl, smt, obl_start, contract, assumed):  # type: ignore[no-untyped-def]
-        facts = [*smt.solver.assertions(), *assumed]
+        facts = [*smt.base_assertions(), *assumed]
         captured.append((
             self._current_file, decl.name, facts, smt.registered_axiom,
             self._outside_decidable_fragment(facts, smt.registered_axiom),
