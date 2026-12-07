@@ -1999,10 +1999,11 @@ class TestMutantNames:
 
     def test_the_clean_run_is_the_changed_units_covering_tests(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """mutmut reads its clean run's tests off the targets it is handed
-        (``tests_for_mutant_names``): a glob is matched against the
-        functions' names, which hold no ``__mutmut_``, and adds no test, so a
-        run of globs alone ran the whole selection clean (#1838).  The lane's
-        targets add each changed unit's covering tests, and no prefix twin's."""
+        (``tests_for_mutant_names``).  mutmut 3.8.1 matched a glob against the
+        functions' names, which hold no ``__mutmut_``, so it added no test and
+        a run of globs alone ran the whole selection clean (#1838); mutmut
+        3.10.0 gives a glob its own function's tests.  The lane's targets add
+        each changed unit's covering tests under both, and no prefix twin's."""
         pytest.importorskip("mutmut")
         import mutmut.__main__ as engine
         from mutmut.state import state
@@ -2018,7 +2019,9 @@ class TestMutantNames:
                    for target in md.mutant_targets("vera/smt.py", key)]
         assert engine.tests_for_mutant_names(targets) == {"tests/test_smt.py::test_a", "tests/test_smt.py::test_b"}
         globs = [md.mutant_glob("vera/smt.py", key) for key in ("x_translate", f"x{SEP}SmtContext{SEP}reset")]
-        assert engine.tests_for_mutant_names(globs) == set()  # the run before #1838: the whole selection
+        # Globs alone: none under 3.8.1 (the whole selection ran clean), the
+        # units' own under 3.10.0; under neither a twin's or another unit's.
+        assert engine.tests_for_mutant_names(globs) <= {"tests/test_smt.py::test_a", "tests/test_smt.py::test_b"}
 
     def test_the_targets_select_the_units_mutants_and_no_twins(self) -> None:
         import fnmatch

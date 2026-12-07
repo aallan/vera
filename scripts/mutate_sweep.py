@@ -1507,9 +1507,9 @@ def engine_targets(picks: Sequence[Pick]) -> list[str]:
     """mutmut's arguments: each undecided mutant of each pick by its name.
     mutmut runs exactly the mutants a run names, and reads its clean run's
     tests off the names (``tests_for_mutant_names``): a name adds its
-    function's covering tests, where a glob such as ``key__mutmut_*`` names
-    no function, adds none, and leaves the clean run to the whole selection
-    (#1838)."""
+    function's covering tests, where under mutmut 3.8.1 a glob such as
+    ``key__mutmut_*`` names no function, adds none, and leaves the clean run
+    to the whole selection (#1838)."""
     return [mutant_name(pick, n) for pick in picks for n in pick.numbers]
 
 
