@@ -15,7 +15,9 @@ was false.  The class instrument is `tests/test_per_point_facts_matrix_1925.py`.
 
 from __future__ import annotations
 
+import ast as pyast
 import gc
+from pathlib import Path
 
 import pytest
 import z3
@@ -798,3 +800,366 @@ def test_a_measure_operand_reads_what_an_earlier_operand_learned() -> None:
     the divisor is not zero where the division runs."""
     verified = _verify(_MEASURE)
     assert _row(verified, "tail2", "div_zero", 13, 56)[0] == "verified"
+
+
+# =====================================================================
+# One red test a row check: each wrapped row check below has a test that
+# is `verified` at 75b5864a, before per-point facts, and refused here, with
+# the run at the violating input stopping at the row's own check.
+# =====================================================================
+
+
+def _at(source: str, text: str) -> tuple[int, int]:
+    """The line and column *text*, which *source* holds once, starts at."""
+    assert source.count(text) == 1, text
+    before = source[:source.index(text)]
+    return before.count("\n") + 1, len(before) - before.rfind("\n")
+
+
+_QUOTIENT = _G + _fn(
+    "t_quot", "  let @Int = (0 - 9223372036854775807 - 1) / (7 - @Int.0);\n"
+    "  nat_to_int(g(@Int.1)) + @Int.0")
+
+
+def test_repro_a_quotient_before_a_call_is_not_proved_by_its_ensures() -> None:
+    """`INT_MIN / (7 - x)` leaves the range at x = 8, where the divisor is
+    -1; `g`'s result says x is at most 7 only on runs that return from it."""
+    at = _at(_QUOTIENT, "(0 - 9223372036854775807 - 1) / (7")
+    status, _ = _row(_verify(_QUOTIENT), "t_quot", "int_overflow", *at)
+    assert status != "verified"
+    assert "overflow" in _trap(_QUOTIENT, "t_quot", 8)
+
+
+_SUB = _G + _fn(
+    "t_sub", "  let @Nat = abs(7) - abs(@Int.0);\n"
+    "  nat_to_int(g(@Int.0)) + nat_to_int(@Nat.0)")
+
+
+def test_repro_a_nat_subtraction_before_a_call_is_not_proved() -> None:
+    at = _at(_SUB, "abs(7) - abs(@Int.0)")
+    status, _ = _row(_verify(_SUB), "t_sub", "nat_sub", *at)
+    assert status != "verified"
+    assert "would be negative" in _trap(_SUB, "t_sub", 8)
+
+
+_NEED_SMALL = """\
+private fn need_small(@Int -> @Int)
+  requires(@Int.0 <= 7)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0
+}
+
+"""
+
+_WALKED_PRE = _G + _NEED_SMALL + _fn(
+    "t_walked", '  let @String = "\\(need_small(@Int.0))";\n'
+    "  nat_to_int(g(@Int.0)) + nat_to_int(string_length(@String.0))")
+
+
+def test_repro_a_walked_precondition_is_not_proved_by_a_later_call() -> None:
+    """An interpolated part is not translated, so its call's precondition
+    is checked by the walk (`_obligate_call_site`), at the call's point."""
+    at = _at(_WALKED_PRE, "need_small(@Int.0)")
+    status, _ = _row(_verify(_WALKED_PRE), "t_walked", "call_pre", *at)
+    assert status != "verified"
+    assert "precondition" in _trap(_WALKED_PRE, "t_walked", 8)
+
+
+_ARG_BY_PRE = """\
+private fn h7(@Int -> @Nat)
+  requires(true)
+  ensures(nat_to_int(@Nat.result) == 7 - @Int.0)
+  effects(pure)
+{
+  let @Nat = 7 - @Int.0;
+  @Nat.0
+}
+
+private fn need_h(@Int -> @Int)
+  requires(nat_to_int(h7(@Int.0)) >= 0)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0
+}
+
+""" + _fn("t_arg", "  need_h(@Int.0 + 0 * (100 / (@Int.0 - 8)))")
+
+
+def test_repro_an_argument_row_is_not_proved_by_its_calls_precondition(
+) -> None:
+    """`need_h`'s precondition calls `h7`, whose `Nat` result says the
+    argument is at most 7; that check runs after the argument, whose
+    division stops the run at 8 first."""
+    at = _at(_ARG_BY_PRE, "100 / (@Int.0 - 8)")
+    status, _ = _row(_verify(_ARG_BY_PRE), "t_arg", "div_zero", *at)
+    assert status != "verified"
+    assert "division by zero" in _trap(_ARG_BY_PRE, "t_arg", 8)
+
+
+_TAIL_MEASURE = """\
+private fn q(@Int -> @Nat)
+  requires(true)
+  ensures(nat_to_int(@Nat.result) == (@Int.0 - 8) * (@Int.0 - 8) - 1)
+  effects(pure)
+{
+  let @Nat = (@Int.0 - 8) * (@Int.0 - 8) - 1;
+  @Nat.0
+}
+
+public fn f(@Nat -> @Int)
+  requires(nat_to_int(q(nat_to_int(@Nat.0))) >= 0)
+  ensures(true)
+  decreases(@Nat.0 + 0 * (100 / (@Nat.0 - 8)))
+  effects(pure)
+{
+  if @Nat.0 <= 1 then { 0 } else { f(@Nat.0 - 1) }
+}
+"""
+
+
+def test_repro_a_tail_calls_measure_is_not_proved_by_its_precondition(
+) -> None:
+    """At the tail call `f(@Nat.0 - 1)` the measure is compared before
+    the call's precondition is checked; `q`'s `Nat` result in that
+    precondition says the argument is not 8, but at 9 the measure's
+    division stops the run first."""
+    at = _at(_TAIL_MEASURE, "100 / (@Nat.0 - 8)")
+    status, _ = _row(_verify(_TAIL_MEASURE), "f", "div_zero", *at)
+    assert status != "verified"
+    assert "division by zero" in _trap(_TAIL_MEASURE, "f", 9)
+
+
+_NESTED = _G + """\
+private fn take_arr(@Array<Small> -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  0
+}
+
+""" + _fn("t_nested", "  let @Array<Int> = [@Int.0];\n"
+          "  let @Int = take_arr(@Array<Int>.0);\n"
+          "  nat_to_int(g(@Int.1)) + @Int.0")
+
+
+def test_repro_a_nested_refinement_is_not_proved_by_a_later_call() -> None:
+    """The argument's elements must be `Small`; `g` says so of `@Int.0`,
+    but runs after `take_arr`, whose entry check stops the run at 8."""
+    at = _at(_NESTED, "@Array<Int>.0)")
+    status, _ = _row(_verify(_NESTED), "t_nested", "refine_bind", *at)
+    assert status != "verified"
+    ran = pipeline.run(_NESTED, "t_nested", [8], file=FILE)
+    assert ran.trap is not None
+    assert ran.trap.frames[0].func == "take_arr"
+
+
+# =====================================================================
+# The census: every place a point is set, and every query a row check
+# makes.  A row's query reads the facts before its point only inside a
+# block that sets the point (`at_row`, `at_measure`), or while its node is
+# translated; a fact is stamped where it is learned unless a block says
+# otherwise (`stamped_at`, `at_run_point`).  A new block, or a query
+# outside every block and not listed below, fails the census, so a row
+# check added later cannot read every fact unnoticed.
+# =====================================================================
+
+_VERA = Path(__file__).resolve().parent.parent / "vera"
+_WRAPPERS = frozenset({"at_row", "at_measure", "at_run_point", "stamped_at"})
+
+#: Each block that sets a point: (file, function, wrapper, ordinal within
+#: the function) to (what it places, the test red without it).
+POINT_SITES: dict[tuple[str, str, str, int], tuple[str, str]] = {
+    ("smt.py", "_check_callee_precondition", "at_run_point", 0): (
+        "a walked call's precondition check: what it learns, at the call's "
+        "run point", "test_a_call_in_a_precondition_proves_that_precondition"),
+    ("smt.py", "_translate_call_with_info", "at_run_point", 0): (
+        "a translated call's precondition check: what it learns, at the "
+        "call's run point",
+        "test_repro_an_argument_row_is_not_proved_by_its_calls_precondition"),
+    ("smt.py", "_translate_match", "stamped_at", 0): (
+        "the default arm's facts, at its body's entry",
+        "test_repro_a_match_arm_answers_the_same_in_either_order"),
+    ("smt.py", "_translate_match", "stamped_at", 1): (
+        "an earlier arm's facts, at its body's entry",
+        "test_repro_a_match_arm_answers_the_same_in_either_order"),
+    ("verifier.py", "_enter_match_arm", "stamped_at", 0): (
+        "the facts a walk publishes for an arm, at its body's entry",
+        "test_repro_a_subpattern_nat_is_not_proved_by_a_later_call"),
+    ("verifier.py", "_obligate_measure_at_tail_calls", "at_measure", 0): (
+        "a tail call's measure (`decreases`) and its operands' rows",
+        "test_repro_a_tail_calls_measure_is_not_proved_by_its_precondition"),
+    ("verifier.py", "_verify_decreases", "at_row", 0): (
+        "a recursive call's `decreases` row",
+        "test_repro_a_measure_is_not_proved_by_a_fact_after_the_call"),
+    ("verifier.py", "_obligate_call_site", "at_row", 0): (
+        "a walked call's `call_pre` row",
+        "test_repro_a_walked_precondition_is_not_proved_by_a_later_call"),
+    ("verifier.py", "_decide_below_head", "at_row", 0): (
+        "a row below a binder's head (`refine_bind`, `nat_bind`)",
+        "test_repro_a_binder_below_its_head_is_not_proved_by_a_later_call"),
+    ("verifier.py", "_binding_block", "stamped_at", 0): (
+        "a destructure's component facts, at its value's exit",
+        "test_repro_a_destructured_nat_is_not_proved_by_a_later_call"),
+    ("verifier.py", "_check_subtraction_obligation", "at_row", 0): (
+        "`nat_sub`", "test_repro_a_nat_subtraction_before_a_call_is_not_proved"),
+    ("verifier.py", "_check_div_zero_obligation", "at_row", 0): (
+        "`div_zero`",
+        "test_repro_div_zero_before_a_call_is_not_proved_by_its_ensures"),
+    ("verifier.py", "_check_assert_obligation", "at_row", 0): (
+        "a body `assert`", "test_a_row_is_proved_only_by_facts_before_it"),
+    ("verifier.py", "_check_index_bounds_obligation", "at_row", 0): (
+        "`index_bounds`",
+        "test_repro_index_before_a_call_is_not_proved_by_its_ensures"),
+    ("verifier.py", "_check_overflow_obligation", "at_row", 0): (
+        "`int_overflow` of an arithmetic operator",
+        "test_repro_overflow_before_a_call_is_not_proved_by_its_ensures"),
+    ("verifier.py", "_check_quotient_obligation", "at_row", 0): (
+        "`int_overflow` of a signed quotient",
+        "test_repro_a_quotient_before_a_call_is_not_proved_by_its_ensures"),
+    # The two float rows are decided without a query (a literal is
+    # classified, anything else is a runtime check), so no fact proves one
+    # and no test can be red without the block; it holds the point for the
+    # translation of the argument.
+    ("verifier.py", "_check_float_rendering", "at_row", 0): (
+        "`float_to_int_domain` of a rendered `Float64`", ""),
+    ("verifier.py", "_check_float_to_int_domain_obligation", "at_row", 0): (
+        "`float_to_int_domain` of a conversion", ""),
+    ("verifier.py", "_check_nat_binding_obligation", "at_row", 0): (
+        "`nat_bind`",
+        "test_repro_nat_bind_before_a_call_is_not_proved_by_its_ensures"),
+    ("verifier.py", "_check_nat_binding_obligation_term", "at_row", 0): (
+        "`nat_bind` of a projected binder",
+        "test_repro_a_destructured_nat_is_not_proved_by_a_later_call"),
+    ("verifier.py", "_check_refined_binding_obligation", "at_row", 0): (
+        "`refine_bind`",
+        "test_repro_refine_bind_before_a_call_is_not_proved_by_its_ensures"),
+    ("verifier.py", "_check_nested_refinement_obligation", "at_row", 0): (
+        "`refine_bind` of a refinement inside a type",
+        "test_repro_a_nested_refinement_is_not_proved_by_a_later_call"),
+    ("verifier.py", "_check_refined_binding_obligation_term", "at_row", 0): (
+        "`refine_bind` of a projected binder",
+        "test_repro_a_destructured_refinement_is_not_proved_by_a_later_call"),
+}
+
+#: The functions that make a query outside every block, by kind:
+#: `helper` (every call of it is inside a block or another helper, which
+#: the census checks), `translation` (made while its node is translated,
+#: at that node's point), `contract` (a row of the function's contract,
+#: which runs after the whole body and reads every fact), `diagnostic`
+#: (names the clause a diagnostic suggests; decides no status).
+QUERY_SITES: dict[tuple[str, str], tuple[str, str]] = {
+    ("verifier.py", "_verify_fn_contracts"): (
+        "contract", "the `ensures` rows and the refined return's row"),
+    ("verifier.py", "_check_generic_refined_return"): (
+        "contract", "a generic function's refined return"),
+    ("verifier.py", "_refuted_only_over_a_placeholder"): (
+        "helper", "a narrowing's re-ask over a placeholder"),
+    ("verifier.py", "_nested_refinement_discharge"): (
+        "helper", "the nested refinement row's query"),
+    ("verifier.py", "_reject_or_excuse_concrete_violation"): (
+        "helper", "a refined binding's reachability re-ask"),
+    ("verifier.py", "_discharging_clause"): (
+        "diagnostic", "the clause a refutation's fix names"),
+    ("verifier.py", "_no_new_trap"): (
+        "diagnostic", "whether that clause adds a trap"),
+    ("smt.py", "_check_call_preconditions"): (
+        "helper", "a call's precondition, checked at its run point"),
+    ("smt.py", "_check_builtin_domain"): (
+        "translation", "a built-in's domain, checked as its call is "
+        "translated or walked (`check_call_site`, a helper)"),
+}
+
+#: Callers of a helper that are themselves helpers without a query of
+#: their own.
+_QUERYLESS_HELPERS = {("smt.py", "check_call_site")}
+
+
+def _call_name(call: pyast.Call) -> str | None:
+    if isinstance(call.func, pyast.Attribute):
+        return call.func.attr
+    if isinstance(call.func, pyast.Name):
+        return call.func.id
+    return None
+
+
+def _scan(file: str) -> tuple[
+        list[tuple[str, str, int]], list[tuple[str, bool]],
+        list[tuple[str, str, bool]]]:
+    """The blocks that set a point (function, wrapper, line), the queries
+    (function, inside a block) and every call (callee, caller, inside a
+    block) in *file*."""
+    tree = pyast.parse((_VERA / file).read_text(encoding="utf-8"))
+    blocks: list[tuple[str, str, int]] = []
+    queries: list[tuple[str, bool]] = []
+    calls: list[tuple[str, str, bool]] = []
+
+    def visit(node: pyast.AST, fn: str, wrapped: bool) -> None:
+        if isinstance(node, (pyast.FunctionDef, pyast.AsyncFunctionDef)):
+            fn, wrapped = node.name, False
+        if isinstance(node, pyast.With):
+            inner = wrapped
+            for item in node.items:
+                ctx = item.context_expr
+                if (isinstance(ctx, pyast.Call)
+                        and _call_name(ctx) in _WRAPPERS):
+                    blocks.append((fn, str(_call_name(ctx)), ctx.lineno))
+                    inner = True
+                visit(ctx, fn, wrapped)
+            for stmt in node.body:
+                visit(stmt, fn, inner)
+            return
+        if isinstance(node, pyast.Call):
+            name = _call_name(node)
+            if name == "check_valid":
+                queries.append((fn, wrapped))
+            elif name is not None:
+                calls.append((name, fn, wrapped))
+        for child in pyast.iter_child_nodes(node):
+            visit(child, fn, wrapped)
+
+    visit(tree, "", False)
+    return blocks, queries, calls
+
+
+def test_every_point_block_and_row_query_is_in_the_census() -> None:
+    scanned = {f: _scan(f) for f in ("smt.py", "verifier.py")}
+    found: set[tuple[str, str, str, int]] = set()
+    for file, (blocks, _q, _c) in scanned.items():
+        seen: dict[tuple[str, str], int] = {}
+        for fn, wrapper, _line in blocks:
+            ordinal = seen.get((fn, wrapper), 0)
+            seen[(fn, wrapper)] = ordinal + 1
+            found.add((file, fn, wrapper, ordinal))
+    assert found == set(POINT_SITES), (
+        sorted(found - set(POINT_SITES)), sorted(set(POINT_SITES) - found))
+    unlisted = {(file, fn) for file, (_b, queries, _c) in scanned.items()
+                for fn, wrapped in queries if not wrapped}
+    assert unlisted == set(QUERY_SITES), (
+        sorted(unlisted - set(QUERY_SITES)),
+        sorted(set(QUERY_SITES) - unlisted))
+    helpers = {key for key, (kind, _why) in QUERY_SITES.items()
+               if kind == "helper"} | _QUERYLESS_HELPERS
+    callers_ok = helpers | {key for key, (kind, _why) in QUERY_SITES.items()
+                            if kind == "translation"}
+    for file, name in helpers:
+        callers = [(f, caller, wrapped)
+                   for f, (_b, _q, calls) in scanned.items()
+                   for callee, caller, wrapped in calls if callee == name]
+        assert callers, name
+        for f, caller, wrapped in callers:
+            assert wrapped or (f, caller) in callers_ok, (name, f, caller)
+
+
+def test_every_census_entry_names_a_test_that_exists() -> None:
+    here = Path(__file__).resolve().parent
+    text = "".join(
+        (here / name).read_text(encoding="utf-8")
+        for name in ("test_per_point_facts_1925.py",
+                     "test_per_point_facts_matrix_1925.py"))
+    for key, (_what, test) in POINT_SITES.items():
+        if test:
+            assert f"def {test}(" in text, (key, test)
