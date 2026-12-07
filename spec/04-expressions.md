@@ -6,6 +6,8 @@ Vera is expression-oriented: nearly every construct produces a value. Blocks are
 
 The one exception is `let` bindings, which are statements (they introduce a binding but do not themselves have a value). Statements appear only within blocks.
 
+Evaluation is strict and in written order. A binary operator evaluates its left operand, then its right one (except that `&&`, `||` and `==>` skip a right operand the left one decides, Section 4.6). A call evaluates its arguments left to right before the callee runs (Section 4.11), a constructor its arguments left to right (Section 4.11.1), an array literal its elements first to last (Section 4.12.1), and an interpolated string its parts first to last (Section 4.13.1). A block runs its statements in order, a conditional evaluates its condition before the branch it takes, and a `match` evaluates its scrutinee before the arm it takes. The verifier reads a fact only at the points this order puts after it (Section 6.4.3).
+
 ## 4.2 Literals
 
 Literal expressions produce values of the corresponding primitive type:
@@ -277,7 +279,7 @@ Arguments are evaluated left-to-right before the function is called (strict eval
 
 ### 4.11.1 Constructor Application
 
-ADT constructors are applied like functions:
+ADT constructors are applied like functions, their arguments evaluated left to right:
 
 ```
 Some(42)
@@ -313,7 +315,7 @@ A right operand that is not a call (a literal, a slot reference, an operator exp
 []
 ```
 
-All elements have one type, the element type, and the type of the literal is `Array<T>` where `T` is the element type.  The element type does not depend on which element comes first: it is the elements' type where they agree; where they give different types, the element type the literal's own context expects where each element fits it, each element then held to it (`let @Array<Nat> = [@Nat.0, @Int.0]` is an `Array<Nat>`, and the `Int` element is the narrowing); otherwise the type they share, the join of Section 4.8, as a generic call's type variable takes (§5.9) (`[@PosInt.0, @Int.0]` and `[@Int.0, @PosInt.0]` are both an `Array<Int>`, and so is `[@Nat.0, @Int.0]` indexed where a `Nat` is expected, the narrowing being the indexed value's).  An element a literal types takes its type from the others, as a literal argument does (§4.2).  Where the elements leave a part open, as `None` leaves `Option`'s type argument and `[]` its element type, the element type takes that part from the elements that fix it, and every element must have the resulting type: `[None, Some(1)]` is an `Array<Option<Int>>` (the `1` an `Int`, nothing naming a type, §4.2), and `[None, Some(1), Some("a")]` is refused (**E162**); a part no element fixes takes the type the context expects, so `let @Array<Option<Nat>> = [None, None]` is an `Array<Option<Nat>>`.  An empty literal takes its element type from the array type its context expects (`let @Array<Int> = [];`), and an index expected at a type reads an array of that type, so in `let @Int = [][0];` the literal is an `Array<Int>`.  An element that leaves a part open takes it from the element type: in `let @Array<Int> = [[][0]];` the index reads an `Array<Int>`, and in `let @Array<Option<Nat>> = [None];` the `None` is an `Option<Nat>` (§5.9).  An empty literal with no type around it has an element type nothing fixes.
+The elements are evaluated first to last.  All elements have one type, the element type, and the type of the literal is `Array<T>` where `T` is the element type.  The element type does not depend on which element comes first: it is the elements' type where they agree; where they give different types, the element type the literal's own context expects where each element fits it, each element then held to it (`let @Array<Nat> = [@Nat.0, @Int.0]` is an `Array<Nat>`, and the `Int` element is the narrowing); otherwise the type they share, the join of Section 4.8, as a generic call's type variable takes (§5.9) (`[@PosInt.0, @Int.0]` and `[@Int.0, @PosInt.0]` are both an `Array<Int>`, and so is `[@Nat.0, @Int.0]` indexed where a `Nat` is expected, the narrowing being the indexed value's).  An element a literal types takes its type from the others, as a literal argument does (§4.2).  Where the elements leave a part open, as `None` leaves `Option`'s type argument and `[]` its element type, the element type takes that part from the elements that fix it, and every element must have the resulting type: `[None, Some(1)]` is an `Array<Option<Int>>` (the `1` an `Int`, nothing naming a type, §4.2), and `[None, Some(1), Some("a")]` is refused (**E162**); a part no element fixes takes the type the context expects, so `let @Array<Option<Nat>> = [None, None]` is an `Array<Option<Nat>>`.  An empty literal takes its element type from the array type its context expects (`let @Array<Int> = [];`), and an index expected at a type reads an array of that type, so in `let @Int = [][0];` the literal is an `Array<Int>`.  An element that leaves a part open takes it from the element type: in `let @Array<Int> = [[][0]];` the index reads an `Array<Int>`, and in `let @Array<Option<Nat>> = [None];` the `None` is an `Option<Nat>` (§5.9).  An empty literal with no type around it has an element type nothing fixes.
 
 ### 4.12.2 Array Indexing
 
@@ -396,7 +398,7 @@ String memory is managed by the conservative mark-sweep garbage collector. See C
 
 ### 4.13.1 String Interpolation
 
-String interpolation provides ergonomic syntax for building strings from mixed types. The syntax uses `\(expr)` inside double-quoted strings:
+String interpolation provides ergonomic syntax for building strings from mixed types. The syntax uses `\(expr)` inside double-quoted strings, and the interpolated expressions are evaluated first to last:
 
 ```
 "hello \(@String.0)"               -- embeds a String value

@@ -68,6 +68,7 @@ from vera.smt import (
     SlotEnv,
     SmtContext,
     SmtResult,
+    evaluation_order,
     resolve_timeout_ms,
 )
 from vera.lowering import tail_resume_arg
@@ -5142,6 +5143,13 @@ class ContractVerifier:
         # 5. Translate function body.  Its call checks refuse on a value the
         #    verifier cannot state only where the precondition is false for
         #    every value it could take (#1696), as every other position's do.
+        #    #1925: each fact learned in the body is stamped with its point
+        #    in evaluation order, and each row's query reads only the facts
+        #    learned before its own point (`SmtContext.at_row`).  Every
+        #    fact learned so far (the parameters', the `requires`') holds at
+        #    every point of the body.
+        if decl.body is not None:
+            smt.set_point_order(evaluation_order(decl.body))
         body_expr = smt.translate_expr(decl.body, slot_env)
 
         # 5.05. #1407: does this function HAND ON a disclosed value?  A
@@ -5681,6 +5689,9 @@ class ContractVerifier:
         """
         smt.solver.push()
         try:
+            # #1925: every fact of the body, wherever it was learned.
+            for tracker in smt.all_trackers():
+                smt.solver.add(tracker)
             for fact in assumed:
                 smt.solver.add(fact)
             smt.solver.set(
@@ -5742,7 +5753,7 @@ class ContractVerifier:
         kept: list[object] = []
         totality: list[tuple[object, str]] = []
         element: list[tuple[object, str]] = []
-        for fact in (*smt.solver.assertions(), *assumed):
+        for fact in (*smt.base_assertions(), *assumed):
             if not self._has_quantifier(fact):
                 kept.append(fact)
                 continue
@@ -5913,7 +5924,7 @@ class ContractVerifier:
         """
         quantified: set[str] = set()
         free: set[str] = set()
-        for fact in (*smt.solver.assertions(), *assumed):
+        for fact in (*smt.base_assertions(), *assumed):
             record = smt.registered_axiom(fact)
             if record is not None and record.kind is not AxiomKind.RANK:
                 # Instantiated rather than dropped, so nothing about it has to
@@ -6418,7 +6429,7 @@ class ContractVerifier:
             # this project's own corpus every run, to close a hole none of
             # them has.
             if self._outside_decidable_fragment(
-                (*smt.solver.assertions(), *assumed), smt.registered_axiom,
+                (*smt.base_assertions(), *assumed), smt.registered_axiom,
             ):
                 self._report_unestablished_premises(decl, assumed)
                 self._demote_function_obligations(obl_start, "E540")
@@ -6688,9 +6699,12 @@ class ContractVerifier:
         env: SlotEnv,
         *,
         earlier: Sequence[ast.Pattern],
+        body: ast.Expr,
     ) -> ArmContext:
         """THE derivation of what one `match` arm means to a walk that
         descends it — the `match` twin of :py:meth:`_apply_let_binding`.
+        *body* is the arm's body, whose entry the facts the arm publishes
+        are stamped at (#1925), as the translation's are.
 
         Four walks descend an arm: the construction descent, the
         recursive-call walk behind `decreases`, the primitive-operation walk
@@ -6788,8 +6802,9 @@ class ContractVerifier:
         arm_env = bound
         facts: tuple[object, ...] = ()
         if isinstance(pattern, ast.ConstructorPattern):
-            facts = tuple(self._subpattern_source_facts(
-                scrutinee, scrutinee_z3, pattern, smt))
+            with smt.stamped_at(body, entry=True):
+                facts = tuple(self._subpattern_source_facts(
+                    scrutinee, scrutinee_z3, pattern, smt))
         return ArmContext(arm_env, condition, facts)
 
     @contextlib.contextmanager
@@ -7030,6 +7045,7 @@ class ContractVerifier:
                     expr.scrutinee, scrutinee_z3, match_arm.pattern,
                     smt, slot_env,
                     earlier=[a.pattern for a in expr.arms[:index]],
+                    body=match_arm.body,
                 )
                 self._descend_construction_arm(
                     decl, match_arm.body, expected, smt, arm.env,
@@ -7210,10 +7226,14 @@ class ContractVerifier:
             try:
                 with smt.call_outcomes_discarded():
                     callee_env = self._callee_env_at(decl, site, smt)
-                self._walk_evaluated(
-                    decl, list(contract.exprs), smt, callee_env,
-                    assumptions, EvaluatedAt("measure_call", call=site.node),
-                )
+                # #1925: the measure is compared after the arguments,
+                # before the call's precondition check and the call.
+                with smt.at_measure(site.node):
+                    self._walk_evaluated(
+                        decl, list(contract.exprs), smt, callee_env,
+                        assumptions,
+                        EvaluatedAt("measure_call", call=site.node),
+                    )
             finally:
                 del smt._path_conditions[depth:]
 
@@ -7544,7 +7564,10 @@ class ContractVerifier:
             else:  # pragma: no cover
                 goal = decrease_cond
 
-            result = smt.check_valid(goal, [])
+            # #1925: the measure is compared before the call is made, so
+            # with the facts learned before the call, not the call's own.
+            with smt.at_row(_call, inclusive=False):
+                result = smt.check_valid(goal, [])
             if result.status != "verified":
                 return False
 
@@ -7923,6 +7946,7 @@ class ContractVerifier:
                 expr.scrutinee, scrutinee_z3, match_arm.pattern,
                 smt, path.env,
                 earlier=[a.pattern for a in expr.arms[:index]],
+                body=match_arm.body,
             )
             arm_facts = list(path.facts)
             if arm.condition is not None:
@@ -8043,12 +8067,13 @@ class ContractVerifier:
         prefix, which is on neither otherwise.  The outcome is pending until
         the position's drain, `_record_call_obligations`, records it.
         """
-        depth = len(smt._path_conditions)
-        smt._path_conditions.extend(assumptions)
-        try:
-            smt.check_call_site(call, slot_env)
-        finally:
-            del smt._path_conditions[depth:]
+        with smt.at_row(call, inclusive=False):  # #1925
+            depth = len(smt._path_conditions)
+            smt._path_conditions.extend(assumptions)
+            try:
+                smt.check_call_site(call, slot_env)
+            finally:
+                del smt._path_conditions[depth:]
 
     def _discharge_operation_rows(
         self,
@@ -8425,6 +8450,7 @@ class ContractVerifier:
                 expr.scrutinee, scrutinee_z3, match_arm.pattern,
                 smt, path.env,
                 earlier=[a.pattern for a in expr.arms[:index]],
+                body=match_arm.body,
             )
             with self._under_arm(smt, arm):
                 yield match_arm, _Path(arm.assuming(path.facts), arm.env)
@@ -9082,9 +9108,13 @@ class ContractVerifier:
                   else _project_components(val, tuple(
                       f"{c}.{i}" for c, i in row.source.steps)))
         own = val if binder is None else binder[0]
-        result = smt.check_valid(goal, facts, own=own)
-        if self._refuted_only_over_a_placeholder(
-                smt, val, z3.Not(goal), result, facts):
+        # #1925: a binding's row, at the value it binds (an arm binder's
+        # at the scrutinee), with the facts learned up to it.
+        with smt.at_row(node, inclusive=True):
+            result = smt.check_valid(goal, facts, own=own)
+            placeholder = self._refuted_only_over_a_placeholder(
+                smt, val, z3.Not(goal), result, facts)
+        if placeholder:
             return "tier3", None, _PLACEHOLDER_REFINEMENT_REASON
         if result.status in ("verified", "violated"):
             return result.status, result.counterexample, ""
@@ -9969,10 +9999,13 @@ class ContractVerifier:
                                 # can therefore cost a Tier-1 proof
                                 # elsewhere in the function, never grant
                                 # one; the arm facts have been carried the
-                                # same way since #1363.
-                                seeds.extend(self._established_facts(
-                                    [comp_fact], source=stmt.value,
-                                    term=src_term, smt=smt))
+                                # same way since #1363.  What it holds
+                                # apart is stamped at the value's exit,
+                                # where the component is bound (#1925).
+                                with smt.stamped_at(stmt.value, entry=False):
+                                    seeds.extend(self._established_facts(
+                                        [comp_fact], source=stmt.value,
+                                        term=src_term, smt=smt))
                 for tn, sv in pushed:
                     cur_env = cur_env.push(tn, sv)
                 block_assumptions.extend(seeds)
@@ -10024,6 +10057,7 @@ class ContractVerifier:
                 expr.scrutinee, scrutinee_z3, match_arm.pattern,
                 smt, path.env,
                 earlier=[a.pattern for a in expr.arms[:index]],
+                body=match_arm.body,
             )
             arm_env = arm.env
             with self._under_arm(smt, arm):
@@ -10289,62 +10323,63 @@ class ContractVerifier:
         ``smt._path_conditions`` are picked up automatically by
         :py:meth:`SmtContext.check_valid`.
         """
-        lhs = smt.translate_expr(expr.left, slot_env)
-        rhs = smt.translate_expr(expr.right, slot_env)
-        if lhs is None or rhs is None:  # standard path under the #779 empty env
-            self._record_obligation(decl.name, "nat_sub", expr, "tier3")
-            return
-        if self._is_opaque_shadow(lhs) or self._is_opaque_shadow(rhs):
-            # An operand is an opaque shadow (an untranslatable let that
-            # rebound a stale outer slot): its value is unknown, so Tier-3
-            # rather than a false E502 on the unconstrained shadow.
-            self._record_obligation(decl.name, "nat_sub", expr, "tier3")
-            return
+        with smt.at_row(expr, inclusive=False):  # #1925
+            lhs = smt.translate_expr(expr.left, slot_env)
+            rhs = smt.translate_expr(expr.right, slot_env)
+            if lhs is None or rhs is None:  # standard path under the #779 empty env
+                self._record_obligation(decl.name, "nat_sub", expr, "tier3")
+                return
+            if self._is_opaque_shadow(lhs) or self._is_opaque_shadow(rhs):
+                # An operand is an opaque shadow (an untranslatable let that
+                # rebound a stale outer slot): its value is unknown, so Tier-3
+                # rather than a false E502 on the unconstrained shadow.
+                self._record_obligation(decl.name, "nat_sub", expr, "tier3")
+                return
 
-        obligation = lhs >= rhs
-        # #1928: a `Nat` row asks what a type states of a value, so it
-        # requires a call's whole guard, the range parts included.
-        result = smt.check_valid(obligation, list(assumptions), in_range=True)
+            obligation = lhs >= rhs
+            # #1928: a `Nat` row asks what a type states of a value, so it
+            # requires a call's whole guard, the range parts included.
+            result = smt.check_valid(obligation, list(assumptions), in_range=True)
 
-        if (
-            result.status != "verified"
-            and (self._contains_opaque_shadow(lhs)
-                 or self._contains_opaque_shadow(rhs))
-            and smt.check_valid(
-                lhs < rhs, list(assumptions), in_range=True).status
-            != "verified"
-        ):
-            # A compound operand embeds an opaque shadow (`shadow + 1`): the
-            # `lhs >= rhs` counterexample depends on the unknown shadow, and
-            # `lhs < rhs` isn't valid either, so Tier-3 — not a false E502.
-            # The direct-shadow guard above catches only a bare operand (#680
-            # review, the subtraction analogue of the compound-divisor fix).
-            self._record_obligation(decl.name, "nat_sub", expr, "tier3")
-            return
+            if (
+                result.status != "verified"
+                and (self._contains_opaque_shadow(lhs)
+                     or self._contains_opaque_shadow(rhs))
+                and smt.check_valid(
+                    lhs < rhs, list(assumptions), in_range=True).status
+                != "verified"
+            ):
+                # A compound operand embeds an opaque shadow (`shadow + 1`): the
+                # `lhs >= rhs` counterexample depends on the unknown shadow, and
+                # `lhs < rhs` isn't valid either, so Tier-3 — not a false E502.
+                # The direct-shadow guard above catches only a bare operand (#680
+                # review, the subtraction analogue of the compound-divisor fix).
+                self._record_obligation(decl.name, "nat_sub", expr, "tier3")
+                return
 
-        if result.status == "verified":
-            self._record_obligation(decl.name, "nat_sub", expr, "verified")
-        elif result.status == "violated":
-            self._record_obligation(
-                decl.name, "nat_sub", expr, "violated",
-                error_code="E502",
-                counterexample=result.counterexample,
-            )
-            self._report_underflow(
-                decl, expr, result.counterexample,
-                clause=self._discharging_clause(
-                    smt, obligation, assumptions, result.counterexample,
-                    site_env=slot_env,
-                    exprs=(ast.BinaryExpr(
-                        ast.BinOp.GE, expr.left, expr.right),)))
-        else:
-            # Solver timeout — or #1199's "opaque" (the goal mentions an
-            # effect-op stand-in), which is plain Tier-3, not a timeout.
-            self._record_undecided_safety(
-                decl, "nat_sub", expr, result,
-                subject=f"Subtraction in '{decl.name}'",
-                otherwise="tier3" if result.status == "opaque" else "timeout",
-            )
+            if result.status == "verified":
+                self._record_obligation(decl.name, "nat_sub", expr, "verified")
+            elif result.status == "violated":
+                self._record_obligation(
+                    decl.name, "nat_sub", expr, "violated",
+                    error_code="E502",
+                    counterexample=result.counterexample,
+                )
+                self._report_underflow(
+                    decl, expr, result.counterexample,
+                    clause=self._discharging_clause(
+                        smt, obligation, assumptions, result.counterexample,
+                        site_env=slot_env,
+                        exprs=(ast.BinaryExpr(
+                            ast.BinOp.GE, expr.left, expr.right),)))
+            else:
+                # Solver timeout — or #1199's "opaque" (the goal mentions an
+                # effect-op stand-in), which is plain Tier-3, not a timeout.
+                self._record_undecided_safety(
+                    decl, "nat_sub", expr, result,
+                    subject=f"Subtraction in '{decl.name}'",
+                    otherwise="tier3" if result.status == "opaque" else "timeout",
+                )
 
     def _check_div_zero_obligation(
         self,
@@ -10367,73 +10402,74 @@ class ContractVerifier:
         Path conditions in ``smt._path_conditions`` are picked up
         automatically by :py:meth:`SmtContext.check_valid`.
         """
-        # Float division (Real-sorted) does not trap on a zero divisor —
-        # `f64.div` yields inf/NaN.  Exempt it up front by the divisor's
-        # *resolved type*, BEFORE the None / opaque-shadow recordings below: an
-        # untranslatable or destructured `@Float64` divisor never reaches the
-        # later Real-sort check, so without this it would get a bogus `div_zero`
-        # obligation (#680 review, PR #778).
-        divisor_ty = self._resolved_type_of(expr.right)
-        if divisor_ty is not None and self._is_float64_type(divisor_ty):
-            return
-        divisor = smt.translate_expr(expr.right, slot_env)
-        if divisor is None:
-            # Untranslatable divisor — no Tier-1 term to check; the runtime
-            # `divide_by_zero` trap is the guarantee.
-            self._record_obligation(decl.name, "div_zero", expr, "tier3")
-            return
-        if self._is_opaque_shadow(divisor):
-            # The divisor is an opaque shadow (an untranslatable let that
-            # rebound a stale outer slot): its value is unknown, so Tier-3 —
-            # a stale outer's `requires(... != 0)` must not falsely discharge
-            # it, and its unconstrained zero is not a real counterexample.
-            self._record_obligation(decl.name, "div_zero", expr, "tier3")
-            return
-        if divisor.sort() != z3.IntSort():
-            # Float division (Real sort) does not trap on a zero divisor —
-            # `f64.div` produces inf/NaN.  Not a primitive-safety obligation.
-            return
+        with smt.at_row(expr, inclusive=False):  # #1925
+            # Float division (Real-sorted) does not trap on a zero divisor —
+            # `f64.div` yields inf/NaN.  Exempt it up front by the divisor's
+            # *resolved type*, BEFORE the None / opaque-shadow recordings below: an
+            # untranslatable or destructured `@Float64` divisor never reaches the
+            # later Real-sort check, so without this it would get a bogus `div_zero`
+            # obligation (#680 review, PR #778).
+            divisor_ty = self._resolved_type_of(expr.right)
+            if divisor_ty is not None and self._is_float64_type(divisor_ty):
+                return
+            divisor = smt.translate_expr(expr.right, slot_env)
+            if divisor is None:
+                # Untranslatable divisor — no Tier-1 term to check; the runtime
+                # `divide_by_zero` trap is the guarantee.
+                self._record_obligation(decl.name, "div_zero", expr, "tier3")
+                return
+            if self._is_opaque_shadow(divisor):
+                # The divisor is an opaque shadow (an untranslatable let that
+                # rebound a stale outer slot): its value is unknown, so Tier-3 —
+                # a stale outer's `requires(... != 0)` must not falsely discharge
+                # it, and its unconstrained zero is not a real counterexample.
+                self._record_obligation(decl.name, "div_zero", expr, "tier3")
+                return
+            if divisor.sort() != z3.IntSort():
+                # Float division (Real sort) does not trap on a zero divisor —
+                # `f64.div` produces inf/NaN.  Not a primitive-safety obligation.
+                return
 
-        obligation = divisor != z3.IntVal(0)
-        result = smt.check_valid(obligation, list(assumptions))
+            obligation = divisor != z3.IntVal(0)
+            result = smt.check_valid(obligation, list(assumptions))
 
-        if (
-            result.status != "verified"
-            and self._contains_opaque_shadow(divisor)
-            and smt.check_valid(
-                divisor == z3.IntVal(0), list(assumptions),
-            ).status != "verified"
-        ):
-            # The divisor embeds an opaque shadow (`shadow + 1`): `!= 0` is not
-            # provable, but neither is `== 0` — the counterexample depends on
-            # the unknown shadow, so Tier-3, not a false E526.  `_is_opaque_
-            # shadow` above catches only a *direct* shadow operand (#680 review).
-            self._record_obligation(decl.name, "div_zero", expr, "tier3")
-            return
+            if (
+                result.status != "verified"
+                and self._contains_opaque_shadow(divisor)
+                and smt.check_valid(
+                    divisor == z3.IntVal(0), list(assumptions),
+                ).status != "verified"
+            ):
+                # The divisor embeds an opaque shadow (`shadow + 1`): `!= 0` is not
+                # provable, but neither is `== 0` — the counterexample depends on
+                # the unknown shadow, so Tier-3, not a false E526.  `_is_opaque_
+                # shadow` above catches only a *direct* shadow operand (#680 review).
+                self._record_obligation(decl.name, "div_zero", expr, "tier3")
+                return
 
-        if result.status == "verified":
-            self._record_obligation(decl.name, "div_zero", expr, "verified")
-        elif result.status == "violated":
-            self._record_obligation(
-                decl.name, "div_zero", expr, "violated",
-                error_code="E526",
-                counterexample=result.counterexample,
-            )
-            self._report_div_by_zero(
-                decl, expr, result.counterexample,
-                clause=self._discharging_clause(
-                    smt, obligation, assumptions, result.counterexample,
-                    site_env=slot_env,
-                    exprs=(ast.BinaryExpr(
-                        ast.BinOp.NEQ, expr.right, ast.IntLit(0)),)))
-        else:
-            # Solver timeout — or #1199's "opaque" (the goal mentions an
-            # effect-op stand-in), which is plain Tier-3, not a timeout.
-            self._record_undecided_safety(
-                decl, "div_zero", expr, result,
-                subject=f"Division in '{decl.name}'",
-                otherwise="tier3" if result.status == "opaque" else "timeout",
-            )
+            if result.status == "verified":
+                self._record_obligation(decl.name, "div_zero", expr, "verified")
+            elif result.status == "violated":
+                self._record_obligation(
+                    decl.name, "div_zero", expr, "violated",
+                    error_code="E526",
+                    counterexample=result.counterexample,
+                )
+                self._report_div_by_zero(
+                    decl, expr, result.counterexample,
+                    clause=self._discharging_clause(
+                        smt, obligation, assumptions, result.counterexample,
+                        site_env=slot_env,
+                        exprs=(ast.BinaryExpr(
+                            ast.BinOp.NEQ, expr.right, ast.IntLit(0)),)))
+            else:
+                # Solver timeout — or #1199's "opaque" (the goal mentions an
+                # effect-op stand-in), which is plain Tier-3, not a timeout.
+                self._record_undecided_safety(
+                    decl, "div_zero", expr, result,
+                    subject=f"Division in '{decl.name}'",
+                    otherwise="tier3" if result.status == "opaque" else "timeout",
+                )
 
     def _check_assert_obligation(
         self,
@@ -10456,33 +10492,34 @@ class ContractVerifier:
         predicate falls to Tier 3, as does solver `unknown` on either check —
         so this kind never records `timeout` (both fold into `tier3_runtime`).
         """
-        pred = smt.translate_expr(expr.expr, slot_env)
-        if pred is None or pred.sort() != z3.BoolSort():
-            # Untranslatable / non-Bool predicate — the runtime trap is the
-            # only guarantee.
+        with smt.at_row(expr, inclusive=False):  # #1925
+            pred = smt.translate_expr(expr.expr, slot_env)
+            if pred is None or pred.sort() != z3.BoolSort():
+                # Untranslatable / non-Bool predicate — the runtime trap is the
+                # only guarantee.
+                self._record_obligation(decl.name, "assert", expr, "tier3",
+                                        error_code="E535")
+                self._assert_runtime_checked_warning(decl, expr)
+                return
+            result = smt.check_valid(pred, list(assumptions))
+            if result.status == "verified":
+                self._record_obligation(decl.name, "assert", expr, "verified")
+                return
+            # Not provable.  Is it provably FALSE (the assert can never hold)?
+            if smt.check_valid(
+                z3.Not(pred), list(assumptions),
+            ).status == "verified":
+                self._record_obligation(
+                    decl.name, "assert", expr, "violated",
+                    error_code="E507",
+                    counterexample=result.counterexample,
+                )
+                self._report_assert_violation(decl, expr, result.counterexample)
+                return
+            # Sometimes true, sometimes false (or solver unknown) → Tier 3.
             self._record_obligation(decl.name, "assert", expr, "tier3",
                                     error_code="E535")
             self._assert_runtime_checked_warning(decl, expr)
-            return
-        result = smt.check_valid(pred, list(assumptions))
-        if result.status == "verified":
-            self._record_obligation(decl.name, "assert", expr, "verified")
-            return
-        # Not provable.  Is it provably FALSE (the assert can never hold)?
-        if smt.check_valid(
-            z3.Not(pred), list(assumptions),
-        ).status == "verified":
-            self._record_obligation(
-                decl.name, "assert", expr, "violated",
-                error_code="E507",
-                counterexample=result.counterexample,
-            )
-            self._report_assert_violation(decl, expr, result.counterexample)
-            return
-        # Sometimes true, sometimes false (or solver unknown) → Tier 3.
-        self._record_obligation(decl.name, "assert", expr, "tier3",
-                                error_code="E535")
-        self._assert_runtime_checked_warning(decl, expr)
 
     def _assert_runtime_checked_warning(
         self, decl: ast.FnDecl, expr: ast.Expr,
@@ -10541,44 +10578,45 @@ class ContractVerifier:
         itself references ``array_length(...)`` (its absence can only push
         toward Tier 3, never a false E527).
         """
-        coll = smt.translate_expr(expr.collection, slot_env)
-        idx = smt.translate_expr(expr.index, slot_env)
-        if (coll is None or idx is None
-                or not str(coll.sort()).startswith("Array_")):
-            # Untranslatable, or an unrecognised array representation — no
-            # Tier-1 length model.  Codegen's `index_out_of_bounds` check
-            # guards it at run time.
-            self._record_obligation(decl.name, "index_bounds", expr, "tier3")
-            return
+        with smt.at_row(expr, inclusive=False):  # #1925
+            coll = smt.translate_expr(expr.collection, slot_env)
+            idx = smt.translate_expr(expr.index, slot_env)
+            if (coll is None or idx is None
+                    or not str(coll.sort()).startswith("Array_")):
+                # Untranslatable, or an unrecognised array representation — no
+                # Tier-1 length model.  Codegen's `index_out_of_bounds` check
+                # guards it at run time.
+                self._record_obligation(decl.name, "index_bounds", expr, "tier3")
+                return
 
-        length = smt._get_length_fn(coll.sort())(coll)
+            length = smt._get_length_fn(coll.sort())(coll)
 
-        in_bounds = z3.And(idx >= 0, idx < length)
-        result = smt.check_valid(in_bounds, list(assumptions))
-        if result.status == "verified":
-            self._record_obligation(
-                decl.name, "index_bounds", expr, "verified",
-            )
-            return
+            in_bounds = z3.And(idx >= 0, idx < length)
+            result = smt.check_valid(in_bounds, list(assumptions))
+            if result.status == "verified":
+                self._record_obligation(
+                    decl.name, "index_bounds", expr, "verified",
+                )
+                return
 
-        # Not provably in bounds.  Distinguish a real, statically-decidable
-        # bug (provably OUT of bounds) from an opaque length we cannot decide.
-        out_of_bounds = z3.Or(idx < 0, idx >= length)
-        oob = smt.check_valid(out_of_bounds, list(assumptions))
-        if oob.status == "verified":
-            self._record_obligation(
-                decl.name, "index_bounds", expr, "violated",
-                error_code="E527",
-                counterexample=result.counterexample,
-            )
-            self._report_index_oob(decl, expr, result.counterexample)
-        else:
-            # Opaque / dynamic length — beyond Tier 1 (#427); runtime-guarded.
-            self._record_undecided_safety(
-                decl, "index_bounds", expr, result,
-                subject=f"Index bound in '{decl.name}'",
-                otherwise="tier3",
-            )
+            # Not provably in bounds.  Distinguish a real, statically-decidable
+            # bug (provably OUT of bounds) from an opaque length we cannot decide.
+            out_of_bounds = z3.Or(idx < 0, idx >= length)
+            oob = smt.check_valid(out_of_bounds, list(assumptions))
+            if oob.status == "verified":
+                self._record_obligation(
+                    decl.name, "index_bounds", expr, "violated",
+                    error_code="E527",
+                    counterexample=result.counterexample,
+                )
+                self._report_index_oob(decl, expr, result.counterexample)
+            else:
+                # Opaque / dynamic length — beyond Tier 1 (#427); runtime-guarded.
+                self._record_undecided_safety(
+                    decl, "index_bounds", expr, result,
+                    subject=f"Index bound in '{decl.name}'",
+                    otherwise="tier3",
+                )
 
     def _overflow_int_type(self, expr: ast.Expr) -> str | None:
         """Return ``"Int"`` / ``"Nat"`` if *expr* resolves to a wrapping machine
@@ -10671,44 +10709,45 @@ class ContractVerifier:
         ``let`` that rebound a stale outer slot), also falls to Tier 3 — its
         value is unknown, so neither a Tier-1 discharge nor a false E528.
         """
-        # #1417 / R-1412 F5: fails CLOSED, like its caller and like the
-        # emitter.  Returning here on an unclassified pair dropped the
-        # obligation for exactly the site codegen now guards, which is the
-        # desync the fail-closed default exists to remove.  An unknown width
-        # reads as `Int`, the wider signed interpretation of the pair.
-        result = smt.translate_expr(expr, slot_env)
-        if (result is None
-                or result.sort() != z3.IntSort()
-                or self._contains_opaque_shadow(result)):
-            self._record_obligation(decl.name, "int_overflow", expr, "tier3")
-            return
+        with smt.at_row(expr, inclusive=False):  # #1925
+            # #1417 / R-1412 F5: fails CLOSED, like its caller and like the
+            # emitter.  Returning here on an unclassified pair dropped the
+            # obligation for exactly the site codegen now guards, which is the
+            # desync the fail-closed default exists to remove.  An unknown width
+            # reads as `Int`, the wider signed interpretation of the pair.
+            result = smt.translate_expr(expr, slot_env)
+            if (result is None
+                    or result.sort() != z3.IntSort()
+                    or self._contains_opaque_shadow(result)):
+                self._record_obligation(decl.name, "int_overflow", expr, "tier3")
+                return
 
-        lo, hi = z3.IntVal(_I64_MIN), z3.IntVal(_I64_MAX)
+            lo, hi = z3.IntVal(_I64_MIN), z3.IntVal(_I64_MAX)
 
-        in_range = z3.And(result >= lo, result <= hi)
-        safe = smt.check_valid(in_range, list(assumptions), in_range=True)
-        if safe.status == "verified":
-            self._record_obligation(decl.name, "int_overflow", expr, "verified")
-            return
+            in_range = z3.And(result >= lo, result <= hi)
+            safe = smt.check_valid(in_range, list(assumptions), in_range=True)
+            if safe.status == "verified":
+                self._record_obligation(decl.name, "int_overflow", expr, "verified")
+                return
 
-        # Not provably in range.  Distinguish a real, statically-decidable bug
-        # (provably OUT of range) from dynamic operands we cannot decide.
-        out_of_range = z3.Or(result < lo, result > hi)
-        bad = smt.check_valid(out_of_range, list(assumptions), in_range=True)
-        if bad.status == "verified":
-            self._record_obligation(
-                decl.name, "int_overflow", expr, "violated",
-                error_code="E528",
-                counterexample=safe.counterexample,
-            )
-            self._report_overflow(decl, expr, safe.counterexample)
-        else:
-            # Dynamic operands — beyond Tier 1; the codegen overflow trap guards.
-            self._record_undecided_safety(
-                decl, "int_overflow", expr, safe,
-                subject=f"Arithmetic in '{decl.name}'",
-                otherwise="tier3",
-            )
+            # Not provably in range.  Distinguish a real, statically-decidable bug
+            # (provably OUT of range) from dynamic operands we cannot decide.
+            out_of_range = z3.Or(result < lo, result > hi)
+            bad = smt.check_valid(out_of_range, list(assumptions), in_range=True)
+            if bad.status == "verified":
+                self._record_obligation(
+                    decl.name, "int_overflow", expr, "violated",
+                    error_code="E528",
+                    counterexample=safe.counterexample,
+                )
+                self._report_overflow(decl, expr, safe.counterexample)
+            else:
+                # Dynamic operands — beyond Tier 1; the codegen overflow trap guards.
+                self._record_undecided_safety(
+                    decl, "int_overflow", expr, safe,
+                    subject=f"Arithmetic in '{decl.name}'",
+                    otherwise="tier3",
+                )
 
     def _check_quotient_obligation(
         self,
@@ -10724,32 +10763,33 @@ class ContractVerifier:
         exclude that pair (a positive divisor, a dividend above
         ``INT_MIN``), refuted (E528) where they force it, else the runtime
         check guards it."""
-        left = smt.translate_expr(expr.left, slot_env)
-        right = smt.translate_expr(expr.right, slot_env)
-        if (left is None or right is None
-                or left.sort() != z3.IntSort() or right.sort() != z3.IntSort()
-                or self._contains_opaque_shadow(left)
-                or self._contains_opaque_shadow(right)):
-            self._record_obligation(decl.name, "int_overflow", expr, "tier3")
-            return
-        overflow = z3.And(left == z3.IntVal(_I64_MIN), right == z3.IntVal(-1))
-        safe = smt.check_valid(
-            z3.Not(overflow), list(assumptions), in_range=True)
-        if safe.status == "verified":
-            self._record_obligation(decl.name, "int_overflow", expr, "verified")
-            return
-        bad = smt.check_valid(overflow, list(assumptions), in_range=True)
-        if bad.status == "verified":
-            self._record_obligation(
-                decl.name, "int_overflow", expr, "violated",
-                error_code="E528", counterexample=safe.counterexample,
+        with smt.at_row(expr, inclusive=False):  # #1925
+            left = smt.translate_expr(expr.left, slot_env)
+            right = smt.translate_expr(expr.right, slot_env)
+            if (left is None or right is None
+                    or left.sort() != z3.IntSort() or right.sort() != z3.IntSort()
+                    or self._contains_opaque_shadow(left)
+                    or self._contains_opaque_shadow(right)):
+                self._record_obligation(decl.name, "int_overflow", expr, "tier3")
+                return
+            overflow = z3.And(left == z3.IntVal(_I64_MIN), right == z3.IntVal(-1))
+            safe = smt.check_valid(
+                z3.Not(overflow), list(assumptions), in_range=True)
+            if safe.status == "verified":
+                self._record_obligation(decl.name, "int_overflow", expr, "verified")
+                return
+            bad = smt.check_valid(overflow, list(assumptions), in_range=True)
+            if bad.status == "verified":
+                self._record_obligation(
+                    decl.name, "int_overflow", expr, "violated",
+                    error_code="E528", counterexample=safe.counterexample,
+                )
+                self._report_overflow(decl, expr, safe.counterexample)
+                return
+            self._record_undecided_safety(
+                decl, "int_overflow", expr, safe,
+                subject=f"Arithmetic in '{decl.name}'", otherwise="tier3",
             )
-            self._report_overflow(decl, expr, safe.counterexample)
-            return
-        self._record_undecided_safety(
-            decl, "int_overflow", expr, safe,
-            subject=f"Arithmetic in '{decl.name}'", otherwise="tier3",
-        )
 
     def _is_builtin_call(self, name: str) -> bool:
         """Whether a bare call to *name* here reaches the BUILT-IN — not a
@@ -10779,15 +10819,16 @@ class ContractVerifier:
         all of them, so that site is recorded Tier 3, with the truncation
         itself as the runtime check.
         """
-        ty = self._resolved_type_of(value)
-        if ty is None:
-            return
-        if self._is_float64_type(ty):
-            self._check_float_to_int_domain_obligation(
-                decl, site, value, "float_to_string", smt, slot_env)
-        elif self._type_holds_float64(smt, ty):
-            self._record_obligation(
-                decl.name, "float_to_int_domain", site, "tier3")
+        with smt.at_row(site, inclusive=False):  # #1925
+            ty = self._resolved_type_of(value)
+            if ty is None:
+                return
+            if self._is_float64_type(ty):
+                self._check_float_to_int_domain_obligation(
+                    decl, site, value, "float_to_string", smt, slot_env)
+            elif self._type_holds_float64(smt, ty):
+                self._record_obligation(
+                    decl.name, "float_to_int_domain", site, "tier3")
 
     def _type_holds_float64(self, smt: SmtContext, ty: Type) -> bool:
         """Whether a value of *ty* has a `@Float64` anywhere a structural
@@ -10860,52 +10901,53 @@ class ContractVerifier:
         (:data:`_FLOAT_CONVERSIONS`), and *call* is where the site is
         located: the call, or — for an interpolated part — the part itself.
         """
-        spec = _FLOAT_CONVERSIONS[conversion]
-        x = smt.translate_expr(arg, slot_env)
-        if not isinstance(x, z3.FPRef):
-            # Untranslatable argument → Tier 3.
-            self._record_obligation(
-                decl.name, "float_to_int_domain", call, "tier3",
-            )
-            return
-        xs = z3.simplify(x)
-        if not z3.is_fp_value(xs):
-            # Symbolic argument → Tier 3 (codegen trunc trap guards).
-            self._record_obligation(
-                decl.name, "float_to_int_domain", call, "tier3",
-            )
-            return
+        with smt.at_row(call, inclusive=False):  # #1925
+            spec = _FLOAT_CONVERSIONS[conversion]
+            x = smt.translate_expr(arg, slot_env)
+            if not isinstance(x, z3.FPRef):
+                # Untranslatable argument → Tier 3.
+                self._record_obligation(
+                    decl.name, "float_to_int_domain", call, "tier3",
+                )
+                return
+            xs = z3.simplify(x)
+            if not z3.is_fp_value(xs):
+                # Symbolic argument → Tier 3 (codegen trunc trap guards).
+                self._record_obligation(
+                    decl.name, "float_to_int_domain", call, "tier3",
+                )
+                return
 
-        # Concrete FP literal — classify the domain directly: the value the
-        # built-in's rounding step produces (#1480; `float_to_int` truncates),
-        # which `i64.trunc_f64_s` then converts.
-        is_nan = z3.is_true(z3.simplify(z3.fpIsNaN(xs)))
-        is_inf = z3.is_true(z3.simplify(z3.fpIsInf(xs)))
-        in_range = False
-        if not is_nan and not is_inf:
-            real = z3.simplify(z3.fpToReal(xs))
-            if z3.is_rational_value(real):
-                exact = real.as_fraction()
-                if spec.renders_non_finite:
-                    exact = abs(exact)
-                rounded = spec.rounding(exact)
-                in_range = _I64_MIN <= rounded <= _I64_MAX
-        elif spec.renders_non_finite:
-            # NaN and the infinities are rendered before the truncation.
-            in_range = True
-            is_nan = is_inf = False
+            # Concrete FP literal — classify the domain directly: the value the
+            # built-in's rounding step produces (#1480; `float_to_int` truncates),
+            # which `i64.trunc_f64_s` then converts.
+            is_nan = z3.is_true(z3.simplify(z3.fpIsNaN(xs)))
+            is_inf = z3.is_true(z3.simplify(z3.fpIsInf(xs)))
+            in_range = False
+            if not is_nan and not is_inf:
+                real = z3.simplify(z3.fpToReal(xs))
+                if z3.is_rational_value(real):
+                    exact = real.as_fraction()
+                    if spec.renders_non_finite:
+                        exact = abs(exact)
+                    rounded = spec.rounding(exact)
+                    in_range = _I64_MIN <= rounded <= _I64_MAX
+            elif spec.renders_non_finite:
+                # NaN and the infinities are rendered before the truncation.
+                in_range = True
+                is_nan = is_inf = False
 
-        if not is_nan and not is_inf and in_range:
-            self._record_obligation(
-                decl.name, "float_to_int_domain", call, "verified",
-            )
-        else:
-            self._record_obligation(
-                decl.name, "float_to_int_domain", call, "violated",
-                error_code="E529",
-            )
-            self._report_float_to_int_domain(
-                decl, call, conversion, is_nan, is_inf)
+            if not is_nan and not is_inf and in_range:
+                self._record_obligation(
+                    decl.name, "float_to_int_domain", call, "verified",
+                )
+            else:
+                self._record_obligation(
+                    decl.name, "float_to_int_domain", call, "violated",
+                    error_code="E529",
+                )
+                self._report_float_to_int_domain(
+                    decl, call, conversion, is_nan, is_inf)
 
     def _guarded_binder_value(
         self, smt: SmtContext, te: ast.TypeExpr, value: object | None,
@@ -11265,56 +11307,57 @@ class ContractVerifier:
         ``smt._path_conditions`` are folded in automatically by
         :py:meth:`SmtContext.check_valid`.
         """
-        val = smt.translate_expr(value_node, slot_env)
-        if val is None:
-            self._record_nat_bind_tier3(
-                decl, value_node, site, "tier3",
-                reason=(
-                    "the narrowed value is outside the SMT layer's decidable "
-                    "fragment, so there is no term to test `>= 0` against"
-                ))
-            return
+        with smt.at_row(value_node, inclusive=True):  # #1925
+            val = smt.translate_expr(value_node, slot_env)
+            if val is None:
+                self._record_nat_bind_tier3(
+                    decl, value_node, site, "tier3",
+                    reason=(
+                        "the narrowed value is outside the SMT layer's decidable "
+                        "fragment, so there is no term to test `>= 0` against"
+                    ))
+                return
 
-        obligation = val >= 0
-        # #1928: as a `nat_sub` row, the whole guard.
-        result = smt.check_valid(
-            obligation, list(assumptions), own=val, in_range=True)
+            obligation = val >= 0
+            # #1928: as a `nat_sub` row, the whole guard.
+            result = smt.check_valid(
+                obligation, list(assumptions), own=val, in_range=True)
 
-        if self._refuted_only_over_a_placeholder(
-                smt, val, val < 0, result, assumptions, in_range=True):
-            self._record_nat_bind_tier3(
-                decl, value_node, site, "tier3",
-                reason=_PLACEHOLDER_NARROWING_REASON)
-            return
-        if result.status == "verified":
-            self._record_obligation(decl.name, "nat_bind", value_node, "verified")
-        elif result.status == "violated":
-            self._record_obligation(
-                decl.name, "nat_bind", value_node, "violated",
-                error_code="E503",
-                counterexample=result.counterexample,
-            )
-            self._report_nat_binding(
-                decl, value_node, site, result.counterexample,
-                clause=self._discharging_clause(
-                    smt, obligation, assumptions, result.counterexample,
-                    site_env=slot_env,
-                    exprs=(ast.BinaryExpr(
-                        ast.BinOp.GE, _block_value(value_node),
-                        ast.IntLit(0)),)))
-        else:  # pragma: no cover — defensive; see comment
-            # Solver timeout — or #1199's "opaque" (the goal mentions an
-            # effect-op stand-in), which is plain Tier-3, not a timeout.
-            # Not currently reached by any test: the nat-bind walks record
-            # an opaque/untranslatable SOURCE upstream (before check_valid),
-            # so this leg is defensive routing for a goal that embeds an
-            # opaque term some other way.
-            self._record_nat_bind_tier3(
-                decl, value_node, site,
-                "tier3" if result.status in ("opaque", "disclosed")
-                else "timeout",
+            if self._refuted_only_over_a_placeholder(
+                    smt, val, val < 0, result, assumptions, in_range=True):
+                self._record_nat_bind_tier3(
+                    decl, value_node, site, "tier3",
+                    reason=_PLACEHOLDER_NARROWING_REASON)
+                return
+            if result.status == "verified":
+                self._record_obligation(decl.name, "nat_bind", value_node, "verified")
+            elif result.status == "violated":
+                self._record_obligation(
+                    decl.name, "nat_bind", value_node, "violated",
+                    error_code="E503",
+                    counterexample=result.counterexample,
+                )
+                self._report_nat_binding(
+                    decl, value_node, site, result.counterexample,
+                    clause=self._discharging_clause(
+                        smt, obligation, assumptions, result.counterexample,
+                        site_env=slot_env,
+                        exprs=(ast.BinaryExpr(
+                            ast.BinOp.GE, _block_value(value_node),
+                            ast.IntLit(0)),)))
+            else:  # pragma: no cover — defensive; see comment
+                # Solver timeout — or #1199's "opaque" (the goal mentions an
+                # effect-op stand-in), which is plain Tier-3, not a timeout.
+                # Not currently reached by any test: the nat-bind walks record
+                # an opaque/untranslatable SOURCE upstream (before check_valid),
+                # so this leg is defensive routing for a goal that embeds an
+                # opaque term some other way.
+                self._record_nat_bind_tier3(
+                    decl, value_node, site,
+                    "tier3" if result.status in ("opaque", "disclosed")
+                    else "timeout",
 
-                reason=self._undecided_reason(result.status))
+                    reason=self._undecided_reason(result.status))
 
     def _check_nat_binding_obligation_term(
         self,
@@ -11339,39 +11382,40 @@ class ContractVerifier:
         this method's accounting is purely the static verdict.  *node*
         gives the diagnostic location.
         """
-        obligation = term >= 0  # type: ignore[operator]
-        # #1928: as a `nat_sub` row, the whole guard.
-        result = smt.check_valid(
-            obligation, list(assumptions), own=term, in_range=True)
-        if self._refuted_only_over_a_placeholder(
-                smt, term, term < 0,  # type: ignore[operator]
-                result, assumptions, in_range=True):
-            self._record_nat_bind_tier3(
-                decl, node, site, "tier3",
-                reason=_PLACEHOLDER_NARROWING_REASON)
-            return
-        if result.status == "verified":
-            self._record_obligation(decl.name, "nat_bind", node, "verified")
-        elif result.status == "violated":
-            self._record_obligation(
-                decl.name, "nat_bind", node, "violated",
-                error_code="E503", counterexample=result.counterexample,
-            )
-            self._report_nat_binding(
-                decl, node, site, result.counterexample,
-                clause=self._discharging_clause(
-                    smt, obligation, assumptions, result.counterexample))
-        else:  # pragma: no cover — defensive; see comment
-            # Solver timeout — or #1199's "opaque" (the term mentions an
-            # effect-op stand-in), which is plain Tier-3, not a timeout.
-            # Not currently reached by any test (the walks record opaque
-            # sources upstream); kept as defensive routing.  Projection
-            # sites (sub-pattern / destructure) are unconditionally
-            # codegen-guarded.
-            self._record_nat_bind_tier3(
-                decl, node, site,
-                "tier3" if result.status in ("opaque", "disclosed")
-                else "timeout")
+        with smt.at_row(node, inclusive=True):  # #1925
+            obligation = term >= 0  # type: ignore[operator]
+            # #1928: as a `nat_sub` row, the whole guard.
+            result = smt.check_valid(
+                obligation, list(assumptions), own=term, in_range=True)
+            if self._refuted_only_over_a_placeholder(
+                    smt, term, term < 0,  # type: ignore[operator]
+                    result, assumptions, in_range=True):
+                self._record_nat_bind_tier3(
+                    decl, node, site, "tier3",
+                    reason=_PLACEHOLDER_NARROWING_REASON)
+                return
+            if result.status == "verified":
+                self._record_obligation(decl.name, "nat_bind", node, "verified")
+            elif result.status == "violated":
+                self._record_obligation(
+                    decl.name, "nat_bind", node, "violated",
+                    error_code="E503", counterexample=result.counterexample,
+                )
+                self._report_nat_binding(
+                    decl, node, site, result.counterexample,
+                    clause=self._discharging_clause(
+                        smt, obligation, assumptions, result.counterexample))
+            else:  # pragma: no cover — defensive; see comment
+                # Solver timeout — or #1199's "opaque" (the term mentions an
+                # effect-op stand-in), which is plain Tier-3, not a timeout.
+                # Not currently reached by any test (the walks record opaque
+                # sources upstream); kept as defensive routing.  Projection
+                # sites (sub-pattern / destructure) are unconditionally
+                # codegen-guarded.
+                self._record_nat_bind_tier3(
+                    decl, node, site,
+                    "tier3" if result.status in ("opaque", "disclosed")
+                    else "timeout")
 
     def _closure_arg_param_types(
         self, closure_arg: ast.Expr,
@@ -11438,115 +11482,116 @@ class ContractVerifier:
         ``tier3``, and :meth:`_settle_rows` discloses it where the row has no
         check.
         """
-        val = smt.translate_expr(value_node, slot_env)
-        if val is None:
-            self._record_refined_bind_tier3(
-                decl, value_node, site,
-                reason=(
-                    "the value being narrowed is outside the SMT layer's "
-                    "decidable fragment, so there is no term to test the "
-                    "predicate against"
-                ),
-            )
-            return
-
-        goal = self._translate_refined_predicate(smt, refined_ty, val)
-        if goal is None:
-            # #1251(b): the predicate has no SMT sort to reason over, but the
-            # VALUE may still be a literal — and a predicate instantiated on a
-            # literal is arithmetic, not inference.  `200 < 10` decides.
-            concrete = self._concrete_refined_verdict(smt, refined_ty, val)
-            if concrete is None:
-                self._record_refined_bind_tier3(
-                    decl, value_node, site,
-                    reason=self._refined_untranslatable_reason(refined_ty),
-                )
-            elif concrete[0]:
-                # P holds of the value, so `premises => P` is valid whatever
-                # the premises are — including premises no state satisfies.
-                # Nothing the path can say changes that, which is why this
-                # side needs no reachability question (and why asking one
-                # could only add a timeout to a settled answer).
-                self._record_obligation(
-                    decl.name, "refine_bind", value_node, "verified")
-            else:
-                self._reject_or_excuse_concrete_violation(
-                    decl, value_node, refined_ty, smt, assumptions,
-                    site=site, value=concrete[1],
-                )
-            return
-
-        result = smt.check_valid(goal, list(assumptions), own=val)
-
-        if result.status == "verified":
-            # #1460: the PROOF is taken first, and the opaque-shadow gate
-            # below consults it rather than running ahead of it.  The gate
-            # exists to filter REFUTATIONS whose countermodel names a value
-            # the program cannot produce; a predicate true for every value is
-            # also satisfiable, so running it first intercepted proofs too and
-            # an earned Tier 1 became `tier3` / E506.  Nothing is proved here
-            # that was not provable before — the same query, asked before the
-            # filter instead of after it.
-            self._record_obligation(
-                decl.name, "refine_bind", value_node, "verified")
-            return
-
-        if self._contains_opaque_shadow(val):
-            # The value TRANSLATED, but into a placeholder standing for a
-            # slot the SMT layer could not read — a destructure component
-            # from a non-literal source, say.  Z3 will happily pick a
-            # violating assignment for an unconstrained const, and such a
-            # countermodel names no value the program can produce: a
-            # `Tuple(5, 7)` source whose components are opaque here reported
-            # `violated` / E505 while `vera run` returned cleanly, and a
-            # genuinely negative source produced a BYTE-IDENTICAL stream,
-            # which is the tell that the refusal was unconditional rather
-            # than analysed (R-1412 N4).
-            #
-            # But EMBEDDING a placeholder is not the same as DEPENDING on
-            # it, and only the second earns Tier 3.  `@Int.0 - @Int.0` over
-            # an opaque component is 0 whatever the component is, so its
-            # violation holds for every assignment and the refutation is
-            # real — the program traps.  Withdrawing that would lose a
-            # refusal the compiler can make on a program it can prove wrong
-            # (R-1412 N6).  So the predicate is asked whether ANY assignment
-            # of the placeholders satisfies it: satisfiable means the
-            # countermodel was about one particular unreachable value and
-            # Tier 3 is right; unsatisfiable means it holds of all of them
-            # and the refutation stands.  An unknown answer takes Tier 3,
-            # the direction that claims less.
-            import z3 as z3mod
-            unsat = smt.check_valid(z3mod.Not(goal), list(assumptions))
-            if unsat.status != "verified":
+        with smt.at_row(value_node, inclusive=True):  # #1925
+            val = smt.translate_expr(value_node, slot_env)
+            if val is None:
                 self._record_refined_bind_tier3(
                     decl, value_node, site,
                     reason=(
-                        "the value being narrowed is, or embeds, a "
-                        "placeholder for a slot rebound by a `let` or "
-                        "destructure the SMT layer could not translate, and "
-                        "the predicate is satisfiable for some value that "
-                        "placeholder could take, so the countermodel names "
-                        "no value the program can produce"
+                        "the value being narrowed is outside the SMT layer's "
+                        "decidable fragment, so there is no term to test the "
+                        "predicate against"
                     ),
                 )
                 return
 
-        if result.status == "violated":
-            self._record_obligation(
-                decl.name, "refine_bind", value_node, "violated",
-                error_code="E505",
-                counterexample=result.counterexample,
-            )
-            self._report_refined_binding(
-                decl, value_node, refined_ty, site, result.counterexample,
-                clause=self._refined_clause(
-                    smt, refined_ty, value_node, goal, assumptions,
-                    result.counterexample, slot_env))
-        else:  # pragma: no cover — no solver verdict (unknown / #1199 opaque)
-            self._record_refined_bind_tier3(
-                decl, value_node, site,
-                reason=self._undecided_reason(result.status),
-            )
+            goal = self._translate_refined_predicate(smt, refined_ty, val)
+            if goal is None:
+                # #1251(b): the predicate has no SMT sort to reason over, but the
+                # VALUE may still be a literal — and a predicate instantiated on a
+                # literal is arithmetic, not inference.  `200 < 10` decides.
+                concrete = self._concrete_refined_verdict(smt, refined_ty, val)
+                if concrete is None:
+                    self._record_refined_bind_tier3(
+                        decl, value_node, site,
+                        reason=self._refined_untranslatable_reason(refined_ty),
+                    )
+                elif concrete[0]:
+                    # P holds of the value, so `premises => P` is valid whatever
+                    # the premises are — including premises no state satisfies.
+                    # Nothing the path can say changes that, which is why this
+                    # side needs no reachability question (and why asking one
+                    # could only add a timeout to a settled answer).
+                    self._record_obligation(
+                        decl.name, "refine_bind", value_node, "verified")
+                else:
+                    self._reject_or_excuse_concrete_violation(
+                        decl, value_node, refined_ty, smt, assumptions,
+                        site=site, value=concrete[1],
+                    )
+                return
+
+            result = smt.check_valid(goal, list(assumptions), own=val)
+
+            if result.status == "verified":
+                # #1460: the PROOF is taken first, and the opaque-shadow gate
+                # below consults it rather than running ahead of it.  The gate
+                # exists to filter REFUTATIONS whose countermodel names a value
+                # the program cannot produce; a predicate true for every value is
+                # also satisfiable, so running it first intercepted proofs too and
+                # an earned Tier 1 became `tier3` / E506.  Nothing is proved here
+                # that was not provable before — the same query, asked before the
+                # filter instead of after it.
+                self._record_obligation(
+                    decl.name, "refine_bind", value_node, "verified")
+                return
+
+            if self._contains_opaque_shadow(val):
+                # The value TRANSLATED, but into a placeholder standing for a
+                # slot the SMT layer could not read — a destructure component
+                # from a non-literal source, say.  Z3 will happily pick a
+                # violating assignment for an unconstrained const, and such a
+                # countermodel names no value the program can produce: a
+                # `Tuple(5, 7)` source whose components are opaque here reported
+                # `violated` / E505 while `vera run` returned cleanly, and a
+                # genuinely negative source produced a BYTE-IDENTICAL stream,
+                # which is the tell that the refusal was unconditional rather
+                # than analysed (R-1412 N4).
+                #
+                # But EMBEDDING a placeholder is not the same as DEPENDING on
+                # it, and only the second earns Tier 3.  `@Int.0 - @Int.0` over
+                # an opaque component is 0 whatever the component is, so its
+                # violation holds for every assignment and the refutation is
+                # real — the program traps.  Withdrawing that would lose a
+                # refusal the compiler can make on a program it can prove wrong
+                # (R-1412 N6).  So the predicate is asked whether ANY assignment
+                # of the placeholders satisfies it: satisfiable means the
+                # countermodel was about one particular unreachable value and
+                # Tier 3 is right; unsatisfiable means it holds of all of them
+                # and the refutation stands.  An unknown answer takes Tier 3,
+                # the direction that claims less.
+                import z3 as z3mod
+                unsat = smt.check_valid(z3mod.Not(goal), list(assumptions))
+                if unsat.status != "verified":
+                    self._record_refined_bind_tier3(
+                        decl, value_node, site,
+                        reason=(
+                            "the value being narrowed is, or embeds, a "
+                            "placeholder for a slot rebound by a `let` or "
+                            "destructure the SMT layer could not translate, and "
+                            "the predicate is satisfiable for some value that "
+                            "placeholder could take, so the countermodel names "
+                            "no value the program can produce"
+                        ),
+                    )
+                    return
+
+            if result.status == "violated":
+                self._record_obligation(
+                    decl.name, "refine_bind", value_node, "violated",
+                    error_code="E505",
+                    counterexample=result.counterexample,
+                )
+                self._report_refined_binding(
+                    decl, value_node, refined_ty, site, result.counterexample,
+                    clause=self._refined_clause(
+                        smt, refined_ty, value_node, goal, assumptions,
+                        result.counterexample, slot_env))
+            else:  # pragma: no cover — no solver verdict (unknown / #1199 opaque)
+                self._record_refined_bind_tier3(
+                    decl, value_node, site,
+                    reason=self._undecided_reason(result.status),
+                )
     # -----------------------------------------------------------------
     # #1410 — refinements written INSIDE a formal's type
     # -----------------------------------------------------------------
@@ -12311,13 +12356,14 @@ class ContractVerifier:
         """The nested refinements of a value at its target
         (:meth:`_nested_refinement_discharge`), then the ``Nat`` components
         no refinement states (:meth:`_discharge_boundary_components`)."""
-        self._nested_refinement_discharge(
-            decl, value_node, formal_ty, smt, slot_env, assumptions,
-            site=site, callee=callee)
-        self._discharge_boundary_components(
-            decl, value_node,
-            decl.return_type if (site == "return type"
-                                 and value_node is decl.body) else None)
+        with smt.at_row(value_node, inclusive=True):  # #1925
+            self._nested_refinement_discharge(
+                decl, value_node, formal_ty, smt, slot_env, assumptions,
+                site=site, callee=callee)
+            self._discharge_boundary_components(
+                decl, value_node,
+                decl.return_type if (site == "return type"
+                                     and value_node is decl.body) else None)
 
     def _nested_refinement_discharge(
         self,
@@ -12958,51 +13004,52 @@ class ContractVerifier:
         never restated here.  *node* gives the diagnostic
         location.
         """
-        goal = self._translate_refined_predicate(smt, refined_ty, term)
-        if goal is None:
-            self._record_refined_bind_tier3(
-                decl, node, site,
-                reason=self._refined_untranslatable_reason(refined_ty))
-            return
-        local_assumptions = list(assumptions)
-        if source_ty is not None:
-            src_fact = self._term_source_fact(smt, source_ty, term)
-            if src_fact is not None:
-                # #1413: the SECOND reader.  The premise is sound on the rule
-                # `_term_source_fact` states — every producer of a refined
-                # value is obligated to discharge it — and a DISCLOSED
-                # producer is the case that rule does not cover.  Through the
-                # shared gate, so it cannot drift from the other two; when it
-                # withholds, the non-verdict branch below already reports the
-                # Tier-3 E506 with `_undecided_reason("disclosed")`'s wording.
-                local_assumptions.extend(self._established_facts(
-                    [src_fact], source=node, term=term, smt=smt))
-        result = smt.check_valid(goal, local_assumptions, own=term)
-        if self._refuted_only_over_a_placeholder(
-                smt, term, z3.Not(goal), result, local_assumptions):
-            # The `@Nat` twin's gate (#1480 review): a sub-pattern bind over
-            # a `match` binder whose scrutinee does not translate was E505
-            # in a `requires` on a program that runs, where its guard traps
-            # on a violating payload.
-            self._record_refined_bind_tier3(
-                decl, node, site,
-                reason=_PLACEHOLDER_REFINEMENT_REASON)
-            return
-        if result.status == "verified":
-            self._record_obligation(decl.name, "refine_bind", node, "verified")
-        elif result.status == "violated":
-            self._record_obligation(
-                decl.name, "refine_bind", node, "violated",
-                error_code="E505", counterexample=result.counterexample,
-            )
-            self._report_refined_binding(
-                decl, node, refined_ty, site, result.counterexample,
-                clause=self._discharging_clause(
-                    smt, goal, local_assumptions, result.counterexample))
-        else:  # pragma: no cover — no solver verdict (unknown / #1199 opaque)
-            self._record_refined_bind_tier3(
-                decl, node, site,
-                reason=self._undecided_reason(result.status))
+        with smt.at_row(node, inclusive=True):  # #1925
+            goal = self._translate_refined_predicate(smt, refined_ty, term)
+            if goal is None:
+                self._record_refined_bind_tier3(
+                    decl, node, site,
+                    reason=self._refined_untranslatable_reason(refined_ty))
+                return
+            local_assumptions = list(assumptions)
+            if source_ty is not None:
+                src_fact = self._term_source_fact(smt, source_ty, term)
+                if src_fact is not None:
+                    # #1413: the SECOND reader.  The premise is sound on the rule
+                    # `_term_source_fact` states — every producer of a refined
+                    # value is obligated to discharge it — and a DISCLOSED
+                    # producer is the case that rule does not cover.  Through the
+                    # shared gate, so it cannot drift from the other two; when it
+                    # withholds, the non-verdict branch below already reports the
+                    # Tier-3 E506 with `_undecided_reason("disclosed")`'s wording.
+                    local_assumptions.extend(self._established_facts(
+                        [src_fact], source=node, term=term, smt=smt))
+            result = smt.check_valid(goal, local_assumptions, own=term)
+            if self._refuted_only_over_a_placeholder(
+                    smt, term, z3.Not(goal), result, local_assumptions):
+                # The `@Nat` twin's gate (#1480 review): a sub-pattern bind over
+                # a `match` binder whose scrutinee does not translate was E505
+                # in a `requires` on a program that runs, where its guard traps
+                # on a violating payload.
+                self._record_refined_bind_tier3(
+                    decl, node, site,
+                    reason=_PLACEHOLDER_REFINEMENT_REASON)
+                return
+            if result.status == "verified":
+                self._record_obligation(decl.name, "refine_bind", node, "verified")
+            elif result.status == "violated":
+                self._record_obligation(
+                    decl.name, "refine_bind", node, "violated",
+                    error_code="E505", counterexample=result.counterexample,
+                )
+                self._report_refined_binding(
+                    decl, node, refined_ty, site, result.counterexample,
+                    clause=self._discharging_clause(
+                        smt, goal, local_assumptions, result.counterexample))
+            else:  # pragma: no cover — no solver verdict (unknown / #1199 opaque)
+                self._record_refined_bind_tier3(
+                    decl, node, site,
+                    reason=self._undecided_reason(result.status))
 
     def _term_source_fact(
         self, smt: SmtContext, source_ty: Type, term: z3.ExprRef,
@@ -13426,7 +13473,9 @@ class ContractVerifier:
         # now — the demotion that follows is the one it is true of.  Duplicates
         # are harmless: both citation texts dedupe on `site.cite()`.
         self._tainted_sites.extend(smt.disclosed_term_sites(term))
-        smt._tainted_facts.extend(facts)
+        for fact in facts:
+            smt._tainted_facts.append(fact)
+            smt.stamp_held(fact)  # #1925: where the reader reads it
         return []
 
     def _note_narrowing(

@@ -110,7 +110,7 @@ Each AST expression node compiles to a sequence of WASM instructions that leaves
 
 ### 11.3.3 Arithmetic and Comparison
 
-Binary operators compile to their WASM equivalents:
+Binary operators compile to their WASM equivalents.  The left operand's code is emitted before the right operand's, so the left operand is evaluated first, a trap or an effect in it happening before any in the right one (Section 4.1):
 
 | Operator | Int/Nat (i64) | Float64 (f64) | Bool (i32) |
 |----------|---------------|---------------|------------|

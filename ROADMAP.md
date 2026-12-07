@@ -34,7 +34,7 @@ The stage's four remaining releases:
 
 | Release | What |
 |---|---|
-| [v0.2.10](https://github.com/aallan/vera/milestone/14) | Housekeeping. |
+| [v0.2.10](https://github.com/aallan/vera/milestone/14) | Housekeeping.  Facts per program point: each obligation reads only the facts learned before it runs ([#1925](https://github.com/aallan/vera/issues/1925)), the ground the fix for the 0.2.9 regression stands on, where a call-fed obligation lost its callee's postcondition ([#1963](https://github.com/aallan/vera/issues/1963)). |
 | [v0.2.11](https://github.com/aallan/vera/milestone/11) | The testing-hygiene batch. |
 | [v0.2.12](https://github.com/aallan/vera/milestone/12) | The host and runtime bugs. |
 | [v0.2.13](https://github.com/aallan/vera/milestone/15) | One rule for the checker's joins and expected types, where each site has its own ([#1952](https://github.com/aallan/vera/issues/1952)); Stage 29 follows at v0.3.0. |
