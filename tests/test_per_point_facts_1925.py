@@ -640,6 +640,87 @@ def test_repro_a_binder_below_its_head_is_not_proved_by_a_later_call(
 
 
 # =====================================================================
+# A projected binder, a destructured component or a constructor
+# sub-pattern binder, is a binding's row too: a call made after it does
+# not prove it.  `nn`'s `Nat` result says its argument is non-negative and
+# `lt10`'s says it is below 10, but both run after the binder, whose own
+# check stops the run first.  Each row is `verified` at 75b5864a.
+# =====================================================================
+
+_PROJECTED_HEAD = _LT10.split("public fn go")[0].replace(
+    "private fn lt10", """\
+private fn nn(@Int -> @Nat)
+  requires(true)
+  ensures(nat_to_int(@Nat.result) == @Int.0)
+  effects(pure)
+{
+  let @Nat = @Int.0;
+  @Nat.0
+}
+
+private fn lt10""")
+
+_GO = ("public fn go(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
+       "  effects(pure)\n{\n")
+
+_DESTRUCTURE = "  let @Tuple<Int, Int> = Tuple(@Int.0, 0);\n"
+_OPTION_MATCH = "  let @Option<Int> = Some(@Int.0);\n  match @Option<Int>.0 {\n"
+
+_PROJECTED = {
+    # name: (body, row kind, line, column, site, violating input)
+    "destructure_nat": (
+        _DESTRUCTURE + "  let Tuple<@Nat, @Int> = @Tuple<Int, Int>.0;\n"
+        "  nat_to_int(nn(@Int.1)) + nat_to_int(@Nat.0)\n}\n",
+        "nat_bind", 27, 14, "tuple destructure", -5),
+    "destructure_refined": (
+        _DESTRUCTURE + "  let Tuple<@Small, @Int> = @Tuple<Int, Int>.0;\n"
+        "  nat_to_int(lt10(@Int.1)) + @Small.0\n}\n",
+        "refine_bind", 27, 14, "tuple destructure", 50),
+    "subpattern_nat": (
+        _OPTION_MATCH + "    Some(@Nat) -> nat_to_int(nn(@Int.0)) + nat_to_int(@Nat.0),\n"
+        "    None -> 0\n  }\n}\n",
+        "nat_bind", 28, 10, "ADT sub-pattern bind", -5),
+    "subpattern_refined": (
+        _OPTION_MATCH + "    Some(@Small) -> nat_to_int(lt10(@Int.0)) + @Small.0,\n"
+        "    None -> 0\n  }\n}\n",
+        "refine_bind", 28, 10, "ADT sub-pattern bind", 50),
+}
+
+
+def _assert_projected_row(name: str) -> None:
+    body, kind, line, column, site, arg = _PROJECTED[name]
+    source = _PROJECTED_HEAD + _GO + body
+    verified = _verify(source)
+    status, _code = _row(verified, "go", kind, line, column)
+    assert status != "verified", name
+    assert any(site in d.description
+               and (d.location.line, d.location.column) == (line, column)
+               for d in verified.errors), [
+        d.format() for d in verified.errors]
+    ran = pipeline.run(source, "go", [arg], file=FILE)
+    assert ran.trap is not None, name
+    assert ran.trap.frames[0].func == "go", ran.trap.frames
+
+
+def test_repro_a_destructured_nat_is_not_proved_by_a_later_call() -> None:
+    _assert_projected_row("destructure_nat")
+
+
+def test_repro_a_destructured_refinement_is_not_proved_by_a_later_call(
+) -> None:
+    _assert_projected_row("destructure_refined")
+
+
+def test_repro_a_subpattern_nat_is_not_proved_by_a_later_call() -> None:
+    _assert_projected_row("subpattern_nat")
+
+
+def test_repro_a_subpattern_refinement_is_not_proved_by_a_later_call(
+) -> None:
+    _assert_projected_row("subpattern_refined")
+
+
+# =====================================================================
 # Two queries made inside a contract read the facts its own expansion
 # learned: a call in a callee's postcondition, after the call, and a later
 # operand of a recursive call's measure.
