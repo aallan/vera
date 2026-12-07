@@ -251,14 +251,18 @@ def evaluation_order(root: ast.Node) -> dict[int, tuple[int, int]]:
     arguments and elements exit before it does, left to right, a statement
     exits before the next one is entered, and a handler's clauses come
     after its body.  A fact learned at a node holds from its exit; a row
-    at a node is asked before it (spec §6.4.3)."""
+    at a node is asked before it (spec §6.4.3).
+
+    The counter steps by two, so every number is even and the odd number
+    below a node's exit is its run point: after its last child, before it
+    finishes (`at_run_point`), where a call's precondition is checked."""
     order: dict[int, tuple[int, int]] = {}
     enters: dict[int, int] = {}
     counter = 0
     stack: list[tuple[ast.Node, bool]] = [(root, False)]
     while stack:
         node, done = stack.pop()
-        counter += 1
+        counter += 2
         if done:
             order[id(node)] = (enters[id(node)], counter)
             continue
@@ -2181,6 +2185,23 @@ class SmtContext:
         finally:
             self._stamp_override = saved
 
+    @contextlib.contextmanager
+    def at_run_point(self, node: object) -> Iterator[None]:
+        """Stamp the facts learned in the block at *node*'s run point, the
+        odd number below its exit (`evaluation_order`): after its last
+        child, before it finishes.  A call's precondition is checked there,
+        so a fact the check's own translation learns (a call written inside
+        the precondition, its `ensures`) is read by the call's own row,
+        which is asked before the exit, and by no row of an argument."""
+        saved = self._stamp_override
+        found = self._point_of(node)
+        if found is not None:
+            self._stamp_override = found[1] - 1
+        try:
+            yield
+        finally:
+            self._stamp_override = saved
+
     def _current_stamp(self) -> int | None:
         """The stamp of a fact learned now: the one `stamped_at` gives,
         else the exit of the innermost ordered node under translation, else
@@ -3522,6 +3543,25 @@ class SmtContext:
         return callee_env
 
     def _check_call_preconditions(
+        self,
+        callee_info: Any,
+        callee_name: str,
+        z3_args: list[z3.ExprRef],
+        call_node: ast.FnCall | ast.ModuleCall,
+        zero_size: tuple[bool, ...],
+        shown: Mapping[int, ast.Requires] | None = None,
+        env: SlotEnv | None = None,
+    ) -> bool:
+        """`_check_each_precondition` at the call's run point (#1925): the
+        precondition is checked after the arguments and before the body, so
+        a fact its own translation learns is stamped there, where the
+        call's row reads it."""
+        with self.at_run_point(call_node):
+            return self._check_each_precondition(
+                callee_info, callee_name, z3_args, call_node, zero_size,
+                shown=shown, env=env)
+
+    def _check_each_precondition(
         self,
         callee_info: Any,
         callee_name: str,

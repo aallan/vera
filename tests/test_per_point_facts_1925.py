@@ -327,6 +327,63 @@ def test_repro_a_division_before_a_call_chain_is_not_proved() -> None:
 
 
 # =====================================================================
+# A call's precondition is checked where the call runs: after its
+# arguments, before its body.  A call written inside the precondition
+# is part of that check, so what it states proves the precondition.
+# =====================================================================
+
+_JOINED = """\
+private fn need_pos(@Int -> @Int)
+  requires(@Int.0 > 0)
+  ensures(@Int.result == @Int.0)
+  effects(pure)
+{
+  @Int.0
+}
+
+private fn joined(@Int -> @Int)
+  requires(@Int.0 >= 1 && need_pos(@Int.0) > 0)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0
+}
+
+public fn direct(@Int -> @Int)
+  requires(@Int.0 >= 1)
+  ensures(true)
+  effects(pure)
+{
+  joined(@Int.0)
+}
+
+public fn walked(@Int -> @String)
+  requires(@Int.0 >= 1)
+  ensures(true)
+  effects(pure)
+{
+  "\\(joined(@Int.0))"
+}
+"""
+
+
+@pytest.mark.parametrize(("fn", "line", "column"), [
+    # Translation reaches the call: its precondition is checked as the
+    # call is translated.
+    ("direct", 22, 3),
+    # Translation does not reach an interpolated part: the walk checks it.
+    ("walked", 30, 6),
+])
+def test_a_call_in_a_precondition_proves_that_precondition(
+        fn: str, line: int, column: int) -> None:
+    """`need_pos(@Int.0) > 0` holds by `need_pos`'s `ensures` where
+    `@Int.0 >= 1`: the fact is learned at the call's own point, between
+    its last argument and its body, which its own row reads."""
+    verified = _verify(_JOINED)
+    assert _row(verified, fn, "call_pre", line, column)[0] == "verified"
+
+
+# =====================================================================
 # The mechanism's own state
 # =====================================================================
 
