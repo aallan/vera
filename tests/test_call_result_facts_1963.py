@@ -14,8 +14,8 @@ obligation that asks what a type states of a value (#1928): `nat_sub`,
 postcondition and was refused, while `k2(3) - k2(3)` was proved.  Each test
 below is a row 0.2.8 proved, `verified` again, beside its literal-argument
 control, and the program runs to completion.  The rows the rule forbids (at
-or before the call) are pinned in `tests/test_per_point_facts_1925.py` and
-in the class instrument, `tests/test_call_result_facts_matrix_1963.py`.
+or before the call) are pinned in `tests/test_type_invariant_1814.py`
+(`test_repro_1963_*`) and in the class instrument, `tests/test_call_result_facts_matrix_1963.py`.
 """
 
 from __future__ import annotations
@@ -399,3 +399,93 @@ def test_a_result_fact_is_read_in_the_callees_module(
     verified = pipeline.verify(_SCOPE_MAIN, file=FILE, modules=[lib])
     assert verified.ran, [d.format() for d in verified.checked.errors]
     assert seen and set(seen) == {"Int"}, seen
+
+
+# --- The differential: a false postcondition over a call result ----------
+#
+# The facts a call result carries are what its return type states, and no
+# more: a postcondition that claims more is not proved, and the run at the
+# input that refutes it stops at the postcondition's own check.  Each type
+# has its true bound (proved, and no boundary input stops the run) and
+# three false ones, off by one, of the wrong sign and past the wrong
+# bound, each with the input the run refutes it at.
+
+INT_MIN = -(2**63)
+
+#: Return type -> (`r`'s and `top`'s `requires`, the value expression over
+#: a binding of the result, the true `ensures`, the false ones with the
+#: input that refutes each, the inputs a true bound is run at).
+_DIFF_TYPES: dict[str, tuple[str, str, str, dict[str, tuple[str, int]],
+                             tuple[int, ...]]] = {
+    "Int": ("true", "@Int.0",
+            f"@Int.result <= {INT_MAX} && @Int.result >= -{-INT_MIN}",
+            {"off_by_one": (f"@Int.result <= {INT_MAX - 1}", INT_MAX),
+             "wrong_sign": ("@Int.result >= 0", -1),
+             "wrong_bound": (f"@Int.result >= -{-INT_MIN - 1}", INT_MIN)},
+            (INT_MIN, -1, 0, INT_MAX)),
+    "Nat": ("@Int.0 >= 0", "nat_to_int(@Nat.0)", "@Int.result >= 0",
+            {"off_by_one": ("@Int.result >= 1", 0),
+             "wrong_sign": ("@Int.result <= 0", 1),
+             "wrong_bound": (f"@Int.result <= {INT_MAX - 1}", INT_MAX)},
+            (0, 1, INT_MAX)),
+    "Le7": ("@Int.0 <= 7", "@Le7.0", "@Int.result <= 7",
+            {"off_by_one": ("@Int.result <= 6", 7),
+             "wrong_sign": ("@Int.result >= 0", -1),
+             "wrong_bound": (f"@Int.result >= -{-INT_MIN - 1}", INT_MIN)},
+            (INT_MIN, -1, 0, 7)),
+}
+
+_DIFF_SHAPES = ("in_place", "let")
+
+
+def _diff_program(ret: str, shape: str, ensures: str) -> str:
+    pre, value, _true, _false, _inputs = _DIFF_TYPES[ret]
+    call = "r(@Int.0)"
+    if shape == "in_place":
+        body = value.replace(f"@{ret}.0", call)
+    else:
+        body = f"let @{ret} = {call};\n  {value}"
+    return (
+        "type Le7 = { @Int | @Int.0 <= 7 };\n\n"
+        f"private fn r(@Int -> @{ret})\n  requires({pre})\n"
+        "  ensures(true)\n  effects(pure)\n{\n  @Int.0\n}\n\n"
+        f"public fn top(@Int -> @Int)\n  requires({pre})\n"
+        f"  ensures({ensures})\n  effects(pure)\n{{\n  {body}\n}}\n")
+
+
+def _ensures_status(source: str) -> str:
+    verified = pipeline.verify(source, file=FILE)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    found = [o.status for o in verified.obligations
+             if (o.fn_name, o.kind) == ("top", "ensures")]
+    assert len(found) == 1, found
+    return found[0]
+
+
+@pytest.mark.parametrize("shape", _DIFF_SHAPES)
+@pytest.mark.parametrize("ret", sorted(_DIFF_TYPES))
+def test_a_call_results_true_bound_is_proved_and_holds(
+        ret: str, shape: str) -> None:
+    """The bound the return type states is proved, and every boundary input
+    runs to completion."""
+    source = _diff_program(ret, shape, _DIFF_TYPES[ret][2])
+    assert _ensures_status(source) == "verified"
+    for value in _DIFF_TYPES[ret][4]:
+        ran = pipeline.run(source, "top", [value], file=FILE)
+        assert ran.ok, (value, ran.trap)
+
+
+@pytest.mark.parametrize("falsity", ("off_by_one", "wrong_sign",
+                                     "wrong_bound"))
+@pytest.mark.parametrize("shape", _DIFF_SHAPES)
+@pytest.mark.parametrize("ret", sorted(_DIFF_TYPES))
+def test_a_false_postcondition_over_a_call_result_is_not_proved(
+        ret: str, shape: str, falsity: str) -> None:
+    """A postcondition past what the return type states is refuted, and the
+    run at the refuting input stops at the postcondition's check."""
+    ensures, witness = _DIFF_TYPES[ret][3][falsity]
+    source = _diff_program(ret, shape, ensures)
+    assert _ensures_status(source) == "violated"
+    ran = pipeline.run(source, "top", [witness], file=FILE)
+    assert ran.trap is not None, (witness, ran.value)
+    assert "Postcondition violation in top" in str(ran.trap), ran.trap
