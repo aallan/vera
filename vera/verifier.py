@@ -2155,14 +2155,32 @@ class ContractVerifier:
         it, so a goal that needs them is Tier 3, never Tier 1.
         """
         ret_ty = getattr(callee, "return_type", None)
-        if ret_ty is None or not self._has_nested_refinement(ret_ty):
+        if ret_ty is None:
             return []
         # The callee's guarantee holds under what it assumed of its
         # arguments; in a function with an unchecked narrowing, one may be
         # that narrowing's value, and the result is noted so before this is
         # asked (`SmtContext._call_result_note_hook`).
+        facts: list[z3.ExprRef] = []
         with smt._callee_contract_scope(callee):
-            facts, _ = self._nested_refinement_facts(smt, ret_ty, result)
+            if self._has_nested_refinement(ret_ty):
+                nested, _ = self._nested_refinement_facts(smt, ret_ty, result)
+                facts.extend(nested)
+            # #1963: and what the return type states of the result at every
+            # position (an `Int`'s range, a `Nat` inside it, a refinement
+            # over a data type inside it; `_invariant_facts`, #1814), as a
+            # stand-in carries it: a run past the call holds a value the
+            # callee returned, which its return position and its
+            # representation made one of the type.  Through the same gate
+            # as the nested refinements, so a disclosed callee's result
+            # (#1406) and an unestablished one (#1897) state them only to a
+            # second attempt.  A result declared at a sort its return type
+            # does not have (the `declare_int` fallback) states none.
+            if result.sort() == smt._value_sort(ret_ty):
+                stated = smt._invariant_facts(result, ret_ty)
+                if any(smt._mentions_stand_in(fact) for fact in stated):
+                    smt._taint(result)
+                facts.extend(stated)
         return cast("list[z3.ExprRef]", self._established_facts(
             list(facts), source=call, term=result, smt=smt))
 
