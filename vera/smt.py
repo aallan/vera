@@ -3309,10 +3309,11 @@ class SmtContext:
         if z3_args is None:
             self._record_call_demotion(written, callee_name, call_node)
             return
-        self._check_call_preconditions(
-            callee_info, callee_name, z3_args, call_node, zero_size,
-            shown=shown, env=env,
-        )
+        with self.at_run_point(call_node):  # #1925
+            self._check_call_preconditions(
+                callee_info, callee_name, z3_args, call_node, zero_size,
+                shown=shown, env=env,
+            )
 
     def _instantiated_callee(
         self, generic: Any, call_node: ast.FnCall | ast.ModuleCall,
@@ -3552,25 +3553,6 @@ class SmtContext:
         shown: Mapping[int, ast.Requires] | None = None,
         env: SlotEnv | None = None,
     ) -> bool:
-        """`_check_each_precondition` at the call's run point (#1925): the
-        precondition is checked after the arguments and before the body, so
-        a fact its own translation learns is stamped there, where the
-        call's row reads it."""
-        with self.at_run_point(call_node):
-            return self._check_each_precondition(
-                callee_info, callee_name, z3_args, call_node, zero_size,
-                shown=shown, env=env)
-
-    def _check_each_precondition(
-        self,
-        callee_info: Any,
-        callee_name: str,
-        z3_args: list[z3.ExprRef],
-        call_node: ast.FnCall | ast.ModuleCall,
-        zero_size: tuple[bool, ...],
-        shown: Mapping[int, ast.Requires] | None = None,
-        env: SlotEnv | None = None,
-    ) -> bool:
         """Check each of the callee's preconditions at this call site.
 
         Returns True when every non-trivial precondition is discharged (or the
@@ -3591,6 +3573,11 @@ class SmtContext:
         *shown* maps a generic call's clone's preconditions to the
         generic's own (#1468): each is checked as the clone states it and
         recorded as the generic writes it.
+
+        Both callers check it at the call's run point (`at_run_point`,
+        #1925): after the arguments, before the body, so a fact the
+        precondition's own translation learns (a call written inside it,
+        and that call's `ensures`) is read by the call's own row.
         """
         callee_env = self._build_callee_env(callee_info, z3_args, zero_size)
         if callee_env is None:  # pragma: no cover
@@ -3821,11 +3808,14 @@ class SmtContext:
         # Check the callee's preconditions against the translated arguments.
         # On any failure (violation or demotion recorded) the call result is
         # opaque — return None so the enclosing postcondition demotes to
-        # Tier-3, unchanged from before this refactor.
-        if not self._check_call_preconditions(
-            callee_info, callee_name, z3_args, call_node, zero_size,
-            env=env,
-        ):
+        # Tier-3, unchanged from before this refactor.  Checked at the call's
+        # run point (#1925), as `_check_call_preconditions` says.
+        with self.at_run_point(call_node):
+            held = self._check_call_preconditions(
+                callee_info, callee_name, z3_args, call_node, zero_size,
+                env=env,
+            )
+        if not held:
             return None
 
         # Rebuild the callee env for the ensures-assumption step below (the
@@ -5039,16 +5029,18 @@ class SmtContext:
             term = z3.substitute(term, *(pairs[i] for i in found))
         return term  # pragma: no cover — a projection never embeds itself
 
-    def assume(self, fact: z3.ExprRef) -> None:
+    def assume(self, fact: z3.ExprRef, *, everywhere: bool = False) -> None:
         """Assert *fact* into the solver's base context, stated over the
         projections of any guarded binder it reads (`over_projections`).
         Every assertion outside a query's own push/pop goes through here.
 
         A fact learned at a point of the body (`_current_stamp`) is asserted
         behind that point's tracker, so a query made at an earlier point,
-        which does not enable the tracker, does not read it (#1925)."""
+        which does not enable the tracker, does not read it (#1925).  A fact
+        that holds at every point (*everywhere*: `assume_everywhere`) is
+        asserted bare wherever it is learned."""
         fact = self.over_projections(fact)
-        stamp = self._current_stamp()
+        stamp = None if everywhere else self._current_stamp()
         if stamp is None:
             self.solver.add(fact)
             return
@@ -5061,7 +5053,7 @@ class SmtContext:
     def assume_everywhere(self, fact: z3.ExprRef) -> None:
         """Assert *fact*, which holds at every point (an axiom of a
         function, a size's `>= 0`), unstamped wherever it is learned."""
-        self.solver.add(self.over_projections(fact))
+        self.assume(fact, everywhere=True)
 
     def _find_ctor_index(
         self, sort: z3.SortRef, ctor_name: str,
