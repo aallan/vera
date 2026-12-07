@@ -265,8 +265,8 @@ def source_lines(source: str, *, keepends: bool = False) -> list[str]:
     nowhere else, as the lexer counts a line (#1853).
 
     ``str.splitlines`` also cuts at U+000B, U+000C, U+001C to U+001E,
-    U+0085, U+2028 and U+2029, which the lexer reads as whitespace inside a
-    line, so after one of them the line it returned was not the line the
+    U+0085, U+2028 and U+2029, which a comment or a string literal holds
+    inside a line (between tokens they are E006), so after one of them the line it returned was not the line the
     location named.  A file is read with universal newlines
     (:func:`vera.parser.read_source`), so its text holds no carriage
     return; a text handed in whole (the language server's, a test's) keeps
@@ -987,8 +987,11 @@ def diagnose_lark_error(
     # to an expression instead of an effect reference (#1173).  Checked
     # before the token-shaped patterns below because the argument can be
     # anything, including a character the lexer rejects outright
-    # (`old($x)` raises UnexpectedCharacters, not UnexpectedToken).
-    if isinstance(exc, (UnexpectedToken, UnexpectedCharacters)):
+    # (`old($x)` raises UnexpectedCharacters, not UnexpectedToken).  A
+    # whitespace character the lexer refuses is no argument: it is E006,
+    # which names it (#1853).
+    if isinstance(exc, UnexpectedToken) or (
+            isinstance(exc, UnexpectedCharacters) and not exc.char.isspace()):
         at_fault = _contract_state_arg_at_fault(source, exc.pos_in_stream)
         if at_fault is not None:
             keyword, keyword_offset = at_fault
@@ -1046,6 +1049,12 @@ def diagnose_lark_error(
                 "characters; this character is not part of any token."
             ),
             fix=(
+                # A whitespace character other than the three that separate
+                # tokens (spec 1.2, #1853): removing it would join the tokens.
+                "Replace it with a space: only the space, the tab and the "
+                "newline separate tokens. Text copied from a rendered page "
+                "often carries a no-break space."
+                if char.isspace() else
                 "Remove the invalid character, or replace it with valid "
                 "syntax (for example, use a string literal if the character "
                 "was intended as text)."
