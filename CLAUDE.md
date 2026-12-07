@@ -253,7 +253,7 @@ Do NOT use `noreply@anthropic.com`; that address resolves to an unrelated GitHub
 
 ## CodeRabbit
 
-This repo uses [CodeRabbit](https://coderabbit.ai) for AI code review on pull requests, configured in `.coderabbit.yaml`.
+This repo uses [CodeRabbit](https://coderabbit.ai) for AI code review on pull requests, configured in `.coderabbit.yaml`. A pull request gets one review, when it leaves draft; a later push is not reviewed.
 
 - **Reply with `@coderabbitai`**: When responding to CodeRabbit review comments on a PR, prefix your reply with `@coderabbitai` so the bot registers the interaction. You can discuss, argue against, or ask for clarification on any suggestion.
 - **Commands**: Use `@coderabbitai pause`, `@coderabbitai review`, `@coderabbitai full review`, `@coderabbitai generate unit tests` in PR comments to control the bot.

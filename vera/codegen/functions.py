@@ -22,10 +22,12 @@ from vera.wasm.helpers import (
     is_gc_pointer_base,
 )
 
-#: The instructions that open a structured block, and the ones that start
-#: its next arm.
-_OPENERS = ("block", "loop", "if", "try")
-_NEXT_ARM = ("else", "catch", "catch_all", "delegate")
+#: The instructions code generation emits that open a structured block
+#: (an `Exn` handler is a `try_table`, #1936), and the one that starts its
+#: next arm.  `tests/test_try_table_block_1936.py` holds both to every
+#: function body the corpus and the program generator compile to.
+_OPENERS = ("block", "loop", "if", "try_table")
+_NEXT_ARM = ("else",)
 
 
 def _word(line: str) -> str:
