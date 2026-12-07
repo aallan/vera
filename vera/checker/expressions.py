@@ -1710,7 +1710,17 @@ class ExpressionsMixin:
             # `Unknown`, which no consumer judges, so the refusal stands
             # alone (#1922).  Not `Array<Unknown>`: that is a type a
             # consumer still judges (an interpolation refuses any array,
-            # E148), where the literal is refused already.
+            # E148), where the literal is refused already.  An element whose
+            # type stands holds refusals of its own (an index inside it it
+            # could not type), which are made, as `_settle` makes them; one
+            # whose type is open would take the literal's element type, which
+            # there is none of, so its open index is the refusal's, not its
+            # own.
+            for held in helds:
+                if not (held.clean and (
+                        held.ty is None or contains_unknown(held.ty)
+                        or self._leaves_open(held.ty))):
+                    self._release(held)
             return UnknownType()
         known = not isinstance(element_type, UnknownType)
         settled = [self._settle(elem, held,

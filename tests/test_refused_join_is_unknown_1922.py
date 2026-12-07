@@ -25,8 +25,10 @@ import pytest
 from tests import pipeline
 
 pytestmark = pytest.mark.matrix(decides=[
+    "vera/checker/calls.py",
     "vera/checker/control.py",
     "vera/checker/expressions.py",
+    "vera/checker/resolution.py",
 ])
 
 _CONTRACT = "  requires(true) ensures(true) effects(pure)\n"
@@ -367,3 +369,26 @@ def test_repro_1922_a_refusal_beside_a_hole_is_a_refused_argument() -> None:
     assert not checked.ok
     assert sorted(_shown(checked)) == [
         ("error", "E200", 4, 46), ("warning", "W001", 4, 35)]
+
+
+@pytest.mark.parametrize(("body", "shown"), [
+    # An element whose type stands holds the refusal of an index inside it
+    # (E164): it is made beside the literal's E162, as at main.
+    ('array_length([{ [][0]; 1 }, "s"])', [("E162", 4, 31), ("E164", 4, 19)]),
+    ('let @Array<Int> = [{ [][0]; 1 }, "s"];\n  0',
+     [("E162", 4, 36), ("E164", 4, 24)]),
+    ('array_length(["s", { [][0]; 1 }])', [("E162", 4, 24), ("E164", 4, 24)]),
+    # An open element's index would take the literal's element type, and
+    # the literal has none: the E162 alone, as at main.
+    ('array_length(["s", [][0], 1])', [("E162", 4, 29)]),
+])
+def test_repro_1922_a_refused_literal_makes_its_elements_own_refusals(
+        body: str, shown: list[tuple[str, int, int]]) -> None:
+    """A refused literal is typed `Unknown`, and an index an element holds
+    that its own type does not close is still refused (E164): an
+    independent error beside the refusal stays reported."""
+    checked = pipeline.check(
+        f"private fn f(@Int -> @Int)\n{_CONTRACT}{{\n  {body}\n}}\n")
+    assert not checked.ok
+    assert [(d.error_code, d.location.line, d.location.column)
+            for d in checked.diagnostics] == shown
