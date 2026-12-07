@@ -711,6 +711,10 @@ class TypeChecker(
         # clobber it in the flat registry); `_scoped_fn_info_cache` memoizes
         # per-decl infos for the scoped lookup.
         self._fn_scope_stack: list[ast.FnDecl] = []
+        # The rows the closures being checked write, each with the depth of
+        # `_fn_scope_stack` it was written at: the row in force inside a
+        # closure is its own, which a diagnostic writes as the source does.
+        self._closure_rows: list[tuple[int, ast.EffectRow]] = []
         self._top_level_fn_infos: dict[str, FunctionInfo] = {}
         # #1307: helper name -> the declarations that own one, for the E178
         # instruction.  Registration no longer publishes helpers into the
