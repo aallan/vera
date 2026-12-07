@@ -98,6 +98,7 @@ from vera.errors import (
     ParseError,
     TransformError,
     VeraError,
+    _name_character,
     locate,
     locate_at,
 )
@@ -246,6 +247,20 @@ def _interp_error(msg: str, meta: Any = None) -> TransformError:
         msg, meta, error_code="E009",
         rationale=_E009_INTERP_RATIONALE, fix=_E009_INTERP_FIX,
         spec_ref=_E009_INTERP_SPEC)
+
+
+def _invisible_character(wrapper: str, inner: Diagnostic) -> str | None:
+    """The character the parse of an interpolation's *wrapper* refused, as
+    *inner* (its E006) locates it, where E006 names it by its code point
+    because it has no glyph; else ``None``."""
+    if inner.error_code != "E006":
+        return None
+    lines = wrapper.split("\n")
+    line, column = inner.location.line, inner.location.column
+    if not (1 <= line <= len(lines) and 1 <= column <= len(lines[line - 1])):
+        return None
+    char = lines[line - 1][column - 1]
+    return char if _name_character(char).startswith("U+") else None
 
 
 _E009_SURROGATE_RATIONALE = (
@@ -570,13 +585,29 @@ def _parse_interp_expr(
     )
     try:
         tree = _parse(wrapper)
-    except ParseError:
+    except ParseError as exc:
         # Only a *syntax* failure means the user's interpolation is at
         # fault.  `parse` funnels every such failure — the grammar's own
         # `LarkError` and the malformed-comment diagnostics — through
         # `ParseError`, so anything else reaching here is a compiler bug
         # and must surface as itself rather than be reported back to the
         # user as an invalid interpolation.
+        invisible = _invisible_character(wrapper, exc.diagnostic)
+        if invisible is not None:
+            # A character with no glyph (#1953): the quoted text shows
+            # nothing where it stands, so it is named as E006 names it.
+            named = _name_character(invisible)
+            raise _transform_error(
+                f"Invalid expression in string interpolation: "
+                f"\\({source}) holds {named}, a character that is not "
+                f"valid in Vera source code.", meta, error_code="E009",
+                rationale=_E009_INTERP_RATIONALE,
+                fix=(f"Replace {named} with a space: only the space, the "
+                     f"tab and the newline separate tokens."
+                     if invisible.isspace() else
+                     f"Remove {named} from the interpolation: it is part of "
+                     f"no token."),
+                spec_ref=_E009_INTERP_SPEC)
         raise _interp_error(
             f"Invalid expression in string interpolation: "
             f"\\({source})", meta)

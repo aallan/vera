@@ -257,29 +257,32 @@ def _variable_name(name: str) -> str:
     return strip_builtin_typevar_marker(name).split("$", 1)[0]
 
 
-def _map_holes(ty: Type, to: typing.Callable[[str], Type]) -> Type:
-    """*ty* with each type variable a call left open (`T$3`) replaced by
-    *to* of its name, at any depth, its function types' effect rows
-    included."""
+def _map_holes(ty: Type, to: typing.Callable[[str], Type],
+               is_open: typing.Callable[[str], bool] = lambda name:
+               "$" in name) -> Type:
+    """*ty* with each type variable a call left open (`T$3`, or as
+    *is_open* names them) replaced by *to* of its name, at any depth, its
+    function types' effect rows included."""
     if isinstance(ty, TypeVar):
-        return to(ty.name) if "$" in ty.name else ty
+        return to(ty.name) if is_open(ty.name) else ty
     if isinstance(ty, AdtType):
         return ty.with_args(
-            tuple(_map_holes(arg, to) for arg in ty.type_args))
+            tuple(_map_holes(arg, to, is_open) for arg in ty.type_args))
     if isinstance(ty, FunctionType):
         effect = ty.effect
         if isinstance(effect, ConcreteEffectRow):
             effect = ConcreteEffectRow(
                 frozenset(EffectInstance(
                     inst.name,
-                    tuple(_map_holes(arg, to) for arg in inst.type_args))
+                    tuple(_map_holes(arg, to, is_open)
+                          for arg in inst.type_args))
                     for inst in effect.effects),
                 effect.row_var)
-        return FunctionType(tuple(_map_holes(param, to)
+        return FunctionType(tuple(_map_holes(param, to, is_open)
                                   for param in ty.params),
-                            _map_holes(ty.return_type, to), effect)
+                            _map_holes(ty.return_type, to, is_open), effect)
     if isinstance(ty, RefinedType):
-        return RefinedType(_map_holes(ty.base, to), ty.predicate)
+        return RefinedType(_map_holes(ty.base, to, is_open), ty.predicate)
     return ty
 
 
@@ -295,6 +298,16 @@ def _holes_unknown(ty: Type) -> Type:
     unknown, which renders `?`: the type a parameter asks where no argument
     fixed its variable."""
     return _map_holes(ty, lambda name: UnknownType())
+
+
+def _expected_text(ty: Type) -> str:
+    """The expected type of a mismatch as its message names it: a variable
+    a call left open (`T$1`, or a built-in's no parameter mentions,
+    `K#b#f3`) as `?`, as the actual type renders it, and a built-in
+    signature's variable as it is written (`Array<T>`), #1920."""
+    return pretty_type(_map_holes(
+        ty, lambda name: UnknownType(),
+        lambda name: "$" in name or FREE_BUILTIN_TYPEVAR_MARKER in name))
 
 
 def closure_signature(fn_ty: FunctionType,
@@ -1434,7 +1447,7 @@ class CallsMixin:
                     args[i],
                     f"Argument {i} of '{fn_info.name}' has type "
                     f"{pretty_inferred_type(arg_ty)}, expected "
-                    f"{pretty_type(param_ty)}.",
+                    f"{_expected_text(param_ty)}.",
                     rationale="Each argument's type must be a subtype of the "
                               "corresponding declared parameter type.",
                     fix=(self._cross_owner_fix(fn_info.name, arg_ty, param_ty)
@@ -1706,7 +1719,7 @@ class CallsMixin:
                     rest[i],
                     f"Argument {i + 1} of 'apply_fn' has type "
                     f"{pretty_inferred_type(arg_ty)}, expected "
-                    f"{pretty_type(param_ty)}.",
+                    f"{_expected_text(param_ty)}.",
                     rationale="Each argument after the function value must "
                               "be a subtype of the corresponding parameter "
                               "of the applied function type.",
@@ -1923,7 +1936,7 @@ class CallsMixin:
                     args[i],
                     f"Argument {i} of '{op_info.name}' has type "
                     f"{pretty_inferred_type(arg_ty)}, expected "
-                    f"{pretty_type(param_ty)}.",
+                    f"{_expected_text(param_ty)}.",
                     rationale="Each argument to an effect operation must be a "
                               "subtype of the parameter type declared in its "
                               "'op' signature.",
@@ -2396,7 +2409,7 @@ class CallsMixin:
                     args[i],
                     f"Argument {i} of '{op_info.name}' has type "
                     f"{pretty_inferred_type(arg_ty)}, expected "
-                    f"{pretty_type(param_ty)}.",
+                    f"{_expected_text(param_ty)}.",
                     rationale="Each argument to an ability operation must be a "
                               "subtype of the parameter type declared in its "
                               "'op' signature, after the ability's type "
@@ -3160,7 +3173,7 @@ class CallsMixin:
                     expr.args[i],
                     f"Constructor '{expr.name}' field {i} has type "
                     f"{pretty_inferred_type(arg_ty)}, expected "
-                    f"{pretty_type(field_ty)}.",
+                    f"{_expected_text(field_ty)}.",
                     rationale="Each constructor argument's type must be a "
                               "subtype of the corresponding field type in the "
                               "'data' declaration.",
