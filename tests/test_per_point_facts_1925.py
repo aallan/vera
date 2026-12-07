@@ -396,3 +396,42 @@ def test_a_query_outside_any_point_reads_every_fact() -> None:
     smt._row_limit = (4, False)
     assert smt.check_valid(z3.Int("v") == 5, []).status != "verified"
     assert [str(a) for a in smt.base_assertions()] == ["v == 5"]
+
+
+# =====================================================================
+# A recursive call's measure is compared before the call is made, so a
+# fact learned after the call does not prove it decreases.
+# =====================================================================
+
+_DECREASES = """\
+private fn h(@Int -> @Nat)
+  requires(true)
+  ensures(nat_to_int(@Nat.result) == @Int.0 - 1)
+  effects(pure)
+{
+  let @Nat = @Int.0 - 1;
+  @Nat.0
+}
+
+public fn f(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  decreases(@Int.0)
+  effects(pure)
+{
+  f(@Int.0 - 1) + nat_to_int(h(@Int.0))
+}
+"""
+
+
+def test_repro_a_measure_is_not_proved_by_a_fact_after_the_call() -> None:
+    """`h`'s `Nat` result states `@Int.0 >= 1` of every run that returns
+    from `h`, which is called after the recursive call: the measure
+    `@Int.0 - 1` is negative at the call `f(0)` makes, before `h` runs."""
+    verified = _verify(_DECREASES)
+    rows = [o.status for o in verified.obligations
+            if o.fn_name == "f" and o.kind == "decreases"]
+    assert rows and rows != ["verified"]
+    overflow = _row(verified, "f", "int_overflow", 16, 5)
+    assert overflow[0] != "verified"
+    assert "failed to decrease" in _trap(_DECREASES, "f", 3)
