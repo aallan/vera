@@ -20,7 +20,19 @@ in the class instrument, `tests/test_call_result_facts_matrix_1963.py`.
 
 from __future__ import annotations
 
+from typing import Any
+
+import pytest
+import z3
+
 from tests import pipeline
+from tests.test_callee_contract_scope_1220_1225_1226 import _resolved
+from vera import ast
+from vera.smt import SmtContext
+from vera.types import INT
+from vera.verifier import ContractVerifier
+
+INT_MAX = 2**63 - 1
 
 FILE = "cell.vera"
 
@@ -179,3 +191,211 @@ def test_repro_1963_the_generator_seed_6500796() -> None:
             "verified"), arg
         ran = pipeline.run(source, "m2", [1, 0], file=FILE)
         assert ran.ok, (arg, ran.trap)
+
+
+# =====================================================================
+# How the facts are taken.  What a return type states of a result through
+# the verifier's own walk is a range or a refinement no query can find
+# false, so each guard on the way it is taken is pinned with the walk
+# patched to state one fact more of the result of `never`, a callee named
+# for the purpose: a bound on the caller's `@Int` parameter (satisfiable,
+# so the premise screen of §6.8.2 does not set it aside), or an equality
+# with a stand-in.
+# =====================================================================
+
+
+def _bounds_the_int_parameter(smt: SmtContext, _term: z3.ExprRef) -> Any:
+    (param,) = [v for v, t in smt.standing_parameters if t == INT]
+    return param <= 5
+
+def _state_of_never(monkeypatch: pytest.MonkeyPatch, extra: Any) -> None:
+    """Make the walk state `extra(smt)` of every result of `never` too."""
+    original = ContractVerifier._type_invariant
+
+    def patched(self: ContractVerifier, smt: SmtContext, ty: Any,
+                term: z3.ExprRef, **kw: Any) -> list[z3.ExprRef]:
+        facts = original(self, smt, ty, term, **kw)
+        if str(term).startswith(("_call_never", "_call_mod$rlib$never")):
+            facts = [*facts, extra(smt, term)]
+        return facts
+
+    monkeypatch.setattr(ContractVerifier, "_type_invariant", patched)
+
+
+_NEVER_INT = """\
+private fn never(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  0
+}
+
+public fn top(@Bool, @Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Bool.0 then { never(1) } else { @Int.0 + 1 }
+}
+"""
+
+
+def test_a_result_fact_holds_only_on_the_path_of_its_call(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement 2: the facts are held under the call's path (and its
+    binding, `_guard_fact`).  Stated bare, the bound would prove the `+ 1`
+    of the branch that does not call `never`, and the run with that branch
+    taken traps there."""
+    _state_of_never(monkeypatch, _bounds_the_int_parameter)
+    assert _status(_NEVER_INT, "top", "int_overflow", "@Int.0 + 1") != (
+        "verified")
+    ran = pipeline.run(_NEVER_INT, "top", [False, INT_MAX], file=FILE)
+    assert ran.trap is not None and "overflow" in str(ran.trap).lower()
+    assert ran.trap.frames[0].func == "top"
+
+
+_NEVER_UNSORTED = """\
+type IntToInt = fn(Int -> Int) effects(pure);
+
+private data H { MkH(IntToInt) }
+
+private fn never(@Int -> @H)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  MkH(fn(@Int -> @Int) effects(pure) { @Int.0 })
+}
+
+public fn top(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @H = never(1);
+  @Int.0 + 1
+}
+"""
+
+
+def test_a_result_declared_at_another_sort_states_nothing(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement 3: a result whose return type has no sort is declared an
+    integer (the `declare_int` fallback), which is no value of that type,
+    so nothing the type states is stated of it: the bound stated with it
+    would prove the `+ 1` after the call, which traps at `INT_MAX`."""
+    _state_of_never(monkeypatch, _bounds_the_int_parameter)
+    assert _status(_NEVER_UNSORTED, "top", "int_overflow", "@Int.0 + 1") != (
+        "verified")
+    ran = pipeline.run(_NEVER_UNSORTED, "top", [INT_MAX], file=FILE)
+    assert ran.trap is not None and "overflow" in str(ran.trap).lower()
+    assert ran.trap.frames[0].func == "top"
+
+
+_NEVER_FIVE = """\
+private fn never(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  5
+}
+
+public fn top(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == 5)
+  effects(pure)
+{
+  never(1)
+}
+"""
+
+
+def test_a_result_whose_stated_fact_rests_on_a_stand_in_is_tainted(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement 1, the taint: a fact that mentions a stand-in leaves the
+    result a value no refutation may rest on (#1696, R4), so `top`'s
+    postcondition, refuted only through the stand-in, is checked at run
+    time rather than reported violated; the run returns 5."""
+    def over_a_stand_in(smt: SmtContext, term: z3.ExprRef) -> z3.ExprRef:
+        stand_in = smt.fresh_stand_in(INT, "pin")
+        assert stand_in is not None
+        return term == stand_in
+
+    _state_of_never(monkeypatch, over_a_stand_in)
+    assert _status(_NEVER_FIVE, "top", "ensures", "@Int.result == 5") == (
+        "tier3")
+    assert pipeline.run(_NEVER_FIVE, "top", [1], file=FILE).value == 5
+
+
+_SCOPE_LIB = """\
+module rlib;
+
+type Num = Int;
+
+private fn lim(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == 0)
+  effects(pure)
+{
+  0
+}
+
+public fn never(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  0
+}
+"""
+
+_SCOPE_MAIN = """\
+import rlib(never);
+
+type Num = Bool;
+
+private fn lim(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == 1)
+  effects(pure)
+{
+  1
+}
+
+public fn top(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  never(1) + lim(2)
+}
+"""
+
+
+def _ensured_value(info: Any) -> int:
+    (ensures,) = [c for c in info.contracts if isinstance(c, ast.Ensures)]
+    return int(ensures.expr.right.value)
+
+
+def test_a_result_fact_is_read_in_the_callees_module(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Requirement 1, the scope: what the return type states is read in the
+    module that declared the callee (#1208), as its `ensures` is, so a
+    predicate in it names that module's aliases and calls its functions:
+    `Num` is `rlib`'s, an `Int`, not the importer's, a `Bool`."""
+    seen: list[int] = []
+
+    def records_the_scope(smt: SmtContext, _term: z3.ExprRef) -> Any:
+        # An alias is keyed by its module's spelling of it (`mod$rlib$Num`).
+        seen.extend(getattr(te, "name", None)
+                    for key, te in smt._alias_env.aliases.items()
+                    if key.rsplit("$", 1)[-1] == "Num")
+        return z3.BoolVal(True)
+
+    _state_of_never(monkeypatch, records_the_scope)
+    lib = _resolved(("rlib",), _SCOPE_LIB)
+    verified = pipeline.verify(_SCOPE_MAIN, file=FILE, modules=[lib])
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    assert seen and set(seen) == {"Int"}, seen
