@@ -3770,11 +3770,19 @@ class SmtContext:
         refinements written inside the return type beside its head
         refinement (``_call_result_facts_hook``): an argument fits a
         nested-refined parameter only where its payload is known, and a call
-        result was the one producer the solver held no such fact for.  The
-        fresh result's own type facts that constrain it alone stay
-        unconditional (`declare_nat`'s `ret >= 0` for a `@Nat` return): with
-        the `ensures` guarded nothing ties the fresh variable back to the
-        arguments.
+        result was the one producer the solver held no such fact for.  So
+        does what the return type states of a value at every position, an
+        `Int`'s range and a `Nat` inside it included (#1963): a run past the
+        call holds a value the callee returned, so the `int_overflow`,
+        `nat_sub` and `nat_bind` rows after the call read it as they read a
+        parameter's, and a call that feeds another meets the outer callee's
+        range premise (``_range_premise``, #1928).  Those facts are taken
+        under the call's binding and path as the `ensures` are, and stamped
+        at the call's exit, so the call's own arguments and precondition and
+        every earlier row read none of them (#1925).  The fresh result's
+        `declare_nat` bound (`ret >= 0` for a `@Nat` return) stays
+        unconditional: with the `ensures` guarded nothing ties the fresh
+        variable back to the arguments.
         """
         # Does the callee carry a real (non-trivial) precondition?  A callee
         # with only `requires(true)` has no obligation to demote — a failed
@@ -4070,9 +4078,13 @@ class SmtContext:
         refined_chain: tuple[Type, list[ast.Expr]] | None,
     ) -> None:
         """Assume the callee's postconditions, its refined return's
-        predicate and the refinements written inside its return type, about
-        the fresh result *ret_var* — each through :meth:`_guard_fact`, which
-        scopes it to the branch and to the call's binding (#1706).
+        predicate, the refinements written inside its return type and what
+        that type states of a value at every position (an `Int`'s range, a
+        `Nat` inside it; #1963), about the fresh result *ret_var* — each
+        through :meth:`_guard_fact`, which scopes it to the branch and to
+        the call's binding (#1706), and each stamped at the call's exit
+        (:meth:`assume`), so no obligation at or before the call reads it
+        (#1925).
 
         They follow the result's note (#1897): the callee drew them from
         what its parameters' types state, so where the verifier notes the
