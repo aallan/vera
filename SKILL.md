@@ -2463,6 +2463,10 @@ CORRECT: use escape sequences:
 "line one\nline two"
 ```
 
+### A no-break space between tokens
+
+Only the space, the tab and the newline separate tokens. Code copied from a rendered page or a chat window often carries a no-break space (U+00A0), which looks like a space and is refused with `E006`, which names it: replace it with a space.
+
 ### A `Map` or `Set` type written without its type arguments
 
 WRONG: the binding's type names no key, value or element type (`E170`):
