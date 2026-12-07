@@ -492,3 +492,64 @@ def test_repro_a_measure_is_not_proved_by_a_fact_after_the_call() -> None:
     overflow = _row(verified, "f", "int_overflow", 16, 5)
     assert overflow[0] != "verified"
     assert "failed to decrease" in _trap(_DECREASES, "f", 3)
+
+
+# =====================================================================
+# The order the facts are stamped in is the order the compiled code
+# evaluates in (spec §4.1, §11.3.3): each construct whose parts are
+# evaluated in written order, one test each, by the output the parts
+# print as they run.
+# =====================================================================
+
+_SAY = """\
+private fn say(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == @Int.0)
+  effects(<IO>)
+{
+  IO.print("\\(@Int.0)");
+  @Int.0
+}
+
+private fn two(@Int, @Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  @Int.1 - @Int.0
+}
+
+private data Pair {
+  P(Int, Int)
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  let @{kind} = {expr};
+  IO.print("\\n")
+}
+"""
+
+
+@pytest.mark.parametrize(("kind", "expr"), [
+    # Section 11.3.3: a binary operator's left operand, then its right.
+    ("Int", "say(1) - say(2) - say(3)"),
+    # Section 4.11: a call's arguments, left to right.
+    ("Int", "two(say(1), two(say(2), say(3)))"),
+    # Section 4.11.1: a constructor's arguments, left to right.
+    ("Pair", "P(say(1), say(2) + say(3))"),
+    # Section 4.12.1: an array literal's elements, first to last.
+    ("Array<Int>", "[say(1), say(2), say(3)]"),
+    # Section 4.13.1: an interpolated string's parts, first to last.
+    ("String", '"\\(say(1)) \\(say(2)) \\(say(3))"'),
+], ids=["binary_operands", "call_arguments", "constructor_arguments",
+        "array_elements", "interpolation_parts"])
+def test_the_parts_of_an_expression_run_in_written_order(
+        kind: str, expr: str) -> None:
+    source = _SAY.replace("{kind}", kind).replace("{expr}", expr)
+    ran = pipeline.run(source, "main", [], file=FILE)
+    assert ran.trap is None, ran.trap
+    assert ran.stdout == "123\n"

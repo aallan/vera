@@ -542,6 +542,8 @@ ensures joins the assumptions about the call's result.
 
 `SlotEnv` mirrors the De Bruijn scope stack with Z3 variables. It is immutable: `push()` returns a new environment. `resolve(T, n)` computes `stack[len - 1 - n]`.
 
+**Facts per program point** (#1925, spec §6.4.3).  The verifier hands the context the body's evaluation order (`evaluation_order`: each node's enter and exit numbers, one counter stepping by two over `vera.fold.children`), and every fact the body's translation learns is stamped with a point: the exit of the innermost ordered node under translation, a `match` arm body's entry or a destructure value's exit (`stamped_at`), a call's run point, the odd number below its exit, for a fact its precondition's own translation learns (`at_run_point`), else the walked row's point.  `assume` asserts a stamped fact behind its point's tracker; a fact that holds everywhere (a modelled function's axiom, a size's `>= 0`) goes in bare through `assume_everywhere`, and the narrowed and tainted lists carry their stamps beside them (`stamp_held`, keyed by the fact itself so a reused Z3 id reads nothing).  A query enables only the trackers before its limit: an operation row's (`at_row(..., inclusive=False)`) or a query made while a node is translated stops before the node's exit, a binding row's (`inclusive=True`) includes it, and a query with no point (a contract's rows, the premise screen) reads every fact.  The premise screen reads `base_assertions()`, the facts with their trackers stripped.
+
 | AST construct | Z3 translation |
 |---------------|----------------|
 | `IntLit(v)` | `z3.IntVal(v)` |
