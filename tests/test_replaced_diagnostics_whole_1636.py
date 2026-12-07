@@ -4319,9 +4319,9 @@ def test_e506_a_value_inside_a_handle_clause(tmp_path: Path) -> None:
                        "statically: the value being narrowed is outside the "
                        "SMT layer's decidable fragment, so there is no term "
                        'to test the predicate against.  Codegen emits a '
-                       'runtime predicate guard at the function boundary, so '
-                       'the narrowing is checked at run time (Tier 3) rather '
-                       'than silently accepted.',
+                       'runtime predicate guard at the constructor field '
+                       'itself, so the narrowing is checked at run time '
+                       '(Tier 3) rather than silently accepted.',
           'spec_ref': 'Chapter 2, Section 2.6 "Refinement Types" and Chapter '
                       '6, Section 6.8 "Summary of Verification Tiers"',
           'error_code': 'E506',

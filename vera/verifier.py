@@ -15517,9 +15517,9 @@ class ContractVerifier:
             ),
             rationale=(
                 f"The refinement predicate was not discharged statically: "
-                f"{reason}.  Codegen emits a runtime predicate guard at the "
-                "function boundary, so the narrowing is checked at run time "
-                "(Tier 3) rather than silently accepted."
+                f"{reason}.  Codegen emits a runtime predicate guard "
+                f"{binders.check_place(site)}, so the narrowing is checked "
+                "at run time (Tier 3) rather than silently accepted."
             ),
             spec_ref=(
                 'Chapter 2, Section 2.6 "Refinement Types" and Chapter 6, '

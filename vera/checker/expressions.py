@@ -2604,13 +2604,27 @@ class ExpressionsMixin:
             # declaration here does not settle it.  Refusing would reject a
             # program that is legal under some instantiation.
             return
+        # The effect and the row are written as the source writes them, in
+        # the formatter's structural form, as E189 writes them (#1887): a
+        # resolved effect's rendering expands an alias and elides a
+        # refinement's predicate (`State<{@Int | ...}>` does not parse), and
+        # the fix is pasted.  The function's row is its written one; a
+        # contract is read outside every `handle`, so it is the row in scope.
+        written = (self._fn_scope_stack[-1].effect
+                   if self._fn_scope_stack else None)
+
         def _render(e: EffectInstance) -> str:
             if not e.type_args:
                 return e.name
             return f"{e.name}<{', '.join(pretty_type(a) for a in e.type_args)}>"
 
-        named = _render(ei)
-        have = ", ".join(sorted(_render(e) for e in declared)) or "pure"
+        named = format_effect_ref_structural(expr.effect_ref)
+        refs = ([format_effect_ref_structural(r) for r in written.effects]
+                if isinstance(written, ast.EffectSet)
+                else [] if written is not None
+                else [_render(e) for e in declared])
+        have = ", ".join(sorted(refs)) or "pure"
+        row = ", ".join([*refs, named])
         self._error(
             expr,
             f"{form}({named}) names an effect this function does not "
@@ -2623,7 +2637,7 @@ class ExpressionsMixin:
                 f"function, so there is no state for the contract to refer to."
             ),
             fix=(
-                f"Add {named} to the effects row — effects(<{named}>) — or "
+                f"Add {named} to the effects row — effects(<{row}>) — or "
                 f"name a family the row already declares."
             ),
             spec_ref='Chapter 7, Section 7.9 "Effect-Contract Interaction"',

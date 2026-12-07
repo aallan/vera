@@ -688,6 +688,7 @@ MARKED_FILES = (
     "test_diagnostic_codes_1490.py",
     "test_diagnostic_placement_1636.py",
     "test_diagnostic_text_reads_back_1573.py",
+    "test_diagnostic_text_site_facts_1953.py",
     "test_engine_failure_matrix.py",
     "test_entry_and_body_1851.py",
     "test_error_body_cut_1526.py",

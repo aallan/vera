@@ -34,7 +34,7 @@ The stage's four remaining releases:
 
 | Release | What |
 |---|---|
-| [v0.2.10](https://github.com/aallan/vera/milestone/14) | Housekeeping, and the diagnostics whose text states what the site does not support ([#1953](https://github.com/aallan/vera/issues/1953)). |
+| [v0.2.10](https://github.com/aallan/vera/milestone/14) | Housekeeping. |
 | [v0.2.11](https://github.com/aallan/vera/milestone/11) | The testing-hygiene batch. |
 | [v0.2.12](https://github.com/aallan/vera/milestone/12) | The host and runtime bugs. |
 | [v0.2.13](https://github.com/aallan/vera/milestone/15) | One rule for the checker's joins and expected types, where each site has its own ([#1952](https://github.com/aallan/vera/issues/1952)); Stage 29 follows at v0.3.0. |

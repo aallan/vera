@@ -297,6 +297,13 @@ def _holes_unknown(ty: Type) -> Type:
     return _map_holes(ty, lambda name: UnknownType())
 
 
+def _expected_text(ty: Type) -> str:
+    """The expected type of a mismatch as its message names it: a variable
+    a call left open (`T$1`) as `?`, as the actual type renders it, and a
+    built-in signature's variable as it is written (`Array<T>`), #1920."""
+    return pretty_type(_holes_unknown(ty))
+
+
 def closure_signature(fn_ty: FunctionType,
                       rigid: frozenset[str]) -> str | None:
     """The signature a closure of *fn_ty* is written with, its body left
@@ -1434,7 +1441,7 @@ class CallsMixin:
                     args[i],
                     f"Argument {i} of '{fn_info.name}' has type "
                     f"{pretty_inferred_type(arg_ty)}, expected "
-                    f"{pretty_type(param_ty)}.",
+                    f"{_expected_text(param_ty)}.",
                     rationale="Each argument's type must be a subtype of the "
                               "corresponding declared parameter type.",
                     fix=(self._cross_owner_fix(fn_info.name, arg_ty, param_ty)
@@ -1706,7 +1713,7 @@ class CallsMixin:
                     rest[i],
                     f"Argument {i + 1} of 'apply_fn' has type "
                     f"{pretty_inferred_type(arg_ty)}, expected "
-                    f"{pretty_type(param_ty)}.",
+                    f"{_expected_text(param_ty)}.",
                     rationale="Each argument after the function value must "
                               "be a subtype of the corresponding parameter "
                               "of the applied function type.",
@@ -1923,7 +1930,7 @@ class CallsMixin:
                     args[i],
                     f"Argument {i} of '{op_info.name}' has type "
                     f"{pretty_inferred_type(arg_ty)}, expected "
-                    f"{pretty_type(param_ty)}.",
+                    f"{_expected_text(param_ty)}.",
                     rationale="Each argument to an effect operation must be a "
                               "subtype of the parameter type declared in its "
                               "'op' signature.",
@@ -2396,7 +2403,7 @@ class CallsMixin:
                     args[i],
                     f"Argument {i} of '{op_info.name}' has type "
                     f"{pretty_inferred_type(arg_ty)}, expected "
-                    f"{pretty_type(param_ty)}.",
+                    f"{_expected_text(param_ty)}.",
                     rationale="Each argument to an ability operation must be a "
                               "subtype of the parameter type declared in its "
                               "'op' signature, after the ability's type "
@@ -3160,7 +3167,7 @@ class CallsMixin:
                     expr.args[i],
                     f"Constructor '{expr.name}' field {i} has type "
                     f"{pretty_inferred_type(arg_ty)}, expected "
-                    f"{pretty_type(field_ty)}.",
+                    f"{_expected_text(field_ty)}.",
                     rationale="Each constructor argument's type must be a "
                               "subtype of the corresponding field type in the "
                               "'data' declaration.",

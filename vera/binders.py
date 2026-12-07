@@ -126,6 +126,27 @@ GUARD_SITES: dict[str, SiteGuards] = {
 }
 
 
+#: The sites whose run-time check is a function's own guard rather than one
+#: at the site: a parameter's at the callee's entry, a return's at its exit.
+_BOUNDARY_CHECKS: dict[str, str] = {
+    "return type": "at the function's boundary, where it returns",
+    "call argument": "at the callee's boundary, where it receives the "
+                     "argument",
+    "closure argument": "at the closure's boundary, where it receives the "
+                        "argument",
+    "closure return": "at the closure's boundary, where it returns",
+}
+
+
+def check_place(site: str) -> str:
+    """Where the run-time check of a refinement narrowing at the diagnostic
+    site *site* stands, as a phrase (E506's rationale, #1923): a function's
+    boundary for a parameter or a return, and every other site itself (a
+    constructor's field at the construction, a `let` at the binding, a
+    handler's payload at its clause), as the trap reports it."""
+    return _BOUNDARY_CHECKS.get(site, f"at the {site} itself")
+
+
 # =====================================================================
 # Binder positions: where the grammar declares a slot
 # =====================================================================

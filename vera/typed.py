@@ -662,6 +662,10 @@ class _Refusal:
     what: str
     needs: str = ""
     fix: str | None = None
+    #: The variable of the instance's template the judgment fails at (an
+    #: ability constraint's), which the root call's fix traces back to the
+    #: root's variables (#1910); ``None`` where the judgment names none.
+    var: str | None = None
 
 
 _ABILITY_RATIONALE = (
@@ -731,7 +735,8 @@ def _ability_refusals(template: Template, inst: Instance,
             "E613",
             f"type '{_type_text(ty)}' does not satisfy ability '{ability}', "
             f"which '{_bare(inst.key)}' requires of {constraint.type_var}: "
-            f"only {phrase} support {ability}", f"supports '{ability}'"))
+            f"only {phrase} support {ability}", f"supports '{ability}'",
+            var=constraint.type_var))
     return found
 
 
@@ -920,10 +925,42 @@ def _hidden_at(root: Template, at: tuple[str, ...] | None,
     return local_names[root.origin]
 
 
+@dataclass(frozen=True)
+class _FixedInBody:
+    """A failing variable no type argument of the root call reaches: the
+    template *caller* instantiates *callee* at a type of its own, so the
+    instance fails whatever the root call is instantiated at."""
+
+    caller: str
+    callee: str
+
+
+def _failing_root_variables(path: Sequence[Instance], var: str,
+                            flows: Sequence[_Flow],
+                            ) -> frozenset[str] | _FixedInBody:
+    """The variables of the root instance ``path[0]`` the variable *var* of
+    the failing instance ``path[-1]`` is instantiated from, traced back
+    along *path* through the *flows* of the calls between each instance and
+    the next (#1910); or, where none reaches it, the call that fixes it in
+    a body.  A variable of an ancestor of an instance (a ``where`` helper's
+    parent's) stays as it is until the path reaches its owner."""
+    tracked = {(path[-1].key, var)}
+    for caller, callee in reversed(list(zip(path, path[1:]))):
+        calls = {key for key, inst in caller.calls.items() if inst is callee}
+        reached = {flow.source for flow in flows
+                   if flow.call.node_id in calls and flow.target in tracked}
+        kept = {pair for pair in tracked if pair[0] != callee.key}
+        if not (reached or kept):
+            return _FixedInBody(caller.key, callee.key)
+        tracked = kept | reached
+    return frozenset(v for owner, v in tracked if owner == path[0].key)
+
+
 def _call_fix(call: ast.Node, source: str, root: Template, needs: str, *,
               result: Type | None = None,
               record: Instantiation | None = None,
-              hidden: frozenset[str] = frozenset()) -> str:
+              hidden: frozenset[str] = frozenset(),
+              failing: frozenset[str] | _FixedInBody | None = None) -> str:
     """The root call's fix: instantiate its generic at Int, which every
     judgment here holds for, written as the call with each argument whose
     formal holds one of the generic's type parameters replaced by a value
@@ -943,18 +980,39 @@ def _call_fix(call: ast.Node, source: str, root: Template, needs: str, *,
     the call's place, `{ let @T = call; @T.0 }`, so it ends at its brace
     and no later slot of its type reads it, and only where every name it
     writes resolves where the call is: *hidden* names the types the
-    generic's file declares that the call's file cannot see."""
+    generic's file declares that the call's file cannot see.
+
+    *failing* is the variables of the generic the failed judgment is
+    instantiated from (:func:`_failing_root_variables`), every variable
+    where it is ``None`` (#1910).  An argument is rewritten only where
+    every failing variable is one a parameter holds, and only the
+    arguments whose parameters hold one; where a failing variable is one
+    no parameter holds, the fix is the parameter's or the binding's, for
+    each variable no parameter holds; and where none reaches the judgment,
+    the fix is at the call in a body that fixes it."""
     generic = _bare(root.decl.name)
     advice = f"Instantiate '{generic}' at a type that {needs}, Int for example"
     text = span_text(source, call.span)
     args: tuple[ast.Expr, ...] = getattr(call, "args", ())  # pragma: no mutate — every root call holds its arguments (a spy over the typed program's tests: 0 of 54 without)
     variables = frozenset(root.decl.forall_vars or ())
-    if not any(_mentions(formal, variables) for formal in root.decl.params):
-        names = root.decl.forall_vars or ("T",)
+    if isinstance(failing, _FixedInBody):
+        caller, callee = _bare(failing.caller), _bare(failing.callee)
+        return (f"No argument of '{text or generic}' fixes the type "
+                f"'{callee}' is instantiated at: '{caller}' instantiates it "
+                f"at a type of its own, whatever the call instantiates "
+                f"'{generic}' at.  Instantiate '{callee}' at a type that "
+                f"{needs} where '{caller}' calls it, Int for example.")
+    wanted = failing or variables
+    held = frozenset(v for v in variables if any(
+        _mentions(formal, frozenset({v})) for formal in root.decl.params))
+    if wanted - held:
+        names = (tuple(v for v in root.decl.forall_vars or () if v not in held)
+                 or ("T",))
         var = names[0]
         head = (f"No argument of '{text or generic}' fixes "
                 f"{', '.join(names)}, so the call "
-                f"instantiates '{generic}' at "
+                f"instantiates "
+                f"{', '.join(names) if held else repr(generic)} at "
                 f"{type_arg_name(PHANTOM_TYPE)}, nothing giving its result a "
                 f"type")
         if len(names) == 1:
@@ -980,9 +1038,12 @@ def _call_fix(call: ast.Node, source: str, root: Template, needs: str, *,
         # its brace and no later slot of that type reads it; and only
         # where each name it writes resolves where the call is (an
         # imported generic's alias does not).
+        # A variable an argument fixes is at the argument's type, which the
+        # block, writing each at Int, would not name (#1910).
         bound = _at_int(root.decl.return_type, variables)
         if (text is None or bound is None
-                or _mentions(root.decl.return_type, hidden)):
+                or _mentions(root.decl.return_type, hidden)
+                or _mentions(root.decl.return_type, held)):
             return (f"{head}: bind its result at a type that {needs} (a "
                     f"`let` of that type), or {param}")
         return (f"{head}: bind its result at a type that {needs}, with "
@@ -992,7 +1053,7 @@ def _call_fix(call: ast.Node, source: str, root: Template, needs: str, *,
         return advice + "."  # pragma: no mutate — unreached, as the guard above: the guard is never true
     edits: list[tuple[int, int, str]] = []
     for arg, formal in zip(args, root.decl.params, strict=True):  # pragma: no mutate — equivalent: the guard above returns unless the call has one argument per parameter, so the zip is never uneven and its strictness never decides
-        if not _mentions(formal, variables):
+        if not _mentions(formal, wanted):
             continue
         example = _example(formal, variables)
         lo = _offset(source, call.span, arg.span, start=True)
@@ -1055,6 +1116,9 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
         for m in derivation.linked.modules}
     found: list[Diagnostic] = []
     refusals: dict[int, list[_Refusal]] = {}
+    # The variable flows of the recorded calls, read where a fix traces a
+    # failing variable back to its root call's (#1910).
+    flows: list[_Flow] | None = None
     for growth in derivation.growing:
         origin = templates[growth.flow.caller].origin
         file, source = ((entry_file, entry_source) if origin is None
@@ -1133,6 +1197,12 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
             while queue:
                 inst = queue.pop(0)
                 for refusal in of(inst):
+                    failing: frozenset[str] | _FixedInBody | None = None
+                    if refusal.var is not None and recorded is not None:
+                        if flows is None:
+                            flows = _flows(templates, recorded)
+                        failing = _failing_root_variables(
+                            paths[id(inst)], refusal.var, flows)
                     fix = (refusal.fix if refusal.fix is not None
                            else _call_fix(
                                node, source, templates[root.key],
@@ -1140,7 +1210,8 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
                                result=types.get(nid),
                                record=(recorded or {}).get(nid),
                                hidden=_hidden_at(templates[root.key], at,
-                                                 local_names)))
+                                                 local_names),
+                               failing=failing))
                     found.append(_diagnostic(
                         refusal.code, file, source, node,
                         f"The call '{call_text}' instantiates "
