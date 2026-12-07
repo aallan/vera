@@ -6704,7 +6704,9 @@ class ContractVerifier:
         """THE derivation of what one `match` arm means to a walk that
         descends it — the `match` twin of :py:meth:`_apply_let_binding`.
         *body* is the arm's body, whose entry the facts the arm publishes
-        are stamped at (#1925), as the translation's are.
+        are stamped at (#1925), as the translation's are; they are held
+        under the path to the `match` and the arm's condition, so they are
+        read only on a path that took the arm.
 
         Four walks descend an arm: the construction descent, the
         recursive-call walk behind `decreases`, the primitive-operation walk
@@ -6802,9 +6804,24 @@ class ContractVerifier:
         arm_env = bound
         facts: tuple[object, ...] = ()
         if isinstance(pattern, ast.ConstructorPattern):
+            withheld_from = len(smt._tainted_facts)
+            kept_from = len(smt._narrowed_facts)
             with smt.stamped_at(body, entry=True):
                 facts = tuple(self._subpattern_source_facts(
                     scrutinee, scrutinee_z3, pattern, smt))
+            # #1925: what the gate published for the arm holds where the
+            # arm runs, under the path to the `match` and the arm's
+            # condition, as the translation holds it: published bare, it
+            # was read in the other branch of an `if` and after the
+            # `match`.  Where the path has no condition to state
+            # (`reach_conditions` is None), it is held as nothing.
+            scope = [*(reach or ()),
+                     *([condition] if condition is not None else [])]
+            smt._hold_published(
+                kept_from, withheld_from,
+                lambda fact: (z3.BoolVal(True) if reach is None
+                              else z3.Implies(z3.And(*scope), fact)
+                              if scope else fact))
         return ArmContext(arm_env, condition, facts)
 
     @contextlib.contextmanager

@@ -1120,7 +1120,7 @@ def test_1413_every_reader_of_a_source_fact_consults_the_one_gate() -> None:
     #: nothing itself: `_declared_type_facts`, which asks the gate, and
     #: `_call_binding_facts`, whose facts over an argument's term stand only
     #: as the ANTECEDENT of the callee's facts (`SmtContext._call_binding`,
-    #: `_under_call_bindings`), so a fact over a disclosed argument is asked,
+    #: `_guard_fact`), so a fact over a disclosed argument is asked,
     #: never assumed.  Measured: a disclosed `Option<PosInt>` passed to a
     #: callee whose ensures rests on its payload, directly and `let`-bound,
     #: leaves the caller's ensures Tier 3 (E534) beside a run that traps.
