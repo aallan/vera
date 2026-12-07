@@ -756,6 +756,7 @@ MARKED_FILES = (
     "test_try_table_block_1936.py",
     "test_whitespace_between_tokens_1853.py",
     "test_per_point_facts_matrix_1925.py",
+    "test_refused_join_is_unknown_1922.py",
 )
 UNMARKED_FILES = (
     "test_obligations.py",

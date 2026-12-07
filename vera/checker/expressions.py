@@ -1705,6 +1705,23 @@ class ExpressionsMixin:
 
         element_type = self._array_element_type(
             expr, elem_types, expected_base, element_ctx)
+        if element_type is None:
+            # The elements have no join (E162): the literal has no type,
+            # `Unknown`, which no consumer judges, so the refusal stands
+            # alone (#1922).  Not `Array<Unknown>`: that is a type a
+            # consumer still judges (an interpolation refuses any array,
+            # E148), where the literal is refused already.  An element whose
+            # type stands holds refusals of its own (an index inside it it
+            # could not type), which are made, as `_settle` makes them; one
+            # whose type is open would take the literal's element type, which
+            # there is none of, so its open index is the refusal's, not its
+            # own.
+            for held in helds:
+                if not (held.clean and (
+                        held.ty is None or contains_unknown(held.ty)
+                        or self._leaves_open(held.ty))):
+                    self._release(held)
+            return UnknownType()
         known = not isinstance(element_type, UnknownType)
         settled = [self._settle(elem, held,
                                 element_type if known else element_ctx)
@@ -1718,11 +1735,12 @@ class ExpressionsMixin:
     def _array_element_type(
         self, expr: ast.ArrayLit, elem_types: Sequence[Type | None],
         expected_base: Type | None, element_ctx: Type | None,
-    ) -> Type:
+    ) -> Type | None:
         """The element type of the array literal *expr*, whose elements
         synthesized *elem_types*, with *expected_base* and *element_ctx*
         its context's array type and element type; `Unknown` where no
-        element has a type."""
+        element has a type, and `None` where the elements have no join
+        (an element is refused, E162, #1922)."""
         first = None
         first_at = 0
         for i, et in enumerate(elem_types):
@@ -1788,9 +1806,10 @@ class ExpressionsMixin:
             # (the context's, or the elements' join), the first element is
             # judged like the others: a literal or an open element there
             # took no part in the choice (#1684, PR 1864 review).
-            self._check_array_elements(
-                expr, elem_types, held, first_at, completed_by,
-                conflicting, judge_first=held is not structure)
+            if self._check_array_elements(
+                    expr, elem_types, held, first_at, completed_by,
+                    conflicting, judge_first=held is not structure):
+                return None
 
         return element_type
 
@@ -1913,7 +1932,7 @@ class ExpressionsMixin:
                               completed_by: Sequence[int] = (),
                               conflicting: frozenset[int] = frozenset(),
                               *, judge_first: bool = False,
-                              ) -> None:
+                              ) -> bool:
         """Hold each element of *expr* after its first typed one, at
         *first_at*, to the literal's *element_type* (#1584).
 
@@ -1936,10 +1955,14 @@ class ExpressionsMixin:
         Each element it admits whose own type is not the element type, the
         first typed one among them where the join completed it, has the
         element type recorded as its target
-        (:meth:`_record_element_target`)."""
+        (:meth:`_record_element_target`).
+
+        Returns whether it reported an E162: the elements then have no
+        join, and the literal is typed `Unknown` (#1922)."""
         source = f"the type of element {first_at}"
         if completed_by:
             source += f", completed by {_element_list(completed_by)}"
+        refused = False
         for i, (elem, ty) in enumerate(zip(expr.elements, elem_types)):
             if i < first_at or ty is None or isinstance(ty, UnknownType):
                 continue
@@ -1976,6 +1999,8 @@ class ExpressionsMixin:
                 spec_ref='Chapter 4, Section 4.12.1 "Array Literals"',
                 error_code="E162",
             )
+            refused = True
+        return refused
 
     def _record_element_target(self, elem: ast.Expr, ty: Type,
                                element_type: Type) -> None:
