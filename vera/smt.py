@@ -4148,6 +4148,26 @@ class SmtContext:
             if any(self._mentions_stand_in(fact) for fact in facts):
                 self._taint(ret_var)
 
+        # #1963: and what the return type states of the result at every
+        # position (an `Int`'s range, a `Nat` inside it, a refinement over a
+        # data type inside it; `_invariant_facts`, #1814), as a stand-in
+        # carries it.  A run that reaches a row after the call has a value
+        # the callee returned, which its own return position and its
+        # representation made one of the type.  Stamped at the call's exit
+        # (`assume`), so no row at or before the call reads it (#1925);
+        # taken as the callee's facts are, under the call's binding and
+        # path, and withheld where the result is unestablished (#1897).  A
+        # result declared at a sort its return type does not have (the
+        # `declare_int` fallback) is no value of the type, and states none.
+        if ret_var.sort() == self._value_sort(callee_info.return_type):
+            with self._callee_contract_scope(callee_info):
+                stated = self._invariant_facts(
+                    ret_var, callee_info.return_type)
+            for fact in stated:
+                take(fact)
+            if any(self._mentions_stand_in(fact) for fact in stated):
+                self._taint(ret_var)
+
         # #1706: and the refinements written INSIDE the return type, which
         # the callee's return position was obligated for as it was for the
         # head.  A call's argument is now required to fit a nested-refined
