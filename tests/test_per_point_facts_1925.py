@@ -15,9 +15,14 @@ was false.  The class instrument is `tests/test_per_point_facts_matrix_1925.py`.
 
 from __future__ import annotations
 
+import gc
+
 import pytest
+import z3
 
 from tests import pipeline
+from vera import ast
+from vera.smt import SmtContext
 
 FILE = "cell.vera"
 
@@ -319,3 +324,75 @@ def test_repro_a_division_before_a_call_chain_is_not_proved() -> None:
     status, _ = _row(_verify(_LEAK_DIV), "top", "div_zero", 22, 14)
     assert status != "verified"
     assert "division by zero" in _trap(_LEAK_DIV, "top", 8)
+
+
+# =====================================================================
+# The mechanism's own state
+# =====================================================================
+
+
+def _stamped_context() -> SmtContext:
+    """A context with a two-node order whose second node is under
+    translation, so a fact learned now is stamped with that node's exit."""
+    smt = SmtContext()
+    first, second = ast.IntLit(1), ast.IntLit(2)
+    smt.set_point_order({id(first): (1, 2), id(second): (3, 4)})
+    smt._node_stack.append(id(second))
+    smt._keep_alive = (first, second)  # type: ignore[attr-defined]
+    return smt
+
+
+def test_a_held_stamp_is_not_read_by_a_fact_that_reuses_its_id() -> None:
+    """Z3 hands a freed term's id to the next term it makes, so a stamp
+    keyed by the id alone would be read by an unrelated fact made after the
+    stamped one is freed: here, a fact stamped at point 4 and then dropped
+    (`_hold_published` drops a held fact when it rewrites it) would read as
+    learned at point 4.  The record holds the fact, so its id is not
+    freed while the record stands."""
+    smt = _stamped_context()
+    stamped = z3.Int("held_x") + 41 > 0
+    smt.stamp_held(stamped)
+    freed = stamped.get_id()
+    del stamped
+    gc.collect()
+    made = [z3.Int(f"later_{i}") * 3 < 7 for i in range(200)]
+    reused = [f for f in made if f.get_id() == freed]
+    assert all(smt._stamp_of_held(f) is None for f in reused + made)
+
+
+def test_a_fact_held_at_two_points_keeps_the_later_stamp() -> None:
+    smt = _stamped_context()
+    fact = z3.Int("y") > 0
+    smt.stamp_held(fact)
+    smt._node_stack[-1] = list(smt._point_order or {})[0]
+    smt.stamp_held(fact)
+    assert smt._stamp_of_held(fact) == 4
+
+
+def test_reset_clears_every_piece_of_per_point_state() -> None:
+    smt = _stamped_context()
+    smt.assume(z3.Int("z") > 0)
+    smt.stamp_held(z3.Int("w") > 0)
+    smt._row_limit = (4, True)
+    smt._stamp_override = 3
+    assert smt._trackers and smt._fact_stamps
+    smt.reset()
+    assert smt._point_order is None
+    assert smt._node_stack == []
+    assert smt._trackers == {}
+    assert smt._fact_stamps == {}
+    assert smt._row_limit is None
+    assert smt._stamp_override is None
+
+
+def test_a_query_outside_any_point_reads_every_fact() -> None:
+    """The premise screen and a contract's rows read the body whole: with
+    no row point set, every tracker is enabled."""
+    smt = _stamped_context()
+    smt.assume(z3.Int("v") == 5)
+    smt._node_stack.clear()
+    assert smt._enabled_trackers() == smt.all_trackers() != []
+    assert smt.check_valid(z3.Int("v") == 5, []).status == "verified"
+    smt._row_limit = (4, False)
+    assert smt.check_valid(z3.Int("v") == 5, []).status != "verified"
+    assert [str(a) for a in smt.base_assertions()] == ["v == 5"]
