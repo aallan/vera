@@ -761,9 +761,10 @@ class TestPlan:
     def test_the_clean_run_is_the_bins_covering_tests(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """mutmut reads its clean run's tests off the names it is handed
         (``tests_for_mutant_names``): a name adds its function's covering
-        tests, where a glob, matched against the functions' names, which
-        hold no ``__mutmut_``, adds none and leaves the clean run to the
-        whole selection, 40 to 80 minutes of each slice (#1838)."""
+        tests, where under mutmut 3.8.1 a glob, matched against the
+        functions' names, which hold no ``__mutmut_``, added none and left
+        the clean run to the whole selection, 40 to 80 minutes of each slice
+        (#1838)."""
         pytest.importorskip("mutmut")
         import mutmut.__main__ as engine
         from mutmut.state import state
