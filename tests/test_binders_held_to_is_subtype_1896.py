@@ -733,7 +733,8 @@ def test_a_match_arm_beside_a_lost_variable_is_judged_both_ways_round(
     """`_branches_agree` asks of two arms side by side, the earlier arm's
     holding a built-in's lost variable (#1688): a function value narrower
     than its neighbour's in either arm draws E302 there, not a join at the
-    later arm's type."""
+    later arm's type.  The refused `match` is typed `Unknown`, which the
+    `let` does not judge (#1922)."""
     source = (
         "type FI = fn(Int -> Int) effects(pure);\n\n"
         + _fn("first(@Array<T> -> @T)", "@Array<T>.0[0]").replace(
@@ -745,7 +746,7 @@ def test_a_match_arm_beside_a_lost_variable_is_judged_both_ways_round(
               "fn(@Nat -> @Int) effects(pure) { 1 }),\n"
               "    _ -> Tuple(0, fn(@Int -> @Int) effects(pure) { 2 })\n  };\n  0",
               visibility="public"))
-    assert _codes(source) == ["E190", "E302"], source
+    assert _codes(source) == ["E302"], source
 
 
 _SPAN = re.compile(r"`([^`]+)`")
