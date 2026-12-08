@@ -1085,10 +1085,12 @@ WRITTEN_DISCLOSED: dict[tuple[str, str], str] = {
        for s in sites},
 }
 
-#: The cells whose argument the solver refutes at the `apply_fn` (`E505`):
-#: a tuple component, at a scalar refinement, of an unconstrained parameter
-#: (`take`'s), and at the head, a `Float64` or `Bool` parameter passed
-#: directly, which the solver models; every other cell verifies with no
+#: The cells whose value the solver refutes where it is written (`E505`):
+#: at the `apply_fn`, a tuple component, at a scalar refinement, of an
+#: unconstrained parameter (`take`'s), and at the head, a `Float64` or
+#: `Bool` parameter passed directly, which the solver models; and that
+#: parameter written in place as a `Set` element or a `Map` key, refuted
+#: at the insert as at the head (#1943).  Every other cell verifies with no
 #: error.
 WRITTEN_REFUTED = frozenset(
     {(b, "call_tuple") for b in (
@@ -1096,7 +1098,7 @@ WRITTEN_REFUTED = frozenset(
         "alias_app_alias", "alias_app_nat", "alias_app_f64", "alias_app_bool",
         "alias_prim_f64", "pred_call", "nested", "generic_unread")}
     | {(b, s) for b in ("alias_app_f64", "alias_app_bool", "alias_prim_f64")
-       for s in ("call_head", "call_join")})
+       for s in ("call_head", "call_join", "set_elem", "map_key")})
 
 #: A `Set` element or a `Map` key over an `Array` value: refused at check.
 WRITTEN_REFUSED = {(b, s): "E135"
@@ -1151,10 +1153,13 @@ def test_a_written_base_is_checked_or_disclosed_at_every_site(
     assert verified.ran, verified.checked.errors
     errors = sorted((d.error_code, d.location.line) for d in verified.errors)
     if (base, site) in WRITTEN_REFUTED:
-        # The solver refutes the argument at the `apply_fn` (`E505`), and
-        # the check stands beside the refusal.
+        # The solver refutes the value where it is written, the argument of
+        # the `apply_fn` or the insert (`E505`), and the check stands beside
+        # the refusal.
+        anchor = {"set_elem": "set_add(", "map_key": "map_insert("}.get(
+            site, "apply_fn(")
         call = next(n for n, text in enumerate(source.splitlines(), 1)
-                    if "apply_fn(" in text)
+                    if anchor in text)
         assert errors == [("E505", call)], errors
     else:
         assert errors == [], [(d.error_code, d.description[:160])

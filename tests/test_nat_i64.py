@@ -1020,10 +1020,10 @@ class _Instantiation:
     #: in, a `@Nat` beside it), whatever the argument.
     fixed_by_a_sibling: bool = False
     #: Whether the argument is a value the verifier's construction descent
-    #: decides where it is stored (a `map_insert` value, as an array
-    #: literal's element is): it is held to the declared `Nat` whatever
-    #: instance the call is at, so a value the solver refutes is refused
-    #: there.  A map key and a set element are not visited (#1943).
+    #: decides where it is stored (a `map_insert` key or value, a `set_add`
+    #: element, as an array literal's element is, #1943): it is held to the
+    #: declared `Nat` whatever instance the call is at, so a value the
+    #: solver refutes is refused there.
     decided_at_the_store: bool = False
 
 
@@ -1051,7 +1051,8 @@ _BUILTIN_AT_NAT: dict[tuple[str, int], _Instantiation] = {
         "@Int -> @Int",
         'let @Map<Nat, String> = map_insert(map_new(), ARG, "v");\n'
         "  let @Array<Nat> = map_keys(@Map<Nat, String>.0);\n"
-        "  let @Int = @Array<Nat>.0[0];\n  @Int.0")),
+        "  let @Int = @Array<Nat>.0[0];\n  @Int.0"),
+        decided_at_the_store=True),
     # A map value is one row since #1695, recorded once and checked once
     # (before it, recorded twice: as the call's argument and as the value the
     # map stores, #1440).
@@ -1078,7 +1079,8 @@ _BUILTIN_AT_NAT: dict[tuple[str, int], _Instantiation] = {
         "@Int -> @Int",
         "let @Set<Nat> = set_add(set_new(), ARG);\n"
         "  let @Array<Nat> = set_to_array(@Set<Nat>.0);\n"
-        "  let @Int = @Array<Nat>.0[0];\n  @Int.0")),
+        "  let @Int = @Array<Nat>.0[0];\n  @Int.0"),
+        decided_at_the_store=True),
     ("set_contains", 1): _Instantiation(_fn(
         "@Int -> @Bool", _SET_NAT + "set_contains(@Set<Nat>.0, ARG)"),
         run=lambda v: int(v == 2), fixed_by_a_sibling=True),

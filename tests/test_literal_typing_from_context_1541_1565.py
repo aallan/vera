@@ -1019,23 +1019,34 @@ class TestAMixedCollectionIsCheckedWhereItBinds:
         assert _trap_kind(source) == "nat_guard", name
 
     @pytest.mark.parametrize("body", [
-        # A `Set`'s element and a `Map`'s value and key are collections'
-        # elements too.
+        # A `Set`'s element and a `Map`'s key written by an insert, at the
+        # collection the `let` declares: the value is written in place, so
+        # the verifier decides it where it is written and refutes it (#1943),
+        # and the check stands beside the refusal.
         "let @Set<Nat> = set_add(set_add(set_new(), 5), 0 - 3);\n"
         "  set_size(@Set<Nat>.0)",
+        "let @Map<Nat, Int> = map_insert(map_insert(map_new(), 5, 1), "
+        "0 - 3, 2);\n  map_size(@Map<Nat, Int>.0)",
+    ], ids=["set_add", "map_key"])
+    def test_an_insert_written_in_place_is_refused(self, body: str) -> None:
+        source = _NAT_PRELUDE + _fn(body, ret="Nat")
+        assert _codes(source) == ["E503"], body
+        assert _trap_kind(source) == "nat_guard", body
+
+    @pytest.mark.parametrize("body", [
+        # A `Set`'s element and a `Map`'s value are collections' elements
+        # too, reached through a call.
         "let @Set<Nat> = second(set_add(set_new(), 5), "
         "set_add(set_new(), 0 - 3));\n  set_size(@Set<Nat>.0)",
         'let @Map<String, Nat> = second(map_insert(map_new(), "a", 5), '
         'map_insert(map_new(), "a", 0 - 3));\n  map_size(@Map<String, Nat>.0)',
-        "let @Map<Nat, Int> = map_insert(map_insert(map_new(), 5, 1), "
-        "0 - 3, 2);\n  map_size(@Map<Nat, Int>.0)",
         # A collection reached as a component, an argument or a field.
         "let @Tuple<Array<Nat>, Nat> = Tuple(array_reverse([0 - 3, 5]), 1);"
         "\n  7",
         "let @Option<Array<Nat>> = Some(array_reverse([-3, 5]));\n  7",
         "array_length(nats_of(array_reverse([-3, 5])))",
-    ], ids=["set_add", "set_second", "map_value", "map_key", "tuple_field",
-            "option_field", "argument"])
+    ], ids=["set_second", "map_value", "tuple_field", "option_field",
+            "argument"])
     def test_other_collections_and_routes(self, body: str) -> None:
         # Each reaches the `Nat` through a call at `Int` (#1605): verified,
         # and checked where the collection binds (or is passed).

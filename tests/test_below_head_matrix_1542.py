@@ -74,11 +74,12 @@ THE ORACLE, four properties, asserted per cell:
   walk's, checked at run time) and only where the component is visible to it
   (the `let`-bound, in-place and join sources: an opaque call's result and a
   parameter are refuted at `C`, rightly); the path condition only for the
-  `Int` ones.  A construction written in place or in a join's arm is the
-  hand-down's, which keeps a run-time check (`tier3`) below two heads or in a
-  store even for a literal, so it holds the first half only; and where no
-  check exists for that literal (`NotRed`, over a data type) the hand-down
-  discloses it, which `HAND_DOWN_DISCLOSES` names as strict expected
+  `Int` ones.  A construction written in place or in a join's arm is decided
+  by the construction descent at every depth and in every store (#1943); its
+  rows are held to the first half here, and to `verified` by
+  `test_a_value_written_in_place_is_decided` below.  Below an alias head the
+  head's own row stops the descent and the hand-down discloses a `NotRed`
+  literal (#1945), which `HAND_DOWN_DISCLOSES` names as strict expected
   failures.
 
 The readers (`rd`, `obs`) take the unrefined type, so no boundary of theirs
@@ -99,7 +100,7 @@ from __future__ import annotations
 
 import functools
 import itertools
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any
 
 import pytest
@@ -332,30 +333,29 @@ P4_CELLS = [
 
 def _hand_down_discloses(cell: Cell) -> bool:
     """Whether the hand-down discloses the literal `Green` at *cell*'s
-    `NotRed` component, which it proves one constructor deep (#1943): two
-    constructors deep at a `let`, a call argument and a binder, anywhere but
-    a tuple's component in an array element or a `Map` value, and at every
-    `Set` element and `Map` key.  A join's component at a destructuring or a sub-pattern
-    binder is not the hand-down's: the binder's own row decides it."""
-    if cell.component != "notred" or cell.source not in ("inplace", "join"):
+    `NotRed` component below an alias head (#1945).  Below the plain head
+    the construction descent decides the literal at every position, two
+    constructors deep and in every store (#1943).  Below the alias, the
+    refined head row of the construction (at a `Set` element, a `Map` key,
+    an array element and a `Map` value, at any shape) or of the position (at
+    a `let`, a call argument and a binder, where a tuple's component and
+    the nested shape's inner `Some(Green)`, a construction of its own, are
+    proved and an `Option` payload or a `Wrap` field takes no refined
+    target) stops the descent.  A join's component at a destructuring or a
+    sub-pattern binder is not the hand-down's: the binder's own row decides
+    it."""
+    if (cell.component != "notred" or cell.source not in ("inplace", "join")
+            or cell.head != "alias"):
         return False
     if cell.source == "join" and cell.position in ("destructure",
                                                    "subpattern"):
         return False
-    if cell.position in ("set_add", "map_key"):
+    if cell.position in ("set_add", "map_key", "array", "map_insert"):
         return True
-    if cell.position in ("array", "map_insert"):
-        # Under an alias head the hand-down discloses a tuple's component
-        # there too, one constructor deeper: the construction's refined head
-        # row stops the descent (#1945).
-        return cell.head == "alias" or cell.shape != "tuple"
-    if cell.head == "alias":
-        # And an `Option` payload or a `Wrap` field one constructor deep at
-        # a `let`, a call argument and a binder (a tuple's component is
-        # proved there): below the alias the constructor's argument takes no
-        # refined target (#1945).
-        return cell.shape != "tuple"
-    return cell.shape == "nested"
+    # At a `let`, an argument or a binder the nested shape's `Some(Green)`
+    # is a construction of its own at the unrefined `Option<NotRed>`, which
+    # the constructor's entry to the descent decides (#1943).
+    return cell.shape not in ("tuple", "nested")
 
 
 #: The P4 cells the hand-down leaves disclosed, as strict expected failures:
@@ -366,15 +366,10 @@ HAND_DOWN_DISCLOSES = frozenset(
 
 
 def _hand_down_reason(cell: Cell) -> str:
-    """The issue a cell of `HAND_DOWN_DISCLOSES` waits on.  A cell whose
-    plain twin is disclosed too is #1943's.  A cell disclosed for its alias
-    head alone is #1945's: the refined head stops the component's requirement
-    reaching the literal.  Such a cell at a `match` binder also meets
-    `_alias_fault`'s first rule, and its reason names both."""
-    if _hand_down_discloses(replace(cell, head="plain")):
-        return ("#1943: a literal two constructors deep or stored in a "
-                "collection is left undecided, and disclosed where no "
-                "check exists")
+    """The issue a cell of `HAND_DOWN_DISCLOSES` waits on: #1945, the
+    refined head stops the component's requirement reaching the literal.
+    Such a cell at a `match` binder also meets `_alias_fault`'s first rule,
+    and its reason names both."""
     reason = ("#1945: below a refined alias head a component's requirement "
               "is not handed down to the literal, which is disclosed (E506) "
               "where it is provable")
@@ -397,9 +392,6 @@ def _alias_fault(cell: Cell, variant: str = "open") -> str | None:
         return ("#1945: a `Nat` component below a refined alias head has "
                 "no row at a binder or a store: the run delivers the "
                 "violating component and nothing is recorded")
-    if _head_true_discloses(cell, variant):
-        return ("#1943: the alias head's own `true` at a `Map` key or a "
-                "`Set` element is disclosed (E506)")
     return None
 
 
@@ -432,14 +424,6 @@ def _nat_unrecorded(cell: Cell, variant: str = "open") -> bool:
                             or cell.shape != "tuple")
                 and not (cell.position == "array"
                          and cell.source in ("call", "param", "letbound"))))
-
-
-def _head_true_discloses(cell: Cell, variant: str) -> bool:
-    """`_alias_fault`'s #1943 rule: the alias head's own `true` at a `Map`
-    key or a `Set` element, disclosed (`E506`) at P4."""
-    return (cell.head == "alias" and variant != "open"
-            and cell.position in ("map_key", "set_add")
-            and (cell.component != "notred" or cell.source == "letbound"))
 
 
 class TrackedOutcome(AssertionError):
@@ -477,12 +461,11 @@ def _violating_tracked(cell: Cell) -> str | None:
 def _p4_tracked(cell: Cell, variant: str) -> frozenset[str]:
     """The diagnostics an expected failure of
     `test_a_provable_component_is_proved` reports: `E506` where the
-    hand-down or the alias head's `true` is disclosed, `E541` where #1946's
-    reconciliation fault stands.  A cell under both may report either's.
-    Empty for every cell that is no expected failure."""
+    hand-down is disclosed, `E541` where #1946's reconciliation fault
+    stands.  A cell under both may report either's.  Empty for every cell
+    that is no expected failure."""
     codes: set[str] = set()
-    if (variant == "literal" and cell.id in HAND_DOWN_DISCLOSES) or (
-            _head_true_discloses(cell, variant)):
+    if variant == "literal" and cell.id in HAND_DOWN_DISCLOSES:
         codes.add("E506")
     if _reconciles_apart(cell):
         codes.add("E541")
@@ -686,8 +669,8 @@ def test_a_provable_component_is_proved(cell: Cell, variant: str) -> None:
         # Only the half above holds here: a `Nat` row below the head is the
         # `Nat` walk's, checked at run time and never decided by the
         # solver; and a construction written in place or in a join's arm is
-        # the hand-down's, which keeps its run-time check (`tier3`) at a
-        # component below two heads or in a store even for a literal.
+        # the construction descent's, held to `verified` at every position
+        # by `test_a_value_written_in_place_is_decided` (#1943).
         return
     assert rows, why
     assert statuses == {"verified"}, why
@@ -799,3 +782,175 @@ def test_a_component_given_by_the_arms_fact(
     assert ran.value == 50
     assert not verified.ok and "E505" in codes, why
     assert "violated" in statuses and "verified" not in statuses, why
+
+
+# =====================================================================
+# A value written in place, at every position a construction puts it
+# (#1943)
+# =====================================================================
+#
+# The rule (spec §2.6.4): what the verifier decides of a value written in
+# place does not depend on how many constructors enclose it or on which
+# container it goes into.  A value is written at the end of a PATH of step
+# kinds, each a position a construction puts a value at (the step kinds of
+# the obligation table's paths, `_refined_paths`): a `Tuple`'s component, a
+# data constructor's field (`Option`'s `Some` and a user `Wrap`'s `W`), an
+# array element, a `Map` key, a `Map` value and a `Set` element.  Every path
+# of one and two steps is crossed, and fourteen of three (each step kind
+# innermost below `Tuple`-in-`Set` and `Map`-key-of-`Option`).  The path's
+# construction stands at a `let`, a call argument and a function's return,
+# and the value at its end is:
+#
+# * a literal the component type admits (`3` at `Small`, `3` at `Nat`,
+#   `Green` at `NotRed`): proved, the program verifies with no error and no
+#   warning at the value, and the run completes;
+# * a literal it refutes (`10`, `-1`, `Red`): refused (`E505`, `E503`), no
+#   record of it `verified`, and the run stops at the value's check (a
+#   `NotRed` has no run-time check at a store, so its run may complete);
+# * `@Int.0` under a precondition that implies the component type (the
+#   function is called only where it holds): proved, as the literal;
+# * `@Int.0` under the precondition negated (the soundness twin): refused,
+#   never proved, and the run at a value the precondition admits stops.
+#
+# The value's records are the `refine_bind` and `nat_bind` records on its
+# line.  A `Nat` literal is a `Nat` already, so its cell has no row.  An
+# array cannot be a `Map`'s key or value or a `Set`'s element (`E135`):
+# those cells assert the checker's refusal (`_inplace_front`).
+
+#: Step kind -> (the type over the inner type, the construction over the
+#: inner value, the obligation table's step kind it is).
+INPLACE_STEPS: dict[str, tuple[str, str, str]] = {
+    "tuple": ("Tuple<{T}, Int>", "Tuple({e}, 0)", "tuple component"),
+    "option": ("Option<{T}>", "Some({e})", "constructor field"),
+    "data": ("Wrap<{T}>", "W({e})", "constructor field"),
+    "array": ("Array<{T}>", "[{e}]", "array element"),
+    "map_key": ("Map<{T}, Int>", "map_insert(map_new(), {e}, 1)", "map key"),
+    "map_value": ("Map<Int, {T}>", "map_insert(map_new(), 1, {e})",
+                  "map value"),
+    "set": ("Set<{T}>", "set_add(set_new(), {e})", "set element"),
+}
+
+
+@dataclass(frozen=True)
+class InPlaceComponent:
+    name: str
+    decls: str
+    #: A literal the type admits, and one it refutes.
+    admitted: str
+    refuted: str
+    #: A precondition over `@Int.0` implying the type, its negation, and an
+    #: argument the negation admits; None where no `@Int` reaches the type.
+    condition: str | None
+    negated: str | None
+    breaking: int
+    #: The record's refusal code.
+    code: str
+
+
+INPLACE_COMPONENTS = {
+    "small": InPlaceComponent(
+        "Small", "type Small = { @Int | @Int.0 < 10 };\n\n", "3", "10",
+        "@Int.0 < 5", "@Int.0 >= 5", 50, "E505"),
+    "nat": InPlaceComponent("Nat", "", "3", "-1", "@Int.0 >= 0",
+                            "@Int.0 < 0", -5, "E503"),
+    "notred": InPlaceComponent(
+        "NotRed", "private data Color { Red, Green, Blue }\n\n"
+        "type NotRed = { @Color | @Color.0 != Red };\n\n",
+        "Green", "Red", None, None, 0, "E505"),
+}
+INPLACE_POSITIONS = ("let", "call", "return")
+INPLACE_VALUES = ("literal", "refuted", "path", "negated")
+INPLACE_PATHS: list[tuple[str, ...]] = [
+    *((step,) for step in INPLACE_STEPS),
+    *itertools.product(INPLACE_STEPS, INPLACE_STEPS),
+    *((outer, middle, step) for step in INPLACE_STEPS
+      for outer, middle in (("tuple", "set"), ("map_key", "option"))),
+]
+INPLACE_CELLS = [
+    (path, comp, value, position)
+    for path in INPLACE_PATHS for comp in INPLACE_COMPONENTS
+    for value in INPLACE_VALUES for position in INPLACE_POSITIONS
+    if INPLACE_COMPONENTS[comp].condition is not None
+    or value in ("literal", "refuted")]
+
+
+def _inplace_front(path: tuple[str, ...]) -> str | None:
+    """`E135` where an array is a `Map`'s key or value or a `Set`'s
+    element; None otherwise."""
+    for outer, inner in itertools.pairwise(path):
+        if inner == "array" and outer in ("map_key", "map_value", "set"):
+            return "E135"
+    return None
+
+
+def _inplace_program(path: tuple[str, ...], comp: str, value: str,
+                     position: str) -> tuple[str, str]:
+    """The cell's program and the line its value is written on."""
+    c = INPLACE_COMPONENTS[comp]
+    ty = c.name
+    val = {"literal": c.admitted, "refuted": c.refuted}.get(value, "@Int.0")
+    for step in reversed(path):
+        form, build, _kind = INPLACE_STEPS[step]
+        ty, val = form.format(T=ty), build.format(e=val)
+    req = {"path": c.condition, "negated": c.negated}.get(value) or "true"
+    parts = [c.decls + "public data Wrap<T> { W(T) }",
+             _fn("take", f"@{ty}", "@Int", "0")]
+    if position == "let":
+        line, body = f"let @{ty} = {val};", f"let @{ty} = {val};\n  1"
+    elif position == "call":
+        line = body = f"take({val})"
+    else:
+        line, body = val, "take(mk(@Int.0))"
+        parts.append(_fn("mk", "@Int", f"@{ty}", val).replace(
+            "requires(true)", f"requires({req})"))
+    parts.append(_fn("f", "@Int", "@Int", body).replace(
+        "requires(true)", f"requires({req})"))
+    parts.append(_fn("go", "@Int", "@Int",
+                     f"if {req} then {{ f(@Int.0) }} else {{ 0 }}",
+                     public=True))
+    return "\n\n".join(parts) + "\n", line
+
+
+@pytest.mark.parametrize(
+    ("path", "comp", "value", "position"), INPLACE_CELLS,
+    ids=["-".join(("inplace", "/".join(p), c, v, pos))
+         for p, c, v, pos in INPLACE_CELLS])
+def test_a_value_written_in_place_is_decided(
+        path: tuple[str, ...], comp: str, value: str, position: str) -> None:
+    """A provable value is proved and a refutable one refused, at every path
+    and position; a value proved under a precondition is refused under its
+    negation, and the run at a value that breaks the type stops."""
+    source, line = _inplace_program(path, comp, value, position)
+    front = _inplace_front(path)
+    checked = pipeline.check(source, file=FILE)
+    if front is not None:
+        assert sorted({d.error_code for d in checked.errors}) == [front]
+        return
+    assert checked.ok, [(d.error_code, d.description[:80])
+                        for d in checked.errors]
+    c = INPLACE_COMPONENTS[comp]
+    verified = _verify(source)
+    at = _line(source, line)
+    rows = _rows(verified, at)
+    why = _describe(verified, rows)
+    statuses = {o.status for o in rows}
+    codes = {d.error_code for d in verified.diagnostics}
+    assert not codes & {"E541", "W004"}, why
+    if value in ("literal", "path"):
+        assert not verified.errors, why
+        assert not [w for w in verified.warnings if w.location.line == at], why
+        # A `Nat` literal is a `Nat`: nothing narrows, so it has no row.
+        if not (comp == "nat" and value == "literal"):
+            assert rows and statuses == {"verified"}, why
+        ran = _run(source, 3)
+        assert ran.trap is None, str(ran.trap).splitlines()[0]
+        return
+    assert "violated" in statuses and "verified" not in statuses, why
+    assert c.code in codes, why
+    ran = _run(source, 3 if value == "refuted" else c.breaking)
+    if ran.trap is None:
+        # A data type's refinement is read by no check at a store.
+        assert comp == "notred", why
+    else:
+        assert ran.trap.kind in ("contract_violation", "nat_guard"), (
+            str(ran.trap), why)

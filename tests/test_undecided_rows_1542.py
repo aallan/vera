@@ -386,14 +386,15 @@ def test_repro_a_throw_binder_handed_to_a_callee_is_disclosed() -> None:
 
 
 def _assert_checked(source: str, at: str, kind: str, arg: int,
-                    trap: str) -> None:
-    """The undecided row at *at* has a `tier3` record, which claims the
-    check code generation emits for it: no `W004`, and the check stops the
-    run at *arg*."""
+                    trap: str, code: str = "") -> None:
+    """The undecided row at *at* has a `tier3` record (with *code*, the
+    Tier 3 note of a row the solver was asked of and did not decide), which
+    claims the check code generation emits for it: no `W004`, and the check
+    stops the run at *arg*."""
     verified, missing = _unrecorded(source)
     assert missing == [], missing
     line = _line_of(source, at)
-    assert (kind, "tier3", "") in _records_at(verified, line), _records_at(
+    assert (kind, "tier3", code) in _records_at(verified, line), _records_at(
         verified, line)
     assert not _codes(verified) & {"W004", "E541"}, sorted(_codes(verified))
     assert verified.ok, sorted(_codes(verified))
@@ -411,10 +412,13 @@ def test_repro_a_clause_resumes_nat_row_has_its_record() -> None:
 
 def test_repro_a_with_updates_map_value_row_has_its_record() -> None:
     """A `with` update's `map_insert` value at `State<Map<Int, Pos>>`: its
-    row had no record beside the check (`W004`)."""
+    row had no record beside the check (`W004`).  The value is written in
+    place, so the solver is asked of it where it is written (#1943); an
+    opaque call's result is undecided there, so its record is Tier 3 with
+    its note (`E506`), and the check stops the run."""
     _assert_checked(WITH_UPDATES_MAP_VALUE, "with @Map<Int, Pos> = map_insert",
                     "refine_bind", -5,
-                    "Refinement violation in map value insert")
+                    "Refinement violation in map value insert", code="E506")
 
 
 # =====================================================================
