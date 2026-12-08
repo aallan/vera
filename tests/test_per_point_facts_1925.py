@@ -1001,6 +1001,16 @@ POINT_SITES: dict[tuple[str, str, str, int], tuple[str, str]] = {
     ("verifier.py", "_decide_below_head", "at_row", 0): (
         "a row below a binder's head (`refine_bind`, `nat_bind`)",
         "test_repro_a_binder_below_its_head_is_not_proved_by_a_later_call"),
+    # A destructure's reading of a recursive component's level (#1930) is
+    # stamped at the value's exit, as `_binding_block` stamps the
+    # components' own facts.  Without the block it takes the stamp of what
+    # is being translated (`_current_stamp`); with the block removed by
+    # hand, this file, the #1930 repros and the matrix's destructure cells
+    # all stay green, so no test is named.  The block only narrows where
+    # the facts are read: it never lets a row assume more.
+    ("smt.py", "_assume_destructure_readings", "stamped_at", 0): (
+        "a destructure's reading of a recursive component, at its value's "
+        "exit", ""),
     ("verifier.py", "_binding_block", "stamped_at", 0): (
         "a destructure's component facts, at its value's exit",
         "test_repro_a_destructured_nat_is_not_proved_by_a_later_call"),

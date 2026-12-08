@@ -1124,10 +1124,17 @@ def test_1413_every_reader_of_a_source_fact_consults_the_one_gate() -> None:
     #: never assumed.  Measured: a disclosed `Option<PosInt>` passed to a
     #: callee whose ensures rests on its payload, directly and `let`-bound,
     #: leaves the caller's ensures Tier 3 (E534) beside a run that traps.
+    #: `_recursive_level` and `_recursive_reading` (#1930) build a recursive
+    #: data type's level at a component and the reading
+    #: `refines_K(c) => level(c)`, and hand them back: to
+    #: `_subpattern_source_facts_term` (a producer, read through
+    #: `_subpattern_source_facts`' gate), to `_destructure_readings`, which
+    #: asks the gate, and to `_recursive_earnings` (below).
     producers = {"_term_source_fact", "_subpattern_source_facts_term",
                  "_nested_refinement_facts", "_carrier_element_facts",
                  "_element_facts", "_call_binding_facts",
-                 "_parameter_premise"}
+                 "_parameter_premise", "_recursive_level",
+                 "_recursive_reading"}
 
     # Both modules (#1418 review F5).  Every producer lives in the verifier
     # today, so the SMT half of this walk currently finds none and is
@@ -1194,7 +1201,9 @@ def test_1413_every_reader_of_a_source_fact_consults_the_one_gate() -> None:
         "verifier:_call_result_facts",
         "verifier:_check_refined_binding_obligation_term",
         "verifier:_declared_type_facts",
+        "verifier:_destructure_readings",
         "verifier:_nested_refinement_discharge",
+        "verifier:_recursive_earnings",
         "verifier:_subpattern_source_facts",
     ], (
         f"the set of functions reading a declared-type source fact changed: "
@@ -1206,7 +1215,16 @@ def test_1413_every_reader_of_a_source_fact_consults_the_one_gate() -> None:
     # premises it took from the value's type moved no status over every leaf
     # kind measured, and taken from a join's recorded type they proved the
     # payload the obligation asks), so it asks the gate nothing.
-    goal_only = {"verifier:_nested_refinement_discharge"}
+    # `_recursive_earnings` (#1930) states, at a construction a goal's
+    # `refines_K` names, the definition's introduction instance
+    # `level(c) => refines_K(c)`: the TARGET type's level as the antecedent,
+    # no fact of any value's own type, so a level over a disclosed field is
+    # still asked of that field and never granted.  Measured: a construction
+    # with a field of unknown value earns nothing
+    # (`test_an_unknown_element_earns_nothing` in
+    # tests/test_recursive_refinement_1930.py).
+    goal_only = {"verifier:_nested_refinement_discharge",
+                 "verifier:_recursive_earnings"}
     ungated = [
         r for r in readers
         if r not in goal_only
