@@ -14,7 +14,7 @@ Ordering derives from the design principles ([DESIGN.md](DESIGN.md)): verificati
 
 [TESTING.md](TESTING.md#overview) counts the tests, the conformance programs and the examples.  [KNOWN_ISSUES.md](KNOWN_ISSUES.md) tracks the open bugs, plus the *limitations* the stages below retire.
 
-v0.3.0 is the sound base (Stage 29), reached through v0.2.10 to v0.2.13, the rest of Stage 28, whose first two releases, v0.2.8 and v0.2.9, are in [HISTORY.md](HISTORY.md).  The feature release follows it in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
+v0.3.0 is the sound base (Stage 29), reached through v0.2.11 to v0.2.13, the rest of Stage 28, whose first three releases, v0.2.8 to v0.2.10, are in [HISTORY.md](HISTORY.md).  The feature release follows it in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
 
 ## The bug queue
 
@@ -22,7 +22,7 @@ A bug class outranks stage work, so the open [`bug`-labelled issues](https://git
 
 Bugs in a mechanism cluster close in the stage that removes their mechanism and carry that release's [milestone](https://github.com/aallan/vera/milestones); a bug outside a cluster carries the milestone of the release that fixes it.
 
-## Stage 28: Decomposition and the spec (v0.2.10 to v0.2.13)
+## Stage 28: Decomposition and the spec (v0.2.11 to v0.2.13)
 
 *Readable parts, and a spec that states the language.*
 
@@ -30,11 +30,10 @@ The large classes split along the seams Stages 25 to 27 created, and the spec ha
 
 Exit criterion: no function is over 500 lines, and the spec states no implementation status.
 
-The stage's four remaining releases:
+The stage's three remaining releases:
 
 | Release | What |
 |---|---|
-| [v0.2.10](https://github.com/aallan/vera/milestone/14) | Housekeeping. |
 | [v0.2.11](https://github.com/aallan/vera/milestone/11) | The testing-hygiene batch. |
 | [v0.2.12](https://github.com/aallan/vera/milestone/12) | The host and runtime bugs. |
 | [v0.2.13](https://github.com/aallan/vera/milestone/15) | One rule for the checker's joins and expected types, where each site has its own ([#1952](https://github.com/aallan/vera/issues/1952)); Stage 29 follows at v0.3.0. |
