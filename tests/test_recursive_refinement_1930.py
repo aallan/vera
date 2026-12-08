@@ -438,3 +438,122 @@ def test_a_disclosed_narrowing_licenses_no_reading(fn: str, entry: str) -> None:
     assert ensures[fn] == "tier3", ensures
     assert pipeline.run(DISCLOSED, entry, [50], file=FILE).trap is not None
     assert pipeline.run(DISCLOSED, entry, [5], file=FILE).value == 5
+
+
+# ---------------------------------------------------------------------------
+# Earning: a value built by constructors meets the type where each level
+# written meets it.
+# ---------------------------------------------------------------------------
+
+EARN_HEAD = """\
+type Small = { @Int | @Int.0 < 10 };
+
+private data Chain<T> {
+  Link(T, Chain<T>),
+  End
+}
+
+private fn second(@Chain<Small> -> @Int)
+  requires(true)
+  ensures(@Int.result < 10)
+  effects(pure)
+{
+  match @Chain<Small>.0 {
+    Link(@Int, @Chain<Small>) -> match @Chain<Small>.0 {
+      Link(@Int, @Chain<Small>) -> @Int.0,
+      End -> 0
+    },
+    End -> 0
+  }
+}
+"""
+
+#: The find: a valid construction bound at `Chain<Int>` and returned at
+#: `Chain<Small>`.
+RETURNED = EARN_HEAD + """
+private fn mk(@Int -> @Chain<Small>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Chain<Int> = Link(1, Link(5, End));
+  @Chain<Int>.0
+}
+
+public fn go(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  second(mk(@Int.0))
+}
+"""
+
+
+def _bound(elements: list[str]) -> str:
+    value = "End"
+    for e in reversed(elements):
+        value = f"Link({e}, {value})"
+    return EARN_HEAD + f"""
+public fn go(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  let @Chain<Int> = {value};
+  let @Chain<Small> = @Chain<Int>.0;
+  second(@Chain<Small>.0)
+}}
+"""
+
+
+def _refine_binds(source: str, fn: str) -> list[tuple[str, str]]:
+    verified = pipeline.verify(source, file=FILE, reconcile=True)
+    assert verified.ran, verified.diagnostics
+    codes = {d.error_code for d in verified.diagnostics}
+    assert not codes & {"E541", "W004"}, codes
+    return sorted((o.status, o.error_code or "") for o in verified.obligations
+                  if o.kind == "refine_bind" and o.fn_name == fn)
+
+
+def test_repro_1930_a_valid_construction_returned_earns_its_type() -> None:
+    """The find: `mk`'s return is proved (refused, `E505`, at main), and
+    the run returns the second link."""
+    assert _refine_binds(RETURNED, "mk") == [("verified", "")]
+    assert pipeline.run(RETURNED, "go", [50], file=FILE).value == 5
+
+
+def test_repro_1930_a_valid_construction_bound_earns_its_type() -> None:
+    """The same value bound by a `let` at `Chain<Small>`: both rows, the
+    first link and the tail, proved (the tail disclosed, `E506`, at
+    main)."""
+    source = _bound(["1", "5", "7"])
+    assert _refine_binds(source, "go") == [("verified", ""), ("verified", "")]
+    assert pipeline.run(source, "go", [0], file=FILE).value == 5
+
+
+@pytest.mark.parametrize("depth", [1, 2, 3])
+def test_an_offending_construction_earns_nothing(depth: int) -> None:
+    """What the rule forbids: an element out of `Small` at depth 1, 2 or 3
+    (past the one level `_RECURSIVE_UNFOLDING` adds) leaves a row at the
+    `let` refused or disclosed, never all proved; the links above it are
+    earned no further than they hold."""
+    elements = ["1", "5", "7"]
+    elements[depth - 1] = "50"
+    rows = _refine_binds(_bound(elements), "go")
+    assert any(s != "verified" for s, _ in rows), rows
+
+
+@pytest.mark.parametrize("depth", [1, 2, 3])
+def test_an_unknown_element_earns_nothing(depth: int) -> None:
+    """An element the solver does not know (the argument) at depth 1, 2 or
+    3 concludes nothing at its level, so the tail above it keeps the
+    outcome it has at main, and the run at 50 stops where `second` reads
+    the element (depth 2)."""
+    elements = ["1", "5", "7"]
+    elements[depth - 1] = "@Int.0"
+    source = _bound(elements)
+    rows = _refine_binds(source, "go")
+    assert any(s != "verified" for s, _ in rows), rows
+    ran = pipeline.run(source, "go", [50], file=FILE)
+    assert (ran.trap is not None) == (depth == 2), ran.value

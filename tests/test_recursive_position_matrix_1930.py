@@ -55,6 +55,25 @@ A cell that names no narrowing is not generated and is listed with its
 reason (`NOT_A_CELL`): the `direct` shape has no unrefined type, so its
 slot and call sources are a value of the target type already (the
 forwarding controls cover them).
+
+THE DEFINITION'S TWO AXES (slice B of #1930, spec §2.6.4: a value meets a
+recursive data type exactly when its own level meets what the type states
+there and each recursive component meets the type).
+
+* Earning (`test_a_construction_earns_its_type_where_each_level_does`):
+  the sites, shapes and elements above, crossed with a construction of
+  literals in place or bound by a `let`, every element satisfying or the
+  one at depth 1, 2 or 3 offending.  A valid one is never refused and,
+  bound by a `let` at a shape whose levels are whole, is proved; an
+  offending one is never all Tier 1 in silence and its run stops.
+* Reading (`test_a_binder_reads_the_level_its_type_states`): a function
+  typed at the target takes one, two or three constructors off its
+  parameter, by `match` arms or destructuring `let`s, and uses the node it
+  reaches (passed to a reader, matched again, passed to its own recursion,
+  read in a closure, read after the `match`, returned); its postcondition
+  is the refinement of that node's head.  It is proved, save the cells
+  `_read_known` names (strict expected failures, with why), and in a twin
+  whose element type is the source's no reader of an element is proved.
 """
 
 from __future__ import annotations
@@ -70,7 +89,7 @@ from vera.types import AdtType
 from tests import pipeline
 
 pytestmark = pytest.mark.matrix(
-    decides=["vera/obligations/table.py", "vera/verifier.py"])
+    decides=["vera/obligations/table.py", "vera/verifier.py", "vera/smt.py"])
 
 FILE = "recursive_position_matrix_1930.vera"
 MARK = "-- narrowing"
@@ -236,6 +255,11 @@ SITES = ("let", "match", "destructure", "argument", "return", "field",
          "element", "store")
 SOURCES = ("inplace", "slot", "call", "fwd_param", "fwd_call")
 CONTROLS = ("fwd_param", "fwd_call")
+#: The earning axis's sources (#1930): a construction of literals written
+#: in place or bound by a `let`, all satisfying or one offending.
+EARN_SOURCES = ("valid", "valid_slot", "badlit", "badlit_slot")
+#: An offending element written as a constant, per component.
+BAD_LITERALS = {"small": "50", "nat": "0 - 5", "notred": "Red"}
 
 
 @dataclass(frozen=True)
@@ -289,8 +313,12 @@ def _program(cell: Cell) -> tuple[str, str]:
     fns = [_fn("pick", "@Int", "@Color",
                "  if @Int.0 == 50 then { Red } else { Green }")]
     bad = "pick(@Int.0)" if cell.component == "notred" else "@Int.0"
+    if cell.source in EARN_SOURCES:
+        # The earning axis (#1930): a construction of literals, every one
+        # satisfying (`valid`) or the one at the cell's depth offending.
+        bad = BAD_LITERALS[cell.component]
     elems = [comp.good] * 3
-    if not control:
+    if not control and not cell.source.startswith("valid"):
         elems[cell.depth - 1] = bad
     built = _build(cell.shape, elems)
     good_built = _build(cell.shape, [comp.good] * 3)
@@ -304,9 +332,9 @@ def _program(cell: Cell) -> tuple[str, str]:
     # *pre* (statements in the narrowing function) and *extra* functions.
     pre: list[str] = []
     params = "@Int"
-    if cell.source == "inplace":
+    if cell.source in ("inplace", "valid", "badlit"):
         v = built
-    elif cell.source == "slot":
+    elif cell.source in ("slot", "valid_slot", "badlit_slot"):
         pre.append(f"  let @{src_ty} = {built};")
         v = f"@{src_ty}.0"
     elif cell.source == "call":
@@ -441,3 +469,298 @@ def test_a_recursive_position_is_never_silent(cell: Cell) -> None:
     assert not (silent and _delivered(bad.trap)), (
         f"narrowing at line {line} is all Tier 1 and silent, and the run "
         f"delivered the offending element: {bad.trap}\n{source}")
+
+
+# ---------------------------------------------------------------------------
+# The earning axis (#1930): a value built by constructors meets the type
+# where each level written meets it.
+# ---------------------------------------------------------------------------
+
+
+def _earn_cells() -> list[Cell]:
+    cells = []
+    for site, shape, comp, source in itertools.product(
+            SITES, SHAPES, COMPONENTS, EARN_SOURCES):
+        for depth in ((1,) if source.startswith("valid") else (1, 2, 3)):
+            cells.append(Cell(site, shape, comp, depth, source))
+    return cells
+
+
+EARN_CELLS = _earn_cells()
+
+#: The shapes whose every recursive position a level states, so a valid
+#: construction bound by a `let` earns its type at the narrowing: not the
+#: `array` shape, whose recursive position is an element (a level there is
+#: incomplete, and an incomplete level concludes nothing), nor `direct`,
+#: which is its own type and has no narrowing.
+EARNED_SHAPES = ("chain", "tuple", "option", "mutual", "tree")
+
+
+@pytest.mark.parametrize("cell", EARN_CELLS, ids=[c.id for c in EARN_CELLS])
+def test_a_construction_earns_its_type_where_each_level_does(
+        cell: Cell) -> None:
+    """THE EARNING AXIS.  A construction of literals given the target
+    type, every element satisfying (`valid`, `valid_slot`) or the one at
+    the cell's depth offending (`badlit`, `badlit_slot`).
+
+    * E1, what the rule allows: a valid construction is never refused
+      (no `violated` row at the site), and one bound by a `let` and given
+      the type of a shape whose levels are whole is proved there, silent
+      (red at main 4468a627: the tail's row was disclosed, `E506`, or a
+      return's whole-value query refused, `E505`), save for a `Nat`
+      element, whose row its composite check guards (Tier 3).
+    * E2, what it forbids: an offending construction is never all Tier 1
+      in silence at the site, and its run stops before a reader receives
+      the offending element.
+    * The accounts agree (no `E541`, no `W004`), and a valid run returns
+      the satisfying observation."""
+    source, narrow_fn = _program(cell)
+    comp = COMPONENTS[cell.component]
+    line = _line(source)
+    verified = pipeline.verify(source, file=FILE, reconcile=True)
+    assert verified.ran, (verified.diagnostics, source)
+    codes = {d.error_code for d in verified.diagnostics}
+    assert not codes & {"E541", "W004"}, codes
+    lines = (_fn_lines(source, narrow_fn) if cell.site == "return"
+             else range(line, line + 1))
+    rows = [o for o in verified.obligations
+            if o.kind in ("refine_bind", "nat_bind") and o.line in lines]
+    at_line = [d for d in verified.diagnostics if d.location.line in lines]
+    silent = all(o.status == "verified" for o in rows) and not at_line
+    ran = pipeline.run(source, "go", [comp.good_arg], file=FILE)
+    if cell.source.startswith("valid"):
+        assert ran.trap is None and ran.value == comp.seen, (ran.trap, source)
+        assert not [o for o in rows if o.status == "violated"], (
+            [(o.expr_text, o.status) for o in rows], source)
+        if (cell.source == "valid_slot" and cell.shape in EARNED_SHAPES
+                and cell.component != "nat"):
+            assert rows and silent, (
+                [(o.expr_text, o.status, o.error_code) for o in rows],
+                [d.error_code for d in at_line], source)
+        return
+    assert ran.trap is not None, (ran.value, source)
+    # Over the function that builds and narrows it: a `direct` value is
+    # its own type, so its offending field is refused where it is built,
+    # a slot's `let`, not at the site that hands it on.
+    span = _fn_lines(source, narrow_fn)
+    built_rows = [o for o in verified.obligations
+                  if o.kind in ("refine_bind", "nat_bind") and o.line in span]
+    assert not (all(o.status == "verified" for o in built_rows)
+                and not [d for d in verified.diagnostics
+                         if d.location.line in span]), (
+        f"an offending construction in `{narrow_fn}` is all Tier 1 and "
+        f"silent\n{source}")
+
+
+# ---------------------------------------------------------------------------
+# The reading axis (#1930): a function reads, of a component of a recursive
+# type it has bound out of a value of the type, the level the type states.
+# ---------------------------------------------------------------------------
+
+#: Where the tail, bound `level` constructors down, is used: passed to a
+#: function that reads its head (`call`), matched again in place (`match`),
+#: passed to the function's own recursive call (`recursive`), read inside a
+#: closure (`closure`), bound out of the `match` by a `let` and read after
+#: it (`after`), and returned at the type to a reader (`returned`).
+USES = ("call", "match", "recursive", "closure", "after", "returned")
+#: How each level is taken apart: a `match` arm's pattern, or a
+#: destructuring `let` of the single-constructor carrier the recursion runs
+#: through (the shapes that have one).
+BINDS = ("match", "destructure")
+DESTRUCTURABLE = ("tuple", "mutual")
+
+
+@dataclass(frozen=True)
+class ReadCell:
+    shape: str
+    component: str
+    level: int
+    use: str
+    bind: str
+    #: The twin whose element type is the source's (`Int`, `Color`), so no
+    #: level states the refinement the postcondition asks.
+    twin: bool
+
+    @property
+    def id(self) -> str:
+        return (f"{self.shape}-{self.component}-l{self.level}-{self.use}"
+                f"-{self.bind}{'-twin' if self.twin else ''}")
+
+
+def _descend(shape: str, ty: str, el: str, target: str, levels: int,
+             inner: str, other: str, bind: str) -> str:
+    """An expression that takes *levels* constructors off `@{ty}.0`, each
+    binding the next node as the most recent `{ty}` (so `@{ty}.0` names it
+    in *inner*), with *other* on every arm that does not go down."""
+    if levels == 0:
+        return inner
+    nxt = _descend(shape, ty, el, target, levels - 1, inner, other, bind)
+    node = f"@{ty}.0"
+    if shape in ("direct", "chain"):
+        ctor, nil = ("DLink", "DEnd") if shape == "direct" else ("Link", "End")
+        return f"match {node} {{ {ctor}(@{el}, @{ty}) -> {nxt}, {nil} -> {other} }}"
+    if shape == "tuple":
+        if bind == "destructure":
+            tup = f"Tuple<{target}, {ty}>"
+            return (f"match {node} {{ TLink(@{tup}) -> {{ let Tuple<@{el}, "
+                    f"@{ty}> = @{tup}.0; {nxt} }}, TEnd -> {other} }}")
+        return (f"match {node} {{ TLink(Tuple(@{el}, @{ty})) -> {nxt}, "
+                f"TEnd -> {other} }}")
+    if shape == "option":
+        return (f"match {node} {{ OLink(@{el}, Some(@{ty})) -> {nxt}, "
+                f"OLink(@{el}, None) -> {other}, OEnd -> {other} }}")
+    if shape == "array":
+        arr = f"@Array<{ty}>.0"
+        return (f"match {node} {{ ALink(@{el}, @Array<{ty}>) -> "
+                f"if array_length({arr}) > 0 then {{ let @{ty} = {arr}[0]; "
+                f"{nxt} }} else {{ {other} }}, AEnd -> {other} }}")
+    if shape == "mutual":
+        mb = ty.replace("MA<", "MB<", 1)
+        if bind == "destructure":
+            return (f"match {node} {{ MCons(@{el}, @{mb}) -> {{ let MWrap<"
+                    f"@{ty}> = @{mb}.0; {nxt} }}, MNil -> {other} }}")
+        return (f"match {node} {{ MCons(@{el}, @{mb}) -> match @{mb}.0 {{ "
+                f"MWrap(@{ty}) -> {nxt} }}, MNil -> {other} }}")
+    assert shape == "tree"
+    return (f"match {node} {{ Node(@{ty}, @{el}, @{ty}) -> {nxt}, "
+            f"Leaf -> {other} }}")
+
+
+def _read_cells() -> list[ReadCell]:
+    return [ReadCell(shape, comp, level, use, bind, twin)
+            for shape, comp, level, use, bind, twin in itertools.product(
+                SHAPES, COMPONENTS, (1, 2, 3), USES, BINDS, (False, True))
+            if bind == "match" or shape in DESTRUCTURABLE]
+
+
+READ_CELLS = _read_cells()
+
+
+def _read_program(cell: ReadCell) -> str:
+    """`f` takes `level` constructors off its parameter and uses the node
+    it reaches as the cell says, its postcondition the element refinement
+    of that node's head; `go` builds a value whose head element at that
+    depth is the argument and hands it to `f`."""
+    comp = COMPONENTS[cell.component]
+    shape = SHAPES[cell.shape]
+    elem = comp.source if cell.twin else comp.target
+    decls = [
+        "type Small = { @Int | @Int.0 < 10 };",
+        "private data Color { Red, Green }",
+        "type NotRed = { @Color | @Color.0 != Red };",
+    ]
+    if shape.generic:
+        decls.append(shape.decls)
+        ty = shape.form.format(E=elem)
+    else:
+        decls.append(shape.decls.format(E=elem))
+        ty = "Direct"
+    el = comp.source
+    seen = str(comp.seen)
+    rd1 = "  " + _reader(cell.shape, ty, el, comp.observe, 1)
+    fns = [_fn("pick", "@Int", "@Color",
+               "  if @Int.0 == 50 then { Red } else { Green }"),
+           _fn("rd1", f"@{ty}", "@Int", rd1, comp.post)]
+    node = f"@{ty}.0"
+    if cell.use == "call":
+        inner = f"rd1({node})"
+    elif cell.use == "match":
+        inner = _reader(cell.shape, ty, el, comp.observe, 1).replace(
+            f"{_nil(cell.shape)} -> 0", f"{_nil(cell.shape)} -> {seen}")
+    elif cell.use == "recursive":
+        inner = f"f({node})"
+    elif cell.use == "closure":
+        inner = (f"apply_fn(fn(@Unit -> @Int) effects(pure) {{ rd1({node}) }}"
+                 ", ())")
+    else:
+        inner = node
+    if cell.use in ("after", "returned"):
+        nil = _nil(cell.shape)
+        down = _descend(cell.shape, ty, el, elem, cell.level, inner, nil,
+                        cell.bind)
+        if cell.use == "after":
+            body = f"  let @{ty} = {down};\n  rd1(@{ty}.0)"
+        else:
+            fns.append(_fn("tl", f"@{ty}", f"@{ty}", f"  {down}"))
+            body = f"  rd1(tl(@{ty}.0))"
+    else:
+        body = "  " + _descend(cell.shape, ty, el, elem, cell.level, inner,
+                               seen, cell.bind)
+    head = (f"private fn f(@{ty} -> @Int)\n  requires(true)\n"
+            f"  ensures({comp.post})\n")
+    if cell.use == "recursive":
+        head += f"  decreases(@{ty}.0)\n"
+    fns.append(head + f"  effects(pure)\n{{\n{body}\n}}\n")
+    bad = "pick(@Int.0)" if cell.component == "notred" else "@Int.0"
+    elems = [comp.good] * 4
+    elems[cell.level] = bad
+    go = (f"public fn go(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
+          f"  effects(pure)\n{{\n  f({_build(cell.shape, elems)})\n}}\n")
+    return "\n".join(decls) + "\n" + "\n".join(fns) + "\n" + go
+
+
+def _read_known(cell: ReadCell) -> str | None:
+    """Why a reading cell's `f` is not proved, where the reading does not
+    reach it (strict expected failures, so a change that reaches one
+    shows); None for a cell the rule proves."""
+    if cell.twin:
+        return None
+    if cell.shape == "array" and cell.use != "returned":
+        return ("the node is an array element, read by an index and bound "
+                "by a `let`, which no pattern binds: nothing reads its level "
+                "(a node returned at the type holds the return type's facts)")
+    if cell.use == "closure":
+        return ("the closure's result is `apply_fn`'s, which the solver "
+                "holds as a stand-in, whatever the closure reads")
+    if cell.component == "notred" and cell.use in (
+            "call", "recursive", "after"):
+        return ("a refinement over a data type inside the type is stated "
+                "of a call's argument by the type's invariant walk, unfolded "
+                "a bounded number of levels from the argument, which reach "
+                "below the levels the caller holds of its parameter")
+    return None
+
+
+def _read_param(cell: ReadCell) -> object:
+    reason = _read_known(cell)
+    marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
+    return pytest.param(cell, id=cell.id, marks=marks)
+
+
+@pytest.mark.parametrize("cell", [_read_param(c) for c in READ_CELLS])
+def test_a_binder_reads_the_level_its_type_states(cell: ReadCell) -> None:
+    """THE READING AXIS.  `f`, typed at the target, takes `level`
+    constructors off its parameter by `match` arms or destructuring `let`s
+    and uses the node it reaches; its postcondition is the refinement of
+    that node's head element, one level below what its own type states of
+    its parameter.
+
+    * R1, what the rule allows: `f`'s postcondition is proved (red at main
+      4468a627 where the node is passed on or read again: the binder held
+      `refines_K` of it and read no level).
+    * R2, what it forbids: in the twin, whose element type is the source's,
+      no reader's postcondition about an element is proved (`rd1`'s, and
+      `f`'s where it reads the element in place).
+    * The runs: at the satisfying argument `go` returns the satisfying
+      observation, and at the offending one it stops, or returns the
+      satisfying observation where `f` reads no element (a recursion that
+      reaches its base case)."""
+    source = _read_program(cell)
+    comp = COMPONENTS[cell.component]
+    verified = pipeline.verify(source, file=FILE, reconcile=True)
+    assert verified.ran, (verified.diagnostics, source)
+    codes = {d.error_code for d in verified.diagnostics}
+    assert not codes & {"E541", "W004"}, codes
+    ensures = {o.fn_name: o.status for o in verified.obligations
+               if o.kind == "ensures"}
+    compiled = pipeline.compile(source, file=FILE)
+    good = pipeline.run(compiled, "go", [comp.good_arg])
+    assert good.trap is None and good.value == comp.seen, (good.trap, source)
+    bad = pipeline.run(compiled, "go", [comp.bad_arg])
+    assert bad.trap is not None or bad.value == comp.seen, (bad.value, source)
+    if cell.twin:
+        assert ensures["rd1"] != "verified", (ensures, source)
+        if cell.use == "match":
+            assert ensures["f"] != "verified", (ensures, source)
+        return
+    assert ensures["f"] == "verified", (ensures, source)

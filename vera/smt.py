@@ -1248,10 +1248,13 @@ class SmtContext:
         discharge an obligation stated with the opposite one, by identity
         (PR #1447 design review, concern 9).
 
-        The symbol carries no axioms, so nothing is lost when ``reset()``
-        drops the base context and the cache needs no reset discipline: it is
-        pure identity, and identity is exactly what must stay stable for a
-        goal and its source fact to meet.
+        The symbol carries no axioms of its own: its definition (#1930) is
+        stated by the verifier as ground instances at the terms a program
+        names, a binder's reading and a construction's earning, each a fact
+        or a premise of the context that states it, so nothing is lost when
+        ``reset()`` drops the base context and the cache needs no reset
+        discipline: the symbol is pure identity, and identity is exactly what
+        must stay stable for a goal and its source fact to meet.
         """
         digest = hashlib.sha256(type_key.encode("utf-8")).hexdigest()[:16]
         name = f"refines_{digest}"
