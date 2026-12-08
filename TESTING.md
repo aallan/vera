@@ -37,8 +37,8 @@ The measures [ROADMAP.md](ROADMAP.md)'s Stage 29 holds v0.3.0 to, each beside th
 <!-- render_status:begin scorecard -->
 | Measure | v0.2.0, the audit (2026-10-06) | Now | Measured over |
 |---------|---------------------------|-----|---------------|
-| Open `soundness` bugs | 14 (≥17 by definition) | 8 | the tracker, 2026-12-08 18:15 UTC |
-| Open bugs | 82 | 23 | the tracker, 2026-12-08 18:15 UTC |
+| Open `soundness` bugs | 14 (≥17 by definition) | 8 | the tracker, 2026-12-08 18:38 UTC |
+| Open bugs | 82 | 22 | the tracker, 2026-12-08 18:38 UTC |
 | Backend `_infer_*` functions | 29 | 0 | the tree |
 | Pipeline entry points with an optional semantic table | 3 | 0 | the tree |
 | Same-named `Nat`/`Int` helpers in `vera/verifier.py` and `vera/wasm/` | 12 | 1 | the tree |
