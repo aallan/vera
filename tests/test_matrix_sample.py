@@ -729,6 +729,7 @@ MARKED_FILES = (
     "test_persistent_map_set_1676.py",
     "test_pragma_placement_matrix.py",
     "test_reader_fact_1897.py",
+    "test_recursive_position_matrix_1930.py",
     "test_resolver_1694.py",
     "test_result_reference_type_1517.py",
     "test_rows_without_checks_1861.py",
