@@ -704,24 +704,29 @@ def test_an_array_literal_refuted_inside_a_handle_keeps_its_refusal() -> None:
 
 
 def test_a_map_insert_value_inside_a_handle_has_the_values_record() -> None:
-    """The value's record reads a `map_insert`'s value below a handle: the
-    value is checked at run time, and the record says so (the `E506`
-    note), where a record keyed to no row is dropped."""
+    """The value's record reads a `map_insert`'s value below a handle, where
+    a record keyed to no row is dropped: the value is written in place, so
+    it is refuted where it is written, as `[sc(x)]`'s element is (#1943),
+    and the check stands beside the refusal, stopping the run at 50."""
     src = _STORE_IN_HANDLE.format(
         T="Map<Int, Small>", V="map_insert(map_new(), 1, sc(@Int.0))",
         N="map_size(@Map<Int, Small>.0)")
-    assert _records(src) == [("tier3", "E506", 28, 30)]
+    assert _records(src) == [("violated", "E505", 28, 30)]
+    assert pipeline.run(src, fn="go", args=[50]).trap is not None
+    assert pipeline.run(src, fn="go", args=[3]).value == 1
 
 
 #: The other stores below a handle's value, each read by the value's record
 #: (the hunt over this change's decisions): a store's key and element, a
 #: construction below a construction, an element below a payload and a
-#: component a call's result carries below a payload.
+#: component a call's result carries below a payload.  A store's key and
+#: element are written in place, so each is refuted where it is written, as
+#: the construction's component is (#1943).
 _STORES_IN_HANDLE = {
     "set_element": ("Set<Small>", "set_add(set_new(), sc(@Int.0))",
-                    "set_size(@Set<Small>.0)", [("tier3", "E506", 28, 24)]),
+                    "set_size(@Set<Small>.0)", [("violated", "E505", 28, 24)]),
     "map_key": ("Map<Small, Int>", "map_insert(map_new(), sc(@Int.0), 1)",
-                "map_size(@Map<Small, Int>.0)", [("tier3", "E506", 28, 27)]),
+                "map_size(@Map<Small, Int>.0)", [("violated", "E505", 28, 27)]),
     "nested_construction": ("Option<Tuple<Small, Int>>", "Some(Tuple(sc(@Int.0), 0))",
                             "0", [("violated", "E505", 28, 16)]),
     # The handler hands `Some`'s payload its type (#1812), so the element is
@@ -736,7 +741,12 @@ _STORES_IN_HANDLE = {
 @pytest.mark.parametrize("store", sorted(_STORES_IN_HANDLE))
 def test_a_store_below_a_handles_value_has_the_values_record(store: str) -> None:
     t, value, use, want = _STORES_IN_HANDLE[store]
-    assert _records(_STORE_IN_HANDLE.format(T=t, V=value, N=use)) == want
+    src = _STORE_IN_HANDLE.format(T=t, V=value, N=use)
+    assert _records(src) == want
+    if store in ("set_element", "map_key"):
+        # The refusal's run: the check stands beside it and stops 50.
+        assert pipeline.run(src, fn="go", args=[50]).trap is not None
+        assert pipeline.run(src, fn="go", args=[3]).value == 1
 
 
 _RESUME_REFINED_NAT = """\
@@ -847,7 +857,11 @@ def test_repro_a_nested_receiver_below_a_handles_value_is_checked() -> None:
     """The value stored in a nested receiver (`map_insert(map_insert(...,
     opq(x)), ...)`) below a handle's value has its row recorded and its
     check emitted: -5 traps, 3 runs through.  Sixteen programs, one test:
-    each store, each handle, at `Pos` and at `Nat`."""
+    each store, each handle, at `Pos` and at `Nat`.  Below a `State`
+    handle's body the value is written in place and the solver refutes it
+    where it is written (#1943): `E505` at `Pos`, `E503` at `Nat`, the
+    check standing beside the refusal.  In an `Exn` clause it stays
+    undecided, Tier 3."""
     for store, (ty, value, read, out) in sorted(_RECEIVERS.items()):
         for handle, form in sorted(_RECEIVER_HANDLES.items()):
             for comp in ("Pos", "Nat"):
@@ -856,10 +870,20 @@ def test_repro_a_nested_receiver_below_a_handles_value_is_checked() -> None:
                        .replace("HANDLE", form.format(V=value))
                        .replace("READ", read.format(C=comp)))
                 verified = pipeline.verify(src, reconcile=True)
-                assert verified.ok, (where, [d.error_code for d in verified.errors])
+                refused = handle == "state_body"
+                errors = [d.error_code for d in verified.errors]
+                assert errors == (
+                    [{"Pos": "E505", "Nat": "E503"}[comp]] if refused
+                    else []), (where, errors)
                 statuses = sorted(o.status for o in verified.obligations
                                   if o.kind in _NARROWING)
-                assert statuses and set(statuses) == {"tier3"}, (where, statuses)
+                if refused:
+                    assert "violated" in statuses, (where, statuses)
+                    assert set(statuses) <= {"tier3", "violated"}, (
+                        where, statuses)
+                else:
+                    assert statuses and set(statuses) == {"tier3"}, (
+                        where, statuses)
                 reconciled = verified.reconciled
                 assert reconciled is not None and reconciled.reconciliation is not None
                 assert reconciled.reconciliation.mismatches == [], where

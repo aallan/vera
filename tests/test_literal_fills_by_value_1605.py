@@ -331,9 +331,10 @@ def _narrowings(source: str) -> list[tuple[str, str]]:
 
 # Rule B fixes the call's typing alone: the -3 leaves `Int` alone, so each
 # store below is at `Int`, and the verdict is the verifier's at the binding.
-# Its construction descent decides a stored map value statically (refuted:
-# E503, as an array element is), and never visits a map key or a set
-# element, which stay Tier 3 and trap at the store (issue #1943).
+# Its construction descent decides each stored value statically, a map
+# value, a map key and a set element alike (refuted: E503, as an array
+# element is, #1943), and the check stands beside the refusal: the run
+# stops at the store.
 def test_repro_a_map_value_literal_is_refused_where_the_store_is_decided(
 ) -> None:
     for value in ("-3", "0 - 3"):
@@ -345,12 +346,15 @@ def test_repro_a_map_value_literal_is_refused_where_the_store_is_decided(
         key = _main(f"let @Map<Nat, String> = map_insert(map_new(), {value}, "
                     '"v");\n  7')
         assert _call_type(key, "map_insert") == "Map<Int, String>", value
-        assert _outcome(key) == ("run", ("trap", _TRAP_NAT)), value
-        assert _narrowings(key) == [(value, "tier3")], value
+        assert _outcome(key) == ("verify", ["E503"]), value
+        assert _narrowings(key) == [(value, "violated")], value
         element = _main(f"let @Set<Nat> = set_add(set_new(), {value});\n  7")
         assert _call_type(element, "set_add") == "Set<Int>", value
-        assert _outcome(element) == ("run", ("trap", _TRAP_NAT)), value
-        assert _narrowings(element) == [(value, "tier3")], value
+        assert _outcome(element) == ("verify", ["E503"]), value
+        assert _narrowings(element) == [(value, "violated")], value
+        for source in (stored, key, element):
+            ran = pipeline.run(source, "f", [0, 0])
+            assert ran.trap is not None and ran.trap.kind == _TRAP_NAT, value
 
 
 def test_repro_a_map_value_beside_an_int_receiver_is_refused() -> None:

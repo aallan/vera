@@ -1235,17 +1235,35 @@ def test_every_carrier_answers_the_same_way() -> None:
     Asserted as one comparison over the whole set rather than three separate
     expectations — the #1461 lesson — so a carrier that drifts shows up as a
     disagreement instead of as a cell someone forgot to update.
+
+    The comparison is at the forwarding site, where the element fact is
+    read.  The outermost site differs by its shape, not its carrier, and
+    each is asserted exactly: a `map_insert` or `set_add` writes its `5`
+    in place, so it is proved where it is written (#1943), while
+    `array_append` is a call, whose argument the boundary checks (Tier 3).
     """
     import tempfile
 
     seen: dict[str, tuple] = {}
+    outer: dict[str, tuple] = {}
     for carrier in sorted(_CARRIERS):
+        source = _forwarding(carrier)
+        lines = source.splitlines()
+        main_at = next(i for i, text in enumerate(lines, 1)
+                       if text.startswith("public fn main"))
         with tempfile.TemporaryDirectory() as d:
-            envelope = _verify(Path(d), _forwarding(carrier), f"cmp-{carrier}")
-        seen[carrier] = tuple(sorted(_refine_bind_statuses(envelope).items()))
+            envelope = _verify(Path(d), source, f"cmp-{carrier}")
+        rows = [o for o in envelope.get("obligations", [])
+                if o["kind"] == "refine_bind"]
+        seen[carrier] = tuple(sorted(
+            o["status"] for o in rows if o["location"]["line"] < main_at))
+        outer[carrier] = tuple(sorted(
+            o["status"] for o in rows if o["location"]["line"] > main_at))
     assert len(set(seen.values())) == 1, (
         f"the carriers do not answer alike on the same element fact: {seen}"
     )
+    assert outer == {"array": ("tier3",), "map": ("verified",),
+                     "map-key": ("verified",), "set": ("verified",)}, outer
 
 
 @pytest.mark.parametrize("carrier", sorted(_CARRIERS))

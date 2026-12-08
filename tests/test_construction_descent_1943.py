@@ -265,6 +265,86 @@ def test_repro_arev_handed_down_is_not_proved_by_its_sibling() -> None:
     assert ran.trap is not None and ran.trap.kind == "nat_guard", str(ran.trap)
 
 
+#: The generator's retired #1695 repro as the night's seeds wrote it, with
+#: no precondition: an unconstrained `@Int` payload at `Option<Nat>`, a later
+#: element of an array literal, two constructors deep.
+LATER_ELEMENT = """\
+public fn later(@Nat, @Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Array<Option<Nat>> = [Some(@Nat.0), Some(@Int.0)];
+  0
+}
+"""
+
+
+def test_repro_an_unconstrained_payload_two_constructors_deep_is_refused(
+) -> None:
+    """Refused (`E503`) at the payload, where it was Tier 3 before #1943:
+    the run at `-1` stops at the check the refusal stands beside, and a
+    non-negative payload runs through."""
+    verified = pipeline.verify(LATER_ELEMENT, file="generated.vera",
+                               reconcile=True)
+    assert [(d.error_code, d.location.line, d.location.column)
+            for d in verified.errors] == [("E503", 6, 49)]
+    assert [(o.status, o.error_code) for o in verified.obligations
+            if o.kind == "nat_bind"] == [("violated", "E503")]
+    ran = pipeline.run(LATER_ELEMENT, "later", [7, -1], file="generated.vera")
+    assert ran.trap is not None and ran.trap.kind == "nat_guard", str(ran.trap)
+    assert pipeline.run(LATER_ELEMENT, "later", [7, 3],
+                        file="generated.vera").value == 0
+
+
+# A refinement whose predicate calls a function, at a data constructor's
+# field: the descent reads the field's type with its predicate as the linked
+# program's node (`_linked_type`), so the call is known as the predicate's
+# and is obligated once, at the declaration (`_repeats_predicate_call`),
+# not again at each construction.
+PRED_CALL = """\
+type R = { @Int | if @Int.0 >= 1 then { need_pos(@Int.0) >= 0 || true } \
+else { true } };
+
+private fn need_pos(@Int -> @Int)
+  requires(@Int.0 > 0)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0
+}
+
+private data Box { MkBox(R) }
+
+private data Pair<T> { MkPair(R, T) }
+
+private data Holder { MkHolder(Option<R>) }
+
+"""
+
+
+def test_repro_a_predicate_call_is_recorded_once_at_a_constructor_field(
+) -> None:
+    """Each construction's field is decided where it is written (`-3`
+    satisfies `R`), and the call `need_pos` the predicate makes has one
+    record, the declaration's, whichever data constructor writes it."""
+    for line, ty in (("MkBox(-3)", "Box"), ("MkPair(-3, 0)", "Pair<Int>"),
+                     ("MkHolder(Some(-3))", "Holder")):
+        source = PRED_CALL + (
+            f"private fn mk(@Int -> @{ty})\n  requires(true)\n"
+            f"  ensures(true)\n  effects(pure)\n{{\n  {line}\n}}\n\n"
+            "public fn go(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
+            "  effects(pure)\n{\n  let @" + ty + " = mk(@Int.0);\n  7\n}\n")
+        verified, rows = _rows(source, line)
+        why = _describe(verified, rows)
+        assert [o.status for o in rows if o.kind == "refine_bind"] == [
+            "verified"], why
+        calls = [(o.line, o.status) for o in verified.obligations
+                 if o.kind == "call_pre"]
+        assert calls == [(1, "verified")], (line, calls)
+        assert pipeline.run(source, "go", [3], file=FILE).value == 7
+
+
 # =====================================================================
 # The census: every step kind of the table's paths has a descent branch
 # =====================================================================
@@ -294,7 +374,7 @@ def _function_source(path: Path, cls: str, name: str) -> ast.FunctionDef:
 
 def test_every_step_kind_has_a_descent_branch() -> None:
     """Every step a path of the obligation table takes has a branch of the
-    construction descent (`_construction_positions`) that yields it, and a
+    construction descent (`_descend_construction_container`) that obligates it, and a
     step of the class instrument's in-place matrix: a step kind added to the
     table, or a carrier added to `vera.carriers`, fails here until the
     descent decides a value written there and the matrix holds its cells."""
@@ -307,7 +387,8 @@ def test_every_step_kind_has_a_descent_branch() -> None:
                      for s in TABLE_STEPS}, steps
     kinds = {kind for ks in TABLE_STEPS.values() for kind in ks}
     descent = _function_source(ROOT / "vera" / "verifier.py",
-                               "ContractVerifier", "_construction_positions")
+                               "ContractVerifier",
+                               "_descend_construction_container")
     yielded = {node.value for node in ast.walk(descent)
                if isinstance(node, ast.Constant) and isinstance(node.value, str)
                and node.value in kinds}

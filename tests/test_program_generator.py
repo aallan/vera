@@ -740,10 +740,11 @@ public fn opaque(@Array<Option<Int>> -> @Int)
 #: element type at `Option<Nat>` (spec 4.12.1), coerced through its `Int`
 #: payload: the night's seeds 306 and 709 write one.  The obligation table
 #: (#1695) lists the payload's `nat_bind` row and code generation guards it
-#: inline; the verifier records it from the second half on.
+#: inline; the verifier records it from the second half on.  The `requires`
+#: keeps the payload inside the generator's invariant, which #1943 enforces.
 _REPRO_LATER_ELEMENT = """\
 public fn later(@Nat, @Int -> @Int)
-  requires(true)
+  requires(@Int.0 >= 0)
   ensures(true)
   effects(pure)
 {
