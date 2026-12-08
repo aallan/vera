@@ -1089,6 +1089,12 @@ class SmtContext:
         # PR-review).  Signature: (scrutinee_ast, scrutinee_z3, pattern, smt)
         # -> list[z3 fact].  None when no verifier is driving (pure-SMT tests).
         self._subpattern_fact_hook: Any = None
+        # Optional hook (injected by the verifier) returning what a
+        # destructure's binders of a recursive data type read of the level
+        # their type states (#1930).  Signature: (value_ast, value_z3,
+        # constructor index, smt) -> list[z3 fact].  None when no verifier
+        # is driving.
+        self._destructure_reading_hook: Any = None
         # Optional hook (injected by the verifier) returning the fresh values
         # a `match` arm binds its guarded refined binders to, keyed by the id
         # of the value each would otherwise receive, with each one's fact
@@ -4786,6 +4792,7 @@ class SmtContext:
                         # rule, so a refused or guarded bind's predicate
                         # holds for the rest of its scope.
                         comps = self.guarded_components(stmt, val, comps)
+                        self._assume_destructure_readings(stmt, val, idx)
                     else:
                         # The opaque fallback derives component sorts from
                         # the source type's arguments, which equal the
@@ -4870,6 +4877,28 @@ class SmtContext:
             lambda fact: self._guard_fact(
                 fact if guard is None else z3.Implies(guard, fact)))
         return list(facts) if facts else []
+
+    def _assume_destructure_readings(
+        self, stmt: ast.LetDestruct, value: z3.ExprRef, idx: int,
+    ) -> None:
+        """What a destructure's binder of a recursive data type reads of
+        the level its type states (#1930), through the verifier-injected
+        ``_destructure_reading_hook`` (``ContractVerifier.
+        _destructure_readings``), as a `match` arm's binder reads it
+        (:py:meth:`_arm_source_facts`): stamped where the binders are bound,
+        the value's exit, and held under the path to the destructure and
+        the bindings of the calls being modelled (`_guard_fact`), the facts
+        the gate publishes as well."""
+        hook = self._destructure_reading_hook
+        if hook is None:
+            return
+        with self.stamped_at(stmt.value, entry=False):
+            withheld_from = len(self._tainted_facts)
+            kept_from = len(self._narrowed_facts)
+            facts = hook(stmt.value, value, idx, self)
+            self._hold_published(kept_from, withheld_from, self._guard_fact)
+            for fact in facts:
+                self.assume(self._guard_fact(fact))
 
     def _translate_match(
         self, expr: ast.MatchExpr, env: SlotEnv
