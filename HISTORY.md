@@ -1,6 +1,6 @@
 # History
 
-How the Vera compiler was built, from initial commit through the third release of Stage 28, across 186 active development days.
+How the Vera compiler was built, from initial commit through the third release of Stage 28, across 187 active development days.
 
 Vera was developed in an interleaved spiral: each phase added a complete compiler layer with tests, documentation, and working examples before moving to the next. The compiler was built by a single developer working with Claude Code, with CodeRabbit providing AI code review on pull requests from v0.0.80 onwards. The entire project (language design, specification, compiler, test suite, documentation, website) was built from scratch starting 22 February 2026.
 
@@ -559,7 +559,7 @@ The stage splits the large classes along the seams Stages 25 to 27 created and m
 |---------|------|-------------|
 | v0.2.8 | 13 Nov | **Joins and open variables**: a join has the type its arms share, and a type variable takes one type. |
 | v0.2.9 | 3 Dec | **A value is held to its type**: every position that binds or passes a value checks it by subtyping, and a refinement below a composite's head is obligated. |
-| v0.2.10 | 8 Dec | **A fact is read where the run has it**: each obligation reads only the facts learned before it runs, and a recursive type's refinements are obligated at every depth. |
+| v0.2.10 | 9 Dec | **A fact is read where the run has it**: each obligation reads only the facts learned before it runs, and a recursive type's refinements are obligated at every depth. |
 
 ---
 
@@ -580,4 +580,4 @@ Twelve releases, chosen for the capability each one unlocked rather than even sp
 | Spec chapters | 7 | 10 | 12 | 13 | 13 | 13 | 13 | 14 | 14 | 14 | 14 | 14 |
 | Python coverage | – | – | 90% | 96% | 95% | 95% | 95% | 95% | 95% | 95% | 95% | 95% |
 
-Total: **3,300+ commits, 222 tagged releases, 186 active development days.**
+Total: **3,300+ commits, 222 tagged releases, 187 active development days.**
