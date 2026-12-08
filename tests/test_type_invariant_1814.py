@@ -17,11 +17,10 @@ data type is decided at the position that gives a value its type.
 
 The matrix: type x where the value comes from x how the obligation reads it x
 what it rests on.  Every cell's `ensures` is true of every value of the type,
-so every cell is `verified`.  A value from a call result waits for the
-obligations to be discharged at their own program point (#1925), and
-those cells are strict xfails until then.  The differential runs each
-cell's function on values a checked producer built from the i64 boundary
-values, and no postcondition check of the function may fire.
+so every cell is `verified`: a value from a call result carries what its
+return type states at the rows after the call (#1963).  The differential
+runs each cell's function on values a checked producer built from the i64
+boundary values, and no postcondition check of the function may fire.
 """
 
 from __future__ import annotations
@@ -129,18 +128,6 @@ _OUTSIDE = {
 }
 
 
-def _waits_for_call_result_facts(
-        tname: str, source: str, reader: str, ob: str) -> bool:
-    """A value from a call result that only the result's own type facts
-    prove: those wait for #1925.  The facts a call result carried before
-    (a `Nat` head's range, a `match` arm's direct binder) do not."""
-    if source not in _CALL_SOURCES or tname == "Nat":
-        return False
-    if ob.startswith("range"):
-        return True
-    return reader.startswith("destr") or reader == "index"
-
-
 def _body(source: str, te: str, stmts: str, expr: str, dflt: str) -> tuple[str, str]:
     reader = f"{stmts}\n  {expr}" if stmts else expr
     if source == "param":
@@ -217,14 +204,6 @@ def test_the_matrix_spans_every_product() -> None:
     assert len(_CELLS) == products - not_cells == 229
 
 
-def _marks(cell: tuple[str, str, str, str]) -> list[pytest.MarkDecorator]:
-    if _waits_for_call_result_facts(*cell):
-        return [pytest.mark.xfail(strict=True, reason=(
-            "a call result's type facts wait for each obligation to be "
-            "discharged at its own program point (#1925)"))]
-    return []
-
-
 def _ensures_status(verified: pipeline.Verified) -> str:
     (status,) = [o.status for o in verified.obligations
                  if o.fn_name == "f" and o.kind == "ensures"]
@@ -232,7 +211,7 @@ def _ensures_status(verified: pipeline.Verified) -> str:
 
 
 @pytest.mark.parametrize(
-    "cell", [pytest.param(c, id=".".join(c), marks=_marks(c)) for c in _CELLS])
+    "cell", [pytest.param(c, id=".".join(c)) for c in _CELLS])
 def test_what_a_type_states_proves_the_cell(
         cell: tuple[str, str, str, str]) -> None:
     verified = pipeline.verify(_program(*cell), file=FILE)
@@ -1522,8 +1501,16 @@ _KIND_ARGUMENTS = {
     "bounded": "{x} + 1",
     "unbounded": "{x} + 1",
     "call": "ident({x})",
+    "tied": "tied({x})",
     "standin": "{x} + 1 + Random.random_int(0, 10) * 0",
 }
+#: `tied`'s postcondition ties its result to its argument, so the range its
+#: result has after the call bounds the argument (#1963): with `c`'s
+#: restated range, `x * 2^60` in range is `x <= 7`, which the `earlier` row
+#: `@Int.0 + 1`, run before either call, must not read.
+_TIED = _fn("private", "tied(@Int -> @Int)",
+            "@Int.result == @Int.0 * 1152921504606846976",
+            "@Int.0 * 1152921504606846976")
 #: `standin`'s one row that holds no slot: proved, and no run traps on it.
 _STANDIN_SAFE_ROW = "Random.random_int(0, 10) * 0"
 #: Where the obligation sits: the argument's own row, an `int_overflow` row
@@ -1547,23 +1534,64 @@ def _kind_program(argument: str, obligation: str, callee: str) -> str:
         # A contract's own `ident(..)` is a second call, whose result is
         # not the body's: what the import gives is the result's parity.
         # A contract performs no effect: `standin`'s, too, is the parity.
-        ensures = ("@Int.result % 2 == 0" if argument in ("call", "standin")
+        ensures = ("@Int.result % 2 == 0"
+                   if argument in ("call", "tied", "standin")
                    else f"@Int.result == ({arg.format(x='@Int.0')}) * 2")
     effects = "<Random>" if argument == "standin" else "pure"
     if obligation == "earlier":
         body = f"let @Int = @Int.0 + 1;\n  c({arg.format(x='@Int.1')})"
     else:
         body = f"c({arg.format(x='@Int.0')})"
-    # `ident` states nothing of its result (#1925): its range is not shown.
+    # `ident`'s and `tied`'s results have their range after the call
+    # (#1963), and only there: the `earlier` row runs before it (#1925).
+    tied = _TIED + "\n" if argument == "tied" else ""
     return (_fn("private", "ident(@Int -> @Int)", "true", "@Int.0") + "\n"
+            + tied
             + _fn("private", "c(@Int -> @Int)", _KIND_CALLEES[callee],
                   "@Int.0 * 2" if callee == "doubles" else "@Int.0") + "\n"
             + f"public fn k(@Int -> @Int)\n  requires({requires})\n"
             f"  ensures({ensures})\n  effects({effects})\n{{\n  {body}\n}}\n")
 
 
+def _proved_rows_the_trap_refutes(
+        overflow: list[tuple[str, str, str]], ran: pipeline.Ran,
+) -> list[tuple[str, str, str]]:
+    """The `verified` `int_overflow` rows of `k` that the run's overflow
+    trap refutes: every one but `standin`'s `r * 0`, which cannot trap,
+    where the trap is at a row of `k`, and none where it is inside a callee.
+
+    A trap names its function, not its row, so a trap whose innermost
+    frame is `k` refutes every proved row of `k`.  A trap inside a callee
+    (`c`'s or `tied`'s own `* 2^n`) is at a row of that callee: the rows of
+    `k` before the call ran without trapping, and those after it are
+    reached only on the runs where the callee returns (spec §6.4.3)."""
+    trap = ran.trap
+    if trap is None or "overflow" not in str(trap).lower():
+        return []
+    if not trap.frames or trap.frames[0].func != "k":
+        return []
+    return [r for r in overflow
+            if r[2] == "verified" and r[1] != _STANDIN_SAFE_ROW]
+
+
+def test_the_kind_oracle_refutes_a_proved_row_that_traps_at_itself() -> None:
+    """The negative control: `unbounded.own`'s run at `INT_MAX` traps on
+    `k`'s own `@Int.0 + 1`, so that row, were it `verified`, is refuted;
+    the same row beside a trap inside the callee (`parameter.own.doubles`,
+    whose `c` overflows) is not."""
+    row = ("int_overflow", "@Int.0 + 1", "verified")
+    at_k = pipeline.run(_kind_program("unbounded", "own", "doubles"), "k",
+                        [INT_MAX], file=FILE)
+    assert at_k.trap is not None and at_k.trap.frames[0].func == "k"
+    assert _proved_rows_the_trap_refutes([row], at_k) == [row]
+    in_c = pipeline.run(_kind_program("parameter", "own", "doubles"), "k",
+                        [INT_MAX], file=FILE)
+    assert in_c.trap is not None and in_c.trap.frames[0].func == "c"
+    assert _proved_rows_the_trap_refutes([row], in_c) == []
+
+
 def test_the_kind_dimension_spans_every_product() -> None:
-    assert len(_KIND_CELLS) == 6 * 3 * 2 == 36
+    assert len(_KIND_CELLS) == 7 * 3 * 2 == 42
 
 
 @pytest.mark.parametrize(
@@ -1587,11 +1615,7 @@ def test_a_call_guards_by_the_query_kind(cell: tuple[str, str, str]) -> None:
         bounded = [s for _k, e, s in overflow if e == "@Int.0 + 1"]
         assert bounded and all(s == "verified" for s in bounded), rows
     ran = pipeline.run(source, "k", [INT_MAX], file=FILE)
-    if ran.trap is not None and "overflow" in str(ran.trap).lower():
-        # The callee's own `* 2` may be what traps; no row of `k` is proved
-        # but `standin`'s `r * 0`, which cannot trap.
-        assert all(s != "verified" for _kd, e, s in overflow
-                   if e != _STANDIN_SAFE_ROW), rows
+    assert not _proved_rows_the_trap_refutes(overflow, ran), (rows, ran)
     if argument != "bounded" and (
             argument in ("unbounded", "standin") or obligation == "earlier"):
         # The boundary is reached: the cell is one the first assertion
@@ -1600,6 +1624,61 @@ def test_a_call_guards_by_the_query_kind(cell: tuple[str, str, str]) -> None:
         assert "overflow" in str(ran.trap).lower(), str(ran.trap)
     if obligation == "ensures" and callee == "doubles":
         assert ("ensures", "verified") in [(k, s) for k, _e, s in rows], rows
+
+
+#: An `earlier` row whose bound would come from a later call (#1963): `g`'s
+#: postcondition ties its result to its argument and `k`'s restates its
+#: parameter's range, so the range `g`'s result has after the call bounds
+#: `@Int.0` to `-8 .. 7`.  The row before the calls must not read it: the
+#: run stops there, before either call is made.
+_LEAK_BEFORE_CALL = """\
+private fn g(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == @Int.0 * 1152921504606846976)
+  effects(pure)
+{
+  @Int.0 * 1152921504606846976
+}
+
+private fn k(@Int -> @Int)
+  requires(true)
+  ensures(@Int.0 <= 9223372036854775807 && @Int.0 >= -9223372036854775808)
+  effects(pure)
+{
+  0
+}
+
+public fn top(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = ROW;
+  @Int.0 + k(g(@Int.1))
+}
+"""
+
+
+def _leak_row(row: str, kind: str, expr: str) -> str:
+    source = _LEAK_BEFORE_CALL.replace("ROW", row)
+    (status,) = [o.status for o in pipeline.verify(source, file=FILE).obligations
+                 if (o.fn_name, o.kind, o.expr_text) == ("top", kind, expr)]
+    assert status != "verified", (kind, expr)
+    return source
+
+
+def test_repro_1963_an_overflow_before_the_calls_is_not_proved() -> None:
+    source = _leak_row("@Int.0 * 2", "int_overflow", "@Int.0 * 2")
+    ran = pipeline.run(source, "top", [2**62], file=FILE)
+    assert ran.trap is not None and "overflow" in str(ran.trap).lower()
+    assert ran.trap.frames[0].func == "top"
+
+
+def test_repro_1963_a_division_before_the_calls_is_not_proved() -> None:
+    source = _leak_row("100 / (@Int.0 - 8)", "div_zero", "100 / (@Int.0 - 8)")
+    ran = pipeline.run(source, "top", [8], file=FILE)
+    assert ran.trap is not None and "division" in str(ran.trap).lower()
+    assert ran.trap.frames[0].func == "top"
 
 
 #: A caller `k` passing its own parameter on to `c` (#1928): (k's type,
@@ -1750,8 +1829,8 @@ private fn f(@Chain -> @Int)
 }
 """
 
-#: The argument a call's result of the data type, which states nothing of
-#: its fields (#1925).
+#: The argument a call's result of the data type, whose `Nat` fields its
+#: return type states after the call (#1963).
 _CHAIN_FROM_A_CALL = _CHAIN + """\
 private fn rev(@Chain -> @Chain)
   requires(true)
@@ -1797,9 +1876,8 @@ def test_repro_1928_a_tail_through_a_second_match_keeps_its_ensures() -> None:
 
 
 def test_repro_1928_a_call_result_of_a_nat_field_type_keeps_the_ensures() -> None:
-    """`total(rev(..))`: the argument is a call's result, of which nothing
-    is held, and `total`'s `ensures` holds of any argument: `k`'s is
-    `verified`, as at main."""
+    """`total(rev(..))`: the argument is a call's result, and `total`'s
+    `ensures` holds of any argument: `k`'s is `verified`, as at main."""
     statuses = _statuses(_CHAIN_FROM_A_CALL)
     assert ("ensures", "verified", "") in statuses["k"], statuses
     assert ("ensures", "verified", "") in statuses["total"], statuses
@@ -1813,7 +1891,8 @@ def test_repro_1928_a_call_result_of_a_nat_field_type_keeps_the_ensures() -> Non
 #: row `g(..) + 1` is `verified` only where the guard omits them as held:
 #: a tail one level and two levels down, a generic list's tail (read
 #: through the instantiation), a tuple's component.  `notparam` matches a
-#: call's result, no component of its parameter, of which nothing is held;
+#: call's result, no component of its parameter, whose return type's
+#: ranges (#1963) do not meet the guard's at the tail;
 #: `ptail` passes a tail whose field is refined, and a refinement below
 #: the head is never omitted (E506): neither row is `verified`.
 _COMPONENT_PASSED_ON = """\
