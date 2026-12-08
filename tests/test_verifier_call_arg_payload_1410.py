@@ -970,11 +970,15 @@ def test_a_recursive_tail_is_stated_and_still_refuses_an_unestablished_one(
     overstatement this cell was written to catch is still caught; what changed
     is that the vacuous case is now recognised as vacuous.
     """
+    # #1930: the argument has a row at the first link and one at the tail
+    # (`[Link.0]`, `[Link.1]`), and the one whole-value query, which stated
+    # the tail's `refines_K` before the tail had a row, records its verdict
+    # at both.
     binds = _refine_binds(_PARTIALLY_STATABLE, "f")
-    assert _statuses(binds) == [("verified", "")], _statuses(binds)
+    assert _statuses(binds) == [("verified", "")] * 2, _statuses(binds)
 
     bad = _refine_binds(_OPAQUE_BAD_LINK, "f")
-    assert _statuses(bad) == [("violated", "E505")], _statuses(bad)
+    assert _statuses(bad) == [("violated", "E505")] * 2, _statuses(bad)
 
 
 _LET_BOUND_CONSTRUCTION = _PRELUDE + """

@@ -162,6 +162,12 @@ _PLACEHOLDER_REFINEMENT_REASON = (
     "countermodel names no value the program can produce"
 )
 
+_RECURSIVE_POSITION_REASON = (
+    "a recursive position of a data type is held to its type's nested "
+    "refinements at every level below it, and only a value that already "
+    "has that type there is known to meet them"
+)
+
 _OPAQUE_SCRUTINEE_REASON = (
     "the matched value is opaque to the SMT layer, so its field could not be "
     "projected and the predicate was never given a value to reason about"
@@ -9126,7 +9132,14 @@ class ContractVerifier:
         # The row's refinement as the checker recorded it, read over the
         # linked program the solver translates (#1694).
         target = self._linked_type(row.target)
+        # A recursive position's row holds the component to its data type
+        # whole (#1930): the goal is what that type states of a value at a
+        # recursive position (`_recursive_refinement_fact`), the opaque
+        # `refines_K`, which only a value already holding it meets.
+        recursive = isinstance(target, AdtType)
         pred = (None if projected is None or target is None
+                else self._recursive_position_goal(
+                    smt, target, projected[0]) if isinstance(target, AdtType)
                 else self._translate_refined_predicate(
                     smt, target, projected[0]))
         if projected is None or pred is None:
@@ -9147,6 +9160,10 @@ class ContractVerifier:
         # at the scrutinee), with the facts learned up to it.
         with smt.at_row(node, inclusive=True):
             result = smt.check_valid(goal, facts, own=own)
+            if recursive and result.status != "verified":
+                # `refines_K` has no definition, so a model that makes it
+                # false is no value the type refuses: never a refusal.
+                return "tier3", None, _RECURSIVE_POSITION_REASON
             placeholder = self._refuted_only_over_a_placeholder(
                 smt, val, z3.Not(goal), result, facts)
         if placeholder:
@@ -12080,8 +12097,15 @@ class ContractVerifier:
         such a value is obligated to discharge it: a `Chain<Int>` source
         returning `Link(0 - 9, End)` into a `Chain<PosInt>` consumer is
         REFUTED with E505, and so is a violating link nested inside a
-        construction.  Where the source carries no refinement, the walk
-        returns no facts and the goal is simply not provable.
+        construction.  A value given the type at a `let`, a binder, an
+        argument, a return, a field, an element or a store has a row at
+        each recursive position its own type does not state the type at
+        (`_Builder._refined_paths`, #1930), decided by
+        `_decide_below_head` against this predicate
+        (`_recursive_position_goal`): proved only where the value already
+        holds it, else Tier 3, disclosed (E506) as no check reads there.
+        Where the source carries no refinement, the walk returns no facts
+        and the goal is simply not provable.
 
         A CONSTRUCTION of a recursive value still discharges through its own
         constructor obligations rather than through this predicate, which is
@@ -12096,6 +12120,18 @@ class ContractVerifier:
             return [], False
         pred = smt.refines_predicate(self._type_key(base), term_sort)
         return [pred(term)], True
+
+    def _recursive_position_goal(
+        self, smt: SmtContext, target: AdtType, term: z3.ExprRef,
+    ) -> z3.ExprRef | None:
+        """The goal of a row at a recursive position (#1930): what
+        :py:meth:`_recursive_refinement_fact` states of *term* there, so a
+        value that holds *target*'s `refines_K` (one of that type at that
+        position) meets it by identity, and no other value does.  ``None``
+        where *term* has no datatype sort."""
+        facts, _complete = self._recursive_refinement_fact(
+            smt, target, term, frozenset())
+        return facts[0] if facts else None
 
     # -----------------------------------------------------------------
     # #1814 — what a type states of a value, at every position

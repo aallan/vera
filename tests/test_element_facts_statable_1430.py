@@ -549,12 +549,14 @@ def test_two_contradictory_refinements_do_not_share_a_predicate(
     assert envelope["ok"] is False, envelope
     # The argument's component row is refuted; the callee's sub-pattern
     # binder `Link(@NegInt, …)` is a checked row recorded as guarded Tier 3
-    # since #1695 (base: a W004 at it).
+    # since #1695 (base: a W004 at it).  The argument has a row at its first
+    # link and, since #1930, one at its tail; the one refuted whole-value
+    # query records its verdict at both.
     refine = sorted(
         (o["location"]["line"], o["status"])
         for o in envelope["obligations"] if o["kind"] == "refine_bind"
     )
-    assert refine == [(12, "tier3"), (22, "violated")], (
+    assert refine == [(12, "tier3"), (22, "violated"), (22, "violated")], (
         "a positive chain discharged a negative refinement: "
         f"{refine}"
     )

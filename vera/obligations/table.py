@@ -1705,9 +1705,12 @@ class _Builder:
             # component only where it takes the tuple apart, at a boundary
             # (an entry, a return) and an `apply_fn` argument; at every
             # other position (a `let`, a join, a store, a `put`, a
-            # `throw`) the row is disclosed (#1861, #1897).
+            # `throw`) the row is disclosed (#1861, #1897).  A recursive
+            # position's row (its target a data type, #1930) has a
+            # constructor step on its path, so it is never a tuple's.
             decomposed = boundary is not None or id(e) in self._apply_args
-            guard = (unguarded(REASON_INSIDE_PAYLOAD) if not tuple_path
+            guard = (unguarded(REASON_INSIDE_PAYLOAD)
+                     if not tuple_path or not isinstance(rty, RefinedType)
                      else self._guard_at(e, rty) if decomposed and not store
                      else unguarded(REASON_TUPLE_UNDECOMPOSED))
             self.add("refine_bind", e, target=rty, path=p, guard=guard,
@@ -1760,14 +1763,32 @@ class _Builder:
 
     def _refined_paths(
         self, req: Type | None, sem: Type | None, prefix: tuple[str, ...],
-        seen: frozenset[str] = frozenset(),
-    ) -> Iterator[tuple[tuple[str, ...], RefinedType]]:
+        seen: frozenset[str] = frozenset(), recursive: bool = True,
+    ) -> Iterator[tuple[tuple[str, ...], Type]]:
         """Positions below the head where *req* holds a refinement *sem*
-        does not."""
+        does not, each with the type the position is held to: the
+        refinement, or at a recursive position the data type itself.
+
+        A recursive position (a data type the walk has entered above it)
+        is not walked again: the walk would not end.  It is held to its
+        data type whole (#1930, spec §2.6.4), the one row standing for
+        every level below it, where *sem* does not already state there
+        every refinement *req* does (its first level differs: one walk of
+        it, cut at its own recursive positions, finds a row).  A value of
+        the same type at the position has no row.  With *recursive*
+        False the cut yields nothing, which is that one walk's own cut,
+        and it is a repeated pair of types, the target's and the source's,
+        not the target's alone: a source whose instantiation comes round
+        more slowly than the target's (mutually recursive types that
+        rotate their parameters) differs only where the pair has not
+        repeated yet."""
         if not isinstance(req, AdtType):
             return
-        key = repr(req)
+        key = repr(req) if recursive else f"{req!r} | {sem!r}"
         if key in seen:
+            if recursive and any(self._refined_paths(
+                    req, sem, (), recursive=False)):
+                yield prefix, req
             return
         deeper = seen | {key}
         sb = _strip(sem) if sem is not None else None
@@ -1779,7 +1800,8 @@ class _Builder:
                 step = (f"Tuple.{i}",)
                 if isinstance(comp, RefinedType) and not _same_refinement(scomp, comp):
                     yield prefix + step, comp
-                yield from self._refined_paths(_strip(comp), scomp, prefix + step, deeper)
+                yield from self._refined_paths(
+                    _strip(comp), scomp, prefix + step, deeper, recursive)
             return
         if req.name in carriers.CARRIER_POSITIONS:
             for carrier in carriers.element_carriers(req):
@@ -1790,7 +1812,8 @@ class _Builder:
                         and not _same_refinement(sel, carrier.element_type)):
                     yield prefix + step, carrier.element_type
                 yield from self._refined_paths(
-                    _strip(carrier.element_type), sel, prefix + step, deeper)
+                    _strip(carrier.element_type), sel, prefix + step, deeper,
+                    recursive)
             return
         for ctor in self.ctors(req.name):
             fr = self.ftypes(ctor, req)
@@ -1802,7 +1825,8 @@ class _Builder:
                 step = (f"{ctor}.{i}",)
                 if isinstance(f, RefinedType) and not _same_refinement(sf, f):
                     yield prefix + step, f
-                yield from self._refined_paths(_strip(f), sf, prefix + step, deeper)
+                yield from self._refined_paths(
+                    _strip(f), sf, prefix + step, deeper, recursive)
 
     # -- binders --------------------------------------------------------
 
