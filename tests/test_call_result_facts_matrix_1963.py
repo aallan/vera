@@ -328,4 +328,7 @@ def test_a_call_result_bounds_only_the_rows_after_the_call(
         assert status == "verified", (cell, status)
     for x, flag in itertools.product(_BOUNDARIES, (True, False)):
         ran = pipeline.run(source, "top", [flag, x], file=FILE)
+        # A cell code generation refuses ran nothing, so no trap is no
+        # evidence: the run must have a module.
+        assert ran.module is not None, (cell, x, ran.compiled)
         assert not _traps_at_the_row(ran, cell, row.trap), (cell, x, ran.trap)
