@@ -345,6 +345,40 @@ def test_repro_a_predicate_call_is_recorded_once_at_a_constructor_field(
         assert pipeline.run(source, "go", [3], file=FILE).value == 7
 
 
+#: A measure that writes a `Nat` field in place, evaluated twice: on entry,
+#: under the `requires`, and at the self-recursive tail call, over the
+#: call's arguments.  The two evaluations bind different values.
+TAIL_MEASURE = ("private data Box {{ B(Nat) }}\n\n"
+                "public fn go(@Int -> @Int)\n  requires(@Int.0 >= 0)\n"
+                "  ensures(true)\n  decreases(B(@Int.0))\n  effects(pure)\n"
+                "{{\n  if @Int.0 == 0 then {{ 0 }} else {{ go({arg}) }}\n}}\n")
+
+
+def test_repro_each_evaluation_of_a_measure_decides_its_own_field() -> None:
+    """The tail call's evaluation of `B(@Int.0)` is decided over the call's
+    argument, not settled by the entry's record of the same field: at
+    `go(0 - 1)` the field is refused (`E503`) as it was before #1943."""
+    source = TAIL_MEASURE.format(arg="0 - 1")
+    verified = pipeline.verify(source, file=FILE, reconcile=True)
+    rows = [(o.status, o.error_code) for o in verified.obligations
+            if o.kind == "nat_bind"]
+    assert ("violated", "E503") in rows, rows
+    assert "E503" in _codes(verified), sorted(_codes(verified))
+    ran = pipeline.run(source, "go", [1], file=FILE)
+    assert ran.trap is not None, "the run at 1 completed"
+
+
+def test_each_evaluation_of_a_measure_proves_its_own_field() -> None:
+    """The control: at `go(@Int.0 - 1)` under the `else` both evaluations
+    hold, and the field has one `verified` record."""
+    source = TAIL_MEASURE.format(arg="@Int.0 - 1")
+    verified = pipeline.verify(source, file=FILE, reconcile=True)
+    rows = [o.status for o in verified.obligations if o.kind == "nat_bind"]
+    assert rows == ["verified"], rows
+    assert not verified.errors, [d.error_code for d in verified.errors]
+    assert pipeline.run(source, "go", [3], file=FILE).value == 0
+
+
 # =====================================================================
 # The census: every step kind of the table's paths has a descent branch
 # =====================================================================

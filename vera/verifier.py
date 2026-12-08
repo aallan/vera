@@ -7417,6 +7417,14 @@ class ContractVerifier:
         """
         saved = self._evaluated_at
         self._evaluated_at = at
+        # The construction memo is one evaluation's: the same expression is
+        # evaluated again at another point (a measure on entry and at each
+        # self-recursive tail call) over other values, and a component the
+        # first evaluation recorded must still be decided in the second.
+        # Two routes to one component within this evaluation share the
+        # fresh memo, so each is still recorded once (#1943 review).
+        saved_construction = self._construction_obligated
+        self._construction_obligated = set()
         try:
             for expr in exprs:
                 self._discharge_operation_rows(
@@ -7429,6 +7437,7 @@ class ContractVerifier:
             self._record_call_obligations(decl, smt)
         finally:
             self._evaluated_at = saved
+            self._construction_obligated = saved_construction
 
     def _record_call_obligations(
         self, decl: ast.FnDecl, smt: SmtContext,
