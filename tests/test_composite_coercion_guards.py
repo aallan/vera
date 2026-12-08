@@ -713,19 +713,34 @@ def _assert_one_guard(src: str) -> None:
     _assert_returns(_ran(src, "f", 5), 5)
 
 
+def _assert_refused_one_guard(src: str) -> None:
+    """An `@Int` written in place at a `Nat` field inside an array element:
+    the construction descent decides it where it is built (#1943), and the
+    solver refutes it (`@Int.0` may be negative), so `vera verify` refuses it
+    (`E503`) and nothing else; the module still holds the coercion's one
+    check, so -5 traps as a narrowing does and 5 runs to 5."""
+    verified = _verified(src)
+    assert [d.error_code for d in verified.errors] == ["E503"], [
+        (d.error_code, d.description[:120]) for d in verified.errors]
+    assert "W004" not in {w.error_code for w in verified.warnings}
+    assert len(_coercion_checks(_compiled(src))) == 1
+    _assert_traps(_ran(src, "f", -5))
+    _assert_returns(_ran(src, "f", 5), 5)
+
+
 def test_repro_p1_index_scrutinee() -> None:
     """A constructor nested in an array literal under an `Array<Wrap<Nat>>`
     binding: the descent reaches the field two levels down (kills the
-    descent cut to one level)."""
-    _assert_one_guard(_P1)
+    descent cut to one level), and refuses the `@Int` there (#1943)."""
+    _assert_refused_one_guard(_P1)
 
 
 def test_repro_p2_slot_scrutinee() -> None:
-    _assert_one_guard(_P2)
+    _assert_refused_one_guard(_P2)
 
 
 def test_repro_p3_call_scrutinee() -> None:
-    _assert_one_guard(_P3)
+    _assert_refused_one_guard(_P3)
 
 
 def test_repro_p4_rebound_composite_pattern() -> None:
@@ -735,7 +750,7 @@ def test_repro_p4_rebound_composite_pattern() -> None:
 
 
 def test_repro_p5_option_unwrap_or() -> None:
-    _assert_one_guard(_P5)
+    _assert_refused_one_guard(_P5)
 
 
 def test_repro_p6_let_option_coercion() -> None:
@@ -968,13 +983,18 @@ def test_a_wider_first_element_checks_nothing() -> None:
     _assert_returns(_ran(_WIDER_FIRST, "f", 5), 5)
 
 
-@pytest.mark.parametrize("src", [_OPEN_FIRST_OPAQUE, _OPEN_FIRST_BUILT],
-                         ids=["opaque", "built"])
-def test_an_open_first_element_keeps_the_literal_s_hand_down(src: str) -> None:
+def test_an_open_first_element_keeps_the_literal_s_hand_down() -> None:
     """`[None, <wide>]` at `Array<Option<Nat>>` was guarded before the
     record and stays guarded by the one check it had."""
-    _assert_one_guard(src)
-    assert len(_coercion_checks(_compiled(src))) == 1
+    _assert_one_guard(_OPEN_FIRST_OPAQUE)
+    assert len(_coercion_checks(_compiled(_OPEN_FIRST_OPAQUE))) == 1
+
+
+def test_an_open_first_element_built_in_place_is_decided() -> None:
+    """`[None, Some(@Int.0)]` at `Array<Option<Nat>>`: the payload is
+    written in place, so the construction descent decides it (#1943) and
+    refuses the `@Int`; the one check it had stays."""
+    _assert_refused_one_guard(_OPEN_FIRST_BUILT)
 
 
 # =====================================================================

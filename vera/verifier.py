@@ -4455,20 +4455,20 @@ class ContractVerifier:
         """Whether a value with a head ``nat_bind`` row is discharged by the
         solver: where the position holds it to `Nat` (*targeted*: the
         formal's or field's type, or the checker's recorded target there)
-        and it narrows.  Elsewhere the requirement reached the value by a
-        coercion of an enclosing value (a later element of an array
-        literal whose first fixed the element type, spec §4.12.1), whose
-        check the row's guard is, so the row is left to it: ``tier3``
-        (#1836)."""
+        and it narrows.  Elsewhere the requirement reached the value from
+        an enclosing position (a later element of an array literal whose
+        first fixed the element type, spec §4.12.1; a `Set` element or a
+        `Map` key, whose formal is the erased base): this position records
+        nothing, and the row is decided where the construction descent
+        reaches the value from the type its position states (#1943), or,
+        where nothing decides it, is left to its check once the function is
+        done (`_settle_rows`).  A ``tier3`` recorded here as well stood
+        beside that verdict as a second record of one row, and the meet of
+        the two kept a proved row at Tier 3."""
         rows = self._head_rows(value, "nat_bind")
         if not rows:
             return False
-        if targeted and self._narrows_into_nat(value):
-            return True
-        self._record_obligation(
-            decl.name, "nat_bind", value, "tier3",
-            rows=tuple(r.id for r in rows))
-        return False
+        return targeted and self._narrows_into_nat(value)
 
     def _leave_binder_rows(
         self, decl: ast.FnDecl, binder: ast.TypeExpr, kind: ObligationKind,
@@ -4498,13 +4498,16 @@ class ContractVerifier:
 
     def _walked(self, row: obligation_table.Row) -> bool:
         """Whether *row* is a position of a composite walk (#1542's shape):
-        the first row of an opaque value's walk, or one it answers, or a
-        construction's component the requirement reached by the hand-down
-        alone (``Row.handed``).  The composite-coercion check answers such a
-        row, and the solver holds no independent term for it: a literal's
-        translation states its elements at the type it is recorded at, so a
-        query over the component would assume what it proves."""
-        if row.tree is not None or row.handed:
+        the first row of an opaque value's walk, or one it answers.  The
+        walk's one check answers such a row, and the solver holds no term
+        for the position: it is a component of an opaque value.
+
+        A construction's component the requirement reached by the hand-down
+        alone (``Row.handed``) is no such position (#1943): its value is
+        written in place, an expression of its own the solver translates,
+        so its row is asked of the solver as a head row is (`_head_rows`),
+        whichever emitter plants its check."""
+        if row.tree is not None:
             return True
         return (row.answered_by is not None and row.answered_by >= 0
                 and self._table.by_id(row.answered_by).tree is not None)
@@ -4613,7 +4616,12 @@ class ContractVerifier:
     ) -> list[obligation_table.Row]:
         """The rows of *kind* the table lists at the value *node*'s head (no
         component path), in a body evaluation: where a step discharges the
-        value it binds."""
+        value it binds.
+
+        A row handed down from an enclosing construction (`Row.handed`) is
+        one of them (#1943): its value is written in place, so it is put to
+        the solver where it is written, as a head row is.  A `nat_bind` row
+        a composite walk answers at run time (:py:meth:`_walked`) is not."""
         frame = self._fn_frames[-1] if self._fn_frames else None
         if frame is None:
             rows = self._table.rows_of(node, kind, path=(), evaluation=None)
@@ -6643,11 +6651,16 @@ class ContractVerifier:
         over `@Nat` answers `_is_nat_type` and the narrowing arm would
         otherwise swallow it.
 
-        Only the shapes whose components are syntactically present are
-        descended — an array literal's elements and a `Tuple` construction's
-        arguments.  A value that arrives through a call is the callee's to
+        Every position a construction writes a value at is descended
+        (#1943): a `Tuple` component, a data constructor's field, an array
+        element, a `Set` element and a `Map` key or value, to any depth, the
+        positions :py:meth:`_construction_positions` lists for each step kind
+        of the table's paths.  Only components syntactically present are
+        descended: a value that arrives through a call is the callee's to
         establish, which is the same provenance rule the #1332 construction
-        obligation draws.
+        obligation draws.  The memo keys a component by its POSITION, so the
+        entry points (a `let`, a return, an argument, a constructor's field,
+        an insert) that reach one component record it once.
         """
         memo_key = (id(decl), ast.span_key(expr), site)
         if memo_key in self._construction_obligated:
@@ -7175,47 +7188,82 @@ class ContractVerifier:
             )
             return
         base = expected.base if isinstance(expected, RefinedType) else expected
-        if not isinstance(base, AdtType) or not base.type_args:
+        if not isinstance(base, AdtType):
             return
-        if base.name == "Array" and isinstance(expr, ast.ArrayLit):
-            for elem in expr.elements:
-                # The element's site names the ELEMENT, never the route that
-                # reached it: the two entry points must agree, or the memo
-                # above sees two keys for one obligation and records it twice.
-                self._obligate_construction_component(
-                    decl, elem, base.type_args[0], smt, slot_env,
-                    assumptions, site="array element",
-                )
-            return
-        if (base.name == "Tuple" and isinstance(expr, ast.ConstructorCall)
-                and expr.name == "Tuple"
-                and len(expr.args) == len(base.type_args)):
-            for arg, comp_ty in zip(expr.args, base.type_args):
-                self._obligate_construction_component(
-                    decl, arg, comp_ty, smt, slot_env, assumptions,
-                    site="tuple component",
-                )
-            return
-        if (base.name == "Map" and len(base.type_args) == 2
-                and isinstance(expr, ast.FnCall)
-                and expr.name == "map_insert" and len(expr.args) == 3):
-            # `map_insert(m, k, v)` places `v` in the map's VALUE slot.  The
-            # target table cannot supply that type here: generic unification
-            # resolves `V` against the `map_new()` receiver and reports the
-            # erased base (`Int` for a `Map<String, Pos>`), so a walk reading
-            # a target per node sees `Int` and obligates nothing.  The
-            # declared type threaded down from the let carries the
-            # refinement, so it is the one consulted.
+        # #1943: every position a construction puts a value at, at the type
+        # the expected type holds it to, composed to any depth by the
+        # recursion through `_obligate_construction_component`.
+        for component, comp_ty, step in self._construction_positions(
+                expr, base):
+            # A chained insert's receiver builds the same container, so it
+            # carries the same obligation, at the position's own site.
             self._obligate_construction_component(
-                decl, expr.args[2], base.type_args[1], smt, slot_env,
-                assumptions, site="map value",
+                decl, component, expected if step is None else comp_ty, smt,
+                slot_env, assumptions, site=site if step is None else step,
             )
-            # A chained insert builds the same map, so the receiver carries
-            # the same component obligation.
-            self._obligate_construction_component(
-                decl, expr.args[0], expected, smt, slot_env, assumptions,
-                site=site,
-            )
+
+    def _construction_positions(
+        self, expr: ast.Expr, base: AdtType,
+    ) -> list[tuple[ast.Expr, Type, str | None]]:
+        """Each value the construction *expr* puts at a position of *base*,
+        with the type that position holds it to and its step kind (#1943):
+        the kinds of the obligation table's paths (`_refined_paths`), a
+        `Tuple`'s component, a data constructor's field and each carrier's
+        element (:data:`vera.carriers.CARRIER_POSITIONS`).  A chained
+        insert's receiver is listed with no step kind: it is the container
+        itself, at the expected type.
+
+        The site names the POSITION, never the route that reached it: the
+        entry points must agree, or the memo of
+        :py:meth:`_obligate_construction_component` sees two keys for one
+        obligation and records it twice.  Empty where *expr* builds no value
+        of *base*: a constructor of another data type (its arguments are
+        held to that type's fields, which this position does not state), or
+        any expression whose components are not written in place (a value
+        that arrives through a call is the callee's to establish).
+        """
+        args = base.type_args
+        if isinstance(expr, ast.ArrayLit):
+            if base.name != "Array" or not args:
+                return []
+            return [(elem, args[0], "array element") for elem in expr.elements]
+        if isinstance(expr, ast.ConstructorCall):
+            if expr.name == "Tuple":
+                if base.name != "Tuple" or len(expr.args) != len(args):
+                    return []
+                return [(arg, comp, "tuple component")
+                        for arg, comp in zip(expr.args, args)]
+            # A data constructor's argument is descended only where the
+            # constructor is one of the expected data type's: its fields are
+            # then the expected type's, with the expected arguments for the
+            # type's parameters.
+            if expr.name not in self._typed.constructors_of(base.name):
+                return []
+            fields = self._typed.field_types_at(expr.name, base)
+            if fields is None or len(fields) != len(expr.args):
+                return []
+            return [(arg, field, "constructor field")
+                    for arg, field in zip(expr.args, fields)]
+        if not isinstance(expr, ast.FnCall):
+            return []
+        # `map_insert(m, k, v)` places `k` in the map's KEY slot and `v` in
+        # its VALUE slot, and `set_add(s, e)` places `e` in the set's
+        # ELEMENT slot.  The target table cannot supply those types here:
+        # generic unification resolves `K` and `V` against the `map_new()`
+        # receiver and reports the erased base (`Int` for a `Map<String,
+        # Pos>`), so a walk reading a target per node sees `Int` and
+        # obligates nothing.  The declared type threaded down from the
+        # position carries the refinement, so it is the one consulted.
+        if (expr.name == "map_insert" and base.name == "Map"
+                and len(args) == 2 and len(expr.args) == 3):
+            return [(expr.args[1], args[0], "map key"),
+                    (expr.args[2], args[1], "map value"),
+                    (expr.args[0], base, None)]
+        if (expr.name == "set_add" and base.name == "Set"
+                and len(args) == 1 and len(expr.args) == 2):
+            return [(expr.args[1], args[0], "set element"),
+                    (expr.args[0], base, None)]
+        return []
 
     # -----------------------------------------------------------------
     # #1480: the measure, obligated where the compiled code evaluates it
@@ -9408,6 +9456,21 @@ class ContractVerifier:
             for arg in expr.args:
                 yield arg, path
         else:
+            if expr.name in ("map_insert", "set_add"):
+                # #1943: an insert builds a container where it stands, as an
+                # array literal and a `Tuple` do (`_binding_array`, the
+                # `Tuple` arm of `_binding_constructor_call`), so its key,
+                # value and element are descended from the type its position
+                # states (the checker's recorded target), wherever the
+                # position is: a call's argument as well as a `let`.  Below
+                # a refined head the head's obligation stops the descent, as
+                # at a `let` (#1945).
+                target = self._target_type_of(expr)
+                if target is not None and not isinstance(target, RefinedType):
+                    self._descend_construction_container(
+                        decl, expr, target, smt, path.env, path.facts,
+                        site="construction",
+                    )
             yield from self._binding_call(decl, expr, path, smt, bare=True)
 
     def _binding_call(
@@ -9635,12 +9698,32 @@ class ContractVerifier:
         # (`_nat_binding_target` -> the semantic-type side-table, #747).
         ci = self._lookup_constructor_info(expr.name)
         if ci is not None and ci.field_types is not None:
+            # #1943: the construction is descended from the type its
+            # position states (the checker's recorded target), as an array
+            # literal, a `Tuple` and an insert are, so a field written in
+            # place is held to that type's field at any depth; the loop
+            # below decides what the descent did not reach.  Below a refined
+            # head the position's head obligation stops the descent, as at a
+            # `let` (`_obligate_construction_component`), which is #1945's.
+            target = self._target_type_of(expr)
+            if target is not None and not isinstance(target, RefinedType):
+                self._descend_construction_container(
+                    decl, expr, target, smt, path.env, path.facts,
+                    site="constructor field",
+                )
             for arg, field_ty in zip(expr.args, ci.field_types):
+                # #1943: the construction descent reaches a field written in
+                # place from the type its position states, under the same
+                # memo; a field it recorded is not recorded twice.
+                memo_key = (id(decl), ast.span_key(arg), "constructor field")
+                before = len(self.obligations)
                 # #746: a refined field obligates the argument against its
                 # predicate (refined-first); `_refined_binding_target` also
                 # recovers a generic field instantiated to a RefinedType.
                 refined_target = self._refined_binding_target(arg, field_ty)
-                if (refined_target := self._refined_site(arg, refined_target)) is not None:
+                if memo_key in self._construction_obligated:
+                    pass
+                elif (refined_target := self._refined_site(arg, refined_target)) is not None:
                     self._check_refined_binding_obligation(
                         decl, arg, refined_target, smt, path.env,
                         path.facts, site="constructor field",
@@ -9660,6 +9743,8 @@ class ContractVerifier:
                         # guard is emitted, by either route.
 
                     )
+                if len(self.obligations) > before:
+                    self._construction_obligated.add(memo_key)
                 # #1410 (PR review F3): a field whose TYPE writes a
                 # refinement on a component.  A field like
                 # `data Box { MkBox(Option<PosInt>) }` is claimed by none

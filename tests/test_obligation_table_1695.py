@@ -2370,18 +2370,20 @@ public fn g(@Int -> @Int)
 """
 
 
-def test_repro_a_hand_down_nat_value_is_left_to_its_check(tmp_path: Path) -> None:
-    """A `Nat` component that only the table's hand-down reaches (a
-    `map_insert` value at a call argument, through a join) is held to `Nat`
-    by no position the walk reaches: its rows are left to the check that
-    reads them, `tier3`, as at base, and never discharged later in a
-    context that an `assert` after it has added to (CodeRabbit on PR
-    #1843).  The check traps the negative payload."""
+def test_repro_a_hand_down_nat_value_is_decided_where_it_is_built(
+        tmp_path: Path) -> None:
+    """A `Nat` component a `map_insert` value at a call argument puts in
+    place, through a join, is decided where the insert builds it, from the
+    type its position states (#1943), each arm under its own condition: the
+    `then` arm's `@Int.0 > 0` proves it, and the `else` arm's payload is
+    refused (`E503`).  Neither is discharged in a context that an `assert`
+    after it has added to (CodeRabbit on PR #1843), which would prove the
+    `else` arm too.  The check traps the negative payload."""
     v = _verified(_HAND_DOWN_NAT)
     nat = [(o.status, o.error_code) for o in v.result.obligations
            if o.kind == "nat_bind"]
-    assert nat == [("tier3", ""), ("tier3", "")], nat
-    assert "E503" not in _codes(v)
+    assert nat == [("verified", ""), ("violated", "E503")], nat
+    assert "E503" in _codes(v)
     out = _run(tmp_path, _HAND_DOWN_NAT, "g", "-5")
     assert "Negative value bound into a @Nat slot" in out.stdout + out.stderr
 
@@ -2420,24 +2422,30 @@ public fn main(@Int -> @Int)
 """
 
 
-def test_repro_a_hand_down_value_record_is_never_verified() -> None:
-    """A value that only the table's hand-down holds to a refinement (a
-    `map_insert` value at a call argument, a `set_add` element at a `let`)
-    is left to its check, `tier3` at its site, and never proved: no position
-    states the refinement for the solver, and `-5` is a value either
-    program admits (R112 on PR #1843: a mutant that recorded these
-    `verified` passed every matrix).  The `Set` element's check answers its
-    record (#1861: `set_add`'s element takes the store guard), so no E541."""
+def test_repro_a_hand_down_value_record_is_never_verified(
+        tmp_path: Path) -> None:
+    """A value an insert puts in a store (a `map_insert` value at a call
+    argument, a `set_add` element at a `let`) is decided where the insert
+    builds it, from the type its position states (#1943), and never proved
+    where the solver refutes it: `-5` is a value either program admits, so
+    each is refused (`E505`) (R112 on PR #1843: a mutant that recorded these
+    `verified` passed every matrix), and the run at `-5` stops at the
+    store's check.  The refused row is the site's one record: no E541."""
     v = _verified(_HAND_DOWN_MAP_ARG)
     at = next(i for i, line in enumerate(_HAND_DOWN_MAP_ARG.splitlines(), 1)
               if "map_insert" in line)
-    site = [(o.status, o.line) for o in v.result.obligations
+    site = [(o.status, o.error_code, o.line) for o in v.result.obligations
             if o.kind == "refine_bind" and o.line == at]
-    assert site == [("tier3", at)], site
+    assert site == [("violated", "E505", at)], site
+    out = _run(tmp_path, _HAND_DOWN_MAP_ARG, "main", "-5")
+    assert "Refinement violation" in out.stdout + out.stderr
     v = _verified(_HAND_DOWN_SET_LET)
-    recs = [o.status for o in v.result.obligations if o.kind == "refine_bind"]
-    assert recs == ["tier3"], recs
+    recs = [(o.status, o.error_code) for o in v.result.obligations
+            if o.kind == "refine_bind"]
+    assert recs == [("violated", "E505")], recs
     assert "E541" not in _codes(v)
+    out = _run(tmp_path, _HAND_DOWN_SET_LET, "main", "-5")
+    assert "Refinement violation" in out.stdout + out.stderr
 
 
 _SUBPATTERN_AFTER_A_WILDCARD = """\

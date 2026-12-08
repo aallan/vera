@@ -423,8 +423,10 @@ def test_repro_a_swept_row_is_filed_under_its_function_past_a_where_helper(
 
 def test_repro_a_hand_down_row_is_filed_under_its_function_past_a_where_helper(
 ) -> None:
-    """The hand-down's record is made after the helpers too, and is the
-    function's: no owner, where the helper's scope gave it `s`."""
+    """A store's record is made after the helpers too, and is the
+    function's: no owner, where the helper's scope gave it `s`.  The
+    element is decided where `set_add` builds the set (#1943): `@Int.0` may
+    be `0`, so it is refused."""
     src = (
         "type Pos = { @Int | @Int.0 > 0 };\n\n"
         "public fn s(@Int -> @Int)\n"
@@ -435,7 +437,7 @@ def test_repro_a_hand_down_row_is_filed_under_its_function_past_a_where_helper(
         "  let @Set<Pos> = set_add(set_new(), @Int.0);\n"
         "  helper(set_size(@Set<Pos>.0))\n"
         "}\n" + _WHERE_HELPER)
-    assert _scoped(src) == [("s", "", "refine_bind", "tier3", "")]
+    assert _scoped(src) == [("s", "", "refine_bind", "violated", "E505")]
 
 
 def _arm(requires: str, scrutinee: str, value: str, arms: str) -> str:
