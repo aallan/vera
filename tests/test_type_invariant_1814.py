@@ -1892,9 +1892,11 @@ def test_repro_1928_a_call_result_of_a_nat_field_type_keeps_the_ensures() -> Non
 #: a tail one level and two levels down, a generic list's tail (read
 #: through the instantiation), a tuple's component.  `notparam` matches a
 #: call's result, no component of its parameter, whose return type's
-#: ranges (#1963) do not meet the guard's at the tail;
-#: `ptail` passes a tail whose field is refined, and a refinement below
-#: the head is never omitted (E506): neither row is `verified`.
+#: ranges (#1963) do not meet the guard's at the tail: its row is not
+#: `verified`.  `ptail` passes a tail whose field is refined, and a
+#: refinement below the head is never omitted (E506), but the arm's binder
+#: of the tail reads the level its type states of it (#1930), which is
+#: what the guard asks: its row is `verified`.
 _COMPONENT_PASSED_ON = """\
 type Pos = { @Int | @Int.0 > 0 };
 
@@ -2012,10 +2014,9 @@ def test_kills_1928_a_component_of_the_parameter_passed_on_is_held() -> None:
     statuses = _statuses(_COMPONENT_PASSED_ON)
     rows = {fn: [s for kd, s, _c in statuses[fn] if kd == "int_overflow"]
             for fn in ("tail1", "tail2", "gen", "tup", "notparam", "ptail")}
-    for fn in ("tail1", "tail2", "gen", "tup"):
+    for fn in ("tail1", "tail2", "gen", "tup", "ptail"):
         assert rows[fn] == ["verified"], (fn, rows)
-    for fn in ("notparam", "ptail"):
-        assert rows[fn] and "verified" not in rows[fn], (fn, rows)
+    assert rows["notparam"] and "verified" not in rows["notparam"], rows
 
 
 #: The recursions above over a `Pos` field: a refinement below the head can
@@ -2075,15 +2076,12 @@ private fn total(@Chain -> @Int)
 
 
 @pytest.mark.parametrize("fn", ["all_pos", "deep", "total"])
-@pytest.mark.xfail(strict=True, reason=(
-    "#1930: the call's guard asks one level of the tail, and the caller "
-    "holds the tail's nested refinements only as the opaque `refines_K`; "
-    "the guard keeps the field's refinement, which no check establishes "
-    "below the head"))
 def test_a_recursion_over_a_refined_field_keeps_its_ensures(fn: str) -> None:
-    """The `Pos` twin of the `Nat` repros above: `violated` (E500) at main
-    and after, `verified` at 342b097b, where the guard omitted the tail's
-    refinement as held at every depth."""
+    """The `Pos` twin of the `Nat` repros above: `verified`, as at
+    342b097b, where the guard omitted the tail's refinement as held at
+    every depth.  Now the guard keeps it, and the arm's binder of the tail
+    reads the level its type states of it where it holds the type's
+    `refines_K` (#1930), which is what the guard asks."""
     assert ("ensures", "verified", "") in _statuses(_POS_CHAIN_RECURSION)[fn]
 
 
@@ -2141,12 +2139,17 @@ public fn main(@Int -> @Bool)
 def test_repro_1928_a_refined_field_four_levels_down_is_not_held() -> None:
     """The tail `deep` passes on sits four levels into its parameter, where
     `go` put a list `apply_fn` produced unchecked (E506): the guard keeps
-    `first_pos`'s element refinement, so `deep`'s `ensures` is not
-    `verified` (it was at 342b097b), and the run on `-5` traps."""
+    `first_pos`'s element refinement.  `deep`'s own `ensures` is
+    `verified`, read off its parameter's type (#1930: the pattern's
+    binders read the level `Lst<Pos>` states at each tail), but `go`'s,
+    which rests on the unchecked narrowing, is not, and the run on `-5`
+    traps."""
     statuses = _statuses(_UNCHECKED_TAIL)
     assert ("refine_bind", "tier3_unguarded", "E506") in statuses["go"], statuses
     deep = [s for k, s, _ in statuses["deep"] if k == "ensures"]
-    assert deep and all(s != "verified" for s in deep), statuses
+    assert deep == ["verified"], statuses
+    go = [s for k, s, _ in statuses["go"] if k == "ensures"]
+    assert go and all(s != "verified" for s in go), statuses
     ran = pipeline.run(_UNCHECKED_TAIL, "main", [-5], file=FILE)
     assert isinstance(ran.trap, WasmTrapError), ran
 

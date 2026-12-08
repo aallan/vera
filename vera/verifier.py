@@ -164,8 +164,9 @@ _PLACEHOLDER_REFINEMENT_REASON = (
 
 _RECURSIVE_POSITION_REASON = (
     "a recursive position of a data type is held to its type's nested "
-    "refinements at every level below it, and only a value that already "
-    "has that type there is known to meet them"
+    "refinements at every level below it, and only a value already known to "
+    "have that type there, or a construction every level of which meets "
+    "it, is known to meet them"
 )
 
 _OPAQUE_SCRUTINEE_REASON = (
@@ -996,6 +997,33 @@ def _is_built_here(term: object) -> bool:
     return False
 
 
+def _decl_applications(
+    facts: Sequence[z3.ExprRef], decl: z3.FuncDeclRef,
+) -> list[z3.ExprRef]:
+    """Every application of *decl* inside *facts*, each once, in the order
+    a walk from the first fact meets them (#1930: the `refines_K` atoms a
+    level states)."""
+    found: list[z3.ExprRef] = []
+    seen: set[int] = set()
+    stack: list[z3.ExprRef] = list(reversed(facts))
+    while stack:
+        e = stack.pop()
+        if e.get_id() in seen:
+            continue
+        seen.add(e.get_id())
+        if z3.is_app(e) and e.decl() == decl:
+            found.append(e)
+        stack.extend(reversed(e.children()))
+    return found
+
+
+def _mentions_decl(
+    facts: Sequence[z3.ExprRef], decl: z3.FuncDeclRef,
+) -> bool:
+    """Whether *decl* is applied anywhere inside *facts*."""
+    return bool(_decl_applications(facts, decl))
+
+
 def _linked_alias_maps(
     program: ast.Program,
 ) -> tuple[dict[str, ast.TypeExpr], dict[str, tuple[str, ...]]]:
@@ -1547,6 +1575,10 @@ class ContractVerifier:
         # nested carrier — prints a distinguishable binder in a
         # counterexample.
         self._quantifier_seq = 0
+        # #1930: the data type each `refines_K` symbol stands for, by the
+        # symbol's name and sort, so a construction a goal asks it of can
+        # be given the level that type states (`_recursive_earnings`).
+        self._refines_types: dict[tuple[str, str], AdtType] = {}
         # Construction-position obligations already recorded, keyed by
         # (function, expression span, site).  Two entry points reach the
         # typed descent for the same node — an array literal that carries
@@ -2847,6 +2879,9 @@ class ContractVerifier:
         # arm body's call PRECONDITIONS — the E501 path the narrowing-walk fact
         # carry never reaches.  Stateless, so safe on the warm (shared) smt too.
         smt._subpattern_fact_hook = self._subpattern_source_facts
+        # #1930: and a destructure's binder of a recursive data type the
+        # level its type states of it, as an arm's binder reads it.
+        smt._destructure_reading_hook = self._destructure_readings
         # #1406/#1407: and let it record a DISCLOSED call's result term, so
         # the taint follows the value into every binding, projection and
         # branch that value reaches.  The terms it causes to be recorded are
@@ -9134,8 +9169,9 @@ class ContractVerifier:
         target = self._linked_type(row.target)
         # A recursive position's row holds the component to its data type
         # whole (#1930): the goal is what that type states of a value at a
-        # recursive position (`_recursive_refinement_fact`), the opaque
-        # `refines_K`, which only a value already holding it meets.
+        # recursive position (`_recursive_refinement_fact`), `refines_K`,
+        # which a value already holding it meets, and a construction
+        # earns from the levels it writes (`_recursive_earnings`).
         recursive = isinstance(target, AdtType)
         pred = (None if projected is None or target is None
                 else self._recursive_position_goal(
@@ -9146,6 +9182,10 @@ class ContractVerifier:
             return "tier3", None, self._nested_unstatable_reason(row.target)
         guards = projected[1]
         goal = z3.Implies(z3.And(*guards), pred) if guards else pred
+        if recursive:
+            # #1930: a construction at the position earns `refines_K` from
+            # the level it writes, where that level is whole.
+            facts = [*facts, *self._recursive_earnings(smt, [pred])]
         # The narrowing this row is the obligation of is the binder's: its
         # value is the component the source's steps take apart, and a fact
         # read off the binder's declared type is this row's own goal
@@ -9161,8 +9201,9 @@ class ContractVerifier:
         with smt.at_row(node, inclusive=True):
             result = smt.check_valid(goal, facts, own=own)
             if recursive and result.status != "verified":
-                # `refines_K` has no definition, so a model that makes it
-                # false is no value the type refuses: never a refusal.
+                # `refines_K` is defined only at the terms a program names
+                # (#1930), so a model that makes it false of any other is
+                # no value the type refuses: never a refusal.
                 return "tier3", None, _RECURSIVE_POSITION_REASON
             placeholder = self._refuted_only_over_a_placeholder(
                 smt, val, z3.Not(goal), result, facts)
@@ -12081,16 +12122,18 @@ class ContractVerifier:
         both sides of the query, so the position is STATED rather than
         skipped and `complete` is no longer forced False by the cycle alone.
 
-        There is deliberately no defining axiom.  One was implemented and
-        removed: `forall v. refines_K(v) => <one level of structure>` was
-        unreachable, because every term whose refinement matters already has a
-        declared type carrying it — a parameter (R1 param-assume), a pattern
-        binder (typed by the constructor field type), a call result (the
-        declared return), or a construction (obligated at its site) — so the
-        source facts are regenerated from that type and the axiom never had
-        work to do.  Disabling it changed nothing in the whole suite, which is
-        the evidence for removing it rather than shipping it on plausibility
-        (PR #1447 design review, concern 10).
+        Its definition is that a value meets K exactly when its own level
+        meets what K states there and each recursive component meets K
+        (spec §2.6.4), and it is never stated as a quantified axiom, which
+        would fire again on its own conclusion: it is instantiated only at
+        the terms a program names (#1930).  A pattern binder or a
+        destructure's binder of K reads it, `refines_K(b) => <one level of
+        K at b>` (:py:meth:`_recursive_reading`), the level a call's guard
+        asks of a tail passed on, which no declared type regenerates: the
+        binder's own type states the level of a value it does not know to
+        hold `refines_K`.  (A quantified `forall v. refines_K(v) => <one
+        level>` was tried and removed in PR #1447, concern 10, when no test
+        passed a tail on.)
 
         Soundness is the producer closure, not the symbol.  `refines_K` is
         assumed only where a declared type licenses it, and every producer of
@@ -12102,14 +12145,17 @@ class ContractVerifier:
         each recursive position its own type does not state the type at
         (`_Builder._refined_paths`, #1930), decided by
         `_decide_below_head` against this predicate
-        (`_recursive_position_goal`): proved only where the value already
-        holds it, else Tier 3, disclosed (E506) as no check reads there.
+        (`_recursive_position_goal`): proved where the value already holds
+        it or a construction earns it, else Tier 3, disclosed (E506) as no
+        check reads there.
         Where the source carries no refinement, the walk returns no facts
         and the goal is simply not provable.
 
-        A CONSTRUCTION of a recursive value still discharges through its own
-        constructor obligations rather than through this predicate, which is
-        why nothing here needs to conclude `refines_K`.
+        A CONSTRUCTION earns `refines_K` from the levels it writes
+        (`_recursive_earnings`): `level(c) => refines_K(c)` is stated, as a
+        premise of the query that needs it, only where the level walk is
+        complete, so a construction whose every level meets the type meets
+        it, and one with a level the walk cannot state earns nothing.
         """
         try:
             term_sort = term.sort()
@@ -12119,6 +12165,7 @@ class ContractVerifier:
         if nctors == 0:  # pragma: no cover — a datatype always has one
             return [], False
         pred = smt.refines_predicate(self._type_key(base), term_sort)
+        self._refines_types[(pred.name(), str(term_sort))] = base
         return [pred(term)], True
 
     def _recursive_position_goal(
@@ -12127,11 +12174,124 @@ class ContractVerifier:
         """The goal of a row at a recursive position (#1930): what
         :py:meth:`_recursive_refinement_fact` states of *term* there, so a
         value that holds *target*'s `refines_K` (one of that type at that
-        position) meets it by identity, and no other value does.  ``None``
-        where *term* has no datatype sort."""
+        position) meets it by identity, a construction every level of which
+        meets the type earns it (`_recursive_earnings`), and no other value
+        does.  ``None`` where *term* has no datatype sort."""
         facts, _complete = self._recursive_refinement_fact(
             smt, target, term, frozenset())
         return facts[0] if facts else None
+
+    def _recursive_level(
+        self, smt: SmtContext, ty: Type | None, term: z3.ExprRef,
+    ) -> tuple[z3.ExprRef, list[z3.ExprRef], bool] | None:
+        """``(refines_K(term), level, complete)`` for a value *term* of a
+        recursive data type *ty* (#1930): the opaque predicate a recursive
+        position of *ty* is stated as, and one level of *ty* at *term*, what
+        :py:meth:`_nested_refinement_facts` states there, so term for term
+        what a call's guard or a narrowing's goal asks of a value of *ty*.
+        ``None`` where *ty* is no data type with a refinement inside it that
+        reaches itself: a value of it holds no `refines_K` to read, and none
+        is asked of it."""
+        base = self._strip_refinements(ty)
+        if (not isinstance(base, AdtType)
+                or not self._has_nested_refinement(base)):
+            return None
+        try:
+            sort = term.sort()
+        except (AttributeError, z3.Z3Exception):  # pragma: no cover
+            return None
+        if not isinstance(sort, z3.DatatypeSortRef):
+            return None
+        level, complete = self._nested_refinement_facts(smt, base, term)
+        if not level:
+            return None
+        pred = smt.refines_predicate(self._type_key(base), sort)
+        if not _mentions_decl(level, pred):
+            return None
+        return pred(term), level, complete
+
+    def _recursive_reading(
+        self, smt: SmtContext, ty: Type | None, term: z3.ExprRef,
+    ) -> z3.ExprRef | None:
+        """The definition of a recursive data type's refinements, read at
+        one value the program binds (#1930, spec §2.6.4): a value meets *ty*
+        only where its own level meets what *ty* states there, so
+        ``refines_K(term) => <one level of *ty* at term>``.  Instantiated at
+        a pattern binder's term alone, never quantified, so it states a
+        level only of a value the program names, and nothing where
+        `refines_K(term)` is not itself held.  ``None`` where *ty* holds no
+        recursive position (:py:meth:`_recursive_level`)."""
+        found = self._recursive_level(smt, ty, term)
+        if found is None:
+            return None
+        held, level, _complete = found
+        return z3.Implies(held, z3.And(*level) if len(level) > 1 else level[0])
+
+    def _recursive_earnings(
+        self, smt: SmtContext, goal: Sequence[z3.ExprRef],
+    ) -> list[z3.ExprRef]:
+        """The definition of a recursive data type's refinements, earned at
+        each construction a goal asks it of (#1930, spec §2.6.4): a value
+        built by a constructor meets the type where the level it writes
+        meets what the type states there, so ``<one level of K at c> =>
+        refines_K(c)`` for each constructor application *c* that a
+        `refines_K` atom of *goal* (or of a level stated here) is asked of,
+        bottom-up through the construction.
+
+        Instantiated at the constructions the program writes alone: an
+        atom whose value is no constructor application (a parameter, a
+        call's result, a join) is left as it is, to be met by a value that
+        holds it.  Where the level is incomplete (a position of K under
+        that constructor the walk cannot state), nothing is concluded: that
+        would give a value the type with a position unchecked.  Each step
+        goes to a component of the construction, so the walk ends with it."""
+        decls = self._refines_types
+        out: list[z3.ExprRef] = []
+        done: set[tuple[int, str]] = set()
+        work = self._refines_atoms(goal, decls)
+        while work:
+            atom, ty = work.pop()
+            value = z3.simplify(atom.arg(0))
+            sort = value.sort()
+            if not (isinstance(sort, z3.DatatypeSortRef) and z3.is_app(value)
+                    and any(value.decl() == sort.constructor(i)
+                            for i in range(sort.num_constructors()))):
+                continue
+            if (value.get_id(), atom.decl().name()) in done:
+                continue
+            done.add((value.get_id(), atom.decl().name()))
+            found = self._recursive_level(smt, ty, value)
+            if found is None:
+                continue
+            held, level, complete = found
+            if not complete:
+                continue
+            out.append(z3.Implies(
+                z3.And(*level) if len(level) > 1 else level[0], held))
+            work.extend(self._refines_atoms(level, decls))
+        return out
+
+    @staticmethod
+    def _refines_atoms(
+        facts: Sequence[z3.ExprRef],
+        decls: Mapping[tuple[str, str], AdtType],
+    ) -> list[tuple[z3.ExprRef, AdtType]]:
+        """The `refines_K` applications inside *facts*, each with the data
+        type its symbol stands for (*decls*)."""
+        found: list[tuple[z3.ExprRef, AdtType]] = []
+        seen: set[int] = set()
+        stack = list(facts)
+        while stack:
+            e = stack.pop()
+            if e.get_id() in seen:
+                continue
+            seen.add(e.get_id())
+            if z3.is_app(e) and e.num_args() == 1:
+                ty = decls.get((e.decl().name(), str(e.arg(0).sort())))
+                if ty is not None:
+                    found.append((e, ty))
+            stack.extend(e.children())
+        return found
 
     # -----------------------------------------------------------------
     # #1814 — what a type states of a value, at every position
@@ -12566,7 +12726,11 @@ class ContractVerifier:
         # the premises the value's type added moved no status; and taken
         # from a join's recorded type they proved the very payload this
         # obligation asks, where the type stated one arm's refinement.
-        premises = list(assumptions)
+        # #1930: a recursive position the goal asks of a construction is
+        # earned from the level the construction writes there, where that
+        # level is whole (`_recursive_earnings`).
+        premises = [*assumptions,
+                    *self._recursive_earnings(smt, goal_facts)]
         goal = z3.And(*goal_facts) if len(goal_facts) > 1 else goal_facts[0]
         result = smt.check_valid(goal, premises, own=val)
         if self._refuted_only_over_a_placeholder(
@@ -13260,6 +13424,35 @@ class ContractVerifier:
         # :py:meth:`_established_facts` — the one gate every reader shares.
         return self._established_facts(
             facts, source=scrutinee, term=scrutinee_z3, smt=smt)
+
+    def _destructure_readings(
+        self, value: ast.Expr, value_z3: z3.ExprRef, idx: int,
+        smt: SmtContext,
+    ) -> list[object]:
+        """The SMT layer's hook (``SmtContext._destructure_reading_hook``,
+        #1930): what a destructure's binders of a recursive data type read
+        of the level their type states (:py:meth:`_recursive_reading`), over
+        the components of *value_z3* its constructor *idx* projects, through
+        the one gate a reader asks (:py:meth:`_established_facts`), as a
+        `match` arm's binders read it (:py:meth:`_subpattern_source_facts`).
+        A value built here reads nothing: its components are its
+        construction's arguments (#1332)."""
+        if _is_built_here(value_z3):
+            return []
+        sort = value_z3.sort()
+        field_types = self._instantiated_field_types(
+            sort.constructor(idx).name(), self._resolved_type_of(value))
+        if (field_types is None
+                or len(field_types) != sort.constructor(idx).arity()):
+            return []
+        facts: list[object] = []
+        for i, field_ty in enumerate(field_types):
+            reading = self._recursive_reading(
+                smt, field_ty, sort.accessor(idx, i)(value_z3))
+            if reading is not None:
+                facts.append(reading)
+        return self._established_facts(
+            facts, source=value, term=value_z3, smt=smt)
 
     def _set_fn_scope(
         self, decl: ast.FnDecl, enclosing: tuple[ast.FnDecl, ...],
@@ -14286,10 +14479,21 @@ class ContractVerifier:
         for i, (sub_pat, field_ty) in enumerate(
                 zip(pattern.sub_patterns, field_types)):
             field_term = sort.accessor(idx, i)(scrut_term)
+            if not isinstance(sub_pat, (ast.ConstructorPattern,
+                                        ast.BindingPattern)):
+                continue
+            # #1930: a component of a recursive data type that the pattern
+            # binds, or takes apart further, reads the level its type
+            # states of it, where it holds that type's `refines_K` (the
+            # scrutinee's own type states it of a recursive position),
+            # through the same gate as the rest.
+            reading = self._recursive_reading(smt, field_ty, field_term)
+            if reading is not None:
+                facts.append(reading)
             if isinstance(sub_pat, ast.ConstructorPattern):
                 facts.extend(self._subpattern_source_facts_term(
                     field_ty, field_term, sub_pat, smt))
-            elif isinstance(sub_pat, ast.BindingPattern):
+            else:
                 fact = self._term_source_fact(smt, field_ty, field_term)
                 if fact is not None:
                     facts.append(fact)
