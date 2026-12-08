@@ -433,7 +433,11 @@ def test_a_recursive_position_is_never_silent(cell: Cell) -> None:
         table = obligation_table.build(pipeline.typed(source, file=FILE))
         assert not [r for r in table.rows if isinstance(r.target, AdtType)]
         return
+    # The offending element stops the run: on `rd`'s postcondition, or
+    # sooner on a check that reads it (a `Nat`'s composite walk).  A run
+    # that returns would hide a reader whose own check went missing.
     bad = pipeline.run(compiled, "go", [comp.bad_arg])
-    assert not (silent and bad.trap is not None and _delivered(bad.trap)), (
+    assert bad.trap is not None, (bad.value, source)
+    assert not (silent and _delivered(bad.trap)), (
         f"narrowing at line {line} is all Tier 1 and silent, and the run "
         f"delivered the offending element: {bad.trap}\n{source}")

@@ -22,6 +22,8 @@ The class instrument is `tests/test_recursive_position_matrix_1930.py`.
 
 from __future__ import annotations
 
+import pytest
+
 from vera.obligations import table as obligation_table
 from vera.types import AdtType
 
@@ -114,23 +116,36 @@ def _line(source: str, text: str) -> int:
     return next(i for i, ln in enumerate(source.splitlines(), 1) if text in ln)
 
 
-def _assert_tail_obligated(source: str, at: str) -> None:
-    """The narrowing on the line holding *at* is not all Tier 1 in
-    silence: a `refine_bind` row there is refused or disclosed, with its
-    diagnostic, and the run at 50 (the second link out of `Small`) stops on
-    `second`'s postcondition, the evidence that a clean verdict was
-    wrong."""
+def _records_at(source: str, at: str) -> tuple[
+        list[tuple[str, str, str]], set[str], set[str]]:
+    """The `refine_bind` records on the line holding *at*, as `(position,
+    status, code)` with the position the record's `[...]` suffix; the codes
+    of the diagnostics on that line; and every diagnostic code."""
     line = _line(source, at)
     verified = pipeline.verify(source, file=FILE, reconcile=True)
     assert verified.ran
-    rows = [o for o in verified.obligations
-            if o.kind == "refine_bind" and o.line == line]
-    assert any(o.status in ("tier3_unguarded", "violated") for o in rows), (
-        f"line {line}: {[(o.expr_text, o.status) for o in rows]}")
-    codes = {d.error_code for d in verified.diagnostics
-             if d.location.line == line}
-    assert codes & {"E505", "E506"}, codes
-    assert not {d.error_code for d in verified.diagnostics} & {"E541", "W004"}
+    records = sorted(
+        (o.expr_text.rpartition(" ")[2], o.status, o.error_code or "")
+        for o in verified.obligations
+        if o.kind == "refine_bind" and o.line == line)
+    return (records,
+            {d.error_code for d in verified.diagnostics
+             if d.location.line == line},
+            {d.error_code for d in verified.diagnostics})
+
+
+def _assert_tail_obligated(source: str, at: str) -> None:
+    """The narrowing on the line holding *at* is not all Tier 1 in
+    silence: the first link, which is 1, is proved, and the tail is
+    disclosed (`E506`), never refused, since nothing can refute the
+    undefined `refines_K`; and the run at 50 (the second link out of
+    `Small`) stops on `second`'s postcondition, the evidence that a clean
+    verdict was wrong."""
+    records, codes, every = _records_at(source, at)
+    assert records == [("[Link.0]", "verified", ""),
+                       ("[Link.1]", "tier3_unguarded", "E506")], records
+    assert codes == {"E506"}, codes
+    assert not every & {"E541", "W004"}
     ran = pipeline.run(source, "go", [50], file=FILE)
     assert ran.trap is not None
     assert pipeline.run(source, "go", [5], file=FILE).value == 5
@@ -150,6 +165,22 @@ def test_repro_1930_a_destructure_is_obligated_below_the_first_link() -> None:
 
 def test_repro_1930_an_argument_is_obligated_below_the_first_link() -> None:
     _assert_tail_obligated(ARGUMENT, "second(@Chain<Int>.0)")
+
+
+def test_repro_1930_a_refused_first_link_keeps_its_refusal_beside_the_tail(
+) -> None:
+    """Where the first link is out of `Small` as well, it is refused
+    (`E505`) as at `main`, and the tail beside it is disclosed: the tail's
+    rule (an undecided `refines_K` is Tier 3) is the recursive row's alone,
+    and a refutation of a link's own refinement stays a refusal."""
+    source = _go("""\
+  let @Chain<Int> = Link(@Int.0, Link(@Int.0, End));
+  let @Chain<Small> = @Chain<Int>.0;
+  second(@Chain<Small>.0)""")
+    records, codes, _ = _records_at(source, "let @Chain<Small> =")
+    assert records == [("[Link.0]", "violated", "E505"),
+                       ("[Link.1]", "tier3_unguarded", "E506")], records
+    assert codes == {"E505", "E506"}, codes
 
 
 def test_repro_1930_the_tails_row_holds_it_to_the_data_type() -> None:
@@ -219,3 +250,95 @@ def test_a_forwarded_parameter_of_the_type_stays_proved() -> None:
 
 def test_a_forwarded_call_result_of_the_type_stays_proved() -> None:
     _assert_proved_clean(FORWARD_CALL_RESULT)
+
+
+def _rotating(width: int, at: int) -> str:
+    """A pair of data types whose recursion through each other rotates
+    their parameters (`Rot<A, B, C>` holds a `Wrap<B, C, A>`), so a source
+    `Rot<Small, …, Int, …>` meets the target `Rot<Small, …>` at a repeated
+    target type with a different source type each time round, and its `Int`
+    parameter is the head only at depth *at*.  `go` narrows the value and
+    `rd` reads the head at that depth as a `Small`."""
+    ps = [f"P{i}" for i in range(width)]
+    rot = ", ".join(ps)
+    wrap = ", ".join(ps[1:] + ps[:1])
+    small = ", ".join(["Small"] * width)
+    src = ", ".join("Int" if i == at else "Small" for i in range(width))
+    read = "@Int.0"
+    for _ in range(at):
+        read = (f"match @Rot<{small}>.0 {{\n"
+                f"    RL(@Small, W(@Rot<{small}>)) -> {read},\n"
+                f"    RE -> 0\n  }}")
+    read = read.replace("@Int.0", f"match @Rot<{small}>.0 {{\n"
+                        f"    RL(@Int, W(@Rot<{small}>)) -> @Int.0,\n"
+                        f"    RE -> 0\n  }}", 1) if at else (
+        f"match @Rot<{small}>.0 {{\n"
+        f"    RL(@Int, W(@Rot<{small}>)) -> @Int.0,\n    RE -> 0\n  }}")
+    value = "RE"
+    for depth in reversed(range(width)):
+        head = "@Int.0" if depth == at else "1"
+        value = f"RL({head}, W({value}))"
+    return f"""\
+type Small = {{ @Int | @Int.0 < 10 }};
+
+private data Rot<{rot}> {{
+  RL(P0, Wrap<{wrap}>),
+  RE
+}}
+
+private data Wrap<{rot}> {{
+  W(Rot<{rot}>)
+}}
+
+private fn rd(@Rot<{small}> -> @Int)
+  requires(true)
+  ensures(@Int.result < 10)
+  effects(pure)
+{{
+  {read}
+}}
+
+private fn mk(@Int -> @Rot<{src}>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  {value}
+}}
+
+public fn go(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  let @Rot<{src}> = mk(@Int.0);
+  let @Rot<{small}> = @Rot<{src}>.0;
+  rd(@Rot<{small}>.0)
+}}
+"""
+
+
+@pytest.mark.parametrize(("width", "at"), [
+    (w, a) for w in (2, 3, 4) for a in range(w)])
+def test_repro_1930_a_rotating_source_is_obligated_where_it_differs(
+        width: int, at: int) -> None:
+    """The cut of the walk that decides whether a recursive position owes
+    anything is the pair of types, the target's and the source's, not the
+    target's alone: a source whose instantiation comes round more slowly
+    than the target's differs only where the pair has not repeated yet.
+    The narrowing is not all Tier 1 in silence, and the run at 50 (out of
+    `Small` at depth *at*) stops on `rd`'s postcondition."""
+    source = _rotating(width, at)
+    small = ", ".join(["Small"] * width)
+    line = _line(source, f"let @Rot<{small}> =")
+    verified = pipeline.verify(source, file=FILE, reconcile=True)
+    assert verified.ran, verified.diagnostics
+    statuses = [(o.expr_text, o.status) for o in verified.obligations
+                if o.kind == "refine_bind" and o.line == line]
+    assert any(s in ("tier3_unguarded", "violated") for _, s in statuses), (
+        statuses)
+    codes = {d.error_code for d in verified.diagnostics
+             if d.location.line == line}
+    assert codes & {"E505", "E506"}, codes
+    assert pipeline.run(source, "go", [50], file=FILE).trap is not None
+    assert pipeline.run(source, "go", [5], file=FILE).value == 5

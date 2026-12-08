@@ -1776,10 +1776,15 @@ class _Builder:
         every refinement *req* does (its first level differs: one walk of
         it, cut at its own recursive positions, finds a row).  A value of
         the same type at the position has no row.  With *recursive*
-        False the cut yields nothing, which is that one walk's own cut."""
+        False the cut yields nothing, which is that one walk's own cut,
+        and it is a repeated pair of types, the target's and the source's,
+        not the target's alone: a source whose instantiation comes round
+        more slowly than the target's (mutually recursive types that
+        rotate their parameters) differs only where the pair has not
+        repeated yet."""
         if not isinstance(req, AdtType):
             return
-        key = repr(req)
+        key = repr(req) if recursive else f"{req!r} | {sem!r}"
         if key in seen:
             if recursive and any(self._refined_paths(
                     req, sem, (), recursive=False)):
