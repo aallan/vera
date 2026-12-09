@@ -62,7 +62,7 @@ _FENCE_RE = re.compile(r"^ {0,3}(?P<delim>`{3,}|~{3,})(?P<info>.*)$")
 
 
 def _section_body_lines(
-    text: str, is_heading: Callable[[str], bool]
+    text: str, is_heading: Callable[[str], bool], fence_breaks: bool = False
 ) -> list[str] | None:
     """The body lines of the first section whose heading satisfies
     `is_heading`, bounded at the next second-level heading.
@@ -93,6 +93,12 @@ def _section_body_lines(
     otherwise toggle closed on its own content and put the rest of the
     example back into the document (PR #1411 review).
 
+    With ``fence_breaks`` a fenced block inside the section leaves one
+    blank line in the body where its opener stood, so a reader that ends a
+    table at a blank line ends it at the fence too, as GitHub does: a
+    fence interrupts a table, and the line after the closing fence is a
+    paragraph, not a row.
+
     ``None`` when no heading matches, which callers distinguish from an
     empty body.
     """
@@ -105,6 +111,8 @@ def _section_body_lines(
             delim = marker.group("delim")
             if fence is None:
                 fence = (delim[0], len(delim))
+                if fence_breaks and started:
+                    body.append("")
                 continue
             # A closing fence carries no info string, and must be the
             # same character run at least as long as the opener.
@@ -278,8 +286,8 @@ def row_cells(line: str) -> list[str]:
 _DELIMITER_RE = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$")
 
 # A line that starts another block, which ends a table as a blank line does:
-# a heading, a block quote, or a fence (a fenced block's lines never reach
-# here, since `_section_body_lines` drops them, but its opener ends a table).
+# a heading, a block quote, or a fence (`_section_body_lines` leaves a blank
+# line where a fence opened, so a fence ends a table there already).
 _BLOCK_START_RE = re.compile(r"^ {0,3}(#{1,6}(\s|$)|>|`{3,}|~{3,})")
 
 
@@ -297,7 +305,7 @@ def table_shape_errors(text: str, heading: str, document: str) -> list[str]:
     section is reported by `issues_to_check`, not here.
     """
     wanted = f"## {heading}"
-    body = _section_body_lines(text, lambda line: line.rstrip() == wanted)
+    body = _section_body_lines(text, lambda line: line.rstrip() == wanted, fence_breaks=True)
     if body is None:
         return []
     errors: list[str] = []

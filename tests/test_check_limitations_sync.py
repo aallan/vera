@@ -815,5 +815,20 @@ class TestBugTableShape:
         errors = _MOD.table_shape_errors(text, "Known Bugs and Workarounds", "SKILL.md")
         assert len(errors) == 1 and "has 1 cells and its header 3" in errors[0], errors
 
+    @pytest.mark.parametrize("before", [[], ["| B | #2 | extra |"]])
+    def test_a_fence_with_no_blank_line_around_it_ends_the_table(self, before: list[str]) -> None:
+        """GitHub ends a table at a fence, and the line after the closing
+        fence is a paragraph: it is no row, while an over-long row before
+        the fence still fails (CodeRabbit on PR #1987)."""
+        text = "\n".join([
+            "## Bugs", "| Bug | Issue |", "| --- | --- |", "| A | #1 |", *before,
+            "```text", "Example", "```", "Prose after the fence.", "",
+        ])
+        errors = _MOD.table_shape_errors(text, "Bugs", "KNOWN_ISSUES.md")
+        assert not any("Prose after the fence" in e for e in errors), errors
+        assert len(errors) == len(before), errors
+        if before:
+            assert "the row starting '| B | #2 | extra |' has 3 cells and its header 2" in errors[0]
+
     def test_the_shipped_bug_tables_have_their_headers_cell_counts(self) -> None:
         assert _MOD.bug_table_shape_errors(_SCRIPT.parent.parent) == []
