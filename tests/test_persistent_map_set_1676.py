@@ -1324,7 +1324,7 @@ def _assert_one_hash(result: CompileResult) -> None:
     assert found, "the module carries no hash function"
     bodies = [[line.strip() for line in f.splitlines()[1:] if not line.strip().startswith("(local")]
               for f in found]
-    assert all(body == ["i64.const 7)"] for body in bodies), found
+    assert all(body == ["i64.const 7", ")"] for body in bodies), found
 
 
 _ONE_HASH = """\

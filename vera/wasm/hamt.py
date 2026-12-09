@@ -181,7 +181,11 @@ def _hash_cls(tag: str) -> str:
 
 def _func(name: str, params: list[tuple[str, str]], results: list[str],
           locals_: list[tuple[str, str]], body: list[str]) -> str:
-    """One function's text, its body indented by its structure."""
+    """One function's text, its body indented by its structure, one
+    instruction a line and the closing parenthesis on a line of its own, as
+    code generation writes a function (the tail-call walk in
+    ``vera.codegen.functions`` reads a line's first word, so an ``end)``
+    would not read as an ``end``)."""
     head = f"  (func ${name}" + "".join(f" (param ${p} {t})" for p, t in params)
     if results:
         head += f" (result {' '.join(results)})"
@@ -195,7 +199,7 @@ def _func(name: str, params: list[tuple[str, str]], results: list[str],
         lines.append("  " * depth + ins)
         if word in ("block", "loop", "if", "else"):
             depth += 1
-    lines[-1] += ")"
+    lines.append("  )")
     return "\n".join(lines)
 
 

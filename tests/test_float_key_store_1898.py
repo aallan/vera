@@ -385,7 +385,7 @@ def test_repro_1898_lookup_on_one_hash_compares_the_zeros_and_nans_as_one_key(
     monkeypatch.setattr(hamt, "_hash_body", lambda cls: ["i64.const 7"])
     result = pipeline.compile(_LOOKUP, file="one_hash.vera").result
     assert result.ok, result.diagnostics
-    assert re.search(r"\(func \$hamt_hash\$w \(param \$w i64\) \(result i64\)\n\s*i64\.const 7\)",
+    assert re.search(r"\(func \$hamt_hash\$w \(param \$w i64\) \(result i64\)\n\s*i64\.const 7\n  \)",
                      result.wat), "the module does not carry the forced hash"
     ran = pipeline.run(result)
     assert ran.trap is None, ran.trap
