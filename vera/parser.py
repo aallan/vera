@@ -5,6 +5,7 @@ Parses .vera source into a Lark Tree, with LLM-oriented error diagnostics.
 
 from __future__ import annotations
 
+import errno
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -125,6 +126,30 @@ def read_source(path: str | Path, file: Optional[str] = None) -> str:
     path = Path(path)
     return source_text(_decode_utf8(path.read_bytes(),
                                     file if file is not None else str(path)))
+
+
+#: The errors that say no file is at a path (#1919): nothing is there
+#: (ENOENT), a component on the way is not a directory (ENOTDIR), the
+#: path's links go round (ELOOP), or the path is too long to name a file
+#: (ENAMETOOLONG); EBADF and Windows' "invalid name" and "not ready"
+#: errors are those ``pathlib`` reads as no file too.  Any other error
+#: (EACCES above all) says the filesystem could not answer.
+_NO_FILE_ERRNOS = frozenset(
+    {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG, errno.EBADF})
+_NO_FILE_WINERRORS = frozenset({21, 123, 1921})
+
+
+def says_no_file(error: OSError) -> bool:
+    """Whether *error*, raised asking about a source file, says that no file
+    is at its path, rather than that the filesystem could not say (#1919).
+
+    The one reading of a filesystem error the module lookup (spec §8.6.1)
+    and a command's read of its own file share, so it does not depend on
+    the Python that runs the compiler: ``Path.is_file()`` raised EACCES
+    under 3.12 and answers ``False`` for it under 3.14.
+    """
+    return (error.errno in _NO_FILE_ERRNOS
+            or getattr(error, "winerror", None) in _NO_FILE_WINERRORS)
 
 
 def parse(source: str, file: Optional[str] = None) -> Tree[Any]:

@@ -24,7 +24,7 @@ from vera.errors import (
     partial_diagnostics,
 )
 from vera.introspect import builtins_payload, effects_payload, errors_payload
-from vera.parser import decode_source, parse, read_source
+from vera.parser import decode_source, parse, read_source, says_no_file
 from vera.transform import transform
 from vera.typed import build as build_typed
 
@@ -75,10 +75,29 @@ def _load_and_parse(path: str) -> tuple[Path, str, Tree[object]]:
         p = Path.cwd() / "stdin.vera"
     else:
         raw_p = Path(path)
-        source = read_source(raw_p, file=path)
+        try:
+            source = read_source(raw_p, file=path)
+        except FileNotFoundError:
+            raise  # E900, as each command's own handler reports it
+        except OSError as err:
+            raise _own_file_refused(path, err) from err
         p = raw_p
     tree = parse(source, file=path)
     return p, source, tree
+
+
+def _own_file_refused(path: str, error: OSError) -> VeraError:
+    """The refusal a command reports when the read of its own file *path*
+    raised *error*, other than ``FileNotFoundError`` (#1919): E900 where
+    the error says no file is there (a component that is not a directory, a
+    loop of links, a name too long for any file), naming the error, and
+    E913 where it says the file cannot be read.  Each command prints it as
+    it prints any ``VeraError``, in its own text or ``--json`` envelope."""
+    if says_no_file(error):
+        return VeraError(command_errors.file_not_found(
+            path, description=(
+                f"file not found: {path}: {error.strerror or error}")))
+    return VeraError(command_errors.source_unreadable(path, error))
 
 
 def _read_stdin(path: str) -> str:
@@ -1972,7 +1991,12 @@ def cmd_fmt(
         # bytes and rejects any CR. Canonical Vera is LF-only (spec 1.8
         # rule 10). Normalise for formatting, but a file that HELD a CR
         # was not already canonical.
-        raw = p.read_bytes()
+        try:
+            raw = p.read_bytes()
+        except FileNotFoundError:
+            raise  # E900, below
+        except OSError as err:
+            raise _own_file_refused(path, err) from err
         # The same holds for a byte-order mark, which the reader drops
         # (#1790): canonical Vera has none, so a marked file is not
         # canonical and --write leaves it unmarked.
