@@ -35,6 +35,7 @@ import pytest
 
 from tests import pipeline
 from vera import verifier as V
+from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(
     decides=["vera/verifier.py", "vera/obligations/table.py"],
@@ -432,9 +433,9 @@ def test_every_settled_row_of_a_probe_has_a_record(name: str) -> None:
     assert missing == [], missing
 
 
-_CORPUS = sorted(
+_CORPUS = parseable(sorted(
     [*(ROOT / "examples").rglob("*.vera"),
-     *(ROOT / "tests" / "conformance").rglob("*.vera")])
+     *(ROOT / "tests" / "conformance").rglob("*.vera")]))
 
 
 @pytest.mark.parametrize(

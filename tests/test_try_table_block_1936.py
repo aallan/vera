@@ -38,6 +38,7 @@ import pytest
 from tests import pipeline
 from vera.codegen import functions
 from vera.trap_registry import check_marker
+from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(decides=["vera/codegen/functions.py"])
 
@@ -186,8 +187,8 @@ def _misreads(wat: str) -> list[tuple[str, str]]:
 
 
 def _corpus() -> list[Path]:
-    return (sorted((ROOT / "examples").glob("*.vera"))
-            + sorted((ROOT / "tests" / "conformance").glob("*.vera")))
+    return parseable(sorted((ROOT / "examples").glob("*.vera"))
+                     + sorted((ROOT / "tests" / "conformance").glob("*.vera")))
 
 
 @functools.cache

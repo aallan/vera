@@ -33,6 +33,7 @@ import pytest
 
 from tests.codegen_helpers import skip_map_inserts  # noqa: F401  (the fixture)
 from tests import pipeline
+from tests.corpus_helpers import UNPARSED, parseable
 from vera.codegen import compile as codegen_compile
 from vera.errors import ParseError
 from vera.obligations.core import ObligationStatus
@@ -46,9 +47,9 @@ EXAMPLES = ROOT / "examples"
 MANIFEST: list[dict[str, object]] = json.loads(
     (CONFORMANCE / "manifest.json").read_text(encoding="utf-8"))
 
-CORPUS = sorted(
+CORPUS = parseable(sorted(
     [CONFORMANCE / str(e["file"]) for e in MANIFEST]
-    + list(EXAMPLES.glob("*.vera")))
+    + list(EXAMPLES.glob("*.vera"))))
 PINNED_RUNS = [
     CONFORMANCE / str(e["file"]) for e in MANIFEST
     if e["level"] == "run" and "expected_stdout" in e
@@ -399,8 +400,11 @@ def test_contract_testing_reports_what_vera_test_reports(
 
 def test_the_corpus_is_all_there() -> None:
     """The differential above is over the whole corpus, not whatever a glob
-    happened to find: every manifest entry and every example is a cell."""
-    assert len(CORPUS) == len(MANIFEST) + len(list(EXAMPLES.glob("*.vera")))
+    happened to find: every manifest entry and every example is a cell, but
+    the programs the manifest declares refused at parse."""
+    assert UNPARSED
+    assert len(CORPUS) == (len(MANIFEST) - len(UNPARSED)
+                           + len(list(EXAMPLES.glob("*.vera"))))
     assert len(PINNED_RUNS) > 100
 
 

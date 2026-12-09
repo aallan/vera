@@ -29,6 +29,7 @@ import pytest
 from tests import pipeline
 from vera import ast as vast
 from vera.lsp.workflows import transitive_callers
+from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/ast.py", "vera/formatter.py", "vera/lsp/workflows.py",
@@ -110,7 +111,7 @@ def _corpus() -> list[Path]:
     paths: list[Path] = []
     for root in ("examples", "tests/conformance"):
         paths.extend(sorted((_ROOT / root).rglob("*.vera")))
-    return paths
+    return parseable(paths)
 
 
 def _decl(signature: str, body: str = "()") -> vast.FnDecl:

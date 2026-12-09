@@ -72,6 +72,7 @@ from vera.trap_registry import (
     native_trap_conditions,
     unreachable_fix_paragraph,
 )
+from tests.corpus_helpers import parseable
 
 # A generated class instrument (tests/matrix_sample.py): a pull request runs a
 # sample of its parametrised cells, and all of them when it changes this file or
@@ -1827,8 +1828,8 @@ def _signals_by_function(wat: str) -> Counter[tuple[str, str]]:
 
 
 def _corpus() -> list[Path]:
-    return sorted([*(ROOT / "examples").glob("*.vera"),
-                   *(ROOT / "tests" / "conformance").glob("*.vera")])
+    return parseable(sorted([*(ROOT / "examples").glob("*.vera"),
+                             *(ROOT / "tests" / "conformance").glob("*.vera")]))
 
 
 def test_the_record_matches_every_signal_the_corpus_emits() -> None:

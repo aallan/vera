@@ -28,7 +28,9 @@ from pathlib import Path
 # pre-commit hook's interpreter is not the venv's (see CLAUDE.md).
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
+sys.path.insert(0, str(_ROOT / "scripts"))
 
+from conformance_golden import unparsed_programs  # noqa: E402
 from vera.formatter import format_source  # noqa: E402
 
 _CORPUS_DIRS = ("examples", "tests/conformance")
@@ -44,10 +46,15 @@ def _corpus_files() -> list[Path]:
     `examples/modules.vera` imports it, so a corpus program was built
     from source the corpus gate never looked at.  The sweep must reach
     everything `vera check` can reach.
+
+    A conformance program the manifest declares refused at parse
+    (`expected_error_stage: parse`) is left out: it has no canonical form.
     """
+    unparsed = unparsed_programs(_ROOT / "tests" / "conformance")
     files: list[Path] = []
     for d in _CORPUS_DIRS:
-        files.extend(sorted((_ROOT / d).rglob("*.vera")))
+        files.extend(p for p in sorted((_ROOT / d).rglob("*.vera"))
+                     if p.resolve() not in unparsed)
     return files
 
 

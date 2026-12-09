@@ -48,6 +48,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.corpus_helpers import parseable
 from vera import ast, fold, narrowing
 from vera.types import (INT, AdtType, ConcreteEffectRow,
                         FunctionType, PrimitiveType, RefinedType,
@@ -831,8 +832,8 @@ BASE_VIOLATORS = {
     "seed626": ["45:3"], "seed905": ["39:3"],
 }
 
-_CORPUS = sorted((ROOT / "examples").glob("*.vera")) + sorted(
-    (ROOT / "tests" / "conformance").glob("*.vera"))
+_CORPUS = parseable(sorted((ROOT / "examples").glob("*.vera")) + sorted(
+    (ROOT / "tests" / "conformance").glob("*.vera")))
 
 
 def _doc_blocks() -> list[tuple[str, str]]:

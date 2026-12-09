@@ -38,6 +38,7 @@ from types import ModuleType
 import pytest
 
 from tests import pipeline
+from tests.corpus_helpers import UNPARSED, parses
 from tests.verifier_helpers import ALL_EXAMPLES, EXAMPLES_DIR
 from vera.cli import cmd_verify
 from vera.obligations.core import ProofObligation
@@ -98,11 +99,13 @@ def test_the_corpus_holds_every_manifest_program_and_example() -> None:
         .read_text(encoding="utf-8"))
     rels = {p.rel for p in PROGRAMS}
     for entry in manifest:
-        assert f"tests/conformance/{entry['file']}" in rels, entry["file"]
+        held = f"tests/conformance/{entry['file']}" in rels
+        assert held == parses(ROOT / "tests" / "conformance" / entry["file"]), (
+            entry["file"])
     for name in ALL_EXAMPLES:
         assert (EXAMPLES_DIR / name).resolve().relative_to(ROOT).as_posix() in rels
     assert sum(p.negative for p in PROGRAMS) == sum(
-        bool(e.get("expected_error")) for e in manifest)
+        bool(e.get("expected_error")) for e in manifest) - len(UNPARSED)
 
 
 @pytest.mark.parametrize("program", PROGRAMS, ids=lambda p: p.rel)

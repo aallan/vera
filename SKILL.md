@@ -2144,7 +2144,7 @@ See: spec Chapter 8 for the full module system specification.
 | Precedence | Operators | Associativity |
 |------------|-----------|---------------|
 | 1 | `\|>` (pipe) | left |
-| 2 | `==>` (implies, contracts only) | right |
+| 2 | `==>` (implies) | right |
 | 3 | `\|\|` | left |
 | 4 | `&&` | left |
 | 5 | `==` `!=` | none |

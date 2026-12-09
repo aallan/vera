@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.corpus_helpers import parseable
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -1045,8 +1046,8 @@ def test_a_rolled_back_lifting_leaves_no_memo_entry() -> None:
     assert ctx._next_closure_id == 8
 
 
-_CORPUS = sorted((ROOT / "examples").rglob("*.vera")) + sorted(
-    (ROOT / "tests" / "conformance").rglob("*.vera"))
+_CORPUS = parseable(sorted((ROOT / "examples").rglob("*.vera")) + sorted(
+    (ROOT / "tests" / "conformance").rglob("*.vera")))
 _CORPUS_FILES = _CORPUS
 
 
