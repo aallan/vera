@@ -117,10 +117,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python scripts/ci_changes.py "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
 
-  # The pull request's suite: Python 3.12 on Linux in four shards and on
-  # Windows in six.  A round ends with its slowest cell, and a cell's time is
+  # The pull request's suite: Python 3.12 on Linux and on Windows, in six
+  # shards each.  A round ends with its slowest cell, and a cell's time is
   # its platform's suite over the count, so the count is what bounds a
-  # round; Windows runs the same suite slower, so it has the larger count
+  # round; on a pull request that runs the matrices in full, a Linux cell of
+  # four set the round's length, so both platforms run six
   # (tests/test_shard.py pins both).  A test belongs to the shard its node
   # id hashes to (tests/shard.py), so the shards are the suite between them
   # and no durations file needs keeping.  Each shard runs the
@@ -146,10 +147,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, shard: 1, shards: 4 }
-          - { os: ubuntu-24.04, shard: 2, shards: 4 }
-          - { os: ubuntu-24.04, shard: 3, shards: 4 }
-          - { os: ubuntu-24.04, shard: 4, shards: 4 }
+          - { os: ubuntu-24.04, shard: 1, shards: 6 }
+          - { os: ubuntu-24.04, shard: 2, shards: 6 }
+          - { os: ubuntu-24.04, shard: 3, shards: 6 }
+          - { os: ubuntu-24.04, shard: 4, shards: 6 }
+          - { os: ubuntu-24.04, shard: 5, shards: 6 }
+          - { os: ubuntu-24.04, shard: 6, shards: 6 }
           - { os: windows-2025-vs2026, shard: 1, shards: 6 }
           - { os: windows-2025-vs2026, shard: 2, shards: 6 }
           - { os: windows-2025-vs2026, shard: 3, shards: 6 }

@@ -1,8 +1,8 @@
 """Sharding (tests/shard.py): `--shard=K/N` runs the K-th of N parts of the
 collection.
 
-A pull request runs the suite in four shards on Linux and six on
-Windows, so the shards have to be the suite between them: over one collection
+A pull request runs the suite in six shards on Linux and six on Windows,
+so the shards have to be the suite between them: over one collection
 every test lands in exactly one shard, whatever else selected it, and in the
 same shard on every run.  Three layers:
 
@@ -12,7 +12,7 @@ same shard on every run.  Three layers:
 2. **The plugin** — pytest run in a subprocess over synthetic files with the
    plugin and the matrix sample loaded by `-p`: the shards of a collection
    are disjoint and their union is the collection, for two, three, four and
-   six shards (four and six are the lane's counts),
+   six shards (six is the lane's count on each platform),
    after a `-k` selection and after the matrix sample (which is drawn from
    the whole collection, so a shard holds its share of one sample); the same
    shards on a second run under another hash seed; under xdist a shard runs
@@ -328,6 +328,6 @@ class TestTheWiring:
         assert int(durations[0].split("=", 1)[1]) > 0, durations
 
 
-# The shard count on each platform: Windows, the slower runner, in six, so
-# its slowest cell is nearer Linux's.
-LANE_COUNTS = {"ubuntu-24.04": 4, "windows-2025-vs2026": 6}
+# The shard count on each platform: six on both, so that neither platform's
+# slowest cell sets the length of a run that runs the matrices in full.
+LANE_COUNTS = {"ubuntu-24.04": 6, "windows-2025-vs2026": 6}
