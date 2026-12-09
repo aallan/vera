@@ -218,6 +218,63 @@ def test_the_walk_reads_the_corpus_block_structure() -> None:
     assert sum(_emits_a_try_table(wat) for _, wat in corpus) >= 5
 
 
+def _unclosed_last_lines(wat: str) -> list[tuple[str, str]]:
+    """Each function of *wat* whose closing parenthesis shares a line with
+    its last instruction, by name, with that line: the parenthesis is the
+    first line at which the function's own parentheses balance."""
+    out: list[tuple[str, str]] = []
+    for chunk in wat.split("\n  (func ")[1:]:
+        lines = chunk.splitlines()
+        depth = 1  # the `(func ` the split took
+        for line in lines:
+            code = line.split(";;", 1)[0]
+            depth += code.count("(") - code.count(")")
+            if depth <= 0:
+                if line != "  )":
+                    out.append((lines[0].split(None, 1)[0], line.strip()))
+                break
+    return out
+
+
+#: A `Float64` map key, so the module carries every trie helper a `Float64`
+#: key's operations need, `$hamt$canon` (whose body ends in an `if`'s `end`)
+#: among them.
+_FLOAT_KEY = """\
+public fn f(@Float64 -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Map<Float64, Int> = map_insert(map_new(), @Float64.0, 1);
+  map_size(map_remove(@Map<Float64, Int>.0, 0.0))
+}
+"""
+
+
+def test_repro_a_trie_helper_ending_in_an_end_reads_as_the_walk_reads() -> None:
+    """The trie's helpers wrote a function's closing parenthesis on its last
+    instruction's line, so `$hamt$canon` ended in `end)`, a first word the
+    walk does not read as `end`: its `if` was never closed (#1898's
+    conformance program was the first corpus program to emit it).  Every
+    function closes on a line of its own, the one form the walk reads."""
+    wat = pipeline.compile(_FLOAT_KEY, file=FILE).wat
+    assert "(func $hamt$canon" in wat
+    assert _unclosed_last_lines(wat) == []
+    assert _misreads(wat) == []
+
+
+def test_every_function_closes_on_a_line_of_its_own() -> None:
+    """Every function of every corpus module, and of the program that
+    carries every `Map` and `Set` instance, writes its closing parenthesis
+    on a line of its own, so no last instruction's first word carries it."""
+    from tests.test_persistent_map_set_1676 import _every_operation_program
+
+    every = pipeline.compile(_every_operation_program(), file=FILE).wat
+    found = [(name, fn, last) for name, wat in (*_corpus_wat(), ("every", every))
+             for fn, last in _unclosed_last_lines(wat)]
+    assert found == []
+
+
 def test_the_instrument_reports_the_programs_a_missing_opener_breaks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

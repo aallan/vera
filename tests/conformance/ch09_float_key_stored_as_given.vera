@@ -1,0 +1,52 @@
+-- Conformance: a Float64 key or element is stored as given (Chapter 9, Section 9.4.3)
+-- Tests: set_add, set_to_array, set_contains, map_insert, map_keys, map_get, refinement element types
+-- A Float64 key is compared and hashed in its canonical form (-0.0 and 0.0
+-- are one key) and stored as given, so -0.0 read back from a Set<Neg> or a
+-- Map<Neg, Int> is still -0.0, a Neg.
+type Neg = { @Float64 | 1.0 / @Float64.0 < 0.0 };
+
+-- ================================================================
+-- from_set: the element set_to_array reads back is the -0.0 stored.
+-- ================================================================
+public fn from_set(@Unit -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Neg = 0.0 * (0.0 - 1.0);
+  let @Set<Neg> = set_add(set_new(), @Neg.0);
+  let @Neg = set_to_array(@Set<Neg>.0)[0];
+  1.0 / @Neg.0
+}
+
+-- ================================================================
+-- from_map: the key map_keys reads back is the -0.0 stored, and a key
+-- inserted again as 0.0 keeps its first value, -0.0.
+-- ================================================================
+public fn from_map(@Unit -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Neg = 0.0 * (0.0 - 1.0);
+  let @Map<Float64, Int> = map_insert(map_insert(map_new(), @Neg.0, 1), 0.0, 2);
+  let @Float64 = map_keys(@Map<Float64, Int>.0)[0];
+  1.0 / @Float64.0
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  let @Set<Float64> = set_add(set_new(), 0.0 * (0.0 - 1.0));
+  let @Map<Float64, Int> = map_insert(map_new(), 0.0, 7);
+  IO.print(float_to_string(from_set(())));
+  IO.print(" ");
+  IO.print(float_to_string(from_map(())));
+  IO.print(" ");
+  IO.print(bool_to_string(set_contains(@Set<Float64>.0, 0.0)));
+  IO.print(" ");
+  IO.print(match map_get(@Map<Float64, Int>.0, 0.0 * (0.0 - 1.0)) { Some(@Int) -> int_to_string(@Int.0), None -> "none" });
+  IO.print("\n")
+}
