@@ -12642,30 +12642,45 @@ class ContractVerifier:
     def _states_anything(self, ty: Type | None, seen: frozenset[str]) -> bool:
         """Whether :py:meth:`_invariant_at` states something at some position
         of *ty*: an `Int` or `Nat` anywhere, or a refinement over a data
-        type."""
-        base = self._strip_refinements(ty)
-        if isinstance(ty, RefinedType):
-            # The chain's base: a refinement over a data type is stated
-            # whatever the type's own fields hold.
-            if isinstance(base, AdtType):
+        type, reached through type arguments and constructor fields without
+        passing a type in *seen*.
+
+        Each type is visited once per call (#1911), as in
+        :py:meth:`_contains_refinement`: a path-local copy of *seen* walked
+        an argument again as the field that holds it, doubling the work at
+        each level of nesting where the answer is no.  Whether a type states
+        something is decided by the type alone (its head), never by the path
+        to it, so the question is reachability, and one *visited* set shared
+        by the walk answers it exactly.  Nothing is remembered past the call.
+        """
+        visited = set(seen)
+
+        def walk(t: Type | None) -> bool:
+            base = self._strip_refinements(t)
+            if isinstance(t, RefinedType):
+                # The chain's base: a refinement over a data type is stated
+                # whatever the type's own fields hold.
+                if isinstance(base, AdtType):
+                    return True
+            if base in (INT, NAT):
                 return True
-        if base in (INT, NAT):
-            return True
-        if not isinstance(base, AdtType):
-            return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
-        key = self._type_key(base)
-        if key in seen:
-            return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
-        deeper = seen | {key}
-        if any(self._states_anything(arg, deeper) for arg in base.type_args):
-            return True
-        for ctor in self._adt_constructor_names(base):
-            fields = self._payload_field_types(ctor, base)
-            if (fields
-                    and  # pragma: no mutate — equivalent: `or` only answers True for a constructor with no fields, which spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
-                    any(self._states_anything(f, deeper) for f in fields)):
+            if not isinstance(base, AdtType):
+                return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
+            key = self._type_key(base)
+            if key in visited:
+                return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
+            visited.add(key)
+            if any(walk(arg) for arg in base.type_args):
                 return True
-        return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
+            for ctor in self._adt_constructor_names(base):
+                fields = self._payload_field_types(ctor, base)
+                if (fields
+                        and  # pragma: no mutate — equivalent: `or` only answers True for a constructor with no fields, which spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
+                        any(walk(f) for f in fields)):
+                    return True
+            return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
+
+        return walk(ty)
 
     def _fresh_quantifier_name(self, stem: str) -> str:
         """A binder name unique within this run.

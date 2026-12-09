@@ -11,28 +11,39 @@ so the work doubled with each level of nesting: `vera verify` on a parameter
 nested 30 deep did not return.  The table's twin is reached from a call site
 (`_boundary_formal`) and from an element carrier's entry rows, so a call
 that forwards such a value stayed exponential with the verifier's walk fixed.
+`ContractVerifier._states_anything`, which `_element_invariant` asks of an
+`Array`'s element type (does `_invariant_at` state anything there: an `Int`
+or `Nat`, or a refinement over a data type), had the same shape and doubled
+wherever its answer is no.
 
-The class is every type a nesting of one constructor family builds.  Its
-axes are the families the issue names (`Option`, `Future`, `Tuple`, a user
-data type, `Array`, which has no constructor field and was never doubled),
-the leaf (an unrefined `Int`, or a refinement at the bottom, which the
-nested-refinement facts then walk level by level), and the site (the
-parameter alone, or a call that forwards it, which asks the table's twin).
-Each cell verifies in under a second at depth 30.
+The class is every type a nesting of one constructor family builds, at
+every site that asks one of the three walks.  Its axes are the families the
+issue names (`Option`, `Future`, `Tuple`, a user data type, `Array`, which
+has no constructor field and was never doubled), the leaf (an unrefined
+`Int`, a refinement at the bottom, which the nested-refinement facts then
+walk level by level, or a `Bool`, where `_states_anything` answers no), and
+the site (the parameter alone; a call that forwards it, which asks the
+table's twin; or the nesting as an `Array`'s element type, which asks
+`_states_anything`).  Each cell verifies in under a second at depth 30.
 
-What each cell holds to account: an `Int` leaf of `Option`, `Future`,
-`Tuple` and `Box` makes the old walk answer no at every level, 2^30 visits,
-and did not finish (killed at 20 seconds, at both sites).  A refined leaf is
-found on the walk's first path, so the old walk answered it at once: those
-cells hold the nested-refinement facts' level-by-level walk to the bound,
-not the doubling.  `Array` is the control at both leaves.
+What each cell holds to account, measured against the old walks (each cell
+in a child killed at 20 seconds), for `Option`, `Future`, `Tuple` and `Box`:
+an `Int` or `Bool` leaf at every site makes the old refinement walks answer
+no at every level, 2^30 visits, and did not finish; with only the old
+`_states_anything` put back, the `Bool` leaf at the element site still did
+not finish, and the `Int` leaf there did, since `Int` is what it states.  A
+refined leaf is found on the walks' first path, so those cells were
+answered at once: they hold the level-by-level walks to the bound, not the
+doubling.  `Array` is the control at every leaf and site (an array of
+arrays asks no element question of `_states_anything`).
 
 The answer must not move: a "no" that should be "yes" withholds the nested
-refinement obligation, which is the verifier assuming more.  The oracle is
-the old walk, kept here verbatim; the differentials hold both new walks to
-it on every type the corpus asks about and on generated types (recursive,
-mutually recursive, refined and unrefined arguments mixed, a refinement
-placed at each depth).
+refinement obligation, which is the verifier assuming more, and either
+change to `_states_anything` moves what `_invariant_at` states.  The
+oracles are the old walks, kept here verbatim; the differentials hold the
+three new walks to them on every type the corpus asks about and on
+generated types (recursive, mutually recursive, refined and unrefined
+arguments mixed, a refinement placed at each depth).
 """
 
 from __future__ import annotations
@@ -48,7 +59,7 @@ import pytest
 
 from tests import pipeline
 from vera.obligations import table as obligation_table
-from vera.types import BOOL, INT, STRING, AdtType, RefinedType, Type
+from vera.types import BOOL, INT, NAT, STRING, AdtType, RefinedType, Type
 from vera.verifier import ContractVerifier
 
 pytestmark = pytest.mark.matrix(
@@ -67,12 +78,12 @@ _POS = "type PosInt = { @Int | @Int.0 > 0 };\n\n"
 FAMILIES: dict[str, tuple[str, Callable[[str], str]]] = {
     "Option": ("", lambda t: f"Option<{t}>"),
     "Future": ("", lambda t: f"Future<{t}>"),
-    "Tuple": ("", lambda t: f"Tuple<{t}, Int>"),
+    "Tuple": ("", lambda t: f"Tuple<{t}, Bool>"),
     "Box": ("private data Box<T> {\n  MkBox(T)\n}\n\n", lambda t: f"Box<{t}>"),
     "Array": ("", lambda t: f"Array<{t}>"),
 }
-LEAVES = ("Int", "PosInt")
-SITES = ("parameter", "forwarded")
+LEAVES = ("Int", "PosInt", "Bool")
+SITES = ("parameter", "forwarded", "element")
 
 
 def _nested(family: str, leaf: str, depth: int) -> str:
@@ -85,6 +96,8 @@ def _nested(family: str, leaf: str, depth: int) -> str:
 
 def _program(family: str, leaf: str, site: str, depth: int = DEPTH) -> str:
     t = _nested(family, leaf, depth)
+    if site == "element":
+        t = f"Array<{t}>"
     src = _POS + FAMILIES[family][0] + (
         f"private fn h(@{t} -> @Int)\n  requires(true)\n  ensures(true)\n"
         "  effects(pure)\n{\n  0\n}\n")
@@ -139,6 +152,30 @@ def _old_builder(b: Any, ty: Type | None,
     return _old_walk(ty, seen, lambda t: b.ctors(t.name), b.ftypes)
 
 
+def _old_states(v: ContractVerifier, ty: Type | None,
+                seen: frozenset[str] = frozenset()) -> bool:
+    """`ContractVerifier._states_anything` as it was before #1911."""
+    base = v._strip_refinements(ty)
+    if isinstance(ty, RefinedType):
+        if isinstance(base, AdtType):
+            return True
+    if base in (INT, NAT):
+        return True
+    if not isinstance(base, AdtType):
+        return False
+    key = repr(base)
+    if key in seen:
+        return False
+    deeper = seen | {key}
+    if any(_old_states(v, arg, deeper) for arg in base.type_args):
+        return True
+    for ctor in v._adt_constructor_names(base):
+        fields = v._payload_field_types(ctor, base)
+        if fields and any(_old_states(v, f, deeper) for f in fields):
+            return True
+    return False
+
+
 class _Record:
     """The questions both walks were asked, each with both answers, and the
     instances that answered them."""
@@ -160,6 +197,7 @@ def _recording(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Record]:
     rec = _Record()
     new_v = ContractVerifier._contains_refinement
     new_b = obligation_table._Builder._contains_refinement
+    new_s = ContractVerifier._states_anything
     init_v = ContractVerifier.__init__
     init_b = obligation_table._Builder.__init__
 
@@ -177,6 +215,13 @@ def _recording(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Record]:
                           _old_builder(self, ty, seen)))
         return got
 
+    def ask_s(self: ContractVerifier, ty: Type | None,
+              seen: frozenset[str]) -> bool:
+        got = new_s(self, ty, seen)
+        rec.asked.append(("states", repr(ty), seen, got,
+                          _old_states(self, ty, seen)))
+        return got
+
     def make_v(self: ContractVerifier, *args: Any, **kwargs: Any) -> None:
         init_v(self, *args, **kwargs)
         rec.verifiers.append(self)
@@ -187,6 +232,7 @@ def _recording(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Record]:
 
     monkeypatch.setattr(ContractVerifier, "_contains_refinement", ask_v)
     monkeypatch.setattr(obligation_table._Builder, "_contains_refinement", ask_b)
+    monkeypatch.setattr(ContractVerifier, "_states_anything", ask_s)
     monkeypatch.setattr(ContractVerifier, "__init__", make_v)
     monkeypatch.setattr(obligation_table._Builder, "__init__", make_b)
     yield rec
@@ -230,28 +276,33 @@ def test_nested_family_verifies_under_a_second(
 @pytest.mark.parametrize("family", list(FAMILIES))
 def test_nested_family_answer_matches_the_old_walk(
         family: str, leaf: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """At a depth the old walk can still finish (8), every question the
-    family's forwarded program asks is answered as the old walk answers it,
-    and a refined leaf is found from the outermost level."""
+    """At a depth the old walks can still finish (8), every question the
+    family's forwarded and element programs ask is answered as the old walks
+    answer it, and the leaf decides the answer from the outermost level: a
+    refinement for the refinement walks, an `Int` under it or bare for
+    `_states_anything`."""
     with _recording(monkeypatch) as rec:
-        verified = pipeline.verify(_program(family, leaf, "forwarded", 8))
-    assert verified.ok, verified.errors
-    assert rec.asked, "no walk was asked about the program's types"
+        for site in ("forwarded", "element"):
+            verified = pipeline.verify(_program(family, leaf, site, 8))
+            assert verified.ok, verified.errors
+    # An array of arrays states nothing per element (no element premise is
+    # built for it), so the `Array` family never asks `_states_anything`.
+    asked = {"verifier", "table"} | (set() if family == "Array" else {"states"})
+    assert {a[0] for a in rec.asked} == asked
     assert rec.mismatches() == []
     v, b = rec.verifiers[0], rec.builders[0]
     pos = v.env.type_aliases["PosInt"].resolved_type
-    leaf_ty = pos if leaf == "PosInt" else INT
-    ty: Type = leaf_ty
+    ty: Type = {"Int": INT, "PosInt": pos, "Bool": BOOL}[leaf]
     for _ in range(8):
         ty = _wrap_type(family, ty)
-    want = leaf == "PosInt"
-    assert v._contains_refinement(ty, frozenset()) is want
-    assert b._contains_refinement(ty) is want
+    assert v._contains_refinement(ty, frozenset()) is (leaf == "PosInt")
+    assert b._contains_refinement(ty) is (leaf == "PosInt")
+    assert v._states_anything(ty, frozenset()) is (leaf != "Bool")
 
 
 def _wrap_type(family: str, ty: Type) -> Type:
     if family == "Tuple":
-        return AdtType("Tuple", (ty, INT))
+        return AdtType("Tuple", (ty, BOOL))
     return AdtType(family, (ty,))
 
 
@@ -283,26 +334,32 @@ def test_corpus_questions_answered_as_the_old_walk(
 
 
 def test_corpus_differential_reads_both_answers() -> None:
-    """The corpus differential's own premise: on a program that asks, both
-    walks are asked, and the answers include a yes and a no, so agreement is
-    not two walks that both stopped answering."""
+    """The corpus differential's own premise: on a program that asks, all
+    three walks are asked, and each walk's answers include a yes and a no,
+    so agreement is not walks that stopped answering."""
+    def fn(name: str, param: str, body: str = "0") -> str:
+        return (f"\nprivate fn {name}(@{param} -> @Int)\n  requires(true)\n"
+                f"  ensures(true)\n  effects(pure)\n{{\n  {body}\n}}\n")
+
     mp = pytest.MonkeyPatch()
     try:
         with _recording(mp) as rec:
-            pipeline.verify(_program("Option", "PosInt", "forwarded", 3)
-                            + "\nprivate fn k(@Option<Int> -> @Int)\n"
-                            "  requires(true)\n  ensures(true)\n"
-                            "  effects(pure)\n{\n  0\n}\n\n"
-                            "public fn m(@Option<Int> -> @Int)\n"
-                            "  requires(true)\n  ensures(true)\n"
-                            "  effects(pure)\n{\n  k(@Option<Int>.0)\n}\n")
+            verified = pipeline.verify(
+                _program("Option", "PosInt", "forwarded", 3)
+                + fn("k", "Option<Int>")
+                + fn("m", "Option<Int>", "k(@Option<Int>.0)")
+                + fn("el", "Array<Option<Bool>>")
+                + fn("fl", "Array<Option<Int>>"))
     finally:
         mp.undo()
-    walks = {a[0] for a in rec.asked}
-    answers = {a[3] for a in rec.asked}
-    assert walks == {"verifier", "table"}
-    assert answers == {True, False}
+    assert verified.ok, verified.errors
+    answers: dict[str, set[bool]] = {}
+    for walk, _ty, _seen, got, _old in rec.asked:
+        answers.setdefault(walk, set()).add(got)
+    assert answers == {"verifier": {True, False}, "table": {True, False},
+                       "states": {True, False}}
     assert rec.mismatches() == []
+
 
 
 # =====================================================================
@@ -314,7 +371,9 @@ def test_corpus_differential_reads_both_answers() -> None:
 #: mutually recursive generic pair, a recursive type over two parameters, a
 #: recursive pair whose refinement is reached only through the back edge
 #: (`Ring` / `Link`, and the generic `Wrap` / `Inner`), a field-refined
-#: record and an unrefined recursive tree.
+#: record, an unrefined recursive tree over `Int`, and recursive types with
+#: nothing `_states_anything` states (`BList`, and the mutual `Ping` /
+#: `Pong`).
 _DECLS = _POS + """\
 private data Box<T> {
   MkBox(T)
@@ -370,6 +429,20 @@ private data Tree {
   Leaf(Int)
 }
 
+private data BList {
+  BCons(Bool, BList),
+  BNil
+}
+
+private data Ping {
+  P(Pong),
+  PEnd(Bool)
+}
+
+private data Pong {
+  Q(Ping)
+}
+
 private fn h(@Box<Int> -> @Int)
   requires(true)
   ensures(true)
@@ -382,7 +455,6 @@ private fn h(@Box<Int> -> @Int)
 _UNARY = ("Option", "Future", "Array", "Box", "Chain", "Even", "Odd",
           "Wrap", "Inner")
 _BINARY = ("Tuple", "Pair", "Duo")
-_NULLARY = ("Ring", "Link", "Rec", "Tree")
 
 
 @pytest.fixture(scope="module")
@@ -400,25 +472,36 @@ def walkers() -> tuple[ContractVerifier, Any, Type]:
     return v, b, pos
 
 
-def _atoms(pos: Type) -> list[Type]:
-    return [INT, BOOL, STRING, pos] + [AdtType(n, ()) for n in _NULLARY]
+def _leaves(pos: RefinedType) -> tuple[list[Type], list[Type]]:
+    """The leaves no walk answers yes at (quiet), and the ones some walk
+    does (loud): a refinement for the refinement walks, an `Int`, a `Nat`
+    or a refinement over a data type for `_states_anything`.  The refined
+    `Bool` is loud for the refinement walks and quiet for
+    `_states_anything`, which reads it as its base."""
+    refined_bool = RefinedType(BOOL, pos.predicate)
+    refined_box = RefinedType(AdtType("Box", (BOOL,)), pos.predicate)
+    quiet = [BOOL, STRING, AdtType("BList", ()), AdtType("Ping", ()),
+             AdtType("Pong", ())]
+    loud = [INT, NAT, pos, refined_bool, refined_box, AdtType("Ring", ()),
+            AdtType("Link", ()), AdtType("Rec", ()), AdtType("Tree", ())]
+    return quiet, loud
 
 
-def _depth_one(pos: Type) -> list[Type]:
-    atoms = _atoms(pos)
+def _depth_one(pos: RefinedType) -> list[Type]:
+    quiet, loud = _leaves(pos)
+    atoms = quiet + loud
     out = list(atoms)
     out += [AdtType(u, (a,)) for u in _UNARY for a in atoms]
     out += [AdtType(n, (a, c)) for n in _BINARY for a in atoms for c in atoms]
     return out
 
 
-def _random_type(rng: random.Random, pos: Type, depth: int) -> Type:
-    atoms = _atoms(pos)
+def _random_type(rng: random.Random, pos: RefinedType, depth: int) -> Type:
+    quiet, loud = _leaves(pos)
     if depth == 0 or rng.random() < 0.2:
-        # Refined leaves rare, so most types answer no and a cut-short yes
+        # Loud leaves rare, so many types answer no and a cut-short yes
         # would show.
-        return pos if rng.random() < 0.1 else rng.choice(
-            [a for a in atoms if a is not pos])
+        return rng.choice(loud) if rng.random() < 0.1 else rng.choice(quiet)
     if rng.random() < 0.7:
         return AdtType(rng.choice(_UNARY),
                        (_random_type(rng, pos, depth - 1),))
@@ -427,53 +510,63 @@ def _random_type(rng: random.Random, pos: Type, depth: int) -> Type:
                     _random_type(rng, pos, depth - 1)))
 
 
-def _refined_at_each_depth(pos: Type, height: int = 6) -> list[Type]:
-    """A chain of every family, `height` deep, with the refinement as the
-    leaf or as a side argument at each level, and the chain with none."""
+def _marked_at_each_depth(pos: RefinedType, height: int = 6) -> list[Type]:
+    """A chain of every family, `height` deep over `Bool`, with one loud
+    leaf as the chain's leaf or as a side argument at each level, and the
+    chain with none."""
+    _, loud = _leaves(pos)
     families = _UNARY + _BINARY
     out: list[Type] = []
-    for start in range(len(families)):
-        for where in [None, *range(height + 1)]:
-            ty: Type = pos if where == 0 else INT
-            for level in range(1, height + 1):
-                name = families[(start + level) % len(families)]
-                if name in _BINARY:
-                    side = pos if where == level else BOOL
-                    ty = AdtType(name, (ty, side))
-                else:
-                    ty = AdtType(name, (ty,))
-            out.append(ty)
+    for marker in loud[:5]:
+        for start in range(len(families)):
+            for where in [None, *range(height + 1)]:
+                ty: Type = marker if where == 0 else BOOL
+                for level in range(1, height + 1):
+                    name = families[(start + level) % len(families)]
+                    if name in _BINARY:
+                        side = marker if where == level else BOOL
+                        ty = AdtType(name, (ty, side))
+                    else:
+                        ty = AdtType(name, (ty,))
+                out.append(ty)
     return out
 
 
-def _generated(pos: Type) -> list[Type]:
+def _generated(pos: RefinedType) -> list[Type]:
     rng = random.Random(1911)
-    return (_depth_one(pos) + _refined_at_each_depth(pos)
-            + [_random_type(rng, pos, 4) for _ in range(400)])
+    return (_depth_one(pos) + _marked_at_each_depth(pos)
+            + [_random_type(rng, pos, 4) for _ in range(600)])
 
 
 def test_generated_types_answered_as_the_old_walk(
         walkers: tuple[ContractVerifier, Any, Type]) -> None:
     v, b, pos = walkers
+    assert isinstance(pos, RefinedType)
     types = _generated(pos)
+    # `_states_anything`'s one caller passes no cut; the cuts exercise the
+    # parameter all three walks take.
     cuts = [frozenset(), frozenset({repr(AdtType("Ring", ()))}),
-            frozenset({repr(AdtType("Chain", (INT,)))})]
+            frozenset({repr(AdtType("Chain", (INT,)))}),
+            frozenset({repr(AdtType("Ping", ()))})]
     wrong: list[tuple[str, str, frozenset[str]]] = []
-    answers: set[bool] = set()
+    answers: dict[str, set[bool]] = {"verifier": set(), "states": set()}
     for ty in types:
         for seen in cuts:
             old_v = _old_verifier(v, ty, seen)
             old_b = _old_builder(b, ty, seen)
+            old_s = _old_states(v, ty, seen)
             if v._contains_refinement(ty, seen) is not old_v:
                 wrong.append(("verifier", repr(ty), seen))
             if b._contains_refinement(ty, seen) is not old_b:
                 wrong.append(("table", repr(ty), seen))
-            answers.add(old_v)
+            if v._states_anything(ty, seen) is not old_s:
+                wrong.append(("states", repr(ty), seen))
+            answers["verifier"].add(old_v)
+            answers["states"].add(old_s)
     assert wrong == []
-    # Premise: the generated set holds both answers, so it can tell a walk
-    # that answers yes everywhere, or no, from the old one.
-    assert answers == {True, False}
-
+    # Premise: the generated set holds both answers of each question, so
+    # it can tell a walk that answers yes everywhere, or no, from the old.
+    assert answers == {"verifier": {True, False}, "states": {True, False}}
 
 # =====================================================================
 # A recursive type cut off on the path is not remembered as refinement-free

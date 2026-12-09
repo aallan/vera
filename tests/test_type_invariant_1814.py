@@ -894,8 +894,8 @@ def test_repro_a_nat_two_data_types_down_an_element_carries_its_sign() -> None:
     """`_states_anything` walks `Outer`'s field into `Inner` with its own
     structural key.  RED with the key one constant for every type
     (`key = None`, `_type_key(None)`): `Inner` reads as already seen, the
-    element states nothing and the ensures is `E500`; and with the fields
-    walked under no `seen` set, which raises."""
+    element states nothing and the ensures is `E500`.  (Its walk shares one
+    visited set since #1911, so there is no per-field set to drop.)"""
     assert ("ensures", "verified", "") in _statuses(_NESTED_ELEMENT)["f"]
 
 
@@ -915,8 +915,8 @@ public fn f(@Array<BList> -> @Int)
 
 def test_repro_a_recursive_element_type_that_states_nothing_ends_the_walk() -> None:
     """`BList`'s second field is `BList`: the walk stops at a key it has
-    seen.  RED with `seen & {key}` for `seen | {key}` (the set never
-    grows): `RecursionError`."""
+    seen.  RED with the key never added to the walk's visited set (#1911;
+    before it, `seen & {key}` for `seen | {key}`): `RecursionError`."""
     assert ("ensures", "verified", "") in _statuses(_RECURSIVE_ELEMENT)["f"]
 
 
