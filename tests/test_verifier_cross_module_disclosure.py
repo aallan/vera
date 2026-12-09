@@ -590,7 +590,6 @@ def test_1399_three_hop_control_clean_bottom(tmp_path: Path) -> None:
         **_CHAIN, "cb": _CLEAN_MK.format(visibility="public"),
     })
     mid = _verify(paths["ca"])
-    assert ("nat_bind", "verified", None) in _triples(mid), _triples(mid)
     # The leg the TAINT cell actually reads: the witness's own `@Nat` index
     # obligation.  `string_slice`'s index is `tier3_unguarded` whenever it
     # cannot be proved — that is its by-design posture — so a taint cell
@@ -598,7 +597,19 @@ def test_1399_three_hop_control_clean_bottom(tmp_path: Path) -> None:
     # present.  This control is what separates the two: with a CLEAN bottom
     # the bound payload's declared fact discharges `@NonNeg.0 >= 0`,
     # so the same obligation must PROVE rather than disclose.
-    assert ("nat_bind", "verified", None) in _triples(mid), _triples(mid)
+    #
+    # Pinned by its LINE, and as the only `nat_bind` record: a membership
+    # test passed on any `nat_bind` that proved, so it named the index
+    # obligation without reading it (#1611).
+    slice_line = 1 + paths["ca"].read_text(encoding="utf-8").splitlines().index(
+        '      let @String = string_slice("ab", @NonNeg.0, 1);')
+    nat_binds = [
+        (o["status"], o.get("error_code"), o["location"]["line"])
+        for o in mid["obligations"] if o["kind"] == "nat_bind"
+    ]
+    assert nat_binds == [("verified", None, slice_line)], _triples(mid)
+    assert all(o["status"] != "tier3_unguarded"
+               for o in mid["obligations"]), _triples(mid)
     entry = _verify(paths["centry"])
     ens = _obl(entry, "ensures")
     assert (ens["status"], ens.get("error_code")) == ("verified", None), (

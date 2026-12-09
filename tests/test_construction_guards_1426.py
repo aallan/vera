@@ -53,6 +53,21 @@ def _run(tmp_path: Path, source: str, *args: str, name: str = "p.vera") -> str:
     return proc.stdout + proc.stderr
 
 
+def _run_clean(tmp_path: Path, source: str, *args: str,
+               name: str = "p.vera") -> str:
+    """*source*'s stdout under ``vera run``, which must exit 0 with nothing on
+    stderr.
+
+    For a run that must SUCCEED: `_run` folds stderr into what it returns,
+    so a search for a value there also matches a trap's backtrace, whose
+    line numbers carry digits (#1611)."""
+    proc = pipeline.cli("run", str(_write(tmp_path, source, name)), *args,
+                        budget_s=_BUDGET_S)
+    assert proc.returncode == 0 and not proc.stderr, (
+        f"exit {proc.returncode}:\n{proc.stdout}{proc.stderr}")
+    return proc.stdout
+
+
 def _compiled(tmp_path: Path, source: str,
               name: str = "p.vera") -> pipeline.Compiled:
     """*source*, written to a file, compiled as ``vera compile`` compiles it."""
@@ -1243,9 +1258,9 @@ class TestAStoreAfterADestructureIsStillRecorded:
             f"Tier 3 — the same answer the plain-`let` path gives: {obs}"
         )
         assert envelope["ok"] is True
-        out = _run(tmp_path, _DESTR_POSITIVE, "--fn", "f",
-                   name="destrposrun.vera")
-        assert "1" in out, (
+        out = _run_clean(tmp_path, _DESTR_POSITIVE, "--fn", "f",
+                         name="destrposrun.vera")
+        assert out == "1\n", (
             f"the fixture must actually run, or its status proves nothing "
             f"about a correct program:\n{out}"
         )

@@ -145,15 +145,26 @@ public fn main(@Unit -> @Int)
   ensures(true)
   effects(pure)
 {
-  if MkBox("hello", 77) == MkBox("hello", 77) { 5077 } else { 0 }
+  if MkBox("hello", 77) == MkBox("hello", 77) then { 5077 } else { 0 }
 }
 """,
 }
 
 _EXPECTED = 5077
 
+#: Everything a round trip that works prints: exit 0, the value, and nothing
+#: on stderr.
+_PRINTED = f"exit 0\n{_EXPECTED}\n"
+
 
 def _run(tree: Path, source: str, tmp: Path, name: str) -> str:
+    """What `vera run` of *source* under *tree* printed: its exit code, then
+    its stdout and stderr.
+
+    The caller compares the whole of it with `_PRINTED`.  A search for the
+    value anywhere in the output let the `structural-eq` fixture pass while
+    it did not parse: the parse error echoes the source line, and the source
+    line holds `5077` (#1611)."""
     path = tmp / f"{name}.vera"
     path.write_text(source, encoding="utf-8")
     env = dict(os.environ)
@@ -163,7 +174,7 @@ def _run(tree: Path, source: str, tmp: Path, name: str) -> str:
         capture_output=True, text=True, encoding="utf-8", check=False,
         env=env, cwd=str(tree), timeout=300,
     )
-    return proc.stdout + proc.stderr
+    return f"exit {proc.returncode}\n{proc.stdout}{proc.stderr}"
 
 
 @pytest.fixture(scope="module")
@@ -188,7 +199,7 @@ def test_the_unwidened_tree_prints_the_expected_value(tmp_path: Path) -> None:
     """
     for name, source in _ROUND_TRIPS.items():
         out = _run(_TREE, source, tmp_path, name)
-        assert str(_EXPECTED) in out, f"{name} does not round-trip: {out[-400:]}"
+        assert out == _PRINTED, f"{name} does not round-trip: {out[-400:]}"
 
 
 @pytest.mark.parametrize("name", sorted(_ROUND_TRIPS))
@@ -204,7 +215,7 @@ def test_every_walk_follows_the_one_table(
     TOGETHER" — the property one table buys and the scan cannot see.
     """
     out = _run(widened_tree, _ROUND_TRIPS[name], tmp_path, name)
-    assert str(_EXPECTED) in out, (
+    assert out == _PRINTED, (
         f"{name} disagrees with construction once the single layout table is "
         f"widened, so it is reading widths of its own:\n{out[-600:]}"
     )

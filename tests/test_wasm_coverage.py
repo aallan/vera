@@ -13,7 +13,7 @@ from __future__ import annotations
 
 
 
-from vera.codegen import CompileResult, execute
+from vera.codegen import execute
 from vera.types import (
     BOOL,
     BYTE,
@@ -34,7 +34,14 @@ from vera.wasm.helpers import (
     wasm_type_or_none,
 )
 from tests import pipeline
-from tests.codegen_helpers import _compile, _run, _run_float, _run_io, _run_trap
+from tests.codegen_helpers import (
+    _compile,
+    _compile_ok,
+    _run,
+    _run_float,
+    _run_io,
+    _run_trap,
+)
 
 
 def _elem_ctx(adt_names: set[str] | None = None) -> WasmContext:
@@ -53,14 +60,6 @@ def _elem_ctx(adt_names: set[str] | None = None) -> WasmContext:
 # =====================================================================
 # Helpers
 # =====================================================================
-
-
-def _compile_ok(source: str) -> CompileResult:
-    # Asserts nothing (every result has bytes), and two inference tests below
-    # pass on a refused compile through it (#1655).
-    result = _compile(source)
-    assert result.wasm_bytes is not None, f"Compile failed: {result.errors}"
-    return result
 
 
 # =====================================================================
@@ -1755,8 +1754,13 @@ public fn test_arr(@Unit -> @Int)
         assert result.wasm_bytes is not None
 
     def test_infer_vera_type_index_expr(self) -> None:
-        """IndexExpr argument to generic function triggers
-        _infer_vera_type IndexExpr branch (line 394-396)."""
+        """An IndexExpr argument to a generic function instantiates it at
+        the element type: ``id`` at ``Int`` returns the indexed element.
+
+        This compiled with an E622 refusal once and the test stayed green,
+        because its helper asserted nothing (#1655); it now runs the program
+        and reads the value, which neither a refused compile nor a wrong
+        element (10, 30) nor a default (0) can give."""
         source = """\
 private forall<T> fn id(@T -> @T)
   requires(true) ensures(true) effects(pure)
@@ -1769,8 +1773,8 @@ public fn test_idx(@Unit -> @Int)
   id(@Array<Int>.0[1])
 }
 """
-        result = _compile_ok(source)
-        assert result.wasm_bytes is not None
+        _compile_ok(source)
+        assert _run(source, "test_idx") == 20
 
     def test_infer_vera_type_if_expr(self) -> None:
         """IfExpr argument to generic function triggers

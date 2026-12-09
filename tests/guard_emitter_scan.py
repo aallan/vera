@@ -214,27 +214,79 @@ def _alloc_wt(node: ast.AST) -> str | None:
     return None
 
 
+def _binds_nothing(value: object) -> bool:
+    """Whether *value*, as one producer of a name, binds no local at all.
+
+    An empty list or tuple is the initialiser a later `append` fills, and
+    holds no element a loop could unpack; a `None` is the placeholder a
+    later branch replaces, and is not a local index.  Neither is a route a
+    guarded value can arrive by, so neither is evidence about one (#1611):
+    the name's other producers are.  A site whose producers all bind
+    nothing resolves to none, which the caller reports as unknown.
+    """
+    if isinstance(value, (ast.List, ast.Tuple)):
+        return not value.elts
+    return isinstance(value, ast.Constant) and value.value is None
+
+
+def _zipped_source(call: object, index: int) -> ast.expr | None:
+    """The sequence element *index* of ``zip(...)`` or ``enumerate(...)``
+    is drawn from, or None for anything else.
+
+    A list's elements are recorded as the list name's own producers (an
+    `append` is an assignment here), so element *index* of `zip(a, b)` is
+    whatever produces `a` or `b`'s elements: the argument itself.  The
+    counter `enumerate` yields is not a local and is not followed.
+    """
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and not call.keywords):
+        return None
+    if call.func.id == "zip" and index < len(call.args):
+        return call.args[index]
+    if call.func.id == "enumerate" and index == 1 and call.args:
+        return call.args[0]
+    return None
+
+
 def _resolve(
     value: object, assigned: dict[str, list[object]], depth: int = 0,
+    visiting: frozenset[str] = frozenset(),
 ) -> list[object]:
-    """Follow a name or an unpack to the expressions that can produce it."""
-    if depth > 4:                       # pragma: no cover — cycle guard
+    """Follow a name or an unpack to the expressions that can produce it.
+
+    A name already being followed on this path contributes nothing more: its
+    producers are the ones the outer visit is collecting.  Without that, a
+    loop variable that reaches itself through the list it unpacks (the
+    closure prologue's `value_local`) ran into the depth guard and came back
+    as an unread unpack (#1611).  An empty answer means nothing produces
+    the value; the caller reports that as unknown.
+    """
+    if depth > 8:                       # pragma: no cover — depth guard
         return [value]
     if isinstance(value, _Unpack):
         out: list[object] = []
-        for inner in _resolve(value.value, assigned, depth + 1):
+        for inner in _resolve(value.value, assigned, depth + 1, visiting):
+            if _binds_nothing(inner):
+                continue
             if (isinstance(inner, (ast.Tuple, ast.List))
                     and value.index < len(inner.elts)):
                 out.extend(_resolve(inner.elts[value.index], assigned,
-                                    depth + 1))
+                                    depth + 1, visiting))
+            elif (source := _zipped_source(inner, value.index)) is not None:
+                out.extend(_resolve(source, assigned, depth + 1, visiting))
             else:
                 out.append(inner)
-        return out or [value]
+        return out
     if isinstance(value, ast.Name) and value.id in assigned:
+        if value.id in visiting:
+            return []
         out = []
         for inner in assigned[value.id]:
-            out.extend(_resolve(inner, assigned, depth + 1))
-        return out or [value]
+            if _binds_nothing(inner):
+                continue
+            out.extend(_resolve(inner, assigned, depth + 1,
+                                visiting | {value.id}))
+        return out
     return [value]
 
 
@@ -511,8 +563,15 @@ def slot_binding_provenance_for_tree(
             kinds = {
                 _classify(v, adjacent) for v in _resolve(arg, assigned)
             }
-            out[key] = (FROM_ADJACENT_PAIR
-                        if FROM_ADJACENT_PAIR in kinds
+            # A site is as known as its LEAST known producer.  The set used
+            # to be reduced with `sorted(kinds)[0]`, and `FROM_UNKNOWN`
+            # sorts after every other constant, so a site with one branch
+            # this walk could not read reported its other branch (#1611).
+            # A producer that binds no local at all (an empty initialiser, a
+            # `None`, a name reaching itself) contributes nothing, so a set
+            # left empty is a site nothing accounts for.
+            out[key] = (FROM_ADJACENT_PAIR if FROM_ADJACENT_PAIR in kinds
+                        else FROM_UNKNOWN if FROM_UNKNOWN in kinds or not kinds
                         else sorted(kinds)[0])
     return out
 

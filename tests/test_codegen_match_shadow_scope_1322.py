@@ -80,13 +80,34 @@ _FLOOR_DEPTH = _SHADOW_ROOTS - 2
 _CEILING = _SHADOW_ROOTS + 104
 
 
+#: The endings a recursion this deep may have.  A shadow-stack overflow is a
+#: bare `unreachable` (`vera.trap_registry.INTERNAL_TRAPS`).  The K=4
+#: allocating-scrutinee and pointer-result frames are large enough that the
+#: WASM call stack runs out first, at depth 4 094, two frames short of the
+#: shadow bound (measured, #1611): the shadow stack had held every one of
+#: those frames, so that depth is a lower bound on the shadow depth and the
+#: roots per frame it gives an upper bound, which is the direction every
+#: cell here asserts.  Any other ending is not the quantity measured.
+_OVERFLOW_TRAPS = frozenset({"unreachable", "stack_exhausted"})
+
+
 def _runs(source: str) -> bool:
-    """Whether the program executes to completion (no shadow-stack trap)."""
-    try:
-        pipeline.run(_compile_ok(source), "main", [], capture_stderr=False).execution
-    except Exception:  # noqa: BLE001 - any trap counts as "did not run"
-        return False
-    return True
+    """Whether the program executes to completion (no shadow-stack trap).
+
+    The compile is OUTSIDE anything that reads as "did not run", and only
+    running out of stack does (#1611): with the compile inside an `except
+    Exception`, a program that stopped compiling measured depth 1 for every
+    shape, both sides of each cost comparison rounded to the same figure,
+    and every cell passed without running anything.
+    """
+    compiled = _compile_ok(source)
+    ran = pipeline.run(compiled, "main", [], capture_stderr=False)
+    if ran.ok:
+        return True
+    assert ran.trap is not None and ran.trap.kind in _OVERFLOW_TRAPS, (
+        f"the program ended other than by running out of stack: "
+        f"{ran.trap!r}")
+    return False
 
 
 def _max_depth(make_source, ceiling: int = _CEILING) -> int:
