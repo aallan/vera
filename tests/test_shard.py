@@ -1,7 +1,7 @@
 """Sharding (tests/shard.py): `--shard=K/N` runs the K-th of N parts of the
 collection.
 
-A pull request runs the suite in four shards on Linux and four on
+A pull request runs the suite in four shards on Linux and six on
 Windows, so the shards have to be the suite between them: over one collection
 every test lands in exactly one shard, whatever else selected it, and in the
 same shard on every run.  Three layers:
@@ -11,16 +11,16 @@ same shard on every run.  Three layers:
    the same in any process whatever its hash seed, pinned on known ids.
 2. **The plugin** — pytest run in a subprocess over synthetic files with the
    plugin and the matrix sample loaded by `-p`: the shards of a collection
-   are disjoint and their union is the collection, for two, three and four
-   shards (four is the lane's count),
+   are disjoint and their union is the collection, for two, three, four and
+   six shards (four and six are the lane's counts),
    after a `-k` selection and after the matrix sample (which is drawn from
    the whole collection, so a shard holds its share of one sample); the same
    shards on a second run under another hash seed; under xdist a shard runs
    exactly the tests it collects; a malformed `--shard` is a usage error.
 3. **The wiring** — the repository's conftest loads the plugin, and the
-   pull-request lane's shard job runs every shard of each platform's count,
-   each cell handing the suite its own `K/N` and the plan job's list of
-   changed files.
+   pull-request lane's shard job runs every shard of each platform's count
+   (`LANE_COUNTS`), each cell handing the suite its own `K/N` and the plan
+   job's list of changed files, and each reporting its slowest tests.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ class TestTheRule:
         with pytest.raises(ValueError):
             shard.parse_shard(value)
 
-    @pytest.mark.parametrize("count", [1, 2, 3, 5])
+    @pytest.mark.parametrize("count", [1, 2, 3, 4, 5, 6])
     def test_every_id_lands_in_one_shard_of_the_count(self, count: int) -> None:
         ids = [f"tests/test_x.py::test_{n}[{n % 7}]" for n in range(500)]
         shards = [shard.shard_of(nodeid, count) for nodeid in ids]
@@ -202,7 +202,7 @@ def _assert_a_partition(whole: list[str], parts: list[list[str]]) -> None:
 class TestThePlugin:
     _FULL = ("--collect-only", "-q", "--matrix=full")
 
-    @pytest.mark.parametrize("count", [2, 3, 4])
+    @pytest.mark.parametrize("count", [2, 3, 4, 6])
     def test_the_shards_are_the_collection(self, tmp_path: Path, count: int) -> None:
         whole = _collected(_pytest(tmp_path, *self._FULL))
         assert len(whole) == _WHOLE
@@ -297,11 +297,14 @@ class TestTheWiring:
         # The images every gating job runs on (README § Supported
         # platforms), so a label GitHub moves never changes them.
         assert set(by_platform) == {"ubuntu-24.04", "windows-2025-vs2026"}, by_platform
+        found: dict[str, int] = {}
         for platform, numbers in by_platform.items():
             counts = {count for _, count in numbers}
             assert len(counts) == 1, (platform, numbers)
             (count,) = counts
             assert sorted(k for k, _ in numbers) == list(range(1, count + 1)), (platform, numbers)
+            found[platform] = count
+        assert found == LANE_COUNTS, found
         from tests.test_gate_placement import render
 
         runs = [step for step in job["steps"] if re.match(r"pytest\b", str(step.get("run", "")))]
@@ -311,3 +314,20 @@ class TestTheWiring:
                              runs[0].get("env"))
             assert f"--shard={cell['shard']}/{cell['shards']}" in shlex.split(command), (cell, command)
         assert (runs[0].get("env") or {}).get("VERA_MATRIX_CHANGED") == "${{ needs.plan.outputs.changed }}"
+
+    def test_each_shard_reports_its_slowest_tests(self) -> None:
+        """CI keeps no per-test times of its own, so each cell's log ends
+        with pytest's report of its slowest tests: the measure of which
+        tests make a cell long comes from the runner, not a local machine."""
+        job = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]["shard"]
+        runs = [step for step in job["steps"] if re.match(r"pytest\b", str(step.get("run", "")))]
+        assert len(runs) == 1, job["steps"]
+        args = shlex.split(str(runs[0]["run"]))
+        durations = [a for a in args if a.startswith("--durations=")]
+        assert len(durations) == 1, args
+        assert int(durations[0].split("=", 1)[1]) > 0, durations
+
+
+# The shard count on each platform: Windows, the slower runner, in six, so
+# its slowest cell is nearer Linux's.
+LANE_COUNTS = {"ubuntu-24.04": 4, "windows-2025-vs2026": 6}
