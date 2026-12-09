@@ -72,8 +72,9 @@ def _tracked(prefix: str) -> list[str]:
 # so a job rename here would leave a required check no job reports.
 REQUIRED = (
     "typecheck", "lint", "wheel-preflight", "browser-parity", "security", "eager-gc",
-    "test (ubuntu-24.04, 3.12, shard 1/4)", "test (ubuntu-24.04, 3.12, shard 2/4)",
-    "test (ubuntu-24.04, 3.12, shard 3/4)", "test (ubuntu-24.04, 3.12, shard 4/4)",
+    "test (ubuntu-24.04, 3.12, shard 1/6)", "test (ubuntu-24.04, 3.12, shard 2/6)",
+    "test (ubuntu-24.04, 3.12, shard 3/6)", "test (ubuntu-24.04, 3.12, shard 4/6)",
+    "test (ubuntu-24.04, 3.12, shard 5/6)", "test (ubuntu-24.04, 3.12, shard 6/6)",
     "test (windows-2025-vs2026, 3.12, shard 1/6)", "test (windows-2025-vs2026, 3.12, shard 2/6)",
     "test (windows-2025-vs2026, 3.12, shard 3/6)", "test (windows-2025-vs2026, 3.12, shard 4/6)",
     "test (windows-2025-vs2026, 3.12, shard 5/6)", "test (windows-2025-vs2026, 3.12, shard 6/6)",
