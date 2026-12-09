@@ -1044,8 +1044,8 @@ class DataMixin:
             f"lowering — this is a gap in the compiler, not in the program",
         )
 
-    @classmethod
-    def _short_circuit_and(cls, conditions: list[list[str]]) -> list[str]:
+    @staticmethod
+    def _short_circuit_and(conditions: list[list[str]]) -> list[str]:
         """The conjunction of *conditions*, each an `i32` truth value,
         evaluated left to right and stopping at the first that is false.
 
@@ -1053,20 +1053,31 @@ class DataMixin:
         (:meth:`_collect_nested_tag_checks` lists a constructor's tag test
         before any test inside it), and a test reads through the fields of
         the constructors that enclose it, so a test may run only once those
-        constructors' tags have matched (#1984).  Each test after the first
-        is the `then` branch of the one before it; a false test leaves 0.
+        constructors' tags have matched (#1984).
+
+        The form is flat: one block, out of which each test but the last
+        branches with 0 when it is false, and the last test's value is the
+        block's.  Nesting each test in the `then` of the one before costs a
+        level of WebAssembly nesting per test, and a constructor pattern of
+        a thousand literal fields is legal; the loop below likewise keeps
+        the emitter off Python's recursion limit.
         """
-        first, *rest = conditions
-        if not rest:
-            return list(first)
-        return [
-            *first,
-            "if (result i32)",
-            *(f"  {line}" for line in cls._short_circuit_and(rest)),
-            "else",
-            "  i32.const 0",
-            "end",
-        ]
+        *leading, last = conditions
+        if not leading:
+            return list(last)
+        out = ["block (result i32)"]
+        for condition in leading:
+            out.extend(f"  {line}" for line in condition)
+            out.extend([
+                "  i32.eqz",
+                "  if",
+                "    i32.const 0",
+                "    br 1",
+                "  end",
+            ])
+        out.extend(f"  {line}" for line in last)
+        out.append("end")
+        return out
 
     # -----------------------------------------------------------------
     # Literal arm conditions

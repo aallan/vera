@@ -29,6 +29,16 @@ and runs under the default collector and under `VERA_EAGER_GC=1`; its output
 is compared with the value an oracle works out from the source by
 first-match semantics.  Before the fix 90 of the 180 cells trapped
 `out_of_bounds`, half under each collector.
+
+Beside it, a second matrix puts two independently refutable siblings in one
+`Tri` (`I(7)` or `I(@Int)`, then `S("hi")`, at each pair of fields) and
+fails each on its own, by its value and by its constructor, so a join that
+dropped a later sibling's test would take the arm (twelve cells go red with
+the last test dropped by hand).  The conjunction is flat, one block that a
+failed test branches out of, so a pattern of 1,500 literal fields compiles
+and runs; built by recursion it dropped the function (E602) past 986.  The
+emitted condition is pinned by its property, read by a small abstract run
+of the WAT: with the outer comparison false, no inner read is reached.
 """
 
 from __future__ import annotations
@@ -99,20 +109,138 @@ def test_repro_1984_a_nested_arm_reads_no_tag_of_another_constructor() -> None:
     assert ran.stdout == _EXPECTED
 
 
-def test_repro_1984_the_inner_read_is_inside_the_outer_test() -> None:
-    """The emitted shape: the inner tag's load sits inside the `if` the
-    outer tag's comparison opens, and no `i32.and` joins the two."""
+_OPENERS = ("block", "loop", "if", "try_table")
+
+#: The `if` that selects `right_literal`'s arm, which returns an `Int`.
+_ARM_SELECTION = "if (result i64)"
+
+
+def _ends(lines: list[str]) -> dict[int, int]:
+    """Each block opener's line, and each `else`'s, mapped to the line of
+    the `end` that closes it."""
+    ends: dict[int, int] = {}
+    open_: list[list[int]] = []
+    for i, line in enumerate(lines):
+        word = line.split(" ", 1)[0]
+        if word in _OPENERS:
+            open_.append([i])
+        elif word == "else":
+            open_[-1].append(i)
+        elif word == "end":
+            for start in open_.pop():
+                ends[start] = i
+    assert not open_
+    return ends
+
+
+def _lines_run_when_the_first_test_fails(lines: list[str]) -> list[str]:
+    """The lines a run visits from the scrutinee's tag comparison (the first
+    `i32.eq`) to the `if` that selects the arm, with that comparison false.
+
+    A small abstract run over the structured control flow the condition can
+    use (`block`, `if`/`else`, `br`, `br_if`, `i32.eqz`): it tracks the one
+    value it knows, the failed comparison (and the 0 a failed test leaves),
+    and stops at the arm's own `if`, or at an `if` it cannot decide.  Any
+    join that evaluates a later test whatever the first one gave
+    (`i32.and`) visits that test's lines.
+    """
+    ends = _ends(lines)
+    first = lines.index("i32.eq")
+    known: bool | None = None
+    visited: list[str] = []
+    frames: list[int] = []  # the openers of the blocks the run is inside
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        word = line.split(" ", 1)[0]
+        if line == _ARM_SELECTION:
+            return visited
+        if i <= first:
+            # up to the comparison itself: enter the blocks it sits in
+            if word in _OPENERS:
+                frames.append(i)
+            known = False if i == first else None
+            i += 1
+            continue
+        if word == "i32.eqz" and known is not None:
+            known = not known
+        elif word in ("if", "br_if"):
+            if known is None:
+                return visited
+            taken = known
+            known = None
+            if word == "if":
+                frames.append(i)
+                if not taken:
+                    j = i + 1
+                    depth = 0
+                    # to the matching `else`, or past the `end`
+                    while lines[j].split(" ", 1)[0] != "else" or depth:
+                        w = lines[j].split(" ", 1)[0]
+                        if w in _OPENERS:
+                            depth += 1
+                        elif w == "end":
+                            if depth == 0:
+                                break
+                            depth -= 1
+                        j += 1
+                    if lines[j] == "end":
+                        frames.pop()
+                    i = j + 1
+                    continue
+            elif taken:
+                label = int(line.split()[1])
+                target = frames[-1 - label]
+                del frames[len(frames) - 1 - label:]
+                i = ends[target] + 1
+                known = False  # a branch out of a test carries its 0
+                continue
+        elif word == "br":
+            label = int(line.split()[1])
+            target = frames[-1 - label]
+            del frames[len(frames) - 1 - label:]
+            i = ends[target] + 1
+            known = False
+            continue
+        elif word in ("block", "loop", "try_table"):
+            frames.append(i)
+        elif word == "else":
+            # the `then` arm ran to its end: skip the `else` arm
+            i = ends[frames.pop()] + 1
+            continue
+        elif word == "end":
+            frames.pop()
+        elif word == "i32.const" and line == "i32.const 0":
+            known = False
+            visited.append(line)
+            i += 1
+            continue
+        else:
+            known = None
+        visited.append(line)
+        i += 1
+    return visited
+
+
+def test_repro_1984_a_failed_outer_test_runs_no_inner_read() -> None:
+    """The property, whatever form the conjunction takes: with the outer
+    tag's comparison false, the run reaches the arm's selection without
+    reading the field at offset 8 or the tag behind it."""
     wat = pipeline.compile(_NESTED_FIRST).result.wat
     body = wat[wat.index("(func $:right_literal "):]
     body = body[:body.index("\n  )")]
-    lines = [ln.strip() for ln in body.splitlines()]
-    outer = lines.index("i32.eq")
-    assert lines[outer + 1] == "if (result i32)", lines[:outer + 8]
-    inner_load = lines.index("i32.load offset=8")
-    assert inner_load > outer + 1
-    assert lines[inner_load + 1].startswith("local.tee ")
-    assert lines[inner_load + 2] == "i32.load"
-    assert "i32.and" not in lines
+    lines = [ln.strip() for ln in body.splitlines()][1:]
+    lines = [ln for ln in lines if not ln.startswith("(local ")]
+    visited = _lines_run_when_the_first_test_fails(lines)
+    assert "i32.load offset=8" not in visited, visited
+    assert "i32.load" not in visited, visited
+    # and the walk does see a read where one is evaluated regardless
+    joined = ["local.get 1", "i32.load", "i32.const 1", "i32.eq",
+              "local.get 1", "i32.load offset=8", "local.tee 2", "i32.load",
+              "i32.const 0", "i32.eq", "i32.and", "if (result i64)",
+              "i64.const 1", "else", "i64.const 0", "end"]
+    assert "i32.load offset=8" in _lines_run_when_the_first_test_fails(
+        joined)
 
 
 # =====================================================================
@@ -216,11 +344,17 @@ def _oracle(inner: str, depth: int, position: int, leaf: str) -> str:
 def _program(inner: str, depth: int, position: int, leaf: str) -> str:
     _, pattern = _pattern(inner, depth, position)
     _, _, arm_value = _INNER[inner]
+    return _probe_program(
+        pattern, arm_value, [_wrap(leaf, times)[1] for times in range(depth)])
+
+
+def _probe_program(pattern: str, arm_value: str, scrutinees: list[str]) -> str:
+    """`probe` matching *pattern* (taking *arm_value*) or else 0, and a
+    `main` printing `k<i> <value>` for each of *scrutinees* in turn."""
     prints = []
-    for times in range(depth):
-        _, source = _wrap(leaf, times)
+    for i, source in enumerate(scrutinees):
         prints.append(f"  let @Tree = {source};\n"
-                      f'  IO.print("k{times} \\(probe(@Tree.0))\\n")')
+                      f'  IO.print("k{i} \\(probe(@Tree.0))\\n")')
     body = ";\n".join(prints)
     return f"""\
 private data Tree {{
@@ -263,7 +397,15 @@ def test_a_nested_read_waits_for_its_enclosing_tags(
     inner: str, depth: int, position: int, leaf: str, gc: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = _program(inner, depth, position, leaf)
+    printed = _run_under(_program(inner, depth, position, leaf), gc,
+                         monkeypatch)
+    assert printed == _oracle(inner, depth, position, leaf)
+
+
+def _run_under(source: str, gc: str,
+               monkeypatch: pytest.MonkeyPatch) -> str:
+    """What *source*'s `main` prints under the collector *gc* names, held to
+    run without a trap and with no function dropped."""
     # `VERA_EAGER_GC` is read as `$alloc` is emitted, so it is set for the
     # compile.
     with monkeypatch.context() as patch:
@@ -273,10 +415,11 @@ def test_a_nested_read_waits_for_its_enclosing_tags(
             patch.delenv("VERA_EAGER_GC", raising=False)
         compiled = pipeline.compile(source, file="cell.vera")
     assert compiled.ok, compiled.diagnostics
+    assert not compiled.warnings, compiled.warnings
     ran = pipeline.run(compiled)
     assert ran.trap is None, (
         f"trapped {ran.trap.kind} after printing {ran.stdout!r}")
-    assert ran.stdout == _oracle(inner, depth, position, leaf)
+    return ran.stdout
 
 
 def test_the_oracle_takes_the_arm_where_the_pattern_matches() -> None:
@@ -289,6 +432,137 @@ def test_the_oracle_takes_the_arm_where_the_pattern_matches() -> None:
     assert _oracle("int_literal", 2, 2, "int_neg") == "k0 0\nk1 0\n"
     assert _oracle("string_literal", 3, 0, "string") == "k0 0\nk1 0\nk2 1\n"
     assert _oracle("string_literal", 3, 0, "leaf") == "k0 0\nk1 0\nk2 0\n"
+
+
+# =====================================================================
+# Two siblings, each refutable on its own
+# =====================================================================
+
+#: The siblings' sub-patterns: the first an `Int` literal or a binder, the
+#: second a `String` literal, as (model, source, the arm's value).
+_FIRST_SIBLING: dict[str, tuple[object, str, str]] = {
+    "int_literal": (7, "I(7)", "1"),
+    "binder": ("bind", "I(@Int)", "@Int.0"),
+}
+
+#: The pairs of `Tri`'s fields the two siblings sit at.
+_SIBLING_POSITIONS = ((0, 1), (0, 2), (1, 2))
+
+#: The values in the two siblings' fields: both match, the first fails by
+#: its value or by its constructor, the second fails by its value or by its
+#: constructor (one whose payload is not an address).
+_SIBLING_VALUES: dict[str, tuple[Value, str, Value, str]] = {
+    "both_match": (("I", 7), "I(7)", ("S", "hi"), 'S("hi")'),
+    "first_value": (("I", 8), "I(8)", ("S", "hi"), 'S("hi")'),
+    "first_ctor": (("F", 0.1), "F(0.1)", ("S", "hi"), 'S("hi")'),
+    "second_value": (("I", 7), "I(7)", ("S", "ho"), 'S("ho")'),
+    "second_ctor": (("I", 7), "I(7)", ("I", -1), "I(0 - 1)"),
+}
+
+
+def _sibling_case(first: str, positions: tuple[int, int],
+                  values: str) -> tuple[str, str, str, str]:
+    """The pattern's source, the arm's value, the scrutinee's source, and
+    the line the oracle expects."""
+    model_a, source_a, arm_value = _FIRST_SIBLING[first]
+    a, b = positions
+    pat_model: list[object] = ["_", "_", "_"]
+    pat_src = ["_", "_", "_"]
+    pat_model[a] = ("I", model_a)
+    pat_src[a] = source_a
+    pat_model[b] = ("S", "hi")
+    pat_src[b] = 'S("hi")'
+    va, sa, vb, sb = _SIBLING_VALUES[values]
+    val: list[object] = [("Leaf",), ("Leaf",), ("Leaf",)]
+    src = ["Leaf", "Leaf", "Leaf"]
+    val[a], src[a], val[b], src[b] = va, sa, vb, sb
+    ok, bound = _match(("Tri", *pat_model), ("Tri", *val))
+    result = (0 if not ok else bound if first == "binder" else 1)
+    return (f"Tri({', '.join(pat_src)})", arm_value,
+            f"Tri({', '.join(src)})", f"k0 {result}\n")
+
+
+_SIBLING_CELLS = list(itertools.product(
+    _FIRST_SIBLING, _SIBLING_POSITIONS, _SIBLING_VALUES,
+    ("default", "eager")))
+
+
+@pytest.mark.parametrize(
+    ("first", "positions", "values", "gc"), _SIBLING_CELLS,
+    ids=[f"{f}-p{a}{b}-{v}-{gc}" for f, (a, b), v, gc in _SIBLING_CELLS])
+def test_each_sibling_is_tested_on_its_own(
+    first: str, positions: tuple[int, int], values: str, gc: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pattern, arm_value, scrutinee, expected = _sibling_case(
+        first, positions, values)
+    printed = _run_under(_probe_program(pattern, arm_value, [scrutinee]),
+                         gc, monkeypatch)
+    assert printed == expected
+
+
+def test_the_sibling_oracle_fails_each_sibling_on_its_own() -> None:
+    """Only `both_match` takes the arm, so a dropped test on either sibling
+    turns a 0 the oracle expects into the arm's value."""
+    for first in _FIRST_SIBLING:
+        for positions in _SIBLING_POSITIONS:
+            taken = {v for v in _SIBLING_VALUES
+                     if _sibling_case(first, positions, v)[3] != "k0 0\n"}
+            # a binder takes any `Int`, so `I(8)` fails nothing for it
+            assert taken == ({"both_match"} if first == "int_literal"
+                             else {"both_match", "first_value"})
+
+
+# =====================================================================
+# A wide pattern
+# =====================================================================
+
+#: Fields in the wide constructor: past the 986 at which a conjunction
+#: built by Python recursion, one frame per test, dropped the function
+#: (E602) under the test runner's recursion limit.
+_WIDE = 1500
+
+
+def test_a_pattern_of_many_literal_fields_compiles_and_runs() -> None:
+    """A constructor of `_WIDE` `Int` fields matched by as many literals:
+    one test per field, so the conjunction is as long as the pattern is
+    wide.  It compiles with nothing dropped, and runs to each arm."""
+    fields = ", ".join(["Int"] * _WIDE)
+    zeros = ", ".join(["0"] * _WIDE)
+    last_one = ", ".join(["0"] * (_WIDE - 1) + ["1"])
+    first_one = ", ".join(["1"] + ["0"] * (_WIDE - 1))
+    source = f"""\
+private data Wide {{
+  W({fields})
+}}
+
+private fn probe(@Wide -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  match @Wide.0 {{
+    W({zeros}) -> 1,
+    _ -> 0
+  }}
+}}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{{
+  IO.print("all \\(probe(W({zeros})))\\n");
+  IO.print("last \\(probe(W({last_one})))\\n");
+  IO.print("first \\(probe(W({first_one})))\\n")
+}}
+"""
+    compiled = pipeline.compile(source, file="wide.vera")
+    assert compiled.ok, compiled.diagnostics
+    assert not compiled.warnings, compiled.warnings
+    ran = pipeline.run(compiled)
+    assert ran.trap is None, ran.trap
+    assert ran.stdout == "all 1\nlast 0\nfirst 0\n"
 
 
 # =====================================================================
