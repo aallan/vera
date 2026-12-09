@@ -348,7 +348,7 @@ def test_an_error_the_known_list_does_not_name_fails_the_verify_stage(
 #: those exits, and the rest the corpus lacks, to the process with programs of
 #: its own.
 CLI_SMOKE: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {
-    "tests/conformance/ch01_int_literals.vera": (
+    "tests/conformance/ch01_comments.vera": (
         (("run",), ("parse",), ("ast", "--json"), ("fmt", "--check")),
         "a returned value, which `vera run` prints itself; the parse tree, the "
         "typed AST and the formatter's verdict on one program",

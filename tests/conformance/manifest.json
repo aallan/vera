@@ -6,7 +6,7 @@
     "title": "Integer literals",
     "level": "run",
     "spec_ref": "Section 1.1",
-    "expected_stdout": "42\n",
+    "expected_stdout": "positive 42\nzero 0\nnegative -7\nlarge 1000000\n",
     "expected_exit": 0,
     "features": [
       "int_literal",
@@ -20,7 +20,7 @@
     "title": "Float64 literals",
     "level": "run",
     "spec_ref": "Section 1.1",
-    "expected_stdout": "3.14\n",
+    "expected_stdout": "decimal 3.14\nnegative -2.5\nzero 0.0\n",
     "expected_exit": 0,
     "features": [
       "float64_literal"
@@ -50,7 +50,7 @@
     "title": "Boolean literals",
     "level": "run",
     "spec_ref": "Section 1.1",
-    "expected_stdout": "1\n",
+    "expected_stdout": "true true\nfalse false\n",
     "expected_exit": 0,
     "features": [
       "bool_literal"
@@ -155,7 +155,7 @@
     "title": "Basic algebraic data types",
     "level": "run",
     "spec_ref": "Section 2.3",
-    "expected_stdout": "2\n",
+    "expected_stdout": "color 1 2 3\npair 30\n",
     "expected_exit": 0,
     "features": [
       "adt",
@@ -170,7 +170,7 @@
     "title": "Recursive ADTs",
     "level": "run",
     "spec_ref": "Section 2.3",
-    "expected_stdout": "3\n",
+    "expected_stdout": "length 3\nsum 60\n",
     "expected_exit": 0,
     "features": [
       "adt",
@@ -231,7 +231,7 @@
     "title": "Refinement types",
     "level": "run",
     "spec_ref": "Section 2.4",
-    "expected_stdout": "3\n",
+    "expected_stdout": "divide 3\nclamp 0 50 100\n",
     "expected_exit": 0,
     "features": [
       "refinement_type",
@@ -245,7 +245,7 @@
     "title": "Refinement types over @Byte",
     "level": "run",
     "spec_ref": "Section 2.4",
-    "expected_stdout": "7\n",
+    "expected_stdout": "guarded 7\nident 200\n",
     "expected_exit": 0,
     "features": [
       "refinement_type",
@@ -260,7 +260,7 @@
     "title": "Generic polymorphism",
     "level": "run",
     "spec_ref": "Section 2.5",
-    "expected_stdout": "42\n",
+    "expected_stdout": "identity 42 false\nis_some true false\n",
     "expected_exit": 0,
     "features": [
       "generics",
@@ -368,7 +368,7 @@
     "title": "Basic slot references",
     "level": "run",
     "spec_ref": "Section 3.1",
-    "expected_stdout": "30\n",
+    "expected_stdout": "add 30\nnegate false true\n",
     "expected_exit": 0,
     "features": [
       "slot_reference"
@@ -395,7 +395,7 @@
     "title": "Result slot in ensures",
     "level": "run",
     "spec_ref": "Section 3.3",
-    "expected_stdout": "10\n",
+    "expected_stdout": "double 10\nmagnitude 7 3\n",
     "expected_exit": 0,
     "features": [
       "slot_result",
@@ -498,7 +498,7 @@
     "title": "@Nat subtraction underflow obligation (#520)",
     "level": "run",
     "spec_ref": "Section 4.4 / Section 11.2.1",
-    "expected_stdout": "7\n",
+    "expected_stdout": "inline 7\nsafe_sub 7\ncountdown 0\nid_via_sub 9\nself_sub 0\nnat_minus_int -7\n",
     "expected_exit": 0,
     "features": [
       "nat_subtraction",
@@ -532,7 +532,7 @@
     "title": "@Nat return-position narrowing obligation (#758)",
     "level": "run",
     "spec_ref": "Section 4.7 / Section 11.2.1",
-    "expected_stdout": "42\n",
+    "expected_stdout": "abs_val 42 5\nto_nat 9\nclamp_positive 0 0 8\nidentity_nat 11\n",
     "expected_exit": 0,
     "features": [
       "nat_binding",
@@ -568,7 +568,7 @@
     "title": "@Int / @Nat arithmetic overflow obligation (#798)",
     "level": "run",
     "spec_ref": "Section 6.4.3",
-    "expected_stdout": "30\n",
+    "expected_stdout": "inline 30\nadd_bounded 123\nnat_mul_bounded 42\ndoubler 42 0\n",
     "expected_exit": 0,
     "features": [
       "int_overflow",
@@ -711,7 +711,7 @@
     "title": "Pipe operator",
     "level": "run",
     "spec_ref": "Section 4.5",
-    "expected_stdout": "11\n",
+    "expected_stdout": "chained 11\nsingle 10\n",
     "expected_exit": 0,
     "features": [
       "pipe_operator"
@@ -724,7 +724,7 @@
     "title": "Pipe operator with module-qualified calls",
     "level": "run",
     "spec_ref": "Section 4.5",
-    "expected_stdout": "5\n",
+    "expected_stdout": "single 5\nchained 5\n",
     "expected_exit": 0,
     "features": [
       "pipe_operator",
@@ -769,7 +769,7 @@
     "title": "Array operations",
     "level": "run",
     "spec_ref": "Section 4.7",
-    "expected_stdout": "1\n",
+    "expected_stdout": "length 3\nget 20\npush 4\n",
     "expected_exit": 0,
     "features": [
       "array_literal",
@@ -815,7 +815,7 @@
     "title": "Function definition and calls",
     "level": "run",
     "spec_ref": "Section 5.1",
-    "expected_stdout": "30\n",
+    "expected_stdout": "add 30\nhello vera\n",
     "expected_exit": 0,
     "features": [
       "function",
@@ -830,7 +830,7 @@
     "title": "Self-recursion",
     "level": "run",
     "spec_ref": "Section 5.2",
-    "expected_stdout": "120\n",
+    "expected_stdout": "factorial 1 120\nfib 0 1 8\n",
     "expected_exit": 0,
     "features": [
       "recursion",
@@ -844,7 +844,7 @@
     "title": "Mutual recursion via where blocks",
     "level": "run",
     "spec_ref": "Section 5.3",
-    "expected_stdout": "1\n",
+    "expected_stdout": "is_even 4 true\nis_even 3 false\ntest_odd true\n",
     "expected_exit": 0,
     "features": [
       "mutual_recursion",
@@ -996,7 +996,7 @@
     "title": "Generic monomorphization via the |> pipe and @T closure substitution (#913)",
     "level": "run",
     "spec_ref": "Section 5.4",
-    "expected_stdout": "42\n",
+    "expected_stdout": "pipe 42\nchained 5\nbool true\nclosure 3\n",
     "expected_exit": 0,
     "features": [
       "generics",
@@ -1158,7 +1158,7 @@
     "title": "Preconditions",
     "level": "run",
     "spec_ref": "Section 6.1",
-    "expected_stdout": "5\n",
+    "expected_stdout": "divide 5\npositive 3\n",
     "expected_exit": 0,
     "features": [
       "requires",
@@ -1202,7 +1202,7 @@
     "title": "Postconditions",
     "level": "run",
     "spec_ref": "Section 6.2",
-    "expected_stdout": "42\n",
+    "expected_stdout": "absolute 42 7\nclamp 0 50 100\n",
     "expected_exit": 0,
     "features": [
       "ensures",
@@ -1230,7 +1230,7 @@
     "title": "Decreases clauses",
     "level": "run",
     "spec_ref": "Section 6.3",
-    "expected_stdout": "0\n",
+    "expected_stdout": "countdown 0\nlen 3\n",
     "expected_exit": 0,
     "features": [
       "decreases",
@@ -1260,7 +1260,7 @@
     "title": "Quantifiers in contracts",
     "level": "run",
     "spec_ref": "Section 6.5",
-    "expected_stdout": "1\n",
+    "expected_stdout": "all_positive true false\nhas_zero true false\n",
     "expected_exit": 0,
     "features": [
       "forall_quantifier",
@@ -1307,7 +1307,7 @@
     "title": "Pure effect",
     "level": "run",
     "spec_ref": "Section 7.1",
-    "expected_stdout": "25\n",
+    "expected_stdout": "square 25\ncompose 16\n",
     "expected_exit": 0,
     "features": [
       "pure_effect"
@@ -1402,7 +1402,7 @@
     "title": "State effect handler",
     "level": "run",
     "spec_ref": "Section 7.3",
-    "expected_stdout": "3\n",
+    "expected_stdout": "counter 3\ninit 42\n",
     "expected_exit": 0,
     "features": [
       "state_effect",
@@ -1879,7 +1879,7 @@
     "title": "Module-qualified call syntax",
     "level": "run",
     "spec_ref": "Section 8.5.3",
-    "expected_stdout": "100\n",
+    "expected_stdout": "qualified 100\nlocal 0\n",
     "expected_exit": 0,
     "features": [
       "module_qualified_call"
@@ -2211,7 +2211,7 @@
     "title": "JSON typed accessors (#366)",
     "level": "run",
     "spec_ref": "Section 9.6.23",
-    "expected_stdout": "as string 2 1\nas bool 1\nas int 42 1\nas number 1\nas array 3\nas object 1\nget string 5\nget number 1\nget bool 1\nget int 30 1 1\nget array 3\n",
+    "expected_stdout": "as string hi 1\nas bool 1\nas int 42 1\nas number 1\nas array 3\nas object 1\nget string Alice\nget number 1\nget bool 1\nget int 30 1 1\nget array 3\n",
     "expected_exit": 0,
     "features": [
       "json_as_string",
@@ -3413,7 +3413,7 @@
     "title": "Alias opacity is head-only: type arguments resolve",
     "level": "run",
     "spec_ref": "Section 3.8.1",
-    "expected_stdout": "0\n",
+    "expected_stdout": "some 5\nnone 3\n",
     "expected_exit": 0,
     "features": [
       "slot_reference",
@@ -3525,7 +3525,7 @@
     "title": "A twice-applied parameterised alias State cell",
     "level": "run",
     "spec_ref": "Section 7.5",
-    "expected_stdout": "7\n",
+    "expected_stdout": "literal 7\nparam 9\n",
     "expected_exit": 0,
     "features": [
       "state_effect",

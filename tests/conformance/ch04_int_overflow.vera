@@ -41,12 +41,25 @@ public fn doubler(@Int -> @Int)
   }
 }
 
--- Top-level entry: inline literal arithmetic, discharged trivially (the
--- constant-folded result is provably in range).
-public fn main(@Unit -> @Int)
+-- Inline literal arithmetic, discharged trivially (the constant-folded
+-- result is provably in range).
+public fn inline_add(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 30)
   effects(pure)
 {
   10 + 20
+}
+
+-- The run: every function above, on arguments its contract admits, and the
+-- doubler on each side of its guard.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("inline \(inline_add(()))\n");
+  IO.print("add_bounded \(add_bounded(100, 23))\n");
+  IO.print("nat_mul_bounded \(nat_mul_bounded(6, 7))\n");
+  IO.print("doubler \(doubler(21)) \(doubler(2000))\n")
 }

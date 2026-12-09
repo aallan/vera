@@ -31,7 +31,7 @@ private fn sum(@List<Int> -> @Int)
 
 -- A recursion's value is no contract's to state (E138: a contract may not
 -- call its own function), so the length is checked at run time.
-public fn main(@Unit -> @Int)
+public fn test_length(@Unit -> @Int)
   requires(true)
   ensures(@Int.result >= 1)
   effects(pure)
@@ -49,4 +49,14 @@ public fn test_sum(@Unit -> @Int)
   let @Int = sum(Cons(10, Cons(20, Cons(30, Nil))));
   assert(@Int.0 == 60);
   @Int.0
+}
+
+-- The run: the length and the sum of a three-element list.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("length \(test_length(()))\n");
+  IO.print("sum \(test_sum(()))\n")
 }

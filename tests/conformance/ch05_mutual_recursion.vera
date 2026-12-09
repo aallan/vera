@@ -27,7 +27,7 @@ where {
   }
 }
 
-public fn main(@Unit -> @Bool)
+public fn test_even(@Unit -> @Bool)
   requires(true)
   ensures(true)
   effects(pure)
@@ -41,4 +41,15 @@ public fn test_odd(@Unit -> @Bool)
   effects(pure)
 {
   is_even(3) == false
+}
+
+-- The run: an even and an odd argument, each recursing through the helper.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("is_even 4 \(test_even(()))\n");
+  IO.print("is_even 3 \(is_even(3))\n");
+  IO.print("test_odd \(test_odd(()))\n")
 }

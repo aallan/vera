@@ -16,7 +16,7 @@ private fn add_one(@Int -> @Int)
   @Int.0 + 1
 }
 
-public fn main(@Unit -> @Int)
+public fn test_chained_pipe(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 11)
   effects(pure)
@@ -30,4 +30,14 @@ public fn test_single_pipe(@Unit -> @Int)
   effects(pure)
 {
   5 |> double()
+}
+
+-- The run: the chained pipe and the single one.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("chained \(test_chained_pipe(()))\n");
+  IO.print("single \(test_single_pipe(()))\n")
 }

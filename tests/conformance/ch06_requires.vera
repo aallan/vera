@@ -16,10 +16,20 @@ public fn positive_only(@Int -> @Int)
   @Int.0
 }
 
-public fn main(@Unit -> @Int)
+public fn test_divide(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 5)
   effects(pure)
 {
   safe_divide(2, 10)
+}
+
+-- The run: each function on an argument its precondition admits.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("divide \(test_divide(()))\n");
+  IO.print("positive \(positive_only(3))\n")
 }

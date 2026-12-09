@@ -1,6 +1,6 @@
 -- Conformance: boolean literals (Chapter 1)
 -- Tests: true, false
-public fn main(@Unit -> @Bool)
+public fn test_true(@Unit -> @Bool)
   requires(true)
   ensures(@Bool.result == true)
   effects(pure)
@@ -14,4 +14,14 @@ public fn test_false(@Unit -> @Bool)
   effects(pure)
 {
   false
+}
+
+-- The run: each literal's value.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("true \(test_true(()))\n");
+  IO.print("false \(test_false(()))\n")
 }

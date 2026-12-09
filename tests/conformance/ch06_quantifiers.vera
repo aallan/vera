@@ -16,7 +16,7 @@ private fn has_zero(@Array<Int> -> @Bool)
   exists(@Int, array_length(@Array<Int>.0), fn(@Int -> @Bool) effects(pure) { @Array<Int>.0[@Int.0] == 0 })
 }
 
-public fn main(@Unit -> @Bool)
+public fn test_all_positive(@Unit -> @Bool)
   requires(true)
   ensures(true)
   effects(pure)
@@ -38,7 +38,18 @@ public fn test_has_zero(@Unit -> @Bool)
   ensures(true)
   effects(pure)
 {
-  -- Same rationale as `main` above: `has_zero`'s `ensures(true)`
+  -- Same rationale as `test_all_positive` above: `has_zero`'s `ensures(true)`
   -- doesn't propagate enough info for the static verifier.
   has_zero([1, 0, 3])
+}
+
+-- The run: each quantifier on an array that satisfies it and one that does
+-- not.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("all_positive \(test_all_positive(())) \(all_positive([1, -2, 3]))\n");
+  IO.print("has_zero \(test_has_zero(())) \(has_zero([1, 2, 3]))\n")
 }
