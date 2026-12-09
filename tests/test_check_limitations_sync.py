@@ -771,5 +771,49 @@ class TestBugTableShape:
         held to the Bugs header."""
         assert _MOD.bug_table_shape_errors(_sources(tmp_path)) == []
 
+    @staticmethod
+    def _section(*lines: str) -> str:
+        return "\n".join([
+            "## Known Bugs and Workarounds", "", "A description.", "",
+            "| Bug | Workaround | Issue |", "|-----|-----------|-------|",
+            f"| A bug. | Like this. | {_link(40)} |", *lines, "", "## Reference", "",
+        ])
+
+    @pytest.mark.parametrize("row", [
+        f"| A bug. | Workaround. | extra | {_link(41)} |",
+        f"A bug. | Workaround. | extra | {_link(41)}",
+        f"A bug. | Workaround. | extra | {_link(41)} |",
+    ])
+    def test_a_long_row_fails_with_or_without_its_edge_pipes(self, row: str) -> None:
+        """GitHub reads a row inside a table with or without its leading
+        pipe; a four-cell one under a three-cell header fails either way."""
+        errors = _MOD.table_shape_errors(self._section(row), "Known Bugs and Workarounds", "SKILL.md")
+        assert len(errors) == 1 and "has 4 cells and its header 3" in errors[0], errors
+
+    @pytest.mark.parametrize("row", [
+        f"| A bug. | Workaround. | {_link(41)} |",
+        f"A bug. | Workaround. | {_link(41)}",
+    ])
+    def test_a_right_row_passes_with_or_without_its_edge_pipes(self, row: str) -> None:
+        assert _MOD.table_shape_errors(self._section(row), "Known Bugs and Workarounds", "SKILL.md") == []
+
+    def test_a_blank_line_ends_the_table(self) -> None:
+        """Prose after the table and a blank line is no row, pipe or not."""
+        text = self._section("", "Prose that mentions `a | b` after the table.")
+        assert _MOD.table_shape_errors(text, "Known Bugs and Workarounds", "SKILL.md") == []
+
+    def test_prose_before_the_table_is_no_row(self) -> None:
+        """A line with a pipe before the header is not part of the table:
+        a table starts at a header followed by its delimiter row."""
+        text = self._section().replace("A description.", "A description with `a | b | c | d`.")
+        assert _MOD.table_shape_errors(text, "Known Bugs and Workarounds", "SKILL.md") == []
+
+    def test_a_line_straight_after_the_table_is_a_row(self) -> None:
+        """With no blank line between, GitHub renders the next line as a
+        row, pipe or not: here a one-cell row under a three-cell header."""
+        text = self._section("No known bugs.")
+        errors = _MOD.table_shape_errors(text, "Known Bugs and Workarounds", "SKILL.md")
+        assert len(errors) == 1 and "has 1 cells and its header 3" in errors[0], errors
+
     def test_the_shipped_bug_tables_have_their_headers_cell_counts(self) -> None:
         assert _MOD.bug_table_shape_errors(_SCRIPT.parent.parent) == []

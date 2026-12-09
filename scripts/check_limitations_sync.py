@@ -273,6 +273,16 @@ def row_cells(line: str) -> list[str]:
     return _CELL_PIPE_RE.split(row)
 
 
+# A table's delimiter row: cells of dashes, each with an optional colon at
+# either end, edge pipes optional (GFM spec, tables extension).
+_DELIMITER_RE = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$")
+
+# A line that starts another block, which ends a table as a blank line does:
+# a heading, a block quote, or a fence (a fenced block's lines never reach
+# here, since `_section_body_lines` drops them, but its opener ends a table).
+_BLOCK_START_RE = re.compile(r"^ {0,3}(#{1,6}(\s|$)|>|`{3,}|~{3,})")
+
+
 def table_shape_errors(text: str, heading: str, document: str) -> list[str]:
     """Every row of the tables in one `## heading` section whose cell count
     is not its header's.
@@ -280,31 +290,43 @@ def table_shape_errors(text: str, heading: str, document: str) -> list[str]:
     GitHub drops a body row's cells past the header's count and pads a
     short row with empty ones, so a row split by a stray pipe renders cut
     off, its Issue link out of its column, with nothing failing (PR
-    #1889).  A table starts at the first row after a non-row line; its
-    first row is the header the rest are held to.  A missing section is
-    reported by `issues_to_check`, not here.
+    #1889).  The table is read as GitHub reads it: it starts at a line
+    holding a pipe followed by a delimiter row with as many cells, and
+    every line after the delimiter is a row of it, edge pipes or none,
+    until a blank line or a line that starts another block.  A missing
+    section is reported by `issues_to_check`, not here.
     """
     wanted = f"## {heading}"
     body = _section_body_lines(text, lambda line: line.rstrip() == wanted)
     if body is None:
         return []
     errors: list[str] = []
-    header: int | None = None
-    for line in body:
-        if not line.strip().startswith("|"):
-            header = None
+
+    def report(line: str, count: int, header: int) -> None:
+        start = line.strip()[:60]
+        errors.append(
+            f"{document} (`## {heading}`): the row starting {start!r} has"
+            f" {count} cells and its header {header}; a pipe inside a"
+            " cell, code span or not, is written `\\|`"
+        )
+
+    i = 0
+    while i < len(body):
+        line = body[i]
+        following = body[i + 1].strip() if i + 1 < len(body) else ""
+        if "|" not in line or not _DELIMITER_RE.match(following):
+            i += 1
             continue
-        count = len(row_cells(line))
-        if header is None:
-            header = count
-            continue
-        if count != header:
-            start = line.strip()[:60]
-            errors.append(
-                f"{document} (`## {heading}`): the row starting {start!r} has"
-                f" {count} cells and its header {header}; a pipe inside a"
-                " cell, code span or not, is written `\\|`"
-            )
+        header = len(row_cells(line))
+        delimiter = len(row_cells(following))
+        if delimiter != header:
+            report(body[i + 1], delimiter, header)
+        i += 2
+        while i < len(body) and body[i].strip() and not _BLOCK_START_RE.match(body[i]):
+            count = len(row_cells(body[i]))
+            if count != header:
+                report(body[i], count, header)
+            i += 1
     return errors
 
 

@@ -770,6 +770,24 @@ class TestTheCommand:
         expected = f'dropped=["{DROPPED_CELL}"]\n' if written else ""
         assert output.read_text(encoding="utf-8") == expected
 
+    def test_a_dropped_cell_in_a_listing_short_of_a_cell_is_still_handed_on(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    ) -> None:
+        """The last attempt lists twelve of the thirteen cells, one of them
+        dropped: the gate fails on the short listing and still hands the
+        dropped cell on, so matrix-issue files the night."""
+        output = _environment(monkeypatch, tmp_path, "success", "", "abandoned",
+                              run_id="47820449304", attempt="3")
+        listing = _recorded(DROPPED_NIGHT)
+        short = {"jobs": [job for job in listing["jobs"] if job["name"] != "CI / test (macos-26, 3.12)"]}
+        assert len(short["jobs"]) == len(listing["jobs"]) - 1
+        _serve(monkeypatch, {"gh run view 47820449304 --attempt 3 --json jobs": short})
+        assert mg.main() == 1
+        out = capsys.readouterr().out
+        assert out.startswith("::error::"), out
+        assert "12 cells" in out and DROPPED_CELL in out and "never started" in out, out
+        assert output.read_text(encoding="utf-8") == f'dropped=["{DROPPED_CELL}"]\n'
+
     def test_the_skipped_matrix_lists_nothing(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
     ) -> None:

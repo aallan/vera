@@ -67,7 +67,10 @@ summary in CI), under a line that names the selection rule and counts the
 functions, their mutants on every line and in the window, and the mutants
 generated, decided and surviving; the first ``MAX_SHOWN_SURVIVORS``
 survivors' ``mutmut show`` diffs; and a JSON record (``--json``) that lists
-every survivor with its diff.
+every survivor with its diff, or, where the diff was not fetched (the
+fetch's deadline, ``DIFF_FETCH_S``, a call that timed out or failed), with
+its diff ``null`` and the reason in ``no_diff``, and the count of such
+survivors as ``survivors_without_diff``.
 
 The check is red only when the run itself failed.  A mutant of the diff
 that survives is listed, never failed: the headline says ``Listed:`` and a
@@ -294,6 +297,13 @@ RECURSION_FRAMES = 10
 #: summary over 1 MiB is dropped whole.  The JSON record holds every
 #: survivor's diff.
 MAX_SHOWN_SURVIVORS = 60
+
+#: Seconds the lane spends fetching survivors' diffs (one ``mutmut show``
+#: each), after the run's budget: the job's 55 minutes hold the 2400 s budget,
+#: the steps before it and the record's upload, and an unbounded fetch could
+#: spend them.  A survivor whose diff was not fetched by then is recorded
+#: without one, and says so.
+DIFF_FETCH_S = 300
 
 
 class DiffError(ValueError):
@@ -1353,6 +1363,9 @@ class UnitResult:
     survivors: list[str]
     observable: bool
     diffs: dict[str, str] = field(default_factory=dict)
+    #: Why a survivor has no diff: ``deadline``, ``timeout`` or ``error``,
+    #: with what it says.  Never in ``diffs``.
+    no_diff: dict[str, str] = field(default_factory=dict)
     #: The unit's mutants on every line, and in the window, by mutmut's own
     #: visitor; None where the engine counted none.
     held: int | None = None
@@ -1540,7 +1553,8 @@ def render(record: Mapping[str, Any]) -> str:
         out.append("")
         out.append(LISTED_PREFACE)
         out.append("")
-        shown = survivors[:MAX_SHOWN_SURVIVORS]
+        with_diff = [s for s in survivors if s["diff"] is not None]
+        shown = with_diff[:MAX_SHOWN_SURVIVORS]
         for survivor in shown:
             out.append(f"`{survivor['name']}`")
             out.append("")
@@ -1548,9 +1562,15 @@ def render(record: Mapping[str, Any]) -> str:
             out.extend(survivor["diff"].rstrip("\n").splitlines())
             out.append("```")
             out.append("")
-        if len(survivors) > len(shown):
-            out.append(f"{len(survivors) - len(shown)} more survivors' diffs are in the JSON "
+        if len(with_diff) > len(shown):
+            out.append(f"{len(with_diff) - len(shown)} more survivors' diffs are in the JSON "
                        "record.")
+            out.append("")
+        missing = len(survivors) - len(with_diff)
+        if missing:
+            out.append(f"{missing} survivor{' has' if missing == 1 else 's have'} no diff in the "
+                       "JSON record (`no_diff` says why); MUTATION.md § Re-confirm says how "
+                       "to recover the mutation by hand.")
             out.append("")
     if record.get("dropped_tests"):
         out.append("### Dropped from the oracle")
@@ -1931,12 +1951,21 @@ def _lane(args: argparse.Namespace, repo: Path, workdir: Path, engine: list[str]
             record["outside_window"] = place_in_window(rows, counts)
             if record["outside_window"]:
                 stopped = failed(stopped, "unmapped")
+        fetch_by = time.monotonic() + DIFF_FETCH_S
         for row, name in [(row, name) for row in rows for name in row.survivors]:
-            shown = _engine_call(engine, ["show", name], cwd=tree, env=env)
+            left = fetch_by - time.monotonic()
+            if left <= 0:
+                row.no_diff[name] = f"deadline: the diff fetch's {DIFF_FETCH_S} s ran out first"
+                continue
+            limit = min(ENGINE_CALL_TIMEOUT_S, left)
+            shown = _engine_call(engine, ["show", name], cwd=tree, env=env, timeout_s=limit)
             if shown is None:
-                row.diffs[name] = f"(mutmut show did not finish in {ENGINE_CALL_TIMEOUT_S} s)"
+                row.no_diff[name] = f"timeout: mutmut show did not finish in {limit:.0f} s"
+            elif shown.returncode != 0:
+                said = " ".join(shown.stderr.split())[-300:]
+                row.no_diff[name] = f"error: mutmut show exited {shown.returncode}: {said}"
             else:
-                row.diffs[name] = shown.stdout if shown.returncode == 0 else shown.stderr
+                row.diffs[name] = shown.stdout
         if stopped is not None and not record["engine_tail"]:
             record["engine_tail"] = _tail(log)
     excluded_rows = [UnitResult(path=u.path, key=u.key, qualname=u.qualname,
@@ -1950,10 +1979,15 @@ def _lane(args: argparse.Namespace, repo: Path, workdir: Path, engine: list[str]
     record["outcome"] = outcome(code, rows, stopped)
     record["elapsed_s"] = round(time.monotonic() - started, 1)
     record["functions"] = [
-        {**{k: v for k, v in asdict(row).items() if k != "diffs"},
-         "survivors": [{"name": n, "diff": row.diffs.get(n, "")} for n in row.survivors]}
+        {**{k: v for k, v in asdict(row).items() if k not in ("diffs", "no_diff")},
+         "survivors": [{"name": n, "diff": row.diffs.get(n),
+                        "no_diff": None if n in row.diffs
+                        else row.no_diff.get(n, "not fetched: the run stopped before the fetch")}
+                       for n in row.survivors]}
         for row in [*rows, *excluded_rows]
     ]
+    record["survivors_without_diff"] = sum(
+        1 for row in record["functions"] for s in row["survivors"] if s["diff"] is None)
     summary = render(record)
     print(summary)
     warning = annotation(code, record["outcome"])

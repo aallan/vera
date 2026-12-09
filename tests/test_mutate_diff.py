@@ -3021,6 +3021,12 @@ if args[0] == "results":
     sys.stdout.write((state / "results.txt").read_text(encoding="utf-8"))
     sys.exit(int(os.environ.get("FAKE_RESULTS_EXIT", "0")))
 if args[0] == "show":
+    if args[1] in os.environ.get("FAKE_SHOW_FAIL", "").split(","):
+        print("mutmut: no such mutant", file=sys.stderr)
+        sys.exit(1)
+    if os.environ.get("FAKE_SHOW_SLEEP"):
+        import time
+        time.sleep(float(os.environ["FAKE_SHOW_SLEEP"]))
     print("# " + args[1] + ": survived")
     print("--- vera/m.py")
     print("+++ vera/m.py")
@@ -3522,6 +3528,52 @@ class TestEndToEnd:
             assert "x_kept__mutmut_3: survived" in shown
             assert "x_kept__mutmut_4: survived" not in shown
             assert "2 more survivors' diffs are in the JSON record" in shown
+        assert record["survivors_without_diff"] == 0
+        assert all(s["no_diff"] is None for s in unit["survivors"])
+
+    def test_a_diff_that_fails_to_fetch_is_marked_not_mistaken_for_one(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """`mutmut show` failing for a survivor leaves its diff empty (None)
+        and says why in `no_diff`; its stderr is never taken for the
+        diff, and the record counts the survivors without one."""
+        monkeypatch.setenv("FAKE_SHOW_FAIL", "vera.m.x_kept__mutmut_2")
+        results = "".join(f"    vera.m.x_kept__mutmut_{i}: survived\n" for i in range(1, 4))
+        code, record, _ = _main(repo, tmp_path, results)
+        assert code == 0
+        (unit,) = record["functions"]
+        by_name = {s["name"]: s for s in unit["survivors"]}
+        failed = by_name["vera.m.x_kept__mutmut_2"]
+        assert failed["diff"] is None
+        assert failed["no_diff"].startswith("error"), failed
+        for n in (1, 3):
+            ok = by_name[f"vera.m.x_kept__mutmut_{n}"]
+            assert ok["no_diff"] is None and ok["diff"].startswith("# vera.m."), ok
+        assert record["survivors_without_diff"] == 1
+        summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+        assert summary.count("```diff") == 2
+        assert "no such mutant" not in summary
+        assert "1 survivor has no diff in the JSON record" in summary
+
+    def test_the_deadline_stops_the_fetch_and_marks_the_rest(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The fetch has a deadline of its own: a hung `show` is stopped at
+        it and marked a timeout, and every survivor after it is marked as
+        left by the deadline, with no call made for it."""
+        monkeypatch.setattr(md, "DIFF_FETCH_S", 2)
+        monkeypatch.setenv("FAKE_SHOW_SLEEP", "30")
+        results = "".join(f"    vera.m.x_kept__mutmut_{i}: survived\n" for i in range(1, 5))
+        code, record, calls = _main(repo, tmp_path, results)
+        assert code == 0
+        (unit,) = record["functions"]
+        assert [s["diff"] for s in unit["survivors"]] == [None] * 4
+        reasons = [s["no_diff"] for s in unit["survivors"]]
+        assert reasons[0].startswith("timeout"), reasons
+        assert all(r.startswith("deadline") for r in reasons[1:]), reasons
+        assert len([c for c in calls if c["args"][0] == "show"]) == 1
+        assert record["survivors_without_diff"] == 4
+        assert record["elapsed_s"] < 25
 
     def test_a_run_the_budget_stops_with_no_survivor_passes_with_a_warning(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

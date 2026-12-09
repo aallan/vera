@@ -290,10 +290,18 @@ def judge(jobs: Sequence[Job], size: int) -> Verdict:
             f"the run's job listing has no cell of the full test matrix, which runs {size}"
         ), failed)
     if len(cells) != size:
-        return Verdict(False, (
+        # A cell that never started is still handed on: a listing short of
+        # a cell on the last attempt must not lose the one matrix-issue files.
+        why = (
             f"the run's job listing has {len(cells)} cells of the full test matrix, and"
             f" the matrix runs {size}"
-        ), failed)
+        )
+        if unstarted:
+            why += (
+                f"; of those, these never started in this attempt: {', '.join(unstarted)}"
+                " (cancelled before any step ran, so no test ran in them)"
+            )
+        return Verdict(False, why, failed, dropped=unstarted)
     short = sorted(
         f"{job.name} {job.conclusion or f'{job.status}, with no conclusion'}"
         for job in blocking if job.conclusion != "success" and job.name not in unstarted
