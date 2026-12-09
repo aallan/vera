@@ -72,7 +72,7 @@ Every diagnostic MUST include:
 4. **Fix.** A concrete code example showing the corrected form, as a template the model can apply directly.
 5. **Spec reference.** The specification chapter and section that defines the violated rule.
 
-A code's range names the phase that reports it (Section 0.5.3), and two ranges name none. An `E8xx` code reports a program's own failure while it runs, such as a runtime trap. An `E9xx` code reports a refusal of the command line itself rather than of the program, such as a source file that does not exist.
+A code's range names the phase that reports it (Section 0.5.3), and two ranges name none. An `E8xx` code reports a program's own failure while it runs, such as a runtime trap. An `E9xx` code reports a refusal of the command line itself rather than of the program, such as a source file that does not exist. A command's own source file is **E900** when the operating system's error says no file is at its path (no such file, a component that is not a directory, a loop of symbolic links, a name too long), and **E913**, naming the error, when the file cannot be read or the system will not say whether it is there (the process may not read it, or may not enter a directory on its path). Neither is an internal compiler error.
 
 When a diagnostic prints an inferred type it could not fully determine, the unknown component renders as `?` (for example, `Array<?>` or `Map<String, ?>`). This is a rendering marker inside diagnostic text, not the typed-hole expression `?` (§4.17): a typed hole is source syntax the author writes, while the unknown marker appears only where inference lacked the information to name a concrete type.
 

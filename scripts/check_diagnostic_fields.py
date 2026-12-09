@@ -1378,6 +1378,15 @@ def _enclosing_qualified_names(tree: ast.AST) -> dict[int, str]:
 # — verified against the actual description/rationale text at every site
 # (2026-09-03 audit, alongside this gate's introduction).
 KNOWN_MULTI_SITE_ERROR_CODES: dict[str, frozenset[tuple[str, str]]] = {
+    # An import whose module cannot be read (spec §8.6.1, §8.6.5): the read
+    # of the file the lookup found failed, or would not parse, and the
+    # lookup itself could not say whether a candidate is a file (#1919), a
+    # directory on its path that cannot be entered.  One concept, the
+    # import's module unreadable, at the two steps that ask the filesystem.
+    "E013": frozenset({
+        ("vera/resolver.py", "ModuleResolver._unreadable"),
+        ("vera/resolver.py", "ModuleResolver._unlookable"),
+    }),
     # A `pure` declaration whose body performs an effect: a function's and
     # a closure literal's (#1702) are two declaration shapes for one rule,
     # spec §5.5 and §5.7, each reported where the row `pure` is declared.

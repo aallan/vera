@@ -1293,4 +1293,5 @@ ERROR_CODES: dict[str, str] = {
     "E910": "Server cannot bind its address",
     "E911": "Optional dependency not installed",
     "E912": "Output path cannot be written",
+    "E913": "Source file cannot be read",
 }

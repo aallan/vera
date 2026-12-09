@@ -969,6 +969,24 @@ _PINS: list[tuple[Any, dict[str, Any]]] = [
                 '  vera compile -o build/program.wasm program.vera',
          'spec_ref': 'Chapter 0, Section 0.5.1 "Diagnostic Structure"',
          'error_code': 'E912'}),
+    (lambda: ce.source_unreadable(
+        "main.vera", PermissionError(13, "Permission denied")),
+        {'severity': 'error',
+         'description': 'cannot read the source file main.vera: Permission denied',
+         'location': {'line': 0, 'column': 0, 'file': 'main.vera'},
+         'rationale': 'A command reads the Vera source file its command line names, '
+                      'and the operating system refused to read it or to say whether '
+                      'it is there: the process that runs the command may not read '
+                      'the file, or may not enter a directory on its path. The file '
+                      'may exist; the command cannot tell.',
+         'fix': 'Let the process read the file and enter each directory on its '
+                'path, or name a copy of the file it can read. On a POSIX system:\n'
+                '\n'
+                '  chmod 755 path/to\n'
+                '  chmod 644 path/to/program.vera\n'
+                '  vera check path/to/program.vera',
+         'spec_ref': 'Chapter 0, Section 0.5.1 "Diagnostic Structure"',
+         'error_code': 'E913'}),
     (lambda: ce.optional_dependency("D911"),
         {'severity': 'error',
          'description': 'D911',

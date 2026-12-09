@@ -698,6 +698,7 @@ MARKED_FILES = (
     "test_expected_type_fixes_open_1684.py",
     "test_expected_type_premise_1716.py",
     "test_expr_fold.py",
+    "test_filesystem_lookup_errors_1919.py",
     "test_fits_one_variable_one_type_1684.py",
     "test_fix_texts_apply_and_clear.py",
     "test_float_key_store_1898.py",
