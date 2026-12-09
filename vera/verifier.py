@@ -11975,26 +11975,27 @@ class ContractVerifier:
         nothing is remembered past the call, so a type entered while its own
         back edge was cut off is never recorded as refinement-free.
         """
-        visited = set(seen)
+        return self._refinement_reachable(ty, set(seen))
 
-        def walk(t: Type | None) -> bool:
-            if isinstance(t, RefinedType):
-                return True
-            if not isinstance(t, AdtType):
-                return False
-            key = self._type_key(t)
-            if key in visited:
-                return False
-            visited.add(key)
-            if any(walk(a) for a in t.type_args):
-                return True
-            for ctor in self._adt_constructor_names(t):
-                fields = self._payload_field_types(ctor, t)
-                if fields and any(walk(ft) for ft in fields):
-                    return True
+    def _refinement_reachable(self, ty: Type | None, visited: set[str]) -> bool:
+        """One step of :py:meth:`_contains_refinement`'s walk, *visited*
+        shared by every step of the call (#1911)."""
+        if isinstance(ty, RefinedType):
+            return True
+        if not isinstance(ty, AdtType):
             return False
-
-        return walk(ty)
+        key = self._type_key(ty)
+        if key in visited:
+            return False
+        visited.add(key)
+        if any(self._refinement_reachable(a, visited) for a in ty.type_args):
+            return True
+        for ctor in self._adt_constructor_names(ty):
+            fields = self._payload_field_types(ctor, ty)
+            if fields and any(
+                    self._refinement_reachable(ft, visited) for ft in fields):
+                return True
+        return False
 
 
     def _nested_refinement_facts(
@@ -12653,34 +12654,35 @@ class ContractVerifier:
         to it, so the question is reachability, and one *visited* set shared
         by the walk answers it exactly.  Nothing is remembered past the call.
         """
-        visited = set(seen)
+        return self._states_reachable(ty, set(seen))
 
-        def walk(t: Type | None) -> bool:
-            base = self._strip_refinements(t)
-            if isinstance(t, RefinedType):
-                # The chain's base: a refinement over a data type is stated
-                # whatever the type's own fields hold.
-                if isinstance(base, AdtType):
-                    return True
-            if base in (INT, NAT):
+    def _states_reachable(self, ty: Type | None, visited: set[str]) -> bool:
+        """One step of :py:meth:`_states_anything`'s walk, *visited*
+        shared by every step of the call (#1911)."""
+        base = self._strip_refinements(ty)
+        if isinstance(ty, RefinedType):
+            # The chain's base: a refinement over a data type is stated
+            # whatever the type's own fields hold.
+            if isinstance(base, AdtType):
                 return True
-            if not isinstance(base, AdtType):
-                return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
-            key = self._type_key(base)
-            if key in visited:
-                return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
-            visited.add(key)
-            if any(walk(arg) for arg in base.type_args):
-                return True
-            for ctor in self._adt_constructor_names(base):
-                fields = self._payload_field_types(ctor, base)
-                if (fields
-                        and  # pragma: no mutate — equivalent: `or` only answers True for a constructor with no fields, which spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
-                        any(walk(f) for f in fields)):
-                    return True
+        if base in (INT, NAT):
+            return True
+        if not isinstance(base, AdtType):
             return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
-
-        return walk(ty)
+        key = self._type_key(base)
+        if key in visited:
+            return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
+        visited.add(key)
+        if any(self._states_reachable(arg, visited)
+               for arg in base.type_args):
+            return True
+        for ctor in self._adt_constructor_names(base):
+            fields = self._payload_field_types(ctor, base)
+            if (fields
+                    and  # pragma: no mutate — equivalent: `or` only answers True for a constructor with no fields, which spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
+                    any(self._states_reachable(f, visited) for f in fields)):
+                return True
+        return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
 
     def _fresh_quantifier_name(self, stem: str) -> str:
         """A binder name unique within this run.

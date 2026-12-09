@@ -681,26 +681,26 @@ class _Builder:
         walked twice through a path-local *seen*, doubling the work at each
         level of nesting.  A shared *visited* set answers the same
         reachability question, and nothing is remembered past the call."""
-        visited = set(seen)
+        return self._refinement_reachable(ty, set(seen))
 
-        def walk(t: Type | None) -> bool:
-            if isinstance(t, RefinedType):
-                return True
-            if not isinstance(t, AdtType):
-                return False
-            key = repr(t)
-            if key in visited:
-                return False
-            visited.add(key)
-            if any(walk(a) for a in t.type_args):
-                return True
-            for ctor in self.ctors(t.name):
-                fs = self.ftypes(ctor, t)
-                if fs and any(walk(f) for f in fs):
-                    return True
+    def _refinement_reachable(self, ty: Type | None, visited: set[str]) -> bool:
+        """One step of `_contains_refinement`'s walk, *visited* shared by
+        every step of the call (#1911)."""
+        if isinstance(ty, RefinedType):
+            return True
+        if not isinstance(ty, AdtType):
             return False
-
-        return walk(ty)
+        key = repr(ty)
+        if key in visited:
+            return False
+        visited.add(key)
+        if any(self._refinement_reachable(a, visited) for a in ty.type_args):
+            return True
+        for ctor in self.ctors(ty.name):
+            fs = self.ftypes(ctor, ty)
+            if fs and any(self._refinement_reachable(f, visited) for f in fs):
+                return True
+        return False
 
     def _holds_float(self, ty: Type) -> bool:
         seen: set[str] = set()

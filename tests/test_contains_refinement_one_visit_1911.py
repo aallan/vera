@@ -24,18 +24,25 @@ has no constructor field and was never doubled), the leaf (an unrefined
 walk level by level, or a `Bool`, where `_states_anything` answers no), and
 the site (the parameter alone; a call that forwards it, which asks the
 table's twin; or the nesting as an `Array`'s element type, which asks
-`_states_anything`).  Each cell verifies in under a second at depth 30.
+`_states_anything`).
 
-What each cell holds to account, measured against the old walks (each cell
-in a child killed at 20 seconds), for `Option`, `Future`, `Tuple` and `Box`:
-an `Int` or `Bool` leaf at every site makes the old refinement walks answer
-no at every level, 2^30 visits, and did not finish; with only the old
-`_states_anything` put back, the `Bool` leaf at the element site still did
-not finish, and the `Int` leaf there did, since `Int` is what it states.  A
-refined leaf is found on the walks' first path, so those cells were
-answered at once: they hold the level-by-level walks to the bound, not the
-doubling.  `Array` is the control at every leaf and site (an array of
-arrays asks no element question of `_states_anything`).
+Each cell counts the work, not the time: every entry into each walk while
+the cell verifies at depth 30, held to bounds written out below that are
+linear in the depth.  A question (one call from outside the walk) enters
+the walk a few times per level; a doubling walk enters it about 2^30 times,
+and the count stops it at the bound, so a red cell fails at once rather
+than hanging.  The wall clock is only a guard against a hang.
+
+What each cell holds to account, measured against the old walks, for
+`Option`, `Future`, `Tuple` and `Box`: an `Int` or `Bool` leaf at every site
+makes the old refinement walks answer no at every level, and passes the
+bound; with only the old `_states_anything` put back, the `Bool` leaf at the
+element site still passes it, and the `Int` leaf there does not, since
+`Int` is what it states.  A refined leaf is found on the walks' first path,
+so those cells stay within the bound on the old walks too: they hold the
+level-by-level walks to it, not the doubling.  `Array` is the control at
+every leaf and site (an array of arrays asks no element question of
+`_states_anything`).
 
 The answer must not move: a "no" that should be "yes" withholds the nested
 refinement obligation, which is the verifier assuming more, and either
@@ -49,7 +56,6 @@ arguments mixed, a refinement placed at each depth).
 from __future__ import annotations
 
 import random
-import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -67,10 +73,22 @@ pytestmark = pytest.mark.matrix(
 
 ROOT = Path(__file__).resolve().parent.parent
 DEPTH = 30
-#: The whole verify, check included, of a one-function program.
-LIMIT_S = 1.0
-#: The pipeline's budget for one cell, well past the bound the cell asserts.
-BUDGET_S = 60.0
+#: Entries into a walk one question may make: at most four per level (a
+#: type argument, the same type again as the field holding it, a side
+#: argument and its field), the type itself, and the leaf.  Measured at
+#: depth 30 after #1911, the most any question makes is 121
+#: (`_states_anything` over `Tuple<T, Bool>`).
+PER_QUESTION_BOUND = 5 * DEPTH + 10
+#: Entries into each walk over a whole cell: at most one question per level
+#: (the nested-refinement facts ask once at each level they descend), each
+#: within the bound above, plus the questions a function's signature asks.
+#: Measured at depth 30, the most any cell makes is 4,061 (the refinement
+#: walk, a forwarded `Tuple` with a refined leaf).
+PER_CELL_BOUND = (DEPTH + 10) * PER_QUESTION_BOUND
+#: A guard against a hang, not an assertion about speed: the pipeline ends
+#: a cell still running after this many seconds.  A loaded runner takes a
+#: second or two; a doubling walk is stopped by the counts long before.
+HANG_GUARD_S = 60.0
 
 _POS = "type PosInt = { @Int | @Int.0 > 0 };\n\n"
 
@@ -108,10 +126,95 @@ def _program(family: str, leaf: str, site: str, depth: int = DEPTH) -> str:
     return src
 
 
-def _timed_verify(src: str) -> tuple[pipeline.Verified, float]:
-    t0 = time.monotonic()
-    verified = pipeline.verify(src, budget_s=BUDGET_S)
-    return verified, time.monotonic() - t0
+class _TooMuchWork(Exception):
+    """Raised at the entry that passes a bound, so a doubling walk stops."""
+
+
+class _Work:
+    """The entries into one walk: per question, and over the cell."""
+
+    def __init__(self) -> None:
+        self.nesting = 0
+        self.question = 0
+        self.most = 0
+        self.total = 0
+        self.passed: str | None = None
+
+    def enter(self) -> None:
+        self.question += 1
+        self.total += 1
+        self.most = max(self.most, self.question)
+        if self.passed is None:
+            if self.question > PER_QUESTION_BOUND:
+                self.passed = f"one question entered {self.question} times"
+            elif self.total > PER_CELL_BOUND:
+                self.passed = f"the cell entered {self.total} times"
+        if self.passed is not None:
+            raise _TooMuchWork(self.passed)
+
+
+#: Each walk: the class, the method a caller asks, and the method each step
+#: of the walk enters.  Before #1911 there was no step method: each walk
+#: recursed through the method its callers ask, so counting both counts
+#: every entry of either shape.
+_WALKS = {
+    "verifier": (ContractVerifier, "_contains_refinement",
+                 "_refinement_reachable"),
+    "table": (obligation_table._Builder, "_contains_refinement",
+              "_refinement_reachable"),
+    "states": (ContractVerifier, "_states_anything", "_states_reachable"),
+}
+
+
+@contextmanager
+def _counting(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, _Work]]:
+    work = {label: _Work() for label in _WALKS}
+    for label, (cls, asked, step) in _WALKS.items():
+        w = work[label]
+
+        def ask(self: Any, *args: Any, _orig: Any = getattr(cls, asked),
+                _w: _Work = w) -> bool:
+            if _w.nesting == 0:
+                _w.question = 0
+            _w.nesting += 1
+            try:
+                _w.enter()
+                return bool(_orig(self, *args))
+            finally:
+                _w.nesting -= 1
+
+        monkeypatch.setattr(cls, asked, ask)
+        if hasattr(cls, step):
+            def enter(self: Any, *args: Any, _orig: Any = getattr(cls, step),
+                      _w: _Work = w) -> bool:
+                _w.enter()
+                return bool(_orig(self, *args))
+
+            monkeypatch.setattr(cls, step, enter)
+    yield work
+
+
+def _counted_verify(
+        src: str, monkeypatch: pytest.MonkeyPatch,
+) -> tuple[pipeline.Verified | None, dict[str, _Work]]:
+    """Verify *src* counting every walk's entries; `None` for the result
+    when a count passed its bound and stopped the run."""
+    with _counting(monkeypatch) as work:
+        try:
+            verified = pipeline.verify(src, budget_s=HANG_GUARD_S)
+        except _TooMuchWork:
+            verified = None
+    return verified, work
+
+
+def _assert_linear(label: str, verified: pipeline.Verified | None,
+                   work: dict[str, _Work]) -> None:
+    passed = {k: w.passed for k, w in work.items() if w.passed is not None}
+    assert passed == {}, f"{label}: {passed}"
+    # Premise: the program is one the verifier finishes on, so the counts
+    # are a whole verification's and not an early refusal's.
+    assert verified is not None and verified.ran, label
+    assert verified.ok, verified.errors
 
 
 # =====================================================================
@@ -243,15 +346,18 @@ def _recording(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Record]:
 # =====================================================================
 
 
-def test_repro_1911_option_nested_30_verifies_under_a_second() -> None:
+def test_repro_1911_option_nested_30_walks_linearly(
+        monkeypatch: pytest.MonkeyPatch) -> None:
     """The issue's program, `Option` nested 30 deep, under `vera verify
-    --no-reconcile`: 2^30 visits before the fix, which never returned."""
+    --no-reconcile`: about 2^30 entries into the walk before the fix, which
+    never returned, and a few per level after it."""
     src = (
         f"private fn h(@{_nested('Option', 'Int', DEPTH)} -> @Int)\n"
         "  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  0\n}\n")
-    verified, elapsed = _timed_verify(src)
-    assert verified.ok, verified.errors
-    assert elapsed < LIMIT_S, f"{elapsed:.2f}s"
+    verified, work = _counted_verify(src, monkeypatch)
+    _assert_linear("Option/Int/parameter", verified, work)
+    # Premise: the walk was asked, so a count of zero is not the pass.
+    assert work["verifier"].total > DEPTH
 
 
 # =====================================================================
@@ -262,14 +368,18 @@ def test_repro_1911_option_nested_30_verifies_under_a_second() -> None:
 @pytest.mark.parametrize("site", SITES)
 @pytest.mark.parametrize("leaf", LEAVES)
 @pytest.mark.parametrize("family", list(FAMILIES))
-def test_nested_family_verifies_under_a_second(
-        family: str, leaf: str, site: str) -> None:
-    verified, elapsed = _timed_verify(_program(family, leaf, site))
-    # Premise: the program is one the verifier finishes on, so the bound
-    # below times a verification and not an early refusal.
-    assert verified.ran, verified.checked.errors
-    assert verified.ok, verified.errors
-    assert elapsed < LIMIT_S, f"{family}/{leaf}/{site}: {elapsed:.2f}s"
+def test_nested_family_walks_linearly(
+        family: str, leaf: str, site: str,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    label = f"{family}/{leaf}/{site}"
+    verified, work = _counted_verify(_program(family, leaf, site), monkeypatch)
+    _assert_linear(label, verified, work)
+    # Premise: the walk the site is there to ask was asked at the depth, so
+    # the bound holds a walk that ran and not one nothing reached.
+    asked = {"parameter": "verifier", "forwarded": "table",
+             "element": "states"}[site]
+    if not (family == "Array" and site == "element"):
+        assert work[asked].total > DEPTH, (label, work[asked].total)
 
 
 @pytest.mark.parametrize("leaf", LEAVES)
