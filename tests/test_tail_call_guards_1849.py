@@ -51,6 +51,7 @@ import pytest
 from tests import pipeline
 from vera import ast
 from vera.trap_registry import CHECK_MARKER_RE
+from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/obligations/table.py", "vera/codegen/functions.py",
@@ -774,8 +775,8 @@ def test_the_assembled_module_carries_no_marker() -> None:
 
 
 def _corpus() -> list[Path]:
-    return (sorted((ROOT / "examples").glob("*.vera"))
-            + sorted((ROOT / "tests" / "conformance").glob("*.vera")))
+    return parseable(sorted((ROOT / "examples").glob("*.vera"))
+                     + sorted((ROOT / "tests" / "conformance").glob("*.vera")))
 
 
 def test_no_check_follows_a_return_call_in_the_corpus(

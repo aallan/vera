@@ -18,6 +18,7 @@ from vera.formatter import (
 )
 from vera.parser import parse_to_ast
 from tests import pipeline
+from tests.corpus_helpers import UNPARSED, parseable
 
 
 EXAMPLES_DIR = Path(__file__).parent.parent / "examples"
@@ -1599,10 +1600,12 @@ class TestCorpusCommentPreservation:
     gains a comment, and the fixture gives it something to bite on today.
     """
 
-    ALL_SOURCES = sorted(
+    #: Every corpus source but those the manifest declares refused at parse
+    #: (`expected_error_stage: parse`), which have no formatted form.
+    ALL_SOURCES = parseable(sorted(
         [*(Path(__file__).parent.parent / "examples").rglob("*.vera"),
          *(Path(__file__).parent / "conformance").glob("*.vera")],
-    )
+    ))
 
     @pytest.mark.parametrize(
         "path", ALL_SOURCES, ids=lambda p: p.name,
@@ -2097,6 +2100,8 @@ class TestCanonicalFormGaps:
         clean -- `examples/modules.vera` imports it. Asserted as a
         differential against an independent recursive walk rather than
         a fixed count, so adding a module cannot silently re-open it.
+        The walk leaves out what the gate does by design: the programs the
+        manifest declares refused at parse, which have no canonical form.
         """
         import sys
         root = Path(__file__).parent.parent
@@ -2108,7 +2113,7 @@ class TestCanonicalFormGaps:
             p.resolve()
             for d in ("examples", "tests/conformance")
             for p in (root / d).rglob("*.vera")
-        }
+        } - UNPARSED
         assert swept == expected, (
             f"gate misses {sorted(expected - swept)}; "
             f"over-reaches {sorted(swept - expected)}"

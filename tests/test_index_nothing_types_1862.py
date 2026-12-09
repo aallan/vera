@@ -48,6 +48,7 @@ from tests import pipeline
 from vera import ast, fold
 from vera.checker.core import TypeChecker
 from vera.types import UnknownType, base_type
+from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/checker/control.py",
@@ -870,7 +871,7 @@ def _corpus() -> list[tuple[str, str, str | None]]:
     spec.loader.exec_module(cde)
     out: list[tuple[str, str, str | None]] = []
     for d in ("examples", "tests/conformance"):
-        for p in sorted((ROOT / d).rglob("*.vera")):
+        for p in parseable(sorted((ROOT / d).rglob("*.vera"))):
             out.append((p.relative_to(ROOT).as_posix(), str(p), None))
     for rel in cde.expand_gates(ROOT)[0]:
         blocks, _ = cde.scan_document(ROOT / rel)

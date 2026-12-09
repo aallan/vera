@@ -62,6 +62,7 @@ from vera.types import (
     contains_unknown,
     pretty_type,
 )
+from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/checker/calls.py",
@@ -641,7 +642,7 @@ def _corpus() -> list[tuple[str, Path | None, Any]]:
     document it is in."""
     out: list[tuple[str, Path | None, Any]] = []
     for d in ("examples", "tests/conformance"):
-        for p in sorted((ROOT / d).rglob("*.vera")):
+        for p in parseable(sorted((ROOT / d).rglob("*.vera"))):
             out.append((p.relative_to(ROOT).as_posix(), p, None))
     for rel in _CDE.expand_gates(ROOT)[0]:
         blocks, _ = _CDE.scan_document(ROOT / rel)

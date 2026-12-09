@@ -76,6 +76,7 @@ from lark.grammar import NonTerminal
 from lark.load_grammar import GrammarBuilder
 
 from tests import pipeline as vera_pipeline
+from tests.corpus_helpers import parseable
 from tests.module_fixture_helpers import module_value
 from vera import ast
 from vera.codegen.api import CompileResult
@@ -1516,10 +1517,12 @@ _CORPUS_DIRS = ("examples", "tests/conformance", "tests/probes")
 
 
 def corpus_programs() -> list[Path]:
-    """Every ``.vera`` source under the corpus roots, at any depth."""
+    """Every ``.vera`` source under the corpus roots, at any depth, but the
+    conformance programs the manifest declares refused at parse: a program
+    with no parse has no check to accept it, and no build."""
     found: list[Path] = []
     for d in _CORPUS_DIRS:
-        found.extend(sorted((_ROOT / d).rglob("*.vera")))
+        found.extend(parseable(sorted((_ROOT / d).rglob("*.vera"))))
     return found
 
 

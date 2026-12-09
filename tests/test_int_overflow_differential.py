@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.corpus_helpers import parseable
 from vera import ast
 from vera.checker import typecheck_with_artifacts
 from vera.obligations.table import ObligationTable
@@ -64,8 +65,8 @@ def _corpus_files() -> list[Path]:
         for entry in manifest
         if entry["level"] == "check" and entry["file"].endswith("_lib.vera")
     ]
-    return (sorted(EXAMPLES_DIR.glob("*.vera"))
-            + sorted(conformance) + sorted(lib_modules))
+    return parseable(sorted(EXAMPLES_DIR.glob("*.vera"))
+                     + sorted(conformance) + sorted(lib_modules))
 
 
 def _binary_sites(program: ast.Program) -> list[ast.BinaryExpr]:

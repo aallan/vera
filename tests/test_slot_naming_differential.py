@@ -71,6 +71,7 @@ from vera.types import (
     pretty_type,
 )
 from tests import pipeline
+from tests.corpus_helpers import parseable
 
 _ROOT = Path(__file__).resolve().parent.parent
 _CORPUS_DIRS = (
@@ -757,7 +758,7 @@ def sweep() -> Sweep:
     for origin, source in _battery_sources():
         _sweep_source(origin, source, result)
     for directory in _CORPUS_DIRS:
-        for path in sorted(directory.rglob("*.vera")):
+        for path in parseable(sorted(directory.rglob("*.vera"))):
             # POSIX form BY CONSTRUCTION, not `str(...)`: an origin is a
             # repo-relative KEY as well as a label, and the maintained-corpus
             # classification in `test_corpus_is_almost_entirely_parseable`
