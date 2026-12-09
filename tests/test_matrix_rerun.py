@@ -327,6 +327,8 @@ def test_main_leaves_a_run_someone_re_ran_first(tmp_path: Path, monkeypatch: pyt
     pytest.param({"id": "1; rm -rf /", "run_attempt": 1}, id="an id that is no number"),
     pytest.param({"id": 1, "run_attempt": "1/../../x"}, id="an attempt that is no number"),
     pytest.param({"id": True, "run_attempt": 1}, id="a boolean id"),
+    pytest.param({"id": "1_0", "run_attempt": 1}, id="an id int() reads and Actions never writes"),
+    pytest.param({"id": 1, "run_attempt": " 1"}, id="an attempt with a space"),
 ])
 def test_main_refuses_an_id_or_attempt_that_is_no_number(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: dict[str, Any],
