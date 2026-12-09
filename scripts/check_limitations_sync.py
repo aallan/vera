@@ -14,7 +14,9 @@ The issues the tables cite are:
 
 Without a flag the script reads the sources, without the network: it
 fails when ``limitations.json`` cannot be loaded or a Bugs heading is
-gone, so a table driven to zero keeps its heading.  The commit hook and
+gone, so a table driven to zero keeps its heading, and when a row of a
+Bugs table has a cell count other than its header's, the shape an
+unescaped pipe inside a code span leaves (PR #1889).  The commit hook and
 CI's lint job run that mode.  With ``--check-states`` it also asks the
 tracker about each issue (``gh issue view``), and fails on an issue that
 is closed or whose state cannot be determined.
@@ -60,7 +62,7 @@ _FENCE_RE = re.compile(r"^ {0,3}(?P<delim>`{3,}|~{3,})(?P<info>.*)$")
 
 
 def _section_body_lines(
-    text: str, is_heading: Callable[[str], bool]
+    text: str, is_heading: Callable[[str], bool], fence_breaks: bool = False
 ) -> list[str] | None:
     """The body lines of the first section whose heading satisfies
     `is_heading`, bounded at the next second-level heading.
@@ -91,6 +93,12 @@ def _section_body_lines(
     otherwise toggle closed on its own content and put the rest of the
     example back into the document (PR #1411 review).
 
+    With ``fence_breaks`` a fenced block inside the section leaves one
+    blank line in the body where its opener stood, so a reader that ends a
+    table at a blank line ends it at the fence too, as GitHub does: a
+    fence interrupts a table, and the line after the closing fence is a
+    paragraph, not a row.
+
     ``None`` when no heading matches, which callers distinguish from an
     empty body.
     """
@@ -103,6 +111,8 @@ def _section_body_lines(
             delim = marker.group("delim")
             if fence is None:
                 fence = (delim[0], len(delim))
+                if fence_breaks and started:
+                    body.append("")
                 continue
             # A closing fence carries no info string, and must be the
             # same character run at least as long as the opener.
@@ -250,6 +260,96 @@ BUG_TABLES: tuple[tuple[str, str, Callable[[str], set[int] | None], str], ...] =
 )
 
 
+# A pipe with no backslash before it.  GitHub splits a table row at every
+# such pipe, inside a code span too: the only way to keep one in a cell is
+# to write it `\|`.
+_CELL_PIPE_RE = re.compile(r"(?<!\\)\|")
+
+
+def row_cells(line: str) -> list[str]:
+    """The cells GitHub renders a Markdown table row as.
+
+    A leading pipe and a trailing unescaped pipe are the row's edges, not
+    separators; every other unescaped pipe ends a cell, whether or not it
+    sits inside a code span (GFM spec, tables extension).
+    """
+    row = line.strip()
+    if row.startswith("|"):
+        row = row[1:]
+    if row.endswith("|") and not row.endswith("\\|"):
+        row = row[:-1]
+    return _CELL_PIPE_RE.split(row)
+
+
+# A table's delimiter row: cells of dashes, each with an optional colon at
+# either end, edge pipes optional (GFM spec, tables extension).
+_DELIMITER_RE = re.compile(r"^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$")
+
+# A line that starts another block, which ends a table as a blank line does:
+# a heading, a block quote, or a fence (`_section_body_lines` leaves a blank
+# line where a fence opened, so a fence ends a table there already).
+_BLOCK_START_RE = re.compile(r"^ {0,3}(#{1,6}(\s|$)|>|`{3,}|~{3,})")
+
+
+def table_shape_errors(text: str, heading: str, document: str) -> list[str]:
+    """Every row of the tables in one `## heading` section whose cell count
+    is not its header's.
+
+    GitHub drops a body row's cells past the header's count and pads a
+    short row with empty ones, so a row split by a stray pipe renders cut
+    off, its Issue link out of its column, with nothing failing (PR
+    #1889).  The table is read as GitHub reads it: it starts at a line
+    holding a pipe followed by a delimiter row with as many cells, and
+    every line after the delimiter is a row of it, edge pipes or none,
+    until a blank line or a line that starts another block.  A missing
+    section is reported by `issues_to_check`, not here.
+    """
+    wanted = f"## {heading}"
+    body = _section_body_lines(text, lambda line: line.rstrip() == wanted, fence_breaks=True)
+    if body is None:
+        return []
+    errors: list[str] = []
+
+    def report(line: str, count: int, header: int) -> None:
+        start = line.strip()[:60]
+        errors.append(
+            f"{document} (`## {heading}`): the row starting {start!r} has"
+            f" {count} cells and its header {header}; a pipe inside a"
+            " cell, code span or not, is written `\\|`"
+        )
+
+    i = 0
+    while i < len(body):
+        line = body[i]
+        following = body[i + 1].strip() if i + 1 < len(body) else ""
+        if "|" not in line or not _DELIMITER_RE.match(following):
+            i += 1
+            continue
+        header = len(row_cells(line))
+        delimiter = len(row_cells(following))
+        if delimiter != header:
+            report(body[i + 1], delimiter, header)
+        i += 2
+        while i < len(body) and body[i].strip() and not _BLOCK_START_RE.match(body[i]):
+            count = len(row_cells(body[i]))
+            if count != header:
+                report(body[i], count, header)
+            i += 1
+    return errors
+
+
+def bug_table_shape_errors(root: Path) -> list[str]:
+    """`table_shape_errors` for both hand-kept Bugs tables."""
+    errors: list[str] = []
+    for document, heading, _read, _label in BUG_TABLES:
+        path = root / document
+        if path.is_file():
+            errors += table_shape_errors(
+                path.read_text(encoding="utf-8"), heading, document
+            )
+    return errors
+
+
 def issues_to_check(root: Path) -> tuple[dict[int, list[str]], list[str]]:
     """Every issue the tables cite, with where each is listed, and every
     reason a source cannot be read.
@@ -321,6 +421,8 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
                     "(gh CLI missing, auth failure, or timeout); "
                     "--check-states cannot verify the tables"
                 )
+
+    errors += bug_table_shape_errors(root)
 
     if errors:
         print(f"ERROR: {len(errors)} limitation sync issue(s):", file=sys.stderr)

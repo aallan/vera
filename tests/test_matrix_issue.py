@@ -124,6 +124,7 @@ def _file(
     tmp_path: Path, *, open_items: list[dict[str, Any]] | None = None, labels: tuple[str, ...] = ("bug", "ci"),
     ref: str = "refs/heads/main", event: str = "push", workflow: str = "CI",
     failed: str | None = _FAILED, watched: str | None = None, test_result: str = "failure",
+    dropped: str | None = None,
     records: dict[str, str] | None = None, images: Path | None = None,
 ) -> list[dict[str, Any]]:
     """The calls the script makes for one case.  `records` are the image
@@ -138,7 +139,7 @@ def _file(
         for name, text in records.items():
             (images / name).write_text(text, encoding="utf-8")
     env = {
-        "FAILED": failed, "WATCHED": watched, "TEST_RESULT": test_result,
+        "FAILED": failed, "WATCHED": watched, "DROPPED": dropped, "TEST_RESULT": test_result,
         "IMAGES": None if images is None else str(images),
     }
     (tmp_path / "case.json").write_text(json.dumps({
@@ -304,13 +305,32 @@ class TestTheScript:
         assert "The run's page lists the failed cells." in body
         assert "Failed watched cells, which block nothing: `watch (macos-latest, 3.12)`." in body
 
+    def test_a_night_still_red_after_its_last_rerun_files_and_says_the_cell_never_started(
+        self, tmp_path: Path,
+    ) -> None:
+        """The nights of #1958 on the attempt matrix-rerun.yml leaves: the
+        matrix's result is `abandoned`, the gate names no failed cell and
+        one that never started.  The issue names it, says it never started,
+        and says nothing failed."""
+        calls = _file(tmp_path, event="schedule", workflow="Nightly matrix", failed=None,
+                      test_result="abandoned", dropped='["test (macos-15, 3.12)"]',
+                      records={"test-macos-26-3.12.tsv": "test (macos-26, 3.12)\tmacos26\t20261020.3\n"})
+        (created,) = _named(calls, "create")
+        body = created["body"]
+        assert created["title"] == NIGHTLY_TITLE
+        assert body.startswith("The full test matrix did not finish in the nightly run"), body
+        assert "`test (macos-15, 3.12)`" in body and "never started" in body, body
+        assert "Failed cells" not in body and "failed cells" not in body, body
+        assert RUN_URL in body
+
 
 @pytest.mark.parametrize("event", ["push", "schedule", "pull_request", "workflow_dispatch"])
 @pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped", "abandoned"])
 @pytest.mark.parametrize("failed", ["", '["test (macos-15, 3.11)"]'])
 @pytest.mark.parametrize("watched", ["", '["watch (ubuntu-latest, 3.12)"]'])
+@pytest.mark.parametrize("dropped", ["", '["test (macos-15, 3.12)"]'])
 def test_it_files_where_a_cell_failed_on_a_push_or_nightly_run(
-    event: str, result: str, failed: str, watched: str,
+    event: str, result: str, failed: str, watched: str, dropped: str,
 ) -> None:
     """A failed matrix files, and so does a failed cell the gate read where
     the matrix's result is `success`: one of two failed cells re-run on its
@@ -319,15 +339,19 @@ def test_it_files_where_a_cell_failed_on_a_push_or_nightly_run(
     dispatched run, watched by whoever started it, files nothing.  A cell
     GitHub dropped unrun leaves the matrix's result `abandoned` and the
     gate naming no failed cell (the nights of #1958), so such an attempt
-    files nothing, and matrix-rerun.yml re-runs it."""
+    files nothing, and matrix-rerun.yml re-runs it; on the attempt it
+    leaves as it ends the gate names the cell in its `dropped` output, and
+    that files."""
     from tests.test_gate_placement import evaluate
 
     job = _job()
     files = bool(evaluate(str(job["if"]), {
         "github.event_name": event, "needs.test.result": result,
         "needs.matrix-gate.outputs.failed": failed, "needs.matrix-gate.outputs.watched": watched,
+        "needs.matrix-gate.outputs.dropped": dropped,
     }))
-    assert files is (event in ("push", "schedule") and (result == "failure" or failed != "" or watched != ""))
+    assert files is (event in ("push", "schedule")
+                     and (result == "failure" or failed != "" or watched != "" or dropped != ""))
 
 
 def test_the_failed_cells_are_the_gate_s() -> None:
@@ -343,6 +367,7 @@ def test_the_failed_cells_are_the_gate_s() -> None:
     assert _step()["env"] == {
         "FAILED": "${{ needs.matrix-gate.outputs.failed }}",
         "WATCHED": "${{ needs.matrix-gate.outputs.watched }}",
+        "DROPPED": "${{ needs.matrix-gate.outputs.dropped }}",
         "TEST_RESULT": "${{ needs.test.result }}",
         "IMAGES": "${{ runner.temp }}/runner-image",
     }

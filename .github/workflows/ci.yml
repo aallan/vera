@@ -419,9 +419,12 @@ jobs:
   # holds the listing to the matrix's size; the cells that failed are its
   # `failed` output, for matrix-issue.  On the nightly run it waits for the
   # watched images too, and names the ones that failed in its `watched`
-  # output, which its verdict does not read.  A run of the nightly workflow
-  # lists every job of this one under the calling job's name
-  # (`CI / test (ubuntu-24.04, 3.11)`), which the script reads through.
+  # output, which its verdict does not read.  A cell GitHub dropped unrun
+  # (cancelled with no step run) is named as one that never started, not as
+  # one that failed; on the attempt matrix-rerun.yml leaves as it ends, the
+  # third, those cells are its `dropped` output, for matrix-issue.  A run of
+  # the nightly workflow lists every job of this one under the calling job's
+  # name (`CI / test (ubuntu-24.04, 3.11)`), which the script reads through.
   matrix-gate:
     name: matrix-gate
     needs: [plan, test, watch]
@@ -433,6 +436,7 @@ jobs:
     outputs:
       failed: ${{ steps.gate.outputs.failed }}
       watched: ${{ steps.gate.outputs.watched }}
+      dropped: ${{ steps.gate.outputs.dropped }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -462,11 +466,14 @@ jobs:
   # is the caller's: `schedule` files, and a dispatched run files nothing.
   # A cell GitHub dropped unrun is cancelled, not failed, and the matrix's
   # result then reads `abandoned`, so an attempt whose only failures are
-  # dropped cells and the gate files nothing; matrix-rerun.yml re-runs it.
+  # dropped cells and the gate files nothing; matrix-rerun.yml re-runs it,
+  # twice at most.  On the attempt it leaves as it ends the gate hands on
+  # the cells that never started as its `dropped` output, and that files,
+  # so a night still red after its last re-run is recorded.
   matrix-issue:
     name: matrix-issue
     needs: [test, matrix-gate]
-    if: always() && (github.event_name == 'push' || github.event_name == 'schedule') && (needs.test.result == 'failure' || needs.matrix-gate.outputs.failed != '' || needs.matrix-gate.outputs.watched != '')
+    if: always() && (github.event_name == 'push' || github.event_name == 'schedule') && (needs.test.result == 'failure' || needs.matrix-gate.outputs.failed != '' || needs.matrix-gate.outputs.watched != '' || needs.matrix-gate.outputs.dropped != '')
     permissions:
       issues: write
     runs-on: ubuntu-24.04
@@ -486,6 +493,7 @@ jobs:
         env:
           FAILED: ${{ needs.matrix-gate.outputs.failed }}
           WATCHED: ${{ needs.matrix-gate.outputs.watched }}
+          DROPPED: ${{ needs.matrix-gate.outputs.dropped }}
           TEST_RESULT: ${{ needs.test.result }}
           IMAGES: ${{ runner.temp }}/runner-image
         with:
@@ -503,7 +511,8 @@ jobs:
             // blocking cells, and its `watched` output, the watched
             // images' (each a JSON list).  The run's page lists them too,
             // which the body points to where the gate could not read the
-            // listing.
+            // listing.  Its `dropped` output, on the attempt matrix-rerun.yml
+            // leaves as it ends, names the cells that never started.
             const listed = (name) => {
               try {
                 const named = JSON.parse(process.env[name] || "[]");
@@ -515,6 +524,7 @@ jobs:
             };
             const cells = listed("FAILED");
             const watched = listed("WATCHED");
+            const dropped = listed("DROPPED");
 
             // The image each cell's runner booted, from the records the
             // cells keep, a line `<cell>\t<ImageOS>\t<ImageVersion>` each.
@@ -536,16 +546,30 @@ jobs:
               .join(", ");
 
             // The full matrix's failure leads where there is one; a night
-            // on which a watched image alone failed says so.
-            const matrix = cells.length > 0 || process.env.TEST_RESULT === "failure" || watched.length === 0;
+            // on which cells never started, and none failed, says that; and
+            // one on which a watched image alone failed says so.
+            const matrix = cells.length > 0 || process.env.TEST_RESULT === "failure"
+              || (watched.length === 0 && dropped.length === 0);
+            const headline = matrix
+              ? "The full test matrix failed"
+              : dropped.length
+                ? "The full test matrix did not finish"
+                : "A watched runner image failed";
             const lines = [
-              `${matrix ? "The full test matrix" : "A watched runner image"} failed in ${when} of ${context.workflow} on \`${branch}\`, at \`${context.sha.slice(0, 7)}\` (commit ${context.sha}).`,
+              `${headline} in ${when} of ${context.workflow} on \`${branch}\`, at \`${context.sha.slice(0, 7)}\` (commit ${context.sha}).`,
               "",
             ];
             if (cells.length) {
               lines.push(`Failed cells: ${named(cells)}.`, "");
             } else if (matrix) {
               lines.push("The run's page lists the failed cells.", "");
+            }
+            if (dropped.length) {
+              lines.push(
+                `Cells that never started, on an attempt matrix-rerun.yml does not re-run: ${named(dropped)}. `
+                  + "GitHub cancelled each before any step ran, so no test ran in it; re-run the run's failed jobs to run it.",
+                "",
+              );
             }
             if (watched.length) {
               lines.push(`Failed watched cells, which block nothing: ${named(watched)}.`, "");

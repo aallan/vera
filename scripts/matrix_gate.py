@@ -42,6 +42,18 @@ The blocking cells whose conclusion is ``failure`` go to the step's
 ``failed`` output, a JSON list written only when it is not empty, which
 ``matrix-issue`` names in the issue it files.
 
+A cell GitHub dropped before any runner took it is ``cancelled`` with no
+step run (:func:`never_started`), and the matrix's result then reads
+``abandoned`` (the nights of 7 and 8 December 2026, #1958).  It fails the
+gate, since the cell never ran, and the gate says so in those words: it
+names the cell as one that never started, and never as one that failed, as
+no test ran in it.  ``matrix-rerun.yml`` re-runs the failed jobs of such an
+attempt while its number is below :data:`LAST_ATTEMPT`; from that attempt,
+which it leaves as it ends, the gate writes the cells that never started to
+the step's ``dropped`` output, a JSON list written only when it is not
+empty, so ``matrix-issue`` files the night that stayed red.  A listing
+whose jobs carry no steps names no cell as never started.
+
 The nightly run is a run of ``nightly-matrix.yml``, which calls ci.yml, and
 a call's run lists every job of the called workflow under the calling job's
 name: ``CI / test (ubuntu-24.04, 3.11)``.  The gate reads a cell's name
@@ -65,11 +77,16 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import NamedTuple
 
-_RESULTS = frozenset({"success", "failure", "cancelled", "skipped"})
+_RESULTS = frozenset({"success", "failure", "cancelled", "skipped", "abandoned"})
 _RELEASES = frozenset({"true", "false", ""})
 
 #: The matrix's results under which it ran, so its listing has cells to read.
-_RAN = frozenset({"success", "failure", "cancelled"})
+#: ``abandoned`` is the result of a matrix GitHub dropped a cell of.
+_RAN = frozenset({"success", "failure", "cancelled", "abandoned"})
+
+#: The first attempt ``matrix-rerun.yml`` does not re-run: scripts/matrix_rerun.py's
+#: ``LAST_ATTEMPT``, which tests/test_matrix_gate.py holds this equal to.
+LAST_ATTEMPT = 3
 
 #: A cell of the full matrix as ci.yml names it: the ``test`` job's name,
 #: ``test (<os>, <python>)``.  A shard of a pull request's suite,
@@ -98,21 +115,26 @@ _NUMBER = re.compile(r"[1-9][0-9]*")
 
 
 class Job(NamedTuple):
-    """What the gate reads of one job in the run's listing."""
+    """What the gate reads of one job in the run's listing: its name,
+    status, conclusion, and how many steps it ran, ``None`` where the
+    listing does not say."""
 
     name: str
     status: str
     conclusion: str
+    steps: int | None = None
 
 
 class Verdict(NamedTuple):
-    """The gate's answer, why, the blocking cells that failed, and the
-    watched cells that failed, which the answer does not read."""
+    """The gate's answer, why, the blocking cells that failed, the watched
+    cells that failed, which the answer does not read, and the blocking
+    cells that never started."""
 
     passed: bool
     why: str
     failed: tuple[str, ...]
     watched: tuple[str, ...] = ()
+    dropped: tuple[str, ...] = ()
 
 
 class ListingError(Exception):
@@ -135,6 +157,11 @@ def decide(plan: str, release: str, matrix: str) -> tuple[bool, str]:
         )
     if matrix == "success":
         return True, "the full test matrix ran and every cell passed"
+    if matrix == "abandoned":
+        return False, (
+            "the full test matrix's result is abandoned: GitHub gave up on a cell"
+            " before it ran"
+        )
     if matrix == "skipped":
         if release == "false":
             return True, "the change keeps [project].version, so the full test matrix does not run"
@@ -176,9 +203,12 @@ def parse_jobs(text: str) -> list[Job]:
             and isinstance(job.get("name"), str)
             and isinstance(job.get("status"), str)
             and isinstance(job.get("conclusion"), (str, type(None)))
+            and isinstance(job.get("steps"), (list, type(None)))
         ):
             raise ListingError(f"a job in the listing has no name, status and conclusion: {job!r:.200}")
-        out.append(Job(job["name"], job["status"], job["conclusion"] or ""))
+        steps = job.get("steps")
+        out.append(Job(job["name"], job["status"], job["conclusion"] or "",
+                       None if steps is None else len(steps)))
     return out
 
 
@@ -236,30 +266,61 @@ def failed_cells(jobs: Sequence[Job]) -> tuple[str, ...]:
     return tuple(sorted(job.name for job in blocking_cells(jobs) if job.conclusion == "failure"))
 
 
+def is_unstarted(job: Job) -> bool:
+    """A job that never started: cancelled with no step run, as GitHub
+    leaves one it dropped before any runner took it.  A listing that does
+    not give the job's steps does not say."""
+    return job.conclusion == "cancelled" and job.steps == 0
+
+
+def never_started(jobs: Sequence[Job]) -> tuple[str, ...]:
+    """The blocking cells in a listing that never started."""
+    return tuple(sorted(job.name for job in blocking_cells(jobs) if is_unstarted(job)))
+
+
 def judge(jobs: Sequence[Job], size: int) -> Verdict:
     """Whether a listing holds the `size` cells the matrix runs, and every
     blocking one of them concluded `success`."""
     cells = cells_of(jobs)
     blocking = blocking_cells(jobs)
     failed = failed_cells(jobs)
+    unstarted = never_started(jobs)
     if not cells:
         return Verdict(False, (
             f"the run's job listing has no cell of the full test matrix, which runs {size}"
         ), failed)
     if len(cells) != size:
-        return Verdict(False, (
+        # A cell that never started is still handed on: a listing short of
+        # a cell on the last attempt must not lose the one matrix-issue files.
+        why = (
             f"the run's job listing has {len(cells)} cells of the full test matrix, and"
             f" the matrix runs {size}"
-        ), failed)
+        )
+        if unstarted:
+            why += (
+                f"; of those, these never started in this attempt: {', '.join(unstarted)}"
+                " (cancelled before any step ran, so no test ran in them)"
+            )
+        return Verdict(False, why, failed, dropped=unstarted)
     short = sorted(
         f"{job.name} {job.conclusion or f'{job.status}, with no conclusion'}"
-        for job in blocking if job.conclusion != "success"
+        for job in blocking if job.conclusion != "success" and job.name not in unstarted
     )
+    reasons = []
+    if unstarted:
+        reasons.append(
+            "cells of the full test matrix that never started in this attempt:"
+            f" {', '.join(unstarted)} (cancelled before any step ran, so no test"
+            " ran in them)"
+        )
     if short:
-        return Verdict(False, (
-            "the run's job listing has cells of the full test matrix that did not"
-            f" pass in this attempt: {', '.join(short)}"
-        ), failed)
+        reasons.append(
+            "cells of the full test matrix that did not pass in this attempt:"
+            f" {', '.join(short)}"
+        )
+    if reasons:
+        return Verdict(False, f"the run's job listing has {'; and '.join(reasons)}", failed,
+                       dropped=unstarted)
     if not blocking:
         return Verdict(False, "the run's job listing has no blocking cell of the full test matrix", failed)
     return Verdict(True, (
@@ -294,9 +355,13 @@ def gate(
         listed = Verdict(False, (
             f"whether the run's job listing holds every cell of the full test matrix"
             f" is not known: {exc}"
-        ), failed_cells(jobs))
+        ), failed_cells(jobs), dropped=never_started(jobs))
     if not passed:
-        return Verdict(False, why, listed.failed, watched)
+        # The listing says which cells, where it can: a matrix GitHub
+        # abandoned is read from it as cells that never started.
+        if listed.dropped:
+            why = f"{why}; {listed.why}"
+        return Verdict(False, why, listed.failed, watched, listed.dropped)
     return listed._replace(watched=watched)
 
 
@@ -310,13 +375,20 @@ def main(list_jobs: Callable[[str, str], Sequence[Job]] | None = None) -> int:
         env.get("MATRIX_CELLS", ""),
         lambda: read(env.get("GITHUB_RUN_ID", ""), env.get("GITHUB_RUN_ATTEMPT", "")),
     )
+    # The cells that never started go on only from the attempt
+    # matrix-rerun.yml leaves as it ends; an earlier one it re-runs.
+    attempt = env.get("GITHUB_RUN_ATTEMPT", "")
+    final = bool(_NUMBER.fullmatch(attempt)) and int(attempt) >= LAST_ATTEMPT
+    dropped = verdict.dropped if final else ()
     output = env.get("GITHUB_OUTPUT")
-    if output and (verdict.failed or verdict.watched):
+    if output and (verdict.failed or verdict.watched or dropped):
         with open(output, "a", encoding="utf-8") as handle:
             if verdict.failed:
                 handle.write(f"failed={json.dumps(list(verdict.failed))}\n")
             if verdict.watched:
                 handle.write(f"watched={json.dumps(list(verdict.watched))}\n")
+            if dropped:
+                handle.write(f"dropped={json.dumps(list(dropped))}\n")
     print(verdict.why if verdict.passed else f"::error::{verdict.why}")
     if verdict.watched:
         print(f"::warning::watched cells that failed, which block nothing: {', '.join(verdict.watched)}")

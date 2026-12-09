@@ -160,21 +160,20 @@ def _max_depth(make_source) -> int:
 
 
 @functools.lru_cache(maxsize=None)
-def _roots_per_frame_cached(key: object, make_source) -> int:
-    return round(_SHADOW_ROOTS / _max_depth(make_source))
-
-
-def _roots_per_frame(make_source) -> int:
-    """Shadow roots one recursive frame holds, from its trap depth.
+def _roots_per_frame(shape, k: int) -> int:
+    """Shadow roots one recursive frame of `shape(k)` holds, from its trap
+    depth.
 
     The physical quantity: a frame holding *r* roots traps at 4 096 / *r*
     levels.  The depth also carries the outermost frame's own constant,
     which does not repeat and which comparing raw depths would read as
     slope; rounding the ratio drops it and keeps the slope, which is what
     the defect moved.
+
+    Cached on the shape and the count, so the `shape(1)` measurement every
+    K compares against is searched once (#1612).
     """
-    return _roots_per_frame_cached(
-        getattr(make_source, "__cache_key__", make_source), make_source)
+    return round(_SHADOW_ROOTS / _max_depth(shape(k)))
 
 
 def _program(body: str, extra: str = ""):
@@ -303,8 +302,8 @@ class TestRootLifetimeIsScoped1371:
         K=1 rather than pinning an absolute number keeps the assertion
         insensitive to how many roots the frame legitimately needs.
         """
-        one = _roots_per_frame(shape(1))
-        assert _roots_per_frame(shape(k)) == one, (
+        one = _roots_per_frame(shape, 1)
+        assert _roots_per_frame(shape, k) == one, (
             f"{k} pointer-producing calls per frame cost more than one does "
             f"({one} root(s) per frame): a value's root still outlives the "
             "value (#1371)"
@@ -319,10 +318,33 @@ class TestRootLifetimeIsScoped1371:
         would produce.  One root is the frame's pointer parameter, and
         nothing else survives.
         """
-        assert _roots_per_frame(shape(1)) == 1, (
+        assert _roots_per_frame(shape, 1) == 1, (
             "a frame holding one dead pointer-producing call keeps more "
             "than its parameter's root (#1371)"
         )
+
+
+def test_the_depth_search_runs_once_per_shape_and_count(monkeypatch) -> None:
+    """The cache keys a measurement on its shape and count (#1612): each
+    `shape(k)` is a fresh closure, so a key on the closure never hit, and
+    the `shape(1)` search ran again for every K.  The search is stubbed;
+    the cache is cleared either side, so no stubbed depth is left in it."""
+    searched: list[str] = []
+
+    def stub(make_source) -> int:
+        searched.append(make_source(1))
+        return _SHADOW_ROOTS
+
+    _roots_per_frame.cache_clear()
+    monkeypatch.setattr(sys.modules[__name__], "_max_depth", stub)
+    try:
+        for _ in range(3):
+            assert _roots_per_frame(_block_statements, 1) == 1
+        assert _roots_per_frame(_block_statements, 2) == 1
+        assert _roots_per_frame(_let_rhs, 1) == 1
+        assert len(searched) == 3, searched
+    finally:
+        _roots_per_frame.cache_clear()
 
 
 class TestScopedRestoreKeepsLiveValuesRooted1371:

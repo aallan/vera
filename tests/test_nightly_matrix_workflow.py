@@ -211,6 +211,18 @@ def test_a_failed_watched_cell_alone_files_where_a_failed_cell_does() -> None:
     assert filing == {"push of a merge into main", "push of a release merge into main", "nightly schedule"}, filing
 
 
+def test_a_cell_that_never_started_on_the_last_attempt_files_where_a_failed_cell_does() -> None:
+    """A night still red after matrix-rerun.yml's last re-run: the matrix's
+    result is `abandoned`, the gate named no failed cell, and its `dropped`
+    output names the cell that never started.  matrix-issue files on the
+    events it files a failed cell on, and on no other."""
+    job = _load(CI)["jobs"]["matrix-issue"]
+    dropped = {"needs.test.result": "abandoned",
+               "needs.matrix-gate.outputs.dropped": '["test (macos-15, 3.12)"]'}
+    filing = {event for event in EVENTS if evaluate(str(job["if"]), {**EVENTS[event], **dropped})}
+    assert filing == {"push of a merge into main", "push of a release merge into main", "nightly schedule"}, filing
+
+
 def test_the_release_trigger_and_gate_are_as_they_were() -> None:
     """The move asks nothing of release.yml: it hears CI's completed runs on
     main, and its gate admits a dispatch and CI's successful push run of

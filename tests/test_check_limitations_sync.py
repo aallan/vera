@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -697,3 +697,163 @@ class TestIssueColumnScoping:
             f"does not pin: {sorted(wide - narrow - prose_only)}.  Add it to "
             f"`prose_only` so a REAL example stays in the loop."
         )
+
+
+# The row PR #1889 added to SKILL.md before review escaped its pipes: the
+# pipe inside each code span splits the cell there, so GitHub renders five
+# cells under a three-cell header and drops the last two, the Issue link
+# with them.
+_ROW_1889 = (
+    "| A refinement over an alias (`type PosCount = { @Count | @Count.0 > 0 }`)"
+    " stored as an array element stops `vera verify` (`E699`). | Write it over"
+    " the primitive (`{ @Int | @Int.0 > 0 }`). | "
+    f"{_link(1892)} |"
+)
+
+
+class TestBugTableShape:
+    """Every row of a Bugs table has its header's cell count, counting
+    pipes as GitHub does: an unescaped pipe splits a cell inside a code
+    span too, and only `\\|` keeps one in a cell."""
+
+    @pytest.mark.parametrize(
+        ("line", "cells"),
+        [
+            ("| a | b |", 2),
+            ("a | b", 2),
+            ("| a | b", 2),
+            ("| `x | y` | b |", 3),
+            ("| `x \\| y` | b |", 2),
+            ("| a \\|", 1),
+            ("|-----|-----------|-------|", 3),
+            (_ROW_1889, 5),
+        ],
+    )
+    def test_row_cells_counts_as_github_does(self, line: str, cells: int) -> None:
+        assert len(_MOD.row_cells(line)) == cells
+
+    # Each Bugs table of the `_sources` tree: its document, the row a new
+    # row goes after, the label the script names it by, and its header's
+    # cell count.
+    _TABLES: ClassVar[dict[str, tuple[str, str, int]]] = {
+        "SKILL.md": (f"| A bug. | Like {_link(97)}. | {_link(40)} |\n",
+                     "SKILL.md (`## Known Bugs and Workarounds`)", 3),
+        "KNOWN_ISSUES.md": (f"| A defect, after {_link(98)}. | {_link(30)} |\n",
+                            "KNOWN_ISSUES.md (`## Bugs`)", 2),
+    }
+
+    @staticmethod
+    def _row(cells: list[str], leading_pipe: bool) -> str:
+        row = " | ".join(cells)
+        return f"| {row} |" if leading_pipe else row
+
+    @pytest.mark.parametrize("leading_pipe", [True, False], ids=["leading-pipe", "no-leading-pipe"])
+    @pytest.mark.parametrize("document", ["SKILL.md", "KNOWN_ISSUES.md"])
+    def test_the_default_mode_fails_an_over_long_row_and_passes_it_corrected(
+        self, document: str, leading_pipe: bool, tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Through `main`, the offline mode the hook and CI's lint job run:
+        a row with a cell too many fails in either spelling and is named,
+        and the same row with its pipe escaped passes.  The over-long row
+        is the #1889 shape, a pipe inside a code span."""
+        anchor, label, header = self._TABLES[document]
+        cells = ["A refinement (`{ @Count | @Count.0 > 0 }`) fails.", _link(41)]
+        if header == 3:
+            cells.insert(1, "Write it over the primitive.")
+        for corrected in (False, True):
+            here = tmp_path / ("corrected" if corrected else "long")
+            here.mkdir()
+            root = _sources(here)
+            path = root / document
+            text = path.read_text(encoding="utf-8")
+            assert anchor in text
+            written = [c.replace("@Count |", "@Count \\|") for c in cells] if corrected else cells
+            row = self._row(written, leading_pipe)
+            path.write_text(text.replace(anchor, anchor + row + "\n"), encoding="utf-8")
+            code = _MOD.main([], root=root)
+            err = capsys.readouterr().err
+            if corrected:
+                assert code == 0, err
+            else:
+                assert code == 1
+                assert label in err and row.strip()[:40] in err, err
+                assert f"has {header + 1} cells and its header {header}" in err, err
+
+    def test_a_short_row_in_known_issues_fails(self, tmp_path: Path) -> None:
+        """A row with too few cells is the same defect the other way."""
+        root = _sources(tmp_path)
+        path = root / "KNOWN_ISSUES.md"
+        text = path.read_text(encoding="utf-8")
+        anchor = f"| A defect, after {_link(98)}. | {_link(30)} |\n"
+        assert anchor in text
+        path.write_text(text.replace(anchor, anchor + "| Only one cell |\n"), encoding="utf-8")
+        errors = _MOD.bug_table_shape_errors(root)
+        assert len(errors) == 1 and "KNOWN_ISSUES.md (`## Bugs`)" in errors[0]
+
+    def test_a_table_outside_the_section_is_not_read(self, tmp_path: Path) -> None:
+        """SKILL.md's next section has a two-cell row of its own; it is not
+        held to the Bugs header."""
+        assert _MOD.bug_table_shape_errors(_sources(tmp_path)) == []
+
+    @staticmethod
+    def _section(*lines: str) -> str:
+        return "\n".join([
+            "## Known Bugs and Workarounds", "", "A description.", "",
+            "| Bug | Workaround | Issue |", "|-----|-----------|-------|",
+            f"| A bug. | Like this. | {_link(40)} |", *lines, "", "## Reference", "",
+        ])
+
+    @pytest.mark.parametrize("row", [
+        f"| A bug. | Workaround. | extra | {_link(41)} |",
+        f"A bug. | Workaround. | extra | {_link(41)}",
+        f"A bug. | Workaround. | extra | {_link(41)} |",
+    ])
+    def test_a_long_row_fails_with_or_without_its_edge_pipes(self, row: str) -> None:
+        """GitHub reads a row inside a table with or without its leading
+        pipe; a four-cell one under a three-cell header fails either way."""
+        errors = _MOD.table_shape_errors(self._section(row), "Known Bugs and Workarounds", "SKILL.md")
+        assert len(errors) == 1 and "has 4 cells and its header 3" in errors[0], errors
+
+    @pytest.mark.parametrize("row", [
+        f"| A bug. | Workaround. | {_link(41)} |",
+        f"A bug. | Workaround. | {_link(41)}",
+    ])
+    def test_a_right_row_passes_with_or_without_its_edge_pipes(self, row: str) -> None:
+        assert _MOD.table_shape_errors(self._section(row), "Known Bugs and Workarounds", "SKILL.md") == []
+
+    def test_a_blank_line_ends_the_table(self) -> None:
+        """Prose after the table and a blank line is no row, pipe or not."""
+        text = self._section("", "Prose that mentions `a | b` after the table.")
+        assert _MOD.table_shape_errors(text, "Known Bugs and Workarounds", "SKILL.md") == []
+
+    def test_prose_before_the_table_is_no_row(self) -> None:
+        """A line with a pipe before the header is not part of the table:
+        a table starts at a header followed by its delimiter row."""
+        text = self._section().replace("A description.", "A description with `a | b | c | d`.")
+        assert _MOD.table_shape_errors(text, "Known Bugs and Workarounds", "SKILL.md") == []
+
+    def test_a_line_straight_after_the_table_is_a_row(self) -> None:
+        """With no blank line between, GitHub renders the next line as a
+        row, pipe or not: here a one-cell row under a three-cell header."""
+        text = self._section("No known bugs.")
+        errors = _MOD.table_shape_errors(text, "Known Bugs and Workarounds", "SKILL.md")
+        assert len(errors) == 1 and "has 1 cells and its header 3" in errors[0], errors
+
+    @pytest.mark.parametrize("before", [[], ["| B | #2 | extra |"]])
+    def test_a_fence_with_no_blank_line_around_it_ends_the_table(self, before: list[str]) -> None:
+        """GitHub ends a table at a fence, and the line after the closing
+        fence is a paragraph: it is no row, while an over-long row before
+        the fence still fails (CodeRabbit on PR #1987)."""
+        text = "\n".join([
+            "## Bugs", "| Bug | Issue |", "| --- | --- |", "| A | #1 |", *before,
+            "```text", "Example", "```", "Prose after the fence.", "",
+        ])
+        errors = _MOD.table_shape_errors(text, "Bugs", "KNOWN_ISSUES.md")
+        assert not any("Prose after the fence" in e for e in errors), errors
+        assert len(errors) == len(before), errors
+        if before:
+            assert "the row starting '| B | #2 | extra |' has 3 cells and its header 2" in errors[0]
+
+    def test_the_shipped_bug_tables_have_their_headers_cell_counts(self) -> None:
+        assert _MOD.bug_table_shape_errors(_SCRIPT.parent.parent) == []

@@ -11,6 +11,7 @@ from vera.types import (
     base_type,
 )
 from vera import ast
+from vera import types as vt
 
 
 # -- Dummy AST node for RefinedType predicates --
@@ -441,3 +442,32 @@ class TestBaseType:
         inner = RefinedType(INT, _DUMMY_PRED)
         outer = RefinedType(inner, _DUMMY_PRED)
         assert base_type(outer) is INT
+
+
+class TestWasmRepresentation:
+    """What `wasm_representation` answers, the facts its docstring states
+    (#1612): a primitive's width, a refinement's as its base's, a closure
+    pointer for a function type, and "unsupported" for `Byte`, `Never`,
+    every data type (`Array` included) and a type variable.  The fresh
+    `PrimitiveType("Int")` is no singleton, and the singletons are compared
+    by identity, so it reads as unsupported."""
+
+    _FN = FunctionType((INT,), INT, PureEffectRow())
+
+    CASES = (
+        (INT, "i64"), (NAT, "i64"), (vt.FLOAT64, "f64"), (BOOL, "i32"),
+        (STRING, "i32_pair"), (vt.UNIT, None), (vt.BYTE, "unsupported"),
+        (NEVER, "unsupported"), (vt.PrimitiveType("Int"), "unsupported"),
+        (AdtType("Array", (INT,)), "unsupported"),
+        (AdtType("Option", (INT,)), "unsupported"),
+        (AdtType("Future", (INT,)), "unsupported"),
+        (_FN, "i32"), (RefinedType(_FN, _DUMMY_PRED), "i32"),
+        (TypeVar("T"), "unsupported"),
+    )
+
+    def test_every_case(self) -> None:
+        for ty, want in self.CASES:
+            assert vt.wasm_representation(ty) == want, ty
+            once = RefinedType(ty, _DUMMY_PRED)
+            assert vt.wasm_representation(once) == want, once
+            assert vt.wasm_representation(RefinedType(once, _DUMMY_PRED)) == want, once

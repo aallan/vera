@@ -61,8 +61,9 @@ def _load() -> Any:
 mg = _load()
 
 # What `needs.<job>.result` can be, and what the plan job's `release` output
-# can be: `true` or `false` where its step ran, empty where it did not.
-RESULTS = ("success", "failure", "cancelled", "skipped")
+# can be: `true` or `false` where its step ran, empty where it did not.  A
+# matrix GitHub dropped a cell of reads `abandoned` (the nights of #1958).
+RESULTS = ("success", "failure", "cancelled", "skipped", "abandoned")
 RELEASES = ("true", "false", "")
 
 # The combinations that pass, written out rather than recomputed.
@@ -517,6 +518,72 @@ class TestTheVerdict:
         assert verdict.failed == (RERUN_CELL,)
 
 
+#: The night of 7 December 2026, attempt 2 (#1958): GitHub dropped
+#: `test (macos-15, 3.12)` before any runner took it, cancelled with no step
+#: run, every other cell green, and the matrix's result read `abandoned`.
+#: Recorded with each job's steps, trimmed to their number, name, status and
+#: conclusion.
+DROPPED_NIGHT = "gh run view 47820449304 --attempt 2 --json jobs"
+DROPPED_CELL = "test (macos-15, 3.12)"
+
+
+class TestADroppedCell:
+    """A cell GitHub dropped unrun fails the gate, as it should, since the
+    cell never ran; the gate's words say that it never started, and never
+    that it failed, since no test ran in it."""
+
+    def test_the_recorded_night_names_its_dropped_cell(self) -> None:
+        jobs = _jobs(_recorded(DROPPED_NIGHT))
+        assert mg.never_started(jobs) == (DROPPED_CELL,)
+        assert mg.failed_cells(jobs) == ()
+
+    def test_the_abandoned_matrix_s_listing_is_read(self) -> None:
+        """Before, `abandoned` was a result the gate could not read: it
+        printed that, read no listing, and named no cell."""
+        verdict = mg.gate("success", "", "abandoned", CELLS, lambda: _jobs(_recorded(DROPPED_NIGHT)))
+        assert not verdict.passed
+        assert "not one the gate can read" not in verdict.why, verdict.why
+        assert DROPPED_CELL in verdict.why, verdict.why
+        assert "never started" in verdict.why, verdict.why
+        assert "failed" not in verdict.why and "failure" not in verdict.why, verdict.why
+        assert verdict.failed == ()
+        assert verdict.dropped == (DROPPED_CELL,)
+
+    @pytest.mark.parametrize("matrix", ["abandoned", "cancelled"])
+    def test_the_words_are_the_same_under_either_result(self, matrix: str) -> None:
+        verdict = mg.gate("success", "", matrix, CELLS, lambda: _jobs(_recorded(DROPPED_NIGHT)))
+        assert not verdict.passed
+        assert DROPPED_CELL in verdict.why and "never started" in verdict.why, verdict.why
+
+    def test_a_cancelled_cell_that_ran_steps_is_not_dropped(self) -> None:
+        """A cell cancelled after it started (a timeout, a hand) ran steps:
+        it did not pass, and it is not named as never started."""
+        listing = _recorded(DROPPED_NIGHT)
+        jobs = [
+            {**job, "steps": [{"number": 1, "name": "Set up job", "status": "completed",
+                               "conclusion": "success"}]}
+            if job["name"] == f"CI / {DROPPED_CELL}" else job
+            for job in listing["jobs"]
+        ]
+        verdict = mg.gate("success", "", "cancelled", CELLS, lambda: _jobs({"jobs": jobs}))
+        assert not verdict.passed
+        assert verdict.dropped == ()
+        assert "never started" not in verdict.why, verdict.why
+
+    def test_a_listing_without_steps_names_no_cell_dropped(self) -> None:
+        """The older recordings carry no steps: a cancelled cell there is
+        not known to have never started."""
+        listing = _with(_recorded(RERUN), {RERUN_CELL: "cancelled"})
+        assert mg.never_started(_jobs(listing)) == ()
+
+    def test_the_gate_s_last_attempt_is_matrix_rerun_s(self) -> None:
+        spec = importlib.util.spec_from_file_location("matrix_rerun", ROOT / "scripts" / "matrix_rerun.py")
+        assert spec is not None and spec.loader is not None
+        rerun = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rerun)
+        assert mg.LAST_ATTEMPT == rerun.LAST_ATTEMPT
+
+
 class TestReadingGh:
     def test_it_asks_gh_for_the_jobs_of_one_attempt(self) -> None:
         assert mg.gh_command("33709478610", "2") == [
@@ -684,6 +751,43 @@ class TestTheCommand:
         assert mg.main() == 1
         assert output.read_text(encoding="utf-8") == f'failed=["{RERUN_CELL}"]\n'
 
+    @pytest.mark.parametrize(("attempt", "written"), [("1", False), ("2", False), ("3", True), ("4", True)])
+    def test_a_dropped_cell_is_handed_on_on_the_attempt_matrix_rerun_leaves(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+        attempt: str, written: bool,
+    ) -> None:
+        """matrix-rerun.yml re-runs attempts 1 and 2; from the attempt it
+        leaves as it ends, the dropped cells go to the `dropped` output, for
+        matrix-issue.  The log names the cell and says it never started."""
+        output = _environment(monkeypatch, tmp_path, "success", "", "abandoned",
+                              run_id="47820449304", attempt=attempt)
+        listing = _recorded(DROPPED_NIGHT)
+        _serve(monkeypatch, {f"gh run view 47820449304 --attempt {attempt} --json jobs": listing})
+        assert mg.main() == 1
+        out = capsys.readouterr().out
+        assert out.startswith("::error::"), out
+        assert DROPPED_CELL in out and "never started" in out, out
+        expected = f'dropped=["{DROPPED_CELL}"]\n' if written else ""
+        assert output.read_text(encoding="utf-8") == expected
+
+    def test_a_dropped_cell_in_a_listing_short_of_a_cell_is_still_handed_on(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
+    ) -> None:
+        """The last attempt lists twelve of the thirteen cells, one of them
+        dropped: the gate fails on the short listing and still hands the
+        dropped cell on, so matrix-issue files the night."""
+        output = _environment(monkeypatch, tmp_path, "success", "", "abandoned",
+                              run_id="47820449304", attempt="3")
+        listing = _recorded(DROPPED_NIGHT)
+        short = {"jobs": [job for job in listing["jobs"] if job["name"] != "CI / test (macos-26, 3.12)"]}
+        assert len(short["jobs"]) == len(listing["jobs"]) - 1
+        _serve(monkeypatch, {"gh run view 47820449304 --attempt 3 --json jobs": short})
+        assert mg.main() == 1
+        out = capsys.readouterr().out
+        assert out.startswith("::error::"), out
+        assert "12 cells" in out and DROPPED_CELL in out and "never started" in out, out
+        assert output.read_text(encoding="utf-8") == f'dropped=["{DROPPED_CELL}"]\n'
+
     def test_the_skipped_matrix_lists_nothing(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
     ) -> None:
@@ -801,7 +905,7 @@ class TestTheWorkflow:
             "GH_REPO": "${{ github.repository }}",
         }
         assert job["outputs"] == {
-            name: f"${{{{ steps.{steps[0]['id']}.outputs.{name} }}}}" for name in ("failed", "watched")
+            name: f"${{{{ steps.{steps[0]['id']}.outputs.{name} }}}}" for name in ("failed", "watched", "dropped")
         }
 
     def test_the_matrix_states_its_size(self) -> None:

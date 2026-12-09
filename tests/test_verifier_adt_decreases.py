@@ -495,15 +495,15 @@ private fn sum(@List<Int> -> @Int)
         -1 T1, +1 T3, +0 total: 271/81/352 -> 270/82/352.
         * 411/122/533 after `ephemeris.vera` (#143) contributed 47 T1 +
           2 T3 + 49 contracts.  The two T3s are the `ensures` clauses of
-        * 411/119/530 after #1362 stopped three `string_utilities.vera`
-          `nat_to_int` arguments claiming a runtime guard that does not
-          exist; they are disclosed (`tier3_unguarded`/E504) instead, and
-          `tier3_unguarded` is counted in neither tier by design.
           `vec_norm` and `declination`, each standing on the far side of a
           `sqrt` or an `asin` — float builtins are opaque to the solver by
           design, so the claims are runtime-guarded rather than proved, and
           no solver budget reaches them.  Net: +47 T1, +2 T3, +49 total,
           +0 t3u.
+        * 411/119/530 after #1362 stopped three `string_utilities.vera`
+          `nat_to_int` arguments claiming a runtime guard that does not
+          exist; they are disclosed (`tier3_unguarded`/E504) instead, and
+          `tier3_unguarded` is counted in neither tier by design.
         """
         # The DEFAULT budget is the premise: `conftest.py`'s autouse
         # `_default_z3_budget` scrubs an inherited VERA_Z3_TIMEOUT_MS so this
@@ -710,12 +710,12 @@ private fn sum(@List<Int> -> @Int)
         # already had.  `ephemeris.vera` is the corpus's only such caller —
         # `main` passes an `Elements` — whose `Ecc` field is refined, the
         # other five being plain `Float64` aliases — to `helio`, twice, and
-        # and both PROVE, from the producing function's declared return type
+        # both PROVE, from the producing function's declared return type
         # and its own Tier-1 construction: +2 T1, +0 T3, +2 total:
         # 411/122/533 -> 413/122/535.
         # #1222 then added one `decreases_bound` per unbounded `@Nat` measure
         # — eight across the corpus — each Tier 3 with the measure-range
-        # guard behind it: 411/122/533 -> 411/130/541.  A measure a
+        # guard behind it: 413/122/535 -> 413/130/543.  A measure a
         # `requires` bounds proves at Tier 1 instead and adds nothing.
         #
         # #1492: every recursive function declares a measure, and three

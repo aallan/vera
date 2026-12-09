@@ -20,12 +20,14 @@ pass: one satisfies the inner predicate alone, one the outer alone.  An
 implementation reading either level in isolation verifies one of them, and
 both are refutable.
 
-SCOPE.  This conjoins predicates; it does not change the SORT rule.
-`Option<chain>` still keys `?` (PR #1431's option C), because making the sort
-succeed while an arm's facts do not reach a primitive operation reports a
-false E526 — measured, and recorded in
-`test_verifier_refined_sort_derivation.py`.  That combination belongs to
-#1415, whose arm-fact flow is the missing precondition.
+SCOPE.  This conjoins predicates; the SORT rule is a separate change.  When
+this file was written, `Option<chain>` keyed `?` (PR #1431's option C),
+because making the sort succeed while an arm's facts did not reach a
+primitive operation reported a false E526.  #1403 then made every obligation
+inside a `match` arm read the arm's facts, and a chain now keys to its
+primitive base, `Option<Int>`, which
+`test_verifier_refined_sort_derivation.py::test_1421_a_refinement_keys_to_its_base`
+pins.
 """
 
 from __future__ import annotations
