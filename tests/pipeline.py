@@ -84,6 +84,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -243,11 +244,123 @@ def watch_stderr() -> None:
         os.close(previous)
 
 
+#: How long after a budget ends `faulthandler`'s timer ends the process, if
+#: the watchdog thread (:class:`_Watchdog`) has not: the time it has to take
+#: the GIL, which only a thread that holds it in C code for good denies it.
+FAULTHANDLER_GRACE_S = 10.0
+
+
+def _watchdog_stream() -> Any:
+    return (_watchdog_fd if _watchdog_fd is not None
+            else sys.__stderr__ or sys.stderr)
+
+
+def _timeout_header(seconds: float) -> str:
+    """The line `faulthandler` writes before the traceback of a timer it
+    was armed with for *seconds*."""
+    whole = int(seconds)
+    micros = int(round((seconds - whole) * 1e6))
+    if micros >= 1_000_000:
+        whole, micros = whole + 1, micros - 1_000_000
+    clock = f"{whole // 3600}:{whole // 60 % 60:02d}:{whole % 60:02d}"
+    return f"Timeout ({clock}.{micros:06d})!\n" if micros else f"Timeout ({clock})!\n"
+
+
+class _Watchdog:
+    """A thread that ends the process when the budget in force runs out,
+    after writing every thread's traceback while it holds the GIL.
+
+    `faulthandler`'s timer thread reads the other threads' frames without
+    the GIL, which is what lets it fire while a thread holds the GIL in C
+    code.  A thread that runs Python meanwhile pushes and pops frames under
+    it, and a dump of a thread in recursion races the frames it reads: it
+    stops partway, sometimes for good, before the ``_exit`` that follows it.
+    A budget of 5 s once left a worker spinning for 19 minutes after
+    writing "Timeout" and a few frames.  Holding the GIL, this thread reads
+    frames no other thread is changing: a thread running Python lets the
+    GIL go every switch interval, and one in a call that released it (Z3, a
+    WASM run) has no frame to change.  So this thread ends the process at
+    the deadline, and `faulthandler`'s timer, armed
+    :data:`FAULTHANDLER_GRACE_S` later, only when this thread cannot take
+    the GIL.
+
+    The thread waits on a condition and is woken by an arm only when it
+    must wait less than it does: it runs Python only at a deadline, or at
+    an arm after a cancel, so it rarely triggers a garbage collection.
+    """
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._deadline: float | None = None
+        self._seconds = 0.0
+        self._wake: float | None = None
+        self._thread: threading.Thread | None = None
+
+    def arm(self, seconds: float) -> None:
+        with self._cond:
+            self._deadline = time.monotonic() + seconds
+            self._seconds = seconds
+            if self._thread is None or not self._thread.is_alive():
+                self._wake = None
+                self._thread = threading.Thread(
+                    target=self._watch, name="pipeline-budget", daemon=True)
+                self._thread.start()
+            elif self._wake is None or self._deadline < self._wake:
+                self._cond.notify()
+
+    def cancel(self) -> None:
+        with self._cond:
+            self._deadline = None
+
+    def _watch(self) -> None:
+        with self._cond:
+            while True:
+                if self._deadline is None:
+                    self._wake = None
+                    self._cond.wait()
+                    continue
+                left = self._deadline - time.monotonic()
+                if left <= 0:
+                    break
+                self._wake = self._deadline
+                self._cond.wait(left)
+            seconds = self._seconds
+        stream = _watchdog_stream()
+        header = _timeout_header(seconds).encode("utf-8")
+        try:
+            if isinstance(stream, int):
+                os.write(stream, header)
+            else:
+                stream.write(header.decode("utf-8"))
+                stream.flush()
+            faulthandler.dump_traceback(file=stream, all_threads=True)
+        finally:
+            os._exit(1)
+
+
+_watchdog = _Watchdog()
+
+
+def _fresh_watchdog() -> None:
+    """A forked child has no watchdog thread, and its condition may have
+    been held by the parent's at the fork: it starts with one of its own."""
+    global _watchdog
+    _watchdog = _Watchdog()
+
+
+if hasattr(os, "register_at_fork"):  # POSIX alone
+    os.register_at_fork(after_in_child=_fresh_watchdog)
+
+
 def _arm(seconds: float) -> None:
     faulthandler.dump_traceback_later(
-        seconds, exit=True,
-        file=_watchdog_fd if _watchdog_fd is not None
-        else sys.__stderr__ or sys.stderr)
+        seconds + FAULTHANDLER_GRACE_S, exit=True, file=_watchdog_stream())
+    _watchdog.arm(seconds)
+
+
+def _disarm() -> None:
+    _watchdog.cancel()
+    faulthandler.cancel_dump_traceback_later()
 
 
 @contextlib.contextmanager
@@ -256,9 +369,10 @@ def _budget(seconds: float | None) -> Iterator[None]:
 
     In process there is no child to stop: a call that never returns would
     hold its worker until the job's own timeout, and no test would be
-    named.  `faulthandler`'s timer runs on a thread of its own, so it fires
-    inside compiled WASM as well: it writes every thread's traceback to the
-    stderr this process started with (:data:`_watchdog_fd`) and exits, and
+    named.  The watchdog (:class:`_Watchdog`, with `faulthandler`'s timer
+    behind it for a thread that holds the GIL in C code, so it fires inside
+    compiled WASM as well) writes every thread's traceback to the stderr
+    this process started with (:data:`_watchdog_fd`) and exits, and
     pytest-xdist reports the test the worker was running.  Without xdist
     the run itself ends there, with that traceback.
 
@@ -284,7 +398,7 @@ def _budget(seconds: float | None) -> Iterator[None]:
         if _deadlines:
             _arm(max(_deadlines[-1] - time.monotonic(), _MIN_ARM_S))
         else:
-            faulthandler.cancel_dump_traceback_later()
+            _disarm()
 
 
 # =====================================================================

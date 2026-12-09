@@ -24,6 +24,11 @@ Also hands ``tests/pipeline.py``'s budget watchdog a descriptor on the
 stderr the run started with, so the traceback of a stage call that runs
 past its budget reaches the terminal or the CI log.
 
+Also runs a Z3 object's finalizer on the test's own thread when the garbage
+collector reclaims it on another (``tests/z3_finalizers.py``, #1673), and
+empties ``vera.disclosure``'s manifest cache after each test, so no manifest
+computed under a test's patch reaches a later test (#1665).
+
 Also holds a test to the budget its ``budget(seconds)`` marker names, or to
 600 s for a ``stress``-marked test that names none, so a stage call in it
 that names no budget of its own runs under the test's rather than under the
@@ -40,6 +45,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from collections.abc import Iterator
 from typing import Any
 
@@ -74,9 +80,34 @@ def pytest_configure(config: pytest.Config) -> None:
     which in a Windows worker is not descriptor 2, is the one the watchdog
     takes.
     """
-    from tests import pipeline
+    from tests import pipeline, z3_finalizers
 
     pipeline.watch_stderr()
+    z3_finalizers.install()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Iterator[None]:
+    """After a test's fixtures are torn down, and their patches undone:
+
+    - Empty ``vera.disclosure``'s process-wide manifest cache (#1665).  Its
+      key covers every input a manifest has in a run of the compiler, but
+      not the compiler itself, which a test may patch; an entry computed
+      under a patch would answer a later test in this process for a module
+      of the same name and source.
+    - Run the Z3 finalizers held from other threads, here on the test's
+      thread with none of its Z3 calls in flight (#1673,
+      ``tests/z3_finalizers.py``).
+    """
+    try:
+        return (yield)
+    finally:
+        disclosure = sys.modules.get("vera.disclosure")
+        if disclosure is not None:
+            disclosure.clear_cache()
+        from tests import z3_finalizers
+
+        z3_finalizers.drain()
 
 
 #: The budget of a ``stress``-marked test that names none: its work at scale

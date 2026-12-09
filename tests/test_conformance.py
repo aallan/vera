@@ -20,7 +20,6 @@ unit tests and example round-trip tests.
 
 from __future__ import annotations
 
-import faulthandler
 import importlib.util
 import json
 import subprocess
@@ -369,15 +368,10 @@ def test_the_run_stage_runs_under_its_budget(monkeypatch: pytest.MonkeyPatch) ->
     after it."""
     calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(
-        faulthandler, "dump_traceback_later",
-        lambda timeout, **kwargs: calls.append(("arm", timeout, kwargs.get("exit"))),
-    )
-    monkeypatch.setattr(
-        faulthandler, "cancel_dump_traceback_later",
-        lambda: calls.append(("disarm",)),
-    )
+        pipeline, "_arm", lambda seconds: calls.append(("arm", seconds)))
+    monkeypatch.setattr(pipeline, "_disarm", lambda: calls.append(("disarm",)))
     TestConformance().test_run(_ENTRIES["ch01_int_literals"])
-    assert calls == [("arm", golden.RUN_TIMEOUT_SECONDS, True), ("disarm",)], calls
+    assert calls == [("arm", golden.RUN_TIMEOUT_SECONDS), ("disarm",)], calls
 
 
 # ---------------------------------------------------------------------------
