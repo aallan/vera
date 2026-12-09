@@ -507,11 +507,13 @@ def _invokes(steps: list[dict[str, Any]], *command: str) -> list[dict[str, Any]]
 # `needs.test.result` is the full matrix's result as a run in which every
 # gate holds sees it: `success` where the matrix runs, `skipped` where it
 # stands down.  `needs.matrix-gate.outputs.failed` is the cells matrix-gate
-# read as failed from the run's job listing, and `watched` the watched cells
-# it read as failed, and in such a run there are none.
+# read as failed from the run's job listing, `watched` the watched cells
+# it read as failed, and `dropped` the cells it read as never started, on
+# an attempt matrix-rerun.yml does not re-run; in such a run there are none.
 _WORKFLOW = {
     "github.workflow": "CI", "inputs.nightly": "",
     "needs.matrix-gate.outputs.failed": "", "needs.matrix-gate.outputs.watched": "",
+    "needs.matrix-gate.outputs.dropped": "",
 }
 _NIGHTLY = {
     **_WORKFLOW,

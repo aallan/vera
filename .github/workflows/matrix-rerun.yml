@@ -13,7 +13,9 @@ name: Matrix re-run
 # succeed was dropped unrun, or is matrix-gate failing on it.  It re-runs
 # only Nightly matrix's scheduled run and CI's run for a push to main (the
 # one release.yml waits for), and one run at most twice: the third attempt
-# is left as it ends.  A run where any job that ran has failed is left
+# is left as it ends, and on it matrix-gate hands the cells that never
+# started to matrix-issue, which files the run (ci.yml).  A run where any
+# job that ran has failed is left
 # alone.  The re-run is a new attempt of the same run, so its completion
 # brings this workflow back, and a green one starts release.yml as any
 # successful push run of CI does; the release still stops at the pypi

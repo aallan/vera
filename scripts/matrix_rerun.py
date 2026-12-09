@@ -27,7 +27,9 @@ of the attempt that completed:
   skipped;
 - the attempt must be the run's latest, so a re-run someone else started
   is not asked for twice, and below :data:`LAST_ATTEMPT`, so one run is
-  re-run at most twice;
+  re-run at most twice.  On the attempt it leaves, ``matrix-gate`` hands
+  the cells that never started to ``matrix-issue``, which files the run
+  (scripts/matrix_gate.py's ``LAST_ATTEMPT`` is this one);
 - every job that concluded anything but ``success`` or ``skipped`` must be
   either dropped (:func:`is_dropped`: ``cancelled``, no steps, and the
   annotation above) or ``matrix-gate`` concluding ``failure``, which a
