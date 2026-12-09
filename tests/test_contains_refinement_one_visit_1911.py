@@ -67,6 +67,7 @@ from tests import pipeline
 from vera.obligations import table as obligation_table
 from vera.types import BOOL, INT, NAT, STRING, AdtType, RefinedType, Type
 from vera.verifier import ContractVerifier
+from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(
     decides=["vera/verifier.py", "vera/obligations/table.py"])
@@ -425,7 +426,7 @@ def _corpus() -> list[Path]:
     found: list[Path] = []
     for d in ("examples", "tests/conformance"):
         found.extend(sorted((ROOT / d).rglob("*.vera")))
-    return found
+    return parseable(found)
 
 
 _CORPUS = _corpus()

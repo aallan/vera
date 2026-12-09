@@ -16,8 +16,8 @@ answer fails it.  It passes only when every error is an E541 the
 reconciliation gate's ``KNOWN`` list names for the program
 (scripts/check_reconciliation.py's ``unlisted_verify_errors``, which
 tests/test_conformance.py shares).  A negative entry never reaches the verify
-stage: it stops at the stage its ``expected_error_stage`` names, ``check``
-or ``compile``, with the code its ``expected_error`` names there.
+stage: it stops at the stage its ``expected_error_stage`` names, ``parse``,
+``check`` or ``compile``, with the code its ``expected_error`` names there.
 """
 
 import json
@@ -28,7 +28,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from check_reconciliation import unlisted_verify_errors
-from conformance_golden import entry_problems, run_mismatch, run_program
+from conformance_golden import (
+    ERROR_STAGES,
+    entry_problems,
+    error_stage,
+    run_mismatch,
+    run_program,
+)
 
 CONFORMANCE_DIR = Path(__file__).parent.parent / "tests" / "conformance"
 MANIFEST_PATH = CONFORMANCE_DIR / "manifest.json"
@@ -102,14 +108,17 @@ def main() -> int:
 
         # Negative test: the program must FAIL with a specific error code
         # (e.g. ch08_circular_import → E011).  `expected_error_stage` names
-        # the pipeline stage the diagnostic fires at — "check" (the default)
-        # or "compile".  A COMPILE-stage negative additionally asserts that
-        # `check` is clean, which is the whole point of the class it exists
-        # to pin: a program the checker accepts and codegen must refuse.
-        # Either way the positive pipeline is skipped.
+        # the pipeline stage the diagnostic fires at — "parse", "check" (the
+        # default) or "compile".  A PARSE-stage negative is held to its code
+        # by `vera ast --json`, which parses and stops (`vera parse` takes no
+        # `--json`, and its refusal of the option would be a failure too).
+        # A COMPILE-stage negative additionally asserts that `check` is
+        # clean, which is the whole point of the class it exists to pin: a
+        # program the checker accepts and codegen must refuse.  Either way
+        # the positive pipeline is skipped.
         expected_error = entry.get("expected_error")
         if expected_error is not None:
-            stage = entry.get("expected_error_stage", "check")
+            stage = error_stage(entry)
             # A negative's positive obligation stops at check, so it is
             # declared at level "check" whichever stage it fails at.  Fail
             # fast on a mislabelled entry so a verify/run negative can't
@@ -121,13 +130,31 @@ def main() -> int:
                     f"got level={level!r}",
                 ))
                 continue
-            if stage not in ("check", "compile"):
+            if stage not in ERROR_STAGES:
                 failed.append((
                     entry_id, "manifest",
-                    f"expected_error_stage must be 'check' or 'compile'; "
+                    f"expected_error_stage must be one of {ERROR_STAGES}; "
                     f"got {stage!r}",
                 ))
                 continue
+            if stage != "parse":
+                # A check- or compile-stage negative must parse: `vera check`
+                # reports a parse error with its code too, so without this a
+                # program the parser refuses would pass at `check`, and reach
+                # the sweeps that skip only the parse-stage entries.
+                parsed = _vera("ast", "--json", path)
+                try:
+                    tree = json.loads(parsed.stdout)
+                except json.JSONDecodeError:
+                    tree = {}
+                if tree.get("_type") != "Program":
+                    failed.append((
+                        entry_id, f"parse ({stage}-stage negative)",
+                        f"a {stage}-stage negative must parse; declare it "
+                        f"at `parse` if the parser refuses it:\n"
+                        + parsed.stdout + parsed.stderr,
+                    ))
+                    continue
             if stage == "compile":
                 pre = _vera("check", path)
                 if "OK:" not in pre.stdout:
@@ -137,7 +164,8 @@ def main() -> int:
                         + pre.stdout + pre.stderr,
                     ))
                     continue
-            result = _vera(stage, "--json", path)
+            command = "ast" if stage == "parse" else stage
+            result = _vera(command, "--json", path)
             try:
                 payload = json.loads(result.stdout)
             except json.JSONDecodeError:

@@ -29,6 +29,7 @@ import pytest
 
 from tests import pipeline
 from vera import ast
+from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/typed.py",
@@ -615,8 +616,8 @@ def test_the_fix_applied_as_written_checks_clean(
 # the parser's transform gives every node once and the link step keeps.
 
 _ROOT = Path(__file__).resolve().parents[1]
-_CORPUS = sorted((_ROOT / "examples").glob("*.vera")) + sorted(
-    (_ROOT / "tests" / "conformance").glob("*.vera"))
+_CORPUS = parseable(sorted((_ROOT / "examples").glob("*.vera")) + sorted(
+    (_ROOT / "tests" / "conformance").glob("*.vera")))
 
 
 def _nodes(root: object) -> list[ast.Node]:

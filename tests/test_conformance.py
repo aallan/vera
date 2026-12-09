@@ -98,6 +98,12 @@ def _report(diagnostics: Sequence[Diagnostic]) -> str:
     return "\n".join(d.format() for d in diagnostics)
 
 
+def _refused_at_parse(entry: dict) -> bool:
+    """A negative the manifest declares refused at parse."""
+    return ("expected_error" in entry
+            and golden.error_stage(entry) == "parse")
+
+
 def _at_least(entry: dict, level: str) -> bool:
     """Return True if the entry's declared level is >= *level*."""
     return _LEVEL_ORDER.get(entry["level"], 0) >= _LEVEL_ORDER[level]
@@ -113,7 +119,12 @@ class TestConformance:
     """Conformance suite — one class, one test per pipeline stage."""
 
     def test_parse(self, entry: dict) -> None:
-        """Every conformance program must parse without errors."""
+        """Every conformance program must parse without errors, but a
+        negative the manifest declares refused at parse
+        (``expected_error_stage: parse``), which ``test_check`` holds to its
+        code there."""
+        if _refused_at_parse(entry):
+            pytest.skip("refused at parse")
         path = str(CONFORMANCE_DIR / entry["file"])
         tree = parse_file(path)
         assert tree is not None
@@ -123,6 +134,11 @@ class TestConformance:
         for a negative entry (``expected_error``), must FAIL at the stage
         ``expected_error_stage`` names with that error code
         (ch08_circular_import → E011 at check).
+
+        A PARSE-stage negative fails parse and transform, the stage
+        ``vera ast`` runs, with its code; a CHECK- or COMPILE-stage one must
+        parse, so a program the parser refuses cannot be declared at a later
+        stage, where the sweeps that skip parse-stage entries would meet it.
 
         A COMPILE-stage negative also asserts that check is clean, because
         "the checker accepts it and codegen must refuse it" is exactly the
@@ -141,10 +157,23 @@ class TestConformance:
                 f"expected_error is only valid at level 'check'; "
                 f"{entry['id']} is level {entry['level']!r}"
             )
-            stage = entry.get("expected_error_stage", "check")
-            assert stage in ("check", "compile"), (
-                f"{entry['id']}: expected_error_stage must be 'check' or "
-                f"'compile'; got {stage!r}"
+            stage = golden.error_stage(entry)
+            assert stage in golden.ERROR_STAGES, (
+                f"{entry['id']}: expected_error_stage must be one of "
+                f"{golden.ERROR_STAGES}; got {stage!r}"
+            )
+            parsed = pipeline.parse(path)
+            if stage == "parse":
+                codes = [d.error_code for d in parsed.diagnostics]
+                assert not parsed.ok and expected_error in codes, (
+                    f"Expected {entry['id']} to fail parse with "
+                    f"{expected_error}; got codes={codes}"
+                )
+                return
+            assert parsed.ok, (
+                f"{entry['id']} is a {stage}-stage negative, so it must "
+                f"parse; declare it at `parse` if the parser refuses it:\n"
+                f"{_report(parsed.diagnostics)}"
             )
             if stage == "compile":
                 pre = pipeline.check(path)
@@ -206,7 +235,10 @@ class TestConformance:
             pytest.fail(mismatch)
 
     def test_format_idempotent(self, entry: dict) -> None:
-        """Every conformance program must be in canonical format."""
+        """Every conformance program must be in canonical format, but one
+        refused at parse, which has no canonical form."""
+        if _refused_at_parse(entry):
+            pytest.skip("refused at parse")
         path = CONFORMANCE_DIR / entry["file"]
         source = path.read_text(encoding="utf-8")
         formatted = format_source(source)
@@ -222,9 +254,10 @@ class TestConformance:
 
 #: One program of each shape a stage treats differently: a run whose imports
 #: resolve from disk, a verify-level program with a module of contracts, a
-#: negative the check refuses, and a negative code generation refuses behind a
-#: clean check.
+#: negative the parser refuses, a negative the check refuses, and a negative
+#: code generation refuses behind a clean check.
 _STAGE_SHAPES = (
+    "ch01_whitespace_nbsp_rejected",
     "ch08_transitive_module_import",
     "ch07_cross_module_contracts",
     "ch08_circular_import",
@@ -237,6 +270,79 @@ _ENTRIES = {entry["id"]: entry for entry in MANIFEST}
 def _stages() -> list[str]:
     return [name for name, value in vars(TestConformance).items()
             if name.startswith("test_") and callable(value)]
+
+
+#: The parse-stage negative, and how it may be misdeclared.
+_UNPARSED = _ENTRIES["ch01_whitespace_nbsp_rejected"]
+
+
+def test_a_parse_stage_negative_is_held_to_its_code() -> None:
+    """The corpus's parse-stage negative passes its check stage, skips the
+    two stages that need a parse, and is one of the programs the sweeps
+    skip; with another code it fails."""
+    assert golden.error_stage(_UNPARSED) == "parse"
+    TestConformance().test_check(_UNPARSED)
+    for stage in ("test_parse", "test_format_idempotent"):
+        with pytest.raises(pytest.skip.Exception):
+            getattr(TestConformance(), stage)(_UNPARSED)
+    assert golden.unparsed_programs(CONFORMANCE_DIR) == frozenset(
+        {(CONFORMANCE_DIR / _UNPARSED["file"]).resolve()})
+    with pytest.raises(AssertionError, match="to fail parse with E001"):
+        TestConformance().test_check({**_UNPARSED, "expected_error": "E001"})
+
+
+@pytest.mark.parametrize("stage", ["check", "compile"])
+def test_a_program_the_parser_refuses_is_declared_at_parse(stage: str) -> None:
+    """Declared at a later stage, the same program fails its check stage,
+    rather than passing at check with the parse's code and reaching the
+    sweeps that skip only parse-stage entries."""
+    entry = {**_UNPARSED, "expected_error_stage": stage}
+    with pytest.raises(AssertionError, match="declare it at `parse`"):
+        TestConformance().test_check(entry)
+
+
+def _check_conformance_script() -> Any:
+    """scripts/check_conformance.py, the standalone harness."""
+    spec = importlib.util.spec_from_file_location(
+        "check_conformance", ROOT / "scripts" / "check_conformance.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("stage", ["parse", "check", "compile"])
+def test_the_standalone_harness_holds_the_parse_stage_rule(
+    stage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """scripts/check_conformance.py passes the parse-stage negative declared
+    at `parse`, and fails it declared at `check` or `compile`, where
+    `vera check --json` would report the parse error's code and pass it.
+    The script's commands run in process (`pipeline.cli`)."""
+    script = _check_conformance_script()
+    corpus = tmp_path / "conformance"
+    corpus.mkdir()
+    (corpus / _UNPARSED["file"]).write_bytes(
+        (CONFORMANCE_DIR / _UNPARSED["file"]).read_bytes())
+    entry = {**_UNPARSED, "expected_error_stage": stage}
+    (corpus / "manifest.json").write_text(json.dumps([entry]), encoding="utf-8")
+    monkeypatch.setattr(script, "CONFORMANCE_DIR", corpus)
+    monkeypatch.setattr(script, "MANIFEST_PATH", corpus / "manifest.json")
+    monkeypatch.setattr(script, "_vera",
+                        lambda *args: pipeline.cli(*args, env=_RUN_ENV))
+    status = script.main()
+    err = capsys.readouterr().err
+    if stage == "parse":
+        assert status == 0, err
+    else:
+        assert status == 1 and f"a {stage}-stage negative must parse" in err, err
+
+
+def test_an_unknown_error_stage_is_refused() -> None:
+    with pytest.raises(AssertionError, match="expected_error_stage must be one of"):
+        TestConformance().test_check(
+            {**_UNPARSED, "expected_error_stage": "lex"})
 
 
 def test_no_stage_starts_a_process(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -338,7 +444,8 @@ def test_an_error_the_known_list_does_not_name_fails_the_verify_stage(
 #: stages read, byte for byte.  Between them they run every command that takes
 #: a program, and both of the exits the corpus has: success, and a refusal at
 #: the check and at code generation.  No corpus program traps, exits through
-#: `IO.exit`, fails to parse or reads its stdin; `CLI_EXIT_SHAPES` below holds
+#: `IO.exit` or reads its stdin, and the one that fails to parse is held in
+#: process (`expected_error_stage: parse`); `CLI_EXIT_SHAPES` below holds
 #: those exits, and the rest the corpus lacks, to the process with programs of
 #: its own.
 CLI_SMOKE: dict[str, tuple[tuple[tuple[str, ...], ...], str]] = {

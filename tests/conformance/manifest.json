@@ -114,6 +114,20 @@
     ]
   },
   {
+    "id": "ch01_whitespace_nbsp_rejected",
+    "file": "ch01_whitespace_nbsp_rejected.vera",
+    "chapter": 1,
+    "title": "A no-break space between tokens is a lexical error (#1853)",
+    "level": "check",
+    "spec_ref": "Section 1.2",
+    "expected_error": "E006",
+    "expected_error_stage": "parse",
+    "features": [
+      "whitespace",
+      "lexical_error"
+    ]
+  },
+  {
     "id": "ch02_builtin_types",
     "file": "ch02_builtin_types.vera",
     "chapter": 2,
@@ -1208,6 +1222,23 @@
       "ensures",
       "postcondition",
       "result_slot"
+    ]
+  },
+  {
+    "id": "ch06_implication",
+    "file": "ch06_implication.vera",
+    "chapter": 6,
+    "title": "Logical implication in contracts and expressions (#1650)",
+    "level": "run",
+    "spec_ref": "Section 6.3.1",
+    "expected_stdout": "true ==> true: true\ntrue ==> false: false\nfalse ==> true: true\nfalse ==> false: true\ndivides 0 7: true\ndivides 3 7: false\ndivides 3 9: true\nscaled 0 false: 0\nscaled 4 true: 25\nchain false true false: true\neither true false false: false\n",
+    "expected_exit": 0,
+    "features": [
+      "implies",
+      "short_circuit",
+      "right_associative",
+      "requires",
+      "ensures"
     ]
   },
   {

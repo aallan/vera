@@ -25,10 +25,16 @@ drift apart.  ``scripts/check_conformance.py`` runs each program as a process
 with :func:`run_program`; ``tests/test_conformance.py`` runs ``vera run`` in
 process, on the same stdin and environment, and compares the bytes it writes
 as a process's text-mode stdout writes them.
+
+A negative entry (one with ``expected_error``) names the stage it fails at in
+``expected_error_stage`` (:data:`ERROR_STAGES`).  :func:`unparsed_programs`
+reads the ones refused at parse, which every sweep that needs a corpus
+program to parse skips.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -122,6 +128,42 @@ def entry_problems(entry: Mapping[str, Any]) -> list[str]:
 def manifest_problems(manifest: Iterable[Mapping[str, Any]]) -> list[str]:
     """Every entry's problems, in manifest order."""
     return [problem for entry in manifest for problem in entry_problems(entry)]
+
+
+# ---------------------------------------------------------------------------
+# The manifest: the stage a negative entry fails at
+# ---------------------------------------------------------------------------
+
+#: The stages a negative entry's ``expected_error_stage`` may name, in
+#: pipeline order: ``parse`` for a program the parser refuses (a lexical or
+#: syntax error), ``check`` (the default) for one the checker refuses, and
+#: ``compile`` for one the checker accepts and code generation refuses.
+ERROR_STAGES = ("parse", "check", "compile")
+
+
+def error_stage(entry: Mapping[str, Any]) -> str:
+    """The stage *entry*'s ``expected_error`` fires at: ``check`` unless it
+    names another."""
+    return str(entry.get("expected_error_stage", "check"))
+
+
+def unparsed_programs(conformance_dir: Path) -> frozenset[Path]:
+    """The conformance programs the manifest in *conformance_dir* declares
+    refused at parse (``expected_error_stage: parse``), resolved.
+
+    A sweep over the corpus that needs a program to parse (to format it, or
+    to build it) skips these, by the manifest's word rather than by name, so
+    the next such fixture needs no edit to any of them.  A directory with no
+    manifest declares nothing, so a sweep over it skips nothing."""
+    path = conformance_dir / "manifest.json"
+    if not path.is_file():
+        return frozenset()
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    return frozenset(
+        (conformance_dir / entry["file"]).resolve()
+        for entry in manifest
+        if "expected_error" in entry and error_stage(entry) == "parse"
+    )
 
 
 def _is_exit_status(value: object) -> bool:

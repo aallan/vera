@@ -43,6 +43,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from conformance_golden import unparsed_programs  # noqa: E402
 
 CORPUS_DIRS = ("examples", "tests/conformance")
 MANIFEST = ROOT / "tests" / "conformance" / "manifest.json"
@@ -110,7 +113,10 @@ class Program:
 
 
 def corpus() -> list[Program]:
-    """Every corpus program, with its manifest expectations."""
+    """Every corpus program, with its manifest expectations, but the
+    conformance programs the manifest declares refused at parse, which have
+    no program to compile."""
+    unparsed = unparsed_programs(ROOT / "tests" / "conformance")
     manifest = {
         entry["file"]: entry
         for entry in json.loads(MANIFEST.read_text(encoding="utf-8"))
@@ -118,6 +124,8 @@ def corpus() -> list[Program]:
     out: list[Program] = []
     for directory in CORPUS_DIRS:
         for path in sorted((ROOT / directory).rglob("*.vera")):
+            if path.resolve() in unparsed:
+                continue
             rel = path.relative_to(ROOT).as_posix()
             entry = (manifest.get(path.name)
                      if path.parent.name == "conformance" else None)
