@@ -672,19 +672,33 @@ class _Builder:
 
     def _contains_refinement(self, ty: Type | None,
                              seen: frozenset[str] = frozenset()) -> bool:
+        """Whether a `RefinedType` is reachable from *ty* through type
+        arguments and constructor fields, without passing a type in *seen*.
+
+        Each type is visited once per call, as the verifier's twin
+        (`ContractVerifier._contains_refinement`) is (#1911): an argument
+        that is also the field holding it (`Some` of an `Option<T>`) was
+        walked twice through a path-local *seen*, doubling the work at each
+        level of nesting.  A shared *visited* set answers the same
+        reachability question, and nothing is remembered past the call."""
+        return self._refinement_reachable(ty, set(seen))
+
+    def _refinement_reachable(self, ty: Type | None, visited: set[str]) -> bool:
+        """One step of `_contains_refinement`'s walk, *visited* shared by
+        every step of the call (#1911)."""
         if isinstance(ty, RefinedType):
             return True
         if not isinstance(ty, AdtType):
             return False
         key = repr(ty)
-        if key in seen:
+        if key in visited:
             return False
-        deeper = seen | {key}
-        if any(self._contains_refinement(a, deeper) for a in ty.type_args):
+        visited.add(key)
+        if any(self._refinement_reachable(a, visited) for a in ty.type_args):
             return True
         for ctor in self.ctors(ty.name):
             fs = self.ftypes(ctor, ty)
-            if fs and any(self._contains_refinement(f, deeper) for f in fs):
+            if fs and any(self._refinement_reachable(f, visited) for f in fs):
                 return True
         return False
 

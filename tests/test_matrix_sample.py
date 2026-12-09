@@ -679,6 +679,7 @@ MARKED_FILES = (
     "test_closure_argument_polarity.py",
     "test_command_line_1872.py",
     "test_composite_coercion_guards.py",
+    "test_contains_refinement_one_visit_1911.py",
     "test_contract_purity_1708.py",
     "test_counterexample_result_1707.py",
     "test_cross_namespace_ctor_1436.py",

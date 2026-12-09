@@ -11959,21 +11959,41 @@ class ContractVerifier:
     def _contains_refinement(
         self, ty: Type | None, seen: frozenset[str],
     ) -> bool:
-        """The head-inclusive walk :py:meth:`_has_nested_refinement` drives."""
+        """The head-inclusive walk :py:meth:`_has_nested_refinement` drives:
+        whether a ``RefinedType`` is reachable from *ty* through type
+        arguments and constructor fields, without passing a type in *seen*.
+
+        Each type is visited once per call (#1911).  The walk used to carry
+        a path-local copy of *seen*, so a type reached twice (an argument
+        that is also the field holding it: ``Some`` of an ``Option<T>``, a
+        ``Future<T>``'s value, a ``Tuple``'s components) was walked twice,
+        and the work doubled with each level of nesting.  One *visited* set,
+        shared by the whole walk, answers the same question: a refinement
+        reachable at all is reachable by a path that repeats no type, and a
+        depth-first walk that skips a type it has already entered still
+        finds it.  A type skipped that way answers no for this visit only;
+        nothing is remembered past the call, so a type entered while its own
+        back edge was cut off is never recorded as refinement-free.
+        """
+        return self._refinement_reachable(ty, set(seen))
+
+    def _refinement_reachable(self, ty: Type | None, visited: set[str]) -> bool:
+        """One step of :py:meth:`_contains_refinement`'s walk, *visited*
+        shared by every step of the call (#1911)."""
         if isinstance(ty, RefinedType):
             return True
         if not isinstance(ty, AdtType):
             return False
         key = self._type_key(ty)
-        if key in seen:
+        if key in visited:
             return False
-        deeper = seen | {key}
-        if any(self._contains_refinement(a, deeper) for a in ty.type_args):
+        visited.add(key)
+        if any(self._refinement_reachable(a, visited) for a in ty.type_args):
             return True
         for ctor in self._adt_constructor_names(ty):
             fields = self._payload_field_types(ctor, ty)
             if fields and any(
-                    self._contains_refinement(ft, deeper) for ft in fields):
+                    self._refinement_reachable(ft, visited) for ft in fields):
                 return True
         return False
 
@@ -12623,7 +12643,22 @@ class ContractVerifier:
     def _states_anything(self, ty: Type | None, seen: frozenset[str]) -> bool:
         """Whether :py:meth:`_invariant_at` states something at some position
         of *ty*: an `Int` or `Nat` anywhere, or a refinement over a data
-        type."""
+        type, reached through type arguments and constructor fields without
+        passing a type in *seen*.
+
+        Each type is visited once per call (#1911), as in
+        :py:meth:`_contains_refinement`: a path-local copy of *seen* walked
+        an argument again as the field that holds it, doubling the work at
+        each level of nesting where the answer is no.  Whether a type states
+        something is decided by the type alone (its head), never by the path
+        to it, so the question is reachability, and one *visited* set shared
+        by the walk answers it exactly.  Nothing is remembered past the call.
+        """
+        return self._states_reachable(ty, set(seen))
+
+    def _states_reachable(self, ty: Type | None, visited: set[str]) -> bool:
+        """One step of :py:meth:`_states_anything`'s walk, *visited*
+        shared by every step of the call (#1911)."""
         base = self._strip_refinements(ty)
         if isinstance(ty, RefinedType):
             # The chain's base: a refinement over a data type is stated
@@ -12635,16 +12670,17 @@ class ContractVerifier:
         if not isinstance(base, AdtType):
             return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
         key = self._type_key(base)
-        if key in seen:
+        if key in visited:
             return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
-        deeper = seen | {key}
-        if any(self._states_anything(arg, deeper) for arg in base.type_args):
+        visited.add(key)
+        if any(self._states_reachable(arg, visited)
+               for arg in base.type_args):
             return True
         for ctor in self._adt_constructor_names(base):
             fields = self._payload_field_types(ctor, base)
             if (fields
                     and  # pragma: no mutate — equivalent: `or` only answers True for a constructor with no fields, which spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
-                    any(self._states_anything(f, deeper) for f in fields)):
+                    any(self._states_reachable(f, visited) for f in fields)):
                 return True
         return False  # pragma: no mutate — equivalent: answering True here only spends a fresh quantifier name, so the facts differ by a bound variable's name alone; measured (core digest SAME with bound names normalised)
 
