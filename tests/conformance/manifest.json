@@ -696,7 +696,7 @@
     "title": "Nested match patterns",
     "level": "run",
     "spec_ref": "Section 4.4",
-    "expected_stdout": "42\n",
+    "expected_stdout": "first 42 7 0\nid_list 9\nwrap_list 0 0\n",
     "expected_exit": 0,
     "features": [
       "nested_pattern",

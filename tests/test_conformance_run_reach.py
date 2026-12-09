@@ -56,15 +56,7 @@ RUN_LEVEL: tuple[str, ...] = tuple(sorted(
 #: Functions a run-level program defines that its run does not reach, each
 #: with why: one the check or verify stage is about, or one whose run trips a
 #: compiler defect an open issue names.
-_MATCH_NESTED_1984 = (
-    "#1984: a run reading these lists back through `first_some` matches "
-    "`Nil` against a nested constructor pattern, which traps under eager GC "
-    "until #1984 is fixed")
-CHECK_ONLY: dict[tuple[str, str], str] = {
-    ("ch04_match_nested", "id_list"): _MATCH_NESTED_1984,
-    ("ch04_match_nested", "wrap_list"): _MATCH_NESTED_1984,
-    ("ch04_match_nested", "wrap_list_arg"): _MATCH_NESTED_1984,
-}
+CHECK_ONLY: dict[tuple[str, str], str] = {}
 
 
 def _program(entry_id: str) -> tuple[ast.Program, tuple[str, ...] | None]:

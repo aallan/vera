@@ -724,6 +724,7 @@ MARKED_FILES = (
     "test_nat_i64.py",
     "test_negation_overflow_1875.py",
     "test_nested_container_guards.py",
+    "test_nested_pattern_tag_1984.py",
     "test_nested_patterns_1697.py",
     "test_obligation_table_1695.py",
     "test_one_classifier_1503.py",
