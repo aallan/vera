@@ -204,7 +204,13 @@ correct: the run's own commit is `main`'s tip when CI's run completed.
 
 ## Failure and recovery
 
-- When CI's run on the release merge fails, re-run its failed jobs. A
+- When CI's run on the release merge fails only because GitHub dropped
+  cells unrun (each cancelled with no step, and annotated "The job was not
+  acquired by Runner of type hosted even after multiple attempts"),
+  `matrix-rerun.yml` re-runs its failed jobs by itself, up to twice
+  (`scripts/matrix_rerun.py`); nothing is needed but to wait for it.
+  When it fails any other way, or is still red after the second re-run,
+  fix the cause or re-run its failed jobs by hand. A
   successful re-run completes that run again, and its completion starts the
   release (GitHub's `workflow_run` documentation excludes only the
   `requested` activity from a re-run). A re-run that starts no release, or a

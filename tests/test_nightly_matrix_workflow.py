@@ -22,6 +22,12 @@ floating `-latest` labels and the newest release image no pinned cell runs:
 advisory cells, whose failure files an issue (matrix-issue) and blocks
 nothing.  Under every push and pull-request event, no job that runs takes a
 runner outside the pinned images.
+
+The re-run: a run of either workflow on main that failed only because GitHub
+dropped cells unrun is re-run by `matrix-rerun.yml` (#1958), which hears
+both workflows by name, holds `actions: write`, `checks: read` and
+`contents: read` alone, runs `scripts/matrix_rerun.py` with nothing from
+the event in its command, and is no workflow release.yml hears.
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 from tests.test_gate_placement import EVENTS, _matrix_cells, evaluate, render
@@ -369,3 +376,71 @@ def test_only_the_macos_cells_of_the_full_matrix_wait() -> None:
             assert len(cells) == 1, cells
     assert sum(map(len, groups.values())) == len(_matrix_cells(_load(CI)["jobs"]["test"]))
     assert not set(groups) & set(_test_groups("2"))
+
+
+# ---------------------------------------------------------------------------
+# A run that lost only cells GitHub never ran is re-run (#1958)
+# ---------------------------------------------------------------------------
+
+RERUN = WORKFLOWS / "matrix-rerun.yml"
+
+
+def test_the_re_run_hears_ci_and_the_nightly_completing_on_main() -> None:
+    """The names it hears are the two workflows' own: a renamed workflow
+    would leave it deaf."""
+    rerun = _load(RERUN)
+    assert rerun["name"] == "Matrix re-run"
+    on = _triggers(rerun)
+    assert set(on) == {"workflow_run"}, on
+    assert on["workflow_run"] == {
+        "workflows": [_load(CI)["name"], _load(NIGHTLY)["name"]], "types": ["completed"], "branches": ["main"],
+    }
+    assert on["workflow_run"]["workflows"] == ["CI", "Nightly matrix"]
+
+
+def test_the_re_run_holds_what_it_needs_and_no_more() -> None:
+    """`actions: write` to read the run and re-run its jobs, `checks: read`
+    for the dropped jobs' annotations, `contents: read` for the checkout;
+    the workflow grants nothing, and the token stays out of `.git/config`."""
+    rerun = _load(RERUN)
+    assert rerun["permissions"] == {}
+    (job,) = rerun["jobs"].values()
+    assert job["permissions"] == {"actions": "write", "checks": "read", "contents": "read"}
+    (checkout,) = [step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")]
+    assert checkout["with"] == {"persist-credentials": False}
+    assert "ref" not in checkout["with"]
+
+
+def test_the_re_run_puts_nothing_from_the_event_into_a_command() -> None:
+    """The one step runs the script, whose decision reads the event from
+    the file Actions writes; no `${{ }}` reaches a `run:` line, and the only
+    value the step's environment takes is the token."""
+    (job,) = _load(RERUN)["jobs"].values()
+    runs = [step for step in job["steps"] if "run" in step]
+    assert [step["run"].strip() for step in runs] == ["python3 scripts/matrix_rerun.py"]
+    assert runs[0]["env"] == {"GH_TOKEN": "${{ github.token }}"}
+    for step in job["steps"]:
+        assert "${{" not in str(step.get("run", "")), step
+        for value in (step.get("with") or {}).values():
+            assert "github.event" not in str(value), step
+
+
+@pytest.mark.parametrize("event", ["push", "schedule", "pull_request", "workflow_dispatch"])
+@pytest.mark.parametrize("conclusion", ["failure", "success", "cancelled"])
+def test_the_re_run_job_starts_on_a_failed_push_or_scheduled_run(event: str, conclusion: str) -> None:
+    """The job's condition is a cheap filter, which the script checks again
+    with the rest (tests/test_matrix_rerun.py)."""
+    (job,) = _load(RERUN)["jobs"].values()
+    starts = bool(evaluate(str(job["if"]), {
+        "github.event.workflow_run.conclusion": conclusion, "github.event.workflow_run.event": event,
+    }))
+    assert starts is (conclusion == "failure" and event in ("push", "schedule"))
+
+
+def test_the_re_run_leaves_the_release_gate_as_it_was() -> None:
+    """A re-run that turns CI's push run green completes that run again, and
+    release.yml's gate reads it as it reads any: the trigger and the gate are
+    the ones test_the_release_trigger_and_gate_are_as_they_were pins, and the
+    re-run workflow is no name release.yml hears."""
+    release = _triggers(_load(RELEASE))["workflow_run"]
+    assert _load(RERUN)["name"] not in release["workflows"]
