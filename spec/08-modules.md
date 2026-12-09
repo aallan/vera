@@ -555,6 +555,13 @@ For example, if `examples/modules.vera` imports `vera.math`, the resolver looks 
 - `examples/vera/math.vera` (relative to importing file)
 - `vera/math.vera` (relative to project root)
 
+A candidate is found when the filesystem says it is a file; a symbolic link is the file it points at. When asking about a candidate fails, the operating system's error decides what the lookup does, whatever the platform or the interpreter that runs the compiler:
+
+- An error that says no file is at the path (no such file or directory, a component of the path that is not a directory, a loop of symbolic links, a name too long for any file) is the same as a candidate that is not a file: the lookup goes on to the next candidate, and when none remains the import is **E012**.
+- Any other error (a directory on the path that the process may not enter, above all) means the lookup cannot tell whether the candidate is the file the import names. The import is refused with **E013** at the import, naming the error. The lookup does not go on to a later candidate in its place, since the earlier one, if it is a file, is the one the import names; and it does not report the module missing, since it may be there.
+
+A file that is found and cannot then be read is E013 too (§8.6.5).
+
 ### 8.6.2 Caching
 
 Each resolved module is parsed and transformed exactly once. Subsequent imports of the same module path return the cached result. The cache key is the module path tuple (e.g., `("vera", "math")`).
@@ -592,7 +599,7 @@ Error: Cannot resolve import 'vera.missing': no file found.
   Fix: Create the file 'vera/missing.vera' or check the import path.
 ```
 
-If parsing the resolved file fails, the parse error is reported as a resolution diagnostic with the import location (**E013**), at each import that reaches it. A file that is not UTF-8 is reported once, at the file (**E024**, §1.1), however many imports reach it.
+If parsing the resolved file fails, the parse error is reported as a resolution diagnostic with the import location (**E013**), at each import that reaches it. A resolved file that cannot be read, and a lookup the filesystem cannot answer (§8.6.1), are E013 at the import as well, naming the operating system's error. A file that is not UTF-8 is reported once, at the file (**E024**, §1.1), however many imports reach it.
 
 A path that names two files in one program is **E014**, and a file imported by two paths is **E015** (§8.6.2).
 
