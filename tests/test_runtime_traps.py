@@ -2318,6 +2318,16 @@ class TestNetworkResponseUtf8Hygiene591:
 # IO.sleep + Ctrl-C never escapes as a Python traceback
 # =====================================================================
 
+#: How long a wait in the live-request cell may take before it is reported
+#: as a hang rather than waited out.  A guard, not an expectation: nothing
+#: the cell measures depends on it.
+_HANG_GUARD_S = 60.0
+
+#: The delay before the ``late`` cell's request reaches the server's handler:
+#: past the 10 s the interrupter used to wait for it before it gave up and
+#: let the request complete uninterrupted (#1644).
+_LATE_ARRIVAL_S = 11.0
+
 
 class TestHostSleepKeyboardInterrupt:
     """Ctrl-C arriving during ``IO.sleep`` (or ``IO.read_char``) must
@@ -2540,42 +2550,46 @@ public fn main(@Unit -> @Unit)
         assert "before await" in exec_result.stdout
         assert "after await" not in exec_result.stdout
 
-    def test_async_await_keyboard_interrupt_live_request(self) -> None:
+    @pytest.mark.parametrize(
+        "arrival_delay_s", [0.0, _LATE_ARRIVAL_S], ids=["prompt", "late"])
+    def test_async_await_keyboard_interrupt_live_request(
+        self, arrival_delay_s: float,
+    ) -> None:
         """#841 (PR #842 review round 2): Ctrl-C while a REAL request is
         in flight — no mocking.  The interrupt is raised (via
         `_thread.interrupt_main()`, the in-process equivalent of Ctrl-C)
-        only after the server confirms the request arrived, and the
-        handler is released immediately after, so the invocation
-        `finally`'s `shutdown(wait=True)` has a live worker to wait out.
-        The test completing at all pins that teardown doesn't hang; the
-        assertions pin the exit-130 mapping.
+        by the server's own handler, while it holds the request, so the
+        request cannot complete before the interrupt is pending.  The
+        test completing at all pins that the invocation `finally`'s
+        `shutdown(wait=True)` does not hang; the assertions pin the
+        exit-130 mapping.
 
         #848: the print comes BEFORE the ``async(...)`` — that program
         order is the happens-before making the stdout assertion
         deterministic (buffer write → request issuance → arrival →
-        interrupt; the interrupt can never precede the print).  The
-        original shape printed between ``async`` and ``await``, which
-        races the worker thread's request against the guest reaching
-        the print — a lost race yields the correct exit 130 with empty
-        stdout (flaked twice on macos-26 runners, PR #846).  Prompt
+        interrupt; the interrupt can never precede the print).  Prompt
         (non-blocking) issuance at the ``async`` point is pinned
         separately by the #841 request-ordering and operand-stack
-        tests, so nothing is lost by the reorder.
+        tests.
 
-        #848 round 2 (PR #849): server ARRIVAL is produced by the
-        executor WORKER thread and says nothing about where the MAIN
-        thread is — ``interrupt_main()`` only sets a pending SIGINT
-        flag, and firing it before the main thread parks in the
-        interruptible ``Future.result()`` wait let the flag
-        materialize outside ``execute()``'s protected region on slow
-        runners (an xdist worker crash on two macOS jobs; a completed
-        run with ``exit_code=None`` on ubuntu — 3/12 jobs at PR #849's
-        merge head).  The interrupter therefore also polls
-        ``sys._current_frames()`` until the main thread's stack shows
-        it blocked inside ``host_async_await`` → ``Future.result``
-        before firing, with a bounded deadline so the test can never
-        hang; the handler release stays after the interrupt so
-        ``shutdown(wait=True)`` still has a live worker to wait out."""
+        #848 round 2 (PR #849): ``interrupt_main()`` only sets a pending
+        SIGINT flag, which the main thread raises at the next bytecode it
+        runs; it does not wake a thread blocked in ``Future.result()``.
+        So the handler fires it only once the main thread's stack shows
+        it parked inside ``host_async_await`` → ``Future.result``, where
+        the flag is raised inside ``execute()``'s protected region as the
+        response wakes it, and then responds.
+
+        #1644: the interrupt used to come from a thread of the test's
+        own, which waited 10 s for the request to arrive, then gave up
+        without interrupting and released the handler: a request that
+        took longer to reach the server under load (``pytest -n 4``)
+        completed, and the run printed both lines with ``exit_code``
+        ``None``.  The handler holds the request now, whenever it
+        arrives, so there is no window to miss; the ``late`` cell's
+        request arrives after the old one closed.  The waits that remain
+        are hang guards, and a guard that runs out is reported as what
+        it is rather than as an uninterrupted run."""
         import http.server
         import sys
         import threading
@@ -2584,13 +2598,39 @@ public fn main(@Unit -> @Unit)
 
         from vera.codegen import compile as compile_program, execute
 
-        arrived = threading.Event()
-        release = threading.Event()
+        main_ident = threading.main_thread().ident
+        problems: list[str] = []
+        interrupted = threading.Event()
+
+        def _main_blocked_in_await() -> bool:
+            # The one place a pending SIGINT is guaranteed to be
+            # intercepted by execute(): the main thread parked in
+            # Future.result() inside the host_async_await import.
+            frame = sys._current_frames().get(main_ident)
+            names = set()
+            while frame is not None:
+                names.add(frame.f_code.co_name)
+                frame = frame.f_back
+            return "host_async_await" in names and "result" in names
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self) -> None:
-                arrived.set()
-                release.wait(timeout=10.0)
+                time.sleep(arrival_delay_s)
+                # Hang guard only: the main thread is already on its way
+                # into the await, which cannot return before this
+                # handler responds.
+                deadline = time.monotonic() + _HANG_GUARD_S
+                while not _main_blocked_in_await():
+                    if time.monotonic() > deadline:
+                        problems.append(
+                            f"the main thread was not seen parked in the "
+                            f"await within {_HANG_GUARD_S:.0f}s of the "
+                            f"request's arrival, so no interrupt was raised")
+                        break
+                    time.sleep(0.005)
+                else:
+                    _thread.interrupt_main()
+                    interrupted.set()
                 body = b"late"
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
@@ -2606,37 +2646,6 @@ public fn main(@Unit -> @Unit)
             target=server.serve_forever, daemon=True,
         )
         server_thread.start()
-
-        main_ident = threading.main_thread().ident
-
-        def _main_blocked_in_await() -> bool:
-            # The one place a pending SIGINT is guaranteed to be
-            # intercepted by execute(): the main thread parked in
-            # Future.result() inside the host_async_await import.
-            frame = sys._current_frames().get(main_ident)
-            names = set()
-            while frame is not None:
-                names.add(frame.f_code.co_name)
-                frame = frame.f_back
-            return "host_async_await" in names and "result" in names
-
-        def interrupt_when_in_flight() -> None:
-            if arrived.wait(timeout=10.0):
-                deadline = time.monotonic() + 10.0
-                while (
-                    time.monotonic() < deadline
-                    and not _main_blocked_in_await()
-                ):
-                    time.sleep(0.005)
-                # Deadline fallback: fire anyway so the test cannot
-                # hang; a miss reproduces at worst the old flake, not
-                # a deadlock.
-                _thread.interrupt_main()
-            # Release the handler either way so shutdown(wait=True)
-            # in execute()'s finally can complete.
-            release.set()
-
-        interrupter = threading.Thread(target=interrupt_when_in_flight)
 
         source = f"""\
 public fn main(@Unit -> @Unit)
@@ -2654,7 +2663,6 @@ public fn main(@Unit -> @Unit)
             f"{[d.description for d in result.diagnostics]}"
         )
 
-        interrupter.start()
         try:
             exec_result = execute(result)
         except KeyboardInterrupt:  # pragma: no cover
@@ -2663,17 +2671,19 @@ public fn main(@Unit -> @Unit)
                 "in-flight fetch — must map to exit_code=130 (#841)."
             ) from None
         finally:
-            interrupter.join(timeout=10.0)
             server.shutdown()
             server.server_close()
 
+        assert not problems, problems
+        assert interrupted.is_set(), (
+            "the request never reached the server, so nothing interrupted "
+            f"the run: {exec_result}")
         assert exec_result.exit_code == 130, (
             f"expected exit_code=130 (SIGINT), got {exec_result.exit_code}"
         )
-        # Deterministic post-#848: the print happens-before the request
-        # can be issued (program order), and the await can never
-        # complete — the handler is held until the interrupt is
-        # already pending in the main thread.
+        # Deterministic: the print happens-before the request can be
+        # issued (program order), and the await cannot complete before
+        # the handler has made the interrupt pending.
         assert exec_result.stdout == "before await"
 
     def test_host_read_char_keyboard_interrupt_end_to_end(
