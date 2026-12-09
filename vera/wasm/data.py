@@ -1009,16 +1009,18 @@ class DataMixin:
                 f"i32.const {layout.tag}",
                 "i32.eq",
             ]
-            # AND-chain nested tag checks for constructor sub-patterns
             if isinstance(pattern, ast.ConstructorPattern):
                 nested = self._collect_nested_tag_checks(
                     pattern, scr_local, layout, scrutinee_type,
                 )
                 if nested is None:
                     return None
-                for check in nested:
-                    instrs.extend(check)
-                    instrs.append("i32.and")
+                # #1984: the nested checks read through this constructor's
+                # fields, so each runs only where every test before it held.
+                # `i32.and` evaluates both operands, and joined that way a
+                # value of another constructor had the word at the field's
+                # offset read as a pointer.
+                return self._short_circuit_and([instrs, *nested])
             return instrs
 
         if isinstance(pattern, (ast.BoolPattern, ast.IntPattern,
@@ -1041,6 +1043,30 @@ class DataMixin:
             f"pattern form {type(pattern).__name__} has no match-arm "
             f"lowering — this is a gap in the compiler, not in the program",
         )
+
+    @classmethod
+    def _short_circuit_and(cls, conditions: list[list[str]]) -> list[str]:
+        """The conjunction of *conditions*, each an `i32` truth value,
+        evaluated left to right and stopping at the first that is false.
+
+        A pattern's tests come in the order the pattern encloses them
+        (:meth:`_collect_nested_tag_checks` lists a constructor's tag test
+        before any test inside it), and a test reads through the fields of
+        the constructors that enclose it, so a test may run only once those
+        constructors' tags have matched (#1984).  Each test after the first
+        is the `then` branch of the one before it; a false test leaves 0.
+        """
+        first, *rest = conditions
+        if not rest:
+            return list(first)
+        return [
+            *first,
+            "if (result i32)",
+            *(f"  {line}" for line in cls._short_circuit_and(rest)),
+            "else",
+            "  i32.const 0",
+            "end",
+        ]
 
     # -----------------------------------------------------------------
     # Literal arm conditions
@@ -1718,7 +1744,12 @@ class DataMixin:
         nested tag load lands on the address construction actually wrote.
 
         Returns a list of instruction-lists, each producing an ``i32``
-        boolean on the stack.  Returns ``None`` on layout lookup failure.
+        boolean on the stack, in pre-order: a constructor's tag test comes
+        before every test that reads through its fields, which is the order
+        :meth:`_short_circuit_and` relies on to run each test only where the
+        constructors enclosing it matched (#1984).  A deeper test reads the
+        local its parent's test set, so the tests are not independent and
+        must not be reordered.  Returns ``None`` on layout lookup failure.
         """
         # "unit" is a zero-size binding (Unit, transparent Future<Unit>):
         # construction stores nothing for it, so the walk gives it zero width
