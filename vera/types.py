@@ -710,16 +710,17 @@ def base_type(ty: Type) -> Type:
 def wasm_representation(t: Type) -> str | None:
     """Map a Vera Type to its WAT value type string.
 
-    Returns "i64" for Int/Nat, "f64" for Float64, "i32" for Bool/Byte/ADT,
-    "i32_pair" for String and Array, None for Unit, or "unsupported" for a
-    type with no runtime representation.
+    Returns "i64" for Int/Nat, "f64" for Float64, "i32" for Bool and for a
+    function type (a closure pointer), "i32_pair" for String, None for Unit,
+    and "unsupported" for everything else: `Byte`, `Never`, every data type
+    (`Array` and `Future` among them) and a type variable.  A refinement
+    answers as its base.  A caller that needs a data type's width asks
+    :func:`value_width`, or codegen's `_type_expr_to_wasm_type`.
 
-    Here rather than in the backend because BOTH sides ask it: code
-    generation for every width decision it makes, and the verifier for the
-    one question a status depends on — whether a `State` cell of this
-    representation is registered at all (#1439).  `vera/wasm/helpers.py`
-    keeps the name `wasm_type` its callers know and delegates here, the way
-    :func:`erases_to_unit` below already mirrors codegen's erasure.
+    Code generation asks it, through `vera/wasm/helpers.py`'s `wasm_type`,
+    the name its callers know.  The verifier does not: whether a `State`
+    cell of a type is registered at all (#1439) it reads from
+    :func:`has_no_wasm_representation` and :func:`is_pair_represented`.
     """
     if isinstance(t, PrimitiveType):
         if t is INT or t is NAT:

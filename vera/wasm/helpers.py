@@ -601,10 +601,11 @@ def emit_is_ascii_whitespace(byte_local: int, indent: str = "") -> list[str]:
 def wasm_type(t: Type) -> str | None:
     """Map a Vera Type to a WAT value type string.
 
-    Returns "i64" for Int/Nat, "f64" for Float64, "i32" for Bool, "i32_pair"
-    for String, None for Unit, and "unsupported" for everything else — an
-    ADT included, which is why a caller that needs an ADT's width asks
-    codegen's `_type_expr_to_wasm_type` instead.
+    Returns "i64" for Int/Nat, "f64" for Float64, "i32" for Bool and for a
+    function type (a closure pointer), "i32_pair" for String, None for Unit,
+    and "unsupported" for everything else — an ADT included, which is why a
+    caller that needs an ADT's width asks codegen's `_type_expr_to_wasm_type`
+    instead (:func:`vera.types.wasm_representation`).
     """
     return wasm_representation(t)
 

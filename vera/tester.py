@@ -161,7 +161,8 @@ _VERIFICATION_ERROR_CODES = frozenset({"E500", "E501", "E502"})
 # kinds whose Tier-3 status means "this clause is checked at runtime, not
 # proved" — the question `_classify_functions` is asking (#1375).  Its
 # complement is the per-site SAFETY family (nat_sub, nat_bind, refine_bind,
-# call_pre, div_zero, index_bounds, int_overflow), where `tier3` means a
+# call_pre, div_zero, index_bounds, int_overflow, float_to_int_domain,
+# state_decl), where `tier3` means a
 # codegen trap rather than a proof is the guard: a property of one operation,
 # not a demoted contract, and not something trials can adjudicate.
 # `test_every_obligation_kind_is_classified` pins the partition against the
