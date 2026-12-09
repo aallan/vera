@@ -896,7 +896,7 @@ array_sort_by(@Array<Int>.0, fn(@Int, @Int -> @Ordering) effects(pure) { ... }) 
 
 ### Map operations
 
-`Map<K, V>` is a key-value collection. Keys must satisfy `Eq` and `Hash` abilities (primitive types: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte`). Values may be any type with a runtime representation but an `Array`: a zero-size key or value type (`Unit`, or a `Future` wrapping one) and an `Array` key or value are rejected at check time with E135. All operations are pure: insert and remove return new maps, sharing what they do not change, so an insert costs the depth of the map's trie, not its size. `map_keys` and `map_values` return the keys and values in insertion order: a key inserted again keeps its first position, and a removed key loses it. `-0.0` and `0.0` are one key, and so are any two NaNs.
+`Map<K, V>` is a key-value collection. Keys must satisfy `Eq` and `Hash` abilities (primitive types: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte`). Values may be any type with a runtime representation but an `Array`: a zero-size key or value type (`Unit`, or a `Future` wrapping one) and an `Array` key or value are rejected at check time with E135. All operations are pure: insert and remove return new maps, sharing what they do not change, so an insert costs the depth of the map's trie, not its size. `map_keys` and `map_values` return the keys and values in insertion order: a key inserted again keeps its first position, and a removed key loses it. `-0.0` and `0.0` are one key, and so are any two NaNs; a key is stored as given, so the one inserted first is the one `map_keys` returns.
 
 ```vera
 map_insert(map_new(), "hello", 42)                  -- returns Map<String, Nat>

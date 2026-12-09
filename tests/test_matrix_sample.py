@@ -700,6 +700,7 @@ MARKED_FILES = (
     "test_expr_fold.py",
     "test_fits_one_variable_one_type_1684.py",
     "test_fix_texts_apply_and_clear.py",
+    "test_float_key_store_1898.py",
     "test_function_type_instance_1783.py",
     "test_gc_free_blocks_1718.py",
     "test_gc_mark_width_1510.py",
