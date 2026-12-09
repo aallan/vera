@@ -1429,6 +1429,32 @@ def test_a_refused_primitive_data_type_reports_nothing_at_its_uses(
                              for d in diags]
 
 
+#: #1497's refused constructor `I`, NESTED inside a registered one: the arm
+#: `Some(I(@Bool))` names the refused name only below the prelude's `Some`.
+_ISSUE_1497_NESTED = (
+    "public data Int {\n  I(Bool)\n}\n\n"
+    + _fn("f", sig="@Option<Int> -> @Nat",
+          body="match @Option<Int>.0 {\n    Some(I(@Bool)) -> 1\n  }")
+    + "\n" + _fn("main", "@Unit -> @Nat", "f(Some(I(true)))"))
+
+
+def test_a_refused_constructor_nested_in_a_registered_one_reports_nothing(
+    tmp_path: Path,
+) -> None:
+    """The coverage check skips a match one of whose arms names a refused
+    constructor at ANY depth (#1532).  The search descends into a
+    registered constructor's sub-patterns, and nothing else reached that
+    descent: with it removed, this arm, whose refused `I` sits under the
+    prelude's `Some`, drew a spurious E311 for the `None` it does not cover
+    beside the E158 that is the one diagnostic the program owes."""
+    main_path = _write(tmp_path, {"main.vera": _ISSUE_1497_NESTED})
+    program = parse_to_ast(_ISSUE_1497_NESTED)
+    diags = typecheck(program, _ISSUE_1497_NESTED, file=str(main_path))
+    assert [(d.error_code, d.severity) for d in diags] == [
+        ("E158", "error")], [(d.error_code, d.severity, d.description)
+                             for d in diags]
+
+
 @pytest.mark.parametrize("source", [
     "public data Int {\n  I(Bool)\n}\n\n" + _main("1"),
     "type Int = Bool;\n\n" + _main("1"),

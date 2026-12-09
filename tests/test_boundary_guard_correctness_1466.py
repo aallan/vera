@@ -1374,6 +1374,131 @@ def test_the_provenance_scan_would_see_a_hand_bound_pair() -> None:
         guard_emitter_scan.FROM_UNKNOWN}, unclassifiable
 
 
+#: Sites whose local has more than one producer, each with the one verdict
+#: the scan must reach (#1611, item 1).  A site is as known as its least
+#: known producer: reducing the set with `sorted(kinds)[0]` reported a
+#: mixed site's KNOWN branch, because `"unknown"` sorts after every other
+#: constant, so the unread branch was hidden.  The other three are the
+#: shapes the codegen tree writes that the priority change would otherwise
+#: have reported as unknown: an empty list a loop later unpacks, a `None` a
+#: branch later replaces, a name that reaches itself through a list and a
+#: comprehension, and a list read back through `zip`.
+_MIXED_PRODUCERS: dict[str, tuple[str, str]] = {
+    "one branch unreadable": ("""
+        def translate(self, te, env):
+            if wide:
+                value = self.alloc_local("i64")
+            else:
+                value = self._pick_local()
+            return self._emit_bind_refine_guard(te, value)
+    """, guard_emitter_scan.FROM_UNKNOWN),
+    "empty list, then appends": ("""
+        def translate(self, params, env):
+            checks: list = []
+            for te in params:
+                checks.append((self.alloc_param(), te))
+            for value_local, te in checks:
+                self._emit_bind_refine_guard(te, value_local)
+    """, guard_emitter_scan.FROM_WASM_PARAM),
+    "None, then a local": ("""
+        def translate(self, te, env):
+            arg_local = None
+            if has_arg:
+                arg_local = self.alloc_local(wt)
+            return self._emit_clause_binder_guard(
+                te, arg_local, base, te, where, clause, env)
+    """, guard_emitter_scan.FROM_COMPUTED_WIDTH),
+    "a name that reaches itself": ("""
+        def translate(self, params, env):
+            info = []
+            for te in params:
+                info.append((te, self.alloc_param()))
+            checks = [(value_local, te) for te, value_local in info]
+            others = [(value_local, te) for te, value_local in info]
+            for value_local, te in checks:
+                self._emit_bind_refine_guard(te, value_local)
+            for value_local, te in others:
+                self._emit_bind_refine_guard(te, value_local)
+    """, guard_emitter_scan.FROM_WASM_PARAM),
+    "a list read through zip": ("""
+        def translate(self, caps, env):
+            cap_locals = []
+            kinds = []
+            for te in caps:
+                cap_locals.append((te, self.alloc_local(wt)))
+                kinds.append(wt)
+            for (te, cap_local), kind in zip(cap_locals, kinds):
+                self._emit_bind_refine_guard(te, cap_local)
+    """, guard_emitter_scan.FROM_COMPUTED_WIDTH),
+    # A hand-bound pair carried through a list stays a finding however the
+    # list is read back: resolving the list element to its allocation must
+    # not lose that the name it was bound to is half of a pair.
+    "a hand-bound pair read through zip": ("""
+        def translate(self, params, env):
+            checks = []
+            kinds = []
+            for te in params:
+                ptr = self.alloc_local("i32")
+                length = self.alloc_local("i32")
+                checks.append((te, ptr))
+                kinds.append(wt)
+            for (te, value), kind in zip(checks, kinds):
+                self._emit_bind_refine_guard(te, value)
+    """, guard_emitter_scan.FROM_ADJACENT_PAIR),
+    "a hand-bound pair read through a loop": ("""
+        def translate(self, params, env):
+            checks = []
+            for te in params:
+                ptr = self.alloc_local("i32")
+                length = self.alloc_local("i32")
+                checks.append((te, ptr))
+            for te, value in checks:
+                self._emit_bind_refine_guard(te, value)
+    """, guard_emitter_scan.FROM_ADJACENT_PAIR),
+    # The closure prologue's shape: `local_idx` names a parameter where it
+    # is appended, and is reused LATER for a pair capture.  The later
+    # binding cannot reach the earlier append, so the guard's local is the
+    # parameter, not the pair.
+    "a name reused after it was appended": ("""
+        def translate(self, params, caps, env):
+            info = []
+            for te in params:
+                local_idx = self.alloc_param()
+                info.append((te, local_idx))
+            cap_locals = []
+            for te in caps:
+                ptr = self.alloc_local("i32")
+                length = self.alloc_local("i32")
+                cap_locals.append((te, ptr))
+            for te, local_idx in cap_locals:
+                env = env.push(te, local_idx)
+            checks = [(value_local, te) for te, value_local in info]
+            for value_local, te in checks:
+                self._emit_bind_refine_guard(te, value_local)
+    """, guard_emitter_scan.FROM_WASM_PARAM),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_MIXED_PRODUCERS))
+def test_a_site_is_as_known_as_its_least_known_producer(shape: str) -> None:
+    """Every producer of a guarded local is read, and an unread one wins.
+
+    Red before #1611's fix: `one branch unreadable` read as
+    `alloc_local(one word)`, and with that alone changed, the other four
+    read as `unknown` (the empty list, the `None`, the cycle and the `zip`
+    call each fell to the classifier's fallback), which is what six codegen
+    sites would have reported.
+    """
+    import ast as _ast
+    import textwrap
+
+    source, expected = _MIXED_PRODUCERS[shape]
+    found = guard_emitter_scan.slot_binding_provenance_for_tree(
+        _ast.parse(textwrap.dedent(source)), "fixture.py")
+    assert found and set(found.values()) == {expected}, (
+        f"`{shape}` reads as {sorted(set(found.values()))}, not {expected!r}")
+
+
 #: The ways Python binds an `alloc_local` result to a name.  A scan that
 #: reads only ONE of them is silent on a hand-bound pair written in any
 #: other, which is the same blindness the call-site reading had — an
