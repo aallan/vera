@@ -2121,6 +2121,25 @@
     ]
   },
   {
+    "id": "ch09_float_key_stored_as_given",
+    "file": "ch09_float_key_stored_as_given.vera",
+    "chapter": 9,
+    "title": "A Float64 key or element is compared canonically and stored as given",
+    "level": "run",
+    "spec_ref": "Section 9.4.3",
+    "expected_stdout": "-inf -inf true 7\n",
+    "expected_exit": 0,
+    "features": [
+      "set_add",
+      "set_to_array",
+      "set_contains",
+      "map_insert",
+      "map_keys",
+      "map_get",
+      "refinement_type"
+    ]
+  },
+  {
     "id": "ch09_set",
     "file": "ch09_set.vera",
     "chapter": 9,

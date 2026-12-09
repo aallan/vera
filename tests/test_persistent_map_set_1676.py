@@ -591,16 +591,17 @@ public fn main(@Unit -> @Unit)
 
 
 @pytest.mark.parametrize("host", [_host_param(h) for h in HOSTS])
-def test_repro_a_float64_key_is_canonical_and_keeps_its_position(
+def test_repro_a_float64_key_compares_canonical_and_keeps_its_position(
     host: str, tmp_path: Path,
 ) -> None:
     """SameValueZero: -0.0 and 0.0 are one key, and every NaN is one key.
-    The key is stored canonically, so a -0.0 inserted first reads back as
-    0.0 (at c1fc89b2 the native host read back -0.0, `1.0 / k` = -inf), and
-    a NaN inserted again keeps its first position (at c1fc89b2 the native
-    host moved it to the end: `1.0,nan`, values `2,3`)."""
+    The key is compared canonically and stored as given, so a -0.0 inserted
+    first reads back as -0.0, `1.0 / k` = -inf, on every host (#1898: the
+    trie stored the canonical 0.0), and a NaN inserted again keeps its first
+    position (at c1fc89b2 the native host moved it to the end: `1.0,nan`,
+    values `2,3`)."""
     out = HOSTS[host](_compiled(_FLOAT_KEYS), tmp_path)
-    assert out == "1 inf 2 nan,1.0 3,2 2 truetrue\n"
+    assert out == "1 -inf 2 nan,1.0 3,2 2 truetrue\n"
 
 
 def _module_imports(result: CompileResult) -> set[str]:

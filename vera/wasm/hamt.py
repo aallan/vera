@@ -38,12 +38,16 @@ is ``ptr | len << 32``, the pair as it lies in an array cell.
 
 **Keys.**  A `String` key's hash is SipHash-1-3 of its bytes under the
 instantiation's key (below).  Any other key's is the 64-bit finalizer of
-MurmurHash3 over its word: an `Int`'s own value, a `Float64`'s bit pattern, a
-`Bool`'s or `Byte`'s value, and a heap key's address, as a heap key's
-equality is (#1732).  The finalizer is a bijection, so two such keys never
-share a hash.  Keys compare by SameValueZero: a `Float64` key is stored
-canonical (``-0.0`` as ``0.0``, every NaN as one NaN), so equal keys have
-equal words, and a `String` compares by content (``$eq_String``).
+MurmurHash3 over its word: an `Int`'s own value, a `Float64`'s canonical
+bit pattern, a `Bool`'s or `Byte`'s value, and a heap key's address, as a
+heap key's equality is (#1732).  The finalizer is a bijection, so two such keys never
+share a hash.  Keys compare by SameValueZero, and a `String` by content
+(``$eq_String``).  A `Float64` key is hashed and compared in its canonical
+form (``-0.0`` as ``0.0``, every NaN as one NaN, ``$hamt$canon``) and stored
+as given, so a store never changes the value it is handed (#1898): its hash
+is the finalizer over the canonical word, and its equality is ``f64.eq`` or
+both NaN, the class ``f``.  An entry whose key is inserted again keeps the
+key it was first given, as it keeps its insertion number.
 
 **The key.**  A module that hashes a `String` in a trie draws a 128-bit key
 from its host the first time it does: two 64-bit words, each from a call of
@@ -160,7 +164,14 @@ HOST_MAPS: dict[str, tuple[str, ...]] = {
 
 
 def _cls(tag: str) -> str:
-    """The equality a key of *tag* compares by: its bytes, or its word."""
+    """The equality a key of *tag* compares by: a `String`'s bytes, a
+    `Float64`'s SameValueZero, or any other key's word."""
+    return tag if tag in ("s", "f") else "w"
+
+
+def _hash_cls(tag: str) -> str:
+    """The hash a key of *tag* takes: a `String`'s bytes, or a word (a
+    `Float64`'s canonical one)."""
     return "s" if tag == "s" else "w"
 
 
@@ -226,6 +237,14 @@ def _key_equal(cls: str, entry: str = "$e", kw: str = "$kw") -> list[str]:
     """Whether *entry*'s key is the key whose word is *kw*."""
     if cls == "w":
         return [f"local.get {entry}", "i64.load offset=16", f"local.get {kw}", "i64.eq"]
+    if cls == "f":
+        # SameValueZero over the stored and the given value: `f64.eq` holds
+        # of -0.0 and 0.0, and two NaNs are the one key `f64.eq` misses.
+        stored = [f"local.get {entry}", "f64.load offset=16"]
+        given = [f"local.get {kw}", "f64.reinterpret_i64"]
+        return [*stored, *given, "f64.eq",
+                *stored, *stored, "f64.ne", *given, *given, "f64.ne", "i32.and",
+                "i32.or"]
     return [f"local.get {entry}", "i32.load offset=16",
             f"local.get {entry}", "i32.load offset=20",
             f"local.get {kw}", "i32.wrap_i64",
@@ -374,7 +393,8 @@ def _hamt_key() -> str:
 
 
 def _hamt_canon() -> str:
-    """A `Float64` key's canonical value: every NaN as one, -0.0 as 0.0."""
+    """A `Float64` key's canonical value, the one it is hashed by: every NaN
+    as one, -0.0 as 0.0."""
     return _func("hamt$canon", [("x", "f64")], ["f64"], [], [
         "local.get $x", "local.get $x", "f64.ne",
         "if (result f64)", "f64.const nan",
@@ -632,7 +652,10 @@ def _hamt_ins(cls: str) -> str:
     name = f"hamt_ins${cls}"
     new_entry = ["local.get $h", "local.get $seq", "local.get $kw", "local.get $vw",
                  "call $hamt$entry", "local.set $ne"]
-    kept_entry = ["local.get $h", "local.get $e", "i64.load offset=8", "local.get $kw",
+    # A present key's entry keeps its insertion number and the key it was
+    # first given (a `Float64` key equal to it may be the other zero, #1898).
+    kept_entry = ["local.get $h", "local.get $e", "i64.load offset=8",
+                  "local.get $e", "i64.load offset=16",
                   "local.get $vw", "call $hamt$entry", "local.set $ne"]
     same_value = ["local.get $e", "i64.load offset=24", "local.get $vw", "i64.eq",
                   "if", "local.get $node", "i32.const 0", "return", "end"]
@@ -1001,24 +1024,36 @@ def _params(name: str, tag: str) -> list[tuple[str, str]]:
     return [(name, PARAMS[tag][0])]
 
 
-def _word(name: str, tag: str, *, key: bool) -> list[str]:
-    """The 64-bit word of the value the parameters *name* hold."""
+def _word(name: str, tag: str) -> list[str]:
+    """The 64-bit word of the value the parameters *name* hold, as given: a
+    `Float64` key's too, which only its hash canonicalises (#1898)."""
     if tag == "i":
         return [f"local.get ${name}"]
     if tag == "f":
-        canon = ["call $hamt$canon"] if key else []
-        return [f"local.get ${name}", *canon, "i64.reinterpret_f64"]
+        return [f"local.get ${name}", "i64.reinterpret_f64"]
     if tag == "s":
         return [f"local.get ${name}p", "i64.extend_i32_u", f"local.get ${name}l",
                 "i64.extend_i32_u", "i64.const 32", "i64.shl", "i64.or"]
     return [f"local.get ${name}", "i64.extend_i32_u"]
 
 
+def _hash_word(tag: str) -> list[str]:
+    """The hash of the key whose word is in ``$kw``: a `Float64`'s is its
+    canonical word's, so the two zeros, and every NaN, share one."""
+    if tag == "s":
+        return ["local.get $kw", "i32.wrap_i64", "local.get $kw", "i64.const 32",
+                "i64.shr_u", "i32.wrap_i64", "call $hamt_hash$s"]
+    if tag == "f":
+        return ["local.get $kw", "f64.reinterpret_i64", "call $hamt$canon",
+                "i64.reinterpret_f64", "call $hamt_hash$w"]
+    return ["local.get $kw", "call $hamt_hash$w"]
+
+
 def _hash(name: str, tag: str) -> list[str]:
     """The hash of the key the parameters *name* hold, its word in ``$kw``."""
     if tag == "s":
         return [f"local.get ${name}p", f"local.get ${name}l", "call $hamt_hash$s"]
-    return ["local.get $kw", "call $hamt_hash$w"]
+    return _hash_word(tag)
 
 
 def _roots(name: str, tag: str) -> list[str]:
@@ -1037,7 +1072,7 @@ def _keyed(op: str, tags: dict[str, str]) -> tuple[str, str]:
 
 
 def _deps_for_key(tag: str) -> tuple[str, ...]:
-    deps: tuple[str, ...] = (f"hamt_hash${_cls(tag)}",)
+    deps: tuple[str, ...] = (f"hamt_hash${_hash_cls(tag)}",)
     if tag == "f":
         deps += ("hamt$canon",)
     return deps
@@ -1058,11 +1093,11 @@ def _op_insert(name: str, op: str, tags: dict[str, str]) -> tuple[str, tuple[str
     params = [("m", "i32"), *_params("k", kt)]
     if vt is not None:
         params += _params("v", vt)
-    value = _word("v", vt, key=False) if vt is not None else ["i64.const 0"]
+    value = _word("v", vt) if vt is not None else ["i64.const 0"]
     body = [
         *_save(), *_push("m"), *_roots("k", kt),
         *(_roots("v", vt) if vt is not None else []),
-        *_word("k", kt, key=True), "local.set $kw",
+        *_word("k", kt), "local.set $kw",
         "local.get $m", *_hash("k", kt), "local.get $kw", *value,
         f"call $hamt_insert${_cls(kt)}", "local.set $r",
         *_restore(), "local.get $r",
@@ -1075,7 +1110,7 @@ def _op_remove(name: str, op: str, tags: dict[str, str]) -> tuple[str, tuple[str
     kt, _slot = _keyed(op, tags)
     body = [
         *_save(), *_push("m"), *_roots("k", kt),
-        *_word("k", kt, key=True), "local.set $kw",
+        *_word("k", kt), "local.set $kw",
         "local.get $m", *_hash("k", kt), "local.get $kw",
         f"call $hamt_remove${_cls(kt)}", "local.set $r",
         *_restore(), "local.get $r",
@@ -1088,7 +1123,7 @@ def _op_remove(name: str, op: str, tags: dict[str, str]) -> tuple[str, tuple[str
 def _op_contains(name: str, op: str, tags: dict[str, str]) -> tuple[str, tuple[str, ...]]:
     kt, _slot = _keyed(op, tags)
     body = [
-        *_word("k", kt, key=True), "local.set $kw",
+        *_word("k", kt), "local.set $kw",
         "local.get $m", *_hash("k", kt), "local.get $kw",
         f"call $hamt_find${_cls(kt)}", "i32.const 0", "i32.ne",
     ]
@@ -1114,7 +1149,7 @@ def _op_get(name: str, tags: dict[str, str]) -> tuple[str, tuple[str, ...]]:
     size, field = _option_some(vt)
     body = [
         *_save(), *_push("m"), *_roots("k", kt),
-        *_word("k", kt, key=True), "local.set $kw",
+        *_word("k", kt), "local.set $kw",
         "local.get $m", *_hash("k", kt), "local.get $kw",
         f"call $hamt_find${_cls(kt)}", "local.set $e",
         "local.get $e", "i32.eqz",
@@ -1169,15 +1204,13 @@ def _op_enumerate(name: str, tag: str, offset: int) -> tuple[str, tuple[str, ...
     return text, ("hamt$sorted",)
 
 
-def _cell_word(array: str, tag: str, *, key: bool) -> list[str]:
-    """The word of cell ``$i`` of the array at *array*."""
+def _cell_word(array: str, tag: str) -> list[str]:
+    """The word of cell ``$i`` of the array at *array*, as the cell holds it
+    (a `Float64` key's too, #1898)."""
     cell = CELL[tag]
     at = [f"local.get {array}", "local.get $i", f"i32.const {cell}", "i32.mul", "i32.add"]
-    if tag in ("i", "s"):
+    if tag in ("i", "f", "s"):
         return [*at, "i64.load"]
-    if tag == "f":
-        canon = ["call $hamt$canon"] if key else []
-        return [*at, "f64.load", *canon, "i64.reinterpret_f64"]
     if tag == "y":
         return [*at, "i32.load8_u", "i64.extend_i32_u"]
     return [*at, "i32.load", "i64.extend_i32_u"]
@@ -1188,11 +1221,6 @@ def _op_from_arrays(name: str, tags: dict[str, str]) -> tuple[str, tuple[str, ..
     host builds a map in one call to this export (a later duplicate key
     keeps the first one's position and takes its value)."""
     kt, vt = tags["k"], tags["v"]
-    if kt == "s":
-        hash_key = ["local.get $kw", "i32.wrap_i64", "local.get $kw", "i64.const 32",
-                    "i64.shr_u", "i32.wrap_i64", "call $hamt_hash$s"]
-    else:
-        hash_key = ["local.get $kw", "call $hamt_hash$w"]
     body = [
         *_save(), *_push("kp"), *_push("vp"),
         "call $hamt$new", "local.set $m",
@@ -1200,8 +1228,8 @@ def _op_from_arrays(name: str, tags: dict[str, str]) -> tuple[str, tuple[str, ..
         "i32.const 0", "local.set $i",
         "block $done", "loop $pairs",
         "local.get $i", "local.get $kn", "i32.ge_u", "br_if $done",
-        *_cell_word("$kp", kt, key=True), "local.set $kw",
-        "local.get $m", *hash_key, "local.get $kw", *_cell_word("$vp", vt, key=False),
+        *_cell_word("$kp", kt), "local.set $kw",
+        "local.get $m", *_hash_word(kt), "local.get $kw", *_cell_word("$vp", vt),
         f"call $hamt_insert${_cls(kt)}", "local.set $m",
         "local.get $slot", "local.get $m", "i32.store",
         "local.get $i", "i32.const 1", "i32.add", "local.set $i",
