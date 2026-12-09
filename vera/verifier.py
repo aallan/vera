@@ -11959,23 +11959,42 @@ class ContractVerifier:
     def _contains_refinement(
         self, ty: Type | None, seen: frozenset[str],
     ) -> bool:
-        """The head-inclusive walk :py:meth:`_has_nested_refinement` drives."""
-        if isinstance(ty, RefinedType):
-            return True
-        if not isinstance(ty, AdtType):
-            return False
-        key = self._type_key(ty)
-        if key in seen:
-            return False
-        deeper = seen | {key}
-        if any(self._contains_refinement(a, deeper) for a in ty.type_args):
-            return True
-        for ctor in self._adt_constructor_names(ty):
-            fields = self._payload_field_types(ctor, ty)
-            if fields and any(
-                    self._contains_refinement(ft, deeper) for ft in fields):
+        """The head-inclusive walk :py:meth:`_has_nested_refinement` drives:
+        whether a ``RefinedType`` is reachable from *ty* through type
+        arguments and constructor fields, without passing a type in *seen*.
+
+        Each type is visited once per call (#1911).  The walk used to carry
+        a path-local copy of *seen*, so a type reached twice (an argument
+        that is also the field holding it: ``Some`` of an ``Option<T>``, a
+        ``Future<T>``'s value, a ``Tuple``'s components) was walked twice,
+        and the work doubled with each level of nesting.  One *visited* set,
+        shared by the whole walk, answers the same question: a refinement
+        reachable at all is reachable by a path that repeats no type, and a
+        depth-first walk that skips a type it has already entered still
+        finds it.  A type skipped that way answers no for this visit only;
+        nothing is remembered past the call, so a type entered while its own
+        back edge was cut off is never recorded as refinement-free.
+        """
+        visited = set(seen)
+
+        def walk(t: Type | None) -> bool:
+            if isinstance(t, RefinedType):
                 return True
-        return False
+            if not isinstance(t, AdtType):
+                return False
+            key = self._type_key(t)
+            if key in visited:
+                return False
+            visited.add(key)
+            if any(walk(a) for a in t.type_args):
+                return True
+            for ctor in self._adt_constructor_names(t):
+                fields = self._payload_field_types(ctor, t)
+                if fields and any(walk(ft) for ft in fields):
+                    return True
+            return False
+
+        return walk(ty)
 
 
     def _nested_refinement_facts(

@@ -672,21 +672,35 @@ class _Builder:
 
     def _contains_refinement(self, ty: Type | None,
                              seen: frozenset[str] = frozenset()) -> bool:
-        if isinstance(ty, RefinedType):
-            return True
-        if not isinstance(ty, AdtType):
-            return False
-        key = repr(ty)
-        if key in seen:
-            return False
-        deeper = seen | {key}
-        if any(self._contains_refinement(a, deeper) for a in ty.type_args):
-            return True
-        for ctor in self.ctors(ty.name):
-            fs = self.ftypes(ctor, ty)
-            if fs and any(self._contains_refinement(f, deeper) for f in fs):
+        """Whether a `RefinedType` is reachable from *ty* through type
+        arguments and constructor fields, without passing a type in *seen*.
+
+        Each type is visited once per call, as the verifier's twin
+        (`ContractVerifier._contains_refinement`) is (#1911): an argument
+        that is also the field holding it (`Some` of an `Option<T>`) was
+        walked twice through a path-local *seen*, doubling the work at each
+        level of nesting.  A shared *visited* set answers the same
+        reachability question, and nothing is remembered past the call."""
+        visited = set(seen)
+
+        def walk(t: Type | None) -> bool:
+            if isinstance(t, RefinedType):
                 return True
-        return False
+            if not isinstance(t, AdtType):
+                return False
+            key = repr(t)
+            if key in visited:
+                return False
+            visited.add(key)
+            if any(walk(a) for a in t.type_args):
+                return True
+            for ctor in self.ctors(t.name):
+                fs = self.ftypes(ctor, t)
+                if fs and any(walk(f) for f in fs):
+                    return True
+            return False
+
+        return walk(ty)
 
     def _holds_float(self, ty: Type) -> bool:
         seen: set[str] = set()
