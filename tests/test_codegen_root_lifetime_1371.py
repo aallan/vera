@@ -133,11 +133,17 @@ def _runs(source: str) -> bool:
     frame" — a measurement failure disguised as a measurement.
     """
     compiled = _compile_ok(source)
-    try:
-        pipeline.run(compiled, "main", [], capture_stderr=False).execution
-    except Exception:  # noqa: BLE001 - any trap counts as "did not run"
-        return False
-    return True
+    ran = pipeline.run(compiled, "main", [], capture_stderr=False)
+    if ran.ok:
+        return True
+    # Only running out of stack is "did not run": any other trap is a
+    # program that failed for another reason, which no depth measures
+    # (#1611; the same reading as `test_codegen_match_shadow_scope_1322`).
+    assert ran.trap is not None and ran.trap.kind in (
+        "unreachable", "stack_exhausted"), (
+        f"the program ended other than by running out of stack: "
+        f"{ran.trap!r}")
+    return False
 
 
 def _max_depth(make_source) -> int:
