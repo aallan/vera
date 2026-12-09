@@ -137,6 +137,24 @@ def main() -> int:
                     f"got {stage!r}",
                 ))
                 continue
+            if stage != "parse":
+                # A check- or compile-stage negative must parse: `vera check`
+                # reports a parse error with its code too, so without this a
+                # program the parser refuses would pass at `check`, and reach
+                # the sweeps that skip only the parse-stage entries.
+                parsed = _vera("ast", "--json", path)
+                try:
+                    tree = json.loads(parsed.stdout)
+                except json.JSONDecodeError:
+                    tree = {}
+                if tree.get("_type") != "Program":
+                    failed.append((
+                        entry_id, f"parse ({stage}-stage negative)",
+                        f"a {stage}-stage negative must parse; declare it "
+                        f"at `parse` if the parser refuses it:\n"
+                        + parsed.stdout + parsed.stderr,
+                    ))
+                    continue
             if stage == "compile":
                 pre = _vera("check", path)
                 if "OK:" not in pre.stdout:

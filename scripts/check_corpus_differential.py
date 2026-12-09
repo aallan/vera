@@ -97,6 +97,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePath
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from conformance_golden import unparsed_programs
+
 
 # The corpus: everything `vera check` can reach under these roots, at any
 # depth.  `examples/vera/` and `tests/conformance/vera/` hold the modules
@@ -245,10 +249,14 @@ def normalise_symbols(wat: str) -> str:
 
 
 def corpus_files(root: Path) -> list[Path]:
-    """Every corpus program under `root`, at any depth, in path order."""
+    """Every corpus program under `root`, at any depth, in path order, but
+    the conformance programs its manifest declares refused at parse, which
+    compile to nothing at either revision."""
+    unparsed = unparsed_programs(root / "tests" / "conformance")
     files: list[Path] = []
     for directory in _CORPUS_DIRS:
-        files.extend(sorted((root / directory).rglob("*.vera")))
+        files.extend(p for p in sorted((root / directory).rglob("*.vera"))
+                     if p.resolve() not in unparsed)
     return files
 
 

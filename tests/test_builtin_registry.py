@@ -85,6 +85,7 @@ from vera.types import (
     substitute,
 )
 from vera.wasm.context import WasmContext
+from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/builtins.py",
@@ -822,8 +823,8 @@ def test_browser_runtime_lists_the_import(spec: BuiltinSpec) -> None:
         assert rows[row.name][0] == spec.lowering.family, row.name
 
 
-_CORPUS = sorted(
-    [*(ROOT / "examples").glob("*.vera"), *(ROOT / "tests" / "conformance").glob("*.vera")])
+_CORPUS = parseable(sorted(
+    [*(ROOT / "examples").glob("*.vera"), *(ROOT / "tests" / "conformance").glob("*.vera")]))
 
 
 @pytest.mark.parametrize("path", _CORPUS, ids=[p.name for p in _CORPUS])

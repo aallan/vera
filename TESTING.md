@@ -1725,7 +1725,7 @@ The scripts in `scripts/` validate cross-cutting concerns beyond unit tests.  `b
 
 | Script | Runs | What it validates |
 |--------|------|-------------------|
-| `check_conformance.py` | local (CI runs the suite's `tests/test_conformance.py` instead) | Every conformance entry holds at its declared level (parse/check/verify/run): positives pass; the negatives fail at the stage their `expected_error_stage` names (`parse`, `check` by default, or `compile`, which also asserts the program type-checks cleanly) with their `expected_error` E-code |
+| `check_conformance.py` | local (CI runs the suite's `tests/test_conformance.py` instead) | Every conformance entry holds at its declared level (parse/check/verify/run): positives pass; the negatives fail at the stage their `expected_error_stage` names (`parse`, `check` by default, or `compile`, which also asserts the program type-checks cleanly) with their `expected_error` E-code, and a `check`- or `compile`-stage negative must parse |
 | `check_examples.py` | local (CI runs the suite's `tests/test_verifier_contracts.py` and `tests/test_pipeline.py` instead) | Every `.vera` example passes `vera check` + `vera verify` |
 | `check_corpus_canonical.py` | hook, CI `lint` | Every corpus program (recursive over `examples/` + `tests/conformance/`) is in canonical form under `vera fmt` |
 | `check_examples_readme.py` | hook, CI `lint` | Every `vera run` command in examples/README.md references an existing file and exported function |

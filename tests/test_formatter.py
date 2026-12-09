@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import ClassVar
 
-import importlib.util
 import os
 from pathlib import Path
 from textwrap import dedent
@@ -19,21 +18,8 @@ from vera.formatter import (
 )
 from vera.parser import parse_to_ast
 from tests import pipeline
+from tests.corpus_helpers import UNPARSED, parseable
 
-
-def _unparsed_conformance_programs() -> frozenset[Path]:
-    """The conformance programs the manifest declares refused at parse,
-    read by scripts/conformance_golden.py's `unparsed_programs`."""
-    root = Path(__file__).resolve().parent.parent
-    spec = importlib.util.spec_from_file_location(
-        "conformance_golden", root / "scripts" / "conformance_golden.py")
-    assert spec is not None and spec.loader is not None
-    golden = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(golden)
-    return golden.unparsed_programs(root / "tests" / "conformance")
-
-
-_UNPARSED_CONFORMANCE = _unparsed_conformance_programs()
 
 EXAMPLES_DIR = Path(__file__).parent.parent / "examples"
 EXAMPLE_FILES = sorted(
@@ -1616,12 +1602,10 @@ class TestCorpusCommentPreservation:
 
     #: Every corpus source but those the manifest declares refused at parse
     #: (`expected_error_stage: parse`), which have no formatted form.
-    ALL_SOURCES = sorted(
-        path for path in
+    ALL_SOURCES = parseable(sorted(
         [*(Path(__file__).parent.parent / "examples").rglob("*.vera"),
-         *(Path(__file__).parent / "conformance").glob("*.vera")]
-        if path.resolve() not in _UNPARSED_CONFORMANCE
-    )
+         *(Path(__file__).parent / "conformance").glob("*.vera")],
+    ))
 
     @pytest.mark.parametrize(
         "path", ALL_SOURCES, ids=lambda p: p.name,
@@ -2129,7 +2113,7 @@ class TestCanonicalFormGaps:
             p.resolve()
             for d in ("examples", "tests/conformance")
             for p in (root / d).rglob("*.vera")
-        } - _UNPARSED_CONFORMANCE
+        } - UNPARSED
         assert swept == expected, (
             f"gate misses {sorted(expected - swept)}; "
             f"over-reaches {sorted(swept - expected)}"

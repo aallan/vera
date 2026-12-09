@@ -48,6 +48,7 @@ from typing import NamedTuple
 import pytest
 
 from tests import pipeline
+from tests.corpus_helpers import parseable
 
 #: The bound each call below that this file makes to the pipeline had as a
 #: `vera` process; in process it is the call's budget (tests/pipeline.py).
@@ -2245,10 +2246,10 @@ def test_1451_no_corpus_obligation_names_an_unreported_code(
     import vera
 
     root = Path(vera.__file__).resolve().parents[1]
-    programs = sorted(
+    programs = parseable(sorted(
         (*(root / "tests" / "conformance").glob("*.vera"),
          *(root / "examples").glob("*.vera")),
-    )
+    ))
     coded = 0
     violations: list[tuple[str, str, str]] = []
     for path in programs:
@@ -3668,10 +3669,10 @@ def test_1451_every_corpus_quantified_premise_has_a_regime() -> None:
     from vera.smt import AxiomKind
 
     root = Path(vera.__file__).resolve().parents[1]
-    programs = sorted((
+    programs = parseable(sorted((
         *(root / "tests" / "conformance").glob("*.vera"),
         *(root / "examples").glob("*.vera"),
-    ))
+    )))
     captured: list[tuple[str, str, list[object], object, bool]] = []
     original = vmod.ContractVerifier._enforce_premise_consistency
 

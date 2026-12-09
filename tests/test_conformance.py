@@ -302,6 +302,44 @@ def test_a_program_the_parser_refuses_is_declared_at_parse(stage: str) -> None:
         TestConformance().test_check(entry)
 
 
+def _check_conformance_script() -> Any:
+    """scripts/check_conformance.py, the standalone harness."""
+    spec = importlib.util.spec_from_file_location(
+        "check_conformance", ROOT / "scripts" / "check_conformance.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("stage", ["parse", "check", "compile"])
+def test_the_standalone_harness_holds_the_parse_stage_rule(
+    stage: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """scripts/check_conformance.py passes the parse-stage negative declared
+    at `parse`, and fails it declared at `check` or `compile`, where
+    `vera check --json` would report the parse error's code and pass it.
+    The script's commands run in process (`pipeline.cli`)."""
+    script = _check_conformance_script()
+    corpus = tmp_path / "conformance"
+    corpus.mkdir()
+    (corpus / _UNPARSED["file"]).write_bytes(
+        (CONFORMANCE_DIR / _UNPARSED["file"]).read_bytes())
+    entry = {**_UNPARSED, "expected_error_stage": stage}
+    (corpus / "manifest.json").write_text(json.dumps([entry]), encoding="utf-8")
+    monkeypatch.setattr(script, "CONFORMANCE_DIR", corpus)
+    monkeypatch.setattr(script, "MANIFEST_PATH", corpus / "manifest.json")
+    monkeypatch.setattr(script, "_vera",
+                        lambda *args: pipeline.cli(*args, env=_RUN_ENV))
+    status = script.main()
+    err = capsys.readouterr().err
+    if stage == "parse":
+        assert status == 0, err
+    else:
+        assert status == 1 and f"a {stage}-stage negative must parse" in err, err
+
+
 def test_an_unknown_error_stage_is_refused() -> None:
     with pytest.raises(AssertionError, match="expected_error_stage must be one of"):
         TestConformance().test_check(

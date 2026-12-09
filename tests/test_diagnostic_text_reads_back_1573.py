@@ -42,6 +42,7 @@ from vera import ast as vast
 from vera.errors import source_lines
 from vera.formatter import format_expr_canonical, format_source
 from vera.parser import read_source
+from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/ast.py",
@@ -55,8 +56,8 @@ pytestmark = pytest.mark.matrix(decides=[
 ])
 
 ROOT = Path(__file__).resolve().parent.parent
-CORPUS = sorted((ROOT / "examples").glob("*.vera")) + sorted(
-    (ROOT / "tests" / "conformance").glob("*.vera"))
+CORPUS = parseable(sorted((ROOT / "examples").glob("*.vera")) + sorted(
+    (ROOT / "tests" / "conformance").glob("*.vera")))
 
 
 # ---------------------------------------------------------------------------

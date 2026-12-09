@@ -96,6 +96,7 @@ from vera.formatter import (
 from vera.parser import parse_to_ast
 from vera.runtime.traps import WasmTrapError
 from tests import pipeline
+from tests.corpus_helpers import parseable
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -1472,8 +1473,8 @@ def _pipe_every_call(node: object) -> tuple[object, int]:
 
 
 def _corpus() -> list[Path]:
-    return sorted(p for root in ("examples", "tests/conformance")
-                  for p in (ROOT / root).rglob("*.vera"))
+    return parseable(sorted(p for root in ("examples", "tests/conformance")
+                            for p in (ROOT / root).rglob("*.vera")))
 
 
 class TestTheCorpusPipesEveryCall:
