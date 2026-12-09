@@ -19,7 +19,9 @@ name: Nightly matrix
 #
 # A failed cell of a scheduled run files or updates one issue (ci.yml's
 # matrix-issue, which names the image the cell ran on); a dispatched run is
-# watched by whoever started it.
+# watched by whoever started it.  A scheduled run that failed only because
+# GitHub dropped cells unrun is re-run by matrix-rerun.yml, at most twice
+# (scripts/matrix_rerun.py).
 
 on:
   schedule:

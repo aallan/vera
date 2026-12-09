@@ -39,7 +39,7 @@ Automated security scanning runs on every push to `main` and every pull request.
 
 ### Workflow hardening
 
-Every CI job declares least-privilege permissions, `contents: read` unless it needs more: the security job also takes `security-events: write` for GitHub advisory integration, matrix-gate `actions: read`, and matrix-issue `issues: write` to file a failed nightly cell. Every `actions/checkout` step in `ci.yml` and `release.yml` sets `persist-credentials: false`, so the `GITHUB_TOKEN` is not stored in `.git/config` for the lifetime of the runner.
+Every CI job declares least-privilege permissions, `contents: read` unless it needs more: the security job also takes `security-events: write` for GitHub advisory integration, matrix-gate `actions: read`, and matrix-issue `issues: write` to file a failed nightly cell. `matrix-rerun.yml`, which re-runs a run on `main` that lost only cells GitHub dropped unrun, holds `actions: write` to re-run its jobs and `checks: read` to read their annotations; it reads the run's job names and annotations as data, compared and never put into a command. Every `actions/checkout` step in `ci.yml` and `release.yml` sets `persist-credentials: false`, so the `GITHUB_TOKEN` is not stored in `.git/config` for the lifetime of the runner.
 
 Third-party GitHub Actions are pinned to major-version tags and kept current by Dependabot (`github-actions` ecosystem, `.github/dependabot.yml`). `codecov/codecov-action` is also pinned to a commit SHA, because Codecov's acquisition by Harness raises the risk that its floating tag is repointed; see [#712](https://github.com/aallan/vera/issues/712) and the CI-workarounds table in [`KNOWN_ISSUES.md`](KNOWN_ISSUES.md) for the revisit trigger.
 

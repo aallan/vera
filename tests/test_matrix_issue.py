@@ -4,7 +4,8 @@ On the push and nightly runs, where no pull request's checks page shows the
 failure, the `matrix-issue` job files one issue per workflow and branch, or
 comments on it when it is already open: the `actions/github-script` pattern
 of `nightly-stress.yml`, deduplicated on the issue's title and labelled
-`bug` and `ci`.  The cells it names are the ones `matrix-gate` read as
+`ci` alone: a CI defect carries `ci` without `bug` (CONTRIBUTING.md §
+Filing).  The cells it names are the ones `matrix-gate` read as
 failed from the run's job listing, handed over as the gate's `failed`
 output, and on the nightly run the watched images' cells the gate read as
 failed, its `watched` output (scripts/matrix_gate.py), so the job lists no
@@ -166,7 +167,7 @@ class TestTheScript:
         calls = _file(tmp_path, open_items=[_issue(5, "Nightly stress regression on main (tracking)")])
         (created,) = _named(calls, "create")
         assert created["title"] == TITLE
-        assert sorted(created["labels"]) == ["bug", "ci"]
+        assert created["labels"] == ["ci"]
         assert (created["owner"], created["repo"]) == ("aallan", "vera")
         assert _named(calls, "createComment") == []
         body = created["body"]
@@ -204,6 +205,15 @@ class TestTheScript:
         calls = _file(tmp_path, labels=("bug",))
         assert [label["name"] for label in _named(calls, "createLabel")] == ["ci"]
         assert len(_named(calls, "create")) == 1
+
+    def test_the_bug_label_is_neither_asked_for_nor_made(self, tmp_path: Path) -> None:
+        """A repository with no labels at all gains `ci` alone, and the
+        issue carries it alone."""
+        calls = _file(tmp_path, labels=())
+        assert [label["name"] for label in _named(calls, "createLabel")] == ["ci"]
+        assert [label["name"] for label in _named(calls, "getLabel")] == ["ci"]
+        (created,) = _named(calls, "create")
+        assert created["labels"] == ["ci"]
 
     @pytest.mark.parametrize("failed", [None, "", "not json", '{"cells": 1}', "[]"])
     def test_no_cell_from_the_gate_still_files(self, tmp_path: Path, failed: str | None) -> None:
@@ -296,7 +306,7 @@ class TestTheScript:
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "pull_request", "workflow_dispatch"])
-@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped"])
+@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped", "abandoned"])
 @pytest.mark.parametrize("failed", ["", '["test (macos-15, 3.11)"]'])
 @pytest.mark.parametrize("watched", ["", '["watch (ubuntu-latest, 3.12)"]'])
 def test_it_files_where_a_cell_failed_on_a_push_or_nightly_run(
@@ -306,7 +316,10 @@ def test_it_files_where_a_cell_failed_on_a_push_or_nightly_run(
     the matrix's result is `success`: one of two failed cells re-run on its
     own (#1659), and a failed watched cell.  The nightly run is a call of
     ci.yml, whose event is its caller's: the schedule's files, and a
-    dispatched run, watched by whoever started it, files nothing."""
+    dispatched run, watched by whoever started it, files nothing.  A cell
+    GitHub dropped unrun leaves the matrix's result `abandoned` and the
+    gate naming no failed cell (the nights of #1958), so such an attempt
+    files nothing, and matrix-rerun.yml re-runs it."""
     from tests.test_gate_placement import evaluate
 
     job = _job()

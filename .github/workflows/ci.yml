@@ -81,9 +81,10 @@ jobs:
 
       # The pull request's own changes, from its merge base (three dots),
       # not what main has gained since it branched.  Only the paths a matrix
-      # can be decided by, the compiler, the test files and the two scripts
-      # a matrix decides on (scripts/mutate_diff.py and
-      # scripts/check_pragma_placement.py), which keeps the list far below the 32,767 characters an environment
+      # can be decided by, the compiler, the test files and the three scripts
+      # a matrix decides on (scripts/mutate_diff.py,
+      # scripts/check_pragma_placement.py and scripts/matrix_rerun.py), which
+      # keeps the list far below the 32,767 characters an environment
       # variable can hold on Windows.  The delimiter is random, so no file
       # name can end the value early.
       - name: Which files does this pull request change?
@@ -95,7 +96,7 @@ jobs:
         run: |
           delimiter="changed_$(openssl rand -hex 16)"
           echo "changed<<$delimiter" >> "$GITHUB_OUTPUT"
-          git diff --name-only "$BASE_SHA...$HEAD_SHA" -- vera/ 'tests/test_*.py' scripts/mutate_diff.py scripts/check_pragma_placement.py >> "$GITHUB_OUTPUT"
+          git diff --name-only "$BASE_SHA...$HEAD_SHA" -- vera/ 'tests/test_*.py' scripts/mutate_diff.py scripts/check_pragma_placement.py scripts/matrix_rerun.py >> "$GITHUB_OUTPUT"
           echo "$delimiter" >> "$GITHUB_OUTPUT"
 
       # The path filter.  `inert=true` when every file the pull request
@@ -213,7 +214,10 @@ jobs:
     # in its group and starts with the run.  The group is the run's own,
     # so a cell waits for a cell of its own run alone, and it holds no
     # more than two cells: a third arrival would take the waiting one's
-    # place and cancel it (tests/test_nightly_matrix_workflow.py).
+    # place and cancel it (tests/test_nightly_matrix_workflow.py).  GitHub
+    # still drops a cell now and then however long it has waited; on the
+    # nightly run and a push run, matrix-rerun.yml re-runs a run whose only
+    # failures are such cells and the gate (scripts/matrix_rerun.py).
     concurrency:
       group: ${{ github.run_id }}-test-${{ matrix.slot || matrix.os }}-${{ matrix.python-version }}
       cancel-in-progress: false
@@ -440,7 +444,7 @@ jobs:
   # A failed cell on a push or scheduled nightly run, where no pull request's checks
   # show it, files one issue per workflow and branch, or comments on the
   # open one: nightly-stress.yml's pattern, deduplicated on the issue's
-  # title, labelled bug and ci.  The failed cells are the ones matrix-gate
+  # title, labelled ci.  The failed cells are the ones matrix-gate
   # read from the run's job listing, so one cell re-run on its own does not
   # hide another still failed; the matrix's result files too, where the gate
   # could not read the listing.  A failed watched cell (the watch job's, on
@@ -448,6 +452,9 @@ jobs:
   # failed cell ran on, from the records the cells keep.  The nightly run
   # is nightly-matrix.yml's call of this workflow, whose `github.event_name`
   # is the caller's: `schedule` files, and a dispatched run files nothing.
+  # A cell GitHub dropped unrun is cancelled, not failed, and the matrix's
+  # result then reads `abandoned`, so an attempt whose only failures are
+  # dropped cells and the gate files nothing; matrix-rerun.yml re-runs it.
   matrix-issue:
     name: matrix-issue
     needs: [test, matrix-gate]
@@ -538,14 +545,15 @@ jobs:
             lines.push(`**Run**: ${runUrl}`);
             const body = lines.join("\n");
 
-            for (const name of ["bug", "ci"]) {
-              try {
-                await github.rest.issues.getLabel({ owner, repo, name });
-              } catch (e) {
-                if (e.status !== 404) throw e;
-                await github.rest.issues.createLabel({ owner, repo, name, color: "d73a4a" });
-                core.info(`Created label '${name}'`);
-              }
+            // A CI defect carries `ci` without `bug`, which counts the
+            // language's classes (CONTRIBUTING.md § Filing).
+            const label = "ci";
+            try {
+              await github.rest.issues.getLabel({ owner, repo, name: label });
+            } catch (e) {
+              if (e.status !== 404) throw e;
+              await github.rest.issues.createLabel({ owner, repo, name: label, color: "0E8A16" });
+              core.info(`Created label '${label}'`);
             }
 
             // The open issue with this title, whatever labels it carries
@@ -560,7 +568,7 @@ jobs:
               core.info(`Commented on the tracking issue #${existing.number}`);
             } else {
               const { data: created } = await github.rest.issues.create({
-                owner, repo, title, body, labels: ["bug", "ci"],
+                owner, repo, title, body, labels: [label],
               });
               core.info(`Filed the tracking issue #${created.number}`);
             }

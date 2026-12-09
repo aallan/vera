@@ -1,0 +1,59 @@
+name: Matrix re-run
+
+# GitHub sometimes drops a job before any runner takes it: the job is
+# cancelled with no step run, and its check run says "The job was not
+# acquired by Runner of type hosted even after multiple attempts".  A
+# dropped cell of the full test matrix fails matrix-gate, since the cell
+# never ran, and the nightly runs of 7 and 8 December 2026 failed so with
+# every test that ran green (#1958).  This workflow asks GitHub again.
+#
+# When a run of CI or of Nightly matrix on main completes in failure,
+# scripts/matrix_rerun.py reads the job listing of the attempt that
+# completed and re-runs the run's failed jobs when every job that did not
+# succeed was dropped unrun, or is matrix-gate failing on it.  It re-runs
+# only Nightly matrix's scheduled run and CI's run for a push to main (the
+# one release.yml waits for), and one run at most twice: the third attempt
+# is left as it ends.  A run where any job that ran has failed is left
+# alone.  The re-run is a new attempt of the same run, so its completion
+# brings this workflow back, and a green one starts release.yml as any
+# successful push run of CI does; the release still stops at the pypi
+# environment's approval.
+#
+# A workflow_run workflow runs from the default branch, with a token of its
+# own: everything the script reads from the run (job names, annotations) is
+# compared as data, and nothing from the event is put into a shell line or
+# an expression here.
+
+on:
+  workflow_run:
+    workflows: ["CI", "Nightly matrix"]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Re-run cells GitHub dropped
+    # A cheap filter, which the script checks again with the rest: the run
+    # failed, and it is a push or scheduled run.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure'
+      && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')
+    runs-on: ubuntu-24.04
+    # actions: write to read the run and re-run its failed jobs; checks:
+    # read for the annotations of the jobs that may have been dropped;
+    # contents: read for the checkout of this script.
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Re-run the failed jobs if GitHub dropped them unrun
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/matrix_rerun.py

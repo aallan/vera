@@ -1,0 +1,5763 @@
+{
+ "47820449304/1": {
+  "annotations": {
+   "146633377618": [
+    {
+     "annotation_level": "failure",
+     "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+    },
+    {
+     "annotation_level": "notice",
+     "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+    },
+    {
+     "annotation_level": "notice",
+     "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+    }
+   ],
+   "146809140036": [
+    {
+     "annotation_level": "failure",
+     "message": "Process completed with exit code 1."
+    },
+    {
+     "annotation_level": "failure",
+     "message": "the matrix's result 'abandoned' is not one the gate can read"
+    }
+   ]
+  },
+  "jobs": [
+   {
+    "conclusion": "success",
+    "id": 146633295860,
+    "name": "CI / security",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Gitleaks",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 7,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633296245,
+    "name": "CI / lint",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check CHANGELOG updated for substantive changes",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every changelog.d/ fragment is well formed (#1529)",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check the corpus is in canonical form",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check vera run commands in examples/README.md are valid",
+      "number": 8,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check spec EBNF and Lark grammar agree on rule names (#683)",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check vera:diagnostic examples match live output",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check no doc example redefines a built-in (E151)",
+      "number": 11,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check no unexpected [E600]/[E601]/[E602] silent skips (Layer 1 of",
+      "number": 12,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every diagnostic carries rationale/fix/spec_ref (#682)",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every test drives the pipeline through tests/pipeline.py",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every test asks the record whether a module holds a check",
+      "number": 15,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check text-mode file I/O passes explicit encoding (#645)",
+      "number": 16,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check each mutation pragma is filed under its own line (#1838)",
+      "number": 17,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check HISTORY.md's rows and stage introductions (#1880)",
+      "number": 18,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check site assets are up-to-date",
+      "number": 19,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check license compliance",
+      "number": 20,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check the generated status is current, at a release",
+      "number": 21,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check limitations.json loads and the Bugs headings survive",
+      "number": 22,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Lint (ruff)",
+      "number": 23,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Security lint (ruff S rules)",
+      "number": 24,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Hygiene hooks (pre-commit-hooks) on every file",
+      "number": 25,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Verify uv.lock is up to date",
+      "number": 26,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 51,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 52,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 53,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633296296,
+    "name": "CI / plan",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Does this change raise [project].version?",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Which files does this pull request change?",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Does this pull request change only files no filtered job reads?",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 7,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "skipped",
+    "id": 146633298555,
+    "name": "CI / coverage",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": []
+   },
+   {
+    "conclusion": "success",
+    "id": 146633374609,
+    "name": "CI / typecheck",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run mypy",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 11,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633374667,
+    "name": "CI / wheel-preflight",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check wheel availability across supported platforms",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 8,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 9,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633374680,
+    "name": "CI / sbom",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install vera and CycloneDX tooling",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Generate CycloneDX SBOM",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Upload SBOM artifact",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 11,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 12,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 13,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633374689,
+    "name": "CI / dependency-audit",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies and pip-audit",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Audit dependencies for known CVEs",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 11,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633374839,
+    "name": "CI / eager-gc",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Conformance and example runs under eager GC",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 11,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633374870,
+    "name": "CI / package-distribution",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install packaging tools",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Build and inspect distribution archives",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install and smoke-test the wheel outside the checkout",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 11,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 12,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 13,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633374885,
+    "name": "CI / watch (macos-latest, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633374890,
+    "name": "CI / watch (ubuntu-latest, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633374891,
+    "name": "CI / browser-parity",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Node.js",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run browser parity tests",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Generate JS coverage report",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Upload JS coverage to Codecov",
+      "number": 8,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Node.js",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 15,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 16,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 17,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633374910,
+    "name": "CI / watch (windows-latest, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633375022,
+    "name": "CI / watch (ubuntu-26.04, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633375706,
+    "name": "CI / test (macos-26, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633375744,
+    "name": "CI / test (macos-15, 3.13)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633375770,
+    "name": "CI / test (macos-15, 3.11)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633375789,
+    "name": "CI / test (windows-2025-vs2026, 3.11)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633375827,
+    "name": "CI / test (windows-2025-vs2026, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633375840,
+    "name": "CI / test (ubuntu-24.04, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633375929,
+    "name": "CI / test (ubuntu-24.04, 3.11)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633375994,
+    "name": "CI / test (ubuntu-24.04, 3.13)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633376001,
+    "name": "CI / test (windows-2025-vs2026, 3.13)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633376074,
+    "name": "CI / test (ubuntu-24.04-arm, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 146633377585,
+    "name": "CI / test (macos-26, 3.13)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "cancelled",
+    "id": 146633377618,
+    "name": "CI / test (macos-15, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": []
+   },
+   {
+    "conclusion": "success",
+    "id": 146633377629,
+    "name": "CI / test (macos-26, 3.11)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "skipped",
+    "id": 146633379425,
+    "name": "CI / test (${{ matrix.os }}, 3.12, shard ${{ matrix.shard }}/${{ matrix.shards }})",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": []
+   },
+   {
+    "conclusion": "failure",
+    "id": 146809140036,
+    "name": "CI / matrix-gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "failure",
+      "name": "Did the full matrix run wherever the version rises, and pass?",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 7,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "skipped",
+    "id": 146809352436,
+    "name": "CI / matrix-issue",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": []
+   }
+  ],
+  "run": {
+   "conclusion": "failure",
+   "event": "schedule",
+   "head_branch": "main",
+   "head_repository": {
+    "full_name": "aallan/vera"
+   },
+   "id": 47820449304,
+   "name": "Nightly matrix",
+   "path": ".github/workflows/nightly-matrix.yml",
+   "repository": {
+    "full_name": "aallan/vera"
+   },
+   "run_attempt": 1,
+   "status": "completed"
+  }
+ },
+ "47820449304/2": {
+  "annotations": {
+   "147000326189": [
+    {
+     "annotation_level": "failure",
+     "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+    },
+    {
+     "annotation_level": "notice",
+     "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+    }
+   ],
+   "147010163614": [
+    {
+     "annotation_level": "failure",
+     "message": "Process completed with exit code 1."
+    },
+    {
+     "annotation_level": "failure",
+     "message": "the matrix's result 'abandoned' is not one the gate can read"
+    }
+   ]
+  },
+  "jobs": [
+   {
+    "conclusion": "success",
+    "id": 147000324334,
+    "name": "CI / lint",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check CHANGELOG updated for substantive changes",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every changelog.d/ fragment is well formed (#1529)",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check the corpus is in canonical form",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check vera run commands in examples/README.md are valid",
+      "number": 8,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check spec EBNF and Lark grammar agree on rule names (#683)",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check vera:diagnostic examples match live output",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check no doc example redefines a built-in (E151)",
+      "number": 11,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check no unexpected [E600]/[E601]/[E602] silent skips (Layer 1 of",
+      "number": 12,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every diagnostic carries rationale/fix/spec_ref (#682)",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every test drives the pipeline through tests/pipeline.py",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every test asks the record whether a module holds a check",
+      "number": 15,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check text-mode file I/O passes explicit encoding (#645)",
+      "number": 16,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check each mutation pragma is filed under its own line (#1838)",
+      "number": 17,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check HISTORY.md's rows and stage introductions (#1880)",
+      "number": 18,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check site assets are up-to-date",
+      "number": 19,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check license compliance",
+      "number": 20,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check the generated status is current, at a release",
+      "number": 21,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check limitations.json loads and the Bugs headings survive",
+      "number": 22,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Lint (ruff)",
+      "number": 23,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Security lint (ruff S rules)",
+      "number": 24,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Hygiene hooks (pre-commit-hooks) on every file",
+      "number": 25,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Verify uv.lock is up to date",
+      "number": 26,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 51,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 52,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 53,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "skipped",
+    "id": 147000324740,
+    "name": "CI / coverage",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": []
+   },
+   {
+    "conclusion": "success",
+    "id": 147000325543,
+    "name": "CI / security",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Gitleaks",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 7,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000326023,
+    "name": "CI / watch (ubuntu-26.04, 3.12)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000326045,
+    "name": "CI / dependency-audit",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies and pip-audit",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Audit dependencies for known CVEs",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 11,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "cancelled",
+    "id": 147000326189,
+    "name": "CI / test (macos-15, 3.12)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": []
+   },
+   {
+    "conclusion": "success",
+    "id": 147000326366,
+    "name": "CI / watch (windows-latest, 3.12)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000326607,
+    "name": "CI / test (macos-26, 3.12)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000326693,
+    "name": "CI / test (macos-15, 3.11)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000327200,
+    "name": "CI / test (macos-15, 3.13)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000327237,
+    "name": "CI / test (windows-2025-vs2026, 3.11)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000327238,
+    "name": "CI / test (macos-26, 3.11)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000327347,
+    "name": "CI / test (ubuntu-24.04, 3.13)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000327381,
+    "name": "CI / test (macos-26, 3.13)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000328194,
+    "name": "CI / test (windows-2025-vs2026, 3.12)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000328261,
+    "name": "CI / test (windows-2025-vs2026, 3.13)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000328427,
+    "name": "CI / test (ubuntu-24.04-arm, 3.12)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000380621,
+    "name": "CI / package-distribution",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install packaging tools",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Build and inspect distribution archives",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install and smoke-test the wheel outside the checkout",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 11,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 12,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 13,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000383698,
+    "name": "CI / eager-gc",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Conformance and example runs under eager GC",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 11,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000406384,
+    "name": "CI / wheel-preflight",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check wheel availability across supported platforms",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 8,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 9,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "skipped",
+    "id": 147000410780,
+    "name": "CI / test (${{ matrix.os }}, 3.12, shard ${{ matrix.shard }}/${{ matrix.shards }})",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": []
+   },
+   {
+    "conclusion": "success",
+    "id": 147000410838,
+    "name": "CI / plan",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Does this change raise [project].version?",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Which files does this pull request change?",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Does this pull request change only files no filtered job reads?",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 7,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000412225,
+    "name": "CI / sbom",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install vera and CycloneDX tooling",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Generate CycloneDX SBOM",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Upload SBOM artifact",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 11,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 12,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 13,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000413429,
+    "name": "CI / test (ubuntu-24.04, 3.11)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000417703,
+    "name": "CI / typecheck",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run mypy",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 11,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000424541,
+    "name": "CI / test (ubuntu-24.04, 3.12)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000425230,
+    "name": "CI / watch (ubuntu-latest, 3.12)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000431088,
+    "name": "CI / browser-parity",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Node.js",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run browser parity tests",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Generate JS coverage report",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Upload JS coverage to Codecov",
+      "number": 8,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Node.js",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 15,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 16,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 17,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147000433663,
+    "name": "CI / watch (macos-latest, 3.12)",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "failure",
+    "id": 147010163614,
+    "name": "CI / matrix-gate",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "failure",
+      "name": "Did the full matrix run wherever the version rises, and pass?",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 7,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "skipped",
+    "id": 147010276824,
+    "name": "CI / matrix-issue",
+    "run_attempt": 2,
+    "status": "completed",
+    "steps": []
+   }
+  ],
+  "run": {
+   "conclusion": "failure",
+   "event": "schedule",
+   "head_branch": "main",
+   "head_repository": {
+    "full_name": "aallan/vera"
+   },
+   "id": 47820449304,
+   "name": "Nightly matrix",
+   "path": ".github/workflows/nightly-matrix.yml",
+   "repository": {
+    "full_name": "aallan/vera"
+   },
+   "run_attempt": 2,
+   "status": "completed"
+  }
+ },
+ "48074674748/1": {
+  "annotations": {
+   "147506439741": [
+    {
+     "annotation_level": "failure",
+     "message": "The job was not acquired by Runner of type hosted even after multiple attempts"
+    },
+    {
+     "annotation_level": "notice",
+     "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+    }
+   ],
+   "147700341141": [
+    {
+     "annotation_level": "failure",
+     "message": "Process completed with exit code 1."
+    },
+    {
+     "annotation_level": "failure",
+     "message": "the matrix's result 'abandoned' is not one the gate can read"
+    }
+   ]
+  },
+  "jobs": [
+   {
+    "conclusion": "success",
+    "id": 147506378105,
+    "name": "CI / security",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Gitleaks",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 7,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506378341,
+    "name": "CI / plan",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Does this change raise [project].version?",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Which files does this pull request change?",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "skipped",
+      "name": "Does this pull request change only files no filtered job reads?",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 7,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506378402,
+    "name": "CI / lint",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check CHANGELOG updated for substantive changes",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every changelog.d/ fragment is well formed (#1529)",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check the corpus is in canonical form",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check vera run commands in examples/README.md are valid",
+      "number": 8,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check spec EBNF and Lark grammar agree on rule names (#683)",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check vera:diagnostic examples match live output",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check no doc example redefines a built-in (E151)",
+      "number": 11,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check no unexpected [E600]/[E601]/[E602] silent skips (Layer 1 of",
+      "number": 12,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every diagnostic carries rationale/fix/spec_ref (#682)",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every test drives the pipeline through tests/pipeline.py",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check every test asks the record whether a module holds a check",
+      "number": 15,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check text-mode file I/O passes explicit encoding (#645)",
+      "number": 16,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check each mutation pragma is filed under its own line (#1838)",
+      "number": 17,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check HISTORY.md's rows and stage introductions (#1880)",
+      "number": 18,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check site assets are up-to-date",
+      "number": 19,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check license compliance",
+      "number": 20,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check the generated status is current, at a release",
+      "number": 21,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check limitations.json loads and the Bugs headings survive",
+      "number": 22,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Lint (ruff)",
+      "number": 23,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Security lint (ruff S rules)",
+      "number": 24,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Hygiene hooks (pre-commit-hooks) on every file",
+      "number": 25,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Verify uv.lock is up to date",
+      "number": 26,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 51,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 52,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 53,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "skipped",
+    "id": 147506380184,
+    "name": "CI / coverage",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": []
+   },
+   {
+    "conclusion": "success",
+    "id": 147506438181,
+    "name": "CI / sbom",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install vera and CycloneDX tooling",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Generate CycloneDX SBOM",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Upload SBOM artifact",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 11,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 12,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 13,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506438197,
+    "name": "CI / eager-gc",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Conformance and example runs under eager GC",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 11,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506438234,
+    "name": "CI / typecheck",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run mypy",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 11,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506438352,
+    "name": "CI / package-distribution",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install packaging tools",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Build and inspect distribution archives",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install and smoke-test the wheel outside the checkout",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 11,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 12,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 13,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506438378,
+    "name": "CI / browser-parity",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Node.js",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run browser parity tests",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Generate JS coverage report",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Upload JS coverage to Codecov",
+      "number": 8,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Node.js",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 15,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 16,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 17,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506438407,
+    "name": "CI / wheel-preflight",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Check wheel availability across supported platforms",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 8,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 9,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506438425,
+    "name": "CI / watch (windows-latest, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506438426,
+    "name": "CI / dependency-audit",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies and pip-audit",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Audit dependencies for known CVEs",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python",
+      "number": 9,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 10,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 11,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506438562,
+    "name": "CI / watch (ubuntu-26.04, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506438595,
+    "name": "CI / watch (ubuntu-latest, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506438741,
+    "name": "CI / watch (macos-latest, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506439711,
+    "name": "CI / test (ubuntu-24.04, 3.11)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "cancelled",
+    "id": 147506439741,
+    "name": "CI / test (macos-15, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": []
+   },
+   {
+    "conclusion": "success",
+    "id": 147506439907,
+    "name": "CI / test (windows-2025-vs2026, 3.11)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506439978,
+    "name": "CI / test (ubuntu-24.04, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506440155,
+    "name": "CI / test (ubuntu-24.04, 3.13)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506440186,
+    "name": "CI / test (macos-26, 3.11)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506440225,
+    "name": "CI / test (ubuntu-24.04-arm, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506440227,
+    "name": "CI / test (windows-2025-vs2026, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506440246,
+    "name": "CI / test (macos-15, 3.13)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506440253,
+    "name": "CI / test (windows-2025-vs2026, 3.13)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506441920,
+    "name": "CI / test (macos-26, 3.12)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.12",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.12",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "success",
+    "id": 147506442234,
+    "name": "CI / test (macos-26, 3.13)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.13",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.13",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "skipped",
+    "id": 147506442329,
+    "name": "CI / test (${{ matrix.os }}, 3.12, shard ${{ matrix.shard }}/${{ matrix.shards }})",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": []
+   },
+   {
+    "conclusion": "success",
+    "id": 147506442457,
+    "name": "CI / test (macos-15, 3.11)",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Record the runner image",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Keep the runner image's record",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 4,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Set up Python 3.11",
+      "number": 5,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Install dependencies",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run tests",
+      "number": 7,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Set up Python 3.11",
+      "number": 13,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 14,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 15,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "failure",
+    "id": 147700341141,
+    "name": "CI / matrix-gate",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": [
+     {
+      "conclusion": "success",
+      "name": "Set up job",
+      "number": 1,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Run actions/checkout@v7",
+      "number": 2,
+      "status": "completed"
+     },
+     {
+      "conclusion": "failure",
+      "name": "Did the full matrix run wherever the version rises, and pass?",
+      "number": 3,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Post Run actions/checkout@v7",
+      "number": 6,
+      "status": "completed"
+     },
+     {
+      "conclusion": "success",
+      "name": "Complete job",
+      "number": 7,
+      "status": "completed"
+     }
+    ]
+   },
+   {
+    "conclusion": "skipped",
+    "id": 147701458175,
+    "name": "CI / matrix-issue",
+    "run_attempt": 1,
+    "status": "completed",
+    "steps": []
+   }
+  ],
+  "run": {
+   "conclusion": "failure",
+   "event": "schedule",
+   "head_branch": "main",
+   "head_repository": {
+    "full_name": "aallan/vera"
+   },
+   "id": 48074674748,
+   "name": "Nightly matrix",
+   "path": ".github/workflows/nightly-matrix.yml",
+   "repository": {
+    "full_name": "aallan/vera"
+   },
+   "run_attempt": 1,
+   "status": "completed"
+  }
+ }
+}
