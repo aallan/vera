@@ -64,10 +64,14 @@ public fn identity_nat(@Nat -> @Nat)
   @Nat.0
 }
 
-public fn main(@Unit -> @Nat)
+-- The run: every function above, on each arm of its body.
+public fn main(@Unit -> @Unit)
   requires(true)
   ensures(true)
-  effects(pure)
+  effects(<IO>)
 {
-  abs_val(-42)
+  IO.print("abs_val \(abs_val(-42)) \(abs_val(5))\n");
+  IO.print("to_nat \(to_nat(9))\n");
+  IO.print("clamp_positive \(clamp_positive(0)) \(clamp_positive(-3)) \(clamp_positive(8))\n");
+  IO.print("identity_nat \(identity_nat(11))\n")
 }

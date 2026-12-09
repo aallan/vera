@@ -25,11 +25,13 @@ public fn test_push(@Unit -> @Int)
   array_length(array_append([1, 2, 3], 4))
 }
 
-public fn main(@Unit -> @Bool)
+-- The run: each operation's value.
+public fn main(@Unit -> @Unit)
   requires(true)
-  ensures(@Bool.result == true)
-  effects(pure)
+  ensures(true)
+  effects(<IO>)
 {
-  let @Int = test_push(());
-  @Int.0 == 4
+  IO.print("length \(test_length(()))\n");
+  IO.print("get \(test_get(()))\n");
+  IO.print("push \(test_push(()))\n")
 }

@@ -16,10 +16,20 @@ private fn compose(@Int -> @Int)
   square(square(@Int.0))
 }
 
-public fn main(@Unit -> @Int)
+public fn test_square(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 25)
   effects(pure)
 {
   square(5)
+}
+
+-- The run: the square, and the composition of two.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("square \(test_square(()))\n");
+  IO.print("compose \(compose(2))\n")
 }

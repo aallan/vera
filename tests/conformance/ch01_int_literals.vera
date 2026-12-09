@@ -1,6 +1,6 @@
 -- Conformance: integer literals (Chapter 1)
 -- Tests: positive integers, zero, negative integers via unary minus
-public fn main(@Unit -> @Int)
+public fn test_positive(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 42)
   effects(pure)
@@ -30,4 +30,16 @@ public fn test_large(@Unit -> @Int)
   effects(pure)
 {
   1000000
+}
+
+-- The run: each literal's value.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("positive \(test_positive(()))\n");
+  IO.print("zero \(test_zero(()))\n");
+  IO.print("negative \(test_negative(()))\n");
+  IO.print("large \(test_large(()))\n")
 }

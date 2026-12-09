@@ -31,10 +31,20 @@ public fn clamp_to_range(@Int, @Int, @Int -> @Int)
   }
 }
 
-public fn main(@Unit -> @Nat)
+public fn test_absolute(@Unit -> @Nat)
   requires(true)
   ensures(@Nat.result == 42)
   effects(pure)
 {
   absolute(-42)
+}
+
+-- The run: each arm of both functions.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("absolute \(test_absolute(())) \(absolute(7))\n");
+  IO.print("clamp \(clamp_to_range(-5, 0, 100)) \(clamp_to_range(50, 0, 100)) \(clamp_to_range(150, 0, 100))\n")
 }

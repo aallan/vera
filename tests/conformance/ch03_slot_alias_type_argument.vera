@@ -27,10 +27,20 @@ public fn read_some(@Unit -> @Int)
   unwrap(Some(5), 0 - 1)
 }
 
-public fn main(@Unit -> @Int)
+public fn read_none(@Unit -> @Int)
   requires(true)
-  ensures(@Int.result == 0)
+  ensures(true)
   effects(pure)
 {
-  unwrap(Some(5), 0 - 1) - 5 + (unwrap(None, 3) - 3)
+  unwrap(None, 3)
+}
+
+-- The run: each arm of `unwrap`, so each spelling's slot is read.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("some \(read_some(()))\n");
+  IO.print("none \(read_none(()))\n")
 }

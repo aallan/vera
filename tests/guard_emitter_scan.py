@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ast
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 import vera
@@ -214,27 +215,142 @@ def _alloc_wt(node: ast.AST) -> str | None:
     return None
 
 
+def _binds_nothing(value: object) -> bool:
+    """Whether *value*, as one producer of a name, binds no local at all.
+
+    An empty list or tuple is the initialiser a later `append` fills, and
+    holds no element a loop could unpack; a `None` is the placeholder a
+    later branch replaces, and is not a local index.  Neither is a route a
+    guarded value can arrive by, so neither is evidence about one (#1611):
+    the name's other producers are.  A site whose producers all bind
+    nothing resolves to none, which the caller reports as unknown.
+    """
+    if isinstance(value, (ast.List, ast.Tuple)):
+        return not value.elts
+    return isinstance(value, ast.Constant) and value.value is None
+
+
+def _zipped_source(call: object, index: int) -> ast.expr | None:
+    """The sequence element *index* of ``zip(...)`` or ``enumerate(...)``
+    is drawn from, or None for anything else.
+
+    A list's elements are recorded as the list name's own producers (an
+    `append` is an assignment here), so element *index* of `zip(a, b)` is
+    whatever produces `a` or `b`'s elements: the argument itself.  The
+    counter `enumerate` yields is not a local and is not followed.
+    """
+    if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+            and not call.keywords):
+        return None
+    if call.func.id == "zip" and index < len(call.args):
+        return call.args[index]
+    if call.func.id == "enumerate" and index == 1 and call.args:
+        return call.args[0]
+    return None
+
+
+#: What `_resolve` yields for a name `_adjacent_pair_names` reported: the
+#: route passed through half of a hand-bound pair.
+_ADJACENT_HALF = object()
+
+
+@dataclass(frozen=True)
+class _Place:
+    """Where a value is bound or a name is read: the line, and the loops
+    around it."""
+
+    line: int
+    loops: frozenset[int]
+
+    def reaches(self, use: _Place) -> bool:
+        """Whether a binding here can be what a read at *use* sees: it comes
+        first, or a loop around both carries it round to the read."""
+        return self.line <= use.line or bool(self.loops & use.loops)
+
+
+def _enclosing_loops(fn: ast.AST) -> dict[int, frozenset[int]]:
+    """Every node of *fn*, by `id`, with the `for` / `while` loops around
+    it (its own included, for a loop: its target is bound inside it)."""
+    out: dict[int, frozenset[int]] = {}
+
+    def visit(node: ast.AST, around: frozenset[int]) -> None:
+        if isinstance(node, (ast.For, ast.AsyncFor, ast.While)):
+            around = around | {id(node)}
+        out[id(node)] = around
+        for child in ast.iter_child_nodes(node):
+            visit(child, around)
+
+    visit(fn, frozenset())
+    return out
+
+
 def _resolve(
-    value: object, assigned: dict[str, list[object]], depth: int = 0,
+    value: object, assigned: dict[str, list[object]],
+    adjacent: frozenset[str] | set[str] = frozenset(), depth: int = 0,
+    visiting: frozenset[tuple[str, int]] = frozenset(), *,
+    places: dict[int, _Place] | None = None, at: _Place | None = None,
 ) -> list[object]:
-    """Follow a name or an unpack to the expressions that can produce it."""
-    if depth > 4:                       # pragma: no cover — cycle guard
+    """Follow a name or an unpack to the expressions that can produce it.
+
+    A name read at *at* is followed only to the assignments that can reach
+    that read (`_Place.reaches`).  The walk is per function, and a function
+    that reuses a name for two locals bound it to both everywhere: the
+    closure prologue's `local_idx` names a parameter where it is appended
+    and, in a later loop, a pair-capture local, and reading the later one
+    into the earlier append reported the parameter guards as hand-bound
+    pairs (#1982 review).
+
+    A name already being followed from the same line contributes nothing
+    more: its producers are the ones the outer visit is collecting.
+    Without that, a loop variable that reaches itself through the list it
+    unpacks (the closure prologue's `value_local`) ran into the depth guard
+    and came back as an unread unpack (#1611).  An empty answer means
+    nothing produces the value; the caller reports that as unknown.
+    """
+    if depth > 8:                       # pragma: no cover — depth guard
         return [value]
+    places = places if places is not None else {}
+
+    def again(node: object, where: _Place | None,
+              seen: frozenset[tuple[str, int]] = visiting) -> list[object]:
+        return _resolve(node, assigned, adjacent, depth + 1, seen,
+                        places=places, at=where)
+
     if isinstance(value, _Unpack):
         out: list[object] = []
-        for inner in _resolve(value.value, assigned, depth + 1):
+        for inner in again(value.value, at):
+            if _binds_nothing(inner):
+                continue
             if (isinstance(inner, (ast.Tuple, ast.List))
                     and value.index < len(inner.elts)):
-                out.extend(_resolve(inner.elts[value.index], assigned,
-                                    depth + 1))
+                # The element is read where the tuple was bound.
+                out.extend(again(inner.elts[value.index],
+                                 places.get(id(inner), at)))
+            elif (source := _zipped_source(inner, value.index)) is not None:
+                out.extend(again(source, at))
             else:
                 out.append(inner)
-        return out or [value]
+        return out
+    if isinstance(value, ast.Name) and value.id in adjacent:
+        # Half of a hand-bound pair, met on the way rather than at the call
+        # site.  Resolving it to its `alloc_local("i32")` would read as one
+        # local and lose the finding: a pair appended to a list and read
+        # back by a loop, or through `zip`, was accepted that way (#1982
+        # review).
+        return [_ADJACENT_HALF]
     if isinstance(value, ast.Name) and value.id in assigned:
+        key = (value.id, at.line if at is not None else -1)
+        if key in visiting:
+            return []
         out = []
         for inner in assigned[value.id]:
-            out.extend(_resolve(inner, assigned, depth + 1))
-        return out or [value]
+            if _binds_nothing(inner):
+                continue
+            bound = places.get(id(inner))
+            if at is not None and bound is not None and not bound.reaches(at):
+                continue
+            out.extend(again(inner, bound or at, visiting | {key}))
+        return out
     return [value]
 
 
@@ -337,6 +453,8 @@ def _i32_names_bound_by(
 
 def _classify(value: object, adjacent: set[str]) -> str:
     """How the expression *value* produces a guarded value's local."""
+    if value is _ADJACENT_HALF:
+        return FROM_ADJACENT_PAIR
     if isinstance(value, _Unpack):      # pragma: no cover — resolved first
         return FROM_UNKNOWN
     if (isinstance(value, ast.Attribute)
@@ -415,12 +533,17 @@ def slot_binding_provenance_for_tree(
     for fn in ast.walk(tree):
         if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
-        # Every assignment in this function, by target name.
+        # Every assignment in this function, by target name, and where each
+        # value was bound (`_Place`), so a use reads only the assignments
+        # that can reach it.
         assigned: dict[str, list[ast.AST]] = {}
+        places: dict[int, _Place] = {}
+        loops = _enclosing_loops(fn)
 
-        def _record(target: ast.AST, value: ast.AST) -> None:
+        def _record(target: ast.AST, value: ast.AST, at: ast.AST) -> None:
             if isinstance(target, ast.Name):
                 assigned.setdefault(target.id, []).append(value)
+                places[id(value)] = _Place(at.lineno, loops[id(at)])
             elif isinstance(target, (ast.Tuple, ast.List)):
                 # `ptr, length = a, b` pairs element-wise; anything else
                 # (a helper's `.locals`, a call) binds every name to the
@@ -428,10 +551,10 @@ def slot_binding_provenance_for_tree(
                 if (isinstance(value, (ast.Tuple, ast.List))
                         and len(value.elts) == len(target.elts)):
                     for t, v in zip(target.elts, value.elts):
-                        _record(t, v)
+                        _record(t, v, at)
                 else:
                     for position, t in enumerate(target.elts):
-                        _record(t, _Unpack(value, position))
+                        _record(t, _Unpack(value, position), at)
 
         for node in ast.walk(fn):
             if isinstance(node, (ast.ListComp, ast.SetComp,
@@ -440,20 +563,20 @@ def slot_binding_provenance_for_tree(
                 # builds holds its element expression — the closure
                 # prologue collects its refined formals that way.
                 for gen in node.generators:
-                    _record(gen.target, gen.iter)
+                    _record(gen.target, gen.iter, node)
             if isinstance(node, ast.Assign):
                 for target in node.targets:
                     value = node.value
                     if isinstance(value, (ast.ListComp, ast.SetComp)):
                         value = value.elt
-                    _record(target, value)
+                    _record(target, value, node)
             elif isinstance(node, ast.AnnAssign) and node.value is not None:
                 value = node.value
                 if isinstance(value, (ast.ListComp, ast.SetComp)):
                     value = value.elt
-                _record(node.target, value)
+                _record(node.target, value, node)
             elif isinstance(node, (ast.For, ast.AsyncFor)):
-                _record(node.target, node.iter)
+                _record(node.target, node.iter, node)
             elif (isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
                     and node.func.attr == "append"
@@ -463,8 +586,7 @@ def slot_binding_provenance_for_tree(
                 # later `for` is the shape the two boundary prologues use
                 # (`refined_param_checks.append((ptr_idx, param_te))`), so
                 # the append IS the assignment as far as provenance goes.
-                assigned.setdefault(node.func.value.id, []).append(
-                    node.args[0])
+                _record(node.func.value, node.args[0], node)
         params = {a.arg for a in fn.args.args} | {
             a.arg for a in fn.args.kwonlyargs}
         adjacent = _adjacent_pair_names(fn)
@@ -509,10 +631,20 @@ def slot_binding_provenance_for_tree(
                 out[key] = FROM_ADJACENT_PAIR
                 continue
             kinds = {
-                _classify(v, adjacent) for v in _resolve(arg, assigned)
+                _classify(v, adjacent)
+                for v in _resolve(
+                    arg, assigned, adjacent, places=places,
+                    at=_Place(node.lineno, loops[id(node)]))
             }
-            out[key] = (FROM_ADJACENT_PAIR
-                        if FROM_ADJACENT_PAIR in kinds
+            # A site is as known as its LEAST known producer.  The set used
+            # to be reduced with `sorted(kinds)[0]`, and `FROM_UNKNOWN`
+            # sorts after every other constant, so a site with one branch
+            # this walk could not read reported its other branch (#1611).
+            # A producer that binds no local at all (an empty initialiser, a
+            # `None`, a name reaching itself) contributes nothing, so a set
+            # left empty is a site nothing accounts for.
+            out[key] = (FROM_ADJACENT_PAIR if FROM_ADJACENT_PAIR in kinds
+                        else FROM_UNKNOWN if FROM_UNKNOWN in kinds or not kinds
                         else sorted(kinds)[0])
     return out
 

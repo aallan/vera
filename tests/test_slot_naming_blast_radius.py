@@ -48,12 +48,13 @@ _CONFORMANCE = _ROOT / "tests" / "conformance"
 # =====================================================================
 
 # (relative path, entry fn, arguments, expected value, one-line change class)
-# The entry is each file's own `main` where it has one — the probe corpus
-# writes its expectation into `main`'s contract — and the sole public function
+# The entry is the function whose contract writes the expectation (for
+# `ch07_state_nested_param_alias`, `test_literal`, which was its `main` until
+# #1759 gave the program a `main` that prints), and the sole public function
 # otherwise.
 _DIVERGENT: tuple[tuple[str, str, tuple[int, ...], int, str], ...] = (
     (
-        "ch07_state_nested_param_alias.vera", "main", (), 7,
+        "ch07_state_nested_param_alias.vera", "test_literal", (), 7,
         "(a) `State<Id<Id<Nat>>>`: the twice-applied alias cell dangled at "
         "[E699]; now runs, and the program's own `ensures(@Int.result == 7)` "
         "is the value oracle",

@@ -66,15 +66,29 @@ public fn nat_minus_int(@Nat, @Int -> @Int)
   @Nat.0 - @Int.0
 }
 
--- Top-level entry: an inline @Nat - @Nat that the verifier
+-- An inline @Nat - @Nat that the verifier
 -- discharges from a literal-zero RHS (the canonical "trivial"
 -- discharge path).  Inline rather than via call so we don't depend
 -- on the verifier substituting literal call arguments into
 -- callee preconditions.
-public fn main(@Unit -> @Nat)
+public fn inline_sub(@Unit -> @Nat)
   requires(true)
   ensures(@Nat.result == 7)
   effects(pure)
 {
   7 - 0
+}
+
+-- The run: every function above, on arguments its contract admits.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("inline \(inline_sub(()))\n");
+  IO.print("safe_sub \(safe_sub(3, 10))\n");
+  IO.print("countdown \(countdown(5))\n");
+  IO.print("id_via_sub \(id_via_sub(9))\n");
+  IO.print("self_sub \(self_sub(4))\n");
+  IO.print("nat_minus_int \(nat_minus_int(3, 10))\n")
 }
