@@ -3500,20 +3500,28 @@ class TestEndToEnd:
 
     def test_the_summary_shows_a_bounded_number_of_survivors(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
-        """A step summary over 1 MiB is dropped whole, so the summary shows at
-        most MAX_SHOWN_SURVIVORS diffs; the record lists every survivor."""
+        """A step summary over 1 MiB is dropped whole, so the summary and the
+        log show at most MAX_SHOWN_SURVIVORS diffs; the JSON record holds
+        every survivor's diff, the 61st onward included."""
         monkeypatch.setattr(md, "MAX_SHOWN_SURVIVORS", 3)
         results = "".join(f"    vera.m.x_kept__mutmut_{i}: survived\n" for i in range(1, 6))
         code, record, calls = _main(repo, tmp_path, results)
         assert code == 0
         (unit,) = record["functions"]
-        assert [s["name"] for s in unit["survivors"]] == [f"vera.m.x_kept__mutmut_{i}" for i in range(1, 6)]
-        assert [bool(s["diff"]) for s in unit["survivors"]] == [True, True, True, False, False]
-        assert len([c for c in calls if c["args"][0] == "show"]) == 3
+        names = [f"vera.m.x_kept__mutmut_{i}" for i in range(1, 6)]
+        assert [s["name"] for s in unit["survivors"]] == names
+        assert [s["diff"].splitlines()[0] for s in unit["survivors"]] == [
+            f"# {n}: survived" for n in names]
+        assert [c["args"][1] for c in calls if c["args"][0] == "show"] == names
         summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
-        assert summary.count("```diff") == 3
-        assert "2 more survivors" in summary
+        log = capsys.readouterr().out
+        for shown in (summary, log):
+            assert shown.count("```diff") == 3
+            assert "x_kept__mutmut_3: survived" in shown
+            assert "x_kept__mutmut_4: survived" not in shown
+            assert "2 more survivors' diffs are in the JSON record" in shown
 
     def test_a_run_the_budget_stops_with_no_survivor_passes_with_a_warning(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,

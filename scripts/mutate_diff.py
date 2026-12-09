@@ -67,7 +67,7 @@ summary in CI), under a line that names the selection rule and counts the
 functions, their mutants on every line and in the window, and the mutants
 generated, decided and surviving; the first ``MAX_SHOWN_SURVIVORS``
 survivors' ``mutmut show`` diffs; and a JSON record (``--json``) that lists
-every survivor.
+every survivor with its diff.
 
 The check is red only when the run itself failed.  A mutant of the diff
 that survives is listed, never failed: the headline says ``Listed:`` and a
@@ -290,8 +290,9 @@ _COPY_FILE = re.compile(r"(?:^|[\\/])(?:mutants|tests)[\\/]")
 #: with a repeat count counts that many more times, up to this many.
 RECURSION_FRAMES = 10
 
-#: Survivors whose ``mutmut show`` diff the summary carries: a step summary
-#: over 1 MiB is dropped whole, and the record lists every survivor.
+#: Survivors whose ``mutmut show`` diff the summary and the log carry: a step
+#: summary over 1 MiB is dropped whole.  The JSON record holds every
+#: survivor's diff.
 MAX_SHOWN_SURVIVORS = 60
 
 
@@ -1539,7 +1540,7 @@ def render(record: Mapping[str, Any]) -> str:
         out.append("")
         out.append(LISTED_PREFACE)
         out.append("")
-        shown = [s for s in survivors if s["diff"]]
+        shown = survivors[:MAX_SHOWN_SURVIVORS]
         for survivor in shown:
             out.append(f"`{survivor['name']}`")
             out.append("")
@@ -1548,8 +1549,8 @@ def render(record: Mapping[str, Any]) -> str:
             out.append("```")
             out.append("")
         if len(survivors) > len(shown):
-            out.append(f"{len(survivors) - len(shown)} more survivors are in the JSON record, "
-                       "by name, without their diffs.")
+            out.append(f"{len(survivors) - len(shown)} more survivors' diffs are in the JSON "
+                       "record.")
             out.append("")
     if record.get("dropped_tests"):
         out.append("### Dropped from the oracle")
@@ -1930,8 +1931,7 @@ def _lane(args: argparse.Namespace, repo: Path, workdir: Path, engine: list[str]
             record["outside_window"] = place_in_window(rows, counts)
             if record["outside_window"]:
                 stopped = failed(stopped, "unmapped")
-        to_show = [(row, name) for row in rows for name in row.survivors][:MAX_SHOWN_SURVIVORS]
-        for row, name in to_show:
+        for row, name in [(row, name) for row in rows for name in row.survivors]:
             shown = _engine_call(engine, ["show", name], cwd=tree, env=env)
             if shown is None:
                 row.diffs[name] = f"(mutmut show did not finish in {ENGINE_CALL_TIMEOUT_S} s)"
