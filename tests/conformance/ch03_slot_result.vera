@@ -21,10 +21,12 @@ public fn magnitude(@Int -> @Nat)
   }
 }
 
-public fn main(@Unit -> @Int)
+-- The run: the double, and the magnitude of a negative and a positive.
+public fn main(@Unit -> @Unit)
   requires(true)
-  ensures(@Int.result == 10)
-  effects(pure)
+  ensures(true)
+  effects(<IO>)
 {
-  double(5)
+  IO.print("double \(double(5))\n");
+  IO.print("magnitude \(magnitude(-7)) \(magnitude(3))\n")
 }

@@ -30,10 +30,12 @@ public fn test_init(@Unit -> @Int)
   }
 }
 
-public fn main(@Unit -> @Int)
+-- The run: the counter after three increments, and an initial value read back.
+public fn main(@Unit -> @Unit)
   requires(true)
-  ensures(@Int.result == 3)
-  effects(pure)
+  ensures(true)
+  effects(<IO>)
 {
-  test_counter(())
+  IO.print("counter \(test_counter(()))\n");
+  IO.print("init \(test_init(()))\n")
 }

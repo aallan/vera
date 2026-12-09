@@ -7,7 +7,7 @@
 -- render identically or the reference dangles (#1208/#1209).
 type Id<T> = T;
 
-public fn main(@Unit -> @Int)
+public fn test_literal(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 7)
   effects(pure)
@@ -33,4 +33,14 @@ public fn go(@Nat -> @Int)
     put(@Nat.0);
     nat_to_int(get(()))
   }
+}
+
+-- The run: a literal put and a parameter's put, each read back.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("literal \(test_literal(()))\n");
+  IO.print("param \(go(9))\n")
 }

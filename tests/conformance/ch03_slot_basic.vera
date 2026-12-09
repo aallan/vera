@@ -16,10 +16,12 @@ public fn negate(@Bool -> @Bool)
   !@Bool.0
 }
 
-public fn main(@Unit -> @Int)
+-- The run: the sum, and the negation of each Bool.
+public fn main(@Unit -> @Unit)
   requires(true)
-  ensures(@Int.result == 30)
-  effects(pure)
+  ensures(true)
+  effects(<IO>)
 {
-  add(10, 20)
+  IO.print("add \(add(10, 20))\n");
+  IO.print("negate \(negate(true)) \(negate(false))\n")
 }

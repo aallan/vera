@@ -10,16 +10,16 @@
 -- in a single call.
 -- ================================================================
 -- test_json_as_string_match
--- JString("hi") → Some("hi") of length 2.
+-- JString("hi") → Some("hi"), printed whole.
 -- ================================================================
-public fn test_json_as_string_match(@Unit -> @Int)
+public fn test_json_as_string_match(@Unit -> @String)
   requires(true)
-  ensures(@Int.result == 2)
+  ensures(true)
   effects(pure)
 {
   match json_as_string(JString("hi")) {
-    Some(@String) -> string_length(@String.0),
-    None -> 0
+    Some(@String) -> @String.0,
+    None -> "none"
   }
 }
 
@@ -125,18 +125,18 @@ public fn test_json_as_number_match(@Unit -> @Int)
 
 -- ================================================================
 -- test_json_get_string
--- {"name":"Alice"} → json_get_string "name" → Some("Alice").
+-- {"name":"Alice"} → json_get_string "name" → Some("Alice"), printed whole.
 -- ================================================================
-public fn test_json_get_string(@Unit -> @Int)
+public fn test_json_get_string(@Unit -> @String)
   requires(true)
-  ensures(@Int.result == 5)
+  ensures(true)
   effects(pure)
 {
   match json_parse("{\"name\":\"Alice\"}") {
-    Err(@String) -> 0,
+    Err(@String) -> "err",
     Ok(@Json) -> match json_get_string(@Json.0, "name") {
-      Some(@String) -> string_length(@String.0),
-      None -> 0
+      Some(@String) -> @String.0,
+      None -> "none"
     }
   }
 }

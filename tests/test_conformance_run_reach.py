@@ -1,15 +1,20 @@
-"""A run-level conformance program's run reaches what its header names
-(#1645).
+"""A run-level conformance program's run reaches what it defines (#1645,
+#1759).
 
 A run-level program is the spec's end-to-end evidence that the features its
 header names work, and its manifest entry pins what `vera run` prints.  That
-evidence covers only what the run reaches.  For each program #1645 lists,
-two cells hold the run to the program:
+evidence covers only what the run reaches.  For every run-level program in
+the manifest, two cells hold the run to the program:
 
 * every function the program defines is reachable from the function
-  `vera run` executes (`main`), through the calls the program writes;
+  `vera run` executes (`main`), through the calls the program writes,
+  unless `CHECK_ONLY` names it with the reason it exists only to be checked
+  or verified;
 * every built-in function the entry's `features` names is called from a
   function the run reaches.
+
+#1645 listed the first 42 programs whose run reached less than their header
+named; #1759 found 30 more, once the cells ran over every run-level program.
 
 Reachability is read from the parsed program.  A call is one by the rule
 every corpus walk shares (`vera.obligations.cache.called_name`): a bare
@@ -43,38 +48,23 @@ MANIFEST: dict[str, dict[str, object]] = {
         (CONFORMANCE / "manifest.json").read_text(encoding="utf-8"))
 }
 
-#: The run-level programs #1645 lists, by manifest id.  (Its line for
-#: `ch04_nat_int_widening` names a program deleted in v0.2.3, with the
-#: widening it tested.)
-LISTED: tuple[str, ...] = (
-    # No `main`: `vera run` executed only the first public function.
-    "ch04_string_ordering", "ch09_abilities", "ch09_array_utilities",
-    "ch09_html", "ch09_json_accessors", "ch09_recursive_show_hash",
-    "ch09_show_hash_composites", "ch09_string_char_utilities",
-    # A `main` that called none of the tests, or whose check could not fail.
-    "ch09_structural_eq", "ch07_state_old_composite", "ch02_builtin_types",
-    "ch07_state_new_family",
-    # A `main` that ran one case of several.
-    "ch04_arithmetic", "ch04_comparison", "ch04_boolean_ops", "ch04_if_else",
-    "ch04_let_binding", "ch04_match_basic", "ch04_string_builtins",
-    "ch02_option_result", "ch03_slot_indexing", "ch04_nat_binding",
-    "ch09_numeric_builtins", "ch09_type_conversions", "ch09_string_search",
-    "ch09_float_predicates", "ch04_array_construction",
-    "ch07_state_composite", "ch07_exn_composite",
-    "ch02_adt_single_letter_name",
-    # A header naming features the file did not contain.
-    "ch01_string_escapes", "ch04_string_interpolation",
-    "ch07_exn_param_alias",
-    # A check too weak to see a wrong value.
-    "ch01_byte_literals", "ch06_requires_adt_arg", "ch05_nested_closures",
-    "ch05_capture_array_index", "ch09_nested_helper_family_op_name",
-    "ch09_url_parsing",
-    "ch09_generic_where_helper", "ch09_generic_infer_user_fn_return",
-)
+#: Every run-level program, by manifest id.
+RUN_LEVEL: tuple[str, ...] = tuple(sorted(
+    entry_id for entry_id, entry in MANIFEST.items()
+    if entry["level"] == "run"))
 
-#: Functions a listed program defines that its run does not reach, each
-#: with why it exists: one the check or verify stage is about.
-CHECK_ONLY: dict[tuple[str, str], str] = {}
+#: Functions a run-level program defines that its run does not reach, each
+#: with why: one the check or verify stage is about, or one whose run trips a
+#: compiler defect an open issue names.
+_MATCH_NESTED_1984 = (
+    "#1984: a run reading these lists back through `first_some` matches "
+    "`Nil` against a nested constructor pattern, which traps under eager GC "
+    "until #1984 is fixed")
+CHECK_ONLY: dict[tuple[str, str], str] = {
+    ("ch04_match_nested", "id_list"): _MATCH_NESTED_1984,
+    ("ch04_match_nested", "wrap_list"): _MATCH_NESTED_1984,
+    ("ch04_match_nested", "wrap_list_arg"): _MATCH_NESTED_1984,
+}
 
 
 def _program(entry_id: str) -> tuple[ast.Program, tuple[str, ...] | None]:
@@ -136,7 +126,7 @@ def _run(
     return reached, called
 
 
-@pytest.mark.parametrize("entry_id", LISTED)
+@pytest.mark.parametrize("entry_id", RUN_LEVEL)
 def test_the_run_reaches_every_function_the_program_defines(
     entry_id: str,
 ) -> None:
@@ -151,7 +141,7 @@ def test_the_run_reaches_every_function_the_program_defines(
         f"`vera run` of {entry_id} never reaches {unreached}")
 
 
-@pytest.mark.parametrize("entry_id", LISTED)
+@pytest.mark.parametrize("entry_id", RUN_LEVEL)
 def test_the_run_calls_every_builtin_the_entry_names(entry_id: str) -> None:
     features = MANIFEST[entry_id].get("features", [])
     assert isinstance(features, list)
@@ -162,13 +152,15 @@ def test_the_run_calls_every_builtin_the_entry_names(entry_id: str) -> None:
         f"{[f for f in named if f not in called]}")
 
 
-def test_every_listed_program_is_a_run_level_entry() -> None:
-    assert len(set(LISTED)) == len(LISTED) == 41
-    assert {MANIFEST[i]["level"] for i in LISTED} == {"run"}
+def test_the_cells_run_over_the_manifest_s_run_level_programs() -> None:
+    """The parametrisation is read from the manifest, so an empty read would
+    pass every cell by running none: the 178 run-level programs of #1759's
+    change are a floor."""
+    assert len(set(RUN_LEVEL)) == len(RUN_LEVEL) >= 178
 
 
 def test_check_only_names_listed_programs_and_their_functions() -> None:
     """A stale entry would exempt nothing and say it exempts something."""
     for (entry_id, name), why in CHECK_ONLY.items():
-        assert entry_id in LISTED and why
+        assert entry_id in RUN_LEVEL and why
         assert name in _functions(_program(entry_id)[0]), (entry_id, name)

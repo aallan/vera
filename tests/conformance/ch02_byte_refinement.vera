@@ -46,7 +46,7 @@ public fn mk_byte(-> @Byte)
   7
 }
 
-public fn main(@Unit -> @Byte)
+public fn through_both(@Unit -> @Byte)
   requires(true)
   ensures(true)
   effects(pure)
@@ -54,4 +54,15 @@ public fn main(@Unit -> @Byte)
   let @Byte = mk_byte();
   let @Byte = id_small(@Byte.0);
   id_via(@Byte.0)
+}
+
+-- The run: a satisfying value through both guarded boundaries, and the
+-- predicate's helper on a value outside both refinements.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("guarded \(byte_to_int(through_both(())))\n");
+  IO.print("ident \(byte_to_int(ident(200)))\n")
 }

@@ -30,7 +30,7 @@ private fn fib(@Nat -> @Nat)
   }
 }
 
-public fn main(@Unit -> @Nat)
+public fn test_factorial(@Unit -> @Nat)
   requires(true)
   ensures(true)
   effects(pure)
@@ -44,4 +44,14 @@ public fn test_fib(@Unit -> @Nat)
   effects(pure)
 {
   fib(6)
+}
+
+-- The run: each function's base case and a recursive case.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("factorial \(factorial(0)) \(test_factorial(()))\n");
+  IO.print("fib \(fib(0)) \(fib(1)) \(test_fib(()))\n")
 }
