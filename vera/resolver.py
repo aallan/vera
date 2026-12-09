@@ -8,6 +8,7 @@ types across modules (C7b) or enforce visibility (C7c).
 from __future__ import annotations
 
 import os
+import stat
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field, replace
@@ -22,7 +23,7 @@ from vera.errors import (
     TransformError,
     locate_at,
 )
-from vera.parser import parse, read_source
+from vera.parser import parse, read_source, says_no_file
 from vera.transform import transform
 
 
@@ -256,7 +257,14 @@ class ModuleResolver:
         # Look the path up from THIS importer first (spec §8.6.1), so the
         # file it names is the importer's own, whatever an earlier import
         # of the same path found (#1904).
-        entry = self._lookup(mod_path, importing_file)
+        try:
+            entry = self._lookup(mod_path, importing_file)
+        except OSError as exc:
+            # The filesystem could not say whether a candidate is the file
+            # the import names (#1919): the import cannot be read, E013 at
+            # the import, naming the error.
+            self._errors.append(self._unlookable(imp, importing_file, exc))
+            return None
         if entry is None:
             self._errors.append(
                 Diagnostic(
@@ -426,6 +434,40 @@ class ModuleResolver:
             error_code="E013",
         )
 
+    def _unlookable(
+        self, imp: ast.ImportDecl, importing_file: Path, exc: OSError,
+    ) -> Diagnostic:
+        """E013: the filesystem could not say whether a candidate of
+        *imp*'s lookup (spec §8.6.1) is a file (#1919): a directory on its
+        path cannot be entered, or another error that is not "no file"."""
+        dotted, relative = self._spelled(imp.path), "/".join(imp.path) + ".vera"
+        return Diagnostic(
+            description=(
+                f"Cannot read imported module '{dotted}': looking up "
+                f"'{relative}' failed: {exc}"
+            ),
+            **self._placed(importing_file, imp),
+            rationale=(
+                "An import's file is looked up beside the importing file, "
+                "then under the project root, and the operating system "
+                "refused the question: a directory on the module's path "
+                "cannot be entered, or the path cannot be read. The lookup "
+                "cannot tell whether the file the import names is there, so "
+                "it neither reports it missing nor takes a later candidate "
+                "in its place."
+            ),
+            fix=(
+                f"Make every directory on the path to '{relative}' one the "
+                f"compiler's process may enter and read, and the file one it "
+                f"may read (on a POSIX system, `chmod 755` each directory and "
+                f"`chmod 644` the file), or import a module the process can "
+                f"read."
+            ),
+            spec_ref='Chapter 8, Section 8.6.1 "Path Mapping"',
+            severity="error",  # pragma: no mutate — `Diagnostic`'s default severity is "error"
+            error_code="E013",
+        )
+
     def _shown(self, path: Path) -> str:
         """*path* as a diagnostic names it: relative to the project root
         when it lies under it, in ``/`` form on every platform.  Its
@@ -563,20 +605,35 @@ class ModuleResolver:
         mod_path: tuple[str, ...],
         importing_file: Path,
     ) -> Path | None:
-        """The name the lookup of spec §8.6.1 finds for *mod_path* from
-        *importing_file*, unresolved (a symbolic link stays a link)."""
+        """The name the lookup of spec §8.6.1 finds for *mod_path* from *importing_file*, unresolved (a symbolic link stays a
+        link), or ``None`` where no candidate is a file.
+
+        Each candidate is asked of the filesystem by ``os.stat``, whose
+        error the lookup reads itself (:func:`vera.parser.says_no_file`),
+        never ``Path.is_file()``, whose reading of it changed between Python
+        3.12 and 3.14 (#1919).  An error that says no file is there passes
+        to the next candidate.  Any other (a directory on the path that
+        cannot be entered) raises it: the lookup cannot tell whether the
+        candidate is the file the import names, so it neither takes a later
+        candidate in its place nor says that no file exists.
+
+        Raises:
+            OSError: The filesystem could not say whether a candidate is a
+                file.
+        """
         relative = Path(*mod_path).with_suffix(".vera")
-
-        # Try relative to importing file's directory
-        candidate = importing_file.parent / relative
-        if candidate.is_file():
-            return candidate
-
-        # Try relative to the project root
-        root_candidate = self._root / relative
-        if root_candidate.is_file():
-            return root_candidate
-
+        # The candidate beside the importing file, then the one under the
+        # project root.
+        for candidate in (importing_file.parent / relative,
+                          self._root / relative):
+            try:
+                mode = os.stat(candidate).st_mode
+            except OSError as exc:
+                if says_no_file(exc):
+                    continue
+                raise
+            if stat.S_ISREG(mode):
+                return candidate
         return None
 
     @staticmethod
