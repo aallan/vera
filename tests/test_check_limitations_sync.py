@@ -16,7 +16,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 
@@ -732,28 +732,53 @@ class TestBugTableShape:
     def test_row_cells_counts_as_github_does(self, line: str, cells: int) -> None:
         assert len(_MOD.row_cells(line)) == cells
 
-    def test_the_1889_row_fails_the_default_mode(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
-        root = _sources(tmp_path)
-        skill = root / "SKILL.md"
-        text = skill.read_text(encoding="utf-8")
-        anchor = f"| A bug. | Like {_link(97)}. | {_link(40)} |\n"
-        assert anchor in text
-        skill.write_text(text.replace(anchor, anchor + _ROW_1889 + "\n"), encoding="utf-8")
-        assert _MOD.main([], root=root) == 1
-        err = capsys.readouterr().err
-        assert "SKILL.md (`## Known Bugs and Workarounds`)" in err
-        assert "has 5 cells and its header 3" in err
+    # Each Bugs table of the `_sources` tree: its document, the row a new
+    # row goes after, the label the script names it by, and its header's
+    # cell count.
+    _TABLES: ClassVar[dict[str, tuple[str, str, int]]] = {
+        "SKILL.md": (f"| A bug. | Like {_link(97)}. | {_link(40)} |\n",
+                     "SKILL.md (`## Known Bugs and Workarounds`)", 3),
+        "KNOWN_ISSUES.md": (f"| A defect, after {_link(98)}. | {_link(30)} |\n",
+                            "KNOWN_ISSUES.md (`## Bugs`)", 2),
+    }
 
-    def test_the_1889_row_escaped_passes(self, tmp_path: Path) -> None:
-        root = _sources(tmp_path)
-        skill = root / "SKILL.md"
-        text = skill.read_text(encoding="utf-8")
-        anchor = f"| A bug. | Like {_link(97)}. | {_link(40)} |\n"
-        escaped = _ROW_1889.replace("@Count |", "@Count \\|").replace("@Int |", "@Int \\|")
-        skill.write_text(text.replace(anchor, anchor + escaped + "\n"), encoding="utf-8")
-        assert _MOD.main([], root=root) == 0
+    @staticmethod
+    def _row(cells: list[str], leading_pipe: bool) -> str:
+        row = " | ".join(cells)
+        return f"| {row} |" if leading_pipe else row
+
+    @pytest.mark.parametrize("leading_pipe", [True, False], ids=["leading-pipe", "no-leading-pipe"])
+    @pytest.mark.parametrize("document", ["SKILL.md", "KNOWN_ISSUES.md"])
+    def test_the_default_mode_fails_an_over_long_row_and_passes_it_corrected(
+        self, document: str, leading_pipe: bool, tmp_path: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """Through `main`, the offline mode the hook and CI's lint job run:
+        a row with a cell too many fails in either spelling and is named,
+        and the same row with its pipe escaped passes.  The over-long row
+        is the #1889 shape, a pipe inside a code span."""
+        anchor, label, header = self._TABLES[document]
+        cells = ["A refinement (`{ @Count | @Count.0 > 0 }`) fails.", _link(41)]
+        if header == 3:
+            cells.insert(1, "Write it over the primitive.")
+        for corrected in (False, True):
+            here = tmp_path / ("corrected" if corrected else "long")
+            here.mkdir()
+            root = _sources(here)
+            path = root / document
+            text = path.read_text(encoding="utf-8")
+            assert anchor in text
+            written = [c.replace("@Count |", "@Count \\|") for c in cells] if corrected else cells
+            row = self._row(written, leading_pipe)
+            path.write_text(text.replace(anchor, anchor + row + "\n"), encoding="utf-8")
+            code = _MOD.main([], root=root)
+            err = capsys.readouterr().err
+            if corrected:
+                assert code == 0, err
+            else:
+                assert code == 1
+                assert label in err and row.strip()[:40] in err, err
+                assert f"has {header + 1} cells and its header {header}" in err, err
 
     def test_a_short_row_in_known_issues_fails(self, tmp_path: Path) -> None:
         """A row with too few cells is the same defect the other way."""
