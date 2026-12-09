@@ -458,9 +458,25 @@ def _spin(*args, **kwargs):
         pass
 
 
+def _deep(n):
+    return 0 if n == 0 else _deep(n - 1) + 1
+
+
+def _spin_in_recursion(*args, **kwargs):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        _deep(500)
+
+
 def test_a_stage_past_its_budget(monkeypatch):
     monkeypatch.setattr(pipeline, "DEFAULT_BUDGET_S", 2.0, raising=False)
     monkeypatch.setattr(pipeline, "_verify_program", _spin)
+    pipeline.verify(_SOURCE)
+
+
+def test_a_stage_in_recursion_past_its_budget(monkeypatch):
+    monkeypatch.setattr(pipeline, "DEFAULT_BUDGET_S", 2.0, raising=False)
+    monkeypatch.setattr(pipeline, "_verify_program", _spin_in_recursion)
     pipeline.verify(_SOURCE)
 
 
@@ -531,6 +547,39 @@ def test_a_call_past_its_budget_ends_its_run_naming_the_test(
         assert proc.returncode == 1, output
 
 
+def test_repro_a_call_past_its_budget_in_recursion_ends_its_run(
+    tmp_path: Path,
+) -> None:
+    """A call that runs past its budget while its thread pushes and pops
+    Python frames still ends the process, with a traceback naming where it
+    was.  ``faulthandler``'s timer thread reads the other threads' frames
+    without the GIL, so a dump of a thread in recursion races the frames it
+    reads: it stopped after a few frames and exited, or stopped for good
+    partway through a line, before the ``_exit`` that follows it, and the
+    process ran on.  ``pipeline._Watchdog`` writes the traceback holding the
+    GIL, and `faulthandler`'s timer is armed behind it.  One process, no
+    pytest-xdist: a run that hung would leave no worker behind."""
+    test_file = tmp_path / "test_a_hang.py"
+    test_file.write_text(_A_HANG, encoding="utf-8")
+    env = {name: value for name, value in os.environ.items()
+           if not name.startswith(("GIT_", "PYTEST_", "COV_CORE_"))}
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+         "-p", "no:xdist", "-p", "tests.conftest", "--rootdir", str(tmp_path),
+         f"{test_file}::test_a_stage_in_recursion_past_its_budget"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        cwd=ROOT, env=env, timeout=120, check=False,
+    )
+    output = proc.stdout + proc.stderr
+    assert "Timeout (0:00:02)!" in output, output
+    assert proc.returncode == 1, output
+    # A dump that read the whole stack reaches the test, or, caught in the
+    # recursion, deeper than the 100 frames a dump writes of a thread, ends
+    # it with "..."; the torn one, a few frames of `_deep`, does neither.
+    assert ("line 18 in _deep\n  ...\n" in output
+            or "in test_a_stage_in_recursion_past_its_budget\n" in output), output
+
+
 def test_budgets_nest_and_a_default_keeps_the_one_in_force(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -540,11 +589,8 @@ def test_budgets_nest_and_a_default_keeps_the_one_in_force(
     outermost cancels the timer on every path out."""
     calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(
-        pipeline.faulthandler, "dump_traceback_later",
-        lambda seconds, **kwargs: calls.append(("arm", round(seconds))))
-    monkeypatch.setattr(
-        pipeline.faulthandler, "cancel_dump_traceback_later",
-        lambda: calls.append(("cancel",)))
+        pipeline, "_arm", lambda seconds: calls.append(("arm", round(seconds))))
+    monkeypatch.setattr(pipeline, "_disarm", lambda: calls.append(("cancel",)))
     with pipeline._budget(600):
         with pipeline._budget(None):
             pass
@@ -558,6 +604,47 @@ def test_budgets_nest_and_a_default_keeps_the_one_in_force(
     calls.clear()
     pipeline.verify(_FACTORIAL, budget_s=300)
     assert calls == [("arm", 300), ("cancel",)], calls
+
+
+def test_a_budget_arms_the_watchdog_and_faulthandler_behind_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The watchdog thread is armed for the budget, and `faulthandler`'s
+    timer for the budget and its grace, so the thread that holds the GIL to
+    write the traceback goes first; both are cancelled on the way out."""
+    calls: list[tuple[object, ...]] = []
+
+    class Recording:
+        def arm(self, seconds: float) -> None:
+            calls.append(("watchdog", round(seconds)))
+
+        def cancel(self) -> None:
+            calls.append(("watchdog cancel",))
+
+    monkeypatch.setattr(pipeline, "_watchdog", Recording())
+    monkeypatch.setattr(
+        pipeline.faulthandler, "dump_traceback_later",
+        lambda seconds, **kwargs: calls.append(
+            ("faulthandler", round(seconds), kwargs.get("exit"))))
+    monkeypatch.setattr(
+        pipeline.faulthandler, "cancel_dump_traceback_later",
+        lambda: calls.append(("faulthandler cancel",)))
+    with pipeline._budget(30):
+        pass
+    assert calls == [
+        ("faulthandler", round(30 + pipeline.FAULTHANDLER_GRACE_S), True),
+        ("watchdog", 30), ("watchdog cancel",), ("faulthandler cancel",),
+    ], calls
+    assert pipeline.FAULTHANDLER_GRACE_S > 0
+
+
+@pytest.mark.parametrize(("seconds", "header"), [
+    (2.0, "Timeout (0:00:02)!\n"),
+    (0.5, "Timeout (0:00:00.500000)!\n"),
+    (3725.25, "Timeout (1:02:05.250000)!\n"),
+])
+def test_the_watchdog_writes_faulthandlers_header(seconds: float, header: str) -> None:
+    assert pipeline._timeout_header(seconds) == header
 
 
 def test_a_budget_that_cannot_be_armed_leaves_none_in_force(
