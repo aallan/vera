@@ -757,7 +757,7 @@ class TestTheWorkflow:
 
     def test_no_shard_is_a_cell(self) -> None:
         names = _cell_names("shard")
-        assert len(names) == 8, sorted(names)
+        assert len(names) == 10, sorted(names)
         for name in names:
             assert not mg.CELL.fullmatch(name), name
 

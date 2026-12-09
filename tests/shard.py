@@ -1,6 +1,6 @@
 """Sharding: ``--shard=K/N`` runs the K-th of N parts of the collection.
 
-The pull-request lane runs the suite in shards, four on Linux and four on
+The pull-request lane runs the suite in shards, four on Linux and six on
 Windows (the ``shard`` job in .github/workflows/ci.yml), so the
 shards have to be the suite between them.  A test belongs to shard
 ``int(sha256(node id)) mod N + 1``: a function of its node id alone, so over
