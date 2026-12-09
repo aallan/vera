@@ -278,6 +278,10 @@ def _real_tree(
         return entry
     mod, broken, files = _LAYOUT[position]
     for rel, text in files.items():
+        if fault == "enametoolong":
+            # The import names the long module, so its lookup asks the
+            # filesystem about a name too long for any file to have.
+            text = text.replace(f"import {mod}(", f"import {_long_module(mod)}(")
         write(root, rel, text)
     module = root / _module_file(mod, fault)
     if fault == "eacces_dir":
@@ -290,8 +294,12 @@ def _real_tree(
     elif fault == "eloop":
         module.parent.mkdir(parents=True, exist_ok=True)
         module.symlink_to(module)
-    # enoent: the module is not written; enametoolong: its name is too long
-    # for any file to have it.
+    elif fault == "enametoolong":
+        # The module's directory exists, so the lookup reaches the long name
+        # itself: macOS answers ENOENT for a missing directory before it
+        # looks at the length of the name after it.
+        module.parent.mkdir(parents=True, exist_ok=True)
+    # enoent: the module is not written.
     return root / "main.vera"
 
 
@@ -300,12 +308,41 @@ def _real_tree(
 @pytest.mark.parametrize(("position", "fault", "command"), CELLS)
 def test_on_disk(
     tmp_path: pathlib.Path, restore_modes: list[pathlib.Path],
+    monkeypatch: pytest.MonkeyPatch,
     position: str, fault: str, command: str,
 ) -> None:
     entry = _real_tree(tmp_path, position, fault, restore_modes)
+    seen = _watch_lookup_errnos(monkeypatch) if position != "own" else []
     codes = _diagnose(command, entry)
     _assert_answer(codes, expected(position, fault),
                    _where(tmp_path, position, entry), (position, fault, command))
+    if fault == "enametoolong" and position != "own":
+        # E012 alone does not tell a name too long from a missing one: the
+        # lookup must have been refused the long name by the filesystem.
+        assert errno.ENAMETOOLONG in seen, (position, command, seen)
+
+
+def _long_module(mod: str) -> str:
+    """*mod* with its last segment the over-long name (a legal identifier)."""
+    return ".".join([*mod.split(".")[:-1], LONG])
+
+
+def _watch_lookup_errnos(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The errno of each `os.stat` that fails on a module candidate (a
+    `.vera` path), recorded and re-raised unchanged."""
+    real_stat = os.stat
+    seen: list[int] = []
+
+    def stat(path: object, *args: object, **kw: object) -> os.stat_result:
+        try:
+            return real_stat(path, *args, **kw)  # type: ignore[arg-type]
+        except OSError as exc:
+            if os.fspath(path).endswith(".vera"):  # type: ignore[arg-type]
+                seen.append(exc.errno or 0)
+            raise
+
+    monkeypatch.setattr(os, "stat", stat)
+    return seen
 
 
 # =====================================================================
