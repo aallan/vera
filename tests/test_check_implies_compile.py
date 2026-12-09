@@ -64,6 +64,7 @@ quantifier's two type positions.
 from __future__ import annotations
 
 import dataclasses
+import importlib.util
 import itertools
 import re
 import typing
@@ -1515,11 +1516,27 @@ class TestModuleEnvironmentMatrix:
 _CORPUS_DIRS = ("examples", "tests/conformance", "tests/probes")
 
 
+def _unparsed_conformance_programs() -> frozenset[Path]:
+    """The conformance programs the manifest declares refused at parse
+    (`expected_error_stage: parse`), read by scripts/conformance_golden.py's
+    `unparsed_programs`."""
+    spec = importlib.util.spec_from_file_location(
+        "conformance_golden", _ROOT / "scripts" / "conformance_golden.py")
+    assert spec is not None and spec.loader is not None
+    golden = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(golden)
+    return golden.unparsed_programs(_ROOT / "tests" / "conformance")
+
+
 def corpus_programs() -> list[Path]:
-    """Every ``.vera`` source under the corpus roots, at any depth."""
+    """Every ``.vera`` source under the corpus roots, at any depth, but the
+    conformance programs the manifest declares refused at parse: a program
+    with no parse has no check to accept it, and no build."""
+    unparsed = _unparsed_conformance_programs()
     found: list[Path] = []
     for d in _CORPUS_DIRS:
-        found.extend(sorted((_ROOT / d).rglob("*.vera")))
+        found.extend(p for p in sorted((_ROOT / d).rglob("*.vera"))
+                     if p.resolve() not in unparsed)
     return found
 
 

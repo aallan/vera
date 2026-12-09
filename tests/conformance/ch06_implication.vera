@@ -1,0 +1,80 @@
+-- Conformance: logical implication (Chapter 6, Section 6.3.1; Chapter 4,
+--   Section 4.6; Chapter 1, Logical Operators)
+-- Tests: `==>` in a requires and an ensures the verifier proves, and as an
+--   expression whose value is printed for each pair of operands: false only
+--   where the left operand is true and the right one false.  Its right
+--   operand is evaluated only where the left one is true, so a left operand
+--   guards a division by zero.  It is right-associative, and binds looser
+--   than `||`.
+-- `implies(a, b)` is `a ==> b`: @Bool.1 is a, @Bool.0 is b.
+public fn implies(@Bool, @Bool -> @Bool)
+  requires(true)
+  ensures(@Bool.result == (!@Bool.1 || @Bool.0))
+  effects(pure)
+{
+  @Bool.1 ==> @Bool.0
+}
+
+-- `divides(d, n)`: d == 0, or d divides n.  @Int.1 is d, @Int.0 is n.  The
+-- division is evaluated only where d != 0, which the verifier reads as its
+-- premise.
+public fn divides(@Int, @Int -> @Bool)
+  requires(true)
+  ensures(@Int.1 == 0 ==> @Bool.result)
+  effects(pure)
+{
+  @Int.1 != 0 ==> @Int.0 % @Int.1 == 0
+}
+
+-- `scaled(d, use)`: 100 / d where use holds, 0 otherwise.  The requires
+-- asks for a non-zero d only where use holds.
+public fn scaled(@Int, @Bool -> @Int)
+  requires(@Bool.0 ==> @Int.0 != 0)
+  ensures(!@Bool.0 ==> @Int.result == 0)
+  ensures(@Bool.0 ==> @Int.result == 100 / @Int.0)
+  effects(pure)
+{
+  if @Bool.0 then {
+    100 / @Int.0
+  } else {
+    0
+  }
+}
+
+-- `chain(a, b, c)` is `a ==> b ==> c`, which is `a ==> (b ==> c)`, or
+-- `!a || !b || c`; `(a ==> b) ==> c` would be `(a && !b) || c`.
+public fn chain(@Bool, @Bool, @Bool -> @Bool)
+  requires(true)
+  ensures(@Bool.result == (!@Bool.2 || !@Bool.1 || @Bool.0))
+  effects(pure)
+{
+  @Bool.2 ==> @Bool.1 ==> @Bool.0
+}
+
+-- `either_implies(a, b, c)` is `a || b ==> c`, which is `(a || b) ==> c`,
+-- or `!(a || b) || c`; `a || (b ==> c)` would be `a || !b || c`.
+public fn either_implies(@Bool, @Bool, @Bool -> @Bool)
+  requires(true)
+  ensures(@Bool.result == (!(@Bool.2 || @Bool.1) || @Bool.0))
+  effects(pure)
+{
+  @Bool.2 || @Bool.1 ==> @Bool.0
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("true ==> true: \(implies(true, true))\n");
+  IO.print("true ==> false: \(implies(true, false))\n");
+  IO.print("false ==> true: \(implies(false, true))\n");
+  IO.print("false ==> false: \(implies(false, false))\n");
+  IO.print("divides 0 7: \(divides(0, 7))\n");
+  IO.print("divides 3 7: \(divides(3, 7))\n");
+  IO.print("divides 3 9: \(divides(3, 9))\n");
+  IO.print("scaled 0 false: \(scaled(0, false))\n");
+  IO.print("scaled 4 true: \(scaled(4, true))\n");
+  IO.print("chain false true false: \(chain(false, true, false))\n");
+  IO.print("either true false false: \(either_implies(true, false, false))\n")
+}

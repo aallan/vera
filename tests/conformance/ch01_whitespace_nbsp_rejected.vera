@@ -1,0 +1,13 @@
+-- Conformance: whitespace between tokens (Chapter 1, Section 1.2)
+-- Tests: E006 -- only the space, the tab and the newline separate
+--   tokens.  A no-break space (U+00A0) stands between `fn` and the
+--   function's name below, where text copied from a rendered page
+--   puts one.  Any other whitespace code point but those three is
+--   refused alike (#1853).
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(@Int.result == 0)
+  effects(pure)
+{
+  0
+}

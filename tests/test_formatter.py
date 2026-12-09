@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+import importlib.util
 import os
 from pathlib import Path
 from textwrap import dedent
@@ -19,6 +20,20 @@ from vera.formatter import (
 from vera.parser import parse_to_ast
 from tests import pipeline
 
+
+def _unparsed_conformance_programs() -> frozenset[Path]:
+    """The conformance programs the manifest declares refused at parse,
+    read by scripts/conformance_golden.py's `unparsed_programs`."""
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location(
+        "conformance_golden", root / "scripts" / "conformance_golden.py")
+    assert spec is not None and spec.loader is not None
+    golden = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(golden)
+    return golden.unparsed_programs(root / "tests" / "conformance")
+
+
+_UNPARSED_CONFORMANCE = _unparsed_conformance_programs()
 
 EXAMPLES_DIR = Path(__file__).parent.parent / "examples"
 EXAMPLE_FILES = sorted(
@@ -1599,9 +1614,13 @@ class TestCorpusCommentPreservation:
     gains a comment, and the fixture gives it something to bite on today.
     """
 
+    #: Every corpus source but those the manifest declares refused at parse
+    #: (`expected_error_stage: parse`), which have no formatted form.
     ALL_SOURCES = sorted(
+        path for path in
         [*(Path(__file__).parent.parent / "examples").rglob("*.vera"),
-         *(Path(__file__).parent / "conformance").glob("*.vera")],
+         *(Path(__file__).parent / "conformance").glob("*.vera")]
+        if path.resolve() not in _UNPARSED_CONFORMANCE
     )
 
     @pytest.mark.parametrize(
@@ -2097,6 +2116,8 @@ class TestCanonicalFormGaps:
         clean -- `examples/modules.vera` imports it. Asserted as a
         differential against an independent recursive walk rather than
         a fixed count, so adding a module cannot silently re-open it.
+        The walk leaves out what the gate does by design: the programs the
+        manifest declares refused at parse, which have no canonical form.
         """
         import sys
         root = Path(__file__).parent.parent
@@ -2108,7 +2129,7 @@ class TestCanonicalFormGaps:
             p.resolve()
             for d in ("examples", "tests/conformance")
             for p in (root / d).rglob("*.vera")
-        }
+        } - _UNPARSED_CONFORMANCE
         assert swept == expected, (
             f"gate misses {sorted(expected - swept)}; "
             f"over-reaches {sorted(swept - expected)}"

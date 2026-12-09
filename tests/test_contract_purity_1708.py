@@ -799,3 +799,62 @@ def test_the_unapplied_closure_fix_applied_literally_checks_clean() -> None:
     checked = pipeline.check(fixed)
     assert not checked.diagnostics, (
         [(d.error_code, d.description) for d in checked.diagnostics], fixed)
+
+
+# =====================================================================
+# The `assert` and `assume` checks hand the predicate its kind and its
+# owner (#1779): unparametrised, so every pull request runs them
+# =====================================================================
+
+#: A function named nothing a default could be, whose `assert` or `assume`
+#: (KIND) performs IO.
+_OWNED = ("public fn tally(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
+          "  effects(<IO>)\n{\n  KIND(IO.time(()) >= 0);\n  @Int.0\n}\n")
+
+#: A refinement predicate written outside every function, whose block holds
+#: an `assert` (STMT): no function is being checked when it is.
+_UNOWNED = ("private fn noisy(@Unit -> @Bool)\n  requires(true)\n"
+            "  ensures(true)\n  effects(<IO>)\n{\n  IO.print(\"x\");\n"
+            "  true\n}\n\n"
+            "type Pos = { @Int | { STMT; true } };\n\n"
+            "public fn main(@Unit -> @Int)\n  requires(true)\n  ensures(true)\n"
+            "  effects(pure)\n{\n  1\n}\n")
+
+
+def test_repro_1779_an_assert_s_refusal_names_its_function() -> None:
+    """`_check_assert` hands `_check_predicate` the function it is written
+    in (mutant: the owner `None`, which drops "in 'tally'")."""
+    errors = pipeline.check(_OWNED.replace("KIND", "assert")).errors
+    assert [d.description for d in errors] == [
+        "Effect operation 'IO.time' in an assert in 'tally' performs IO: a "
+        "contract predicate must be pure."]
+
+
+def test_repro_1779_an_assume_s_refusal_names_its_kind_and_function() -> None:
+    """`_check_assume` hands `_check_predicate` its kind and the function it
+    is written in (mutants: the kind `None`, `"XXassumeXX"` or `"ASSUME"`,
+    each read as a refinement predicate; the owner `None`)."""
+    errors = pipeline.check(_OWNED.replace("KIND", "assume")).errors
+    assert [d.description for d in errors] == [
+        "Effect operation 'IO.time' in an assume in 'tally' performs IO: a "
+        "contract predicate must be pure."]
+
+
+def test_repro_1779_an_assert_outside_every_function_names_none() -> None:
+    """An `assert` in a refinement predicate written outside every function
+    has no owner, and its refusal names none (mutant: `_predicate_owner`'s
+    test forced true, which reads the top of an empty stack)."""
+    source = _UNOWNED.replace("STMT", "assert(noisy(()))")
+    checked = pipeline.check(source)
+    assert [d.description for d in checked.errors] == [
+        "Call to 'noisy' in an assert performs IO: a contract predicate must "
+        "be pure."]
+    assert _placed(checked) == [("E187", *_locate(source, "noisy(())"))]
+
+
+def test_repro_1779_a_pure_assert_outside_every_function_checks_clean() -> None:
+    """The nearest accepted neighbour: the same `assert`, pure, checks with
+    no diagnostic (the same mutant raises here too)."""
+    checked = pipeline.check(_UNOWNED.replace("STMT", "assert(1 > 0)"))
+    assert not checked.diagnostics, (
+        [(d.error_code, d.description) for d in checked.diagnostics])
