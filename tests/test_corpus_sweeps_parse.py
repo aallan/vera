@@ -166,6 +166,7 @@ def _corpus_lists(module: object) -> dict[str, list[Path]]:
         if paths is not None:
             lists[name] = paths
         elif (inspect.isfunction(value) and "corpus" in name.lower()
+              and not name.startswith("test")
               and value.__module__ == getattr(module, "__name__", None)
               and not inspect.signature(value).parameters):
             built = _paths(value())
