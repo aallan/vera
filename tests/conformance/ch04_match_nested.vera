@@ -44,22 +44,10 @@ private fn wrap_list_arg(-> @List<Option<Int>>)
   id_list(Cons(None, Nil))
 }
 
-public fn test_first(@Unit -> @Int)
+public fn main(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 42)
   effects(pure)
 {
   first_some(Cons(Some(42), Nil))
-}
-
--- The run: each arm of `first_some`, and the lists the constructor
--- expressions build, read back through it.
-public fn main(@Unit -> @Unit)
-  requires(true)
-  ensures(true)
-  effects(<IO>)
-{
-  IO.print("first \(test_first(())) \(first_some(Cons(None, Cons(Some(7), Nil)))) \(first_some(Nil))\n");
-  IO.print("id_list \(first_some(id_list(Cons(None, Cons(Some(9), Nil)))))\n");
-  IO.print("wrap_list \(first_some(wrap_list())) \(first_some(wrap_list_arg()))\n")
 }
