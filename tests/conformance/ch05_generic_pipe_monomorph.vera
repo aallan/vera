@@ -19,7 +19,7 @@ private forall<T> fn map_ident(@Array<T> -> @Array<T>)
   array_map(@Array<T>.0, fn(@T -> @T) effects(pure) { @T.0 })
 }
 
-public fn main(@Unit -> @Int)
+public fn test_pipe(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 42)
   effects(pure)
@@ -49,4 +49,16 @@ public fn test_closure_type_var(@Unit -> @Int)
   effects(pure)
 {
   array_length(map_ident([10, 20, 30]))
+}
+
+-- The run: each instantiation's value.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("pipe \(test_pipe(()))\n");
+  IO.print("chained \(test_pipe_chained(()))\n");
+  IO.print("bool \(test_pipe_bool(()))\n");
+  IO.print("closure \(test_closure_type_var(()))\n")
 }

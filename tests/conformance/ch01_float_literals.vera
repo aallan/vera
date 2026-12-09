@@ -1,6 +1,6 @@
 -- Conformance: Float64 literals (Chapter 1)
 -- Tests: decimal notation, negative floats, zero
-public fn main(@Unit -> @Float64)
+public fn test_decimal(@Unit -> @Float64)
   requires(true)
   ensures(true)
   effects(pure)
@@ -22,4 +22,15 @@ public fn test_float_zero(@Unit -> @Float64)
   effects(pure)
 {
   0.0
+}
+
+-- The run: each literal's value.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("decimal \(test_decimal(()))\n");
+  IO.print("negative \(test_negative_float(()))\n");
+  IO.print("zero \(test_float_zero(()))\n")
 }

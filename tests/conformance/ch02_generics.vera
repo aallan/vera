@@ -19,7 +19,7 @@ private forall<T> fn is_some(@Option<T> -> @Bool)
   }
 }
 
-public fn main(@Unit -> @Int)
+public fn test_identity(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 42)
   effects(pure)
@@ -33,4 +33,23 @@ public fn test_generic_bool(@Unit -> @Bool)
   effects(pure)
 {
   is_some(Some(1))
+}
+
+public fn test_generic_none(@Unit -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Option<Int> = None;
+  is_some(@Option<Int>.0)
+}
+
+-- The run: `identity` at two types, and `is_some` on each constructor.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("identity \(test_identity(())) \(identity(false))\n");
+  IO.print("is_some \(test_generic_bool(())) \(test_generic_none(()))\n")
 }

@@ -8,10 +8,21 @@ public fn hundred(@Int -> @Int)
   0
 }
 
-public fn main(@Unit -> @Int)
+public fn test_qualified(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 100)
   effects(pure)
 {
   vera.math::hundred(0)
+}
+
+-- The run: the qualified call reaches the module's `hundred`, and the bare
+-- one this file's own.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("qualified \(test_qualified(()))\n");
+  IO.print("local \(hundred(0))\n")
 }

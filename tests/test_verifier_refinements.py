@@ -2126,7 +2126,9 @@ public fn f(@Int -> @Int)
         entries = [o for o in result.obligations
                    if o.kind == "refine_bind" and o not in binds]
         assert [o.status for o in entries] == ["verified"] * 2, entries
-        assert result.summary.tier1_verified == 12, result.summary
+        # Fourteen: the old `main` is `through_both` now, and the printing
+        # `main` #1759 added brings its own trivial requires and ensures.
+        assert result.summary.tier1_verified == 14, result.summary
         assert result.summary.tier3_runtime == 4, result.summary
 
 

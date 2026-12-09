@@ -33,10 +33,12 @@ public fn clamp_percent(@Int -> @Percentage)
   }
 }
 
-public fn main(@Unit -> @Int)
+-- The run: the division, and the clamp on each side of its range and in it.
+public fn main(@Unit -> @Unit)
   requires(true)
   ensures(true)
-  effects(pure)
+  effects(<IO>)
 {
-  safe_divide(10, 3)
+  IO.print("divide \(safe_divide(10, 3))\n");
+  IO.print("clamp \(clamp_percent(-5)) \(clamp_percent(50)) \(clamp_percent(150))\n")
 }

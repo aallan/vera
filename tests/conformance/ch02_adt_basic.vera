@@ -32,7 +32,7 @@ private fn pair_sum(@Pair -> @Int)
   }
 }
 
-public fn main(@Unit -> @Int)
+public fn test_color(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 2)
   effects(pure)
@@ -46,4 +46,14 @@ public fn test_pair(@Unit -> @Int)
   effects(pure)
 {
   pair_sum(MkPair(10, 20))
+}
+
+-- The run: every arm of the enumeration's match, and the pair's fields.
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("color \(color_code(Red)) \(test_color(())) \(color_code(Blue))\n");
+  IO.print("pair \(test_pair(()))\n")
 }
