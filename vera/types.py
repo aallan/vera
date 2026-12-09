@@ -722,17 +722,6 @@ def wasm_representation(t: Type) -> str | None:
     cell of a type is registered at all (#1439) it reads from
     :func:`has_no_wasm_representation` and :func:`is_pair_represented`.
     """
-    if isinstance(t, PrimitiveType):
-        if t is INT or t is NAT:
-            return "i64"
-        if t is FLOAT64:
-            return "f64"
-        if t is BOOL:
-            return "i32"
-        if t is STRING:
-            return "i32_pair"
-        if t is UNIT:
-            return None
     bt = base_type(t)
     if isinstance(bt, PrimitiveType):
         if bt is INT or bt is NAT:
