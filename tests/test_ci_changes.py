@@ -11,7 +11,7 @@ Branch protection requires its checks by name, and a required check no job
 reports blocks the merge.  A job its own `if:` skips reports success under
 its name, so a filtered job with no matrix is skipped at the job level.  A
 matrix job its `if:` skips reports one check under its unexpanded name, so
-the shard job's cells, five required checks, run and skip their steps
+the shard job's cells, each a required check, run and skip their steps
 instead.  These tests read the workflow as data, through the expression
 evaluator tests/test_gate_placement.py tests first, and the classifier as
 code, over the tracked tree and a scratch repository.
@@ -74,8 +74,9 @@ REQUIRED = (
     "typecheck", "lint", "wheel-preflight", "browser-parity", "security", "eager-gc",
     "test (ubuntu-24.04, 3.12, shard 1/4)", "test (ubuntu-24.04, 3.12, shard 2/4)",
     "test (ubuntu-24.04, 3.12, shard 3/4)", "test (ubuntu-24.04, 3.12, shard 4/4)",
-    "test (windows-2025-vs2026, 3.12, shard 1/4)", "test (windows-2025-vs2026, 3.12, shard 2/4)",
-    "test (windows-2025-vs2026, 3.12, shard 3/4)", "test (windows-2025-vs2026, 3.12, shard 4/4)",
+    "test (windows-2025-vs2026, 3.12, shard 1/6)", "test (windows-2025-vs2026, 3.12, shard 2/6)",
+    "test (windows-2025-vs2026, 3.12, shard 3/6)", "test (windows-2025-vs2026, 3.12, shard 4/6)",
+    "test (windows-2025-vs2026, 3.12, shard 5/6)", "test (windows-2025-vs2026, 3.12, shard 6/6)",
     "matrix-gate",
 )
 
