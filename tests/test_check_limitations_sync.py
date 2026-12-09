@@ -697,3 +697,79 @@ class TestIssueColumnScoping:
             f"does not pin: {sorted(wide - narrow - prose_only)}.  Add it to "
             f"`prose_only` so a REAL example stays in the loop."
         )
+
+
+# The row PR #1889 added to SKILL.md before review escaped its pipes: the
+# pipe inside each code span splits the cell there, so GitHub renders five
+# cells under a three-cell header and drops the last two, the Issue link
+# with them.
+_ROW_1889 = (
+    "| A refinement over an alias (`type PosCount = { @Count | @Count.0 > 0 }`)"
+    " stored as an array element stops `vera verify` (`E699`). | Write it over"
+    " the primitive (`{ @Int | @Int.0 > 0 }`). | "
+    f"{_link(1892)} |"
+)
+
+
+class TestBugTableShape:
+    """Every row of a Bugs table has its header's cell count, counting
+    pipes as GitHub does: an unescaped pipe splits a cell inside a code
+    span too, and only `\\|` keeps one in a cell."""
+
+    @pytest.mark.parametrize(
+        ("line", "cells"),
+        [
+            ("| a | b |", 2),
+            ("a | b", 2),
+            ("| a | b", 2),
+            ("| `x | y` | b |", 3),
+            ("| `x \\| y` | b |", 2),
+            ("| a \\|", 1),
+            ("|-----|-----------|-------|", 3),
+            (_ROW_1889, 5),
+        ],
+    )
+    def test_row_cells_counts_as_github_does(self, line: str, cells: int) -> None:
+        assert len(_MOD.row_cells(line)) == cells
+
+    def test_the_1889_row_fails_the_default_mode(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        root = _sources(tmp_path)
+        skill = root / "SKILL.md"
+        text = skill.read_text(encoding="utf-8")
+        anchor = f"| A bug. | Like {_link(97)}. | {_link(40)} |\n"
+        assert anchor in text
+        skill.write_text(text.replace(anchor, anchor + _ROW_1889 + "\n"), encoding="utf-8")
+        assert _MOD.main([], root=root) == 1
+        err = capsys.readouterr().err
+        assert "SKILL.md (`## Known Bugs and Workarounds`)" in err
+        assert "has 5 cells and its header 3" in err
+
+    def test_the_1889_row_escaped_passes(self, tmp_path: Path) -> None:
+        root = _sources(tmp_path)
+        skill = root / "SKILL.md"
+        text = skill.read_text(encoding="utf-8")
+        anchor = f"| A bug. | Like {_link(97)}. | {_link(40)} |\n"
+        escaped = _ROW_1889.replace("@Count |", "@Count \\|").replace("@Int |", "@Int \\|")
+        skill.write_text(text.replace(anchor, anchor + escaped + "\n"), encoding="utf-8")
+        assert _MOD.main([], root=root) == 0
+
+    def test_a_short_row_in_known_issues_fails(self, tmp_path: Path) -> None:
+        """A row with too few cells is the same defect the other way."""
+        root = _sources(tmp_path)
+        path = root / "KNOWN_ISSUES.md"
+        text = path.read_text(encoding="utf-8")
+        anchor = f"| A defect, after {_link(98)}. | {_link(30)} |\n"
+        assert anchor in text
+        path.write_text(text.replace(anchor, anchor + "| Only one cell |\n"), encoding="utf-8")
+        errors = _MOD.bug_table_shape_errors(root)
+        assert len(errors) == 1 and "KNOWN_ISSUES.md (`## Bugs`)" in errors[0]
+
+    def test_a_table_outside_the_section_is_not_read(self, tmp_path: Path) -> None:
+        """SKILL.md's next section has a two-cell row of its own; it is not
+        held to the Bugs header."""
+        assert _MOD.bug_table_shape_errors(_sources(tmp_path)) == []
+
+    def test_the_shipped_bug_tables_have_their_headers_cell_counts(self) -> None:
+        assert _MOD.bug_table_shape_errors(_SCRIPT.parent.parent) == []

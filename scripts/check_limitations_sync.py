@@ -14,7 +14,9 @@ The issues the tables cite are:
 
 Without a flag the script reads the sources, without the network: it
 fails when ``limitations.json`` cannot be loaded or a Bugs heading is
-gone, so a table driven to zero keeps its heading.  The commit hook and
+gone, so a table driven to zero keeps its heading, and when a row of a
+Bugs table has a cell count other than its header's, the shape an
+unescaped pipe inside a code span leaves (PR #1889).  The commit hook and
 CI's lint job run that mode.  With ``--check-states`` it also asks the
 tracker about each issue (``gh issue view``), and fails on an issue that
 is closed or whose state cannot be determined.
@@ -250,6 +252,74 @@ BUG_TABLES: tuple[tuple[str, str, Callable[[str], set[int] | None], str], ...] =
 )
 
 
+# A pipe with no backslash before it.  GitHub splits a table row at every
+# such pipe, inside a code span too: the only way to keep one in a cell is
+# to write it `\|`.
+_CELL_PIPE_RE = re.compile(r"(?<!\\)\|")
+
+
+def row_cells(line: str) -> list[str]:
+    """The cells GitHub renders a Markdown table row as.
+
+    A leading pipe and a trailing unescaped pipe are the row's edges, not
+    separators; every other unescaped pipe ends a cell, whether or not it
+    sits inside a code span (GFM spec, tables extension).
+    """
+    row = line.strip()
+    if row.startswith("|"):
+        row = row[1:]
+    if row.endswith("|") and not row.endswith("\\|"):
+        row = row[:-1]
+    return _CELL_PIPE_RE.split(row)
+
+
+def table_shape_errors(text: str, heading: str, document: str) -> list[str]:
+    """Every row of the tables in one `## heading` section whose cell count
+    is not its header's.
+
+    GitHub drops a body row's cells past the header's count and pads a
+    short row with empty ones, so a row split by a stray pipe renders cut
+    off, its Issue link out of its column, with nothing failing (PR
+    #1889).  A table starts at the first row after a non-row line; its
+    first row is the header the rest are held to.  A missing section is
+    reported by `issues_to_check`, not here.
+    """
+    wanted = f"## {heading}"
+    body = _section_body_lines(text, lambda line: line.rstrip() == wanted)
+    if body is None:
+        return []
+    errors: list[str] = []
+    header: int | None = None
+    for line in body:
+        if not line.strip().startswith("|"):
+            header = None
+            continue
+        count = len(row_cells(line))
+        if header is None:
+            header = count
+            continue
+        if count != header:
+            start = line.strip()[:60]
+            errors.append(
+                f"{document} (`## {heading}`): the row starting {start!r} has"
+                f" {count} cells and its header {header}; a pipe inside a"
+                " cell, code span or not, is written `\\|`"
+            )
+    return errors
+
+
+def bug_table_shape_errors(root: Path) -> list[str]:
+    """`table_shape_errors` for both hand-kept Bugs tables."""
+    errors: list[str] = []
+    for document, heading, _read, _label in BUG_TABLES:
+        path = root / document
+        if path.is_file():
+            errors += table_shape_errors(
+                path.read_text(encoding="utf-8"), heading, document
+            )
+    return errors
+
+
 def issues_to_check(root: Path) -> tuple[dict[int, list[str]], list[str]]:
     """Every issue the tables cite, with where each is listed, and every
     reason a source cannot be read.
@@ -321,6 +391,8 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
                     "(gh CLI missing, auth failure, or timeout); "
                     "--check-states cannot verify the tables"
                 )
+
+    errors += bug_table_shape_errors(root)
 
     if errors:
         print(f"ERROR: {len(errors)} limitation sync issue(s):", file=sys.stderr)
