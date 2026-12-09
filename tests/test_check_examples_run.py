@@ -937,11 +937,16 @@ public fn second(-> @Int)
         assert "renamed_away" in failures[0]
 
     def test_runner_does_not_write_into_the_corpus(
-        self, tmp_path: Path
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """`file_io.vera` writes `hello.txt` relative to the process CWD.
         The runner must give each example a scratch working directory so a
-        gate run leaves no artefact beside the examples."""
+        gate run leaves no artefact beside the examples, nor in the
+        directory the gate was started from, which is the repository root
+        when the hook or CI runs it (#1787)."""
+        caller = tmp_path / "caller"
+        caller.mkdir()
+        monkeypatch.chdir(caller)
         src = """\
 public fn main(-> @Unit)
   requires(true)
@@ -960,6 +965,10 @@ public fn main(-> @Unit)
         before = sorted(p.name for p in d.iterdir())
         assert _MOD.run_corpus(d, {"writer": _MOD.RunSpec()}, tmp_path) == []
         assert sorted(p.name for p in d.iterdir()) == before
+        assert list(caller.iterdir()) == []
+        # The control: the program does write, so an empty directory is the
+        # runner's doing and not a program that wrote nothing.
+        assert (tmp_path / "run-writer" / "side_effect.txt").is_file()
 
     def test_privatised_main_fails_the_gate(self, tmp_path: Path) -> None:
         """The measured silent pass: with `main` no longer callable,
@@ -1351,3 +1360,19 @@ class TestRealExamples:
         result = pipeline.cli(*argv, env=env)
         assert result.returncode == 0, result.stderr or result.stdout
         assert _MOD.check_output(name, spec, result.stdout + result.stderr) is None
+        # What the example wrote by relative path lands in the directory
+        # it is run from.  Run by hand as `examples/README.md` shows it,
+        # from the repository root or from `examples/`, it leaves those
+        # files there, so each is one git ignores in both (#1787).
+        written = sorted(p.relative_to(tmp_path).as_posix()
+                         for p in tmp_path.rglob("*") if p.is_file())
+        unignored = [
+            where for path in written
+            for where in (path, f"examples/{path}")
+            if subprocess.run(
+                ["git", "check-ignore", "--no-index", "-q", where],
+                cwd=_ROOT, check=False).returncode != 0
+        ]
+        assert unignored == [], (
+            f"{name}.vera writes {written}; .gitignore does not name "
+            f"{unignored}, so a run by hand leaves them untracked")

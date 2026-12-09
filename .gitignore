@@ -72,6 +72,13 @@ node_modules/
 # and verifies, so it produces neither; `pytest tests/` leaves the tree clean.)
 /hello.txt
 /examples/hello.txt
+# `examples/copy_bytes.vera` writes `original.bin` and copies it to `copy.bin`,
+# by relative path, the same way (#1787).  `tests/test_check_examples_run.py`
+# holds every example's written files to an entry here.
+/original.bin
+/copy.bin
+/examples/original.bin
+/examples/copy.bin
 
 # `scripts/check_corpus_differential.py` checks the base revision out here
 # by default, keyed by SHA and reused across runs.  Output, not source, and
