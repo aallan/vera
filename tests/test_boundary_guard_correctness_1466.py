@@ -1430,6 +1430,52 @@ _MIXED_PRODUCERS: dict[str, tuple[str, str]] = {
             for (te, cap_local), kind in zip(cap_locals, kinds):
                 self._emit_bind_refine_guard(te, cap_local)
     """, guard_emitter_scan.FROM_COMPUTED_WIDTH),
+    # A hand-bound pair carried through a list stays a finding however the
+    # list is read back: resolving the list element to its allocation must
+    # not lose that the name it was bound to is half of a pair.
+    "a hand-bound pair read through zip": ("""
+        def translate(self, params, env):
+            checks = []
+            kinds = []
+            for te in params:
+                ptr = self.alloc_local("i32")
+                length = self.alloc_local("i32")
+                checks.append((te, ptr))
+                kinds.append(wt)
+            for (te, value), kind in zip(checks, kinds):
+                self._emit_bind_refine_guard(te, value)
+    """, guard_emitter_scan.FROM_ADJACENT_PAIR),
+    "a hand-bound pair read through a loop": ("""
+        def translate(self, params, env):
+            checks = []
+            for te in params:
+                ptr = self.alloc_local("i32")
+                length = self.alloc_local("i32")
+                checks.append((te, ptr))
+            for te, value in checks:
+                self._emit_bind_refine_guard(te, value)
+    """, guard_emitter_scan.FROM_ADJACENT_PAIR),
+    # The closure prologue's shape: `local_idx` names a parameter where it
+    # is appended, and is reused LATER for a pair capture.  The later
+    # binding cannot reach the earlier append, so the guard's local is the
+    # parameter, not the pair.
+    "a name reused after it was appended": ("""
+        def translate(self, params, caps, env):
+            info = []
+            for te in params:
+                local_idx = self.alloc_param()
+                info.append((te, local_idx))
+            cap_locals = []
+            for te in caps:
+                ptr = self.alloc_local("i32")
+                length = self.alloc_local("i32")
+                cap_locals.append((te, ptr))
+            for te, local_idx in cap_locals:
+                env = env.push(te, local_idx)
+            checks = [(value_local, te) for te, value_local in info]
+            for value_local, te in checks:
+                self._emit_bind_refine_guard(te, value_local)
+    """, guard_emitter_scan.FROM_WASM_PARAM),
 }
 
 

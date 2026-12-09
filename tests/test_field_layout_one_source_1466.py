@@ -135,7 +135,10 @@ public fn main(@Unit -> @Int)
     true)
 }
 """,
-    # The structural-eq field walk, over the same shape.
+    # The structural-eq field walk, over the same shape.  Equal boxes give
+    # 5077, and each comparison of boxes that differ in ONE field adds a
+    # distinct digit if the walk calls them equal: skipping the `String`
+    # field's comparison prints 5078, skipping the `Int` field's 5079.
     "structural-eq": """private data Box {
   MkBox(String, Int)
 }
@@ -145,26 +148,29 @@ public fn main(@Unit -> @Int)
   ensures(true)
   effects(pure)
 {
-  if MkBox("hello", 77) == MkBox("hello", 77) then { 5077 } else { 0 }
+  (if MkBox("hello", 77) == MkBox("hello", 77) then { 5077 } else { 0 })
+    + (if MkBox("hello", 77) == MkBox("hellp", 77) then { 1 } else { 0 })
+    + (if MkBox("hello", 77) == MkBox("hello", 78) then { 2 } else { 0 })
 }
 """,
 }
 
 _EXPECTED = 5077
 
-#: Everything a round trip that works prints: exit 0, the value, and nothing
-#: on stderr.
-_PRINTED = f"exit 0\n{_EXPECTED}\n"
+#: Everything a round trip that works ends with: exit code, stdout, stderr.
+_PRINTED = (0, f"{_EXPECTED}\n", "")
 
 
-def _run(tree: Path, source: str, tmp: Path, name: str) -> str:
-    """What `vera run` of *source* under *tree* printed: its exit code, then
-    its stdout and stderr.
+def _run(tree: Path, source: str, tmp: Path,
+         name: str) -> tuple[int, str, str]:
+    """`vera run` of *source* under *tree*: its exit code, stdout and stderr,
+    each kept apart.
 
-    The caller compares the whole of it with `_PRINTED`.  A search for the
-    value anywhere in the output let the `structural-eq` fixture pass while
-    it did not parse: the parse error echoes the source line, and the source
-    line holds `5077` (#1611)."""
+    The caller compares all three with `_PRINTED`.  A search for the value
+    anywhere in the output let the `structural-eq` fixture pass while it did
+    not parse: the parse error echoes the source line, and the source line
+    holds `5077` (#1611).  Joining the streams would let the value on stderr
+    pass for it on stdout."""
     path = tmp / f"{name}.vera"
     path.write_text(source, encoding="utf-8")
     env = dict(os.environ)
@@ -174,7 +180,7 @@ def _run(tree: Path, source: str, tmp: Path, name: str) -> str:
         capture_output=True, text=True, encoding="utf-8", check=False,
         env=env, cwd=str(tree), timeout=300,
     )
-    return f"exit {proc.returncode}\n{proc.stdout}{proc.stderr}"
+    return proc.returncode, proc.stdout, proc.stderr
 
 
 @pytest.fixture(scope="module")
@@ -199,7 +205,7 @@ def test_the_unwidened_tree_prints_the_expected_value(tmp_path: Path) -> None:
     """
     for name, source in _ROUND_TRIPS.items():
         out = _run(_TREE, source, tmp_path, name)
-        assert out == _PRINTED, f"{name} does not round-trip: {out[-400:]}"
+        assert out == _PRINTED, f"{name} does not round-trip: {out!r}"
 
 
 @pytest.mark.parametrize("name", sorted(_ROUND_TRIPS))
@@ -217,7 +223,7 @@ def test_every_walk_follows_the_one_table(
     out = _run(widened_tree, _ROUND_TRIPS[name], tmp_path, name)
     assert out == _PRINTED, (
         f"{name} disagrees with construction once the single layout table is "
-        f"widened, so it is reading widths of its own:\n{out[-600:]}"
+        f"widened, so it is reading widths of its own: {out!r}"
     )
 
 
