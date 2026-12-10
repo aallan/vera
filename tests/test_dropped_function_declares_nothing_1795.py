@@ -425,3 +425,91 @@ def test_repro_a_dropped_function_s_where_helper_leaves_with_it() -> None:
     assert compiled.exports == ["main"]
     assert "helper" not in compiled.wat
     assert '"cos"' not in compiled.wat
+
+
+# ---------------------------------------------------------------------
+# The resolution reads code, never the program's text
+# ---------------------------------------------------------------------
+#
+# The closure index token, a closure's name and a closure type's name are
+# written as their final values in the module's code before the data
+# segments join it: a string literal spelling one is the program's, and
+# reaches the module unchanged, by a data segment (a string printed, the
+# text an assertion's trap quotes).  The cells cross the spelling with the
+# route and with a module where no function is dropped and one where `f`'s
+# closures leave and `h`'s move up (`$anon_1` and `$closure_sig_1` then
+# have new names, so a rewrite of the program's text would reach them).
+
+
+_SPELLINGS = {
+    "index_token": "<closure:1>",
+    "closure_name": "$anon_1",
+    "closure_type": "$closure_sig_1",
+}
+
+#: `f`'s closure, of a type `h`'s is not, is lifted first and leaves with
+#: `f` (E620): `h`'s closure moves from slot 1 to 0, its type from
+#: `$closure_sig_1` to `$closure_sig_0`.
+_MOVES_UP = (
+    "type Mk = fn(Int -> Int) effects(pure);\n\n"
+    "type Pr = fn(Int -> Bool) effects(pure);\n\n"
+    + _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    + "\n"
+    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+        "let @Pr = fn(@Int -> @Bool) effects(pure) { @Int.0 > 1 };\n"
+        "if apply_fn(@Pr.0, @Int.0) then { g(@Decimal.0, 1) } else { 0 }"))
+    + "\n"
+    + _fn("public fn h(@Int -> @Int)",
+          "let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 * 2 };\n"
+          "apply_fn(@Mk.0, @Int.0)")
+    + "\n")
+
+
+def _io_main(body: str) -> str:
+    return ("public fn main(@Unit -> @Unit)\n  requires(true)\n"
+            "  ensures(true)\n  effects(<IO>)\n{\n"
+            + _indent(body) + "\n}\n")
+
+
+def _literal_program(module: str, route: str, literal: str) -> str:
+    head = _MOVES_UP if module == "drop_moves_up" else ""
+    if route == "printed":
+        body = f'IO.print("{literal}\\n")'
+    else:
+        body = (f'assert(string_length("{literal}") > 1000);\n'
+                'IO.print("unreached\\n")')
+    return head + _io_main(body)
+
+
+def test_repro_a_string_spelling_the_resolution_s_tokens_prints_as_written(
+) -> None:
+    """The reported program: its string is printed as the source writes
+    it, every byte of it."""
+    source = _io_main(
+        'IO.print("token: <closure:7> name: $anon_3 sig: $closure_sig_2\\n")')
+    ran = pipeline.run(source, "main")
+    assert ran.stdout == (
+        "token: <closure:7> name: $anon_3 sig: $closure_sig_2\n")
+
+
+@pytest.mark.parametrize("module", ["no_drop", "drop_moves_up"])
+@pytest.mark.parametrize("route", ["printed", "trap_message"])
+@pytest.mark.parametrize("spelling", list(_SPELLINGS))
+def test_the_program_s_text_is_not_rewritten(
+        spelling: str, route: str, module: str) -> None:
+    """The literal reaches the run as the source writes it."""
+    literal = f"at {_SPELLINGS[spelling]} end"
+    compiled = pipeline.compile(_literal_program(module, route, literal))
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    if module == "drop_moves_up":
+        # The premise: the drop moves `h`'s closure and its type.
+        assert "f" in compiled.result.dropped_fns
+        assert "(elem (i32.const 0) func $anon_0)" in compiled.wat
+        assert "call_indirect (type $closure_sig_0)" in compiled.wat
+        assert pipeline.run(compiled, "h", [5]).execution.value == 10
+    ran = pipeline.run(compiled, "main")
+    if route == "printed":
+        assert ran.stdout == f"{literal}\n"
+    else:
+        assert ran.trap is not None
+        assert f'string_length("{literal}")' in str(ran.trap)

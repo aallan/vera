@@ -1654,10 +1654,37 @@ class CodeGenerator(
             if f"anon_{old}" in spans:
                 self._fn_source_map[f"anon_{new}"] = spans[f"anon_{old}"]
 
-    def _resolve_closure_indices(self, wat: str) -> str:
-        """*wat* with each closure's table index token and name written as
-        the position `_merge_surviving_records` settled for it (#1795): its
-        id, unless a function dropped before it took closures out."""
+    def _resolve_closure_indices(
+        self, functions_wat: list[str],
+    ) -> list[str]:
+        """Write each closure's table index token, name and type name as
+        `_merge_surviving_records` settled them (#1795), in the module's code
+        alone: *functions_wat* (returned rewritten), the lifted closures, the
+        table, the closure types and the generated helpers, before
+        `_assemble_module` joins them to the data segments.  A data segment
+        holds the program's strings, which may spell any of the three, so
+        the rewrite never sees one: it runs before there is a module text
+        to read them in.  Nothing else in the code carries program text:
+        an identifier cannot spell `<`, and a declaration's symbol starts
+        `$:`."""
+        resolve = self._resolve_closure_code
+        self._closure_fns_wat = [resolve(w) for w in self._closure_fns_wat]
+        self._closure_table = [resolve(e) for e in self._closure_table]
+        self._closure_sigs = {
+            content: resolve(name)
+            for content, name in self._closure_sigs.items()}
+        for helpers in (self._adt_eq_helpers, self._coercion_helpers,
+                        self._show_hash_helpers, self._collection_helpers,
+                        self._dec_rank_helpers):
+            for name, text in helpers.items():
+                helpers[name] = resolve(text)
+        return [resolve(w) for w in functions_wat]
+
+    def _resolve_closure_code(self, wat: str) -> str:
+        """One piece of the module's code, as `_resolve_closure_indices`
+        rewrites it: each closure's index token as its position, and where
+        a dropped function took closures out, each closure's name and each
+        closure type's name as its new one."""
         index = self._closure_index
 
         def position(match: re.Match[str]) -> str:
@@ -2822,8 +2849,8 @@ class CodeGenerator(
             self._export_host_string_maps()
 
         # Assemble the module
-        wat = self._resolve_closure_indices(
-            self._assemble_module(functions_wat))
+        wat = self._assemble_module(
+            self._resolve_closure_indices(functions_wat))
         # #1479: read the per-module record back from the assembled text, then
         # take its markers out — the WAT a caller sees carries none, and the
         # binary never did (they are comments).

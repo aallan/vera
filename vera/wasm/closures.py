@@ -20,9 +20,10 @@ from vera.wasm.helpers import (
 #: #1795: a closure struct's table index as its constructing function's
 #: text holds it, until the module is assembled.  A closure's id is its
 #: table position when every function that lifted one survives; a function
-#: dropped afterwards (E620) takes its closures out of the table, and the
-#: assembled module (`CodeGenerator._resolve_closure_indices`) writes each
-#: token as the position its closure ends at.
+#: dropped afterwards (E620) takes its closures out of the table, and
+#: `CodeGenerator._resolve_closure_indices` writes each token as the
+#: position its closure ends at, in the module's code before the data
+#: segments, which hold the program's strings, join it.
 CLOSURE_INDEX_RE = re.compile(r"<closure:(\d+)>")
 
 
