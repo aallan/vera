@@ -1801,13 +1801,16 @@ def test_heap_exhaustion_is_named_in_the_browser_under_a_memory_cap(
 _SIGNAL_CALL = re.compile(
     r"i32\.const (\d+)\s+i32\.const \d+\s+i32\.const \d+\s+call \$vera\.trap\b")
 _CONTRACT_CALL = re.compile(r"call \$vera\.contract_fail\b")
-_FUNC = re.compile(r"^  \(func \$:?([^\s()]+)", re.M)
+#: A function definition: its WAT name, with the `:` a source declaration
+#: carries (`$:walk`) and a runtime function does not (`$alloc`).
+_FUNC = re.compile(r"^  \(func \$(:?)([^\s()]+)", re.M)
 
 #: Runtime functions, emitted once per module and belonging to no source
 #: site, so their signals are not per-site checks: the allocator, the
 #: collector, and (#1883) the `decreases` guard's rank walk, which grows
 #: memory for its explicit stack and names its exhaustion as `$alloc`
-#: does.
+#: does.  Only a name without the `:` is exempt, so a user function of
+#: the same name (`$:alloc`, `$:dec_size_demo`) is counted.
 _RUNTIME_FUNCTIONS = {"alloc", "gc_collect"}
 _RUNTIME_PREFIXES = ("dec_size_",)
 
@@ -1816,11 +1819,13 @@ def _signals_by_function(wat: str) -> Counter[tuple[str, str]]:
     kinds = {k.code: k.name for k in TRAP_KINDS.values() if k.code}
     # A split function's body is recorded under its declaration (#1851).
     from vera.binding import BODY_SUFFIX
-    starts = [(m.start(), m.group(1).removesuffix(BODY_SUFFIX))
+    starts = [(m.start(), m.group(1) == ":",
+               m.group(2).removesuffix(BODY_SUFFIX))
               for m in _FUNC.finditer(wat)]
     found: Counter[tuple[str, str]] = Counter()
-    for n, (pos, name) in enumerate(starts):
-        if name in _RUNTIME_FUNCTIONS or name.startswith(_RUNTIME_PREFIXES):
+    for n, (pos, declared, name) in enumerate(starts):
+        if not declared and (name in _RUNTIME_FUNCTIONS
+                             or name.startswith(_RUNTIME_PREFIXES)):
             continue
         end = starts[n + 1][0] if n + 1 < len(starts) else len(wat)
         body = wat[pos:end]
@@ -1876,6 +1881,31 @@ def test_the_record_matches_every_signal_the_corpus_emits() -> None:
                 f"{dict(emitted - recorded)}")
     assert compiled > 200, compiled
     assert not mismatches, mismatches
+
+
+@pytest.mark.parametrize("name", ["alloc", "gc_collect", "dec_size_demo"])
+def test_the_census_counts_a_user_function_named_as_a_runtime_one(
+        name: str) -> None:
+    """The census exempts the runtime's own functions by name, and a source
+    declaration's WAT name carries a `:` theirs does not: a user function
+    called `alloc`, `gc_collect` or `dec_size_demo` holds per-site checks
+    like any other, and the census counts them."""
+    source = f"""\
+public fn {name}(@Int, @Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  @Int.1 + @Int.0
+}}
+"""
+    result = pipeline.compile(source).result
+    assert result.ok, result.diagnostics
+    recorded = Counter(
+        (c.function, c.kind) for c in result.emitted_checks
+        if not TRAP_EMITTERS[c.emitter].via.startswith("native:"))
+    assert recorded[(name, "overflow")] == 1, recorded
+    assert _signals_by_function(result.wat) == recorded
 
 
 # ---------------------------------------------------------------------------

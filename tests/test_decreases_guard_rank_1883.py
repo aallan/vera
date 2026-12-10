@@ -14,8 +14,9 @@ The fix (`vera/codegen/contracts.py`, `_dec_rank_helper`) keeps an ADT
 component's baseline as the previous activation's pointer and ranks a hop by
 comparing the two values: the same pointer is equal, a new value found a few
 levels below the old one through fields is smaller, and anything else is
-ranked by size, with both walks iterative (an explicit stack above
-`$heap_ptr`).  The baseline's size, once worked out, is kept beside it, and a
+ranked by size, the walk that counts the old value looking for the new one at
+every depth on the way (a find is smaller too), with every walk iterative (an
+explicit stack above `$heap_ptr`).  The baseline's size, once worked out, is kept beside it, and a
 self-tail hop's callee skips an entry comparison the call site's check and
 transitivity already settle.
 
@@ -30,10 +31,12 @@ cycle, whose tail calls lower to plain calls and are checked at entry two
 levels down), and the size (1,000, 32,000 and 100,000).  Each cell asserts the
 result, and the work: the nodes the guard's walks visit, counted by an
 instrumented build of the same module, held to a bound linear in n.  A tail
-loop runs at every size.  A non-tail or mutual loop is bounded by the call
-stack by itself: at a size where it exhausts the stack, the cell asserts that
-the twin measured by a `Nat` it carries, whose guard walks nothing, exhausts
-it too, so the stack it stops at is the loop's and not the guard's.
+loop runs at every size.  A non-tail or mutual loop is bounded by a stack by
+itself: at a size where it stops, the cell asserts that it stopped on a
+stack's own bound (the native stack, or the GC shadow stack's capacity guard,
+which the instrumented build marks), in the loop's own frame, and that the
+control, the same loop measured by an `Int` fuel it carries, whose guard
+walks and roots nothing, stops on the same bound at the same largest size.
 
 What must not move is what the guard refuses.  The differential below runs a
 generated set of single hops (the same value, an equal copy, a field and a
@@ -57,6 +60,7 @@ import wasmtime
 
 from tests import pipeline
 from tests.codegen_helpers import _compile_ok, exceptions_engine
+from tests.codegen_helpers import skip_map_inserts  # noqa: F401  (the fixture)
 from vera.codegen.api import CompileResult
 
 pytestmark = pytest.mark.matrix(decides=["vera/codegen/contracts.py"])
@@ -204,11 +208,51 @@ def _loop_source(shape: str, recursion: str) -> str:
     return decls + "\n" + _main(f"  {call}")
 
 
+def _scalar_twin(shape: str, recursion: str) -> str:
+    """The same loop measured by an `Int` fuel it carries as its first
+    parameter instead: the control, whose guard compares two integers and
+    roots nothing.  The loops bind no other `Int`, so the fuel is `@Int.0`
+    wherever it is read, and every other slot keeps its index."""
+    decls, call, _ = _LOOPS[(shape, recursion)]
+    prefix = _LST if shape in ("list", "tuple") else _TREE
+    assert decls.startswith(prefix) and "@Int" not in decls
+    loop = decls[len(prefix):]
+    loop = re.sub(r"decreases\([^\n]*\)", "decreases(@Int.0)", loop)
+    loop = re.sub(r"fn (walk|step)\(", r"fn \1(@Int, ", loop)
+    loop = re.sub(r"(?<!fn )\b(walk|step)\(", r"\1(@Int.0 - 1, ", loop)
+    start = re.sub(r"^walk\(", "walk(@Nat.0 * 4 + 5, ", call)
+    return prefix + loop + "\n" + _main(f"  {start}")
+
+
+_limits: dict[str, int] = {}
+
+
+def _limit(source: str) -> int:
+    """The largest size up to 32,000 at which the loop returns."""
+    if source not in _limits:
+        result = _compiled_once(source)
+        lo, hi = 0, 32_000
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if _run_counted(result, mid).value is not None:
+                lo = mid
+            else:
+                hi = mid - 1
+        _limits[source] = lo
+    return _limits[source]
+
+
 # =====================================================================
 # The instrumented build: count the nodes the guard visits
 # =====================================================================
 
 _VISIT_MARK = ";; dec-visit: one node counted"
+#: The GC shadow stack's capacity guard, which every root push runs, ends
+#: in a bare `unreachable`.  The instrumented build raises `$shadow_full`
+#: before it, so a trap is read as that bound only where the guard fired.
+_SHADOW_GUARD = re.compile(
+    r"(global\.get \$gc_stack_limit\n\s*i32\.gt_u\n\s*if\n\s*)unreachable")
+_SHADOW_MARK = "i32.const 1 global.set $shadow_full"
 _COUNT = ("global.get $dec_visits i64.const 1 i64.add "
           "global.set $dec_visits")
 
@@ -227,10 +271,13 @@ def _instrument(wat: str) -> str:
         out = re.sub(r"(\(func \$dec_size_\S+ \(param \$p i32\) "
                      r"\(result i64\)\n(?:\s*\(local [^\n]*\n)*)",
                      lambda m: m.group(1) + "    " + _COUNT + "\n", wat)
+    out = _SHADOW_GUARD.sub(r"\g<1>" + _SHADOW_MARK + " unreachable", out)
     first_global = out.index("  (global ")
     return (out[:first_global]
             + '  (global $dec_visits (export "dec_visits") (mut i64) '
-            "(i64.const 0))\n" + out[first_global:])
+            "(i64.const 0))\n"
+            + '  (global $shadow_full (export "shadow_full") (mut i32) '
+            "(i32.const 0))\n" + out[first_global:])
 
 
 @dataclass(frozen=True)
@@ -266,16 +313,21 @@ def _run_counted(result: CompileResult, n: int) -> _Run:
     visits = exports["dec_visits"]
     assert isinstance(main, wasmtime.Func)
     assert isinstance(visits, wasmtime.Global)
+    full = exports["shadow_full"]
+    assert isinstance(full, wasmtime.Global)
     try:
         value = main(store, n)
     except wasmtime.Trap as exc:
         frames = tuple(frame.func_name or "" for frame in exc.frames or ())
         if exc.trap_code == wasmtime.TrapCode.STACK_OVERFLOW:
             return _Run(None, "stack_exhausted", None, frames)
-        # A bare `unreachable` with no signal before it is one of the
-        # runtime's own (here the GC shadow stack's bound).
-        return _Run(None, signalled[-1] if signalled else "unreachable",
-                    None, frames)
+        if signalled:
+            return _Run(None, signalled[-1], None, frames)
+        if (exc.trap_code == wasmtime.TrapCode.UNREACHABLE
+                and full.value(store) == 1):
+            return _Run(None, "shadow_stack_exhausted", None, frames)
+        # Any other trap keeps its own code, which no cell accepts.
+        return _Run(None, f"trap:{exc.trap_code}", None, frames)
     count = visits.value(store)
     assert isinstance(value, int) and isinstance(count, int)
     return _Run(value, None, count)
@@ -353,21 +405,28 @@ def test_the_guard_ranks_in_linear_work_at_constant_depth(
         shape: str, recursion: str, size: int) -> None:
     """A self-tail loop returns its result at every size, in work linear in
     the size.  A non-tail or mutual loop holds a frame (and its GC roots)
-    per element, so the GC shadow stack bounds it whatever the measure:
-    1,023 to 2,047 frames for these loops, measured the same before and
-    after #1883.  Where one stops, what stopped it is the loop's own frame,
-    never a guard helper."""
+    per element, so a stack bounds it whatever the measure.  Where one
+    stops, it stops on a stack's own bound, in the loop's own frame, and
+    the control, the same loop measured by an `Int` it carries, stops too,
+    at the same largest size: the guard over the data type costs the loop
+    no depth.  Measured: 2,047 elements for the list loops, 1,365 for the
+    tree, 1,023 for the tuple, the same before #1883."""
     _decls, _call, expect = _LOOPS[(shape, recursion)]
-    ran = _run_counted(_compiled_once(_loop_source(shape, recursion)), size)
+    source = _loop_source(shape, recursion)
+    ran = _run_counted(_compiled_once(source), size)
     if ran.value is None:
         assert recursion != "tail", (
             f"a self-tail loop trapped at {size}: {ran}")
         assert size > 1_000, f"stopped below the loop's own limit: {ran}"
-        assert ran.trap in ("stack_exhausted", "unreachable"), ran
+        assert ran.trap in ("stack_exhausted", "shadow_stack_exhausted"), ran
         assert ran.frames, ran
         assert not ran.frames[0].startswith("dec_"), (
             f"the guard, not the loop, stopped at {size}: {ran.frames[:3]}")
         assert ran.frames[0] in (":walk", ":step"), ran.frames[:3]
+        control = _scalar_twin(shape, recursion)
+        twin = _run_counted(_compiled_once(control), size)
+        assert twin.value is None and twin.trap == ran.trap, (ran, twin)
+        assert _limit(source) == _limit(control)
         return
     assert ran.value == expect(size)
     assert ran.visits is not None
@@ -715,3 +774,128 @@ def test_two_hops_refuse_exactly_what_the_sizes_refuse(shape: str) -> None:
     got = {name: _verdict(result, sel, "hop")
            for sel, (name, *_rest) in enumerate(_PAIRS)}
     assert got == want
+
+
+def test_repro_1883_a_second_hop_against_one_baseline_sizes_it_once() -> None:
+    """The cached size, by its cost: two calls from `A` (31 nodes) to two
+    unrelated smaller lists (30 and 29 nodes), one after the other.  Each
+    hop searches four levels of `A` first (a search d levels deep visits
+    `A` and the d nodes below it: 2 + 3 + 4 + 5); the first then counts
+    `A` whole and sizes its list; the second reads `A`'s size from the
+    baseline the first call left and sizes its own list alone.  With the
+    cache lost (a compare that ignores the size it is handed) `A` is
+    counted again: 149 nodes, not 118."""
+    sel = [name for name, *_ in _PAIRS].index("smaller_then_smaller")
+    ran = _run_counted(_compiled_once(_pair_source("twice")), sel)
+    assert ran.value == 14
+    search = 2 + 3 + 4 + 5
+    assert ran.visits == 2 * search + _A_LIST + _list_size(29) + _list_size(
+        28), ran
+
+
+def test_repro_1883_a_hop_below_the_search_depth_is_linear() -> None:
+    """A loop whose every hop moves five elements down the list, a level
+    past the search: the walk that counts the old list finds the new one
+    five nodes in and stops, so the work stays linear.  Before the walk
+    looked for it, each hop counted both lists, about n² / 5 in all."""
+    source = _LST + _fn("walk(@Lst, @Nat -> @Nat)", "@Lst.0", """\
+  match @Lst.0 {
+    Nil -> @Nat.0,
+    Cons(@Nat, @Lst) -> walk(drop(4, @Lst.0), @Nat.1 + 1)
+  }""") + "\n" + _main("  walk(build(@Nat.0, Nil), 0)")
+    ran = _run_counted(_compiled_once(source), 8_000)
+    assert ran.value == 1_600
+    assert ran.visits is not None and ran.visits <= 4 * 8_000, ran
+
+
+# =====================================================================
+# A dropped function takes its guard with it
+# =====================================================================
+
+#: `bad` is guarded by a measure over `Ordering`, a built-in data type
+#: whose registration declares no allocator, and holds a `map_insert`,
+#: which the `skip_map_inserts` fixture makes code generation refuse
+#: (E602), so `bad` is dropped, and `caller`, which calls it, with it
+#: (E620).  `ok` uses nothing.  The rank helpers read `$heap_ptr`, which
+#: no survivor declares: emitted for the dropped functions, they left the
+#: module unable to assemble, and `ok` with it.
+_DROPPED = """\
+private fn bad(@Ordering, @Int -> @Int)
+  requires(true)
+  ensures(true)
+  decreases(@Ordering.0)
+  effects(pure)
+{
+  match @Ordering.0 {
+    Less -> bad(Equal, @Int.0),
+    Equal -> {
+      let @Map<String, Int> = map_insert(map_new(), "a", 1);
+      map_size(@Map<String, Int>.0) + @Int.0
+    },
+    Greater -> bad(Less, @Int.0)
+  }
+}
+
+private fn caller(@Ordering, @Nat -> @Int)
+  requires(true)
+  ensures(true)
+  decreases(@Nat.0, @Ordering.0)
+  effects(pure)
+{
+  if @Nat.0 == 0 then {
+    bad(@Ordering.0, 1)
+  } else {
+    caller(@Ordering.0, @Nat.0 - 1)
+  }
+}
+
+public fn ok(-> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  41
+}
+"""
+
+
+@pytest.mark.usefixtures("skip_map_inserts")
+def test_repro_1883_a_dropped_function_takes_its_rank_helpers() -> None:
+    result = pipeline.compile(_DROPPED).result
+    assert result.ok, [d.description for d in result.diagnostics]
+    codes = [d.error_code for d in result.diagnostics]
+    assert "E602" in codes and "E620" in codes, codes
+    assert result.exports == ["ok"]
+    assert "dec_" not in result.wat
+    assert pipeline.run(result, "ok", []).value == 41
+
+
+def test_repro_1883_a_surviving_function_keeps_its_rank_helpers() -> None:
+    """The same measure over `Ordering`, guarding a function that is not
+    dropped: its helpers and globals are emitted, and the guard runs."""
+    source = """\
+private fn pick(@Ordering, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  decreases(@Nat.0, @Ordering.0)
+  effects(pure)
+{
+  match @Ordering.0 {
+    Greater -> if @Nat.0 == 0 then { 0 } else { pick(Less, @Nat.0 - 1) },
+    _ -> @Nat.0
+  }
+}
+
+public fn main(@Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  pick(Greater, @Nat.0)
+}
+"""
+    result = _compiled_once(source)
+    for name in ("$dec_cmp_Ordering", "$dec_size_Ordering",
+                 "$dec_rank_pick_1", "$dec_hop_pick"):
+        assert name in result.wat, name
+    assert pipeline.run(result, "main", [3]).value == 2

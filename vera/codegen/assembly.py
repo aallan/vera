@@ -398,7 +398,20 @@ class AssemblyMixin:
         # and every exit restores what the activation saved.  Emitted
         # unconditionally of the GC machinery — a pure scalar-recursive
         # function is guarded without needing an allocator.
-        for dec_fn, n_comps in sorted(self._dec_guard_fns.items()):
+        # #1883: a function dropped from the module (E602, E620) takes its
+        # guard state with it: its globals and the rank helpers only it
+        # called.
+        live_dec = {
+            fn: n for fn, n in self._dec_guard_fns.items()
+            if fn not in self._dropped_fn_diags
+        }
+        live_rank_helpers = {
+            helper
+            for fn, helpers in self._dec_fn_rank_helpers.items()
+            if fn in live_dec
+            for helper in helpers
+        }
+        for dec_fn, n_comps in sorted(live_dec.items()):
             for k in range(n_comps):
                 parts.append(
                     f"  (global $dec_prev_{dec_fn}_{k} "
@@ -469,7 +482,7 @@ class AssemblyMixin:
         # and, #1883, $dec_cmp_<T>) — same dedupe-by-name/sorted discipline
         # as the Eq helpers above.
         for _name, size_wat in sorted(self._dec_rank_helpers.items()):
-            if size_wat:
+            if size_wat and _name in live_rank_helpers:
                 parts.append(size_wat)
 
         # #924: generated recursive show/hash helper functions ($show_<type> /

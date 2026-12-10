@@ -1591,6 +1591,19 @@ class ContractsMixin:
         self._dec_guard_fns[name] = n
         if adt:
             self._dec_adt_components[name] = tuple(adt)
+            # The rank helpers this guard calls, so assembly emits a helper
+            # only while a function that calls it survives: one dropped
+            # after this point (a body skip, E602; a dangling caller, E620)
+            # takes them with it, and a helper that names `$heap_ptr` and
+            # the trap signal never reaches a module whose survivors
+            # declare neither.
+            called: set[str] = set()
+            for compare in compares:
+                if compare is not None:
+                    called.add(compare)
+                    called.add(
+                        compare.replace("$dec_cmp_", "$dec_size_", 1))
+            self._dec_fn_rank_helpers[name] = tuple(sorted(called))
         tail_prefix = self._dec_self_tail_prefix(ctx, decl, contract, restore)
         return head, entry, restore, tail_prefix
 
@@ -1794,8 +1807,13 @@ class ContractsMixin:
           fields, by an iterative deepening of up to
           :data:`_DEC_SEARCH_DEPTH` levels, is smaller: the field's
           subtree is one summand of *old*'s size, and *old* adds itself.
-          Otherwise both are sized and compared, so every verdict is the
-          one the sizes give, and only the cost depends on the search.
+          Otherwise *old* is counted whole unless *rank* holds its size,
+          and that walk looks for *new* at every depth (a find is smaller,
+          as above); a *new* not found is sized and the two compared.  So
+          every verdict is the one the sizes give, and only the cost
+          depends on the search: a hop to a subterm at any depth costs the
+          nodes the walk meets before it, and a hop to any other value the
+          size of the new value, plus the old one's where it is not cached.
 
         A subterm found is the same object as part of *old*, read through
         a field of type ``T``, so its size is the size of that summand:
@@ -2033,10 +2051,22 @@ class ContractsMixin:
             "      i64.const 0",
             "      i64.lt_s",
             "      if",
+            # $old's size is not known, so it is counted whole: the walk
+            # looks for $new at every depth on the way, and a find is a
+            # subterm deeper than the search reached, smaller as before.
             "        local.get $old",
-            "        i32.const 0",
+            "        local.get $new",
             "        i32.const -1",
             f"        call {size_fn}",
+            "        local.tee $r",
+            "        i64.const -1",
+            "        i64.eq",
+            "        if",
+            "          i32.const -1",
+            "          local.get $rank",
+            "          return",
+            "        end",
+            "        local.get $r",
             "        local.set $rank",
             "      end",
             "    end",

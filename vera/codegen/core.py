@@ -458,6 +458,10 @@ class CodeGenerator(
         self._dec_guard_fns: dict[str, int] = {}
         self._dec_rank_helpers: dict[str, str] = {}
         self._dec_adt_components: dict[str, tuple[int, ...]] = {}
+        # #1883: per guarded function, the rank helpers its guard calls;
+        # assembly emits a helper, and a function's guard globals, only
+        # for a function that is not dropped (``_dropped_fn_diags``).
+        self._dec_fn_rank_helpers: dict[str, tuple[str, ...]] = {}
         # #1172: names of EVERY decreases-carrying function that can be a
         # ``return_call`` target — locals (with where-helpers), imported
         # bodies, mono clones, and shadowed ``mod$…`` emissions — built
