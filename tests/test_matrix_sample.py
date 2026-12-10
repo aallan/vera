@@ -685,6 +685,7 @@ MARKED_FILES = (
     "test_cross_namespace_ctor_1436.py",
     "test_declared_by_the_emitter_1744.py",
     "test_declared_widths_1525.py",
+    "test_decreases_guard_rank_1883.py",
     "test_destructure_checked_against_source_1545.py",
     "test_diagnostic_codes_1490.py",
     "test_diagnostic_placement_1636.py",

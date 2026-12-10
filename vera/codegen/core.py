@@ -155,6 +155,10 @@ class DeclarationRecord:
     dec_guard_fns: dict[str, int] = dataclasses.field(default_factory=dict)
     dec_rank_helpers: dict[str, str] = dataclasses.field(
         default_factory=dict)
+    #: #1883: per guarded function, the indices of its measure's data-type
+    #: components (its `$dec_rank_<f>_<k>` and `$dec_hop_<f>` globals).
+    dec_adt_components: dict[str, tuple[int, ...]] = dataclasses.field(
+        default_factory=dict)
     closure_fns_wat: list[str] = dataclasses.field(default_factory=list)
     closure_table: list[str] = dataclasses.field(default_factory=list)
     needs_table: bool = False
@@ -514,10 +518,18 @@ class CodeGenerator(
         # each guarded function's WAT name -> lexicographic component
         # count, driving the per-function ``$dec_prev_<f>_<k>`` /
         # ``$dec_active_<f>`` globals emission in assembly;
-        # ``_dec_rank_helpers`` collects the per-ADT structural-size
-        # functions (``$dec_size_<T>``) the ADT-measure comparisons call.
+        # ``_dec_rank_helpers`` collects the per-ADT rank helpers
+        # (``$dec_size_<T>`` / ``$dec_cmp_<T>``) the ADT-measure
+        # comparisons call; ``_dec_adt_components`` maps a function whose
+        # measure has ADT components to their indices, for the
+        # ``$dec_rank_<f>_<k>`` and ``$dec_hop_<f>`` globals (#1883).
         self._dec_guard_fns: dict[str, int] = {}
         self._dec_rank_helpers: dict[str, str] = {}
+        self._dec_adt_components: dict[str, tuple[int, ...]] = {}
+        # All three are per-function state in `DeclarationRecord` (#1795),
+        # so they hold the surviving functions' alone: a rank helper is in
+        # a function's record only while a guard of it calls the helper
+        # (`_dec_translate_measure` rolls a failed translation back).
         # #1172: names of EVERY decreases-carrying function that can be a
         # ``return_call`` target — locals (with where-helpers), imported
         # bodies, mono clones, and shadowed ``mod$…`` emissions — built
@@ -1659,6 +1671,7 @@ class CodeGenerator(
             self._collection_helpers.update(rec.collection_helpers)
             self._collection_exports |= rec.collection_exports
             self._dec_guard_fns.update(rec.dec_guard_fns)
+            self._dec_adt_components.update(rec.dec_adt_components)
             for name, text in rec.dec_rank_helpers.items():
                 self._dec_rank_helpers.setdefault(name, text)
         # The trap mapping follows each closure to its position.
