@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from vera.wasm import StringPool, WasmSlotEnv
 from tests.codegen_helpers import _compile_ok, _run
+from vera.codegen import execute
 
 
 # =====================================================================
@@ -135,7 +136,9 @@ public fn hello(@Unit -> @Unit)
         assert b"hello world" in result.wasm_bytes
 
     def test_float_mod_compiles(self) -> None:
-        """Float MOD compiles to f64 instruction sequence (not skipped)."""
+        """Float MOD compiles to the exact `fmod` helper and the Euclidean
+        adjustment (spec §4.4, §11.3.3; #1978), not skipped, and runs to
+        the Euclidean remainder."""
         source = """\
 public fn fmod(@Float64, @Float64 -> @Float64)
   requires(true) ensures(true) effects(pure)
@@ -145,7 +148,13 @@ public fn fmod(@Float64, @Float64 -> @Float64)
 """
         result = _compile_ok(source)
         assert "fmod" in (result.exports or [])
-        assert "f64.trunc" in result.wat
+        assert "(func $vera_f64_rem" in result.wat
+        assert "call $vera_f64_rem" in result.wat
+        # The old truncating formula is gone: no `a - trunc(a / b) * b`.
+        assert "f64.trunc" not in result.wat
+        # -7.5 = -4 * 2.0 + 0.5: the remainder in [0, 2.0) is 0.5, where
+        # the truncated remainder (C's fmod) is -1.5.
+        assert execute(result, fn_name="fmod", args=[-7.5, 2.0]).value == 0.5
 
     def test_call_helper_function(self) -> None:
         """Calling a helper function compiles correctly."""

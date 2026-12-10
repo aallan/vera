@@ -674,8 +674,11 @@ _OPERAND_CELLS = [
      [0, 0, 1], -6),
     ("under a subtraction", "let @Int = (0 - 3) - 1;\n  @Int.0", [0, 0, 1],
      -4),
+    # Division is Euclidean (spec §4.4, #1978): the remainder of -7 by 2
+    # is 1, never negative, so the quotient is (-7 - 1) / 2 = -4.  A value
+    # read at `@Nat` would not be negative at all.
     ("under a division", "let @Int = (0 - 7) / 2;\n  @Int.0", [0, 0, 1],
-     -3),
+     -4),
 ]
 
 #: Which obligation kinds a check at an operation serves.

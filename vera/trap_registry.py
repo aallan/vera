@@ -799,6 +799,12 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
         "reached only when the left operand is neither 0 nor -1",
     ),
     NativeSite(
+        "wasm/operators.py:_emit_euclidean", "i64.rem_s", 1,
+        "the Euclidean quotient's remainder, of the operands the checked "
+        "`i64.div_s` before it has divided: the divisor is not zero, and "
+        "`INT_MIN rem_s -1` is 0",
+    ),
+    NativeSite(
         "wasm/calls_encoding.py:_translate_base64_encode", "i32.div_u", 1,
         "divides by the constant 3",
     ),

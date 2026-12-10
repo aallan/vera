@@ -14,9 +14,12 @@ import enum
 import hashlib
 
 import contextlib
+import math
 import os
+import struct
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Callable, cast
 
 import z3
@@ -242,6 +245,252 @@ def solver_in_fresh_context(solver: z3.Solver, timeout_ms: int) -> z3.Solver:
     for assertion in solver.assertions():
         fresh.add(assertion.translate(ctx))
     return fresh
+
+
+#: The uninterpreted symbol a `Float64` `%` over an operand the solver
+#: cannot fold is stated through (#1978): ``vera_f64_rem(a, b)`` is the
+#: Euclidean remainder, the value `float_euclidean_rem` gives at constants.
+#: Nothing states its definition: the solver's exact ``fp.rem`` over a
+#: symbolic operand does not finish in a query's budget.  Where it is read
+#: (`float_rem_term`) only the case the other branches leave reaches it,
+#: under a range every value there has, and a model that refutes a goal is
+#: checked against the definition at the points it reads (`refined_check`).
+FLOAT_REM_SYMBOL = "vera_f64_rem"
+
+#: How many rounds of ground instances `refined_check` adds before it
+#: calls a refutation undecided.
+_FLOAT_REM_ROUNDS = 8
+
+
+def float_euclidean_rem(a: z3.FPRef, b: z3.FPRef) -> z3.FPRef:
+    """Float64 `%`, spec §4.4's Euclidean remainder rounded once (#1978).
+
+    ``fp.rem`` is IEEE 754's remainder, exact: ``a - n * b`` for the
+    integer ``n`` nearest ``a / b``, so it lies in ``[-|b|/2, |b|/2]``.
+    The Euclidean remainder is the one in ``[0, |b|)`` congruent to it
+    modulo ``|b|``: ``fp.rem`` itself where that is not negative, and
+    ``fp.rem + |b|`` rounded once where it is.  The run time computes C's
+    ``fmod`` exactly and adds ``|b|`` where that is negative
+    (`vera/wasm/operators.py` ``_translate_f64_mod``); the two agree, since
+    ``fmod`` and ``fp.rem`` differ by exactly ``|b|`` where their signs
+    differ.  ``fp.rem`` gives NaN for a NaN operand, an infinite dividend
+    and a zero divisor, and the dividend for an infinite divisor, where no
+    ``|b|`` is added.  Folded by `z3.simplify` only where both operands are
+    constants.
+    """
+    ctx = a.ctx
+    rem = z3.fpRem(a, b, ctx=ctx)
+    zero = z3.FPVal(0.0, fps=a.sort(), ctx=ctx)
+    return z3.If(
+        z3.And(z3.fpLT(rem, zero, ctx=ctx),
+               z3.Not(z3.fpIsInf(b, ctx=ctx))),
+        z3.fpAdd(z3.RoundNearestTiesToEven(ctx=ctx), rem,
+                 z3.fpAbs(b, ctx=ctx), ctx=ctx),
+        rem)
+
+
+def float_rem_term(
+    a: z3.FPRef, b: z3.FPRef, rem: z3.FPRef,
+) -> tuple[z3.FPRef, z3.BoolRef]:
+    """The term for ``a % b`` over `Float64` operands, and the fact its
+    uninterpreted part *rem* (``vera_f64_rem(a, b)``) carries (#1978).
+
+    Every case but one is stated exactly, each as the run time computes it
+    (`vera/wasm/operators.py` ``_translate_f64_mod``: C's ``fmod``, then
+    ``|b|`` added where that is negative and ``b`` is finite):
+
+    - a NaN operand, an infinite dividend or a zero divisor: NaN;
+    - an infinite divisor (the dividend finite): the dividend, its sign
+      kept, since nothing is added;
+    - ``|a| < |b|``: ``fmod`` is ``a`` itself, so the result is ``a`` where
+      ``a`` is not negative (``-0.0`` included) and ``a + |b|`` rounded once
+      where it is.
+
+    The case left, finite ``a`` and ``b`` with ``|a| >= |b|``, reads *rem*,
+    and the fact is what every value there has: ``fmod`` lies strictly
+    inside ``(-|b|, |b|)``, so the result lies in ``[0, |b|]`` (``-0.0``
+    where ``fmod`` is a negative zero, and ``|b|`` itself where a negative
+    ``fmod`` added to ``|b|`` rounds up to it, spec §4.4).  Pure: the
+    caller asserts the fact.
+    """
+    ctx = a.ctx
+    zero = z3.FPVal(0.0, fps=a.sort(), ctx=ctx)
+    abs_b = z3.fpAbs(b, ctx=ctx)
+    nan_case = z3.Or(z3.fpIsNaN(a, ctx=ctx), z3.fpIsNaN(b, ctx=ctx),
+                     z3.fpIsInf(a, ctx=ctx), z3.fpIsZero(b, ctx=ctx))
+    below = z3.fpLT(z3.fpAbs(a, ctx=ctx), abs_b, ctx=ctx)
+    general = z3.And(z3.Not(nan_case), z3.Not(z3.fpIsInf(b, ctx=ctx)),
+                     z3.Not(below))
+    fact = z3.Implies(
+        general, z3.And(z3.fpGEQ(rem, zero, ctx=ctx),
+                        z3.fpLEQ(rem, abs_b, ctx=ctx)))
+    term = z3.If(
+        nan_case, z3.fpNaN(a.sort()),
+        z3.If(z3.fpIsInf(b, ctx=ctx), a,
+              z3.If(below,
+                    z3.If(z3.fpLT(a, zero, ctx=ctx),
+                          z3.fpAdd(z3.RoundNearestTiesToEven(ctx=ctx),
+                                   a, abs_b, ctx=ctx),
+                          a),
+                    rem)))
+    return term, fact
+
+
+def float_rem_apps(terms: Iterable[z3.ExprRef]) -> list[z3.ExprRef]:
+    """Every ground ``vera_f64_rem`` application in *terms*, outside a
+    quantifier (whose bound variables no model gives a value)."""
+    found: list[z3.ExprRef] = []
+    seen: set[int] = set()
+    stack: list[z3.ExprRef] = list(terms)
+    while stack:
+        t = stack.pop()
+        tid = t.get_id()
+        if tid in seen:
+            continue
+        seen.add(tid)
+        if z3.is_quantifier(t) or not z3.is_app(t):
+            continue
+        if t.decl().name() == FLOAT_REM_SYMBOL and t.num_args() == 2:
+            found.append(t)
+        stack.extend(t.children())
+    return found
+
+
+def _fp_float(value: z3.ExprRef) -> float:
+    """The Python float a `Float64` model value is, bit for bit (a NaN's
+    payload aside, which no model fixes)."""
+    if z3.is_true(z3.simplify(z3.fpIsNaN(value, ctx=value.ctx))):
+        return math.nan
+    num = z3.simplify(z3.fpToIEEEBV(value, ctx=value.ctx))
+    assert isinstance(num, z3.BitVecNumRef)  # noqa: S101 — a value
+    return float(struct.unpack("<d", struct.pack("<Q", num.as_long()))[0])
+
+
+def _float_at_least(x: Fraction) -> float:
+    """The least `Float64` not below the real *x* (finite *x*)."""
+    f = float(x)
+    while Fraction(f) < x:
+        f = math.nextafter(f, math.inf)
+    while Fraction(math.nextafter(f, -math.inf)) >= x:
+        f = math.nextafter(f, -math.inf)
+    return f
+
+
+def _float_below(x: Fraction) -> float:
+    """The greatest `Float64` below the real *x* (finite *x*)."""
+    f = float(x)
+    while Fraction(f) >= x:
+        f = math.nextafter(f, -math.inf)
+    while Fraction(math.nextafter(f, math.inf)) < x:
+        f = math.nextafter(f, math.inf)
+    return f
+
+
+def float_rem_band(
+    a: z3.FPRef, b: z3.FPRef, rem: z3.FPRef, va: float, vb: float,
+) -> z3.BoolRef | None:
+    """The value of ``rem`` (``vera_f64_rem(a, b)``) over the whole band
+    of dividends whose quotient is the one at the point ``(va, vb)``
+    (#1978), or None where the point is not in the case *rem* is read for.
+
+    For ``B = |vb|`` and ``n = floor(va / B)``, every finite ``a`` with
+    ``n * B <= a < (n + 1) * B`` has the exact Euclidean remainder
+    ``a - n * B``, in ``[0, B)``, and spec §4.4 rounds it once: that is
+    ``fma(-n, B, a)``, one rounding of the exact product and sum.  A zero
+    takes the dividend's sign, where the sum gives ``+0.0``.  The band is
+    stated by its least and greatest `Float64`, so the implication holds of
+    every value, which is what makes it a fact and not a guess.  None where
+    ``n`` is not a `Float64` (a quotient past ``2^53`` with a gap at it) or
+    a bound overflows.
+    """
+    if not (math.isfinite(va) and math.isfinite(vb)) or vb == 0:
+        return None
+    if abs(va) < abs(vb):
+        return None
+    big_b = Fraction(abs(vb))
+    n = math.floor(Fraction(va) / big_b)
+    try:
+        n_float = float(n)
+        lo = _float_at_least(n * big_b)
+        hi = _float_below((n + 1) * big_b)
+    except OverflowError:
+        return None
+    if Fraction(n_float) != n or not (math.isfinite(lo)
+                                      and math.isfinite(hi)):
+        return None
+    ctx = a.ctx
+    sort = a.sort()
+    rne = z3.RoundNearestTiesToEven(ctx=ctx)
+    exact = z3.fpFMA(rne, z3.FPVal(-n_float, fps=sort, ctx=ctx),
+                     z3.FPVal(float(big_b), fps=sort, ctx=ctx), a, ctx=ctx)
+    zero = z3.FPVal(0.0, fps=sort, ctx=ctx)
+    value = z3.If(
+        z3.And(z3.fpLT(a, zero, ctx=ctx), z3.fpIsZero(exact, ctx=ctx)),
+        z3.fpMinusZero(sort), exact)
+    in_band = z3.And(
+        z3.fpAbs(b, ctx=ctx) == z3.FPVal(float(big_b), fps=sort, ctx=ctx),
+        z3.fpGEQ(a, z3.FPVal(lo, fps=sort, ctx=ctx), ctx=ctx),
+        z3.fpLEQ(a, z3.FPVal(hi, fps=sort, ctx=ctx), ctx=ctx))
+    return z3.Implies(in_band, rem == value)
+
+
+def refined_check(
+    solver: z3.Solver, result: z3.CheckSatResult,
+    apps: Sequence[z3.ExprRef] | None = None,
+) -> tuple[z3.CheckSatResult, z3.ModelRef | None]:
+    """*solver*'s verdict once every ``vera_f64_rem`` it reads has its
+    value at the points its model reads (#1978).
+
+    A model may give ``vera_f64_rem`` any value its range allows, so a
+    `sat` is a refutation only once the model agrees with the definition
+    (`float_euclidean_rem`) at every application whose arguments put it in
+    the case the symbol is read for (`float_rem_term`).  Where it does not,
+    the value over the band of dividends around the model's
+    (`float_rem_band`), true of the operator, is added to the solver's
+    current scope, and the solver asked again: `unsat` then is a proof,
+    since every fact added is true.  Only a model that agrees everywhere it
+    reads the symbol is returned `sat`; past `_FLOAT_REM_ROUNDS` rounds the
+    answer is `unknown`.
+
+    *apps* is every application the solver's assertions hold
+    (`float_rem_apps`), for a caller that asks many times of one solver
+    and adds only facts that hold none of their own (the tester's
+    blocking clauses and seeds): walking the assertions is then done once,
+    not at every check, whose cost grows with every clause the search
+    adds.  None walks them here.  With no application, a model is returned
+    as it is: nothing in it reads the symbol.
+    """
+    if result != z3.sat:
+        return result, None
+    model = solver.model()
+    if apps is None:
+        apps = float_rem_apps(solver.assertions())
+    if not apps:
+        return z3.sat, model
+    for _ in range(_FLOAT_REM_ROUNDS):
+        wrong: list[z3.BoolRef] = []
+        for app in apps:
+            a = model.eval(app.arg(0), model_completion=True)
+            b = model.eval(app.arg(1), model_completion=True)
+            va, vb = _fp_float(a), _fp_float(b)
+            if not (math.isfinite(va) and math.isfinite(vb) and vb != 0
+                    and abs(va) >= abs(vb)):
+                continue  # `float_rem_term` reads another branch there
+            want = z3.simplify(float_euclidean_rem(a, b))
+            got = model.eval(app, model_completion=True)
+            if z3.is_true(z3.simplify(got == want)):
+                continue
+            band = float_rem_band(app.arg(0), app.arg(1), app, va, vb)
+            wrong.append(band if band is not None
+                         else app.decl()(a, b) == want)
+        if not wrong:
+            return z3.sat, model
+        solver.add(*wrong)
+        result = solver.check()
+        if result != z3.sat:
+            return result, None
+        model = solver.model()
+    return z3.unknown, None
 
 
 def evaluation_order(root: ast.Node) -> dict[int, tuple[int, int]]:
@@ -880,6 +1129,9 @@ class SmtContext:
         # True once any such term entered this function's model: the cheap
         # gate `_check_refutation` asks before it walks a query's terms.
         self._opaque_tainted = False
+        # #1978: whether a `Float64` `%` was stated through `vera_f64_rem`,
+        # whose refutations `refined_check` checks.  Per function.
+        self._float_rem_used = False
         # #882: call sites whose precondition obligation cannot be checked
         # statically (untranslatable ADT-argument, etc.) — demoted to a loud
         # Tier-3 by the verifier rather than silently dropped.
@@ -2396,32 +2648,35 @@ class SmtContext:
         if op == ast.BinOp.MUL:
             return left * right
         if op == ast.BinOp.DIV:
-            # #799: Vera `/` is `i64.div_s` (truncates toward zero); Z3's
-            # integer `/` is Euclidean (floors), so they disagree on a negative
-            # dividend.  Use a sign-aware truncated encoding for integer
-            # operands; Float64 (FP) division is unaffected.
-            if left.sort() == z3.IntSort() and right.sort() == z3.IntSort():
-                return self._trunc_div(left, right)
+            # #1978: Vera's integer `/` is Euclidean (spec §4.4), which is
+            # SMT-LIB's own `div`: Z3's `/` on two `IntSort` terms.  Float64
+            # (FP) division is IEEE division.  A zero divisor stays
+            # uninterpreted, and the `div_zero` obligation (#680) is the
+            # trap's guard.
             return left / right
         if op == ast.BinOp.MOD:
-            # #799: Vera `%` is `i64.rem_s` (remainder takes the dividend's
-            # sign); Z3's integer `%` is Euclidean (non-negative remainder).
-            if left.sort() == z3.IntSort() and right.sort() == z3.IntSort():
-                return self._trunc_mod(left, right)
             if isinstance(left, z3.FPRef):
-                # #797: Float64 `%` is the WASM codegen's truncated remainder
-                # (`a - trunc(a/b)*b`; see vera/wasm/operators.py
-                # `_translate_f64_mod`) — the *naive* form, which is NOT bit-exact
-                # C fmod for large `a/b`, but matching codegen (not ideal fmod) is
-                # what keeps Tier 1 in lockstep with the runtime — NOT Z3's `fp.rem`
-                # (the IEEE round-to-nearest remainder that Python `%` emits).
-                # They diverge whenever frac(a/b) >= 0.5 (`5.0 % 3.0` is fmod
-                # `2.0` but fp.rem `-1.0`).  Model the exact codegen formula so
-                # Tier 1 matches the runtime instead of proving a false value.
-                rne = z3.RoundNearestTiesToEven()
-                quotient = z3.fpRoundToIntegral(
-                    z3.RoundTowardZero(), z3.fpDiv(rne, left, right))
-                return z3.fpSub(rne, left, z3.fpMul(rne, quotient, right))
+                # #1978: the Euclidean remainder (spec §4.4).  Two constants
+                # fold exactly; otherwise every case but finite operands
+                # with `|a| >= |b|` is stated exactly, and that one reads
+                # `vera_f64_rem` under its range (`float_rem_term`), whose
+                # refutations are checked against the definition at the
+                # points they read (`refined_check`).  The exact `fp.rem`
+                # over an operand the solver cannot fold does not finish in
+                # a query's budget.
+                dividend, divisor = z3.simplify(left), z3.simplify(right)
+                if z3.is_fp_value(dividend) and z3.is_fp_value(divisor):
+                    return z3.simplify(
+                        float_euclidean_rem(dividend, divisor))
+                rem_fn = z3.Function(
+                    FLOAT_REM_SYMBOL, left.sort(), left.sort(), left.sort())
+                term, fact = float_rem_term(left, right, rem_fn(left, right))
+                self.assume_everywhere(fact)
+                self._float_rem_used = True
+                return term
+            # #1978: Vera's integer `%` is Euclidean (spec §4.4), which is
+            # SMT-LIB's `mod`: Z3's `%` on two `IntSort` terms, never
+            # negative.
             return left % right
 
         # Comparison
@@ -2486,33 +2741,6 @@ class SmtContext:
             return z3.Implies(left, right)
 
         return None  # pragma: no cover
-
-    @staticmethod
-    def _trunc_div(a: z3.ExprRef, b: z3.ExprRef) -> z3.ExprRef:
-        """Truncated (round-toward-zero) integer division — Vera's ``i64.div_s``.
-
-        Z3's ``a / b`` on ``IntSort`` is Euclidean (floors for ``b > 0``); Vera's
-        ``/`` truncates toward zero, so they diverge on a negative dividend
-        (``-7 / 2`` is ``-3``, not ``-4``).  Compute the magnitude with Euclidean
-        division on absolute values — where the two agree — and reapply the
-        sign: the quotient is negative iff exactly one operand is negative
-        (#799).  ``b == 0`` stays uninterpreted, exactly as before, so the
-        ``div_zero`` obligation (#680) remains the trap guard.
-        """
-        abs_a = z3.If(a >= 0, a, -a)
-        abs_b = z3.If(b >= 0, b, -b)
-        mag = abs_a / abs_b
-        return z3.If(z3.Xor(a < 0, b < 0), -mag, mag)
-
-    @staticmethod
-    def _trunc_mod(a: z3.ExprRef, b: z3.ExprRef) -> z3.ExprRef:
-        """Truncated remainder — Vera's ``i64.rem_s``, where the remainder takes
-        the dividend's sign (``-7 % 2`` is ``-1``, not Z3's Euclidean ``1``)
-        (#799)."""
-        abs_a = z3.If(a >= 0, a, -a)
-        abs_b = z3.If(b >= 0, b, -b)
-        r = abs_a % abs_b
-        return z3.If(a < 0, -r, r)
 
     def _sort_contains_fp(
         self, sort: z3.SortRef, _seen: set[str] | None = None,
@@ -5765,8 +5993,15 @@ class SmtContext:
             # diagnostics alike.
             ce: Counterexample | None = None
             model: z3.ModelRef | None = None
-            if result == z3.sat:
+            # #1978: a refutation whose model `vera_f64_rem` never agreed
+            # with is undecided, Tier 3 behind the operation's guard.
+            unrefined = False
+            if result == z3.sat and self._float_rem_used:
+                result, model = refined_check(self.solver, result)
+                unrefined = result == z3.unknown
+            elif result == z3.sat:
                 model = self.solver.model()
+            if result == z3.sat:
                 ce = self._reproduced_counterexample()
 
         if result == z3.unsat:
@@ -5777,7 +6012,7 @@ class SmtContext:
             # the stand-in's reason, not the clock's: a floating-point goal
             # over a stand-in can take seconds, and one of two identical
             # runs on a loaded machine timed out where the other did not.
-            if self._rests_on_a_stand_in(goal):
+            if unrefined or self._rests_on_a_stand_in(goal):
                 return SmtResult(status="opaque")
             return SmtResult(status="unknown")
         if not (self._rests_on_a_stand_in(goal)
@@ -5926,8 +6161,12 @@ class SmtContext:
         withheld (:data:`WITHHELD_COUNTEREXAMPLE`)."""
         try:
             fresh = solver_in_fresh_context(self.solver, self._timeout_ms)
-            model = (fresh.model().translate(self.solver.ctx)
-                     if fresh.check() == z3.sat else None)
+            # #1978: the fresh model is checked against `vera_f64_rem`'s
+            # definition as the shared one was.
+            found, fresh_model = refined_check(fresh, fresh.check())
+            model = (fresh_model.translate(self.solver.ctx)
+                     if found == z3.sat and fresh_model is not None
+                     else None)
         except z3.Z3Exception:
             model = None
         if model is None:
@@ -6081,6 +6320,7 @@ class SmtContext:
         self._call_discharges.clear()
         self._fresh_counter = 0
         self._opaque_tainted = False
+        self._float_rem_used = False
         self._stand_ins.clear()  # #1696: per function, as the solver is
         self._names.clear()
         self._tainted_ids.clear()

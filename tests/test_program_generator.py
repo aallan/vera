@@ -89,10 +89,10 @@ ROOT = Path(__file__).resolve().parent.parent
 #: under: the file name a report gives the program.
 LABEL = gen.ENTRY
 
-#: The pull request lane's seeds: the first eight, 173 and 737, which
+#: The pull request lane's seeds: the first eight, 43, 173, 231 and 737, which
 #: between them write every construct of the grammar
 #: (:func:`test_the_pinned_seeds_reach_every_construct`).
-SEEDS = (0, 1, 2, 3, 4, 5, 6, 7, 43, 173, 737)
+SEEDS = (0, 1, 2, 3, 4, 5, 6, 7, 43, 173, 231, 737)
 
 #: Trials per public function in the distrust differential.
 TRIALS = int(os.environ.get("VERA_GENERATOR_TRIALS", "20"))
@@ -2652,7 +2652,7 @@ def test_the_seeds_reach_every_construct_of_version_two() -> None:
 
 
 def test_the_pinned_seeds_reach_every_construct() -> None:
-    """The pull request's eleven seeds write every construct of the grammar,
+    """The pull request's twelve seeds write every construct of the grammar,
     version two's among them: a change that breaks one fails on a pull
     request, not only at night."""
     totals: dict[str, int] = {}
