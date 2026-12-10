@@ -162,7 +162,7 @@ execute(compile_result, ...)    # → run WASM via wasmtime
 | `codegen/` | Compile | Codegen orchestrator (mixin package) | `compile()`, `execute()` |
 | `  api.py` | | Public API, dataclasses, `compile()`/`execute()` orchestration, core IO host bindings, and the binding table that binds a module's imports through the binder of each row's family (`HOST_BINDERS`, `bind_host_imports`) | |
 | `  memory.py` | | Compile-time ADT layout helpers (`ConstructorLayout`, alignment) | |
-| `  core.py` | | CodeGenerator class, orchestration, ability op rewriting (Pass 1.6), skip propagation to callers | |
+| `  core.py` | | CodeGenerator class, orchestration, ability op rewriting (Pass 1.6), skip propagation to callers, and each function's declaration record, which the module takes only for the functions that survive every drop | |
 | `  modules.py` | | Cross-module registration + call detection (C7e), per-module alias + source scopes: `_module_alias_scope` swaps the alias maps *and* the `AliasEnv` every codegen rendering goes through as one pair, over the linked program, where every module declaration is already named by its link name | |
 | `  registration.py` | | Pass 1 forward declarations, ADT layout | |
 | `  monomorphize.py` | | Emits the typed program's clones in a fixed order and hoists each clone's `where` helpers (Pass 1.5) | |

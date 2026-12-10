@@ -53,6 +53,7 @@ from vera.trap_registry import (
     strip_check_markers,
 )
 from vera.wasm import StringPool
+from vera.wasm.closures import CLOSURE_INDEX_RE
 from vera.types import BOOL, AdtType, FunctionType
 from vera.wasm.helpers import CellNames
 from vera.wasm.inference import _N
@@ -102,6 +103,60 @@ _WAT_CALL_RE = re.compile(r"\b(?:return_call|call)\s+\$([^\s()]+)")
 # the propagation needs its own probe.  Anchored at line start so a `;;`
 # comment naming the instruction can never be read as an emission.
 _WAT_CALL_INDIRECT_RE = re.compile(r"(?m)^\s*call_indirect\b")
+# #1795: a lifted closure's name, which its table entry and its definition
+# spell, and nothing else in the module does (a closure is called through
+# the table, never by name).
+_WAT_ANON_RE = re.compile(r"\$anon_(\d+)\b")
+# #1795: a closure type's name, which its declaration and each
+# `call_indirect` through it spell.
+_WAT_SIG_RE = re.compile(r"\$closure_sig_\d+\b")
+
+
+@dataclasses.dataclass
+class DeclarationRecord:
+    """What one function's compile declares in the module (#1795).
+
+    Each field is the module attribute of the same name with a leading
+    underscore: `_compile_fn_tracked` points the attribute at this record's
+    while the function compiles, so every merge and every commit of that
+    compile (its own, and each of its lifted closures') writes here, and
+    the module takes the record only once the function is known to
+    survive every drop (`_merge_surviving_records`).  A function code
+    generation drops, at once (E602) or as a caller afterwards (E620),
+    declares nothing: no host import, flag, `State` cell, `Exn` tag,
+    generated helper, decreases global, lifted closure or table entry.
+    """
+
+    host_imports_used: set[str] = dataclasses.field(default_factory=set)
+    needs_alloc: bool = False
+    needs_memory: bool = False
+    needs_trap: bool = False
+    needs_contract_fail: bool = False
+    state_types: list[tuple[CellNames, str]] = dataclasses.field(
+        default_factory=list)
+    exn_types: list[tuple[str, str]] = dataclasses.field(
+        default_factory=list)
+    adt_eq_helpers: dict[str, str] = dataclasses.field(default_factory=dict)
+    coercion_helpers: dict[str, str] = dataclasses.field(default_factory=dict)
+    show_hash_helpers: dict[str, str] = dataclasses.field(
+        default_factory=dict)
+    collection_helpers: dict[str, str] = dataclasses.field(
+        default_factory=dict)
+    collection_exports: set[str] = dataclasses.field(default_factory=set)
+    dec_guard_fns: dict[str, int] = dataclasses.field(default_factory=dict)
+    dec_rank_helpers: dict[str, str] = dataclasses.field(
+        default_factory=dict)
+    closure_fns_wat: list[str] = dataclasses.field(default_factory=list)
+    closure_table: list[str] = dataclasses.field(default_factory=list)
+    needs_table: bool = False
+    #: The signatures of the closures it lifted, by content: the types a
+    #: lift registers whatever calls them.  The types a `call_indirect`
+    #: uses are read from the function's text, which names them.
+    closure_sigs_used: set[str] = dataclasses.field(default_factory=set)
+
+
+_RECORD_FIELDS: tuple[str, ...] = tuple(
+    f.name for f in dataclasses.fields(DeclarationRecord))
 
 # #1208: the two reserved floors of the shared declaration-index space (see
 # `CodeGenerator._decl_order`).  A built-in ADT precedes every declaration,
@@ -491,6 +546,18 @@ class CodeGenerator(
         self._skipped_fn_roots: dict[str, Diagnostic | None] = {}
         self._fn_decl_by_wat_name: dict[str, ast.FnDecl] = {}
         self._closure_parents: dict[str, str] = {}
+        # #1795: each compiled function's declaration record, by WAT symbol,
+        # in compile order (`_compile_fn_tracked`), merged into the module
+        # for the survivors alone once every drop is decided
+        # (`_merge_surviving_records`).  `_where_owner` maps a `where`
+        # helper's symbol to its enclosing declaration's, whose drop takes
+        # the helper with it.
+        self._fn_records: list[tuple[str, DeclarationRecord]] = []
+        self._where_owner: dict[str, str] = {}
+        # #1795: each surviving closure's id -> its table position, and each
+        # surviving closure type's name -> the name it ends at.
+        self._closure_index: dict[int, int] = {}
+        self._closure_sig_names: dict[str, str] = {}
         # #1183: every function absent from the emitted module -> the
         # diagnostic that explains its absence (its own root skip for a
         # directly-dropped function, its [E620] for a dangling caller).
@@ -532,6 +599,10 @@ class CodeGenerator(
         # ``$gc_collect``.
         self._needs_wrap_table: bool = False
         self._next_closure_id: int = 0
+        # #1795: the closure signatures a lift registered (see
+        # `DeclarationRecord.closure_sigs_used`); a function's own while it
+        # compiles.
+        self._closure_sigs_used: set[str] = set()
 
         # #516 Stage 2 — runtime-trap source mapping.
         # Maps WAT function name (without leading `$`) → (file, start_line,
@@ -1032,17 +1103,24 @@ class CodeGenerator(
         is every caller that omits it.
         """
         diags_before = len(self.diagnostics)
-        closures_before = len(self._closure_fns_wat)
         wat_name = symbol(decl.name)
         self._fn_decl_by_wat_name[wat_name] = decl
-        # #1208: the one door every emission passes, so the function's own
-        # type-parameter narrowing is applied here rather than at each caller.
-        with self._fn_alias_scope(decl):
-            fn_wat = self._compile_fn(
-                decl, export=export,
-                imported=imported,
-                where_scope=where_scope,
-            )
+        # #1795: everything this compile declares goes to its own record,
+        # which the module takes once the function survives every drop.
+        record = DeclarationRecord()
+        outer = self._swap_record(record)
+        try:
+            # #1208: the one door every emission passes, so the function's
+            # own type-parameter narrowing is applied here rather than at
+            # each caller.
+            with self._fn_alias_scope(decl):
+                fn_wat = self._compile_fn(
+                    decl, export=export,
+                    imported=imported,
+                    where_scope=where_scope,
+                )
+        finally:
+            self._swap_record(outer, into=record)
         if fn_wat is None:
             # The LAST codegen diagnostic emitted during this compile is
             # the one that explains the drop (a closure-level skip is
@@ -1059,11 +1137,33 @@ class CodeGenerator(
             )
             self._skipped_fn_roots[wat_name] = root
         else:
-            for closure_wat in self._closure_fns_wat[closures_before:]:
+            for closure_wat in record.closure_fns_wat:
                 match = _WAT_FN_NAME_RE.match(closure_wat)
                 if match:
                     self._closure_parents[match.group(1)] = wat_name
+        # A dropped function's record is kept too: the closures it lifted
+        # before it was dropped are in the table the drop pass judges an
+        # indirect call by, as they were when a lift committed to the module.
+        self._fn_records.append((wat_name, record))
         return fn_wat
+
+    def _swap_record(
+        self, record: DeclarationRecord,
+        into: DeclarationRecord | None = None,
+    ) -> DeclarationRecord:
+        """Point the module's declaration attributes at *record*'s (#1795),
+        returning what they held, in a record of its own.  With *into*,
+        the attributes' current values (the compile's, which a compile may
+        have reassigned: a bool, a dict restored from a snapshot) are
+        written into *into* first."""
+        held = DeclarationRecord()
+        for name in _RECORD_FIELDS:
+            current = getattr(self, f"_{name}")
+            setattr(held, name, current)
+            if into is not None:
+                setattr(into, name, current)
+            setattr(self, f"_{name}", getattr(record, name))
+        return held
 
     def _export_host_string_maps(self) -> None:
         """Generate and export the functions a host builds and reads a
@@ -1104,9 +1204,9 @@ class CodeGenerator(
         Lifted closures are nodes too: a closure body holding the only
         `call $skipped` dooms its parent through the `_closure_parents`
         construction edge, and the doomed closure's body is replaced by
-        an `unreachable` stub RATHER than removed — later closures'
-        `closure_id` ↔ table-index correspondence depends on every
-        earlier `(elem ...)` slot staying occupied.  The worklist reaches
+        an `unreachable` stub here; `_merge_surviving_records` then takes
+        every closure of a dropped function out of the table and moves the
+        later ones up (#1795).  The worklist reaches
         a fixed point because `doomed` only grows and is bounded by the
         node count, so call-graph cycles (mutual recursion) terminate.
 
@@ -1365,6 +1465,214 @@ class CodeGenerator(
             if (m := _WAT_FN_NAME_RE.match(fn_wat)) is None
             or m.group(1) not in dropped_set
         ]
+
+    def _demanded_clones(self, decl: ast.FnDecl) -> set[str]:
+        """The symbols of the clones *decl*'s own text instantiates (#1795):
+        each generic call in it, its contracts and signature included, by
+        the instance the typed program says it calls.  Its ``where``
+        helpers are functions of their own, and are not read."""
+        found: set[str] = set()
+        stack: list[object] = [
+            getattr(decl, f.name) for f in dataclasses.fields(decl)
+            if f.name not in ("span", "where_fns")
+            and not f.metadata.get("identity")]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, ast.Node):
+                inst = self._typed.call_target(item)
+                if inst is not None:
+                    found.add(symbol(inst.name))
+                stack.extend(
+                    getattr(item, f.name) for f in dataclasses.fields(item)
+                    if f.name != "span" and not f.metadata.get("identity"))
+            elif isinstance(item, (tuple, list)):
+                stack.extend(item)
+        return found
+
+    def _prune_unneeded(
+        self, functions_wat: list[str], compiled_wat: list[str],
+        exports: list[str], clone_names: set[str],
+    ) -> list[str]:
+        """Take out the functions that exist only for a dropped one (#1795).
+
+        A clone exists because a function instantiates its generic, and a
+        ``where`` helper because its enclosing declaration does: with that
+        function dropped, at once (E602) or as a caller (E620), the program
+        that does not hold it holds neither.  Such a function, a
+        *candidate*, stays exactly when a function that stays needs it:
+        a function that is no candidate, or a clone no dropped function
+        instantiates, is a root, and a candidate stays when a root reaches
+        it, by an instantiation the typed program records or by a call in
+        the emitted text (its own, its closures', its generated helpers').
+        The text keeps every function a call names, whatever the
+        instantiations say.  Mutates *exports*; returns the functions left.
+        """
+        by_name: dict[str, str] = {}
+        for fn_wat in functions_wat:
+            match = _WAT_FN_NAME_RE.match(fn_wat)
+            if match is not None:
+                by_name[match.group(1)] = fn_wat
+        removed = [
+            name for name in self._fn_decl_by_wat_name
+            if name not in by_name]
+        if not removed:
+            return functions_wat
+        records = dict(self._fn_records)
+
+        def demands(name: str) -> set[str]:
+            decl = self._fn_decl_by_wat_name.get(name)
+            return self._demanded_clones(decl) if decl is not None else set()
+
+        def edges(name: str) -> set[str]:
+            out = demands(name)
+            texts = [by_name.get(name, "")]
+            rec = records.get(name)
+            if rec is not None:
+                texts.extend(rec.closure_fns_wat)
+                for helpers in (rec.adt_eq_helpers, rec.coercion_helpers,
+                                rec.show_hash_helpers,
+                                rec.collection_helpers, rec.dec_rank_helpers):
+                    texts.extend(helpers.values())
+            for text in texts:
+                out.update(_WAT_CALL_RE.findall(text))
+            return out
+
+        # What the dropped functions instantiate, transitively through the
+        # clones they reach.
+        by_dropped: set[str] = set()
+        work = [c for name in removed for c in demands(name)]
+        while work:
+            clone = work.pop()
+            if clone in by_dropped:
+                continue
+            by_dropped.add(clone)
+            work.extend(demands(clone))
+        candidates = {
+            name for name in by_name
+            if (name in clone_names and name in by_dropped)
+            or (name in self._where_owner
+                and self._where_owner[name] not in by_name)}
+        if not candidates:
+            return functions_wat
+        reached: set[str] = set()
+        work = [name for name in by_name if name not in candidates]
+        while work:
+            name = work.pop()
+            if name in reached:
+                continue
+            reached.add(name)
+            work.extend(n for n in edges(name) if n in by_name)
+        pruned = candidates - reached
+        if not pruned:
+            return functions_wat
+        exports[:] = [e for e in exports if symbol(e) not in pruned]
+        return [
+            fn_wat for fn_wat in functions_wat
+            if (m := _WAT_FN_NAME_RE.match(fn_wat)) is None
+            or m.group(1) not in pruned
+        ]
+
+    def _merge_surviving_records(self, functions_wat: list[str]) -> None:
+        """Merge the declaration records of the functions in *functions_wat*
+        into the module, in compile order (#1795), and settle the function
+        table: the survivors' lifted closures, each at its position in it
+        (`_closure_index`).
+
+        One exception keeps a dropped function's closures: when none
+        survives and a function that does holds a ``call_indirect``, the
+        table stays, every slot a stub that declares nothing, since a
+        module with an indirect call and no table does not load and the
+        drop pass judged the indirect calls with that table in place."""
+        surviving = {
+            m.group(1) for fn_wat in functions_wat
+            if (m := _WAT_FN_NAME_RE.match(fn_wat)) is not None}
+        kept = [rec for name, rec in self._fn_records if name in surviving]
+        all_table = list(self._closure_table)
+        closures = [w for rec in kept for w in rec.closure_fns_wat]
+        table = [e for rec in kept for e in rec.closure_table]
+        needs_table = any(rec.needs_table for rec in kept)
+        helper_texts = [
+            text for rec in kept
+            for helpers in (rec.adt_eq_helpers, rec.coercion_helpers,
+                            rec.show_hash_helpers, rec.collection_helpers,
+                            rec.dec_rank_helpers)
+            for text in helpers.values()]
+        if (all_table and not table and any(
+                _WAT_CALL_INDIRECT_RE.search(text)
+                for text in (*functions_wat, *helper_texts))):
+            closures = [
+                f"  (func ${m.group(1)} {_DROPPED_CLOSURE_BODY})"
+                for w in self._closure_fns_wat
+                if (m := _WAT_FN_NAME_RE.match(w)) is not None]
+            table, needs_table = all_table, True
+        self._closure_fns_wat = closures
+        self._closure_table = table
+        self._needs_table = needs_table
+        self._closure_index = {
+            int(_WAT_ANON_RE.fullmatch(entry).group(1)): position  # type: ignore[union-attr]
+            for position, entry in enumerate(table)}
+        # The closure types: a survivor's lifted closures' and the ones its
+        # text names (a `call_indirect`'s), each renamed by its position.
+        named = {
+            name for text in (*functions_wat, *closures, *helper_texts)
+            for name in _WAT_SIG_RE.findall(text)}
+        used = {c for rec in kept for c in rec.closure_sigs_used}
+        sigs = {
+            content: name for content, name in self._closure_sigs.items()
+            if content in used or name in named}
+        self._closure_sig_names = {
+            name: f"$closure_sig_{position}"
+            for position, name in enumerate(sigs.values())}
+        self._closure_sigs = sigs
+        for rec in kept:
+            self._host_imports_used |= rec.host_imports_used
+            self._needs_alloc = self._needs_alloc or rec.needs_alloc
+            self._needs_memory = self._needs_memory or rec.needs_memory
+            self._needs_trap = self._needs_trap or rec.needs_trap
+            self._needs_contract_fail = (
+                self._needs_contract_fail or rec.needs_contract_fail)
+            for cell in rec.state_types:
+                if cell not in self._state_types:
+                    self._state_types.append(cell)
+            for tag in rec.exn_types:
+                if tag not in self._exn_types:
+                    self._exn_types.append(tag)
+            self._adt_eq_helpers.update(rec.adt_eq_helpers)
+            self._coercion_helpers.update(rec.coercion_helpers)
+            self._show_hash_helpers.update(rec.show_hash_helpers)
+            self._collection_helpers.update(rec.collection_helpers)
+            self._collection_exports |= rec.collection_exports
+            self._dec_guard_fns.update(rec.dec_guard_fns)
+            for name, text in rec.dec_rank_helpers.items():
+                self._dec_rank_helpers.setdefault(name, text)
+        # The trap mapping follows each closure to its position.
+        spans = {
+            key: self._fn_source_map.pop(key)
+            for key in [k for k in self._fn_source_map
+                        if _WAT_ANON_RE.fullmatch(f"${k}")]}
+        for old, new in self._closure_index.items():
+            if f"anon_{old}" in spans:
+                self._fn_source_map[f"anon_{new}"] = spans[f"anon_{old}"]
+
+    def _resolve_closure_indices(self, wat: str) -> str:
+        """*wat* with each closure's table index token and name written as
+        the position `_merge_surviving_records` settled for it (#1795): its
+        id, unless a function dropped before it took closures out."""
+        index = self._closure_index
+
+        def position(match: re.Match[str]) -> str:
+            old = int(match.group(1))
+            return str(index.get(old, old))
+
+        wat = CLOSURE_INDEX_RE.sub(position, wat)
+        if any(old != new for old, new in index.items()):
+            wat = _WAT_ANON_RE.sub(
+                lambda m: f"$anon_{position(m)}", wat)
+        renamed = self._closure_sig_names
+        if any(old != new for old, new in renamed.items()):
+            wat = _WAT_SIG_RE.sub(
+                lambda m: renamed.get(m.group(0), m.group(0)), wat)
+        return wat
 
     # -----------------------------------------------------------------
     # Compilation entry point
@@ -2178,6 +2486,8 @@ class CodeGenerator(
                         # resolves in — its ancestors' direct helpers plus its
                         # own, which is what the checker walks.
                         for wfn, wscope in self._where_fn_scopes(decl):
+                            self._where_owner[symbol(wfn.name)] = symbol(
+                                decl.name)
                             wfn_wat = self._compile_fn_tracked(
                                 wfn, export=False, where_scope=wscope,
                             )
@@ -2477,7 +2787,24 @@ class CodeGenerator(
         # warnings name compiled non-template callers, so those filters
         # must not see them) and before the export-driven alloc scan
         # below (a dropped export must not force the allocator in).
+        #
+        # #1795: the closures every compiled function lifted are the drop
+        # pass's nodes, as they were when each lift committed to the module
+        # directly; the rest of each function's record waits for the drops.
+        self._closure_fns_wat = [
+            w for _, rec in self._fn_records for w in rec.closure_fns_wat]
+        self._closure_table = [
+            e for _, rec in self._fn_records for e in rec.closure_table]
+        self._needs_table = any(rec.needs_table for _, rec in self._fn_records)
+        compiled_wat = list(functions_wat)
         functions_wat = self._drop_dangling_callers(functions_wat, exports)
+        # #1795: then the functions only a dropped one needed (a clone it
+        # instantiated, a `where` helper of it), and the module takes the
+        # records of the functions left.
+        functions_wat = self._prune_unneeded(
+            functions_wat, compiled_wat, exports,
+            {symbol(m.name) for m in mono_decls})
+        self._merge_surviving_records(functions_wat)
 
         # If any exported function takes String/Array (i32_pair) params, ensure
         # the heap allocator is compiled in so CLI callers can allocate args.
@@ -2495,7 +2822,8 @@ class CodeGenerator(
             self._export_host_string_maps()
 
         # Assemble the module
-        wat = self._assemble_module(functions_wat)
+        wat = self._resolve_closure_indices(
+            self._assemble_module(functions_wat))
         # #1479: read the per-module record back from the assembled text, then
         # take its markers out — the WAT a caller sees carries none, and the
         # binary never did (they are comments).
@@ -2930,6 +3258,9 @@ class CodeGenerator(
                 # parent and must never be exported (their bare source name is
                 # gone, and only top-level names back exports / `execute` lookup).
                 for h in hoisted:
+                    # #1795: the helper exists for its enclosing declaration,
+                    # and leaves the module when that declaration is dropped.
+                    self._where_owner[symbol(h.name)] = symbol(decl.name)
                     new_tlds.append(
                         dataclasses.replace(tld, visibility="private", decl=h)
                     )

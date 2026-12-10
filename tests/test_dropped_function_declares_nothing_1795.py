@@ -1,0 +1,427 @@
+"""A function code generation drops declares nothing in the module (#1795).
+
+Each function's record of what its code declares (its host imports, the
+`trap` and `contract_fail` flag imports, its `State` cells and `Exn` tags,
+the equality, show, coercion and collection helpers it generated, its lifted
+closures with their table entries) joined the module's while the function
+compiled, at the per-function merge and at each closure's.  A function
+dropped afterwards took none of it back out: one dropped by its own
+postcondition (E602) after its closures lifted, one dropped because a later
+closure failed to lift after an earlier one lifted, and one dropped as the
+caller of a dropped function (E620) once every function had compiled.  Its
+clone of a generic, and a `where` helper of it, stayed too.  The module
+declared what nothing in it called, and `--target wasi-p2` refused it for a
+host family only the dropped function used.
+
+Each compile now writes to its own record (`DeclarationRecord`,
+`_compile_fn_tracked`), and the module takes the records of the functions
+that survive every drop (`_merge_surviving_records`), after the functions
+that exist only for a dropped one are taken out (`_prune_unneeded`).  A
+closure struct's table index is a token until the module is assembled, so
+the closures of a function dropped after a later function lifted its own
+leave the table, and the later closures move up.
+
+The matrix crosses the way `f` is dropped (E602 in its body, E602 from its
+postcondition, E620 as the caller of a dropped `g`, and a closure that fails
+to lift after an earlier one, holding the payload, lifted) with what `f`'s
+code declares (the payload).  The oracle is the same program without the
+dropped functions: each cell asserts the module declares exactly what that
+program's module declares, that `f` declares something there when it is
+kept (the premise), and that the surviving `h`, whose closure is lifted
+after `f`'s, runs.  The declarations compared are the module's imports,
+tags, globals (by name), memory, types, table, element segment, functions
+(by header) and exports; a data segment's strings are not, since string
+constants a dropped function interned keep their offsets (and a global's
+initial value, which the heap's start follows).
+"""
+
+from __future__ import annotations
+
+import re
+from functools import cache
+from pathlib import Path
+
+import pytest
+
+from tests import pipeline
+
+pytestmark = pytest.mark.matrix(decides=[
+    "vera/codegen/core.py",
+    "vera/codegen/functions.py",
+    "vera/codegen/closures.py",
+    "vera/codegen/assembly.py",
+    "vera/wasm/closures.py",
+])
+
+_C = "  requires(true)\n  ensures(true)\n  effects(pure)\n"
+
+
+def _fn(head: str, body: str, *, requires: str = "true",
+        ensures: str = "true", tail: str = "") -> str:
+    indented = "\n".join(f"  {line}" if line else line
+                         for line in body.splitlines())
+    return (f"{head}\n  requires({requires})\n  ensures({ensures})\n"
+            f"  effects(pure)\n{{\n{indented}\n}}\n{tail}")
+
+
+#: What every program declares beside `f`: what the payloads name, and the
+#: survivors `h` (a closure, lifted after any of `f`'s) and `main`.
+_SHARED = (
+    "type Mk = fn(Int -> Int) effects(pure);\n\n"
+    "private data Pt { Pt(Int, Int) }\n\n"
+    "private data L { Nil, Cons(Int, L) }\n\n"
+    + _fn("private forall<T> fn ident(@T -> @T)", "@T.0") + "\n")
+
+_SURVIVORS = (
+    _fn("public fn h(@Int -> @Int)",
+        "let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 * 2 };\n"
+        "apply_fn(@Mk.0, @Int.0)")
+    + "\n" + _fn("public fn main(-> @Int)", "7"))
+
+#: A statement code generation refuses (E602): no backend lowers `hash` of
+#: a `Decimal`.  It declares nothing itself.
+_DROPPER = "let @Int = hash(@Decimal.0);"
+
+_HELPER = (
+    "where {\n"
+    "  fn helper(@Int -> @Int)\n"
+    "    requires(true)\n    ensures(true)\n    effects(pure)\n"
+    "  {\n    let @Float64 = cos(1.0);\n    @Int.0 + 1\n  }\n}\n")
+
+#: What `f`'s code declares: its `requires`, the statements ahead of its
+#: result (or its first closure's), and a `where` block.
+_PAYLOADS: dict[str, tuple[str, str, str]] = {
+    "host_import": ("true", "let @Float64 = sin(1.0);", ""),
+    "contract_flag": ("@Int.0 > 0", "", ""),
+    "trap_flag": ("true", "let @Nat = @Int.0;", ""),
+    "state_cell": ("true", (
+        "let @Int = handle[State<Int>](@Int = @Int.0) {\n"
+        "  get(@Unit) -> { resume(@Int.0) },\n"
+        "  put(@Int) -> { resume(()) }\n"
+        "} in {\n  get(())\n};"), ""),
+    "exn_tag": ("true", (
+        "let @Int = handle[Exn<Int>] {\n"
+        "  throw(@Int) -> @Int.0\n"
+        "} in {\n  throw(@Int.0)\n};"), ""),
+    "eq_helper": ("true", "let @Bool = Pt(@Int.0, 1) == Pt(2, 1);", ""),
+    "show_helper": ("true", "let @String = show(Cons(@Int.0, Nil));", ""),
+    "collection_helper": (
+        "true", "let @Int = map_size(map_insert(map_new(), @Int.0, 1));", ""),
+    "closure": ("true", (
+        "let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 + 1 };\n"
+        "let @Int = apply_fn(@Mk.0, @Int.0);"), ""),
+    "clone": ("true", "let @Int = ident(@Int.0);", ""),
+    "where_helper": ("true", "let @Int = helper(@Int.0);", _HELPER),
+}
+
+_ROUTES = ("body", "postcondition", "caller", "closure_after_closure")
+
+
+def _indent(text: str) -> str:
+    return "\n".join(f"  {line}" if line else line
+                     for line in text.splitlines())
+
+
+def _program(route: str, payload: str, *, drop: bool) -> str:
+    """`f` with *payload*, dropped by *route* (or kept, without the drop)."""
+    requires, stmts, where = _PAYLOADS[payload]
+    lead = f"{stmts}\n" if stmts else ""
+    ensures = "true"
+    g = ""
+    if route == "body":
+        body = lead + (f"{_DROPPER}\n" if drop else "") + "@Int.0"
+    elif route == "postcondition":
+        body = lead + "@Int.0"
+        if drop:
+            ensures = "hash(@Decimal.0) == 0"
+    elif route == "caller":
+        body = lead + "g(@Decimal.0, @Int.0)"
+        g = _fn("private fn g(@Decimal, @Int -> @Int)",
+                (f"{_DROPPER}\n@Int.1" if drop else "@Int.0")) + "\n"
+    else:
+        first = ("let @Mk = fn(@Int -> @Int) effects(pure) {\n"
+                 + _indent(lead + "@Int.0") + "\n};\n")
+        if drop:
+            body = first + (
+                "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
+                f"  {_DROPPER}\n  @Int.1\n}};\n"
+                "apply_fn(@Mk.1, apply_fn(@Mk.0, @Int.0))")
+        else:
+            body = first + "apply_fn(@Mk.0, @Int.0)"
+    f = _fn("public fn f(@Decimal, @Int -> @Int)", body,
+            requires=requires, ensures=ensures, tail=where)
+    return _SHARED + g + f + "\n" + _SURVIVORS
+
+
+#: The top-level declarations of a module, each by its kind and its text: a
+#: global by its name (its initial value follows the data segment), a
+#: function by its header line.  The data segments are not read.
+_DECLARATION = re.compile(
+    r"^  \((import|tag|global|memory|type|table|elem|export|func)\b(.*)$",
+    re.MULTILINE)
+
+
+def _declarations(wat: str) -> list[tuple[str, str]]:
+    found = []
+    for kind, rest in _DECLARATION.findall(wat):
+        found.append((kind, rest.split()[0] if kind == "global" else rest))
+    return found
+
+
+@cache
+def _oracle() -> list[tuple[str, str]]:
+    """What the program without `f` (and `g`) declares."""
+    compiled = pipeline.compile(_SHARED + _SURVIVORS)
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    assert compiled.exports == ["h", "main"]
+    return _declarations(compiled.wat)
+
+
+@pytest.mark.parametrize("payload", list(_PAYLOADS))
+@pytest.mark.parametrize("route", _ROUTES)
+def test_a_dropped_function_declares_nothing(route: str, payload: str) -> None:
+    """The module of the program whose `f` is dropped declares what the
+    program without `f` declares, though `f` kept declares more, and the
+    surviving `h` runs through its own closure."""
+    kept = pipeline.compile(_program(route, payload, drop=False))
+    assert kept.ok, [d.format() for d in kept.diagnostics]
+    assert "f" in kept.exports
+    assert _declarations(kept.wat) != _oracle(), "f declares nothing kept"
+
+    dropped = pipeline.compile(_program(route, payload, drop=True))
+    assert dropped.ok, [d.format() for d in dropped.diagnostics]
+    codes = {d.error_code for d in dropped.warnings}
+    assert "E602" in codes
+    assert ("E620" in codes) == (route == "caller")
+    assert dropped.exports == ["h", "main"]
+    assert "f" in dropped.result.dropped_fns
+    assert _declarations(dropped.wat) == _oracle()
+    assert pipeline.run(dropped, "h", [5]).execution.value == 10
+
+
+# ---------------------------------------------------------------------
+# The reported instances
+# ---------------------------------------------------------------------
+
+
+def _wasi(tmp_path: Path, source: str) -> pipeline.CliResult:
+    path = tmp_path / "program.vera"
+    path.write_text(source, encoding="utf-8")
+    return pipeline.cli("compile", "--target", "wasi-p2", path,
+                        "-o", tmp_path / "program.wasm")
+
+
+#: The issue's program, its `g` dropped by a `hash` of a `Decimal`: the
+#: array of closures the issue dropped it with compiles since.
+_ISSUE = (
+    _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    + "\n"
+    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+        "let @Float64 = sin(1.0);\n"
+        "handle[State<Int>](@Int = @Int.0) {\n"
+        "  get(@Unit) -> { resume(@Int.0) },\n"
+        "  put(@Int) -> { resume(()) }\n"
+        "} in {\n  g(@Decimal.0, get(()))\n}"))
+    + "\npublic fn main(-> @Unit)\n  requires(true)\n  ensures(true)\n"
+    "  effects(<IO>)\n{\n  IO.print(\"ok\\n\")\n}\n")
+
+
+def test_repro_a_caller_of_a_dropped_function_declares_nothing(
+        tmp_path: Path) -> None:
+    """The issue's program: `f`, dropped as `g`'s caller (E620), declares
+    neither `sin` nor the `State<Int>` cell, and the WASI target builds the
+    module."""
+    compiled = pipeline.compile(_ISSUE)
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    assert {"E602", "E620"} <= {d.error_code for d in compiled.warnings}
+    assert compiled.exports == ["main"]
+    assert '"sin"' not in compiled.wat
+    assert "state_" not in compiled.wat
+    assert pipeline.run(compiled, "main").stdout == "ok\n"
+    wasi = _wasi(tmp_path, _ISSUE)
+    assert wasi.returncode == 0, wasi.stderr
+
+
+#: The first comment's route: `f`'s first closure lifts, calling `sin` and
+#: using a `State<Int>` cell, and its second fails (E602).
+_LATER_CLOSURE_FAILS = (
+    "type Mk = fn(Int -> Int) effects(pure);\n\n"
+    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+        "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
+        "  let @Float64 = sin(1.0);\n"
+        "  handle[State<Int>](@Int = @Int.0) {\n"
+        "    get(@Unit) -> { resume(@Int.0) },\n"
+        "    put(@Int) -> { resume(()) }\n"
+        "  } in {\n    get(())\n  }\n"
+        "};\n"
+        f"let @Mk = fn(@Int -> @Int) effects(pure) {{\n  {_DROPPER}\n"
+        "  @Int.1\n};\n"
+        "apply_fn(@Mk.1, apply_fn(@Mk.0, @Int.0))"))
+    + "\n" + _fn("public fn main(-> @Int)", "7"))
+
+
+def test_repro_a_closure_that_lifted_before_one_failed_declares_nothing(
+        tmp_path: Path) -> None:
+    """The closure that lifted before its sibling failed takes its `sin`
+    and its cell with it when `f` is dropped."""
+    compiled = pipeline.compile(_LATER_CLOSURE_FAILS)
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    assert compiled.exports == ["main"]
+    assert "f" in compiled.result.dropped_fns
+    assert '"sin"' not in compiled.wat
+    assert "state_" not in compiled.wat
+    assert "$anon_" not in compiled.wat
+    wasi = _wasi(tmp_path, _LATER_CLOSURE_FAILS)
+    assert wasi.returncode == 0, wasi.stderr
+
+
+#: The second comment's: `f`, dropped by its postcondition (E602), is the
+#: only function that instantiates `ident`.
+_CLONE = (
+    _fn("private forall<T> fn ident(@T -> @T)", "@T.0") + "\n"
+    + _fn("public fn f(@Decimal, @Int -> @Int)", "ident(@Int.0)",
+          ensures="hash(@Decimal.0) == 0")
+    + "\n" + _fn("public fn main(-> @Int)", "7"))
+
+
+def test_repro_a_dropped_function_leaves_no_clone() -> None:
+    """`ident$Int` exists for `f` alone, and leaves with it."""
+    compiled = pipeline.compile(_CLONE)
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    assert compiled.exports == ["main"]
+    assert "ident" not in compiled.wat
+    assert pipeline.run(compiled, "main").execution.value == 7
+
+
+#: The third comment's program, as it was reported: every closure lifts,
+#: and the postcondition drops `f` after them (E602).
+_AFTER_THE_LIFT = (
+    "type Mk = fn(Int -> Option<Int>) effects(pure);\n\n"
+    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+        "let @Mk = fn(@Int -> @Option<Int>) effects(pure) {\n"
+        "  let @Float64 = sin(1.0);\n"
+        "  Some(@Int.0)\n"
+        "};\n"
+        "match apply_fn(@Mk.0, @Int.0) {\n"
+        "  None -> 0,\n"
+        "  Some(@Int) -> @Int.0\n"
+        "}"), ensures="hash(@Decimal.0) == 0")
+    + "\n" + _fn("public fn main(-> @Int)", "7"))
+
+
+def test_repro_a_function_dropped_after_its_closures_lifted_keeps_none(
+        tmp_path: Path) -> None:
+    """The module is `main` alone: no closure, no table, no allocator and
+    no `sin`, and the WASI target builds it."""
+    compiled = pipeline.compile(_AFTER_THE_LIFT)
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    assert [d.error_code for d in compiled.warnings] == ["E602"]
+    assert compiled.exports == ["main"]
+    for absent in ("$anon_", "(table", "(elem", "$alloc", '"sin"',
+                   "closure_sig"):
+        assert absent not in compiled.wat, absent
+    wasi = _wasi(tmp_path, _AFTER_THE_LIFT)
+    assert wasi.returncode == 0, wasi.stderr
+
+
+# ---------------------------------------------------------------------
+# What the class's fix moves, pinned
+# ---------------------------------------------------------------------
+
+
+#: `f`'s closure took table slot 0 when `h`'s lifted; `f` is dropped
+#: (E620) after both compiled.
+_BEFORE_A_SURVIVOR = (
+    _SHARED
+    + _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    + "\n"
+    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+        "let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 + 1 };\n"
+        "g(@Decimal.0, apply_fn(@Mk.0, @Int.0))"))
+    + "\n" + _SURVIVORS)
+
+
+def test_repro_a_later_closure_takes_the_dropped_one_s_slot() -> None:
+    """`h`'s closure is the module's one, at slot 0, its struct stores 0,
+    and `h` runs through it."""
+    compiled = pipeline.compile(_BEFORE_A_SURVIVOR)
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    assert compiled.exports == ["h", "main"]
+    assert "(table 1 funcref)" in compiled.wat
+    assert "(elem (i32.const 0) func $anon_0)" in compiled.wat
+    assert "$anon_1" not in compiled.wat
+    assert "<closure:" not in compiled.wat
+    assert pipeline.run(compiled, "h", [5]).execution.value == 10
+    # A trap in the closure names `h`'s closure's lines, not `f`'s.
+    h_closure = 1 + _BEFORE_A_SURVIVOR.splitlines().index(
+        "  let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 * 2 };")
+    _file, first, _last = compiled.result.fn_source_map["anon_0"]
+    assert first == h_closure
+    assert "anon_1" not in compiled.result.fn_source_map
+
+
+#: A survivor applying a closure parameter, beside a dropped `f` whose
+#: closure is the program's only one.
+_CARRIER_ONLY = (
+    "type Mk = fn(Int -> Int) effects(pure);\n\n"
+    + _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    + "\n"
+    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+        "let @Float64 = sin(1.0);\n"
+        "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
+        "  let @Float64 = cos(1.0);\n  @Int.0 + 1\n};\n"
+        "g(@Decimal.0, apply_fn(@Mk.0, @Int.0))"))
+    + "\n"
+    + _fn("public fn k(@Mk, @Int -> @Int)", "apply_fn(@Mk.0, @Int.0)")
+    + "\n" + _fn("public fn main(-> @Int)", "7"))
+
+
+#: The same, `f` dropped by its postcondition after its closure lifted.
+_CARRIER_BESIDE_A_POSTCONDITION_DROP = (
+    "type Mk = fn(Int -> Int) effects(pure);\n\n"
+    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+        "let @Float64 = sin(1.0);\n"
+        "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
+        "  let @Float64 = cos(1.0);\n  @Int.0 + 1\n};\n"
+        "apply_fn(@Mk.0, @Int.0)"), ensures="hash(@Decimal.0) == 0")
+    + "\n"
+    + _fn("public fn k(@Mk, @Int -> @Int)", "apply_fn(@Mk.0, @Int.0)")
+    + "\n" + _fn("public fn main(-> @Int)", "7"))
+
+
+@pytest.mark.parametrize("source", [
+    _CARRIER_ONLY, _CARRIER_BESIDE_A_POSTCONDITION_DROP,
+], ids=["caller", "postcondition"])
+def test_repro_a_survivor_s_indirect_call_keeps_the_table_as_stubs(
+        source: str) -> None:
+    """The drop pass judged `k`'s `call_indirect` with `f`'s closure in the
+    table, as it did when the closure stayed, so the table stays, its slot
+    a stub that declares nothing: `k` is kept, and neither `sin` nor `cos`
+    is declared."""
+    compiled = pipeline.compile(source)
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    assert compiled.exports == ["k", "main"]
+    assert "(table 1 funcref)" in compiled.wat
+    assert "(func $anon_0 unreachable)" in compiled.wat
+    assert '"sin"' not in compiled.wat
+    assert '"cos"' not in compiled.wat
+    assert pipeline.run(compiled, "main").execution.value == 7
+
+
+#: `f`'s `where` helper compiles on its own, after `f`, which is dropped
+#: (E620) once every function has.
+_HELPER_OF_A_CALLER = (
+    _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    + "\n"
+    + _fn("public fn f(@Decimal, @Int -> @Int)",
+          "g(@Decimal.0, helper(@Int.0))", tail=_HELPER)
+    + "\n" + _fn("public fn main(-> @Int)", "7"))
+
+
+def test_repro_a_dropped_function_s_where_helper_leaves_with_it() -> None:
+    """The helper, and the `cos` it calls, go with `f`."""
+    compiled = pipeline.compile(_HELPER_OF_A_CALLER)
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    assert compiled.exports == ["main"]
+    assert "helper" not in compiled.wat
+    assert '"cos"' not in compiled.wat
