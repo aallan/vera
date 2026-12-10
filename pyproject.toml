@@ -60,7 +60,7 @@ Changelog = "https://github.com/aallan/vera/blob/main/CHANGELOG.md"
 # reads project.dependencies only — optional extras are exempt by
 # design, see README §Supported platforms).
 lsp = [
-    "pygls>=2.0",
+    "pygls>=3.0",
     "lsprotocol>=2023.0",
 ]
 dev = [

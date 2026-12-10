@@ -48,7 +48,6 @@ Things Vera cannot do, as distinct from defects in what it claims to do.
 | There is no package system or registry: all code shares one module tree resolved from the filesystem. The design discussion is on the issue. | [#130](https://github.com/aallan/vera/issues/130) |
 | There is no interactive read-eval-print loop; the shortest feedback path is `vera run` on a file. | [#224](https://github.com/aallan/vera/issues/224) |
 | The language server resolves module imports from disk rather than open editor buffers, so unsaved changes in imported files are not seen. | [#724](https://github.com/aallan/vera/issues/724) |
-| `vera lsp` will not run on Python 3.16 or later: its `pygls` dependency calls `asyncio.iscoroutinefunction`, which Python 3.16 removes. The fix belongs to pygls (a move to `inspect.iscoroutinefunction`); the issue keeps the `[lsp]` extra's support window explicit, and the rest of the toolchain is unaffected. | [#753](https://github.com/aallan/vera/issues/753) |
 | LSP slot go-to-definition covers parameters only: `let` and `match` bindings are not navigable, and there is no mechanical slot-index rewriting on signature change. | [#181](https://github.com/aallan/vera/issues/181) |
 | There is no date or time handling beyond `IO.time`: no ISO 8601 parsing, formatting or arithmetic. | [#233](https://github.com/aallan/vera/issues/233) |
 | There are no cryptographic primitives (no hashing, no HMAC), which API-authentication patterns such as webhook signatures need. | [#235](https://github.com/aallan/vera/issues/235) |
