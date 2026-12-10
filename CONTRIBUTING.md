@@ -134,6 +134,8 @@ Plain `uv sync` (without `--extra dev`) skips the dev extras and removes pytest,
 the lockfile is consistent with `pyproject.toml`, or `uv lock` to regenerate it after updating
 dependencies. CI enforces that `uv.lock` stays current.
 
+CI installs from the lock, not from the ranges in `pyproject.toml`: every job that runs the suite or a gate runs `uv sync --locked --extra dev` with a pinned uv, so CI runs exactly the pytest, ruff, mypy and pre-commit the lock names, and `uv sync --extra dev` gives you the same versions locally.  A new release of a tool therefore reaches CI only through a pull request that updates the lock.  To upgrade one, run `uv lock --upgrade-package <tool>` (or widen its range in `pyproject.toml` and run `uv lock`), fix whatever the new version reports, and open that change as a pull request of its own; Dependabot opens such pull requests too.  A workflow step that installs anything else pins it exactly or says why it does not, which `scripts/check_locked_installs.py` enforces (TESTING.md § How CI gets its tools).
+
 ### Pre-commit Hooks
 
 The hooks are defined in `.pre-commit-config.yaml`.  Most run at the commit stage (after `pre-commit install`); `check-changelog-updated` and `uv-lock-check`, described below, run at the push stage (after `pre-commit install --hook-type pre-push`). Most commit-stage hooks have per-hook `files:` / `types:` filters: ruff runs only when Python files are staged, and `check_diagnostic_examples.py` only when a `.md`/`.txt` file or compiler source changes. A plain-text commit touching only one markdown file triggers a small subset; a compiler-level commit triggers most of them.

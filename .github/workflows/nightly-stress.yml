@@ -75,8 +75,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      # uv.lock's environment, as ci.yml's jobs install it (its shard job
+      # says why); scripts/check_locked_installs.py holds the uv pin.
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        shell: bash
+        run: |
+          pip install "uv==0.13.13"
+          uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Run stress tests
         # `-m stress` overrides the default `-m 'not stress'`

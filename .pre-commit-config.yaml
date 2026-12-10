@@ -205,6 +205,16 @@ repos:
         # files are all the hook reads (#1838); the CI lint job reads them all.
         files: '^vera/.*\.py$'
 
+      # Every workflow installs its tools from uv.lock, an exact pin, or a
+      # step that says with `# lock-exempt: <reason>` why it resolves afresh.
+      # It reads the workflows alone, so a workflow is what fires it.
+      - id: locked-installs
+        name: locked installs
+        entry: .venv/bin/python scripts/check_locked_installs.py
+        language: system
+        pass_filenames: false
+        files: '(^\.github/workflows/.*\.ya?ml$|^scripts/check_locked_installs\.py$)'
+
       - id: history-rows
         name: history rows
         entry: .venv/bin/python scripts/check_history_rows.py
