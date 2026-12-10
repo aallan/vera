@@ -886,11 +886,9 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
     _handle("decimal", "decimal_sub", _I32_PAIR, ("i32",)),
     _handle("decimal", "decimal_to_float", ("i32",), ("f64",)),
     _handle("decimal", "decimal_to_string", ("i32",), _I32_PAIR),
-    # --- The wrap table's two helpers (#573, #695/#705): declared when
-    # any wrapper is, and called by `$gc_collect`'s phase 2c and by the
-    # wrap step ---------------------------------------------------------------
+    # --- The wrap table's destructor (#573): declared when any wrapper
+    # is, and called by `$gc_collect`'s phase 2c ----------------------------
     HostImport("host_decref_handle", "wrap", ("i32", "i32")),
-    HostImport("attach_bucket_to_wrapper", "wrap", ("i32", "i32", "i32")),
     # --- Json and Html: the parsers build a `JObject`'s and an
     # `HtmlElement`'s `Map` through the module's own functions (#1676) -----
     _heap("json", "json_parse", _I32_PAIR, ("i32",)),

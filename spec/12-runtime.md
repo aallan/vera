@@ -89,7 +89,6 @@ The module imports host functions from the runtime for two distinct reasons. The
 | `vera.decimal_to_float` | `(i32) -> (f64)` | Program uses `decimal_to_float` |
 | `vera.decimal_to_string` | `(i32) -> (i32, i32)` | Program uses `decimal_to_string` |
 | `vera.host_decref_handle` | `(i32, i32) -> ()` | Program holds a host handle (a `Decimal` or a `Future`) |
-| `vera.attach_bucket_to_wrapper` | `(i32, i32, i32) -> ()` | Program holds a host handle (a `Decimal` or a `Future`) |
 | `vera.json_parse` | `(i32, i32) -> (i32)` | Program uses `json_parse` |
 | `vera.json_stringify` | `(i32) -> (i32, i32)` | Program uses `json_stringify` |
 | `vera.html_parse` | `(i32, i32) -> (i32)` | Program uses `html_parse` |
