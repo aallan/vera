@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import ClassVar
 
 from vera import ast, carriers, naming
+from vera.codegen.assembly import heap_trap
 from vera.monomorphize import mangle_type_name
 from vera.obligations.table import ENTRY, MEASURE, RETURN, Evaluation, Row
 from vera.skip import CodegenSkip
@@ -1298,18 +1299,23 @@ class ContractsMixin:
         ctx: WasmContext,
         contract: ast.Decreases,
         env: WasmSlotEnv,
-    ) -> list[list[str]] | None:
+    ) -> list[tuple[list[str], str | None]] | None:
         """Translate every measure component to value-producing WAT.
 
-        An i64 component passes through; an ADT component is ranked
-        through its structural-size helper.  Snapshots the rank-helper
-        accumulator up front and restores it on EVERY failure, so a
-        partial translation never leaves committed helpers with no
+        Each component is ``(instrs, compare)``: *instrs* leave an i64 on
+        the stack, and *compare* is None for a scalar component, which is
+        compared by value.  An ADT component's i64 is its pointer (zero-
+        extended, so it rides the chain's i64 slot), and *compare* names
+        the helper that ranks a new pointer against an old one
+        (:meth:`_dec_rank_helper`, #1883): the value is never ranked on its
+        own, so evaluating the measure walks nothing.  Snapshots the
+        rank-helper accumulator up front and restores it on EVERY failure,
+        so a partial translation never leaves committed helpers with no
         guard using them.  Shared by the entry check and the self-tail
         site check — the single home for the translate/rank/rollback
         discipline (PR #1179 review).
         """
-        comp_values: list[list[str]] = []
+        comps: list[tuple[list[str], str | None]] = []
         helpers_snapshot = dict(self._dec_rank_helpers)
         for expr in contract.exprs:
             instrs = ctx.translate_expr(expr, env)
@@ -1318,7 +1324,7 @@ class ContractsMixin:
                 return None
             wt = ctx._expr_width(expr)
             if wt == "i64":
-                comp_values.append(instrs)
+                comps.append((instrs, None))
                 continue
             # An i32 component is an ADT pointer (E127 rejects Bool/Byte
             # measures at check time): rank it by structural size.
@@ -1326,35 +1332,88 @@ class ContractsMixin:
             if adt_name is None:
                 self._dec_rank_helpers = helpers_snapshot
                 return None
-            size_fn = self._dec_rank_helper(adt_name)
-            if size_fn is None:
+            compare_fn = self._dec_rank_helper(adt_name)
+            if compare_fn is None:
                 self._dec_rank_helpers = helpers_snapshot
                 return None
-            comp_values.append([*instrs, f"call {size_fn}"])
-        return comp_values
+            comps.append(([*instrs, "i64.extend_i32_u"], compare_fn))
+        return comps
+
+    @staticmethod
+    def _dec_lex_ok(
+        measured: list[int],
+        previous: list[str],
+        verdicts: list[int | None],
+    ) -> list[str]:
+        """The lexicographic decrease test over the components (#1172).
+
+        ``ok_k = (lt_k) || (eq_k && ok_{k+1})``, the last component strict
+        only, built innermost-first so the chain is straight-line stack
+        code.  A scalar component reads ``lt`` as ``new < old && new >= 0``
+        and ``eq`` as ``new == old``, *previous[k]* being the instruction
+        that pushes the old value.  An ADT component reads both off the
+        verdict its compare helper left in local *verdicts[k]* (-1, 0 or
+        1, the sign of ``size(new) - size(old)``): a size is at least 1,
+        so ``size(new) < size(old)`` is the whole of its ``lt``.
+        """
+        n = len(measured)
+
+        def _lt(k: int) -> list[str]:
+            verdict = verdicts[k]
+            if verdict is not None:
+                return [f"  local.get {verdict}", "  i32.const -1", "  i32.eq"]
+            return [
+                f"  local.get {measured[k]}",
+                f"  {previous[k]}",
+                "  i64.lt_s",
+                f"  local.get {measured[k]}",
+                "  i64.const 0",
+                "  i64.ge_s",
+                "  i32.and",
+            ]
+
+        def _eq(k: int) -> list[str]:
+            verdict = verdicts[k]
+            if verdict is not None:
+                return [f"  local.get {verdict}", "  i32.eqz"]
+            return [
+                f"  local.get {measured[k]}",
+                f"  {previous[k]}",
+                "  i64.eq",
+            ]
+
+        def _ok(k: int) -> list[str]:
+            if k == n - 1:
+                return _lt(k)
+            return [*_lt(k), *_eq(k), *_ok(k + 1), "  i32.and", "  i32.or"]
+
+        return _ok(0)
 
     def _compile_decreases_entry(
         self,
         ctx: WasmContext,
         decl: ast.FnDecl,
         env: WasmSlotEnv,
-    ) -> tuple[list[str], list[str], list[str] | None]:
+    ) -> tuple[list[str], list[str], list[str], list[str] | None]:
         """Compile the entry check-and-set of the termination guard (#1172).
 
         For a function carrying a ``decreases`` clause, emits at entry:
 
         1. save this function's guard globals into fresh locals,
-        2. evaluate every measure component (an ADT component through its
-           structural-size helper, :meth:`_dec_rank_helper`),
+        2. evaluate every measure component (an ADT component as its
+           pointer, ranked only against another, :meth:`_dec_rank_helper`),
         3. if a previous activation is live, trap through
            ``$vera.contract_fail`` unless the components decrease
            lexicographically while staying non-negative — the runtime
            mirror of ``_verify_decreases``'s Z3 rule
-           (``new < old && new >= 0``, ADTs by rank), extended
+           (``new < old && new >= 0``, ADTs by structural size), extended
            componentwise per spec §5.6.1's lexicographic tuples,
         4. record this activation's components as the new baseline.
 
-        Returns ``(entry_instrs, restore_instrs, self_tail_prefix)``.
+        Returns ``(head_instrs, entry_instrs, restore_instrs,
+        self_tail_prefix)``.  The head (empty unless the measure has an
+        ADT component) runs first in the function, before the
+        preconditions: it reads and clears the flag a self-tail hop sets.
         The restores run at every non-trap exit (`_compile_fn` places
         them after the postconditions).  ``self_tail_prefix`` keeps TCO
         alive for SELF-recursive tail calls — the #517 property the
@@ -1376,7 +1435,7 @@ class ContractsMixin:
         call to an unguarded target just prepends the restores.
 
         A measure component the backend cannot translate produces no
-        guard (``([], [])``): the static tier has already disclosed the
+        guard (``([], [], [], None)``): the static tier has already disclosed the
         obligation, and a partial guard would claim a check it does not
         perform.  Per-function state lives in module globals
         (``$dec_prev_<fn>_<k>`` / ``$dec_active_<fn>``, emitted by
@@ -1390,7 +1449,7 @@ class ContractsMixin:
             None,
         )
         if contract is None:
-            return [], [], None
+            return [], [], [], None
         # An Exn-declaring function gets no guard: a WASM `throw`
         # unwinds past the trailing exit restores, leaving
         # `$dec_active_<fn>` set and `$dec_prev_<fn>_<k>` holding the
@@ -1403,7 +1462,7 @@ class ContractsMixin:
         # #1695: the table's row decides: a `decreases` on an `Exn` row, or
         # with a component code generation cannot rank, is unguardable.
         if not ctx._checked(ctx._row(contract, "decreases")):
-            return [], [], None
+            return [], [], [], None
 
         name = decl.name
         # #1695: the measure's operations at the entry evaluation read the
@@ -1411,18 +1470,61 @@ class ContractsMixin:
         with ctx._evaluating(MEASURE):
             maybe_components = self._dec_translate_measure(ctx, contract, env)
         if maybe_components is None:
-            return [], [], None
-        comp_values = maybe_components
+            return [], [], [], None
+        comp_values = [instrs for instrs, _ in maybe_components]
+        compares = [compare for _, compare in maybe_components]
+        adt = [k for k, compare in enumerate(compares) if compare is not None]
 
         n = len(comp_values)
         saved_prev = [ctx.alloc_local("i64") for _ in range(n)]
         saved_active = ctx.alloc_local("i32")
         measured = [ctx.alloc_local("i64") for _ in range(n)]
+        # #1883: an ADT component's baseline is the previous activation's
+        # pointer, not its size.  The size is worked out only when a hop's
+        # new value is not found a few levels below that pointer, and is
+        # then kept beside it in `$dec_rank_<fn>_<k>` (-1 until known), so
+        # each baseline is sized at most once however many calls are ranked
+        # against it.  The pointer must stay a live object while it is a
+        # baseline: it is this activation's own parameter (a measure's ADT
+        # component is a parameter slot, `_dec_measure_adt_name`), which
+        # the GC prologue roots for the activation's lifetime once the
+        # function counts as allocating.  Without that root an activation
+        # that no longer uses its parameter could let a collection free it
+        # and reuse the block, and the search below it would read another
+        # value's fields.
+        saved_rank = {k: ctx.alloc_local("i64") for k in adt}
+        verdicts: list[int | None] = [
+            ctx.alloc_local("i32") if k in saved_rank else None
+            for k in range(n)
+        ]
+        head: list[str] = []
+        entered_by_hop: int | None = None
+        if adt:
+            ctx.needs_alloc = True
+            # #1883: a self-tail hop's call-site check has already ranked
+            # this activation's measure below the one it replaces, which
+            # was itself ranked below the baseline the restored globals
+            # now hold (at its own entry, or by the hop before it), and the
+            # lexicographic order is transitive: the entry comparison
+            # after a hop cannot trap, so it is skipped rather than ranked
+            # against a baseline arbitrarily far above.  The flag is read
+            # and cleared first thing, before a precondition could call
+            # this function and see it.
+            entered_by_hop = ctx.alloc_local("i32")
+            head = [
+                f"global.get $dec_hop_{name}",
+                f"local.set {entered_by_hop}",
+                "i32.const 0",
+                f"global.set $dec_hop_{name}",
+            ]
 
         entry: list[str] = []
         for k in range(n):
             entry.append(f"global.get $dec_prev_{name}_{k}")
             entry.append(f"local.set {saved_prev[k]}")
+        for k in adt:
+            entry.append(f"global.get $dec_rank_{name}_{k}")
+            entry.append(f"local.set {saved_rank[k]}")
         entry.append(f"global.get $dec_active_{name}")
         entry.append(f"local.set {saved_active}")
         for k in range(n):
@@ -1430,34 +1532,29 @@ class ContractsMixin:
             entry.append(f"local.set {measured[k]}")
 
         entry.append(f"local.get {saved_active}")
+        if entered_by_hop is not None:
+            entry.append(f"local.get {entered_by_hop}")
+            entry.append("i32.eqz")
+            entry.append("i32.and")
         entry.append("if")
-        # Lexicographic decrease against the saved previous components:
-        #   ok_k = (m_k < p_k && m_k >= 0) || (m_k == p_k && ok_{k+1})
-        # built innermost-first so the whole chain is straight-line
-        # stack code.
-        def _ok(k: int) -> list[str]:
-            strict = [
+        # An ADT component's verdict, and the size of the baseline if the
+        # compare had to work it out, which the restore below hands back
+        # to the activation that owns that baseline.
+        for k in adt:
+            entry.extend([
                 f"  local.get {measured[k]}",
+                "  i32.wrap_i64",
                 f"  local.get {saved_prev[k]}",
-                "  i64.lt_s",
-                f"  local.get {measured[k]}",
-                "  i64.const 0",
-                "  i64.ge_s",
-                "  i32.and",
-            ]
-            if k == n - 1:
-                return strict
-            return [
-                *strict,
-                f"  local.get {measured[k]}",
-                f"  local.get {saved_prev[k]}",
-                "  i64.eq",
-                *_ok(k + 1),
-                "  i32.and",
-                "  i32.or",
-            ]
-
-        entry.extend(_ok(0))
+                "  i32.wrap_i64",
+                f"  local.get {saved_rank[k]}",
+                f"  call {compares[k]}",
+                f"  local.set {saved_rank[k]}",
+                f"  local.set {verdicts[k]}",
+            ])
+        # Lexicographic decrease against the saved previous components.
+        entry.extend(self._dec_lex_ok(
+            measured, [f"local.get {saved_prev[k]}" for k in range(n)],
+            verdicts))
         entry.append("  i32.eqz")
         entry.append("  if")
         msg = (
@@ -1475,6 +1572,9 @@ class ContractsMixin:
         for k in range(n):
             entry.append(f"local.get {measured[k]}")
             entry.append(f"global.set $dec_prev_{name}_{k}")
+        for k in adt:
+            entry.append("i64.const -1")
+            entry.append(f"global.set $dec_rank_{name}_{k}")
         entry.append("i32.const 1")
         entry.append(f"global.set $dec_active_{name}")
 
@@ -1482,12 +1582,24 @@ class ContractsMixin:
         for k in range(n):
             restore.append(f"local.get {saved_prev[k]}")
             restore.append(f"global.set $dec_prev_{name}_{k}")
+        for k in adt:
+            restore.append(f"local.get {saved_rank[k]}")
+            restore.append(f"global.set $dec_rank_{name}_{k}")
         restore.append(f"local.get {saved_active}")
         restore.append(f"global.set $dec_active_{name}")
 
         self._dec_guard_fns[name] = n
+        if adt:
+            # The rank helpers this guard calls are in this function's
+            # declaration record (#1795), as these components are, so a
+            # function dropped after this point (a body skip, E602; a
+            # dangling caller, E620; one only a dropped function needed)
+            # takes them with it, and a helper that names `$heap_ptr` and
+            # the trap signal never reaches a module whose survivors
+            # declare neither.
+            self._dec_adt_components[name] = tuple(adt)
         tail_prefix = self._dec_self_tail_prefix(ctx, decl, contract, restore)
-        return entry, restore, tail_prefix
+        return head, entry, restore, tail_prefix
 
     def _dec_self_tail_prefix(
         self,
@@ -1557,10 +1669,15 @@ class ContractsMixin:
             )
             if maybe_components is None:
                 return None
-            comp_values = maybe_components
+            comp_values = [instrs for instrs, _ in maybe_components]
+            compares = [compare for _, compare in maybe_components]
 
         n = len(comp_values)
         measured = [ctx.alloc_local("i64") for _ in range(n)]
+        verdicts: list[int | None] = [
+            ctx.alloc_local("i32") if compare is not None else None
+            for compare in compares
+        ]
 
         prefix: list[str] = []
         # Capture: pop in reverse parameter order (a pair pops len, ptr).
@@ -1572,30 +1689,27 @@ class ContractsMixin:
             prefix.append(f"local.set {measured[k]}")
         prefix.append(f"global.get $dec_active_{name}")
         prefix.append("if")
-
-        def _ok(k: int) -> list[str]:
-            strict = [
+        # #1883: an ADT component's previous value is this activation's
+        # own parameter, so the usual hop (to a field of it) is found at
+        # the first level of the compare's search.  A size it works out
+        # is dropped: the restore below hands the globals back to the
+        # activation this one replaces.
+        for k, compare in enumerate(compares):
+            if compare is None:
+                continue
+            prefix.extend([
                 f"  local.get {measured[k]}",
+                "  i32.wrap_i64",
                 f"  global.get $dec_prev_{name}_{k}",
-                "  i64.lt_s",
-                f"  local.get {measured[k]}",
-                "  i64.const 0",
-                "  i64.ge_s",
-                "  i32.and",
-            ]
-            if k == n - 1:
-                return strict
-            return [
-                *strict,
-                f"  local.get {measured[k]}",
-                f"  global.get $dec_prev_{name}_{k}",
-                "  i64.eq",
-                *_ok(k + 1),
-                "  i32.and",
-                "  i32.or",
-            ]
-
-        prefix.extend(_ok(0))
+                "  i32.wrap_i64",
+                f"  global.get $dec_rank_{name}_{k}",
+                f"  call {compare}",
+                "  drop",
+                f"  local.set {verdicts[k]}",
+            ])
+        prefix.extend(self._dec_lex_ok(
+            measured, [f"global.get $dec_prev_{name}_{k}" for k in range(n)],
+            verdicts))
         prefix.append("  i32.eqz")
         prefix.append("  if")
         msg = (
@@ -1615,6 +1729,12 @@ class ContractsMixin:
         prefix.append("  end")
         prefix.append("end")
         prefix.extend(restore)
+        if any(compare is not None for compare in compares):
+            # The callee's entry need not rank this hop again (see the
+            # head `_compile_decreases_entry` builds).  Nothing runs
+            # between this and the transfer but the `$gc_sp` restore.
+            prefix.append("i32.const 1")
+            prefix.append(f"global.set $dec_hop_{name}")
         # Re-push the arguments in parameter order for the transfer.
         for _kinds, locs in param_layout:
             for loc in locs:
@@ -1649,99 +1769,318 @@ class ContractsMixin:
             return expr.type_name
         return None
 
-    def _dec_rank_helper(self, adt_name: str) -> str | None:
-        """Emit (once) and name the structural-size helper for *adt_name*.
+    #: How many levels below the previous measure the compare helper looks
+    #: for the new one before it ranks the two by size (#1883).  A self-
+    #: recursive hop to a field is found at the first level, a hop through
+    #: a constructor of another type (a tree's forest of children) at the
+    #: second; each level costs the nodes above it again, so the depth is
+    #: kept small and anything deeper is ranked by size.
+    _DEC_SEARCH_DEPTH = 4
 
-        ``$dec_size_<T>(ptr) -> i64`` counts constructors: 1 for the node
-        plus the recursive size of every field whose declared type is
-        itself a layout-backed ADT.  Scalar fields and erased
-        type-parameter fields contribute nothing — the order is the
-        concrete structure's size, which spec §5.6.1(3) states.  Mutually
-        recursive ADTs work because helpers are recorded before their
-        bodies are built.  Returns None when the layout (or its parallel
-        ``field_types``) is unavailable — the caller then emits no guard.
+    def _dec_rank_helper(self, adt_name: str) -> str | None:
+        """Emit (once) and name the rank-compare helper for *adt_name*.
+
+        The order is the structural size spec §5.6.1(3) states: 1 for each
+        constructor, summed over every field whose declared type is itself
+        a layout-backed ADT; scalar fields contribute nothing.  Two
+        helpers carry it (#1883), both loops, so a walk takes no stack
+        however deep the structure:
+
+        - ``$dec_size_<T>(root, target, limit) -> i64`` walks *root* with
+          an explicit stack of ``(pointer, type, depth)`` entries kept
+          above ``$heap_ptr`` (scratch nothing else uses while no
+          allocation runs, the mark bitmap's region, grown with
+          ``memory.grow``).  It expands the nodes above depth *limit*
+          (unsigned, so -1 is none), and returns -1 as soon as a field of
+          type ``T`` holds *target*, else the number of nodes it visited;
+          with no limit that number is the size.
+        - ``$dec_cmp_<T>(new, old, rank) -> (i32, i64)`` is the sign of
+          ``size(new) - size(old)``, and the size of *old* when it is
+          known (*rank* is the caller's cached one, -1 for none).  The same
+          pointer is equal.  A *new* found strictly below *old* through
+          fields, by an iterative deepening of up to
+          :data:`_DEC_SEARCH_DEPTH` levels, is smaller: the field's
+          subtree is one summand of *old*'s size, and *old* adds itself.
+          Otherwise *old* is counted whole unless *rank* holds its size,
+          and that walk looks for *new* at every depth (a find is smaller,
+          as above); a *new* not found is sized and the two compared.  So
+          every verdict is the one the sizes give, and only the cost
+          depends on the search: a hop to a subterm at any depth costs the
+          nodes the walk meets before it, and a hop to any other value the
+          size of the new value, plus the old one's where it is not cached.
+
+        A subterm found is the same object as part of *old*, read through
+        a field of type ``T``, so its size is the size of that summand:
+        the shortcut cannot disagree with the sizes.  Every type reachable
+        through the fields must have a concrete layout; a parameterized
+        field (the registered generic offsets are not authoritative for
+        concrete construction, see :meth:`_dec_measure_adt_name`), a
+        type-var or unknown field type, or a missing ``field_types`` fails
+        the whole helper, and the measure gets no guard rather than a
+        frozen or wrong-offset rank (both false-trapped genuinely
+        shrinking programs: ch02_adt_recursive, ch02_adt_tuple_recursive).
+        Returns None in that case.
         """
         mangled = mangle_type_name(adt_name)
-        fn_name = f"$dec_size_{mangled}"
-        if fn_name in self._dec_rank_helpers:
-            return fn_name
-        layouts = self._adt_layouts.get(adt_name)
-        if not layouts:
-            return None
-        # Snapshot the accumulator: on failure EVERY helper this walk
-        # committed is rolled back, not just our own reservation.  A
-        # nested helper completed through the reservation short-circuit
-        # stores a real body that calls THIS name — keeping it after the
-        # reservation is deleted dangles `unknown func` at wat2wasm,
-        # killing the compile on a check-green program (the
-        # `_lift_pending_closures` rollback discipline; PR #1179 review).
-        snapshot = dict(self._dec_rank_helpers)
-        # Reserve the name first so a recursive field type terminates.
-        self._dec_rank_helpers[fn_name] = ""
+        size_fn = f"$dec_size_{mangled}"
+        cmp_fn = f"$dec_cmp_{mangled}"
+        if cmp_fn in self._dec_rank_helpers:
+            return cmp_fn
+        # Every type reachable through the fields, `adt_name` first (index
+        # 0), and per type and constructor the ADT fields to expand.
+        order = [adt_name]
+        index = {adt_name: 0}
+        expand: list[tuple[int, int, list[tuple[int, int]]]] = []
+        at = 0
+        while at < len(order):
+            layouts = self._adt_layouts.get(order[at])
+            if not layouts:
+                return None
+            for _ctor_name, layout in sorted(
+                layouts.items(), key=lambda kv: kv[1].tag,
+            ):
+                if not layout.field_offsets:
+                    continue
+                if (layout.field_types
+                        and len(layout.field_types)
+                        != len(layout.field_offsets)):
+                    return None
+                children: list[tuple[int, int]] = []
+                for i, (offset, _wt) in enumerate(layout.field_offsets):
+                    ftype = (
+                        layout.field_types[i] if layout.field_types else None
+                    )
+                    if ftype in self._DEC_SCALAR_FIELD_TYPES:
+                        continue  # contributes nothing to the rank
+                    if (
+                        ftype is None
+                        or "<" in ftype
+                        or ftype not in self._adt_layouts
+                    ):
+                        return None
+                    if ftype not in index:
+                        index[ftype] = len(order)
+                        order.append(ftype)
+                    children.append((offset, index[ftype]))
+                if children:
+                    expand.append((at, layout.tag, children))
+            at += 1
 
-        lines = [
-            f"  (func {fn_name} (param $p i32) (result i64)",
-            "    (local $tag i32)",
-            "    (local $acc i64)",
-            "    local.get $p",
+        def _push(type_index: int) -> list[str]:
+            """Push ``($c, type_index, $d + 1)``, growing memory first."""
+            return [
+                "local.get $sp",
+                "i32.const 12",
+                "i32.add",
+                "memory.size",
+                "i32.const 16",
+                "i32.shl",
+                "i32.gt_u",
+                "if",
+                "  i32.const 1",
+                "  memory.grow",
+                "  i32.const -1",
+                "  i32.eq",
+                "  if",
+                *heap_trap("    ").splitlines(),
+                "  end",
+                "end",
+                "local.get $sp",
+                "local.get $c",
+                "i32.store",
+                "local.get $sp",
+                f"i32.const {type_index}",
+                "i32.store offset=4",
+                "local.get $sp",
+                "local.get $d",
+                "i32.const 1",
+                "i32.add",
+                "i32.store offset=8",
+                "local.get $sp",
+                "i32.const 12",
+                "i32.add",
+                "local.set $sp",
+            ]
+
+        walk = [
+            "global.get $heap_ptr",
+            "local.tee $base",
+            "local.set $sp",
+            "local.get $root",
+            "local.set $c",
+            "i32.const -1",
+            "local.set $d",
+            *_push(0),
+            "block $done",
+            "  loop $next",
+            "    local.get $sp",
+            "    local.get $base",
+            "    i32.eq",
+            "    br_if $done",
+            "    local.get $sp",
+            "    i32.const 12",
+            "    i32.sub",
+            "    local.tee $sp",
             "    i32.load",
-            "    local.set $tag",
+            "    local.set $p",
+            "    local.get $sp",
+            "    i32.load offset=4",
+            "    local.set $ty",
+            "    local.get $sp",
+            "    i32.load offset=8",
+            "    local.set $d",
+            "    ;; dec-visit: one node counted",
+            "    local.get $n",
             "    i64.const 1",
-            "    local.set $acc",
+            "    i64.add",
+            "    local.set $n",
+            "    local.get $d",
+            "    local.get $limit",
+            "    i32.lt_u",
+            "    if",
+            "      local.get $p",
+            "      i32.load",
+            "      local.set $tag",
         ]
-        ok = True
-        for _ctor_name, layout in sorted(
-            layouts.items(), key=lambda kv: kv[1].tag,
-        ):
-            if not layout.field_offsets:
-                continue
-            if (layout.field_types
-                    and len(layout.field_types) != len(layout.field_offsets)):
-                ok = False
-                break
-            for i, (offset, _wt) in enumerate(layout.field_offsets):
-                ftype = (
-                    layout.field_types[i] if layout.field_types else None
-                )
-                if ftype in self._DEC_SCALAR_FIELD_TYPES:
-                    continue  # contributes nothing to the rank
-                if (
-                    ftype is None
-                    or "<" in ftype
-                    or ftype not in self._adt_layouts
-                ):
-                    # No field metadata, a parameterized field (the
-                    # registered generic offsets are not authoritative
-                    # for concrete construction — see
-                    # `_dec_measure_adt_name`), or a type-var / unknown
-                    # field type: the rank cannot be computed soundly, so
-                    # the WHOLE helper fails, the measure gets no guard —
-                    # never a frozen or wrong-offset rank (both false-
-                    # trapped genuinely shrinking programs:
-                    # ch02_adt_recursive, ch02_adt_tuple_recursive).
-                    ok = False
-                    break
-                sub = self._dec_rank_helper(ftype)
-                if sub is None:
-                    ok = False
-                    break
-                lines.append("    local.get $tag")
-                lines.append(f"    i32.const {layout.tag}")
-                lines.append("    i32.eq")
-                lines.append("    if")
-                lines.append("      local.get $acc")
-                lines.append("      local.get $p")
-                lines.append(f"      i32.load offset={offset}")
-                lines.append(f"      call {sub}")
-                lines.append("      i64.add")
-                lines.append("      local.set $acc")
-                lines.append("    end")
-            if not ok:
-                break
-        if not ok:
-            self._dec_rank_helpers = snapshot
-            return None
-        lines.append("    local.get $acc")
-        lines.append("  )")
-        self._dec_rank_helpers[fn_name] = "\n".join(lines)
-        return fn_name
+        for type_index, tag, children in expand:
+            walk.extend([
+                "      local.get $ty",
+                f"      i32.const {type_index}",
+                "      i32.eq",
+                "      local.get $tag",
+                f"      i32.const {tag}",
+                "      i32.eq",
+                "      i32.and",
+                "      if",
+            ])
+            for offset, child_index in children:
+                walk.extend([
+                    "        local.get $p",
+                    f"        i32.load offset={offset}",
+                    "        local.set $c",
+                ])
+                if child_index == 0:
+                    walk.extend([
+                        "        local.get $c",
+                        "        local.get $target",
+                        "        i32.eq",
+                        "        if",
+                        "          i64.const -1",
+                        "          return",
+                        "        end",
+                    ])
+                walk.extend(f"        {i}" for i in _push(child_index))
+            walk.append("      end")
+        walk.extend([
+            "    end",
+            "    br $next",
+            "  end",
+            "end",
+            "local.get $n",
+        ])
+        size_lines = [
+            f"  (func {size_fn} (param $root i32) (param $target i32) "
+            "(param $limit i32) (result i64)",
+            *(f"    (local ${name} i32)"
+              for name in ("base", "sp", "p", "ty", "d", "tag", "c")),
+            "    (local $n i64)",
+            *(f"    {i}" for i in walk),
+            "  )",
+        ]
+        cmp_lines = [
+            f"  (func {cmp_fn} (param $new i32) (param $old i32) "
+            "(param $rank i64) (result i32 i64)",
+            "    (local $d i32)",
+            "    (local $prev i64)",
+            "    (local $r i64)",
+            "    local.get $new",
+            "    local.get $old",
+            "    i32.eq",
+            "    if",
+            "      i32.const 0",
+            "      local.get $rank",
+            "      return",
+            "    end",
+            "    i64.const 1",
+            "    local.set $prev",
+            "    i32.const 1",
+            "    local.set $d",
+            "    block $ranked",
+            "      loop $deepen",
+            "        local.get $old",
+            "        local.get $new",
+            "        local.get $d",
+            f"        call {size_fn}",
+            "        local.tee $r",
+            "        i64.const -1",
+            "        i64.eq",
+            "        if",
+            "          i32.const -1",
+            "          local.get $rank",
+            "          return",
+            "        end",
+            # Nothing at depth $d: the walk counted the whole of $old.
+            "        local.get $r",
+            "        local.get $prev",
+            "        i64.eq",
+            "        if",
+            "          local.get $r",
+            "          local.set $rank",
+            "          br $ranked",
+            "        end",
+            "        local.get $r",
+            "        local.set $prev",
+            "        local.get $d",
+            f"        i32.const {self._DEC_SEARCH_DEPTH}",
+            "        i32.lt_u",
+            "        if",
+            "          local.get $d",
+            "          i32.const 1",
+            "          i32.add",
+            "          local.set $d",
+            "          br $deepen",
+            "        end",
+            "      end",
+            "      local.get $rank",
+            "      i64.const 0",
+            "      i64.lt_s",
+            "      if",
+            # $old's size is not known, so it is counted whole: the walk
+            # looks for $new at every depth on the way, and a find is a
+            # subterm deeper than the search reached, smaller as before.
+            "        local.get $old",
+            "        local.get $new",
+            "        i32.const -1",
+            f"        call {size_fn}",
+            "        local.tee $r",
+            "        i64.const -1",
+            "        i64.eq",
+            "        if",
+            "          i32.const -1",
+            "          local.get $rank",
+            "          return",
+            "        end",
+            "        local.get $r",
+            "        local.set $rank",
+            "      end",
+            "    end",
+            "    local.get $new",
+            "    i32.const 0",
+            "    i32.const -1",
+            f"    call {size_fn}",
+            "    local.tee $r",
+            "    local.get $rank",
+            "    i64.lt_s",
+            "    if (result i32)",
+            "      i32.const -1",
+            "    else",
+            "      local.get $r",
+            "      local.get $rank",
+            "      i64.gt_s",
+            "    end",
+            "    local.get $rank",
+            "  )",
+        ]
+        self._dec_rank_helpers[size_fn] = "\n".join(size_lines)
+        self._dec_rank_helpers[cmp_fn] = "\n".join(cmp_lines)
+        return cmp_fn

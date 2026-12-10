@@ -123,6 +123,8 @@ KEPT: Mapping[str, str] = {
     _NAMED + "_signals_by_function::_CONTRACT_CALL": _RECORD_ORACLE,
     _NAMED + "test_the_record_matches_every_signal_the_corpus_emits"
     "::_signals_by_function": _RECORD_ORACLE,
+    _NAMED + "test_the_census_counts_a_user_function_named_as_a_runtime_one"
+    "::_signals_by_function": _RECORD_ORACLE,
     "tests/test_runtime_traps.py::TestResolveTrapFrames516."
     "test_builtin_helpers_tagged_as_builtin::contract_fail": _HOST_NAMES,
     "tests/test_runtime_traps.py::TestSourceMapPopulation516."

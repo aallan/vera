@@ -318,10 +318,6 @@ TRAP_KINDS: dict[str, TrapKind] = _kinds(
         "through each other under `decreases` clauses (mutual recursion "
         "is bounded by the call stack); and a tail call of another function from a function "
         "with a postcondition that never calls itself in tail position.  "
-        "The trap can also come from the run-time guard of a `decreases` "
-        "over a data type, which ranks the measure by a walk as deep as "
-        "the structure at every recursive call: measure such a loop by a "
-        "`Nat` it carries instead.  "
         "Where the iteration walks a collection, use `array_fold` / "
         "`array_map`, which compile to WASM loops rather than "
         "recursion; otherwise write the loop as one function calling "
@@ -520,9 +516,11 @@ TRAP_EMITTERS: dict[str, TrapEmitter] = _emitters(
     TrapEmitter(
         "codegen/assembly.py:heap_trap", "heap_exhausted", (), "signal",
         "none: renders the trap of `$alloc` (a request of 2 GiB or more, a "
-        "refused `memory.grow`, the 2 GiB heap ceiling) and of "
-        "`$gc_collect`'s mark-bitmap growth, runtime functions emitted once "
-        "per module", per_site=False,
+        "refused `memory.grow`, the 2 GiB heap ceiling), of "
+        "`$gc_collect`'s mark-bitmap growth, and of the growth of the "
+        "explicit stack a `decreases` rank walk keeps above the heap "
+        "(`$dec_size_<T>`, #1883), runtime functions emitted once per "
+        "module or once per measured type", per_site=False,
     ),
     TrapEmitter(
         "codegen/wasi.py:_emit_cabi_realloc", "heap_exhausted", (), "signal",
