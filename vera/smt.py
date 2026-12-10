@@ -2396,32 +2396,29 @@ class SmtContext:
         if op == ast.BinOp.MUL:
             return left * right
         if op == ast.BinOp.DIV:
-            # #799: Vera `/` is `i64.div_s` (truncates toward zero); Z3's
-            # integer `/` is Euclidean (floors), so they disagree on a negative
-            # dividend.  Use a sign-aware truncated encoding for integer
-            # operands; Float64 (FP) division is unaffected.
-            if left.sort() == z3.IntSort() and right.sort() == z3.IntSort():
-                return self._trunc_div(left, right)
+            # #1978: Vera's integer `/` is Euclidean (spec §4.4), which is
+            # SMT-LIB's own `div`: Z3's `/` on two `IntSort` terms.  Float64
+            # (FP) division is IEEE division.  A zero divisor stays
+            # uninterpreted, and the `div_zero` obligation (#680) is the
+            # trap's guard.
             return left / right
         if op == ast.BinOp.MOD:
-            # #799: Vera `%` is `i64.rem_s` (remainder takes the dividend's
-            # sign); Z3's integer `%` is Euclidean (non-negative remainder).
-            if left.sort() == z3.IntSort() and right.sort() == z3.IntSort():
-                return self._trunc_mod(left, right)
             if isinstance(left, z3.FPRef):
-                # #797: Float64 `%` is the WASM codegen's truncated remainder
-                # (`a - trunc(a/b)*b`; see vera/wasm/operators.py
-                # `_translate_f64_mod`) — the *naive* form, which is NOT bit-exact
-                # C fmod for large `a/b`, but matching codegen (not ideal fmod) is
-                # what keeps Tier 1 in lockstep with the runtime — NOT Z3's `fp.rem`
-                # (the IEEE round-to-nearest remainder that Python `%` emits).
-                # They diverge whenever frac(a/b) >= 0.5 (`5.0 % 3.0` is fmod
-                # `2.0` but fp.rem `-1.0`).  Model the exact codegen formula so
-                # Tier 1 matches the runtime instead of proving a false value.
-                rne = z3.RoundNearestTiesToEven()
-                quotient = z3.fpRoundToIntegral(
-                    z3.RoundTowardZero(), z3.fpDiv(rne, left, right))
-                return z3.fpSub(rne, left, z3.fpMul(rne, quotient, right))
+                # The exact remainder is a long division over the whole
+                # exponent range, and the solver's `fp.rem` over an operand
+                # it cannot fold to a constant does not finish in a query's
+                # budget (a dividend pinned by `requires` is not folded:
+                # `==` on a `Float64` is `fpEQ`, which a zero's sign keeps
+                # from being a substitution).  Such a remainder is not
+                # stated, and what reads it is checked at run time (Tier 3).
+                dividend, divisor = z3.simplify(left), z3.simplify(right)
+                if not (z3.is_fp_value(dividend) and z3.is_fp_value(divisor)):
+                    return None
+                return z3.simplify(
+                    self._float_euclidean_rem(dividend, divisor))
+            # #1978: Vera's integer `%` is Euclidean (spec §4.4), which is
+            # SMT-LIB's `mod`: Z3's `%` on two `IntSort` terms, never
+            # negative.
             return left % right
 
         # Comparison
@@ -2488,31 +2485,27 @@ class SmtContext:
         return None  # pragma: no cover
 
     @staticmethod
-    def _trunc_div(a: z3.ExprRef, b: z3.ExprRef) -> z3.ExprRef:
-        """Truncated (round-toward-zero) integer division — Vera's ``i64.div_s``.
+    def _float_euclidean_rem(a: z3.FPRef, b: z3.FPRef) -> z3.ExprRef:
+        """Float64 `%`, spec §4.4's Euclidean remainder rounded once (#1978).
 
-        Z3's ``a / b`` on ``IntSort`` is Euclidean (floors for ``b > 0``); Vera's
-        ``/`` truncates toward zero, so they diverge on a negative dividend
-        (``-7 / 2`` is ``-3``, not ``-4``).  Compute the magnitude with Euclidean
-        division on absolute values — where the two agree — and reapply the
-        sign: the quotient is negative iff exactly one operand is negative
-        (#799).  ``b == 0`` stays uninterpreted, exactly as before, so the
-        ``div_zero`` obligation (#680) remains the trap guard.
+        ``fp.rem`` is IEEE 754's remainder, exact: ``a - n * b`` for the
+        integer ``n`` nearest ``a / b``, so it lies in ``[-|b|/2, |b|/2]``.
+        The Euclidean remainder is the one in ``[0, |b|)`` congruent to it
+        modulo ``|b|``: ``fp.rem`` itself where that is not negative, and
+        ``fp.rem + |b|`` rounded once where it is.  The run time computes
+        C's ``fmod`` exactly and adds ``|b|`` where that is negative
+        (`vera/wasm/operators.py` ``_translate_f64_mod``); the two agree,
+        since ``fmod`` and ``fp.rem`` differ by exactly ``|b|`` where their
+        signs differ.  ``fp.rem`` gives NaN for a NaN operand, an infinite
+        dividend and a zero divisor, and the dividend for an infinite
+        divisor, where no ``|b|`` is added.
         """
-        abs_a = z3.If(a >= 0, a, -a)
-        abs_b = z3.If(b >= 0, b, -b)
-        mag = abs_a / abs_b
-        return z3.If(z3.Xor(a < 0, b < 0), -mag, mag)
-
-    @staticmethod
-    def _trunc_mod(a: z3.ExprRef, b: z3.ExprRef) -> z3.ExprRef:
-        """Truncated remainder — Vera's ``i64.rem_s``, where the remainder takes
-        the dividend's sign (``-7 % 2`` is ``-1``, not Z3's Euclidean ``1``)
-        (#799)."""
-        abs_a = z3.If(a >= 0, a, -a)
-        abs_b = z3.If(b >= 0, b, -b)
-        r = abs_a % abs_b
-        return z3.If(a < 0, -r, r)
+        rem = z3.fpRem(a, b)
+        zero = z3.FPVal(0.0, a.sort())
+        return z3.If(
+            z3.And(z3.fpLT(rem, zero), z3.Not(z3.fpIsInf(b))),
+            z3.fpAdd(z3.RoundNearestTiesToEven(), rem, z3.fpAbs(b)),
+            rem)
 
     def _sort_contains_fp(
         self, sort: z3.SortRef, _seen: set[str] | None = None,

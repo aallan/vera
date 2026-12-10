@@ -1,0 +1,518 @@
+"""The class instrument for #1978's division line: `/` and `%` are Euclidean.
+
+Spec §4.4 states the rule: for `b != 0`, `a == (a / b) * b + a % b` and
+`0 <= a % b < |b|`.  Integer `/` used to truncate toward zero and `%` to take
+the dividend's sign (`i64.div_s`, `i64.rem_s`), so `-7 / 2` was `-3` and
+`-7 % 2` was `-1`, and `x % 2 == 1` was false for a negative odd `x`.  The
+verifier modelled the same truncation, so the two agreed with each other and
+not with mathematics.
+
+The class is every place a quotient or a remainder of program values is
+computed: the instruction code generation emits (`vera/wasm/operators.py`),
+the term the verifier states (`vera/smt.py`), and the checker's fold of a
+literal-only expression (`vera/checker/resolution.py`).  Two of them must
+agree on every input, and both must agree with the rule, so each cell is a
+differential between a proof and a run:
+
+1. the run's value is the mathematical one;
+2. `vera verify` proves a contract stating that value;
+3. `vera verify` refutes a contract stating the truncated value, where the
+   two differ.
+
+The dimensions are the operator (`/`, `%`), the operand pair (every sign
+combination, and the edges: a zero dividend, `1`, `-1`, `INT_MIN`, `INT_MAX`,
+a divisor of `INT_MIN`), the operands' type (`Int`, `Nat`, a refinement of
+each) and the position the operation is evaluated in (a body, a `requires`,
+an `ensures`, a refinement predicate, a `decreases` measure: spec §6.4.3's
+"where an operation is obligated").  `Float64` `%` has its own cells.
+
+What is not a cell, and why:
+
+- `INT_MIN / -1` has no value: its overflow obligation (E528) and its trap
+  are unchanged, and are pinned by the unparametrised tests below, as is
+  division by zero.  `INT_MIN % -1` is `0`, and is a cell.
+- `Nat` and a refinement of `Nat` take only the non-negative pairs.
+- A refinement predicate is written over its base type (`Int` or `Nat`): a
+  refinement over a refinement has no runtime guard (spec §2.6.5), so a
+  refined operand in a predicate is not a cell.  Its divisor is a literal,
+  the dividend the refined value.
+- A `decreases` measure has no refutation diagnostic: a measure the verifier
+  cannot prove is Tier 3 (E525) and checked at run time.  Its third reading
+  is E525 and the run's trap.
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+from dataclasses import dataclass
+from decimal import Decimal
+
+import pytest
+
+from tests import pipeline
+from vera.codegen.api import WasmTrapError
+
+pytestmark = pytest.mark.matrix(decides=[
+    "vera/wasm/operators.py",
+    "vera/smt.py",
+    "vera/checker/resolution.py",
+])
+
+FILE = "euclid.vera"
+
+INT_MIN = -(2 ** 63)
+INT_MAX = 2 ** 63 - 1
+
+
+# =====================================================================
+# The two rules
+# =====================================================================
+
+
+def euclid(op: str, a: int, b: int) -> int:
+    """The Euclidean quotient or remainder: `0 <= r < |b|`."""
+    r = a % abs(b)
+    return (a - r) // b if op == "/" else r
+
+
+def truncated(op: str, a: int, b: int) -> int:
+    """The old rule: the quotient truncated toward zero, the remainder
+    taking the dividend's sign."""
+    q = abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
+    return q if op == "/" else a - b * q
+
+
+def f_euclid(a: float, b: float) -> float:
+    """`Float64` `%`: the exact Euclidean remainder, rounded once.  NaN, an
+    infinite dividend and a zero divisor give NaN, and an infinite divisor
+    gives the dividend, as IEEE 754's remainder does."""
+    if math.isnan(a) or math.isnan(b) or math.isinf(a) or b == 0:
+        return math.nan
+    r = math.fmod(a, b)  # exact
+    if r < 0 and not math.isinf(b):
+        r = r + abs(b)   # the one rounding
+    return r
+
+
+def f_truncated(a: float, b: float) -> float:
+    """The old `Float64` `%`: `a - trunc(a / b) * b`, each step rounded."""
+    return a - float(math.trunc(a / b)) * b
+
+
+# =====================================================================
+# Literals
+# =====================================================================
+
+
+def lit(v: int) -> str:
+    """*v* as a Vera expression of literals (a literal's own range is
+    E149's, so `INT_MIN` is written as arithmetic)."""
+    if v == INT_MIN:
+        return f"(0 - {INT_MAX} - 1)"
+    return str(v) if v >= 0 else f"(0 - {-v})"
+
+
+def flit(x: float) -> str:
+    """*x* as a Vera `Float64` expression."""
+    if math.isnan(x):
+        return "nan()"
+    if math.isinf(x):
+        return "infinity()" if x > 0 else "(0.0 - infinity())"
+    if x < 0 or (x == 0 and math.copysign(1.0, x) < 0):
+        return f"(0.0 - {flit(-x)})"
+    text = format(Decimal(repr(x)), "f")
+    return text if "." in text else text + ".0"
+
+
+# =====================================================================
+# The cells
+# =====================================================================
+
+#: The operand pairs of `Int` (and of a refinement of `Int`): every sign
+#: combination, both operators' sign cases, and the edges.
+INT_PAIRS: tuple[tuple[int, int], ...] = (
+    (-7, 2), (7, -2), (-7, -2), (7, 2),
+    (-6, 3), (6, -3), (-6, -3),
+    (0, 2), (0, -2), (1, -2), (-1, 2), (-1, -2),
+    (-5, 1), (5, -1), (-5, -1),
+    (INT_MIN, 2), (INT_MIN, -2), (INT_MIN, 3), (INT_MIN, 1),
+    (INT_MAX, -2), (INT_MAX, 2), (INT_MIN + 1, -1),
+    (-7, INT_MIN), (7, INT_MIN), (0, INT_MIN), (-1, INT_MIN),
+    (INT_MIN, INT_MIN), (INT_MAX, INT_MIN), (INT_MIN, INT_MAX),
+    (-7, INT_MAX),
+)
+
+#: `INT_MIN % -1` is `0`; `INT_MIN / -1` overflows and is no cell.
+MOD_ONLY_PAIRS: tuple[tuple[int, int], ...] = ((INT_MIN, -1),)
+
+#: The operand pairs of `Nat` (and of a refinement of `Nat`).
+NAT_PAIRS: tuple[tuple[int, int], ...] = (
+    (7, 2), (0, 2), (1, 1), (6, 3), (5, 7), (INT_MAX, 2), (INT_MAX, INT_MAX),
+)
+
+#: The operand types: the slot type a cell's parameters are declared at,
+#: and the base it refines.
+TYPES = {"Int": "Int", "Nat": "Nat", "RInt": "Int", "RNat": "Nat"}
+
+#: The refinements, each admitting every value of its pairs.
+ALIASES = (
+    "type RInt = { @Int | @Int.0 != 4 };\n"
+    "type RNat = { @Nat | @Nat.0 != 4 };\n"
+)
+
+POSITIONS = ("body", "requires", "ensures", "predicate", "measure")
+
+
+@dataclass(frozen=True)
+class Cell:
+    op: str
+    a: int
+    b: int
+    ty: str
+    position: str
+
+    @property
+    def math(self) -> int:
+        return euclid(self.op, self.a, self.b)
+
+    @property
+    def old(self) -> int:
+        return truncated(self.op, self.a, self.b)
+
+    @property
+    def id(self) -> str:
+        return f"{self.position}-{self.ty}-{self.a}{self.op}{self.b}"
+
+
+def _cells() -> list[Cell]:
+    out: list[Cell] = []
+    for position in POSITIONS:
+        for ty, base in TYPES.items():
+            if position == "predicate" and ty != base:
+                continue  # a refinement over a refinement: see the docstring
+            pairs = INT_PAIRS if base == "Int" else NAT_PAIRS
+            for op in ("/", "%"):
+                extra = MOD_ONLY_PAIRS if op == "%" and base == "Int" else ()
+                for a, b in (*pairs, *extra):
+                    out.append(Cell(op, a, b, ty, position))
+    return out
+
+
+CELLS = _cells()
+
+
+# =====================================================================
+# Programs
+# =====================================================================
+
+
+def program(cell: Cell, value: int) -> tuple[str, str, list[int]]:
+    """A program evaluating *cell*'s operation in its position, stating
+    that it yields *value*; the function to run and its arguments."""
+    t, op = cell.ty, cell.op
+    a, b = f"@{t}.1", f"@{t}.0"
+    pinned = f"{a} == {lit(cell.a)} && {b} == {lit(cell.b)}"
+    v = lit(value)
+    if cell.position == "body":
+        src = (f"public fn f(@{t}, @{t} -> @Int)\n"
+               f"  requires({pinned})\n"
+               f"  ensures(@Int.result == {v})\n"
+               f"  effects(pure)\n"
+               f"{{\n  {a} {op} {b}\n}}\n")
+        return src, "f", [cell.a, cell.b]
+    if cell.position == "requires":
+        # The callee's precondition states the value: the caller's call
+        # proves it (or is refuted, E501), and a run of the callee checks
+        # it on entry.
+        src = (f"public fn f(@{t}, @{t} -> @Int)\n"
+               f"  requires({b} != 0 && {a} {op} {b} == {v})\n"
+               f"  ensures(true)\n"
+               f"  effects(pure)\n"
+               f"{{\n  0\n}}\n\n"
+               f"public fn caller(-> @Int)\n"
+               f"  requires(true)\n"
+               f"  ensures(true)\n"
+               f"  effects(pure)\n"
+               f"{{\n  f({lit(cell.a)}, {lit(cell.b)})\n}}\n")
+        return src, "f", [cell.a, cell.b]
+    if cell.position == "ensures":
+        src = (f"public fn f(@{t}, @{t} -> @Int)\n"
+               f"  requires({pinned})\n"
+               f"  ensures(@Int.result == {a} {op} {b})\n"
+               f"  effects(pure)\n"
+               f"{{\n  {v}\n}}\n")
+        return src, "f", [cell.a, cell.b]
+    if cell.position == "predicate":
+        src = (f"type Q = {{ @{t} | @{t}.0 {op} {lit(cell.b)} == {v} }};\n\n"
+               f"public fn f(@{t} -> @Q)\n"
+               f"  requires(@{t}.0 == {lit(cell.a)})\n"
+               f"  ensures(true)\n"
+               f"  effects(pure)\n"
+               f"{{\n  @{t}.0\n}}\n")
+        return src, "f", [cell.a]
+    assert cell.position == "measure"
+    # The measure counts down where the operation yields *value* and is
+    # constant otherwise, so a wrong value fails to decrease: unproved
+    # (E525), and the run's re-entry check traps.
+    n = "@Nat.2" if t == "Nat" else "@Nat.0"
+    src = (f"public fn f(@Nat, @{t}, @{t} -> @Int)\n"
+           f"  requires({pinned})\n"
+           f"  ensures(true)\n"
+           f"  decreases(if {a} {op} {b} == {v} then {{ {n} }} else {{ 0 }})\n"
+           f"  effects(pure)\n"
+           f"{{\n  if {n} == 0 then {{ 0 }} else {{ f({n} - 1, {a}, {b}) }}\n}}\n")
+    return src, "f", [1, cell.a, cell.b]
+
+
+#: The diagnostic a contract stating a wrong value draws, by position.
+REFUTED = {"body": "E500", "ensures": "E500", "requires": "E501",
+           "predicate": "E505", "measure": "E525"}
+
+#: The diagnostics that say a position's contract was not proved.
+UNPROVED = {"body": {"E500", "E522", "E523", "E524"},
+            "ensures": {"E500", "E522", "E523", "E524"},
+            "requires": {"E501", "E521", "E532"},
+            "predicate": {"E505", "E506"},
+            "measure": {"E525"}}
+
+
+def _verify(source: str) -> pipeline.Verified:
+    return pipeline.verify(ALIASES + source, file=FILE)
+
+
+def _codes(verified: pipeline.Verified) -> set[str]:
+    return {d.error_code for d in (*verified.errors, *verified.warnings)}
+
+
+def _run(source: str, fn: str, args: list[int] | list[float]) -> pipeline.Ran:
+    ran = pipeline.run(ALIASES + source, fn, args, file=FILE)
+    assert ran.compiled is not None and ran.compiled.ok, (
+        [(d.error_code, d.description[:80]) for d in ran.compiled.errors]
+        if ran.compiled is not None else "no compile")
+    return ran
+
+
+@pytest.mark.parametrize("cell", CELLS, ids=[c.id for c in CELLS])
+def test_the_proof_and_the_run_agree_with_the_rule(cell: Cell) -> None:
+    source, fn, args = program(cell, cell.math)
+
+    # 1. The run.
+    ran = _run(source, fn, args)
+    assert ran.trap is None, f"{cell.id}: trapped: {ran.trap}"
+    if cell.position == "body":
+        assert ran.value == cell.math, (cell.id, ran.value, cell.math)
+
+    # 2. The proof of the mathematical value.
+    verified = _verify(source)
+    assert not verified.errors, (
+        cell.id, [(d.error_code, d.description[:100]) for d in verified.errors])
+    assert not (_codes(verified) & UNPROVED[cell.position]), (
+        cell.id, sorted(_codes(verified)))
+
+    # 3. The refutation of the truncated value, where the two differ.
+    if cell.old == cell.math:
+        return
+    wrong, fn, args = program(cell, cell.old)
+    assert REFUTED[cell.position] in _codes(_verify(wrong)), cell.id
+    if cell.position != "body":
+        assert isinstance(_run(wrong, fn, args).trap, WasmTrapError), cell.id
+
+
+# =====================================================================
+# Float64 `%`
+# =====================================================================
+
+NAN = math.nan
+INF = math.inf
+
+FLOAT_PAIRS: tuple[tuple[float, float], ...] = (
+    (-7.5, 2.0), (7.5, -2.0), (-7.5, -2.0), (7.5, 2.0),
+    (5.0, 3.0), (-5.0, 3.0), (-5.0, -3.0),
+    (-1e-20, 1.0), (1e-20, -1.0),
+    (0.5, 0.1), (-0.5, 0.1),
+    (1e17, 3.0), (-1e17, 3.0),
+    (-4.0, 2.0), (0.0, -2.0),
+    (NAN, 2.0), (2.0, NAN), (2.0, 0.0), (-2.0, 0.0),
+    (INF, 2.0), (-INF, 2.0),
+    (-7.5, INF), (7.5, -INF), (-7.5, -INF),
+)
+
+
+def _bits(x: float) -> bytes:
+    return struct.pack("<d", x)
+
+
+def _pin(slot: str, x: float) -> str:
+    return (f"float_is_nan({slot})" if math.isnan(x)
+            else f"{slot} == {flit(x)}")
+
+
+def _states(x: float) -> str:
+    return ("float_is_nan(@Float64.result)" if math.isnan(x)
+            else f"@Float64.result == {flit(x)}")
+
+
+def float_program(a: float, b: float, value: float) -> str:
+    """`f` states the remainder of two constants, the remainder the
+    verifier states (spec §6.3.1); `g` takes both operands as arguments,
+    for the run."""
+    return (f"public fn f(-> @Float64)\n"
+            f"  requires(true)\n"
+            f"  ensures({_states(value)})\n"
+            f"  effects(pure)\n"
+            f"{{\n  {flit(a)} % {flit(b)}\n}}\n\n"
+            f"public fn g(@Float64, @Float64 -> @Float64)\n"
+            f"  requires(true)\n"
+            f"  ensures(true)\n"
+            f"  effects(pure)\n"
+            f"{{\n  @Float64.1 % @Float64.0\n}}\n")
+
+
+@pytest.mark.parametrize(
+    ("a", "b"), FLOAT_PAIRS, ids=[f"{a}%{b}" for a, b in FLOAT_PAIRS])
+def test_float_remainder_proof_and_run_agree_with_the_rule(
+        a: float, b: float) -> None:
+    expected = f_euclid(a, b)
+    source = float_program(a, b, expected)
+
+    for fn, args in (("f", []), ("g", [a, b])):
+        value = _run(source, fn, args).value
+        assert isinstance(value, float)
+        if math.isnan(expected):
+            assert math.isnan(value), (fn, a, b, value)
+        else:
+            # The bits: a zero's sign is the dividend's, as IEEE 754's is.
+            assert _bits(value) == _bits(expected), (fn, a, b, value, expected)
+            assert 0 <= value <= abs(b) or math.isinf(b), (fn, a, b, value)
+
+    verified = _verify(source)
+    assert not verified.errors, (
+        [(d.error_code, d.description[:100]) for d in verified.errors])
+    assert not (_codes(verified) & UNPROVED["body"]), sorted(_codes(verified))
+
+    if math.isnan(expected) or math.isinf(a) or math.isinf(b) or b == 0:
+        return
+    old = f_truncated(a, b)
+    if old == expected:
+        return
+    assert "E500" in _codes(_verify(float_program(a, b, old))), (a, b, old)
+
+
+# =====================================================================
+# The reported instance, the identity, and the obligations kept
+# =====================================================================
+
+
+def test_repro_negative_odd_modulo_two_is_one() -> None:
+    """#1978: `x % 2 == 1` for a negative odd `x`, and `-7 / 2` is `-4`."""
+    src = (
+        "public fn odd(@Int -> @Bool)\n"
+        "  requires(@Int.0 == 0 - 7)\n"
+        "  ensures(@Bool.result)\n"
+        "  effects(pure)\n"
+        "{\n  @Int.0 % 2 == 1\n}\n\n"
+        "public fn half(@Int -> @Int)\n"
+        "  requires(@Int.0 == 0 - 7)\n"
+        "  ensures(@Int.result == 0 - 4)\n"
+        "  effects(pure)\n"
+        "{\n  @Int.0 / 2\n}\n")
+    assert _run(src, "odd", [-7]).value == 1
+    assert _run(src, "half", [-7]).value == -4
+    verified = _verify(src)
+    assert not verified.errors, [d.error_code for d in verified.errors]
+    assert not (_codes(verified) & UNPROVED["body"])
+
+
+def test_repro_float_remainder_of_a_negative_dividend() -> None:
+    """#1978: `-7.5 % 2.0` is `0.5`, and `-1e-20 % 1.0` rounds to `1.0`."""
+    assert _run(float_program(-7.5, 2.0, 0.5), "g", [-7.5, 2.0]).value == 0.5
+    assert _run(float_program(-1e-20, 1.0, 1.0), "g", [-1e-20, 1.0]).value == 1.0
+
+
+def test_a_float_remainder_of_operands_the_solver_cannot_fold_is_checked() -> None:
+    """The exact remainder of a symbolic operand does not finish in a
+    query's budget, so it is not stated: the contract over it is Tier 3
+    (E522) and checked at run time, and a run that breaks it traps."""
+    src = ("public fn f(@Float64, @Float64 -> @Float64)\n"
+           "  requires(@Float64.0 == 2.0)\n"
+           "  ensures(@Float64.result == 0.5)\n"
+           "  effects(pure)\n"
+           "{\n  @Float64.1 % @Float64.0\n}\n")
+    verified = _verify(src)
+    assert not verified.errors, [d.error_code for d in verified.errors]
+    assert "E522" in _codes(verified), sorted(_codes(verified))
+    assert _run(src, "f", [-7.5, 2.0]).value == 0.5
+    assert isinstance(_run(src, "f", [-6.5, 2.0]).trap, WasmTrapError)
+
+
+def test_the_identity_and_the_range_are_proved_for_every_operand() -> None:
+    """For every `a` and `b != 0` away from the overflow edge,
+    `a == (a / b) * b + a % b` and `0 <= a % b < |b|`."""
+    bound = 2 ** 62
+    src = (
+        "public fn identity(@Int, @Int -> @Bool)\n"
+        f"  requires(@Int.0 != 0 && @Int.1 < {bound} && @Int.1 > 0 - {bound}\n"
+        f"           && @Int.0 < {bound} && @Int.0 > 0 - {bound})\n"
+        "  ensures(@Bool.result)\n"
+        "  effects(pure)\n"
+        "{\n  (@Int.1 / @Int.0) * @Int.0 + @Int.1 % @Int.0 == @Int.1\n}\n\n"
+        "public fn range(@Int, @Int -> @Bool)\n"
+        f"  requires(@Int.0 != 0 && @Int.0 > 0 - {INT_MAX})\n"
+        "  ensures(@Bool.result)\n"
+        "  effects(pure)\n"
+        "{\n  @Int.1 % @Int.0 >= 0\n"
+        "    && (@Int.0 > 0 ==> @Int.1 % @Int.0 < @Int.0)\n"
+        "    && (@Int.0 < 0 ==> @Int.1 % @Int.0 < 0 - @Int.0)\n}\n")
+    verified = _verify(src)
+    assert not verified.errors, [
+        (d.error_code, d.description[:100]) for d in verified.errors]
+    assert not (_codes(verified) & UNPROVED["body"]), sorted(_codes(verified))
+    obligations = verified.envelope()["verification"]
+    assert obligations["tier3_runtime"] == 0, obligations
+
+
+def test_division_by_zero_keeps_its_obligation_and_its_trap() -> None:
+    for op in ("/", "%"):
+        src = ("public fn f(@Int, @Int -> @Int)\n"
+               "  requires(@Int.0 == 0)\n"
+               "  ensures(true)\n"
+               "  effects(pure)\n"
+               f"{{\n  @Int.1 {op} @Int.0\n}}\n")
+        assert "E526" in _codes(_verify(src)), op
+        trap = _run(src, "f", [7, 0]).trap
+        assert isinstance(trap, WasmTrapError), op
+        assert trap.kind == "divide_by_zero", (op, trap.kind)
+
+
+def test_int_min_over_minus_one_keeps_its_obligation_and_its_trap() -> None:
+    src = ("public fn f(@Int, @Int -> @Int)\n"
+           f"  requires(@Int.1 == {lit(INT_MIN)} && @Int.0 == 0 - 1)\n"
+           "  ensures(true)\n"
+           "  effects(pure)\n"
+           "{\n  @Int.1 / @Int.0\n}\n")
+    assert "E528" in _codes(_verify(src))
+    trap = _run(src, "f", [INT_MIN, -1]).trap
+    assert isinstance(trap, WasmTrapError)
+    assert trap.kind == "overflow", trap.kind
+
+
+def test_a_literal_only_expression_folds_by_the_rule() -> None:
+    """The checker's fold of a literal-only expression (spec §4.2) is the
+    run's value: `0 - 7 / 2` folded wrong would put a `@Nat` binding of a
+    negative fold through without its guard, or refuse a good one."""
+    from vera.checker.resolution import literal_value
+    from vera.parser import parse
+
+    for a, b in INT_PAIRS + NAT_PAIRS:
+        for op in ("/", "%"):
+            if (a, b, op) == (INT_MIN, -1, "/"):
+                continue
+            expr_text = f"{lit(a)} {op} {lit(b)}"
+            src = ("public fn f(-> @Int)\n  requires(true)\n  ensures(true)\n"
+                   f"  effects(pure)\n{{\n  {expr_text}\n}}\n")
+            from vera.transform import transform
+            prog = transform(parse(src))
+            body = prog.declarations[0].decl.body
+            expr = body.expr if hasattr(body, "expr") else body
+            assert literal_value(expr) == euclid(op, a, b), expr_text

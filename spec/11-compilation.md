@@ -117,8 +117,8 @@ Binary operators compile to their WASM equivalents.  The left operand's code is 
 | `+` | `i64.add` | `f64.add` | n/a |
 | `-` | `i64.sub` | `f64.sub` | n/a |
 | `*` | `i64.mul` | `f64.mul` | n/a |
-| `/` | `i64.div_s` | `f64.div` | n/a |
-| `%` | `i64.rem_s` | `a - trunc(a/b) * b` | n/a |
+| `/` | `i64.div_s`, then a Euclidean adjustment | `f64.div` | n/a |
+| `%` | `i64.rem_s`, then a Euclidean adjustment | `$vera_f64_rem`, then a Euclidean adjustment | n/a |
 | `==` | `i64.eq` | `f64.eq` | `i32.eq` |
 | `!=` | `i64.ne` | `f64.ne` | `i32.ne` |
 | `<` | `i64.lt_s` | `f64.lt` | `i32.lt_s` |
@@ -128,7 +128,9 @@ Binary operators compile to their WASM equivalents.  The left operand's code is 
 | `&&` | n/a | n/a | an `if`, below |
 | `\|\|` | n/a | n/a | an `if`, below |
 
-Float64 modulo uses the decomposition `a % b = a - trunc(a / b) * b`, where `trunc` is `f64.trunc` (truncation toward zero). This matches C's `fmod` semantics and is consistent with integer `%` (which uses `i64.rem_s`, also truncated toward zero). WASM has no native `f64.rem` instruction, so the compiler emits a multi-instruction sequence using temporary locals.
+Integer `/` and `%` are Euclidean (Section 4.4), and WASM's `i64.div_s` and `i64.rem_s` truncate toward zero, so each is followed by an adjustment where the truncated remainder `r` is negative: the quotient moves one step away from zero, down for a positive divisor and up for a negative one, and the remainder gains `|b|`. The adjustment is computed with wrapping `i64` arithmetic, which gives the exact result for a divisor of `INT_MIN` (`r + |INT_MIN|` is `r - INT_MIN`, in range). `i64.div_s` keeps its traps: a zero divisor, and `INT_MIN / -1`. A quotient's adjustment reads the remainder with a second `i64.rem_s` of the same operands, which the `i64.div_s` before it has already shown cannot trap.
+
+WASM has no `f64` remainder instruction, so Float64 `%` calls `$vera_f64_rem`, a module helper that computes C's `fmod` exactly by integer long division on the operands' significands (no rounding: the truncated remainder of two `Float64` values is itself a `Float64`), and then adds `|b|` where that remainder is negative and `b` is finite. That addition is the one rounding Section 4.4 states.
 
 `-` on `@Nat` operands compiles to the bare `i64.sub` shown above only at sites exempt from the underflow guard (e.g. pure-literal subtractions). Where the guard applies (a statically-`@Nat` result with `@Nat` operand provenance, §11.2.1), it is emitted regardless of the verifier's tier: the codegen is type-driven, not tier-driven, so a Tier-1 discharge of `lhs >= rhs` means the guard provably never fires, not that the bare `i64.sub` is emitted instead.
 

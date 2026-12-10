@@ -206,8 +206,8 @@ def is_literal_only(expr: ast.Expr) -> bool:
 def literal_value(expr: ast.Expr) -> int | None:
     """The value of *expr*, a literal-only expression (:func:`is_literal_only`),
     as the run time computes it (spec §4.2, #1605): exact integer
-    arithmetic, `/` truncating toward zero and `%` taking the dividend's
-    sign (`i64.div_s`, `i64.rem_s`).  `None` where the run time computes no
+    arithmetic, `/` and `%` Euclidean (§4.4: the remainder in
+    `[0, |b|)`, #1978).  `None` where the run time computes no
     value: a division by zero, or a negation or an operation whose result is
     outside `Int`'s range, which traps.  A literal's own range is E149's
     (§4.2), so a literal is read as written."""
@@ -229,11 +229,10 @@ def literal_value(expr: ast.Expr) -> int | None:
         return _in_int_range(left * right)
     if right == 0:
         return None
-    quotient = abs(left) // abs(right) * (1 if (left < 0) == (right < 0)
-                                          else -1)
+    remainder = left % abs(right)
     if expr.op == ast.BinOp.DIV:
-        return _in_int_range(quotient)
-    return left - right * quotient
+        return _in_int_range((left - remainder) // right)
+    return remainder
 
 
 def _in_int_range(value: int) -> int | None:

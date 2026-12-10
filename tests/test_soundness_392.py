@@ -1,8 +1,8 @@
 """Regression tests for the #392 smt.py / verifier soundness audit.
 
 Batch 1 — three confirmed Tier-1/Tier-3 disagreements, fixed together:
-  #799 — signed division/modulo must truncate toward zero (Vera `i64.div_s` /
-         `i64.rem_s`), not follow Z3's Euclidean `div`/`mod`.
+  #799 — signed division/modulo: the verifier must agree with the runtime;
+         since #1978 both are Euclidean (spec §4.4), Z3's own `div`/`mod`.
   #800 — a body `assert(P)` must generate a Tier-1 obligation (prove `P`), not
          be silently ignored (spec §6.2.5).
   #801 — divisions appearing in contract predicates must get a `div_zero`
@@ -39,37 +39,37 @@ def _verify_err(source: str, match: str) -> list:
 
 
 # =====================================================================
-# #799 — signed division / modulo truncate toward zero (not Euclidean)
-# (-7)/2 = -3 truncated  (Z3 Euclidean would give -4)
-# (-7)%2 = -1 truncated  (Z3 Euclidean would give  1)
+# #799, #1978 — signed division / modulo are Euclidean (spec §4.4), as Z3's
+# `div`/`mod` are, and the verifier must agree with the runtime.
+# (-7)/2 = -4 and (-7)%2 = 1  (truncation would give -3 and -1)
 # x is pinned to -7 via `@Int.0 + 7 == 0` (avoids a @Nat-underflow literal).
 # =====================================================================
-class TestSignedDivModTruncation799:
-    def test_negative_division_truncates_toward_zero(self) -> None:
+class TestSignedDivModEuclidean1978:
+    def test_negative_division_rounds_down(self) -> None:
         _verify_ok("""
-public fn h(@Int -> @Int)
-  requires(@Int.0 + 7 == 0) ensures(@Int.result + 3 == 0) effects(pure)
-{ @Int.0 / 2 }
-""")
-
-    def test_euclidean_division_quotient_is_rejected(self) -> None:
-        _verify_err("""
 public fn h(@Int -> @Int)
   requires(@Int.0 + 7 == 0) ensures(@Int.result + 4 == 0) effects(pure)
 { @Int.0 / 2 }
+""")
+
+    def test_truncated_division_quotient_is_rejected(self) -> None:
+        _verify_err("""
+public fn h(@Int -> @Int)
+  requires(@Int.0 + 7 == 0) ensures(@Int.result + 3 == 0) effects(pure)
+{ @Int.0 / 2 }
 """, "postcondition")
 
-    def test_negative_modulo_takes_dividend_sign(self) -> None:
+    def test_negative_modulo_is_never_negative(self) -> None:
         _verify_ok("""
 public fn m(@Int -> @Int)
-  requires(@Int.0 + 7 == 0) ensures(@Int.result + 1 == 0) effects(pure)
+  requires(@Int.0 + 7 == 0) ensures(@Int.result == 1) effects(pure)
 { @Int.0 % 2 }
 """)
 
-    def test_euclidean_modulo_remainder_is_rejected(self) -> None:
+    def test_dividend_sign_remainder_is_rejected(self) -> None:
         _verify_err("""
 public fn m(@Int -> @Int)
-  requires(@Int.0 + 7 == 0) ensures(@Int.result == 1) effects(pure)
+  requires(@Int.0 + 7 == 0) ensures(@Int.result + 1 == 0) effects(pure)
 { @Int.0 % 2 }
 """, "postcondition")
 
@@ -88,9 +88,7 @@ public fn m(@Int -> @Int)
 """)
 
     def test_positive_dividend_negative_divisor(self) -> None:
-        # 7 / -2 == -3 (truncated); 7 % -2 == 1 (remainder takes the dividend
-        # sign).  Pins the Xor sign branch and the `If(a < 0, ...)` mod branch
-        # in the *other* direction from the negative-dividend cases above.
+        # 7 / -2 == -3 and 7 % -2 == 1, under both rules.
         _verify_ok("""
 public fn h(@Int -> @Int)
   requires(@Int.0 + 2 == 0) ensures(@Int.result + 3 == 0) effects(pure)
@@ -103,11 +101,11 @@ public fn m(@Int -> @Int)
 """)
 
     def test_both_operands_negative(self) -> None:
-        # -7 / -2 == 3 — same-sign quotient, the Xor-false-via-two-negatives
-        # path (Euclidean would give 4).
+        # -7 / -2 == 4: the quotient rounds up for a negative divisor, so
+        # that the remainder, 1, is not negative (truncation would give 3).
         _verify_ok("""
 public fn h(@Int -> @Int)
-  requires(@Int.0 + 2 == 0) ensures(@Int.result == 3) effects(pure)
+  requires(@Int.0 + 2 == 0) ensures(@Int.result == 4) effects(pure)
 { (0 - 7) / @Int.0 }
 """)
 
