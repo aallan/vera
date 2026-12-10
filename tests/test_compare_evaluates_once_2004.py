@@ -273,6 +273,54 @@ def test_repro_compare_prints_a_greater_operand_once() -> None:
         assert pipeline.run(source, file=FILE).stdout == out
 
 
+def nested_compare(ty: str, zero: str, depth: int) -> str:
+    """A body whose `compare` operand holds a `compare`, *depth* deep."""
+    expr = f"@{ty}.0"
+    for _ in range(depth):
+        expr = (f"match compare({expr}, {zero}) {{ Less -> 1{zero[1:]}, "
+                f"Equal -> 2{zero[1:]}, Greater -> 3{zero[1:]} }}")
+    return (f"public fn f(@{ty} -> @{ty})\n"
+            f"  requires(true)\n  ensures(@{ty}.result > {zero})\n"
+            f"  effects(pure)\n{{\n  {expr}\n}}\n")
+
+
+@pytest.mark.parametrize("ty, zero", [("Float64", "0.0"), ("Int", "0")])
+def test_repro_the_verifier_translates_each_compare_operand_once(
+    monkeypatch: pytest.MonkeyPatch, ty: str, zero: str,
+) -> None:
+    """The verifier's `compare` chain translated a copy of each operand per
+    test: a `Float64` left operand five times (twice on `main`, the probe
+    for its sort and three times on an `Int`), so an operand holding a
+    `compare` cost time exponential in the nesting's depth (6 levels of
+    `Float64` took 13 s to verify, 7 more than 60).  Each operand is now
+    translated once, as code generation evaluates it once, so the work
+    grows by the same count at every level: the `@T` references the
+    verifier translates (the parameter at the bottom of the nest and the
+    result in the contract) number `4, 6, 8, ...` at depths `1, 2, 3, ...`;
+    on the copied chain a `Float64` nest read 20 at depth 1 and 70,310 at
+    depth 6, an `Int` nest 12 and 3,642."""
+    from vera.smt import SmtContext
+
+    original = SmtContext._translate_slot_ref
+    reads: list[str] = []
+
+    def counted(self: SmtContext, ref: object, env: object) -> object:
+        if getattr(ref, "type_name", None) == ty:
+            reads.append(ty)
+        return original(self, ref, env)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(SmtContext, "_translate_slot_ref", counted)
+    counts = []
+    for depth in (1, 2, 6):
+        reads.clear()
+        verified = pipeline.verify(nested_compare(ty, zero, depth), file=FILE)
+        assert verified.ok, [d.description[:100] for d in verified.errors]
+        counts.append(len(reads))
+    step = counts[1] - counts[0]
+    assert 0 < step <= 2, counts
+    assert counts[2] == counts[0] + 5 * step, counts
+
+
 # =====================================================================
 # The browser host
 # =====================================================================

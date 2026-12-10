@@ -536,6 +536,25 @@ public fn main(@Unit -> @Unit)
     assert pipeline.run(source, file=FILE).stdout == "0 0\n"
 
 
+def test_repro_hash_of_nan_is_unchanged() -> None:
+    """The upgrade note's other half: `hash(nan())` keeps the value it had,
+    the bits of the quiet NaN `nan()` returns (`0x7FF8000000000000`, read
+    as a signed `Int`).  Only a NaN with other bits hashes differently: it
+    now hashes as this one."""
+    source = """\
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print(int_to_string(hash(nan())));
+  IO.print("\\n")
+}
+"""
+    want = struct.unpack("<q", struct.pack("<Q", 0x7FF8000000000000))[0]
+    assert pipeline.run(source, file=FILE).stdout == f"{want}\n"
+
+
 def test_repro_derived_hash_of_some_zero() -> None:
     assert _call("h_option", "zero") == _call("h_option", "negzero")
     assert _call("eq_some", "zero", "negzero") == 1

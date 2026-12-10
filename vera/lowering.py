@@ -461,7 +461,6 @@ def compare_desugar(
     span: ast.Span | None,
     *,
     float64: bool,
-    node_id: int | None = None,
     record: Callable[[ast.Expr, bool], None] | None = None,
 ) -> ast.IfExpr:
     """``compare(left, right)`` as the `Ordering` if-chain both code
@@ -469,8 +468,9 @@ def compare_desugar(
     one function.  The chain reads each operand up to four times: code
     generation hands it references to two locals its operands were
     evaluated into once, left then right (#2004,
-    ``CallsHandlersMixin._translate_compare``); the verifier hands it the
-    operands' pure terms.
+    ``CallsHandlersMixin._translate_compare``); the verifier hands it
+    references to the operands' terms, each translated once
+    (``SmtContext._translate_compare``).
 
     ``if a < b then Less else if a == b then Equal else Greater``, and on
     `Float64` operands (#1978) the total order of spec §9.8.1, every NaN
@@ -483,7 +483,7 @@ def compare_desugar(
 
     *record* is told of each node built, with whether it is an `Ordering`
     (``True``) or a `Bool` condition (``False``); the outer ``if``, which
-    stands for the call, takes *node_id* and is not reported.  Each
+    stands for the call, is not reported: its caller types it.  Each
     ``Less`` / ``Equal`` / ``Greater`` is stamped with its owner, so a user
     constructor of the same name cannot capture it (#1414).
     """
@@ -521,7 +521,7 @@ def compare_desugar(
         condition=test(left, ast.BinOp.LT, right),
         then_branch=ctor("Less"),
         else_branch=chain(test(left, ast.BinOp.EQ, right), "Equal", tail),
-        span=span, node_id=node_id,
+        span=span,
     )
 
 
