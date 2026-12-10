@@ -336,7 +336,7 @@ def float_rem_term(
     return term, fact
 
 
-def _float_rem_apps(terms: Iterable[z3.ExprRef]) -> list[z3.ExprRef]:
+def float_rem_apps(terms: Iterable[z3.ExprRef]) -> list[z3.ExprRef]:
     """Every ground ``vera_f64_rem`` application in *terms*, outside a
     quantifier (whose bound variables no model gives a value)."""
     found: list[z3.ExprRef] = []
@@ -436,6 +436,7 @@ def float_rem_band(
 
 def refined_check(
     solver: z3.Solver, result: z3.CheckSatResult,
+    apps: Sequence[z3.ExprRef] | None = None,
 ) -> tuple[z3.CheckSatResult, z3.ModelRef | None]:
     """*solver*'s verdict once every ``vera_f64_rem`` it reads has its
     value at the points its model reads (#1978).
@@ -450,13 +451,25 @@ def refined_check(
     since every fact added is true.  Only a model that agrees everywhere it
     reads the symbol is returned `sat`; past `_FLOAT_REM_ROUNDS` rounds the
     answer is `unknown`.
+
+    *apps* is every application the solver's assertions hold
+    (`float_rem_apps`), for a caller that asks many times of one solver
+    and adds only facts that hold none of their own (the tester's
+    blocking clauses and seeds): walking the assertions is then done once,
+    not at every check, whose cost grows with every clause the search
+    adds.  None walks them here.  With no application, a model is returned
+    as it is: nothing in it reads the symbol.
     """
     if result != z3.sat:
         return result, None
     model = solver.model()
+    if apps is None:
+        apps = float_rem_apps(solver.assertions())
+    if not apps:
+        return z3.sat, model
     for _ in range(_FLOAT_REM_ROUNDS):
         wrong: list[z3.BoolRef] = []
-        for app in _float_rem_apps(solver.assertions()):
+        for app in apps:
             a = model.eval(app.arg(0), model_completion=True)
             b = model.eval(app.arg(1), model_completion=True)
             va, vb = _fp_float(a), _fp_float(b)

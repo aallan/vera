@@ -747,3 +747,98 @@ def test_a_literal_only_expression_folds_by_the_rule() -> None:
             body = prog.declarations[0].decl.body
             expr = body.expr if hasattr(body, "expr") else body
             assert literal_value(expr) == euclid(op, a, b), expr_text
+
+
+# =====================================================================
+# The cost of the input search
+# =====================================================================
+
+
+_SEARCH_N = 200
+
+
+def _search_counts(
+    src: str, monkeypatch: pytest.MonkeyPatch,
+) -> tuple[int, int, int]:
+    """Generate `_SEARCH_N` inputs for *src*'s one function: the inputs
+    found, and how many times the search read a solver's assertions and
+    asked a solver for a verdict."""
+    from vera.naming import EMPTY_ALIAS_ENV
+    from vera.tester import _generate_inputs, _get_param_types
+
+    decl = pipeline.parse(src, file=FILE).program.declarations[0].decl
+    param_types = _get_param_types(decl, EMPTY_ALIAS_ENV)
+    counts = {"assertions": 0, "check": 0}
+    real_assertions, real_check = z3.Solver.assertions, z3.Solver.check
+
+    def assertions(self: z3.Solver) -> z3.AstVector:
+        counts["assertions"] += 1
+        return real_assertions(self)
+
+    def check(self: z3.Solver, *args: object) -> z3.CheckSatResult:
+        counts["check"] += 1
+        return real_check(self, *args)
+
+    monkeypatch.setattr(z3.Solver, "assertions", assertions)
+    monkeypatch.setattr(z3.Solver, "check", check)
+    inputs = _generate_inputs(decl, param_types, _SEARCH_N)
+    assert inputs is not None
+    return len(inputs), counts["assertions"], counts["check"]
+
+
+def test_repro_a_search_with_no_remainder_walks_its_assertions_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PR #1998's stress run: `refined_check` walked every assertion of the
+    search's solver at each check, for a function with no `Float64` `%`
+    as well, and the blocking clauses the search adds made each walk
+    longer than the last: 2,010 walks and 43 s of a 52 s
+    `ch06_requires` at 1,000 trials, against 4 s on `main`.  The
+    applications are found once per search, so the assertions are read
+    twice whatever N is (once to copy them to a fresh context, once to
+    find the applications), and the verdicts asked are those of `main`:
+    one per seed and one per model."""
+    from vera.tester import _BOUNDARY_INT
+
+    src = ("public fn f(@Int, @Int -> @Int)\n"
+           "  requires(@Int.1 > @Int.0)\n"
+           "  ensures(@Int.result > 0)\n"
+           "  effects(pure)\n"
+           "{\n  @Int.1 - @Int.0\n}\n")
+    found, reads, checks = _search_counts(src, monkeypatch)
+    assert found == _SEARCH_N
+    assert reads <= 2, reads
+    seeds = 2 * len(_BOUNDARY_INT)
+    assert checks <= seeds + _SEARCH_N + 1, checks
+
+
+def test_repro_a_search_over_a_remainder_is_bounded_per_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A search whose precondition reads a `Float64` `%` checks each model
+    against the exact remainder, at most `_FLOAT_REM_ROUNDS` further
+    verdicts a model, and still reads the assertions only twice."""
+    import vera.tester as tester
+    from vera.smt import _FLOAT_REM_ROUNDS
+
+    walked: list[int] = []
+    real_apps = tester.float_rem_apps
+
+    def apps(terms: object) -> list[z3.ExprRef]:
+        found = real_apps(terms)  # type: ignore[arg-type]
+        walked.append(len(found))
+        return found
+
+    monkeypatch.setattr(tester, "float_rem_apps", apps)
+    src = ("public fn f(@Float64 -> @Float64)\n"
+           "  requires(@Float64.0 >= 0.0 && @Float64.0 <= 100.0\n"
+           "           && @Float64.0 % 2.0 < 1.0)\n"
+           "  ensures(true)\n"
+           "  effects(pure)\n"
+           "{\n  @Float64.0\n}\n")
+    found, reads, checks = _search_counts(src, monkeypatch)
+    assert walked and walked[0] > 0, walked  # the search reads the symbol
+    assert found == _SEARCH_N
+    assert reads <= 2, reads
+    asked = len(tester._BOUNDARY_FLOAT64) + _SEARCH_N + 1
+    assert checks <= (1 + _FLOAT_REM_ROUNDS) * asked, checks
