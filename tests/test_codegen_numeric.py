@@ -174,22 +174,24 @@ public fn f(-> @Int) requires(true) ensures(true) effects(pure) {
 """
         assert _run(src) == 3
 
-    def test_round_half_even(self) -> None:
-        # WASM f64.nearest uses banker's rounding (IEEE 754 roundTiesToEven)
+    def test_round_half_away_from_zero(self) -> None:
+        # A tie goes away from zero (spec §9.6.9, #1978): 2.5 is 3, where
+        # ties-to-even (`f64.nearest`) gave 2.
         src = """
 public fn f(-> @Int) requires(true) ensures(true) effects(pure) {
   round(2.5)
 }
 """
-        assert _run(src) == 2
+        assert _run(src) == 3
 
     def test_round_negative(self) -> None:
+        # -2.5 is -3; ties-to-even gave -2.
         src = """
 public fn f(-> @Int) requires(true) ensures(true) effects(pure) {
-  round(-1.5)
+  round(-2.5)
 }
 """
-        assert _run(src) == -2
+        assert _run(src) == -3
 
 
 class TestSqrt:
