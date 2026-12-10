@@ -7232,8 +7232,9 @@ class ContractVerifier:
             fields = self._typed.field_types_at(expr.name, base)
             if fields is None or len(fields) != len(expr.args):
                 return
-            for arg, field in zip(expr.args, fields):
-                obligate(arg, self._linked_type(field) or field,
+            for arg, field_type in zip(expr.args, fields):
+                obligate(arg,
+                         self._linked_type(field_type) or field_type,
                          "constructor field")
             return
         if not isinstance(expr, ast.FnCall):
