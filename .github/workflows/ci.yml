@@ -172,9 +172,31 @@ jobs:
         with:
           python-version: "3.12"
 
+      # The tools are uv.lock's, on every job that runs the suite or a gate:
+      # `--locked` refuses a lock that pyproject.toml has moved past rather
+      # than resolving afresh, so a tool's new release reaches CI only
+      # through a lock update, a reviewed pull request of its own.  The
+      # runtime dependencies (z3-solver, wasmtime, lark) are then resolved
+      # afresh, the newest the ranges in [project].dependencies allow, as a
+      # user's `pip install veralang` resolves them: `uv pip install
+      # --upgrade -e .` re-resolves the project's own closure alone and
+      # leaves every package only the dev extra brings in at its locked
+      # version.  A solver release that breaks the suite is a fact about
+      # what users run, seen at once.  uv itself is pinned, the same version
+      # in every workflow (scripts/check_locked_installs.py holds both).  The
+      # environment is the project's .venv on the interpreter setup-python
+      # installed, and its scripts directory (`bin`, or `Scripts` on
+      # Windows) goes on PATH, so every later step's python, pytest, ruff,
+      # mypy and vera are that environment's.  bash on every runner, so one
+      # spelling serves all three.
       - name: Install dependencies
         if: needs.plan.outputs.inert != 'true'
-        run: pip install -e ".[dev]"
+        shell: bash
+        run: |
+          pip install "uv==0.13.13"
+          uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
+          uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       # bash on every runner: a Windows runner's default shell, pwsh, reads
       # `$SHARD` as a PowerShell variable of its own, which is empty.
@@ -321,7 +343,12 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        shell: bash
+        run: |
+          pip install "uv==0.13.13"
+          uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
+          uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       # Uninstrumented on every cell: the coverage job measures coverage.
       # -n auto runs tests in parallel across CPU cores via pytest-xdist.
@@ -399,7 +426,12 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        shell: bash
+        run: |
+          pip install "uv==0.13.13"
+          uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
+          uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Run tests
         shell: bash
@@ -626,7 +658,12 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        shell: bash
+        run: |
+          pip install "uv==0.13.13"
+          uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
+          uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Run tests with coverage
         env:
@@ -664,7 +701,12 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        shell: bash
+        run: |
+          pip install "uv==0.13.13"
+          uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
+          uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Run mypy
         run: mypy vera/
@@ -689,7 +731,12 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        shell: bash
+        run: |
+          pip install "uv==0.13.13"
+          uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
+          uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Check CHANGELOG updated for substantive changes
         # PR-level escape hatch: adding the "skip-changelog" label
@@ -745,6 +792,9 @@ jobs:
       - name: Check each mutation pragma is filed under its own line (#1838)
         run: python scripts/check_pragma_placement.py
 
+      - name: Check every workflow installs its tools from uv.lock
+        run: python scripts/check_locked_installs.py
+
       - name: Check HISTORY.md's rows and stage introductions (#1880)
         run: python scripts/check_history_rows.py
 
@@ -789,7 +839,7 @@ jobs:
 
       - name: Verify uv.lock is up to date
         run: |
-          pip install "uv>=0.5,<2"
+          pip install "uv==0.13.13"
           uv lock --check
 
   security:
@@ -826,8 +876,13 @@ jobs:
         with:
           python-version: "3.12"
 
+      # lock-exempt: the audit reads the runtime dependencies a user's
+      # `pip install veralang` resolves today, the newest the ranges in
+      # pyproject.toml allow, so it resolves afresh as a user does; a
+      # CVE in a release the lock has not taken yet still fails it.
+      # pip-audit itself is pinned.
       - name: Install dependencies and pip-audit
-        run: pip install -e . && pip install pip-audit
+        run: pip install -e . && pip install pip-audit==2.10.1
 
       - name: Audit dependencies for known CVEs
         # --skip-editable: vera itself is a local editable install, not on PyPI
@@ -881,8 +936,10 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Not in uv.lock (no extra names them), so pinned here, as release.yml
+      # pins them.
       - name: Install packaging tools
-        run: pip install build twine
+        run: pip install build==1.6.1 twine==7.0.0
 
       - name: Build and inspect distribution archives
         run: |
@@ -890,6 +947,9 @@ jobs:
           python -m twine check dist/*
           python scripts/check_distribution.py dist
 
+      # lock-exempt: the smoke test installs the built wheel in a clean
+      # environment the way a user's `pip install` does, its dependencies
+      # resolved from the ranges the wheel's metadata declares.
       - name: Install and smoke-test the wheel outside the checkout
         run: |
           python -m venv "$RUNNER_TEMP/veralang-wheel-smoke"
@@ -925,8 +985,11 @@ jobs:
         with:
           python-version: "3.12"
 
+      # lock-exempt: the SBOM records the runtime dependencies a user's
+      # `pip install veralang` resolves today, as dependency-audit audits
+      # them.  cyclonedx-bom itself is pinned.
       - name: Install vera and CycloneDX tooling
-        run: pip install -e . && pip install cyclonedx-bom
+        run: pip install -e . && pip install cyclonedx-bom==9.0.2
 
       - name: Generate CycloneDX SBOM
         run: cyclonedx-py environment --of JSON -o sbom.json
@@ -969,7 +1032,12 @@ jobs:
           python-version: "3.12"
 
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        shell: bash
+        run: |
+          pip install "uv==0.13.13"
+          uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
+          uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Conformance and example runs under eager GC
         run: pytest tests/test_conformance.py tests/test_check_examples_run.py::TestRealExamples -k run -n auto
@@ -999,7 +1067,12 @@ jobs:
           node-version: "22"
 
       - name: Install dependencies
-        run: pip install -e ".[dev]"
+        shell: bash
+        run: |
+          pip install "uv==0.13.13"
+          uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
+          uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Run browser parity tests
         run: pytest tests/test_browser.py -v
@@ -1008,7 +1081,7 @@ jobs:
 
       - name: Generate JS coverage report
         if: always()
-        run: npx c8 report --temp-directory="$RUNNER_TEMP/v8-coverage" --reporter=lcov --report-dir=./js-coverage --src=vera/browser/
+        run: npx c8@12.0.0 report --temp-directory="$RUNNER_TEMP/v8-coverage" --reporter=lcov --report-dir=./js-coverage --src=vera/browser/
 
       - name: Upload JS coverage to Codecov
         if: always()

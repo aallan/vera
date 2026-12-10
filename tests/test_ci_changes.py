@@ -575,18 +575,19 @@ class TestTheShellThatReadsAValue:
 
     def test_the_steps_a_windows_runner_takes_that_read_one(self) -> None:
         """The shards' and the two matrices' pytest read `$SHARD` and
-        `$MATRIX_ARGS`, and the matrices' image record reads `$CELL`,
-        `$RUNNER_TEMP` and the image's variables; the rule above reaches
-        them, the watch job's Windows cell among them, as the bash they
-        name shows when it is taken away."""
+        `$MATRIX_ARGS`, the matrices' image record reads `$CELL`,
+        `$RUNNER_TEMP` and the image's variables, and every cell's install
+        from uv.lock reads `$GITHUB_PATH`; the rule above reaches them, the
+        watch job's Windows cell among them, as the bash they name shows
+        when it is taken away."""
         workflow = _workflow()
         for job_id in ("shard", "test", "watch"):
             for step in workflow["jobs"][job_id]["steps"]:
                 step.pop("shell", None)
         assert unread_on_windows(workflow) == [
-            ("shard", "Run tests"),
-            ("test", "Record the runner image"), ("test", "Run tests"),
-            ("watch", "Record the runner image"), ("watch", "Run tests"),
+            ("shard", "Install dependencies"), ("shard", "Run tests"),
+            ("test", "Record the runner image"), ("test", "Install dependencies"), ("test", "Run tests"),
+            ("watch", "Record the runner image"), ("watch", "Install dependencies"), ("watch", "Run tests"),
         ]
 
     @pytest.mark.parametrize(

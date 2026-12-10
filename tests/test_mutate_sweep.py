@@ -40,7 +40,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "mutation-nightly.yml"
 DIFF_WORKFLOW = ROOT / ".github" / "workflows" / "mutation-diff.yml"
 #: Both mutation lanes' install step: uv, as ci.yml's lock check installs
 #: it, then uv.lock's environment, whose ``bin`` every later step runs from.
-LOCKED_INSTALL = ['pip install "uv>=0.5,<2"', "uv sync --locked --extra mutation --python 3.12",
+LOCKED_INSTALL = ['pip install "uv==0.13.13"', "uv sync --locked --extra mutation --python 3.12",
                   'echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"']
 SEP = "ǁ"
 H = "0" * 16  # a code hash

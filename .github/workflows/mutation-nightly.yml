@@ -144,7 +144,7 @@ jobs:
       # mutmut.
       - name: Install dependencies
         run: |
-          pip install "uv>=0.5,<2"
+          pip install "uv==0.13.13"
           uv sync --locked --extra mutation --python 3.12
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
 
@@ -464,7 +464,7 @@ jobs:
         if: ${{ !cancelled() && (steps.closed.outputs.render == 'true' || inputs.post) }}
         timeout-minutes: 10
         run: |
-          pip install "uv>=0.5,<2"
+          pip install "uv==0.13.13"
           uv sync --locked --extra mutation --python 3.12
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
 
