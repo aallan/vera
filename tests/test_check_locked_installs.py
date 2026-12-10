@@ -61,6 +61,7 @@ def test_repro_the_lock_install_passes() -> None:
         "        run: |\n"
         "          pip install \"uv==0.13.13\"\n"
         "          uv sync --locked --extra dev --python \"$(python -c 'import sys; print(sys.executable)')\"\n"
+        "          uv pip install --upgrade -e .\n"
         "          uv run --no-sync python -c \"import sysconfig; print(sysconfig.get_path('scripts'))\" >> \"$GITHUB_PATH\"\n"
     )
     assert _refusals(text) == []
@@ -68,6 +69,27 @@ def test_repro_the_lock_install_passes() -> None:
 
 def test_the_repositorys_workflows_pass() -> None:
     assert cli.check() == []
+
+
+def test_every_lock_install_resolves_the_runtime_dependencies_as_a_user_does() -> None:
+    """The maintainer's rule: the tools come from the lock, the runtime
+    dependencies (z3-solver, wasmtime, lark) as a user's ``pip install
+    veralang`` resolves them.  So every step that syncs the dev extra from
+    the lock re-resolves the project's own dependencies on the next line,
+    before anything puts the environment on PATH."""
+    import yaml
+
+    seen = 0
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for job in workflow["jobs"].values():
+            for step in job.get("steps", []):
+                lines = [line.strip() for line in str(step.get("run", "")).splitlines()]
+                synced = [i for i, line in enumerate(lines) if line.startswith("uv sync --locked --extra dev")]
+                for i in synced:
+                    seen += 1
+                    assert lines[i + 1] == "uv pip install --upgrade -e .", (path.name, step.get("name"))
+    assert seen >= 10
 
 
 # ---------------------------------------------------------------------------
@@ -101,6 +123,11 @@ def test_the_repositorys_workflows_pass() -> None:
         pytest.param("npm i c8", True, id="npm i"),
         pytest.param("pip install -e . && pip install pip-audit==2.10.1", True,
                      id="the first of two commands"),
+        pytest.param("uv pip install --upgrade -e .", False, id="the runtime line"),
+        pytest.param("uv pip install -U -e .", False, id="the runtime line, short flag"),
+        pytest.param('uv pip install --upgrade -e ".[dev]"', True, id="the runtime line with the dev extra"),
+        pytest.param("uv pip install -e .", True, id="the project without --upgrade"),
+        pytest.param("pip install --upgrade -e .", True, id="pip, not uv pip, upgrading the project"),
         pytest.param('pip install "uv==0.13.13"', False, id="an exact pin"),
         pytest.param("pip install build==1.6.1 twine==7.0.0", False, id="two exact pins"),
         pytest.param("python -m pip install build==1.6.1", False, id="python -m pip, pinned"),

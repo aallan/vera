@@ -172,22 +172,30 @@ jobs:
         with:
           python-version: "3.12"
 
-      # The tools and dependencies are uv.lock's, on every job that runs the
-      # suite or a gate: `--locked` refuses a lock that pyproject.toml has
-      # moved past rather than resolving afresh, so a tool's new release
-      # reaches CI only through a lock update, a reviewed pull request of its
-      # own.  uv itself is pinned, the same version in every workflow
-      # (scripts/check_locked_installs.py holds both).  The environment is
-      # the project's .venv on the interpreter setup-python installed, and
-      # its scripts directory (`bin`, or `Scripts` on Windows) goes on PATH,
-      # so every later step's python, pytest, ruff, mypy and vera are the
-      # lock's.  bash on every runner, so one spelling serves all three.
+      # The tools are uv.lock's, on every job that runs the suite or a gate:
+      # `--locked` refuses a lock that pyproject.toml has moved past rather
+      # than resolving afresh, so a tool's new release reaches CI only
+      # through a lock update, a reviewed pull request of its own.  The
+      # runtime dependencies (z3-solver, wasmtime, lark) are then resolved
+      # afresh, the newest the ranges in [project].dependencies allow, as a
+      # user's `pip install veralang` resolves them: `uv pip install
+      # --upgrade -e .` re-resolves the project's own closure alone and
+      # leaves every package only the dev extra brings in at its locked
+      # version.  A solver release that breaks the suite is a fact about
+      # what users run, seen at once.  uv itself is pinned, the same version
+      # in every workflow (scripts/check_locked_installs.py holds both).  The
+      # environment is the project's .venv on the interpreter setup-python
+      # installed, and its scripts directory (`bin`, or `Scripts` on
+      # Windows) goes on PATH, so every later step's python, pytest, ruff,
+      # mypy and vera are that environment's.  bash on every runner, so one
+      # spelling serves all three.
       - name: Install dependencies
         if: needs.plan.outputs.inert != 'true'
         shell: bash
         run: |
           pip install "uv==0.13.13"
           uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       # bash on every runner: a Windows runner's default shell, pwsh, reads
@@ -339,6 +347,7 @@ jobs:
         run: |
           pip install "uv==0.13.13"
           uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       # Uninstrumented on every cell: the coverage job measures coverage.
@@ -421,6 +430,7 @@ jobs:
         run: |
           pip install "uv==0.13.13"
           uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Run tests
@@ -652,6 +662,7 @@ jobs:
         run: |
           pip install "uv==0.13.13"
           uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Run tests with coverage
@@ -694,6 +705,7 @@ jobs:
         run: |
           pip install "uv==0.13.13"
           uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Run mypy
@@ -723,6 +735,7 @@ jobs:
         run: |
           pip install "uv==0.13.13"
           uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Check CHANGELOG updated for substantive changes
@@ -1023,6 +1036,7 @@ jobs:
         run: |
           pip install "uv==0.13.13"
           uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Conformance and example runs under eager GC
@@ -1057,6 +1071,7 @@ jobs:
         run: |
           pip install "uv==0.13.13"
           uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Run browser parity tests

@@ -13,7 +13,10 @@ resolves a version at run time:
   and ``uv tool install``, unless every requirement it names is pinned
   exactly (``name==1.2.3``): an editable or local install (``-e .``), a
   range, a bare name, a requirements file or a built wheel resolves its
-  dependencies afresh;
+  dependencies afresh.  One form is named and allowed: ``uv pip install
+  --upgrade -e .``, the runtime line after ``uv sync --locked``, which
+  re-resolves the project's runtime dependencies as a user's install does
+  and leaves the dev extra's tools at their locked versions;
 - ``uv sync`` and ``uv run`` without ``--locked`` or ``--frozen`` (``uv run``
   also passes with ``--no-sync``, which installs nothing);
 - ``npx`` naming a package without an exact ``@version``, and ``npm install``
@@ -60,6 +63,14 @@ EXACT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9,._-]+\])?==[A-Za-z
 #: An npm package spec pinned to one exact version: ``c8@12.0.0`` or
 #: ``@scope/name@1.2.3``.
 NPM_EXACT = re.compile(r"^(@[a-z0-9._-]+/)?[a-z0-9._-]+@\d+\.\d+\.\d+([-+][A-Za-z0-9.-]+)?$")
+
+#: The runtime line, its arguments sorted: ``uv pip install --upgrade -e .``
+#: re-resolves the project's own dependencies (``[project].dependencies``,
+#: no extra) to the newest the ranges allow, as a user's install does, and
+#: touches no package only the dev extra brings in.  The suite runs on the
+#: runtime dependencies a user's install resolves; the tools stay the lock's.
+#: An extra (``-e ".[dev]"``) would re-resolve the tools, and is refused.
+RUNTIME_FORMS = [sorted(["--upgrade", "-e", "."]), sorted(["-U", "-e", "."])]
 
 #: pip options that take a value, so the next word is not a requirement.
 PIP_VALUE_OPTIONS = {"-c", "--constraint", "-i", "--index-url", "--extra-index-url",
@@ -139,6 +150,8 @@ def classify(cmd: list[str]) -> str | None:
     head = cmd[0].rsplit("/", 1)[-1]
     rest = cmd[1:]
     if head == "uv" and rest[:1] == ["pip"]:
+        if rest[1:2] == ["install"] and sorted(rest[2:]) in RUNTIME_FORMS:
+            return None
         head, rest = "pip", rest[1:]
     if head in {"pip", "pip3"} and rest[:1] == ["install"] or (
         head == "pipx" and rest[:1] == ["install"]
