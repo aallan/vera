@@ -16,6 +16,7 @@ from vera.lowering import (
     STATE_CLAUSE_INLINE_DEPTH_CAP,
     Cell,
     cell_type_spelling_lowerable,
+    compare_desugar,
     handler_lowerable,
     shadowing_cell,
     state_clause_refusal,
@@ -26,7 +27,7 @@ from vera.monomorphize import mangle_type_name
 from vera.obligations.table import Row
 from vera.slots import type_expr_slot_name
 from vera.skip import CodegenInvariantError, CodegenSkip
-from vera.types import STRING
+from vera.types import BOOL, FLOAT64, STRING, AdtType, base_type
 from vera.wasm.helpers import (
     CellNames,
     StateClauseEntry,
@@ -182,6 +183,78 @@ class CallsHandlersMixin:
         raise CodegenSkip(
             arg, f"show() not supported for type {vera_type!r}"
         )
+
+    #: The slot names `compare`'s two operands are bound under while its
+    #: chain reads them: no type is spelled with a `$`, so neither can be a
+    #: binding the program wrote, and the operands' own references resolve
+    #: in the environment they were written in (#2004).
+    _COMPARE_SLOTS: ClassVar[tuple[str, str]] = ("$compare.left",
+                                                 "$compare.right")
+
+    def _translate_compare(
+        self, call: ast.FnCall, env: WasmSlotEnv,
+    ) -> list[str] | None:
+        """Lower ``compare(a, b)``: ``a`` evaluated once, then ``b`` once,
+        each into a local, and the `Ordering` if-chain of
+        :func:`vera.lowering.compare_desugar` read over the two locals
+        (spec §9.8.3, #2004).
+
+        The chain tests its operands up to four times; over copies of the
+        operand expressions an operand with an effect performed it once
+        per test the path reached.  The operands are translated in the
+        environment they were written in, so their own slot references
+        mean what they meant; the locals are bound under names no program
+        spells (:data:`_COMPARE_SLOTS`), which only the chain reads.  A
+        heap operand (a `String`'s pointer) is rooted while the other is
+        evaluated.  An operand that holds no value (a `Never`) ends
+        control where it is evaluated, so the chain over the operands as
+        written evaluates each at most once and stands."""
+        left, right = call.args
+        left_ty, right_ty = self._type_of(left), self._type_of(right)
+        if left_ty is None or right_ty is None:
+            raise CodegenInvariantError(
+                "a compare operand the check did not type", call)
+        float64 = base_type(left_ty) == FLOAT64
+        ordering = AdtType("Ordering", ())
+
+        def record(node: ast.Expr, is_ordering: bool) -> None:
+            self._built(node, ordering if is_ordering else BOOL)
+
+        widths = (self._expr_width(left), self._expr_width(right))
+        if any(w is None or w == "unit" for w in widths):
+            chain = self._built(compare_desugar(
+                left, right, call.span, float64=float64, record=record),
+                ordering)
+            return self.translate_expr(chain, env)
+
+        instructions: list[str] = []
+        inner = env
+        refs: list[ast.SlotRef] = []
+        for operand, ty, width, slot in zip(
+                (left, right), (left_ty, right_ty), widths,
+                self._COMPARE_SLOTS):
+            assert width is not None  # noqa: S101 — refused above
+            value = self.translate_expr(operand, env)
+            if value is None:
+                return None
+            binding = bind_slot_value_from_stack(self.alloc_local, width)
+            instructions.extend(value)
+            instructions.extend(binding.load)
+            if self._holds_pointer(ty):
+                self.needs_alloc = True  # declares `$gc_sp` for the push
+                instructions.extend(gc_shadow_push(binding.slot_local))
+            inner = inner.push(slot, binding.slot_local, ty)
+            ref = ast.SlotRef(type_name=slot, type_args=None, index=0,
+                              span=operand.span)
+            self._built(ref, ty)
+            refs.append(ref)
+        chain = self._built(compare_desugar(
+            refs[0], refs[1], call.span, float64=float64, record=record),
+            ordering)
+        body = self.translate_expr(chain, inner)
+        if body is None:
+            return None
+        return instructions + body
 
     def _translate_hash(
         self, arg: ast.Expr, env: WasmSlotEnv,

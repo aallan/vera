@@ -678,6 +678,7 @@ MARKED_FILES = (
     "test_clone_suffix_1774.py",
     "test_closure_argument_polarity.py",
     "test_command_line_1872.py",
+    "test_compare_evaluates_once_2004.py",
     "test_composite_coercion_guards.py",
     "test_contains_refinement_one_visit_1911.py",
     "test_contract_purity_1708.py",

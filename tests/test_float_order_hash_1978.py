@@ -422,6 +422,41 @@ def test_the_proof_and_the_run_agree_with_the_rule(x: str, y: str) -> None:
         assert "E500" in _codes(wrong), (x, y)
 
 
+IDENT = """\
+private fn ident(@Float64 -> @Float64)
+  requires(true)
+  ensures(@Float64.result == @Float64.0
+    || (float_is_nan(@Float64.result) && float_is_nan(@Float64.0)))
+  effects(pure)
+{
+  @Float64.0
+}
+
+"""
+
+
+@pytest.mark.parametrize(("x", "y"), LITERAL_PAIRS,
+                         ids=[f"{x}-{y}" for x, y in LITERAL_PAIRS])
+def test_the_proof_and_the_run_agree_over_call_operands(x: str, y: str) -> None:
+    """The same differential with each operand a call: code generation
+    evaluates a `compare` operand once into a local (#2004), the verifier
+    reads its term in each test of the chain."""
+    a, b = LITERALS[x][0], LITERALS[y][0]
+    expected = order(a, b)
+    source = IDENT + literal_program(x, y, expected).replace(
+        f"compare({LITERALS[x][1]}, {LITERALS[y][1]})",
+        f"compare(ident({LITERALS[x][1]}), ident({LITERALS[y][1]}))")
+    assert source.count("compare(ident(") == 2
+
+    ran = pipeline.run(source, "g", [], file=FILE)
+    assert ran.value == expected, (x, y, ran.value)
+
+    verified = pipeline.verify(source, file=FILE)
+    assert not verified.errors, [(d.error_code, d.description[:100])
+                                 for d in verified.errors]
+    assert not (_codes(verified) & UNPROVED), sorted(_codes(verified))
+
+
 # =====================================================================
 # 3. The laws, proved over free operands
 # =====================================================================

@@ -465,8 +465,12 @@ def compare_desugar(
     record: Callable[[ast.Expr, bool], None] | None = None,
 ) -> ast.IfExpr:
     """``compare(left, right)`` as the `Ordering` if-chain both code
-    generation (Pass 1.6) and the verifier lower it to (spec §9.8.3), so
-    the two state one function.
+    generation and the verifier lower it to (spec §9.8.3), so the two state
+    one function.  The chain reads each operand up to four times: code
+    generation hands it references to two locals its operands were
+    evaluated into once, left then right (#2004,
+    ``CallsHandlersMixin._translate_compare``); the verifier hands it the
+    operands' pure terms.
 
     ``if a < b then Less else if a == b then Equal else Greater``, and on
     `Float64` operands (#1978) the total order of spec §9.8.1, every NaN

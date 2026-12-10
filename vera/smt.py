@@ -3174,14 +3174,17 @@ class SmtContext:
     ) -> ast.Expr:
         """Desugar ``compare(a, b)`` to the canonical Ordering if-chain.
 
-        The chain code generation's Pass 1.6 lowers the call to, built by
-        the one function both use (:func:`vera.lowering.compare_desugar`,
+        The chain code generation reads the call's operands through, built
+        by the one function both use (:func:`vera.lowering.compare_desugar`,
         #874): ``if a < b then Less else if a == b then Equal else
         Greater``, and on `Float64` operands the total order of spec
         §9.8.1, every NaN one value after every number (#1978), so the
-        verifier reasons over the SAME term the runtime produces.  An
+        verifier reasons over the SAME function the runtime computes.  An
         operand is `Float64` where its term is of the FloatingPoint sort,
-        the sort `@Float64` alone maps to.
+        the sort `@Float64` alone maps to.  Code generation evaluates each
+        operand once into a local the chain reads (#2004); here the chain
+        holds a copy of each operand's term per test, which states the
+        same value, a contract's terms being pure.
 
         "Exactly" includes the constructors' OWNER (#1414): the chain
         stamps ``Less`` / ``Equal`` / ``Greater`` with ``Ordering`` so a

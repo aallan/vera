@@ -54,8 +54,7 @@ from vera.trap_registry import (
 )
 from vera.wasm import StringPool
 from vera.wasm.closures import CLOSURE_INDEX_RE
-from vera.lowering import compare_desugar
-from vera.types import BOOL, FLOAT64, AdtType, FunctionType, base_type
+from vera.types import FunctionType
 from vera.wasm.helpers import CellNames
 from vera.wasm.inference import _N
 from vera.codegen.modules import CrossModuleMixin
@@ -267,6 +266,10 @@ class CodeGenerator(
         # check, by the identity it is built with (`InferenceMixin._built`,
         # `CodeGenerator._built`), shared with every context.
         self._built_types: dict[int, Type] = {}
+        # #2004: the `compare` calls Pass 1.6 reached, each lowered where
+        # it is called with its operands evaluated once
+        # (`CallsHandlersMixin._translate_compare`).
+        self._compare_calls: set[int] = set()
 
         # Registered function signatures: name -> (param_types, return_type)
         self._fn_sigs: dict[str, tuple[list[str | None], str | None]] = {}
@@ -3590,7 +3593,8 @@ class CodeGenerator(
 
         # Built-in ability operations that need AST-level rewriting.
         # eq(a, b) → BinaryExpr(a, EQ, b)
-        # compare(a, b) → if a < b then Less elif a == b then Equal else Greater
+        # compare(a, b) → kept as the call, marked as reached, and lowered
+        # at WASM level with each operand evaluated once (#2004)
         # (show and hash are dispatched at WASM level, not rewritten here)
         ability_ops: dict[str, str] = {"eq": "Eq", "compare": "Ord"}
 
@@ -3749,15 +3753,6 @@ class CodeGenerator(
                 new_fns.append(wfn)
         return tuple(new_fns) if changed else where_fns
 
-    def _is_float64(self, operand: ast.Expr) -> bool:
-        """Whether the checker typed *operand* `Float64` (a refinement of it
-        included): a `compare` of two such operands lowers to the total
-        order (#1978).  Its two operands share one type."""
-        key = operand.node_id
-        ty = None if key is None else (
-            self._expr_semantic_types.get(key) or self._built_types.get(key))
-        return ty is not None and base_type(ty) == FLOAT64
-
     def _built(self, node: _N, ty: Type) -> _N:
         """*node*, built after the check, with the type it is built at
         recorded under a fresh identity (#1525): the code generator's twin
@@ -3793,27 +3788,23 @@ class CodeGenerator(
                         left=left, op=ast.BinOp.EQ, right=right,
                         span=expr.span, node_id=expr.node_id,
                     )
-                # compare(a, b) → the `Ordering` if-chain, the total
-                # order's on `Float64` operands (#1978), as the verifier
-                # lowers it (`vera.lowering.compare_desugar`).
+                # compare(a, b) is lowered where it is called, with each
+                # operand evaluated once, left then right, into a local the
+                # `Ordering` if-chain reads (#2004,
+                # `CallsHandlersMixin._translate_compare`).  The call is kept,
+                # its arguments rewritten, and marked as one this pass
+                # reached.
                 if expr.name == "compare" and len(expr.args) == 2:
                     left = self._rewrite_ops_in_expr(
                         expr.args[0], ability_ops)
                     right = self._rewrite_ops_in_expr(
                         expr.args[1], ability_ops)
-                    # The outer `if` stands for the call, whose `Ordering`
-                    # the checker typed; every node built inside it is
-                    # recorded with its type (#1525).
-                    ordering = AdtType("Ordering", ())
-
-                    def record(node: ast.Expr, is_ordering: bool) -> None:
-                        self._built(node, ordering if is_ordering else BOOL)
-
-                    return compare_desugar(
-                        left, right, expr.span,
-                        float64=self._is_float64(expr.args[0]),
-                        node_id=expr.node_id, record=record,
-                    )
+                    if (left is not expr.args[0]
+                            or right is not expr.args[1]):
+                        expr = _replace(expr, args=(left, right))
+                    assert expr.node_id is not None  # noqa: S101
+                    self._compare_calls.add(expr.node_id)
+                    return expr
             # Recurse into args of non-ability calls
             new_args = tuple(
                 self._rewrite_ops_in_expr(a, ability_ops)
