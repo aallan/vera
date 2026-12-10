@@ -937,7 +937,7 @@ decimal_sub(@Decimal.0, @Decimal.1)                 -- returns Decimal (subtract
 decimal_mul(@Decimal.0, @Decimal.1)                 -- returns Decimal (multiplication)
 decimal_neg(@Decimal.0)                             -- returns Decimal (negation)
 decimal_abs(@Decimal.0)                             -- returns Decimal (absolute value)
-decimal_round(@Decimal.0, 2)                        -- returns Decimal (round to N places)
+decimal_round(@Decimal.0, 2)                        -- returns Decimal (round to N places, a tie away from zero)
 decimal_eq(@Decimal.0, @Decimal.1)                  -- returns Bool (equality)
 decimal_compare(@Decimal.0, @Decimal.1)             -- returns Ordering (Less/Equal/Greater)
 decimal_to_string(@Decimal.0)                       -- returns String
@@ -1266,12 +1266,12 @@ min(@Int.0, @Int.1)                 -- returns Int (smaller of two)
 max(@Int.0, @Int.1)                 -- returns Int (larger of two)
 floor(@Float64.0)                   -- returns Int (round down)
 ceil(@Float64.0)                    -- returns Int (round up)
-round(@Float64.0)                   -- returns Int (banker's rounding)
+round(@Float64.0)                   -- returns Int (nearest, a tie away from zero)
 sqrt(@Float64.0)                    -- returns Float64 (square root)
 pow(@Float64.0, @Int.0)             -- returns Float64 (exponentiation)
 ```
 
-`abs` returns `Nat` because absolute values are non-negative. `floor`, `ceil`, and `round` convert `Float64` to `Int`; they trap as `float_conversion` on NaN, an infinity, or a value outside the `Int` range `[-2^63, 2^63)`. `round` uses IEEE 754 roundTiesToEven (banker's rounding): `round(2.5)` is `2`, not `3`. `pow` takes an `Int` exponent; negative exponents produce reciprocals (`pow(2.0, -1)` is `0.5`). The integer builtins (`abs`, `min`, `max`) are fully verifiable by the SMT solver (Tier 1). The float builtins fall to Tier 3 (runtime).
+`abs` returns `Nat` because absolute values are non-negative. `floor`, `ceil`, and `round` convert `Float64` to `Int`; they trap as `float_conversion` on NaN, an infinity, or a value outside the `Int` range `[-2^63, 2^63)`. `round` takes a tie away from zero: `round(2.5)` is `3` and `round(-2.5)` is `-3`. `pow` takes an `Int` exponent; negative exponents produce reciprocals (`pow(2.0, -1)` is `0.5`). The integer builtins (`abs`, `min`, `max`) are fully verifiable by the SMT solver (Tier 1). The float builtins fall to Tier 3 (runtime).
 
 ### Logarithmic, trigonometric, and numeric utility functions
 

@@ -180,12 +180,20 @@ _OPAQUE_SCRUTINEE_REASON = (
 _CLOSURE_RETURN_SITE = "closure return"
 _SUBPATTERN_BIND_SITE = "ADT sub-pattern bind"
 
+def _round_half_away(value: Fraction) -> int:
+    """The integer nearest to *value*, a tie away from zero: `round`'s
+    rule (spec §9.6.9, #1978), exactly.  Python's own `round` takes a tie
+    to the even neighbour, so it is not this."""
+    magnitude = math.floor(abs(value) + Fraction(1, 2))
+    return magnitude if value >= 0 else -magnitude
+
+
 class _FloatConversion(NamedTuple):
     """How one built-in reaches `i64.trunc_f64_s` (#807, #1480)."""
 
     #: The rounding step before the truncation, over the exact value.
-    #: `round` is `f64.nearest`, ties to even, which is what `round()` does
-    #: to a `Fraction`; `int` truncates toward zero.
+    #: `round` takes a tie away from zero (spec §9.6.9, #1978), which is
+    #: `_round_half_away`; `int` truncates toward zero.
     rounding: Callable[[Fraction], int]
     #: That step as the compiled code spells it, for the E529 rationale.
     step: str
@@ -205,7 +213,8 @@ _FLOAT_CONVERSIONS: dict[str, _FloatConversion] = {
     "float_to_int": _FloatConversion(int, ""),
     "floor": _FloatConversion(math.floor, "`f64.floor` then "),
     "ceil": _FloatConversion(math.ceil, "`f64.ceil` then "),
-    "round": _FloatConversion(round, "`f64.nearest` then "),
+    "round": _FloatConversion(
+        _round_half_away, "rounding to the nearest integer, a tie away from zero, then "),
     "float_to_string": _FloatConversion(
         int, "`f64.abs` of a finite value then ", renders_non_finite=True),
 }
@@ -11059,7 +11068,7 @@ class ContractVerifier:
         codegen emits before its ``i64.trunc_f64_s`` (#1479) — when ``x`` is
         ``NaN``, ``±Inf``, or when ``trunc(x)`` falls outside
         ``[i64.MIN, i64.MAX]``.  ``floor``, ``ceil`` and ``round`` make the
-        same check after ``f64.floor`` / ``f64.ceil`` / ``f64.nearest``
+        same check after ``f64.floor``, ``f64.ceil`` or ``round``'s own step
         (#1480), so they carry the same obligation over the value that step
         produces.  So each site carries a "``x`` is finite and in range"
         obligation, mirroring div-by-zero (#801) and overflow (#798):
