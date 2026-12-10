@@ -69,7 +69,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install uv
-        run: pip install 'uv>=0.5,<2'
+        run: pip install 'uv==0.13.13'
 
       - name: Regenerate uv.lock
         run: uv lock
