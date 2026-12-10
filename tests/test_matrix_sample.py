@@ -738,6 +738,7 @@ MARKED_FILES = (
     "test_recursive_position_matrix_1930.py",
     "test_resolver_1694.py",
     "test_result_reference_type_1517.py",
+    "test_round_ties_away_1978.py",
     "test_rows_without_checks_1861.py",
     "test_secret_redaction_1854.py",
     "test_self_qualified_calls_1558.py",

@@ -3007,9 +3007,10 @@ public fn main(@Unit -> @Unit)
 """
         assert _parity_stdout(src, tmp_path, "dec856") == "none"
 
-    def test_round_half_even(self, tmp_path: Path) -> None:
-        """round() uses ROUND_HALF_EVEN like Python's quantize, not
-        JS Math.round (half-up).  0.125→0.12, 2.675→2.68, -0.5→-0."""
+    def test_round_half_away_from_zero(self, tmp_path: Path) -> None:
+        """decimal_round takes a tie away from zero (spec §9.7.2, #1978),
+        exactly, in both runtimes: 0.125→0.13, 2.675→2.68, -0.5→-1.
+        Ties-to-even (the hosts' default context) gave 0.12 and -0."""
         src = self._PRELUDE + """
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -3022,7 +3023,7 @@ public fn main(@Unit -> @Unit)
   IO.print(@String.0)
 }
 """
-        assert _parity_stdout(src, tmp_path, "dec856") == "0.12|2.68|-0"
+        assert _parity_stdout(src, tmp_path, "dec856") == "0.13|2.68|-1"
 
     def test_neg_and_abs_edges(self, tmp_path: Path) -> None:
         """neg canonicalises signed zero to positive; abs clears sign;
@@ -3128,11 +3129,12 @@ public fn main(@Unit -> @Unit)
         assert _parity_stdout(src, tmp_path, "dec856") == expected
 
     def test_round_negative_places_beyond_prec(self, tmp_path: Path) -> None:
-        """For places <= -28 the Python host's quantum ``Decimal(10)**-places``
-        is itself context-rounded, so its exponent is ``-places - 27``, not 0.
-        Pre-fix the browser hardcoded target exponent 0 for all negative
-        places, producing wrong exponents AND wrong values (PR #877
-        engine-soundness panel, finding B)."""
+        """A negative places rounds to that power of ten, however large
+        (spec §9.7.2, #1978): each operand here is below half the unit, so
+        each result is zero, written with no digits after the point.  Before
+        #1978 the quantum ``Decimal(10)**-places`` was context-rounded, so
+        the hosts rounded to a smaller power and printed
+        ``5.2746000000000000000000000E+29``, ``0E+10`` and ``0E+1``."""
         src = self._PRELUDE + """
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -3145,18 +3147,16 @@ public fn main(@Unit -> @Unit)
   IO.print(@String.0)
 }
 """
-        expected = "5.2746000000000000000000000E+29|0E+10|0E+1"
+        expected = "0|0|0"
         assert _parity_stdout(src, tmp_path, "dec856") == expected
 
     def test_round_absurd_places_overflow_fallback(self, tmp_path: Path) -> None:
-        """places < -Emax (-999999): the Python host's quantum
-        ``Decimal(10)**-places`` raises ``decimal.Overflow`` — previously
-        an uncaught raw traceback (only InvalidOperation was caught),
-        while the browser returned a value (0E+1999973): a crash path
-        AND a cross-runtime divergence.  Both runtimes now return the
-        operand unchanged, extending the InvalidOperation fallback rule;
-        the -999999 boundary still quantizes (0E+999972).  Bare negative
-        literals are avoided via ``0 - n`` (PR #877 fold-in)."""
+        """places far below -Emax (-999999): once the Python host's quantum
+        ``Decimal(10)**-places`` raised ``decimal.Overflow`` (PR #877), and
+        then both runtimes returned the operand unchanged.  The rounding is
+        exact digit arithmetic now (#1978), so 1 to -2000000 places is 0,
+        as it is to -999999 places, and neither runtime builds the power.
+        Bare negative literals are avoided via ``0 - n``."""
         src = self._PRELUDE + """
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -3167,7 +3167,7 @@ public fn main(@Unit -> @Unit)
   IO.print(@String.0)
 }
 """
-        assert _parity_stdout(src, tmp_path, "dec856") == "1|0E+999972"
+        assert _parity_stdout(src, tmp_path, "dec856") == "0|0"
 
     def test_binary_ops_large_finite_no_overflow(self, tmp_path: Path) -> None:
         """Large finite operands (the from_string grammar admits exponent
@@ -3661,10 +3661,11 @@ private fn d(@String -> @Decimal)
 
         ``1 + -1`` takes ``decAdd``'s exact-zero arm with a positive
         result; ``-0 + -0`` takes the same arm with the both-negative
-        rule that yields ``-0``.  ``round(0, 2)`` hits the zero
-        short-circuit in ``decRoundPlaces``; ``round(1E+30, 2)`` hits
-        the InvalidOperation fall-through that returns the operand
-        unchanged.  ``decimal_to_float`` had no caller at all.
+        rule that yields ``-0``.  ``round(0, 2)`` hits the zero arm of
+        ``decRoundPlaces``; ``round(1E+30, 2)`` is a value already at its
+        places that would take more than 28 digits to write with two
+        after the point, so it keeps its own exponent.  ``decimal_to_float``
+        had no caller at all.
         """
         src = self._PRELUDE + """
 public fn main(@Unit -> @Unit)

@@ -2493,58 +2493,41 @@ function buildImportObject(module, moduleBytes) {
     return sa > 0 ? mag : -mag;
   }
 
-  // Round to N decimal places, mirroring the Python host's
-  // ``d.quantize(Decimal(10) ** -places)`` with the InvalidOperation
-  // fallback (value returned unchanged).  The quantize target is the
-  // QUANTUM'S exponent, and the quantum ``Decimal(10) ** k`` (k = -places
-  // >= 0) is itself computed under the context: exact (exponent 0) only
-  // while its k+1 digits fit in the 28-digit precision; for k >= 28 it
-  // context-rounds to a 28-digit coefficient with exponent k - 27.  So
-  // the target exponent for places <= 0 is ``max(0, -places - 27)``, NOT
-  // always 0 (PR #877 panel finding B).
+  // decimal_round(d, places) (spec §9.7.2, #1978): the multiple of
+  // 10^-places nearest to d, a tie away from zero, for every places,
+  // negative ones included (15 to -1 places is 20).  Exact BigInt
+  // arithmetic on the coefficient, in no context, the same function as the
+  // Python host's ``round_places`` (vera/runtime/decimal.py): a tie away
+  // from zero rounds the magnitude up exactly where the remainder is at
+  // least half the unit.  The result is written with ``places`` digits
+  // after the point (none for a negative places) where that takes at most
+  // DEC_PREC significant digits, and otherwise keeps the exponent it has.
   function decRoundPlaces(d, places) {
-    if (-places > 999999) {
-      // places < -Emax (999999): the Python host's quantum computation
-      // Decimal(10)**-places raises Overflow before quantize even sees
-      // the operand, and the host falls back to the value unchanged —
-      // mirror that here, ahead of every other path including the
-      // zero special-case (PR #877 fold-in).
-      return d;
-    }
-    const targetExp =
-      places > 0 ? -places : Math.max(0, -places - (Number(DEC_PREC) - 1));
-    if (decIsZero(d)) {
-      // Zero quantizes to any exponent (coefficient stays one digit, so
-      // quantize can never raise); sign is preserved (-0 -> -0E+n).
-      return { sign: d.sign, coeff: 0n, exp: targetExp };
-    }
-    if (d.exp >= targetExp) {
-      const diff = d.exp - targetExp;
-      // Padded digit count check BEFORE constructing the power (a huge
-      // stored exponent must fall back, not build an astronomic BigInt).
-      if (decNumDigits(d.coeff) + diff > Number(DEC_PREC)) {
-        return d;  // InvalidOperation -> unchanged
+    const target = 0 - places;
+    let coeff = d.coeff;
+    let exp = d.exp;
+    if (exp < target) {
+      const drop = target - exp;
+      if (drop > decNumDigits(coeff)) {
+        // Every digit dropped, and the remainder is below half the unit
+        // (coeff < 10^digits <= 10^(drop-1)): the result is zero.  Short-
+        // circuit before building the power.
+        coeff = 0n;
+      } else {
+        const pow = 10n ** BigInt(drop);
+        const q = coeff / pow;
+        const r = coeff % pow;
+        coeff = 2n * r >= pow ? q + 1n : q;
       }
-      return { sign: d.sign, coeff: d.coeff * 10n ** BigInt(diff), exp: targetExp };
+      exp = target;
     }
-    const drop = targetExp - d.exp;
-    if (drop > decNumDigits(d.coeff)) {
-      // Every digit is dropped and the remainder is strictly below the
-      // rounding half (coeff < 10^digits <= 10^(drop-1) < 5*10^(drop-1)):
-      // HALF_EVEN rounds to zero.  Short-circuit before the power.
-      return { sign: d.sign, coeff: 0n, exp: targetExp };
+    const scale = places >= 0 ? target : 0;
+    if (coeff === 0n) return { sign: d.sign, coeff: 0n, exp: scale };
+    const pad = exp - scale;
+    if (decNumDigits(coeff) + pad <= Number(DEC_PREC)) {
+      return { sign: d.sign, coeff: coeff * 10n ** BigInt(pad), exp: scale };
     }
-    const pow = 10n ** BigInt(drop);
-    const q = d.coeff / pow;
-    const r = d.coeff % pow;
-    const half = pow / 2n;
-    let up;
-    if (r > half) up = true;
-    else if (r < half) up = false;
-    else up = (q % 2n) === 1n;
-    const coeff = up ? q + 1n : q;
-    if (decNumDigits(coeff) > Number(DEC_PREC)) return d;  // InvalidOperation
-    return { sign: d.sign, coeff, exp: targetExp };
+    return { sign: d.sign, coeff, exp };
   }
 
   // Convert an integer (may exceed Number range) to the canonical form.

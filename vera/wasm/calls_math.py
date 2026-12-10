@@ -199,19 +199,45 @@ class CallsMathMixin:
     def _translate_round(
         self, arg: ast.Expr, env: WasmSlotEnv, *, at: ast.Node | None,
     ) -> list[str] | None:
-        """Translate round(@Float64) → @Int.
+        """Translate round(@Float64) → @Int: the nearest integer, a tie
+        away from zero (spec §9.6.9, #1978).
 
-        WASM: ``f64.nearest`` (IEEE 754 roundTiesToEven, aka banker's
-        rounding) then ``i64.trunc_f64_s``.
-        Signals ``float_conversion`` and traps on NaN, an infinity or a
-        value outside the i64 range (#1479).
+        WASM has no instruction for that rule (``f64.nearest`` takes a tie
+        to the even neighbour), so: ``t = f64.trunc(x)``, then
+        ``t + copysign(1, x)`` where ``|x - t| >= 0.5``, else ``t``.  Every
+        step is exact: ``x - t`` is the fraction ``f64.trunc`` dropped, and
+        a value with a fraction is below ``2^52`` in magnitude, so adding
+        one to ``t`` is exact too; at or above ``2^52`` the fraction is
+        zero and ``t`` is ``x``.  NaN and an infinity reach the domain
+        check unchanged (``x - t`` is NaN, and the comparison is false).
+        Then ``i64.trunc_f64_s``, which signals ``float_conversion`` and
+        traps on NaN, an infinity or a value outside the i64 range (#1479).
         """
         arg_instrs = self.translate_expr(arg, env)
         if arg_instrs is None:
             return None
+        x = self.alloc_local("f64")
+        t = self.alloc_local("f64")
         instructions: list[str] = []
         instructions.extend(arg_instrs)
-        instructions.append("f64.nearest")
+        instructions += [
+            f"local.tee {x}",
+            "f64.trunc",
+            f"local.tee {t}",
+            # The step: copysign(1, x) where |x - t| >= 0.5, else 0.
+            "f64.const 1.0",
+            f"local.get {x}",
+            "f64.copysign",
+            "f64.const 0.0",
+            f"local.get {x}",
+            f"local.get {t}",
+            "f64.sub",
+            "f64.abs",
+            "f64.const 0.5",
+            "f64.ge",
+            "select",
+            "f64.add",
+        ]
         instructions.extend(self._trunc_after_domain_check(self._emit_trap(
             "wasm/calls_math.py:_translate_round",
             row=self._row(at, "float_to_int_domain"),

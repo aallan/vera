@@ -12,7 +12,7 @@ import re
 from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN
 from decimal import Context as PyContext
 from decimal import Decimal as PyDecimal
-from decimal import InvalidOperation, Overflow
+from decimal import InvalidOperation
 
 import wasmtime
 
@@ -70,6 +70,64 @@ _ASCII_WS = "\t\n\v\f\r "
 _DECIMAL_WIDE_CTX = PyContext(
     prec=28, rounding=ROUND_HALF_EVEN, Emax=MAX_EMAX, Emin=MIN_EMIN,
 )
+
+
+#: The significant digits a `decimal_round` result is written with at most
+#: when it is rescaled to its places (spec §9.7.2): the context precision.
+_ROUND_RESCALE_DIGITS = 28
+
+
+def _increment(digits: tuple[int, ...]) -> tuple[int, ...]:
+    """A coefficient's digits plus one, carrying."""
+    out = list(digits)
+    i = len(out) - 1
+    while i >= 0 and out[i] == 9:
+        out[i] = 0
+        i -= 1
+    if i < 0:
+        out.insert(0, 1)
+    else:
+        out[i] += 1
+    return tuple(out)
+
+
+def round_places(d: PyDecimal, places: int) -> PyDecimal:
+    """``decimal_round(d, places)`` (spec §9.7.2, #1978): the multiple of
+    ``10^-places`` nearest to *d*, a tie away from zero, for every
+    *places*, negative ones included (``15`` to ``-1`` places is ``20``).
+
+    Exact digit arithmetic on the coefficient, in no context: the host's
+    default context takes a tie to the even neighbour and limits a
+    quantize to 28 digits, neither of which is the rule.  A tie away from
+    zero rounds the magnitude up exactly where the first dropped digit is
+    5 or more.  The result is then written with ``places`` digits after
+    the point (none for a negative *places*) where that takes at most 28
+    significant digits, and otherwise keeps the exponent it has; the value
+    is the same either way.  The browser's ``decRoundPlaces`` is the same
+    function over its scaled-BigInt store.
+    """
+    sign, coefficient, exponent = d.as_tuple()
+    if not isinstance(exponent, int):
+        return d  # NaN or an infinity (`decimal_from_float`): no digits
+    digits = tuple(coefficient)
+    target = -places
+    if exponent < target:
+        drop = target - exponent
+        if drop > len(digits):
+            # Every digit dropped, and the first dropped one is a zero.
+            digits = (0,)
+        else:
+            kept = digits[:len(digits) - drop]
+            up = digits[len(digits) - drop] >= 5
+            digits = _increment(kept) if up else (kept or (0,))
+        exponent = target
+    scale = target if places >= 0 else 0
+    if not any(digits):
+        return PyDecimal((sign, (0,), scale))
+    pad = exponent - scale
+    if len(digits) + pad <= _ROUND_RESCALE_DIGITS:
+        return PyDecimal((sign, digits + (0,) * pad, scale))
+    return PyDecimal((sign, digits, exponent))
 
 
 def register_decimal(
@@ -310,19 +368,7 @@ def register_decimal(
         def host_decimal_round(
             _caller: wasmtime.Caller, h: int, places: int,
         ) -> int:
-            d = decimal_store[h]
-            # Use quantize for precise rounding.  The quantum
-            # computation lives INSIDE the try: for places < -Emax
-            # (-999999) ``Decimal(10) ** -places`` raises Overflow,
-            # which previously escaped as a raw traceback (PR #877
-            # fold-in).  Both failure modes fall back to the value
-            # unchanged, mirrored by the browser engine's guards.
-            try:
-                q = PyDecimal(10) ** -places
-                return _decimal_alloc(d.quantize(q))
-            except (InvalidOperation, Overflow):
-                # Extreme exponent — return original value unchanged
-                return _decimal_alloc(d)
+            return _decimal_alloc(round_places(decimal_store[h], places))
         linker.define_func(
             "vera", "decimal_round",
             wasmtime.FuncType([wasmtime.ValType.i32(),
