@@ -20,7 +20,6 @@
         "130",
         "224",
         "724",
-        "753",
         "181",
         "233",
         "235",
@@ -253,15 +252,6 @@
         ],
         "LSP_SERVER.md#limitations": [
           "Single-file model: module imports resolve from disk, relative to the analysed document's own path, not from open editor buffers, so unsaved edits to an imported module are invisible until saved. A document that names no local path resolves no imports and is analysed alone: an `untitled:` buffer or other non-`file:` URI, and a `file://host/…` URI naming another machine (kept opaque)."
-        ]
-      }
-    },
-    {
-      "id": "753",
-      "issues": [753],
-      "rows": {
-        "KNOWN_ISSUES.md#limitations": [
-          "`vera lsp` will not run on Python 3.16 or later: its `pygls` dependency calls `asyncio.iscoroutinefunction`, which Python 3.16 removes. The fix belongs to pygls (a move to `inspect.iscoroutinefunction`); the issue keeps the `[lsp]` extra's support window explicit, and the rest of the toolchain is unaffected."
         ]
       }
     },

@@ -2017,7 +2017,6 @@ const HOST_IMPORT_ROWS = new Map([
   ["decimal_to_float", "decimal", ""],
   ["decimal_to_string", "decimal", ""],
   ["host_decref_handle", "wrap", ""],
-  ["attach_bucket_to_wrapper", "wrap", ""],
   ["json_parse", "json", ""],
   ["json_stringify", "json", ""],
   ["html_parse", "html", ""],
@@ -2169,20 +2168,6 @@ function buildImportObject(module, moduleBytes) {
     // Unknown kinds: silent no-op.
   };
 
-  // #706: attach_bucket_to_wrapper populates nothing: Decimal is
-  // value-typed, and a Map or Set is no wrapper at all.  The import stays
-  // defined because the Decimal wrap path (_emit_wrap_handle) still emits
-  // a call to it; the body is a tripwire asserting only Decimal (kind=3)
-  // reaches it (mirrors the CLI host_attach_bucket).
-  imports.vera.attach_bucket_to_wrapper = (_wrapperPtr, kind) => {
-    if (kind !== 3) {
-      throw new Error(
-        '#706 browser runtime: attach_bucket_to_wrapper called with ' +
-        'kind=' + kind + '; expected Decimal (3): a wrapper of another ' +
-        'kind was routed through _emit_wrap_handle.'
-      );
-    }
-  };
 
   // #573 wrapper-ADT layout constants (must match
   // vera/wasm/calls_containers.py).

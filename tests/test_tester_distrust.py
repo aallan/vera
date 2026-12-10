@@ -2227,7 +2227,7 @@ class TestProofsTheGeneratorCannotServe:
         assert [(f.fn_name, f.category, f.reason)
                 for f in result.functions] == [
             ("opt_pos", "skipped",
-             "cannot generate Option<Int> inputs (see #169)"),
+             "cannot generate Option<Int> inputs (see #440)"),
             ("same", "skipped", "generic function"),
             ("const_one", "skipped", "generic function"),
             ("safe_idx", "skipped", "trivial contracts only"),
@@ -2240,7 +2240,7 @@ class TestProofsTheGeneratorCannotServe:
         assert [(f.fn_name, f.category, f.trials_run, f.reason)
                 for f in result.functions] == [
             ("opt_pos", "verified", 0, "Tier 1, not exercised: cannot "
-             "generate Option<Int> inputs (see #169)"),
+             "generate Option<Int> inputs (see #440)"),
             ("same", "verified", 0,
              "Tier 1, not exercised: generic function"),
             ("const_one", "skipped", 0, "generic function"),
@@ -2250,7 +2250,7 @@ class TestProofsTheGeneratorCannotServe:
                 for d in result.diagnostics] == [
             ("E701", "warning",
              "Cannot generate test inputs for 'opt_pos': the generator "
-             "encodes no Option<Int> value (see #169), so its proof is not "
+             "encodes no Option<Int> value (see #440), so its proof is not "
              "exercised."),
             ("E701", "warning",
              "Cannot generate test inputs for 'same': it is generic, "
