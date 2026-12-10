@@ -576,6 +576,24 @@ def test_repro_a_small_result_prints_as_any_decimal_of_that_value() -> None:
     assert out == "1E-8\n1E-8"
 
 
+def test_repro_round_of_a_literal_at_the_edge_of_int_is_decided() -> None:
+    """The verifier's own rounding step decides E529 for a constant: `2^63`
+    and the first double below `-2^63` are refused, their neighbours inside
+    `Int` are proved.  The matrix holds these cells; this states them
+    unparametrised, so a run that samples the matrix still has them (a
+    rounding step off by one, or of the wrong sign, proves `round(2^63)`)."""
+    for name, status in (
+        ("2^63", "violated"),
+        ("below_2^63", "verified"),
+        ("-2^63", "verified"),
+        ("below_-2^63", "violated"),
+    ):
+        verified = pipeline.verify(
+            _literal_program(_FLOATS[name]), file="round_literal.vera")
+        domain = [o for o in verified.obligations if o.kind == "float_to_int_domain"]
+        assert [o.status for o in domain] == [status], (name, domain)
+
+
 def test_repro_the_lowering_does_not_use_f64_nearest() -> None:
     """`f64.nearest` takes a tie to the even neighbour, which is not the rule."""
     assert "f64.nearest" not in _param_module().wat
