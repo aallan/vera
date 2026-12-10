@@ -14,6 +14,7 @@ judged at check, at the call that chooses its type arguments
 from __future__ import annotations
 
 from vera import ast
+from vera.binding import symbol
 from vera.monomorphize import (
     collect_nested_generic_decls,
     declared_return_clone_key,
@@ -354,6 +355,10 @@ class MonomorphizationMixin:
         # This level's names shadow same-named ancestors for this subtree.
         combined = {**(scope or {}), **rename}
         for wfn in where_fns:
+            # #1795: each helper hoisted from a clone exists for the
+            # function it is written in, the clone or a helper of it, and
+            # leaves the module with it.
+            self._where_owner[symbol(rename[wfn.name])] = symbol(prefix)
             if wfn.forall_vars:
                 # #1002: a generic helper's subtree is per-INSTANTIATION
                 # territory — it depends on the helper's own type variable, so
