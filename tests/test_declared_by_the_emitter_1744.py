@@ -44,8 +44,9 @@ the WASI build run in process, through `tests/pipeline.py`'s `cli`: a
 module that does not load is an exit status there.
 
 Not a cell: a function dropped after it compiled, as a caller of a dropped
-function (E620), keeps its record in the module (#1795), pinned by one
-strict `xfail`.
+function (E620), which is #1795's class and its instrument's
+(`tests/test_dropped_function_declares_nothing_1795.py`); one test here
+pins this file's shape of it.
 """
 
 from __future__ import annotations
@@ -540,7 +541,7 @@ def test_an_exn_handler_whose_arms_are_folds_over_closures_loads(
 
 
 # ---------------------------------------------------------------------
-# Not this class: a caller dropped after it compiled (#1795)
+# A caller dropped after it compiled (#1795's class, this file's shape)
 # ---------------------------------------------------------------------
 
 
@@ -553,17 +554,13 @@ let @Float64 = sin(1.0);
 {_state("@Int.0", "g(get(()))")}""") + "\n" + _MAIN
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "#1795: a function's record of the host imports, flags, cells and tags "
-    "its code uses joins the module's at the per-function and closure "
-    "merges, while it compiles, and `_drop_dangling_callers` drops a caller "
-    "of a dropped function (E620) after every function has compiled, "
-    "taking nothing back out"))
 @pytest.mark.usefixtures("skip_map_inserts")
 def test_a_caller_of_a_dropped_function_declares_nothing(tmp_path: Path) -> None:
     """A function dropped as a caller of a dropped function (E620) declares
     neither the host import nor the cell its code used, and the WASI target
-    builds the module."""
+    builds the module: its record joins the module's only once every drop
+    is decided (#1795, `tests/test_dropped_function_declares_nothing_1795.py`
+    for the class)."""
     compiled = pipeline.compile(_E620_CALLER)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert {"E602", "E620"} <= {d.error_code for d in compiled.warnings}
