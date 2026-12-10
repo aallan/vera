@@ -54,7 +54,8 @@ from vera.trap_registry import (
 )
 from vera.wasm import StringPool
 from vera.wasm.closures import CLOSURE_INDEX_RE
-from vera.types import BOOL, AdtType, FunctionType
+from vera.lowering import compare_desugar
+from vera.types import BOOL, FLOAT64, AdtType, FunctionType, base_type
 from vera.wasm.helpers import CellNames
 from vera.wasm.inference import _N
 from vera.codegen.modules import CrossModuleMixin
@@ -3748,6 +3749,15 @@ class CodeGenerator(
                 new_fns.append(wfn)
         return tuple(new_fns) if changed else where_fns
 
+    def _is_float64(self, operand: ast.Expr) -> bool:
+        """Whether the checker typed *operand* `Float64` (a refinement of it
+        included): a `compare` of two such operands lowers to the total
+        order (#1978).  Its two operands share one type."""
+        key = operand.node_id
+        ty = None if key is None else (
+            self._expr_semantic_types.get(key) or self._built_types.get(key))
+        return ty is not None and base_type(ty) == FLOAT64
+
     def _built(self, node: _N, ty: Type) -> _N:
         """*node*, built after the check, with the type it is built at
         recorded under a fresh identity (#1525): the code generator's twin
@@ -3783,10 +3793,9 @@ class CodeGenerator(
                         left=left, op=ast.BinOp.EQ, right=right,
                         span=expr.span, node_id=expr.node_id,
                     )
-                # compare(a, b) →
-                #   if a < b then Less
-                #   else if a == b then Equal
-                #   else Greater
+                # compare(a, b) → the `Ordering` if-chain, the total
+                # order's on `Float64` operands (#1978), as the verifier
+                # lowers it (`vera.lowering.compare_desugar`).
                 if expr.name == "compare" and len(expr.args) == 2:
                     left = self._rewrite_ops_in_expr(
                         expr.args[0], ability_ops)
@@ -3797,32 +3806,13 @@ class CodeGenerator(
                     # recorded with its type (#1525).
                     ordering = AdtType("Ordering", ())
 
-                    def ctor(name: str) -> ast.Block:
-                        return self._built(ast.Block(
-                            statements=(), span=expr.span,
-                            expr=self._built(ast.NullaryConstructor(
-                                name=name, span=expr.span,
-                                owner="Ordering"), ordering),
-                        ), ordering)
+                    def record(node: ast.Expr, is_ordering: bool) -> None:
+                        self._built(node, ordering if is_ordering else BOOL)
 
-                    def test(op: ast.BinOp) -> ast.BinaryExpr:
-                        return self._built(ast.BinaryExpr(
-                            left=left, op=op, right=right, span=expr.span,
-                        ), BOOL)
-
-                    return ast.IfExpr(
-                        condition=test(ast.BinOp.LT),
-                        then_branch=ctor("Less"),
-                        else_branch=self._built(ast.Block(
-                            statements=(), span=expr.span,
-                            expr=self._built(ast.IfExpr(
-                                condition=test(ast.BinOp.EQ),
-                                then_branch=ctor("Equal"),
-                                else_branch=ctor("Greater"),
-                                span=expr.span,
-                            ), ordering),
-                        ), ordering),
-                        span=expr.span, node_id=expr.node_id,
+                    return compare_desugar(
+                        left, right, expr.span,
+                        float64=self._is_float64(expr.args[0]),
+                        node_id=expr.node_id, record=record,
                     )
             # Recurse into args of non-ability calls
             new_args = tuple(

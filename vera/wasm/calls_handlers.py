@@ -191,7 +191,7 @@ class CallsHandlersMixin:
         Returns an i64 hash value:
         - Int/Nat → identity (the value IS the hash)
         - Bool/Byte → i64.extend_i32_u (widen to i64)
-        - Float64 → i64.reinterpret_f64 (bit pattern)
+        - Float64 → the bits of its canonical form (``_hash_float64``)
         - Unit → i64.const 0
         - String → FNV-1a hash
         """
@@ -225,9 +225,9 @@ class CallsHandlersMixin:
         if vera_type in ("Bool", "Byte"):
             return arg_instrs + ["i64.extend_i32_u"]
 
-        # Float64 → bit-level reinterpretation
+        # Float64 → the bits of its canonical form (#1978)
         if vera_type == "Float64":
-            return arg_instrs + ["i64.reinterpret_f64"]
+            return self._hash_float64(arg_instrs)
 
         # String (FNV-1a over its bytes) and every composite (#911, folding
         # the constructor tag with each field's own hash, the field types
@@ -1093,7 +1093,7 @@ class CallsHandlersMixin:
         if base in ("Bool", "Byte"):
             return value_instrs + ["i64.extend_i32_u"]
         if base == "Float64":
-            return value_instrs + ["i64.reinterpret_f64"]
+            return self._hash_float64(value_instrs)
         if base == "Unit":
             return ["i64.const 0"]
         if base == "String":
@@ -1108,6 +1108,29 @@ class CallsHandlersMixin:
             elem_type = self._canonical_field_type(elem_type)
             return self._hash_array(elem_type, value_instrs, node, _seen)
         return self._hash_adt(base, ptype, value_instrs, node, _seen)
+
+    def _hash_float64(self, value_instrs: list[str]) -> list[str]:
+        """The hash of a `Float64`: the bits of its canonical form, the one
+        a `Map` key is hashed in (``$hamt$canon``), ``-0.0`` as ``0.0`` and
+        every NaN as the one quiet NaN ``f64.const nan`` is, so values
+        ``==`` holds equal hash alike and every NaN shares one hash (spec
+        §9.8.1, #1978).  ``x + 0.0`` is ``0.0`` for either zero and ``x``
+        for every other number; a NaN is the one value not equal to
+        itself."""
+        value = self.alloc_local("f64")
+        return [
+            *value_instrs,
+            f"local.set {value}",
+            "f64.const nan",
+            f"local.get {value}",
+            "f64.const 0",
+            "f64.add",
+            f"local.get {value}",
+            f"local.get {value}",
+            "f64.ne",
+            "select",
+            "i64.reinterpret_f64",
+        ]
 
     def _mix_hash(self, acc: int, field_hash: list[str]) -> list[str]:
         """``acc = (acc XOR field_hash) * FNV_PRIME`` — one fold step."""

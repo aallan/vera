@@ -39,7 +39,7 @@ generation.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass
 
 from vera import ast, fold
@@ -453,6 +453,72 @@ ABILITY_TYPES: dict[str, tuple[frozenset[str], str]] = {
 EQ_TYPES_PHRASE = (
     "primitive types (Int, Bool, Float64, String, Byte, Nat, Unit) and ADTs "
     "whose fields are themselves Eq (structural derivation)")
+
+
+def compare_desugar(
+    left: ast.Expr,
+    right: ast.Expr,
+    span: ast.Span | None,
+    *,
+    float64: bool,
+    node_id: int | None = None,
+    record: Callable[[ast.Expr, bool], None] | None = None,
+) -> ast.IfExpr:
+    """``compare(left, right)`` as the `Ordering` if-chain both code
+    generation (Pass 1.6) and the verifier lower it to (spec §9.8.3), so
+    the two state one function.
+
+    ``if a < b then Less else if a == b then Equal else Greater``, and on
+    `Float64` operands (#1978) the total order of spec §9.8.1, every NaN
+    one value after every number: where neither ``<`` nor ``==`` holds, one
+    operand is a NaN or ``a > b``, so ``b == b`` (``b`` a number) is
+    ``Greater``, ``a == a`` (``a`` a number, ``b`` a NaN) is ``Less``, and
+    two NaNs are ``Equal``.  A number takes the first chain's path through
+    the first two tests, so a `Float64` ``compare`` of numbers costs one
+    more test, on ``Greater`` alone.
+
+    *record* is told of each node built, with whether it is an `Ordering`
+    (``True``) or a `Bool` condition (``False``); the outer ``if``, which
+    stands for the call, takes *node_id* and is not reported.  Each
+    ``Less`` / ``Equal`` / ``Greater`` is stamped with its owner, so a user
+    constructor of the same name cannot capture it (#1414).
+    """
+
+    def note(node: ast.Expr, ordering: bool) -> None:
+        if record is not None:
+            record(node, ordering)
+
+    def ctor(name: str) -> ast.Block:
+        value = ast.NullaryConstructor(name=name, span=span, owner="Ordering")
+        note(value, True)
+        block = ast.Block(statements=(), span=span, expr=value)
+        note(block, True)
+        return block
+
+    def test(lhs: ast.Expr, op: ast.BinOp, rhs: ast.Expr) -> ast.BinaryExpr:
+        cond = ast.BinaryExpr(left=lhs, op=op, right=rhs, span=span)
+        note(cond, False)
+        return cond
+
+    def chain(cond: ast.BinaryExpr, then: str, rest: ast.Block) -> ast.Block:
+        inner = ast.IfExpr(condition=cond, then_branch=ctor(then),
+                           else_branch=rest, span=span)
+        note(inner, True)
+        block = ast.Block(statements=(), span=span, expr=inner)
+        note(block, True)
+        return block
+
+    tail = ctor("Greater")
+    if float64:
+        tail = chain(test(right, ast.BinOp.EQ, right), "Greater",
+                     chain(test(left, ast.BinOp.EQ, left), "Less",
+                           ctor("Equal")))
+    return ast.IfExpr(
+        condition=test(left, ast.BinOp.LT, right),
+        then_branch=ctor("Less"),
+        else_branch=chain(test(left, ast.BinOp.EQ, right), "Equal", tail),
+        span=span, node_id=node_id,
+    )
 
 
 # =====================================================================

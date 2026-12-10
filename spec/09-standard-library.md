@@ -2821,7 +2821,11 @@ public data Ordering {
 }
 ```
 
-Satisfied by: Int, Nat, Float64, Byte, String, the orderable types on which the ordering operators `<` / `>` / `<=` / `>=` are defined (Chapter 4, Section 4.5). `compare` is the ability spelling of the three-way if-chain `a < b ? Less : (a == b ? Equal : Greater)` (Chapter 6, Section 6.4), so it shares that domain. A user-defined ADT is **not** Ord-derivable (unlike `Eq` / `Hash` / `Show`, which derive structurally for composite types). It has no defined total order, and neither does `Bool`. `compare` on a non-orderable operand (any ADT, or `Bool`) is rejected at check time with E242, mirroring the E143 rejection of a direct `<` on the same operand ([#921](https://github.com/aallan/vera/issues/921)).
+Satisfied by: Int, Nat, Float64, Byte, String, the orderable types on which the ordering operators `<` / `>` / `<=` / `>=` are defined (Chapter 4, Section 4.5), and `compare` shares that domain. On each of them `compare` is a total order: for every `a` and `b` exactly one of `Less`, `Equal` and `Greater` is returned, `compare(a, b)` is `Less` exactly where `compare(b, a)` is `Greater`, and `Less` and `Equal` are each transitive. On `Int`, `Nat`, `Byte` and `String` it is the three-way if-chain `a < b ? Less : (a == b ? Equal : Greater)` (Chapter 6, Section 6.4).
+
+On `Float64` it is the same chain over the numbers, `-0.0` and `0.0` `Equal`, with every NaN one value that sorts after every number: `compare(nan(), x)` is `Greater` and `compare(x, nan())` is `Less` for every `x` that is not a NaN, and `compare(a, b)` is `Equal` for any two NaNs, whatever their bit patterns. This is the order a `Map` or `Set` key is compared in (Section 9.4.3). `compare` and `==` therefore differ on a NaN alone: `compare(nan(), nan())` is `Equal` where `nan() == nan()` is `false`, and `<` and `>` stay IEEE 754's comparisons, `false` with a NaN operand (Section 4.5). Sort `Float64` values with `compare`, not with `<`: `array_sort_by` over `[3.0, nan(), 1.0, 2.0]`, with a comparator that returns `compare` of its two arguments, puts the NaN last, and `show` of the result is `[1.0, 2.0, 3.0, nan]` ([#1978](https://github.com/aallan/vera/issues/1978)).
+
+A user-defined ADT is **not** Ord-derivable (unlike `Eq` / `Hash` / `Show`, which derive structurally for composite types). It has no defined total order, and neither does `Bool`. `compare` on a non-orderable operand (any ADT, or `Bool`) is rejected at check time with E242, mirroring the E143 rejection of a direct `<` on the same operand ([#921](https://github.com/aallan/vera/issues/921)).
 
 **Hash\<T\>**: hashing.
 
@@ -2832,7 +2836,7 @@ ability Hash<T> {
 }
 ```
 
-Operation: `hash(@T -> @Int)`. Returns a deterministic integer hash of the value, the same in every run: a `String`'s is FNV-1a over its UTF-8 bytes. The keyed hash a `Map` or `Set` gives a `String` key (Section 9.4.3) is the collection's own and does not change it.
+Operation: `hash(@T -> @Int)`. Returns a deterministic integer hash of the value, the same in every run: a `String`'s is FNV-1a over its UTF-8 bytes. Two values `eq` calls equal hash alike. A `Float64` is hashed in the canonical form a `Map` key is (Section 9.4.3), `-0.0` as `0.0` and every NaN as one NaN, so `hash(-0.0) == hash(0.0)` and every NaN has one hash whatever its bit pattern; a composite's derived hash (Section 9.8.2) hashes each `Float64` field or element the same way, so `hash(Some(-0.0)) == hash(Some(0.0))` ([#1978](https://github.com/aallan/vera/issues/1978)). The keyed hash a `Map` or `Set` gives a `String` key (Section 9.4.3) is the collection's own and does not change it.
 
 Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADTs, `Tuple`, `Option`, `Result`, and `Array`) whose fields/elements are themselves `Hash`-satisfying (structural auto-derivation, §9.8.2).
 
@@ -2882,7 +2886,7 @@ A directly self-referential recursive ADT (`List<T>`, `Tree<T>`) `show`/`hash`es
 
 Ability operations are compiled via two mechanisms:
 
-1. **AST-level rewriting** (Pass 1.6): `eq(a, b)` is rewritten to `a == b`, and `compare(a, b)` is rewritten to `if a < b then Less else if a == b then Equal else Greater`. This reuses existing comparison codegen.
+1. **AST-level rewriting** (Pass 1.6): `eq(a, b)` is rewritten to `a == b`, and `compare(a, b)` is rewritten to `if a < b then Less else if a == b then Equal else Greater`, or, on `Float64` operands, to `if a < b then Less else if a == b then Equal else if b == b then Greater else if a == a then Less else Equal` (a NaN is the one value not equal to itself, §9.8.1). This reuses existing comparison codegen, and the verifier reasons over the same rewriting (Chapter 6, Section 6.4).
 
 2. **WASM-level dispatch**: `show(x)` and `hash(x)` are dispatched at WASM generation time based on the inferred type of the argument, routing to type-specific implementations (e.g., `to_string` for Int, FNV-1a for String hashing). For a composite argument the dispatch recurses over the value's layout (tag at offset 0, then each field at its concrete offset), rendering / folding each field by its own `show`/`hash`, the same structural traversal `Eq` uses.
 
