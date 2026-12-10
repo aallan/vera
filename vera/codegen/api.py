@@ -1153,35 +1153,6 @@ def execute(
         host_decref_handle,
     )
 
-    # #706: attach_bucket_to_wrapper populates nothing: Decimal is
-    # value-typed, and a Map or Set is no wrapper at all (#1676).  The
-    # import stays defined because Decimal's ``_emit_wrap_handle`` still
-    # emits a call to it; the body is a tripwire asserting only Decimal
-    # (kind=3) reaches this path, so a wrapper of any other kind routed
-    # through ``_emit_wrap_handle`` fails loudly here.
-    def host_attach_bucket(
-        _caller: wasmtime.Caller, _wrapper_ptr: int, kind: int,
-        _handle: int,
-    ) -> None:
-        if kind != 3:
-            raise RuntimeError(
-                f"#706: attach_bucket_to_wrapper called with kind={kind}; "
-                "expected Decimal (3): a wrapper of another kind was routed "
-                "through _emit_wrap_handle."
-            )
-
-    own["attach_bucket_to_wrapper"] = (
-        wasmtime.FuncType(
-            [
-                wasmtime.ValType.i32(),  # wrapper_ptr
-                wasmtime.ValType.i32(),  # kind
-                wasmtime.ValType.i32(),  # handle
-            ],
-            [],
-        ),
-        host_attach_bucket,
-    )
-
     # Every import the module declares, bound through the binder of its
     # row's family (#735); an import no row declares, or one no binder
     # defines, is a HostBindingError naming the row.
