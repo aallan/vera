@@ -408,6 +408,21 @@ class AssemblyMixin:
                 f"  (global $dec_active_{dec_fn} "
                 f"(mut i32) (i32.const 0))"
             )
+            # #1883: an ADT component's baseline is a pointer; beside it
+            # the baseline's size once a compare has worked it out (-1
+            # until then), and the flag a self-tail hop sets for the
+            # callee's entry.
+            adt_comps = self._dec_adt_components.get(dec_fn, ())
+            for k in adt_comps:
+                parts.append(
+                    f"  (global $dec_rank_{dec_fn}_{k} "
+                    f"(mut i64) (i64.const -1))"
+                )
+            if adt_comps:
+                parts.append(
+                    f"  (global $dec_hop_{dec_fn} "
+                    f"(mut i32) (i32.const 0))"
+                )
 
         # Export $alloc when the heap allocator is compiled in: a host
         # import that allocates in the module's memory set the flag when it
@@ -450,9 +465,9 @@ class AssemblyMixin:
         for _name, walk_wat in sorted(self._coercion_helpers.items()):
             parts.append(walk_wat)
 
-        # #1172: structural-size helpers for ADT decreases measures
-        # ($dec_size_<T>) — same dedupe-by-name/sorted discipline as the
-        # Eq helpers above.
+        # #1172: rank helpers for ADT decreases measures ($dec_size_<T>
+        # and, #1883, $dec_cmp_<T>) — same dedupe-by-name/sorted discipline
+        # as the Eq helpers above.
         for _name, size_wat in sorted(self._dec_rank_helpers.items()):
             if size_wat:
                 parts.append(size_wat)

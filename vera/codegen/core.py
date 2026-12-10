@@ -450,10 +450,14 @@ class CodeGenerator(
         # each guarded function's WAT name -> lexicographic component
         # count, driving the per-function ``$dec_prev_<f>_<k>`` /
         # ``$dec_active_<f>`` globals emission in assembly;
-        # ``_dec_rank_helpers`` collects the per-ADT structural-size
-        # functions (``$dec_size_<T>``) the ADT-measure comparisons call.
+        # ``_dec_rank_helpers`` collects the per-ADT rank helpers
+        # (``$dec_size_<T>`` / ``$dec_cmp_<T>``) the ADT-measure
+        # comparisons call; ``_dec_adt_components`` maps a function whose
+        # measure has ADT components to their indices, for the
+        # ``$dec_rank_<f>_<k>`` and ``$dec_hop_<f>`` globals (#1883).
         self._dec_guard_fns: dict[str, int] = {}
         self._dec_rank_helpers: dict[str, str] = {}
+        self._dec_adt_components: dict[str, tuple[int, ...]] = {}
         # #1172: names of EVERY decreases-carrying function that can be a
         # ``return_call`` target — locals (with where-helpers), imported
         # bodies, mono clones, and shadowed ``mod$…`` emissions — built

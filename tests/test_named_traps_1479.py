@@ -1804,8 +1804,12 @@ _CONTRACT_CALL = re.compile(r"call \$vera\.contract_fail\b")
 _FUNC = re.compile(r"^  \(func \$:?([^\s()]+)", re.M)
 
 #: Runtime functions, emitted once per module and belonging to no source
-#: site, so their signals are not per-site checks.
+#: site, so their signals are not per-site checks: the allocator, the
+#: collector, and (#1883) the `decreases` guard's rank walk, which grows
+#: memory for its explicit stack and names its exhaustion as `$alloc`
+#: does.
 _RUNTIME_FUNCTIONS = {"alloc", "gc_collect"}
+_RUNTIME_PREFIXES = ("dec_size_",)
 
 
 def _signals_by_function(wat: str) -> Counter[tuple[str, str]]:
@@ -1816,7 +1820,7 @@ def _signals_by_function(wat: str) -> Counter[tuple[str, str]]:
               for m in _FUNC.finditer(wat)]
     found: Counter[tuple[str, str]] = Counter()
     for n, (pos, name) in enumerate(starts):
-        if name in _RUNTIME_FUNCTIONS:
+        if name in _RUNTIME_FUNCTIONS or name.startswith(_RUNTIME_PREFIXES):
             continue
         end = starts[n + 1][0] if n + 1 < len(starts) else len(wat)
         body = wat[pos:end]
