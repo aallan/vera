@@ -398,20 +398,17 @@ class AssemblyMixin:
         # and every exit restores what the activation saved.  Emitted
         # unconditionally of the GC machinery — a pure scalar-recursive
         # function is guarded without needing an allocator.
-        # #1883: a function dropped from the module (E602, E620) takes its
-        # guard state with it: its globals and the rank helpers only it
-        # called.
-        live_dec = {
-            fn: n for fn, n in self._dec_guard_fns.items()
-            if fn not in self._dropped_fn_diags
-        }
+        # A function dropped from the module (E602, E620, or one only a
+        # dropped function needed) takes its guard state with it, its
+        # globals and the rank helpers its guard called: the state is in
+        # its declaration record, which the module never takes (#1795,
+        # `_merge_surviving_records`).
         live_rank_helpers = {
             helper
-            for fn, helpers in self._dec_fn_rank_helpers.items()
-            if fn in live_dec
+            for helpers in self._dec_fn_rank_helpers.values()
             for helper in helpers
         }
-        for dec_fn, n_comps in sorted(live_dec.items()):
+        for dec_fn, n_comps in sorted(self._dec_guard_fns.items()):
             for k in range(n_comps):
                 parts.append(
                     f"  (global $dec_prev_{dec_fn}_{k} "
