@@ -1306,20 +1306,12 @@ class FunctionCompilationMixin:
         # re-syncs the id counter, so this pass sees exactly the closures the
         # postcondition phase added.
         #
-        # The two passes are deliberately NOT one transaction (PR #1250
-        # review).  When this one reports a failed lift the function is
-        # dropped while the FIRST pass's lifted closures stay committed, so
-        # the module carries them as dead code.  Measured on a stubbed
-        # second-pass failure: `$anon_0`/`$anon_1` and their `elem` entries
-        # remain, contiguous and still aligned with their `closure_id`s, the
-        # parent and its callers drop with the usual [E602]/[E620] chain, and
-        # the module VALIDATES — so the cost is output size in a path no
-        # check-green program reaches (every catch in
-        # `_lift_closures_or_drop` is defensive; a closure-body failure is
-        # caught inside `_compile_lifted_closure`), not a correctness one.
-        # Deferring pass 1's commit would mean holding its four output
-        # buffers uncommitted across the whole postcondition phase to buy
-        # that back.
+        # The two passes are not one transaction (PR #1250 review): when this
+        # one reports a failed lift the function is dropped with the FIRST
+        # pass's closures committed.  They are committed to the function's
+        # own record (#1795, `_compile_fn_tracked`), which the module never
+        # takes for a dropped function, so they leave with it, and the
+        # closures lifted after them move up the table.
         if self._lift_closures_or_drop(ctx, decl):
             return None
 
@@ -1340,7 +1332,10 @@ class FunctionCompilationMixin:
             self._needs_alloc = True
         self._host_imports_used.update(ctx._host_imports_used)
         # #1744: and the State cells and Exn tags its code uses, so a
-        # function dropped before this line declares none.
+        # function dropped before this line declares none.  #1795: every
+        # write here lands in the function's own record, which the module
+        # takes only once the function survives every drop, so a function
+        # dropped after this line (as a caller, E620) declares none either.
         self._declare_used(ctx)
         # #1479: the trap signal and the contract channel, merged HERE —
         # after the precondition, body, lifted-closure and postcondition

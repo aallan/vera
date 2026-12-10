@@ -578,19 +578,39 @@ def test_a_division_lists_its_overflow_condition_where_it_can_occur(
 
 
 @pytest.mark.usefixtures("skip_map_inserts")
-def test_a_stubbed_closure_takes_its_checks_with_it() -> None:
-    """A closure calling a skipped function is kept as a one-instruction
-    `unreachable` stub (its table slot must survive), so the division its
-    body was compiled with is not in the module and must not be listed."""
+def test_a_removed_closure_takes_its_checks_with_it() -> None:
+    """A closure calling a skipped function drops `g`, and a dropped
+    function's closures leave the module with it (#1795): no definition, no
+    table entry.  The division the closure's body was compiled with is not
+    in the module and must not be listed; `h`'s is."""
     source = _SKIPPED_HELPER + (
         "public fn g(@Int -> @Int)\n" + _HEAD
         + "{\n  let @Array<Int> = array_map([1, 2], fn(@Int -> @Int)"
         " effects(pure) { tally() / @Int.0 });\n  @Array<Int>.0[0]\n}\n"
         "public fn h(@Int -> @Int)\n" + _HEAD + "{\n  10 / @Int.0\n}\n")
-    program = parse_to_ast(source)
-    _diags, arts = typecheck_with_artifacts(program, source, file="d.vera")
-    result = codegen_compile(
-        build_typed(program, [], arts), source=source, file="d.vera")
+    result = pipeline.compile(source).result
+    assert result.exports == ["h"], "the fixture no longer drops `g`"
+    assert "$anon_" not in result.wat, "the closure is still in the module"
+    assert "(elem" not in result.wat and "(table" not in result.wat
+    div = _by_emitter(result, "wasm/operators.py:_translate_binary")
+    assert [c.function for c in div] == ["h"], div
+
+
+@pytest.mark.usefixtures("skip_map_inserts")
+def test_a_stubbed_closure_takes_its_checks_with_it() -> None:
+    """When no closure survives but a surviving function, `k`, holds a
+    `call_indirect`, every slot of the table is kept as a one-instruction
+    `unreachable` stub.  The division the dropped `g`'s closure was compiled
+    with is not in the stub, so it must not be listed; `h`'s is."""
+    source = "type Mk = fn(Int -> Int) effects(pure);\n\n" + _SKIPPED_HELPER + (
+        "public fn g(@Int -> @Int)\n" + _HEAD
+        + "{\n  let @Mk = fn(@Int -> @Int) effects(pure)"
+        " { tally() / @Int.0 };\n  apply_fn(@Mk.0, @Int.0)\n}\n"
+        "public fn k(@Mk, @Int -> @Int)\n" + _HEAD
+        + "{\n  apply_fn(@Mk.0, @Int.0)\n}\n"
+        "public fn h(@Int -> @Int)\n" + _HEAD + "{\n  10 / @Int.0\n}\n")
+    result = pipeline.compile(source).result
+    assert result.exports == ["k", "h"], "the fixture no longer drops `g`"
     assert "(func $anon_0 unreachable)" in result.wat, (
         "the fixture no longer produces a stubbed closure")
     div = _by_emitter(result, "wasm/operators.py:_translate_binary")
