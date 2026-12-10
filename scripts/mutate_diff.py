@@ -58,9 +58,17 @@ mutmut over the lines of those functions near the diff:
    same way, and no test is at fault: the run stops there, drops no
    further test, and the summary and the record name the exception and the
    engine's frame (:func:`engine_failure`).
-5. The run has a wall-clock budget.  When it runs out, mutmut is
-   interrupted, then its process group terminated, then killed, and what it
-   decided so far is reported.
+5. The run has two wall-clock bounds, read off mutmut's log as it runs
+   (:class:`LogPhases`): the passes before the first mutant (generation,
+   the stats pass over the whole selection, the clean run, the forced-fail
+   run, and all of them again after a dropped test) have
+   ``--prepass-budget`` between them, and the mutants have ``--budget``,
+   from the moment mutmut starts its mutant phase.  When either runs out,
+   mutmut is interrupted, then its process group terminated, then killed,
+   and what it decided so far is reported, with where the time went
+   (:func:`timing`); a run stopped before its first mutant says so in its
+   headline.  While mutmut runs, the record and the summary are kept on
+   disk as they stand, so a run ended from outside leaves them behind.
 
 Outputs: a table per function on stdout (and in ``--summary``, the job
 summary in CI), under a line that names the selection rule and counts the
@@ -168,7 +176,38 @@ NOT_ORACLE = (
 #: every mutant of the diff is then not observable in process.
 NO_TESTS_SENTENCE = "could not find any test case for any mutant"
 
+#: Seconds for the mutants: the budget counts from the moment mutmut starts
+#: its mutant phase, so the passes before it cannot spend it.
 DEFAULT_BUDGET_S = 2400
+
+#: Seconds the passes before the first mutant may take between them, over
+#: every attempt (a dropped test costs a second stats pass): generating the
+#: mutants, mutmut's stats pass over the whole selection, its clean run of
+#: the covering tests and its forced-fail run.  A run still short of its
+#: first mutant when they are spent is stopped, and says so.  The stats pass
+#: runs the selection on one core: #1998's 67 files are 752 s of tests on
+#: the measuring machine (#1997's 63 are 575 s), and both pull requests'
+#: runs spent their whole 2,400 s budget before a first mutant, #1998's on
+#: two stats passes (a test dropped) and a clean run.
+DEFAULT_PREPASS_BUDGET_S = 4800
+
+#: The engine's phases, by the title its log shows as each starts (mutmut's
+#: spinner titles, and the line its mutant phase opens with), and the name
+#: the record gives each.  Every phase before ``mutants`` is the pre-pass.
+ENGINE_PHASES = (("Generating mutants", "generate"), ("Listing all tests", "listing"),
+                 ("Running stats", "stats"), ("Running clean tests", "clean"),
+                 ("Running forced fail test", "forced"), ("Running mutation testing", "mutants"))
+
+#: mutmut's progress line in its mutant phase, its spinner frame aside:
+#: mutants decided (bar the not checked) of all.
+_PROGRESS = re.compile(r"(?:^|[\r\n])[⠀-⣿]?\s*(\d+)/(\d+)\s")
+
+#: Seconds between the lane's looks at a running engine's log.
+POLL_S = 5.0
+
+#: Seconds between rewrites of the record while the engine runs, when no
+#: phase has started since the last.
+PARTIAL_EVERY_S = 60.0
 
 #: Lines either side of a changed line whose mutants the lane keeps: none,
 #: so the window is the lines the pull request wrote.
@@ -1095,6 +1134,52 @@ class EngineRun:
     #: The exception the engine's own code raised that stopped its stats pass
     #: or its clean run (:func:`engine_failure`), or None.
     error: str | None = None
+    #: Each attempt of :func:`run_dropping`: when each phase started (seconds
+    #: from the attempt's start, where the lane watched the log), how long it
+    #: ran, how it ended, and the mutants its progress line last counted.
+    attempts: list[dict[str, Any]] = field(default_factory=list)
+
+
+class LogPhases:
+    """The phases one attempt of the engine has started, read off its log as
+    it grows: each phase's start, seconds from ``started``, at the look that
+    first saw its title; and the mutants decided by its last progress line."""
+
+    def __init__(self, log: Path, started: float) -> None:
+        self.log, self.started = log, started
+        self.phases: dict[str, float] = {}
+        self.decided: int | None = None
+        self._offset = 0
+        self._carry = ""
+
+    def look(self, now: float) -> bool:
+        """Read what the log gained since the last look; True when a phase
+        started since."""
+        try:
+            with self.log.open("rb") as fh:
+                fh.seek(self._offset)
+                chunk = fh.read()
+        except OSError:
+            return False
+        self._offset += len(chunk)
+        # A title the engine has half written is read whole at the next look.
+        text = self._carry + chunk.decode("utf-8", errors="replace")
+        self._carry = text[-200:]
+        started = False
+        for title, key in ENGINE_PHASES:
+            if key not in self.phases and title in text:
+                self.phases[key] = round(now - self.started, 1)
+                started = True
+        if "mutants" in self.phases:
+            counts = _PROGRESS.findall(text)
+            if counts:
+                self.decided = int(counts[-1][0])
+        return started
+
+
+def reached_mutants(phases: Mapping[str, float]) -> bool:
+    """Whether an attempt's engine started its mutant phase."""
+    return "mutants" in phases
 
 
 def _signal_group(pid: int, sig: int) -> bool:
@@ -1130,15 +1215,19 @@ def _end_group(proc: subprocess.Popen[Any], grace_s: float) -> None:
 def run_engine(cmd: Sequence[str], *, cwd: Path, budget_s: float, log_path: Path,
                env: Mapping[str, str] | None = None,
                grace_s: tuple[float, float] = (60.0, 30.0),
-               before_stop: Callable[[], None] | None = None) -> EngineRun:
+               before_stop: Callable[[], None] | None = None,
+               poll: Callable[[float], str | None] | None = None) -> EngineRun:
     """Run ``cmd`` within ``budget_s`` wall-clock seconds, its output to
-    ``log_path``.  Past the budget: ``before_stop`` (what the caller reads
-    of the run before any signal reaches it), then an interrupt, then after
-    ``grace_s[0]`` a terminate to its process group, then after
-    ``grace_s[1]`` a kill.  Anything else that ends the wait (a keyboard
-    interrupt, a signal the caller turned into an exception, a test's
-    timeout) ends the engine's whole process group before it propagates:
-    the engine runs in a session of its own, so nothing else would."""
+    ``log_path``.  Past the budget, or when ``poll`` (called every
+    :data:`POLL_S` seconds with the seconds elapsed) names a reason to stop:
+    ``before_stop`` (what the caller reads of the run before any signal
+    reaches it), then an interrupt, then after ``grace_s[0]`` a terminate to
+    its process group, then after ``grace_s[1]`` a kill; the run's
+    ``stopped`` is ``budget`` or the poll's reason.  Anything else that ends
+    the wait (a keyboard interrupt, a signal the caller turned into an
+    exception, a test's timeout) ends the engine's whole process group
+    before it propagates: the engine runs in a session of its own, so
+    nothing else would."""
     start = time.monotonic()
     posix = os.name == "posix"
     with log_path.open("w", encoding="utf-8") as log:
@@ -1146,22 +1235,42 @@ def run_engine(cmd: Sequence[str], *, cwd: Path, budget_s: float, log_path: Path
                                 env=None if env is None else dict(env),
                                 start_new_session=posix)
         try:
-            return EngineRun(proc.wait(timeout=budget_s), None, time.monotonic() - start)
-        except subprocess.TimeoutExpired:
-            pass
+            reason = _wait(proc, start, budget_s, poll)
+            if reason is None:
+                return EngineRun(proc.returncode, None, time.monotonic() - start)
         except BaseException:
             _end_group(proc, grace_s[1])
             raise
         try:
-            return _stop_engine(proc, posix, grace_s, before_stop, start)
+            return _stop_engine(proc, posix, grace_s, before_stop, start, reason)
         except BaseException:
             _end_group(proc, grace_s[1])
             raise
 
 
+def _wait(proc: subprocess.Popen[Any], start: float, budget_s: float,
+          poll: Callable[[float], str | None] | None) -> str | None:
+    """Wait for the engine: None when it ends of itself, else why to stop it."""
+    deadline = start + budget_s
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            proc.wait(timeout=max(0.0, left if poll is None else min(left, POLL_S)))
+            return None
+        except subprocess.TimeoutExpired:
+            pass
+        if time.monotonic() >= deadline:
+            return "budget"
+        if poll is not None:
+            reason = poll(time.monotonic() - start)
+            if reason is not None:
+                return reason
+
+
 def _stop_engine(proc: subprocess.Popen[Any], posix: bool, grace_s: tuple[float, float],
-                 before_stop: Callable[[], None] | None, start: float) -> EngineRun:
-    """The budget's stop of :func:`run_engine`'s engine."""
+                 before_stop: Callable[[], None] | None, start: float,
+                 reason: str = "budget") -> EngineRun:
+    """The budget's stop of :func:`run_engine`'s engine, or the poll's."""
     if before_stop is not None:
         before_stop()
     steps: list[tuple[Any, float | None]] = []
@@ -1186,12 +1295,14 @@ def _stop_engine(proc: subprocess.Popen[Any], posix: bool, grace_s: tuple[float,
         # What the engine started (a test's subprocess) is still in its
         # group once the engine itself has stopped.
         _signal_group(proc.pid, signal.SIGKILL)
-    return EngineRun(returncode, "budget", time.monotonic() - start)
+    return EngineRun(returncode, reason, time.monotonic() - start)
 
 
 def run_dropping(cmd: Sequence[str], *, tree: Path, pyproject: Path,
                  config_for: Callable[[Sequence[str]], str], budget_s: float, workdir: Path,
                  env: Mapping[str, str], before_stop: Callable[[], None] | None = None,
+                 prepass_s: float | None = None,
+                 on_progress: Callable[[list[dict[str, Any]]], None] | None = None,
                  ) -> tuple[EngineRun, Path, list[str]]:
     """Run the engine in ``tree`` within ``budget_s``; when a test stops its
     stats pass or its clean run (it fails inside mutmut's copy with no mutant
@@ -1202,10 +1313,23 @@ def run_dropping(cmd: Sequence[str], *, tree: Path, pyproject: Path,
     names the exception and the engine's frame.  ``config_for(dropped)`` is the
     ``pyproject.toml`` text for a run without the tests dropped so far.
     Returns the last run, its log and the tests dropped.  ``before_stop``
-    goes to :func:`run_engine`."""
+    goes to :func:`run_engine`.
+
+    With ``prepass_s`` (the diff lane), the lane watches each attempt's log
+    (:class:`LogPhases`) and the budget is the mutants' alone: the passes
+    before the first mutant, over every attempt, have ``prepass_s`` between
+    them, and an attempt still short of its mutant phase when they are spent
+    is stopped as ``prepass``; once the mutant phase starts, the attempt has
+    ``budget_s`` from then.  ``on_progress`` is handed the attempts whenever a
+    phase starts or an attempt ends, and every :data:`PARTIAL_EVERY_S`
+    seconds besides.  Without it (the nightly sweep), ``budget_s`` holds every
+    attempt together, whatever phase the engine is in.  The returned run's
+    ``attempts`` says how each attempt went."""
     stop_hook: dict[str, Any] = {} if before_stop is None else {"before_stop": before_stop}
     dropped: list[str] = []
+    attempts: list[dict[str, Any]] = []
     remaining = budget_s
+    prepass_left = prepass_s
     attempt = 0
     failures = Path(env[FAILURES_ENV]) if env.get(FAILURES_ENV) else None
     while True:
@@ -1214,17 +1338,127 @@ def run_dropping(cmd: Sequence[str], *, tree: Path, pyproject: Path,
         if failures is not None:
             failures.unlink(missing_ok=True)  # each attempt's failures are its own
         log = workdir / f"mutmut-run-{attempt}.log"
-        run = run_engine(cmd, cwd=tree, budget_s=remaining, log_path=log, env=env, **stop_hook)
+        entry: dict[str, Any] = {"attempt": attempt, "phases": {}, "elapsed_s": None,
+                                 "ended": None, "decided": None}
+        attempts.append(entry)
+        hook = dict(stop_hook)
+        phases: LogPhases | None = None
+        limit = remaining
+        if prepass_left is not None:
+            phases = LogPhases(log, time.monotonic())
+            hook["poll"] = _prepass_poll(phases, entry, attempts, max(prepass_left, 0.0),
+                                         budget_s, on_progress)
+            limit = max(prepass_left, 0.0) + budget_s
+        run = run_engine(cmd, cwd=tree, budget_s=limit, log_path=log, env=env, **hook)
         remaining -= run.elapsed_s
+        entry["elapsed_s"] = round(run.elapsed_s, 1)
+        if phases is not None and prepass_left is not None:
+            phases.look(phases.started + run.elapsed_s)
+            entry["phases"], entry["decided"] = dict(phases.phases), phases.decided
+            prepass_left -= phases.phases.get("mutants", run.elapsed_s)
+        run.attempts = attempts
         if run.stopped is not None or run.returncode != 1:
+            entry["ended"] = (f"stopped: {run.stopped}" if run.stopped is not None
+                              else f"exit {run.returncode}")
+            _progress(on_progress, attempts)
             return run, log, dropped
         text = log.read_text(encoding="utf-8", errors="replace")
         run.error = engine_failure(text)
         failing = None if run.error is not None else copy_failure(text, failures)
+        out_of_time = remaining <= 0 if prepass_left is None else prepass_left <= 0
         if (failing is None or failing in dropped or len(dropped) >= MAX_COPY_DROPS
-                or remaining <= 0):
+                or out_of_time):
+            entry["ended"] = ("engine error" if run.error is not None
+                              else f"exit {run.returncode}")
+            _progress(on_progress, attempts)
             return run, log, dropped
+        entry["ended"] = f"dropped: {failing}"
+        _progress(on_progress, attempts)
         dropped.append(failing)
+
+
+def _progress(on_progress: Callable[[list[dict[str, Any]]], None] | None,
+              attempts: list[dict[str, Any]]) -> None:
+    if on_progress is not None:
+        on_progress(attempts)
+
+
+def _prepass_poll(phases: LogPhases, entry: dict[str, Any], attempts: list[dict[str, Any]],
+                  prepass_left: float, budget_s: float,
+                  on_progress: Callable[[list[dict[str, Any]]], None] | None,
+                  ) -> Callable[[float], str | None]:
+    """The look :func:`run_dropping` takes at an attempt every :data:`POLL_S`
+    seconds: the phases its log shows, handed on to ``on_progress``; a stop
+    as ``prepass`` when the attempt is still short of its mutants with the
+    pre-pass's time spent, and as ``budget`` once it has had ``budget_s`` of
+    mutants."""
+    told = [time.monotonic()]
+
+    def poll(elapsed: float) -> str | None:
+        started = phases.look(phases.started + elapsed)
+        entry["phases"], entry["decided"] = dict(phases.phases), phases.decided
+        entry["elapsed_s"] = round(elapsed, 1)
+        if started or time.monotonic() - told[0] >= PARTIAL_EVERY_S:
+            told[0] = time.monotonic()
+            _progress(on_progress, attempts)
+        at = phases.phases.get("mutants")
+        if at is None:
+            return "prepass" if elapsed >= prepass_left else None
+        return "budget" if elapsed - at >= budget_s else None
+
+    return poll
+
+
+def timing(attempts: Sequence[Mapping[str, Any]], *, prepass_budget_s: float, budget_s: float,
+           decided: int) -> dict[str, Any]:
+    """Where the engine's time went: the seconds before the first mutant over
+    every attempt (an attempt that never reached its mutants is all
+    pre-pass), the seconds in the mutant phase, and the mutants decided a
+    minute in it."""
+    prepass = 0.0
+    on_mutants = 0.0
+    for attempt in attempts:
+        elapsed = float(attempt.get("elapsed_s") or 0.0)
+        at = attempt["phases"].get("mutants")
+        prepass += elapsed if at is None else at
+        on_mutants += 0.0 if at is None else max(elapsed - at, 0.0)
+    return {
+        "prepass_budget_s": prepass_budget_s, "budget_s": budget_s,
+        "prepass_s": round(prepass, 1), "mutants_s": round(on_mutants, 1),
+        "reached_mutants": any(reached_mutants(a["phases"]) for a in attempts),
+        "decided": decided,
+        "per_minute": round(decided / (on_mutants / 60), 1) if on_mutants > 0 else None,
+        "attempts": [dict(a) for a in attempts],
+    }
+
+
+def _seconds(value: float) -> str:
+    return f"{value:,.0f} s"
+
+
+def timing_line(timing_: Mapping[str, Any]) -> str:
+    """The summary's line on where the time went: before the first mutant,
+    attempt by attempt and phase by phase, and on the mutants."""
+    parts = []
+    for attempt in timing_["attempts"]:
+        starts = sorted(((at, key) for key, at in attempt["phases"].items() if key != "mutants"),
+                        key=lambda item: item[0])
+        end = attempt["phases"].get("mutants", attempt.get("elapsed_s") or 0.0)
+        spans = [f"{key} {_seconds(max((starts[i + 1][0] if i + 1 < len(starts) else end) - at, 0))}"
+                 for i, (at, key) in enumerate(starts)]
+        text = f"attempt {attempt['attempt']}: " + (", ".join(spans) or "no phase seen")
+        if attempt.get("ended") and not str(attempt["ended"]).startswith(("exit 0", "stopped: budget")):
+            text += f" ({attempt['ended']})"
+        parts.append(text)
+    head = (f"Time: {_seconds(timing_['prepass_s'])} before the first mutant, of the "
+            f"{_seconds(timing_['prepass_budget_s'])} allowed it ({'; '.join(parts)}); ")
+    if not timing_["reached_mutants"]:
+        return head + (f"no mutant was reached, so the {_seconds(timing_['budget_s'])} budget for "
+                       "mutants was not started.")
+    rate = timing_["per_minute"]
+    return head + (f"{_seconds(timing_['mutants_s'])} on mutants of the "
+                   f"{_seconds(timing_['budget_s'])} budget: {timing_['decided']} decided"
+                   + (f", {rate:.1f} a minute." if rate is not None else "."))
 
 
 def copy_failure(log: str, failures: Path | None = None) -> str | None:
@@ -1446,7 +1680,7 @@ def failed(stopped: str | None, failure: str) -> str:
     found too.  A failure outranks the budget, which leaves a run only
     incomplete, so a run the budget stopped that then failed is red; of two
     failures the first is the one recorded."""
-    return failure if stopped in (None, "budget") else stopped
+    return failure if stopped in (None, "budget", "prepass") else stopped
 
 
 def exit_code(rows: Sequence[UnitResult], *, stopped: str | None) -> int:
@@ -1462,6 +1696,10 @@ def exit_code(rows: Sequence[UnitResult], *, stopped: str | None) -> int:
 
 def _incomplete(rows: Sequence[UnitResult], stopped: str | None) -> str | None:
     """Why the run did not decide every mutant of the diff, or None."""
+    if stopped == "prepass":
+        return ("no mutant was reached: the passes before the first one ran past their bound "
+                "(the time line under this one says which pass took it), so every mutant of "
+                "the diff is not checked")
     if stopped == "budget":
         return "the budget ran out before every mutant was decided"
     if stopped == "engine":
@@ -1517,6 +1755,9 @@ def render(record: Mapping[str, Any]) -> str:
     out.append("")
     out.append(f"**{record['outcome']}**")
     out.append("")
+    if record.get("timing"):
+        out.append(timing_line(record["timing"]))
+        out.append("")
     if record.get("engine_error"):
         out.append(f"Stopped by the engine: `{record['engine_error']}`.  The exception was raised in "
                    "mutmut's own code.")
@@ -1769,7 +2010,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="the base; the diff is from its merge base with --head")
     parser.add_argument("--head", default="HEAD", help="the head commit (default HEAD)")
     parser.add_argument("--budget", type=float, default=DEFAULT_BUDGET_S,
-                        help=f"wall-clock seconds for mutmut (default {DEFAULT_BUDGET_S})")
+                        help="wall-clock seconds for mutmut's mutants, from the start of its "
+                        f"mutant phase (default {DEFAULT_BUDGET_S})")
+    parser.add_argument("--prepass-budget", type=float, default=DEFAULT_PREPASS_BUDGET_S,
+                        help="wall-clock seconds for the passes before the first mutant (generation, "
+                        "the stats pass, the clean run, the forced-fail run), over every attempt "
+                        f"(default {DEFAULT_PREPASS_BUDGET_S})")
     parser.add_argument("--context", type=_context, default=CONTEXT_LINES,
                         help="lines either side of a changed line whose mutants are kept "
                         f"(default {CONTEXT_LINES})")
@@ -1795,10 +2041,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         workdir = Path(tempfile.mkdtemp(prefix="vera-mutate-diff-"))
     engine = list(args.engine) if args.engine else _default_engine()
     started = time.monotonic()
+    # The summary is written while the engine runs and rewritten at the end,
+    # each time from what the file held before the lane began.
+    args.summary_base = (os.path.getsize(args.summary)
+                         if args.summary and os.path.exists(args.summary) else 0)
     try:
         return _lane(args, repo, workdir, engine, started)
     except Exception as exc:  # noqa: BLE001 — a failure of the lane is exit 2, reported; 1 means a survivor
         return _lane_failed(args, exc, started)
+
+
+def _write_summary(args: argparse.Namespace, text: str) -> None:
+    """The summary, in place of what the lane wrote there before (the
+    record while the engine ran), after whatever the file held first."""
+    with open(args.summary, "a+", encoding="utf-8") as fh:
+        fh.truncate(args.summary_base)
+        fh.write(text + "\n")
+
+
+def _write_json(path: str, record: Mapping[str, Any]) -> None:
+    """The record, replaced whole: a reader never sees half of one."""
+    tmp = Path(f"{path}.partial")
+    tmp.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+#: The headline of the record the lane keeps on disk while the engine runs:
+#: what a reader finds when the run was ended before the lane wrote its own.
+OUTSIDE_OUTCOME = ("Incomplete: the run was ended from outside (the job's time limit, a lost "
+                   "runner, a cancel) before the lane wrote its result; the phase and the time "
+                   "line say how far it got, and no mutant here was decided.")
+
+
+def _last_phase(attempts: Sequence[Mapping[str, Any]]) -> str:
+    """The phase the engine last started, in its latest attempt."""
+    if not attempts or not attempts[-1]["phases"]:
+        return "setup"
+    return list(attempts[-1]["phases"])[-1]  # in the order the lane saw them start
 
 
 def _lane_failed(args: argparse.Namespace, exc: Exception, started: float) -> int:
@@ -1812,14 +2091,12 @@ def _lane_failed(args: argparse.Namespace, exc: Exception, started: float) -> in
                f"```\n{error}\n```\n")
     print(summary)
     if args.summary:
-        with open(args.summary, "a", encoding="utf-8") as fh:
-            fh.write(summary + "\n")
+        _write_summary(args, summary)
     if args.json:
         record = {"schema": 1, "exit_code": 2, "stopped": "lane", "error": error,
                   "outcome": "Incomplete: the lane stopped before mutmut decided the diff.",
                   "elapsed_s": round(time.monotonic() - started, 1), "functions": [], "files": []}
-        Path(args.json).write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n",
-                                   encoding="utf-8")
+        _write_json(args.json, record)
     return 2
 
 
@@ -1875,10 +2152,11 @@ def _lane(args: argparse.Namespace, repo: Path, workdir: Path, engine: list[str]
                    "unchanged_code": v.unchanged_code} for v in verdicts],
         "stopped": None, "engine_exit": None, "engine_error": None, "outside_diff": [],
         "outside_window": [], "engine_tail": [], "dropped_tests": [], "subprocess_tests": [],
-        "source_tests": [], "window": None,
+        "source_tests": [], "window": None, "phase": None, "timing": None,
     }
     rows: list[UnitResult] = []
     stopped: str | None = None
+    attempts: list[dict[str, Any]] = []
     if mutable:
         tree = workdir / "tree"
         tree.mkdir()
@@ -1904,13 +2182,38 @@ def _lane(args: argparse.Namespace, repo: Path, workdir: Path, engine: list[str]
         record["window"] = {"context": args.context, "rule": rule(args.context), "lines": kept}
         record["engine_version"] = _engine_version(engine, env)
         globs = [target for u in mutable for target in mutant_targets(u.path, u.key)]
+
+        def publish(so_far: list[dict[str, Any]]) -> None:
+            """The record as it stands, on disk while the engine runs: a run
+            ended from outside leaves this behind for the upload."""
+            partial = {**record, "stopped": "outside", "exit_code": None,
+                       "outcome": OUTSIDE_OUTCOME, "phase": _last_phase(so_far),
+                       "elapsed_s": round(time.monotonic() - started, 1),
+                       "timing": timing(so_far, prepass_budget_s=args.prepass_budget,
+                                        budget_s=args.budget,
+                                        decided=(so_far[-1].get("decided") or 0) if so_far else 0),
+                       "functions": [{**asdict(UnitResult(
+                           path=u.path, key=u.key, qualname=u.qualname, excluded=u.excluded,
+                           mutants=0, counts={}, survivors=[], observable=True)),
+                           "survivors": []} for u in units]}
+            for key in ("diffs", "no_diff"):
+                for row in partial["functions"]:
+                    row.pop(key, None)
+            if args.json:
+                _write_json(args.json, partial)
+            if args.summary:
+                _write_summary(args, render(partial))
+
+        publish(attempts)
         run, log, dropped = run_dropping(
             [*engine, "run", "--max-children", str(args.max_children), *globs],
             tree=tree, pyproject=pyproject, budget_s=args.budget, workdir=workdir,
             env={**env, WINDOW_ENV: str(window_file)},
             config_for=lambda dropped: rewrite_config(
                 config, only_mutate=files, extra_tests=extra_tests,
-                extra_args=[f"--deselect={test}" for test in dropped]))
+                extra_args=[f"--deselect={test}" for test in dropped]),
+            prepass_s=args.prepass_budget, on_progress=publish)
+        attempts = run.attempts
         record["dropped_tests"] = dropped
         record["engine_error"] = run.error
         record["subprocess_tests"] = skipped_tests(skips)
@@ -1974,6 +2277,11 @@ def _lane(args: argparse.Namespace, repo: Path, workdir: Path, engine: list[str]
     code = exit_code(rows, stopped=stopped)
     if record["window"] is not None:
         record["window"]["selection"] = selection(rows)
+    if attempts:
+        decided = selection(rows)["decided"] or 0
+        record["timing"] = timing(attempts, prepass_budget_s=args.prepass_budget,
+                                  budget_s=args.budget, decided=decided)
+        record["phase"] = _last_phase(attempts)
     record["stopped"] = stopped
     record["exit_code"] = code
     record["outcome"] = outcome(code, rows, stopped)
@@ -1994,11 +2302,9 @@ def _lane(args: argparse.Namespace, repo: Path, workdir: Path, engine: list[str]
     if warning is not None:
         print(warning)
     if args.summary:
-        with open(args.summary, "a", encoding="utf-8") as fh:
-            fh.write(summary + "\n")
+        _write_summary(args, summary)
     if args.json:
-        Path(args.json).write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n",
-                                   encoding="utf-8")
+        _write_json(args.json, record)
     return code
 
 
