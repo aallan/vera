@@ -159,7 +159,7 @@ Exit criterion: the LSP limitation rows are retired, and a fresh VeraBench run (
 | [#519](https://github.com/aallan/vera/issues/519) | SKILL.md documentation gap inventory. |
 | [#424](https://github.com/aallan/vera/issues/424) | Register veralang.dev with llms.txt directories. |
 | [#525](https://github.com/aallan/vera/issues/525) | Close the remaining Agent Score gaps on veralang.dev. |
-| [#225](https://github.com/aallan/vera/issues/225) | VeraBench: pass@k evaluation, more models, more tiers, as the sprint's measurement. |
+| [VeraBench](https://github.com/aallan/vera-bench) | pass@k evaluation, more models, more tiers, as the sprint's measurement; tracked in the suite's own repository. |
 | [#1139](https://github.com/aallan/vera/issues/1139) | Formatter internals: parse-time comment ownership and a single recursive renderer, making comment preservation and one-canonical-form structural properties rather than invariants spread across the emitters; retires the remaining relocation cases and the inline/multi-line dual paths. |
 
 ## Stage 33: The browser sprint
@@ -199,8 +199,8 @@ Work beyond the staged sprints, grouped by arc; each item is pulled forward by i
 
 Not stage-gated; advanced alongside whatever stage is active.
 
-- **VeraBench** ([vera-bench](https://github.com/aallan/vera-bench)): the suite is its own thread; the compiler-side pass@k re-run is staged as Stage 32's measurement ([#225](https://github.com/aallan/vera/issues/225)).
-- **CI, process, and tooling**: [#386](https://github.com/aallan/vera/issues/386) Hypothesis round-trip properties (bookmark), [#712](https://github.com/aallan/vera/issues/712) Codecov → Harness migration watch, [#753](https://github.com/aallan/vera/issues/753) pygls / Python 3.16 watch, [#1103](https://github.com/aallan/vera/issues/1103) migrate GitHub Pages off legacy branch-deploy to a self-owned Actions workflow, [#1295](https://github.com/aallan/vera/issues/1295) decide whether the four abilities (`Eq`/`Hash`/`Ord`/`Show`) highlight distinctly from ordinary types in the editor grammars, [#1289](https://github.com/aallan/vera/issues/1289) detect `_PROVIDERS` model IDs that a vendor has stopped documenting; every provider test pins the ID to a literal, which catches a registry edit but not rot at the vendor, so the signal needs a network-allowed probe.
+- **VeraBench** ([vera-bench](https://github.com/aallan/vera-bench)): the suite is its own thread; the compiler-side pass@k re-run is staged as Stage 32's measurement.
+- **CI, process, and tooling**: [#712](https://github.com/aallan/vera/issues/712) Codecov → Harness migration watch, [#753](https://github.com/aallan/vera/issues/753) pygls / Python 3.16 watch, [#1103](https://github.com/aallan/vera/issues/1103) migrate GitHub Pages off legacy branch-deploy to a self-owned Actions workflow, [#1295](https://github.com/aallan/vera/issues/1295) decide whether the four abilities (`Eq`/`Hash`/`Ord`/`Show`) highlight distinctly from ordinary types in the editor grammars, [#1289](https://github.com/aallan/vera/issues/1289) detect `_PROVIDERS` model IDs that a vendor has stopped documenting; every provider test pins the ID to a literal, which catches a registry edit but not rot at the vendor, so the signal needs a network-allowed probe.
 
 ## Not doing now
 
