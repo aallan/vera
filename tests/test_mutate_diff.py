@@ -2631,8 +2631,12 @@ class TestBudget:
 
 #: An engine that prints its phases as mutmut's log shows them: the stats
 #: pass for ``STATS`` seconds, then the clean run, then its mutants (a
-#: progress line for each decided) for the rest of a minute.
+#: progress line for each decided) for the rest of a minute.  Its stdout is
+#: a file, which Python writes in the locale's encoding: cp1252 on Windows,
+#: which has no ``⠋``, so the first print would raise and the stand-in exit
+#: 1 at once.  It writes UTF-8 whatever the locale, as mutmut's log is read.
 _PHASED = ("import sys, time\n"
+           "sys.stdout.reconfigure(encoding='utf-8')\n"
            "print('\\u280b Running stats', flush=True); time.sleep(float(sys.argv[1]))\n"
            "print('\\u280b Running clean tests', flush=True)\n"
            "print('Running mutation testing', flush=True)\n"
@@ -2673,22 +2677,42 @@ class TestPrepassBudget:
     def _quick_looks(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(md, "POLL_S", 0.1)
 
-    def _run(self, tmp_path: Path, script: str, *args: str, prepass_s: float, budget_s: float,
-             on_progress: Any = None) -> Any:
+    @staticmethod
+    def _stopped(run: Any, log: Path) -> str:
+        """The stand-in's own output, for an assertion's message: a stand-in
+        that failed to start says why, not a bare ``None == 'budget'``."""
+        said = log.read_text(encoding="utf-8", errors="replace") if log.exists() else "(no log)"
+        return f"{run!r}\nthe stand-in engine wrote:\n{said}"
+
+    def _run(self, tmp_path: Path, script: str, *args: str, prepass_s: float | None,
+             budget_s: float, env: dict[str, str] | None = None) -> tuple[Any, str]:
         engine = tmp_path / "engine.py"
         engine.write_text(script, encoding="utf-8")
-        run, _, dropped = md.run_dropping(
+        hook: dict[str, Any] = {} if prepass_s is None else {"prepass_s": prepass_s}
+        run, log, _ = md.run_dropping(
             [sys.executable, str(engine), *args], tree=tmp_path,
             pyproject=tmp_path / "pyproject.toml", config_for=lambda dropped: "",
-            budget_s=budget_s, workdir=tmp_path, env=dict(os.environ),
-            prepass_s=prepass_s, on_progress=on_progress)
-        return run
+            budget_s=budget_s, workdir=tmp_path, env=dict(os.environ) if env is None else env,
+            **hook)
+        return run, self._stopped(run, log)
+
+    def test_the_stand_in_writes_its_phases_whatever_the_locale(self, tmp_path: Path) -> None:
+        """Windows writes a redirected stdout in cp1252, which has no ``⠋``:
+        the stand-in must not exit on its first print there (it did, and the
+        runs below read its `exit 1` where a stop belonged).  Every platform
+        runs this under cp1252, so a stand-in that leans on a UTF-8 locale
+        fails here, on Linux and macOS too."""
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+        env["PYTHONIOENCODING"] = "cp1252"
+        run, said = self._run(tmp_path, _PHASED, "60", prepass_s=1.5, budget_s=600, env=env)
+        assert run.stopped == "prepass", said
+        assert "⠋ Running stats" in said and "UnicodeEncodeError" not in said, said
 
     def test_an_engine_that_cannot_reach_its_first_mutant_is_stopped_at_the_bound(
         self, tmp_path: Path,
     ) -> None:
-        run = self._run(tmp_path, _PHASED, "60", prepass_s=1.5, budget_s=600)
-        assert run.stopped == "prepass"
+        run, said = self._run(tmp_path, _PHASED, "60", prepass_s=1.5, budget_s=600)
+        assert run.stopped == "prepass", said
         assert run.elapsed_s < 30
         (attempt,) = run.attempts
         assert set(attempt["phases"]) == {"stats"} and attempt["ended"] == "stopped: prepass"
@@ -2696,12 +2720,12 @@ class TestPrepassBudget:
     def test_the_budget_counts_from_the_first_mutant(self, tmp_path: Path) -> None:
         """A stats pass of 2 s and a budget of 1.5 s: the budget is spent on
         mutants, so the run ends past 3.5 s, not at 1.5 s."""
-        run = self._run(tmp_path, _PHASED, "2", prepass_s=60, budget_s=1.5)
-        assert run.stopped == "budget"
+        run, said = self._run(tmp_path, _PHASED, "2", prepass_s=60, budget_s=1.5)
+        assert run.stopped == "budget", said
         (attempt,) = run.attempts
-        assert attempt["phases"]["mutants"] >= 2.0
-        assert run.elapsed_s >= attempt["phases"]["mutants"] + 1.5
-        assert attempt["decided"] == 3
+        assert attempt["phases"]["mutants"] >= 2.0, said
+        assert run.elapsed_s >= attempt["phases"]["mutants"] + 1.5, said
+        assert attempt["decided"] == 3, said
 
     def test_each_attempt_is_timed_and_a_drop_is_charged_to_the_passes_before_the_mutants(
         self, tmp_path: Path,
@@ -2738,12 +2762,8 @@ class TestPrepassBudget:
     def test_without_the_bound_the_budget_holds_every_attempt_as_before(self, tmp_path: Path) -> None:
         """The nightly sweep passes no bound: its budget is every attempt's,
         whatever phase the engine is in."""
-        engine = tmp_path / "engine.py"
-        engine.write_text(_PHASED, encoding="utf-8")
-        run, _, _ = md.run_dropping(
-            [sys.executable, str(engine), "0"], tree=tmp_path, pyproject=tmp_path / "pyproject.toml",
-            config_for=lambda dropped: "", budget_s=1.5, workdir=tmp_path, env=dict(os.environ))
-        assert run.stopped == "budget" and run.elapsed_s < 30
+        run, said = self._run(tmp_path, _PHASED, "0", prepass_s=None, budget_s=1.5)
+        assert run.stopped == "budget" and run.elapsed_s < 30, said
 
 
 class TestTiming:
