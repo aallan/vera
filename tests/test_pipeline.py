@@ -551,6 +551,58 @@ def test_a_call_past_its_budget_ends_its_run_naming_the_test(
         assert proc.returncode == 1, output
 
 
+#: The frames a dump writes of one thread, `MAX_FRAME_DEPTH` in CPython's
+#: `Python/traceback.c`.  Of a deeper stack Python 3.12 writes "  ..." after
+#: them and 3.13 writes nothing, so the count is what the versions share.
+_DUMP_FRAME_LIMIT = 100
+
+
+def _dump_is_whole(output: str, test_name: str) -> bool:
+    """Whether a traceback dump read the whole stack of the thread that ran
+    `test_name`: its frames reach the test, or, caught deeper in `_deep`'s
+    recursion than a dump writes, they are every frame a dump writes of one
+    thread.  A torn dump, a few frames of `_deep`, is neither."""
+    for thread in output.replace("\r\n", "\n").split("\n\n"):
+        frames = [line for line in thread.split("\n")
+                  if line.startswith("  File ")]
+        if any(line.endswith(f" in {test_name}") for line in frames):
+            return True
+        if (any(line.endswith(" in _deep") for line in frames)
+                and len(frames) >= _DUMP_FRAME_LIMIT):
+            return True
+    return False
+
+
+def _a_dump(frames: list[str], marker: str = "") -> str:
+    """A two-thread dump as `faulthandler` lays it out: the watchdog's thread
+    first, then the thread whose frames are `frames`, innermost first."""
+    watchdog = ('Timeout (0:00:02)!\nCurrent thread 0x01 (most recent call '
+                'first):\n  File "tests/pipeline.py", line 336 in _watch\n')
+    stack = "".join(f'  File "test_a_hang.py", line 18 in {name}\n'
+                    for name in frames)
+    return f"{watchdog}\nThread 0x02 (most recent call first):\n{stack}{marker}"
+
+
+def test_a_whole_dump_is_told_from_a_torn_one_on_every_python() -> None:
+    """Python 3.13 ends the dump of a stack deeper than a dump writes after
+    its hundredth frame, where 3.12 adds a "  ..." line: the repro below read
+    that line, so under 3.13 it passed only when the watchdog caught the
+    thread fewer than a hundred frames deep.  Both forms are a whole dump; a
+    few frames of the recursion are not, and neither is a dump that never
+    reaches the thread."""
+    test = "test_a_stage_in_recursion_past_its_budget"
+    deep = ["_deep"] * _DUMP_FRAME_LIMIT
+    assert _dump_is_whole(_a_dump(deep, "  ...\n"), test)       # 3.12
+    assert _dump_is_whole(_a_dump(deep), test)                   # 3.13
+    assert _dump_is_whole(_a_dump(["_deep"] * 7 + ["_spin", test]), test)
+    assert _dump_is_whole(_a_dump(["_spin", test]), test)
+    assert not _dump_is_whole(_a_dump(["_deep"] * 7), test)
+    assert not _dump_is_whole(_a_dump(deep[:-1]), test)
+    assert not _dump_is_whole(_a_dump([]), test)
+    # The watchdog's own thread, however deep, is not the thread in question.
+    assert not _dump_is_whole(_a_dump(["_watch"] * 150), test)
+
+
 def test_repro_a_call_past_its_budget_in_recursion_ends_its_run(
     tmp_path: Path,
 ) -> None:
@@ -577,11 +629,8 @@ def test_repro_a_call_past_its_budget_in_recursion_ends_its_run(
     output = proc.stdout + proc.stderr
     assert "Timeout (0:00:02)!" in output, output
     assert proc.returncode == 1, output
-    # A dump that read the whole stack reaches the test, or, caught in the
-    # recursion, deeper than the 100 frames a dump writes of a thread, ends
-    # it with "..."; the torn one, a few frames of `_deep`, does neither.
-    assert ("line 18 in _deep\n  ...\n" in output
-            or "in test_a_stage_in_recursion_past_its_budget\n" in output), output
+    assert _dump_is_whole(
+        output, "test_a_stage_in_recursion_past_its_budget"), output
 
 
 def test_budgets_nest_and_a_default_keeps_the_one_in_force(

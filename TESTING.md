@@ -7,7 +7,7 @@ Vera's testing infrastructure, coverage data and test conventions.
 <!-- render_status:begin status -->
 | Metric | Value |
 |--------|-------|
-| **Tests** | 108,862 collected from 360 test files, which hold 368,678 lines |
+| **Tests** | 108,863 collected from 360 test files, which hold 368,727 lines |
 | **Conformance programs** | 281 in `tests/conformance/manifest.json`: 0 at `parse`, 82 at `check`, 20 at `verify`, 179 at `run`; 70 of them negative fixtures (`expected_error`) |
 | **Example programs** | 44 in `examples/` |
 | **Corpus programs** | 332 `.vera` files under `examples/` and `tests/conformance/`, recursively |
@@ -37,8 +37,8 @@ The measures [ROADMAP.md](ROADMAP.md)'s Stage 29 holds v0.3.0 to, each beside th
 <!-- render_status:begin scorecard -->
 | Measure | v0.2.0, the audit (2026-10-06) | Now | Measured over |
 |---------|---------------------------|-----|---------------|
-| Open `soundness` bugs | 14 (≥17 by definition) | 8 | the tracker, 2026-12-09 23:39 UTC |
-| Open bugs | 82 | 20 | the tracker, 2026-12-09 23:39 UTC |
+| Open `soundness` bugs | 14 (≥17 by definition) | 8 | the tracker, 2026-12-10 00:55 UTC |
+| Open bugs | 82 | 20 | the tracker, 2026-12-10 00:55 UTC |
 | Backend `_infer_*` functions | 29 | 0 | the tree |
 | Pipeline entry points with an optional semantic table | 3 | 0 | the tree |
 | Same-named `Nat`/`Int` helpers in `vera/verifier.py` and `vera/wasm/` | 12 | 1 | the tree |
@@ -49,9 +49,9 @@ The measures [ROADMAP.md](ROADMAP.md)'s Stage 29 holds v0.3.0 to, each beside th
 | Gate scripts that exist only to sync copies | 8 of 23 | 4 of 26 | the tree |
 | CI wall time per pull-request push | 57 min | 26.8 min | 20 pull-request runs, 2026-12-08 to 2026-12-09 |
 | Runner-minutes per pull-request push | 375 | 159 | 20 pull-request runs, 2026-12-08 to 2026-12-09 |
-| Fix pull requests, median: CI runs | 6 | 3 | 12 pull requests merged since v0.2.10 (2026-12-09), to 2026-12-09 |
-| Fix pull requests, median: hours to merge | 11.0 | 1.2 | 12 pull requests merged since v0.2.10 (2026-12-09), to 2026-12-09 |
-| Suite in the pull-request gate: tests | 30,095 | 37,306 | the tree |
+| Fix pull requests, median: CI runs | 6 | 3 | 12 pull requests merged since v0.2.10 (2026-12-09), to 2026-12-10 |
+| Fix pull requests, median: hours to merge | 11.0 | 1.2 | 12 pull requests merged since v0.2.10 (2026-12-09), to 2026-12-10 |
+| Suite in the pull-request gate: tests | 30,095 | 37,307 | the tree |
 | Suite in the pull-request gate: worker-seconds | 9,037 | 3,781 | a run of 37,306 tests, 2026-12-09 23:03 UTC |
 | Subprocess share of suite time | 52% | 16.8% | a run of 37,306 tests, 2026-12-09 23:03 UTC |
 | Conformance entries with golden output | 0 of 256 | 178 of 281; every run-level entry, one of them by exit status only | the tree |
@@ -387,7 +387,7 @@ One row per test file: its tests as a full collection counts them (the stress te
 | `test_persistent_map_set_1676.py` | 1,250 | 1,569 | `Map` and `Set` as structural persistent collections in generated code (#1676). |
 | `test_phantom_generic_instances_1271.py` | 14 | 342 | #1271: discovery inside a still-generic scope must not instantiate a callee at an ENCLOSING scope's type VARIABLE. |
 | `test_pipe_desugar.py` | 736 | 1,505 | A pipe is the call it stands for. |
-| `test_pipeline.py` | 604 | 1,064 | tests/pipeline.py, the suite's one driver for the compiler pipeline. |
+| `test_pipeline.py` | 605 | 1,113 | tests/pipeline.py, the suite's one driver for the compiler pipeline. |
 | `test_pragma_placement_matrix.py` | 2,474 | 433 | The class instrument of `scripts/check_pragma_placement.py` (#1838): a generated matrix whose every source the gate accepts is judged by mutmut's own `PragmaVisitor`. |
 | `test_prelude.py` | 22 | 472 | Tests for vera.prelude — standard prelude injection. |
 | `test_prelude_adt_namespace_1277.py` | 4 | 244 | #1277: a module's data type named like a prelude type, after #1469. |
