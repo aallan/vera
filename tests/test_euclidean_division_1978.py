@@ -47,8 +47,11 @@ import math
 import struct
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
+from typing import Callable
 
 import pytest
+import z3
 
 from tests import pipeline
 from vera.codegen.api import WasmTrapError
@@ -336,6 +339,18 @@ FLOAT_PAIRS: tuple[tuple[float, float], ...] = (
     (NAN, 2.0), (2.0, NAN), (2.0, 0.0), (-2.0, 0.0),
     (INF, 2.0), (-INF, 2.0),
     (-7.5, INF), (7.5, -INF), (-7.5, -INF),
+    # Spec §4.4's one rounding, at the midpoint between `|b|` and the
+    # `Float64` below it (`1 - 2^-53` for `|b| = 1`, a midpoint of
+    # `1 - 2^-54`): above it the exact remainder rounds up to `|b|`, at it
+    # to the even one of the two (`1.0`), below it down.
+    (-(2.0 ** -55), 1.0), (-(2.0 ** -54), 1.0), (-3 * 2.0 ** -55, 1.0),
+    # `|b| = 1 + 2^-52` has an odd significand, so the tie at the midpoint
+    # `1 + 2^-53` rounds down to `1.0`, not up to `|b|`.
+    (-(2.0 ** -53), 1.0 + 2.0 ** -52),
+    # A non-zero subnormal remainder, re-encoded by the helper's subnormal
+    # branch: `5u % 3u` is `2u` and `-5u % 3u` is `u`, `u` the least
+    # positive `Float64`.
+    (5 * 5e-324, 3 * 5e-324), (-5 * 5e-324, 3 * 5e-324),
 )
 
 
@@ -399,6 +414,164 @@ def test_float_remainder_proof_and_run_agree_with_the_rule(
     assert "E500" in _codes(_verify(float_program(a, b, old))), (a, b, old)
 
 
+# ---------------------------------------------------------------------
+# What the verifier states of a remainder it cannot fold is true of the run
+# ---------------------------------------------------------------------
+#
+# A `%` over an operand the solver cannot fold is stated as a term exact in
+# every case but finite operands with `|a| >= |b|`, where it reads the
+# uninterpreted `vera_f64_rem` under a range (`float_rem_term`), and a
+# refutation's model is checked by adding the remainder over a band of
+# dividends (`float_rem_band`).  A fact that is false of the run would let
+# the verifier prove what the run breaks, so each is evaluated, at constants,
+# against the value the compiled helper returns, over every pair of the
+# boundary values below.
+
+_U = 5e-324
+_BOUNDARY = (
+    0.0, -0.0, _U, -_U, 3 * _U, -3 * _U, 5 * _U, -5 * _U,
+    2.0 ** -1022, -(2.0 ** -1022), 2.0 ** -55, -(2.0 ** -54),
+    0.1, -0.1, 0.5, -0.5, 1.0 - 2.0 ** -53, -(1.0 - 2.0 ** -53),
+    1.0, -1.0, 1.0 + 2.0 ** -52, -(1.0 + 2.0 ** -52), 1.5, -1.5,
+    2.0, -2.0, 2.5, -2.5, 3.0, -3.0, 7.5, -7.5,
+    1e17, -1e17, 2.0 ** 53 + 2.0, -(2.0 ** 53 + 2.0), 1e300, -1e300,
+    1.7976931348623157e308, -1.7976931348623157e308, INF, -INF, NAN,
+)
+
+_G = ("public fn g(@Float64, @Float64 -> @Float64)\n"
+      "  requires(true)\n  ensures(true)\n  effects(pure)\n"
+      "{\n  @Float64.1 % @Float64.0\n}\n")
+
+
+@pytest.fixture(scope="module")
+def remainder_of() -> Callable[[float, float], float]:
+    """The compiled helper, called on one pair."""
+    from tests.codegen_helpers import _compile_ok
+    from vera.codegen import execute
+
+    compiled = _compile_ok(_G)
+
+    def run(a: float, b: float) -> float:
+        value = execute(compiled, fn_name="g", args=[a, b]).value
+        assert isinstance(value, float)
+        return value
+    return run
+
+
+def _fp(x: float) -> z3.FPRef:
+    return z3.FPVal(x, fps=z3.Float64())
+
+
+def _same(term: z3.ExprRef, x: float) -> bool:
+    """*term*, folded at constants, is the `Float64` *x*, bit for bit (any
+    NaN for a NaN)."""
+    folded = z3.simplify(term)
+    if math.isnan(x):
+        return z3.is_true(z3.simplify(z3.fpIsNaN(folded)))
+    return z3.is_true(z3.simplify(folded == _fp(x)))
+
+
+@pytest.mark.parametrize("b", _BOUNDARY, ids=[repr(b) for b in _BOUNDARY])
+def test_every_stated_fact_of_a_remainder_holds_of_the_run(
+        b: float, remainder_of: Callable[[float, float], float]) -> None:
+    from vera.smt import float_euclidean_rem, float_rem_band, float_rem_term
+
+    for a in _BOUNDARY:
+        r = remainder_of(a, b)
+        # The definition the refinement checks a model against.
+        assert _same(float_euclidean_rem(_fp(a), _fp(b)), r), (a, b, r)
+        # The term, with the uninterpreted part at the run's value, is the
+        # run's value, and the range stated of that part holds of it.
+        term, fact = float_rem_term(_fp(a), _fp(b), _fp(r))
+        assert _same(term, r), (a, b, r)
+        assert z3.is_true(z3.simplify(fact)), (a, b, r)
+        # The band around the point: its ends are the least and greatest
+        # `Float64` whose quotient by `|b|` floors to the point's, and at
+        # the point and at both ends the value it states is the run's.
+        band = float_rem_band(_fp(a), _fp(b), _fp(r), a, b)
+        if band is None:
+            continue
+        big_b = Fraction(abs(b))
+        n = math.floor(Fraction(a) / big_b)
+        guard = band.arg(0)
+        lo = _float_of(guard.arg(1).arg(1))
+        hi = _float_of(guard.arg(2).arg(1))
+        assert Fraction(lo) >= n * big_b > Fraction(math.nextafter(lo, -INF))
+        assert (Fraction(hi) < (n + 1) * big_b
+                <= Fraction(math.nextafter(hi, INF))), (a, b, lo, hi)
+        x = z3.Const("x", z3.Float64())
+        rem = z3.Const("rem", z3.Float64())
+        general = float_rem_band(x, _fp(b), rem, a, b)
+        assert general is not None
+        for y in (lo, a, hi):
+            ry = remainder_of(y, b)
+            assert z3.is_true(z3.simplify(z3.substitute(
+                general, (x, _fp(y)), (rem, _fp(ry))))), (y, b, ry)
+
+
+def _float_of(value: z3.ExprRef) -> float:
+    """A `Float64` constant's value, read through its bits."""
+    num = z3.simplify(z3.fpToIEEEBV(value))
+    assert isinstance(num, z3.BitVecNumRef)
+    return float(struct.unpack("<d", struct.pack("<Q", num.as_long()))[0])
+
+
+# ---------------------------------------------------------------------
+# A contract over a remainder of pinned operands is decided
+# ---------------------------------------------------------------------
+#
+# Where a precondition pins both operands to constants, the remainder has
+# one value, and a contract over it is proved or refuted at compile time,
+# as it was under the old encoding, wherever it sits: an `ensures` of a
+# `String`-returning function, whose epilogue has no general check, and a
+# refinement held in a constructor's payload, which no boundary
+# decomposes, are the two places a Tier 3 verdict would have no check
+# behind it (spec §6.3.1).  So in both the verdict must be a proof or a
+# refutation, never a warning.
+
+_PINNED = FLOAT_PAIRS
+
+
+def _wrong(x: float) -> float:
+    return 0.0 if math.isnan(x) else math.nextafter(x, INF)
+
+
+def _holds(expr: str, value: float) -> str:
+    """The predicate that *expr* is the `Float64` *value*."""
+    return (f"float_is_nan({expr})" if math.isnan(value)
+            else f"{expr} == {flit(value)}")
+
+
+def pinned_programs(a: float, b: float, value: float) -> str:
+    """`s` states the remainder in a `String` function's `ensures`; `p`
+    returns the dividend in an `Option` of a refinement that states it."""
+    return (f"type Rem = {{ @Float64 | "
+            f"{_holds(f'@Float64.0 % {flit(b)}', value)} }};\n\n"
+            f"public fn s(@Float64, @Float64 -> @String)\n"
+            f"  requires({_pin('@Float64.1', a)} && {_pin('@Float64.0', b)})\n"
+            f"  ensures({_holds('@Float64.1 % @Float64.0', value)})\n"
+            f"  effects(pure)\n"
+            f"{{\n  \"x\"\n}}\n\n"
+            f"public fn p(@Float64 -> @Option<Rem>)\n"
+            f"  requires({_pin('@Float64.0', a)})\n"
+            f"  ensures(true)\n"
+            f"  effects(pure)\n"
+            f"{{\n  Some(@Float64.0)\n}}\n")
+
+
+@pytest.mark.parametrize(
+    ("a", "b"), _PINNED, ids=[f"{a}%{b}" for a, b in _PINNED])
+def test_a_remainder_of_pinned_operands_is_decided(a: float, b: float) -> None:
+    expected = f_euclid(a, b)
+    right = _verify(pinned_programs(a, b, expected))
+    assert not right.errors, (
+        a, b, [(d.error_code, d.description[:100]) for d in right.errors])
+    assert not (_codes(right) & {"E506", "E522", "E523", "E543"}), (
+        a, b, sorted(_codes(right)))
+    wrong = _codes(_verify(pinned_programs(a, b, _wrong(expected))))
+    assert {"E500", "E505"} <= wrong, (a, b, sorted(wrong))
+
+
 # =====================================================================
 # The reported instance, the identity, and the obligations kept
 # =====================================================================
@@ -430,20 +603,81 @@ def test_repro_float_remainder_of_a_negative_dividend() -> None:
     assert _run(float_program(-1e-20, 1.0, 1.0), "g", [-1e-20, 1.0]).value == 1.0
 
 
-def test_a_float_remainder_of_operands_the_solver_cannot_fold_is_checked() -> None:
-    """The exact remainder of a symbolic operand does not finish in a
-    query's budget, so it is not stated: the contract over it is Tier 3
-    (E522) and checked at run time, and a run that breaks it traps."""
+def test_a_float_remainder_of_a_free_operand_is_refuted_by_a_true_model() -> None:
+    """A contract over the remainder of an operand nothing pins is refuted
+    where a dividend breaks it (`0.0 % 2.0` is `0.0`, not `0.5`): the
+    model's remainder is checked against the definition before it counts."""
     src = ("public fn f(@Float64, @Float64 -> @Float64)\n"
            "  requires(@Float64.0 == 2.0)\n"
            "  ensures(@Float64.result == 0.5)\n"
            "  effects(pure)\n"
            "{\n  @Float64.1 % @Float64.0\n}\n")
+    assert "E500" in _codes(_verify(src))
+    assert _run(src, "f", [-7.5, 2.0]).value == 0.5
+    assert isinstance(_run(src, "f", [0.0, 2.0]).trap, WasmTrapError)
+
+
+def test_repro_a_string_ensures_over_a_pinned_remainder_is_refuted() -> None:
+    """PR #1998 review: `0.0 % 2.0 == 1.0` in a `String` function's
+    `ensures`, whose epilogue has no general check, is refuted at compile
+    time, as it was, not left a warning with nothing behind it (E543)."""
+    src = ("public fn f(@Float64 -> @String)\n"
+           "  requires(@Float64.0 == 0.0)\n"
+           "  ensures(@Float64.0 % 2.0 == 1.0)\n"
+           "  effects(pure)\n"
+           "{\n  \"x\"\n}\n")
+    codes = _codes(_verify(src))
+    assert "E500" in codes and "E543" not in codes, sorted(codes)
+
+
+def test_repro_a_payload_refinement_over_a_pinned_remainder_is_refuted() -> None:
+    """PR #1998 review: an `Option` payload refined by `% 2.0 == 0.0`,
+    which no boundary decomposes, is refuted at `1.0`, as it was, not
+    disclosed unguarded (E506)."""
+    src = ("type Even = { @Float64 | @Float64.0 % 2.0 == 0.0 };\n\n"
+           "public fn f(@Float64 -> @Option<Even>)\n"
+           "  requires(@Float64.0 == 1.0)\n"
+           "  ensures(true)\n"
+           "  effects(pure)\n"
+           "{\n  Some(@Float64.0)\n}\n")
+    codes = _codes(_verify(src))
+    assert "E505" in codes and "E506" not in codes, sorted(codes)
+
+
+def test_repro_distrust_generates_inputs_a_remainder_precondition_admits() -> None:
+    """PR #1998 review: `vera test --distrust` runs a trial where a
+    `requires` over a remainder admits one (`0.0 % 2.0 == 0.0`), and runs
+    none the precondition refuses: a model's remainder is checked against
+    the definition before it is an input."""
+    for pre in ("@Float64.0 == 0.0 && @Float64.0 % 2.0 == 0.0",
+                "@Float64.0 % 2.0 == 1.0"):
+        src = ("public fn f(@Float64 -> @Int)\n"
+               f"  requires({pre})\n"
+               "  ensures(@Int.result == 0)\n"
+               "  effects(pure)\n"
+               "{\n  0\n}\n")
+        result = pipeline.contract_test(
+            ALIASES + src, file=FILE, trials=20, distrust=True).result
+        (fn,) = [f for f in result.functions if f.fn_name == "f"]
+        assert fn.trials_run > 0 and fn.trials_failed == 0, (
+            pre, fn.category, fn.reason, fn.trials_run, fn.trials_failed)
+
+
+def test_a_float_remainder_the_solver_cannot_decide_is_checked() -> None:
+    """A true contract over dividends spanning more quotient bands than the
+    refinement adds is not decided: it is Tier 3 (E522) and checked at run
+    time, never proved.  `0 <= a` and a divisor of `3.0` keep the remainder
+    below `3.0`, which only a rounded negative remainder reaches."""
+    src = ("public fn f(@Float64, @Float64 -> @Float64)\n"
+           "  requires(@Float64.0 == 3.0 && @Float64.1 >= 0.0\n"
+           "           && @Float64.1 <= 1000000.0)\n"
+           "  ensures(@Float64.result != 3.0)\n"
+           "  effects(pure)\n"
+           "{\n  @Float64.1 % @Float64.0\n}\n")
     verified = _verify(src)
     assert not verified.errors, [d.error_code for d in verified.errors]
     assert "E522" in _codes(verified), sorted(_codes(verified))
-    assert _run(src, "f", [-7.5, 2.0]).value == 0.5
-    assert isinstance(_run(src, "f", [-6.5, 2.0]).trap, WasmTrapError)
+    assert _run(src, "f", [999998.5, 3.0]).value == 2.5
 
 
 def test_the_identity_and_the_range_are_proved_for_every_operand() -> None:

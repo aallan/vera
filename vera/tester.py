@@ -32,7 +32,9 @@ from vera.obligations.cache import walk_nodes
 from vera.obligations.core import ProofObligation
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera.slots import fn_slot_scope
-from vera.smt import SlotEnv, SmtContext, solver_in_fresh_context
+from vera.smt import (
+    SlotEnv, SmtContext, refined_check, solver_in_fresh_context,
+)
 from vera.trap_registry import TRAP_EMITTERS
 from vera.types import BOOL, BYTE, FLOAT64, INT, NAT, STRING, UNIT, PrimitiveType, Type, base_type, pretty_type
 
@@ -2205,12 +2207,14 @@ def _generate_inputs_and_search(
     # Diversity loop
     search: z3.CheckSatResult | None = None
     while len(inputs) < count:
-        result = solver.check()
+        # #1978: a model is an input only where it agrees with a symbolic
+        # `Float64` `%` (`vera_f64_rem`) at the points it reads.
+        result, refined = refined_check(solver, solver.check())
         search = result
-        if result != z3.sat:
+        if result != z3.sat or refined is None:
             break  # unsat or unknown → stop
 
-        model = solver.model()
+        model = refined
         values = _extract_values(model, z3_vars, var_types)
         key = tuple(values)
         if key not in seen:
@@ -2243,8 +2247,8 @@ def _seed_boundaries(
                 term = term.translate(var.ctx)
                 solver.push()
                 solver.add(var == term)
-                if solver.check() == z3.sat:
-                    model = solver.model()
+                found, model = refined_check(solver, solver.check())
+                if found == z3.sat and model is not None:
                     values = _extract_values(model, z3_vars, var_types)
                     key = tuple(values)
                     if key not in seen:
@@ -2260,8 +2264,8 @@ def _seed_boundaries(
                 # FP literal at the var's sort (a Real literal is a sort
                 # mismatch).  Structural `==` pins the exact value.
                 solver.add(var == z3.FPVal(fval, fps=var.sort(), ctx=var.ctx))
-                if solver.check() == z3.sat:
-                    model = solver.model()
+                found, model = refined_check(solver, solver.check())
+                if found == z3.sat and model is not None:
                     values = _extract_values(model, z3_vars, var_types)
                     key = tuple(values)
                     if key not in seen:
@@ -2287,8 +2291,8 @@ def _seed_boundaries(
             else:
                 solver.add(var == ival)
 
-            if solver.check() == z3.sat:
-                model = solver.model()
+            found, model = refined_check(solver, solver.check())
+            if found == z3.sat and model is not None:
                 values = _extract_values(model, z3_vars, var_types)
                 key = tuple(values)
                 if key not in seen:
