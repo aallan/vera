@@ -446,13 +446,10 @@ _G = ("public fn g(@Float64, @Float64 -> @Float64)\n"
 @pytest.fixture(scope="module")
 def remainder_of() -> Callable[[float, float], float]:
     """The compiled helper, called on one pair."""
-    from tests.codegen_helpers import _compile_ok
-    from vera.codegen import execute
-
-    compiled = _compile_ok(_G)
+    compiled = pipeline.compile(_G, file=FILE)
 
     def run(a: float, b: float) -> float:
-        value = execute(compiled, fn_name="g", args=[a, b]).value
+        value = pipeline.run(compiled, "g", [a, b]).value
         assert isinstance(value, float)
         return value
     return run
