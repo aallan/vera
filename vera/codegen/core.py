@@ -103,13 +103,27 @@ _WAT_CALL_RE = re.compile(r"\b(?:return_call|call)\s+\$([^\s()]+)")
 # the propagation needs its own probe.  Anchored at line start so a `;;`
 # comment naming the instruction can never be read as an emission.
 _WAT_CALL_INDIRECT_RE = re.compile(r"(?m)^\s*call_indirect\b")
+# #1795: the closure names below are read as whole WAT identifiers.  An
+# identifier is `$` and a run of idchars (the WebAssembly text format,
+# §6.3.5), and `$` is itself an idchar, so a name spelled inside a longer
+# identifier (a `where` helper `anon_1` of `k` is `$:k$where$anon_1`) is not
+# a match: a match starts where no idchar precedes it and ends where none
+# follows.
+_WAT_IDCHAR = r"0-9A-Za-z!#$%&'*+\-./:<=>?@\\^_`|~"
+
+
+def _whole_wat_identifier(pattern: str) -> re.Pattern[str]:
+    return re.compile(
+        rf"(?<![{_WAT_IDCHAR}]){pattern}(?![{_WAT_IDCHAR}])")
+
+
 # #1795: a lifted closure's name, which its table entry and its definition
 # spell, and nothing else in the module does (a closure is called through
 # the table, never by name).
-_WAT_ANON_RE = re.compile(r"\$anon_(\d+)\b")
+_WAT_ANON_RE = _whole_wat_identifier(r"\$anon_(\d+)")
 # #1795: a closure type's name, which its declaration and each
 # `call_indirect` through it spell.
-_WAT_SIG_RE = re.compile(r"\$closure_sig_\d+\b")
+_WAT_SIG_RE = _whole_wat_identifier(r"\$closure_sig_\d+")
 
 
 @dataclasses.dataclass
@@ -550,8 +564,9 @@ class CodeGenerator(
         # in compile order (`_compile_fn_tracked`), merged into the module
         # for the survivors alone once every drop is decided
         # (`_merge_surviving_records`).  `_where_owner` maps a `where`
-        # helper's symbol to its enclosing declaration's, whose drop takes
-        # the helper with it.
+        # helper's symbol to its immediate owner's, the function it is
+        # written in (a top-level declaration, another helper, or a clone),
+        # whose drop takes the helper with it (`_prune_unneeded`).
         self._fn_records: list[tuple[str, DeclarationRecord]] = []
         self._where_owner: dict[str, str] = {}
         # #1795: each surviving closure's id -> its table position, and each
@@ -1496,14 +1511,16 @@ class CodeGenerator(
         """Take out the functions that exist only for a dropped one (#1795).
 
         A clone exists because a function instantiates its generic, and a
-        ``where`` helper because its enclosing declaration does: with that
-        function dropped, at once (E602) or as a caller (E620), the program
-        that does not hold it holds neither.  Such a function, a
+        ``where`` helper because the declaration it is written in does (a
+        nested helper because its own parent does, a clone's helper because
+        the clone does): a function *owns* those.  With a function dropped,
+        at once (E602) or as a caller (E620), the program that does not hold
+        it holds none of what it owns, transitively.  Such a function, a
         *candidate*, stays exactly when a function that stays needs it:
-        a function that is no candidate, or a clone no dropped function
-        instantiates, is a root, and a candidate stays when a root reaches
-        it, by an instantiation the typed program records or by a call in
-        the emitted text (its own, its closures', its generated helpers').
+        every function that is no candidate is a root, and a candidate stays
+        when a root reaches it, by an instantiation the typed program
+        records or by a call in the emitted text (its own, its closures',
+        its generated helpers').
         The text keeps every function a call names, whatever the
         instantiations say.  Mutates *exports*; returns the functions left.
         """
@@ -1537,21 +1554,25 @@ class CodeGenerator(
                 out.update(_WAT_CALL_RE.findall(text))
             return out
 
-        # What the dropped functions instantiate, transitively through the
-        # clones they reach.
-        by_dropped: set[str] = set()
-        work = [c for name in removed for c in demands(name)]
+        # What the dropped functions own, transitively: a function owns the
+        # `where` helpers written in it (`_where_owner` records each
+        # helper's immediate owner, a clone's own helpers included) and the
+        # clones it instantiates; what a candidate owns is a candidate.
+        owned: dict[str, list[str]] = {}
+        for helper, owner in self._where_owner.items():
+            owned.setdefault(owner, []).append(helper)
+        candidates: set[str] = set()
+        seen: set[str] = set()
+        work = list(removed)
         while work:
-            clone = work.pop()
-            if clone in by_dropped:
+            name = work.pop()
+            if name in seen:
                 continue
-            by_dropped.add(clone)
-            work.extend(demands(clone))
-        candidates = {
-            name for name in by_name
-            if (name in clone_names and name in by_dropped)
-            or (name in self._where_owner
-                and self._where_owner[name] not in by_name)}
+            seen.add(name)
+            if name in by_name:
+                candidates.add(name)
+            work.extend(owned.get(name, ()))
+            work.extend(c for c in demands(name) if c in clone_names)
         if not candidates:
             return functions_wat
         reached: set[str] = set()
@@ -3285,9 +3306,6 @@ class CodeGenerator(
                 # parent and must never be exported (their bare source name is
                 # gone, and only top-level names back exports / `execute` lookup).
                 for h in hoisted:
-                    # #1795: the helper exists for its enclosing declaration,
-                    # and leaves the module when that declaration is dropped.
-                    self._where_owner[symbol(h.name)] = symbol(decl.name)
                     new_tlds.append(
                         dataclasses.replace(tld, visibility="private", decl=h)
                     )
@@ -3354,6 +3372,9 @@ class CodeGenerator(
             hoisted.append(
                 dataclasses.replace(child, name=this_level[wfn.name])
             )
+            # #1795: the helper exists for the declaration it is written
+            # in, its immediate owner, and leaves with it.
+            self._where_owner[symbol(this_level[wfn.name])] = symbol(prefix)
         # Rewrite the parent's OWN body/contracts with the full scope, then
         # descend into each retained generic subtree shadow-aware.  A blunt
         # whole-decl rewrite (body + retained generics in one walk) captured a

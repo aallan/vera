@@ -16,7 +16,8 @@ host family only the dropped function used.
 Each compile now writes to its own record (`DeclarationRecord`,
 `_compile_fn_tracked`), and the module takes the records of the functions
 that survive every drop (`_merge_surviving_records`), after the functions
-that exist only for a dropped one are taken out (`_prune_unneeded`).  A
+a dropped one owns, transitively, are taken out unless a survivor reaches
+them (`_prune_unneeded`).  A
 closure struct's table index is a token until the module is assembled, so
 the closures of a function dropped after a later function lifted its own
 leave the table, and the later closures move up.
@@ -196,6 +197,83 @@ def test_a_dropped_function_declares_nothing(route: str, payload: str) -> None:
     assert dropped.exports == ["h", "main"]
     assert "f" in dropped.result.dropped_fns
     assert _declarations(dropped.wat) == _oracle()
+    assert pipeline.run(dropped, "h", [5]).execution.value == 10
+
+
+# ---------------------------------------------------------------------
+# What a dropped function owns
+# ---------------------------------------------------------------------
+#
+# A function that exists only for another is owned by it: a `where` helper
+# by the declaration it is written in (a clone's own helpers by the clone),
+# a clone by the functions that instantiate it.  What a dropped function
+# owns leaves with it, transitively, unless a function that stays reaches
+# it.  The axis crosses three owned shapes with the payloads, each written
+# in the function the dropped one owns at the end of the chain; the oracle
+# is the same program without the dropped function.
+
+_OWNED_SHAPES = ("helper_instantiates_clone", "clone_has_helper",
+                 "helper_under_dropped_middle")
+
+
+def _where(*fns: str) -> str:
+    return "where {\n" + "".join(_indent(fn) + "\n" for fn in fns) + "}\n"
+
+
+def _owned_program(shape: str, payload: str, *, drop: bool,
+                   omit: bool = False) -> str:
+    """The program of *shape*, the payload in the function at the end of
+    the chain the dropped function (`f`, or `f`'s helper `middle`) owns;
+    *omit* writes it without the dropped function."""
+    requires, stmts, where = _PAYLOADS[payload]
+    lead = f"{stmts}\n" if stmts else ""
+    dropper = f"{_DROPPER}\n" if drop else ""
+    if shape == "helper_instantiates_clone":
+        owned = _fn("private forall<T> fn own(@T, @Int -> @Int)",
+                    lead + "@Int.0", requires=requires, tail=where)
+        f = _fn("public fn f(@Decimal, @Int -> @Int)",
+                dropper + "via(@Int.0)",
+                tail=_where(_fn("fn via(@Int -> @Int)",
+                                "own(true, @Int.0)")))
+    elif shape == "clone_has_helper":
+        owned = _fn("private forall<T> fn own(@T, @Int -> @Int)",
+                    "w(@Int.0)",
+                    tail=_where(_fn("fn w(@Int -> @Int)", lead + "@Int.0",
+                                    requires=requires, tail=where)))
+        f = _fn("public fn f(@Decimal, @Int -> @Int)",
+                dropper + "own(true, @Int.0)")
+    else:
+        owned = ""
+        leaf = _fn("fn leaf(@Int -> @Int)", lead + "@Int.0",
+                   requires=requires, tail=where)
+        middle = _fn("fn middle(@Decimal, @Int -> @Int)",
+                     dropper + "leaf(@Int.0)", tail=_where(leaf))
+        f = _fn("public fn f(@Decimal, @Int -> @Int)", "@Int.0",
+                tail="" if omit else _where(middle))
+        return _SHARED + f + "\n" + _SURVIVORS
+    return _SHARED + owned + "\n" + ("" if omit else f + "\n") + _SURVIVORS
+
+
+@pytest.mark.parametrize("payload", list(_PAYLOADS))
+@pytest.mark.parametrize("shape", _OWNED_SHAPES)
+def test_what_a_dropped_function_owns_declares_nothing(
+        shape: str, payload: str) -> None:
+    """The module of the program whose function is dropped declares what
+    the program without that function declares, though what it owns
+    declares more when it is kept, and the survivors run."""
+    oracle = pipeline.compile(
+        _owned_program(shape, payload, drop=False, omit=True))
+    assert oracle.ok, [d.format() for d in oracle.diagnostics]
+    kept = pipeline.compile(_owned_program(shape, payload, drop=False))
+    assert kept.ok, [d.format() for d in kept.diagnostics]
+    assert _declarations(kept.wat) != _declarations(oracle.wat), (
+        "what the function owns declares nothing kept")
+
+    dropped = pipeline.compile(_owned_program(shape, payload, drop=True))
+    assert dropped.ok, [d.format() for d in dropped.diagnostics]
+    assert "E602" in {d.error_code for d in dropped.warnings}
+    assert dropped.exports == oracle.exports
+    assert _declarations(dropped.wat) == _declarations(oracle.wat)
     assert pipeline.run(dropped, "h", [5]).execution.value == 10
 
 
@@ -513,3 +591,40 @@ def test_the_program_s_text_is_not_rewritten(
     else:
         assert ran.trap is not None
         assert f'string_length("{literal}")' in str(ran.trap)
+
+
+# A user's name may spell a closure's or a closure type's: a top-level
+# function `anon_1` is `$:anon_1`, and a `where` helper `anon_1` of `k` is
+# `$:k$where$anon_1`, which holds `$anon_1` inside it.  The renaming reads
+# whole WAT identifiers, so neither is renamed.  The cells cross the name
+# with where it is declared and with the two modules above.
+
+
+def _user_named_program(module: str, name: str, place: str) -> str:
+    head = _MOVES_UP if module == "drop_moves_up" else ""
+    fns = [_fn(f"fn {name}_{i}(@Int -> @Int)", f"@Int.0 + {i + 1}")
+           for i in (0, 1)]
+    body = f"{name}_0(@Int.0) * 10 + {name}_1(@Int.0)"
+    if place == "where_helper":
+        return head + _fn("public fn k(@Int -> @Int)", body,
+                          tail=_where(*fns)) + "\n" + _fn(
+            "public fn main(-> @Int)", "7")
+    return (head + "".join(f"private {fn}\n" for fn in fns)
+            + _fn("public fn k(@Int -> @Int)", body) + "\n"
+            + _fn("public fn main(-> @Int)", "7"))
+
+
+@pytest.mark.parametrize("module", ["no_drop", "drop_moves_up"])
+@pytest.mark.parametrize("place", ["where_helper", "top_level"])
+@pytest.mark.parametrize("name", ["anon", "closure_sig"])
+def test_a_user_s_name_is_not_renamed(
+        name: str, place: str, module: str) -> None:
+    """`k` calls its two functions, each by its own name, after the drop
+    renames `h`'s closure and its type."""
+    compiled = pipeline.compile(_user_named_program(module, name, place))
+    assert compiled.ok, [d.format() for d in compiled.diagnostics]
+    if module == "drop_moves_up":
+        assert "f" in compiled.result.dropped_fns
+        assert "(elem (i32.const 0) func $anon_0)" in compiled.wat
+        assert "call_indirect (type $closure_sig_0)" in compiled.wat
+    assert pipeline.run(compiled, "k", [5]).execution.value == 67
