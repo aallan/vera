@@ -3010,7 +3010,10 @@ public fn main(@Unit -> @Unit)
     def test_round_half_away_from_zero(self, tmp_path: Path) -> None:
         """decimal_round takes a tie away from zero (spec §9.7.2, #1978),
         exactly, in both runtimes: 0.125→0.13, 2.675→2.68, -0.5→-1.
-        Ties-to-even (the hosts' default context) gave 0.12 and -0."""
+        Ties-to-even (the hosts' default context) gave 0.12 and -0.  A value
+        below the tie keeps the lower multiple: 0.124→0.12, and -1249.999 to
+        -2 places is -1200 (the arm of ``decRoundPlaces`` that does not
+        round up)."""
         src = self._PRELUDE + """
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -3020,10 +3023,14 @@ public fn main(@Unit -> @Unit)
     decimal_to_string(decimal_round(d("2.675"), 2)));
   let @String = string_concat(string_concat(@String.0, "|"),
     decimal_to_string(decimal_round(d("-0.5"), 0)));
+  let @String = string_concat(string_concat(@String.0, "|"),
+    decimal_to_string(decimal_round(d("0.124"), 2)));
+  let @String = string_concat(string_concat(@String.0, "|"),
+    decimal_to_string(decimal_round(d("-1249.999"), 0 - 2)));
   IO.print(@String.0)
 }
 """
-        assert _parity_stdout(src, tmp_path, "dec856") == "0.13|2.68|-1"
+        assert _parity_stdout(src, tmp_path, "dec856") == "0.13|2.68|-1|0.12|-1200"
 
     def test_neg_and_abs_edges(self, tmp_path: Path) -> None:
         """neg canonicalises signed zero to positive; abs clears sign;
@@ -3657,15 +3664,16 @@ private fn d(@String -> @Decimal)
     def test_exact_zero_sum_sign_and_round_special_cases(
         self, tmp_path: Path,
     ) -> None:
-        """Six branches in one program:
+        """Seven branches in one program:
 
         ``1 + -1`` takes ``decAdd``'s exact-zero arm with a positive
         result; ``-0 + -0`` takes the same arm with the both-negative
         rule that yields ``-0``.  ``round(0, 2)`` hits the zero arm of
         ``decRoundPlaces``; ``round(1E+30, 2)`` is a value already at its
         places that would take more than 28 digits to write with two
-        after the point, so it keeps its own exponent.  ``decimal_to_float``
-        had no caller at all.
+        after the point, so it keeps its own exponent, and ``round(0, 40)``
+        is a zero that would take 41, so it keeps its own too.
+        ``decimal_to_float`` had no caller at all.
         """
         src = self._PRELUDE + """
 public fn main(@Unit -> @Unit)
@@ -3679,12 +3687,14 @@ public fn main(@Unit -> @Unit)
   let @String = string_concat(@String.0, string_concat("|",
     decimal_to_string(decimal_round(d("1E+30"), 2))));
   let @String = string_concat(@String.0, string_concat("|",
+    decimal_to_string(decimal_round(d("0"), 40))));
+  let @String = string_concat(@String.0, string_concat("|",
     float_to_string(decimal_to_float(d("1.5")))));
   IO.print(@String.0)
 }
 """
         out = _parity_stdout(src, tmp_path, "dec_branches")
-        assert out == "0|-0|0.00|1E+30|1.5"
+        assert out == "0|-0|0.00|1E+30|0|1.5"
 
     def test_div_negative_shift_amount(self, tmp_path: Path) -> None:
         """``decDiv`` computes ``shiftAmt = digits(b) - digits(a) + 29``

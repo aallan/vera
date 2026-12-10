@@ -2501,33 +2501,45 @@ function buildImportObject(module, moduleBytes) {
   // from zero rounds the magnitude up exactly where the remainder is at
   // least half the unit.  The result is written with ``places`` digits
   // after the point (none for a negative places) where that takes at most
-  // DEC_PREC significant digits, and otherwise keeps the exponent it has.
+  // DEC_PREC digits, counted from the first nonzero digit (from the units
+  // digit for a zero), and otherwise keeps the exponent it has, the
+  // operand's or -places where it rounded.  ``places`` is the i64 as a
+  // BigInt and every step is BigInt, so an Int past 2^53 is not rounded
+  // to a Number; the exponent returned is always one within DEC_PREC of
+  // the operand's or of the rounding target, never -places itself where
+  // that is far from both.
   function decRoundPlaces(d, places) {
-    const target = 0 - places;
+    const target = -places;
     let coeff = d.coeff;
-    let exp = d.exp;
+    let exp = BigInt(d.exp);
     if (exp < target) {
       const drop = target - exp;
-      if (drop > decNumDigits(coeff)) {
+      if (drop > BigInt(decNumDigits(coeff))) {
         // Every digit dropped, and the remainder is below half the unit
         // (coeff < 10^digits <= 10^(drop-1)): the result is zero.  Short-
         // circuit before building the power.
         coeff = 0n;
       } else {
-        const pow = 10n ** BigInt(drop);
+        const pow = 10n ** drop;
         const q = coeff / pow;
-        const r = coeff % pow;
-        coeff = 2n * r >= pow ? q + 1n : q;
+        if (2n * (coeff % pow) >= pow) {
+          coeff = q + 1n;
+        } else {
+          coeff = q;
+        }
       }
       exp = target;
     }
-    const scale = places >= 0 ? target : 0;
-    if (coeff === 0n) return { sign: d.sign, coeff: 0n, exp: scale };
-    const pad = exp - scale;
-    if (decNumDigits(coeff) + pad <= Number(DEC_PREC)) {
-      return { sign: d.sign, coeff: coeff * 10n ** BigInt(pad), exp: scale };
+    const scale = places >= 0n ? target : 0n;
+    if (coeff === 0n) {
+      const written = 1n + (places > 0n ? places : 0n);
+      return { sign: d.sign, coeff: 0n, exp: Number(written <= DEC_PREC ? scale : exp) };
     }
-    return { sign: d.sign, coeff, exp };
+    const pad = exp - scale;
+    if (BigInt(decNumDigits(coeff)) + pad <= DEC_PREC) {
+      return { sign: d.sign, coeff: coeff * 10n ** pad, exp: Number(scale) };
+    }
+    return { sign: d.sign, coeff, exp: Number(exp) };
   }
 
   // Convert an integer (may exceed Number range) to the canonical form.
@@ -2689,7 +2701,7 @@ function buildImportObject(module, moduleBytes) {
   }
   if (needed.has("decimal_round")) {
     imports.vera.decimal_round = (h, places) =>
-      decimalAllocVal(decRoundPlaces(decimalGet(h), Number(places)));
+      decimalAllocVal(decRoundPlaces(decimalGet(h), BigInt(places)));
   }
   if (needed.has("decimal_abs")) {
     imports.vera.decimal_abs = (h) =>

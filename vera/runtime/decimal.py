@@ -102,8 +102,11 @@ def round_places(d: PyDecimal, places: int) -> PyDecimal:
     zero rounds the magnitude up exactly where the first dropped digit is
     5 or more.  The result is then written with ``places`` digits after
     the point (none for a negative *places*) where that takes at most 28
-    significant digits, and otherwise keeps the exponent it has; the value
-    is the same either way.  The browser's ``decRoundPlaces`` is the same
+    digits, counted from the first nonzero digit (from the units digit for
+    a zero), and otherwise keeps the exponent it has, which is the
+    operand's or ``-places`` where it rounded; the value is the same
+    either way.  So no *places* an ``Int`` holds makes an exponent a
+    Decimal cannot hold.  The browser's ``decRoundPlaces`` is the same
     function over its scaled-BigInt store.
     """
     sign, coefficient, exponent = d.as_tuple()
@@ -123,7 +126,15 @@ def round_places(d: PyDecimal, places: int) -> PyDecimal:
         exponent = target
     scale = target if places >= 0 else 0
     if not any(digits):
-        return PyDecimal((sign, (0,), scale))
+        # A zero is written from its units digit: ``0`` for a negative
+        # *places*, ``0.000`` (``places + 1`` digits) otherwise.  Past 28
+        # it keeps its exponent, as every other value does, which is the
+        # operand's or the rounding target's and so one a Decimal holds:
+        # a scale of ``-places`` for any ``places`` an ``Int`` holds is not
+        # (the host raises past ``-1999999999999999997``).
+        if 1 + max(places, 0) <= _ROUND_RESCALE_DIGITS:
+            return PyDecimal((sign, (0,), scale))
+        return PyDecimal((sign, (0,), exponent))
     pad = exponent - scale
     if len(digits) + pad <= _ROUND_RESCALE_DIGITS:
         return PyDecimal((sign, digits + (0,) * pad, scale))

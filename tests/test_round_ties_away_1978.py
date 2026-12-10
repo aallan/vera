@@ -83,28 +83,64 @@ def round_oracle(x: float) -> int | None:
     return r if _INT_LOW <= r < _INT_HIGH else None
 
 
+def _lead(value: Fraction) -> int:
+    """The place of a nonzero *value*'s first nonzero digit: the `p` with
+    `10^p <= |value| < 10^(p+1)`."""
+    v = abs(value)
+    p = int((v.numerator.bit_length() - v.denominator.bit_length()) * math.log10(2))
+    while Fraction(10) ** p > v:
+        p -= 1
+    while Fraction(10) ** (p + 1) <= v:
+        p += 1
+    return p
+
+
 def decimal_round_oracle(text: str, places: int) -> Fraction:
-    """The value `decimal_round(text, places)` must hold."""
+    """The value `decimal_round(text, places)` must hold.
+
+    A *places* an `Int` holds can be far past any power worth building, so
+    two facts of the definition come first: a value with exponent `e` is
+    already a multiple of `10^-places` when `places >= -e`, and a value
+    below a tenth of the unit `10^-places` is below half of it, so 0."""
+    value = Fraction(Decimal(text))
+    exponent = Decimal(text).as_tuple().exponent
+    assert isinstance(exponent, int)
+    if places >= -exponent:
+        return value
+    if value == 0 or -places > _lead(value) + 1:
+        return Fraction(0)
     unit = Fraction(10) ** -places
-    return _away(Fraction(Decimal(text)) / unit) * unit
+    return _away(value / unit) * unit
+
+
+def decimal_round_exponent(text: str, places: int) -> int:
+    """The exponent the spec gives `decimal_round(text, places)`: `-places`
+    (0 for a negative *places*) where the result written with that many
+    places takes at most 28 digits, counted from its first nonzero digit
+    (from the units digit for a zero); otherwise the exponent it has, the
+    operand's, or `-places` where that is larger (where it rounded)."""
+    value = decimal_round_oracle(text, places)
+    scale = max(places, 0)
+    written = 1 + scale if value == 0 else _lead(value) + scale + 1
+    if written <= 28:
+        return -scale
+    exponent = Decimal(text).as_tuple().exponent
+    assert isinstance(exponent, int)
+    return max(exponent, -places)
 
 
 def _text_value(text: str) -> Fraction:
     return Fraction(Decimal(text))
 
 
-def _plain(value: Fraction, places: int) -> str:
-    """*value* written with *places* digits after the point (none for a
-    negative *places*), the form the spec gives a result that fits in 28
-    significant digits."""
-    scale = max(places, 0)
-    scaled = value * 10 ** scale
-    assert scaled.denominator == 1, (value, places)
-    digits = str(abs(scaled.numerator)).rjust(scale + 1, "0")
-    sign = "-" if value < 0 else ""
-    if scale == 0:
-        return sign + digits
-    return f"{sign}{digits[:-scale]}.{digits[-scale:]}"
+def _text_exponent(text: str) -> int:
+    """The exponent a printed Decimal holds (`1.500` is -3, `1E-8` is -8,
+    `0E-8` is -8, `20` is 0, `1E+30` is 30): its printed form is the
+    general Decimal one, which writes an exponent for a small or a large
+    value; what `decimal_round` fixes is the value and the exponent."""
+    exponent = Decimal(text).as_tuple().exponent
+    assert isinstance(exponent, int)
+    return exponent
 
 
 # ---------------------------------------------------------------------------
@@ -183,6 +219,27 @@ class TestTheOracle:
     def test_a_near_tie_does_not_move(self) -> None:
         assert round_oracle(_BELOW_HALF) == 0
         assert round_oracle(-_BELOW_HALF) == 0
+
+    def test_the_decimal_shortcuts_are_the_definition(self) -> None:
+        """The two shortcuts `decimal_round_oracle` takes for a far
+        `places` give what the definition gives, where it can be built."""
+        for text in ("0", "1", "-1.5", "1E-40", "9.5", "1234.4", "0.00000001"):
+            for places in range(-60, 61):
+                unit = Fraction(10) ** -places
+                direct = _away(Fraction(Decimal(text)) / unit) * unit
+                assert decimal_round_oracle(text, places) == direct, (text, places)
+
+    def test_the_decimal_exponents(self) -> None:
+        assert decimal_round_exponent("1.5", 3) == -3
+        assert decimal_round_exponent("0.00000001", 8) == -8
+        assert decimal_round_exponent("1250", -2) == 0
+        assert decimal_round_exponent("1E+30", 2) == 30
+        assert decimal_round_exponent("0", 27) == -27
+        assert decimal_round_exponent("0", 28) == 0
+        assert decimal_round_exponent("0", _INT_HIGH - 1) == 0
+        assert decimal_round_exponent("0.0", _INT_HIGH - 1) == -1
+        assert decimal_round_exponent("1E-40", 30) == -30
+        assert decimal_round_exponent("1", _INT_LOW) == 0
 
     def test_the_literals_are_the_values(self) -> None:
         for name, x in _FLOATS.items():
@@ -381,6 +438,18 @@ _DECIMALS: list[tuple[str, int]] = [
     ("1E+30", 2), ("1E+30", -2), ("5", -28), ("5E+30", -31),
     ("52746E+25", -31), ("986480576275650962365099E-24", -37),
     ("1", -999999), ("1", -2000000), ("5E+999998", -999999),
+    # A result whose printed form takes an exponent: the general Decimal
+    # form, the one `decimal_from_string("0.00000001")` prints too.
+    ("0.00000001", 8), ("0.000000014", 8), ("-0.000000015", 8),
+    ("0.00000000", 8), ("1234.4", -2),
+    # Every `places` an `Int` holds: its extremes, the doubles' 2^53 edge,
+    # the host library's exponent floor, and the 28-digit edge, for zeros,
+    # results that round to zero, and values that do not move.
+    *[(text, places)
+      for text in ("0", "-0", "0.0", "1", "-1.5", "1E-40", "9.5")
+      for places in (_INT_HIGH - 1, _INT_HIGH - 2, _INT_LOW, _INT_LOW + 1,
+                     2 ** 53 + 1, -(2 ** 53 + 1), 1999999999999999998,
+                     -1999999999999999998, 26, 27, 28, 29, -27, -28)],
 ]
 
 
@@ -401,7 +470,12 @@ def _decimal_program(cells: list[tuple[str, int]]) -> str:
         "{",
     ]
     for text, places in cells:
-        n = str(places) if places >= 0 else f"0 - {-places}"
+        if places >= 0:
+            n = str(places)
+        elif places == _INT_LOW:
+            n = f"0 - {_INT_HIGH - 1} - 1"  # 2^63 is no Int literal
+        else:
+            n = f"0 - {-places}"
         lines.append(
             f'  IO.print(string_concat(decimal_to_string(decimal_round(d("{text}"), {n})), "\\n"));')
     lines += ["  ()", "}", ""]
@@ -419,27 +493,14 @@ def _decimal_outputs(tmp: Path, browser: bool) -> list[str]:
     return str(_node(wasm)["stdout"]).splitlines()
 
 
-def _expected_decimal_text(text: str, places: int) -> str | None:
-    """The text the spec fixes for a result of at most 28 significant
-    digits, or None where the result keeps its own exponent."""
-    value = decimal_round_oracle(text, places)
-    if value == 0:
-        return _plain(value, places)
-    scaled = abs(value) * 10 ** max(places, 0)
-    return _plain(value, places) if scaled.numerator < 10 ** 28 else None
-
-
 def _assert_decimal(cell: tuple[str, int], got: str) -> None:
+    """The value and the exponent, exactly.  A zero's sign is another
+    rule's (#1978's zero-printing line), and so is the printed form."""
     text, places = cell
     value = decimal_round_oracle(text, places)
     assert _text_value(got) == value, (cell, got, value)
-    expected = _expected_decimal_text(text, places)
-    if value == 0:
-        # A zero's sign is another rule's (#1978's zero-printing line); the
-        # value and its scale are this one's.
-        got = got.removeprefix("-")
-    if expected is not None:
-        assert got == expected, (cell, got, expected)
+    expected = decimal_round_exponent(text, places)
+    assert _text_exponent(got) == expected, (cell, got, expected)
 
 
 @pytest.mark.parametrize("index", range(len(_DECIMALS)),
@@ -479,6 +540,40 @@ def test_repro_decimal_round_ties_and_negative_places() -> None:
     cells = [("2.5", 0), ("-2.5", 0), ("15", -1), ("1250", -2)]
     out = pipeline.run(pipeline.compile(_decimal_program(cells), file="r.vera")).stdout
     assert out.splitlines() == ["3", "-3", "20", "1300"]
+
+
+_EXTREME_ZEROS = [("0", _INT_HIGH - 1), ("0", _INT_LOW), ("1", _INT_HIGH - 1)]
+
+
+def test_repro_decimal_round_of_zero_at_the_largest_int_places() -> None:
+    """`decimal_round(0, 9223372036854775807)` raised `InvalidOperation` in
+    the Python host (a scale of `-places` is past any exponent a Decimal
+    holds) and the browser printed `0E-9223372036854776000` (the `Int` as a
+    Number).  A zero takes `places` digits only where that is at most 28,
+    as every value does, so here it keeps its exponent."""
+    ran = pipeline.run(pipeline.compile(_decimal_program(_EXTREME_ZEROS), file="r.vera"))
+    assert ran.trap is None, ran.trap
+    assert ran.stdout.splitlines() == ["0", "0", "1"]
+
+
+@_needs_node
+def test_repro_decimal_round_of_zero_at_the_largest_int_places_browser(
+    tmp_path: Path,
+) -> None:
+    compiled = pipeline.compile(_decimal_program(_EXTREME_ZEROS), file="r.vera")
+    wasm = tmp_path / "r.wasm"
+    wasm.write_bytes(compiled.wasm_bytes)
+    assert str(_node(wasm)["stdout"]).splitlines() == ["0", "0", "1"]
+
+
+def test_repro_a_small_result_prints_as_any_decimal_of_that_value() -> None:
+    """`0.00000001` to 8 places is `0.00000001` with exponent -8, which a
+    Decimal prints `1E-8` wherever it comes from: `decimal_round` fixes the
+    exponent, `decimal_to_string` the form."""
+    src = _decimal_program([("0.00000001", 8)]).replace(
+        "  ()\n}", '  IO.print(decimal_to_string(d("0.00000001")));\n  ()\n}')
+    out = pipeline.run(pipeline.compile(src, file="r.vera")).stdout
+    assert out == "1E-8\n1E-8"
 
 
 def test_repro_the_lowering_does_not_use_f64_nearest() -> None:
