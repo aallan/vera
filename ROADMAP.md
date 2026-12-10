@@ -26,22 +26,20 @@ Bugs in a mechanism cluster close in the stage that removes their mechanism and 
 
 *Readable parts, and a spec that states the language.*
 
-The large classes split along the seams Stages 25 to 27 created, and the spec hands its implementation status to the documents that track it.  Its releases fix the bugs outside a mechanism cluster, each under the milestone of the release that fixes it.  §6.4.2's taint rules go, and `test_nested_container_guards` moves wholly to the nightly lane.
+The stage's two remaining releases fix the bugs outside a mechanism cluster, each under the milestone of the release that fixes it.  The two changes the stage is named for move out of it: the decomposition follows v0.3.0 ([#1343](https://github.com/aallan/vera/issues/1343)), since it is tidying and no bug waits on it, and the spec hands its implementation status to the documents that track it in Stage 29 ([#1991](https://github.com/aallan/vera/issues/1991)).
 
-Exit criterion: no function is over 500 lines, and the spec states no implementation status.
+Exit criterion: no open bug carries the v0.2.12 or the v0.2.13 milestone.
 
 The stage's two remaining releases:
 
 | Release | What |
 |---|---|
-| [v0.2.12](https://github.com/aallan/vera/milestone/12) | The host and runtime bugs. |
-| [v0.2.13](https://github.com/aallan/vera/milestone/15) | One rule for the checker's joins and expected types, where each site has its own ([#1952](https://github.com/aallan/vera/issues/1952)); Stage 29 follows at v0.3.0. |
+| [v0.2.12](https://github.com/aallan/vera/milestone/12) | The host and runtime bugs, and the numeric rules ([#1978](https://github.com/aallan/vera/issues/1978)), which change what some programs compute and so carry an upgrade note: integer `/` and `%` are Euclidean, `round` takes a tie away from zero, `compare` on a `Float64` is a total order with NaN last, `float_to_string` prints the shortest decimal that reads back as the same value, `clamp` requires `lo <= hi`, and `hash` agrees with `==`. |
+| [v0.2.13](https://github.com/aallan/vera/milestone/15) | One rule for the checker's joins and expected types, where each site has its own ([#1952](https://github.com/aallan/vera/issues/1952)), and the gate that holds each diagnostic's `Fix` to its reproduction ([#1992](https://github.com/aallan/vera/issues/1992)); Stage 29 follows at v0.3.0. |
 
 | Change | What |
 |---|---|
-| Decomposition | `ContractVerifier`, `WasmContext` and `CodeGenerator` split along the seams Stages 25 to 27 created. |
-| The spec states the language | Implementation status moves out of the spec to KNOWN_ISSUES.md and the limitation data file. |
-| Fixes that clear | A gate applies each diagnostic's `Fix` template to its repro, and the diagnostic must no longer fire. |
+| Fixes that clear | A gate applies each diagnostic's `Fix` to its reproduction, and the diagnostic must no longer fire ([#1992](https://github.com/aallan/vera/issues/1992)). |
 | Bugs outside a cluster | Each fixed in one of the stage's releases, under that release's milestone. |
 
 ## Stage 29: The sound base (v0.3.0)
@@ -57,22 +55,31 @@ The release that derives each fact once, plus the changes to what the language a
 | [#1961](https://github.com/aallan/vera/issues/1961) | After an `Int` operation whose overflow is a run-time check, every later reader of its result (the postcondition, a `let`, a call's argument) has it in range, and a printed counterexample is a run of the program. |
 | [#294](https://github.com/aallan/vera/issues/294) | A row variable in a parameter's function type may be carried, but applying such a function value under a concrete row is refused at check, with a fix that names the concrete row to write. |
 | [#1396](https://github.com/aallan/vera/issues/1396) | Spec question: whether a repeated contract clause (two identical `requires`) is refused, warned about or accepted; decide it and state it in the spec. |
+| [#1993](https://github.com/aallan/vera/issues/1993) | No accepted program holds an obligation that is neither proved nor checked: each of the five disclosures (E504, E506, E539, E540, E543) gains its run-time check or becomes an error. |
+| [#1991](https://github.com/aallan/vera/issues/1991) | The spec states the language: implementation status moves out of the spec to KNOWN_ISSUES.md and the limitation data file, in one documentation pull request. |
 | [#1941](https://github.com/aallan/vera/issues/1941) | The mutation lanes run a hand-kept list of test files, and most of the tests that import the verifier or the solver are outside it; decide how a module's tests are selected, the sweep's declared oracle among the ways, with the cost of each way measured. |
 
-The release pull request re-measures the scorecard below and carries one section stating the supported fragment, the trusted components, the runtime enforcement and the refusals, beside the scorecard, and v0.3.0 ships when every target is met.  VeraBench re-runs on v0.3.0 with fresh generation, verify@1 beside pass@1 and adversarial inputs, and the landing page quotes that run.
+The release pull request re-measures the scorecard below and carries one section stating the supported fragment, the trusted components, the runtime enforcement and the refusals, beside the scorecard, and v0.3.0 ships free of known bugs: when no `bug` issue is open, those found on the way included, and every gating target below is met.  VeraBench re-runs on v0.3.0 with fresh generation, verify@1 beside pass@1 and adversarial inputs, and the landing page quotes that run.
 
-Exit criterion: every target in the scorecard is met.
+Exit criterion: every gating target is met.
+
+The targets that gate v0.3.0:
 
 | Measure | Target |
 |---|---|
 | Open `soundness` bugs | 0 |
-| Open bugs | Only bugs outside a mechanism cluster, each with an instrument and a later release's milestone |
+| Open bugs | 0 |
 | Backend `_infer_*` functions | 0 |
 | Same-named `Nat`/`Int` helpers in `vera/verifier.py` and `vera/wasm/` | 0 |
 | Explicit `guarded=` claims by the verifier | 0 |
 | Obligation kinds with one record both sides read | All of them |
 | Modules that resolve a name or decide an owner | 1 |
 | Pipeline entry points with an optional semantic table | 0 (3 at v0.2.4) |
+
+The measures that carry on past v0.3.0, each still re-measured in every release pull request:
+
+| Measure | Target |
+|---|---|
 | Hand-rolled `isinstance` dispatchers over `Expr` | None: the fold |
 | Functions over 500 lines | 0 |
 | Host built-ins hand-mirrored across hosts | 0: generated |
