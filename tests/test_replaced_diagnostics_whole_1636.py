@@ -3146,7 +3146,7 @@ def test_e701_skipped_proofs(tmp_path: Path) -> None:
         "E701", tmp_path) == (
         [{'severity': 'warning',
           'description': "Cannot generate test inputs for 'opt_pos': the "
-                         'generator encodes no Option<Int> value (see #169), '
+                         'generator encodes no Option<Int> value (see #440), '
                          'so its proof is not exercised.',
           'location': {'line': 1, 'column': 8, 'file': 'main.vera'},
           'source_line': 'public fn opt_pos(@Option<Int> -> @Int)',

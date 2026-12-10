@@ -89,8 +89,8 @@ def register_decimal(
     # the stored object), so the silent-UAF window that affects
     # Map<K, T_heap> and Set<T_heap> cannot occur for Decimal.  Its
     # wrapper keeps the #573 tagged-handle layout (initialised by
-    # ``_emit_wrap_handle`` / JS ``wrapHandle``), leaves ``bucket_ptr``
-    # 0, and ``host_attach_bucket`` accepts only kind=3.
+    # ``_emit_wrap_handle`` / JS ``wrapHandle``) and leaves ``bucket_ptr``
+    # 0.
 
     def _decimal_alloc(d: PyDecimal) -> int:
         h = _decimal_next_handle[0]

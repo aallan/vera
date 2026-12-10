@@ -134,7 +134,7 @@ class AssemblyMixin:
                 self._needs_memory = True  # pragma: no mutate
             if row.needs_wrap_table:
                 # #573: the 64 KiB wrap table, `$register_wrapper`, phase 2c
-                # of `$gc_collect` and the two helpers declared below.
+                # of `$gc_collect` and the destructor import declared below.
                 self._needs_wrap_table = True
         flagged = {
             "wrap": self._needs_wrap_table,

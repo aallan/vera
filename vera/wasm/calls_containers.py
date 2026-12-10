@@ -79,8 +79,12 @@ class CallsContainersMixin:
         ``$gc_collect`` will fire ``host_decref_handle(kind,
         handle)`` when the wrapper becomes unreachable.
 
-        ``kind`` is one of the ``_WRAP_KIND_*`` constants.
-        Wrapper body layout:
+        ``kind`` is one of the ``_WRAP_KIND_*`` constants; any other is
+        refused here, before an instruction is emitted.  Both kinds hold a
+        handle into a host-side store and no heap pointer, so the
+        collector needs nothing from a wrapper but the destructor call;
+        ``tests/test_wrap_kinds_1989.py`` reads every route that builds a
+        wrapper and fails on a new kind (#1989).  Wrapper body layout:
 
         ::
 
@@ -93,7 +97,7 @@ class CallsContainersMixin:
         pointer rather than the raw handle.
         """
         tag_value = _KIND_TO_TAG.get(kind)
-        if tag_value is None:  # pragma: no cover
+        if tag_value is None:
             raise NotImplementedError(
                 f"#573: unknown wrap kind {kind}",
             )
@@ -155,20 +159,6 @@ class CallsContainersMixin:
         # allocates — and `_scope_shadow_roots` refuses it outright.
         self.needs_alloc = True
         seq.extend(gc_shadow_push(wrapper_temp))
-        # #706: no wrap kind needs a bucket (``PyDecimal`` is value-typed;
-        # #841 Future handles index a host-side future store).  The
-        # ``attach_bucket_to_wrapper`` call is retained as a tripwire: its
-        # host-side dispatcher asserts kind=3, so a wrapper of any other
-        # kind routed through this path fails loudly.  #841 Future
-        # wrappers skip the call by design (they were never part of the
-        # #695 bucket scheme, and emitting it would trip the assert).
-        if kind != _WRAP_KIND_FUTURE:
-            seq.extend([
-                f"local.get {wrapper_temp}",
-                f"i32.const {kind}",
-                f"local.get {handle_temp}",
-                "call $vera.attach_bucket_to_wrapper",
-            ])
         # Leave the wrapper pointer on the stack as the call result.
         seq.append(f"local.get {wrapper_temp}")
         return seq
