@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from vera import ast, fold, naming, narrowing
 from vera.skip import CodegenInvariantError
 from vera.types import AdtType, FunctionType, RefinedType, base_type
@@ -14,6 +16,20 @@ from vera.wasm.helpers import (
     field_layout,
     gc_shadow_push,
 )
+
+#: #1795: a closure struct's table index as its constructing function's
+#: text holds it, until the module is assembled.  A closure's id is its
+#: table position when every function that lifted one survives; a function
+#: dropped afterwards (E620) takes its closures out of the table, and
+#: `CodeGenerator._resolve_closure_indices` writes each token as the
+#: position its closure ends at, in the module's code before the data
+#: segments, which hold the program's strings, join it.
+CLOSURE_INDEX_RE = re.compile(r"<closure:(\d+)>")
+
+
+def closure_index_token(closure_id: int) -> str:
+    """The token `CLOSURE_INDEX_RE` reads back, for *closure_id*."""
+    return f"<closure:{closure_id}>"
 
 
 class ClosuresMixin:
@@ -69,9 +85,12 @@ class ClosuresMixin:
         instructions.append(f"local.set {tmp}")
         instructions.extend(gc_shadow_push(tmp))
 
-        # Store func_table_idx at offset 0
+        # Store func_table_idx at offset 0.  #1795: written as a token the
+        # assembled module resolves to the closure's table position, which
+        # moves when a function dropped after this one compiled takes its
+        # own closures out of the table.
         instructions.append(f"local.get {tmp}")
-        instructions.append(f"i32.const {closure_id}")
+        instructions.append(f"i32.const {closure_index_token(closure_id)}")
         instructions.append("i32.store offset=0")
 
         # Store each captured value.  Pair captures (#535) live at

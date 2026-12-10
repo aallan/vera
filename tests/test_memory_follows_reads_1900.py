@@ -734,14 +734,15 @@ def test_repro_text_the_assembler_refuses_is_its_own_e699(
     assert result.wasm_bytes == b""
 
 
-def test_repro_a_closure_kept_from_a_dropped_function_has_its_allocator(
+def test_repro_a_closure_of_a_dropped_function_leaves_the_module(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`f`'s closure is lifted and committed, then `f` is dropped before its
-    own merge (its postcondition's `hash` of a `Decimal` skips, E602).  The
-    closure stays in the module and its body allocates, so the closure
-    lift's own `_needs_alloc` is what declares `$alloc` and `$gc_sp`:
-    without it the module does not assemble (E699)."""
+    """`f`'s closure is lifted, then `f` is dropped before its own merge
+    (its postcondition's `hash` of a `Decimal` skips, E602).  The closure
+    used to stay in the module, its allocating body declaring `$alloc` and
+    `$gc_sp` through the lift's own flag; it now goes with `f`'s record
+    (#1795), so the module holds `main` alone, with no allocator, no table
+    and no closure, and it assembles, loads and runs."""
     from vera.cli import cmd_compile
 
     source = (
@@ -756,8 +757,9 @@ def test_repro_a_closure_kept_from_a_dropped_function_has_its_allocator(
     assert [(d.severity, d.error_code) for d in result.diagnostics] == [
         ("warning", "E602")]
     assert result.exports == ["main"]
-    assert "call $alloc" in result.wat
-    assert "(func $alloc" in result.wat
+    assert "$alloc" not in result.wat
+    assert "$anon_" not in result.wat
+    assert "(table" not in result.wat
     wasmtime.Module.validate(_engine(), result.wasm_bytes)
     assert pipeline.run(result, "main").execution.value == 7
     src = tmp_path / "kept.vera"

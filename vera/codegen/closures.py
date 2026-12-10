@@ -129,6 +129,10 @@ class ClosureLiftingMixin:
         new_closure_table: list[str] = []
         new_source_map: list[tuple[str, tuple[str, int, int]]] = []
         new_sigs: list[tuple[str, str]] = []
+        # #1795: every lifted closure's signature, registered or not, which
+        # the function's record keeps so a type its closures alone use goes
+        # with it.
+        new_sig_contents: list[str] = []
         any_failed = False
         while worklist:
             anon_fn, captures, closure_id, ancestry = worklist.popleft()
@@ -243,6 +247,7 @@ class ClosureLiftingMixin:
             else:
                 result_part = ""  # pragma: no cover — Unit closure returns
             sig_content = f"{param_part}{result_part}"
+            new_sig_contents.append(sig_content)
             if sig_content not in self._closure_sigs:
                 # Pre-compute the index outside the f-string so the
                 # whole expression fits on one line — Python 3.11
@@ -276,13 +281,13 @@ class ClosureLiftingMixin:
             for sig_content, sig_name in new_sigs:
                 if sig_content not in self._closure_sigs:
                     self._closure_sigs[sig_content] = sig_name
+            self._closure_sigs_used.update(new_sig_contents)
             if new_closure_fns_wat:
                 self._needs_table = True
                 # The closures' bodies allocate on their own contexts, which
-                # no merge reads, and the function that made them can be
-                # dropped after this commit and before its own merge (a
-                # postcondition that skips, E602): this set is then what
-                # declares the allocator and `$gc_sp` their code uses.
+                # no merge reads.  Like every write of a function's compile,
+                # this goes to the function's record (#1795), which the
+                # module takes only if the function survives.
                 self._needs_alloc = True
 
         # #1245: hand the id counter back to the context.  A closure this
@@ -917,7 +922,10 @@ class ClosureLiftingMixin:
         # every family's, as the per-function merge does (#735).  This is
         # their one route: each emitter registers the imports it calls, on
         # the closure's own `ctx`.  The State cells and Exn tags its body
-        # uses take the same route (#1744).
+        # uses take the same route (#1744).  "Module level" is the enclosing
+        # function's record while it compiles (#1795): a closure of a
+        # function that is dropped, whether its worklist fails after this
+        # closure lifted or the function is dropped later, declares nothing.
         self._host_imports_used.update(ctx._host_imports_used)
         self._declare_used(ctx)
         # #1479: a check inside a lifted closure body raises its signal's
