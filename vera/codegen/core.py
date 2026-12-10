@@ -110,20 +110,15 @@ _WAT_CALL_INDIRECT_RE = re.compile(r"(?m)^\s*call_indirect\b")
 # a match: a match starts where no idchar precedes it and ends where none
 # follows.
 _WAT_IDCHAR = r"0-9A-Za-z!#$%&'*+\-./:<=>?@\\^_`|~"
-
-
-def _whole_wat_identifier(pattern: str) -> re.Pattern[str]:
-    return re.compile(
-        rf"(?<![{_WAT_IDCHAR}]){pattern}(?![{_WAT_IDCHAR}])")
-
-
+_WAT_ID_START = rf"(?<![{_WAT_IDCHAR}])"
+_WAT_ID_END = rf"(?![{_WAT_IDCHAR}])"
 # #1795: a lifted closure's name, which its table entry and its definition
 # spell, and nothing else in the module does (a closure is called through
 # the table, never by name).
-_WAT_ANON_RE = _whole_wat_identifier(r"\$anon_(\d+)")
+_WAT_ANON_RE = re.compile(_WAT_ID_START + r"\$anon_(\d+)" + _WAT_ID_END)
 # #1795: a closure type's name, which its declaration and each
 # `call_indirect` through it spell.
-_WAT_SIG_RE = _whole_wat_identifier(r"\$closure_sig_\d+")
+_WAT_SIG_RE = re.compile(_WAT_ID_START + r"\$closure_sig_\d+" + _WAT_ID_END)
 
 
 @dataclasses.dataclass
