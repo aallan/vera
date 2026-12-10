@@ -1590,20 +1590,14 @@ class ContractsMixin:
 
         self._dec_guard_fns[name] = n
         if adt:
-            self._dec_adt_components[name] = tuple(adt)
-            # The rank helpers this guard calls, so assembly emits a helper
-            # only while a function that calls it survives: one dropped
-            # after this point (a body skip, E602; a dangling caller, E620)
+            # The rank helpers this guard calls are in this function's
+            # declaration record (#1795), as these components are, so a
+            # function dropped after this point (a body skip, E602; a
+            # dangling caller, E620; one only a dropped function needed)
             # takes them with it, and a helper that names `$heap_ptr` and
             # the trap signal never reaches a module whose survivors
             # declare neither.
-            called: set[str] = set()
-            for compare in compares:
-                if compare is not None:
-                    called.add(compare)
-                    called.add(
-                        compare.replace("$dec_cmp_", "$dec_size_", 1))
-            self._dec_fn_rank_helpers[name] = tuple(sorted(called))
+            self._dec_adt_components[name] = tuple(adt)
         tail_prefix = self._dec_self_tail_prefix(ctx, decl, contract, restore)
         return head, entry, restore, tail_prefix
 

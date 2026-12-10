@@ -403,11 +403,6 @@ class AssemblyMixin:
         # globals and the rank helpers its guard called: the state is in
         # its declaration record, which the module never takes (#1795,
         # `_merge_surviving_records`).
-        live_rank_helpers = {
-            helper
-            for helpers in self._dec_fn_rank_helpers.values()
-            for helper in helpers
-        }
         for dec_fn, n_comps in sorted(self._dec_guard_fns.items()):
             for k in range(n_comps):
                 parts.append(
@@ -479,7 +474,7 @@ class AssemblyMixin:
         # and, #1883, $dec_cmp_<T>) — same dedupe-by-name/sorted discipline
         # as the Eq helpers above.
         for _name, size_wat in sorted(self._dec_rank_helpers.items()):
-            if size_wat and _name in live_rank_helpers:
+            if size_wat:
                 parts.append(size_wat)
 
         # #924: generated recursive show/hash helper functions ($show_<type> /

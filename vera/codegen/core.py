@@ -156,11 +156,8 @@ class DeclarationRecord:
     dec_rank_helpers: dict[str, str] = dataclasses.field(
         default_factory=dict)
     #: #1883: per guarded function, the indices of its measure's data-type
-    #: components (its `$dec_rank_<f>_<k>` and `$dec_hop_<f>` globals), and
-    #: the rank helpers its guard calls.
+    #: components (its `$dec_rank_<f>_<k>` and `$dec_hop_<f>` globals).
     dec_adt_components: dict[str, tuple[int, ...]] = dataclasses.field(
-        default_factory=dict)
-    dec_fn_rank_helpers: dict[str, tuple[str, ...]] = dataclasses.field(
         default_factory=dict)
     closure_fns_wat: list[str] = dataclasses.field(default_factory=list)
     closure_table: list[str] = dataclasses.field(default_factory=list)
@@ -529,11 +526,10 @@ class CodeGenerator(
         self._dec_guard_fns: dict[str, int] = {}
         self._dec_rank_helpers: dict[str, str] = {}
         self._dec_adt_components: dict[str, tuple[int, ...]] = {}
-        # #1883: per guarded function, the rank helpers its guard calls;
-        # assembly emits a helper only for a guard that calls it.  All four
-        # are per-function state in `DeclarationRecord` (#1795), so they
-        # hold the surviving functions' alone.
-        self._dec_fn_rank_helpers: dict[str, tuple[str, ...]] = {}
+        # All three are per-function state in `DeclarationRecord` (#1795),
+        # so they hold the surviving functions' alone: a rank helper is in
+        # a function's record only while a guard of it calls the helper
+        # (`_dec_translate_measure` rolls a failed translation back).
         # #1172: names of EVERY decreases-carrying function that can be a
         # ``return_call`` target — locals (with where-helpers), imported
         # bodies, mono clones, and shadowed ``mod$…`` emissions — built
@@ -1676,7 +1672,6 @@ class CodeGenerator(
             self._collection_exports |= rec.collection_exports
             self._dec_guard_fns.update(rec.dec_guard_fns)
             self._dec_adt_components.update(rec.dec_adt_components)
-            self._dec_fn_rank_helpers.update(rec.dec_fn_rank_helpers)
             for name, text in rec.dec_rank_helpers.items():
                 self._dec_rank_helpers.setdefault(name, text)
         # The trap mapping follows each closure to its position.

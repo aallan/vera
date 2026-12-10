@@ -899,3 +899,117 @@ public fn main(@Nat -> @Nat)
                  "$dec_rank_pick_1", "$dec_hop_pick"):
         assert name in result.wat, name
     assert pipeline.run(result, "main", [3]).value == 2
+
+
+# ---------------------------------------------------------------------
+# A rank helper is in the module exactly while a surviving guard calls it
+# ---------------------------------------------------------------------
+#
+# Each function's rank helpers are in its declaration record (#1795), which
+# the module takes only for a function that survives, and a record holds a
+# helper only while a guard of the function calls it: a measure whose
+# translation fails after a helper was registered rolls it back
+# (`_dec_translate_measure`).  Nothing at assembly filters the helpers.
+
+_C = "  requires(true)\n  ensures(true)\n"
+_DATA = "private data L { Nil, Cons(Int, L) }\n\n"
+_DROP = "  let @Int = hash(@Decimal.0);\n"
+
+
+def _walk(name: str, *, decimal: bool = False, ensures: str = "true",
+          lead: str = "", nil: str = "nat_to_int(@Nat.0)") -> str:
+    """`name` walks a list `L` under `decreases(@L.0)`; with *decimal* it
+    carries a `Decimal` for its dropper."""
+    extra = ", @Decimal" if decimal else ""
+    again = ", @Decimal.0" if decimal else ""
+    return (
+        f"private fn {name}(@L, @Nat{extra} -> @Int)\n"
+        f"  requires(true)\n  ensures({ensures})\n"
+        f"  decreases(@L.0)\n  effects(pure)\n{{\n{lead}"
+        f"  match @L.0 {{\n    Nil -> {nil},\n"
+        f"    Cons(@Int, @L) -> {name}(@L.0, @Nat.0 + 1{again})\n  }}\n}}\n\n")
+
+
+_KEEP_MAIN = (
+    _walk("keep") + "public fn main(-> @Int)\n" + _C + "  effects(pure)\n{\n"
+    "  keep(Cons(1, Cons(2, Nil)), 0)\n}\n")
+
+_G = "private fn g(@Decimal -> @Int)\n" + _C + "  effects(pure)\n{\n" + _DROP + "  1\n}\n\n"
+
+#: `gone` shares `keep`'s helpers over `L` and compiles first, so its record
+#: built them first; each route drops it (or what owns it).
+_SHARED_DROPS = {
+    "body": _walk("gone", decimal=True, lead=_DROP),
+    "postcondition": _walk("gone", decimal=True,
+                           ensures="hash(@Decimal.0) == 0"),
+    "caller": _G + _walk("gone", decimal=True, nil="g(@Decimal.0)"),
+    "owned_where_helper": (
+        "private fn f(@Decimal, @L -> @Int)\n" + _C + "  effects(pure)\n{\n"
+        + _DROP + "  gone(@L.0, 0)\n}\nwhere {\n"
+        + "".join(f"  {line}\n" for line in
+                  _walk("gone").replace("private fn", "fn").rstrip()
+                  .splitlines())
+        + "}\n\n"),
+    "owned_clone": (
+        "private forall<T> fn gone(@T, @L, @Nat -> @Int)\n" + _C
+        + "  decreases(@L.0)\n  effects(pure)\n{\n"
+        "  match @L.0 {\n    Nil -> nat_to_int(@Nat.0),\n"
+        "    Cons(@Int, @L) -> gone(@T.0, @L.0, @Nat.0 + 1)\n  }\n}\n\n"
+        "private fn f(@Decimal, @L -> @Int)\n" + _C + "  effects(pure)\n{\n"
+        + _DROP + "  gone(true, @L.0, 0)\n}\n\n"),
+}
+
+_DEFINED_HELPER = re.compile(r"\(func (\$dec_(?:cmp|size)_[\w$]+)")
+
+
+@pytest.mark.parametrize("route", list(_SHARED_DROPS))
+def test_repro_1883_a_survivor_keeps_a_helper_a_dropped_function_shared(
+        route: str) -> None:
+    """`gone` and `keep` both rank `L`: with `gone` dropped (or the function
+    that owns it), the module holds `keep`'s guard and the helpers it calls,
+    each once, and none of `gone`'s globals."""
+    result = pipeline.compile(_DATA + _SHARED_DROPS[route] + _KEEP_MAIN).result
+    assert result.ok, [d.description for d in result.diagnostics]
+    assert "E602" in {d.error_code for d in result.diagnostics}
+    assert result.exports == ["main"]
+    assert _DEFINED_HELPER.findall(result.wat) == [
+        "$dec_cmp_L", "$dec_size_L"]
+    assert "call $dec_cmp_L" in result.wat
+    assert "$dec_active_keep" in result.wat
+    assert "gone" not in " ".join(
+        re.findall(r"\(global (\$\S+)", result.wat))
+    assert pipeline.run(result, "main", []).value == 2
+
+
+def test_repro_1883_a_failed_translation_leaves_no_rank_helper(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A measure `(@L.0, @M.0)` whose second helper cannot be built after
+    the first registered `L`'s: the function gets no guard, and the
+    rollback leaves no helper in its record, so none in the module.
+
+    No source program reaches this path today (the obligation table refuses
+    a component code generation cannot rank before it is translated), so
+    the second helper is made to fail here."""
+    from vera.codegen.contracts import ContractsMixin
+
+    built = ContractsMixin._dec_rank_helper
+    asked: list[str] = []
+
+    def failing(self: ContractsMixin, adt_name: str) -> str | None:
+        asked.append(adt_name)
+        return None if adt_name == "M" else built(self, adt_name)
+
+    monkeypatch.setattr(ContractsMixin, "_dec_rank_helper", failing)
+    source = (
+        _DATA + "private data M { Stop, Go(M) }\n\n"
+        "private fn mix(@L, @M -> @Int)\n" + _C
+        + "  decreases(@L.0, @M.0)\n  effects(pure)\n{\n"
+        "  match @L.0 {\n    Nil -> 0,\n"
+        "    Cons(@Int, @L) -> mix(@L.0, @M.0)\n  }\n}\n\n"
+        "public fn main(-> @Int)\n" + _C + "  effects(pure)\n{\n"
+        "  mix(Cons(1, Nil), Stop)\n}\n")
+    result = pipeline.compile(source).result
+    assert result.ok, [d.description for d in result.diagnostics]
+    assert asked[:2] == ["L", "M"], asked
+    assert "$dec_" not in result.wat
+    assert pipeline.run(result, "main", []).value == 0
