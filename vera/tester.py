@@ -18,7 +18,7 @@ spec/00-introduction.md, Section 0.5.6 "Contract-Driven Testing".
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING
@@ -32,7 +32,10 @@ from vera.obligations.cache import walk_nodes
 from vera.obligations.core import ProofObligation
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera.slots import fn_slot_scope
-from vera.smt import SlotEnv, SmtContext, solver_in_fresh_context
+from vera.smt import (
+    SlotEnv, SmtContext, float_rem_apps, refined_check,
+    solver_in_fresh_context,
+)
 from vera.trap_registry import TRAP_EMITTERS
 from vera.types import BOOL, BYTE, FLOAT64, INT, NAT, STRING, UNIT, PrimitiveType, Type, base_type, pretty_type
 
@@ -2198,19 +2201,29 @@ def _generate_inputs_and_search(
     # before, so the trial list is too.
     solver = solver_in_fresh_context(smt.solver, smt._timeout_ms)
     z3_vars = [var.translate(solver.ctx) for var in z3_vars]
+    # #1978: the `vera_f64_rem` applications a model is checked at, found
+    # once.  Nothing added below holds one of its own (a seed or a blocking
+    # clause equates a parameter with a constant; a refinement round states
+    # an application already here, or one over constants that it equates
+    # with the exact remainder, so no model can disagree there), so the set
+    # is the same at every check, and a search over a function with none
+    # does no walk per model.
+    apps = float_rem_apps(solver.assertions())
 
     # Boundary seeding
-    _seed_boundaries(solver, z3_vars, var_types, inputs, seen)
+    _seed_boundaries(solver, z3_vars, var_types, inputs, seen, apps)
 
     # Diversity loop
     search: z3.CheckSatResult | None = None
     while len(inputs) < count:
-        result = solver.check()
+        # #1978: a model is an input only where it agrees with a symbolic
+        # `Float64` `%` (`vera_f64_rem`) at the points it reads.
+        result, refined = refined_check(solver, solver.check(), apps)
         search = result
-        if result != z3.sat:
+        if result != z3.sat or refined is None:
             break  # unsat or unknown → stop
 
-        model = solver.model()
+        model = refined
         values = _extract_values(model, z3_vars, var_types)
         key = tuple(values)
         if key not in seen:
@@ -2233,8 +2246,10 @@ def _seed_boundaries(
     var_types: list[Type],
     inputs: list[list[int | float | str]],
     seen: set[tuple[int | float | str, ...]],
+    apps: Sequence[z3.ExprRef],
 ) -> None:
-    """Try boundary values for each parameter."""
+    """Try boundary values for each parameter.  *apps* are the
+    `vera_f64_rem` applications in *solver*'s assertions (`refined_check`)."""
     for i, (var, bt) in enumerate(zip(z3_vars, var_types)):
         if bt == STRING:
             for sval in _BOUNDARY_STRING:
@@ -2243,8 +2258,8 @@ def _seed_boundaries(
                 term = term.translate(var.ctx)
                 solver.push()
                 solver.add(var == term)
-                if solver.check() == z3.sat:
-                    model = solver.model()
+                found, model = refined_check(solver, solver.check(), apps)
+                if found == z3.sat and model is not None:
                     values = _extract_values(model, z3_vars, var_types)
                     key = tuple(values)
                     if key not in seen:
@@ -2260,8 +2275,8 @@ def _seed_boundaries(
                 # FP literal at the var's sort (a Real literal is a sort
                 # mismatch).  Structural `==` pins the exact value.
                 solver.add(var == z3.FPVal(fval, fps=var.sort(), ctx=var.ctx))
-                if solver.check() == z3.sat:
-                    model = solver.model()
+                found, model = refined_check(solver, solver.check(), apps)
+                if found == z3.sat and model is not None:
                     values = _extract_values(model, z3_vars, var_types)
                     key = tuple(values)
                     if key not in seen:
@@ -2287,8 +2302,8 @@ def _seed_boundaries(
             else:
                 solver.add(var == ival)
 
-            if solver.check() == z3.sat:
-                model = solver.model()
+            found, model = refined_check(solver, solver.check(), apps)
+            if found == z3.sat and model is not None:
                 values = _extract_values(model, z3_vars, var_types)
                 key = tuple(values)
                 if key not in seen:

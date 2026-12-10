@@ -5341,3 +5341,42 @@ public fn main(@Unit -> @Unit)
         assert "Postcondition violation in count" in native
         assert "Postcondition violation in count" in browser
         assert "@body" not in native + browser
+
+
+class TestBrowserEuclideanDivision1978:
+    """Integer `/` and `%` and `Float64` `%` are Euclidean (spec §4.4,
+    #1978), and the browser runtime runs the same module: every sign
+    combination, a divisor of `INT_MIN`, and the `Float64` remainders whose
+    values the old truncating rule moved, read alike by both runtimes."""
+
+    _SRC = """
+public fn q(@Int, @Int -> @String)
+  requires(@Int.0 != 0 && @Int.0 != 0 - 1)
+  ensures(true)
+  effects(pure)
+{
+  string_concat(int_to_string(@Int.1 / @Int.0),
+    string_concat(",", int_to_string(@Int.1 % @Int.0)))
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  let @Int = 0 - 9223372036854775807 - 1;
+  IO.print(string_concat(q(0 - 7, 2), string_concat(" ",
+    string_concat(q(7, 0 - 2), string_concat(" ",
+    string_concat(q(0 - 7, 0 - 2), string_concat(" ",
+    string_concat(q(0 - 7, @Int.0), string_concat(" ",
+    string_concat(int_to_string(@Int.0 % (0 - 1)), string_concat(" ",
+    string_concat(float_to_string((0.0 - 7.5) % 2.0), string_concat(" ",
+    string_concat(float_to_string((0.0 - 0.00000000000000000001) % 1.0),
+      string_concat(" ", float_to_string(100000000000000000.0 % 3.0))))))))))))))))
+}
+"""
+
+    def test_the_same_values_under_both_runtimes(self, tmp_path: Path) -> None:
+        out = _parity_stdout(self._SRC, tmp_path, "euclid_1978")
+        assert out == ("-4,1 -3,1 4,1 1,9223372036854775801 0 "
+                       "0.5 1.0 1.0"), out

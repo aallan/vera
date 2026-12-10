@@ -135,6 +135,9 @@ _PAYLOADS: dict[str, tuple[str, str, str]] = {
         "  throw(@Int) -> @Int.0\n"
         "} in {\n  throw(@Int.0)\n};"), ""),
     "eq_helper": ("true", "let @Bool = Pt(@Int.0, 1) == Pt(2, 1);", ""),
+    # #1978: `Float64` `%` calls the module's `$vera_f64_rem` helper.
+    "f64_rem_helper": (
+        "true", "let @Float64 = int_to_float(@Int.0) % 2.0;", ""),
     "show_helper": ("true", "let @String = show(Cons(@Int.0, Nil));", ""),
     "collection_helper": (
         "true", "let @Int = map_size(map_insert(map_new(), @Int.0, 1));", ""),

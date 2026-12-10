@@ -168,46 +168,51 @@ def iv_scale(a: Iv, k: int) -> Iv:
     return iv_scale(iv_neg(a), -k)
 
 
-def trunc_div(x: int, k: int) -> int:
-    """Integer division truncating toward zero (spec §4.4)."""
-    q = abs(x) // abs(k)
-    return q if (x >= 0) == (k > 0) else -q
+def euclid_div(x: int, k: int) -> int:
+    """Integer division, Euclidean (spec §4.4): the quotient whose remainder
+    lies in ``[0, |k|)``.  For the positive divisors the generator writes,
+    the floor."""
+    return (x - x % abs(k)) // k
+
+
+def euclid_mod(x: int, k: int) -> int:
+    """The Euclidean remainder (spec §4.4): in ``[0, |k|)``, whatever the
+    operands' signs."""
+    return x % abs(k)
 
 
 def iv_div(a: Iv, d: Iv) -> Iv:
     """``a / d`` for a divisor ``d`` with ``d.lo >= 1``: for a fixed positive
-    divisor the quotient grows with the dividend, and for a fixed dividend
-    its magnitude falls as the divisor grows, so the corners bound it."""
+    divisor the quotient (the floor) grows with the dividend; for a fixed
+    non-negative dividend it falls as the divisor grows, and for a fixed
+    negative one it rises toward ``-1``, which it never passes, so the
+    corners bound it."""
     assert d.lo is not None and d.lo >= 1
     if a.lo is None:
         lo = None
     elif a.lo >= 0:
-        lo = a.lo // d.hi if d.hi is not None else 0
+        lo = euclid_div(a.lo, d.hi) if d.hi is not None else 0
     else:
-        lo = trunc_div(a.lo, d.lo)
+        lo = euclid_div(a.lo, d.lo)
     if a.hi is None:
         hi = None
     elif a.hi >= 0:
-        hi = trunc_div(a.hi, d.lo)
+        hi = euclid_div(a.hi, d.lo)
     else:
-        hi = trunc_div(a.hi, d.hi) if d.hi is not None else 0
+        hi = euclid_div(a.hi, d.hi) if d.hi is not None else -1
     return Iv(lo, hi)
 
 
 def iv_mod(a: Iv, d: Iv) -> Iv:
-    """``a % d`` for ``d.lo >= 1``: the remainder takes the dividend's sign
-    and is smaller than the divisor in magnitude (spec §4.4)."""
+    """``a % d`` for ``d.lo >= 1``: the remainder is never negative and is
+    smaller than the divisor (spec §4.4), and no larger than a dividend
+    that is never negative."""
     assert d.lo is not None and d.lo >= 1
     m = None if d.hi is None else d.hi - 1
-
-    def tighter(values: tuple[int | None, ...], pick: Callable[..., int]) -> int | None:
-        known = [v for v in values if v is not None]
-        return pick(known) if known else None
-
-    lo = 0 if a.lo is not None and a.lo >= 0 else tighter(
-        (a.lo, None if m is None else -m), max)
-    hi = 0 if a.hi is not None and a.hi <= 0 else tighter((a.hi, m), min)
-    return Iv(lo, hi)
+    if a.lo is not None and a.lo >= 0:
+        known = [v for v in (a.hi, m) if v is not None]
+        return Iv(0, min(known) if known else None)
+    return Iv(0, m)
 
 
 def iv_hull(a: Iv, b: Iv) -> Iv:
@@ -3011,8 +3016,8 @@ def evaluate(fn: Function, args: list[int | bool]) -> int | bool | None:
         if e.op == "*":
             return x * y
         if e.op == "/":
-            return trunc_div(x, y)
-        return x - trunc_div(x, y) * y
+            return euclid_div(x, y)
+        return euclid_mod(x, y)
 
     return run(closed_form(fn) if linear_step(fn) is not None else fn.body.result)
 

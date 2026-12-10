@@ -1455,15 +1455,18 @@ _NAT_OPERANDS = {
 _INT_OPERANDS = {"literal": "(0 - 3)", "slot": "@Int.0"}
 
 
-def _trunc_div(a: int, b: int) -> int:
-    """`i64.div_s`: truncation toward zero."""
-    q = abs(a) // abs(b)
-    return q if (a >= 0) == (b >= 0) else -q
+def _euclid_mod(a: int, b: int) -> int:
+    """`%`, Euclidean (spec §4.4, #1978): the remainder in `[0, |b|)`."""
+    return a % abs(b)
+
+
+def _euclid_div(a: int, b: int) -> int:
+    """`/`, Euclidean (spec §4.4, #1978): `a == (a / b) * b + a % b`."""
+    return (a - _euclid_mod(a, b)) // b
 
 
 _MIXED_ARITH = {"+": int.__add__, "-": int.__sub__, "*": int.__mul__,
-                "/": _trunc_div,
-                "%": lambda a, b: a - b * _trunc_div(a, b)}
+                "/": _euclid_div, "%": _euclid_mod}
 _MIXED_CMP = {"<": int.__lt__, "<=": int.__le__, ">": int.__gt__,
               ">=": int.__ge__, "==": int.__eq__, "!=": int.__ne__}
 

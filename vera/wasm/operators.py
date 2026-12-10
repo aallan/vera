@@ -21,6 +21,233 @@ from vera.wasm.helpers import (
 )
 
 
+#: ``$vera_f64_rem``: C's ``fmod`` on two `f64`s, exact (#1978).  The
+#: remainder of the significands by integer long division, one bit of the
+#: exponent difference at a time, as musl's ``fmod`` computes it: the
+#: truncated remainder of two `Float64` values is itself a `Float64`, so
+#: nothing is rounded.  A NaN operand, an infinite dividend or a zero
+#: divisor gives NaN; a dividend smaller in magnitude than the divisor (an
+#: infinite divisor among them) is returned as it is; a zero result takes
+#: the dividend's sign.  ``$ex`` and ``$ey`` are the unbiased-plus-1023
+#: exponents, below 1 for a subnormal once its significand is normalised.
+_F64_REM_FN = "\n".join((
+    "  (func $vera_f64_rem (param $x f64) (param $y f64) (result f64)",
+    "    (local $ux i64) (local $uy i64) (local $ex i64) (local $ey i64)",
+    "    (local $sx i64) (local $i i64)",
+    "    local.get $x",
+    "    i64.reinterpret_f64",
+    "    local.set $ux",
+    "    local.get $y",
+    "    i64.reinterpret_f64",
+    "    local.set $uy",
+    "    local.get $ux",
+    "    i64.const 52",
+    "    i64.shr_u",
+    "    i64.const 2047",
+    "    i64.and",
+    "    local.set $ex",
+    "    local.get $uy",
+    "    i64.const 52",
+    "    i64.shr_u",
+    "    i64.const 2047",
+    "    i64.and",
+    "    local.set $ey",
+    "    local.get $ux",
+    "    i64.const -9223372036854775808",
+    "    i64.and",
+    "    local.set $sx",
+    # A zero or NaN divisor, or a NaN or infinite dividend: NaN.
+    "    local.get $uy",
+    "    i64.const 1",
+    "    i64.shl",
+    "    i64.eqz",
+    "    local.get $y",
+    "    local.get $y",
+    "    f64.ne",
+    "    i32.or",
+    "    local.get $ex",
+    "    i64.const 2047",
+    "    i64.eq",
+    "    i32.or",
+    "    if",
+    "      f64.const nan",
+    "      return",
+    "    end",
+    # |x| <= |y|: x itself, or a zero of x's sign where they are equal.
+    "    local.get $ux",
+    "    i64.const 1",
+    "    i64.shl",
+    "    local.get $uy",
+    "    i64.const 1",
+    "    i64.shl",
+    "    i64.le_u",
+    "    if",
+    "      local.get $ux",
+    "      i64.const 1",
+    "      i64.shl",
+    "      local.get $uy",
+    "      i64.const 1",
+    "      i64.shl",
+    "      i64.eq",
+    "      if",
+    "        local.get $x",
+    "        f64.const 0",
+    "        f64.mul",
+    "        return",
+    "      end",
+    "      local.get $x",
+    "      return",
+    "    end",
+    # The significands, with the implicit bit, or normalised if subnormal.
+    "    local.get $ex",
+    "    i64.eqz",
+    "    if",
+    "      local.get $ux",
+    "      i64.const 12",
+    "      i64.shl",
+    "      i64.clz",
+    "      local.set $i",
+    "      i64.const 0",
+    "      local.get $i",
+    "      i64.sub",
+    "      local.set $ex",
+    "      local.get $ux",
+    "      local.get $i",
+    "      i64.const 1",
+    "      i64.add",
+    "      i64.shl",
+    "      local.set $ux",
+    "    else",
+    "      local.get $ux",
+    "      i64.const 4503599627370495",
+    "      i64.and",
+    "      i64.const 4503599627370496",
+    "      i64.or",
+    "      local.set $ux",
+    "    end",
+    "    local.get $ey",
+    "    i64.eqz",
+    "    if",
+    "      local.get $uy",
+    "      i64.const 12",
+    "      i64.shl",
+    "      i64.clz",
+    "      local.set $i",
+    "      i64.const 0",
+    "      local.get $i",
+    "      i64.sub",
+    "      local.set $ey",
+    "      local.get $uy",
+    "      local.get $i",
+    "      i64.const 1",
+    "      i64.add",
+    "      i64.shl",
+    "      local.set $uy",
+    "    else",
+    "      local.get $uy",
+    "      i64.const 4503599627370495",
+    "      i64.and",
+    "      i64.const 4503599627370496",
+    "      i64.or",
+    "      local.set $uy",
+    "    end",
+    # Long division: one bit of the exponent difference per step.
+    "    block $done",
+    "      loop $step",
+    "        local.get $ex",
+    "        local.get $ey",
+    "        i64.le_s",
+    "        br_if $done",
+    "        local.get $ux",
+    "        local.get $uy",
+    "        i64.sub",
+    "        local.tee $i",
+    "        i64.const 0",
+    "        i64.ge_s",
+    "        if",
+    "          local.get $i",
+    "          i64.eqz",
+    "          if",
+    "            local.get $x",
+    "            f64.const 0",
+    "            f64.mul",
+    "            return",
+    "          end",
+    "          local.get $i",
+    "          local.set $ux",
+    "        end",
+    "        local.get $ux",
+    "        i64.const 1",
+    "        i64.shl",
+    "        local.set $ux",
+    "        local.get $ex",
+    "        i64.const 1",
+    "        i64.sub",
+    "        local.set $ex",
+    "        br $step",
+    "      end",
+    "    end",
+    "    local.get $ux",
+    "    local.get $uy",
+    "    i64.sub",
+    "    local.tee $i",
+    "    i64.const 0",
+    "    i64.ge_s",
+    "    if",
+    "      local.get $i",
+    "      i64.eqz",
+    "      if",
+    "        local.get $x",
+    "        f64.const 0",
+    "        f64.mul",
+    "        return",
+    "      end",
+    "      local.get $i",
+    "      local.set $ux",
+    "    end",
+    # Normalise: the leading bit back to bit 52.
+    "    local.get $ux",
+    "    i64.clz",
+    "    i64.const 11",
+    "    i64.sub",
+    "    local.set $i",
+    "    local.get $ux",
+    "    local.get $i",
+    "    i64.shl",
+    "    local.set $ux",
+    "    local.get $ex",
+    "    local.get $i",
+    "    i64.sub",
+    "    local.set $ex",
+    # Re-encode: a normal exponent, or shift down into a subnormal.
+    "    local.get $ex",
+    "    i64.const 0",
+    "    i64.gt_s",
+    "    if",
+    "      local.get $ux",
+    "      i64.const 4503599627370496",
+    "      i64.sub",
+    "      local.get $ex",
+    "      i64.const 52",
+    "      i64.shl",
+    "      i64.or",
+    "      local.set $ux",
+    "    else",
+    "      local.get $ux",
+    "      i64.const 1",
+    "      local.get $ex",
+    "      i64.sub",
+    "      i64.shr_u",
+    "      local.set $ux",
+    "    end",
+    "    local.get $ux",
+    "    local.get $sx",
+    "    i64.or",
+    "    f64.reinterpret_i64",
+    "  )",
+))
+
+
 class OperatorsMixin:
     """Mixin providing operator and simple expression translation methods.
 
@@ -216,14 +443,17 @@ class OperatorsMixin:
                 # record entry's marker (#1479).  A signed division also
                 # traps on `INT_MIN / -1`, so it carries that condition's
                 # marker too, where the condition can occur
-                # (`_note_quotient_overflow`).
+                # (`_note_quotient_overflow`).  Both truncate toward zero,
+                # and Vera's `/` and `%` are Euclidean (spec §4.4, #1978):
+                # `_emit_euclidean` adjusts the truncated result.
                 instruction = self._ARITH_OPS[op]
                 markers = self._record_check(
                     self._row(expr, "div_zero"),
                     emitter="wasm/operators.py:_translate_binary")
                 if instruction.endswith(".div_s"):
                     markers += self._note_quotient_overflow(expr)
-                return left + right + [instruction + markers]
+                return self._emit_euclidean(
+                    left, right, op, instruction + markers)
             return left + right + [self._ARITH_OPS[op]]
 
         # Comparison — choose i32/i64/f64 based on operand types
@@ -1284,33 +1514,131 @@ class OperatorsMixin:
         instrs += [f"local.get {result}"]
         return instrs
 
+    def _emit_euclidean(
+        self, left: list[str], right: list[str], op: ast.BinOp,
+        checked: str,
+    ) -> list[str]:
+        """Integer `/` or `%` by spec §4.4's Euclidean rule (#1978): for
+        `b != 0`, `a == (a / b) * b + a % b` and `0 <= a % b < |b|`.
+
+        *checked* is the truncating instruction with its record markers
+        (`i64.div_s` or `i64.rem_s`): it computes the truncated quotient
+        or remainder and is the check, trapping on a zero divisor and, for
+        the quotient, on `INT_MIN / -1`.  Where the truncated remainder
+        `r` is negative the quotient steps one away from zero (down for a
+        positive divisor, up for a negative one) and the remainder gains
+        `|b|`.  `|b|` is computed wrapping, so a divisor of `INT_MIN`
+        gives `r - INT_MIN`, which is `r + 2^63` and in range.  The
+        quotient reads `r` with a second `i64.rem_s` of the same operands,
+        which the `i64.div_s` before it has shown cannot trap: the divisor
+        is not zero, and `INT_MIN % -1` is `0` in WASM.  The verifier
+        states the same rule with the solver's own `div` and `mod`
+        (`vera/smt.py`).
+        """
+        a = self.alloc_local("i64")
+        b = self.alloc_local("i64")
+        prologue = [*left, f"local.set {a}", *right, f"local.set {b}"]
+        if op == ast.BinOp.DIV:
+            q = self.alloc_local("i64")
+            return [
+                *prologue,
+                f"local.get {a}",
+                f"local.get {b}",
+                checked,                     # q = trunc(a / b), or a trap
+                f"local.set {q}",
+                f"local.get {q}",
+                f"local.get {a}",
+                f"local.get {b}",
+                "i64.rem_s",                 # r: b != 0 here
+                "i64.const 0",
+                "i64.lt_s",
+                "if (result i64)",           # r < 0: step away from zero
+                "  i64.const 1",
+                "  i64.const -1",
+                f"  local.get {b}",
+                "  i64.const 0",
+                "  i64.gt_s",
+                "  select",                  # b > 0 ? 1 : -1
+                "else",
+                "  i64.const 0",
+                "end",
+                "i64.sub",                   # q - step
+            ]
+        r = self.alloc_local("i64")
+        return [
+            *prologue,
+            f"local.get {a}",
+            f"local.get {b}",
+            checked,                         # r = a rem_s b, or a trap
+            f"local.tee {r}",
+            "i64.const 0",
+            "i64.lt_s",
+            "if (result i64)",               # r < 0: r + |b|
+            f"  local.get {r}",
+            f"  local.get {b}",
+            "  i64.const 0",
+            f"  local.get {b}",
+            "  i64.sub",
+            f"  local.get {b}",
+            "  i64.const 0",
+            "  i64.gt_s",
+            "  select",                      # b > 0 ? b : -b (wrapping)
+            "  i64.add",
+            "else",
+            f"  local.get {r}",
+            "end",
+        ]
+
     def _translate_f64_mod(
         self, left: list[str], right: list[str]
     ) -> list[str]:
-        """Translate f64 modulo: a % b = a - trunc(a / b) * b.
+        """Translate f64 modulo by spec §4.4's Euclidean rule (#1978).
 
-        WASM has no f64.rem instruction, so we decompose using
-        f64.trunc (truncation toward zero).  This is the naive truncated
-        remainder (not bit-exact C fmod for large a / b), consistent with
-        i64.rem_s for integer modulo.  The verifier models the same formula
-        (#797), so Tier 1 matches this output exactly.
+        WASM has no f64 remainder instruction, so ``$vera_f64_rem`` computes
+        C's ``fmod`` exactly (the truncated remainder of two `Float64`
+        values is itself one, so no rounding happens there), and where
+        that remainder is negative and the divisor finite, ``|b|`` is added:
+        the one rounding the rule states.  A NaN operand, an infinite
+        dividend and a zero divisor give NaN, and an infinite divisor the
+        dividend, as IEEE 754's remainder does.  The verifier states the
+        same value with the solver's IEEE remainder, ``fp.rem``
+        (`vera/smt.py`), which differs from ``fmod`` by ``|b|`` exactly
+        where its sign differs from the Euclidean one's.
         """
+        self._request_f64_rem_helper()
         tmp_a = self.alloc_local("f64")
         tmp_b = self.alloc_local("f64")
+        tmp_r = self.alloc_local("f64")
         return [
             *left,
             f"local.set {tmp_a}",
             *right,
             f"local.set {tmp_b}",
-            f"local.get {tmp_a}",          # a
-            f"local.get {tmp_a}",          # a  (for a / b)
-            f"local.get {tmp_b}",          # b  (for a / b)
-            "f64.div",                      # a / b
-            "f64.trunc",                    # trunc(a / b)
-            f"local.get {tmp_b}",          # b  (for * b)
-            "f64.mul",                      # trunc(a / b) * b
-            "f64.sub",                      # a - trunc(a / b) * b
+            f"local.get {tmp_a}",
+            f"local.get {tmp_b}",
+            "call $vera_f64_rem",           # fmod(a, b), exact
+            f"local.tee {tmp_r}",
+            "f64.const 0",
+            "f64.lt",
+            f"local.get {tmp_b}",
+            "f64.abs",
+            "f64.const inf",
+            "f64.ne",
+            "i32.and",
+            "if (result f64)",              # r < 0 and b finite
+            f"  local.get {tmp_r}",
+            f"  local.get {tmp_b}",
+            "  f64.abs",
+            "  f64.add",                    # r + |b|, rounded once
+            "else",
+            f"  local.get {tmp_r}",
+            "end",
         ]
+
+    def _request_f64_rem_helper(self) -> None:
+        """Ensure the module's ``$vera_f64_rem`` helper (#1978)."""
+        if "$vera_f64_rem" not in self._adt_eq_helpers:
+            self._adt_eq_helpers["$vera_f64_rem"] = _F64_REM_FN
 
     # -----------------------------------------------------------------
     # Unary operators

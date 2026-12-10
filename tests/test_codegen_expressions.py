@@ -142,11 +142,12 @@ class TestFloatArithmetic:
         ) == 1.0
 
     def test_mod_negative(self) -> None:
-        """-7.0 % 3.0 = -1.0 (truncation toward zero, matching fmod)."""
+        """-7.0 % 3.0 = 2.0: the Euclidean remainder, never negative
+        (spec §4.4, #1978); C's fmod would give -1.0."""
         assert _run_float(
             "public fn f(-> @Float64) requires(true) ensures(true) effects(pure) "
             "{ -7.0 % 3.0 }"
-        ) == -1.0
+        ) == 2.0
 
     def test_mod_with_params(self) -> None:
         """Float mod with slot-ref operands (not just literals)."""
