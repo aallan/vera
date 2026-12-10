@@ -1022,9 +1022,8 @@ class FunctionCompilationMixin:
         # spec §5.6.1(1) has the measure evaluated at entry over the
         # parameters, which the body cannot mutate.
         try:
-            dec_entry_instrs, dec_restore_instrs, dec_self_tail = (
-                self._compile_decreases_entry(ctx, decl, env)
-            )
+            (dec_head_instrs, dec_entry_instrs, dec_restore_instrs,
+             dec_self_tail) = self._compile_decreases_entry(ctx, decl, env)
         except (AdtEqNotDerivableError, CodegenSkip) as exc:
             # The measure is a contract predicate: degrade through the
             # same net as the pre/postcondition paths — a check-green
@@ -1045,7 +1044,9 @@ class FunctionCompilationMixin:
                 error_code="E699",
             )
             return None
-        pre_instrs = pre_instrs + dec_entry_instrs
+        # #1883: the head reads the flag a self-tail hop leaves for this
+        # entry before anything (a precondition's call) can re-enter.
+        pre_instrs = dec_head_instrs + pre_instrs + dec_entry_instrs
 
         # Snapshot old state for postcondition old() references.  This call
         # sits OUTSIDE the body's CodegenSkip net (round-7 review, F2: a

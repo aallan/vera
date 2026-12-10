@@ -89,6 +89,36 @@ _HELPER = (
     "    requires(true)\n    ensures(true)\n    effects(pure)\n"
     "  {\n    let @Float64 = cos(1.0);\n    @Int.0 + 1\n  }\n}\n")
 
+
+#: A `where` block holding `down`, guarded by a `decreases` measure over a
+#: data type (#1883): its guard declares globals (`$dec_rank_down_<k>` and
+#: `$dec_hop_down` among them) and the rank helpers of that type.  One
+#: measure is over the built-in `Ordering`, whose registration declares no
+#: allocator, the other over the program's own list `L`.
+_DOWN_ORDERING = (
+    "where {\n"
+    "  fn down(@Ordering, @Nat -> @Int)\n"
+    "    requires(true)\n    ensures(true)\n"
+    "    decreases(@Nat.0, @Ordering.0)\n    effects(pure)\n"
+    "  {\n"
+    "    match @Ordering.0 {\n"
+    "      Greater -> if @Nat.0 == 0 then { 0 } else {"
+    " down(Less, @Nat.0 - 1) },\n"
+    "      _ -> nat_to_int(@Nat.0)\n"
+    "    }\n"
+    "  }\n}\n")
+_DOWN_LIST = (
+    "where {\n"
+    "  fn down(@L, @Nat -> @Int)\n"
+    "    requires(true)\n    ensures(true)\n"
+    "    decreases(@L.0)\n    effects(pure)\n"
+    "  {\n"
+    "    match @L.0 {\n"
+    "      Nil -> nat_to_int(@Nat.0),\n"
+    "      Cons(@Int, @L) -> down(@L.0, @Nat.0 + 1)\n"
+    "    }\n"
+    "  }\n}\n")
+
 #: What `f`'s code declares: its `requires`, the statements ahead of its
 #: result (or its first closure's), and a `where` block.
 _PAYLOADS: dict[str, tuple[str, str, str]] = {
@@ -116,6 +146,11 @@ _PAYLOADS: dict[str, tuple[str, str, str]] = {
         "let @Int = apply_fn(@Mk.0, @Int.0);"), ""),
     "clone": ("true", "let @Int = ident(@Int.0);", ""),
     "where_helper": ("true", "let @Int = helper(@Int.0);", _HELPER),
+    # #1883: a helper whose `decreases` measure is a data type.
+    "decreases_ordering": (
+        "true", "let @Int = down(Greater, 2);", _DOWN_ORDERING),
+    "decreases_data": (
+        "true", "let @Int = down(Cons(@Int.0, Nil), 0);", _DOWN_LIST),
 }
 
 _ROUTES = ("body", "postcondition", "caller", "closure_after_closure")
