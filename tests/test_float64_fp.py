@@ -167,10 +167,11 @@ public fn idf(@Float64 -> @Bool)
             )
 
     def test_modulo_matches_codegen_fmod_not_fp_rem(self) -> None:
-        # #797 audit: Float64 `%` is codegen's truncated remainder
-        # (`a - trunc(a/b)*b`, C fmod) — 5.0 % 3.0 == 2.0 — NOT Z3's fp.rem
-        # (round-to-nearest remainder) which Python `%` emits and which gives
-        # -1.0.  The verifier must prove the codegen value and REFUSE fp.rem's.
+        # #797 audit, #1978: Float64 `%` is the Euclidean remainder (spec
+        # §4.4) — 5.0 % 3.0 == 2.0 — NOT Z3's bare fp.rem (the round-to-
+        # nearest remainder, which Python `%` emits on FP terms and which
+        # gives -1.0).  The verifier must prove the runtime's value and
+        # REFUSE fp.rem's.
         ok = _verify("""
 public fn m(@Unit -> @Float64)
   requires(true) ensures(@Float64.result == 2.0) effects(pure)
@@ -225,11 +226,12 @@ public fn f(@Unit -> @Bool)
         ]
 
     def test_modulo_edge_cases_match_runtime(self) -> None:
-        # #797 (PR #806 review): `%`-by-zero is NaN (codegen `a - trunc(a/0)*0` =
-        # `a - Inf*0` = NaN), and a large-magnitude case pins the NAIVE truncated
-        # remainder the codegen emits — `5.0 % 0.1` is `0.0` (`trunc(5.0/0.1)` =
-        # 50, `5.0 - 50*0.1` = 0.0), NOT bit-exact C fmod (~0.0999).  The earlier
-        # `5.0 % 3.0` case can't catch this (there naive and C fmod coincide).
+        # #797 (PR #806 review), #1978: `%`-by-zero is NaN, and a case whose
+        # quotient rounds pins the EXACT remainder the runtime computes —
+        # `5.0 % 0.1` is `0.09999999999999973` (C fmod, exact; 0.1 is a
+        # little above a tenth), not the naive `5.0 - trunc(5.0/0.1)*0.1`,
+        # which is `0.0`.  The `5.0 % 3.0` case can't catch this (there the
+        # two coincide).
         by_zero = _verify("""
 public fn f(@Unit -> @Bool)
   requires(true) ensures(@Bool.result) effects(pure)
@@ -241,7 +243,7 @@ public fn f(@Unit -> @Bool)
         ]
         large = _verify("""
 public fn f(@Unit -> @Float64)
-  requires(true) ensures(@Float64.result == 0.0) effects(pure)
+  requires(true) ensures(@Float64.result == 0.09999999999999973) effects(pure)
 { 5.0 % 0.1 }
 """)
         lg = [o for o in large.obligations if o.kind == "ensures"]
