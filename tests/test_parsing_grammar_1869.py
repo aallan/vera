@@ -378,9 +378,29 @@ ROUND_TRIP = _dedupe([t for t in _round_trip_texts()
 ALL = GRAMMAR + VALUES + ROUND_TRIP
 
 
+#: How a cell's id names a character that is not printable ASCII.  Never a
+#: backslash escape: pytest prints an id's backslash doubled, and the printed
+#: node id then selects nothing, which is how the mutation job addresses a
+#: test (`tests/test_mutate_diff.py`, `TestASecondCollectionInOneProcess`).
+_ID_NAMES = {"\t": "{TAB}", "\n": "{LF}", "\r": "{CR}", "\x0b": "{VT}",
+             "\x0c": "{FF}", "\\": "{BSL}"}
+
+
 def _id(text: str) -> str:
     shown = text if len(text) <= 24 else f"{text[:12]}..{len(text)}..{text[-8:]}"
-    return shown.encode("unicode_escape").decode("ascii")
+    return "".join(
+        _ID_NAMES.get(ch) or (ch if " " <= ch <= "~" else f"{{U+{ord(ch):04X}}}")
+        for ch in shown)
+
+
+def test_repro_no_cell_id_holds_a_backslash() -> None:
+    """Every parametrised text's id is one the suite can be handed back."""
+    for text in ["5\t", "\r\n7", "\x0b1", "1\x0c", "a\\b", "\x00", "é"]:
+        assert "\\" not in _id(text), text
+        assert _id(text).isascii() and _id(text).isprintable(), text
+    assert _id("5\t") == "5{TAB}" and _id(" 5\r") == " 5{CR}"
+    for text in [*GRAMMAR, *VALUES, *ROUND_TRIP]:
+        assert "\\" not in _id(text), text
 
 
 def expected_row(text: str) -> list[tuple[str, Any]]:
