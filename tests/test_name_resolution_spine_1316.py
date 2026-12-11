@@ -1677,7 +1677,7 @@ class TestCompareDesugaringIsOwnerKeyed:
     """#1414 — the SMT desugaring of `compare` means `Ordering`'s
     constructors, whatever the program declares.
 
-    `_desugar_compare`'s docstring promises it "mirrors codegen's Pass 1.6
+    The SMT desugaring's docstring promised it "mirrors codegen's Pass 1.6
     exactly … so the verifier reasons over the SAME term the runtime
     produces".  That was untrue once codegen started stamping the three
     references with their owner and the SMT copy did not: the SMT node had
