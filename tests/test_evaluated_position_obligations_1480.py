@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from vera.typed import build as build_typed
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import pytest
@@ -1567,6 +1568,11 @@ class Op:
     #: the call's `call_pre` row (#1695; the row the callee's `requires`
     #: check answers), as a built-in's inline domain check always was.
     records_discharge: bool = True
+    #: For a built-in's declared domain, the text its failed check's
+    #: message opens with: a run must stop at THAT check, not at a later
+    #: operation the out-of-domain value reaches (`decimal_from_float`'s
+    #: NaN would otherwise trap in the outer `float_to_int`).
+    trap_text: str = ""
 
     def statuses(self) -> tuple[str, ...]:
         if self.unbounded == "violated":
@@ -1599,6 +1605,28 @@ _OPS: tuple[Op, ...] = (
        'string_char_code("abc", {v})', "{v} >= 0 && {v} < 3",
        "1", "7", 1, 7, "violated",
        pre_text="@Int.0 >= 0 && @Int.0 < string_length(@String.0)"),
+    # The domains #1978 declared: an interval in order, and a finite
+    # argument.  A `@Float64` value is taken to an `@Int` to stand where
+    # the positions compare with `0`; the record is at the inner call.
+    Op("clamp", "call_pre", "E501", "Int", "clamp(0, {v}, 5)",
+       "{v} <= 5", "2", "7", 2, 7, "violated",
+       pre_text="@Int.1 <= @Int.0",
+       trap_text="Precondition violation in built-in clamp("),
+    Op("float_clamp", "call_pre", "E501", "Float64",
+       "float_to_int(float_clamp(0.5, {v}, 5.0))", "{v} <= 5.0",
+       "2.0", "7.0", 2.0, 7.0, "violated", offset=len("float_to_int("),
+       pre_text="@Float64.1 <= @Float64.0",
+       trap_text="Precondition violation in built-in float_clamp("),
+    Op("decimal_from_float", "call_pre", "E501", "Float64",
+       "float_to_int(decimal_to_float(decimal_from_float({v})))",
+       # Spelled apart from the domain's own text, which `pre_text` reads:
+       # a call to `f` with this premise as its `requires` is not the
+       # built-in's record.
+       "!float_is_infinite({v}) && !float_is_nan({v})", "1.5", "nan()",
+       1.5, float("nan"), "violated",
+       offset=len("float_to_int(decimal_to_float("),
+       pre_text="!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)",
+       trap_text="Precondition violation in built-in decimal_from_float("),
     *(
         Op(name, "float_to_int_domain", "E529", "Float64",
            f"{name}({{v}})", _FLOAT_DOMAIN, "1.5", "nan()",
@@ -1680,6 +1708,14 @@ def _any_trap(ran: Ran) -> bool:
     return ran.trap_kind is not None
 
 
+def _op_trap(op: Op, base: Callable[[Ran], bool] = _any_trap,
+             ) -> Callable[[Ran], bool]:
+    """*base*, and, where *op* names its check's message, that check's."""
+    if not op.trap_text:
+        return base
+    return lambda ran: base(ran) and op.trap_text in ran.trap_message
+
+
 def _not_the_callers_precondition(ran: Ran) -> bool:
     """The trap is the measure's own, not `f`'s precondition: a tail call
     evaluates the measure on its arguments BEFORE the callee checks its
@@ -1709,7 +1745,7 @@ public fn f(@{op.base} -> @Bool)
 """
     return Cell(src, op.kind, status, op.code, at=val, at_offset=op.offset,
                 pre_text=op.pre_text, args=(arg,),
-                trap=None if status == "verified" else _any_trap)
+                trap=None if status == "verified" else _op_trap(op))
 
 
 def _cell_requires(op: Op, status: str) -> Cell:
@@ -1728,7 +1764,7 @@ public fn f(@{op.base} -> @Int)
 """
     return Cell(src, op.kind, status, op.code, at=val, at_offset=op.offset,
                 pre_text=op.pre_text, args=(arg,),
-                trap=None if status == "verified" else _any_trap)
+                trap=None if status == "verified" else _op_trap(op))
 
 
 def _cell_ensures(op: Op, status: str) -> Cell:
@@ -1746,7 +1782,7 @@ public fn f(@{op.base} -> @{op.base})
 """
     return Cell(src, op.kind, status, op.code, at=val, at_offset=op.offset,
                 pre_text=op.pre_text, args=(arg,),
-                trap=None if status == "verified" else _any_trap)
+                trap=None if status == "verified" else _op_trap(op))
 
 
 def _measure_fn(op: Op, premise: str, val: str, call: str,
@@ -1770,7 +1806,7 @@ def _cell_measure_entry(op: Op, status: str) -> Cell:
     src = _measure_fn(op, premise.format(v=v), val, f"f({v}, @Nat.0 - 1)")
     return Cell(src, op.kind, status, op.code, at=val, at_offset=op.offset,
                 pre_text=op.pre_text, args=(arg, 0),
-                trap=None if status == "verified" else _any_trap)
+                trap=None if status == "verified" else _op_trap(op))
 
 
 def _cell_measure_tail(op: Op, status: str) -> Cell:
@@ -1789,7 +1825,7 @@ def _cell_measure_tail(op: Op, status: str) -> Cell:
         return Cell(src, op.kind, status, op.code, at=val,
                     at_offset=op.offset, error_at=call,
                     pre_text=op.pre_text, args=(op.good_arg, 1),
-                    trap=_not_the_callers_precondition)
+                    trap=_op_trap(op, _not_the_callers_precondition))
     premise, value, _lit, arg = _variant(op, status)
     val = value.format(v=v)
     call = f"f({v}, @Nat.0 - 1)"
@@ -1797,7 +1833,7 @@ def _cell_measure_tail(op: Op, status: str) -> Cell:
     return Cell(src, op.kind, status, op.code, at=val, at_offset=op.offset,
                 pre_text=op.pre_text,
                 args=(arg, 0 if status != "verified" else 2),
-                trap=None if status == "verified" else _any_trap)
+                trap=None if status == "verified" else _op_trap(op))
 
 
 def _cell_measure_nontail(op: Op, status: str) -> Cell:
@@ -2047,7 +2083,7 @@ public fn take(@T -> @Int)
         fn = "take"
     return Cell(src, op.kind, status, op.code, at=call, pre_text=op.pre_text,
                 fn=fn, args=args,
-                trap=None if status == "verified" else _any_trap,
+                trap=None if status == "verified" else _op_trap(op),
                 absent_when_discharged=not op.records_discharge,
                 tier3_code="E532")
 
@@ -3553,7 +3589,7 @@ def _predicate_cell(op: Op, status: str, route: object) -> Cell:
     return Cell(source, op.kind, status, op.code,
                 at=value.format(v=b), at_offset=op.offset,
                 pre_text=op.pre_text,
-                trap=None if status == "verified" else _any_trap,
+                trap=None if status == "verified" else _op_trap(op),
                 absent_when_discharged=not op.records_discharge)
 
 
