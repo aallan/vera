@@ -1496,11 +1496,15 @@ public fn main(-> @Int)
 def test_marking_a_wide_map_keeps_every_key(n: int) -> None:
     """Collections over a live map of every width keep every key, and each
     walk of #1722's rescan keeps the resume rule.  A branch scans 32
-    children at most and an entry one key; what still fills the worklist
-    at 100,000 entries is the stale tails of reused blocks (#1718).  The
-    keys' hashes are keyed per instantiation (#1736), so the trie's shape,
-    the heap's layout and how many collections walk vary from run to run,
-    and none walks at 10,000."""
+    children at most and an entry one key.  At 100,000 entries the stale
+    tails of reused blocks (#1718) used to fill the worklist; since #2016 a
+    reused block's header says the size asked for, no stale tail is
+    scanned, and no collection walks below 1,000,000 entries (none at
+    100,000, 200,000 or 400,000 under four keys; at 1,000,000 every key
+    measured walks, six times in one collection).  The keys' hashes are
+    keyed per instantiation (#1736), so the trie's shape, the heap's layout
+    and how many collections walk vary from run to run, and none walks at
+    10,000."""
     from tests.test_gc_mark_width_1510 import _assert_the_walks_keep_the_resume_rule, _counted_run
 
     result = pipeline.compile(_wide_map(n, 3000), file="wide.vera").result
@@ -1515,20 +1519,22 @@ def test_marking_a_wide_map_keeps_every_key(n: int) -> None:
         assert max((c.resumed_below_top for c in walked), default=0) >= 1, walked
 
 
-#: A key under which the 100,000-key map's collections walk, several times
-#: in one (R87's, PR #1753): under some drawn keys none walks at that width.
+#: A key under which the wide map's collections walk, several times in one
+#: (R87's, PR #1753, found at 100,000 keys, where since #2016 none walks).
 _WALKING_KEY = [5737245576368889743, 7345542093559887913]
 
 
 @pytest.mark.stress
+@pytest.mark.budget(3600)
 def test_marking_a_wide_map_keeps_every_key_where_collections_walk() -> None:
-    """The 100,000-key cell under a pinned key whose collections walk,
+    """The 1,000,000-key cell under a pinned key whose collections walk,
     beside the drawn one: there the resume rule's counters have walks to
-    judge, which a drawn key need not give at this width."""
+    judge whatever key is drawn.  It was the 100,000-key cell until #2016
+    stopped the scan of stale tails, which were what walked at that width."""
     from tests.test_gc_mark_width_1510 import _assert_the_walks_keep_the_resume_rule, _counted_run
     from tests.test_keyed_string_hash_1736 import _native_key
 
-    n = 100_000
+    n = 1_000_000
     result = pipeline.compile(_wide_map(n, 3000), file="wide.vera").result
     assert result.ok, result.diagnostics
     with _native_key(list(_WALKING_KEY)):

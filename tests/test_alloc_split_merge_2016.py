@@ -44,11 +44,11 @@ The cells drive the module's own emitted `$alloc` and `$gc_collect`
   derives everything from the operations alone and reads the heap only to
   compare: which blocks are reachable from the roots through the pointer
   graph, what every word of every allocated block holds, which address each
-  allocation returns (the lowest free block whose payload fits, split, or a
-  bump), the free list in address order with each block's whole payload in
-  its header, the free list after a collection (exactly the gaps between
-  the reachable blocks, each one block), `$heap_ptr`, and which headers
-  carry the mark (exactly the blocks that survived the last collection).
+  allocation returns (the first free block after `$gc_fl_prev` whose
+  payload fits, split, or a bump), the free list in address order with each
+  block's whole payload in its header, the free list after a collection
+  (exactly the gaps between the reachable blocks, each one block),
+  `$heap_ptr`, and which headers carry the mark (exactly the blocks that survived the last collection).
   Comparing the free list after every allocation, not only after a
   collection, sees a split's rest lost from the list at the step it is lost,
   before the next sweep would reclaim it.  Each sequence ends with every
@@ -63,6 +63,7 @@ import os
 import random
 import re
 import struct
+import threading
 
 import pytest
 import wasmtime
@@ -407,7 +408,9 @@ class _Model:
     ``blocks`` is every allocated block no collection has reclaimed, with
     its size and the words written to it; ``free`` maps each free block to
     its payload; ``top`` is `$heap_ptr`; ``marked`` the blocks the last
-    collection reached.  Nothing is read from the heap except to compare.
+    collection reached; ``rover`` the free block after which the next walk
+    of the free list starts (0: the head), ``steps`` the blocks the walks
+    have visited.  Nothing is read from the heap except to compare.
     """
 
     def __init__(self, start: int) -> None:
@@ -416,6 +419,8 @@ class _Model:
         self.free: dict[int, int] = {}
         self.roots: list[int] = []
         self.marked: set[int] = set()
+        self.rover = 0
+        self.steps = 0
 
     def reachable(self) -> set[int]:
         seen: set[int] = set()
@@ -435,6 +440,7 @@ class _Model:
         self.blocks = {b: self.blocks[b] for b in live}
         self.marked = live
         self.free = {}
+        self.rover = 0
         at = self.start
         for block in sorted(live):
             if block - 4 > at:
@@ -444,13 +450,20 @@ class _Model:
             self.free[at + 4] = self.top - at - 4
 
     def alloc(self, size: int) -> int:
-        """The lowest free block whose payload fits, split; else a bump."""
+        """The first free block past the rover whose payload fits, split;
+        else a bump, and the walks start at the list's end until the next
+        collection."""
         for node in sorted(self.free):
+            if node <= self.rover:
+                continue
+            self.steps += 1
             if self.free[node] >= size:
                 rest = self.free.pop(node) + 4 - _span(size)
                 if rest:
                     self.free[node + _span(size)] = rest - 4
+                self.rover = max((f for f in self.free if f < node), default=0)
                 return node
+        self.rover = max(self.free, default=0)
         self.top += _span(size)
         return self.top - _span(size) + 4
 
@@ -527,3 +540,152 @@ def test_a_random_sequence_matches_the_model(seed: int, eager: bool) -> None:
     model.collect()
     _compare(heap, model)
     assert len(model.free) == (heap.heap_ptr > heap.start)
+
+
+# ---------------------------------------------------------------------------
+# The allocator's time: blocks its walks visit, counted in whole programs
+# ---------------------------------------------------------------------------
+
+#: Allocation-heavy programs, each `main` returning a value checked below.
+#: Appending to an array copies it, so that program's sizes are a tenth of
+#: the others'; each still makes as many allocations as its size.
+_TIMED = {
+    "map_inserts": ("""\
+public fn main(-> @Int)
+  requires(true) ensures(true) effects(pure)
+{{
+  let @Map<Int, Int> = map_new();
+  let @Map<Int, Int> = array_fold(array_range(0, {n}), @Map<Int, Int>.0, fn(@Map<Int, Int>, @Int -> @Map<Int, Int>) effects(pure) {{ map_insert(@Map<Int, Int>.0, @Int.0, @Int.0) }});
+  map_size(@Map<Int, Int>.0)
+}}
+""", 1, lambda n: n),
+    "array_appends": ("""\
+public fn main(-> @Int)
+  requires(true) ensures(true) effects(pure)
+{{
+  let @Array<Int> = array_fold(array_range(0, {n}), [0], fn(@Array<Int>, @Int -> @Array<Int>) effects(pure) {{ array_append(@Array<Int>.0, @Int.0) }});
+  array_length(@Array<Int>.0)
+}}
+""", 10, lambda n: n + 1),
+    "kept_strings": ("""\
+public fn main(-> @Int)
+  requires(true) ensures(true) effects(pure)
+{{
+  let @Array<String> = array_map(array_range(0, {n}), fn(@Int -> @String) effects(pure) {{ int_to_string(@Int.0) }});
+  array_length(@Array<String>.0)
+}}
+""", 1, lambda n: n),
+    "mixed_churn": ("""\
+private fn len(@Nat -> @Int)
+  requires(true) ensures(true) effects(pure)
+{{
+  string_length(string_repeat("y", @Nat.0))
+}}
+
+public fn main(-> @Int)
+  requires(true) ensures(true) effects(pure)
+{{
+  let @Array<String> = array_map(array_range(0, {n}), fn(@Int -> @String) effects(pure) {{ int_to_string(@Int.0 * 7) }});
+  array_fold(array_range(0, {n}), array_length(@Array<String>.0) * 0, fn(@Int, @Int -> @Int) effects(pure) {{ @Int.1 + len(@Int.0 % 300) + string_length(@Array<String>.0[@Int.0]) }})
+}}
+""", 1, lambda n: sum(i % 300 + len(str(7 * i)) for i in range(n))),
+}
+
+_COUNTERS = ("allocs", "walk_steps", "sweep_steps", "collects")
+
+
+def _counted(source: str) -> tuple[int, dict[str, int]]:
+    """Run a pure program's `main` with counters spliced into a copy of
+    its allocator and collector: `$alloc`'s calls, the blocks its two walks
+    of the free list visit, the blocks the sweep visits, and collections.
+    Nothing counted here is in the compiled module itself."""
+    from vera.codegen.api import HOST_BINDERS
+    from tests.pipeline import compile as compile_program
+
+    saved = os.environ.pop("VERA_EAGER_GC", None)
+    try:
+        result = compile_program(source, file="timed.vera").result
+    finally:
+        if saved is not None:
+            os.environ["VERA_EAGER_GC"] = saved
+    wat = result.wat
+
+    def bump(name: str) -> str:
+        return f"global.get ${name}\ni64.const 1\ni64.add\nglobal.set ${name}\n"
+
+    decls = "".join(f'  (global ${c} (export "{c}") (mut i64) (i64.const 0))\n'
+                    for c in _COUNTERS)
+    for label, code in (
+            ("  (global $gc_free_head", decls + "  (global $gc_free_head"),
+            ("    (local $node_size i32)\n", "    (local $node_size i32)\n" + bump("allocs")),
+            ("loop $fl_loop\n", "loop $fl_loop\n" + bump("walk_steps")),
+            ("loop $fl2_loop\n", "loop $fl2_loop\n" + bump("walk_steps")),
+            ("loop $sw_loop\n", "loop $sw_loop\n" + bump("sweep_steps")),
+            ("    ;; === Phase 3: Sweep", bump("collects") + "    ;; === Phase 3: Sweep")):
+        assert wat.count(label) == 1, label
+        wat = wat.replace(label, code)
+    # A guard against a hang, not a time limit: an allocator that breaks
+    # its list can walk it for ever, and the run is ended after a minute.
+    config = wasmtime.Config()
+    config.epoch_interruption = True
+    engine = wasmtime.Engine(config)
+    store = wasmtime.Store(engine)
+    store.set_epoch_deadline(1)
+    linker = wasmtime.Linker(engine)
+    module = wasmtime.Module(engine, wat)
+
+    def refuse(*args: int) -> None:
+        raise AssertionError(f"the program called a host import: {args}")
+
+    for imported in module.imports:
+        if (imported.module, imported.name) == ("vera", "hash_key"):
+            continue
+        assert isinstance(imported.type, wasmtime.FuncType), imported.name
+        linker.define_func(imported.module, imported.name or "", imported.type, refuse)
+    HOST_BINDERS["hash"](linker, {"hash_key"}, None)  # type: ignore[arg-type]
+    exports = linker.instantiate(store, module).exports(store)
+    timer = threading.Timer(60, engine.increment_epoch)
+    timer.start()
+    try:
+        value = exports["main"](store)
+    finally:
+        timer.cancel()
+    assert isinstance(value, int)
+    counts = {}
+    for name in _COUNTERS:
+        count = exports[name].value(store)
+        assert isinstance(count, int) and count >= 0, (name, count)
+        counts[name] = count
+    return value, counts
+
+
+def _assert_the_walks_are_linear(program: str, n: int) -> None:
+    """Between two sweeps the walks of the free list start where the last
+    one stopped, so each visits a free block once at most, and the one
+    that ends each walk is that walk's own: the blocks visited are at most
+    the blocks the sweeps visited, which bound every list they built, plus
+    one per allocation and one per collection (the walk after it restarts
+    at the head).  A first fit from the head each time is quadratic: on the
+    #1676 fold of 100,000 inserts it visited about 4,700 blocks an
+    allocation, and `main`'s most-recently-freed-first list 98.  The second
+    bound, 16 an allocation, is a measured ceiling with room (at most 7 on
+    these programs)."""
+    source, scale, expected = _TIMED[program]
+    size = n // scale
+    value, counts = _counted(source.format(n=size))
+    assert value == expected(size), (value, expected(size))
+    assert counts["allocs"] >= size, counts
+    assert counts["walk_steps"] <= (
+        counts["sweep_steps"] + counts["allocs"] + counts["collects"]), counts
+    assert counts["walk_steps"] <= 16 * counts["allocs"], counts
+
+
+@pytest.mark.parametrize("program", sorted(_TIMED))
+def test_repro_the_free_list_walks_are_linear(program: str) -> None:
+    _assert_the_walks_are_linear(program, 10_000)
+
+
+@pytest.mark.stress
+@pytest.mark.parametrize("program", sorted(_TIMED))
+def test_the_free_list_walks_are_linear_at_scale(program: str) -> None:
+    _assert_the_walks_are_linear(program, 100_000)

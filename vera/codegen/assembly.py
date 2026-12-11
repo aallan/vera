@@ -95,11 +95,22 @@ def heap_trap(indent: str) -> str:
 #: places a free block is made keep it: the sweep writes each free run's
 #: header as the run's payload (a lone freed block's too, whose object may
 #: have asked for up to 7 bytes less than its span), and the rest here is
-#: written as ``rest - 4``.  So ``$alloc``'s first-fit test, ``node_size >=
+#: written as ``rest - 4``.  So ``$alloc``'s fit test, ``node_size >=
 #: size``, holds exactly when the request's span fits the block's: a block
 #: whose object asked for 9 bytes is reused by a request for 12, both spans
 #: being 16.  A block handed OUT has the opposite header, the size its
 #: request asked for, so the mark scan reads no word past the request.
+#:
+#: Where a walk starts: ``$gc_fl_prev``, the node before the block the last
+#: walk took (the rest, or the taken block's successor, follows it now) or
+#: the last node the last walk passed when it found nothing (0: the head).
+#: The sweep resets it to 0.  Between two sweeps the walks therefore pass
+#: each free block at most once, and allocating costs the list's length
+#: plus a step an allocation, not the list's length an allocation: a first
+#: fit from the head over an address-ordered list of split-off rests
+#: visited about 4,700 blocks an allocation on #1676's 100,000-insert fold.
+#: Nothing else unlinks a node, so ``$gc_fl_prev`` is always 0 or a node on
+#: the list.
 _ALLOC_TAKE = """\
   (func $alloc_take (param $prev i32) (param $node i32) (param $node_size i32)
       (param $size i32) (result i32)
@@ -146,6 +157,9 @@ _ALLOC_TAKE = """\
       i32.add
       local.set $next
     end
+    ;; The next walk starts here: after prev, at the rest or next
+    local.get $prev
+    global.set $gc_fl_prev
     ;; Unlink: prev.next (or the head) = next
     local.get $prev
     i32.eqz
@@ -457,6 +471,10 @@ class AssemblyMixin:
             parts.append(
                 "  (global $gc_free_head (mut i32) (i32.const 0))"
             )
+            # #2016: where $alloc's next walk of the free list starts.
+            parts.append(
+                "  (global $gc_fl_prev (mut i32) (i32.const 0))"
+            )
             # #1382: origin of the transient object-base bitmap, rebuilt
             # at the top of every collection (see ``_emit_gc_collect``
             # Phase 0).  It lives immediately above ``$heap_ptr`` — scratch
@@ -639,7 +657,7 @@ class AssemblyMixin:
         $alloc(payload_size) -> ptr  (ptr points past the 4-byte header)
 
         Algorithm:
-          1. Try the free list (first-fit).
+          1. Try the free list (next fit from ``$gc_fl_prev``, #2016).
           2. Bump-allocate with a 4-byte object header.
           3. If OOM: run $gc_collect, retry free list, else memory.grow.
 
@@ -698,10 +716,19 @@ class AssemblyMixin:
             "    i32.and\n"
             "    local.set $total\n"
             "\n"
-            "    ;; --- Try free list (first-fit) ---\n"
-            "    i32.const 0\n"
-            "    local.set $prev\n"
-            "    global.get $gc_free_head\n"
+            "    ;; --- Try free list (next fit, #2016) ---\n"
+            "    ;; The walk starts after $gc_fl_prev, the node before\n"
+            "    ;; where the last walk took a block or ran out (0: the\n"
+            "    ;; head).  The sweep resets it, so between collections\n"
+            "    ;; the walks pass each free block once.\n"
+            "    global.get $gc_fl_prev\n"
+            "    local.tee $prev\n"
+            "    if (result i32)\n"
+            "      local.get $prev\n"
+            "      i32.load\n"
+            "    else\n"
+            "      global.get $gc_free_head\n"
+            "    end\n"
             "    local.set $node\n"
             "    block $fl_done\n"
             "    loop $fl_loop\n"
@@ -739,6 +766,9 @@ class AssemblyMixin:
             "      br $fl_loop\n"
             "    end\n"
             "    end\n"
+            "    ;; Ran out: until the next sweep, walks start at the end\n"
+            "    local.get $prev\n"
+            "    global.set $gc_fl_prev\n"
             "\n"
             "    ;; --- Bump allocate ---\n"
             "    global.get $heap_ptr\n"
@@ -787,6 +817,8 @@ class AssemblyMixin:
             "        br $fl2_loop\n"
             "      end\n"
             "      end\n"
+            "      local.get $prev\n"
+            "      global.set $gc_fl_prev\n"
             "      ;; Still OOM — grow memory.\n"
             "      ;; #487: pre-fix this grew by exactly 1 page (64 KB)\n"
             "      ;; regardless of how short of memory we were, so a\n"
@@ -1953,12 +1985,14 @@ class AssemblyMixin:
             "    ;; block ($run is its payload, 0 after a marked block), so\n"
             "    ;; the pieces $alloc_take splits off join their freed\n"
             "    ;; neighbours and a larger request fits again.  The list is\n"
-            "    ;; in address order ($tail is its last block), so $alloc's\n"
-            "    ;; first fit is the lowest block that fits.  Every free\n"
+            "    ;; in address order ($tail is its last block), and $alloc's\n"
+            "    ;; searches start at its head again ($gc_fl_prev).  Every free\n"
             "    ;; block's header states its whole payload (its span less\n"
             "    ;; the header), the invariant $alloc's fit test reads.\n"
             "    i32.const 0\n"
             "    local.set $free_head\n"
+            "    i32.const 0\n"
+            "    global.set $gc_fl_prev\n"
             "    i32.const 0\n"
             "    local.set $run\n"
             "    global.get $gc_heap_start\n"
