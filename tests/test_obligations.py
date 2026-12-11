@@ -114,7 +114,8 @@ def _obligation_fingerprint(
     obligations: list[ProofObligation],
 ) -> list[tuple[str, ...]]:
     return [
-        (o.fn_name, o.kind, o.status, o.expr_text, o.content_key())
+        (o.fn_name, o.kind, o.status, o.error_code, o.expr_text,
+         o.content_key())
         for o in obligations
     ]
 
