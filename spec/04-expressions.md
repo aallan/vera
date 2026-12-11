@@ -121,6 +121,8 @@ Arrays, tuples, maps, sets and functions do not support `Eq`; comparing them wit
 
 Ordering (`<`, `>`, `<=`, `>=`) is defined only on `Int`, `Nat`, `Float64`, `Byte`, and `String` (lexicographic).
 
+On `Float64` the six operators are IEEE 754's comparisons: `-0.0 == 0.0` is `true`, and a NaN operand makes each of them `false` but `!=`, which is `true`, so `nan() == nan()` is `false`. The operators therefore do not order a NaN. `compare` (Chapter 9, Section 9.8.1) does: it is a total order in which every NaN is one value after every number.
+
 ## 4.6 Logical Expressions
 
 Logical operators work on `Bool`:

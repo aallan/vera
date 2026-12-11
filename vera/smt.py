@@ -29,6 +29,7 @@ from vera.monomorphize import mangle_type_name, unmangle_type_name
 from vera import carriers
 from vera.regularity import RegularityIndex, adt_names_in
 from vera.builtin_domains import BUILTIN_DOMAIN_NAMES, domain_contract
+from vera.lowering import compare_desugar
 from vera.slots import substitute_parameters
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera import literals
@@ -3168,55 +3169,58 @@ class SmtContext:
             getattr(info, "span", None) is None
             and not getattr(info, "param_type_exprs", ()))
 
-    @staticmethod
-    def _desugar_compare(call: ast.FnCall) -> ast.Expr:
-        """Desugar ``compare(a, b)`` to the canonical Ordering if-chain.
+    #: The names the two operands of a ``compare`` are bound under while
+    #: its chain is translated; no program spells them, so the chain's
+    #: references reach no binding the program wrote (code generation's
+    #: ``CallsHandlersMixin._COMPARE_SLOTS`` is the same pair).
+    _COMPARE_SLOTS: tuple[str, str] = ("$compare.left", "$compare.right")
 
-        Mirrors codegen's Pass 1.6 exactly (#874):
-            if a < b then Less else if a == b then Equal else Greater
-        so the verifier reasons over the SAME term the runtime produces.
+    def _translate_compare(
+        self, call: ast.FnCall, env: SlotEnv,
+    ) -> z3.ExprRef | None:
+        """``compare(a, b)`` as the canonical Ordering if-chain's term.
 
-        "Exactly" includes the constructors' OWNER (#1414): codegen stamps
-        these three references with ``Ordering`` so a user declaration
-        sharing one of the names cannot capture them by bare name, and a
-        desugaring that left them ownerless would reason about a different
-        type than the one that runs — which is precisely the divergence
-        this docstring promises does not exist.
+        The chain is the one code generation lowers, built by the function
+        both use (:func:`vera.lowering.compare_desugar`, #874): ``if a < b
+        then Less else if a == b then Equal else Greater``, and on
+        `Float64` operands the total order of spec §9.8.1, every NaN one
+        value after every number (#1978), so the verifier reasons over the
+        SAME function the runtime computes.  An operand is `Float64` where
+        its term is of the FloatingPoint sort, the sort `@Float64` alone
+        maps to.
+
+        Each operand is translated once, left then right, in the
+        environment it was written in, and the chain reads the two terms
+        through slot references bound under :attr:`_COMPARE_SLOTS`, as
+        code generation reads the two locals it evaluated them into
+        (#2004).  A chain over copies of the operand expressions
+        translated each operand once per test (five times for a `Float64`
+        left operand), so an operand that itself holds a ``compare`` cost
+        time exponential in the depth of the nesting.
+
+        "Exactly" includes the constructors' OWNER (#1414): the chain
+        stamps ``Less`` / ``Equal`` / ``Greater`` with ``Ordering`` so a
+        user declaration sharing one of the names cannot capture them by
+        bare name.
         """
         left, right = call.args[0], call.args[1]
-        return ast.IfExpr(
-            condition=ast.BinaryExpr(
-                left=left, op=ast.BinOp.LT, right=right, span=call.span,
-            ),
-            then_branch=ast.Block(
-                statements=(), span=call.span,
-                expr=ast.NullaryConstructor(
-                    name="Less", span=call.span, owner="Ordering"),
-            ),
-            else_branch=ast.Block(
-                statements=(), span=call.span,
-                expr=ast.IfExpr(
-                    condition=ast.BinaryExpr(
-                        left=left, op=ast.BinOp.EQ, right=right,
-                        span=call.span,
-                    ),
-                    then_branch=ast.Block(
-                        statements=(), span=call.span,
-                        expr=ast.NullaryConstructor(
-                            name="Equal", span=call.span,
-                            owner="Ordering"),
-                    ),
-                    else_branch=ast.Block(
-                        statements=(), span=call.span,
-                        expr=ast.NullaryConstructor(
-                            name="Greater", span=call.span,
-                            owner="Ordering"),
-                    ),
-                    span=call.span,
-                ),
-            ),
-            span=call.span,
-        )
+        left_term = self.translate_expr(left, env)
+        right_term = self.translate_expr(right, env)
+        if left_term is None or right_term is None:
+            return None
+        inner = env
+        refs: list[ast.SlotRef] = []
+        for operand, term, slot in zip(
+                (left, right), (left_term, right_term), self._COMPARE_SLOTS):
+            ref = ast.SlotRef(type_name=slot, type_args=None, index=0,
+                              span=operand.span)
+            inner = inner.push(naming.slot_ref_key(ref, self._alias_env),
+                               term)
+            refs.append(ref)
+        return self.translate_expr(compare_desugar(
+            refs[0], refs[1], call.span,
+            float64=isinstance(left_term, z3.FPRef),
+        ), inner)
 
     def _translate_call(
         self, call: ast.FnCall, env: SlotEnv
@@ -3253,8 +3257,7 @@ class SmtContext:
             # The desugar produces `Ordering` nullary ctors (`Less` / `Equal`
             # / `Greater`), stamped with their owner, so each is a term of
             # `Ordering`'s sort whatever the function names (#1414).
-            return self.translate_expr(
-                self._desugar_compare(call), env)
+            return self._translate_compare(call, env)
 
         # #1480: a built-in whose compiled translation traps outside a
         # declared domain has that domain checked here, at every call, the
@@ -5509,7 +5512,7 @@ class SmtContext:
 
         An OWNER-stamped reference is the compiler's own, built after the
         check and typed by no table, and says which data type it means: the
-        ``Less`` that ``_desugar_compare`` emits is ``Ordering``'s, so a user
+        ``Less`` that ``_translate_compare``'s chain holds is ``Ordering``'s, so a user
         ``data ZzBox { Pad(Bool), Less }`` cannot capture it (#1414)."""
         if expr.owner is not None:
             sort = self._get_or_create_adt_sort(expr.owner, ())

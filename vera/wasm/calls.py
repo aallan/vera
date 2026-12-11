@@ -80,6 +80,9 @@ class CallsMixin:
         # each lowers through, are the registry's (`vera.builtins`,
         # #735); a name called at another arity falls through to the
         # routes below, as an ordinary call does.
+        # #2004: a `compare` Pass 1.6 reached, its operands evaluated once.
+        if call.node_id in self._compare_calls:
+            return self._translate_compare(call, env)
         if not bare_call_denotes_user_fn(call.name, self._scoped_fns):
             intrinsic = INTRINSICS.get(call.name)
             if intrinsic is not None and len(call.args) == intrinsic.arity:

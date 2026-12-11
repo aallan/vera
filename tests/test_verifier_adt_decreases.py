@@ -832,8 +832,16 @@ private fn sum(@List<Int> -> @Int)
         # #1814: a parameter's i64 range proves `gc_pressure.vera`'s
         # `@Int.0 - 1` under `@Int.0 > 0` at 22 and 60: +2 T1, -2 T3:
         # 483/105/588 -> 485/103/588.
-        assert t1 == 485, f"Expected 485 T1, got {t1}"
-        assert t3 == 103, f"Expected 103 T3, got {t3}"
+        #
+        # #1978: a rendered `Float64` cannot trap, so it has no
+        # `float_to_int_domain` row: `string_ops.vera` 48 (a literal,
+        # -1 T1), `maximum_syntax.vera` 371 and `ephemeris.vera` 477
+        # (-2 T3).  `ephemeris.vera` prints its distances through
+        # `format_au`, which rounds to six places first: its contract
+        # (+2 T1) and its `round` row (+1 T3).  +1 T1, -1 T3:
+        # 485/103/588 -> 486/102/588.
+        assert t1 == 486, f"Expected 486 T1, got {t1}"
+        assert t3 == 102, f"Expected 102 T3, got {t3}"
         assert total == 588, f"Expected 588 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance

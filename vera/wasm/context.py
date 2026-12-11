@@ -22,6 +22,7 @@ from __future__ import annotations
 import itertools
 import re
 from collections.abc import Iterator, Mapping
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, NoReturn
 
@@ -544,6 +545,10 @@ class WasmContext(
         # compilation, shared by every function's context, so a node built
         # where the program is rewritten is typed wherever it is lowered.
         self._built_types: dict[int, object] = {}
+        # #2004: the `compare` calls code generation's Pass 1.6 reached,
+        # by node identity, which `_translate_compare` lowers.  Empty for a
+        # bare WasmContext a test builds.
+        self._compare_calls: AbstractSet[int] = frozenset()
         # #820: the checker's TARGET type (``expected``) of every expression,
         # by node identity.  Consulted by ``_target_codegen_type`` — the
         # codegen dual of the verifier's ``_target_type_of`` — so the
@@ -617,6 +622,11 @@ class WasmContext(
     def set_built_types(self, types: dict[int, object]) -> None:
         """Share the compilation's table of built nodes' types (#1525)."""
         self._built_types = types
+
+    def set_compare_calls(self, calls: AbstractSet[int]) -> None:
+        """Share the compilation's set of `compare` calls Pass 1.6 reached
+        (#2004)."""
+        self._compare_calls = calls
 
     def set_call_targets(self, targets: Mapping[int, Instance]) -> None:
         """Seed the instance each generic call calls (#1679)."""

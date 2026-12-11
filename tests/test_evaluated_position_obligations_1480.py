@@ -1339,11 +1339,12 @@ def test_the_termination_proof_sees_every_call_in_its_scope(
     assert "failed to decrease" in ran.trap_message, ran
 
 
-# The rendering walk behind `show` asks whether a type holds a `@Float64`
-# by descending its constructor fields.  A non-regular declaration gives that
-# descent no fixed point; the check refuses the declaration (E129, #1429's
-# rule), and verification runs only on a program the check accepts, so the
-# walk never meets one.
+# The rendering walk behind `show` asked whether a type holds a `@Float64`
+# by descending its constructor fields, until a rendering stopped carrying
+# an obligation (#1978).  A non-regular declaration gives any such descent
+# no fixed point; the check refuses the declaration (E129, #1429's rule),
+# and verification runs only on a program the check accepts, so no walk
+# over a shown type meets one.
 NON_REGULAR_SHOWN = """\
 private data Nest<T> { N(Nest<Option<T>>), Z }
 

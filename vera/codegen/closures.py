@@ -409,6 +409,7 @@ class ClosureLiftingMixin:
         ctx.set_typed_program(self._typed)
         # #1525: the types of the nodes code generation built.
         ctx.set_built_types(self._built_types)
+        ctx.set_compare_calls(self._compare_calls)
         # #865: per-parameter concrete-@Byte flags for the call-site
         # int-literal → i32.const coercion inside closure bodies too.
         ctx.set_fn_byte_params(self._fn_byte_params)
