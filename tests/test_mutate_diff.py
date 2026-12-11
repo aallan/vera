@@ -2610,6 +2610,219 @@ class TestBudget:
             os.kill(pid, 9)  # the test's own straggler, before it fails
             raise AssertionError(f"the engine's child {pid} outlived the run")
 
+    def test_a_poll_that_asks_for_a_stop_stops_the_run_with_its_reason(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The lane looks at the running engine every ``POLL_S`` seconds, and a
+        look that names a reason stops it then, under that reason, long
+        before its budget."""
+        monkeypatch.setattr(md, "POLL_S", 0.1)
+        looks: list[float] = []
+
+        def poll(elapsed: float) -> str | None:
+            looks.append(elapsed)
+            return "prepass" if elapsed >= 1.0 else None
+
+        run = md.run_engine([sys.executable, "-c", "import time; time.sleep(60)"], cwd=tmp_path,
+                            budget_s=600, log_path=tmp_path / "log", grace_s=(5, 5), poll=poll)
+        assert run.stopped == "prepass"
+        assert len(looks) >= 5 and run.elapsed_s < 30
+
+
+#: An engine that prints its phases as mutmut's log shows them: the stats
+#: pass for ``STATS`` seconds, then the clean run, then its mutants (a
+#: progress line for each decided) for the rest of a minute.  Its stdout is
+#: a file, which Python writes in the locale's encoding unless told
+#: otherwise: cp1252 on Windows, which has no ``⠋``.  It sets no encoding of
+#: its own, as mutmut sets none: ``run_engine`` gives the engine's
+#: environment UTF-8 output.
+_PHASED = ("import sys, time\n"
+           "print('\\u280b Running stats', flush=True); time.sleep(float(sys.argv[1]))\n"
+           "print('\\u280b Running clean tests', flush=True)\n"
+           "print('Running mutation testing', flush=True)\n"
+           "for n in range(1, 4):\n"
+           "    print(f'\\u280b {n}/9  killed {n}', flush=True)\n"
+           "time.sleep(60)\n")
+
+
+class TestPhases:
+    """The engine's phases, read off its log as it runs: when each started,
+    and the mutants its progress line counts decided."""
+
+    def test_each_phase_is_timed_from_the_moment_its_title_appears(self, tmp_path: Path) -> None:
+        log = tmp_path / "log"
+        phases = md.LogPhases(log, started=100.0)
+        assert phases.look(now=101.0) is False and phases.phases == {}  # no log yet
+        log.write_text("⠋ Generating mutants\r    done in 40ms\n⠋ Running st", encoding="utf-8")
+        assert phases.look(now=102.0) is True
+        assert phases.phases == {"generate": 2.0}
+        with log.open("a", encoding="utf-8") as fh:  # the title completed by the next write
+            fh.write("ats\r⠋ Running stats\n⠋ Running clean tests\n")
+        assert phases.look(now=105.5) is True
+        assert phases.phases == {"generate": 2.0, "stats": 5.5, "clean": 5.5}
+        assert phases.look(now=200.0) is False  # nothing new: no phase moves
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write("Running mutation testing\n⠋ 3/728  \U0001f389 3\r⠋ 17/728  \U0001f389 16\r")
+        assert phases.look(now=300.0) is True
+        assert phases.phases["mutants"] == 200.0 and phases.decided == 17
+        assert md.reached_mutants(phases.phases) and not md.reached_mutants({"stats": 1.0})
+
+
+class TestPrepassBudget:
+    """With a bound on the passes before the first mutant, the budget is the
+    mutants' alone (#1997, #1998: the whole budget went before the first
+    mutant, and nothing said so)."""
+
+    @pytest.fixture(autouse=True)
+    def _quick_looks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(md, "POLL_S", 0.1)
+
+    @staticmethod
+    def _stopped(run: Any, log: Path) -> str:
+        """The stand-in's own output, for an assertion's message: a stand-in
+        that failed to start says why, not a bare ``None == 'budget'``."""
+        said = log.read_text(encoding="utf-8", errors="replace") if log.exists() else "(no log)"
+        return f"{run!r}\nthe stand-in engine wrote:\n{said}"
+
+    def _run(self, tmp_path: Path, script: str, *args: str, prepass_s: float | None,
+             budget_s: float, env: dict[str, str] | None = None) -> tuple[Any, str]:
+        engine = tmp_path / "engine.py"
+        engine.write_text(script, encoding="utf-8")
+        hook: dict[str, Any] = {} if prepass_s is None else {"prepass_s": prepass_s}
+        run, log, _ = md.run_dropping(
+            [sys.executable, str(engine), *args], tree=tmp_path,
+            pyproject=tmp_path / "pyproject.toml", config_for=lambda dropped: "",
+            budget_s=budget_s, workdir=tmp_path, env=dict(os.environ) if env is None else env,
+            **hook)
+        return run, self._stopped(run, log)
+
+    def test_the_engine_writes_its_log_in_utf8_whatever_the_locale(self, tmp_path: Path) -> None:
+        """Windows writes a redirected stdout in cp1252, which has no ``⠋``,
+        mutmut's first spinner frame: an engine that sets no encoding of its
+        own (mutmut sets none) would die on its first status line, and the
+        lane read its `exit 1` where a stop belonged.  The engine's
+        environment asks for UTF-8 output.  ``PYTHONIOENCODING=cp1252`` in
+        the environment handed to the lane stands in for a cp1252 locale, so
+        this fails on Linux and macOS too when nothing overrides it."""
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+        env["PYTHONIOENCODING"] = "cp1252"
+        run, said = self._run(tmp_path, _PHASED, "60", prepass_s=1.5, budget_s=600, env=env)
+        assert run.stopped == "prepass", said
+        assert "⠋ Running stats" in said and "UnicodeEncodeError" not in said, said
+
+    def test_a_title_the_engine_does_not_flush_still_reaches_the_lane(self, tmp_path: Path) -> None:
+        """mutmut prints ``Running mutation testing`` with a plain ``print``,
+        and a redirected stdout is block-buffered: the title can sit in the
+        buffer while the mutants run, and the lane, reading the log, would
+        stop them as a pre-pass that never reached a mutant.  The engine runs
+        unbuffered, so the title reaches the log as it is printed."""
+        script = "import time\nprint('Running mutation testing')\ntime.sleep(60)\n"
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONUNBUFFERED"}
+        run, said = self._run(tmp_path, script, prepass_s=1.0, budget_s=1.0, env=env)
+        assert run.stopped == "budget", said
+        (attempt,) = run.attempts
+        assert "mutants" in attempt["phases"] and attempt["ended"] == "stopped: budget", said
+
+    def test_a_bound_spent_before_the_first_look_is_still_the_pre_pass(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Both bounds together shorter than the lane's interval between
+        looks: the hard limit comes before any look at the log, and the
+        engine, still in its stats pass, is stopped as a pre-pass that
+        reached no mutant, not as a spent mutant budget that never began."""
+        monkeypatch.setattr(md, "POLL_S", 30.0)
+        run, said = self._run(tmp_path, _PHASED, "60", prepass_s=0.5, budget_s=0.5)
+        assert run.stopped == "prepass", said
+        (attempt,) = run.attempts
+        assert attempt["ended"] == "stopped: prepass" and "mutants" not in attempt["phases"], said
+
+    def test_an_engine_that_cannot_reach_its_first_mutant_is_stopped_at_the_bound(
+        self, tmp_path: Path,
+    ) -> None:
+        run, said = self._run(tmp_path, _PHASED, "60", prepass_s=1.5, budget_s=600)
+        assert run.stopped == "prepass", said
+        assert run.elapsed_s < 30
+        (attempt,) = run.attempts
+        assert set(attempt["phases"]) == {"stats"} and attempt["ended"] == "stopped: prepass"
+
+    def test_the_budget_counts_from_the_first_mutant(self, tmp_path: Path) -> None:
+        """A stats pass of 2 s and a budget of 1.5 s: the budget is spent on
+        mutants, so the run ends past 3.5 s, not at 1.5 s."""
+        run, said = self._run(tmp_path, _PHASED, "2", prepass_s=60, budget_s=1.5)
+        assert run.stopped == "budget", said
+        (attempt,) = run.attempts
+        assert attempt["phases"]["mutants"] >= 2.0, said
+        assert run.elapsed_s >= attempt["phases"]["mutants"] + 1.5, said
+        assert attempt["decided"] == 3, said
+
+    def test_each_attempt_is_timed_and_a_drop_is_charged_to_the_passes_before_the_mutants(
+        self, tmp_path: Path,
+    ) -> None:
+        """The first attempt's stats pass stops on a test that fails in the
+        copy; the second runs without it.  Both attempts' time before their
+        mutants comes out of the one bound."""
+        script = ("import sys, time\n"
+                  "from pathlib import Path\n"
+                  "print('Running stats', flush=True); time.sleep(1)\n"
+                  "if '--deselect' not in Path('pyproject.toml').read_text(encoding='utf-8'):\n"
+                  "    print('FAILED tests/test_m.py::test_f - OSError')\n"
+                  "    print('failed to collect stats. runner returned 1')\n"
+                  "    sys.exit(1)\n"
+                  "print('Running mutation testing', flush=True)\n")
+        engine = tmp_path / "engine.py"
+        engine.write_text(script, encoding="utf-8")
+        seen: list[int] = []
+        run, _, dropped = md.run_dropping(
+            [sys.executable, str(engine)], tree=tmp_path, pyproject=tmp_path / "pyproject.toml",
+            config_for=lambda dropped: "".join(f"--deselect={t}\n" for t in dropped),
+            budget_s=600, workdir=tmp_path, env=dict(os.environ), prepass_s=600,
+            on_progress=lambda attempts: seen.append(len(attempts)))
+        assert run.returncode == 0 and dropped == ["tests/test_m.py::test_f"]
+        first, second = run.attempts
+        assert first["ended"] == "dropped: tests/test_m.py::test_f" and "mutants" not in first["phases"]
+        assert second["ended"] == "exit 0" and "mutants" in second["phases"]
+        assert first["elapsed_s"] >= 1.0 and second["elapsed_s"] >= 1.0
+        assert seen and seen[-1] == 2  # each change reached the lane as it happened
+        timing = md.timing(run.attempts, prepass_budget_s=600, budget_s=600, decided=0)
+        # Each operand is rounded to a tenth, so their sum can differ from
+        # the rounded total by float error (1.1 + 1.3 is 2.4000000000000004).
+        assert timing["prepass_s"] == pytest.approx(first["elapsed_s"] + second["phases"]["mutants"])
+        assert timing["reached_mutants"] is True
+
+    def test_without_the_bound_the_budget_holds_every_attempt_as_before(self, tmp_path: Path) -> None:
+        """The nightly sweep passes no bound: its budget is every attempt's,
+        whatever phase the engine is in."""
+        run, said = self._run(tmp_path, _PHASED, "0", prepass_s=None, budget_s=1.5)
+        assert run.stopped == "budget" and run.elapsed_s < 30, said
+
+
+class TestTiming:
+    def test_the_time_before_the_mutants_and_on_them_and_the_rate(self) -> None:
+        attempts = [
+            {"attempt": 1, "phases": {"generate": 0.0, "stats": 30.0}, "elapsed_s": 900.0,
+             "ended": "dropped: t", "decided": None},
+            {"attempt": 2, "phases": {"generate": 0.0, "stats": 5.0, "clean": 805.0, "forced": 1100.0,
+                                      "mutants": 1120.0}, "elapsed_s": 1720.0, "ended": "stopped: budget",
+             "decided": 40},
+        ]
+        timing = md.timing(attempts, prepass_budget_s=2700, budget_s=600, decided=40)
+        assert timing["prepass_s"] == 2020.0 and timing["mutants_s"] == 600.0
+        assert timing["per_minute"] == 4.0 and timing["reached_mutants"] is True
+        line = md.timing_line(timing)
+        assert line.startswith("Time: 2,020 s before the first mutant, of the 2,700 s allowed")
+        assert "attempt 1: generate 30 s, stats 870 s (dropped: t)" in line
+        assert "attempt 2: generate 5 s, stats 800 s, clean 295 s, forced 20 s" in line
+        assert line.endswith("600 s on mutants of the 600 s budget: 40 decided, 4.0 a minute.")
+
+    def test_a_run_that_never_reached_a_mutant_says_so(self) -> None:
+        attempts = [{"attempt": 1, "phases": {"stats": 2.0}, "elapsed_s": 2700.0,
+                     "ended": "stopped: prepass", "decided": None}]
+        timing = md.timing(attempts, prepass_budget_s=2700, budget_s=2400, decided=0)
+        assert timing["reached_mutants"] is False and timing["mutants_s"] == 0.0
+        assert timing["per_minute"] is None
+        assert md.timing_line(timing).endswith("no mutant was reached, so the 2,400 s budget "
+                                               "for mutants was not started.")
+
 
 class TestOraclePlugin:
     """`tests/mutation_oracle.py`, the pytest plugin `[tool.mutmut]` loads."""
@@ -2969,6 +3182,10 @@ if args[0] == "run" and window is not None and not os.environ.get("FAKE_NO_WINDO
     # the window, here the mutants results.txt lists for it unless the test
     # names the counts.
     counts = json.loads(os.environ.get("FAKE_WINDOW_COUNTS", "null"))
+    if os.environ.get("FAKE_COUNT_SLEEP"):
+        # Counting takes this long, before mutmut prints anything.
+        import time
+        time.sleep(float(os.environ["FAKE_COUNT_SLEEP"]))
     if counts is None:
         counts = {}
         listed = (state / "results.txt").read_text(encoding="utf-8").split()
@@ -3010,7 +3227,20 @@ if args[0] == "run":
         if skipped and os.environ.get(env):
             with open(os.environ[env], "a", encoding="utf-8") as fh:
                 fh.write("".join(f"{nodeid}\\n" for nodeid in skipped.split(",")))
+    # The titles mutmut's log shows as each of its phases starts: by default
+    # a run that reaches its mutants.
+    print(os.environ.get("FAKE_RUN_PHASES", "Running stats\\nRunning clean tests\\n"
+                         "Running forced fail test\\nRunning mutation testing"), flush=True)
     print(os.environ.get("FAKE_RUN_OUTPUT", ""), flush=True)
+    if os.environ.get("FAKE_PEEK"):
+        # What the lane has on disk while the engine runs: the record and
+        # the summary, read once the lane has looked at the log.
+        import shutil, time
+        time.sleep(float(os.environ.get("FAKE_PEEK_AFTER", "1")))
+        record, summary = os.environ["FAKE_PEEK"].split("|")
+        for source, name in ((record, "peek.json"), (summary, "peek.md")):
+            if Path(source).exists():
+                shutil.copy(source, state / name)
     if os.environ.get("FAKE_RUN_SLEEP"):
         import time
         time.sleep(float(os.environ["FAKE_RUN_SLEEP"]))
@@ -3098,7 +3328,7 @@ def repo(tmp_path: Path) -> Path:
 
 def _main(repo: Path, tmp_path: Path, results: str, run_exit: int = 0,
           run_output: str = "", workdir: str | None = None,
-          budget: float | None = None,
+          budget: float | None = None, prepass_budget: float | None = None,
           ) -> tuple[int, dict[str, Any], list[dict[str, Any]]]:
     state = tmp_path / "state"
     state.mkdir(exist_ok=True)
@@ -3116,6 +3346,7 @@ def _main(repo: Path, tmp_path: Path, results: str, run_exit: int = 0,
             "--summary", str(tmp_path / "summary.md"),
             "--engine", sys.executable, str(engine),
             *(["--budget", str(budget)] if budget is not None else []),
+            *(["--prepass-budget", str(prepass_budget)] if prepass_budget is not None else []),
         ])
     finally:
         del os.environ["FAKE_STATE"], os.environ["FAKE_RUN_EXIT"], os.environ["FAKE_RUN_OUTPUT"]
@@ -3130,6 +3361,9 @@ class TestEndToEnd:
     def _no_git_locators(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
             monkeypatch.delenv(name, raising=False)
+        # The lane looks at the engine's log this often, and a budget of a
+        # second is read at a look: the stand-in's budgets are seconds.
+        monkeypatch.setattr(md, "POLL_S", 0.1)
 
     def test_the_repo_argument_wins_over_a_git_hooks_variables(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -3593,6 +3827,96 @@ class TestEndToEnd:
         assert f"**{headline}**" in (tmp_path / "summary.md").read_text(encoding="utf-8")
         assert f"::warning title=mutation (diff)::{headline}" in out.splitlines()
 
+    def test_passes_that_cannot_reach_the_first_mutant_say_so_first(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """#1997's final head and #1998's: the passes before the first mutant
+        ran out the time and every mutant was "not checked".  The headline
+        says no mutant was reached, and the line under it where the time
+        went, ahead of the table."""
+        monkeypatch.setattr(md, "POLL_S", 0.1)
+        monkeypatch.setenv("FAKE_RUN_PHASES", "Generating mutants\nRunning stats")
+        monkeypatch.setenv("FAKE_RUN_SLEEP", "60")
+        results = "    vera.m.x_kept__mutmut_1: not checked\n    vera.m.x_kept__mutmut_2: not checked\n"
+        code, record, _ = _main(repo, tmp_path, results, budget=600, prepass_budget=1.5)
+        out = capsys.readouterr().out
+        assert (code, record["stopped"]) == (0, "prepass")
+        assert record["outcome"].startswith("Incomplete: no mutant was reached: the passes before the "
+                                            "first one ran past their ")
+        assert record["timing"]["reached_mutants"] is False
+        assert record["timing"]["prepass_s"] >= 1.5 and record["timing"]["prepass_budget_s"] == 1.5
+        assert set(record["timing"]["attempts"][0]["phases"]) == {"generate", "stats"}
+        summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+        head = summary.split("| Function |")[0]
+        assert f"**{record['outcome']}**" in head and "Time: " in head
+        assert "no mutant was reached" in head.split("Time: ")[1]
+        assert f"::warning title=mutation (diff)::{record['outcome']}" in out.splitlines()
+
+    def test_a_bound_spent_while_the_engine_counts_its_window_is_a_prepass_stop(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The engine counts the window before mutmut prints anything, and a
+        bound spent there leaves no count.  That is the ordinary stop short
+        of the first mutant, not an engine failure: the run says no mutant
+        was reached and exits 0, and the window says why it is not checked
+        (it read as exit 2, "the engine stopped", before)."""
+        monkeypatch.setenv("FAKE_COUNT_SLEEP", "60")
+        code, record, _ = _main(repo, tmp_path, "", budget=600, prepass_budget=1.5)
+        assert (code, record["stopped"]) == (0, "prepass"), record
+        assert record["outcome"].startswith("Incomplete: no mutant was reached"), record["outcome"]
+        assert record["timing"]["attempts"][0]["phases"] == {}
+        assert "before the engine counted the window" in record["window"]["error"]
+
+    def test_a_missing_count_after_the_engine_started_is_still_an_engine_failure(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The count is written before mutmut's first title, so an engine that
+        showed one and wrote no count failed, whatever stopped it."""
+        monkeypatch.setenv("FAKE_NO_WINDOW", "1")
+        monkeypatch.setenv("FAKE_RUN_PHASES", "Generating mutants\nRunning stats")
+        monkeypatch.setenv("FAKE_RUN_SLEEP", "60")
+        code, record, _ = _main(repo, tmp_path, "", budget=600, prepass_budget=1.5)
+        assert (code, record["stopped"]) == (2, "engine"), record
+        assert "wrote no count" in record["window"]["error"]
+
+    def test_the_record_and_the_summary_say_where_the_time_went(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(md, "POLL_S", 0.1)
+        monkeypatch.setenv("FAKE_RUN_SLEEP", "0.5")
+        code, record, _ = _main(repo, tmp_path, "    vera.m.x_kept__mutmut_1: killed\n")
+        assert code == 0 and record["stopped"] is None
+        timing = record["timing"]
+        assert timing["reached_mutants"] is True and timing["decided"] == 1
+        (attempt,) = timing["attempts"]
+        assert list(attempt["phases"]) == ["stats", "clean", "forced", "mutants"]
+        assert attempt["ended"] == "exit 0"
+        assert timing["prepass_s"] + timing["mutants_s"] == pytest.approx(attempt["elapsed_s"], abs=0.2)
+        assert "Time: " in (tmp_path / "summary.md").read_text(encoding="utf-8")
+
+    def test_the_record_is_on_disk_while_the_engine_runs(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A run ended from outside (the step's limit, a cancel) leaves the
+        record on disk as it stood, for the upload: the phase reached, its timings, and every
+        mutant of the diff unchecked; the summary says the same."""
+        monkeypatch.setattr(md, "POLL_S", 0.1)
+        monkeypatch.setenv("FAKE_RUN_PHASES", "Generating mutants\nRunning stats")
+        monkeypatch.setenv("FAKE_PEEK", f"{tmp_path / 'out.json'}|{tmp_path / 'summary.md'}")
+        _main(repo, tmp_path, "    vera.m.x_kept__mutmut_1: killed\n")
+        peek = json.loads((tmp_path / "state" / "peek.json").read_text(encoding="utf-8"))
+        assert peek["stopped"] == "outside" and peek["phase"] == "stats"
+        assert peek["outcome"].startswith("Incomplete: the run was ended from outside")
+        assert set(peek["timing"]["attempts"][0]["phases"]) == {"generate", "stats"}
+        assert [(f["qualname"], f["mutants"]) for f in peek["functions"]] == [("kept", 0)]
+        summary = (tmp_path / "state" / "peek.md").read_text(encoding="utf-8")
+        assert peek["outcome"] in summary and "Time: " in summary
+        # The finished run's summary replaces the partial one; it is not added after it.
+        final = (tmp_path / "summary.md").read_text(encoding="utf-8")
+        assert final.count("## Mutation testing over this diff") == 1
+        assert "ended from outside" not in final
+
     def test_a_survivor_the_budget_cut_short_is_listed(
         self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
@@ -3817,9 +4141,25 @@ class TestWorkflow:
         assert "${{" not in step["run"], "context values reach the shell through env only"
         assert step["env"]["BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
         assert step["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
-        budget = int(re.search(r"--budget (\d+)", step["run"]).group(1))  # type: ignore[union-attr]
-        assert job["timeout-minutes"] * 60 >= budget + 10 * 60
         assert "continue-on-error" not in job and "continue-on-error" not in step
+
+    def test_the_step_ends_inside_the_job_so_the_record_is_uploaded(self) -> None:
+        """The passes before the first mutant have a bound of their own and
+        the budget is the mutants'.  The step's limit holds both, the stop's
+        grace, the listing and the survivors' diffs; the job's holds the step,
+        the self-tests before it and the upload after it.  A step that runs
+        to its own limit is ended by the runner and the job goes on to the
+        upload, which a job ended at the job's limit never reached (#1997's
+        run 48579415859)."""
+        job = self._job()
+        (step,) = [s for s in job["steps"] if "scripts/mutate_diff.py" in s.get("run", "")]
+        budget = int(re.search(r"--budget (\d+)", step["run"]).group(1))  # type: ignore[union-attr]
+        prepass = int(re.search(r"--prepass-budget (\d+)", step["run"]).group(1))  # type: ignore[union-attr]
+        after = 90 + md.ENGINE_CALL_TIMEOUT_S + md.DIFF_FETCH_S  # the stop's grace, results, diffs
+        assert step["timeout-minutes"] * 60 >= prepass + budget + after + 120
+        self_tests = 15 * 60  # the self-test step took 5.8 to 8.3 minutes on 10 Dec 2026
+        assert job["timeout-minutes"] * 60 >= step["timeout-minutes"] * 60 + self_tests + 5 * 60
+        assert job["timeout-minutes"] <= 360  # a hosted runner's limit
 
     def test_no_step_reads_the_scripts_exit_status(self) -> None:
         """The job's status is the script's exit status and nothing else:
