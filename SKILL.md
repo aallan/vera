@@ -950,11 +950,11 @@ set_to_array(@Set<String>.0)                        -- returns Array<String>
 ```vera
 decimal_from_int(42)                                -- returns Decimal (exact conversion)
 decimal_from_float(3.14)                            -- returns Decimal (via str conversion); requires a finite argument
-decimal_add(@Decimal.0, @Decimal.1)                 -- returns Decimal (addition)
-decimal_sub(@Decimal.0, @Decimal.1)                 -- returns Decimal (subtraction)
-decimal_mul(@Decimal.0, @Decimal.1)                 -- returns Decimal (multiplication)
-decimal_neg(@Decimal.0)                             -- returns Decimal (negation)
-decimal_abs(@Decimal.0)                             -- returns Decimal (absolute value)
+decimal_add(@Decimal.0, @Decimal.1)                 -- returns Decimal (addition, exact)
+decimal_sub(@Decimal.0, @Decimal.1)                 -- returns Decimal (subtraction, exact)
+decimal_mul(@Decimal.0, @Decimal.1)                 -- returns Decimal (multiplication, exact)
+decimal_neg(@Decimal.0)                             -- returns Decimal (negation, exact)
+decimal_abs(@Decimal.0)                             -- returns Decimal (absolute value, exact)
 decimal_round(@Decimal.0, 2)                        -- returns Decimal (round to N places, a tie away from zero)
 decimal_eq(@Decimal.0, @Decimal.1)                  -- returns Bool (equality)
 decimal_compare(@Decimal.0, @Decimal.1)             -- returns Ordering (Less/Equal/Greater)
@@ -963,6 +963,8 @@ decimal_to_float(@Decimal.0)                        -- returns Float64 (potentia
 ```
 
 `decimal_from_string` and `decimal_div` return `Option<Decimal>`; use `option_unwrap_or` or `match` to extract the value. `decimal_compare` returns `Ordering`; use `match` to dispatch on `Less`, `Equal`, `Greater`.
+
+Addition, subtraction, multiplication, negation and absolute value keep every digit: `10^28 + 1` is `10000000000000000000000000001`. Division alone rounds, to 28 significant digits with a tie to the even digit, so `1 / 3` is `0.3333333333333333333333333333`; round a result for display with `decimal_round`. A result whose adjusted exponent is outside `±999999999999999999`, or with more digits than the runtime can hold (a sum of `1E+100000000000000000` and `1` is written at exponent `0`), stops the program with a `host_error` naming the operation (spec §9.7.2).
 
 ### JSON operations
 
