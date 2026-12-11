@@ -60,11 +60,14 @@ from __future__ import annotations
 import hashlib
 
 from dataclasses import dataclass, field, fields, is_dataclass
-from typing import Any, Iterable, Iterator
+from typing import TYPE_CHECKING, Any, Iterable, Iterator
 
 from vera import ast
 from vera.errors import Diagnostic
 from vera.obligations.core import ProofObligation
+
+if TYPE_CHECKING:
+    from vera.smt import Refutation
 
 
 def _sha(text: str) -> str:
@@ -410,11 +413,18 @@ class FnCacheEntry:
     about the name means a future kind of contributor is carried by existing
     code instead of needing a new field.  An empty dict is a slice that
     contributed nothing.
+
+    ``refutations`` is the other (#2013): the questions the slice's solver
+    answered with a counterexample (`vera.smt.RefutationStore`), which a
+    later pass of the same fixpoint is answered from without asking.  A
+    replay stores them again, so a later pass reads the same store whether
+    the slice was replayed or verified.
     """
 
     diagnostics: list[Diagnostic]
     obligations: list[ProofObligation]
     result_disclosed: dict[str, list[Any]] = field(default_factory=dict)
+    refutations: tuple[Refutation, ...] = ()
 
 
 class DischargeCache:

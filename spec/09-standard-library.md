@@ -1559,7 +1559,7 @@ string_repeat("", 100)                   -- "" (empty)
 
 ### 9.6.15 Parsing Functions
 
-Parsing functions convert strings to typed values, returning `Result<T, String>` to represent success or failure. All strip leading and trailing ASCII whitespace (spaces, tabs, `\r`, `\n`) before parsing. All are pure and Tier 3 for verification.
+Parsing functions convert strings to typed values, returning `Result<T, String>` to represent success or failure. All strip leading and trailing ASCII whitespace before parsing: the six bytes `is_whitespace` names (§9.6.22), tab (`0x09`), `\n` (`0x0A`), `\v` (`0x0B`), `\f` (`0x0C`), `\r` (`0x0D`) and space (`0x20`), and no other. What remains must match the function's grammar, stated below with `digit` for one ASCII `0`–`9`, `?` for an optional part and `+` for one or more; whitespace inside it is a character outside the grammar. The text is held to the grammar before its value is held to the type, so a numeral with a stray character is the grammar's error whatever its size. All are pure, total and Tier 3 for verification ([#1869](https://github.com/aallan/vera/issues/1869)).
 
 The `Result` type used by parsing functions is the standard ADT:
 
@@ -1578,11 +1578,11 @@ public fn parse_nat(@String -> @Result<Nat, String>)
   requires(true) ensures(true) effects(pure)
 ```
 
-Parses a non-negative integer from a string. After stripping whitespace, the remaining characters must all be ASCII digits (`0`–`9`). Leading zeros are permitted (e.g., `"007"` parses as `7`).
+Parses a non-negative integer from a string. The grammar is `[+-]? digit+`, the one `parse_int` reads. Leading zeros are permitted (e.g., `"007"` parses as `7`). A `+` is read as `parse_int` reads it, and a `-` only before a numeral whose value is zero, so `"+0"` and `"-0"` both parse as `0`.
 
 Error messages:
-- `"empty string"`: the input is empty or contains only whitespace
-- `"invalid digit"`: a non-digit character was encountered
+- `"empty string"`: the input is empty, contains only whitespace, or is a sign with no digits
+- `"invalid digit"`: the input is outside the grammar (a non-digit character was encountered), or is a `-` before a numeral that is not zero
 - `"out of range"`: the numeral is above `9223372036854775807`, the largest `Nat` (§2.2)
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare parse_nat calls with their results in comments" -->
@@ -1590,6 +1590,10 @@ Error messages:
 parse_nat("42")        -- Ok(42)
 parse_nat("  7  ")     -- Ok(7)   (whitespace stripped)
 parse_nat("007")       -- Ok(7)   (leading zeros allowed)
+parse_nat("\t7\r\n")   -- Ok(7)   (any of the six whitespace bytes)
+parse_nat("+7")        -- Ok(7)
+parse_nat("-0")        -- Ok(0)
+parse_nat("-1")        -- Err("invalid digit")
 parse_nat("abc")       -- Err("invalid digit")
 parse_nat("")          -- Err("empty string")
 parse_nat("  ")        -- Err("empty string")
@@ -1604,11 +1608,11 @@ public fn parse_int(@String -> @Result<Int, String>)
   requires(true) ensures(true) effects(pure)
 ```
 
-Parses a signed integer from a string. After stripping whitespace, an optional leading `+` or `-` sign is consumed. The remaining characters must all be ASCII digits (`0`–`9`). A bare sign with no digits (e.g., `"-"`) is an error.
+Parses a signed integer from a string. The grammar is `[+-]? digit+`: an optional leading `+` or `-` sign, then ASCII digits. A bare sign with no digits (e.g., `"-"`) is an error.
 
 Error messages:
 - `"empty string"`: the input is empty, contains only whitespace, or is a sign with no digits
-- `"invalid digit"`: a non-digit character was encountered (after any sign)
+- `"invalid digit"`: the input is outside the grammar (a non-digit character was encountered, after any sign)
 - `"out of range"`: the numeral is outside the `Int` range, `-9223372036854775808 .. 9223372036854775807` (§2.2)
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare parse_int calls with their results in comments" -->
@@ -1622,6 +1626,7 @@ parse_int("-")         -- Err("empty string")
 parse_int("")          -- Err("empty string")
 parse_int("-9223372036854775808")  -- Ok(-9223372036854775808)
 parse_int("9223372036854775808")   -- Err("out of range")
+parse_int("99999999999999999999x") -- Err("invalid digit")
 ```
 
 #### parse_float64
@@ -1632,11 +1637,14 @@ public fn parse_float64(@String -> @Result<Float64, String>)
   requires(true) ensures(true) effects(pure)
 ```
 
-Parses a 64-bit floating-point number from a string. After stripping whitespace, an optional leading `-` sign is consumed, followed by one or more digits, an optional decimal point with additional digits, and an optional exponent (`e` or `E` followed by an optional sign and digits). At least one digit must appear in the integer part.
+Parses a 64-bit floating-point number from a string. The grammar is `-? digit+ ("." digit+)? ([eE] [+-]? digit+)?`: an optional leading `-` sign (a `+` is not read), one or more digits, an optional decimal point followed by one or more digits, and an optional exponent (`e` or `E`, an optional sign, and one or more digits). At least one digit must appear in the integer part, and at least one after a decimal point, so `".5"` and `"5."` are errors. `nan`, `inf` and `Infinity` are not in the grammar, so the three texts `float_to_string` prints for the non-finite values do not read back.
+
+The result is the `Float64` nearest the exact value of the decimal read, with one rounding: a tie goes to the one whose significand is even. Every digit counts, however many there are, and an exponent of any size is read for its value. A decimal that rounds to zero gives a zero with the decimal's sign (`"-1e-400"` is `-0.0`); a decimal whose nearest `Float64` is not finite, from `2^1024 - 2^970` up in magnitude, is an error. So `parse_float64(float_to_string(x)) == x` for every finite `x` (§9.6.11).
 
 Error messages:
-- `"empty string"`: the input is empty or contains only whitespace
-- `"invalid character"`: a non-digit, non-`.`, non-`e`/`E` character was encountered
+- `"empty string"`: the input is empty, contains only whitespace, or is a `-` with no digits
+- `"invalid character"`: the input is outside the grammar
+- `"out of range"`: the decimal's nearest `Float64` is not finite
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare parse_float64 calls with their results in comments" -->
 ```vera
@@ -1644,6 +1652,12 @@ parse_float64("3.14")      -- Ok(3.14)
 parse_float64("-2.5")      -- Ok(-2.5)
 parse_float64("42")        -- Ok(42.0)
 parse_float64("  1.0  ")   -- Ok(1.0) (whitespace stripped)
+parse_float64("1e-7")      -- Ok(0.0000001)
+parse_float64("2.5E+3")    -- Ok(2500.0)
+parse_float64("1152921504606847500.0")  -- Ok(1152921504606847488.0) (the nearest)
+parse_float64("1e400")     -- Err("out of range")
+parse_float64("+1.0")      -- Err("invalid character")
+parse_float64(".5")        -- Err("invalid character")
 parse_float64("abc")       -- Err("invalid character")
 parse_float64("")          -- Err("empty string")
 ```
@@ -1656,7 +1670,7 @@ public fn parse_bool(@String -> @Result<Bool, String>)
   requires(true) ensures(true) effects(pure)
 ```
 
-Parses a boolean from a string. After stripping whitespace, the remaining content must be exactly `"true"` or `"false"` (strict lowercase). No other forms are accepted: `"True"`, `"TRUE"`, `"yes"`, `"1"`, etc. all produce errors. This strictness prevents ambiguity when models generate boolean values.
+Parses a boolean from a string. The grammar is `"true" | "false"`: after stripping whitespace, the remaining content must be exactly `"true"` or `"false"` (strict lowercase). No other forms are accepted: `"True"`, `"TRUE"`, `"yes"`, `"1"`, etc. all produce errors. This strictness prevents ambiguity when models generate boolean values.
 
 Error messages:
 - `"expected true or false"`: the input does not match `"true"` or `"false"` after whitespace stripping
@@ -2388,7 +2402,7 @@ Decimal is an opaque built-in type implemented via host imports, following the s
 
 **`decimal_from_float(f)`** requires a finite `f`: its declared `requires` is `!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)`, obligated at each call as a user function's is (§6.4.2): `vera verify` proves it at the call, reports `E501` where a counterexample exists (`decimal_from_float(nan())`, or a parameter nothing bounds), and reports `E532`, a warning, where it cannot decide it. The check is compiled into every call, whether or not the verifier ran or proved it, and a call that reaches run time with a NaN or an infinity stops with a contract violation naming the built-in and the precondition (Section 11.8.5), before the host is called. So no `Decimal` is a NaN or an infinity, which is what `decimal_from_string` holds too, and every `Decimal` operation below is over finite values.
 
-**`decimal_from_string` grammar:** both runtimes accept exactly the language `[+-]? ( digits ( "." digits? )? | "." digits ) ( ("e" | "E") [+-]? digits )?` where `digits` is one or more ASCII `0`–`9`, applied after ignoring surrounding whitespace (the six code points `is_whitespace` names, `0x09`, `0x0A`, `0x0B`, `0x0C`, `0x0D` and `0x20`, and no others; they are stated here because the two host libraries' own trim functions disagree about the rest in both directions), and the exponent token (when present) MUST satisfy `|exp| <= 999999`, the default context's exponent floor, chosen to keep operand magnitudes bounded and the exponent-token check exact. Only finite decimals are accepted: special values (`NaN`, `sNaN`, `Infinity`), digit-group underscores (`1_000`), non-ASCII digits, and out-of-range exponent tokens are all rejected with `None`, even where a host decimal library would accept them. The accepted domain is defined by this grammar rather than inherited from whatever the host library parses (DESIGN.md: explicit over implicit). The Python host pre-validates with this grammar before constructing a `decimal.Decimal`, and the browser runtime's parser recognises the same language, checking the exponent token as a string before any numeric conversion (an unbounded token would otherwise round silently above 2^53). This `|exp| <= 999999` bound constrains **input literals** only; exact arithmetic on accepted operands can grow the exponent past it, as squaring the largest accepted literal shows, and such results are computed and rendered identically in both runtimes (the Python host runs the binary operations in a context whose exponent range is widened to the library maximum, `±10^18`, so a finite result never overflows and matches the browser's unbounded engine).
+**`decimal_from_string` grammar:** both runtimes accept exactly the language `[+-]? ( digits ( "." digits? )? | "." digits ) ( ("e" | "E") [+-]? digits )?` where `digits` is one or more ASCII `0`–`9`, applied after ignoring surrounding whitespace (the six code points `is_whitespace` names, `0x09`, `0x0A`, `0x0B`, `0x0C`, `0x0D` and `0x20`, and no others; they are stated here because the two host libraries' own trim functions disagree about the rest in both directions), and the exponent token (when present) MUST satisfy `|exp| <= 999999`, the default context's exponent floor, chosen to keep operand magnitudes bounded and the exponent-token check exact. Only finite decimals are accepted: special values (`NaN`, `sNaN`, `Infinity`), digit-group underscores (`1_000`), non-ASCII digits, and out-of-range exponent tokens are all rejected with `None`, even where a host decimal library would accept them. The accepted domain is defined by this grammar rather than inherited from whatever the host library parses (DESIGN.md: explicit over implicit). The Python host pre-validates with this grammar before constructing a `decimal.Decimal`, and the browser runtime's parser recognises the same language, checking the exponent token as a string before any numeric conversion (an unbounded token would otherwise round silently above 2^53). The token's bound is read from its digits, so a token of any length is accepted or refused by its value (`1e` followed by 5,000 zeros is `1`). This `|exp| <= 999999` bound constrains **input literals** only; exact arithmetic on accepted operands can grow the exponent past it, as squaring the largest accepted literal shows, and such results are computed and rendered identically in both runtimes, up to the range of exponents a `Decimal` holds (**Bounds**, below).
 
 <!-- vera:run fn="square_of_the_largest_literal" stdout="1E+1999998" -->
 ```
@@ -2426,7 +2440,28 @@ Returns `1E+1999998` on both runtimes. `decimal_from_string` yields an
 | `decimal_round(d, n)` | `Decimal, Int -> Decimal` | Round to `n` decimal places, a tie away from zero (below) |
 <!-- render_lists:end signatures-decimal-arithmetic -->
 
-**`decimal_round(d, n)`** returns the multiple of `10^-n` nearest to `d`, exactly, and a value exactly halfway between two such multiples rounds away from zero, the rule `round` follows (§9.6.9): `decimal_round` of `2.5` to `0` places is `3`, of `-2.5` is `-3`, of `0.125` to `2` places is `0.13`. A negative `n` rounds to that power of ten: `15` to `-1` places is `20` and `1250` to `-2` places is `1300`. The result holds `n` places, its exponent `-n`, when `n >= 0` (`1.5` to `3` places is `1.500`) and none, its exponent `0`, when `n < 0` (`20`, not `2E+1`), except where it would then take more than 28 digits, counted from its first nonzero digit (from the units digit for a zero), in which case the same value keeps the exponent it has: the operand's, or `-n` where it rounded (`1E+30` to `2` places is `1E+30`, and `0` to `40` places is `0`). The result prints as any `Decimal` of that value and exponent prints (`decimal_to_string`), so `0.00000001` to `8` places prints `1E-8`, as `decimal_from_string("0.00000001")` does. The rounding itself is never limited to 28 digits, so every `n` returns the rounded value; a zero result keeps the sign of `d`, which `decimal_to_string` does not print (`-0.4` to `0` places prints `0`).
+**Exact arithmetic; division alone rounds** ([#1978](https://github.com/aallan/vera/issues/1978)). `decimal_add`, `decimal_sub`, `decimal_mul`, `decimal_neg` and `decimal_abs` return the exact result, every digit of it: `10^28 + 1` is `10000000000000000000000000001`, and the product of two 28-digit values has all 55 or 56 of its digits. A sum or a difference is written at the smaller of the two operands' exponents, a product at their sum, and a negation or an absolute value at its operand's. `decimal_div` alone rounds: its result is the quotient to 28 significant digits, and a quotient exactly halfway between two 28-digit values goes to the one farther from zero, the tie rule `round` and `decimal_round` take (below), so the language has one: `10000000000000000000000000005` divided by `10` is `1000000000000000000000000001`, divided by `-10` is `-1000000000000000000000000001`, and `19999999999999999999999999999` divided by `2` is `1.000000000000000000000000000E+28`, the tie carrying into a new digit. A quotient that is exact in fewer digits is written with the exponent nearest the difference of the operands' exponents that holds it (`2.00` divided by `4` is `0.50`). So `1` divided by `3` is `0.3333333333333333333333333333`, and that times `3` is exactly `0.9999999999999999999999999999`: the rounding is the division's, which no finite decimal avoids.
+
+<!-- vera:run fn="ten_to_the_28_plus_one" stdout="10000000000000000000000000001" -->
+```
+-- Addition keeps every digit: 29 here, past the 28 that division rounds to.
+public fn ten_to_the_28_plus_one(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match decimal_from_string("1e28") {
+    Some(@Decimal) -> decimal_to_string(decimal_add(@Decimal.0, decimal_from_int(1))),
+    None -> "unreachable: 1e28 is inside the grammar"
+  }
+}
+```
+
+The conversions and comparisons are exact as well: `decimal_from_int` and `decimal_from_string` construct the value written, `decimal_from_float` the value of the float's shortest decimal, `decimal_to_string` writes every digit, and `decimal_compare` and `decimal_eq` compare the exact values. `decimal_to_float` is a conversion that rounds, once, to the nearest `Float64`, a value halfway between two going to the one whose last bit is even; it is a zero or an infinity exactly where that rounding gives one, of the value's sign. So a value below the smallest positive `Float64` is not always zero: `3E-324` rounds to `5e-324`, while `2E-324` and `2^-1075`, halfway between zero and `5e-324`, round to zero; and a value past the largest is not always an infinity: an infinity is the result from `2^1024 - 2^970` up in magnitude, halfway between the largest `Float64` and `2^1024`, and the largest `Float64` below it (the bound `parse_float64` states, §9.6.15).
+
+**Bounds.** A `Decimal` holds a value whose adjusted exponent, the exponent of its first digit (a zero's own exponent), lies between `-999999999999999999` and `999999999999999999`, the range of the Python runtime's decimal library. An operation whose result lies outside it stops the program (for division, the result is the rounded quotient: one whose exact value is just below `10^-999999999999999999` and whose 28 digits round up to it is returned, `1E-999999999999999999` divided by `1.00000000000000000000000000001` being `1.000000000000000000000000000E-999999999999999999`) with a `host_error` naming the operation and the range, the same text on both runtimes: `decimal_mul: the result's exponent is outside the range a Decimal holds (its adjusted exponent must be between -999999999999999999 and 999999999999999999, spec §9.7.2)`. Exactness has no bound in digits besides what a runtime can hold, and a result with more digits than that stops the program with a `host_error` that says so (`decimal_add: the exact result has more digits than this host can hold (spec §9.7.2)`), the same text on both runtimes. Where that happens differs between them: the browser runtime holds a coefficient in a JavaScript BigInt, whose size the engine bounds (2^30 bits in V8, about 323 million digits), and the Python runtime is bounded by the memory it can allocate. Because a sum is written at the smaller exponent, the sum of two values far apart in magnitude has as many digits as the distance between them: `1E+100000000000000000` plus `1` stops so, and so does the sum of `9.9E+999999999999999999` and the zero `0`.
+
+**`decimal_round(d, n)`** returns the multiple of `10^-n` nearest to `d`, exactly, and a value exactly halfway between two such multiples rounds away from zero, the rule `round` follows (§9.6.9) and `decimal_div` follows at its 28th digit (above): `decimal_round` of `2.5` to `0` places is `3`, of `-2.5` is `-3`, of `0.125` to `2` places is `0.13`. A negative `n` rounds to that power of ten: `15` to `-1` places is `20` and `1250` to `-2` places is `1300`. The result holds `n` places, its exponent `-n`, when `n >= 0` (`1.5` to `3` places is `1.500`) and none, its exponent `0`, when `n < 0` (`20`, not `2E+1`), except where it would then take more than 28 digits, counted from its first nonzero digit (from the units digit for a zero), in which case the same value keeps the exponent it has: the operand's, or `-n` where it rounded (`1E+30` to `2` places is `1E+30`, and `0` to `40` places is `0`). The result prints as any `Decimal` of that value and exponent prints (`decimal_to_string`), so `0.00000001` to `8` places prints `1E-8`, as `decimal_from_string("0.00000001")` does. Every `Int` is a place count it takes, and the rounding itself is never limited to 28 digits, so the result is the exactly rounded value for every `n`; where that value is past the range a `Decimal` holds, which only a rounding up to `10^1000000000000000000` reaches, it stops the program as any result there does (**Bounds**, above): `9.9E+999999999999999999` to `-999999999999999998` places is itself, and to `-999999999999999999` places it would be `1E+1000000000000000000`, and stops. A zero result keeps the sign of `d`, which `decimal_to_string` does not print (`-0.4` to `0` places prints `0`).
 
 **Comparison:**
 
@@ -2450,7 +2485,7 @@ private fn decimal_demo(-> @Int)
 }
 ```
 
-**Runtime parity:** Both runtimes provide exact decimal arithmetic and comparison over finite decimal values. The Python runtime uses `decimal.Decimal`; the browser runtime uses a scaled-BigInt engine that mirrors `decimal.Decimal`'s default context (28 significant digits, `ROUND_HALF_EVEN`) operation-for-operation: construction (`decimal_from_int`; `decimal_from_float` including Python's float-repr formatting, so `decimal_from_float(100.0)` renders `"100.0"` in both runtimes and the implied exponent carries through arithmetic; `decimal_from_string` under the grammar above), addition, subtraction, multiplication, division (ideal-exponent trailing-zero trimming; the Python host runs these four binary operations in an exponent-widened context, `Emax`/`Emin` = `±10^18`, so a finite result whose exponent exceeds the default `±999999` returns the same exact value as the browser's unbounded engine rather than raising), rounding (`decimal_round` above, exact for every `places` in both runtimes, a tie away from zero, which neither runtime's default context does), negation and absolute value (which apply the context, rounding to 28 significant digits like Python's unary operators), comparison, equality, and the canonical string form all agree byte-for-byte across the two runtimes, which the compile-once, compare-stdout-byte-exact parity tests in `tests/test_browser.py` (`TestBrowserDecimalExact856`) enforce. `decimal_compare` and `decimal_eq` share one exact numeric comparison in each runtime, so `decimal_from_string("1.0")` and `decimal_from_string("1")` compare `Equal` **and** `eq` in both. No `Decimal` is a NaN or an infinity: `decimal_from_float` refuses a non-finite argument before either host sees it (above), and `decimal_from_string` rejects the special values.
+**Runtime parity:** Both runtimes provide the arithmetic, comparison and refusals above over finite decimal values. The Python runtime uses `decimal.Decimal`, the exact operations at the library's largest precision and division in a 28-digit context, both with the exponent range above; the browser runtime uses a scaled-BigInt engine, its exponent a BigInt too, that gives the same results operation-for-operation: construction (`decimal_from_int`; `decimal_from_float` including Python's float-repr formatting, so `decimal_from_float(100.0)` renders `"100.0"` in both runtimes and the implied exponent carries through arithmetic; `decimal_from_string` under the grammar above), addition, subtraction, multiplication, negation and absolute value (exact), division (28 significant digits, a tie away from zero, ideal-exponent trailing-zero trimming), rounding (`decimal_round` above, exact for every `places` in both runtimes, a tie away from zero, and refused past the range in both), comparison, equality, the canonical string form and the two refusals all agree byte-for-byte across the two runtimes, which the compile-once, compare-stdout-byte-exact parity tests in `tests/test_browser.py` (`TestBrowserDecimalExact856`) and the matrix in `tests/test_decimal_exact_1978.py` enforce; the one difference is where each runtime runs out of room for digits (**Bounds**, above). `--target wasi-p2` hosts no `Decimal`: a program using one is refused there (`E908`). `decimal_compare` and `decimal_eq` share one exact numeric comparison in each runtime, so `decimal_from_string("1.0")` and `decimal_from_string("1")` compare `Equal` **and** `eq` in both. No `Decimal` is a NaN or an infinity: `decimal_from_float` refuses a non-finite argument before either host sees it (above), and `decimal_from_string` rejects the special values.
 
 ### 9.7.3 Markdown
 

@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The mutate step's own limit (below) plus installing the lock, both
     # lanes' self-tests (6 to 9 minutes) and the record's upload.
-    timeout-minutes: 160
+    timeout-minutes: 135
     steps:
       # The pull request's head, with the history that holds its merge base.
       - uses: actions/checkout@v7
@@ -91,13 +91,13 @@ jobs:
       # Two bounds: the passes before the first mutant (mutmut's stats pass
       # over the whole selection, its clean run, its forced-fail run, again
       # after a dropped test) get --prepass-budget, 80 min, and the mutants
-      # --budget, 40 min, from the moment their phase starts.  The step's
+      # --budget, 20 min, from the moment their phase starts.  The step's
       # limit holds both, the stop's grace, the listing and the survivors'
       # diffs, and ends inside the job's, so the upload below runs even on a
       # step the runner ends: the script keeps the record on disk as it
       # goes, the phase reached and its timings in it.
       - name: Mutate the functions this pull request changes
-        timeout-minutes: 135
+        timeout-minutes: 115
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -105,7 +105,7 @@ jobs:
           python scripts/mutate_diff.py
           --base "$BASE_SHA" --head "$HEAD_SHA"
           --prepass-budget 4800
-          --budget 2400
+          --budget 1200
           --workdir "$RUNNER_TEMP/mutate-diff"
           --json "$RUNNER_TEMP/mutation-diff.json"
           --summary "$GITHUB_STEP_SUMMARY"

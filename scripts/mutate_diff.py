@@ -103,7 +103,7 @@ reported as not observable in process, the rule MUTATION.md states for
 
 Usage:
     python scripts/mutate_diff.py                      # origin/main...HEAD
-    python scripts/mutate_diff.py --base <sha> --head <sha> --budget 2400 \\
+    python scripts/mutate_diff.py --base <sha> --head <sha> --budget 1200 \\
         --json out.json --summary "$GITHUB_STEP_SUMMARY"
 """
 
@@ -181,7 +181,7 @@ NO_TESTS_SENTENCE = "could not find any test case for any mutant"
 
 #: Seconds for the mutants: the budget counts from the moment mutmut starts
 #: its mutant phase, so the passes before it cannot spend it.
-DEFAULT_BUDGET_S = 2400
+DEFAULT_BUDGET_S = 1200
 
 #: Seconds the passes before the first mutant may take between them, over
 #: every attempt (a dropped test costs a second stats pass): generating the
@@ -353,9 +353,9 @@ RECURSION_FRAMES = 10
 MAX_SHOWN_SURVIVORS = 60
 
 #: Seconds the lane spends fetching survivors' diffs (one ``mutmut show``
-#: each), after the run's budget: the job's 55 minutes hold the 2400 s budget,
-#: the steps before it and the record's upload, and an unbounded fetch could
-#: spend them.  A survivor whose diff was not fetched by then is recorded
+#: each), after the run's budget: the mutate step's limit holds the two
+#: budgets, the stop's grace, the listing and this, and an unbounded fetch
+#: could spend it.  A survivor whose diff was not fetched by then is recorded
 #: without one, and says so.
 DIFF_FETCH_S = 300
 

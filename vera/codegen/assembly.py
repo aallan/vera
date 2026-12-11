@@ -44,6 +44,22 @@ GC_WORKLIST_SIZE = 65536  # 64 KiB worklist (16 384 entries)
 GC_WRAPTABLE_SIZE = 65536
 GC_WRAPTABLE_ENTRY_SIZE = 16
 
+#: The WebAssembly page: the unit a memory's size is declared and grown in.
+WASM_PAGE_SIZE = 65536
+
+
+def initial_pages(layout_end: int) -> int:
+    """The pages a module's memory declares at start, for a layout whose
+    fixed regions end at *layout_end* (#2008).
+
+    Everything the layout places below the heap is written or read before
+    the allocator first grows memory: the data segments at instantiation,
+    the shadow stack from the first pointer a function roots, the worklist
+    at the first collection.  So the declaration holds all of it, at least
+    one page; the heap above grows on demand (`$alloc`).
+    """
+    return max(1, -(-layout_end // WASM_PAGE_SIZE))
+
 
 def heap_trap(indent: str) -> str:
     """The allocator's heap-exhaustion trap as WAT text, at *indent* (#1479).
@@ -54,6 +70,130 @@ def heap_trap(indent: str) -> str:
     declared whenever they are (``_needs_alloc``)."""
     return "".join(
         f"{indent}{instr}\n" for instr in signal_instructions("heap_exhausted"))
+
+
+#: `$alloc`'s reuse of the free block at ``$node`` (payload ``$node_size``
+#: bytes, ``$prev`` the node before it on the free list, 0 when it is the
+#: head) for a request of ``$size`` bytes (#2016).  A block occupies
+#: ``align_up(size + 4, 8)`` bytes from its header, so the free block's
+#: span and the request's are multiples of 8 and differ by a multiple of 8.
+#: The header says ``$size`` (the span is the same; no load of the mark
+#: scan starts at or past the request's end, though the last word it loads
+#: can take up to 3 bytes of alignment slack past it, as for a bump
+#: allocation: `_emit_gc_scan`).  When the spans differ, the request
+#: keeps the front and the rest becomes a block of its own: a header whose
+#: payload is the rest less its 4-byte header, so the heap stays a chain of
+#: blocks from ``$gc_heap_start`` to ``$heap_ptr`` that the collector's
+#: walks step through, and the rest takes the node's place on the free list
+#: (its payload's first word is the link), so Phase 1b finds it and
+#: ``$gc_is_base`` refuses it.  The smallest rest is 8 bytes: a header and
+#: the link.  So a reused block is never more than the 7 bytes of
+#: alignment slack longer than the request, as a bump allocation is; before
+#: this the whole block went to the request, and a small value kept alive
+#: held every byte of the larger block it was given.
+#:
+#: The invariant every reader of a FREE block's header relies on: it states
+#: the block's whole payload, its span less the 4-byte header.  The two
+#: places a free block is made keep it: the sweep writes each free run's
+#: header as the run's payload (a lone freed block's too, whose object may
+#: have asked for up to 7 bytes less than its span), and the rest here is
+#: written as ``rest - 4``.  So ``$alloc``'s fit test, ``node_size >=
+#: size``, holds exactly when the request's span fits the block's: a block
+#: whose object asked for 9 bytes is reused by a request for 12, both spans
+#: being 16.  A block handed OUT has the opposite header, the size its
+#: request asked for, so no load of the mark scan starts past the request.
+#: The slack bytes a last word can take may be stale: a word they complete
+#: into another block's address keeps that block alive if it is allocated
+#: (any conservative scan of any word can), and marks nothing if it is free
+#: (Phase 1b), as on a bump allocation's slack and, before #2016, on every
+#: stale word of a reused block's whole span.
+#:
+#: Where a walk starts: ``$gc_fl_prev``, the node before the block the last
+#: walk took (the rest, or the taken block's successor, follows it now) or
+#: the last node the last walk passed when it found nothing (0: the head).
+#: The sweep resets it to 0.  Between two sweeps the walks therefore pass
+#: each free block at most once, and allocating costs the list's length
+#: plus a step an allocation, not the list's length an allocation: a first
+#: fit from the head over an address-ordered list of split-off rests
+#: visited about 4,700 blocks an allocation on #1676's 100,000-insert fold.
+#: A walk that finds nothing has skipped the blocks from the head to where
+#: it started, so when the bump would also run past memory ``$alloc``
+#: searches those before it collects or grows memory: one more pass of the
+#: list each time memory runs out (a block found there moves the start
+#: back, and the walks after it pass the blocks beyond it again).
+#: Nothing else unlinks a node, so ``$gc_fl_prev`` is always 0 or a node on
+#: the list.
+_ALLOC_TAKE = """\
+  (func $alloc_take (param $prev i32) (param $node i32) (param $node_size i32)
+      (param $size i32) (result i32)
+    (local $next i32) (local $total i32) (local $rest i32)
+    local.get $node
+    i32.load
+    local.set $next
+    ;; total = align_up(size + 4, 8); rest = align_up(node_size + 4, 8) - total
+    local.get $size
+    i32.const 11
+    i32.add
+    i32.const -8
+    i32.and
+    local.set $total
+    local.get $node_size
+    i32.const 11
+    i32.add
+    i32.const -8
+    i32.and
+    local.get $total
+    i32.sub
+    local.tee $rest
+    if
+      ;; The rest's header: payload rest - 4, unmarked
+      local.get $node
+      local.get $total
+      i32.add
+      i32.const 4
+      i32.sub
+      local.get $rest
+      i32.const 4
+      i32.sub
+      i32.const 1
+      i32.shl
+      i32.store
+      ;; It links to the node's successor and replaces the node
+      local.get $node
+      local.get $total
+      i32.add
+      local.get $next
+      i32.store
+      local.get $node
+      local.get $total
+      i32.add
+      local.set $next
+    end
+    ;; The next walk starts here: after prev, at the rest or next
+    local.get $prev
+    global.set $gc_fl_prev
+    ;; Unlink: prev.next (or the head) = next
+    local.get $prev
+    i32.eqz
+    if
+      local.get $next
+      global.set $gc_free_head
+    else
+      local.get $prev
+      local.get $next
+      i32.store
+    end
+    ;; The header: the size asked for, the mark clear.  Its span is the
+    ;; block's either way, and no load of the mark scan starts past it.
+    local.get $node
+    i32.const 4
+    i32.sub
+    local.get $size
+    i32.const 1
+    i32.shl
+    i32.store
+    local.get $node
+  )"""
 
 # #1433: the two ways a module BINDS a function identifier — a definition,
 # `(func $name ...)` opening its line, and a function import,
@@ -216,9 +356,14 @@ class AssemblyMixin:
             escaped = self._escape_wat_string(value)
             parts.append(f'  (data (i32.const {offset}) "{escaped}")')
 
+        # The end of the regions the layout fixes: the data alone, or, with
+        # the allocator, the GC regions above it too (#2008: the memory
+        # declared below is derived from it, and from nothing else).
+        data_end = self.string_pool.heap_offset
+        layout_end = data_end
+
         # GC infrastructure: globals, allocator, and collector
         if self._needs_alloc:
-            data_end = self.string_pool.heap_offset
             gc_stack_base = data_end
             gc_stack_size = GC_STACK_SIZE
             gc_worklist_size = GC_WORKLIST_SIZE
@@ -244,6 +389,7 @@ class AssemblyMixin:
                 data_end + gc_stack_size + gc_worklist_size
                 + wraptable_overhead
             )
+            layout_end = gc_heap_start
             # #1255: the heap starts ABOVE every value an inline i32 scalar
             # can hold, which is what makes a scalar that reaches the shadow
             # stack harmless — the mark phase's first guard is `val >=
@@ -336,6 +482,10 @@ class AssemblyMixin:
             )
             parts.append(
                 "  (global $gc_free_head (mut i32) (i32.const 0))"
+            )
+            # #2016: where $alloc's next walk of the free list starts.
+            parts.append(
+                "  (global $gc_fl_prev (mut i32) (i32.const 0))"
             )
             # #1382: origin of the transient object-base bitmap, rebuilt
             # at the top of every collection (see ``_emit_gc_collect``
@@ -497,12 +647,14 @@ class AssemblyMixin:
         # says so), whatever its code holds.  The instructions are read
         # from the text itself, so no emitter has a flag to set, and the
         # module's validation (`compile_program`) refuses any module this
-        # derivation gets wrong.
+        # derivation gets wrong.  Its size is the layout's (#2008): the
+        # pages that hold the data and the GC regions, never a constant.
         if (self._needs_memory or self.string_pool.has_strings()
                 or any(holds_memory_instruction(part) for part in parts)):
             parts.insert(
                 memory_at,
-                f'  (memory (export "{runtime_export("memory")}") 1)')
+                f'  (memory (export "{runtime_export("memory")}") '
+                f'{initial_pages(layout_end)})')
 
         parts.append(")")
         return "\n".join(parts)
@@ -517,9 +669,11 @@ class AssemblyMixin:
         $alloc(payload_size) -> ptr  (ptr points past the 4-byte header)
 
         Algorithm:
-          1. Try the free list (first-fit).
+          1. Try the free list (next fit from ``$gc_fl_prev``, #2016).
           2. Bump-allocate with a 4-byte object header.
-          3. If OOM: run $gc_collect, retry free list, else memory.grow.
+          3. If OOM: search the free list from the head to where step 1
+             started (#2016), else run $gc_collect, retry the free list,
+             else memory.grow.
 
         Diagnostic mode: when ``VERA_EAGER_GC=1`` (case-insensitive,
         also accepts ``true``/``yes``/``on``) is set in the environment
@@ -555,6 +709,7 @@ class AssemblyMixin:
             "    (local $prev i32)\n"
             "    (local $node i32)\n"
             "    (local $node_size i32)\n"
+            "    (local $start i32)\n"
             + eager_prefix
             + "    ;; Enforce the 31-bit size invariant: the header packs\n"
             "    ;; (size << 1) | mark into an i32, so size >= 2^31 would\n"
@@ -576,10 +731,21 @@ class AssemblyMixin:
             "    i32.and\n"
             "    local.set $total\n"
             "\n"
-            "    ;; --- Try free list (first-fit) ---\n"
-            "    i32.const 0\n"
-            "    local.set $prev\n"
-            "    global.get $gc_free_head\n"
+            "    ;; --- Try free list (next fit, #2016) ---\n"
+            "    ;; The walk starts after $gc_fl_prev, the node before\n"
+            "    ;; where the last walk took a block or ran out (0: the\n"
+            "    ;; head).  The sweep resets it, so between collections\n"
+            "    ;; the walks pass each free block once.  $start keeps\n"
+            "    ;; it: the blocks up to it are the ones this walk skips.\n"
+            "    global.get $gc_fl_prev\n"
+            "    local.tee $start\n"
+            "    local.tee $prev\n"
+            "    if (result i32)\n"
+            "      local.get $prev\n"
+            "      i32.load\n"
+            "    else\n"
+            "      global.get $gc_free_head\n"
+            "    end\n"
             "    local.set $node\n"
             "    block $fl_done\n"
             "    loop $fl_loop\n"
@@ -594,34 +760,18 @@ class AssemblyMixin:
             "      i32.const 1\n"
             "      i32.shr_u\n"
             "      local.set $node_size\n"
-            "      ;; if node_size >= requested size, reuse block\n"
+            "      ;; if node_size >= requested size, reuse block (a free\n"
+            "      ;; block's header states its whole payload, #2016)\n"
             "      local.get $node_size\n"
             "      local.get $size\n"
             "      i32.ge_u\n"
             "      if\n"
-            "        ;; Unlink: prev.next = node.next\n"
+            "        ;; Unlink it, split off what the request leaves (#2016)\n"
             "        local.get $prev\n"
-            "        i32.eqz\n"
-            "        if\n"
-            "          ;; node is the head\n"
-            "          local.get $node\n"
-            "          i32.load\n"
-            "          global.set $gc_free_head\n"
-            "        else\n"
-            "          local.get $prev\n"
-            "          local.get $node\n"
-            "          i32.load\n"
-            "          i32.store\n"
-            "        end\n"
-            "        ;; Clear mark bit, keep size\n"
             "        local.get $node\n"
-            "        i32.const 4\n"
-            "        i32.sub\n"
             "        local.get $node_size\n"
-            "        i32.const 1\n"
-            "        i32.shl\n"
-            "        i32.store\n"
-            "        local.get $node\n"
+            "        local.get $size\n"
+            "        call $alloc_take\n"
             "        return\n"
             "      end\n"
             "      ;; Advance: prev = node, node = node.next\n"
@@ -633,6 +783,9 @@ class AssemblyMixin:
             "      br $fl_loop\n"
             "    end\n"
             "    end\n"
+            "    ;; Ran out: until the next sweep, walks start at the end\n"
+            "    local.get $prev\n"
+            "    global.set $gc_fl_prev\n"
             "\n"
             "    ;; --- Bump allocate ---\n"
             "    global.get $heap_ptr\n"
@@ -643,7 +796,58 @@ class AssemblyMixin:
             "    i32.shl\n"
             "    i32.gt_u\n"
             "    if\n"
-            "      ;; OOM — try GC\n"
+            "      ;; OOM.  Before collecting or growing, every free block\n"
+            "      ;; has been looked at: the walk above passed those after\n"
+            "      ;; $start, so pass the head up to $start now (#2016).  A\n"
+            "      ;; collection sizes its mark bitmap above $heap_ptr and\n"
+            "      ;; grows memory when it does not fit, so at a memory cap\n"
+            "      ;; collecting where a skipped block fits would trap.\n"
+            "      ;; One pass a collection attempt: the walk that finds a\n"
+            "      ;; block here leaves the next to start before it.\n"
+            "      local.get $start\n"
+            "      if\n"
+            "        i32.const 0\n"
+            "        local.set $prev\n"
+            "        global.get $gc_free_head\n"
+            "        local.set $node\n"
+            "        block $hd_done\n"
+            "        loop $hd_loop\n"
+            "          local.get $node\n"
+            "          i32.eqz\n"
+            "          br_if $hd_done\n"
+            "          local.get $node\n"
+            "          i32.const 4\n"
+            "          i32.sub\n"
+            "          i32.load\n"
+            "          i32.const 1\n"
+            "          i32.shr_u\n"
+            "          local.set $node_size\n"
+            "          local.get $node_size\n"
+            "          local.get $size\n"
+            "          i32.ge_u\n"
+            "          if\n"
+            "            local.get $prev\n"
+            "            local.get $node\n"
+            "            local.get $node_size\n"
+            "            local.get $size\n"
+            "            call $alloc_take\n"
+            "            return\n"
+            "          end\n"
+            "          ;; $start was the last block the walk skipped\n"
+            "          local.get $node\n"
+            "          local.get $start\n"
+            "          i32.eq\n"
+            "          br_if $hd_done\n"
+            "          local.get $node\n"
+            "          local.set $prev\n"
+            "          local.get $node\n"
+            "          i32.load\n"
+            "          local.set $node\n"
+            "          br $hd_loop\n"
+            "        end\n"
+            "        end\n"
+            "      end\n"
+            "      ;; No free block fits: collect\n"
             "      call $gc_collect\n"
             "      ;; Retry free list after GC\n"
             "      i32.const 0\n"
@@ -667,25 +871,10 @@ class AssemblyMixin:
             "        i32.ge_u\n"
             "        if\n"
             "          local.get $prev\n"
-            "          i32.eqz\n"
-            "          if\n"
-            "            local.get $node\n"
-            "            i32.load\n"
-            "            global.set $gc_free_head\n"
-            "          else\n"
-            "            local.get $prev\n"
-            "            local.get $node\n"
-            "            i32.load\n"
-            "            i32.store\n"
-            "          end\n"
             "          local.get $node\n"
-            "          i32.const 4\n"
-            "          i32.sub\n"
             "          local.get $node_size\n"
-            "          i32.const 1\n"
-            "          i32.shl\n"
-            "          i32.store\n"
-            "          local.get $node\n"
+            "          local.get $size\n"
+            "          call $alloc_take\n"
             "          return\n"
             "        end\n"
             "        local.get $node\n"
@@ -696,6 +885,8 @@ class AssemblyMixin:
             "        br $fl2_loop\n"
             "      end\n"
             "      end\n"
+            "      local.get $prev\n"
+            "      global.set $gc_fl_prev\n"
             "      ;; Still OOM — grow memory.\n"
             "      ;; #487: pre-fix this grew by exactly 1 page (64 KB)\n"
             "      ;; regardless of how short of memory we were, so a\n"
@@ -796,7 +987,8 @@ class AssemblyMixin:
             "    local.get $ptr\n"
             "    i32.const 4\n"
             "    i32.add\n"
-            "  )"
+            "  )\n"
+            + _ALLOC_TAKE
         )
 
     def _emit_register_wrapper(self) -> str:
@@ -1113,9 +1305,9 @@ class AssemblyMixin:
 
         Phase 1 records every block on the allocation chain as an object
         base, the free ones too.  The sweep links a freed block through its
-        first payload word and leaves the rest of its payload, and
-        ``$alloc`` reuses a block whole, so a live object smaller than the
-        block it reused keeps the old payload in its slack.  A word that
+        first payload word and leaves the rest of its payload, so a live
+        object allocated into a reused block can hold an old word it never
+        wrote.  A word that
         equals a free block's address, stale or an integer, would mark that
         block, and through its link the free chain behind it with every
         stale graph those blocks still name.  Walking the free list and
@@ -1417,6 +1609,9 @@ class AssemblyMixin:
             "    (local $bm_bytes i32)\n"
             "    (local $bm_i i32)\n"
             "    (local $rs_end i32)\n"
+            "    (local $run i32)\n"
+            "    (local $end i32)\n"
+            "    (local $tail i32)\n"
             + wrap_locals
             + "\n"
             "    ;; Worklist region: gc_stack_limit .. gc_worklist_end.\n"
@@ -1854,8 +2049,20 @@ class AssemblyMixin:
                 else ""
             )
             + "    ;; === Phase 3: Sweep — build free list ===\n"
+            "    ;; #2016: a run of adjacent unmarked blocks becomes one free\n"
+            "    ;; block ($run is its payload, 0 after a marked block), so\n"
+            "    ;; the pieces $alloc_take splits off join their freed\n"
+            "    ;; neighbours and a larger request fits again.  The list is\n"
+            "    ;; in address order ($tail is its last block), and $alloc's\n"
+            "    ;; searches start at its head again ($gc_fl_prev).  Every free\n"
+            "    ;; block's header states its whole payload (its span less\n"
+            "    ;; the header), the invariant $alloc's fit test reads.\n"
             "    i32.const 0\n"
             "    local.set $free_head\n"
+            "    i32.const 0\n"
+            "    global.set $gc_fl_prev\n"
+            "    i32.const 0\n"
+            "    local.set $run\n"
             "    global.get $gc_heap_start\n"
             "    local.set $ptr\n"
             "    block $sw_done\n"
@@ -1867,38 +2074,63 @@ class AssemblyMixin:
             "      local.get $ptr\n"
             "      i32.load\n"
             "      local.set $header\n"
-            "      ;; size = header >> 1 (bit 0 = mark)\n"
+            "      ;; end = ptr + align_up(size + 4, 8), size = header >> 1\n"
             "      local.get $header\n"
             "      i32.const 1\n"
             "      i32.shr_u\n"
-            "      local.set $obj_size\n"
-            "      ;; Is it marked?\n"
-            "      local.get $header\n"
-            "      i32.const 1\n"
-            "      i32.and\n"
-            "      i32.eqz\n"
-            "      if\n"
-            "        ;; Unmarked: add to free list\n"
-            "        ;; payload[0] = free_head (next pointer)\n"
-            "        local.get $ptr\n"
-            "        i32.const 4\n"
-            "        i32.add\n"
-            "        local.get $free_head\n"
-            "        i32.store\n"
-            "        ;; free_head = payload_ptr\n"
-            "        local.get $ptr\n"
-            "        i32.const 4\n"
-            "        i32.add\n"
-            "        local.set $free_head\n"
-            "      end\n"
-            "      ;; Advance: ptr += align_up(size + 4, 8)\n"
-            "      local.get $obj_size\n"
             "      i32.const 11\n"
             "      i32.add\n"
             "      i32.const -8\n"
             "      i32.and\n"
             "      local.get $ptr\n"
             "      i32.add\n"
+            "      local.set $end\n"
+            "      ;; Is it marked?\n"
+            "      local.get $header\n"
+            "      i32.const 1\n"
+            "      i32.and\n"
+            "      if\n"
+            "        i32.const 0\n"
+            "        local.set $run\n"
+            "      else\n"
+            "        local.get $run\n"
+            "        i32.eqz\n"
+            "        if\n"
+            "          ;; A run starts: it ends the list (payload[0] = 0),\n"
+            "          ;; linked from the run before it, or the head\n"
+            "          local.get $ptr\n"
+            "          i32.const 4\n"
+            "          i32.add\n"
+            "          local.tee $run\n"
+            "          i32.const 0\n"
+            "          i32.store\n"
+            "          local.get $tail\n"
+            "          if\n"
+            "            local.get $tail\n"
+            "            local.get $run\n"
+            "            i32.store\n"
+            "          else\n"
+            "            local.get $run\n"
+            "            local.set $free_head\n"
+            "          end\n"
+            "          local.get $run\n"
+            "          local.set $tail\n"
+            "        end\n"
+            "        ;; The run reaches end: its header states its whole\n"
+            "        ;; payload, end - run, mark clear.  A lone block's too:\n"
+            "        ;; its object's size may be up to 7 bytes short of its\n"
+            "        ;; span, and $alloc fits by the header.\n"
+            "        local.get $run\n"
+            "        i32.const 4\n"
+            "        i32.sub\n"
+            "        local.get $end\n"
+            "        local.get $run\n"
+            "        i32.sub\n"
+            "        i32.const 1\n"
+            "        i32.shl\n"
+            "        i32.store\n"
+            "      end\n"
+            "      local.get $end\n"
             "      local.set $ptr\n"
             "      br $sw_loop\n"
             "    end\n"

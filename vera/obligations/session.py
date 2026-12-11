@@ -49,8 +49,8 @@ from vera.smt import SmtContext, resolve_timeout_ms
 from vera.transform import transform
 from vera.verifier import (
     ContractVerifier,
+    DisclosureFixpoint,
     VerifySummary,
-    disclosed_fn_names,
     summarize,
 )
 
@@ -135,11 +135,13 @@ class VerificationSession:
         # Phase B: per-function discharge cache (see cache.py for the
         # invalidation-key soundness model).
         self._cache = DischargeCache()
-        # #1363 (PR review): functions this session has found disclosed.
-        # Carried across runs so the warm path verifies under the same
-        # set the cold path computes, and folded into the cache key so a
-        # slice proved under a different set is never replayed.
-        self._disclosed: frozenset[str] = frozenset()
+        # #1363, #2013, #2017: the disclosure fixpoint under way, one per
+        # `verify_source`: what each pass verifies under (the disclosed set
+        # and each disclosed function's reason), derived by the one
+        # function the cold fixpoint uses (`DisclosureFixpoint`), and folded
+        # into the cache key so a slice verified under another context is
+        # never replayed.
+        self._fixpoint = DisclosureFixpoint()
         # Cached AST of the last successfully verified program.
         self.last_program: ast.Program | None = None
         # Cache observability for the most recent verify_source call.
@@ -184,7 +186,7 @@ class VerificationSession:
         below re-enters `_verify_source_fixpoint`, which must see the set the
         previous pass produced, and clearing there would not terminate.
         """
-        self._disclosed = frozenset()
+        self._fixpoint = DisclosureFixpoint()
         return self._verify_source_fixpoint(source, file, resolved_modules)
 
     def _verify_source_fixpoint(
@@ -343,8 +345,11 @@ class VerificationSession:
 
         # #1363 (PR review): the warm path must run under the same disclosed
         # set the cold path computes, or it proves at Tier 1 from facts cold
-        # withholds — a warm/cold divergence in the generous direction.
-        verifier._disclosed_fns = self._disclosed
+        # withholds — a warm/cold divergence in the generous direction.  Set
+        # with every other piece of the pass's context, by the one setter
+        # the cold fixpoint calls (#2017).
+        context = self._fixpoint.context
+        self._fixpoint.begin(verifier)
         # #1480: every refinement predicate the program declares, discharged
         # once, first — exactly where the cold `_verify_all_declarations`
         # runs it, so the two streams agree in order as well as content.  Not
@@ -383,12 +388,13 @@ class VerificationSession:
             decl = tld.decl
             key = fn_cache_key(decl, fn_map, context_hash, env)
             key = f"{key}\x1f{_cycle_key(decl)}"
-            if self._disclosed:
-                # A slice proved under a DIFFERENT disclosed set is stale:
-                # its statuses depend on which facts were withheld, which is
-                # not a property of the function's own subtree that
-                # `fn_cache_key` digests (#1363, PR review).
-                key = f"{key}\x1f{sorted(self._disclosed)!r}"
+            if context.cache_key():
+                # A slice proved under a DIFFERENT context is stale: its
+                # statuses depend on which facts were withheld, and its
+                # diagnostics on each disclosed producer's reason, neither
+                # a property of the function's own subtree that
+                # `fn_cache_key` digests (#1363, PR review; #2017).
+                key = f"{key}\x1f{context.cache_key()}"
             if decl.forall_vars:
                 # #732: a generic's verification depends on its concrete
                 # instantiation set, which is a property of its CALLERS — not of
@@ -405,6 +411,10 @@ class VerificationSession:
             if cached is not None:
                 out_diags.extend(cached.diagnostics)
                 out_obls.extend(cached.obligations)
+                # #2013: and what the slice refuted, stored again as this
+                # pass's, so a later pass of this fixpoint reads it as it
+                # would had the slice been verified here.
+                self._fixpoint.refutations.restore(cached.refutations)
                 # F2: the slice's whole contribution, `where` helpers with
                 # it.  Seeded back onto the verifier as well as into the
                 # session's set, because a LATER fresh slice consults
@@ -417,6 +427,7 @@ class VerificationSession:
             d0 = len(verifier.errors)
             o0 = len(verifier.obligations)
             before = dict(verifier._result_disclosed_fns)
+            refuted_from = self._fixpoint.refutations.mark()
             verifier._verify_fn(decl)
             # F2: the DELTA this slice produced — the declaration itself and
             # any `where` helper of it that forwards a disclosed value.
@@ -428,6 +439,7 @@ class VerificationSession:
                 diagnostics=list(verifier.errors[d0:]),
                 obligations=list(verifier.obligations[o0:]),
                 result_disclosed=contributed,
+                refutations=self._fixpoint.refutations.since(refuted_from),
             )
             self._cache.put(key, entry)
             out_diags.extend(entry.diagnostics)
@@ -447,31 +459,19 @@ class VerificationSession:
         verifier._verify_shadowed_module_generics()
         out_obls.extend(verifier.obligations[o0:])
         out_diags.extend(verifier.errors[e0:])
-
-        # #967: the summary is derived from the assembled obligation stream,
-        # exactly as the cold `verify_program` path derives it from its own —
-        # so the warm and cold summaries agree by construction (the tier counts
-        # can't drift from the obligations a consumer reads).
-        # #1407: the same union `ContractVerifier._disclosed_fn_names` takes —
-        # the obligation stream says which functions failed to establish their
-        # own declared type, `result_disclosed` says which hand such a value
-        # on, and the fixpoint below needs both or it settles one hop early.
-        # ONE term, not two.  The verifier's own map is the superset: a fresh
-        # slice's contribution is already in it, a replayed slice's is seeded
-        # back onto it above, and the imported-generic-clone pass — which runs
-        # AFTER this loop and verifies bodies of its own — reaches only it
-        # (CodeRabbit, PR #1418).  Unioning the per-slice tally beside it was
-        # measured dead: mutating either term away killed nothing, because
-        # each covered the other.  Keeping the superset alone leaves one term
-        # whose removal the warm cells do catch.
-        disclosed = (disclosed_fn_names(out_obls)
-                     | frozenset(verifier._result_disclosed_fns))
-        if not disclosed <= self._disclosed:
-            # Re-run knowing what this pass disclosed, exactly as the cold
-            # `verify_program` fixpoint does.  The set only grows, so this
-            # terminates; the cache is keyed on it, so slices from the previous
-            # set are not replayed.
-            self._disclosed = disclosed
+        # #2017: the context the next pass runs under, by the one function
+        # the cold fixpoint uses (`DisclosureFixpoint.next_pass`): the
+        # disclosed set (the obligation stream's, with the functions that
+        # hand on a disclosed value, #1407, of which the verifier's own map
+        # is the superset: a replayed slice's contribution is seeded back
+        # onto it above), grown, never replaced, and each disclosed
+        # function's reason.  None where the pass disclosed nothing new.
+        following = self._fixpoint.next_pass(
+            out_obls, verifier._result_disclosed_fns)
+        if following is not None:
+            # Re-run under it.  The set only grows, so this terminates; the
+            # cache is keyed on the context, so slices from the previous one
+            # are not replayed.
             return self._verify_source_fixpoint(
                 source, file=file, resolved_modules=resolved_modules,
             )
