@@ -105,6 +105,15 @@ FIXTURES: dict[str, tuple[str, int]] = {
     "wasm/calls_strings.py:_translate_char_code": (
         "public fn f(@Int -> @Nat)\n" + _HEAD
         + '{\n  string_char_code("abc", @Int.0)\n}\n', 4),
+    "wasm/calls_math.py:_translate_clamp": (
+        "public fn f(@Int, @Int, @Int -> @Int)\n" + _HEAD
+        + "{\n  clamp(@Int.2, @Int.1, @Int.0)\n}\n", 4),
+    "wasm/calls_math.py:_translate_float_clamp": (
+        "public fn f(@Float64, @Float64, @Float64 -> @Float64)\n" + _HEAD
+        + "{\n  float_clamp(@Float64.2, @Float64.1, @Float64.0)\n}\n", 4),
+    "wasm/calls_containers.py:_translate_decimal_from_float": (
+        "public fn f(@Float64 -> @Float64)\n" + _HEAD
+        + "{\n  decimal_to_float(decimal_from_float(@Float64.0))\n}\n", 4),
     "wasm/calls_math.py:_translate_float_to_int": (
         "public fn f(@Float64 -> @Int)\n" + _HEAD
         + "{\n  float_to_int(@Float64.0)\n}\n", 4),
@@ -175,6 +184,101 @@ def test_a_fixture_records_its_emitter(emitter: str) -> None:
         assert check.column > 0
         assert check.file == "prog.vera"
         assert check.prelude is False
+
+
+#: A built-in's declared domain (#1978), checked at the call through the
+#: contract channel: each fixture's emitter, a refused argument tuple, the
+#: built-in, and the `requires` its message must name.  NaN and the
+#: infinities are written as Python floats, which the host passes as f64.
+_NAN = float("nan")
+_INF = float("inf")
+_DOMAIN_REFUSALS: list[tuple[str, list[int | float], str, str]] = [
+    ("wasm/calls_math.py:_translate_clamp", [5, 10, 0],
+     "clamp", "@Int.1 <= @Int.0"),
+    ("wasm/calls_math.py:_translate_float_clamp", [0.5, 1.0, 0.0],
+     "float_clamp", "@Float64.1 <= @Float64.0"),
+    ("wasm/calls_math.py:_translate_float_clamp", [0.5, _NAN, 1.0],
+     "float_clamp", "@Float64.1 <= @Float64.0"),
+    ("wasm/calls_math.py:_translate_float_clamp", [0.5, 0.0, _NAN],
+     "float_clamp", "@Float64.1 <= @Float64.0"),
+    ("wasm/calls_containers.py:_translate_decimal_from_float", [_NAN],
+     "decimal_from_float",
+     "!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)"),
+    ("wasm/calls_containers.py:_translate_decimal_from_float", [_INF],
+     "decimal_from_float",
+     "!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)"),
+    ("wasm/calls_containers.py:_translate_decimal_from_float", [-_INF],
+     "decimal_from_float",
+     "!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)"),
+]
+
+
+@pytest.mark.parametrize(
+    ("emitter", "args", "builtin", "pre"), _DOMAIN_REFUSALS,
+    ids=["clamp-reversed", "float_clamp-reversed", "float_clamp-nan-lo",
+         "float_clamp-nan-hi", "decimal_from_float-nan",
+         "decimal_from_float-inf", "decimal_from_float-neg-inf"])
+def test_a_builtin_domain_fixture_fires_its_check(
+    emitter: str, args: list[int | float], builtin: str, pre: str,
+) -> None:
+    """The domain check the fixture records is the one that stops the call:
+    run outside the domain, the call traps with its row's kind, naming the
+    built-in and its `requires`; and the one check the record lists sits
+    where the verifier puts the call's
+    `call_pre` obligation, which it refutes (E501) over unconstrained
+    parameters."""
+    source, _line = FIXTURES[emitter]
+    result = _compile(source)
+    [check] = _by_emitter(result, emitter)
+    ran = pipeline.run(result, "f", args)
+    assert ran.trap is not None, ran.value
+    assert ran.trap.kind == TRAP_EMITTERS[emitter].kind
+    message = str(ran.trap)
+    assert f"Precondition violation in built-in {builtin}(" in message, message
+    assert f"requires({pre}) failed" in message, message
+    verified = pipeline.verify(source, file="prog.vera")
+    assert [(o.status, o.error_code, o.line, o.column)
+            for o in verified.obligations if o.kind == "call_pre"] == [
+        ("violated", "E501", check.line, check.column)]
+
+
+#: The same calls over a value the verifier cannot state, so each
+#: `call_pre` obligation is Tier 3 (E532) and the join must find the check.
+_UNDECIDED: dict[str, str] = {
+    "wasm/calls_math.py:_translate_clamp": (
+        "public fn f(@Int -> @Int)\n"
+        "  requires(true) ensures(true) effects(<Random>)\n"
+        "{\n  let @Int = Random.random_int(0, 10);\n"
+        "  clamp(5, @Int.1, @Int.0)\n}\n"),
+    "wasm/calls_math.py:_translate_float_clamp": (
+        "public fn f(@Float64 -> @Float64)\n"
+        "  requires(true) ensures(true) effects(<Random>)\n"
+        "{\n  let @Float64 = Random.random_float(());\n"
+        "  float_clamp(0.5, @Float64.0, @Float64.1)\n}\n"),
+    "wasm/calls_containers.py:_translate_decimal_from_float": (
+        "public fn f(@Unit -> @Float64)\n"
+        "  requires(true) ensures(true) effects(<Random>)\n"
+        "{\n  decimal_to_float(decimal_from_float("
+        "Random.random_float(())))\n}\n"),
+}
+
+
+@pytest.mark.parametrize("emitter", sorted(_UNDECIDED))
+def test_an_undecided_builtin_domain_check_is_reconciled(emitter: str) -> None:
+    """`vera verify` joins the domain check with the Tier 3 `call_pre`
+    obligation it is the runtime half of: one match, no mismatch, neither
+    E541 nor W004."""
+    source = _UNDECIDED[emitter]
+    assert len(_by_emitter(_compile(source), emitter)) == 1
+    verified = pipeline.verify(source, file="prog.vera", reconcile=True)
+    assert verified.ok, verified.errors
+    assert [(o.status, o.error_code) for o in verified.obligations
+            if o.kind == "call_pre"] == [("tier3", "E532")]
+    assert verified.reconciled is not None
+    report = verified.reconciled.report()
+    assert report["matched"] == 1 and report["mismatches"] == [], report
+    assert not [d for d in verified.diagnostics
+                if d.error_code in ("E541", "W004")]
 
 
 def test_every_kind_a_row_names_exists() -> None:
