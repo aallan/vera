@@ -44,6 +44,22 @@ GC_WORKLIST_SIZE = 65536  # 64 KiB worklist (16 384 entries)
 GC_WRAPTABLE_SIZE = 65536
 GC_WRAPTABLE_ENTRY_SIZE = 16
 
+#: The WebAssembly page: the unit a memory's size is declared and grown in.
+WASM_PAGE_SIZE = 65536
+
+
+def initial_pages(layout_end: int) -> int:
+    """The pages a module's memory declares at start, for a layout whose
+    fixed regions end at *layout_end* (#2008).
+
+    Everything the layout places below the heap is written or read before
+    the allocator first grows memory: the data segments at instantiation,
+    the shadow stack from the first pointer a function roots, the worklist
+    at the first collection.  So the declaration holds all of it, at least
+    one page; the heap above grows on demand (`$alloc`).
+    """
+    return max(1, -(-layout_end // WASM_PAGE_SIZE))
+
 
 def heap_trap(indent: str) -> str:
     """The allocator's heap-exhaustion trap as WAT text, at *indent* (#1479).
@@ -216,9 +232,14 @@ class AssemblyMixin:
             escaped = self._escape_wat_string(value)
             parts.append(f'  (data (i32.const {offset}) "{escaped}")')
 
+        # The end of the regions the layout fixes: the data alone, or, with
+        # the allocator, the GC regions above it too (#2008: the memory
+        # declared below is derived from it, and from nothing else).
+        data_end = self.string_pool.heap_offset
+        layout_end = data_end
+
         # GC infrastructure: globals, allocator, and collector
         if self._needs_alloc:
-            data_end = self.string_pool.heap_offset
             gc_stack_base = data_end
             gc_stack_size = GC_STACK_SIZE
             gc_worklist_size = GC_WORKLIST_SIZE
@@ -244,6 +265,7 @@ class AssemblyMixin:
                 data_end + gc_stack_size + gc_worklist_size
                 + wraptable_overhead
             )
+            layout_end = gc_heap_start
             # #1255: the heap starts ABOVE every value an inline i32 scalar
             # can hold, which is what makes a scalar that reaches the shadow
             # stack harmless — the mark phase's first guard is `val >=
@@ -497,12 +519,14 @@ class AssemblyMixin:
         # says so), whatever its code holds.  The instructions are read
         # from the text itself, so no emitter has a flag to set, and the
         # module's validation (`compile_program`) refuses any module this
-        # derivation gets wrong.
+        # derivation gets wrong.  Its size is the layout's (#2008): the
+        # pages that hold the data and the GC regions, never a constant.
         if (self._needs_memory or self.string_pool.has_strings()
                 or any(holds_memory_instruction(part) for part in parts)):
             parts.insert(
                 memory_at,
-                f'  (memory (export "{runtime_export("memory")}") 1)')
+                f'  (memory (export "{runtime_export("memory")}") '
+                f'{initial_pages(layout_end)})')
 
         parts.append(")")
         return "\n".join(parts)

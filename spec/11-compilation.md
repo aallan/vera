@@ -259,7 +259,7 @@ All strings are concatenated into a single data segment starting at offset 0. Ea
 
 ## 11.6 Linear Memory
 
-The WASM module exports one page (64 KiB) of linear memory as `"vera.memory"`. This memory holds:
+The WASM module exports its linear memory as `"vera.memory"`, declared at the number of 64 KiB pages that holds the string constants and the GC regions, at least one (Chapter 12, Section 12.2.3). This memory holds:
 
 - **String constants** (data section, starting at offset 0)
 - **GC regions**: the shadow stack, the mark worklist and, for a program holding host-backed values, the wrapper table
