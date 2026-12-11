@@ -454,7 +454,7 @@ array, useful when processing diagnostics programmatically.
 ### Primitive types
 
 - `Bool`: `true`, `false`
-- `Int`: signed 64-bit integer; `+`, `-`, `*`, `abs` and `INT_MIN / -1` trap on overflow, and each has a verifier obligation (E528). Negating an `@Int` is obligated like `0 - x`, so a function that writes `-@Int.0` either excludes `INT_MIN` with a precondition (`requires(@Int.0 > -9223372036854775808)`) or carries a run-time check that traps there. `/` and `%` are Euclidean: the remainder is never negative, so `-7 / 2` is `-4`, `-7 % 2` is `1` and `x % 2 == 1` holds for every odd `x`; `Float64` `%` follows the same rule (`-7.5 % 2.0` is `0.5`)
+- `Int`: signed 64-bit integer; `+`, `-`, `*`, `abs` and `INT_MIN / -1` trap on overflow, and each has a verifier obligation (E528). Negating an `@Int` is obligated like `0 - x`, so a function that writes `-@Int.0` either excludes `INT_MIN` with a precondition (`requires(@Int.0 > -9223372036854775808)`) or carries a run-time check that traps there. `/` and `%` are Euclidean: the remainder is never negative, so `-7 / 2` is `-4`, `-7 % 2` is `1` and `x % 2 == 1` holds for every odd `x`; `Float64` `%` follows the same rule (`-7.5 % 2.0` is `0.5`). An integer `a % b` is a `Nat` whatever its operands' types, so `let @Nat = @Int.0 % @Int.1` needs no conversion, and `a % b - c % d` is a `Nat` subtraction with an underflow obligation (E502): bind one remainder at `@Int` first (`let @Int = a % b;`) where the difference may be negative
 - `Nat`: natural number, the non-negative half of the 64-bit `Int` (`0` to `2^63 - 1`)
 - `Float64`: 64-bit IEEE 754 floating-point
 - `Byte`: unsigned 8-bit integer (0–255)

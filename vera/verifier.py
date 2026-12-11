@@ -804,9 +804,10 @@ def _entry_expressible(expr: ast.Expr) -> bool:
 def _plainly_int(expr: ast.Expr) -> bool:
     """Whether *expr* is `@Int` read off its own spelling: an integer
     literal (an `Int`, spec §4.2), a negation, a slot of type `Int`, or
-    arithmetic with such an operand (an arithmetic result has the more
-    general operand's type).  False where it may be `@Nat` (a `@Nat` slot,
-    or a slot whose type is an alias) — the case that can trap below
+    arithmetic other than `%` with such an operand (an arithmetic result has
+    the more general operand's type).  False where it may be `@Nat` (a
+    `@Nat` slot, a slot whose type is an alias, or a remainder, which is a
+    `@Nat` whatever its operands) — the case that can trap below
     zero (:meth:`ContractVerifier._no_new_trap`)."""
     if isinstance(expr, ast.IntLit):
         return True
@@ -815,9 +816,10 @@ def _plainly_int(expr: ast.Expr) -> bool:
     if isinstance(expr, ast.SlotRef):
         return expr.type_name == "Int" and not expr.type_args
     if isinstance(expr, ast.BinaryExpr) and expr.op in (
-            ast.BinOp.ADD, ast.BinOp.SUB, ast.BinOp.MUL, ast.BinOp.DIV,
-            ast.BinOp.MOD):
+            ast.BinOp.ADD, ast.BinOp.SUB, ast.BinOp.MUL, ast.BinOp.DIV):
         return _plainly_int(expr.left) or _plainly_int(expr.right)
+    # A remainder is a `@Nat` whatever its operands (spec §4.4, #1978), so
+    # `@Int.0 % 3 - @Int.1 % 5` is the subtraction that can trap.
     return False
 
 
@@ -16033,9 +16035,14 @@ class ContractVerifier:
                 ast.BinOp.ADD, ast.BinOp.SUB, ast.BinOp.MUL,
                 ast.BinOp.DIV, ast.BinOp.MOD,
             ):
-                # Per checker.py:264-267, the result of an arithmetic
-                # operator is the more general operand type (Nat <: Int).
-                # So the result is @Nat iff BOTH operands are @Nat.
+                # The result of an arithmetic operator is the more general
+                # operand type (Nat <: Int, spec §4.4), so it is @Nat iff
+                # BOTH operands are @Nat.  An integer `%` is a `Nat` whatever
+                # its operands (#1978), but this reading holds no types: a
+                # `%` over `Float64` operands spells the same, so it is
+                # answered by its operands here, False where they do not
+                # say, and the checker's type above answers every `%` it
+                # typed.
                 return (self._is_nat_typed(expr.left)
                         and self._is_nat_typed(expr.right))
             return False
