@@ -19,7 +19,6 @@ from vera.formatter import (
     format_type_canonical,
 )
 from vera.checker.sql import resolve_array_len, resolve_literal_string
-from vera.checker.resolution import same_type_and_facts
 from vera.lowering import (
     PREDICATE_ARITY,
     PREDICATE_PARAMETER,
@@ -38,12 +37,14 @@ from vera.types import (
     contains_literal_hole,
     contains_typevar,
     contains_unknown,
+    default_literal_holes,
     EffectInstance,
     erases_to_unit,
     FLOAT64,
     FunctionType,
     INT,
     is_effect_subtype,
+    is_literal_hole,
     is_subtype,
     NAT,
     literal_context,
@@ -58,6 +59,7 @@ from vera.types import (
     PureEffectRow,
     RefinedType,
     STRING,
+    substitute,
     TO_STRING_BUILTINS,
     Type,
     types_equal,
@@ -125,14 +127,6 @@ def _render_scope_table(bindings: Sequence[tuple[str, str]]) -> str:
     return table
 
 
-def _element_list(indices: Sequence[int]) -> str:
-    """`element 1`, `elements 1 and 3`, `elements 1, 2 and 4`."""
-    if len(indices) == 1:
-        return f"element {indices[0]}"
-    head = ", ".join(str(i) for i in indices[:-1])
-    return f"elements {head} and {indices[-1]}"
-
-
 @dataclass(frozen=True)
 class Held:
     """An expression's first synthesis, before the type its position's
@@ -161,6 +155,32 @@ def _type_variable_names(ty: Type) -> set[str]:
         return {v for part in (*base.params, base.return_type)
                 for v in _type_variable_names(part)}
     return set()
+
+
+#: The name an array literal's element gives the position a literal of it
+#: decides, open for the elements whose type is declared there to fill
+#: (`ExpressionsMixin._element_join`).
+_LITERAL_MASK = "lit?"
+
+
+def _literal_beside_declared(softs: Sequence[Type]) -> bool:
+    """Whether, at some position of the element types *softs* (each with
+    the positions its literals decide a hole, `_literal_soft_type`), one
+    element's literal decides the type and another's is declared: an
+    integer type or a refinement of one."""
+    holes = [is_literal_hole(s) for s in softs]
+    if any(holes):
+        return any(not hole and base_type(s) in (INT, NAT, BYTE)
+                   for hole, s in zip(holes, softs))
+    first = softs[0] if softs else None
+    if (isinstance(first, AdtType)
+            and all(isinstance(s, AdtType) and s.name == first.name
+                    and len(s.type_args) == len(first.type_args)
+                    for s in softs)):
+        return any(_literal_beside_declared([
+            s.type_args[k] for s in softs if isinstance(s, AdtType)])
+            for k in range(len(first.type_args)))
+    return False
 
 
 def _holds_unknown(ty: Type) -> bool:
@@ -1247,15 +1267,22 @@ class ExpressionsMixin:
             # The first synthesis's warnings and typed holes are withdrawn:
             # this one reports them at the type the context names (a hole's
             # `expected Int`, not `expected unknown`).
-            self.errors[:] = [d for d in self.errors
-                              if not any(d is n for n in held.notes)]
-            self._seen_diag_keys.difference_update(held.keys)
-            if self.hole_sites is not None:
-                self.hole_sites[:] = [h for h in self.hole_sites
-                                      if not any(h is n for n in held.holes)]
+            self._withdrawn(held)
             return self._synth_expr(expr, expected=target)
         self._release(held)
         return held.ty
+
+    def _withdrawn(self, held: Held) -> Held:
+        """*held*, a clean synthesis, with the warnings, typed holes and
+        refusals it recorded withdrawn, for a synthesis against the type
+        its context names to report in its place."""
+        self.errors[:] = [d for d in self.errors
+                          if not any(d is n for n in held.notes)]
+        self._seen_diag_keys.difference_update(held.keys)
+        if self.hole_sites is not None:
+            self.hole_sites[:] = [h for h in self.hole_sites
+                                  if not any(h is n for n in held.holes)]
+        return Held(held.ty, (), held.clean, (), (), ())
 
     def _release(self, held: Held) -> None:
         """Make the refusals *held* holds: no context gave the index its
@@ -1415,8 +1442,7 @@ class ExpressionsMixin:
             self.env.bind(tname, resolved, "destruct")
 
     def _check_in_literal_context(self, expr: ast.Expr, ty: Type | None,
-                                  context: Type, *,
-                                  component: bool = False) -> Type | None:
+                                  context: Type) -> Type | None:
         """*expr*, synthesized as *ty* without an expected type, checked
         again against *context* where a generic call it reaches let its
         literals fix a position that *context* makes a `Nat` or a `Byte`
@@ -1438,12 +1464,10 @@ class ExpressionsMixin:
         at, which fixes that variable (rule C, spec §5.9), as a constructor's
         argument takes its field's type (#1684, PR 1864 review), and an
         index whose collection leaves its element type open
-        (`empty_ord(())[0]`), which rule I then reads at *context*.  A
-        `Tuple`'s *component* holds a constructor whose type leaves a
-        variable open (`None`, `Nil`, `Some(None)`) the same way, as a
-        user constructor's field does (`P(None, 1)`); an array literal's
-        element takes the context's part through the element rule instead
-        (spec §4.12.1).  Returns the type the check settled on."""
+        (`empty_ord(())[0]`), which rule I then reads at *context*.  An
+        array literal's element and a `Tuple`'s component are checked
+        against their context directly (`_check_component`, spec §4.12.1,
+        §4.11.1).  Returns the type the check settled on."""
         if ty is None or isinstance(ty, UnknownType):
             return ty
         # The open call's re-check is blocked only by what cannot fix its
@@ -1454,10 +1478,7 @@ class ExpressionsMixin:
         # instruments, #1862).  The enclosing function's own type parameter
         # is a type like any other (`let @Array<Option<T>> = [none_ord(())]`
         # inside a `forall<T>` fixes `none_ord`'s variable at that `T`).
-        open_kinds: tuple[type, ...] = (ast.FnCall, ast.ModuleCall,
-                                        ast.IndexExpr)
-        if component:
-            open_kinds += (ast.ConstructorCall, ast.NullaryConstructor)
+        open_kinds = (ast.FnCall, ast.ModuleCall, ast.IndexExpr)
         left_open = (isinstance(expr, open_kinds)
                      and contains_fresh_typevar(ty)
                      and not contains_unknown(context))
@@ -1666,7 +1687,15 @@ class ExpressionsMixin:
 
     def _check_array_lit(self, expr: ast.ArrayLit, *,
                          expected: Type | None = None) -> Type | None:
-        """Type-check an array literal."""
+        """Type-check an array literal (spec §4.12.1).
+
+        Where the literal's context expects an array type whose element
+        type closes (`_closes`), that is the element type, and each element
+        is checked against it as a call's argument is checked against its
+        parameter (`_check_component`, `_judge_element`).  Otherwise the
+        element type is the join of the elements' types, the join a
+        `match`'s arms take (`_join_step`, `_value_join`), in whatever
+        order the elements come (#1949, #1948, part of #1952)."""
         if not expr.elements:
             # An empty literal takes its element type from its context
             # (spec §4.12.1, #1684); with none it is unknown.
@@ -1679,14 +1708,6 @@ class ExpressionsMixin:
                 return AdtType("Array", (ctx.type_args[0],))
             return AdtType("Array", (UnknownType(),))
         self._clear_element_targets(expr)
-
-        # An element is synthesized with no expected type; where *expected*
-        # makes it a `Nat` and a generic call in it let a negative literal
-        # fix an `Int` there, it is checked against the element type
-        # (`_check_in_literal_context`; PR #1583 review).  An element that
-        # leaves a part open is then checked against the literal's element
-        # type, or against the context's where no element gives one
-        # (`_settle`, #1812).
         expected_base = base_type(expected) if expected is not None else None
         element_ctx = (
             expected_base.type_args[0]
@@ -1694,94 +1715,264 @@ class ExpressionsMixin:
                 and expected_base.name == "Array"
                 and len(expected_base.type_args) == 1)
             else None)
-        elem_types: list[Type | None] = []
-        helds: list[Held] = []
-        for elem in expr.elements:
-            held = self._synth_held(elem)
-            et = held.ty
-            if element_ctx is not None:
-                et = self._check_in_literal_context(elem, et, element_ctx)
-            # Synthesized again against the context: what it holds stands.
-            helds.append(held if et is held.ty else Held(et, (), held.clean))
-            elem_types.append(et)
+        if element_ctx is not None and self._closes(element_ctx):
+            return self._check_array_against(expr, element_ctx)
+        return self._check_array_joined(expr, expected_base)
 
-        element_type = self._array_element_type(
-            expr, elem_types, expected_base, element_ctx)
-        if element_type is None:
-            # The elements have no join (E162): the literal has no type,
-            # `Unknown`, which no consumer judges, so the refusal stands
-            # alone (#1922).  Not `Array<Unknown>`: that is a type a
-            # consumer still judges (an interpolation refuses any array,
-            # E148), where the literal is refused already.  An element whose
-            # type stands holds refusals of its own (an index inside it it
-            # could not type), which are made, as `_settle` makes them; one
-            # whose type is open would take the literal's element type, which
-            # there is none of, so its open index is the refusal's, not its
-            # own.
-            for held in helds:
-                if not (held.clean and (
-                        held.ty is None or contains_unknown(held.ty)
-                        or self._leaves_open(held.ty))):
-                    self._release(held)
-            return UnknownType()
-        known = not isinstance(element_type, UnknownType)
-        settled = [self._settle(elem, held,
-                                element_type if known else element_ctx)
-                   for elem, held in zip(expr.elements, helds)]
-        if (not known and element_ctx is not None
-                and all(t is not None and not contains_unknown(t)
-                        for t in settled)):
-            element_type = element_ctx
+    def _check_array_against(self, expr: ast.ArrayLit,
+                             element_type: Type) -> Type:
+        """The literal *expr* whose context expects `Array<element_type>`:
+        each element checked against *element_type* as a call's argument is
+        checked against its parameter, and refused at the element where it
+        is no *element_type* (spec §4.12.1).  The literal is an
+        `Array<element_type>` whatever an element gives: a refused element
+        is reported once, where it stands, and the context the literal
+        meets is not refused again.
+
+        A zero-size element type was refused where it was written (E135,
+        `_resolve_type`), so it is not refused here again."""
+        for i, elem in enumerate(expr.elements):
+            ty = self._check_component(elem, element_type)
+            if ty is None or isinstance(ty, UnknownType):
+                continue
+            self._judge_element(elem, i, ty, element_type,
+                                "the type its context expects")
         return AdtType("Array", (element_type,))
 
-    def _array_element_type(
-        self, expr: ast.ArrayLit, elem_types: Sequence[Type | None],
-        expected_base: Type | None, element_ctx: Type | None,
+    def _check_array_joined(self, expr: ast.ArrayLit,
+                            expected_base: Type | None) -> Type:
+        """The literal *expr* with no array type expected of it, or one
+        whose element type does not close: its element type is the join of
+        its elements' types (`_join_step`, the join a `match`'s arms take, then the facts
+        every element states, `_value_join`), symmetric in the elements'
+        order, and every element is held to it (spec §4.12.1).  `Unknown`
+        where no element has a type, or where the elements have no join
+        (E162, #1922).
+
+        An element is synthesized with nothing expected of it, its refusal
+        of an index it could not type held (`_synth_held`); with the
+        element type found, an element that leaves a part open is checked
+        again against it (`_settle`, #1812)."""
+        helds = [self._synth_held(elem) for elem in expr.elements]
+        typed = [(elem, held.ty) for elem, held in zip(expr.elements, helds)
+                 if held.ty is not None
+                 and not isinstance(held.ty, UnknownType)]
+        if not typed:
+            for held in helds:
+                self._release(held)
+            return AdtType("Array", (UnknownType(),))
+        # A zero-size element is refused for the whole literal (E135, here
+        # or at the annotation the literal meets), whichever element it is,
+        # so the elements are not held to one another as well.
+        zero = next((ty for _, ty in typed if erases_to_unit(ty)), None)
+        if zero is not None:
+            self._zero_size_element(expr, zero, expected_base)
+            for held in helds:
+                self._release(held)
+            return AdtType("Array", (zero,))
+        element_type, literal = self._element_join(expr, typed)
+        if element_type is not None:
+            refused = False
+            settled: set[int] = set()
+            for i, (elem, held) in enumerate(zip(expr.elements, helds)):
+                if held.ty is None or isinstance(held.ty, UnknownType):
+                    continue
+                ty: Type | None = held.ty
+                if i in literal and held.clean:
+                    # An element a literal types takes the element type
+                    # the others give, as a literal argument takes its
+                    # parameter's (spec §4.2): checked against it, so a
+                    # literal its values do not fit is refused where it
+                    # stands (E149 at a `Byte`, E503 into a `Nat`).
+                    self._withdrawn(held)
+                    settled.add(i)
+                    ty = self._synth_expr(elem, expected=element_type)
+                elif (held.clean and self._closes(element_type)
+                        and (contains_unknown(held.ty)
+                             or self._leaves_open(held.ty))):
+                    # An element that leaves a part open takes it from the
+                    # element type before it is held to it (#1812).
+                    settled.add(i)
+                    ty = self._settle(elem, held, element_type)
+                if ty is None or isinstance(ty, UnknownType):
+                    continue
+                refused |= self._judge_element(
+                    elem, i, ty, element_type,
+                    "the join of its elements")
+            if not refused:
+                for i, (elem, held) in enumerate(zip(expr.elements, helds)):
+                    if i not in settled:
+                        self._settle(elem, held, element_type)
+                return AdtType("Array", (element_type,))
+            helds = [Held(None, (), True) if i in settled else held
+                     for i, held in enumerate(helds)]
+        # The elements have no join (E162): the literal has no type,
+        # `Unknown`, which no consumer judges, so the refusal stands alone
+        # (#1922).  Not `Array<Unknown>`: that is a type a consumer still
+        # judges (an interpolation refuses any array, E148), where the
+        # literal is refused already.  An element whose type stands holds
+        # refusals of its own (an index inside it it could not type), which
+        # are made, as `_settle` makes them; one whose type is open would
+        # take the literal's element type, which there is none of, so its
+        # open index is the refusal's, not its own.
+        for held in helds:
+            if not (held.clean and (
+                    held.ty is None or contains_unknown(held.ty)
+                    or self._leaves_open(held.ty))):
+                self._release(held)
+        return UnknownType()
+
+    def _element_join(
+        self, expr: ast.ArrayLit,
+        typed: Sequence[tuple[ast.Expr, Type]],
+    ) -> tuple[Type | None, frozenset[int]]:
+        """The element type of the literal *expr* with nothing closed
+        expected of it, from its elements' types *typed* (spec §4.12.1):
+        `None`, with each element that has no join with the others refused
+        (E162), where the elements have none.  Also returns the positions
+        of the elements a literal types that are to be checked against it.
+
+        A position some element's literal decides (a hole of
+        `_literal_soft_type`: `-1`, the `-1` of `Some(-1)` or of
+        `Tuple(1, -1)`) where another element's type is declared (a slot,
+        a call's result) takes the type the declared ones give, as a
+        literal argument takes its parameter's type at a call (§4.2:
+        `second(@Nat.0, -1)` is `second` at `Nat`, and the `-1` is
+        refused, E503, in either order).  Such a literal is then checked
+        against the element type, so a literal it does not fit is refused
+        where it stands, whatever the order.  The join of the declared
+        types is the symmetric join below, each literal's position left
+        open in it; a position only literals decide is the literals' own
+        join.  This is not the join an `if`'s branches take: an `if` over
+        `@Nat.0` and `-1` is an `Int`."""
+        softs = [self._literal_soft_type(elem, ty) or ty
+                 for elem, ty in typed]
+        if not _literal_beside_declared(softs):
+            return self._join_element_types(expr, typed, report=True), \
+                frozenset()
+        masked = [(elem, self._mask_literal_holes(soft))
+                  for (elem, _), soft in zip(typed, softs)]
+        joined = self._join_element_types(expr, masked, report=False)
+        if joined is None:
+            return self._join_element_types(expr, typed, report=True), \
+                frozenset()
+        minted = {n for _, ty in masked for n in _type_variable_names(ty)
+                  if n.startswith(_LITERAL_MASK)}
+        rest = minted & _type_variable_names(joined)
+        if rest:
+            # A position only literals decide: their own join, read off
+            # the join of the elements as they are.
+            own = self._join_element_types(expr, typed, report=False)
+            bound: dict[str, Type] = {}
+            if own is not None:
+                self._unify_for_inference(joined, own, bound)
+            joined = substitute(joined, {
+                n: default_literal_holes(bound[n]) if n in bound else INT
+                for n in rest})
+        literal = frozenset(
+            n for n, elem in enumerate(expr.elements)
+            for (e, _), soft in zip(typed, softs)
+            if e is elem and contains_literal_hole(soft))
+        return joined, literal
+
+    def _mask_literal_holes(self, ty: Type) -> Type:
+        """*ty* with each literal's hole an open position of its own, one
+        the join fills from the elements whose type is declared there."""
+        if is_literal_hole(ty):
+            return self._fresh_typevar(_LITERAL_MASK)
+        if isinstance(ty, AdtType):
+            return ty.with_args(tuple(self._mask_literal_holes(a)
+                                      for a in ty.type_args))
+        return ty
+
+    def _join_element_types(
+        self, expr: ast.ArrayLit,
+        typed: Sequence[tuple[ast.Expr, Type]], *, report: bool,
     ) -> Type | None:
-        """The element type of the array literal *expr*, whose elements
-        synthesized *elem_types*, with *expected_base* and *element_ctx*
-        its context's array type and element type; `Unknown` where no
-        element has a type, and `None` where the elements have no join
-        (an element is refused, E162, #1922)."""
-        first = None
-        first_at = 0
-        for i, et in enumerate(elem_types):
-            if et and not isinstance(et, UnknownType):
-                first, first_at = et, i
-                break
+        """The join of the element types *typed* of the literal *expr*, a
+        `match`'s arms' join (spec §4.9, §4.12.1): `None` where the
+        elements have none, each element that has no join with the others
+        refused (E162) where *report*.
 
-        if first is None:
-            return UnknownType()
+        The elements whose types close are joined first, in the order they
+        are written, and those that leave a part open after them, each
+        filled from the join of the closed ones: a closed type's join with
+        another does not depend on which comes first, and an open one's
+        does (an open element first would fix the join's shape before any
+        closed element is met, refusing them against it), so the literal's
+        element type is the same in every order (#1949)."""
+        closed = [t for t in typed if self._closes(t[1])]
+        ordered = closed + [t for t in typed if not self._closes(t[1])]
+        joined = ordered[0][1]
+        refused = False
+        for k, (elem, ty) in enumerate(ordered[1:], 1):
+            if k == len(closed) and closed:
+                # The closed elements' join, its facts stated as the join
+                # states them, is what an open element is filled from.
+                joined = self._value_join(joined, closed, report=False)
+            # An open element is filled from a join that closes, as an
+            # open arm first in a `match` is from the arms after it.
+            fill = k >= len(closed) and self._closes(joined)
+            step = (self._join_step(ty, joined) if fill
+                    else self._join_step(joined, ty))
+            if step is not None:
+                joined = step
+                continue
+            if not report:
+                refused = True
+                continue
+            i = next(n for n, e in enumerate(expr.elements) if e is elem)
+            # An open element is met after every closed one, wherever it
+            # is written.
+            others = ("other elements" if closed and k >= len(closed)
+                      else "elements before it")
+            refused = True
+            # A function value that fits the join only by a narrowing is
+            # refused as at any other flow into the type (E190, #1885).
+            if self._refuse_unfit_function_value(
+                    elem, ty, joined,
+                    f"the literal's element type, the join of the {others},",
+                    "declare every element at", value_node=False):
+                continue
+            self._error(
+                elem,
+                f"Array literal element {i} has type "
+                f"{pretty_inferred_type(ty)}, but the literal's element type "
+                f"is {pretty_inferred_type(joined)}, the join of the "
+                f"{others}.",
+                rationale=self._ELEMENT_RATIONALE,
+                fix=self._element_type_fix(i, joined, ty),
+                spec_ref='Chapter 4, Section 4.12.1 "Array Literals"',
+                error_code="E162",
+            )
+            refused = True
+        if refused:
+            return None
+        return self._value_join(joined, typed, report=False)
 
-        # #945: a bare array literal `[()]` whose element erases to a zero-size
+    def _zero_size_element(self, expr: ast.ArrayLit, element_type: Type,
+                           expected_base: Type | None) -> None:
+        """Refuse *element_type*, the zero-size type of an element of the
+        literal *expr* that nothing expects a closed array type of (E135,
+        #945), unless the literal meets an annotation of a zero-size array,
+        which `_resolve_type` refused already (PR #938 review)."""
+        # A bare array literal `[()]` whose element erases to a zero-size
         # type has no valid WASM layout (the store acts on an empty stack →
-        # invalid WASM on a check-green program).  Reject at check, mirroring
-        # the `Array<T>` type-resolution gate (E135) — this catches the
-        # un-annotated literal (`array_length([()])`) that never flows through
-        # `_resolve_type`.
-        #
-        # PR #938 review: when this literal is the RHS of an annotated
-        # `Array<zero-size>` binding/return, `_resolve_type` has ALREADY emitted
-        # E135 for that annotation (it returns the `Array<Unit>` type intact —
-        # resolution.py:178), so a second, literal-level E135 would double the
-        # diagnostic for one root cause.  Suppress it when `expected` is already
-        # a zero-size array; the un-annotated literal (`expected` is None, or a
-        # non-degenerate expected type) still reports here — its only gate.
-        # `expected` may be a `RefinedType` (`{ @Array<Unit> | pred }`), so
-        # strip to the base first (as `erases_to_unit` itself does) — otherwise
-        # the refined shape misses this guard and the literal-level E135
-        # double-fires alongside the annotation's (PR #938 review).
+        # invalid WASM on a check-green program).  Reject at check,
+        # mirroring the `Array<T>` type-resolution gate (E135).  `expected`
+        # may be a `RefinedType` (`{ @Array<Unit> | pred }`), stripped to
+        # its base by the caller.
         expected_is_zero_size_array = (
             isinstance(expected_base, AdtType)
             and expected_base.name == "Array"
             and len(expected_base.type_args) == 1
             and erases_to_unit(expected_base.type_args[0])
         )
-        if erases_to_unit(first) and not expected_is_zero_size_array:
+        if not expected_is_zero_size_array:
             self._error(
                 expr,
                 f"An array literal of a zero-size element type "
-                f"'{pretty_type(first)}' is not supported.",
+                f"'{pretty_type(element_type)}' is not supported.",
                 rationale="A zero-size type (`Unit`, or a `Future` wrapping "
                 "one) occupies 0 bytes and has no runtime value, so an array "
                 "element of that type has no WASM representation to store — the "
@@ -1791,96 +1982,6 @@ class ExpressionsMixin:
                 spec_ref='Chapter 2, Section 2.2 "Primitive Types"',
                 error_code="E135",
             )
-
-        # #1584, #1668: every element has the element type, the type the
-        # elements have together.  A zero-size one is refused for the whole
-        # literal (E135, here or at the annotation the literal meets), so its
-        # elements are not held to it as well.
-        element_type = first
-        if not erases_to_unit(first):
-            element_type, completed_by, conflicting = self._join_elements(
-                elem_types, first, first_at)
-            structure = held = element_type
-            if not conflicting:
-                held, element_type = self._element_type_by_rule(
-                    expr, elem_types, element_type, element_ctx)
-            # Where the rule chose a type other than the first element's
-            # (the context's, or the elements' join), the first element is
-            # judged like the others: a literal or an open element there
-            # took no part in the choice (#1684, PR 1864 review).
-            if self._check_array_elements(
-                    expr, elem_types, held, first_at, completed_by,
-                    conflicting, judge_first=held is not structure):
-                return None
-
-        return element_type
-
-    def _element_type_by_rule(
-        self, expr: ast.ArrayLit, elem_types: Sequence[Type | None],
-        structure: Type, element_ctx: Type | None,
-    ) -> tuple[Type, Type]:
-        """The literal's element type by spec §4.12.1's rule (#1684):
-        where the elements' types differ, the element type the literal's
-        own context expects where each of them fits it, each element then
-        held to it, as before #1684; otherwise the type they share
-        (`_value_join`, the join of spec §4.8, which a generic call's
-        disagreeing arguments give its variable, spec §5.9), whichever
-        comes first.  The context's element type then fills what the elements
-        leave open (`None`'s payload, an empty literal's element type).
-
-        Returns the type each element is held to (before the context's
-        filling, so a refused element is named against what the elements
-        gave) and the literal's element type.
-
-        Only the literal's own context decides: a literal with none (an
-        argument of a generic call, an indexed literal) is the elements'
-        join, and a narrowing of it is where it is bound, as a generic
-        call's join is (spec §5.9)."""
-        # An element a literal typed takes its type from the others and the
-        # context (#1541), as a literal argument does: it gives the element
-        # type nothing to disagree with.
-        typed = [(e, t) for e, t in zip(expr.elements, elem_types)
-                 if t is not None
-                 and not isinstance(t, UnknownType)  # pragma: no mutate — equivalent by every cell and probe: an element typed `Unknown` has an error or a hole behind it (#1862), and letting it through changes no diagnostic and no type a later check reads
-                 and not contains_literal_hole(
-                     self._literal_soft_type(e, t) or t)
-                 and not self._leaves_open(t)]
-        # An unknown element context (an unresolved type name, a sibling's
-        # empty literal) decides nothing.  No element context holds a
-        # literal's hole or a variable a call left open (none was reached
-        # over the corpus, the generator's seeds and the checker's
-        # instruments, #1862).
-        ctx = (element_ctx if element_ctx is not None
-               and not contains_unknown(element_ctx) else None)
-        element_type = structure
-        if typed and any(not same_type_and_facts(t, typed[0][1])
-                         for _, t in typed[1:]):
-            if ctx is not None and all(self._fits(t, ctx) for _, t in typed):
-                element_type = ctx
-            else:
-                joined: Type = typed[0][1]
-                for _, t in typed[1:]:
-                    step = self._join_either(t, joined)
-                    if step is None:
-                        break
-                    joined = step
-                else:
-                    element_type = self._value_join(joined, typed,
-                                                    report=False)
-        elif typed and any(t is not None and not isinstance(t, UnknownType)
-                           and self._leaves_open(t) for t in elem_types):
-            # The structure may hold a fact only an element a call left open
-            # states (its refinement, `NeArr<..>` beside a plain array): the
-            # elements do not share it, so the element type states only the
-            # facts the elements that took part state (#1684, rule J).
-            element_type = self._value_join(structure, typed, report=False)
-        held = element_type
-        if ctx is not None and (contains_fresh_typevar(element_type)
-                                or contains_unknown(element_type)):
-            filled = self._join(ctx, element_type)
-            if filled is not None:
-                element_type = filled
-        return held, element_type
 
     def _leaves_open(self, ty: Type) -> bool:
         """Whether *ty* holds a type variable that is not the enclosing
@@ -1896,132 +1997,82 @@ class ExpressionsMixin:
                     or self._leaves_open(ty.return_type))
         return False
 
-    def _join_elements(self, elem_types: Sequence[Type | None],
-                       first: Type, first_at: int,
-                       ) -> tuple[Type, tuple[int, ...], frozenset[int]]:
-        """The element type of a literal whose element types are
-        *elem_types*, the elements after its first typed one (*first*, at
-        *first_at*) that completed it, and the elements whose type gives
-        one open type variable two types that do not agree (#1668).
+    _ELEMENT_RATIONALE = (
+        "An array literal has one element type (Section 4.12.1): the "
+        "element type of the array its context expects, or, where nothing "
+        "expects one, the join of its elements' types whatever their "
+        "order, and every element is stored and read back as a value of "
+        "that type, so an element of another type would be stored at the "
+        "wrong width or read back as a value it does not hold.")
 
-        The element type is the join of the elements (`_join`): *first*,
-        with each position it leaves open — a `None`'s `T`, an empty
-        literal's element type — given by the first later element that
-        fills it.  An element that does not fit the join of the elements
-        before it fills nothing; `_check_array_elements` reports it.  A
-        position no element fills, or one the join does not fill (a type
-        variable code generation compiles behaviour for, or a built-in's),
-        stays as the elements leave it, and the context the literal meets
-        decides it."""
-        joined = first
-        completed_by: list[int] = []
-        conflicting: set[int] = set()
-        for i, ty in enumerate(elem_types):
-            if i <= first_at or ty is None or isinstance(ty, UnknownType):
-                continue
-            outcome = self._join_parts(ty, joined)
-            step, conflict = outcome.joined, outcome.conflict
-            if conflict:
-                conflicting.add(i)
-            elif step is not None and step is not joined:
-                joined = step
-                completed_by.append(i)
-        return joined, tuple(completed_by), frozenset(conflicting)
+    def _check_component(self, expr: ast.Expr,
+                         target: Type | None) -> Type | None:
+        """*expr*, a component of a construction whose context names
+        *target* as its type (an array literal's element, a `Tuple`'s
+        argument), checked against *target* as a call's argument is checked
+        against its parameter (spec §4.12.1, §4.11.1): synthesized with
+        *target* expected, so a literal takes *target* where it holds the
+        literal's value (`Byte`, `Nat`, `Int`, §4.2), and a call, a
+        constructor or an index that leaves a part open takes it from
+        *target* (§5.9).  A *target* that does not close (`_closes`: an
+        unknown, a literal's hole, a variable a call left open) is no type
+        to check against: *expr* is synthesized on its own, its held
+        refusals made (`_settle`).  Returns *expr*'s type; whether it is a
+        *target* is the site's to judge."""
+        if target is not None and self._closes(target):
+            return self._synth_expr(expr, expected=target)
+        return self._settle(expr, self._synth_held(expr), target)
 
-    def _check_array_elements(self, expr: ast.ArrayLit,
-                              elem_types: Sequence[Type | None],
-                              element_type: Type, first_at: int,
-                              completed_by: Sequence[int] = (),
-                              conflicting: frozenset[int] = frozenset(),
-                              *, judge_first: bool = False,
-                              ) -> bool:
-        """Hold each element of *expr* after its first typed one, at
-        *first_at*, to the literal's *element_type* (#1584).
-
-        Spec §4.12.1: all elements of an array literal have the same type.
-        The element type is the join of the elements (`_join_elements`):
-        the first typed element's type, completed by the elements in
-        *completed_by* where it leaves a position open (#1668).  It is the
-        type the literal is given, `Array<element_type>`, and the type code
-        generation stores and reads back every element at.  Each other
-        element is held to it by the judgement a call argument is held to
-        its parameter by (`_fits`), and one it refuses is E162, at the
-        element; so is one in *conflicting*, whose type gives one type
-        variable two types, which that judgement, one position at a time,
-        does not see.  An element whose type is already an error was
-        reported by its own check and is not judged again.  With
-        *judge_first* the element type is not the first element's (spec
-        §4.12.1's rule chose the context's type or the elements' join,
-        #1684), so the first element is judged like every other.
-
-        Each element it admits whose own type is not the element type, the
-        first typed one among them where the join completed it, has the
-        element type recorded as its target
-        (:meth:`_record_element_target`).
-
-        Returns whether it reported an E162: the elements then have no
-        join, and the literal is typed `Unknown` (#1922)."""
-        source = f"the type of element {first_at}"
-        if completed_by:
-            source += f", completed by {_element_list(completed_by)}"
-        refused = False
-        for i, (elem, ty) in enumerate(zip(expr.elements, elem_types)):
-            if i < first_at or ty is None or isinstance(ty, UnknownType):
-                continue
-            if (i == first_at and not judge_first) or (
-                    i not in conflicting and self._fits(ty, element_type)):
-                self._record_element_target(elem, ty, element_type)
-                continue
-            # A function value that fits the element type only by a
-            # narrowing is E190 (#1885, #1819), in place of E162: one
-            # report an element.  Its rewrite moves the join of the
-            # elements, so the fix is prose.
-            if self._refuse_unfit_function_value(
-                    elem, ty, element_type,
-                    "the literal's element type, the join of its elements,",
-                    "declare every element at", value_node=False):
-                continue
-            shown = pretty_inferred_type(element_type)
-            self._error(
-                elem,
-                f"Array literal element {i} has type "
-                f"{pretty_inferred_type(ty)}, but the literal's element "
-                f"type is {shown}, {source}.",
-                rationale=(
-                    "An array literal has one element type (Section "
-                    "4.12.1): it is an Array<T> whose T is the type of its "
-                    "first element, with each part that type leaves open "
-                    "(a None's T, the element type of []) given by the "
-                    "first element that fills it, and every element is "
-                    "stored and read back as a T, so an element of another "
-                    "type would be stored at the wrong width or read back "
-                    "as a value it does not hold."
-                ),
-                fix=self._element_type_fix(i, element_type, ty),
-                spec_ref='Chapter 4, Section 4.12.1 "Array Literals"',
-                error_code="E162",
-            )
-            refused = True
-        return refused
+    def _judge_element(self, elem: ast.Expr, i: int, ty: Type,
+                       element_type: Type, source: str) -> bool:
+        """Hold element *i* of an array literal, *elem* of type *ty*, to
+        the literal's *element_type* (named in a message as *source*) by
+        the judgement a call's argument is held to its parameter by: by
+        subtyping at the enclosing function's own type variable, otherwise
+        `_fits` (#1584, spec §4.12.1).  An element it admits whose own type
+        is not the element type has the element type recorded as its
+        target (:meth:`_record_element_target`).  A function value that
+        fits only by a narrowing is E190 (#1885, #1819); any other element
+        it refuses is E162, at the element.  Returns whether it reported
+        an E162."""
+        rigid = self._rigid_variable(element_type) is not None
+        if (is_subtype(ty, element_type) if rigid
+                else self._fits(ty, element_type)):
+            self._record_element_target(elem, ty, element_type)
+            return False
+        if self._refuse_unfit_function_value(
+                elem, ty, element_type,
+                f"the literal's element type, {source},",
+                "declare every element at", value_node=False):
+            return False
+        self._error(
+            elem,
+            f"Array literal element {i} has type "
+            f"{pretty_inferred_type(ty)}, but the literal's element type "
+            f"is {pretty_inferred_type(element_type)}, {source}.",
+            rationale=self._ELEMENT_RATIONALE,
+            fix=self._element_type_fix(i, element_type, ty),
+            spec_ref='Chapter 4, Section 4.12.1 "Array Literals"',
+            error_code="E162",
+        )
+        return True
 
     def _record_element_target(self, elem: ast.Expr, ty: Type,
                                element_type: Type) -> None:
         """Record *element_type* as the target of the array literal element
         *elem*, whose own type is *ty*, where the two differ.
 
-        An element is synthesized with no expected type, so nothing records
+        An element joined with no expected type has nothing that records
         the type it is stored at, and one the element type admits by
         is_subtype rule 3b (`[@Option<Nat>.0, @Option<Int>.0]`) is a
-        composite coercion the literal does not show: the literal's own
-        type is the first element's, which can equal its requirement, and
-        then nothing reaches the element from the literal (PR #1818
-        review).  The record is the two tables `_synth_expr` writes for an
-        *expected* type, filled where they have no entry for the element:
-        an entry there is another check's, the element's own against the
-        literal's context (`_check_in_literal_context`), and is kept, since
-        this check of the literal first cleared its own earlier record
-        (:meth:`_clear_element_targets`).  The judgement is unchanged: only
-        the record moves."""
+        composite coercion the literal does not show: nothing reaches the
+        element from the literal (PR #1818 review).  The record is the two
+        tables `_synth_expr` writes for an *expected* type, filled where
+        they have no entry for the element: an entry there is the element's
+        own check against an expected element type (`_check_component`),
+        and is kept, since this check of the literal first cleared its own
+        earlier record (:meth:`_clear_element_targets`).  The judgement is
+        unchanged: only the record moves."""
         if ty == element_type:
             return
         ids = self.node_target_types

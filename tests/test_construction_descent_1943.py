@@ -222,20 +222,35 @@ def test_repro_payload_in_an_array_element_is_proved() -> None:
 
 
 def test_repro_handed_down_row_is_refused() -> None:
-    line = "let @Array<Int> = [@Nat.0, -1];"
-    _refused(_program("", "@Nat", line), line, "-1", "E503", trap="nat_guard")
+    # With no array type declared, the element a literal types takes its
+    # type from its sibling (spec §4.12.1, #1949): `[@Nat.0, -1]` is an
+    # `Array<Nat>`, and the `Nat` requirement is the literal's.
+    line = "let @Int = arev([@Nat.0, -1])[0];"
+    _refused(_program(AREV, "@Nat", line), line, "-1", "E503",
+             trap="nat_guard")
 
 
 def test_repro_handed_down_row_is_proved() -> None:
-    # Which element of `[@Nat.0, …]` takes the `Nat` requirement is the
-    # checker's decision (#1949): a literal expression does, `@Int.0` does
-    # not, so the provable twin is a literal expression.
-    line = "let @Array<Int> = [@Nat.0, 6 - 5];"
-    _proved(_program("", "@Nat", line), line, "6 - 5")
+    line = "let @Int = arev([@Nat.0, 6 - 5])[0];"
+    _proved(_program(AREV, "@Nat", line), line, "6 - 5")
+
+
+def test_repro_a_declared_int_element_type_hands_down_nothing() -> None:
+    """Where the context declares the element type, every element is
+    checked against it (spec §4.12.1, #1948): at `Array<Int>` the `-1`
+    beside a `Nat` has no `Nat` requirement, and the run keeps it."""
+    line = "let @Array<Int> = [@Nat.0, -1];"
+    source = _program("", "@Nat", line, ret="@Array<Int>.0[1]")
+    verified, rows = _rows(source, line)
+    assert rows == [] and not _codes(verified), _describe(verified, rows)
+    ran = pipeline.run(source, "go", [3], file=FILE)
+    assert ran.trap is None and ran.value == -1, str(ran.trap)
 
 
 AREV_LINE = ("let @Tuple<Nat, Option<Nat>> = arev([Tuple(1, Some(@Nat.0)), "
              "Tuple(1, Some({v}))])[1];")
+DECLARED_LINE = ("let @Array<Tuple<Nat, Option<Nat>>> = [Tuple(1, Some(@Nat.0)), "
+                 "Tuple(1, Some({v}))];")
 
 
 def test_repro_arev_two_constructors_deep_handed_down_is_refused() -> None:
@@ -244,18 +259,18 @@ def test_repro_arev_two_constructors_deep_handed_down_is_refused() -> None:
              trap="nat_guard")
 
 
-def test_repro_arev_two_constructors_deep_handed_down_is_proved() -> None:
-    line = AREV_LINE.format(v="@Int.0")
-    _proved(_program(AREV, "@Nat, @Int", line, requires="@Int.0 >= 0"), line,
+def test_repro_two_constructors_deep_handed_down_is_proved() -> None:
+    line = DECLARED_LINE.format(v="@Int.0")
+    _proved(_program("", "@Nat, @Int", line, requires="@Int.0 >= 0"), line,
             "@Int.0", args=(3, 3))
 
 
-def test_repro_arev_handed_down_is_not_proved_by_its_sibling() -> None:
+def test_repro_two_constructors_deep_is_not_proved_by_its_sibling() -> None:
     """The soundness twin: a handed-down row is asked of its own value, so
     an `@Int` beside a `@Nat`, with no precondition, is refused, and the run
     at a negative argument stops at its check."""
-    line = AREV_LINE.format(v="@Int.0")
-    source = _program(AREV, "@Nat, @Int", line)
+    line = DECLARED_LINE.format(v="@Int.0")
+    source = _program("", "@Nat, @Int", line)
     verified, rows = _rows(source, line)
     why = _describe(verified, rows)
     mine = [o for o in rows if o.expr_text == "@Int.0"]
@@ -263,6 +278,28 @@ def test_repro_arev_handed_down_is_not_proved_by_its_sibling() -> None:
         ("violated", "E503")], why
     ran = pipeline.run(source, "go", [3, -1], file=FILE)
     assert ran.trap is not None and ran.trap.kind == "nat_guard", str(ran.trap)
+
+
+def test_repro_two_non_literal_elements_join_in_either_order() -> None:
+    """With no array type declared and no literal among the components, the
+    element type is the elements' join, in either order (spec §4.12.1,
+    #1949): `Option<Nat>` and `Option<Int>` join at `Option<Int>`, so no
+    element's `@Int.0` takes a `Nat` requirement.  The `let`'s own row
+    holds the value read out, which here is the `@Nat.0` one, so the run at
+    a negative `@Int.0` returns."""
+    for first, second in (("@Nat.0", "@Int.0"), ("@Int.0", "@Nat.0")):
+        line = ("let @Tuple<Nat, Option<Nat>> = arev([Tuple(1, Some("
+                f"{first})), Tuple(1, Some({second}))])"
+                f"[{1 if first == '@Nat.0' else 0}];")
+        source = _program(AREV, "@Nat, @Int", line)
+        verified, rows = _rows(source, line)
+        why = _describe(verified, rows)
+        assert not _codes(verified) - {"E520", "E521", "E522", "E523",
+                                       "E524", "E525"}, why
+        assert [o for o in rows if o.expr_text == "@Int.0"] == [], why
+        assert [o.status for o in rows] == ["tier3"], why
+        ran = pipeline.run(source, "go", [3, -1], file=FILE)
+        assert ran.trap is None and ran.value == 7, str(ran.trap)
 
 
 #: The generator's retired #1695 repro as the night's seeds wrote it, with

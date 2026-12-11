@@ -12,10 +12,11 @@ The checker now holds every element to the element type with the judgement it
 holds a call argument to its parameter with: a subtype, or, where a type
 variable is still unresolved on either side, a type some instantiation makes
 one.  An element that judgement refuses is E162, reported at the element and
-naming its position, its type and the element type.  The element type is
-still the first typed element's, which is the type the literal is given and
-the layout code generation stores every element at, and the literal's type is
-unchanged wherever the judgement accepts it.
+naming its position, its type and the element type.  Since #1948 and #1949
+(part of #1952) the element type is the one the context expects, where the
+literal meets an `Array<T>`, and otherwise the join of the elements as an
+`if`'s branches join, whatever their order; it is the type the literal is
+given and the layout code generation stores every element at.
 
 The class is every literal with an element, after the first typed one, that
 does not fit the element type: the instrument crosses where the element is
@@ -222,6 +223,18 @@ KINDS: dict[str, tuple[str, str]] = {
 POSITIONS: dict[str, int] = {"second": 1, "middle": 2, "last": 3}
 
 
+#: What the E162 names the element type as: the type the literal's context
+#: expects, where it expects an array type, and otherwise the join of the
+#: elements before the refused one (spec §4.12.1, #1949).
+_SOURCE: dict[str, str] = {
+    context: ("the type its context expects"
+              if context in ("arg", "let_ann", "ret", "ctor_field",
+                             "if_value", "match_value")
+              else "the join of the elements before it")
+    for context in CONTEXTS
+}
+
+
 def _cells() -> list[tuple[str, str, str]]:
     return [
         (context, kind, position)
@@ -270,7 +283,7 @@ def test_repro_mixed_literal_is_refused_at_its_second_element() -> None:
     (diag,) = checked.errors
     assert diag.description == (
         "Array literal element 1 has type Int, but the literal's element "
-        "type is String, the type of element 0.")
+        "type is String, the join of the elements before it.")
     assert diag.spec_ref == 'Chapter 4, Section 4.12.1 "Array Literals"'
     assert diag.rationale and diag.fix
 
@@ -282,7 +295,7 @@ def test_repro_literal_beside_a_rigid_type_variable_is_refused() -> None:
     (diag,) = checked.errors
     assert diag.description == (
         "Array literal element 1 has type Int, but the literal's element "
-        "type is T, the type of element 0.")
+        "type is T, the join of the elements before it.")
 
 
 # =====================================================================
@@ -305,7 +318,7 @@ def test_element_that_does_not_fit_is_refused_where_it_is(
     (diag,) = checked.errors
     assert diag.description == (
         f"Array literal element {index} has type {misfit_type}, but the "
-        "literal's element type is String, the type of element 0.")
+        f"literal's element type is String, {_SOURCE[context]}.")
 
 
 @pytest.mark.parametrize("context", sorted(CONTEXTS))
@@ -369,18 +382,39 @@ def _pair_source(first: str, second: str) -> tuple[str, str, list[int]]:
     return source, literal, offsets
 
 
+#: The literal elements, by their value.
+_LITERAL_VALUES = {"nat_literal": 5, "negative_literal": -1}
+
+
+def _pair_oracle(first: str, second: str) -> tuple[bool, int]:
+    """Whether the pair checks, and the element refused where it does not.
+
+    A literal beside an element whose type is declared takes that type, as
+    a literal argument takes its parameter's (spec §4.12.1, §4.2): it fits
+    a `Byte` where its value is a byte, and is refused where it stands, in
+    either order, where it is not.  Any other pair fits where the two are
+    of one family, and is refused at the second element."""
+    pair = (first, second)
+    for i, kind in enumerate(pair):
+        other = pair[1 - i]
+        if kind in _LITERAL_VALUES and other not in _LITERAL_VALUES \
+                and ELEMENTS[other][1] == "Byte":
+            return 0 <= _LITERAL_VALUES[kind] <= 255, i
+    return ELEMENTS[first][1] == ELEMENTS[second][1], 1
+
+
 @pytest.mark.parametrize(
     ("first", "second"),
     [(a, b) for a in ELEMENTS for b in ELEMENTS])
 def test_element_pair_against_the_oracle(first: str, second: str) -> None:
     source, literal, offsets = _pair_source(first, second)
     checked = _checked(source)
-    fits = ELEMENTS[first][1] == ELEMENTS[second][1]
+    fits, refused = _pair_oracle(first, second)
     if fits:
         assert checked.errors == ()
     else:
         assert _codes(checked) == ["E162"], checked.errors
-        assert _e162(checked) == [_place(source, literal, offsets[1])]
+        assert _e162(checked) == [_place(source, literal, offsets[refused])]
 
 
 #: The function-type arms the families above leave out: the effect row and
@@ -439,7 +473,7 @@ class _Kept:
 KEPT: dict[str, _Kept] = {
     # An integer literal or slot beside a `Nat` or an `Int` slot.
     "nat_slot_then_literal": _Kept("[@Nat.0, 5]", "Array<Nat>"),
-    "literal_then_nat_slot": _Kept("[5, @Nat.0]", "Array<Int>"),
+    "literal_then_nat_slot": _Kept("[5, @Nat.0]", "Array<Nat>"),
     "int_slot_then_literal": _Kept("[@Int.0, 5]", "Array<Int>"),
     "literal_then_int_slot": _Kept("[5, @Int.0]", "Array<Int>"),
     "literal_then_negative": _Kept("[1, -1]", "Array<Int>"),
@@ -450,7 +484,12 @@ KEPT: dict[str, _Kept] = {
     # before, the first element's refinement stood.
     "refined_then_base": _Kept("[@PosInt.0, @Int.0]", "Array<Int>"),
     "base_then_refined": _Kept("[@Int.0, @PosInt.0]", "Array<Int>"),
+    # A literal is an `Int` beside a refinement, as an `if`'s branch is,
+    # whichever comes first (#1949): the join keeps the base.
+    # The literal takes the refinement from the element beside it, as
+    # `second(@PosInt.0, 3)` is `second` at `PosInt` (§4.12.1, §4.2).
     "refined_then_literal": _Kept("[@PosInt.0, 3]", "Array<{@Int | ...}>"),
+    "literal_then_refined": _Kept("[3, @PosInt.0]", "Array<{@Int | ...}>"),
     # An element whose type is already an error, reported by its own check.
     "unresolved_slot_first": _Kept('[@String.9, "s"]', "Array<String>",
                                    errors=("E130",)),
@@ -488,6 +527,7 @@ KEPT: dict[str, _Kept] = {
     # A zero-size element type is refused as a whole, once (E135), and its
     # other elements are not held to it.
     "unit_first": _Kept("[(), 1]", "Array<Unit>", errors=("E135",)),
+    "unit_later": _Kept("[1, ()]", "Array<Unit>", errors=("E135",)),
 }
 
 
@@ -566,4 +606,4 @@ def test_element_type_comes_from_the_first_typed_element() -> None:
     diag = checked.errors[1]
     assert diag.description == (
         "Array literal element 2 has type Int, but the literal's element "
-        "type is String, the type of element 1.")
+        "type is String, the join of the elements before it.")

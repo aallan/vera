@@ -150,13 +150,33 @@ class Cell(NamedTuple):
     code: str
     line: int
     column: int
+    #: Where an array literal meets a context, the place of each element
+    #: refused against it; otherwise the one place `line`, `column` name.
+    places: tuple[tuple[int, int], ...] = ()
+
+
+#: The consumers that give an array literal its element type: each element
+#: is checked against it and refused where it stands (spec §4.12.1, #1948),
+#: so a literal whose second element fits refuses its first, and one whose
+#: elements neither fit refuses both.  A constructor's field and an
+#: operand give it none, and the literal is its elements' join.
+_ARRAY_CONTEXTS = ("body", "let", "argument", "enclosing_match_arm",
+                   "enclosing_if_branch", "enclosing_array_element")
 
 
 def cell(form: str, order: str, consumer: str) -> Cell:
     """The program of one cell and the refusal it reports."""
-    hole, at = _hole(form, *_arms(consumer, order))
+    first, second = _arms(consumer, order)
+    hole, at = _hole(form, first, second)
     source, head = _program(form, consumer, hole)
     line, column = _position(source, len(head) + at)
+    if form == "array" and consumer in _ARRAY_CONTEXTS:
+        fits = _VALUE[_CONSUMERS[consumer].fits]
+        places = tuple(
+            _position(source, len(head) + offset)
+            for offset, value in ((1, first), (at, second))
+            if value != fits)
+        return Cell(source, _CODE[form], *places[0], places)
     return Cell(source, _CODE[form], line, column)
 
 
@@ -175,7 +195,9 @@ def test_refused_join_reports_the_refusal_alone(
     c = cell(form, order, consumer)
     checked = pipeline.check(c.source)
     assert not checked.ok, c.source
-    assert _shown(checked) == [("error", c.code, c.line, c.column)], (
+    assert _shown(checked) == [
+        ("error", c.code, line, column)
+        for line, column in c.places or ((c.line, c.column),)], (
         c.source, [(d.error_code, d.description) for d in checked.diagnostics])
 
 
@@ -308,7 +330,9 @@ def test_refused_argument_reports_the_refusal_alone(
     c = argument_cell(refused, callee, reader)
     checked = pipeline.check(c.source)
     assert not checked.ok, c.source
-    assert _shown(checked) == [("error", c.code, c.line, c.column)], (
+    assert _shown(checked) == [
+        ("error", c.code, line, column)
+        for line, column in c.places or ((c.line, c.column),)], (
         c.source, [(d.error_code, d.description) for d in checked.diagnostics])
 
 
@@ -375,8 +399,11 @@ def test_repro_1922_a_refusal_beside_a_hole_is_a_refused_argument() -> None:
     # An element whose type stands holds the refusal of an index inside it
     # (E164): it is made beside the literal's E162, as at main.
     ('array_length([{ [][0]; 1 }, "s"])', [("E162", 4, 31), ("E164", 4, 19)]),
+    # Against a context each element is checked in its turn (#1948): the
+    # index's E164 is made as the first element is, before the second's
+    # E162.
     ('let @Array<Int> = [{ [][0]; 1 }, "s"];\n  0',
-     [("E162", 4, 36), ("E164", 4, 24)]),
+     [("E164", 4, 24), ("E162", 4, 36)]),
     ('array_length(["s", { [][0]; 1 }])', [("E162", 4, 24), ("E164", 4, 24)]),
     # An open element's index would take the literal's element type, and
     # the literal has none: the E162 alone, as at main.

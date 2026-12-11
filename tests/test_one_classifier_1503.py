@@ -261,15 +261,17 @@ def _program(position: str, value: str, target: str) -> str:
 _MATRIX = [(p, v) for p in _POSITIONS for v in _LITERAL_ARITHMETIC]
 _MATRIX_IDS = [f"{p} / {v}" for p, v in _MATRIX]
 
-#: The cells whose -3 the composite-coercion rule refuses: the literal's
-#: `Array<Wrap<Int>>` is admitted at the `let`'s `Array<Wrap<Nat>>` with no
-#: record (#1695's composite coercion, its #1542 line), and code generation
-#: guards it by rule (`vera/wasm/coercion.py`): the descent from the
-#: literal's target hands the element `Wrap<Nat>`, and the field its `Nat`,
-#: which is guarded where it is stored.  Read off the typed program the
-#: element is `Wrap<Nat>`, whose field is a `Nat`, so the sub-pattern bind
-#: takes no guard of its own.
+#: The cells whose -3 is stored into an array literal's element at the
+#: `let`'s `Array<Wrap<Nat>>`.  The literal's element is checked against the
+#: element type its binding expects (spec §4.12.1, #1948), so `W({V})` is
+#: built at `Wrap<Nat>` and its field is the narrowing, guarded where the
+#: field is bound (`_emit_nat_bind_guard`); no composite coercion is left
+#: for code generation to guard (#1695's rule, `vera/wasm/coercion.py`,
+#: which guarded the literal's `Array<Wrap<Int>>` before).  Read off the
+#: typed program the element is `Wrap<Nat>`, whose field is a `Nat`, so the
+#: sub-pattern bind takes no guard of its own.
 _COMPOSITE_COERCION = frozenset({"nested, ADT in array"})
+_FIELD_GUARD = "wasm/operators.py:_emit_nat_bind_guard"
 _COERCION_EMITTER = "wasm/coercion.py:_emit_component_coercion"
 _REFUSED_MATRIX = [pytest.param(p, v, id=f"{p} / {v}") for p, v in _MATRIX]
 _DIRECT_MATRIX = [(p, v) for p, v in _MATRIX if p not in _NESTED]
@@ -363,10 +365,12 @@ class TestNegativeLiteralArithmeticIsRefusedByANatBinding:
             f"`vera run` bound -3 at `@Nat`: {observed.run}"
         )
         if position in _COMPOSITE_COERCION:
-            # Guarded by rule (#1542): the store guard the composite-coercion
-            # rule places, and no accidental one.
-            assert any(c[0] == _COERCION_EMITTER for c in observed.checks), (
+            # The field's own narrowing guards the store, and no composite
+            # coercion's check is left beside it (#1948).
+            assert any(c[0] == _FIELD_GUARD for c in observed.checks), (
                 observed.checks)
+            assert not any(c[0] == _COERCION_EMITTER
+                           for c in observed.checks), observed.checks
 
     @pytest.mark.parametrize(("position", "value"), _DIRECT_MATRIX,
                              ids=_DIRECT_IDS)
