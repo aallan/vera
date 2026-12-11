@@ -402,13 +402,8 @@ def join(
             out.out_of_scope.append(check)
             continue
         if crow is None:
-            if check.line == 0:
-                # A generated helper shared by every rendering of its type
-                # (`_record_shared_check`, #1482): no site, no row.
-                out.out_of_scope.append(check)
-            else:
-                out.mismatches.append(_check_mismatch(
-                    "no_mapping", check, "the check names no row"))
+            out.mismatches.append(_check_mismatch(
+                "no_mapping", check, "the check names no row"))
             continue
         if crow.fn not in verified_fns:
             out.out_of_scope.append(check)

@@ -138,8 +138,7 @@ REASON_CLAUSE_NOT_INLINED = (
 
 #: The built-ins whose call is a float conversion with a domain (one
 #: ``float_to_int_domain`` row at the call).
-FLOAT_CONVERSIONS = frozenset(
-    {"float_to_int", "floor", "ceil", "round", "float_to_string"})
+FLOAT_CONVERSIONS = frozenset({"float_to_int", "floor", "ceil", "round"})
 #: The built-ins whose ``@Nat`` formal takes no guard (#475: `string_slice`
 #: clamps).
 NAT_ARG_UNGUARDED_BUILTINS = frozenset({"string_slice"})
@@ -700,27 +699,6 @@ class _Builder:
             fs = self.ftypes(ctor, ty)
             if fs and any(self._refinement_reachable(f, visited) for f in fs):
                 return True
-        return False
-
-    def _holds_float(self, ty: Type) -> bool:
-        seen: set[str] = set()
-        stack: list[Type] = [ty]
-        while stack:
-            t = stack.pop()
-            if isinstance(t, RefinedType):
-                stack.append(t.base)
-                continue
-            if t == FLOAT64:
-                return True
-            if not isinstance(t, AdtType):
-                continue
-            k = pretty_type(t)
-            if k in seen:
-                continue
-            seen.add(k)
-            stack.extend(t.type_args)
-            for ctor in self.ctors(t.name):
-                stack.extend(self.ftypes(ctor, t) or ())
         return False
 
     # -- rows -----------------------------------------------------------
@@ -1471,12 +1449,6 @@ class _Builder:
             self.add("index_bounds", e)
         elif isinstance(e, ast.AssertExpr):
             self.add("assert", e)
-        elif isinstance(e, ast.InterpolatedString):
-            for part in e.parts:
-                if isinstance(part, ast.Expr):
-                    ty = self.sem(part)
-                    if ty is not None and (_strip(ty) == FLOAT64 or self._holds_float(ty)):
-                        self.add("float_to_int_domain", part)
         elif isinstance(e, (ast.FnCall, ast.ModuleCall)):
             self.call_rows(e)
         elif (isinstance(e, ast.QualifiedCall) and e.qualifier == "State"
@@ -1629,10 +1601,6 @@ class _Builder:
         if isinstance(e, ast.FnCall) and is_builtin and len(e.args) == 1:
             if name in FLOAT_CONVERSIONS:
                 self.add("float_to_int_domain", e)
-            elif name == "show":
-                ty = self.sem(e.args[0])
-                if ty is not None and (_strip(ty) == FLOAT64 or self._holds_float(ty)):
-                    self.add("float_to_int_domain", e)
             elif name == "abs":
                 self.add("int_overflow", e)
         decl = self.fn_decls.get(name)

@@ -16,6 +16,7 @@ char_to_upper, char_to_lower).
 from __future__ import annotations
 
 from vera import ast
+from vera.wasm import float_print
 from vera.wasm.helpers import (
     WasmSlotEnv,
     emit_is_ascii_whitespace,
@@ -80,35 +81,6 @@ class CallsStringsMixin:
             "end",
             "i32.wrap_i64",
         ]
-
-    @staticmethod
-    def _emit_write_ascii_literal(
-        buf: int, pos: int, literal: str, indent: str = "  ",
-    ) -> list[str]:
-        """Emit WAT that writes ``literal`` (ASCII) into ``buf`` at
-        offset 0 and sets ``pos`` to its byte length.
-
-        Used by ``_translate_float_to_string`` (#857) to render the
-        canonical non-finite spellings ("nan", "inf", "-inf") without
-        entering the ``i64.trunc_f64_s`` digit-extraction path, which
-        traps on NaN and ±inf.  ``buf`` and ``pos`` are pre-allocated
-        i32 locals; ``literal`` must be ASCII and fit the 32-byte
-        buffer.  ``indent`` sets the WAT leading whitespace so the
-        emitted lines nest cleanly inside surrounding ``if`` blocks
-        (whitespace is insignificant to the assembler, but keeps the
-        printed WAT readable).
-        """
-        data = literal.encode("ascii")
-        out: list[str] = []
-        for i, byte in enumerate(data):
-            out.append(f"{indent}local.get {buf}")
-            out.append(f"{indent}i32.const {i}")
-            out.append(f"{indent}i32.add")
-            out.append(f"{indent}i32.const {byte}")
-            out.append(f"{indent}i32.store8 offset=0")
-        out.append(f"{indent}i32.const {len(data)}")
-        out.append(f"{indent}local.set {pos}")
-        return out
 
     def _translate_string_length(
         self, arg: ast.Expr, env: WasmSlotEnv,
@@ -881,410 +853,39 @@ class CallsStringsMixin:
         return instructions
 
     def _translate_float_to_string(
-        self, arg: ast.Expr, env: WasmSlotEnv, at: ast.Node,
+        self, arg: ast.Expr, env: WasmSlotEnv,
     ) -> list[str] | None:
         """Translate float_to_string(f) → String (i32_pair).
 
-        Converts a Float64 to its decimal string representation.
-        Uses a 32-byte buffer.  Writes sign, integer digits, decimal
-        point, then up to 6 fractional digits (trailing zeros trimmed,
-        but at least one decimal digit kept so 42.0 stays "42.0").
-        *at* is the rendering's source node, which the truncation's check
-        is spanned at (see :meth:`_float_to_string_core`).
+        The shortest decimal that reads back as the same value (spec
+        §9.6.11, #1978); see :mod:`vera.wasm.float_print`.
         """
         arg_instrs = self.translate_expr(arg, env)
         if arg_instrs is None:
             return None
-        return self._float_to_string_core(arg_instrs, at)
+        return self._float_to_string_core(arg_instrs)
 
-    def _float_to_string_core(
-        self, arg_instrs: list[str], at: ast.Node | None,
-    ) -> list[str]:
+    def _float_to_string_core(self, arg_instrs: list[str]) -> list[str]:
         """Float64 (f64) → decimal String from a value producer (#911).
 
-        The integer part is taken with an ``i64.trunc_f64_s`` that traps by
-        itself on a finite magnitude of 2^63 or more (#1482), so that
-        instruction is a check, recorded at *at*: the source node of the
-        rendering, where the verifier records its ``float_to_int_domain``
-        obligation — the ``float_to_string(...)`` or ``show(...)`` call, or
-        the interpolated part.
+        A call of the module's one generated `$vera_float_to_string`
+        (:mod:`vera.wasm.float_print`), which no value makes trap, so the
+        rendering is total and carries no check (#1978).  Its text is rooted
+        here, as every fresh String a caller holds is.
         """
         self.needs_alloc = True
-
-        fval = self.alloc_local("f64")
-        ival = self.alloc_local("i64")
-        buf = self.alloc_local("i32")
-        pos = self.alloc_local("i32")   # write position (forward)
-        is_neg = self.alloc_local("i32")
-        digit = self.alloc_local("i64")
-        # For integer-part digit reversal
-        tbuf = self.alloc_local("i32")  # temp buffer for int digits
-        tpos = self.alloc_local("i32")  # position in temp buffer
-        tlen = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
-        frac_val = self.alloc_local("i64")
-        done = self.alloc_local("i32")  # non-finite short-circuit flag
-
-        instructions: list[str] = []
-
-        # Evaluate argument
-        instructions.extend(arg_instrs)
-        instructions.append(f"local.set {fval}")
-
-        # Allocate 32-byte output buffer
-        instructions.append("i32.const 32")
-        instructions.append("call $alloc")
-        instructions.append(f"local.set {buf}")
-        instructions.extend(gc_shadow_push(buf))
-        instructions.append("i32.const 0")
-        instructions.append(f"local.set {pos}")
-
-        # Non-finite short-circuit (#857).  The finite path below
-        # rounds via `i64.trunc_f64_s`, which TRAPS on NaN
-        # ("invalid conversion to integer") and on ±inf (overflow).
-        # `float_to_string` renders every non-finite value, so the three
-        # IEEE 754 non-finite classes are written here as canonical ASCII —
-        # "nan", "inf", "-inf" — and `done` is set to skip the finite
-        # digit-extraction body, whose truncation still traps on a finite
-        # magnitude of 2^63 or more: the domain the verifier obligates
-        # (E529, #1480).  These bytes are emitted inline into
-        # the compiled WASM, so the Python host runtime and the
-        # browser runtime (both of which execute this same module)
-        # render identically by construction — the cross-runtime
-        # parity the issue requires (spec §9.6.11 / §9.8).
-        instructions.append("i32.const 0")
-        instructions.append(f"local.set {done}")
-        # NaN: the only value not equal to itself (f64.ne(x, x)).
-        instructions.append(f"local.get {fval}")
-        instructions.append(f"local.get {fval}")
-        instructions.append("f64.ne")
-        instructions.append("if")
-        instructions.extend(
-            self._emit_write_ascii_literal(buf, pos, "nan")
-        )
-        instructions.append("  i32.const 1")
-        instructions.append(f"  local.set {done}")
-        instructions.append("else")
-        # ±inf: f64.abs(x) == inf.  (NaN already handled above and
-        # would be false here anyway, since NaN comparisons are false.)
-        instructions.append(f"  local.get {fval}")
-        instructions.append("  f64.abs")
-        instructions.append("  f64.const inf")
-        instructions.append("  f64.eq")
-        instructions.append("  if")
-        # Sign: negative infinity gets a leading '-'.
-        instructions.append(f"    local.get {fval}")
-        instructions.append("    f64.const 0")
-        instructions.append("    f64.lt")
-        instructions.append("    if")
-        instructions.extend(
-            self._emit_write_ascii_literal(buf, pos, "-inf", indent="      ")
-        )
-        instructions.append("    else")
-        instructions.extend(
-            self._emit_write_ascii_literal(buf, pos, "inf", indent="      ")
-        )
-        instructions.append("    end")
-        instructions.append("    i32.const 1")
-        instructions.append(f"    local.set {done}")
-        instructions.append("  end")
-        instructions.append("end")
-
-        # Finite path: only run when the value was not non-finite.
-        instructions.append(f"local.get {done}")
-        instructions.append("i32.eqz")
-        instructions.append("if")
-
-        # Check for negative
-        instructions.append("i32.const 0")
-        instructions.append(f"local.set {is_neg}")
-        instructions.append(f"local.get {fval}")
-        instructions.append("f64.const 0")
-        instructions.append("f64.lt")
-        instructions.append("if")
-        instructions.append("  i32.const 1")
-        instructions.append(f"  local.set {is_neg}")
-        instructions.append(f"  local.get {fval}")
-        instructions.append("  f64.neg")
-        instructions.append(f"  local.set {fval}")
-        instructions.append("end")
-
-        # Write '-' if negative
-        instructions.append(f"local.get {is_neg}")
-        instructions.append("if")
-        instructions.append(f"  local.get {buf}")
-        instructions.append(f"  local.get {pos}")
-        instructions.append("  i32.add")
-        instructions.append("  i32.const 45")  # '-'
-        instructions.append("  i32.store8 offset=0")
-        instructions.append(f"  local.get {pos}")
-        instructions.append("  i32.const 1")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.set {pos}")
-        instructions.append("end")
-
-        # Extract integer part: ival = i64.trunc_f64_s(fval).  It traps at a
-        # magnitude of 2^63 or more (#1482), so it carries its record entry's
-        # marker (#1479), as a native division does.
-        instructions.append(f"local.get {fval}")
-        instructions.append("i64.trunc_f64_s" + (
-            self._record_shared_check(
-                emitter="wasm/calls_strings.py:_float_to_string_core")
-            if at is None else self._record_check(
-                self._row(at, "float_to_int_domain"),
-                emitter="wasm/calls_strings.py:_float_to_string_core", at=at)))
-        instructions.append(f"local.set {ival}")
-
-        # Compute the fractional part NOW, before writing integer
-        # digits, so a rounding carry can propagate to the integer
-        # part (#475 finding 10).  Pre-fix this block lived after
-        # the integer-digit write — for inputs like 1.9999995 the
-        # rounded fractional was 1_000_000 (carry) but the integer
-        # part had already been written as "1", and the fractional
-        # loop's `% 10`/`/ 10` extraction silently dropped the
-        # carry, producing "1.0" instead of "2.0".  Now: detect the
-        # carry and increment ival before any digits are written.
-        # frac_val = round((fval - floor(fval)) * 1_000_000)
-        instructions.append(f"local.get {fval}")
-        instructions.append(f"local.get {fval}")
-        instructions.append("f64.floor")
-        instructions.append("f64.sub")
-        instructions.append("f64.const 1000000")
-        instructions.append("f64.mul")
-        instructions.append("f64.const 0.5")
-        instructions.append("f64.add")
-        instructions.append("i64.trunc_f64_s")
-        instructions.append(f"local.set {frac_val}")
-        # Carry detection: if frac_val == 1_000_000 it means the
-        # rounding pushed all six fractional digits over — the
-        # carry belongs in the integer part.
-        instructions.append(f"local.get {frac_val}")
-        instructions.append("i64.const 1000000")
-        instructions.append("i64.eq")
-        instructions.append("if")
-        instructions.append(f"  local.get {ival}")
-        instructions.append("  i64.const 1")
-        instructions.append("  i64.add")
-        instructions.append(f"  local.set {ival}")
-        instructions.append("  i64.const 0")
-        instructions.append(f"  local.set {frac_val}")
-        instructions.append("end")
-
-        # Write integer digits using a temp buffer (reverse then copy)
-        # Allocate 20-byte temp buffer for int digits
-        instructions.append("i32.const 20")
-        instructions.append("call $alloc")
-        instructions.append(f"local.set {tbuf}")
-        instructions.extend(gc_shadow_push(tbuf))
-        instructions.append("i32.const 20")
-        instructions.append(f"local.set {tpos}")
-
-        # Handle zero integer part
-        instructions.append(f"local.get {ival}")
-        instructions.append("i64.const 0")
-        instructions.append("i64.eq")
-        instructions.append("if")
-        instructions.append(f"  local.get {tpos}")
-        instructions.append("  i32.const 1")
-        instructions.append("  i32.sub")
-        instructions.append(f"  local.set {tpos}")
-        instructions.append(f"  local.get {tbuf}")
-        instructions.append(f"  local.get {tpos}")
-        instructions.append("  i32.add")
-        instructions.append("  i32.const 48")
-        instructions.append("  i32.store8 offset=0")
-        instructions.append("else")
-        # Extract digits in reverse
-        instructions.append("  block $brk_fi")
-        instructions.append("  loop $lp_fi")
-        instructions.append(f"    local.get {ival}")
-        instructions.append("    i64.const 0")
-        instructions.append("    i64.le_s")
-        instructions.append("    br_if $brk_fi")
-        instructions.append(f"    local.get {ival}")
-        instructions.append("    i64.const 10")
-        instructions.append("    i64.rem_u")
-        instructions.append(f"    local.set {digit}")
-        instructions.append(f"    local.get {ival}")
-        instructions.append("    i64.const 10")
-        instructions.append("    i64.div_u")
-        instructions.append(f"    local.set {ival}")
-        instructions.append(f"    local.get {tpos}")
-        instructions.append("    i32.const 1")
-        instructions.append("    i32.sub")
-        instructions.append(f"    local.set {tpos}")
-        instructions.append(f"    local.get {tbuf}")
-        instructions.append(f"    local.get {tpos}")
-        instructions.append("    i32.add")
-        instructions.append(f"    local.get {digit}")
-        instructions.append("    i32.wrap_i64")
-        instructions.append("    i32.const 48")
-        instructions.append("    i32.add")
-        instructions.append("    i32.store8 offset=0")
-        instructions.append("    br $lp_fi")
-        instructions.append("  end")
-        instructions.append("  end")
-        instructions.append("end")
-
-        # Copy integer digits from tbuf[tpos..20] to buf[pos..]
-        # tlen = 20 - tpos
-        instructions.append("i32.const 20")
-        instructions.append(f"local.get {tpos}")
-        instructions.append("i32.sub")
-        instructions.append(f"local.set {tlen}")
-        instructions.append("i32.const 0")
-        instructions.append(f"local.set {idx}")
-        instructions.append("block $brk_cp")
-        instructions.append("loop $lp_cp")
-        instructions.append(f"  local.get {idx}")
-        instructions.append(f"  local.get {tlen}")
-        instructions.append("  i32.ge_u")
-        instructions.append("  br_if $brk_cp")
-        # buf[pos + idx] = tbuf[tpos + idx]
-        instructions.append(f"  local.get {buf}")
-        instructions.append(f"  local.get {pos}")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.get {idx}")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.get {tbuf}")
-        instructions.append(f"  local.get {tpos}")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.get {idx}")
-        instructions.append("  i32.add")
-        instructions.append("  i32.load8_u offset=0")
-        instructions.append("  i32.store8 offset=0")
-        instructions.append(f"  local.get {idx}")
-        instructions.append("  i32.const 1")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.set {idx}")
-        instructions.append("  br $lp_cp")
-        instructions.append("end")
-        instructions.append("end")
-        # pos += tlen
-        instructions.append(f"local.get {pos}")
-        instructions.append(f"local.get {tlen}")
-        instructions.append("i32.add")
-        instructions.append(f"local.set {pos}")
-
-        # Write decimal point
-        instructions.append(f"local.get {buf}")
-        instructions.append(f"local.get {pos}")
-        instructions.append("i32.add")
-        instructions.append("i32.const 46")  # '.'
-        instructions.append("i32.store8 offset=0")
-        instructions.append(f"local.get {pos}")
-        instructions.append("i32.const 1")
-        instructions.append("i32.add")
-        instructions.append(f"local.set {pos}")
-
-        # frac_val was computed earlier (before integer-digit write)
-        # so the rounding carry could propagate to ival; #475 finding
-        # 10. Continue with the existing 6-digit reverse-extract loop.
-
-        # Write exactly 6 fractional digits (will trim trailing zeros after)
-        # We write them in reverse into tbuf, then copy forward
-        instructions.append("i32.const 6")
-        instructions.append(f"local.set {tlen}")
-        instructions.append("i32.const 6")
-        instructions.append(f"local.set {tpos}")
-
-        instructions.append("block $brk_fd")
-        instructions.append("loop $lp_fd")
-        instructions.append(f"  local.get {tpos}")
-        instructions.append("  i32.const 0")
-        instructions.append("  i32.le_s")
-        instructions.append("  br_if $brk_fd")
-        instructions.append(f"  local.get {tpos}")
-        instructions.append("  i32.const 1")
-        instructions.append("  i32.sub")
-        instructions.append(f"  local.set {tpos}")
-        instructions.append(f"  local.get {tbuf}")
-        instructions.append(f"  local.get {tpos}")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.get {frac_val}")
-        instructions.append("  i64.const 10")
-        instructions.append("  i64.rem_u")
-        instructions.append("  i32.wrap_i64")
-        instructions.append("  i32.const 48")
-        instructions.append("  i32.add")
-        instructions.append("  i32.store8 offset=0")
-        instructions.append(f"  local.get {frac_val}")
-        instructions.append("  i64.const 10")
-        instructions.append("  i64.div_u")
-        instructions.append(f"  local.set {frac_val}")
-        instructions.append("  br $lp_fd")
-        instructions.append("end")
-        instructions.append("end")
-
-        # Trim trailing zeros: tlen = 6, but keep at least 1 digit
-        # Scan from position 5 down to 1
-        instructions.append("block $brk_tz")
-        instructions.append("loop $lp_tz")
-        # If tlen <= 1, stop (keep at least 1 fractional digit)
-        instructions.append(f"  local.get {tlen}")
-        instructions.append("  i32.const 1")
-        instructions.append("  i32.le_s")
-        instructions.append("  br_if $brk_tz")
-        # Check if tbuf[tlen - 1] == '0' (48)
-        instructions.append(f"  local.get {tbuf}")
-        instructions.append(f"  local.get {tlen}")
-        instructions.append("  i32.const 1")
-        instructions.append("  i32.sub")
-        instructions.append("  i32.add")
-        instructions.append("  i32.load8_u offset=0")
-        instructions.append("  i32.const 48")
-        instructions.append("  i32.ne")
-        instructions.append("  br_if $brk_tz")
-        instructions.append(f"  local.get {tlen}")
-        instructions.append("  i32.const 1")
-        instructions.append("  i32.sub")
-        instructions.append(f"  local.set {tlen}")
-        instructions.append("  br $lp_tz")
-        instructions.append("end")
-        instructions.append("end")
-
-        # Copy tlen fractional digits from tbuf[0..tlen] to buf[pos..]
-        instructions.append("i32.const 0")
-        instructions.append(f"local.set {idx}")
-        instructions.append("block $brk_cf")
-        instructions.append("loop $lp_cf")
-        instructions.append(f"  local.get {idx}")
-        instructions.append(f"  local.get {tlen}")
-        instructions.append("  i32.ge_u")
-        instructions.append("  br_if $brk_cf")
-        instructions.append(f"  local.get {buf}")
-        instructions.append(f"  local.get {pos}")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.get {idx}")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.get {tbuf}")
-        instructions.append(f"  local.get {idx}")
-        instructions.append("  i32.add")
-        instructions.append("  i32.load8_u offset=0")
-        instructions.append("  i32.store8 offset=0")
-        instructions.append(f"  local.get {idx}")
-        instructions.append("  i32.const 1")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.set {idx}")
-        instructions.append("  br $lp_cf")
-        instructions.append("end")
-        instructions.append("end")
-
-        # Final length = pos + tlen
-        instructions.append(f"local.get {pos}")
-        instructions.append(f"local.get {tlen}")
-        instructions.append("i32.add")
-        instructions.append(f"local.set {pos}")
-
-        # Close the finite-path `if (done == 0)` guard opened above.
-        # The non-finite branch (#857) already wrote its literal and
-        # set `pos` to its length, so `pos` is authoritative either way.
-        instructions.append("end")
-
-        # Return (buf, pos) where pos is now the total length
-        instructions.append(f"local.get {buf}")
-        instructions.append(f"local.get {pos}")
-        return instructions
+        self._show_hash_helpers.update(float_print.HELPERS)
+        ptr = self.alloc_local("i32")
+        length = self.alloc_local("i32")
+        return [
+            *arg_instrs,
+            f"call {float_print.ENTRY}",
+            f"local.set {length}",
+            f"local.set {ptr}",
+            *gc_shadow_push(ptr),
+            f"local.get {ptr}",
+            f"local.get {length}",
+        ]
 
     def _translate_strip(
         self, arg: ast.Expr, env: WasmSlotEnv,

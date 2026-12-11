@@ -82,8 +82,6 @@ class Binding(enum.Enum):
     """``emitter(*call.args, env)``."""
     ARGS_AT = "args_at"
     """``emitter(*call.args, env, at=call)``: the call is the check's site."""
-    ARGS_SITE = "args_site"
-    """``emitter(*call.args, env, at=<the call's rendering site>)``."""
     ARGS_CALL = "args_call"
     """``emitter(*call.args, env, call)``."""
     CALL = "call"
@@ -541,7 +539,7 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("byte_to_string", (BYTE,), STRING,
         since="0.0.64", lowering=Inline("_translate_byte_to_string")),
     _fn("float_to_string", (FLOAT64,), STRING,
-        since="0.0.64", lowering=Inline("_translate_float_to_string", Binding.ARGS_SITE)),
+        since="0.0.64", lowering=Inline("_translate_float_to_string")),
     _fn("string_strip", (STRING,), STRING,
         since="0.0.50", lowering=Inline("_translate_strip")),
     # --- String search and transformation ----------------------------------

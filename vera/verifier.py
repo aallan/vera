@@ -197,26 +197,19 @@ class _FloatConversion(NamedTuple):
     rounding: Callable[[Fraction], int]
     #: That step as the compiled code spells it, for the E529 rationale.
     step: str
-    #: `float_to_string` renders NaN and the infinities before it truncates
-    #: (#857), so only a FINITE value can reach the trap — and it truncates
-    #: the MAGNITUDE, after negating, so `-2^63` traps where `float_to_int`
-    #: converts it.
-    renders_non_finite: bool = False
 
 
 #: Every built-in whose translation truncates a `@Float64` with the trapping
-#: `i64.trunc_f64_s` — the three rounding built-ins after their rounding
-#: instruction, and `float_to_string` (and every `show` or interpolation of a
-#: `@Float64`, which lower to it) on the integer part it prints.  The
-#: obligation is over the value the truncation receives.
+#: `i64.trunc_f64_s` — `float_to_int`, and the three rounding built-ins after
+#: their rounding instruction.  The obligation is over the value the
+#: truncation receives.  `float_to_string` truncates nothing: it prints every
+#: `Float64` (spec §9.6.11, #1978).
 _FLOAT_CONVERSIONS: dict[str, _FloatConversion] = {
     "float_to_int": _FloatConversion(int, ""),
     "floor": _FloatConversion(math.floor, "`f64.floor` then "),
     "ceil": _FloatConversion(math.ceil, "`f64.ceil` then "),
     "round": _FloatConversion(
         _round_half_away, "rounding to the nearest integer, a tie away from zero, then "),
-    "float_to_string": _FloatConversion(
-        int, "`f64.abs` of a finite value then ", renders_non_finite=True),
 }
 
 
@@ -8334,9 +8327,7 @@ class ContractVerifier:
         # (#1479) — so it carries a domain obligation just like
         # div-by-zero (#801) and overflow (#798).
         # #1480: `floor`, `ceil` and `round` make the same check after a
-        # rounding step, and `float_to_string` truncates the integer
-        # part it prints with an `i64.trunc_f64_s` that traps the same
-        # way (#1482); none of them carried anything.
+        # rounding step; neither carried anything.
         # #1836: each discharged where the table lists its row.
         if len(expr.args) == 1 and self._is_builtin_call(expr.name):
             if expr.name in _FLOAT_CONVERSIONS:
@@ -8344,10 +8335,6 @@ class ContractVerifier:
                     self._check_float_to_int_domain_obligation(
                         decl, expr, expr.args[0], expr.name, smt, path.env,
                     )
-            elif expr.name == "show":
-                if self._rows_taking(expr, "float_to_int_domain"):
-                    self._check_float_rendering(
-                        decl, expr, expr.args[0], smt, path.env)
             elif expr.name == "abs" and self._rows_taking(expr, "int_overflow"):
                 # `abs(-2^63)` is 2^63, which no `@Nat` holds (spec
                 # §2.2): the result's range is the overflow obligation
@@ -8659,11 +8646,6 @@ class ContractVerifier:
         for part in expr.parts:
             if isinstance(part, ast.Expr):
                 yield part, path
-                # #1480: a `@Float64` part is rendered by
-                # `float_to_string`'s lowering, truncation included.
-                if self._rows_taking(part, "float_to_int_domain"):
-                    self._check_float_rendering(
-                        decl, part, part, smt, path.env)
 
     def _lookup_constructor_info(self, name: str) -> ConstructorInfo | None:
         """Find a constructor's info from either registry.
@@ -10992,69 +10974,6 @@ class ContractVerifier:
         return info is None or (
             info.span is None and not info.param_type_exprs)
 
-    def _check_float_rendering(
-        self,
-        decl: ast.FnDecl,
-        site: ast.Expr,
-        value: ast.Expr,
-        smt: SmtContext,
-        slot_env: SlotEnv,
-    ) -> None:
-        """Obligate rendering *value* as text, when that reaches the
-        `float_to_string` truncation (#1480).
-
-        A `@Float64` is rendered by `float_to_string`'s own lowering — a
-        `show`, an interpolated part — so it carries that built-in's domain.
-        A composite value (an ADT, a tuple, an array) whose type holds a
-        `@Float64` anywhere is rendered by a generated helper that reaches
-        the same instruction for each such component; no single term states
-        all of them, so that site is recorded Tier 3, with the truncation
-        itself as the runtime check.
-        """
-        with smt.at_row(site, inclusive=False):  # #1925
-            ty = self._resolved_type_of(value)
-            if ty is None:
-                return
-            if self._is_float64_type(ty):
-                self._check_float_to_int_domain_obligation(
-                    decl, site, value, "float_to_string", smt, slot_env)
-            elif self._type_holds_float64(smt, ty):
-                self._record_obligation(
-                    decl.name, "float_to_int_domain", site, "tier3")
-
-    def _type_holds_float64(self, smt: SmtContext, ty: Type) -> bool:
-        """Whether a value of *ty* has a `@Float64` anywhere a structural
-        `show` renders one: a field, a component, an element, a payload.
-
-        The walk is keyed on the INSTANTIATED type, which a non-regular
-        declaration gives no fixed point (#1429): the checker refuses one,
-        but `verify()` is a public entry point whose check-clean
-        precondition is its caller's to keep.  Such a type is declined by
-        the rule rather than by a bound on depth, and answered yes, so its
-        rendering is recorded Tier 3 with the truncation as its check.
-        """
-        if not smt.type_is_regular(ty):
-            return True
-        seen: set[str] = set()
-        stack: list[Type] = [ty]
-        while stack:
-            t = stack.pop()
-            if isinstance(t, RefinedType):
-                stack.append(t.base)
-                continue
-            if t == FLOAT64:
-                return True
-            if not isinstance(t, AdtType):
-                continue
-            key = pretty_type(t)
-            if key in seen:
-                continue
-            seen.add(key)
-            stack.extend(t.type_args)
-            for ctor in self._adt_constructor_names(t):
-                stack.extend(self._payload_field_types(ctor, t) or ())
-        return False
-
     def _check_float_to_int_domain_obligation(
         self,
         decl: ast.FnDecl,
@@ -11091,7 +11010,7 @@ class ContractVerifier:
 
         *conversion* names the built-in whose truncation *arg* reaches
         (:data:`_FLOAT_CONVERSIONS`), and *call* is where the site is
-        located: the call, or — for an interpolated part — the part itself.
+        located.
         """
         with smt.at_row(call, inclusive=False):  # #1925
             spec = _FLOAT_CONVERSIONS[conversion]
@@ -11119,15 +11038,8 @@ class ContractVerifier:
             if not is_nan and not is_inf:
                 real = z3.simplify(z3.fpToReal(xs))
                 if z3.is_rational_value(real):
-                    exact = real.as_fraction()
-                    if spec.renders_non_finite:
-                        exact = abs(exact)
-                    rounded = spec.rounding(exact)
+                    rounded = spec.rounding(real.as_fraction())
                     in_range = _I64_MIN <= rounded <= _I64_MAX
-            elif spec.renders_non_finite:
-                # NaN and the infinities are rendered before the truncation.
-                in_range = True
-                is_nan = is_inf = False
 
             if not is_nan and not is_inf and in_range:
                 self._record_obligation(
@@ -15638,38 +15550,24 @@ class ContractVerifier:
         is_inf: bool,
     ) -> None:
         """Emit an E529 diagnostic for a provably out-of-domain conversion —
-        `float_to_int`, the `floor` / `ceil` / `round` that end in the same
-        instruction, or `float_to_string` on the integer part it prints
-        (#1480)."""
+        `float_to_int`, or the `floor` / `ceil` / `round` that end in the
+        same instruction (#1480)."""
         reason = (
             "NaN" if is_nan else "infinite" if is_inf else "out of i64 range"
         )
         operand = self._written(call)
         spec = _FLOAT_CONVERSIONS[conversion]
-        if spec.renders_non_finite:
-            # It prints NaN and the infinities (`nan`, `inf`) before it
-            # truncates, so only a finite magnitude can reach the trap.
-            traps_on = (
-                "a value whose truncation falls outside the i64 range; NaN "
-                "and +/-infinity are rendered before the truncation and do "
-                "not reach it"
-            )
-            guard = (
-                f"Bound the argument's magnitude below 2^63 before calling "
-                f"{conversion}, or handle the out-of-range case explicitly."
-            )
-        else:
-            traps_on = (
-                "NaN, +/-infinity, or a value whose truncation falls outside "
-                "the i64 range"
-            )
-            guard = (
-                f"Guard the conversion so the argument is finite and in "
-                f"range — check `!float_is_nan(x)` and "
-                f"`!float_is_infinite(x)` and bound its magnitude before "
-                f"calling {conversion}, or handle the out-of-domain case "
-                f"explicitly."
-            )
+        traps_on = (
+            "NaN, +/-infinity, or a value whose truncation falls outside "
+            "the i64 range"
+        )
+        guard = (
+            f"Guard the conversion so the argument is finite and in "
+            f"range — check `!float_is_nan(x)` and "
+            f"`!float_is_infinite(x)` and bound its magnitude before "
+            f"calling {conversion}, or handle the out-of-domain case "
+            f"explicitly."
+        )
         self._error(
             call,
             f"`{operand}` in '{decl.name}' provably traps: the argument is "

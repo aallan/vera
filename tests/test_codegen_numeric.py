@@ -1068,20 +1068,27 @@ class TestFloatToStringCarry475:
     """
 
     def test_carry_propagates(self) -> None:
-        """`1.9999996 → "2.0"` (frac rounds up to 1_000_000, trailing zeros trimmed).
+        """`1.9999996` prints itself, and `1.9999999999999998` no `2.0`.
 
-        Pre-fix this printed "1.0" — the integer part was emitted
-        before the carry was detected, so the rounded-up fraction
-        couldn't propagate.
+        Pre-#475 this printed "1.0" (the integer part was emitted before
+        the fraction's carry was found); #475 made it "2.0", six places
+        rounded.  Since #1978 `float_to_string` prints the shortest
+        decimal that reads back as the value (spec §9.6.11), so no digit
+        is rounded away: the value just under 2 prints its own digits,
+        and only 2 itself prints "2.0".
         """
         src = """
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(float_to_string(1.9999996))
+  IO.print(float_to_string(1.9999996));
+  IO.print("|");
+  IO.print(float_to_string(1.9999999999999998));
+  IO.print("|");
+  IO.print(float_to_string(1.9999999999999998 + 0.0000000000000002))
 }
 """
-        assert _run_io(src).strip() == "2.0"
+        assert _run_io(src).strip() == "1.9999996|1.9999999999999998|2.0"
 
     def test_normal_fraction(self) -> None:
         """Baseline: `1.5 → "1.5"` (trailing zeros trimmed by format)."""

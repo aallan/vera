@@ -494,11 +494,15 @@ def _decimal_outputs(tmp: Path, browser: bool) -> list[str]:
 
 
 def _assert_decimal(cell: tuple[str, int], got: str) -> None:
-    """The value and the exponent, exactly.  A zero's sign is another
-    rule's (#1978's zero-printing line), and so is the printed form."""
+    """The value and the exponent, exactly, and a zero printed without a
+    sign (#1978's zero-printing line: `decimal_to_string` of a negative zero
+    is the text of the zero of its exponent, so `-0.4` to 0 places prints
+    `0`, though the value keeps the sign)."""
     text, places = cell
     value = decimal_round_oracle(text, places)
     assert _text_value(got) == value, (cell, got, value)
+    if value == 0:
+        assert not got.startswith("-"), (cell, got)
     expected = decimal_round_exponent(text, places)
     assert _text_exponent(got) == expected, (cell, got, expected)
 

@@ -707,6 +707,7 @@ MARKED_FILES = (
     "test_fix_texts_apply_and_clear.py",
     "test_float_key_store_1898.py",
     "test_float_order_hash_1978.py",
+    "test_float_print_1978.py",
     "test_function_type_instance_1783.py",
     "test_gc_free_blocks_1718.py",
     "test_gc_mark_width_1510.py",

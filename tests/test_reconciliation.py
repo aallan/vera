@@ -1109,6 +1109,30 @@ def test_a_record_of_a_kind_no_emitter_answers_is_no_mapping() -> None:
                for m in result.mismatches), result.mismatches
 
 
+def test_repro_a_check_naming_no_row_is_a_mismatch_at_any_line() -> None:
+    """A check that names no row is a `no_mapping` mismatch, a W004, at
+    line 0 too: the exemption that put a line-0 check out of scope went
+    with the shared rendering check (#1978), so nothing the module holds
+    goes unaccounted for."""
+    run = _example("factorial.vera")
+    real = run.compile_result.emitted_checks[0]  # type: ignore[union-attr]
+    for line in (0, real.line):
+        rowless = replace(real, row=None, line=line, column=0, prelude=False)
+        checks = [rowless if c is real else c
+                  for c in run.compile_result.emitted_checks]  # type: ignore[union-attr]
+        result = _rejoin(run, checks=checks)
+        found = [m for m in result.mismatches  # type: ignore[attr-defined]
+                 if m.function == real.function and m.line == line]
+        assert len(found) == 1, (line, result.mismatches)  # type: ignore[attr-defined]
+        (m,) = found
+        assert m.kind == "no_mapping", m
+        assert m.detail == "the check names no row", m
+        assert m.emitter == real.emitter, m
+        assert m.obligation == ",".join(real.obligations), m
+        diags = mismatch_diagnostics([m], {})
+        assert [d.error_code for d in diags] == ["W004"], diags
+
+
 def test_a_state_decl_record_is_excluded() -> None:
     """No runtime check stands for `state_decl`, so even a `tier3` one —
     which the verifier never records — would claim nothing to join."""
