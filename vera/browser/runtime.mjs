@@ -2297,24 +2297,39 @@ function buildImportObject(module, moduleBytes) {
 
   // ── Decimal host imports ──────────────────────────────────────
   // JS lacks a native Decimal, so this is an exact scaled-BigInt
-  // engine mirroring the Python runtime's ``decimal.Decimal`` under
-  // its default context (28 significant digits, ROUND_HALF_EVEN).
-  // It matches the ``vera/runtime/decimal.py`` host semantics op-for-op
-  // — arithmetic, division, rounding, comparison, and string form —
-  // so `--target browser` honours spec §9.7.2's exactness promise and
+  // engine giving the results the Python runtime's ``decimal.Decimal``
+  // gives (spec §9.7.2, #1978): addition, subtraction, multiplication,
+  // negation and absolute value exact, division to 28 significant
+  // digits, a tie away from zero.  It matches the
+  // ``vera/runtime/decimal.py`` host op-for-op — arithmetic, division,
+  // rounding, comparison, string form, and the two refusals — so
   // ``decimal_compare`` / ``decimal_eq`` can never contradict each
   // other (the #856 self-contradiction: the old engine routed through
   // JS ``Number`` for compare/arithmetic while ``eq`` string-compared).
   //
-  // Value model: ``{sign: 0|1, coeff: BigInt >= 0, exp: int}`` with
+  // Value model: ``{sign: 0|1, coeff: BigInt >= 0, exp: BigInt}`` with
   // value = (-1)^sign * coeff * 10^exp — the same digits/sign/exponent
-  // triple as Python's ``Decimal.as_tuple()``.  The store keeps the
+  // triple as Python's ``Decimal.as_tuple()``.  The exponent is a BigInt
+  // because the range a Decimal holds (DEC_EMIN..DEC_EMAX, about ±10^18)
+  // is past a Number's exact integers (2^53).  The store keeps the
   // *canonical* string form (``decToString`` output), so every op reads
   // back a losslessly-parseable operand and every producer stores a
-  // Python-identical rendering.  Special values (Inf/NaN) are out of
-  // scope: ``decimal_from_string`` rejects them (returns None), so the
-  // engine only ever sees finite decimals.
+  // Python-identical rendering.  No Decimal is a NaN or an infinity:
+  // ``decimal_from_string`` rejects them and ``decimal_from_float``
+  // refuses a non-finite argument before this host is called.
   const DEC_PREC = 28n;
+  // The adjusted-exponent range a Decimal holds (spec §9.7.2): the Python
+  // host's library range, MIN_EMIN..MAX_EMAX.  A result outside it is
+  // refused with decRangeMessage, the message the Python host gives.
+  const DEC_EMAX = 999999999999999999n;
+  const DEC_EMIN = -999999999999999999n;
+  const decRangeMessage = (op) =>
+    `${op}: the result's exponent is outside the range a Decimal holds ` +
+    `(its adjusted exponent must be between ${DEC_EMIN} and ${DEC_EMAX}, ` +
+    "spec §9.7.2)";
+  const decDigitsMessage = (op) =>
+    `${op}: the exact result has more digits than this host can hold ` +
+    "(spec §9.7.2)";
   const DEC_RE = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
 
   // The whitespace §9.7.2 states, rather than whatever the host's own
@@ -2342,8 +2357,8 @@ function buildImportObject(module, moduleBytes) {
     if (intPart === "" && fracPart === "") return null;
     const sign = m[1] === "-" ? 1 : 0;
     let coeffStr = intPart + fracPart;
-    let exp = -fracPart.length;
-    if (m[4] !== undefined) exp += parseInt(m[4], 10);
+    let exp = -BigInt(fracPart.length);
+    if (m[4] !== undefined) exp += BigInt(m[4]);
     coeffStr = coeffStr.replace(/^0+(?=\d)/, "");
     return { sign, coeff: BigInt(coeffStr), exp };
   }
@@ -2371,23 +2386,27 @@ function buildImportObject(module, moduleBytes) {
   // adjusted exponent >= -6, else scientific ``d.ddddE±n``).
   function decToString(d) {
     const sgn = d.sign ? "-" : "";
-    const digits = d.coeff.toString();
+    // ``decChecked`` leaves the coefficient's text on the value it checked.
+    const digits = d.digits ?? d.coeff.toString();
     const numDig = digits.length;
-    const adj = d.exp + numDig - 1;
-    if (d.exp <= 0 && adj >= -6) {
-      if (d.exp === 0) return sgn + digits;
-      const pointPos = numDig + d.exp;
+    const adj = d.exp + BigInt(numDig) - 1n;
+    if (d.exp <= 0n && adj >= -6n) {
+      if (d.exp === 0n) return sgn + digits;
+      // Here -numDig - 5 <= exp < 0, so the point's place is a small Number.
+      const pointPos = numDig + Number(d.exp);
       if (pointPos > 0) {
         return sgn + digits.slice(0, pointPos) + "." + digits.slice(pointPos);
       }
       return sgn + "0." + "0".repeat(-pointPos) + digits;
     }
     const mant = numDig === 1 ? digits : digits[0] + "." + digits.slice(1);
-    return sgn + mant + "E" + (adj >= 0 ? "+" : "-") + Math.abs(adj).toString();
+    return sgn + mant + "E" + (adj >= 0n ? "+" : "-") + (adj < 0n ? -adj : adj).toString();
   }
 
-  // Round a value's coefficient to at most ``prec`` significant digits
-  // with ROUND_HALF_EVEN (the default-context rounding).
+  // Round a value's coefficient to at most ``prec`` significant digits,
+  // a tie away from zero (ROUND_HALF_UP on the magnitude): division's
+  // rounding, the one operation that rounds, with the tie rule ``round``
+  // and ``decimal_round`` take (spec §9.7.2).
   function decRoundToPrec(d, prec) {
     const nd = decNumDigits(d.coeff);
     if (BigInt(nd) <= prec) return d;
@@ -2395,30 +2414,63 @@ function buildImportObject(module, moduleBytes) {
     const pow = 10n ** drop;
     const q = d.coeff / pow;
     const r = d.coeff % pow;
-    const half = pow / 2n;
-    let up;
-    if (r > half) up = true;
-    else if (r < half) up = false;
-    else up = (q % 2n) === 1n;
-    let coeff = up ? q + 1n : q;
-    let exp = d.exp + Number(drop);
-    if (decNumDigits(coeff) > Number(prec)) { coeff /= 10n; exp += 1; }
+    // ``pow`` is a power of ten past 1, so half of it is exact: a
+    // remainder of half or more rounds the magnitude up.
+    let coeff = 2n * r >= pow ? q + 1n : q;
+    let exp = d.exp + drop;
+    if (decNumDigits(coeff) > Number(prec)) { coeff /= 10n; exp += 1n; }
     return { sign: d.sign, coeff, exp };
   }
 
   function decIsZero(d) { return d.coeff === 0n; }
 
+  // The exponent of a value's first digit (a zero's own exponent).
+  function decAdjusted(d) { return d.exp + BigInt(decNumDigits(d.coeff)) - 1n; }
+
+  // ``compute()``'s result, or the digits refusal where the engine has no
+  // room for a BigInt it builds (a RangeError that is not the call stack's).
+  function decWithRoom(op, compute) {
+    try {
+      return compute();
+    } catch (e) {
+      if (e instanceof RangeError && !/call stack/i.test(String(e.message))) {
+        throw new Error(decDigitsMessage(op));
+      }
+      throw e;
+    }
+  }
+
+  // ``compute()``'s result where a Decimal holds it, else the operation's
+  // named refusal, the Python host's message: an adjusted exponent outside
+  // DEC_EMIN..DEC_EMAX, or a result wider than a BigInt this engine can
+  // build (V8 throws a RangeError past 2^30 bits).  Never the engine's own
+  // error (#1978).
+  // The coefficient's decimal text counts its digits here, and is kept on
+  // the (fresh) result as ``digits`` so ``decToString`` does not convert the
+  // same BigInt again: at a million digits each conversion is most of the
+  // operation's time.
+  function decChecked(op, compute) {
+    const d = decWithRoom(op, compute);
+    const digits = d.coeff.toString();
+    const adj = d.exp + BigInt(digits.length) - 1n;
+    if (adj > DEC_EMAX || adj < DEC_EMIN) throw new Error(decRangeMessage(op));
+    d.digits = digits;
+    return d;
+  }
+
+  // Exact: the coefficients aligned to the smaller exponent.  A zero is
+  // not scaled, so a zero's exponent never asks for a power of ten.
   function decAdd(a, b) {
-    const minExp = Math.min(a.exp, b.exp);
-    const ca = a.coeff * 10n ** BigInt(a.exp - minExp);
-    const cb = b.coeff * 10n ** BigInt(b.exp - minExp);
+    const minExp = a.exp < b.exp ? a.exp : b.exp;
+    const ca = a.coeff === 0n ? 0n : a.coeff * 10n ** (a.exp - minExp);
+    const cb = b.coeff === 0n ? 0n : b.coeff * 10n ** (b.exp - minExp);
     let sum = (a.sign ? -ca : ca) + (b.sign ? -cb : cb);
     let sign;
     if (sum < 0n) { sign = 1; sum = -sum; }
     else if (sum > 0n) { sign = 0; }
     // Exact-zero sum: negative iff BOTH operands negative (ROUND_HALF_EVEN).
     else { sign = (a.sign === 1 && b.sign === 1) ? 1 : 0; }
-    return decRoundToPrec({ sign, coeff: sum, exp: minExp }, DEC_PREC);
+    return { sign, coeff: sum, exp: minExp };
   }
 
   function decSub(a, b) {
@@ -2428,12 +2480,10 @@ function buildImportObject(module, moduleBytes) {
   }
 
   function decMul(a, b) {
-    const coeff = a.coeff * b.coeff;
-    return decRoundToPrec(
-      { sign: a.sign ^ b.sign, coeff, exp: a.exp + b.exp }, DEC_PREC);
+    return { sign: a.sign ^ b.sign, coeff: a.coeff * b.coeff, exp: a.exp + b.exp };
   }
 
-  // Exact division mirroring Python __truediv__ (prec 28, HALF_EVEN,
+  // Division mirroring Python __truediv__ (prec 28, HALF_UP,
   // ideal-exponent trailing-zero trimming).  Returns null on x/0.
   function decDiv(a, b) {
     if (decIsZero(b)) return null;
@@ -2441,7 +2491,7 @@ function buildImportObject(module, moduleBytes) {
     if (decIsZero(a)) return { sign, coeff: 0n, exp: a.exp - b.exp };
     const shiftAmt =
       decNumDigits(b.coeff) - decNumDigits(a.coeff) + Number(DEC_PREC) + 1;
-    let exp = (a.exp - b.exp) - shiftAmt;
+    let exp = (a.exp - b.exp) - BigInt(shiftAmt);
     let coeff, rem;
     if (shiftAmt >= 0) {
       const scaled = a.coeff * 10n ** BigInt(shiftAmt);
@@ -2453,32 +2503,32 @@ function buildImportObject(module, moduleBytes) {
       rem = a.coeff % divisor;
     }
     if (rem !== 0n) {
-      // Guard digit so the final HALF_EVEN round is correct.
+      // Guard digit so the final round sees no false tie.
       if (coeff % 5n === 0n) coeff += 1n;
     } else {
       // Exact quotient: reduce toward the ideal exponent (expA - expB).
       const idealExp = a.exp - b.exp;
-      while (exp < idealExp && coeff % 10n === 0n) { coeff /= 10n; exp += 1; }
+      while (exp < idealExp && coeff % 10n === 0n) { coeff /= 10n; exp += 1n; }
     }
     return decRoundToPrec({ sign, coeff, exp }, DEC_PREC);
   }
 
   function decNegVal(d) {
-    // User-facing negate: canonicalise signed zero to positive, and
-    // APPLY THE CONTEXT — Python's unary minus rounds to 28 significant
-    // digits (the constructor does not, so a 29+-digit value can sit in
-    // the store; PR #877 panel finding A).
+    // User-facing negate, exact (#1978): a zero comes back without a sign,
+    // as Python's unary minus gives it.
     if (decIsZero(d)) return { sign: 0, coeff: 0n, exp: d.exp };
-    return decRoundToPrec(
-      { sign: d.sign ? 0 : 1, coeff: d.coeff, exp: d.exp }, DEC_PREC);
+    return { sign: d.sign ? 0 : 1, coeff: d.coeff, exp: d.exp };
   }
 
   function decAbsVal(d) {
-    // abs() applies the context too (mirrors Python __abs__).
-    return decRoundToPrec({ sign: 0, coeff: d.coeff, exp: d.exp }, DEC_PREC);
+    return { sign: 0, coeff: d.coeff, exp: d.exp };
   }
 
   // Exact numeric comparison: -1 / 0 / 1 (never routes through Number).
+  // The first digits' places decide first, so two values far apart are
+  // never aligned (``1E+10^17`` against ``2`` would ask for a BigInt of
+  // 10^17 digits); where they agree, the exponents differ by less than
+  // the coefficients' lengths.
   function decCompareVal(a, b) {
     const za = decIsZero(a), zb = decIsZero(b);
     if (za && zb) return 0;
@@ -2486,10 +2536,16 @@ function buildImportObject(module, moduleBytes) {
     const sb = zb ? 0 : (b.sign ? -1 : 1);
     if (sa !== sb) return sa < sb ? -1 : 1;
     if (sa === 0) return 0;
-    const minExp = Math.min(a.exp, b.exp);
-    const ca = a.coeff * 10n ** BigInt(a.exp - minExp);
-    const cb = b.coeff * 10n ** BigInt(b.exp - minExp);
-    const mag = ca < cb ? -1 : (ca > cb ? 1 : 0);
+    const adjA = decAdjusted(a), adjB = decAdjusted(b);
+    let mag;
+    if (adjA !== adjB) {
+      mag = adjA < adjB ? -1 : 1;
+    } else {
+      const minExp = a.exp < b.exp ? a.exp : b.exp;
+      const ca = a.coeff * 10n ** (a.exp - minExp);
+      const cb = b.coeff * 10n ** (b.exp - minExp);
+      mag = ca < cb ? -1 : (ca > cb ? 1 : 0);
+    }
     return sa > 0 ? mag : -mag;
   }
 
@@ -2511,7 +2567,7 @@ function buildImportObject(module, moduleBytes) {
   function decRoundPlaces(d, places) {
     const target = -places;
     let coeff = d.coeff;
-    let exp = BigInt(d.exp);
+    let exp = d.exp;
     if (exp < target) {
       const drop = target - exp;
       if (drop > BigInt(decNumDigits(coeff))) {
@@ -2533,19 +2589,19 @@ function buildImportObject(module, moduleBytes) {
     const scale = places >= 0n ? target : 0n;
     if (coeff === 0n) {
       const written = 1n + (places > 0n ? places : 0n);
-      return { sign: d.sign, coeff: 0n, exp: Number(written <= DEC_PREC ? scale : exp) };
+      return { sign: d.sign, coeff: 0n, exp: written <= DEC_PREC ? scale : exp };
     }
     const pad = exp - scale;
     if (BigInt(decNumDigits(coeff)) + pad <= DEC_PREC) {
-      return { sign: d.sign, coeff: coeff * 10n ** pad, exp: Number(scale) };
+      return { sign: d.sign, coeff: coeff * 10n ** pad, exp: scale };
     }
-    return { sign: d.sign, coeff, exp: Number(exp) };
+    return { sign: d.sign, coeff, exp };
   }
 
   // Convert an integer (may exceed Number range) to the canonical form.
   function decFromInt(v) {
     const bi = BigInt(v);
-    return { sign: bi < 0n ? 1 : 0, coeff: bi < 0n ? -bi : bi, exp: 0 };
+    return { sign: bi < 0n ? 1 : 0, coeff: bi < 0n ? -bi : bi, exp: 0n };
   }
 
   // Python ``str(float)`` over JS's shortest round-trip digits, so
@@ -2557,14 +2613,10 @@ function buildImportObject(module, moduleBytes) {
   // of the shortest digits), integral values keep a trailing ".0";
   // otherwise scientific with the exponent zero-padded to >= 2 digits.
   // ``toExponential()`` with no argument returns exactly the shortest
-  // uniquely-identifying digits, same as Python's repr digits.
-  // Non-finite floats map to the Python Decimal renderings (str(nan) ->
-  // Decimal('nan') -> "NaN", etc.); they are stored verbatim and are
-  // outside the finite-decimal parity domain (spec §9.7.2).
+  // uniquely-identifying digits, same as Python's repr digits.  ``v`` is
+  // finite: ``decimal_from_float``'s precondition is checked in the module
+  // before this host is called (spec §9.7.2).
   function pyFloatRepr(v) {
-    if (Number.isNaN(v)) return "NaN";
-    if (v === Infinity) return "Infinity";
-    if (v === -Infinity) return "-Infinity";
     if (v === 0) return Object.is(v, -0) ? "-0.0" : "0.0";
     const neg = v < 0;
     const [mant, expPart] = Math.abs(v).toExponential().split("e");
@@ -2594,27 +2646,10 @@ function buildImportObject(module, moduleBytes) {
     decimalStore.set(h, decToString(d));
     return h;
   }
-  function decimalAlloc(s) {
-    const h = decimalNextHandle++;
-    decimalStore.set(h, s);
-    return h;
-  }
-  // Read a stored handle back into the value model.  Stored strings are
-  // canonical except the non-finite renderings ("NaN" / "Infinity" /
-  // "-Infinity"), reachable only via decimal_from_float of a non-finite
-  // float — those construct and to_string/to_float fine, but
-  // arithmetic/comparison on them is outside the finite-decimal parity
-  // domain (spec §9.7.2) and must fail LOUDLY, not corrupt.
+  // Read a stored handle back into the value model.  Every stored string
+  // is canonical (decToString's), so it always parses.
   function decimalGet(h) {
-    const s = decimalStore.get(h);
-    const d = decParse(s);
-    if (d === null) {
-      throw new Error(
-        `Decimal arithmetic/comparison on non-finite value '${s}' is not ` +
-        "supported in the browser runtime (spec §9.7.2: the parity " +
-        "domain is finite decimals)");
-    }
-    return d;
+    return decParse(decimalStore.get(h));
   }
 
   if (needed.has("decimal_from_int")) {
@@ -2623,20 +2658,18 @@ function buildImportObject(module, moduleBytes) {
   if (needed.has("decimal_from_float")) {
     // Mirrors the Python host's ``Decimal(str(v))`` byte-for-byte via
     // the pyFloatRepr port (Python float-repr formatting over the same
-    // shortest digits).  Non-finite floats store the Python Decimal
-    // renderings verbatim (to_string/to_float match; arithmetic on them
-    // is outside the finite-decimal parity domain).
-    imports.vera.decimal_from_float = (v) => {
-      const s = pyFloatRepr(v);
-      const d = decParse(s);
-      return d === null ? decimalAlloc(s) : decimalAllocVal(d);
-    };
+    // shortest digits).
+    imports.vera.decimal_from_float = (v) =>
+      decimalAllocVal(decParse(pyFloatRepr(v)));
   }
   if (needed.has("decimal_from_string")) {
     imports.vera.decimal_from_string = (ptr, len) => {
       const s = readString(ptr, len);
-      // Exponent-token bound checked BEFORE the (parseInt-based) parse.
-      const d = decExpTokenInRange(s) ? decParse(s) : null;
+      // Exponent-token bound checked BEFORE the parse.  A coefficient past
+      // the engine's largest BigInt is the digits refusal (spec §9.7.2).
+      const d = decExpTokenInRange(s)
+        ? decWithRoom("decimal_from_string", () => decParse(s))
+        : null;
       if (d !== null) {
         // Store the canonical form so to_string matches Python exactly.
         const h = decimalAllocVal(d);
@@ -2666,33 +2699,33 @@ function buildImportObject(module, moduleBytes) {
     imports.vera.decimal_to_float = (h) => Number(decimalStore.get(h));
   }
   if (needed.has("decimal_add")) {
-    imports.vera.decimal_add = (a, b) =>
-      decimalAllocVal(decAdd(decimalGet(a), decimalGet(b)));
+    imports.vera.decimal_add = (a, b) => decimalAllocVal(decChecked(
+      "decimal_add", () => decAdd(decimalGet(a), decimalGet(b))));
   }
   if (needed.has("decimal_sub")) {
-    imports.vera.decimal_sub = (a, b) =>
-      decimalAllocVal(decSub(decimalGet(a), decimalGet(b)));
+    imports.vera.decimal_sub = (a, b) => decimalAllocVal(decChecked(
+      "decimal_sub", () => decSub(decimalGet(a), decimalGet(b))));
   }
   if (needed.has("decimal_mul")) {
-    imports.vera.decimal_mul = (a, b) =>
-      decimalAllocVal(decMul(decimalGet(a), decimalGet(b)));
+    imports.vera.decimal_mul = (a, b) => decimalAllocVal(decChecked(
+      "decimal_mul", () => decMul(decimalGet(a), decimalGet(b))));
   }
   if (needed.has("decimal_div")) {
     imports.vera.decimal_div = (a, b) => {
       // #573 phase 3: a, b are raw handles (the WASM-side
       // translator unwraps wrapper pointers).  Result is wrapped
       // here before stuffing into Some, matching the Python side.
-      const q = decDiv(decimalGet(a), decimalGet(b));
-      if (q === null) return allocOptionNone();  // division by zero
-      const h = decimalAllocVal(q);
+      const da = decimalGet(a), db = decimalGet(b);
+      if (decIsZero(db)) return allocOptionNone();  // division by zero
+      const h = decimalAllocVal(decChecked("decimal_div", () => decDiv(da, db)));
       // GC-rooting (#706): root the wrapper across the Option alloc.
       const wrapperPtr = wrapHandle(3, h);
       return gcRooted(wrapperPtr, () => allocOptionSomeI32(wrapperPtr));
     };
   }
   if (needed.has("decimal_neg")) {
-    imports.vera.decimal_neg = (h) =>
-      decimalAllocVal(decNegVal(decimalGet(h)));
+    imports.vera.decimal_neg = (h) => decimalAllocVal(decChecked(
+      "decimal_neg", () => decNegVal(decimalGet(h))));
   }
   if (needed.has("decimal_compare")) {
     imports.vera.decimal_compare = (a, b) => {
@@ -2710,12 +2743,12 @@ function buildImportObject(module, moduleBytes) {
       decCompareVal(decimalGet(a), decimalGet(b)) === 0 ? 1 : 0;
   }
   if (needed.has("decimal_round")) {
-    imports.vera.decimal_round = (h, places) =>
-      decimalAllocVal(decRoundPlaces(decimalGet(h), BigInt(places)));
+    imports.vera.decimal_round = (h, places) => decimalAllocVal(decChecked(
+      "decimal_round", () => decRoundPlaces(decimalGet(h), BigInt(places))));
   }
   if (needed.has("decimal_abs")) {
-    imports.vera.decimal_abs = (h) =>
-      decimalAllocVal(decAbsVal(decimalGet(h)));
+    imports.vera.decimal_abs = (h) => decimalAllocVal(decChecked(
+      "decimal_abs", () => decAbsVal(decimalGet(h))));
   }
 
   // ── Json host imports ────────────────────────────────────────
