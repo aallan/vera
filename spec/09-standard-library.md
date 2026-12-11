@@ -1559,7 +1559,7 @@ string_repeat("", 100)                   -- "" (empty)
 
 ### 9.6.15 Parsing Functions
 
-Parsing functions convert strings to typed values, returning `Result<T, String>` to represent success or failure. All strip leading and trailing ASCII whitespace (spaces, tabs, `\r`, `\n`) before parsing. All are pure and Tier 3 for verification.
+Parsing functions convert strings to typed values, returning `Result<T, String>` to represent success or failure. All strip leading and trailing ASCII whitespace before parsing: the six bytes `is_whitespace` names (§9.6.22), tab (`0x09`), `\n` (`0x0A`), `\v` (`0x0B`), `\f` (`0x0C`), `\r` (`0x0D`) and space (`0x20`), and no other. What remains must match the function's grammar, stated below with `digit` for one ASCII `0`–`9`, `?` for an optional part and `+` for one or more; whitespace inside it is a character outside the grammar. The text is held to the grammar before its value is held to the type, so a numeral with a stray character is the grammar's error whatever its size. All are pure, total and Tier 3 for verification ([#1869](https://github.com/aallan/vera/issues/1869)).
 
 The `Result` type used by parsing functions is the standard ADT:
 
@@ -1578,11 +1578,11 @@ public fn parse_nat(@String -> @Result<Nat, String>)
   requires(true) ensures(true) effects(pure)
 ```
 
-Parses a non-negative integer from a string. After stripping whitespace, the remaining characters must all be ASCII digits (`0`–`9`). Leading zeros are permitted (e.g., `"007"` parses as `7`).
+Parses a non-negative integer from a string. The grammar is `[+-]? digit+`, the one `parse_int` reads. Leading zeros are permitted (e.g., `"007"` parses as `7`). A `+` is read as `parse_int` reads it, and a `-` only before a numeral whose value is zero, so `"+0"` and `"-0"` both parse as `0`.
 
 Error messages:
-- `"empty string"`: the input is empty or contains only whitespace
-- `"invalid digit"`: a non-digit character was encountered
+- `"empty string"`: the input is empty, contains only whitespace, or is a sign with no digits
+- `"invalid digit"`: the input is outside the grammar (a non-digit character was encountered), or is a `-` before a numeral that is not zero
 - `"out of range"`: the numeral is above `9223372036854775807`, the largest `Nat` (§2.2)
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare parse_nat calls with their results in comments" -->
@@ -1590,6 +1590,10 @@ Error messages:
 parse_nat("42")        -- Ok(42)
 parse_nat("  7  ")     -- Ok(7)   (whitespace stripped)
 parse_nat("007")       -- Ok(7)   (leading zeros allowed)
+parse_nat("\t7\r\n")   -- Ok(7)   (any of the six whitespace bytes)
+parse_nat("+7")        -- Ok(7)
+parse_nat("-0")        -- Ok(0)
+parse_nat("-1")        -- Err("invalid digit")
 parse_nat("abc")       -- Err("invalid digit")
 parse_nat("")          -- Err("empty string")
 parse_nat("  ")        -- Err("empty string")
@@ -1604,11 +1608,11 @@ public fn parse_int(@String -> @Result<Int, String>)
   requires(true) ensures(true) effects(pure)
 ```
 
-Parses a signed integer from a string. After stripping whitespace, an optional leading `+` or `-` sign is consumed. The remaining characters must all be ASCII digits (`0`–`9`). A bare sign with no digits (e.g., `"-"`) is an error.
+Parses a signed integer from a string. The grammar is `[+-]? digit+`: an optional leading `+` or `-` sign, then ASCII digits. A bare sign with no digits (e.g., `"-"`) is an error.
 
 Error messages:
 - `"empty string"`: the input is empty, contains only whitespace, or is a sign with no digits
-- `"invalid digit"`: a non-digit character was encountered (after any sign)
+- `"invalid digit"`: the input is outside the grammar (a non-digit character was encountered, after any sign)
 - `"out of range"`: the numeral is outside the `Int` range, `-9223372036854775808 .. 9223372036854775807` (§2.2)
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare parse_int calls with their results in comments" -->
@@ -1622,6 +1626,7 @@ parse_int("-")         -- Err("empty string")
 parse_int("")          -- Err("empty string")
 parse_int("-9223372036854775808")  -- Ok(-9223372036854775808)
 parse_int("9223372036854775808")   -- Err("out of range")
+parse_int("99999999999999999999x") -- Err("invalid digit")
 ```
 
 #### parse_float64
@@ -1632,11 +1637,14 @@ public fn parse_float64(@String -> @Result<Float64, String>)
   requires(true) ensures(true) effects(pure)
 ```
 
-Parses a 64-bit floating-point number from a string. After stripping whitespace, an optional leading `-` sign is consumed, followed by one or more digits, an optional decimal point with additional digits, and an optional exponent (`e` or `E` followed by an optional sign and digits). At least one digit must appear in the integer part.
+Parses a 64-bit floating-point number from a string. The grammar is `-? digit+ ("." digit+)? ([eE] [+-]? digit+)?`: an optional leading `-` sign (a `+` is not read), one or more digits, an optional decimal point followed by one or more digits, and an optional exponent (`e` or `E`, an optional sign, and one or more digits). At least one digit must appear in the integer part, and at least one after a decimal point, so `".5"` and `"5."` are errors. `nan`, `inf` and `Infinity` are not in the grammar, so the three texts `float_to_string` prints for the non-finite values do not read back.
+
+The result is the `Float64` nearest the exact value of the decimal read, with one rounding: a tie goes to the one whose significand is even. Every digit counts, however many there are, and an exponent of any size is read for its value. A decimal that rounds to zero gives a zero with the decimal's sign (`"-1e-400"` is `-0.0`); a decimal whose nearest `Float64` is not finite, from `2^1024 - 2^970` up in magnitude, is an error. So `parse_float64(float_to_string(x)) == x` for every finite `x` (§9.6.11).
 
 Error messages:
-- `"empty string"`: the input is empty or contains only whitespace
-- `"invalid character"`: a non-digit, non-`.`, non-`e`/`E` character was encountered
+- `"empty string"`: the input is empty, contains only whitespace, or is a `-` with no digits
+- `"invalid character"`: the input is outside the grammar
+- `"out of range"`: the decimal's nearest `Float64` is not finite
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare parse_float64 calls with their results in comments" -->
 ```vera
@@ -1644,6 +1652,12 @@ parse_float64("3.14")      -- Ok(3.14)
 parse_float64("-2.5")      -- Ok(-2.5)
 parse_float64("42")        -- Ok(42.0)
 parse_float64("  1.0  ")   -- Ok(1.0) (whitespace stripped)
+parse_float64("1e-7")      -- Ok(0.0000001)
+parse_float64("2.5E+3")    -- Ok(2500.0)
+parse_float64("1152921504606847500.0")  -- Ok(1152921504606847488.0) (the nearest)
+parse_float64("1e400")     -- Err("out of range")
+parse_float64("+1.0")      -- Err("invalid character")
+parse_float64(".5")        -- Err("invalid character")
 parse_float64("abc")       -- Err("invalid character")
 parse_float64("")          -- Err("empty string")
 ```
@@ -1656,7 +1670,7 @@ public fn parse_bool(@String -> @Result<Bool, String>)
   requires(true) ensures(true) effects(pure)
 ```
 
-Parses a boolean from a string. After stripping whitespace, the remaining content must be exactly `"true"` or `"false"` (strict lowercase). No other forms are accepted: `"True"`, `"TRUE"`, `"yes"`, `"1"`, etc. all produce errors. This strictness prevents ambiguity when models generate boolean values.
+Parses a boolean from a string. The grammar is `"true" | "false"`: after stripping whitespace, the remaining content must be exactly `"true"` or `"false"` (strict lowercase). No other forms are accepted: `"True"`, `"TRUE"`, `"yes"`, `"1"`, etc. all produce errors. This strictness prevents ambiguity when models generate boolean values.
 
 Error messages:
 - `"expected true or false"`: the input does not match `"true"` or `"false"` after whitespace stripping
