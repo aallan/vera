@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import re
 
+import pytest
 
 from vera.codegen import (
     execute,
 )
+from vera.codegen.api import WasmTrapError
 
 from tests.codegen_helpers import (
     _compile_ok,
@@ -429,14 +431,11 @@ public fn main(-> @Int)
             (100, -5, 5, 5),    # negative range, above
             (7, 7, 7, 7),       # singleton (lo == hi == v)
             (0, 0, 0, 0),       # zero singleton
-            # Inverted bounds (lo > hi): the min(max()) formulation
-            # pins to ``hi`` regardless of ``v``.  Callers passing
-            # ``lo > hi`` are outside the contract, but we document
-            # the fallthrough behavior so changes to the WAT
-            # sequence get caught.
-            (5, 10, 0, 0),      # v in [hi, lo] → hi
-            (-5, 10, 0, 0),     # v below hi → hi
-            (100, 10, 0, 0),    # v above lo → hi
+            # Inverted bounds (lo > hi) are outside the declared domain
+            # `lo <= hi` (#1978): the call traps, whatever `v` is.
+            (5, 10, 0, None),
+            (-5, 10, 0, None),
+            (100, 10, 0, None),
         ]
         for v, lo, hi, expected in cases:
             source = f"""\
@@ -445,6 +444,11 @@ public fn main(-> @Int)
 {{ clamp({v}, {lo}, {hi}) }}
 """
             result = _compile_ok(source)
+            if expected is None:
+                with pytest.raises(WasmTrapError) as trap:
+                    execute(result, fn_name="main")
+                assert trap.value.kind == "contract_violation"
+                continue
             got = execute(result, fn_name="main").value
             assert got == expected, (
                 f"clamp({v}, {lo}, {hi}): expected {expected}, got {got}"
@@ -462,11 +466,11 @@ public fn main(-> @Int)
             (3.5, 0.0, 1.0, 1.0),
             (-3.5, 0.0, 1.0, 0.0),
             (-1.5, -2.0, -1.0, -1.5),  # negative in-range
-            # Inverted bounds (lo > hi): mirrors the integer case —
-            # ``f64.min(f64.max(v, lo), hi) == hi`` whenever lo > hi.
-            (0.5, 1.0, 0.0, 0.0),
-            (-1.0, 1.0, 0.0, 0.0),
-            (5.0, 1.0, 0.0, 0.0),
+            # Inverted bounds (lo > hi): outside the domain, as in the
+            # integer case (#1978).
+            (0.5, 1.0, 0.0, None),
+            (-1.0, 1.0, 0.0, None),
+            (5.0, 1.0, 0.0, None),
         ]
         for v, lo, hi, expected in cases:
             source = f"""\
@@ -475,6 +479,11 @@ public fn main(-> @Float64)
 {{ float_clamp({v}, {lo}, {hi}) }}
 """
             result = _compile_ok(source)
+            if expected is None:
+                with pytest.raises(WasmTrapError) as trap:
+                    execute(result, fn_name="main")
+                assert trap.value.kind == "contract_violation"
+                continue
             got = execute(result, fn_name="main").value
             assert got == expected, (
                 f"float_clamp({v}, {lo}, {hi}): expected {expected}, got {got}"

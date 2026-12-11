@@ -3722,14 +3722,16 @@ public fn main(@Unit -> @Unit)
         out = _parity_stdout(src, tmp_path, "dec_div_shift")
         assert out == "1.763668414462081127160493827E+34"
 
-    def test_from_float_exponential_and_non_finite(
+    def test_from_float_exponential(
         self, tmp_path: Path,
     ) -> None:
         """``pyFloatRepr`` ports Python's float ``repr`` so
         ``decimal_from_float`` matches ``Decimal(str(v))`` byte for byte.
-        Magnitudes outside ``1e-4 .. 1e16`` take its exponential arm;
-        NaN / ±Infinity are stored verbatim through ``decimalAlloc``
-        (the only caller), which ``decimalAllocVal`` would mangle.
+        Magnitudes outside ``1e-4 .. 1e16`` take its exponential arm.  A
+        NaN or an infinity no longer reaches either host: the call's
+        domain check refuses it first (#1978), which
+        ``tests/test_builtin_preconditions_1978.py`` holds on both
+        runtimes.
         """
         src = """
 public fn main(@Unit -> @Unit)
@@ -3738,17 +3740,11 @@ public fn main(@Unit -> @Unit)
   let @String = decimal_to_string(decimal_from_float(0.0000000001));
   let @String = string_concat(@String.0, string_concat("|",
     decimal_to_string(decimal_from_float(100000000000000000000.0))));
-  let @String = string_concat(@String.0, string_concat("|",
-    decimal_to_string(decimal_from_float(nan()))));
-  let @String = string_concat(@String.0, string_concat("|",
-    decimal_to_string(decimal_from_float(infinity()))));
-  let @String = string_concat(@String.0, string_concat("|",
-    decimal_to_string(decimal_from_float(0.0 - infinity()))));
   IO.print(@String.0)
 }
 """
         out = _parity_stdout(src, tmp_path, "dec_from_float")
-        assert out == "1E-10|1E+20|NaN|Infinity|-Infinity"
+        assert out == "1E-10|1E+20"
 
 
 _JSON_ROUND_TRIP_PRELUDE = """
