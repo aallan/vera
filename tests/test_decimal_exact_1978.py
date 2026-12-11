@@ -41,6 +41,7 @@ import, `test_no_route_folds_a_decimal`), and `--target wasi-p2` hosts no
 
 from __future__ import annotations
 
+import decimal
 import functools
 import json
 import re
@@ -52,6 +53,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from vera.runtime import decimal as native_decimal
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/runtime/decimal.py",
@@ -431,6 +433,27 @@ _BIG = (0, 99, EMAX - 1)        # 9.9E+999999999999999999, the largest adjusted
 _TINY = (0, 1, EMIN)            # 1E-999999999999999999, the smallest
 _ONE = (0, 1, 0)
 _MILLION = 10 ** 6 - 1          # 999999, the largest literal exponent
+_MAX28 = (0, 10 ** 28 - 1, EMAX - 27)  # 9.99…9E+999999999999999999, 28 nines
+
+#: Division at the bounds, decided by the rounded quotient (each in range).
+_DIV_ROUNDS_INTO_RANGE: list[tuple[str, str, tuple[Dec, ...]]] = [
+    ("div_tiny/1+1E-29_rounds_up_to_tiny", "decimal_div",
+     (_TINY, (0, 10 ** 29 + 1, -29))),
+    ("div_2tiny/2+1E-28_rounds_to_tiny", "decimal_div",
+     ((0, 2, EMIN), (0, 2 * 10 ** 28 + 1, -28))),
+    ("div_max28/1-4E-29_rounds_down", "decimal_div",
+     (_MAX28, (0, 10 ** 29 - 4, -29))),
+]
+
+#: Division at the bounds, refused: the rounded quotient is outside.
+_DIV_ROUNDS_OUT_OF_RANGE: list[tuple[str, str, tuple[Dec, ...]]] = [
+    ("div_tiny/1+1E-27_rounds_down_below", "decimal_div",
+     (_TINY, (0, 10 ** 27 + 1, -27))),
+    ("div_max28/1-6E-29_rounds_up_past", "decimal_div",
+     (_MAX28, (0, 10 ** 29 - 6, -29))),
+    ("div_29nines_max/1_rounds_up_past", "decimal_div",
+     ((0, 10 ** 29 - 1, EMAX - 28), _ONE)),
+]
 
 #: (cell id, operation, operands, expected text or None where it refuses).
 #: The oracle decides each; the text is computed, never copied from a run.
@@ -482,6 +505,11 @@ _EDGES: list[tuple[str, str, tuple[Dec, ...]]] = [
     ("div_500d/7", "decimal_div", (_OPERANDS["-500d"], (0, 7, 0))),
     ("div_tiny/1", "decimal_div", (_TINY, _ONE)),
     ("div_0/1E-999999", "decimal_div", ((0, 0, 0), (0, 1, -_MILLION))),
+    # The range is tested on the ROUNDED quotient: an exact quotient just
+    # below 10^EMIN that 28 digits round up to it is in range (natively the
+    # library's division tested first, and refused it), and one just below
+    # 10^(EMAX+1) that rounds down stays in range.
+    *_DIV_ROUNDS_INTO_RANGE,
 ]
 
 #: The edge cells each host refuses, with what both say.
@@ -505,6 +533,7 @@ _REFUSED: list[tuple[str, str, tuple[Dec, ...]]] = [
     # The exact sum's exponent is the smaller operand's, here 0, so the
     # value written at it takes 10^18 digits: adding a zero is no exception.
     ("big+0", "decimal_add", (_BIG, (0, 0, 0))),
+    *_DIV_ROUNDS_OUT_OF_RANGE,
 ]
 
 
@@ -722,6 +751,29 @@ _FLOAT_OPERANDS: dict[str, Dec] = {
     **_OPERANDS, "big": _BIG, "tiny": _TINY, "-big": (1, 99, EMAX - 1),
     "1E+308": (0, 1, 308), "1.8E+308": (0, 18, 307), "5E-324": (0, 5, -324),
     "2E-324": (0, 2, -324), "1E-1000": (0, 1, -1000),
+    # Both ends decided by the one rounding to the nearest double, a tie to
+    # even: below the smallest positive double is not always zero (3E-324
+    # rounds to 5e-324); 2^-1075, halfway to it, goes to zero, a hair above
+    # to 5e-324.  2^1024 - 2^970, halfway past the largest double, goes to
+    # an infinity, a hair below it to the largest.
+    "3E-324": (0, 3, -324),
+    "2^-1075": (0, 5 ** 1075, -1075),
+    "2^-1075+": (0, 5 ** 1075 * 10 + 1, -1076),
+    "2^-1075-": (0, 5 ** 1075 * 10 - 1, -1076),
+    "-(2^-1075+)": (1, 5 ** 1075 * 10 + 1, -1076),
+    "2^1024-2^970": (0, 2 ** 1024 - 2 ** 970, 0),
+    "2^1024-2^970-1": (0, 2 ** 1024 - 2 ** 970 - 1, 0),
+    "2^1024-2^970+1": (0, 2 ** 1024 - 2 ** 970 + 1, 0),
+    "-(2^1024-2^970)": (1, 2 ** 1024 - 2 ** 970, 0),
+}
+
+#: What the one rounding gives at each boundary cell, written here rather
+#: than computed, so the oracle is held to it too.
+_FLOAT_BOUNDARY_WANT = {
+    "3E-324": 5e-324, "2^-1075": 0.0, "2^-1075+": 5e-324, "2^-1075-": 0.0,
+    "-(2^-1075+)": -5e-324, "2^1024-2^970": float("inf"),
+    "2^1024-2^970-1": 1.7976931348623157e308, "2^1024-2^970+1": float("inf"),
+    "-(2^1024-2^970)": float("-inf"),
 }
 
 
@@ -741,6 +793,9 @@ def test_conversions_native() -> None:
     got = [float(t) for t in ran.stdout.splitlines()]
     want = [o_to_float(x) for x in _FLOAT_OPERANDS.values()]
     assert got == want, list(zip(_FLOAT_OPERANDS, got, want))
+    for name, value in _FLOAT_BOUNDARY_WANT.items():
+        assert o_to_float(_FLOAT_OPERANDS[name]) == value, name
+        assert got[list(_FLOAT_OPERANDS).index(name)] == value, name
 
 
 @_needs_node
@@ -863,6 +918,46 @@ def test_inside_a_postcondition_verifier_against_run() -> None:
     assert ran.stdout.splitlines() == want
 
 
+#: The twin: a postcondition false at run time, which a sum rounded to 28
+#: digits would have made true (`10^28 + 1` rounded is `10^28`).
+_CONTRACT_FALSE_SRC = _PRELUDE + """
+private fn add_absorbs(@Decimal, @Decimal -> @Decimal)
+  requires(true)
+  ensures(decimal_eq(@Decimal.result, @Decimal.1))
+  effects(pure)
+{
+  decimal_add(@Decimal.1, @Decimal.0)
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print(show(add_absorbs(d("1e28"), d("1"))));
+  ()
+}
+"""
+
+
+def test_inside_a_postcondition_a_false_one_stops_the_run() -> None:
+    """The failing twin of the test above: the run-time check is compiled
+    and fires, so the passing case's silence is the check holding, not the
+    check missing.  Tier 3 again, and the run stops at the postcondition,
+    before `main` prints."""
+    verified = pipeline.verify(_CONTRACT_FALSE_SRC, file="decimal_contract_false.vera")
+    post = [o for o in verified.obligations
+            if o.kind == "ensures" and "decimal_eq" in o.expr_text]
+    assert post and {o.status for o in post} <= {"tier3", "timeout"}, post
+    ran = pipeline.run(_CONTRACT_FALSE_SRC, file="decimal_contract_false.vera")
+    assert ran.trap is not None, ran.stdout
+    assert ran.trap.kind == "contract_violation", ran.trap.kind
+    message = str(ran.trap)
+    assert "add_absorbs" in message and "ensures" in message.lower(), message
+    assert "decimal_eq(@Decimal.result, @Decimal.1)" in message, message
+    assert ran.stdout == ""
+
+
 # --- routes ------------------------------------------------------------------
 
 
@@ -947,6 +1042,100 @@ def test_no_decimal_is_read_from_a_special_value_browser(tmp_path: Path) -> None
     assert str(out["stdout"]).splitlines() == ["None"] * len(_SPECIAL_TEXTS)
 
 
+# --- the native host past its memory, by a stand-in --------------------------
+#
+# Running a host out of memory in a test is not something a test can do
+# cheaply or safely, so these replace the library's `Decimal` in the native
+# runtime with a stand-in that raises `MemoryError` where the real one would
+# when it cannot allocate the digits, and show the operation named, never a
+# bare `host_error: MemoryError`.
+
+
+class _OutOfMemory(decimal.Decimal):
+    """A `Decimal` that cannot be printed, converted or compared: each
+    raises `MemoryError`, as the library does when the digits do not fit."""
+
+    def __str__(self) -> str:
+        raise MemoryError
+
+    def __float__(self) -> float:
+        raise MemoryError
+
+    def __lt__(self, other: object) -> bool:
+        raise MemoryError
+
+    def __eq__(self, other: object) -> bool:
+        raise MemoryError
+
+    __hash__ = decimal.Decimal.__hash__
+
+
+def _cannot_construct(*_args: object) -> decimal.Decimal:
+    raise MemoryError
+
+
+@pytest.mark.parametrize("op, line", [
+    ("decimal_to_string", "show(decimal_from_int(7))"),
+    ("decimal_to_float", "float_to_string(decimal_to_float(decimal_from_int(7)))"),
+    ("decimal_compare", "show_ord(decimal_compare(decimal_from_int(7), decimal_from_int(8)))"),
+    ("decimal_eq", "show_bool(decimal_eq(decimal_from_int(7), decimal_from_int(8)))"),
+    ("decimal_from_string", 'show_div(decimal_from_string("7"))'),
+], ids=["to_string", "to_float", "compare", "eq", "from_string"])
+def test_native_memory_error_is_named(
+    op: str, line: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`decimal_from_int` builds the stand-in, which each operation then
+    fails to read; `decimal_from_string` fails to construct."""
+    stand_in = _cannot_construct if op == "decimal_from_string" else _OutOfMemory
+    monkeypatch.setattr(native_decimal, "PyDecimal", stand_in)
+    ran = pipeline.run(program([line]), file="decimal_memory.vera")
+    assert ran.trap is not None, ran.stdout
+    assert (ran.trap.kind, str(ran.trap)) == ("host_error", digits_message(op))
+
+
+class _OutOfMemoryContext:
+    """The exact context, past the host's memory: negation and absolute
+    value copy their operand's digits, and raise `MemoryError` doing it."""
+
+    def minus(self, _d: decimal.Decimal) -> decimal.Decimal:
+        raise MemoryError
+
+    def abs(self, _d: decimal.Decimal) -> decimal.Decimal:
+        raise MemoryError
+
+
+@pytest.mark.parametrize("op", ["decimal_neg", "decimal_abs"])
+def test_native_memory_error_is_named_for_a_unary_operation(
+    op: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A negation or an absolute value of a value the range holds is in
+    the range, so the only refusal either has is the digits one, and it
+    names the operation (`checked` is handed the name)."""
+    monkeypatch.setattr(native_decimal, "_DECIMAL_EXACT_CTX", _OutOfMemoryContext())
+    ran = pipeline.run(program([f"show({op}(decimal_from_int(7)))"]),
+                       file="decimal_memory.vera")
+    assert ran.trap is not None, ran.stdout
+    assert (ran.trap.kind, str(ran.trap)) == ("host_error", digits_message(op))
+
+
+def test_from_text_writes_a_long_exponent_token_as_its_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The library's pure-Python implementation (used where the C one is not
+    built) converts an exponent token with `int()`, which stops at 4,300
+    digits: `1e` and 5,000 zeros then `5` raised `ValueError` there.  The
+    token is written as its value before the library reads the text."""
+    import _pydecimal
+
+    text = "1e" + "0" * 5000 + "5"
+    assert native_decimal.from_text(text) == decimal.Decimal("1e5")
+    monkeypatch.setattr(native_decimal, "PyDecimal", _pydecimal.Decimal)
+    assert native_decimal.from_text(text) == _pydecimal.Decimal("1e5")
+    assert native_decimal.from_text("-2.5E-" + "0" * 5000 + "3") == (
+        _pydecimal.Decimal("-2.5E-3"))
+    assert native_decimal.from_text("1e" + "0" * 5000 + "1000000") is None
+
+
 # ---------------------------------------------------------------------------
 # The reported instances and the edge cells that decide an answer
 # ---------------------------------------------------------------------------
@@ -1025,6 +1214,54 @@ def test_repro_a_sum_wider_than_a_host_holds_is_named() -> None:
 def test_repro_division_past_the_range_is_named() -> None:
     assert refused_native("decimal_div", (_BIG, (0, 1, -1))) == (
         "host_error", range_message("decimal_div"))
+
+
+def test_repro_division_rounds_first_then_tests_the_range() -> None:
+    """`1E-999999999999999999 / 1.00000000000000000000000000001`: the exact
+    quotient is just below the range and rounds up into it.  Natively the
+    library's division tested the range before it rounded and stopped the
+    program; the browser returned the rounded value."""
+    args = _DIV_ROUNDS_INTO_RANGE[0][2]
+    ran = _one(_render("decimal_div", args))
+    assert ran.trap is None, ran.trap
+    assert ran.stdout == "1.000000000000000000000000000E-999999999999999999\n"
+    assert ran.stdout == expected("decimal_div", args) + "\n"
+
+
+@_needs_node
+def test_repro_browser_division_rounds_first_then_tests_the_range(
+    tmp_path: Path,
+) -> None:
+    args = _DIV_ROUNDS_INTO_RANGE[0][2]
+    out = run_browser(program([_render("decimal_div", args)]), "decimal_repro", tmp_path)
+    assert not out.get("error"), out.get("error")
+    assert str(out["stdout"]) == "1.000000000000000000000000000E-999999999999999999\n"
+
+
+#: `decimal_round` of `9.9E+999999999999999999`: to `-(EMAX - 1)` places it
+#: is itself; to `-EMAX` places it carries to `1E+10^18`, past the range.
+_ROUND_AT_THE_TOP = [
+    _render("decimal_round", (_BIG,), -(EMAX - 1)),
+    _render("decimal_round", (_BIG,), -EMAX),
+]
+
+
+def test_repro_decimal_round_can_carry_past_the_range() -> None:
+    """Every `Int` is a place count `decimal_round` takes, and the rounding
+    is exact; a result that carries past the range is refused by name."""
+    assert _one(_ROUND_AT_THE_TOP[0]).stdout == "9.9E+999999999999999999\n"
+    ran = _one(_ROUND_AT_THE_TOP[1])
+    assert ran.trap is not None, ran.stdout
+    assert (ran.trap.kind, str(ran.trap)) == ("host_error", range_message("decimal_round"))
+
+
+@_needs_node
+def test_repro_browser_decimal_round_can_carry_past_the_range(tmp_path: Path) -> None:
+    out = run_browser(program([_ROUND_AT_THE_TOP[0]]), "decimal_repro", tmp_path)
+    assert str(out["stdout"]) == "9.9E+999999999999999999\n"
+    out = run_browser(program([_ROUND_AT_THE_TOP[1]]), "decimal_repro", tmp_path)
+    assert (out.get("trapKind"), out.get("error")) == (
+        "host_error", range_message("decimal_round"))
 
 
 def test_repro_the_largest_exponent_holds() -> None:

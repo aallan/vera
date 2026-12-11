@@ -2386,7 +2386,8 @@ function buildImportObject(module, moduleBytes) {
   // adjusted exponent >= -6, else scientific ``d.ddddE±n``).
   function decToString(d) {
     const sgn = d.sign ? "-" : "";
-    const digits = d.coeff.toString();
+    // ``decChecked`` leaves the coefficient's text on the value it checked.
+    const digits = d.digits ?? d.coeff.toString();
     const numDig = digits.length;
     const adj = d.exp + BigInt(numDig) - 1n;
     if (d.exp <= 0n && adj >= -6n) {
@@ -2446,10 +2447,16 @@ function buildImportObject(module, moduleBytes) {
   // DEC_EMIN..DEC_EMAX, or a result wider than a BigInt this engine can
   // build (V8 throws a RangeError past 2^30 bits).  Never the engine's own
   // error (#1978).
+  // The coefficient's decimal text counts its digits here, and is kept on
+  // the (fresh) result as ``digits`` so ``decToString`` does not convert the
+  // same BigInt again: at a million digits each conversion is most of the
+  // operation's time.
   function decChecked(op, compute) {
     const d = decWithRoom(op, compute);
-    const adj = decAdjusted(d);
+    const digits = d.coeff.toString();
+    const adj = d.exp + BigInt(digits.length) - 1n;
     if (adj > DEC_EMAX || adj < DEC_EMIN) throw new Error(decRangeMessage(op));
+    d.digits = digits;
     return d;
   }
 

@@ -3015,6 +3015,89 @@ public fn main(@Unit -> @Unit)
         assert native == want
         assert browser == want
 
+    def test_digits_refusal_parity_1978(self, tmp_path: Path) -> None:
+        """A sum is written at the smaller exponent, so ``1E+10^17 + 1``
+        has 10^17 digits: past what either host holds, and both stop with
+        one message naming the operation (spec §9.7.2).  In the browser it
+        is V8's ``RangeError`` that ``decWithRoom`` names; the Python
+        runtime returned a 28-digit approximation and the browser threw
+        ``Maximum BigInt size exceeded``."""
+        src = self._PRELUDE + """
+private fn p10(@Nat -> @Decimal)
+  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
+{
+  if @Nat.0 <= 999999 then {
+    d(string_concat("1e", int_to_string(@Nat.0)))
+  } else {
+    let @Decimal = p10(@Nat.0 / 2);
+    decimal_mul(decimal_mul(@Decimal.0, @Decimal.0),
+      d(string_concat("1e", int_to_string(@Nat.0 - (@Nat.0 / 2) * 2))))
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(decimal_to_string(decimal_add(p10(100000000000000000), d("1"))))
+}
+"""
+        native, browser = _both_failures(src, tmp_path, "dec1978_digits")
+        want = ("decimal_add: the exact result has more digits than this host "
+                "can hold (spec §9.7.2)")
+        assert native == want
+        assert browser == want
+
+    def test_div_rounding_carries_into_a_new_digit_1978(self, tmp_path: Path) -> None:
+        """``19999999999999999999999999999 / 2`` is ``9999999999999999999999999999.5``
+        exactly, 29 digits; rounded to 28 it carries to ``10^28``, one digit
+        more, which is written ``1.000000000000000000000000000E+28``."""
+        src = self._PRELUDE + """
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  match decimal_div(d("19999999999999999999999999999"), d("2")) {
+    Some(@Decimal) -> IO.print(decimal_to_string(@Decimal.0)),
+    None -> IO.print("none")
+  }
+}
+"""
+        assert _parity_stdout(src, tmp_path, "dec1978") == (
+            "1.000000000000000000000000000E+28")
+
+    def test_operand_order_and_sign_parity_1978(self, tmp_path: Path) -> None:
+        """Each operation with its operands either way round and either
+        sign: a sum whose first operand has the smaller exponent and one
+        whose second has, the negation of a negative value, a comparison
+        whose first operand is the smaller in magnitude and one whose first
+        is the larger, and ``decimal_from_int`` of a negative ``Int``."""
+        src = self._PRELUDE + """
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(decimal_to_string(decimal_add(d("0.01"), d("5"))));
+  IO.print(" ");
+  IO.print(decimal_to_string(decimal_add(d("5"), d("0.01"))));
+  IO.print(" ");
+  IO.print(decimal_to_string(decimal_neg(d("-12345678901234567890123456789"))));
+  IO.print(" ");
+  IO.print(decimal_to_string(decimal_from_int(0 - 42)));
+  IO.print(" ");
+  match decimal_compare(d("3"), d("400")) {
+    Less -> IO.print("Less"),
+    Equal -> IO.print("Equal"),
+    Greater -> IO.print("Greater")
+  };
+  IO.print(" ");
+  match decimal_compare(d("400"), d("3")) {
+    Less -> IO.print("Less"),
+    Equal -> IO.print("Equal"),
+    Greater -> IO.print("Greater")
+  }
+}
+"""
+        assert _parity_stdout(src, tmp_path, "dec1978") == (
+            "5.01 5.01 12345678901234567890123456789 -42 Less Greater")
+
     def test_div_repeating_and_ideal_exponent(self, tmp_path: Path) -> None:
         """Division: 1/3 keeps 28 sig digits; 2.00/4 preserves the
         ideal-exponent trailing zero (0.50)."""
