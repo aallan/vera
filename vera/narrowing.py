@@ -224,8 +224,9 @@ def is_static_nat_typed(
     """True iff *expr* is statically non-negative under the caller's oracles.
 
     Returns True for a slot reference *slot_is_nat* calls ``@Nat`` (by
-    default its declared type), a non-negative ``IntLit``, arithmetic whose
-    operands both are (the subtraction among them is
+    default its declared type), a non-negative ``IntLit``, a remainder
+    (``%``, never negative whatever its operands, spec §4.4), other
+    arithmetic whose operands both are (the subtraction among them is
     :func:`has_underflow_leaf`'s question), an ``IfExpr`` / ``MatchExpr``
     whose every branch is, and a call whose oracle answers ``Nat``.
     Conservative False elsewhere — a ``UnaryExpr`` negation is an ``@Int``.
@@ -243,8 +244,12 @@ def is_static_nat_typed(
     if isinstance(expr, ast.IntLit):
         return expr.value >= 0
     if isinstance(expr, ast.BinaryExpr):
+        if expr.op == ast.BinOp.MOD:
+            # A Euclidean remainder is never negative, whatever its operands
+            # (spec §4.4, #1978): the checker types it `Nat`.
+            return True
         if expr.op in (ast.BinOp.ADD, ast.BinOp.SUB, ast.BinOp.MUL,
-                       ast.BinOp.DIV, ast.BinOp.MOD):
+                       ast.BinOp.DIV):
             return nonneg(expr.left) and nonneg(expr.right)
         return False
     if isinstance(expr, ast.IfExpr):
@@ -277,6 +282,11 @@ def has_underflow_leaf(
     if isinstance(expr, ast.BinaryExpr):
         if expr.op == ast.BinOp.SUB and not guarded(expr):
             return True
+        if expr.op == ast.BinOp.MOD:
+            # A remainder is never negative whatever its operands are
+            # (spec §4.4, #1978), so a subtraction under one does not reach
+            # its sign: `(@Nat.0 - 5) % 3` is a `Nat`.
+            return False
         return (has_underflow_leaf(expr.left, guarded)
                 or has_underflow_leaf(expr.right, guarded))
     if isinstance(expr, ast.Block):

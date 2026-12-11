@@ -122,7 +122,11 @@ def flit(x: float) -> str:
         return "nan()"
     if math.isinf(x):
         return "infinity()" if x > 0 else "(0.0 - infinity())"
-    if x < 0 or (x == 0 and math.copysign(1.0, x) < 0):
+    if x == 0 and math.copysign(1.0, x) < 0:
+        # The negation of `0.0` (a leading `-` is negation, spec §4.2) is
+        # `-0.0`; `0.0 - 0.0` is `+0.0`, so it cannot spell this one.
+        return "(-0.0)"
+    if x < 0:
         return f"(0.0 - {flit(-x)})"
     text = format(Decimal(repr(x)), "f")
     return text if "." in text else text + ".0"
@@ -336,6 +340,9 @@ FLOAT_PAIRS: tuple[tuple[float, float], ...] = (
     (0.5, 0.1), (-0.5, 0.1),
     (1e17, 3.0), (-1e17, 3.0),
     (-4.0, 2.0), (0.0, -2.0),
+    # A negative zero dividend: the zero remainder takes its sign, by the
+    # literal route (`flit` writes `-0.0`) and the argument route alike.
+    (-0.0, 2.0), (-0.0, -2.0), (-0.0, INF), (4.0, -2.0),
     (NAN, 2.0), (2.0, NAN), (2.0, 0.0), (-2.0, 0.0),
     (INF, 2.0), (-INF, 2.0),
     (-7.5, INF), (7.5, -INF), (-7.5, -INF),
@@ -598,6 +605,34 @@ def test_repro_float_remainder_of_a_negative_dividend() -> None:
     """#1978: `-7.5 % 2.0` is `0.5`, and `-1e-20 % 1.0` rounds to `1.0`."""
     assert _run(float_program(-7.5, 2.0, 0.5), "g", [-7.5, 2.0]).value == 0.5
     assert _run(float_program(-1e-20, 1.0, 1.0), "g", [-1e-20, 1.0]).value == 1.0
+
+
+def test_repro_a_negative_zero_dividend_keeps_its_sign_in_both() -> None:
+    """`flit(-0.0)` is a negative zero (it wrote `0.0 - 0.0`, a positive
+    one, so no literal cell ran on `-0.0`), and a zero remainder takes the
+    dividend's sign (spec §4.4): `-0.0 % 2.0` and `-4.0 % 2.0` are `-0.0`,
+    and `0.0 % -2.0` is `0.0`, in the proof and in the run.  The contract
+    tells the two zeros apart by the sign of the infinity `1.0 / x`."""
+    assert flit(-0.0) == "(-0.0)"
+    for a, b, negative in ((-0.0, 2.0, True), (-4.0, 2.0, True),
+                           (0.0, -2.0, False), (-0.0, -2.0, True)):
+        sign = "<" if negative else ">"
+        src = (f"public fn f(-> @Float64)\n"
+               f"  requires(true)\n"
+               f"  ensures(1.0 / @Float64.result {sign} 0.0)\n"
+               f"  effects(pure)\n"
+               f"{{\n  {flit(a)} % {flit(b)}\n}}\n\n" + _G)
+        verified = _verify(src)
+        assert not verified.errors, (a, b, [d.error_code for d in verified.errors])
+        assert not (_codes(verified) & UNPROVED["body"]), (a, b)
+        expected = -0.0 if negative else 0.0
+        for fn, args in (("f", []), ("g", [a, b])):
+            value = _run(src, fn, args).value
+            assert isinstance(value, float)
+            assert _bits(value) == _bits(expected), (fn, a, b, value)
+        wrong = src.replace(f"result {sign} 0.0",
+                            f"result {'>' if negative else '<'} 0.0")
+        assert "E500" in _codes(_verify(wrong)), (a, b)
 
 
 def test_a_float_remainder_of_a_free_operand_is_refuted_by_a_true_model() -> None:

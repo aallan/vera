@@ -748,6 +748,7 @@ MARKED_FILES = (
     "test_reader_fact_1897.py",
     "test_recursive_position_matrix_1930.py",
     "test_refutation_stands_2013.py",
+    "test_remainder_is_nat_1978.py",
     "test_resolver_1694.py",
     "test_result_reference_type_1517.py",
     "test_round_ties_away_1978.py",

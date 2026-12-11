@@ -718,6 +718,13 @@ class ExpressionsMixin:
             # non-negativity with no verifier obligation (§0.2.2).
             joined = numeric_join(left_base, right_base)
             if joined is not None:
+                # An integer remainder is Euclidean, never negative (§4.4,
+                # #1978), so `a % b` on integer operands is a `Nat` whatever
+                # their types: the type states what the value already is.
+                # Division by zero keeps its own obligation and trap (E526),
+                # so no path that yields the value skips the divisor check.
+                if op == ast.BinOp.MOD and joined in (INT, NAT):
+                    return NAT
                 return joined
             self._error(
                 expr,
