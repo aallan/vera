@@ -239,7 +239,9 @@ def solver_in_fresh_context(solver: z3.Solver, timeout_ms: int) -> z3.Solver:
     freed none: its ids, and the model, are a function of the query.  So
     every model a user is shown is read here: a refutation's
     (`SmtContext._check_refutation`) and the tester's input search
-    (`vera.tester._generate_inputs_and_search`)."""
+    (`vera.tester._generate_inputs_and_search`).  The `Float64` remainder
+    search runs here too, verdict and all, since its rounds follow the
+    model (`SmtContext._refined_in_fresh_context`, #2013)."""
     ctx = z3.Context()
     fresh = z3.Solver(ctx=ctx)
     fresh.set("timeout", timeout_ms)
@@ -6004,11 +6006,13 @@ class SmtContext:
             # with is undecided, Tier 3 behind the operation's guard.
             unrefined = False
             if result == z3.sat and self._float_rem_used:
-                result, model = refined_check(self.solver, result)
+                # #2013: the search runs in a context of its own, so how
+                # many rounds it takes, and its verdict, are a function of
+                # the query and not of what the process asked before it.
+                result, model, ce = self._refined_in_fresh_context()
                 unrefined = result == z3.unknown
             elif result == z3.sat:
                 model = self.solver.model()
-            if result == z3.sat:
                 ce = self._reproduced_counterexample()
 
         if result == z3.unsat:
@@ -6158,6 +6162,37 @@ class SmtContext:
                 finally:
                     self.solver.pop()
         return False
+
+    def _refined_in_fresh_context(
+        self,
+    ) -> tuple[z3.CheckSatResult, z3.ModelRef | None, Counterexample | None]:
+        """The `Float64` remainder search (`refined_check`) over the
+        refutation on the solver now, run in a fresh context (#2013).
+
+        The shared context's model depends on every term the process made
+        and freed before (`solver_in_fresh_context`), and the search's
+        rounds, each longer than the last, depend on the model: the same
+        query took four rounds in one process and ran out of its budget in
+        another.  In a fresh context they are a function of the query.  The
+        verdict, the model the stand-in test reads (translated into the
+        shared context) and the counterexample shown all come from this one
+        search.  Where Z3 refuses the translation, the search runs in the
+        shared context as it did before, its counterexample read as
+        `_reproduced_counterexample` reads one."""
+        try:
+            fresh = solver_in_fresh_context(self.solver, self._timeout_ms)
+            found, fresh_model = refined_check(fresh, fresh.check())
+            model = (fresh_model.translate(self.solver.ctx)
+                     if found == z3.sat and fresh_model is not None
+                     else None)
+        except z3.Z3Exception:
+            found, model = refined_check(self.solver, z3.sat)
+            ce = (self._reproduced_counterexample()
+                  if found == z3.sat else None)
+            return found, model, ce
+        if model is None:
+            return found, None, None
+        return found, model, self._extract_counterexample(model)
 
     def _reproduced_counterexample(self) -> Counterexample:
         """The counterexample of the refutation on the solver now, read

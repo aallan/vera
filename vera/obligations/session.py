@@ -49,6 +49,7 @@ from vera.smt import SmtContext, resolve_timeout_ms
 from vera.transform import transform
 from vera.verifier import (
     ContractVerifier,
+    RefutationLedger,
     VerifySummary,
     disclosed_fn_names,
     summarize,
@@ -140,6 +141,9 @@ class VerificationSession:
         # set the cold path computes, and folded into the cache key so a
         # slice proved under a different set is never replayed.
         self._disclosed: frozenset[str] = frozenset()
+        # #2013: the refutations of the fixpoint under way, one ledger per
+        # `verify_source`, as the cold fixpoint keeps one per program.
+        self._refutations = RefutationLedger()
         # Cached AST of the last successfully verified program.
         self.last_program: ast.Program | None = None
         # Cache observability for the most recent verify_source call.
@@ -185,6 +189,7 @@ class VerificationSession:
         previous pass produced, and clearing there would not terminate.
         """
         self._disclosed = frozenset()
+        self._refutations = RefutationLedger()
         return self._verify_source_fixpoint(source, file, resolved_modules)
 
     def _verify_source_fixpoint(
@@ -447,6 +452,9 @@ class VerificationSession:
         verifier._verify_shadowed_module_generics()
         out_obls.extend(verifier.obligations[o0:])
         out_diags.extend(verifier.errors[e0:])
+        # #2013: a refutation an earlier pass found stands, by the ledger the
+        # cold fixpoint settles with, before the disclosed set is read.
+        out_obls, out_diags = self._refutations.settle(out_obls, out_diags)
 
         # #967: the summary is derived from the assembled obligation stream,
         # exactly as the cold `verify_program` path derives it from its own —

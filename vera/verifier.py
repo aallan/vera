@@ -1220,6 +1220,144 @@ def unestablished_reasons(
     return out
 
 
+def _obligation_site(record: ProofObligation) -> tuple[str | None, int, int]:
+    """Where *record* and the diagnostics about it are located: the join
+    ``verify --json`` documents between its two halves."""
+    return (record.file, record.line, record.column)
+
+
+def _diagnostic_site(diag: Diagnostic) -> tuple[str | None, int, int]:
+    loc = diag.location
+    return (loc.file, loc.line, loc.column)
+
+
+@dataclass
+class _Refutation:
+    """One refuted obligation, as the pass that refuted it reported it."""
+
+    record: ProofObligation
+    #: Every diagnostic that pass located at the record's site, in order.
+    diagnostics: tuple[Diagnostic, ...]
+    #: Whether the record was the only obligation at its site in that pass,
+    #: so every diagnostic there is about it.
+    alone: bool
+
+
+class RefutationLedger:
+    """A refutation stands across the passes of the disclosure fixpoint
+    (#2013).
+
+    The fixpoint verifies every declaration again while the disclosed set
+    grows (`ContractVerifier._rerun_until_disclosure_settles`, and the warm
+    `VerificationSession._verify_source_fixpoint`), and the last pass's
+    streams are the ones reported.  A later pass assumes no more than an
+    earlier one on the first attempt of each query: the disclosed set only
+    grows, and a disclosed producer's facts are withheld from that attempt
+    (`ContractVerifier._established_facts`).  So a counterexample true under
+    an earlier pass's premises is one under a later pass's, and a later
+    pass that answers `unknown`, runs out of budget or demotes the
+    obligation has not done better than the refutation: it has failed to
+    find it again.  Its answer must not replace it.
+
+    The second attempt of a later pass is the one place it holds more: a
+    withheld fact is offered there without the path and call bindings it
+    was held under (`SmtContext._hold_published` keeps a disclosed
+    producer's facts bare).  That attempt can only turn a query into
+    `disclosed`, a Tier 3 demotion, and the refutation found under the
+    correctly scoped premises is the one kept.
+
+    The rule: an obligation refuted in any pass is reported refuted, with
+    that pass's record and the diagnostics that pass located at its site,
+    unless a later pass refutes it too, and then with the later one's.  A
+    refutation missing from a later pass's stream is kept as well.  Nothing
+    else changes: a proof, or any other verdict, a later pass does not
+    reproduce is not kept (the direction is the one that refuses more).
+
+    An obligation is the same obligation across passes by
+    :meth:`ProofObligation.content_key`.  A diagnostic is about the
+    obligation located where it is: where that obligation was alone at its
+    site, every diagnostic there is its own, and the later pass's are
+    replaced by the refuting pass's; where the site holds others, the later
+    pass's diagnostic carrying the later record's own code is dropped and
+    the refuting pass's errors not already present are added, so no other
+    obligation's diagnostic is touched.
+
+    ONE ledger per fixpoint, settled after every pass, read by the cold and
+    the warm fixpoints alike, so the two report the same streams and the
+    disclosed set the next pass runs under is computed from the settled
+    stream.
+    """
+
+    def __init__(self) -> None:
+        self._kept: dict[str, _Refutation] = {}
+
+    def settle(
+        self,
+        obligations: Sequence[ProofObligation],
+        diagnostics: Sequence[Diagnostic],
+    ) -> tuple[list[ProofObligation], list[Diagnostic]]:
+        """One pass's streams, with every earlier refutation the pass did
+        not reproduce restored; the pass's own refutations are recorded."""
+        out_obls = list(obligations)
+        out_diags: list[Diagnostic | None] = list(diagnostics)
+        at_site: dict[tuple[str | None, int, int], list[int]] = {}
+        for i, diag in enumerate(diagnostics):
+            at_site.setdefault(_diagnostic_site(diag), []).append(i)
+        records_at: dict[tuple[str | None, int, int], int] = {}
+        for record in obligations:
+            site = _obligation_site(record)
+            records_at[site] = records_at.get(site, 0) + 1
+        inserts: dict[int, list[Diagnostic]] = {}
+        appended: list[Diagnostic] = []
+        present = {record.content_key() for record in obligations}
+        for i, record in enumerate(obligations):
+            kept = self._kept.get(record.content_key())
+            if kept is None or record.status == "violated":
+                continue
+            out_obls[i] = kept.record
+            site = _obligation_site(record)
+            here = at_site.get(site, [])
+            if kept.alone and records_at[site] == 1:
+                dropped = list(here)
+                added = list(kept.diagnostics)
+            else:
+                dropped = [j for j in here
+                           if record.error_code
+                           and diagnostics[j].error_code == record.error_code
+                           and diagnostics[j].severity != "error"]
+                added = [d for d in kept.diagnostics
+                         if d.severity == "error"
+                         and all(d != diagnostics[j] for j in here)]
+            for j in dropped:
+                out_diags[j] = None
+            if dropped:
+                inserts.setdefault(dropped[0], []).extend(added)
+            else:
+                appended.extend(added)
+        for key, kept in self._kept.items():
+            if key not in present:
+                out_obls.append(kept.record)
+                appended.extend(d for d in kept.diagnostics
+                                if d.severity == "error")
+        merged: list[Diagnostic] = []
+        for i, slot in enumerate(out_diags):
+            merged.extend(inserts.get(i, ()))
+            if slot is not None:
+                merged.append(slot)
+        merged.extend(appended)
+        for record in obligations:
+            if record.status != "violated":
+                continue
+            site = _obligation_site(record)
+            self._kept[record.content_key()] = _Refutation(
+                record=record,
+                diagnostics=tuple(diagnostics[j]
+                                  for j in at_site.get(site, [])),
+                alone=records_at[site] == 1,
+            )
+        return out_obls, merged
+
+
 def summarize(
     obligations: list[ProofObligation],
     diagnostics: Sequence[Diagnostic] = (),
@@ -3539,6 +3677,12 @@ class ContractVerifier:
         terminates — bounded by the number of functions, since a pass that adds
         nothing new stops it.
         """
+        # #2013: a refutation found in any pass stands; settled after every
+        # pass, so the disclosed set the next one runs under is read from
+        # the settled stream.
+        ledger = RefutationLedger()
+        self.obligations, self.errors = ledger.settle(
+            self.obligations, self.errors)
         seen = self._disclosed_fns
         while True:
             disclosed = self._disclosed_fn_names()
@@ -3567,6 +3711,8 @@ class ContractVerifier:
             self._result_disclosed_fns = {}
             self.register_program(program)
             self._verify_all_declarations(program)
+            self.obligations, self.errors = ledger.settle(
+                self.obligations, self.errors)
 
     def _verify_all_declarations(self, program: ast.Program) -> None:
         """One full verification pass over the program's own declarations."""
