@@ -452,8 +452,9 @@ class VerificationSession:
         verifier._verify_shadowed_module_generics()
         out_obls.extend(verifier.obligations[o0:])
         out_diags.extend(verifier.errors[e0:])
-        # #2013: a refutation an earlier pass found stands, by the ledger the
-        # cold fixpoint settles with, before the disclosed set is read.
+        # #2013: a refutation by counterexample an earlier pass found
+        # stands, by the ledger the cold fixpoint settles with, before the
+        # disclosed set is read.
         out_obls, out_diags = self._refutations.settle(out_obls, out_diags)
 
         # #967: the summary is derived from the assembled obligation stream,

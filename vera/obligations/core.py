@@ -110,6 +110,9 @@ ObligationStatus = Literal[
                         # ARE runtime-guarded and recorded `tier3` instead)
 ]
 
+#: How a refutation was reached (`ProofObligation.refuted_by`, #2013).
+RefutedBy = Literal["", "model", "rule", "proof"]
+
 
 @dataclass
 class ProofObligation:
@@ -160,6 +163,26 @@ class ProofObligation:
     #: share the record, which names every row.  Outside `content_key`, like
     #: `owner`.  Empty for a record built outside a verifier run.
     rows: tuple[int, ...] = ()
+    #: How a ``violated`` record's verdict was reached (#2013), set where it
+    #: is recorded, so every site that refutes chooses:
+    #:
+    #: - ``"model"``: a model of the query's premises and its negated goal,
+    #:   and nothing else.  It is a model of any subset of those premises,
+    #:   so a later pass of the disclosure fixpoint, which holds a subset,
+    #:   cannot withdraw it, and the refutation stands
+    #:   (:class:`vera.verifier.RefutationLedger`).
+    #: - ``"rule"``: decided with no premise at all (a declared type against
+    #:   its cell, a literal's domain), so no pass can withdraw one.
+    #: - ``"proof"``: anything else: a verdict that needs a ``verified``
+    #:   (unsat) answer under premises (an assertion proved false, a
+    #:   two-check's second proof, the re-ask over a placeholder or a
+    #:   stand-in), or a refusal on an ``unknown`` answer.  A later pass
+    #:   may hold fewer premises and fail to prove it, so its answer
+    #:   stands, never this one.
+    #:
+    #: ``""`` on every record that is not ``violated``.  Outside
+    #: `content_key`, like `owner`: it is part of the outcome.
+    refuted_by: RefutedBy = ""
 
     def content_key(self) -> str:
         """Stable identity digest for this obligation.

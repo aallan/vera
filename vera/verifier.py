@@ -49,6 +49,7 @@ from vera.obligations.core import (
     ObligationKind,
     ObligationStatus,
     ProofObligation,
+    RefutedBy,
     expr_text_for,
 )
 from vera.naming import (
@@ -339,7 +340,9 @@ class _FnFrame:
     #: Each site of rows below a value's head, with the value the binding
     #: walk met it at and the outcome decided there (#1542 rule 3), for the
     #: sweep that records every such row no position discharged
-    #: (`ContractVerifier._sweep_below_head`).
+    #: (`ContractVerifier._sweep_below_head`): its status, counterexample,
+    #: and the reason a Tier 3 outcome is not decided or how a ``violated``
+    #: one was reached (`ProofObligation.refuted_by`, #2013).
     below_head: list[tuple[ast.Expr, list[obligation_table.Row],
                            tuple[str, Counterexample | None, str]]] = field(
         default_factory=list)
@@ -1220,6 +1223,17 @@ def unestablished_reasons(
     return out
 
 
+def _as_refuted_by(shape: str) -> RefutedBy:
+    """*shape*, a refutation's way of being reached as an outcome tuple
+    carries it (`_FnFrame.below_head`), checked: anything not named is a
+    proof, which no later pass keeps (#2013)."""
+    if shape == "model":
+        return "model"
+    if shape == "rule":
+        return "rule"
+    return "proof"
+
+
 def _obligation_site(record: ProofObligation) -> tuple[str | None, int, int]:
     """Where *record* and the diagnostics about it are located: the join
     ``verify --json`` documents between its two halves."""
@@ -1243,9 +1257,14 @@ class _Refutation:
     alone: bool
 
 
+#: The ways a refutation is reached that hold under any subset of its
+#: premises, so a later pass of the fixpoint cannot withdraw it (#2013).
+_STANDING_REFUTATIONS = frozenset({"model", "rule"})
+
+
 class RefutationLedger:
-    """A refutation stands across the passes of the disclosure fixpoint
-    (#2013).
+    """A refutation by counterexample stands across the passes of the
+    disclosure fixpoint (#2013).
 
     The fixpoint verifies every declaration again while the disclosed set
     grows (`ContractVerifier._rerun_until_disclosure_settles`, and the warm
@@ -1253,25 +1272,36 @@ class RefutationLedger:
     streams are the ones reported.  A later pass assumes no more than an
     earlier one on the first attempt of each query: the disclosed set only
     grows, and a disclosed producer's facts are withheld from that attempt
-    (`ContractVerifier._established_facts`).  So a counterexample true under
-    an earlier pass's premises is one under a later pass's, and a later
-    pass that answers `unknown`, runs out of budget or demotes the
-    obligation has not done better than the refutation: it has failed to
-    find it again.  Its answer must not replace it.
+    (`ContractVerifier._established_facts`).  So a MODEL of an earlier
+    pass's premises and the negated goal is one of a later pass's, and a
+    later pass that answers `unknown`, runs out of budget or demotes the
+    obligation has not done better than that counterexample: it has failed
+    to find it again.  Its answer must not replace it.
+
+    That argument is about models, and only about them.  A refutation
+    reached by a PROOF (`ProofObligation.refuted_by` ``"proof"``: an
+    assertion proved false, a two-check's second proof, the re-ask over a
+    placeholder or a stand-in, a refusal on `unknown`) rests on its
+    premises, and a later pass that withholds one of them may rightly fail
+    to prove it: an `assert` proved false from a producer's declared-type
+    fact is Tier 3 once that fact is known to be unestablished (#1406,
+    #1407).  So such a verdict follows the pass that holds the fewest
+    premises, the last, as every non-refutation does.  A refutation decided
+    with no premise at all (``"rule"``) stands as a model does.
 
     The second attempt of a later pass is the one place it holds more: a
     withheld fact is offered there without the path and call bindings it
     was held under (`SmtContext._hold_published` keeps a disclosed
     producer's facts bare).  That attempt can only turn a query into
-    `disclosed`, a Tier 3 demotion, and the refutation found under the
+    `disclosed`, a Tier 3 demotion, and the counterexample found under the
     correctly scoped premises is the one kept.
 
-    The rule: an obligation refuted in any pass is reported refuted, with
-    that pass's record and the diagnostics that pass located at its site,
-    unless a later pass refutes it too, and then with the later one's.  A
-    refutation missing from a later pass's stream is kept as well.  Nothing
-    else changes: a proof, or any other verdict, a later pass does not
-    reproduce is not kept (the direction is the one that refuses more).
+    The rule: an obligation refuted by a model or a rule in any pass is
+    reported refuted, with that pass's record and the diagnostics that pass
+    located at its site, unless a later pass refutes it too, and then with
+    the later one's.  Such a refutation missing from a later pass's stream
+    is kept as well.  Nothing else changes: a refutation by proof, a proof,
+    or any other verdict a later pass does not reproduce is not kept.
 
     An obligation is the same obligation across passes by
     :meth:`ProofObligation.content_key`.  A diagnostic is about the
@@ -1346,7 +1376,10 @@ class RefutationLedger:
                 merged.append(slot)
         merged.extend(appended)
         for record in obligations:
-            if record.status != "violated":
+            # A refutation by proof is not kept, and does not displace an
+            # earlier one by model, which still holds under fewer premises.
+            if (record.status != "violated"
+                    or record.refuted_by not in _STANDING_REFUTATIONS):
                 continue
             site = _obligation_site(record)
             self._kept[record.content_key()] = _Refutation(
@@ -2482,8 +2515,15 @@ class ContractVerifier:
         rows: tuple[int, ...] | None = None,
         expr_text: str | None = None,
         components: bool = False,
+        refuted_by: RefutedBy = "",
     ) -> None:
         """Reify one obligation at its discharge site.
+
+        A ``violated`` record names how it was reached, *refuted_by*
+        (#2013; ``ProofObligation.refuted_by``), and no other carries one:
+        every site that refutes chooses, since the disclosure fixpoint
+        keeps a refutation across passes only where it is a model or a
+        rule (:class:`RefutationLedger`).
 
         A record claims only the rows its query decided (#1542).  Keyed
         where it is made (no *rows*), a ``refine_bind`` or ``nat_bind``
@@ -2522,6 +2562,11 @@ class ContractVerifier:
         column = site.column if site else 0
         end_line = site.end_line if site else 0
         end_column = site.end_column if site else 0
+        if (status == "violated") != (refuted_by != ""):
+            raise AssertionError(
+                f"a {status} {kind} record with refuted_by={refuted_by!r}: "
+                f"a refutation names how it was reached, nothing else does "
+                f"(#2013)")
         self.obligations.append(ProofObligation(
             fn_name=fn_name,
             kind=kind,
@@ -2545,6 +2590,7 @@ class ContractVerifier:
             owner=self._scope_owner if self._scope_is_helper else "",
             end_line=end_line,
             end_column=end_column,
+            refuted_by=refuted_by,
         ))
         record = self.obligations[-1]
         at = self._evaluated_at
@@ -3677,9 +3723,9 @@ class ContractVerifier:
         terminates — bounded by the number of functions, since a pass that adds
         nothing new stops it.
         """
-        # #2013: a refutation found in any pass stands; settled after every
-        # pass, so the disclosed set the next one runs under is read from
-        # the settled stream.
+        # #2013: a refutation by counterexample found in any pass stands;
+        # settled after every pass, so the disclosed set the next one runs
+        # under is read from the settled stream.
         ledger = RefutationLedger()
         self.obligations, self.errors = ledger.settle(
             self.obligations, self.errors)
@@ -5590,6 +5636,7 @@ class ContractVerifier:
                 elif smt_result.status == "violated":
                     self._record_obligation(
                         decl.name, "ensures", contract, "violated",
+                        refuted_by=smt_result.refuted_by,
                         counterexample=smt_result.counterexample,
                     )
                     self._report_violation(
@@ -5666,6 +5713,7 @@ class ContractVerifier:
                 elif ret_result.status == "violated":
                     self._record_obligation(
                         decl.name, "refine_bind", ret_node, "violated",
+                        refuted_by=ret_result.refuted_by,
                         error_code="E505",
                         counterexample=ret_result.counterexample,
                     )
@@ -7634,6 +7682,7 @@ class ContractVerifier:
                 continue
             self._record_obligation(
                 decl.name, "call_pre", v.precondition, "violated",
+                refuted_by=v.refuted_by,
                 error_code="E501",
                 counterexample=v.counterexample,
                 span_node=v.call_node,
@@ -8909,6 +8958,7 @@ class ContractVerifier:
         node = expr.state.init_expr
         self._record_obligation(
             decl.name, "state_decl", expr.state.init_expr, "violated",
+            refuted_by="rule",
             error_code="E533",
         )
         self._error(
@@ -9397,8 +9447,12 @@ class ContractVerifier:
                 smt, val, z3.Not(goal), result, facts)
         if placeholder:
             return "tier3", None, _PLACEHOLDER_REFINEMENT_REASON
-        if result.status in ("verified", "violated"):
-            return result.status, result.counterexample, ""
+        if result.status == "violated":
+            # #2013: a refutation's third element is how it was reached.
+            return ("violated", result.counterexample,
+                    self._refuted_by(result, val))
+        if result.status == "verified":
+            return "verified", None, ""
         return "tier3", None, self._undecided_reason(result.status)
 
     def _sweep_below_head(self, frame: _FnFrame) -> None:
@@ -9424,6 +9478,7 @@ class ContractVerifier:
             elif status == "violated":
                 self._record_obligation(
                     decl.name, "refine_bind", node, "violated",
+                    refuted_by=_as_refuted_by(reason),
                     error_code="E505", counterexample=cex, rows=ids)
                 self._report_nested_refinement(
                     decl, node, rows[0].target, site, cex)
@@ -10594,6 +10649,20 @@ class ContractVerifier:
             return True
         return any(self._contains_opaque_shadow(c) for c in term.children())
 
+    def _refuted_by(
+        self, result: SmtResult, *values: object,
+    ) -> RefutedBy:
+        """How a refutation recorded from *result* was reached (#2013;
+        ``ProofObligation.refuted_by``), at a site whose values *values*
+        are re-asked over a placeholder when they embed one
+        (:meth:`_refuted_only_over_a_placeholder`, the `nat_sub` and
+        `div_zero` two-checks): that re-ask stands only where it PROVED the
+        violation for every value of the placeholder, which is a proof under
+        the premises, whatever *result* was."""
+        if any(self._contains_opaque_shadow(v) for v in values):
+            return "proof"
+        return result.refuted_by or "proof"
+
     def _refuted_only_over_a_placeholder(
         self,
         smt: SmtContext,
@@ -10680,6 +10749,7 @@ class ContractVerifier:
             elif result.status == "violated":
                 self._record_obligation(
                     decl.name, "nat_sub", expr, "violated",
+                    refuted_by=self._refuted_by(result, lhs, rhs),
                     error_code="E502",
                     counterexample=result.counterexample,
                 )
@@ -10770,6 +10840,7 @@ class ContractVerifier:
             elif result.status == "violated":
                 self._record_obligation(
                     decl.name, "div_zero", expr, "violated",
+                    refuted_by=self._refuted_by(result, divisor),
                     error_code="E526",
                     counterexample=result.counterexample,
                 )
@@ -10829,6 +10900,7 @@ class ContractVerifier:
             ).status == "verified":
                 self._record_obligation(
                     decl.name, "assert", expr, "violated",
+                    refuted_by="proof",
                     error_code="E507",
                     counterexample=result.counterexample,
                 )
@@ -10924,6 +10996,7 @@ class ContractVerifier:
             if oob.status == "verified":
                 self._record_obligation(
                     decl.name, "index_bounds", expr, "violated",
+                    refuted_by="proof",
                     error_code="E527",
                     counterexample=result.counterexample,
                 )
@@ -11055,6 +11128,7 @@ class ContractVerifier:
             if bad.status == "verified":
                 self._record_obligation(
                     decl.name, "int_overflow", expr, "violated",
+                    refuted_by="proof",
                     error_code="E528",
                     counterexample=safe.counterexample,
                 )
@@ -11100,6 +11174,7 @@ class ContractVerifier:
             if bad.status == "verified":
                 self._record_obligation(
                     decl.name, "int_overflow", expr, "violated",
+                    refuted_by="proof",
                     error_code="E528", counterexample=safe.counterexample,
                 )
                 self._report_overflow(decl, expr, safe.counterexample)
@@ -11192,6 +11267,7 @@ class ContractVerifier:
             else:
                 self._record_obligation(
                     decl.name, "float_to_int_domain", call, "violated",
+                    refuted_by="rule",
                     error_code="E529",
                 )
                 self._report_float_to_int_domain(
@@ -11582,6 +11658,7 @@ class ContractVerifier:
             elif result.status == "violated":
                 self._record_obligation(
                     decl.name, "nat_bind", value_node, "violated",
+                    refuted_by=self._refuted_by(result, val),
                     error_code="E503",
                     counterexample=result.counterexample,
                 )
@@ -11647,6 +11724,7 @@ class ContractVerifier:
             elif result.status == "violated":
                 self._record_obligation(
                     decl.name, "nat_bind", node, "violated",
+                    refuted_by=self._refuted_by(result, term),
                     error_code="E503", counterexample=result.counterexample,
                 )
                 self._report_nat_binding(
@@ -11827,6 +11905,7 @@ class ContractVerifier:
             if result.status == "violated":
                 self._record_obligation(
                     decl.name, "refine_bind", value_node, "violated",
+                    refuted_by=self._refuted_by(result, val),
                     error_code="E505",
                     counterexample=result.counterexample,
                 )
@@ -12947,6 +13026,7 @@ class ContractVerifier:
         elif result.status == "violated":
             self._record_obligation(
                 decl.name, "refine_bind", value_node, "violated",
+                refuted_by=self._refuted_by(result, val),
                 error_code="E505", counterexample=result.counterexample,
                 components=True,
             )
@@ -13099,6 +13179,7 @@ class ContractVerifier:
             return
         self._record_obligation(
             decl.name, "refine_bind", value_node, "violated",
+            refuted_by=reachable.refuted_by,
             error_code="E505",
         )
         self._report_refined_binding(
@@ -13384,6 +13465,7 @@ class ContractVerifier:
         elif result.status == "violated":
             self._record_obligation(
                 decl.name, "refine_bind", decl.body, "violated",
+                refuted_by=result.refuted_by,
                 error_code="E505", counterexample=result.counterexample,
             )
             self._report_refined_binding(
@@ -13466,6 +13548,7 @@ class ContractVerifier:
             elif result.status == "violated":
                 self._record_obligation(
                     decl.name, "refine_bind", node, "violated",
+                    refuted_by=self._refuted_by(result, term),
                     error_code="E505", counterexample=result.counterexample,
                 )
                 self._report_refined_binding(

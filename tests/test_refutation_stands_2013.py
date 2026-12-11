@@ -13,12 +13,27 @@ around the contract and on how fast the machine was.
 
 A later pass assumes no more than an earlier one on the first attempt of
 each query (the disclosed set grows, and a disclosed producer's facts are
-withheld, `ContractVerifier._established_facts`), so a counterexample true
-under an earlier pass's premises is one under a later pass's.  The rule
-(`vera.verifier.RefutationLedger`): an obligation refuted in any pass is
-reported refuted, with that pass's counterexample and diagnostics, unless a
-later pass refutes it too, and then with the later one's.  The other
+withheld, `ContractVerifier._established_facts`), so a MODEL of an earlier
+pass's premises and the negated goal is one of a later pass's.  The rule
+(`vera.verifier.RefutationLedger`): an obligation refuted by a model (or by
+a rule that reads no premise) in any pass is reported refuted, with that
+pass's counterexample and diagnostics, unless a later pass refutes it too,
+and then with the later one's.  A refutation reached by a PROOF (an
+`assert` proved false, the second check of the `index_bounds` and
+`int_overflow` two-checks, the re-ask over a placeholder or a stand-in, a
+call refused on `unknown`; `ProofObligation.refuted_by`) rests on its
+premises, and a later pass that withholds one may rightly fail to prove it:
+its verdict follows the last pass, as every other verdict does.  The other
 direction is unchanged: a later pass may demote a proof.
+
+The stand-in below fakes a later pass's answer at `check_valid`, so it
+cannot tell a refutation by proof from one by model: it only shows that the
+ledger keeps what the record says it may keep.  The cells over the
+proof-shaped kinds therefore assert that the later answer is reported, and
+a family of real programs (`PROVED_FROM_A_WITHHELD_FACT`) drives the real
+two-check sites, with no stand-in: the first pass proves the negation from a
+producer's declared-type fact, the second withholds that fact, and the
+second's Tier 3 is the verdict reported.
 
 The class is every obligation of every kind that some pass refutes.  The
 dimensions:
@@ -205,6 +220,11 @@ public fn f(@Float64, @Float64 -> @Float64)
 """),
 }
 
+#: How each program's refutation is reached (`ProofObligation.refuted_by`):
+#: the two-checks and the `assert` prove the negation, every other kind's
+#: refutation is the model of its one query.
+PROOF_SHAPED = frozenset({"index_bounds", "int_overflow", "assert"})
+
 #: What every query of a later pass answers.  The first four replace the
 #: solver; the last two ask it.
 STANDS = ("undecided", "timeout", "disclosed", "verified")
@@ -284,8 +304,8 @@ def later_passes_answer(answer: str) -> Iterator[Record]:
         if late and answer == "other_counterexample" \
                 and result.counterexample is not None \
                 and not result.counterexample.withheld:
-            result = SmtResult(status=result.status,
-                               counterexample=_marked(result.counterexample))
+            result = dataclasses.replace(
+                result, counterexample=_marked(result.counterexample))
         if result.counterexample is not None:
             (record.late if late else record.early).append(
                 result.counterexample.as_dict())
@@ -372,13 +392,54 @@ def _run(source: str, answer: str) -> Outcome:
     )
 
 
+def _assert_partition_and_agreement(out: Outcome) -> None:
+    # The `verify --json` partition.
+    statuses = [o.status for o in out.obligations]
+    total = sum(s in ("verified", "tier3", "timeout") for s in statuses)
+    assert len(statuses) == total + statuses.count("violated") \
+        + statuses.count("tier3_unguarded")
+    # The join balances: no claim without a check, no check without one.
+    assert not {"E541", "W004"} & set(out.reconcile_codes), out.reconcile_codes
+    # Warm equals cold.
+    assert _obl_print(out.warm_obligations) == _obl_print(out.obligations)
+    assert _diag_print(out.warm_diagnostics) == _diag_print(out.diagnostics)
+
+
+def _assert_later_answer_reported(name: str, answer: str) -> None:
+    """A refutation by proof, the later passes answering *answer* (one of
+    `STANDS`): the later answer is the verdict, as on `main`."""
+    kind, code, source = PROGRAMS[name]
+    out = _run(source, answer)
+    first = out.record.first_pass
+    assert first is not None
+    # The first pass did refute it, so the cell is not vacuous.
+    assert code in {d.error_code for d in first if d.severity == "error"}, \
+        _diag_print(first)
+    ob = _the_refuted(out.obligations, kind)
+    shown = _obl_print(out.obligations), _diag_print(out.diagnostics)
+    assert ob.status != "violated", shown
+    assert (ob.status == "verified") == (answer == "verified"), shown
+    assert code not in {d.error_code for d in out.diagnostics}, shown
+    assert out.record.late_queries > 0
+    _assert_partition_and_agreement(out)
+
+
 def _assert_cell(name: str, answer: str) -> None:
+    if name in PROOF_SHAPED and answer in STANDS:
+        _assert_later_answer_reported(name, answer)
+        return
     kind, code, source = PROGRAMS[name]
     out = _run(source, answer)
     ob = _the_refuted(out.obligations, kind)
     shown = _obl_print(out.obligations), _diag_print(out.diagnostics)
     # Refuted, whatever the later passes answered.
     assert ob.status == "violated", shown
+    later = answer in ("other_counterexample", "solver") \
+        or (name, answer) in LATER_REFUTES
+    # How it was reached, as the site that recorded it says.
+    assert ob.refuted_by == ("proof" if name in PROOF_SHAPED
+                             or (name, answer) in LATER_REFUTES
+                             else "model"), (ob.refuted_by, shown)
     at_site = [d for d in out.diagnostics if _site(d) == _site(ob)]
     assert code in {d.error_code for d in at_site
                     if d.severity == "error"}, shown
@@ -386,8 +447,6 @@ def _assert_cell(name: str, answer: str) -> None:
     assert not {d.error_code for d in at_site} & LATER_VERDICT_CODES, shown
     # The counterexample is one a pass produced: the first pass's where
     # the refutation stood, the later pass's where it refuted again.
-    later = answer in ("other_counterexample", "solver") \
-        or (name, answer) in LATER_REFUTES
     if ob.counterexample is not None:
         produced = out.record.late if later else out.record.early
         assert ob.counterexample in produced, (ob.counterexample, produced)
@@ -404,16 +463,7 @@ def _assert_cell(name: str, answer: str) -> None:
     if answer in STANDS:
         # The stand-in was asked: a later pass ran.
         assert out.record.late_queries > 0
-    # The `verify --json` partition.
-    statuses = [o.status for o in out.obligations]
-    total = sum(s in ("verified", "tier3", "timeout") for s in statuses)
-    assert len(statuses) == total + statuses.count("violated") \
-        + statuses.count("tier3_unguarded")
-    # The join balances: no claim without a check, no check without one.
-    assert not {"E541", "W004"} & set(out.reconcile_codes), out.reconcile_codes
-    # Warm equals cold.
-    assert _obl_print(out.warm_obligations) == _obl_print(out.obligations)
-    assert _diag_print(out.warm_diagnostics) == _diag_print(out.diagnostics)
+    _assert_partition_and_agreement(out)
 
 
 @pytest.mark.parametrize("answer", ANSWERS)
@@ -490,17 +540,118 @@ def test_repro_the_issue_programs_stay_refuted(source: str) -> None:
 
 
 # =====================================================================
+# A refutation by proof, from a fact a later pass withholds: no stand-in
+# =====================================================================
+
+#: A producer whose `nat_bind` row has no check (E504), so it is disclosed
+#: and a later pass withholds the `>= 0` its result's payload declares
+#: (#1403's shape).
+_UNESTABLISHED_NAT = """\
+private fn mk(@Int -> @Option<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @String = string_slice("ab", apply_fn(fn(@Int -> @Int) effects(pure) { @Int.0 }, @Int.0), 1);
+  int_to_nat(@Int.0)
+}
+
+public fn use_it(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Option<Nat> = mk(@Int.0);
+  match @Option<Nat>.0 {
+    Some(@Nat) -> { BODY },
+    None -> 0
+  }
+}
+"""
+
+#: Each program's kind, the first pass's verdict on it (the code it refuted
+#: with, or "" where it proved it), and the payload's use.  Every later
+#: verdict is Tier 3: without the payload's `>= 0` neither side is provable.
+PROVED_FROM_A_WITHHELD_FACT: dict[str, tuple[str, str, str]] = {
+    "assert_proved_false": (
+        "assert", "E507", "assert(nat_to_int(@Nat.0) < 0); 1"),
+    "assert_proved_true": (
+        "assert", "", "assert(nat_to_int(@Nat.0) >= 0); 1"),
+    "index_proved_out_of_bounds": (
+        "index_bounds", "E527", "[1, 2, 3][-1 - nat_to_int(@Nat.0)]"),
+    "sum_proved_to_overflow": (
+        "int_overflow", "E528",
+        "(nat_to_int(@Nat.0) + 1) + 9223372036854775807"),
+}
+
+
+def _assert_proved_from_a_withheld_fact(name: str) -> None:
+    """The first pass decides the row by a proof from the payload's fact;
+    the second withholds the fact and cannot.  The second's Tier 3 is the
+    verdict, cold and warm alike: the program can run with the producer's
+    unchecked narrowing handing back a negative payload, so neither "the
+    assertion never holds" nor "always holds" is a fact of it."""
+    kind, first_code, body = PROVED_FROM_A_WITHHELD_FACT[name]
+    source = _UNESTABLISHED_NAT.replace("BODY", body)
+    out = _run(source, "solver")
+    first = out.record.first_pass
+    assert first is not None
+    shown = _obl_print(out.obligations), _diag_print(out.diagnostics)
+    first_errors = {d.error_code for d in first if d.severity == "error"}
+    if first_code:
+        assert first_code in first_errors, _diag_print(first)
+    else:
+        assert not first_errors, _diag_print(first)
+    # The producer is disclosed, so the fact is withheld after the first pass.
+    assert ("nat_bind", "tier3_unguarded") in {
+        (o.kind, o.status) for o in out.obligations if o.fn_name == "mk"}, shown
+    rows = [o for o in out.obligations
+            if o.fn_name == "use_it" and o.kind == kind]
+    assert rows and all(o.status == "tier3" for o in rows), shown
+    assert not [d for d in out.diagnostics if d.severity == "error"], shown
+    if kind == "assert":
+        assert {o.error_code for o in rows} == {"E535"}, shown
+    _assert_partition_and_agreement(out)
+
+
+@pytest.mark.parametrize("name", list(PROVED_FROM_A_WITHHELD_FACT))
+def test_a_proof_from_a_withheld_fact_follows_the_later_pass(
+    name: str,
+) -> None:
+    _assert_proved_from_a_withheld_fact(name)
+
+
+def test_repro_an_assert_proved_false_from_a_withheld_fact_is_tier3() -> None:
+    """Both polarities, as #1403's test: false from the withheld fact was
+    E507 and kept by the ledger (`ok: false`), true from it was Tier 1 and
+    demoted.  Both are Tier 3 (E535), and the program is accepted."""
+    _assert_proved_from_a_withheld_fact("assert_proved_false")
+    _assert_proved_from_a_withheld_fact("assert_proved_true")
+
+
+def test_repro_an_index_proved_out_of_bounds_from_a_withheld_fact() -> None:
+    _assert_proved_from_a_withheld_fact("index_proved_out_of_bounds")
+
+
+def test_repro_an_overflow_proved_from_a_withheld_fact() -> None:
+    _assert_proved_from_a_withheld_fact("sum_proved_to_overflow")
+
+
+# =====================================================================
 # The ledger, on records built by hand: the join's edges
 # =====================================================================
 
 
 def _ob(status: str, *, code: str = "", line: int = 3, column: int = 3,
         kind: str = "ensures", ce: dict[str, str] | None = None,
+        by: str | None = None,
         ) -> ProofObligation:
+    """A record; a refutation is by model unless *by* says otherwise."""
     return ProofObligation(
         fn_name="f", kind=kind, expr_text="x > 0", status=status,  # type: ignore[arg-type]
         line=line, column=column, error_code=code, counterexample=ce,
-        file=FILE)
+        file=FILE, refuted_by=(by if by is not None  # type: ignore[arg-type]
+                               else "model" if status == "violated" else ""))
 
 
 def _diag(code: str, severity: str, *, line: int = 3, column: int = 3,
@@ -576,6 +727,48 @@ def test_repro_a_verified_then_unknown_is_demoted() -> None:
     ledger.settle([_ob("verified")], [])
     later, note = _ob("timeout", code="E524"), _diag("E524", "warning")
     assert ledger.settle([later], [note]) == ([later], [note])
+
+
+def test_repro_a_refutation_by_proof_follows_the_later_pass() -> None:
+    """A refutation reached by a proof rests on its premises; a later pass
+    that holds fewer may not repeat it, and its answer is reported."""
+    ledger = _ledger()
+    ledger.settle([_ob("violated", kind="assert", code="E507", by="proof")],
+                  [_diag("E507", "error")])
+    later = _ob("tier3", kind="assert", code="E535")
+    note = _diag("E535", "warning")
+    assert ledger.settle([later], [note]) == ([later], [note])
+    # Nor is one missing from the later pass's stream brought back.
+    ledger = _ledger()
+    ledger.settle([_ob("violated", kind="assert", code="E507", by="proof")],
+                  [_diag("E507", "error")])
+    assert ledger.settle([], []) == ([], [])
+
+
+def test_repro_a_rule_refutation_stands() -> None:
+    """A refutation decided with no premise (`state_decl`, a literal's
+    domain) no pass can withdraw."""
+    ledger = _ledger()
+    refuted = _ob("violated", kind="state_decl", code="E533", by="rule")
+    error = _diag("E533", "error")
+    ledger.settle([refuted], [error])
+    assert ledger.settle([], []) == ([refuted], [error])
+
+
+def test_repro_a_later_proof_does_not_displace_an_earlier_model() -> None:
+    """Refuted by a model, then by a proof, then undecided: the proof is
+    reported while it stands, and the model, which holds under the fewer
+    premises of every later pass, is what is kept after it."""
+    ledger = _ledger()
+    model = _ob("violated", ce={"x": "-1"})
+    model_error = _diag("E500", "error", text="x = -1")
+    ledger.settle([model], [model_error])
+    proof = _ob("violated", ce={"x": "-2"}, by="proof")
+    proof_error = _diag("E500", "error", text="x = -2")
+    assert ledger.settle([proof], [proof_error]) == ([proof], [proof_error])
+    obls, diags = ledger.settle([_ob("timeout", code="E524")],
+                                [_diag("E524", "warning")])
+    assert obls == [model] and diags == [model_error]
 
 
 # =====================================================================

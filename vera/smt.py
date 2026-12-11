@@ -20,7 +20,7 @@ import struct
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import TYPE_CHECKING, Any, Callable, cast
+from typing import TYPE_CHECKING, Any, Callable, Literal, cast
 
 import z3
 
@@ -51,6 +51,7 @@ from vera.types import (
 
 if TYPE_CHECKING:
     from vera.environment import AdtInfo
+    from vera.obligations.core import RefutedBy
 
 
 # IEEE-754 binary64 (double): 11 exponent bits, 53 significand bits (#797).
@@ -539,6 +540,12 @@ class SmtResult:
     #: decision they have to make, not one to inherit.
     status: str  # "verified" | "violated" | "unknown" | "opaque" | "disclosed"
     counterexample: Counterexample | None = None
+    #: How a ``violated`` was reached (#2013; ``ProofObligation.refuted_by``):
+    #: ``"model"`` where the model of the premises and the negated goal is
+    #: the whole basis, ``"proof"`` where an unsat answer under the premises
+    #: took part (the re-ask over a stand-in, a stand-in the premises or the
+    #: base pinned).  ``""`` for every other status.
+    refuted_by: RefutedBy = ""
 
 
 @dataclass
@@ -553,6 +560,10 @@ class CallViolation:
     #: discharges this one, asked where the violation was found, under its
     #: premises (#1858; :attr:`SmtContext._violation_clause_hook`).
     clause: str | None = None
+    #: How the refusal was reached (#2013; ``ProofObligation.refuted_by``):
+    #: the check's own where it refuted, ``"proof"`` where it was refused on
+    #: an ``unknown`` answer, which no model backs.
+    refuted_by: RefutedBy = "proof"
 
 
 @dataclass
@@ -3682,6 +3693,9 @@ class SmtContext:
                 clause=self._violation_clause(
                     None, predicate, call, goal, env,
                     result.counterexample),
+                # #2013: refused on `unknown` too, which no model backs.
+                refuted_by=(result.refuted_by if result.status == "violated"
+                            else "proof"),
             ))
 
     def _zero_size_params(self, callee_info: Any) -> tuple[bool, ...]:
@@ -3958,6 +3972,11 @@ class SmtContext:
                         clause=self._violation_clause(
                             callee_info, contract.expr, call_node, z3_pre,
                             env, result.counterexample),
+                        # #2013: refused on `unknown` too, which no model
+                        # backs.
+                        refuted_by=(result.refuted_by
+                                    if result.status == "violated"
+                                    else "proof"),
                     ))
                 return False
             # #1695: a discharged precondition is a record too, so the
@@ -6026,16 +6045,25 @@ class SmtContext:
             if unrefined or self._rests_on_a_stand_in(goal):
                 return SmtResult(status="opaque")
             return SmtResult(status="unknown")
-        if not (self._rests_on_a_stand_in(goal)
-                or self._chosen_for_a_stand_in(
-                    goal, assumptions, tainted, model, in_range=in_range)):
-            return SmtResult(status="violated", counterexample=ce)
+        if not self._rests_on_a_stand_in(goal):
+            chosen = self._chosen_for_a_stand_in(
+                goal, assumptions, tainted, model, in_range=in_range)
+            if chosen != "chosen":
+                # #2013: a model alone, or a model with a stand-in the
+                # solver showed pinned (an unsat answer, which fewer
+                # premises may not repeat).
+                return SmtResult(
+                    status="violated", counterexample=ce,
+                    refuted_by="model" if chosen == "free" else "proof")
         with self._premises(
                 goal, assumptions, tainted, in_range=in_range):
             self.solver.add(goal)
             never = self.solver.check() == z3.unsat
         if never:
-            return SmtResult(status="violated", counterexample=ce)
+            # #2013: the goal proved false for every value of the stand-in,
+            # under these premises: a proof, not a model.
+            return SmtResult(status="violated", counterexample=ce,
+                             refuted_by="proof")
         return SmtResult(status="opaque")
 
     @contextlib.contextmanager
@@ -6106,7 +6134,7 @@ class SmtContext:
     def _chosen_for_a_stand_in(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
         tainted: bool, model: z3.ModelRef, *, in_range: bool,
-    ) -> bool:
+    ) -> Literal["free", "pinned", "chosen"]:
         """Whether the refutation *model* witnesses rests on a value the
         solver CHOSE for a term no refutation may rest on (#1696, R4): a
         fact assumed under a condition's stand-in, `c ⟹ P`, is escaped by
@@ -6120,9 +6148,16 @@ class SmtContext:
         at the chosen value — the refutation asked again with the term
         held to any other value the premises allow is unsat — is what the
         refutation rests on.
+
+        ``"chosen"`` where it rests on one.  Otherwise how that was shown
+        (#2013): ``"free"`` where only models took part, each stand-in left
+        free by a refuting model with it at another value; ``"pinned"``
+        where some stand-in was set aside by an unsat answer, the base's or
+        the premises', which a later pass holding fewer premises may not
+        give again.
         """
         if not self._opaque_tainted:
-            return False
+            return "free"
         chosen: list[tuple[z3.ExprRef, z3.ExprRef]] = []
         for decl in model.decls():
             if decl.arity() != 0:
@@ -6132,7 +6167,10 @@ class SmtContext:
                     or decl.name().startswith("_opaque_")):
                 chosen.append((const, model.eval(const, model_completion=True)))
         if not chosen:
-            return False
+            return "free"
+        # #2013: whether every stand-in was shown free by a model; an unsat
+        # (or unknown) answer that set one aside makes it "pinned".
+        shown: Literal["free", "pinned"] = "free"
         free: list[tuple[z3.ExprRef, z3.ExprRef]] = []
         # #1925: the base context at the query's point, its trackers enabled.
         enabled = self._enabled_trackers()
@@ -6144,10 +6182,12 @@ class SmtContext:
                 self.solver.add(const != value)
                 if self.solver.check() != z3.unsat:
                     free.append((const, value))
+                else:
+                    shown = "pinned"
             finally:
                 self.solver.pop()
         if not free:
-            return False
+            return shown
         with self._premises(
                 goal, assumptions, tainted, in_range=in_range):
             for const, value in free:
@@ -6155,13 +6195,17 @@ class SmtContext:
                 try:
                     self.solver.add(const != value)
                     if self.solver.check() == z3.unsat:
+                        shown = "pinned"
                         continue
                     self.solver.add(z3.Not(goal))
-                    if self.solver.check() == z3.unsat:
-                        return True
+                    answer = self.solver.check()
+                    if answer == z3.unsat:
+                        return "chosen"
+                    if answer != z3.sat:
+                        shown = "pinned"
                 finally:
                     self.solver.pop()
-        return False
+        return shown
 
     def _refined_in_fresh_context(
         self,
