@@ -1437,17 +1437,21 @@ class DisclosureFixpoint:
     ledger (#2013), reads the functions they disclose (`disclosed_fn_names`,
     and those that hand on a disclosed value, `result_disclosed`, #1407),
     and returns the context the next pass runs under, or None where the
-    pass disclosed nothing new and the fixpoint is settled.
+    pass changed neither the disclosed set nor any reason and the fixpoint
+    is settled.
 
     The disclosed set only GROWS: the next pass runs under the union of
     every set a pass produced.  A function a pass found unestablished (a
     timeout, say) that a later pass happens to establish stays disclosed,
     since handing its facts back would let a later pass assume more than an
     earlier one, which is what the ledger's "a counterexample survives
-    fewer premises" rests on.  So the loop terminates: the set is bounded
-    by the program's functions and grows at every pass but the last.  A
-    function's reason is kept the same way, and where two passes give two,
-    the more decided one wins (`_REASON_RANK`)."""
+    fewer premises" rests on.  A function's reason is kept the same way,
+    and where two passes give two, the more decided one wins
+    (`_REASON_RANK`); a reason that climbs is a change of context like a
+    new name, and runs another pass, so a diagnostic citing it is written
+    under the reason the run ends with.  So the loop terminates: every
+    pass but the last adds a name (bounded by the program's functions) or
+    raises a reason's rank (at most twice per name, three ranks)."""
 
     def __init__(self, start: PassContext | None = None) -> None:
         self.context = start if start is not None else PassContext()
@@ -1463,16 +1467,21 @@ class DisclosureFixpoint:
         where the fixpoint is settled)."""
         obls, diags = self._refutations.settle(obligations, diagnostics)
         found = disclosed_fn_names(obls) | frozenset(result_disclosed)
-        if found <= self.context.disclosed:
-            return obls, diags, None
+        # The reasons merge BEFORE the convergence test: a pass that
+        # discloses no new name can still decide more about one it had
+        # (undecided, then refuted), and the diagnostics citing that reason
+        # were written under the weaker one, so another pass runs under it.
         reasons = dict(self.context.unestablished)
         for key, reason in unestablished_reasons(obls).items():
             prev = reasons.get(key)
             if prev is None or _REASON_RANK[reason] > _REASON_RANK[prev]:
                 reasons[key] = reason
-        self.context = PassContext(
+        following = PassContext(
             disclosed=self.context.disclosed | found,
             unestablished=tuple(sorted(reasons.items())))
+        if following == self.context:
+            return obls, diags, None
+        self.context = following
         return obls, diags, self.context
 
 
@@ -3805,9 +3814,10 @@ class ContractVerifier:
 
         Iterating to a FIXPOINT is what closes that: each pass is run with the
         union of every set the passes before it produced, so the set only ever
-        grows and the loop terminates — bounded by the number of functions,
-        since a pass that adds nothing new stops it (`DisclosureFixpoint`,
-        shared with the warm session, #2017).
+        grows and the loop terminates — bounded by the number of functions
+        and the ranks of their reasons, since a pass that adds no name and
+        raises no reason stops it (`DisclosureFixpoint`, shared with the warm
+        session, #2017).
         """
         # #2017: what the next pass runs under is derived by the one
         # function the warm fixpoint uses too (`DisclosureFixpoint`), from

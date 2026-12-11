@@ -93,6 +93,7 @@ from vera.verifier import ContractVerifier
 pytestmark = pytest.mark.matrix(decides=[
     "vera/verifier.py",
     "vera/smt.py",
+    "vera/obligations/core.py",
     "vera/obligations/session.py",
 ])
 
@@ -266,6 +267,8 @@ class Record:
     late_queries: int = 0
     #: The first cold pass's diagnostics, in order.
     first_pass: list[Diagnostic] | None = None
+    #: The first cold pass's obligations, in order.
+    first_obligations: list[ProofObligation] | None = None
 
 
 def _marked(ce: Any) -> Any:
@@ -315,6 +318,7 @@ def later_passes_answer(answer: str) -> Iterator[Record]:
         real_all(self, program)
         if record.first_pass is None:
             record.first_pass = list(self.errors)
+            record.first_obligations = list(self.obligations)
 
     patches = [
         (ContractVerifier, "_fresh_smt", fresh),
@@ -367,6 +371,9 @@ class Outcome:
     record: Record
     warm_obligations: list[ProofObligation]
     warm_diagnostics: list[Diagnostic]
+    #: The summaries each path REPORTED, not recomputed here.
+    summary: Any
+    warm_summary: Any
 
 
 def _run(source: str, answer: str) -> Outcome:
@@ -389,15 +396,29 @@ def _run(source: str, answer: str) -> Outcome:
         record=record,
         warm_obligations=list(warm.obligations),
         warm_diagnostics=list(warm.verify_diagnostics),
+        summary=result.summary,
+        warm_summary=warm.summary,
     )
 
 
+def _assert_partition(obligations: list[ProofObligation],
+                      summary: Any) -> None:
+    """The `verify --json` partition (CLAUDE.md § JSON diagnostics), read
+    against the summary the path REPORTED: its counts are the statuses'."""
+    statuses = [o.status for o in obligations]
+    tier1 = statuses.count("verified")
+    tier3 = statuses.count("tier3") + statuses.count("timeout")
+    assert (summary.tier1_verified, summary.tier3_runtime) == (tier1, tier3), \
+        (summary, statuses)
+    assert summary.total == summary.tier1_verified + summary.tier3_runtime, \
+        summary
+    assert len(statuses) == summary.total + statuses.count("violated") \
+        + statuses.count("tier3_unguarded"), (summary, statuses)
+
+
 def _assert_partition_and_agreement(out: Outcome) -> None:
-    # The `verify --json` partition.
-    statuses = [o.status for o in out.obligations]
-    total = sum(s in ("verified", "tier3", "timeout") for s in statuses)
-    assert len(statuses) == total + statuses.count("violated") \
-        + statuses.count("tier3_unguarded")
+    _assert_partition(out.obligations, out.summary)
+    _assert_partition(out.warm_obligations, out.warm_summary)
     # The join balances: no claim without a check, no check without one.
     assert not {"E541", "W004"} & set(out.reconcile_codes), out.reconcile_codes
     # Warm equals cold.
@@ -598,6 +619,18 @@ def _assert_proved_from_a_withheld_fact(name: str) -> None:
     assert first is not None
     shown = _obl_print(out.obligations), _diag_print(out.diagnostics)
     first_errors = {d.error_code for d in first if d.severity == "error"}
+    first_rows = [o for o in out.record.first_obligations or ()
+                  if o.fn_name == "use_it" and o.kind == kind]
+    # The first pass DECIDED the row, by a proof from the payload's fact:
+    # refuted where it has a code, proved where it has none, so the Tier 3
+    # below is a demotion and not the first pass's own answer.
+    if first_code:
+        assert ("violated", first_code) in {
+            (o.status, o.error_code) for o in first_rows}, \
+            _obl_print(first_rows)
+    else:
+        assert first_rows and all(o.status == "verified"
+                                  for o in first_rows), _obl_print(first_rows)
     if first_code:
         assert first_code in first_errors, _diag_print(first)
     else:
@@ -848,46 +881,85 @@ def _placed(source: str, placement: str) -> str:
     return source + "\n" + UNRELATED
 
 
-def _verdict_and_queries(source: str) -> tuple[str, str, int]:
-    """The refuted obligation's status and code, and how many solver queries
-    verifying `f` made (every `z3.Solver.check`, in any context)."""
-    counted = [0]
-    real_check = z3.Solver.check
-    real_verify_fn = ContractVerifier._verify_fn
-    inside = [False]
+@dataclasses.dataclass(frozen=True)
+class PassOfF:
+    """One pass's verification of `f`, as the instrument saw it."""
 
-    def check(self: z3.Solver, *a: Any) -> Any:
-        if inside[0]:
-            counted[0] += 1
-        return real_check(self, *a)
+    #: The solver checks each `Float64` remainder search (`refined_check`)
+    #: verifying `f` made, one entry per search, in order: its rounds.
+    rounds: tuple[int, ...]
+    #: The status and code of `f`'s obligation of the named kind.
+    verdict: tuple[str, str]
+
+
+def _verdict_by_pass(
+    source: str, kind: str,
+) -> tuple[tuple[PassOfF, ...], tuple[str, str, str]]:
+    """Each pass's remainder-search rounds and verdict on `f`'s obligation of
+    *kind*, and the reported verdict on it: its status, its code, and the
+    code of the error located at it."""
+    from vera import smt as smt_module
+    real_solver_check = z3.Solver.check
+    real_refined = smt_module.refined_check
+    real_verify_fn = ContractVerifier._verify_fn
+    inside_f = [False]
+    searching: list[int] = []
+    rounds: list[int] = []
+    passes: list[PassOfF] = []
+
+    def solver_check(self: z3.Solver, *a: Any) -> Any:
+        if searching:
+            searching[-1] += 1
+        return real_solver_check(self, *a)
+
+    def refined(solver: Any, result: Any, *a: Any, **kw: Any) -> Any:
+        searching.append(0)
+        try:
+            return real_refined(solver, result, *a, **kw)
+        finally:
+            made = searching.pop()
+            if inside_f[0]:
+                rounds.append(made)
 
     def verify_fn(self: ContractVerifier, decl: Any, *a: Any,
                   **kw: Any) -> Any:
-        was = inside[0]
-        inside[0] = was or decl.name == "f"
+        if decl.name != "f" or inside_f[0]:
+            return real_verify_fn(self, decl, *a, **kw)
+        inside_f[0] = True
+        rounds.clear()
+        start = len(self.obligations)
         try:
             return real_verify_fn(self, decl, *a, **kw)
         finally:
-            inside[0] = was
+            inside_f[0] = False
+            mine = [o for o in self.obligations[start:]
+                    if o.fn_name == "f" and o.kind == kind]
+            assert len(mine) == 1, _obl_print(self.obligations[start:])
+            passes.append(PassOfF(tuple(rounds),
+                                  (mine[0].status, mine[0].error_code)))
 
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(z3.Solver, "check", check)
+        mp.setattr(z3.Solver, "check", solver_check)
+        mp.setattr(smt_module, "refined_check", refined)
         mp.setattr(ContractVerifier, "_verify_fn", verify_fn)
         verified = pipeline.verify(source, file=FILE, timeout_ms=BUDGET_MS)
-    obls = [o for o in verified.result.obligations
-            if o.fn_name == "f" and o.status != "verified"]
-    assert obls, _obl_print(list(verified.result.obligations))
-    return obls[0].status, ",".join(sorted(
-        {d.error_code for d in verified.result.diagnostics
-         if d.severity == "error"})), counted[0]
+    ob = _the_refuted(list(verified.result.obligations), kind, "f")
+    own = [d.error_code for d in verified.result.diagnostics
+           if d.severity == "error" and _site(d) == _site(ob)]
+    return tuple(passes), (ob.status, ob.error_code, ",".join(sorted(own)))
 
 
 @pytest.mark.parametrize("name", list(FLOAT_REM))
 def test_a_float_remainder_verdict_is_independent_of_its_surroundings(
     name: str,
 ) -> None:
+    """Every placement takes the same rounds in every pass and reaches the
+    same verdict in each, and the verdict reported on the named obligation
+    is the first pass's, with its own error at it."""
     kind, code, source = FLOAT_REM[name]
-    seen = {p: _verdict_and_queries(_placed(source, p)) for p in PLACEMENTS}
+    seen = {p: _verdict_by_pass(_placed(source, p), kind) for p in PLACEMENTS}
     assert len(set(seen.values())) == 1, seen
-    status, codes, _ = seen["alone"]
-    assert status == "violated" and code in codes.split(","), seen
+    passes, (status, own_code, located) = seen["alone"]
+    assert passes and any(passes[0].rounds), seen
+    assert passes[0].verdict == (status, own_code), seen
+    assert status == "violated" and located == code, seen

@@ -32,7 +32,7 @@ from tests import pipeline
 from vera.errors import Diagnostic
 from vera.obligations import ProofObligation, VerificationSession
 from vera.smt import SmtContext, SmtResult
-from vera.verifier import ContractVerifier
+from vera.verifier import ContractVerifier, DisclosureFixpoint, PassContext
 
 FILE = "fixpoint.vera"
 
@@ -159,6 +159,91 @@ def test_repro_a_function_once_disclosed_stays_disclosed() -> None:
         warm = VerificationSession().verify_source(GROWS, file=FILE)
     assert _diags(warm.verify_diagnostics) == _diags(cold.diagnostics)
     assert _obls(warm.obligations) == _obls(cold.obligations)
+
+
+#: The issue's program with `mk` owing a postcondition, so the stand-in
+#: below can leave it undecided in the first pass.
+CLIMBS = ISSUE_2017.replace(
+    "public fn mk(@PosInt -> @Option<PosInt>)\n  requires(true)\n"
+    "  ensures(true)",
+    "public fn mk(@PosInt -> @Option<PosInt>)\n  requires(true)\n"
+    "  ensures(@PosInt.0 > 0)")
+
+
+@contextmanager
+def first_pass_undecided() -> Iterator[list[PassContext]]:
+    """Every query of the first pass (the one under an empty disclosed set)
+    answers `unknown`; every later query is the solver's.  Yields the
+    context each pass ran under."""
+    real_fresh = ContractVerifier._fresh_smt
+    real_check = SmtContext.check_valid
+    real_apply = PassContext.apply
+    contexts: list[PassContext] = []
+
+    def fresh(self: ContractVerifier, scope: Any) -> SmtContext:
+        smt = real_fresh(self, scope)
+        smt._stand_in_first = not self._disclosed_fns  # type: ignore[attr-defined]
+        return smt
+
+    def check(self: SmtContext, goal: Any, assumptions: Any,
+              **kw: Any) -> SmtResult:
+        if getattr(self, "_stand_in_first", False):
+            return SmtResult(status="unknown")
+        return real_check(self, goal, assumptions, **kw)
+
+    def apply(self: PassContext, verifier: ContractVerifier) -> None:
+        contexts.append(self)
+        real_apply(self, verifier)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ContractVerifier, "_fresh_smt", fresh)
+        mp.setattr(SmtContext, "check_valid", check)
+        mp.setattr(PassContext, "apply", apply)
+        yield contexts
+
+
+def test_repro_a_reason_that_climbs_takes_another_pass() -> None:
+    """Pass 1 leaves `mk` and `g` undecided, so both are disclosed with the
+    reason "undecided".  Pass 2 refutes `mk`'s narrowing by model (E505)
+    and demotes `g` (E534), and discloses no new name.  Stopping there, the
+    E534 said `mk`'s fact could not be decided within the budget beside the
+    E505 that refuted it; the reason climbed, so a third pass runs under it
+    and the E534 says the fact was proved FALSE, cold and warm alike."""
+    with first_pass_undecided() as contexts:
+        cold = pipeline.verify(CLIMBS, file=FILE).result
+    reasons = [dict(c.unestablished) for c in contexts if c.disclosed]
+    assert reasons and reasons[0].get("mk") == "undecided", contexts
+    assert reasons[-1].get("mk") == "refuted", contexts
+    assert ("mk", "refine_bind", "violated", "E505", 8) in \
+        _obls(cold.obligations), _obls(cold.obligations)
+    demoted = [d for d in cold.diagnostics if d.error_code == "E534"]
+    assert demoted and all("proved FALSE" in d.description
+                           for d in demoted), _diags(cold.diagnostics)
+    with first_pass_undecided():
+        warm = VerificationSession().verify_source(CLIMBS, file=FILE)
+    assert _diags(warm.verify_diagnostics) == _diags(cold.diagnostics)
+    assert _obls(warm.obligations) == _obls(cold.obligations)
+
+
+def test_reasons_only_climb_so_the_fixpoint_ends() -> None:
+    """A context differs from the one before only by a new name or a reason
+    of higher rank: each name's reason can climb at most twice, so the
+    passes are bounded by the names and the ranks."""
+    fixpoint = DisclosureFixpoint()
+    seen = []
+
+    def rec(fn: str, status: str) -> ProofObligation:
+        return ProofObligation(
+            fn_name=fn, kind="ensures", expr_text="x", status=status,  # type: ignore[arg-type]
+            line=1, column=1, file=FILE,
+            refuted_by="proof" if status == "violated" else "")
+
+    for status in ("tier3_unguarded", "timeout", "violated", "timeout",
+                   "tier3_unguarded"):
+        _, _, nxt = fixpoint.next_pass([rec("f", status)], [], ())
+        seen.append(nxt)
+    assert [None if c is None else dict(c.unestablished) for c in seen] == [
+        {"f": "disclosed"}, {"f": "undecided"}, {"f": "refuted"}, None, None]
 
 
 def test_repro_without_the_stand_in_nothing_is_disclosed() -> None:
