@@ -89,6 +89,17 @@ def heap_trap(indent: str) -> str:
 #: alignment slack longer than the request, as a bump allocation is; before
 #: this the whole block went to the request, and a small value kept alive
 #: held every byte of the larger block it was given.
+#:
+#: The invariant every reader of a FREE block's header relies on: it states
+#: the block's whole payload, its span less the 4-byte header.  The two
+#: places a free block is made keep it: the sweep writes each free run's
+#: header as the run's payload (a lone freed block's too, whose object may
+#: have asked for up to 7 bytes less than its span), and the rest here is
+#: written as ``rest - 4``.  So ``$alloc``'s first-fit test, ``node_size >=
+#: size``, holds exactly when the request's span fits the block's: a block
+#: whose object asked for 9 bytes is reused by a request for 12, both spans
+#: being 16.  A block handed OUT has the opposite header, the size its
+#: request asked for, so the mark scan reads no word past the request.
 _ALLOC_TAKE = """\
   (func $alloc_take (param $prev i32) (param $node i32) (param $node_size i32)
       (param $size i32) (result i32)
@@ -705,7 +716,8 @@ class AssemblyMixin:
             "      i32.const 1\n"
             "      i32.shr_u\n"
             "      local.set $node_size\n"
-            "      ;; if node_size >= requested size, reuse block\n"
+            "      ;; if node_size >= requested size, reuse block (a free\n"
+            "      ;; block's header states its whole payload, #2016)\n"
             "      local.get $node_size\n"
             "      local.get $size\n"
             "      i32.ge_u\n"
@@ -1193,9 +1205,9 @@ class AssemblyMixin:
 
         Phase 1 records every block on the allocation chain as an object
         base, the free ones too.  The sweep links a freed block through its
-        first payload word and leaves the rest of its payload, and
-        ``$alloc`` reuses a block whole, so a live object smaller than the
-        block it reused keeps the old payload in its slack.  A word that
+        first payload word and leaves the rest of its payload, so a live
+        object allocated into a reused block can hold an old word it never
+        wrote.  A word that
         equals a free block's address, stale or an integer, would mark that
         block, and through its link the free chain behind it with every
         stale graph those blocks still name.  Walking the free list and
@@ -1942,7 +1954,9 @@ class AssemblyMixin:
             "    ;; the pieces $alloc_take splits off join their freed\n"
             "    ;; neighbours and a larger request fits again.  The list is\n"
             "    ;; in address order ($tail is its last block), so $alloc's\n"
-            "    ;; first fit is the lowest block that fits.\n"
+            "    ;; first fit is the lowest block that fits.  Every free\n"
+            "    ;; block's header states its whole payload (its span less\n"
+            "    ;; the header), the invariant $alloc's fit test reads.\n"
             "    i32.const 0\n"
             "    local.set $free_head\n"
             "    i32.const 0\n"
@@ -1978,18 +1992,8 @@ class AssemblyMixin:
             "        local.set $run\n"
             "      else\n"
             "        local.get $run\n"
+            "        i32.eqz\n"
             "        if\n"
-            "          ;; The run grows to end: its payload is end - run\n"
-            "          local.get $run\n"
-            "          i32.const 4\n"
-            "          i32.sub\n"
-            "          local.get $end\n"
-            "          local.get $run\n"
-            "          i32.sub\n"
-            "          i32.const 1\n"
-            "          i32.shl\n"
-            "          i32.store\n"
-            "        else\n"
             "          ;; A run starts: it ends the list (payload[0] = 0),\n"
             "          ;; linked from the run before it, or the head\n"
             "          local.get $ptr\n"
@@ -2010,6 +2014,19 @@ class AssemblyMixin:
             "          local.get $run\n"
             "          local.set $tail\n"
             "        end\n"
+            "        ;; The run reaches end: its header states its whole\n"
+            "        ;; payload, end - run, mark clear.  A lone block's too:\n"
+            "        ;; its object's size may be up to 7 bytes short of its\n"
+            "        ;; span, and $alloc fits by the header.\n"
+            "        local.get $run\n"
+            "        i32.const 4\n"
+            "        i32.sub\n"
+            "        local.get $end\n"
+            "        local.get $run\n"
+            "        i32.sub\n"
+            "        i32.const 1\n"
+            "        i32.shl\n"
+            "        i32.store\n"
             "      end\n"
             "      local.get $end\n"
             "      local.set $ptr\n"
