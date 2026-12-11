@@ -77,8 +77,10 @@ def heap_trap(indent: str) -> str:
 #: head) for a request of ``$size`` bytes (#2016).  A block occupies
 #: ``align_up(size + 4, 8)`` bytes from its header, so the free block's
 #: span and the request's are multiples of 8 and differ by a multiple of 8.
-#: The header says ``$size`` (the span is the same; the mark phase scans no
-#: word of the block past the request).  When the spans differ, the request
+#: The header says ``$size`` (the span is the same; no load of the mark
+#: scan starts at or past the request's end, though the last word it loads
+#: can take up to 3 bytes of alignment slack past it, as for a bump
+#: allocation: `_emit_gc_scan`).  When the spans differ, the request
 #: keeps the front and the rest becomes a block of its own: a header whose
 #: payload is the rest less its 4-byte header, so the heap stays a chain of
 #: blocks from ``$gc_heap_start`` to ``$heap_ptr`` that the collector's
@@ -99,7 +101,12 @@ def heap_trap(indent: str) -> str:
 #: size``, holds exactly when the request's span fits the block's: a block
 #: whose object asked for 9 bytes is reused by a request for 12, both spans
 #: being 16.  A block handed OUT has the opposite header, the size its
-#: request asked for, so the mark scan reads no word past the request.
+#: request asked for, so no load of the mark scan starts past the request.
+#: The slack bytes a last word can take may be stale: a word they complete
+#: into another block's address keeps that block alive if it is allocated
+#: (any conservative scan of any word can), and marks nothing if it is free
+#: (Phase 1b), as on a bump allocation's slack and, before #2016, on every
+#: stale word of a reused block's whole span.
 #:
 #: Where a walk starts: ``$gc_fl_prev``, the node before the block the last
 #: walk took (the rest, or the taken block's successor, follows it now) or
@@ -109,6 +116,11 @@ def heap_trap(indent: str) -> str:
 #: plus a step an allocation, not the list's length an allocation: a first
 #: fit from the head over an address-ordered list of split-off rests
 #: visited about 4,700 blocks an allocation on #1676's 100,000-insert fold.
+#: A walk that finds nothing has skipped the blocks from the head to where
+#: it started, so when the bump would also run past memory ``$alloc``
+#: searches those before it collects or grows memory: one more pass of the
+#: list each time memory runs out (a block found there moves the start
+#: back, and the walks after it pass the blocks beyond it again).
 #: Nothing else unlinks a node, so ``$gc_fl_prev`` is always 0 or a node on
 #: the list.
 _ALLOC_TAKE = """\
@@ -172,7 +184,7 @@ _ALLOC_TAKE = """\
       i32.store
     end
     ;; The header: the size asked for, the mark clear.  Its span is the
-    ;; block's either way, and the mark scan reads no further than it.
+    ;; block's either way, and no load of the mark scan starts past it.
     local.get $node
     i32.const 4
     i32.sub
@@ -659,7 +671,9 @@ class AssemblyMixin:
         Algorithm:
           1. Try the free list (next fit from ``$gc_fl_prev``, #2016).
           2. Bump-allocate with a 4-byte object header.
-          3. If OOM: run $gc_collect, retry free list, else memory.grow.
+          3. If OOM: search the free list from the head to where step 1
+             started (#2016), else run $gc_collect, retry the free list,
+             else memory.grow.
 
         Diagnostic mode: when ``VERA_EAGER_GC=1`` (case-insensitive,
         also accepts ``true``/``yes``/``on``) is set in the environment
@@ -695,6 +709,7 @@ class AssemblyMixin:
             "    (local $prev i32)\n"
             "    (local $node i32)\n"
             "    (local $node_size i32)\n"
+            "    (local $start i32)\n"
             + eager_prefix
             + "    ;; Enforce the 31-bit size invariant: the header packs\n"
             "    ;; (size << 1) | mark into an i32, so size >= 2^31 would\n"
@@ -720,8 +735,10 @@ class AssemblyMixin:
             "    ;; The walk starts after $gc_fl_prev, the node before\n"
             "    ;; where the last walk took a block or ran out (0: the\n"
             "    ;; head).  The sweep resets it, so between collections\n"
-            "    ;; the walks pass each free block once.\n"
+            "    ;; the walks pass each free block once.  $start keeps\n"
+            "    ;; it: the blocks up to it are the ones this walk skips.\n"
             "    global.get $gc_fl_prev\n"
+            "    local.tee $start\n"
             "    local.tee $prev\n"
             "    if (result i32)\n"
             "      local.get $prev\n"
@@ -779,7 +796,58 @@ class AssemblyMixin:
             "    i32.shl\n"
             "    i32.gt_u\n"
             "    if\n"
-            "      ;; OOM — try GC\n"
+            "      ;; OOM.  Before collecting or growing, every free block\n"
+            "      ;; has been looked at: the walk above passed those after\n"
+            "      ;; $start, so pass the head up to $start now (#2016).  A\n"
+            "      ;; collection sizes its mark bitmap above $heap_ptr and\n"
+            "      ;; grows memory when it does not fit, so at a memory cap\n"
+            "      ;; collecting where a skipped block fits would trap.\n"
+            "      ;; One pass a collection attempt: the walk that finds a\n"
+            "      ;; block here leaves the next to start before it.\n"
+            "      local.get $start\n"
+            "      if\n"
+            "        i32.const 0\n"
+            "        local.set $prev\n"
+            "        global.get $gc_free_head\n"
+            "        local.set $node\n"
+            "        block $hd_done\n"
+            "        loop $hd_loop\n"
+            "          local.get $node\n"
+            "          i32.eqz\n"
+            "          br_if $hd_done\n"
+            "          local.get $node\n"
+            "          i32.const 4\n"
+            "          i32.sub\n"
+            "          i32.load\n"
+            "          i32.const 1\n"
+            "          i32.shr_u\n"
+            "          local.set $node_size\n"
+            "          local.get $node_size\n"
+            "          local.get $size\n"
+            "          i32.ge_u\n"
+            "          if\n"
+            "            local.get $prev\n"
+            "            local.get $node\n"
+            "            local.get $node_size\n"
+            "            local.get $size\n"
+            "            call $alloc_take\n"
+            "            return\n"
+            "          end\n"
+            "          ;; $start was the last block the walk skipped\n"
+            "          local.get $node\n"
+            "          local.get $start\n"
+            "          i32.eq\n"
+            "          br_if $hd_done\n"
+            "          local.get $node\n"
+            "          local.set $prev\n"
+            "          local.get $node\n"
+            "          i32.load\n"
+            "          local.set $node\n"
+            "          br $hd_loop\n"
+            "        end\n"
+            "        end\n"
+            "      end\n"
+            "      ;; No free block fits: collect\n"
             "      call $gc_collect\n"
             "      ;; Retry free list after GC\n"
             "      i32.const 0\n"

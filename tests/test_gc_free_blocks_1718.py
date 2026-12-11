@@ -365,7 +365,8 @@ int_to_string(@Int.0 + @Int.1), @Int.0) }});
   array_fold(@Array<String>.0, \
 nat_to_int(@Nat.0) + map_size(@Map<String, Int>.0), \
 fn(@Int, @String -> @Int) effects(pure) \
-{{ @Int.0 + string_char_code(@String.0, 0) }})
+{{ @Int.0 + string_char_code(@String.0, 0) \
++ option_unwrap_or(map_get(@Map<String, Int>.0, @String.0), -1000000) }})
 }}
 """
     if shape == "string":
@@ -434,7 +435,9 @@ def _expected(shape: str, n: int, churn: int) -> int:
         if shape == "array":
             total += sum(ord(str(i + seed)[0]) for i in range(n))
         elif shape == "map":
-            total += n + sum(ord(str(i + seed)[0]) for i in range(n))
+            # Each key's first character and the value `map_get` finds
+            # for it after the churn: `i` for the key `str(i + seed)`.
+            total += n + sum(ord(str(i + seed)[0]) + i for i in range(n))
         elif shape == "string":
             text = "".join(str(i + seed) for i in range(n))
             total += len(text) + ord(text[0])
@@ -465,13 +468,17 @@ SHAPES = ("array", "map", "string", "data")
 
 def _names_free_blocks(shape: str, width: str, trigger: str) -> bool:
     """Whether the cell's program names free blocks, read without Phase 1b:
-    every eager cell, and the ordinary map past the bound.  At the base the
+    every eager cell, and every cell past the bound.  At the base the
     ordinary array, string and list below the bound were green and the rest
-    red.  Since #2016 a reused block's header says the size asked for (the
-    mark scan reads no stale word in its slack), the sweep merges adjacent
-    free blocks and the free list is in address order, and the other
-    ordinary cells' programs name no free block even without Phase 1b."""
-    return trigger == "eager" or (shape == "map" and width == "past")
+    red.  Since #2016 a reused block's header says the size asked for (no
+    load of the mark scan starts in the rest of its old span), the sweep
+    merges adjacent free blocks and the free list is in address order, and
+    the ordinary map below the bound names no free block even without
+    Phase 1b.  Which other ordinary cells do moves with where the heap's
+    blocks fall: the array and list past the bound named none while every
+    search of the free list started where the last stopped, and name some
+    again since a search from the head precedes each collection."""
+    return trigger == "eager" or width == "past"
 
 
 def _assert_no_free_block_marked(shape: str, width: str, trigger: str,

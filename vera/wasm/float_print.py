@@ -863,9 +863,15 @@ _ENTRY = """\
     local.get $len
   )"""
 
+#: The longest text the writer gives, a sign and at most 17 digits: 25
+#: bytes, ``-0.0000012345678901234567`` (``0.`` and five zeros before the
+#: digits, `k` = -5).  The other forms are shorter: a whole value at most
+#: 24 (`k` = 21: ``-123456789012345680000.0``), the point among the digits
+#: 19, and the exponent form 24 (``-2.2250738585072014e-308``).
+LONGEST_TEXT = 25
+
 #: The working region: the five numbers (:mod:`vera.wasm.bignum`, 160
-#: bytes each) and the text, whose longest form is 24 bytes
-#: (``-2.2250738585072014e-308``).
+#: bytes each) and the text, at least `LONGEST_TEXT` bytes.
 SCRATCH_BYTES = 800
 TEXT_BYTES = 32
 

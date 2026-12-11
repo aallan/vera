@@ -1504,7 +1504,9 @@ def test_marking_a_wide_map_keeps_every_key(n: int) -> None:
     measured walks, six times in one collection).  The keys' hashes are
     keyed per instantiation (#1736), so the trie's shape, the heap's layout
     and how many collections walk vary from run to run, and none walks at
-    10,000."""
+    10,000.  Which walks resume below their range's top depends on that
+    layout too, so the drawn key is held to the value and the resume rule
+    alone, and the pinned key's cell below requires such a walk."""
     from tests.test_gc_mark_width_1510 import _assert_the_walks_keep_the_resume_rule, _counted_run
 
     result = pipeline.compile(_wide_map(n, 3000), file="wide.vera").result
@@ -1514,9 +1516,6 @@ def test_marking_a_wide_map_keeps_every_key(n: int) -> None:
     _assert_the_walks_keep_the_resume_rule(counted, walked)
     if n == 10_000:
         assert counted["walked"] == 0, counted
-    if n == 1_000_000:
-        # The premise: walks that resumed below their range's top.
-        assert max((c.resumed_below_top for c in walked), default=0) >= 1, walked
 
 
 #: A key under which the wide map's collections walk, several times in one
@@ -1541,8 +1540,10 @@ def test_marking_a_wide_map_keeps_every_key_where_collections_walk() -> None:
         value, counted, walked = _counted_run(result)
     assert value == n * (n - 1) // 2
     _assert_the_walks_keep_the_resume_rule(counted, walked)
-    # The premise: collections that walk more than once.
+    # The premises: collections that walk more than once, and walks that
+    # resume below their range's top.
     assert max((c.walks for c in walked), default=0) >= 2, walked
+    assert max((c.resumed_below_top for c in walked), default=0) >= 1, walked
 
 
 @_needs_node

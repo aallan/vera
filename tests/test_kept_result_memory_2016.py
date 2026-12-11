@@ -352,6 +352,66 @@ def test_repro_a_kept_float_text_holds_no_working_memory() -> None:
         assert texts == slices == 300 * 24, (eager, texts, slices)
 
 
+#: Texts of two lengths kept in an array, more rendered and dropped after it
+#: is full, then every kept text read back: `value` is a quarter of an even
+#: index (``0.0``, ``0.5``, ``1.0``: short) and a tenth of an odd one plus
+#: 0.2 (``0.30000000000000004``: up to 19 bytes).
+_KEPT_TEXTS_SRC = """\
+private fn value(@Int -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Int.0 % 2 == 0 then { int_to_float(@Int.0) / 4.0 } else {
+    int_to_float(@Int.0) * 0.1 + 0.2
+  }
+}
+
+public fn kept_texts(@Int -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Array<String> = array_map(
+    array_range(0, @Int.0),
+    fn(@Int -> @String) effects(pure) { float_to_string(value(@Int.0)) });
+  let @Int = array_fold(
+    array_range(0, @Int.0), 0,
+    fn(@Int, @Int -> @Int) effects(pure) {
+      @Int.1 + string_length(float_to_string(value(@Int.0 + 7) * 3.0))
+    });
+  string_concat(string_join(@Array<String>.0, "|"),
+    string_concat("#", int_to_string(@Int.0)))
+}
+"""
+
+
+def _kept_texts_expected(n: int) -> str:
+    from tests.test_float_print_1978 import oracle
+
+    def value(i: int) -> float:
+        return float(i) / 4.0 if i % 2 == 0 else float(i) * 0.1 + 0.2
+
+    texts = [oracle(value(i)) for i in range(n)]
+    later = sum(len(oracle(value(i + 7) * 3.0)) for i in range(n))
+    return "|".join(texts) + f"#{later}"
+
+
+@pytest.mark.parametrize("collection", ["eager", "ordinary"])
+def test_repro_kept_float_texts_keep_their_contents(collection: str) -> None:
+    """A collection that reclaimed a kept text's block, or a printer that
+    returned its working text uncopied, would let a later rendering write
+    over a kept text with every length and the heap's growth unchanged:
+    here each kept text is read back, against the spec's rule."""
+    eager = collection == "eager"
+    module = _compile(_KEPT_TEXTS_SRC, f"kept_texts_{collection}", eager)
+    texts = _kept_texts_expected(200)
+    assert {len(t) for t in texts.split("#")[0].split("|")} >= {3, 19}
+    ran = pipeline.run(module, "kept_texts", [200])
+    assert ran.trap is None, ran.trap
+    assert ran.value == texts
+
+
 # ---------------------------------------------------------------------------
 # A user program of the same shape: a function's large short-lived array,
 # then a small value kept.  With every allocation collecting, the array is
