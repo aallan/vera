@@ -698,6 +698,48 @@ def test_repro_no_premise_is_refused() -> None:
                    ("fc", "violated/E501")]
 
 
+#: The changelog's upgrade note, run: the guards it tells a program to write
+#: in place of a reversed interval and a non-finite argument.  (Its
+#: `requires` form is `_PREMISE_SRC`'s `cl` and `df`.)  Each verifies with no
+#: obligation left to run time, and returns what the old program did.
+_UPGRADE_SRC = """\
+public fn reversed_gives_hi(@Int, @Int, @Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Int.1 > @Int.0 then { @Int.0 } else { clamp(@Int.2, @Int.1, @Int.0) }
+}
+
+public fn finite_or_zero(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if float_is_nan(@Float64.0) || float_is_infinite(@Float64.0) then { 0.0 }
+  else { decimal_to_float(decimal_from_float(@Float64.0)) }
+}
+"""
+
+
+def test_repro_the_upgrade_notes_guards() -> None:
+    verified = pipeline.verify(_UPGRADE_SRC, file="precond_upgrade.vera",
+                               reconcile=True)
+    assert verified.ok, verified.errors
+    assert sorted((o.fn_name, o.status) for o in verified.obligations
+                  if o.kind == "call_pre") == [
+        ("finite_or_zero", "verified"), ("reversed_gives_hi", "verified")]
+    assert not verified.warnings, verified.warnings
+    compiled = pipeline.compile(_UPGRADE_SRC, file="precond_upgrade.vera")
+    # `clamp(5, 10, 0)` returned `hi`, 0; the guard keeps that value.
+    assert pipeline.run(compiled, "reversed_gives_hi", [5, 10, 0]).value == 0
+    assert pipeline.run(compiled, "reversed_gives_hi", [5, 0, 3]).value == 3
+    assert pipeline.run(compiled, "reversed_gives_hi", [-4, 0, 3]).value == 0
+    for f, want in ((math.nan, 0.0), (math.inf, 0.0), (-math.inf, 0.0),
+                    (2.5, 2.5)):
+        assert pipeline.run(compiled, "finite_or_zero", [f]).value == want, f
+
+
 _OPAQUE_SRC = """\
 public fn cl(@Int -> @Int)
   requires(true)
