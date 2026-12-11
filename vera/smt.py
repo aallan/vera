@@ -565,17 +565,21 @@ class Refutation:
     model, and the answer its caller was given (#2013)."""
 
     #: Who asked (`SmtContext._refutation_scope`): the inputs a
-    #: counterexample is read at and the term its result is.
+    #: counterexample is read at and the term its result is, with their
+    #: sorts.
     scope: bytes
-    #: The goal, by its s-expression.
+    #: The goal, by its key (`SmtContext._term_key`: its s-expression and
+    #: the signature of every declaration it applies).
     goal: bytes
     #: Every assertion on the solver beside the negated goal, each by its
-    #: s-expression: the premises the model satisfies.
+    #: key: the premises the model satisfies.
     premises: frozenset[bytes]
     #: The constants the model gives a value: where a later context reads
     #: its stand-ins (#1696) in the model, as `_chosen_for_a_stand_in` does.
     reads: tuple[z3.ExprRef, ...]
-    #: The stand-ins the model was shown free at, by name.
+    #: The stand-ins `SmtContext._chosen_for_a_stand_in` showed free (a
+    #: refuting model with each at another value), by name; a stand-in the
+    #: model reads and that is not here makes the lookup miss.
     shown_free: frozenset[str]
     result: SmtResult
     #: The pass of the fixpoint that asked (`RefutationStore.pass_no`).
@@ -599,9 +603,12 @@ class RefutationStore:
     records the obligation and emits its diagnostics as it does for any
     refutation; nothing is joined after the pass.
 
-    Every condition is checked per question, by text, never assumed: the
-    same goal, every premise among the earlier question's, asked by a
-    context that reads a counterexample at the same inputs, the goal resting
+    Every condition is checked per question, never assumed, each term by
+    its text and the signature of every declaration it applies (Z3 prints
+    an application without its declaration, so two datatypes sharing a
+    constructor name print alike): the same goal, every premise among the
+    earlier question's, asked by a context that reads a counterexample at
+    the same inputs, of the same sorts, the goal resting
     on no stand-in where the later context stands, and every constant the
     model reads that the later context counts a stand-in (#1696) one the
     model was shown free at (`SmtContext._chosen_for_a_stand_in`, which the
@@ -1374,6 +1381,10 @@ class SmtContext:
         # premise held so the id is not reused while the key stands.
         self.refutations: RefutationStore | None = None
         self._premise_keys: dict[int, tuple[z3.ExprRef, bytes]] = {}
+        # And the text of each declaration and sort a key reads, by id
+        # (`_decl_text`, `_sort_text`), cleared with the keys.
+        self._decl_texts: dict[int, tuple[z3.FuncDeclRef, str]] = {}
+        self._sort_texts: dict[int, tuple[z3.SortRef, str]] = {}
         # Optional hook (injected by the verifier) answering whether a CALL
         # node targets a function this run disclosed — the verifier owns that
         # resolution (bare vs module-qualified, local shadows, and the
@@ -6116,7 +6127,7 @@ class SmtContext:
         # #2013: a question an earlier pass of the disclosure fixpoint
         # answered with a model is answered the same way, without asking,
         # where that model is still one (`RefutationStore`).
-        scope, key = self._refutation_scope(), _digest(goal.sexpr())
+        scope, key = self._refutation_scope(), self._term_key(goal)
         if store.asked_before(scope, key):
             with self._premises(
                     goal, assumptions, tainted, in_range=in_range):
@@ -6132,14 +6143,12 @@ class SmtContext:
             goal, assumptions, in_range=in_range, tainted=tainted,
             keep_premises=True)
         if basis is not None:
-            premises, model = basis
+            premises, model, shown_free = basis
             store.add(Refutation(
                 scope=scope, goal=key, premises=self._premise_set(premises),
                 reads=tuple(decl() for decl in model.decls()
                             if decl.arity() == 0),
-                shown_free=frozenset(
-                    const.decl().name()
-                    for const, _ in self._model_stand_ins(model)),
+                shown_free=shown_free,
                 result=result, pass_no=store.pass_no))
         return result
 
@@ -6151,11 +6160,13 @@ class SmtContext:
         in_range: bool,
         tainted: bool,
         keep_premises: bool = False,
-    ) -> tuple[SmtResult, tuple[z3.AstVector, z3.ModelRef] | None]:
+    ) -> tuple[SmtResult,
+               tuple[z3.AstVector, z3.ModelRef, frozenset[str]] | None]:
         """The refutation asked of the solver (`_check_refutation` gives the
         rest), and where *keep_premises* asks for it and the answer is a
         refutation its model alone decides, its basis (#2013): the
-        assertions beside the negated goal, and the model.  None for every
+        assertions beside the negated goal, the model, and the names of the
+        stand-ins `_chosen_for_a_stand_in` showed free.  None for every
         other answer: one an unsat answer took part in rests on its
         premises, and is asked again."""
         with self._premises(
@@ -6198,14 +6209,17 @@ class SmtContext:
                 return SmtResult(status="opaque"), None
             return SmtResult(status="unknown"), None
         if not self._rests_on_a_stand_in(goal):
-            chosen = self._chosen_for_a_stand_in(
+            chosen, shown_free = self._chosen_for_a_stand_in(
                 goal, assumptions, tainted, model, in_range=in_range)
             if chosen != "chosen":
                 violated = SmtResult(status="violated", counterexample=ce)
                 if chosen == "free" and premises is not None:
                     # Every stand-in the model reads shown free by another
-                    # model: models alone, true of fewer premises too.
-                    return violated, (premises, model)
+                    # model: models alone, true of fewer premises too.  The
+                    # entry names only those shown free, so the lookup
+                    # refuses any other the model reads, whatever this guard
+                    # lets through.
+                    return violated, (premises, model, shown_free)
                 # A stand-in the solver showed pinned (an unsat answer,
                 # which fewer premises may not repeat).
                 return violated, None
@@ -6224,26 +6238,109 @@ class SmtContext:
         counterexample at and the term its result is, so an answer stored
         by one context is given back only to a context that would show its
         model the same way (`_extract_counterexample`)."""
-        parts = [f"{name}\x1e{var.sexpr()}\x1e{ty!r}"
+        parts = [f"{name}\x1e{self._term_key(var).hex()}\x1e{ty!r}"
                  for name, var, ty in self._inputs]
         declared = self._vars.get("@result")
         if declared is not None:
             term = (self._result_var if self._result_var is not None
                     else declared)
-            parts.append(term.sexpr())
+            parts.append(self._term_key(term).hex())
         return _digest("\x1f".join(parts))
 
     def _premise_set(self, assertions: z3.AstVector) -> frozenset[bytes]:
-        """*assertions*, each by its s-expression (#2013), read once per
-        term of the body (`_premise_keys`)."""
-        keys: set[bytes] = set()
-        for a in assertions:
-            found = self._premise_keys.get(a.get_id())
-            if found is None:
-                found = (a, _digest(a.sexpr()))
-                self._premise_keys[a.get_id()] = found
-            keys.add(found[1])
-        return frozenset(keys)
+        """*assertions*, each by its key (`_term_key`, #2013)."""
+        return frozenset(self._term_key(a) for a in assertions)
+
+    def _term_key(self, term: z3.ExprRef) -> bytes:
+        """*term*'s identity in a stored question (#2013): its s-expression
+        and the signature of every declaration it applies, since Z3 prints an
+        application without its declaration, so `(= @result X)` reads alike
+        for two datatypes that both have a constructor `X`.  Read once per
+        term of the context (`_premise_keys`, which holds the term so its id
+        is not reused while the key stands)."""
+        found = self._premise_keys.get(term.get_id())
+        if found is None:
+            found = (term, _digest(
+                term.sexpr() + "\x1d" + self._signature_of(term)))
+            self._premise_keys[term.get_id()] = found
+        return found[1]
+
+    def _signature_of(self, term: z3.ExprRef) -> str:
+        """The declarations *term* applies, each with its domain and range
+        sorts, and the sort of every bound variable and of the term itself,
+        in one canonical text (`_term_key`)."""
+        parts = {self._sort_text(term.sort())}
+        seen: set[int] = set()
+        stack: list[z3.ExprRef] = [term]
+        while stack:
+            cur = stack.pop()
+            cur_id = cur.get_id()
+            if cur_id in seen:
+                continue
+            seen.add(cur_id)
+            if z3.is_quantifier(cur):
+                q = cast(z3.QuantifierRef, cur)
+                parts.update(self._sort_text(q.var_sort(i))
+                             for i in range(q.num_vars()))
+                stack.append(q.body())
+                stack.extend(q.pattern(i) for i in range(q.num_patterns()))
+            elif z3.is_app(cur):
+                parts.add(self._decl_text(cur.decl()))
+                stack.extend(cur.children())
+            else:
+                parts.add(self._sort_text(cur.sort()))
+        return "\x1e".join(sorted(parts))
+
+    def _decl_text(self, decl: z3.FuncDeclRef) -> str:
+        """*decl*'s name, domain and range, each sort in full
+        (`_sort_text`); read once per declaration of the context."""
+        found = self._decl_texts.get(decl.get_id())
+        if found is None:
+            text = "{}({})->{}".format(
+                decl.name(),
+                ",".join(self._sort_text(decl.domain(i))
+                         for i in range(decl.arity())),
+                self._sort_text(decl.range()))
+            found = (decl, text)
+            self._decl_texts[decl.get_id()] = found
+        return found[1]
+
+    def _sort_text(self, sort: z3.SortRef) -> str:
+        """*sort* by its printed name, and for a sort holding a datatype,
+        every datatype it reaches with each constructor and its field
+        sorts: two datatypes can share a name (two modules, two
+        instantiations), and Z3 prints only the name."""
+        found = self._sort_texts.get(sort.get_id())
+        if found is not None:
+            return found[1]
+        defs: list[str] = []
+        seen: set[int] = set()
+        todo = [sort]
+        while todo:
+            cur = todo.pop()
+            if cur.get_id() in seen:
+                continue
+            seen.add(cur.get_id())
+            kind = cur.kind()
+            if kind == z3.Z3_DATATYPE_SORT:
+                dt = cast(z3.DatatypeSortRef, cur)
+                ctors = []
+                for i in range(dt.num_constructors()):
+                    ctor = dt.constructor(i)
+                    fields = [ctor.domain(j) for j in range(ctor.arity())]
+                    todo.extend(fields)
+                    ctors.append("{}({})".format(
+                        ctor.name(), ",".join(f.sexpr() for f in fields)))
+                defs.append(f"{cur.sexpr()}={'|'.join(ctors)}")
+            elif kind == z3.Z3_ARRAY_SORT:
+                arr = cast(z3.ArraySortRef, cur)
+                todo.extend((arr.domain(), arr.range()))
+            elif kind == z3.Z3_SEQ_SORT:
+                todo.append(cast(z3.SeqSortRef, cur).basis())
+        text = str(sort.sexpr()) + ("{" + ";".join(sorted(defs)) + "}"
+                               if defs else "")
+        self._sort_texts[sort.get_id()] = (sort, text)
+        return text
 
     def _is_stand_in_const(self, const: z3.ExprRef) -> bool:
         """Whether the constant *const* is a stand-in no refutation may rest
@@ -6334,7 +6431,7 @@ class SmtContext:
     def _chosen_for_a_stand_in(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
         tainted: bool, model: z3.ModelRef, *, in_range: bool,
-    ) -> Literal["free", "pinned", "chosen"]:
+    ) -> tuple[Literal["free", "pinned", "chosen"], frozenset[str]]:
         """Whether the refutation *model* witnesses rests on a value the
         solver CHOSE for a term no refutation may rest on (#1696, R4): a
         fact assumed under a condition's stand-in, `c ⟹ P`, is escaped by
@@ -6355,13 +6452,18 @@ class SmtContext:
         refutation holds under fewer premises too and is stored
         (`RefutationStore`); ``"pinned"`` where some stand-in was set aside
         by an unsat or `unknown` answer, the base's or the premises', which
-        a later pass holding fewer premises may not give again.
+        a later pass holding fewer premises may not give again.  With it,
+        the names of the stand-ins a refuting model showed free at another
+        value: every one the model reads where the answer is ``"free"``,
+        and fewer otherwise (`Refutation.shown_free`).
         """
         chosen = self._model_stand_ins(model)
         if not chosen:
-            return "free"
+            return "free", frozenset()
         shown: Literal["free", "pinned"] = "free"
         free: list[tuple[z3.ExprRef, z3.ExprRef]] = []
+        # The stand-ins a refuting model showed free at another value.
+        refuted_free: set[str] = set()
         # #1925: the base context at the query's point, its trackers enabled.
         enabled = self._enabled_trackers()
         for const, value in chosen:
@@ -6377,7 +6479,7 @@ class SmtContext:
             finally:
                 self.solver.pop()
         if not free:
-            return shown
+            return shown, frozenset()
         with self._premises(
                 goal, assumptions, tainted, in_range=in_range):
             for const, value in free:
@@ -6390,12 +6492,14 @@ class SmtContext:
                     self.solver.add(z3.Not(goal))
                     answer = self.solver.check()
                     if answer == z3.unsat:
-                        return "chosen"
-                    if answer != z3.sat:
+                        return "chosen", frozenset()
+                    if answer == z3.sat:
+                        refuted_free.add(const.decl().name())
+                    else:
                         shown = "pinned"
                 finally:
                     self.solver.pop()
-        return shown
+        return shown, frozenset(refuted_free)
 
     def _refined_in_fresh_context(
         self,
@@ -6628,6 +6732,8 @@ class SmtContext:
         self._disclosed_terms.clear()  # #1406: ditto — see the docstring
         self._disclosed_term_sites.clear()  # and the citations riding on them
         self._premise_keys.clear()  # #2013: one body's terms
+        self._decl_texts.clear()  # and the texts they read: a datatype
+        self._sort_texts.clear()  # declared again keeps its id
         self.entry_scope = None  # #1858: the previous function's entry
         self.standing_premises = ()  # #1928: and its parameters' premises
         self.standing_parameters = ()  # and the parameters themselves

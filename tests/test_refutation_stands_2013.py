@@ -47,7 +47,8 @@ dimensions:
 
 Each cell asserts the reported status and diagnostic, that the store
 answered, that the counterexample is the first pass's, that a later
-verdict at the site is a sibling's, that no diagnostic is reported twice,
+verdict at the site is a sibling's, that no diagnostic is reported twice
+and that the diagnostics reported are the last pass's own, one for one,
 the `verify --json` partition read against the reported summary, that the
 reconciliation join reports no E541 or W004, and that warm equals cold.
 
@@ -76,7 +77,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
@@ -271,6 +272,10 @@ class Record:
     first_pass: list[Diagnostic] | None = None
     #: The first cold pass's obligations, in order.
     first_obligations: list[ProofObligation] | None = None
+    #: The last cold pass's diagnostics, in order, as that pass made them.
+    last_pass: list[Diagnostic] | None = None
+    #: How many questions the stand-in replaced.
+    replaced: int = 0
 
 
 def _marked(ce: Any) -> Any:
@@ -281,10 +286,14 @@ def _marked(ce: Any) -> Any:
 
 
 @contextlib.contextmanager
-def later_passes_answer(answer: str) -> Iterator[Record]:
+def later_passes_answer(
+    answer: str, only: Callable[[z3.ExprRef], bool] | None = None,
+) -> Iterator[Record]:
     """Every question a pass after the first asks the solver answers
-    *answer*.  The store (`vera.smt.RefutationStore`) sits above the
-    solver: a question it answers is not asked, and is counted.
+    *answer* (where *only* is given, every such question whose goal it
+    accepts; the rest are asked of the solver).  The store
+    (`vera.smt.RefutationStore`) sits above the solver: a question it
+    answers is not asked, and is counted.
 
     A pass after the first is one verified under a disclosed set that is not
     empty: the cold fixpoint and the warm session both start from an empty
@@ -306,7 +315,8 @@ def later_passes_answer(answer: str) -> Iterator[Record]:
         late = getattr(self, "_stand_in_late", False)
         if late:
             record.late_queries += 1
-            if answer in _REPLACED:
+            if answer in _REPLACED and (only is None or only(goal)):
+                record.replaced += 1
                 status = _REPLACED[answer][bool(kw["tainted"])]
                 return SmtResult(status=status), None
         result, basis = real_attempt(self, goal, assumptions, **kw)
@@ -331,6 +341,7 @@ def later_passes_answer(answer: str) -> Iterator[Record]:
         if record.first_pass is None:
             record.first_pass = list(self.errors)
             record.first_obligations = list(self.obligations)
+        record.last_pass = list(self.errors)
 
     patches = [
         (ContractVerifier, "_fresh_smt", fresh),
@@ -389,17 +400,19 @@ class Outcome:
     warm_summary: Any
 
 
-def _run(source: str, answer: str) -> Outcome:
+def _run(source: str, answer: str,
+         only: Callable[[z3.ExprRef], bool] | None = None) -> Outcome:
     """*source* verified cold, as `vera verify` does (the join included),
-    and warm, both with the later passes answering *answer*."""
-    with later_passes_answer(answer) as record:
+    and warm, both with the later passes answering *answer* (to the
+    questions *only* accepts, where given)."""
+    with later_passes_answer(answer, only) as record:
         verified = pipeline.verify(source, file=FILE, timeout_ms=BUDGET_MS,
                                    reconcile=True)
     assert verified.ran, _diag_print(list(verified.checked.diagnostics))
     result = verified.result
     reconciled = verified.reconciled
     assert reconciled is not None
-    with later_passes_answer(answer):
+    with later_passes_answer(answer, only):
         warm = VerificationSession(timeout_ms=BUDGET_MS).verify_source(
             source, file=FILE)
     return Outcome(
@@ -430,6 +443,11 @@ def _assert_partition(obligations: list[ProofObligation],
 
 
 def _assert_partition_and_agreement(out: Outcome) -> None:
+    # Nothing is joined after the passes: the diagnostics reported are the
+    # last pass's own, one for one, so none is reported twice and none a
+    # single pass would make is lost.
+    assert out.record.last_pass is not None
+    assert _diag_print(out.diagnostics) == _diag_print(out.record.last_pass)
     _assert_partition(out.obligations, out.summary)
     _assert_partition(out.warm_obligations, out.warm_summary)
     # The join balances: no claim without a check, no check without one.
@@ -630,22 +648,67 @@ def test_repro_a_kept_refutation_keeps_its_error_at_the_tail_call() -> None:
             for d in out.diagnostics}, (answer, _diag_print(out.diagnostics))
 
 
+#: A division whose divisor reads a refuted callee's result: the division
+#: by zero is refuted at 15:3 by a model in every pass, and the quotient's
+#: overflow at the same site is proved in the first pass from `mk`'s
+#: `ensures`, which the later passes withhold.
+SIBLING_AT_THE_SITE = """\
+public fn mk(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result > 0)
+  effects(pure)
+{
+  @Int.0
+}
+
+public fn f(@Int, @Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = mk(@Int.0);
+  @Int.1 / (@Int.0 - 1)
+}
+"""
+
+
+def _the_quotient_overflow(goal: z3.ExprRef) -> bool:
+    """The quotient's overflow question: the dividend at the minimum and
+    the divisor at -1."""
+    return "9223372036854775808" in goal.sexpr() \
+        and "(- 1)" in goal.sexpr() and "_call_mk_" in goal.sexpr()
+
+
 def test_repro_a_siblings_warning_at_the_same_site_stays() -> None:
-    """`@Int.1 / @Int.0` holds two obligations at one site: the division by
-    zero, refuted, and the quotient's overflow.  With the later pass
-    answering `disclosed`, the quotient's record is Tier 3 with E534, and
-    its E534 warning is reported with it: dropping every warning of the
-    later record's code at the site dropped the sibling's too (review
-    4886037716)."""
-    out = _run(PROGRAMS["div_zero"][2], "disclosed")
+    """One site, two obligations: the division by zero, refuted in the
+    first pass and kept, and the quotient's overflow, which the later
+    passes are given as proved only from the withheld fact (`disclosed`).
+    The sibling's record carries E534 and its warning is reported at the
+    site, beside the kept refutation's E526, each the one its own record
+    carries (review 4886037716: a join after the pass dropped every
+    warning of a later record's code at the site, a sibling's included)."""
+    out = _run(SIBLING_AT_THE_SITE, "disclosed", _the_quotient_overflow)
     shown = _obl_print(out.obligations), _diag_print(out.diagnostics)
-    assert _the_refuted(out.obligations, "div_zero").status == "violated", \
-        shown
-    for record in out.obligations:
-        if record.error_code and record.status != "verified":
-            assert (record.error_code, _site(record)) in {
-                (d.error_code, _site(d)) for d in out.diagnostics}, shown
+    # The stand-in answered the sibling's question, and the store the
+    # refuted one's.
+    assert out.record.replaced > 0 and out.record.hits > 0, out.record
+    site = (15, 3)
+    at_site = [o for o in out.obligations
+               if o.fn_name == "f" and _site(o) == site]
+    assert sorted((o.kind, o.status, o.error_code) for o in at_site) == [
+        ("div_zero", "violated", "E526"),
+        ("int_overflow", "tier3", "E534"),
+    ], shown
+    assert sorted((d.severity, d.error_code) for d in out.diagnostics
+                  if _site(d) == site) == [
+        ("error", "E526"), ("warning", "E534")], shown
+    # The warning is the sibling's: it speaks of the arithmetic, not of the
+    # division by zero the kept record is about.
+    warning = next(d for d in out.diagnostics
+                   if _site(d) == site and d.error_code == "E534")
+    assert warning.description.startswith("Arithmetic in 'f'"), shown
     _assert_no_diagnostic_twice(out.diagnostics)
+    _assert_partition_and_agreement(out)
 
 
 # =====================================================================
@@ -938,6 +1001,179 @@ def test_the_store_reads_scope_goal_premises_and_stand_ins() -> None:
     # A stand-in the model reads and was not shown free at: the model may
     # rest on the value it chose there.
     assert store.find(b"s", b"g", frozenset({b"p"}), opaque) is None
+
+
+def _context(store: RefutationStore | None,
+             *stand_ins: z3.ExprRef) -> SmtContext:
+    """A context in a pass of *store* (none: the store off, the oracle),
+    counting *stand_ins* as stand-ins (#1696)."""
+    smt = SmtContext(timeout_ms=BUDGET_MS)
+    smt.refutations = store
+    for term in stand_ins:
+        smt._taint(term)
+    return smt
+
+
+def test_a_refutation_a_premise_pins_a_stand_in_for_is_not_stored() -> None:
+    """The first question's refutation needs the stand-in `s` at 1, and a
+    premise pins it there: the stand-in is set aside by an unsat answer,
+    which fewer premises may not repeat, so nothing is stored.  The later
+    question lacks the pin, its refutation rests on the value chosen for
+    `s`, and its answer is the one the store-off oracle gives: undecided,
+    never the first pass's `violated` (the reviewer's `kill_m3.py`)."""
+    x, s = z3.Int("x"), z3.Int("_opaque_s")
+    store = RefutationStore()
+    first = _context(store, s).check_valid(
+        x != 0, [s == 1, z3.Implies(s != 1, x != 0)])
+    assert first.status == "violated"
+    assert store.since(0) == ()
+    store.next_pass()
+    subset = [z3.Implies(s != 1, x != 0)]
+    oracle = _context(None, s).check_valid(x != 0, subset)
+    assert oracle.status == "opaque"
+    assert _context(store, s).check_valid(x != 0, subset).status == "opaque"
+
+
+def test_a_goal_proved_false_for_every_value_of_a_stand_in_is_not_stored(
+) -> None:
+    """The goal reads the stand-in `s`, so the first pass asks it once
+    more, asserted, and that is unsat: the goal is false for every value of
+    `s` under these premises, a proof (`never`), not stored.
+
+    A later context that reads the same goal over fewer premises and does
+    not count `s` a stand-in reaches the store's lookup (a goal resting on
+    a stand-in where the LATER context stands blocks it, so this is the one
+    way the lookup meets a `never`).  Its refutation rests on the value
+    chosen for `_opaque_t`, and its answer is the oracle's, undecided."""
+    x, s, t = z3.Int("x"), z3.Int("s"), z3.Int("_opaque_t")
+    store = RefutationStore()
+    first = _context(store, s, t).check_valid(
+        x != s, [s == 0, x == 0, z3.Implies(t != 1, x != s)])
+    assert first.status == "violated"
+    assert store.since(0) == ()
+    store.next_pass()
+    subset = [z3.Implies(t != 1, x != s)]
+    oracle = _context(None, t).check_valid(x != s, subset)
+    assert oracle.status == "opaque"
+    assert _context(store, t).check_valid(x != s, subset).status == "opaque"
+
+
+def test_shown_free_names_only_the_stand_ins_a_model_showed_free() -> None:
+    """`Refutation.shown_free` is the stand-ins `_chosen_for_a_stand_in`
+    showed free, not every stand-in the model reads, so the lookup's own
+    check refuses a model that rests on a stand-in even where the storing
+    guard lets one through.  The guard is made to store the pinned outcome
+    here; the entry names no stand-in free, and the later question that
+    lacks the pin is asked, and is undecided as the oracle says."""
+    real = SmtContext._chosen_for_a_stand_in
+
+    def stores_pinned(self: SmtContext, *a: Any, **kw: Any) -> Any:
+        found = real(self, *a, **kw)
+        if isinstance(found, tuple):
+            return ("free", found[1]) if found[0] == "pinned" else found
+        return "free" if found == "pinned" else found
+
+    x, s = z3.Int("x"), z3.Int("_opaque_s")
+    store = RefutationStore()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(SmtContext, "_chosen_for_a_stand_in", stores_pinned)
+        first = _context(store, s).check_valid(
+            x != 0, [s == 1, z3.Implies(s != 1, x != 0)])
+        assert first.status == "violated"
+        stored = store.since(0)
+        assert [e.shown_free for e in stored] == [frozenset()], stored
+        store.next_pass()
+        later = _context(store, s).check_valid(
+            x != 0, [z3.Implies(s != 1, x != 0)])
+    assert later.status == "opaque"
+
+
+def _sorted_context(store: RefutationStore | None,
+                    sort: z3.SortRef) -> tuple[SmtContext, z3.ExprRef,
+                                               z3.ExprRef]:
+    """A context with one `Int` input and a result of *sort*."""
+    from vera.types import INT
+    smt = SmtContext(timeout_ms=BUDGET_MS)
+    smt.refutations = store
+    x = smt.declare_int("@Int.0")
+    smt.declare_input("@Int.0", x, INT)
+    r = z3.Const("@result", sort)
+    smt._vars["@result"] = r
+    smt.set_result_var(r)
+    return smt, r, x
+
+
+def _enumeration(name: str, *constructors: str) -> z3.DatatypeSortRef:
+    made = z3.Datatype(name)
+    for c in constructors:
+        made.declare(c)
+    return made.create()
+
+
+def test_a_result_of_another_sort_with_the_same_text_misses() -> None:
+    """`(= @result X)` prints alike for two datatypes that both have a
+    constructor `X`.  A result of `B = X | Y | Z` refuted "X or Y"; a
+    result of `A = X | Y` makes it true, and the store must not give the
+    second context the first one's answer (the reviewer's
+    `sort_blind.py`)."""
+    a = _enumeration("A2013", "X", "Y")
+    b = _enumeration("B2013", "X", "Y", "Z")
+    store = RefutationStore()
+    c1, r1, x1 = _sorted_context(store, b)
+    first = c1.check_valid(z3.Or(r1 == b.X, r1 == b.Y), [x1 >= 0])
+    assert first.status == "violated"
+    store.next_pass()
+    c2, r2, x2 = _sorted_context(store, a)
+    goal = z3.Or(r2 == a.X, r2 == a.Y)
+    assert goal.sexpr() == z3.Or(r1 == b.X, r1 == b.Y).sexpr()
+    oracle, ro, xo = _sorted_context(None, a)
+    assert oracle.check_valid(
+        z3.Or(ro == a.X, ro == a.Y), [xo >= 0]).status == "verified"
+    assert c2.check_valid(goal, [x2 >= 0]).status == "verified"
+
+
+def test_a_datatype_of_the_same_name_and_other_constructors_misses() -> None:
+    """Z3 keeps one datatype per name, the last declared: `D` with three
+    constructors, then `D` with two (two modules or two instantiations
+    naming a type alike).  The text of every question is unchanged; the
+    store must miss, and the later answer is the oracle's."""
+    store = RefutationStore()
+    d3 = _enumeration("D2013", "X", "Y", "Z")
+    c1, r1, x1 = _sorted_context(store, d3)
+    assert c1.check_valid(
+        z3.Or(r1 == d3.X, r1 == d3.Y), [x1 >= 0]).status == "violated"
+    store.next_pass()
+    d2 = _enumeration("D2013", "X", "Y")
+    c2, r2, x2 = _sorted_context(store, d2)
+    oracle, ro, xo = _sorted_context(None, d2)
+    assert oracle.check_valid(
+        z3.Or(ro == d2.X, ro == d2.Y), [xo >= 0]).status == "verified"
+    assert c2.check_valid(
+        z3.Or(r2 == d2.X, r2 == d2.Y), [x2 >= 0]).status == "verified"
+
+
+def test_a_function_of_the_same_name_and_another_signature_misses() -> None:
+    """`(g k)` prints alike for `g : Int -> Bool` over an `Int` constant and
+    `g : Real -> Bool` over a `Real` one.  Another arity never prints
+    alike, since an application prints every argument; another domain
+    does, and the store must miss: the solver is asked again."""
+    store = RefutationStore()
+    asked, attempt = _asking()
+    gi = z3.Function("g", z3.IntSort(), z3.BoolSort())
+    gr = z3.Function("g", z3.RealSort(), z3.BoolSort())
+    ki, kr = z3.Int("k"), z3.Real("k")
+    assert gi(ki).sexpr() == gr(kr).sexpr()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(SmtContext, "_attempt_refutation", attempt)
+        assert _in_pass(store).check_valid(
+            gi(ki), [z3.Not(gi(ki))]).status == "violated"
+        store.next_pass()
+        later = _in_pass(store)
+        # The same signature, over the same premise: the stored answer.
+        assert later.check_valid(gi(ki), [z3.Not(gi(ki))]).status \
+            == "violated" and len(asked) == 1
+        later.check_valid(gr(kr), [z3.Not(gr(kr))])
+        assert len(asked) == 2
 
 
 def test_a_replayed_slice_stores_what_it_stored_once() -> None:
