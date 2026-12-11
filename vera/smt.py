@@ -3415,9 +3415,13 @@ class SmtContext:
         # Built-in: float_clamp(v, lo, hi) → f64.min(f64.max(v, lo), hi) (#807).
         # Pure Float64, so modeled unconditionally — Z3 reasons reliably over the
         # FP sort here (unlike the Int↔Float conversions below).  Must mirror the
-        # codegen ORDER exactly: max-then-min, so that lo > hi clamps to hi (the
-        # reverse, min-then-max, would clamp to lo).  Uses the faithful WASM
-        # min/max helpers, NOT z3.fpMin/fpMax which diverge on NaN/±0.
+        # codegen ORDER exactly, max-then-min: within the declared domain
+        # `lo <= hi` the order still decides a zero's sign (`lo = 0.0`,
+        # `hi = -0.0` satisfies it, and max-then-min gives -0.0 where
+        # min-then-max gives 0.0).  The domain is obligated above
+        # (`_check_builtin_domain`, #1978) and NOT assumed here: outside it the
+        # call traps, and this term is the value of no run.  Uses the faithful
+        # WASM min/max helpers, NOT z3.fpMin/fpMax which diverge on NaN/±0.
         if call.name == "float_clamp" and len(call.args) == 3:
             v = self.translate_expr(call.args[0], env)
             lo = self.translate_expr(call.args[1], env)

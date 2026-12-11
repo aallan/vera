@@ -925,7 +925,7 @@ set_to_array(@Set<String>.0)                        -- returns Array<String>
 
 ```vera
 decimal_from_int(42)                                -- returns Decimal (exact conversion)
-decimal_from_float(3.14)                            -- returns Decimal (via str conversion)
+decimal_from_float(3.14)                            -- returns Decimal (via str conversion); requires a finite argument
 decimal_add(@Decimal.0, @Decimal.1)                 -- returns Decimal (addition)
 decimal_sub(@Decimal.0, @Decimal.1)                 -- returns Decimal (subtraction)
 decimal_mul(@Decimal.0, @Decimal.1)                 -- returns Decimal (multiplication)
@@ -1283,11 +1283,11 @@ atan2(@Float64.0, @Float64.1)       -- quadrant-correct angle from (y, x)
 pi()                                -- 3.141592653589793
 e()                                 -- 2.718281828459045
 sign(@Int.0)                        -- returns Int: -1, 0, or 1
-clamp(@Int.0, @Int.1, @Int.2)       -- clamp(v, lo, hi) -> Int
-float_clamp(@Float64.0, @Float64.1, @Float64.2)  -- Float64 clamp
+clamp(@Int.0, @Int.1, @Int.2)       -- clamp(v, lo, hi) -> Int; requires lo <= hi
+float_clamp(@Float64.0, @Float64.1, @Float64.2)  -- Float64 clamp; requires lo <= hi
 ```
 
-All log and trig functions follow IEEE 754 semantics: `NaN` for out-of-domain inputs (e.g. `log(-1.0)`, `asin(2.0)`), `±Infinity` for overflow. The logarithms' zero pole is not a domain error: `log(0.0)` / `log2(0.0)` / `log10(0.0)` return `-Infinity` in both runtimes. The argument order for `atan2` is `(y, x)`, matching POSIX / Python / JavaScript: `atan2(1.0, 1.0)` is `π/4`. `sign` and `clamp` are inlined as WAT (no host call). `pi()` and `e()` inline as `f64.const` constants. The log and trig functions fall to Tier 3 verification (they're uninterpreted in Z3's real-arithmetic fragment).
+All log and trig functions follow IEEE 754 semantics: `NaN` for out-of-domain inputs (e.g. `log(-1.0)`, `asin(2.0)`), `±Infinity` for overflow. The logarithms' zero pole is not a domain error: `log(0.0)` / `log2(0.0)` / `log10(0.0)` return `-Infinity` in both runtimes. The argument order for `atan2` is `(y, x)`, matching POSIX / Python / JavaScript: `atan2(1.0, 1.0)` is `π/4`. `sign` and `clamp` are inlined as WAT (no host call). `clamp` and `float_clamp` require `lo <= hi`, a declared precondition checked at each call like a `requires`: `clamp(5, 10, 0)` is refused (E501), and a call whose bounds the verifier cannot order needs a `requires` or a guard that orders them. A NaN bound fails `float_clamp`'s precondition; a NaN value within valid bounds returns NaN. `pi()` and `e()` inline as `f64.const` constants. The log and trig functions fall to Tier 3 verification (they're uninterpreted in Z3's real-arithmetic fragment).
 
 ### Type conversions
 

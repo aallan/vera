@@ -1023,8 +1023,8 @@ The log and trig functions are uninterpreted in Z3's real-arithmetic fragment, s
 | `pi` | `() -> Float64` | `3.141592653589793` |
 | `e` | `() -> Float64` | `2.718281828459045` |
 | `sign` | `Int -> Int` | `-1` for negative, `0` for zero, `1` for positive |
-| `clamp` | `Int, Int, Int -> Int` | `clamp(v, lo, hi)` restricts `v` to `[lo, hi]` |
-| `float_clamp` | `Float64, Float64, Float64 -> Float64` | Float64 variant of `clamp` |
+| `clamp` | `Int, Int, Int -> Int` | `clamp(v, lo, hi)` restricts `v` to `[lo, hi]`; requires `lo <= hi` |
+| `float_clamp` | `Float64, Float64, Float64 -> Float64` | Float64 variant of `clamp`; requires `lo <= hi` |
 <!-- render_lists:end signatures-math -->
 
 The argument order for `atan2` is `(y, x)`, matching POSIX, Python's `math.atan2`, and JavaScript's `Math.atan2`: `atan2(1.0, 1.0)` is `π/4`, `atan2(1.0, -1.0)` is `3π/4`.
@@ -1037,7 +1037,18 @@ let @Int = sign(-42)              -- evaluates to -1
 let @Int = clamp(15, 0, 10)       -- evaluates to 10
 ```
 
-Clamp is defined as `min(max(v, lo), hi)`; when `lo > hi` the outer `min` dominates and the result equals `hi`. This is intended: callers with strict ordering expectations should pre-check their bounds.
+`clamp(v, lo, hi)` and `float_clamp(v, lo, hi)` each require `lo <= hi`, and return `min(max(v, lo), hi)`, the value of `[lo, hi]` nearest to `v`. The precondition is the built-in's declared `requires`, obligated at each call as a user function's is (§6.4.2, §6.4.3): proved at the call, `E501` where it may not hold (`clamp(5, 10, 0)` is refused at compile time), and checked at run time where the verifier cannot decide it. A call that reaches run time with its bounds reversed stops with a contract violation naming the built-in and the precondition (Section 11.8.5); no reversed interval returns a value.
+
+<!-- vera:skip-parse category="FRAGMENT" reason="the two clamp signatures with their declared preconditions (no body)" -->
+```
+public fn clamp(@Int, @Int, @Int -> @Int)
+  requires(@Int.1 <= @Int.0) ensures(true) effects(pure)
+
+public fn float_clamp(@Float64, @Float64, @Float64 -> @Float64)
+  requires(@Float64.1 <= @Float64.0) ensures(true) effects(pure)
+```
+
+`float_clamp`'s precondition is the IEEE 754 `<=`, which is false when either side is NaN, so a NaN bound fails it: `float_clamp(0.5, nan(), 1.0)` and `float_clamp(0.5, 0.0, nan())` are refused like a reversed interval. An infinite bound is a bound: `float_clamp(v, 0.0 - infinity(), infinity())` is `v`. `-0.0 <= 0.0` and `0.0 <= -0.0` both hold, so the zeros of either sign are accepted as bounds in either order. A NaN `v` within valid bounds is not a precondition failure: `float_clamp(nan(), 0.0, 1.0)` is NaN, since WebAssembly's `f64.max` and `f64.min` return NaN when an operand is NaN. A zero result takes its sign from those two instructions, which order `-0.0` below `0.0`: `float_clamp(-0.0, 0.0, 1.0)` is `0.0`, and `float_clamp(0.0, -1.0, -0.0)` is `-0.0`.
 
 ### 9.6.11 Type Conversions
 
@@ -2350,11 +2361,13 @@ Decimal is an opaque built-in type implemented via host imports, following the s
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `decimal_from_int(n)` | `Int -> Decimal` | Exact conversion from integer |
-| `decimal_from_float(f)` | `Float64 -> Decimal` | Conversion via Python's `str(v)` float repr (may not be exact) |
+| `decimal_from_float(f)` | `Float64 -> Decimal` | Conversion via Python's `str(v)` float repr (may not be exact); requires a finite `f` |
 | `decimal_from_string(s)` | `String -> Option<Decimal>` | Parse a decimal string per the grammar below; `None` on failure |
 | `decimal_to_string(d)` | `Decimal -> String` | String representation |
 | `decimal_to_float(d)` | `Decimal -> Float64` | Potentially lossy conversion to float |
 <!-- render_lists:end signatures-decimal-construct -->
+
+**`decimal_from_float(f)`** requires a finite `f`: its declared `requires` is `!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)`, obligated at each call as a user function's is (§6.4.2): proved at the call, `E501` where it may not hold (`decimal_from_float(nan())` is refused at compile time), and checked at run time where the verifier cannot decide it. A call that reaches run time with a NaN or an infinity stops with a contract violation naming the built-in and the precondition (Section 11.8.5), before the host is called. So no `Decimal` is a NaN or an infinity, which is what `decimal_from_string` holds too, and every `Decimal` operation below is over finite values.
 
 **`decimal_from_string` grammar:** both runtimes accept exactly the language `[+-]? ( digits ( "." digits? )? | "." digits ) ( ("e" | "E") [+-]? digits )?` where `digits` is one or more ASCII `0`–`9`, applied after ignoring surrounding whitespace (the six code points `is_whitespace` names, `0x09`, `0x0A`, `0x0B`, `0x0C`, `0x0D` and `0x20`, and no others; they are stated here because the two host libraries' own trim functions disagree about the rest in both directions), and the exponent token (when present) MUST satisfy `|exp| <= 999999`, the default context's exponent floor, chosen to keep operand magnitudes bounded and the exponent-token check exact. Only finite decimals are accepted: special values (`NaN`, `sNaN`, `Infinity`), digit-group underscores (`1_000`), non-ASCII digits, and out-of-range exponent tokens are all rejected with `None`, even where a host decimal library would accept them. The accepted domain is defined by this grammar rather than inherited from whatever the host library parses (DESIGN.md: explicit over implicit). The Python host pre-validates with this grammar before constructing a `decimal.Decimal`, and the browser runtime's parser recognises the same language, checking the exponent token as a string before any numeric conversion (an unbounded token would otherwise round silently above 2^53). This `|exp| <= 999999` bound constrains **input literals** only; exact arithmetic on accepted operands can grow the exponent past it, as squaring the largest accepted literal shows, and such results are computed and rendered identically in both runtimes (the Python host runs the binary operations in a context whose exponent range is widened to the library maximum, `±10^18`, so a finite result never overflows and matches the browser's unbounded engine).
 
@@ -2416,7 +2429,7 @@ private fn decimal_demo(-> @Int)
 }
 ```
 
-**Runtime parity:** Both runtimes provide exact decimal arithmetic and comparison over finite decimal values. The Python runtime uses `decimal.Decimal`; the browser runtime uses a scaled-BigInt engine that mirrors `decimal.Decimal`'s default context (28 significant digits, `ROUND_HALF_EVEN`) operation-for-operation: construction (`decimal_from_int`; `decimal_from_float` including Python's float-repr formatting, so `decimal_from_float(100.0)` renders `"100.0"` in both runtimes and the implied exponent carries through arithmetic; `decimal_from_string` under the grammar above), addition, subtraction, multiplication, division (ideal-exponent trailing-zero trimming; the Python host runs these four binary operations in an exponent-widened context, `Emax`/`Emin` = `±10^18`, so a finite result whose exponent exceeds the default `±999999` returns the same exact value as the browser's unbounded engine rather than raising), rounding (`decimal_round` above, exact for every `places` in both runtimes, a tie away from zero, which neither runtime's default context does), negation and absolute value (which apply the context, rounding to 28 significant digits like Python's unary operators), comparison, equality, and the canonical string form all agree byte-for-byte across the two runtimes, which the compile-once, compare-stdout-byte-exact parity tests in `tests/test_browser.py` (`TestBrowserDecimalExact856`) enforce. `decimal_compare` and `decimal_eq` share one exact numeric comparison in each runtime, so `decimal_from_string("1.0")` and `decimal_from_string("1")` compare `Equal` **and** `eq` in both. The one exclusion is non-finite floats through `decimal_from_float` (NaN, ±infinity): `decimal_to_string` and `decimal_to_float` round-trip them identically in both runtimes (`NaN` / `Infinity` / `-Infinity`), but arithmetic and comparison on such values are defined only on the Python runtime; the browser runtime rejects them with a loud runtime error naming this section.
+**Runtime parity:** Both runtimes provide exact decimal arithmetic and comparison over finite decimal values. The Python runtime uses `decimal.Decimal`; the browser runtime uses a scaled-BigInt engine that mirrors `decimal.Decimal`'s default context (28 significant digits, `ROUND_HALF_EVEN`) operation-for-operation: construction (`decimal_from_int`; `decimal_from_float` including Python's float-repr formatting, so `decimal_from_float(100.0)` renders `"100.0"` in both runtimes and the implied exponent carries through arithmetic; `decimal_from_string` under the grammar above), addition, subtraction, multiplication, division (ideal-exponent trailing-zero trimming; the Python host runs these four binary operations in an exponent-widened context, `Emax`/`Emin` = `±10^18`, so a finite result whose exponent exceeds the default `±999999` returns the same exact value as the browser's unbounded engine rather than raising), rounding (`decimal_round` above, exact for every `places` in both runtimes, a tie away from zero, which neither runtime's default context does), negation and absolute value (which apply the context, rounding to 28 significant digits like Python's unary operators), comparison, equality, and the canonical string form all agree byte-for-byte across the two runtimes, which the compile-once, compare-stdout-byte-exact parity tests in `tests/test_browser.py` (`TestBrowserDecimalExact856`) enforce. `decimal_compare` and `decimal_eq` share one exact numeric comparison in each runtime, so `decimal_from_string("1.0")` and `decimal_from_string("1")` compare `Equal` **and** `eq` in both. No `Decimal` is a NaN or an infinity: `decimal_from_float` refuses a non-finite argument before either host sees it (above), and `decimal_from_string` rejects the special values.
 
 ### 9.7.3 Markdown
 

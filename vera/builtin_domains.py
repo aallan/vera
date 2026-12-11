@@ -5,7 +5,10 @@ some range has a precondition, whether or not its signature says so.  Before
 #1480 none did: `string_char_code(s, i)` bounds-checks `i` against the byte
 length of `s` and traps with `unreachable`, while spec §9 gave it
 `requires(true)` and the verifier recorded nothing — so `vera verify` passed a
-program that trapped on every out-of-range index.
+program that trapped on every out-of-range index.  `clamp` and `float_clamp`
+(`lo <= hi`) and `decimal_from_float` (a finite argument) joined it with
+#1978: their translations check the domain at the call and report it through
+the contract channel (`violation_message`).
 
 Each entry here is that precondition, written as the Vera `requires` clause
 the built-in would carry if it were declared in Vera, over its parameters
@@ -49,6 +52,8 @@ class BuiltinDomain:
     name: str
     #: The parameter list, as it is written in a Vera signature.
     params: str
+    #: The result type, as it is written in a Vera signature.
+    result: str
     #: The domain, as the body of a Vera ``requires`` over those parameters.
     requires: str
     #: What the compiled translation does outside the domain, and where.
@@ -73,6 +78,7 @@ def _domain(spec: BuiltinSpec) -> BuiltinDomain:
     return BuiltinDomain(
         name=spec.name,
         params=", ".join(f"@{_written(t)}" for t in spec.signature.params),
+        result=f"@{_written(spec.signature.ret)}",
         requires=spec.domain.requires,
         trap=f"{spec.domain.trap} (`{spec.lowering.emitter}`)",
     )
@@ -133,3 +139,33 @@ def domain_contract(name: str) -> DomainContract | None:
     requires = next(
         c for c in fn.contracts if isinstance(c, ast.Requires))
     return DomainContract(domain, fn.params, requires)
+
+
+def violation_message(call: ast.FnCall, line: str) -> str:
+    """The run-time message of a failed domain check at *call* (#1978).
+
+    A built-in's domain is its declared `requires`, so a failed check reads
+    as a failed precondition does (`codegen/contracts.py`'s
+    `_format_contract_message`): the built-in's signature and the clause,
+    then the call and what the clause asks of its arguments there.  *line*
+    is the call's `` (line N)``, or empty.
+    """
+    contract = domain_contract(call.name)
+    if contract is None:  # pragma: no cover — the caller's filter
+        raise ValueError(f"{call.name} declares no domain")
+    domain = contract.domain
+    from vera import naming
+    from vera.slots import substitute_parameters
+
+    head = (
+        f"Precondition violation in built-in {domain.name}({domain.params} "
+        f"-> {domain.result}){line}\n"
+        f"  requires({domain.requires}) failed at "
+        f"`{ast.format_expr(call)}`"
+    )
+    at_call = substitute_parameters(
+        contract.requires.expr, contract.params, call.args,
+        naming.EMPTY_ALIAS_ENV, None)
+    if at_call is None:
+        return head
+    return f"{head}, which needs `{ast.format_expr(at_call)}`"

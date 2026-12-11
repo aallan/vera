@@ -1598,6 +1598,25 @@ _OPS: tuple[Op, ...] = (
        'string_char_code("abc", {v})', "{v} >= 0 && {v} < 3",
        "1", "7", 1, 7, "violated",
        pre_text="@Int.0 >= 0 && @Int.0 < string_length(@String.0)"),
+    # The domains #1978 declared: an interval in order, and a finite
+    # argument.  A `@Float64` value is taken to an `@Int` to stand where
+    # the positions compare with `0`; the record is at the inner call.
+    Op("clamp", "call_pre", "E501", "Int", "clamp(0, {v}, 5)",
+       "{v} <= 5", "2", "7", 2, 7, "violated",
+       pre_text="@Int.1 <= @Int.0"),
+    Op("float_clamp", "call_pre", "E501", "Float64",
+       "float_to_int(float_clamp(0.5, {v}, 5.0))", "{v} <= 5.0",
+       "2.0", "7.0", 2.0, 7.0, "violated", offset=len("float_to_int("),
+       pre_text="@Float64.1 <= @Float64.0"),
+    Op("decimal_from_float", "call_pre", "E501", "Float64",
+       "float_to_int(decimal_to_float(decimal_from_float({v})))",
+       # Spelled apart from the domain's own text, which `pre_text` reads:
+       # a call to `f` with this premise as its `requires` is not the
+       # built-in's record.
+       "!float_is_infinite({v}) && !float_is_nan({v})", "1.5", "nan()",
+       1.5, float("nan"), "violated",
+       offset=len("float_to_int(decimal_to_float("),
+       pre_text="!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)"),
     *(
         Op(name, "float_to_int_domain", "E529", "Float64",
            f"{name}({{v}})", _FLOAT_DOMAIN, "1.5", "nan()",

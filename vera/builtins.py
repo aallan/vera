@@ -262,6 +262,34 @@ _CHAR_CODE_DOMAIN = Domain(
     ),
 )
 
+# The two clamps' interval (#1978): `lo <= hi`, the IEEE `<=` for
+# `float_clamp`, so a NaN bound is outside it.
+_CLAMP_DOMAIN = Domain(
+    requires="@Int.1 <= @Int.0",
+    trap=(
+        "the bounds are compared before the clamp, and the call reports a "
+        "contract violation when `lo > hi`"
+    ),
+)
+_FLOAT_CLAMP_DOMAIN = Domain(
+    requires="@Float64.1 <= @Float64.0",
+    trap=(
+        "the bounds are compared with `f64.le` before the clamp, and the call "
+        "reports a contract violation when it is false: `lo > hi`, or a NaN "
+        "bound"
+    ),
+)
+# A `Decimal` is finite (#1978): the argument is tested before the host is
+# called, so neither host is handed a NaN or an infinity.
+_DECIMAL_FROM_FLOAT_DOMAIN = Domain(
+    requires="!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)",
+    trap=(
+        "the argument's magnitude is compared with infinity before the host "
+        "call, and the call reports a contract violation when it is not "
+        "below it: a NaN or an infinity"
+    ),
+)
+
 
 def _table(*specs: BuiltinSpec) -> dict[str, BuiltinSpec]:
     out: dict[str, BuiltinSpec] = {}
@@ -360,8 +388,9 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
         lowering=Host("_translate_decimal_unary", "decimal", Binding.CALL_EXTRA,
                       ("decimal_from_int", "i64", "i32"))),
     _fn("decimal_from_float", (FLOAT64,), _DECIMAL, since="0.0.97",
-        lowering=Host("_translate_decimal_unary", "decimal", Binding.CALL_EXTRA,
-                      ("decimal_from_float", "f64", "i32"))),
+        lowering=Host("_translate_decimal_from_float", "decimal",
+                      Binding.CALL),
+        domain=_DECIMAL_FROM_FLOAT_DOMAIN),
     _fn("decimal_from_string", (STRING,), _option(_DECIMAL), since="0.0.97",
         lowering=Host("_translate_decimal_from_string", "decimal", Binding.CALL)),
     _fn("decimal_to_string", (_DECIMAL,), STRING, since="0.0.97",
@@ -642,7 +671,8 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("atan2", (FLOAT64, FLOAT64), FLOAT64,
         since="0.0.116", lowering=Host("_translate_atan2", "math")),
     # --- Constants and numeric utilities (#467), written in WAT.  Both
-    # clamps compute `min(max(v, lo), hi)`, so `lo > hi` gives `hi` ---------
+    # clamps compute `min(max(v, lo), hi)` under their `lo <= hi` domain,
+    # which the call checks first (#1978) --------------------------------
     _fn("pi", (), FLOAT64,
         since="0.0.116", lowering=Inline("_translate_pi", Binding.NONE)),
     _fn("e", (), FLOAT64,
@@ -650,9 +680,12 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("sign", (INT,), INT,
         since="0.0.116", lowering=Inline("_translate_sign")),
     _fn("clamp", (INT, INT, INT), INT,
-        since="0.0.116", lowering=Inline("_translate_clamp")),
+        since="0.0.116", lowering=Inline("_translate_clamp", Binding.ARGS_AT),
+        domain=_CLAMP_DOMAIN),
     _fn("float_clamp", (FLOAT64, FLOAT64, FLOAT64), FLOAT64,
-        since="0.0.116", lowering=Inline("_translate_float_clamp")),
+        since="0.0.116",
+        lowering=Inline("_translate_float_clamp", Binding.ARGS_AT),
+        domain=_FLOAT_CLAMP_DOMAIN),
     # --- Numeric conversions ------------------------------------------------
     _fn("int_to_float", (INT,), FLOAT64,
         since="0.0.71", lowering=Inline("_translate_to_float")),

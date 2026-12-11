@@ -161,12 +161,12 @@ def _clamp_triples() -> list[tuple[str, str, str]]:
         triples.append((v, "+0", "1.0"))
     # tricky bound pairs, each with a representative set of values
     bound_pairs = [
-        ("1.0", "+0"),     # lo > hi  → must clamp to hi (codegen order)
+        ("1.0", "+0"),     # lo > hi  → outside the domain (#1978): traps
         ("-1.0", "1.0"),   # spans zero
         ("+0", "-0"),      # ±0 bounds
         ("-0", "+0"),
-        ("nan", "1.0"),    # NaN low bound → NaN propagates
-        ("+0", "nan"),     # NaN high bound
+        ("nan", "1.0"),    # NaN low bound → outside the domain: traps
+        ("+0", "nan"),     # NaN high bound → outside the domain: traps
         ("-inf", "+inf"),  # infinite bounds
     ]
     for lo, hi in bound_pairs:
@@ -177,8 +177,11 @@ def _clamp_triples() -> list[tuple[str, str, str]]:
 
 class TestFloatClampDifferential807:
     """Verify-vs-run: the Z3 model of float_clamp must agree with wasmtime
-    bit-for-bit on NaN / ±0 / ±inf / ties / lo>hi — the confirmation the issue
-    requires before landing the model (the fp.rem-vs-fmod trap #797 caught)."""
+    bit-for-bit on NaN / ±0 / ±inf / ties — the confirmation the issue
+    requires before landing the model (the fp.rem-vs-fmod trap #797 caught).
+    Outside the declared domain `lo <= hi` (a reversed interval, a NaN
+    bound; #1978) the call traps rather than returning a value, so there is
+    no value for the model to agree with."""
 
     @pytest.mark.parametrize("v,lo,hi", _clamp_triples())
     def test_clamp_model_agrees_with_runtime(
@@ -187,9 +190,13 @@ class TestFloatClampDifferential807:
         v_src, v_f = _FLOAT_VALUES[v]
         lo_src, lo_f = _FLOAT_VALUES[lo]
         hi_src, hi_f = _FLOAT_VALUES[hi]
-        runtime = _run_float_expr(
-            f"float_clamp({v_src}, {lo_src}, {hi_src})"
-        )
+        body = f"float_clamp({v_src}, {lo_src}, {hi_src})"
+        if not lo_f <= hi_f:
+            with pytest.raises(WasmTrapError) as trap:
+                _run_float_expr(body)
+            assert trap.value.kind == "contract_violation"
+            return
+        runtime = _run_float_expr(body)
         model = _wasm_fp_min(
             _wasm_fp_max(_py_to_z3fp(v_f), _py_to_z3fp(lo_f)),
             _py_to_z3fp(hi_f),
