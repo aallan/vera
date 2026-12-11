@@ -349,6 +349,15 @@ def _node(wasm: Path) -> dict[str, object]:
     return out
 
 
+def _node_ran(wasm: Path) -> str:
+    """The run's stdout under the browser runtime, which must end with no
+    error: a trap partway would leave the lines printed before it, which a
+    comparison of a prefix could read as the whole run."""
+    out = _node(wasm)
+    assert out.get("error") is None, out.get("error")
+    return str(out["stdout"])
+
+
 def _browser_program(values: list[float]) -> str:
     lines = [
         "public fn r(@Float64 -> @Int)",
@@ -380,7 +389,7 @@ def _browser_outputs(tmp: Path) -> tuple[list[str], list[str]]:
     wasm = tmp / "round_browser.wasm"
     wasm.write_bytes(compiled.wasm_bytes)
     native = pipeline.run(compiled).stdout.splitlines()
-    browser = str(_node(wasm)["stdout"]).splitlines()
+    browser = _node_ran(wasm).splitlines()
     return native, browser
 
 
@@ -490,7 +499,7 @@ def _decimal_outputs(tmp: Path, browser: bool) -> list[str]:
         return pipeline.run(compiled).stdout.splitlines()
     wasm = tmp / "decimal_round.wasm"
     wasm.write_bytes(compiled.wasm_bytes)
-    return str(_node(wasm)["stdout"]).splitlines()
+    return _node_ran(wasm).splitlines()
 
 
 def _assert_decimal(cell: tuple[str, int], got: str) -> None:
@@ -567,7 +576,7 @@ def test_repro_decimal_round_of_zero_at_the_largest_int_places_browser(
     compiled = pipeline.compile(_decimal_program(_EXTREME_ZEROS), file="r.vera")
     wasm = tmp_path / "r.wasm"
     wasm.write_bytes(compiled.wasm_bytes)
-    assert str(_node(wasm)["stdout"]).splitlines() == ["0", "0", "1"]
+    assert _node_ran(wasm).splitlines() == ["0", "0", "1"]
 
 
 def test_repro_a_small_result_prints_as_any_decimal_of_that_value() -> None:
