@@ -2955,7 +2955,8 @@ public fn main(@Unit -> @Unit)
 
     def test_mul_high_precision(self, tmp_path: Path) -> None:
         """A product with >16 significant digits that `Number` rounds
-        wrong.  Native decimal keeps 28 significant digits."""
+        wrong.  A product is exact (spec §9.7.2, #1978): all 29 digits of
+        123456789012345 * 100000000000001, at exponent -28."""
         src = self._PRELUDE + """
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -2964,7 +2965,167 @@ public fn main(@Unit -> @Unit)
     decimal_mul(d("1.23456789012345"), d("1.00000000000001"))))
 }
 """
-        assert _parity_stdout(src, tmp_path, "dec856") == "1.234567890123462345678901234"
+        assert _parity_stdout(src, tmp_path, "dec856") == "1.2345678901234623456789012345"
+
+    def test_add_sub_exact_past_28_digits_1978(self, tmp_path: Path) -> None:
+        """Addition and subtraction keep every digit (spec §9.7.2, #1978):
+        both hosts printed ``1.000000000000000000000000000E+28`` for
+        ``10^28 + 1``, the sum rounded to 28 digits."""
+        src = self._PRELUDE + """
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  let @String = decimal_to_string(decimal_add(d("1e28"), d("1")));
+  IO.print(string_concat(string_concat(@String.0, "|"),
+    decimal_to_string(decimal_sub(d("1e30"), d("0.001")))))
+}
+"""
+        assert _parity_stdout(src, tmp_path, "dec1978") == (
+            "10000000000000000000000000001|999999999999999999999999999999.999")
+
+    def test_exponent_range_refusal_parity_1978(self, tmp_path: Path) -> None:
+        """A result past the exponent range a Decimal holds stops both
+        hosts with one message (spec §9.7.2, #1978); the Python host raised
+        the library's ``[<class 'decimal.Overflow'>]`` and the browser
+        printed ``9.9E+1000000000000000000``."""
+        src = self._PRELUDE + """
+private fn p10(@Nat -> @Decimal)
+  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
+{
+  if @Nat.0 <= 999999 then {
+    d(string_concat("1e", int_to_string(@Nat.0)))
+  } else {
+    let @Decimal = p10(@Nat.0 / 2);
+    decimal_mul(decimal_mul(@Decimal.0, @Decimal.0),
+      d(string_concat("1e", int_to_string(@Nat.0 - (@Nat.0 / 2) * 2))))
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(decimal_to_string(
+    decimal_mul(decimal_mul(d("99"), p10(999999999999999998)), d("10"))))
+}
+"""
+        native, browser = _both_failures(src, tmp_path, "dec1978_range")
+        want = ("decimal_mul: the result's exponent is outside the range a "
+                "Decimal holds (its adjusted exponent must be between "
+                "-999999999999999999 and 999999999999999999, spec §9.7.2)")
+        assert native == want
+        assert browser == want
+
+    def test_digits_refusal_parity_1978(self, tmp_path: Path) -> None:
+        """A sum is written at the smaller exponent, so ``1E+10^17 + 1``
+        has 10^17 digits: past what either host holds, and both stop with
+        one message naming the operation (spec §9.7.2).  In the browser it
+        is V8's ``RangeError`` that ``decWithRoom`` names; the Python
+        runtime returned a 28-digit approximation and the browser threw
+        ``Maximum BigInt size exceeded``."""
+        src = self._PRELUDE + """
+private fn p10(@Nat -> @Decimal)
+  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
+{
+  if @Nat.0 <= 999999 then {
+    d(string_concat("1e", int_to_string(@Nat.0)))
+  } else {
+    let @Decimal = p10(@Nat.0 / 2);
+    decimal_mul(decimal_mul(@Decimal.0, @Decimal.0),
+      d(string_concat("1e", int_to_string(@Nat.0 - (@Nat.0 / 2) * 2))))
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(decimal_to_string(decimal_add(p10(100000000000000000), d("1"))))
+}
+"""
+        native, browser = _both_failures(src, tmp_path, "dec1978_digits")
+        want = ("decimal_add: the exact result has more digits than this host "
+                "can hold (spec §9.7.2)")
+        assert native == want
+        assert browser == want
+
+    def test_div_rounding_carries_into_a_new_digit_1978(self, tmp_path: Path) -> None:
+        """``19999999999999999999999999999 / 2`` is ``9999999999999999999999999999.5``
+        exactly, 29 digits; rounded to 28 it carries to ``10^28``, one digit
+        more, which is written ``1.000000000000000000000000000E+28``."""
+        src = self._PRELUDE + """
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  match decimal_div(d("19999999999999999999999999999"), d("2")) {
+    Some(@Decimal) -> IO.print(decimal_to_string(@Decimal.0)),
+    None -> IO.print("none")
+  }
+}
+"""
+        assert _parity_stdout(src, tmp_path, "dec1978") == (
+            "1.000000000000000000000000000E+28")
+
+    def test_div_tie_away_from_zero_1978(self, tmp_path: Path) -> None:
+        """A quotient whose 29th digit is an exact 5 goes away from zero,
+        the tie ``round`` and ``decimal_round`` take (spec §9.7.2): after
+        an even digit (half-even went toward zero there), of both signs, and
+        a hair below the tie, which goes toward zero."""
+        src = self._PRELUDE + """
+private fn q(@Decimal, @Decimal -> @String)
+  requires(true) ensures(true) effects(pure)
+{
+  match decimal_div(@Decimal.1, @Decimal.0) {
+    Some(@Decimal) -> decimal_to_string(@Decimal.0),
+    None -> "none"
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(q(d("10000000000000000000000000005"), d("10")));
+  IO.print(" ");
+  IO.print(q(d("10000000000000000000000000005"), d("-10")));
+  IO.print(" ");
+  IO.print(q(d("100000000000000000000000000049"), d("100")))
+}
+"""
+        assert _parity_stdout(src, tmp_path, "dec1978") == (
+            "1000000000000000000000000001 -1000000000000000000000000001 "
+            "1000000000000000000000000000")
+
+    def test_operand_order_and_sign_parity_1978(self, tmp_path: Path) -> None:
+        """Each operation with its operands either way round and either
+        sign: a sum whose first operand has the smaller exponent and one
+        whose second has, the negation of a negative value, a comparison
+        whose first operand is the smaller in magnitude and one whose first
+        is the larger, and ``decimal_from_int`` of a negative ``Int``."""
+        src = self._PRELUDE + """
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(decimal_to_string(decimal_add(d("0.01"), d("5"))));
+  IO.print(" ");
+  IO.print(decimal_to_string(decimal_add(d("5"), d("0.01"))));
+  IO.print(" ");
+  IO.print(decimal_to_string(decimal_neg(d("-12345678901234567890123456789"))));
+  IO.print(" ");
+  IO.print(decimal_to_string(decimal_from_int(0 - 42)));
+  IO.print(" ");
+  match decimal_compare(d("3"), d("400")) {
+    Less -> IO.print("Less"),
+    Equal -> IO.print("Equal"),
+    Greater -> IO.print("Greater")
+  };
+  IO.print(" ");
+  match decimal_compare(d("400"), d("3")) {
+    Less -> IO.print("Less"),
+    Equal -> IO.print("Equal"),
+    Greater -> IO.print("Greater")
+  }
+}
+"""
+        assert _parity_stdout(src, tmp_path, "dec1978") == (
+            "5.01 5.01 12345678901234567890123456789 -42 Less Greater")
 
     def test_div_repeating_and_ideal_exponent(self, tmp_path: Path) -> None:
         """Division: 1/3 keeps 28 sig digits; 2.00/4 preserves the
@@ -3115,12 +3276,11 @@ public fn main(@Unit -> @Unit)
 """
         assert _parity_stdout(src, tmp_path, "dec856") == "18014398509481986"
 
-    def test_neg_abs_context_rounding_29_digits(self, tmp_path: Path) -> None:
-        """Python's unary minus and abs() APPLY THE CONTEXT: a 29-digit
-        operand (exact in the store — the constructor does not round)
-        is rounded to 28 significant digits by neg/abs.  Pre-fix the
-        browser only flipped/cleared the sign bit, returning all 29
-        digits (PR #877 engine-soundness panel, finding A)."""
+    def test_neg_abs_exact_29_digits(self, tmp_path: Path) -> None:
+        """`decimal_neg` and `decimal_abs` are exact (spec §9.7.2, #1978):
+        a 29-digit operand keeps all 29 digits.  Before #1978 both hosts
+        rounded it to 28, the Python host by its default context's unary
+        minus and abs()."""
         src = self._PRELUDE + """
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -3131,8 +3291,8 @@ public fn main(@Unit -> @Unit)
   IO.print(@String.0)
 }
 """
-        expected = ("-1.234567890123456789012345679E+28"
-                    "|1.234567890123456789012345679E+28")
+        expected = ("-12345678901234567890123456789"
+                    "|12345678901234567890123456789")
         assert _parity_stdout(src, tmp_path, "dec856") == expected
 
     def test_round_negative_places_beyond_prec(self, tmp_path: Path) -> None:
@@ -3179,10 +3339,9 @@ public fn main(@Unit -> @Unit)
     def test_binary_ops_large_finite_no_overflow(self, tmp_path: Path) -> None:
         """Large finite operands (the from_string grammar admits exponent
         tokens up to |exp| = 999999) whose exact result exceeds the
-        default context's Emax must NOT overflow: the host binary ops
-        run in a widened context (Emax/Emin = decimal.MAX_EMAX/MIN_EMIN,
-        prec 28, ROUND_HALF_EVEN) so they return the same exact value the
-        unbounded browser scaled-BigInt engine already produces.  Pre-fix
+        default context's Emax must NOT overflow: a Decimal holds an
+        adjusted exponent up to decimal.MAX_EMAX on both hosts (spec
+        §9.7.2), so they return the same exact value.  Pre-fix
         ``decimal_mul(1e999999, 1e999999)`` exited ``vera run`` with a raw
         ``decimal.Overflow`` traceback while the browser returned
         1E+1999998 — a check-green crash AND a cross-runtime divergence
@@ -3650,7 +3809,8 @@ class TestBrowserDecimalBranches349:
     c8 report still showed the exact-zero sign rule in ``decAdd``, the
     negative-shift arm of ``decDiv``, two ``decRoundPlaces`` special
     cases, the exponential arm of ``pyFloatRepr``, ``decimalAlloc``
-    (non-finite storage) and ``decimal_to_float`` with zero hits.
+    (non-finite storage, removed with #1978, since no ``Decimal`` is
+    non-finite) and ``decimal_to_float`` with zero hits.
     """
 
     _PRELUDE = """

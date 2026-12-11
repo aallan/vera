@@ -9,10 +9,26 @@ host family that keeps a value-typed Python store (`decimal_store`, created in
 from __future__ import annotations
 
 import re
-from decimal import MAX_EMAX, MIN_EMIN, ROUND_HALF_EVEN
+from collections.abc import Callable
+from typing import TypeVar
+from decimal import (
+    MAX_EMAX,
+    MAX_PREC,
+    MIN_EMIN,
+    ROUND_HALF_EVEN,
+    ROUND_HALF_UP,
+    Clamped,
+    DecimalException,
+    DivisionByZero,
+    Inexact,
+    InvalidOperation,
+    Overflow,
+    Rounded,
+    Subnormal,
+    Underflow,
+)
 from decimal import Context as PyContext
 from decimal import Decimal as PyDecimal
-from decimal import InvalidOperation
 
 import wasmtime
 
@@ -44,6 +60,16 @@ _DECIMAL_STRING_RE = re.compile(
 )
 _DECIMAL_EXP_TOKEN_MAX = 999999
 
+
+def _exp_token_in_range(token: str) -> bool:
+    """Whether an exponent token's value is at most 999999 in magnitude,
+    read from its digits: a token of any length is bounded without
+    converting it to an integer, which Python refuses past 4,300 digits
+    (#1502).  The browser's ``decExpTokenInRange`` reads it the same way."""
+    digits = token.lstrip("+-").lstrip("0")
+    return len(digits) < 7 and int(digits or "0") <= _DECIMAL_EXP_TOKEN_MAX
+
+
 # The whitespace §9.7.2 says the grammar is applied "after ignoring
 # surrounding whitespace", stated explicitly rather than inherited from
 # ``str.strip`` (#1303 review).  Bare ``strip()`` takes Python's whole
@@ -55,21 +81,140 @@ _DECIMAL_EXP_TOKEN_MAX = 999999
 # language has: tab, LF, VT, FF, CR, space.
 _ASCII_WS = "\t\n\v\f\r "
 
-# Binary arithmetic runs in a context whose exponent range is widened to
-# the library maximum (``MAX_EMAX`` / ``MIN_EMIN`` ~= ±1e18) while keeping
-# the default precision (28 significant digits) and rounding
-# (``ROUND_HALF_EVEN``).  ``decimal_from_string`` bounds INPUT exponent
-# tokens to |exp| <= 999999, but exact arithmetic can grow the exponent
-# (``1e999999 * 1e999999`` -> ``1E+1999998``); under the default Emax of
-# 999999 that raised a raw ``decimal.Overflow`` traceback on a check-green
-# program, and diverged from the unbounded browser scaled-BigInt engine.
-# The widened range is comfortably above any result reachable from
-# grammar-conforming operands (worst case ~±2e6), so these ops never
-# overflow and return the SAME exact value the browser produces (#856 /
-# PR #877 CodeRabbit finding 3518540519).
-_DECIMAL_WIDE_CTX = PyContext(
-    prec=28, rounding=ROUND_HALF_EVEN, Emax=MAX_EMAX, Emin=MIN_EMIN,
+_T = TypeVar("_T")
+
+# Spec §9.7.2 (#1978): addition, subtraction, multiplication, negation and
+# absolute value are exact, and division alone rounds, to 28 significant
+# digits, a tie away from zero.  A result is held where its adjusted
+# exponent (the exponent of its first digit) lies in the library's range,
+# ``MIN_EMIN`` to ``MAX_EMAX``; outside it the operation stops with
+# ``_range_message``, the browser's message too.
+#
+# The exact operations run at the library's largest precision, so nothing
+# a host can store is rounded; every signal that would alter a result is a
+# trap (an exponent past the range, a subnormal, a clamped zero, a rounding),
+# and each of them means the result is outside the range: the explicit
+# check after the operation states the bound itself, and catches the zero
+# the library would have held below ``MIN_EMIN`` without a signal.  Past the
+# digits the host can allocate the library raises ``MemoryError``, which is
+# ``_digits_message``: where that happens is this host's memory, and the
+# browser's is its BigInt limit (the two are not the same; no limit is
+# declared).
+_DECIMAL_EXACT_CTX = PyContext(
+    prec=MAX_PREC, rounding=ROUND_HALF_EVEN, Emax=MAX_EMAX, Emin=MIN_EMIN,
+    traps=[Clamped, DivisionByZero, Inexact, InvalidOperation, Overflow,
+           Rounded, Subnormal, Underflow],
 )
+
+#: Division: 28 significant digits, a tie away from zero (``ROUND_HALF_UP``,
+#: the rule ``round`` and ``decimal_round`` take, spec §9.7.2).  A rounding
+#: is the rule here, so only the signals that move a result out of the
+#: range are traps.  ``divide`` runs it over operands moved to an adjusted
+#: exponent of 0, where no bound is near, so none of those signals is
+#: raised by a quotient the range holds.
+_DECIMAL_DIV_CTX = PyContext(
+    prec=28, rounding=ROUND_HALF_UP, Emax=MAX_EMAX, Emin=MIN_EMIN,
+    traps=[Clamped, DivisionByZero, InvalidOperation, Overflow, Subnormal,
+           Underflow],
+)
+
+
+def _shifted(d: PyDecimal, by: int) -> PyDecimal:
+    """*d* times ``10^by``, exactly: the same digits, the exponent moved,
+    built in no context."""
+    sign, digits, exponent = d.as_tuple()
+    # No Decimal is a NaN or an infinity (spec §9.7.2).
+    assert isinstance(exponent, int)  # noqa: S101
+    return PyDecimal((sign, digits, exponent + by))
+
+
+def divide(a: PyDecimal, b: PyDecimal) -> PyDecimal:
+    """``a / b`` (*b* not zero) to 28 significant digits, written as the
+    library writes it, for a quotient of any exponent: rounded first, and
+    the rounded quotient's exponent left for ``checked`` to test against the
+    range (spec §9.7.2).
+
+    The library's own division tests the range before it rounds: a quotient
+    whose exact value is just below ``10^MIN_EMIN`` is subnormal to it, and
+    traps, where 28 digits round it up to ``1.000…E-999999999999999999``, a
+    value the range holds and the browser returns.  So the operands are
+    moved to an adjusted exponent of 0, divided there, and the quotient
+    moved back.  Moving both by a power of ten moves the quotient, its
+    rounding and its ideal exponent by the difference and changes nothing
+    else, so every quotient away from the bounds is what the library gives.
+    """
+    shift_a, shift_b = a.adjusted(), b.adjusted()
+    q = _DECIMAL_DIV_CTX.divide(_shifted(a, -shift_a), _shifted(b, -shift_b))
+    return _shifted(q, shift_a - shift_b)
+
+
+def _range_message(op: str) -> str:
+    return (f"{op}: the result's exponent is outside the range a Decimal "
+            f"holds (its adjusted exponent must be between {MIN_EMIN} and "
+            f"{MAX_EMAX}, spec §9.7.2)")
+
+
+def _digits_message(op: str) -> str:
+    return (f"{op}: the exact result has more digits than this host can "
+            "hold (spec §9.7.2)")
+
+
+def within_memory(op: str, compute: Callable[[], _T]) -> _T:
+    """*compute*'s result, or, where the host cannot allocate the digits it
+    needs, the operation's named refusal (``_digits_message``, a
+    ``RuntimeError`` that reaches the program as a ``host_error``), never a
+    bare ``MemoryError``.  Every native operation whose work grows with its
+    operands' digits runs inside it: construction from text, printing,
+    conversion to a float, comparison, and (through ``checked``) every
+    operation that returns a Decimal.  ``decimal_from_int`` and
+    ``decimal_from_float`` build a value of at most twenty-odd digits, and
+    do not."""
+    try:
+        return compute()
+    except MemoryError:
+        raise RuntimeError(_digits_message(op)) from None
+
+
+def checked(op: str, compute: Callable[[], PyDecimal]) -> PyDecimal:
+    """*compute*'s result where a Decimal holds it, else the operation's
+    named refusal (a ``RuntimeError``, which reaches the program as a
+    ``host_error`` with this message), never the library's own exception."""
+    try:
+        d = within_memory(op, compute)
+    except DecimalException:
+        raise RuntimeError(_range_message(op)) from None
+    if not MIN_EMIN <= d.adjusted() <= MAX_EMAX:
+        raise RuntimeError(_range_message(op))
+    return d
+
+
+def from_text(s: str) -> PyDecimal | None:
+    """``decimal_from_string``'s value of *s* (whitespace already stripped):
+    the exact value written, or ``None`` outside the spec §9.7.2 grammar or
+    the exponent token's bound.
+
+    The grammar is checked first, so the accepted domain is the browser's
+    exactly (the library alone also reads NaN, Infinity, sNaN, ``1_000`` and
+    non-ASCII digits).  The exponent token is bounded by its digits, and
+    then written as its value (at most six digits) before the library reads
+    the text: the library's pure-Python implementation, used where its C
+    one is not built, converts the token with ``int()``, which stops at
+    4,300 digits, where the C one reads ``1e`` and 5,000 zeros as ``1``."""
+    m = _DECIMAL_STRING_RE.fullmatch(s)
+    if m is None:
+        return None
+    exp_tok = m.group(1)
+    if exp_tok is not None:
+        if not _exp_token_in_range(exp_tok):
+            return None
+        sign = "-" if exp_tok.startswith("-") else ""
+        s = s[:m.start(1)] + sign + (exp_tok.lstrip("+-").lstrip("0") or "0")
+    text = s
+    try:
+        return within_memory("decimal_from_string", lambda: PyDecimal(text))
+    except InvalidOperation:
+        # Unreachable for grammar-conforming text; kept as a guard.
+        return None
 
 
 #: The significant digits a `decimal_round` result is written with at most
@@ -110,8 +255,9 @@ def round_places(d: PyDecimal, places: int) -> PyDecimal:
     function over its scaled-BigInt store.
     """
     sign, coefficient, exponent = d.as_tuple()
-    if not isinstance(exponent, int):
-        return d  # NaN or an infinity (`decimal_from_float`): no digits
+    # No Decimal is a NaN or an infinity (spec §9.7.2): every one is finite,
+    # so its exponent is an integer.
+    assert isinstance(exponent, int)  # noqa: S101
     digits = tuple(coefficient)
     target = -places
     if exponent < target:
@@ -195,34 +341,16 @@ def register_decimal(
         def host_decimal_from_string(
             caller: wasmtime.Caller, ptr: int, length: int,
         ) -> int:
-            s = _read_wasm_string(caller, ptr, length).strip(_ASCII_WS)
-            # Pre-validate against the spec §9.7.2 grammar so the
-            # accepted domain matches the browser runtime exactly
-            # (PyDecimal alone would also accept NaN / Infinity /
-            # sNaN / 1_000 / non-ASCII digits).
-            m = _DECIMAL_STRING_RE.fullmatch(s)
-            if m is None:
+            d = from_text(
+                _read_wasm_string(caller, ptr, length).strip(_ASCII_WS))
+            if d is None:
                 return _alloc_option_none(caller)
-            # Exponent-token bound (|exp| <= 999999); Python int() is
-            # arbitrary-precision, so this check is exact.
-            exp_tok = m.group(1)
-            if exp_tok is not None and abs(int(exp_tok)) > _DECIMAL_EXP_TOKEN_MAX:
-                return _alloc_option_none(caller)
-            try:
-                d = PyDecimal(s)
-                # #573 phase 3: wrap the Decimal handle so the
-                # Option<Decimal>'s Some payload is a wrapper
-                # pointer (matching what every other Decimal-
-                # producing op now returns).
-                raw = _decimal_alloc(d)
-                wrapped = _wrap_handle(
-                    caller, _WRAP_KIND_DECIMAL, raw,
-                )
-                return _alloc_option_some_i32(caller, wrapped)
-            except InvalidOperation:
-                # Unreachable for grammar-conforming strings; kept as a
-                # belt-and-braces guard.
-                return _alloc_option_none(caller)
+            # #573 phase 3: wrap the Decimal handle so the Option<Decimal>'s
+            # Some payload is a wrapper pointer (matching what every other
+            # Decimal-producing op now returns).
+            raw = _decimal_alloc(d)
+            wrapped = _wrap_handle(caller, _WRAP_KIND_DECIMAL, raw)
+            return _alloc_option_some_i32(caller, wrapped)
         linker.define_func(
             "vera", "decimal_from_string",
             wasmtime.FuncType([wasmtime.ValType.i32(),
@@ -240,7 +368,8 @@ def register_decimal(
             # #1978): `-0.0` is written `0.0`.  The value keeps its sign.
             if d.is_zero() and d.is_signed():
                 d = d.copy_abs()
-            return _alloc_string(caller, str(d))
+            return _alloc_string(
+                caller, within_memory("decimal_to_string", lambda: str(d)))
         linker.define_func(
             "vera", "decimal_to_string",
             wasmtime.FuncType([wasmtime.ValType.i32()],
@@ -253,7 +382,8 @@ def register_decimal(
         def host_decimal_to_float(
             _caller: wasmtime.Caller, h: int,
         ) -> float:
-            return float(decimal_store[h])
+            d = decimal_store[h]
+            return within_memory("decimal_to_float", lambda: float(d))
         linker.define_func(
             "vera", "decimal_to_float",
             wasmtime.FuncType([wasmtime.ValType.i32()],
@@ -265,10 +395,9 @@ def register_decimal(
         def host_decimal_add(
             _caller: wasmtime.Caller, a: int, b: int,
         ) -> int:
-            # Widened-exponent context so a finite result that exceeds the
-            # default Emax cannot raise Overflow (matches the browser).
-            return _decimal_alloc(
-                _DECIMAL_WIDE_CTX.add(decimal_store[a], decimal_store[b]))
+            da, db = decimal_store[a], decimal_store[b]
+            return _decimal_alloc(checked(
+                "decimal_add", lambda: _DECIMAL_EXACT_CTX.add(da, db)))
         linker.define_func(
             "vera", "decimal_add",
             wasmtime.FuncType([wasmtime.ValType.i32(),
@@ -281,8 +410,9 @@ def register_decimal(
         def host_decimal_sub(
             _caller: wasmtime.Caller, a: int, b: int,
         ) -> int:
-            return _decimal_alloc(
-                _DECIMAL_WIDE_CTX.subtract(decimal_store[a], decimal_store[b]))
+            da, db = decimal_store[a], decimal_store[b]
+            return _decimal_alloc(checked(
+                "decimal_sub", lambda: _DECIMAL_EXACT_CTX.subtract(da, db)))
         linker.define_func(
             "vera", "decimal_sub",
             wasmtime.FuncType([wasmtime.ValType.i32(),
@@ -295,8 +425,9 @@ def register_decimal(
         def host_decimal_mul(
             _caller: wasmtime.Caller, a: int, b: int,
         ) -> int:
-            return _decimal_alloc(
-                _DECIMAL_WIDE_CTX.multiply(decimal_store[a], decimal_store[b]))
+            da, db = decimal_store[a], decimal_store[b]
+            return _decimal_alloc(checked(
+                "decimal_mul", lambda: _DECIMAL_EXACT_CTX.multiply(da, db)))
         linker.define_func(
             "vera", "decimal_mul",
             wasmtime.FuncType([wasmtime.ValType.i32(),
@@ -317,11 +448,12 @@ def register_decimal(
             # host constructs ``Option<Decimal>`` internally
             # — its Some payload must be a wrapper pointer
             # to match what user code post-match expects.
-            divisor = decimal_store[b]
-            if divisor == 0:
+            dividend, divisor = decimal_store[a], decimal_store[b]
+            if divisor.is_zero():
                 return _alloc_option_none(caller)
-            raw = _decimal_alloc(
-                _DECIMAL_WIDE_CTX.divide(decimal_store[a], divisor))
+            raw = _decimal_alloc(checked(
+                "decimal_div",
+                lambda: divide(dividend, divisor)))
             wrapped = _wrap_handle(
                 caller, _WRAP_KIND_DECIMAL, raw,
             )
@@ -338,7 +470,12 @@ def register_decimal(
         def host_decimal_neg(
             _caller: wasmtime.Caller, h: int,
         ) -> int:
-            return _decimal_alloc(-decimal_store[h])
+            # Exact, as addition is (#1978): the unary minus of the default
+            # context rounded to 28 digits and refused an exponent past
+            # 999999.  A zero comes back without a sign, as it did.
+            d = decimal_store[h]
+            return _decimal_alloc(checked(
+                "decimal_neg", lambda: _DECIMAL_EXACT_CTX.minus(d)))
         linker.define_func(
             "vera", "decimal_neg",
             wasmtime.FuncType([wasmtime.ValType.i32()],
@@ -351,12 +488,10 @@ def register_decimal(
             caller: wasmtime.Caller, a: int, b: int,
         ) -> int:
             da, db = decimal_store[a], decimal_store[b]
-            if da < db:
-                tag = 0  # Less
-            elif da == db:
-                tag = 1  # Equal
-            else:
-                tag = 2  # Greater
+            # 0 Less, 1 Equal, 2 Greater.
+            tag = within_memory(
+                "decimal_compare",
+                lambda: 0 if da < db else (1 if da == db else 2))
             return _alloc_ordering(caller, tag)
         linker.define_func(
             "vera", "decimal_compare",
@@ -370,7 +505,9 @@ def register_decimal(
         def host_decimal_eq(
             _caller: wasmtime.Caller, a: int, b: int,
         ) -> int:
-            return 1 if decimal_store[a] == decimal_store[b] else 0
+            da, db = decimal_store[a], decimal_store[b]
+            return within_memory(
+                "decimal_eq", lambda: 1 if da == db else 0)
         linker.define_func(
             "vera", "decimal_eq",
             wasmtime.FuncType([wasmtime.ValType.i32(),
@@ -383,7 +520,9 @@ def register_decimal(
         def host_decimal_round(
             _caller: wasmtime.Caller, h: int, places: int,
         ) -> int:
-            return _decimal_alloc(round_places(decimal_store[h], places))
+            d = decimal_store[h]
+            return _decimal_alloc(checked(
+                "decimal_round", lambda: round_places(d, places)))
         linker.define_func(
             "vera", "decimal_round",
             wasmtime.FuncType([wasmtime.ValType.i32(),
@@ -396,7 +535,9 @@ def register_decimal(
         def host_decimal_abs(
             _caller: wasmtime.Caller, h: int,
         ) -> int:
-            return _decimal_alloc(abs(decimal_store[h]))
+            d = decimal_store[h]
+            return _decimal_alloc(checked(
+                "decimal_abs", lambda: _DECIMAL_EXACT_CTX.abs(d)))
         linker.define_func(
             "vera", "decimal_abs",
             wasmtime.FuncType([wasmtime.ValType.i32()],

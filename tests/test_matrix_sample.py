@@ -686,6 +686,7 @@ MARKED_FILES = (
     "test_contract_purity_1708.py",
     "test_counterexample_result_1707.py",
     "test_cross_namespace_ctor_1436.py",
+    "test_decimal_exact_1978.py",
     "test_declared_by_the_emitter_1744.py",
     "test_declared_widths_1525.py",
     "test_decreases_guard_rank_1883.py",
