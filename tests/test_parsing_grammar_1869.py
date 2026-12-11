@@ -766,6 +766,63 @@ def test_repro_parse_nat_takes_a_sign() -> None:
         "Err invalid digit")
 
 
+def test_repro_the_integer_range_ends_where_the_types_do() -> None:
+    """The last numeral in range and the first out of it, at both ends of
+    `Int` and the top of `Nat`: the accumulator's bound and its last digit
+    decide them, and only a numeral with the bound's first 18 digits
+    reaches that digit."""
+    assert _row("9223372036854775807", "native").split("|")[:2] == [
+        "Ok 9223372036854775807", "Ok 9223372036854775807"]
+    assert _row("+9223372036854775807", "native").split("|")[:2] == [
+        "Ok 9223372036854775807", "Ok 9223372036854775807"]
+    assert _row("9223372036854775808", "native").split("|")[:2] == [
+        "Err out of range", "Err out of range"]
+    assert _row("9223372036854775806", "native").split("|")[:2] == [
+        "Ok 9223372036854775806", "Ok 9223372036854775806"]
+    assert _row("-9223372036854775808", "native").split("|")[1] == (
+        "Ok -9223372036854775808")
+    assert _row("-9223372036854775809", "native").split("|")[1] == (
+        "Err out of range")
+    assert _row("-9223372036854775807", "native").split("|")[1] == (
+        "Ok -9223372036854775807")
+    _assert_rows(["9223372036854775807", "9223372036854775808",
+                  "-9223372036854775808", "-9223372036854775809",
+                  "92233720368547758070", "-92233720368547758080"])
+    # Every small numeral of either sign is in range: only the magnitude of
+    # -2^63 is refused for want of a sign.
+    _assert_rows([sign + str(n) for n in range(256) for sign in ("", "-")])
+
+
+_BOOL_SRC = """\
+public fn is_true(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match parse_bool(@String.0) { Ok(@Bool) -> @Bool.0 == true, Err(_) -> false }
+}
+
+public fn is_false(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match parse_bool(@String.0) { Ok(@Bool) -> @Bool.0 == false, Err(_) -> false }
+}
+"""
+
+
+def test_repro_parse_bool_reads_the_two_values() -> None:
+    """`Ok(true)` is the `true` every other expression makes, compared by
+    `==`, not only a value an `if` takes as true."""
+    module = _compile(_BOOL_SRC, "bools")
+    for fn, text, want in (("is_true", "true", True), ("is_true", "false", False),
+                           ("is_false", "false", True), ("is_false", "true", False),
+                           ("is_true", "\ttrue\n", True)):
+        assert pipeline.run(module, fn, raw_args=[text]).value in (want, int(want)), (
+            fn, text)
+
+
 def test_repro_the_grammar_before_the_range() -> None:
     assert _row("99999999999999999999x", "native").split("|")[:2] == [
         "Err invalid digit", "Err invalid digit"]
@@ -896,6 +953,49 @@ def test_repro_every_allocation_collecting() -> None:
     _assert_rows(["\t-0\n", "+12", "1.5e3", "true\r"], "eager")
 
 
+_RETAIN_SRC = """\
+public fn floats(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Array<Result<Float64, String>> = array_map(
+    array_range(0, @Int.0),
+    fn(@Int -> @Result<Float64, String>) effects(pure) { parse_float64("1.5") });
+  array_length(@Array<Result<Float64, String>>.0)
+}
+
+public fn ints(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Array<Result<Int, String>> = array_map(
+    array_range(0, @Int.0),
+    fn(@Int -> @Result<Int, String>) effects(pure) { parse_int("15") });
+  array_length(@Array<Result<Int, String>>.0)
+}
+"""
+
+
+def test_repro_a_kept_result_holds_no_working_memory() -> None:
+    """The reader's working memory is no heap block, so a parse kept alive
+    costs its 16-byte cell and nothing more: `n` parses kept in an array
+    reach the same heap high-water as `n` `parse_int`s in the same module,
+    whose cells are the same size, with every allocation collecting and
+    without.  The allocator reuses a free block whole (first fit, no
+    split), so a 320-byte working block, once a collection freed it, was
+    taken by the next 16-byte request, the `Ok` cell kept: 340 bytes an
+    item under `VERA_EAGER_GC=1` against `parse_int`'s 36."""
+    for eager in (False, True):
+        module = _compile(_RETAIN_SRC, "retain_eager" if eager else "retain",
+                          eager)
+        for n in (100, 400):
+            peaks = [pipeline.run(module, fn, [n]).execution.peak_heap_bytes
+                     for fn in ("floats", "ints")]
+            assert peaks[0] == peaks[1], (eager, n, peaks)
+
+
 @pytest.mark.parametrize("host", ["wasi-p2", pytest.param(
     "browser", marks=pytest.mark.skipif(
         not _HAS_NODE, reason="Node.js with exnref is not available"))])
@@ -920,10 +1020,13 @@ def test_repro_the_verifier_states_nothing_about_a_parse() -> None:
     )
     verified = pipeline.verify(src, file="tier3.vera", reconcile=True)
     assert verified.ok, [d.description for d in verified.errors]
-    statuses = [o.status for o in verified.obligations]
-    assert "verified" not in [o.status for o in verified.obligations
-                              if o.kind == "postcondition"], statuses
-    assert not [s for s in statuses if s in ("violated", "tier3_unguarded")]
+    statuses = [(o.fn_name, o.kind, o.status) for o in verified.obligations]
+    # The verifier records a postcondition as kind "ensures": exactly one
+    # for `f`, and it is Tier 3, neither proved nor missing.
+    assert [s for s in statuses if s[1] == "ensures"] == [
+        ("f", "ensures", "tier3")], statuses
+    assert not [s for s in statuses
+                if s[2] in ("violated", "tier3_unguarded")], statuses
     ran = pipeline.run(src, "f", file="tier3.vera")
     assert ran.trap is None, ran.trap
     assert ran.value in (True, 1)
@@ -931,14 +1034,36 @@ def test_repro_the_verifier_states_nothing_about_a_parse() -> None:
 
 def test_repro_the_reader_has_no_trapping_instruction() -> None:
     """No instruction of the generated reader can trap: no division, no
-    truncation of a float, no `unreachable`."""
-    wat = _row_module(False).wat
+    truncation of a float, no `unreachable`; in every function it reaches,
+    the big-number routines included, and it reaches no allocator."""
+    reached = _reached(_row_module(False).wat, "$vera_parse_float64")
+    assert "$alloc" not in reached, sorted(reached)
     for name in ("$vera_parse_float64", "$vera_atof_cmp", "$vera_atof_skip",
-                 "$vera_atof_ws", "$vera_bn_bitlen"):
-        start = wat.index(f"(func {name} ")
-        body = wat[start:wat.index("\n  )", start)]
+                 "$vera_atof_ws", "$vera_bn_bitlen", "$vera_bn_mul",
+                 "$vera_bn_mul_pow10", "$vera_bn_shl", "$vera_bn_sub",
+                 "$vera_bn_cmp", "$vera_bn_set"):
+        assert name in reached, (name, sorted(reached))
+    for name, body in reached.items():
         for instruction in ("trunc_f64", "div_", "rem_", "unreachable"):
             assert instruction not in body, (name, instruction)
+
+
+def _reached(wat: str, entry: str) -> dict[str, str]:
+    """The body of *entry* and of every function it calls, transitively;
+    the allocator by name alone (its body is the runtime's, not read)."""
+    bodies: dict[str, str] = {}
+    todo = [entry]
+    while todo:
+        name = todo.pop()
+        if name in bodies:
+            continue
+        if name == "$alloc":
+            bodies[name] = ""
+            continue
+        start = wat.index(f"(func {name} ")
+        bodies[name] = wat[start:wat.index("\n  )", start)]
+        todo += re.findall(r"call (\$[\w.]+)", bodies[name])
+    return bodies
 
 
 _UPGRADE_SRC = """\

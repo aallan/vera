@@ -508,7 +508,8 @@ class CallsParsingMixin:
             return None
 
         self.needs_alloc = True
-        self._show_hash_helpers.update(float_parse.helpers())
+        self._show_hash_helpers.update(
+            float_parse.helpers(float_parse.scratch(self.string_pool)))
 
         status = self.alloc_local("i32")
         value = self.alloc_local("f64")

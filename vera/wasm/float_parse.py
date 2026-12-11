@@ -32,16 +32,24 @@ dividend is at most ``2^63 * 10^342`` and the midpoint's numerator at most
 ``2^54 * 10^323``.  The exponent's digits saturate past ``10^14``, far beyond
 both cuts, so no exponent wraps.
 
-The working memory is one ``$alloc`` of two numbers, taken after the text
-is read and before any number is used, and nothing allocates while it is in
-use, as the printer keeps its own (:mod:`vera.wasm.float_print`).  Nothing
-here divides or can trap.
+The working memory is two numbers in the data region, reserved once per
+module (:func:`scratch`), not a heap block: nothing here allocates, so the
+collector never runs during a read and the text needs no root beyond its
+caller's, and no block of working memory is left on the heap for the
+allocator, which reuses a free block whole, to hand to the 16-byte
+``Result`` cell the caller keeps.  The reader calls nothing that can reach
+itself, so one region serves every call.  Nothing here divides or can
+trap.
 """
 
 from __future__ import annotations
 
 from vera.wasm import bignum
-from vera.wasm.helpers import emit_is_ascii_whitespace
+from vera.wasm.helpers import StringPool, emit_is_ascii_whitespace
+
+#: The bytes of working memory: two numbers of :mod:`vera.wasm.bignum`'s
+#: 160 bytes each.
+SCRATCH_BYTES = 320
 
 #: Whether a leading ``+`` is read (spec §9.6.15: it is not).  The one
 #: switch for that rule: `tests/test_parsing_grammar_1869.py` holds its own
@@ -665,8 +673,7 @@ _ENTRY_TAIL = """\
     local.get $cnt
     i32.sub
     local.set $q
-    i32.const 320
-    call $alloc
+    i32.const @SCRATCH@
     local.set $sc
     local.get $sc
     local.set $num
@@ -877,9 +884,18 @@ def _whitespace_function() -> str:
     )
 
 
-def helpers() -> dict[str, str]:
-    """Every function `parse_float64` needs, by name."""
+def scratch(pool: StringPool) -> int:
+    """The address of the reader's working memory in *pool*'s module: two
+    numbers, 320 bytes, 8-aligned, reserved once in the data region."""
+    base = pool.reserve_once(ENTRY, SCRATCH_BYTES + 7)
+    return (base + 7) & -8
+
+
+def helpers(scratch_at: int) -> dict[str, str]:
+    """Every function `parse_float64` needs, by name; *scratch_at* is the
+    working memory's address (:func:`scratch`)."""
     entry = _ENTRY_HEAD + (_PLUS if ACCEPTS_PLUS else "") + _ENTRY_TAIL
+    entry = entry.replace("@SCRATCH@", str(scratch_at))
     return {
         **bignum.HELPERS,
         **bignum.BITLEN,

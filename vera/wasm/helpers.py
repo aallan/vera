@@ -262,6 +262,7 @@ class StringPool:
 
     _strings: dict[str, tuple[int, int]] = field(default_factory=dict)
     _offset: int = 0
+    _named: dict[str, int] = field(default_factory=dict)
 
     def intern(self, value: str) -> tuple[int, int]:
         """Return (offset, length) for a string, deduplicating."""
@@ -281,6 +282,14 @@ class StringPool:
         offset = self._offset
         self._offset += size
         return offset
+
+    def reserve_once(self, name: str, size: int) -> int:
+        """:meth:`reserve`, once per module for *name*: every caller naming
+        it is given the same region (a generated function's working memory,
+        whose text is emitted once and must name one address, #1869)."""
+        if name not in self._named:
+            self._named[name] = self.reserve(size)
+        return self._named[name]
 
     def entries(self) -> list[tuple[str, int, int]]:
         """Return all (value, offset, length) sorted by offset."""
