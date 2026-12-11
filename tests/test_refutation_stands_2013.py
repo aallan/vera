@@ -4,36 +4,33 @@
 grows (`ContractVerifier._rerun_until_disclosure_settles`, and the warm
 session's `VerificationSession._verify_source_fixpoint`), and a function
 whose contract is refuted is disclosed, so it is verified at least twice.
-The last pass's obligations were the ones reported, so a contract the first
+The last pass's obligations are the ones reported, so a contract the first
 pass refuted with a true counterexample came back undecided (E522, E524) or
-demoted (E534) whenever the second pass's solver answered `unknown`, ran out
-of budget, or proved it from a fact the second pass offers outside the scope
-the first held it in.  Which of those happened depended on the declarations
-around the contract and on how fast the machine was.
+demoted (E534) whenever the second pass's solver answered `unknown` or ran
+out of budget.  Which of those happened depended on the declarations around
+the contract and on how fast the machine was.
 
-A later pass assumes no more than an earlier one on the first attempt of
-each query (the disclosed set grows, and a disclosed producer's facts are
-withheld, `ContractVerifier._established_facts`), so a MODEL of an earlier
-pass's premises and the negated goal is one of a later pass's.  The rule
-(`vera.verifier.RefutationLedger`): an obligation refuted by a model (or by
-a rule that reads no premise) in any pass is reported refuted, with that
-pass's counterexample and diagnostics, unless a later pass refutes it too,
-and then with the later one's.  A refutation reached by a PROOF (an
-`assert` proved false, the second check of the `index_bounds` and
-`int_overflow` two-checks, the re-ask over a placeholder or a stand-in, a
-call refused on `unknown`; `ProofObligation.refuted_by`) rests on its
-premises, and a later pass that withholds one may rightly fail to prove it:
-its verdict follows the last pass, as every other verdict does.  The other
-direction is unchanged: a later pass may demote a proof.
+The refutation is kept where it is decided, at the question
+(`vera.smt.RefutationStore`): a model of an earlier question's premises and
+negated goal is a model of the same goal over any subset of those premises,
+so a later pass asking the same goal over a subset is given the earlier
+answer, status and counterexample, and the solver is not asked.  The
+verifier records the obligation and its diagnostics as for any refutation.
+Only a refutation the model alone decides is stored: one reached by an
+unsat answer (an `assert` proved false, the second check of the
+`index_bounds` and `int_overflow` two-checks, the re-ask over a stand-in)
+rests on its premises and is asked again, so its verdict follows the later
+pass.
 
-The stand-in below fakes a later pass's answer at `check_valid`, so it
-cannot tell a refutation by proof from one by model: it only shows that the
-ledger keeps what the record says it may keep.  The cells over the
-proof-shaped kinds therefore assert that the later answer is reported, and
-a family of real programs (`PROVED_FROM_A_WITHHELD_FACT`) drives the real
-two-check sites, with no stand-in: the first pass proves the negation from a
-producer's declared-type fact, the second withholds that fact, and the
-second's Tier 3 is the verdict reported.
+The stand-in below answers a later pass's questions at the solver, BELOW
+the store (`SmtContext._attempt_refutation`), and counts the questions the
+store answered, so a cell that holds only by the solver's luck shows as no
+hit.  The proof-shaped kinds' cells assert that the proof's own question is
+asked again and its later answer decides; a family of real programs
+(`PROVED_FROM_A_WITHHELD_FACT`) drives the real two-check sites with no
+stand-in: the first pass proves the negation from a producer's
+declared-type fact, the second withholds that fact, and the second's Tier 3
+is the verdict reported.
 
 The class is every obligation of every kind that some pass refutes.  The
 dimensions:
@@ -42,28 +39,29 @@ dimensions:
    `call_pre`, `nat_sub`, `nat_bind`, `refine_bind`, `div_zero`,
    `index_bounds`, `int_overflow`, `assert`), an operation in a refinement
    predicate, and a `Float64` remainder in an `ensures`;
-2. what every query of the later passes answers, by a stand-in at the
-   solver boundary (`SmtContext.check_valid`), never by a budget: undecided
-   (`opaque`, the `Float64` remainder search out of rounds), a timeout
-   (`unknown`), `disclosed`, `verified`, a different counterexample, and the
-   real solver's answer;
+2. what every question the later passes put to the solver answers, by a
+   stand-in, never by a budget: undecided (`opaque`, the `Float64`
+   remainder search out of rounds), a timeout (`unknown`), `disclosed`,
+   `verified`, a different counterexample, and the real solver's answer;
 3. the fixpoint: the cold `verify` and the warm session, compared.
 
-Each cell asserts the reported status and diagnostic, that the
-counterexample is one a pass produced, the `verify --json` partition, that
-the reconciliation join reports no E541 or W004, and that warm equals cold.
+Each cell asserts the reported status and diagnostic, that the store
+answered, that the counterexample is the first pass's, that a later
+verdict at the site is a sibling's, that no diagnostic is reported twice,
+the `verify --json` partition read against the reported summary, that the
+reconciliation join reports no E541 or W004, and that warm equals cold.
+
+The soundness half (`test_a_later_premise_the_earlier_question_lacked_is_
+asked`): every kind again, with every later question holding a premise no
+earlier one held; the store must not answer, whether the premise changes
+the answer or not.
 
 What is not a cell, and why: `decreases` is never refuted (a measure the
 verifier cannot prove is Tier 3, E525); `requires` is never refuted (it is
 assumed; its call sites are `call_pre`); `state_decl` (E533) is decided by
 comparing types, and `float_to_int_domain` (E529) by folding a constant
 argument (a symbolic one is Tier 3 without a query), so neither asks the
-solver anything a stand-in could answer, and every pass decides them alike.
-
-One cell refutes again: a call's precondition the solver answers `unknown`
-for is reported E501 with no counterexample (`SmtContext.
-_check_call_preconditions`), so a timeout there is a later refutation, and
-its record is the one reported.
+solver anything, and every pass decides them alike.
 
 The second part, independence of surroundings: each program of a set holding
 a refutable `Float64` remainder contract (a free dividend, a free divisor,
@@ -71,9 +69,9 @@ both; in an `ensures`, a call's precondition and a refinement) gives the
 same verdict, and makes the same number of solver queries for it, verified
 alone, after an unrelated declaration and before one.  The remainder search
 (`vera.smt.refined_check`) runs in a context of its own
-(`SmtContext._check_refutation`), so its rounds are a function of the query.
+(`SmtContext._refined_in_fresh_context`), so its rounds are a function of
+the query.
 """
-
 from __future__ import annotations
 
 import contextlib
@@ -85,15 +83,15 @@ import pytest
 import z3
 
 from tests import pipeline
-from vera.errors import Diagnostic, SourceLocation
+from vera.errors import Diagnostic
 from vera.obligations import ProofObligation, VerificationSession
-from vera.smt import SmtContext, SmtResult
+from vera.smt import Refutation, RefutationStore, SmtContext, SmtResult
 from vera.verifier import ContractVerifier
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/verifier.py",
     "vera/smt.py",
-    "vera/obligations/core.py",
+    "vera/obligations/cache.py",
     "vera/obligations/session.py",
 ])
 
@@ -221,29 +219,31 @@ public fn f(@Float64, @Float64 -> @Float64)
 """),
 }
 
-#: How each program's refutation is reached (`ProofObligation.refuted_by`):
-#: the two-checks and the `assert` prove the negation, every other kind's
-#: refutation is the model of its one query.
+#: The kinds whose refutation is reached by a PROOF: an unsat answer to a
+#: second question (the out-of-bounds and out-of-range checks of the
+#: `index_bounds` and `int_overflow` two-checks, the negation of an
+#: `assert`), which is never stored, so a later pass asks it again.  Every
+#: other kind's refutation is the model of its one question.
 PROOF_SHAPED = frozenset({"index_bounds", "int_overflow", "assert"})
 
-#: What every query of a later pass answers.  The first four replace the
-#: solver; the last two ask it.
+#: What every question a later pass asks the solver answers.  The first
+#: four replace the solver; the last two ask it.
 STANDS = ("undecided", "timeout", "disclosed", "verified")
 ANSWERS = (*STANDS, "other_counterexample", "solver")
 
+#: Each replaced answer, for the first attempt of a question and for its
+#: second (`SmtContext.check_valid`, which asks again with the withheld
+#: facts where there are any): `disclosed` is the second proving what the
+#: first could not.
 _REPLACED = {
-    "undecided": "opaque",
-    "timeout": "unknown",
-    "disclosed": "disclosed",
-    "verified": "verified",
+    "undecided": ("opaque", "opaque"),
+    "timeout": ("unknown", "unknown"),
+    "disclosed": ("unknown", "verified"),
+    "verified": ("verified", "verified"),
 }
 
-#: The cells whose later answer is itself a refutation: the record and the
-#: diagnostic reported are the later pass's.
-LATER_REFUTES = frozenset({("call_pre", "timeout")})
-
 #: The codes a later pass's verdict on an undecided or demoted obligation
-#: carries: none may stand beside a refutation the ledger kept.
+#: carries: none may stand beside a refutation that stood.
 LATER_VERDICT_CODES = frozenset({
     "E504", "E506", "E520", "E521", "E522", "E523", "E524", "E525",
     "E532", "E534", "E535",
@@ -251,7 +251,7 @@ LATER_VERDICT_CODES = frozenset({
 
 
 # =====================================================================
-# The stand-in at the solver boundary
+# The stand-in at the solver, below the store
 # =====================================================================
 
 
@@ -259,12 +259,14 @@ LATER_VERDICT_CODES = frozenset({
 class Record:
     """What the passes produced, as the stand-in saw it."""
 
-    #: The counterexamples the first pass's queries produced.
+    #: The counterexamples the first pass's questions produced.
     early: list[dict[str, str]] = dataclasses.field(default_factory=list)
-    #: The counterexamples the later passes' queries produced.
+    #: The counterexamples the later passes' questions produced.
     late: list[dict[str, str]] = dataclasses.field(default_factory=list)
-    #: How many queries the later passes asked.
+    #: How many questions the later passes asked the solver.
     late_queries: int = 0
+    #: How many questions of the later passes the store answered.
+    hits: int = 0
     #: The first cold pass's diagnostics, in order.
     first_pass: list[Diagnostic] | None = None
     #: The first cold pass's obligations, in order.
@@ -280,7 +282,9 @@ def _marked(ce: Any) -> Any:
 
 @contextlib.contextmanager
 def later_passes_answer(answer: str) -> Iterator[Record]:
-    """Every query of every pass after the first answers *answer*.
+    """Every question a pass after the first asks the solver answers
+    *answer*.  The store (`vera.smt.RefutationStore`) sits above the
+    solver: a question it answers is not asked, and is counted.
 
     A pass after the first is one verified under a disclosed set that is not
     empty: the cold fixpoint and the warm session both start from an empty
@@ -288,7 +292,8 @@ def later_passes_answer(answer: str) -> Iterator[Record]:
     """
     record = Record()
     real_fresh = ContractVerifier._fresh_smt
-    real_check = SmtContext.check_valid
+    real_attempt = SmtContext._attempt_refutation
+    real_find = RefutationStore.find
     real_all = ContractVerifier._verify_all_declarations
 
     def fresh(self: ContractVerifier, scope: Any) -> SmtContext:
@@ -296,14 +301,15 @@ def later_passes_answer(answer: str) -> Iterator[Record]:
         smt._stand_in_late = bool(self._disclosed_fns)  # type: ignore[attr-defined]
         return smt
 
-    def check(self: SmtContext, goal: Any, assumptions: Any,
-              **kw: Any) -> SmtResult:
+    def attempt(self: SmtContext, goal: Any, assumptions: Any,
+                **kw: Any) -> Any:
         late = getattr(self, "_stand_in_late", False)
         if late:
             record.late_queries += 1
             if answer in _REPLACED:
-                return SmtResult(status=_REPLACED[answer])
-        result = real_check(self, goal, assumptions, **kw)
+                status = _REPLACED[answer][bool(kw["tainted"])]
+                return SmtResult(status=status), None
+        result, basis = real_attempt(self, goal, assumptions, **kw)
         if late and answer == "other_counterexample" \
                 and result.counterexample is not None \
                 and not result.counterexample.withheld:
@@ -312,7 +318,13 @@ def later_passes_answer(answer: str) -> Iterator[Record]:
         if result.counterexample is not None:
             (record.late if late else record.early).append(
                 result.counterexample.as_dict())
-        return result
+        return result, basis
+
+    def find(self: RefutationStore, *a: Any, **kw: Any) -> Any:
+        found = real_find(self, *a, **kw)
+        if found is not None:
+            record.hits += 1
+        return found
 
     def all_declarations(self: ContractVerifier, program: Any) -> None:
         real_all(self, program)
@@ -322,7 +334,8 @@ def later_passes_answer(answer: str) -> Iterator[Record]:
 
     patches = [
         (ContractVerifier, "_fresh_smt", fresh),
-        (SmtContext, "check_valid", check),
+        (SmtContext, "_attempt_refutation", attempt),
+        (RefutationStore, "find", find),
         (ContractVerifier, "_verify_all_declarations", all_declarations),
     ]
     with pytest.MonkeyPatch.context() as mp:
@@ -426,9 +439,12 @@ def _assert_partition_and_agreement(out: Outcome) -> None:
     assert _diag_print(out.warm_diagnostics) == _diag_print(out.diagnostics)
 
 
-def _assert_later_answer_reported(name: str, answer: str) -> None:
+def _assert_proof_follows_the_later_pass(name: str, answer: str) -> None:
     """A refutation by proof, the later passes answering *answer* (one of
-    `STANDS`): the later answer is the verdict, as on `main`."""
+    `STANDS`): the store answers the first question, whose model it kept,
+    and the proof's own question is asked again, so the verdict is the
+    later answer to it: refuted where that answer proves it, Tier 3
+    otherwise, as on `main`."""
     kind, code, source = PROGRAMS[name]
     out = _run(source, answer)
     first = out.record.first_pass
@@ -438,52 +454,51 @@ def _assert_later_answer_reported(name: str, answer: str) -> None:
         _diag_print(first)
     ob = _the_refuted(out.obligations, kind)
     shown = _obl_print(out.obligations), _diag_print(out.diagnostics)
-    assert ob.status != "violated", shown
-    assert (ob.status == "verified") == (answer == "verified"), shown
-    assert code not in {d.error_code for d in out.diagnostics}, shown
-    assert out.record.late_queries > 0
+    proved = answer == "verified"
+    assert ob.status == ("violated" if proved else "tier3"), shown
+    assert (code in {d.error_code for d in out.diagnostics}) == proved, shown
+    # The store answered the first question, and the solver was asked the
+    # proof's.
+    assert out.record.hits > 0 and out.record.late_queries > 0, out.record
     _assert_partition_and_agreement(out)
 
 
 def _assert_cell(name: str, answer: str) -> None:
     if name in PROOF_SHAPED and answer in STANDS:
-        _assert_later_answer_reported(name, answer)
+        _assert_proof_follows_the_later_pass(name, answer)
         return
     kind, code, source = PROGRAMS[name]
     out = _run(source, answer)
     ob = _the_refuted(out.obligations, kind)
     shown = _obl_print(out.obligations), _diag_print(out.diagnostics)
-    # Refuted, whatever the later passes answered.
+    # Refuted, whatever the later passes answered: the store gave the later
+    # pass the first pass's answer to the refuting question, and the solver
+    # was not asked it.  Counted, so a cell cannot pass by the solver's luck.
     assert ob.status == "violated", shown
-    later = answer in ("other_counterexample", "solver") \
-        or (name, answer) in LATER_REFUTES
-    # How it was reached, as the site that recorded it says.
-    assert ob.refuted_by == ("proof" if name in PROOF_SHAPED
-                             or (name, answer) in LATER_REFUTES
-                             else "model"), (ob.refuted_by, shown)
+    assert out.record.hits > 0, (out.record, shown)
     at_site = [d for d in out.diagnostics if _site(d) == _site(ob)]
     assert code in {d.error_code for d in at_site
                     if d.severity == "error"}, shown
-    # One obligation, one verdict: nothing a later pass said of it stays.
-    assert not {d.error_code for d in at_site} & LATER_VERDICT_CODES, shown
-    # The counterexample is one a pass produced: the first pass's where
-    # the refutation stood, the later pass's where it refuted again.
+    # One obligation, one verdict: a later pass's verdict at the site is a
+    # sibling's, one another record there carries, never this one's.
+    siblings = {o.error_code for o in out.obligations
+                if _site(o) == _site(ob) and o is not ob}
+    assert {d.error_code for d in at_site} & LATER_VERDICT_CODES \
+        <= siblings, shown
+    # The counterexample is the one the first pass produced, unchanged.
     if ob.counterexample is not None:
-        produced = out.record.late if later else out.record.early
-        assert ob.counterexample in produced, (ob.counterexample, produced)
-    if answer == "other_counterexample" and out.record.late:
-        assert any(v.endswith("(later)")
-                   for v in ob.counterexample.values()), ob.counterexample  # type: ignore[union-attr]
-    if answer in STANDS and not later:
-        # The diagnostics the first pass gave at the site, unchanged.
-        first = out.record.first_pass
-        assert first is not None
-        assert _diag_print([d for d in out.diagnostics
-                            if _site(d) == _site(ob)]) == \
-            _diag_print([d for d in first if _site(d) == _site(ob)])
-    if answer in STANDS:
-        # The stand-in was asked: a later pass ran.
-        assert out.record.late_queries > 0
+        assert ob.counterexample in out.record.early, \
+            (ob.counterexample, out.record.early)
+        assert not any(v.endswith("(later)")
+                       for v in ob.counterexample.values()), ob.counterexample
+    # The errors the first pass gave at the site, unchanged.
+    first = out.record.first_pass
+    assert first is not None
+    assert _diag_print([d for d in out.diagnostics if _site(d) == _site(ob)
+                        and d.severity == "error"]) == \
+        _diag_print([d for d in first if _site(d) == _site(ob)
+                     and d.severity == "error"]), shown
+    _assert_no_diagnostic_twice(out.diagnostics)
     _assert_partition_and_agreement(out)
 
 
@@ -511,13 +526,16 @@ def test_repro_refuted_then_disclosed_stays_refuted() -> None:
 
 
 def test_repro_refuted_then_verified_stays_refuted() -> None:
-    """A later pass cannot prove what an earlier one refuted: its first
-    attempt holds no premise the earlier pass did not.  Only a stand-in
-    reaches this; where it does, the refutation stands."""
+    """A later pass cannot prove what an earlier one refuted: its question
+    holds no premise the earlier pass's did not, so it is not asked.  Only a
+    stand-in could answer it `verified`; it is never consulted."""
     _assert_cell("ensures", "verified")
 
 
-def test_repro_refuted_twice_reports_the_later_counterexample() -> None:
+def test_repro_a_refuted_question_is_not_asked_again() -> None:
+    """The later pass's solver would give another counterexample; it is not
+    asked, and the first pass's counterexample is the one reported, so the
+    message does not change from one pass to the next."""
     _assert_cell("ensures", "other_counterexample")
 
 
@@ -530,7 +548,12 @@ def test_repro_a_call_precondition_refuted_then_undecided_stays_refuted(
     _assert_cell("call_pre", "undecided")
 
 
-def test_repro_a_call_precondition_timeout_is_a_later_refutation() -> None:
+def test_repro_a_call_precondition_refuted_then_timeout_keeps_its_model(
+) -> None:
+    """A call's precondition the solver answers `unknown` for is refused
+    (E501) with no counterexample.  The question was refuted by a model in
+    the first pass, so the later pass is given that answer, and the E501
+    shows the first pass's counterexample."""
     _assert_cell("call_pre", "timeout")
 
 
@@ -558,6 +581,71 @@ def test_repro_the_issue_programs_stay_refuted(source: str) -> None:
     assert ob.status == "violated", _obl_print(out.obligations)
     codes = {d.error_code for d in out.diagnostics}
     assert "E500" in codes and "E522" not in codes, codes
+
+
+#: A measure refuted at a self tail call: the `nat_sub` record stands at
+#: the written measure (4:13), its text names the call, and its E502 stands
+#: at the call (7:41), beside the call's own precondition refutation.
+TAIL_MEASURE = """\
+public fn down(@Nat, @Nat -> @Nat)
+  requires(@Nat.1 >= @Nat.0)
+  ensures(true)
+  decreases(@Nat.1 - @Nat.0)
+  effects(pure)
+{
+  if @Nat.1 == @Nat.0 then { 0 } else { down(@Nat.1, @Nat.0 + 5) }
+}
+"""
+
+
+def _assert_no_diagnostic_twice(diags: list[Diagnostic]) -> None:
+    printed = _diag_print(diags)
+    assert len(set(printed)) == len(printed), printed
+
+
+def test_repro_one_written_obligation_is_one_record() -> None:
+    """The measure's subtraction is one written obligation, and is reported
+    as one record, refuted, with its E502 at the tail call, however the
+    later pass answers.  A join of the passes by display text after the
+    pass kept the first pass's record beside the later pass's undecided
+    one, two records for one subtraction (review 4886037700)."""
+    for answer in ("undecided", "timeout"):
+        out = _run(TAIL_MEASURE, answer)
+        subs = [o for o in out.obligations if o.kind == "nat_sub"]
+        assert [o.status for o in subs] == ["violated"], \
+            (answer, _obl_print(out.obligations))
+        _assert_no_diagnostic_twice(out.diagnostics)
+        _assert_partition_and_agreement(out)
+
+
+def test_repro_a_kept_refutation_keeps_its_error_at_the_tail_call() -> None:
+    """The refuted measure's E502 stands at the tail call (7:41), not at
+    the record's written site, and is reported with the refutation: a join
+    of a record to the diagnostics at its own location lost it when the
+    later pass timed out (review 4886037740)."""
+    for answer in ("undecided", "timeout"):
+        out = _run(TAIL_MEASURE, answer)
+        assert ("error", "E502", 7, 41) in {
+            (d.severity, d.error_code, d.location.line, d.location.column)
+            for d in out.diagnostics}, (answer, _diag_print(out.diagnostics))
+
+
+def test_repro_a_siblings_warning_at_the_same_site_stays() -> None:
+    """`@Int.1 / @Int.0` holds two obligations at one site: the division by
+    zero, refuted, and the quotient's overflow.  With the later pass
+    answering `disclosed`, the quotient's record is Tier 3 with E534, and
+    its E534 warning is reported with it: dropping every warning of the
+    later record's code at the site dropped the sibling's too (review
+    4886037716)."""
+    out = _run(PROGRAMS["div_zero"][2], "disclosed")
+    shown = _obl_print(out.obligations), _diag_print(out.diagnostics)
+    assert _the_refuted(out.obligations, "div_zero").status == "violated", \
+        shown
+    for record in out.obligations:
+        if record.error_code and record.status != "verified":
+            assert (record.error_code, _site(record)) in {
+                (d.error_code, _site(d)) for d in out.diagnostics}, shown
+    _assert_no_diagnostic_twice(out.diagnostics)
 
 
 # =====================================================================
@@ -656,7 +744,7 @@ def test_a_proof_from_a_withheld_fact_follows_the_later_pass(
 
 def test_repro_an_assert_proved_false_from_a_withheld_fact_is_tier3() -> None:
     """Both polarities, as #1403's test: false from the withheld fact was
-    E507 and kept by the ledger (`ok: false`), true from it was Tier 1 and
+    E507 and kept across passes (`ok: false`), true from it was Tier 1 and
     demoted.  Both are Tier 3 (E535), and the program is accepted."""
     _assert_proved_from_a_withheld_fact("assert_proved_false")
     _assert_proved_from_a_withheld_fact("assert_proved_true")
@@ -671,137 +759,208 @@ def test_repro_an_overflow_proved_from_a_withheld_fact() -> None:
 
 
 # =====================================================================
-# The ledger, on records built by hand: the join's edges
+# The store: a later premise the earlier question did not hold misses
+# =====================================================================
+
+#: What every later pass's question holds beside the premises the verifier
+#: gives it: a premise no earlier question held.  `fresh_premise` is a
+#: Boolean nothing constrains, so the answer is unchanged and only the
+#: subset test can tell the question apart; `goal_premise` is the goal
+#: itself, so the earlier model is no model of the later question.
+LATER_PREMISES = ("fresh_premise", "goal_premise")
+
+
+@contextlib.contextmanager
+def later_questions_hold_more(premise: str) -> Iterator[Record]:
+    """Every question of a pass after the first holds *premise* (one of
+    `LATER_PREMISES`) beside its own, and is asked of the real solver."""
+    record = Record()
+    real_fresh = ContractVerifier._fresh_smt
+    real_premises = SmtContext._premises
+    real_attempt = SmtContext._attempt_refutation
+    real_find = RefutationStore.find
+
+    def fresh(self: ContractVerifier, scope: Any) -> SmtContext:
+        smt = real_fresh(self, scope)
+        smt._stand_in_late = bool(self._disclosed_fns)  # type: ignore[attr-defined]
+        return smt
+
+    @contextlib.contextmanager
+    def premises(self: SmtContext, goal: Any, *a: Any,
+                 **kw: Any) -> Iterator[None]:
+        with real_premises(self, goal, *a, **kw):
+            if getattr(self, "_stand_in_late", False):
+                self.solver.add(z3.Bool("later_premise")
+                                if premise == "fresh_premise" else goal)
+            yield
+
+    def attempt(self: SmtContext, *a: Any, **kw: Any) -> Any:
+        if getattr(self, "_stand_in_late", False):
+            record.late_queries += 1
+        return real_attempt(self, *a, **kw)
+
+    def find(self: RefutationStore, *a: Any, **kw: Any) -> Any:
+        found = real_find(self, *a, **kw)
+        if found is not None:
+            record.hits += 1
+        return found
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(ContractVerifier, "_fresh_smt", fresh)
+        mp.setattr(SmtContext, "_premises", premises)
+        mp.setattr(SmtContext, "_attempt_refutation", attempt)
+        mp.setattr(RefutationStore, "find", find)
+        yield record
+
+
+@pytest.mark.parametrize("premise", LATER_PREMISES)
+@pytest.mark.parametrize("name", list(PROGRAMS))
+def test_a_later_premise_the_earlier_question_lacked_is_asked(
+    name: str, premise: str,
+) -> None:
+    """The soundness half of the class: a later question holding a premise
+    the earlier one did not is never answered from the store, whatever its
+    answer.  With a premise that changes nothing the solver is asked and
+    refutes again; with the goal as a premise the earlier model is no model,
+    and the later pass's proof is the verdict."""
+    kind, code, source = PROGRAMS[name]
+    with later_questions_hold_more(premise) as record:
+        cold = pipeline.verify(source, file=FILE, timeout_ms=BUDGET_MS)
+    assert cold.ran
+    ob = _the_refuted(list(cold.result.obligations), kind)
+    shown = _obl_print(list(cold.result.obligations))
+    assert record.hits == 0 and record.late_queries > 0, (record, shown)
+    if premise == "fresh_premise":
+        assert ob.status == "violated", shown
+    else:
+        assert ob.status == "verified", shown
+
+
+# =====================================================================
+# The store, unit by unit
 # =====================================================================
 
 
-def _ob(status: str, *, code: str = "", line: int = 3, column: int = 3,
-        kind: str = "ensures", ce: dict[str, str] | None = None,
-        by: str | None = None,
-        ) -> ProofObligation:
-    """A record; a refutation is by model unless *by* says otherwise."""
-    return ProofObligation(
-        fn_name="f", kind=kind, expr_text="x > 0", status=status,  # type: ignore[arg-type]
-        line=line, column=column, error_code=code, counterexample=ce,
-        file=FILE, refuted_by=(by if by is not None  # type: ignore[arg-type]
-                               else "model" if status == "violated" else ""))
+def _asking() -> tuple[list[bool], Any]:
+    """A count of the questions put to the solver (first attempts), and the
+    patch that keeps it."""
+    asked: list[bool] = []
+    real = SmtContext._attempt_refutation
+
+    def attempt(self: SmtContext, *a: Any, **kw: Any) -> Any:
+        asked.append(True)
+        return real(self, *a, **kw)
+
+    return asked, attempt
 
 
-def _diag(code: str, severity: str, *, line: int = 3, column: int = 3,
-          text: str = "") -> Diagnostic:
-    return Diagnostic(
-        description=text or code, location=SourceLocation(FILE, line, column),
-        severity=severity, error_code=code)
+def _in_pass(store: RefutationStore) -> SmtContext:
+    smt = SmtContext(timeout_ms=BUDGET_MS)
+    smt.refutations = store
+    return smt
 
 
-def _ledger() -> Any:
-    from vera.verifier import RefutationLedger
-    return RefutationLedger()
+def test_the_store_answers_the_same_question_over_fewer_premises() -> None:
+    x = z3.Int("x")
+    store = RefutationStore()
+    asked, attempt = _asking()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(SmtContext, "_attempt_refutation", attempt)
+        first = _in_pass(store).check_valid(x > 0, [x < 10, x > -5])
+        assert first.status == "violated" and len(asked) == 1
+        # The pass that refuted it asks again: only an earlier pass's
+        # answers are read.
+        assert _in_pass(store).check_valid(x > 0, [x < 10, x > -5]).status \
+            == "violated" and len(asked) == 2
+        store.next_pass()
+        later = _in_pass(store)
+        # The same question, and over a subset of its premises: the first
+        # answer, the very object, and no question asked.
+        assert later.check_valid(x > 0, [x < 10, x > -5]) is first
+        assert later.check_valid(x > 0, [x < 10]) is first
+        assert later.check_valid(x > 0, []) is first
+        assert len(asked) == 2
+        # A premise the first question did not hold, or another goal: asked.
+        later.check_valid(x > 0, [x < 10, x > -5, x != -1])
+        assert len(asked) == 3
+        later.check_valid(x > 1, [x < 10])
+        assert len(asked) == 4
 
 
-def test_repro_a_refutation_missing_from_the_last_pass_is_kept() -> None:
-    ledger = _ledger()
-    refuted, error = _ob("violated", ce={"x": "-1"}), _diag("E500", "error")
-    other = _ob("verified", line=9, kind="div_zero")
-    ledger.settle([refuted, other], [error])
-    obls, diags = ledger.settle([other], [])
-    assert obls == [other, refuted]
-    assert diags == [error]
+def test_a_proof_or_an_undecided_answer_is_never_stored() -> None:
+    """`unsat` and `unknown` are asked again in every pass: a proof rests
+    on its premises, and an `unknown` decided nothing."""
+    x = z3.Int("x")
+    store = RefutationStore()
+    asked, attempt = _asking()
+    real_check = z3.Solver.check
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(SmtContext, "_attempt_refutation", attempt)
+        assert _in_pass(store).check_valid(x > 0, [x > 5]).status == "verified"
+        mp.setattr(z3.Solver, "check", lambda self, *a: z3.unknown)
+        assert _in_pass(store).check_valid(x > 0, [x < 10]).status == "unknown"
+        mp.setattr(z3.Solver, "check", real_check)
+        store.next_pass()
+        later = _in_pass(store)
+        assert later.check_valid(x > 0, [x > 5]).status == "verified"
+        assert later.check_valid(x > 0, [x < 10]).status == "violated"
+        assert len(asked) == 4
 
 
-def test_repro_the_later_verdict_is_replaced_in_place() -> None:
-    ledger = _ledger()
-    first = _ob("violated", ce={"x": "-1"})
-    error = _diag("E500", "error", text="refuted at x = -1")
-    ledger.settle([first], [error])
-    before, after = _diag("W003", "warning", line=1), _diag(
-        "E100", "warning", line=20)
-    later = _ob("tier3", code="E522")
-    note = _diag("E522", "warning")
-    obls, diags = ledger.settle([later], [before, note, after])
-    assert obls == [first]
-    assert diags == [before, error, after]
+def test_the_store_reads_scope_goal_premises_and_stand_ins() -> None:
+    """`find`, directly: every part of the question must match, and every
+    constant the model reads that the asking context counts a stand-in must
+    be one the model was shown free at."""
+    store = RefutationStore()
+    answer = SmtResult(status="violated")
+    shown, other = z3.Int("_opaque_1"), z3.Int("_opaque_2")
+    store.add(Refutation(
+        scope=b"s", goal=b"g", premises=frozenset({b"p", b"q"}),
+        reads=(shown, other, z3.Int("x")), shown_free=frozenset({"_opaque_1"}),
+        result=answer, pass_no=0))
+
+    def none(_c: Any) -> bool:
+        return False
+
+    def opaque(c: Any) -> bool:
+        return str(c.decl().name()).startswith("_opaque_")
+
+    def only_shown(c: Any) -> bool:
+        return c.eq(shown)
+
+    assert store.find(b"s", b"g", frozenset({b"p"}), none) is None
+    store.next_pass()
+    assert store.find(b"s", b"g", frozenset({b"p"}), none) is answer
+    assert store.find(b"s", b"g", frozenset({b"p"}), only_shown) is answer
+    assert store.find(b"s", b"g", frozenset({b"p", b"r"}), none) is None
+    assert store.find(b"s", b"h", frozenset({b"p"}), none) is None
+    assert store.find(b"t", b"g", frozenset({b"p"}), none) is None
+    # A stand-in the model reads and was not shown free at: the model may
+    # rest on the value it chose there.
+    assert store.find(b"s", b"g", frozenset({b"p"}), opaque) is None
 
 
-def test_repro_a_later_refutation_replaces_the_earlier() -> None:
-    ledger = _ledger()
-    ledger.settle([_ob("violated", ce={"x": "-1"})],
-                  [_diag("E500", "error", text="x = -1")])
-    second = _ob("violated", ce={"x": "-2"})
-    error = _diag("E500", "error", text="x = -2")
-    assert ledger.settle([second], [error]) == ([second], [error])
-    # ... and a third pass that does not refute it keeps the second's.
-    obls, diags = ledger.settle([_ob("timeout", code="E524")],
-                                [_diag("E524", "warning")])
-    assert obls == [second] and diags == [error]
-
-
-def test_repro_a_shared_site_drops_only_the_later_verdicts_own_code() -> None:
-    """Two obligations at one site: which diagnostic belongs to which is
-    known only by code, so the later verdict's own code is dropped and the
-    other obligation's diagnostics stay."""
-    ledger = _ledger()
-    refuted = _ob("violated", kind="div_zero", code="E526")
-    error = _diag("E526", "error")
-    partner = _ob("tier3", kind="int_overflow")
-    ledger.settle([refuted, partner], [error])
-    later = _ob("tier3", kind="div_zero", code="E522")
-    partner_now = _ob("tier3", kind="int_overflow", code="E534")
-    mine, theirs = _diag("E522", "warning"), _diag("E534", "warning")
-    obls, diags = ledger.settle([later, partner_now], [mine, theirs])
-    assert obls == [refuted, partner_now]
-    assert diags == [error, theirs]
-
-
-def test_repro_a_verified_then_unknown_is_demoted() -> None:
-    """The other direction is untouched: a proof a later pass does not
-    reproduce is not kept."""
-    ledger = _ledger()
-    ledger.settle([_ob("verified")], [])
-    later, note = _ob("timeout", code="E524"), _diag("E524", "warning")
-    assert ledger.settle([later], [note]) == ([later], [note])
-
-
-def test_repro_a_refutation_by_proof_follows_the_later_pass() -> None:
-    """A refutation reached by a proof rests on its premises; a later pass
-    that holds fewer may not repeat it, and its answer is reported."""
-    ledger = _ledger()
-    ledger.settle([_ob("violated", kind="assert", code="E507", by="proof")],
-                  [_diag("E507", "error")])
-    later = _ob("tier3", kind="assert", code="E535")
-    note = _diag("E535", "warning")
-    assert ledger.settle([later], [note]) == ([later], [note])
-    # Nor is one missing from the later pass's stream brought back.
-    ledger = _ledger()
-    ledger.settle([_ob("violated", kind="assert", code="E507", by="proof")],
-                  [_diag("E507", "error")])
-    assert ledger.settle([], []) == ([], [])
-
-
-def test_repro_a_rule_refutation_stands() -> None:
-    """A refutation decided with no premise (`state_decl`, a literal's
-    domain) no pass can withdraw."""
-    ledger = _ledger()
-    refuted = _ob("violated", kind="state_decl", code="E533", by="rule")
-    error = _diag("E533", "error")
-    ledger.settle([refuted], [error])
-    assert ledger.settle([], []) == ([refuted], [error])
-
-
-def test_repro_a_later_proof_does_not_displace_an_earlier_model() -> None:
-    """Refuted by a model, then by a proof, then undecided: the proof is
-    reported while it stands, and the model, which holds under the fewer
-    premises of every later pass, is what is kept after it."""
-    ledger = _ledger()
-    model = _ob("violated", ce={"x": "-1"})
-    model_error = _diag("E500", "error", text="x = -1")
-    ledger.settle([model], [model_error])
-    proof = _ob("violated", ce={"x": "-2"}, by="proof")
-    proof_error = _diag("E500", "error", text="x = -2")
-    assert ledger.settle([proof], [proof_error]) == ([proof], [proof_error])
-    obls, diags = ledger.settle([_ob("timeout", code="E524")],
-                                [_diag("E524", "warning")])
-    assert obls == [model] and diags == [model_error]
+def test_a_replayed_slice_stores_what_it_stored_once() -> None:
+    """The warm session keeps what a slice stored (`since`) and stores it
+    again on a replay (`restore`), as the pass it is replayed in, and a
+    question already stored is stored once."""
+    store = RefutationStore()
+    entry = Refutation(
+        scope=b"s", goal=b"g", premises=frozenset({b"p"}), reads=(),
+        shown_free=frozenset(), result=SmtResult(status="violated"),
+        pass_no=0)
+    mark = store.mark()
+    store.add(entry)
+    kept = store.since(mark)
+    assert kept == (entry,)
+    fresh = RefutationStore()
+    fresh.next_pass()
+    fresh.restore(kept)
+    fresh.restore(kept)
+    assert fresh.since(0) == (dataclasses.replace(entry, pass_no=1),)
+    assert fresh.find(b"s", b"g", frozenset({b"p"}), bool) is None
+    fresh.next_pass()
+    assert fresh.find(b"s", b"g", frozenset({b"p"}), bool) is entry.result
 
 
 # =====================================================================

@@ -349,7 +349,7 @@ class VerificationSession:
         # with every other piece of the pass's context, by the one setter
         # the cold fixpoint calls (#2017).
         context = self._fixpoint.context
-        context.apply(verifier)
+        self._fixpoint.begin(verifier)
         # #1480: every refinement predicate the program declares, discharged
         # once, first — exactly where the cold `_verify_all_declarations`
         # runs it, so the two streams agree in order as well as content.  Not
@@ -411,6 +411,10 @@ class VerificationSession:
             if cached is not None:
                 out_diags.extend(cached.diagnostics)
                 out_obls.extend(cached.obligations)
+                # #2013: and what the slice refuted, stored again as this
+                # pass's, so a later pass of this fixpoint reads it as it
+                # would had the slice been verified here.
+                self._fixpoint.refutations.restore(cached.refutations)
                 # F2: the slice's whole contribution, `where` helpers with
                 # it.  Seeded back onto the verifier as well as into the
                 # session's set, because a LATER fresh slice consults
@@ -423,6 +427,7 @@ class VerificationSession:
             d0 = len(verifier.errors)
             o0 = len(verifier.obligations)
             before = dict(verifier._result_disclosed_fns)
+            refuted_from = self._fixpoint.refutations.mark()
             verifier._verify_fn(decl)
             # F2: the DELTA this slice produced — the declaration itself and
             # any `where` helper of it that forwards a disclosed value.
@@ -434,6 +439,7 @@ class VerificationSession:
                 diagnostics=list(verifier.errors[d0:]),
                 obligations=list(verifier.obligations[o0:]),
                 result_disclosed=contributed,
+                refutations=self._fixpoint.refutations.since(refuted_from),
             )
             self._cache.put(key, entry)
             out_diags.extend(entry.diagnostics)
@@ -453,16 +459,15 @@ class VerificationSession:
         verifier._verify_shadowed_module_generics()
         out_obls.extend(verifier.obligations[o0:])
         out_diags.extend(verifier.errors[e0:])
-        # #2013, #2017: the pass's streams settled by the refutation
-        # ledger, and the context the next pass runs under, by the one
-        # function the cold fixpoint uses (`DisclosureFixpoint.next_pass`):
-        # the disclosed set (the obligation stream's, with the functions
-        # that hand on a disclosed value, #1407, of which the verifier's own
-        # map is the superset: a replayed slice's contribution is seeded
-        # back onto it above), grown, never replaced, and each disclosed
+        # #2017: the context the next pass runs under, by the one function
+        # the cold fixpoint uses (`DisclosureFixpoint.next_pass`): the
+        # disclosed set (the obligation stream's, with the functions that
+        # hand on a disclosed value, #1407, of which the verifier's own map
+        # is the superset: a replayed slice's contribution is seeded back
+        # onto it above), grown, never replaced, and each disclosed
         # function's reason.  None where the pass disclosed nothing new.
-        out_obls, out_diags, following = self._fixpoint.next_pass(
-            out_obls, out_diags, verifier._result_disclosed_fns)
+        following = self._fixpoint.next_pass(
+            out_obls, verifier._result_disclosed_fns)
         if following is not None:
             # Re-run under it.  The set only grows, so this terminates; the
             # cache is keyed on the context, so slices from the previous one

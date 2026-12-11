@@ -103,8 +103,9 @@ GROWS = (ISSUE_2017
 @contextmanager
 def first_pass_refutes_mk() -> Iterator[list[frozenset[str]]]:
     """Every query verifying `mk` in the first pass (the one run under an
-    empty disclosed set) answers `violated` by proof, which the #2013
-    ledger does not keep; every other query is the solver's.  Yields the
+    empty disclosed set) answers `violated` at `check_valid`, above the
+    #2013 store, so no later pass is given that answer (as a refutation by
+    proof is not); every other query is the solver's.  Yields the
     disclosed set each pass verifying `g` ran under.
 
     A refutation, not a timeout: a timeout at `mk`'s narrowing is Tier 3
@@ -131,7 +132,7 @@ def first_pass_refutes_mk() -> Iterator[list[frozenset[str]]]:
     def check(self: SmtContext, goal: Any, assumptions: Any,
               **kw: Any) -> SmtResult:
         if current and current[-1] == ("mk", True):
-            return SmtResult(status="violated", refuted_by="proof")
+            return SmtResult(status="violated")
         return real_check(self, goal, assumptions, **kw)
 
     with pytest.MonkeyPatch.context() as mp:
@@ -235,13 +236,11 @@ def test_reasons_only_climb_so_the_fixpoint_ends() -> None:
     def rec(fn: str, status: str) -> ProofObligation:
         return ProofObligation(
             fn_name=fn, kind="ensures", expr_text="x", status=status,  # type: ignore[arg-type]
-            line=1, column=1, file=FILE,
-            refuted_by="proof" if status == "violated" else "")
+            line=1, column=1, file=FILE)
 
     for status in ("tier3_unguarded", "timeout", "violated", "timeout",
                    "tier3_unguarded"):
-        _, _, nxt = fixpoint.next_pass([rec("f", status)], [], ())
-        seen.append(nxt)
+        seen.append(fixpoint.next_pass([rec("f", status)], ()))
     assert [None if c is None else dict(c.unestablished) for c in seen] == [
         {"f": "disclosed"}, {"f": "undecided"}, {"f": "refuted"}, None, None]
 
