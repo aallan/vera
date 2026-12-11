@@ -262,6 +262,7 @@ class StringPool:
 
     _strings: dict[str, tuple[int, int]] = field(default_factory=dict)
     _offset: int = 0
+    _named: dict[str, int] = field(default_factory=dict)
 
     def intern(self, value: str) -> tuple[int, int]:
         """Return (offset, length) for a string, deduplicating."""
@@ -281,6 +282,14 @@ class StringPool:
         offset = self._offset
         self._offset += size
         return offset
+
+    def reserve_once(self, name: str, size: int) -> int:
+        """:meth:`reserve`, once per module for *name*: every caller naming
+        it is given the same region (a generated function's working memory,
+        whose text is emitted once and must name one address, #1869)."""
+        if name not in self._named:
+            self._named[name] = self.reserve(size)
+        return self._named[name]
 
     def entries(self) -> list[tuple[str, int, int]]:
         """Return all (value, offset, length) sorted by offset."""
@@ -556,12 +565,13 @@ def contains_shadow_push(instructions: Iterable[str]) -> bool:
 # Whitespace predicate emitter
 # =====================================================================
 
-def emit_is_ascii_whitespace(byte_local: int, indent: str = "") -> list[str]:
+def emit_is_ascii_whitespace(byte_local: int | str, indent: str = "") -> list[str]:
     """Generate WAT instructions for the canonical ASCII-whitespace
     predicate.
 
-    Reads the byte value from ``byte_local`` and leaves a 0/1 i32 on
-    the operand stack.  Matches Python's ``str.isspace()`` ASCII set:
+    Reads the byte value from ``byte_local`` (a local's index, or its
+    ``$name`` in a generated helper that names its locals) and leaves a
+    0/1 i32 on the operand stack.  Matches Python's ``str.isspace()`` ASCII set:
     ``{tab(9), LF(10), VT(11), FF(12), CR(13), space(32)}``.  The
     four contiguous control codes 9..=13 collapse into a single
     branchless range check ``(byte - 9) < 5``.
@@ -569,8 +579,11 @@ def emit_is_ascii_whitespace(byte_local: int, indent: str = "") -> list[str]:
     All four sites that test for ASCII whitespace
     (``_translate_is_whitespace``, ``_translate_trim``'s
     ``_is_ws_inline`` closure, and the count and emit passes inside
-    ``_translate_structural_split`` for ``string_words``) MUST go
-    through this helper rather than re-encoding the byte literals.
+    ``_translate_structural_split`` for ``string_words``), and the
+    four parsing built-ins (``vera/wasm/calls_parsing.py`` and the
+    ``parse_float64`` helper in ``vera/wasm/float_parse.py``, #1869),
+    MUST go through this helper rather than re-encoding the byte
+    literals.
     Open-coded copies will silently diverge — see PR #510 round 2,
     where ``_translate_strip`` open-coded a narrower set
     {32, 9, 10, 13} that lacked VT/FF.

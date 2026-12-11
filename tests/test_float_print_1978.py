@@ -58,6 +58,7 @@ from vera.wasm.float_print import float_text
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/float_print.py",
+    "vera/wasm/bignum.py",
     "vera/wasm/calls_strings.py",
     "vera/verifier.py",
     "vera/cli.py",
@@ -818,7 +819,7 @@ def test_repro_the_upgrade_notes_six_place_recipes() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Reading back what is printed: open until #1869
+# Reading back what is printed (#1869)
 # ---------------------------------------------------------------------------
 
 _READ_BACK_SRC = """\
@@ -857,22 +858,19 @@ def test_repro_what_reads_back_today() -> None:
         assert _read_back(x) == 0, x
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "#1869: parse_float64 rounds at each digit, so a long positional "
-    "decimal does not read back as the Float64 nearest it"))
 def test_repro_a_long_positional_decimal_reads_back() -> None:
     """`2^60 + 512` prints `1152921504606847500.0`, whose nearest `Float64`
-    is `2^60 + 512` (the oracle's interval holds it), and reads back as a
-    value above it."""
+    is `2^60 + 512` (the oracle's interval holds it), and reads back as
+    it: `parse_float64` rounds the decimal once (#1869), where it rounded at
+    each digit and read a value above it."""
     x = 2.0 ** 60 + 512
     assert oracle(x) == "1152921504606847500.0"
     assert _reads_back("1152921504606847500.0", x)
     assert _read_back(x) == 0
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-    "#1869: parse_float64 refuses the exponent form float_to_string writes "
-    "below 1e-6 and from 1e21 up"))
 def test_repro_an_exponent_form_reads_back() -> None:
+    """`parse_float64` reads the exponent form `float_to_string` writes
+    below `1e-6` and from `1e21` (#1869), which it refused."""
     assert oracle(1e-7) == "1e-7"
     assert _read_back(1e-7) == 0

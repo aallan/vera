@@ -2593,6 +2593,23 @@
     ]
   },
   {
+    "id": "ch09_parse_grammar",
+    "file": "ch09_parse_grammar.vera",
+    "chapter": 9,
+    "title": "The parsing built-ins' grammars: whitespace, signs, exponent, the nearest Float64",
+    "level": "run",
+    "spec_ref": "Section 9.6.15",
+    "expected_stdout": "Ok 7\nOk 7\nOk 0\nErr invalid digit\nOk -12\nErr invalid digit\nErr out of range\nOk true\nOk 1000.0\nOk 0.25\nOk 1e-7\nOk 1e+21\ntrue\ntrue\nErr invalid character\nErr invalid character\nErr invalid character\nErr out of range\n-inf\nErr invalid character\nErr invalid character\n",
+    "expected_exit": 0,
+    "features": [
+      "parse_nat",
+      "parse_int",
+      "parse_bool",
+      "parse_float64",
+      "result_type"
+    ]
+  },
+  {
     "id": "ch09_option_result_combinators",
     "file": "ch09_option_result_combinators.vera",
     "chapter": 9,
