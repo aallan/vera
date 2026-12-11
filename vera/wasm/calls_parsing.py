@@ -113,6 +113,10 @@ class CallsParsingMixin:
         ``ok_store`` writes into the 16-byte cell at ``out`` (it is given
         the pointer on the stack and stores through it), else ``Err`` of
         the message the status names.  Leaves the pointer on the stack."""
+        # It allocates and roots here, so it declares the allocator here
+        # (`$gc_sp` exists only in a module that sets this), whatever its
+        # callers have set.
+        self.needs_alloc = True
         out = self.alloc_local("i32")
         msg_ptr = self.alloc_local("i32")
         msg_len = self.alloc_local("i32")
