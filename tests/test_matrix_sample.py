@@ -738,6 +738,7 @@ MARKED_FILES = (
     "test_one_error_per_refusal_1563.py",
     "test_one_fit_at_every_site_1684.py",
     "test_operation_row_1702.py",
+    "test_parsing_grammar_1869.py",
     "test_persistent_map_set_1676.py",
     "test_pragma_placement_matrix.py",
     "test_reader_fact_1897.py",
