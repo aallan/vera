@@ -1,0 +1,110 @@
+-- Conformance: the parsing built-ins' grammars (Chapter 9, Section 9.6.15)
+-- Tests: every whitespace class stripped at both ends, parse_nat's signs,
+-- the grammar held before the range, parse_float64's exponent and its
+-- refusals (a leading +, no integer digit, no fraction digit), the nearest
+-- Float64 (one rounding), out of range, a signed zero, nan refused
+private fn nat_text(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match parse_nat(@String.0) {
+    Ok(@Nat) -> string_concat("Ok ", nat_to_string(@Nat.0)),
+    Err(@String) -> string_concat("Err ", @String.0)
+  }
+}
+
+private fn int_text(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match parse_int(@String.0) {
+    Ok(@Int) -> string_concat("Ok ", int_to_string(@Int.0)),
+    Err(@String) -> string_concat("Err ", @String.0)
+  }
+}
+
+private fn bool_text(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match parse_bool(@String.0) {
+    Ok(@Bool) -> if @Bool.0 then {
+      "Ok true"
+    } else {
+      "Ok false"
+    },
+    Err(@String) -> string_concat("Err ", @String.0)
+  }
+}
+
+private fn float_text(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match parse_float64(@String.0) {
+    Ok(@Float64) -> string_concat("Ok ", float_to_string(@Float64.0)),
+    Err(@String) -> string_concat("Err ", @String.0)
+  }
+}
+
+private fn is_nearest(@String, @Float64 -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match parse_float64(@String.0) {
+    Ok(@Float64) -> @Float64.0 == @Float64.1,
+    Err(_) -> false
+  }
+}
+
+private fn reciprocal(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match parse_float64(@String.0) {
+    Ok(@Float64) -> float_to_string(1.0 / @Float64.0),
+    Err(@String) -> string_concat("Err ", @String.0)
+  }
+}
+
+private fn line(@String -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print(string_concat(@String.0, "\n"))
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  line(nat_text("\t7\r\n"));
+  line(nat_text("+7"));
+  line(nat_text("-0"));
+  line(nat_text("-1"));
+  line(int_text("\n-12\t"));
+  line(int_text("99999999999999999999x"));
+  line(int_text("99999999999999999999"));
+  line(bool_text("\ttrue\r\n"));
+  line(float_text("1e3"));
+  line(float_text("2.5E-1"));
+  line(float_text("1e-7"));
+  line(float_text("1e+21"));
+  line(bool_to_string(is_nearest("1152921504606847500.0", 1152921504606847500.0)));
+  line(bool_to_string(is_nearest("9007199254740993", 9007199254740992.0)));
+  line(float_text("+1.0"));
+  line(float_text(".5"));
+  line(float_text("5."));
+  line(float_text("1e400"));
+  line(reciprocal("-1e-400"));
+  line(float_text(" 1 2 "));
+  line(float_text("nan"))
+}
