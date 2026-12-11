@@ -350,7 +350,7 @@ public fn sl(@Float64 -> @String)
   ensures(true)
   effects(pure)
 {
-  show(Cons(@Float64.0, Nil))
+  show(Cons(@Float64.0, Cons(0.0 - @Float64.0, Nil)))
 }
 
 public fn post(@Float64 -> @String)
@@ -362,15 +362,21 @@ public fn post(@Float64 -> @String)
 }
 """
 
-#: Each route's text around the value's.
+#: Each route's text around the value's.  `sl` renders its first `Cons`
+#: inline and the second, holding the negated value, in the data type's
+#: generated helper, so the helper's text is checked too.
 _ROUTES = {
     "fs": "{}",
     "sh": "{}",
     "ip": "<{}>",
     "so": "Some({})",
-    "sl": "Cons({}, Nil)",
+    "sl": "Cons({}, Cons({}, Nil))",
     "post": "{}",
 }
+
+
+def _expected(route: str, x: float) -> str:
+    return _ROUTES[route].format(oracle(x), oracle(-x))
 
 
 @functools.cache
@@ -386,7 +392,7 @@ def test_a_parameter_by_each_route(name: str, route: str) -> None:
     x = _FLOATS[name]
     ran = pipeline.run(_param_module(), route, [x])
     assert ran.trap is None, (x, route, ran.trap)
-    assert ran.value == _ROUTES[route].format(oracle(x)), (x, route, ran.value)
+    assert ran.value == _expected(route, x), (x, route, ran.value)
 
 
 # ---------------------------------------------------------------------------
@@ -427,6 +433,8 @@ def _node(wasm: Path) -> dict[str, object]:
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
     assert isinstance(out, dict)
+    # The harness exits 0 after a guest trap, with the trap in `error`.
+    assert out["error"] is None, out["error"]
     return out
 
 
@@ -692,6 +700,15 @@ def test_repro_the_module_has_no_rendering_trap() -> None:
         assert instruction not in body, instruction
 
 
+def test_repro_the_command_line_text_of_the_edge_values() -> None:
+    """The command line's printer on the cells a sampled run of the
+    parametrised route can leave out: the non-finite values, both zeros,
+    the two forms' edges."""
+    assert [float_text(x) for x in
+            (math.inf, -math.inf, math.nan, 0.0, -0.0, 42.0, 1e-7, 1e21)] == [
+        "inf", "-inf", "nan", "0.0", "0.0", "42.0", "1e-7", "1e+21"]
+
+
 def test_repro_the_command_line_prints_a_negative_zero_result_as_zero(
     tmp_path: Path,
 ) -> None:
@@ -732,3 +749,125 @@ def test_repro_a_negative_decimal_zero_keeps_its_sign_as_a_value() -> None:
         '  IO.print(float_to_string(1.0 / decimal_to_float(d("-0"))));\n  ()\n}')
     ran = pipeline.run(pipeline.compile(src, file="r.vera"))
     assert ran.stdout == "-inf"
+
+
+def test_repro_a_negative_decimal_keeps_its_sign_on_both_hosts(
+    tmp_path: Path,
+) -> None:
+    """Only a zero loses its `-`: a negative value whose digits start with
+    `0` keeps it, on either host (the browser host tests the stored text
+    for a negative zero without reading its coefficient as a number)."""
+    cells = [('d("-0.001")', 0), ('d("-1E+3")', 0), ('d("-0.0000001")', 0),
+             ('d("-0E+3")', 0), ('d("-0.000")', 0)]
+    want = ["-0.001", "-1E+3", "-1E-7", "0E+3", "0.000"]
+    compiled = pipeline.compile(_decimal_program(cells), file="r.vera")
+    assert pipeline.run(compiled).stdout.splitlines() == want
+    if NODE is None:
+        return
+    wasm = tmp_path / "r.wasm"
+    wasm.write_bytes(compiled.result.wasm_bytes)
+    assert str(_node(wasm)["stdout"]).splitlines() == want
+
+
+# ---------------------------------------------------------------------------
+# The upgrade note's recipes for six places
+# ---------------------------------------------------------------------------
+
+_SIX_PLACES_SRC = """\
+public fn at_most(@Float64 -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  float_to_string(int_to_float(round(@Float64.0 * 1000000.0)) / 1000000.0)
+}
+
+public fn exactly(@Float64 -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  decimal_to_string(decimal_round(decimal_from_float(@Float64.0), 6))
+}
+"""
+
+
+def test_repro_the_upgrade_notes_six_place_recipes() -> None:
+    """The changelog's recipes, run: `format_au`'s rounding prints at most
+    six places, trailing zeros trimmed; a rounded `Decimal` prints exactly
+    six, its scale kept.  A value rounding up across the point, a negative
+    one and one rounding to a zero (whose sign is not printed)."""
+    compiled = pipeline.compile(_SIX_PLACES_SRC, file="six.vera")
+    assert compiled.ok, compiled.diagnostics
+    cells = {
+        1.5: ("1.5", "1.500000"),
+        0.000001: ("0.000001", "0.000001"),
+        -2.5: ("-2.5", "-2.500000"),
+        0.9999996: ("1.0", "1.000000"),
+        -0.0000004: ("0.0", "0.000000"),
+        1.2345675: ("1.234568", "1.234568"),
+    }
+    for x, (at_most, exactly) in cells.items():
+        assert pipeline.run(compiled, "at_most", [x]).value == at_most, x
+        assert pipeline.run(compiled, "exactly", [x]).value == exactly, x
+
+
+# ---------------------------------------------------------------------------
+# Reading back what is printed: open until #1869
+# ---------------------------------------------------------------------------
+
+_READ_BACK_SRC = """\
+public fn read_back(@Float64 -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match parse_float64(float_to_string(@Float64.0)) {
+    Ok(@Float64) -> if @Float64.0 == @Float64.1 then { 0 } else { 1 },
+    Err(@String) -> 2
+  }
+}
+"""
+
+
+@functools.cache
+def _read_back_module() -> pipeline.Compiled:
+    compiled = pipeline.compile(_READ_BACK_SRC, file="read_back.vera")
+    assert compiled.ok, compiled.diagnostics
+    return compiled
+
+
+def _read_back(x: float) -> int:
+    """0 where `parse_float64(float_to_string(x)) == x`, 1 where it reads
+    back as another value, 2 where it is an `Err`."""
+    ran = pipeline.run(_read_back_module(), "read_back", [x])
+    assert ran.trap is None, (x, ran.trap)
+    assert isinstance(ran.value, int)
+    return ran.value
+
+
+def test_repro_what_reads_back_today() -> None:
+    """The decided instances that `parse_float64` reads back now."""
+    for x in (0.1, 0.1 + 0.2, 42.0, 2.0 ** 53, -2.5, 1e-6):
+        assert _read_back(x) == 0, x
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "#1869: parse_float64 rounds at each digit, so a long positional "
+    "decimal does not read back as the Float64 nearest it"))
+def test_repro_a_long_positional_decimal_reads_back() -> None:
+    """`2^60 + 512` prints `1152921504606847500.0`, whose nearest `Float64`
+    is `2^60 + 512` (the oracle's interval holds it), and reads back as a
+    value above it."""
+    x = 2.0 ** 60 + 512
+    assert oracle(x) == "1152921504606847500.0"
+    assert _reads_back("1152921504606847500.0", x)
+    assert _read_back(x) == 0
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
+    "#1869: parse_float64 refuses the exponent form float_to_string writes "
+    "below 1e-6 and from 1e21 up"))
+def test_repro_an_exponent_form_reads_back() -> None:
+    assert oracle(1e-7) == "1e-7"
+    assert _read_back(1e-7) == 0

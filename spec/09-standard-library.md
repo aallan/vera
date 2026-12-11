@@ -1198,7 +1198,7 @@ public fn float_to_string(@Float64 -> @String)
 
 Renders a `Float64` as the shortest decimal that reads back as the same value ([#1978](https://github.com/aallan/vera/issues/1978)). It is defined for every `Float64` and never traps.
 
-- **The digits.** The fewest significant digits whose decimal reads back as the value (`parse_float64`, §9.6.15, reads to the nearest `Float64`, a tie to the even one). Where more than one string of that many digits reads back, the one nearest the value; where two are equally near, the one whose last digit is even. So no non-zero value prints as zero, two different values never print alike, and `parse_float64(float_to_string(x))` is `x` for every finite `x`.
+- **The digits.** The fewest significant digits whose decimal reads back as the value: rounded once to the nearest `Float64`, a tie to the one whose significand is even, the decimal is the value again. Where more than one string of that many digits reads back, the one nearest the value; where two are equally near, the one whose last digit is even. So no non-zero value prints as zero, two different values never print alike, and `parse_float64(float_to_string(x))` is `x` for every finite `x`.
 - **Their placement.** As `json_stringify` places a number's (§9.7.1, ECMAScript's `Number::toString`): positionally from `1e-6` up to but not including `1e21`, and otherwise as one digit, the rest of the digits after a `.` if there are any, `e`, and the exponent with its sign and no padding. A whole value written positionally keeps one fractional digit, `.0`, so it reads as a `Float64`; the exponent form has none.
 - **The sign.** A negative value starts with `-`. A zero prints `"0.0"`, whatever its sign.
 

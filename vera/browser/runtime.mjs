@@ -2653,10 +2653,13 @@ function buildImportObject(module, moduleBytes) {
     // A zero prints without a sign, its scale kept (spec §9.7.2, #1978):
     // the stored text of a negative zero is the zero's own after its "-".
     // The value keeps its sign (decimal_to_float reads the stored text).
+    // The stored text is canonical (decToString), so a zero's coefficient
+    // is the one digit `0`: the test reads the text, and a render never
+    // converts a long coefficient to a BigInt.
+    const NEGATIVE_ZERO = /^-0(?:\.0*)?(?:E[+-]\d+)?$/;
     imports.vera.decimal_to_string = (h) => {
       const s = decimalStore.get(h);
-      const d = decParse(s);
-      return allocString(d !== null && d.sign && d.coeff === 0n ? s.slice(1) : s);
+      return allocString(NEGATIVE_ZERO.test(s) ? s.slice(1) : s);
     };
   }
   if (needed.has("decimal_to_float")) {
