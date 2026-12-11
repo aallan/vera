@@ -60,6 +60,7 @@ from typing import Any
 import pytest
 
 from tests import pipeline
+from tests.codegen_helpers import reached_functions, trapping_instructions
 from tests.test_float_print_1978 import _ALL as _PRINTED_VALUES
 from tests.test_float_print_1978 import oracle as _printed
 from vera.codegen import CompileResult
@@ -1036,7 +1037,7 @@ def test_repro_the_reader_has_no_trapping_instruction() -> None:
     """No instruction of the generated reader can trap: no division, no
     truncation of a float, no `unreachable`; in every function it reaches,
     the big-number routines included, and it reaches no allocator."""
-    reached = _reached(_row_module(False).wat, "$vera_parse_float64")
+    reached = reached_functions(_row_module(False).wat, "$vera_parse_float64")
     assert "$alloc" not in reached, sorted(reached)
     for name in ("$vera_parse_float64", "$vera_atof_cmp", "$vera_atof_skip",
                  "$vera_atof_ws", "$vera_bn_bitlen", "$vera_bn_mul",
@@ -1044,26 +1045,7 @@ def test_repro_the_reader_has_no_trapping_instruction() -> None:
                  "$vera_bn_cmp", "$vera_bn_set"):
         assert name in reached, (name, sorted(reached))
     for name, body in reached.items():
-        for instruction in ("trunc_f64", "div_", "rem_", "unreachable"):
-            assert instruction not in body, (name, instruction)
-
-
-def _reached(wat: str, entry: str) -> dict[str, str]:
-    """The body of *entry* and of every function it calls, transitively;
-    the allocator by name alone (its body is the runtime's, not read)."""
-    bodies: dict[str, str] = {}
-    todo = [entry]
-    while todo:
-        name = todo.pop()
-        if name in bodies:
-            continue
-        if name == "$alloc":
-            bodies[name] = ""
-            continue
-        start = wat.index(f"(func {name} ")
-        bodies[name] = wat[start:wat.index("\n  )", start)]
-        todo += re.findall(r"call (\$[\w.]+)", bodies[name])
-    return bodies
+        assert not trapping_instructions(body), (name, trapping_instructions(body))
 
 
 _UPGRADE_SRC = """\

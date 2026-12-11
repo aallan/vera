@@ -874,7 +874,8 @@ class CallsStringsMixin:
         here, as every fresh String a caller holds is.
         """
         self.needs_alloc = True
-        self._show_hash_helpers.update(float_print.HELPERS)
+        self._show_hash_helpers.update(
+            float_print.helpers(float_print.scratch(self.string_pool)))
         ptr = self.alloc_local("i32")
         length = self.alloc_local("i32")
         return [

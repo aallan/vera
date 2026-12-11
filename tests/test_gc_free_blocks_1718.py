@@ -360,8 +360,9 @@ private fn one(@Int -> @Int)
 @Map<String, Int>.0, fn(@Map<String, Int>, @Int -> @Map<String, Int>) \
 effects(pure) {{ map_insert(@Map<String, Int>.0, \
 int_to_string(@Int.0 + @Int.1), @Int.0) }});
+  let @Array<String> = map_keys(@Map<String, Int>.0);
   let @Nat = churn(0, {churn});
-  array_fold(map_keys(@Map<String, Int>.0), \
+  array_fold(@Array<String>.0, \
 nat_to_int(@Nat.0) + map_size(@Map<String, Int>.0), \
 fn(@Int, @String -> @Int) effects(pure) \
 {{ @Int.0 + string_char_code(@String.0, 0) }})
@@ -463,10 +464,14 @@ SHAPES = ("array", "map", "string", "data")
 
 
 def _names_free_blocks(shape: str, width: str, trigger: str) -> bool:
-    """Whether the cell's program names free blocks: every cell but the
-    ordinary array, string and list below the bound, whose programs name
-    none at that width (at the base those three are green, the rest red)."""
-    return not (trigger == "ordinary" and width == "under" and shape != "map")
+    """Whether the cell's program names free blocks, read without Phase 1b:
+    every eager cell, and the ordinary map past the bound.  At the base the
+    ordinary array, string and list below the bound were green and the rest
+    red.  Since #2016 a reused block's header says the size asked for (the
+    mark scan reads no stale word in its slack), the sweep merges adjacent
+    free blocks and the free list is in address order, and the other
+    ordinary cells' programs name no free block even without Phase 1b."""
+    return trigger == "eager" or (shape == "map" and width == "past")
 
 
 def _assert_no_free_block_marked(shape: str, width: str, trigger: str,
@@ -563,23 +568,28 @@ def test_repro_a_reused_block_s_stale_word_marks_no_free_chain(
     """`examples/gc_pressure.vera`'s list, built three times collecting on
     every allocation, marks no free block.  At 6141d6ad the stale `next`
     word in a reused block's slack marked 300 free blocks, the old list
-    and the free chain behind it."""
+    and the free chain behind it.  Since #2016 the `Nil` that reuses a
+    freed `Cons` is given the 8 bytes it asks for (the rest is split off,
+    and its header says 8), so the stale word is past what the mark scan
+    reads: the list names no free block even without Phase 1b."""
     assert "repeat(3, 0)" in _GC_PRESSURE
     run = _counted(_GC_PRESSURE, True, monkeypatch)
     assert run.value == 3 * 5050, run
     assert run.counts["free_seen"] > 0, run.counts
     assert run.counts["free_marked"] == 0, run.counts
     with _without_phase_1b(monkeypatch):
-        _assert_the_base_marks_free_blocks(
-            _counted(_GC_PRESSURE, True, monkeypatch))
+        run = _counted(_GC_PRESSURE, True, monkeypatch)
+    assert run.value == 3 * 5050 and run.counts["free_marked"] == 0, run
 
 
 #: Drives the collector directly, on a module compiled to collect on every
 #: allocation: a rooted 24-byte block `S`; 64 blocks of 24 bytes and a
 #: block of `8 * wide` bytes whose words name them, all rooted while they
-#: are built and then unrooted; an allocation that no free block fits, so
-#: its collection frees the 65 and it bumps; `S`'s last word set to a free
-#: block's address (the `wide` one, or the 18th of the 64 when `wide` is
+#: are built and then unrooted but the odd blocks, which stay rooted as
+#: fences (the sweep merges adjacent free blocks, #2016, and a fence keeps
+#: each freed block a block of its own); an allocation that no free block fits, so
+#: its collection frees the 33 and it bumps; `S`'s last word set to a free
+#: block's address (the `wide` one, or the 19th of the 64 when `wide` is
 #: 0), as a stale word; and a second such allocation, whose collection is
 #: the one measured.  With `reuse`, a 24-byte block `R` is allocated after
 #: the first collection (off the free list: the heap does not grow),
@@ -615,10 +625,13 @@ def PROBE(store, exports, args):
     for i in range(1, wide_words):
         wr(wide + 4 * i, blocks[i % 64])
     sp.set_value(store, mark)
+    for b in blocks[1::2]:
+        root(b)
+    freed = blocks[0::2]
     alloc(store, 4 * wide_words + 64)
     assert len(set(blocks)) == 64
-    assert not any(rd(b - 4) & 1 for b in [*blocks, wide])
-    target = wide if wide_words else blocks[17]
+    assert not any(rd(b - 4) & 1 for b in [*freed, wide])
+    target = wide if wide_words else blocks[18]
     r = 0
     if reuse:
         hp = exports["vera.heap_ptr"]
@@ -631,7 +644,7 @@ def PROBE(store, exports, args):
         target = r
     wr(s + 20, target)
     alloc(store, 4 * wide_words + 64)
-    return {"marked": sum(rd(b - 4) & 1 for b in blocks if b != r),
+    return {"marked": sum(rd(b - 4) & 1 for b in freed if b != r),
             "wide_marked": rd(wide - 4) & 1, "s_marked": rd(s - 4) & 1,
             "s_word": rd(s + 20) == target,
             "r_marked": rd(r - 4) & 1 if r else None,
@@ -672,7 +685,7 @@ def test_repro_the_high_water_mark_stays_within_the_live_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A stale word to a freed block of 4,096 words, each naming one of 64
-    freed blocks, pushes none of them: the high-water mark stays within the
+    blocks (the 32 even ones freed), pushes none of them: the high-water mark stays within the
     live words and roots.  At 6141d6ad the freed block was marked and its
     4,095 words pushed."""
     run = _probe(2048, monkeypatch)
@@ -706,13 +719,15 @@ def test_check_marks_traps_on_a_mark_of_a_free_block(
 ) -> None:
     """`VERA_GC_CHECK_MARKS` finds a free block by walking the free list,
     not by reading the bitmap Phase 1b clears: with Phase 1b it holds over
-    the list `examples/gc_pressure.vera` builds, and dropped into a
-    collector without Phase 1b it traps at the first free block marked."""
-    run = _child(_wat(_GC_PRESSURE, True, monkeypatch, check_marks=True),
-                 "main")
-    assert run.trap is None and run.value == 3 * 5050, run
+    the array the matrix's eager cell below the bound builds, and dropped
+    into a collector without Phase 1b it traps at the first free block
+    marked."""
+    source = _program("array", WIDTHS["under"], CHURN["eager"])
+    run = _child(_wat(source, True, monkeypatch, check_marks=True), "main")
+    assert run.trap is None, run
+    assert run.value == _expected("array", WIDTHS["under"], CHURN["eager"]), run
     with _without_phase_1b(monkeypatch):
-        run = _child(_wat(_GC_PRESSURE, True, monkeypatch, check_marks=True),
+        run = _child(_wat(source, True, monkeypatch, check_marks=True),
                      "main")
     assert run.trap is not None and "unreachable" in run.trap, run
 

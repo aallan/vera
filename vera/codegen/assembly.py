@@ -71,6 +71,93 @@ def heap_trap(indent: str) -> str:
     return "".join(
         f"{indent}{instr}\n" for instr in signal_instructions("heap_exhausted"))
 
+
+#: `$alloc`'s reuse of the free block at ``$node`` (payload ``$node_size``
+#: bytes, ``$prev`` the node before it on the free list, 0 when it is the
+#: head) for a request of ``$size`` bytes (#2016).  A block occupies
+#: ``align_up(size + 4, 8)`` bytes from its header, so the free block's
+#: span and the request's are multiples of 8 and differ by a multiple of 8.
+#: The header says ``$size`` (the span is the same; the mark phase scans no
+#: word of the block past the request).  When the spans differ, the request
+#: keeps the front and the rest becomes a block of its own: a header whose
+#: payload is the rest less its 4-byte header, so the heap stays a chain of
+#: blocks from ``$gc_heap_start`` to ``$heap_ptr`` that the collector's
+#: walks step through, and the rest takes the node's place on the free list
+#: (its payload's first word is the link), so Phase 1b finds it and
+#: ``$gc_is_base`` refuses it.  The smallest rest is 8 bytes: a header and
+#: the link.  So a reused block is never more than the 7 bytes of
+#: alignment slack longer than the request, as a bump allocation is; before
+#: this the whole block went to the request, and a small value kept alive
+#: held every byte of the larger block it was given.
+_ALLOC_TAKE = """\
+  (func $alloc_take (param $prev i32) (param $node i32) (param $node_size i32)
+      (param $size i32) (result i32)
+    (local $next i32) (local $total i32) (local $rest i32)
+    local.get $node
+    i32.load
+    local.set $next
+    ;; total = align_up(size + 4, 8); rest = align_up(node_size + 4, 8) - total
+    local.get $size
+    i32.const 11
+    i32.add
+    i32.const -8
+    i32.and
+    local.set $total
+    local.get $node_size
+    i32.const 11
+    i32.add
+    i32.const -8
+    i32.and
+    local.get $total
+    i32.sub
+    local.tee $rest
+    if
+      ;; The rest's header: payload rest - 4, unmarked
+      local.get $node
+      local.get $total
+      i32.add
+      i32.const 4
+      i32.sub
+      local.get $rest
+      i32.const 4
+      i32.sub
+      i32.const 1
+      i32.shl
+      i32.store
+      ;; It links to the node's successor and replaces the node
+      local.get $node
+      local.get $total
+      i32.add
+      local.get $next
+      i32.store
+      local.get $node
+      local.get $total
+      i32.add
+      local.set $next
+    end
+    ;; Unlink: prev.next (or the head) = next
+    local.get $prev
+    i32.eqz
+    if
+      local.get $next
+      global.set $gc_free_head
+    else
+      local.get $prev
+      local.get $next
+      i32.store
+    end
+    ;; The header: the size asked for, the mark clear.  Its span is the
+    ;; block's either way, and the mark scan reads no further than it.
+    local.get $node
+    i32.const 4
+    i32.sub
+    local.get $size
+    i32.const 1
+    i32.shl
+    i32.store
+    local.get $node
+  )"""
+
 # #1433: the two ways a module BINDS a function identifier — a definition,
 # `(func $name ...)` opening its line, and a function import,
 # `(import "m" "f" (func $name ...))`.  Both are in the one function index
@@ -623,29 +710,12 @@ class AssemblyMixin:
             "      local.get $size\n"
             "      i32.ge_u\n"
             "      if\n"
-            "        ;; Unlink: prev.next = node.next\n"
+            "        ;; Unlink it, split off what the request leaves (#2016)\n"
             "        local.get $prev\n"
-            "        i32.eqz\n"
-            "        if\n"
-            "          ;; node is the head\n"
-            "          local.get $node\n"
-            "          i32.load\n"
-            "          global.set $gc_free_head\n"
-            "        else\n"
-            "          local.get $prev\n"
-            "          local.get $node\n"
-            "          i32.load\n"
-            "          i32.store\n"
-            "        end\n"
-            "        ;; Clear mark bit, keep size\n"
             "        local.get $node\n"
-            "        i32.const 4\n"
-            "        i32.sub\n"
             "        local.get $node_size\n"
-            "        i32.const 1\n"
-            "        i32.shl\n"
-            "        i32.store\n"
-            "        local.get $node\n"
+            "        local.get $size\n"
+            "        call $alloc_take\n"
             "        return\n"
             "      end\n"
             "      ;; Advance: prev = node, node = node.next\n"
@@ -691,25 +761,10 @@ class AssemblyMixin:
             "        i32.ge_u\n"
             "        if\n"
             "          local.get $prev\n"
-            "          i32.eqz\n"
-            "          if\n"
-            "            local.get $node\n"
-            "            i32.load\n"
-            "            global.set $gc_free_head\n"
-            "          else\n"
-            "            local.get $prev\n"
-            "            local.get $node\n"
-            "            i32.load\n"
-            "            i32.store\n"
-            "          end\n"
             "          local.get $node\n"
-            "          i32.const 4\n"
-            "          i32.sub\n"
             "          local.get $node_size\n"
-            "          i32.const 1\n"
-            "          i32.shl\n"
-            "          i32.store\n"
-            "          local.get $node\n"
+            "          local.get $size\n"
+            "          call $alloc_take\n"
             "          return\n"
             "        end\n"
             "        local.get $node\n"
@@ -820,7 +875,8 @@ class AssemblyMixin:
             "    local.get $ptr\n"
             "    i32.const 4\n"
             "    i32.add\n"
-            "  )"
+            "  )\n"
+            + _ALLOC_TAKE
         )
 
     def _emit_register_wrapper(self) -> str:
@@ -1441,6 +1497,9 @@ class AssemblyMixin:
             "    (local $bm_bytes i32)\n"
             "    (local $bm_i i32)\n"
             "    (local $rs_end i32)\n"
+            "    (local $run i32)\n"
+            "    (local $end i32)\n"
+            "    (local $tail i32)\n"
             + wrap_locals
             + "\n"
             "    ;; Worklist region: gc_stack_limit .. gc_worklist_end.\n"
@@ -1878,8 +1937,16 @@ class AssemblyMixin:
                 else ""
             )
             + "    ;; === Phase 3: Sweep — build free list ===\n"
+            "    ;; #2016: a run of adjacent unmarked blocks becomes one free\n"
+            "    ;; block ($run is its payload, 0 after a marked block), so\n"
+            "    ;; the pieces $alloc_take splits off join their freed\n"
+            "    ;; neighbours and a larger request fits again.  The list is\n"
+            "    ;; in address order ($tail is its last block), so $alloc's\n"
+            "    ;; first fit is the lowest block that fits.\n"
             "    i32.const 0\n"
             "    local.set $free_head\n"
+            "    i32.const 0\n"
+            "    local.set $run\n"
             "    global.get $gc_heap_start\n"
             "    local.set $ptr\n"
             "    block $sw_done\n"
@@ -1891,38 +1958,60 @@ class AssemblyMixin:
             "      local.get $ptr\n"
             "      i32.load\n"
             "      local.set $header\n"
-            "      ;; size = header >> 1 (bit 0 = mark)\n"
+            "      ;; end = ptr + align_up(size + 4, 8), size = header >> 1\n"
             "      local.get $header\n"
             "      i32.const 1\n"
             "      i32.shr_u\n"
-            "      local.set $obj_size\n"
-            "      ;; Is it marked?\n"
-            "      local.get $header\n"
-            "      i32.const 1\n"
-            "      i32.and\n"
-            "      i32.eqz\n"
-            "      if\n"
-            "        ;; Unmarked: add to free list\n"
-            "        ;; payload[0] = free_head (next pointer)\n"
-            "        local.get $ptr\n"
-            "        i32.const 4\n"
-            "        i32.add\n"
-            "        local.get $free_head\n"
-            "        i32.store\n"
-            "        ;; free_head = payload_ptr\n"
-            "        local.get $ptr\n"
-            "        i32.const 4\n"
-            "        i32.add\n"
-            "        local.set $free_head\n"
-            "      end\n"
-            "      ;; Advance: ptr += align_up(size + 4, 8)\n"
-            "      local.get $obj_size\n"
             "      i32.const 11\n"
             "      i32.add\n"
             "      i32.const -8\n"
             "      i32.and\n"
             "      local.get $ptr\n"
             "      i32.add\n"
+            "      local.set $end\n"
+            "      ;; Is it marked?\n"
+            "      local.get $header\n"
+            "      i32.const 1\n"
+            "      i32.and\n"
+            "      if\n"
+            "        i32.const 0\n"
+            "        local.set $run\n"
+            "      else\n"
+            "        local.get $run\n"
+            "        if\n"
+            "          ;; The run grows to end: its payload is end - run\n"
+            "          local.get $run\n"
+            "          i32.const 4\n"
+            "          i32.sub\n"
+            "          local.get $end\n"
+            "          local.get $run\n"
+            "          i32.sub\n"
+            "          i32.const 1\n"
+            "          i32.shl\n"
+            "          i32.store\n"
+            "        else\n"
+            "          ;; A run starts: it ends the list (payload[0] = 0),\n"
+            "          ;; linked from the run before it, or the head\n"
+            "          local.get $ptr\n"
+            "          i32.const 4\n"
+            "          i32.add\n"
+            "          local.tee $run\n"
+            "          i32.const 0\n"
+            "          i32.store\n"
+            "          local.get $tail\n"
+            "          if\n"
+            "            local.get $tail\n"
+            "            local.get $run\n"
+            "            i32.store\n"
+            "          else\n"
+            "            local.get $run\n"
+            "            local.set $free_head\n"
+            "          end\n"
+            "          local.get $run\n"
+            "          local.set $tail\n"
+            "        end\n"
+            "      end\n"
+            "      local.get $end\n"
             "      local.set $ptr\n"
             "      br $sw_loop\n"
             "    end\n"

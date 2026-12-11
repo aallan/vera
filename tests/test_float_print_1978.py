@@ -44,6 +44,7 @@ import functools
 import json
 import math
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -54,6 +55,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.codegen_helpers import reached_functions, trapping_instructions
 from vera.wasm.float_print import float_text
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -692,13 +694,21 @@ def test_repro_no_rendering_carries_an_obligation() -> None:
 
 
 def test_repro_the_module_has_no_rendering_trap() -> None:
-    """No instruction of the rendering can trap: no truncation, no division."""
-    wat = _param_module().result.wat
-    start = wat.index("(func $vera_float_to_string")
-    body = wat[start:wat.index("\n  )", start)]
-    for instruction in ("i64.trunc_f64_s", "i32.trunc_f64_s", "div_u",
-                        "rem_u", "unreachable"):
-        assert instruction not in body, instruction
+    """No instruction of the rendering can trap: no truncation, no division,
+    no `unreachable`, in every function it reaches, the big-number routines
+    included; and it reaches the allocator once, for the text it returns
+    (its working memory is the data segment's, #2016)."""
+    reached = reached_functions(_param_module().result.wat, "$vera_float_to_string")
+    for name in ("$vera_float_to_string", "$vera_ftoa_write", "$vera_ftoa_put",
+                 "$vera_bn_set", "$vera_bn_shl", "$vera_bn_mul",
+                 "$vera_bn_mul_pow10", "$vera_bn_sub", "$vera_bn_cmp", "$alloc"):
+        assert name in reached, (name, sorted(reached))
+    for name, body in reached.items():
+        assert not trapping_instructions(body), (name, trapping_instructions(body))
+    calls = [(name, callee) for name, body in reached.items()
+             for callee in re.findall(r"call (\$[\w.]+)", body)
+             if callee == "$alloc"]
+    assert calls == [("$vera_float_to_string", "$alloc")], calls
 
 
 def test_repro_the_command_line_text_of_the_edge_values() -> None:
