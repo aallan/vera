@@ -54,7 +54,7 @@ from vera.trap_registry import (
 )
 from vera.wasm import StringPool
 from vera.wasm.closures import CLOSURE_INDEX_RE
-from vera.types import BOOL, AdtType, FunctionType
+from vera.types import FunctionType
 from vera.wasm.helpers import CellNames
 from vera.wasm.inference import _N
 from vera.codegen.modules import CrossModuleMixin
@@ -266,6 +266,10 @@ class CodeGenerator(
         # check, by the identity it is built with (`InferenceMixin._built`,
         # `CodeGenerator._built`), shared with every context.
         self._built_types: dict[int, Type] = {}
+        # #2004: the `compare` calls Pass 1.6 reached, each lowered where
+        # it is called with its operands evaluated once
+        # (`CallsHandlersMixin._translate_compare`).
+        self._compare_calls: set[int] = set()
 
         # Registered function signatures: name -> (param_types, return_type)
         self._fn_sigs: dict[str, tuple[list[str | None], str | None]] = {}
@@ -3589,7 +3593,8 @@ class CodeGenerator(
 
         # Built-in ability operations that need AST-level rewriting.
         # eq(a, b) → BinaryExpr(a, EQ, b)
-        # compare(a, b) → if a < b then Less elif a == b then Equal else Greater
+        # compare(a, b) → kept as the call, marked as reached, and lowered
+        # at WASM level with each operand evaluated once (#2004)
         # (show and hash are dispatched at WASM level, not rewritten here)
         ability_ops: dict[str, str] = {"eq": "Eq", "compare": "Ord"}
 
@@ -3783,47 +3788,23 @@ class CodeGenerator(
                         left=left, op=ast.BinOp.EQ, right=right,
                         span=expr.span, node_id=expr.node_id,
                     )
-                # compare(a, b) →
-                #   if a < b then Less
-                #   else if a == b then Equal
-                #   else Greater
+                # compare(a, b) is lowered where it is called, with each
+                # operand evaluated once, left then right, into a local the
+                # `Ordering` if-chain reads (#2004,
+                # `CallsHandlersMixin._translate_compare`).  The call is kept,
+                # its arguments rewritten, and marked as one this pass
+                # reached.
                 if expr.name == "compare" and len(expr.args) == 2:
                     left = self._rewrite_ops_in_expr(
                         expr.args[0], ability_ops)
                     right = self._rewrite_ops_in_expr(
                         expr.args[1], ability_ops)
-                    # The outer `if` stands for the call, whose `Ordering`
-                    # the checker typed; every node built inside it is
-                    # recorded with its type (#1525).
-                    ordering = AdtType("Ordering", ())
-
-                    def ctor(name: str) -> ast.Block:
-                        return self._built(ast.Block(
-                            statements=(), span=expr.span,
-                            expr=self._built(ast.NullaryConstructor(
-                                name=name, span=expr.span,
-                                owner="Ordering"), ordering),
-                        ), ordering)
-
-                    def test(op: ast.BinOp) -> ast.BinaryExpr:
-                        return self._built(ast.BinaryExpr(
-                            left=left, op=op, right=right, span=expr.span,
-                        ), BOOL)
-
-                    return ast.IfExpr(
-                        condition=test(ast.BinOp.LT),
-                        then_branch=ctor("Less"),
-                        else_branch=self._built(ast.Block(
-                            statements=(), span=expr.span,
-                            expr=self._built(ast.IfExpr(
-                                condition=test(ast.BinOp.EQ),
-                                then_branch=ctor("Equal"),
-                                else_branch=ctor("Greater"),
-                                span=expr.span,
-                            ), ordering),
-                        ), ordering),
-                        span=expr.span, node_id=expr.node_id,
-                    )
+                    if (left is not expr.args[0]
+                            or right is not expr.args[1]):
+                        expr = _replace(expr, args=(left, right))
+                    assert expr.node_id is not None  # noqa: S101
+                    self._compare_calls.add(expr.node_id)
+                    return expr
             # Recurse into args of non-ability calls
             new_args = tuple(
                 self._rewrite_ops_in_expr(a, ability_ops)

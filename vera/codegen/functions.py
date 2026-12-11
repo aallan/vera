@@ -733,6 +733,7 @@ class FunctionCompilationMixin:
         ctx.set_expr_semantic_types(self._expr_semantic_types)
         ctx.set_expr_target_types(self._expr_target_types)
         ctx.set_built_types(self._built_types)
+        ctx.set_compare_calls(self._compare_calls)
         ctx.set_call_targets(self._typed.call_targets)
         ctx.set_typed_program(self._typed)
         # #865: per-parameter concrete-@Byte flags for the call-site
