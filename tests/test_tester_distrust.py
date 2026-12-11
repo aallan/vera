@@ -893,13 +893,11 @@ class TestUnattributedTraps:
 # instructions a program reaches that are not checks the language means to
 # make (`KNOWN_TRAP_DEFECTS`); each must be recorded by an emitter of its own.
 #
-# The one entry today is #1482: `float_to_string` takes the integer part it
-# prints with an `i64.trunc_f64_s`, which traps on a finite magnitude of 2^63
-# or more.  The verifier records the rendering's `float_to_int_domain`
-# obligation (Tier 3 for a symbolic value) at the call, at a `show`, and at an
-# interpolated part, so the check is spanned there too.  Each rendering is
-# placed at line 6, column 17 of `_RENDER`, and its trials (all above 1e19,
-# by the precondition) trap.
+# There is no entry today.  The last was #1482: `float_to_string` took the
+# integer part it printed with an `i64.trunc_f64_s`, which trapped on a finite
+# magnitude of 2^63 or more.  It prints every value now (#1978), so each
+# rendering below, of a value above 1e19 by the precondition, passes its
+# trials and carries no check.
 
 _RENDER = """\
 public fn render(@Float64 -> @Int)
@@ -927,10 +925,7 @@ _RENDERINGS: dict[str, tuple[str, str]] = {
 #: check of the same kind (`float_to_int(1.5)`, line 7), keyed by the
 #: registry's own site name: a defect entered without one fails
 #: `test_every_known_trap_defect_has_a_program`.
-_DEFECT_PROGRAMS: dict[str, str] = {
-    "wasm/calls_strings.py:_float_to_string_core": _RENDER.format(
-        rendering="float_to_string(@Float64.0)", tail="float_to_int(1.5)"),
-}
+_DEFECT_PROGRAMS: dict[str, str] = {}
 
 
 def _site_id(site: object) -> str:
@@ -938,9 +933,8 @@ def _site_id(site: object) -> str:
 
 
 # A recursive ADT's `show` helper is generated once and shared by every
-# `show` of that type, so its truncation belongs to no one call.  Spanned at
-# the call that produced it, a trap during another call's rendering named
-# that other call: `deep`'s trial was told of `elsewhere`'s `show` at line 20.
+# `show` of that type.  Its truncation belonged to no one call; it has none
+# now (#1978), so a value past 2^63 renders through it.
 SRC_SHARED_SHOW_HELPER = """\
 private data FList {
   FNil,
@@ -969,17 +963,12 @@ private fn elsewhere(@Float64 -> @String)
 class TestTrapsAtSitesTheRecordOmitted:
     """A trap at a known trap defect joins its own check, never another's."""
 
-    def test_a_shared_show_helpers_trap_names_no_call(self) -> None:
+    def test_a_shared_show_helper_renders_past_2_to_the_63(self) -> None:
         result = _run(SRC_SHARED_SHOW_HELPER, distrust=True, trials=3)
         f = _fn(result, "deep")
         assert f.category == "tested", (f.category, f.reason)
-        assert f.trials_failed == f.trials_run > 0
-        for trial in f.failures:
-            assert trial.trap_frames[0][0].startswith("show_"), trial.trap_frames
-            assert trial.status == "unattributed", trial.attribution
-            assert "elsewhere" not in trial.attribution
-            assert "an unlocated check (no obligation recorded)" in (
-                trial.attribution)
+        assert f.trials_run > 0
+        assert f.trials_failed == 0, [t.attribution for t in f.failures]
 
     def test_every_known_trap_defect_has_a_program(self) -> None:
         assert set(_DEFECT_PROGRAMS) == {s.site for s in KNOWN_TRAP_DEFECTS}
@@ -1021,42 +1010,20 @@ class TestTrapsAtSitesTheRecordOmitted:
             assert "7:3 (proved)" in trial.attribution, trial.attribution
 
     @pytest.mark.parametrize("path", list(_RENDERINGS))
-    def test_each_rendering_joins_the_record_of_its_obligation(
-        self, path: str,
-    ) -> None:
-        """Alone, the truncation is the runtime check of the rendering's
-        Tier-3 obligation: a guard firing on an input the contract admits,
-        reported as a failing trial, at the site the verifier recorded."""
-        rendering, quoted = _RENDERINGS[path]
-        result = _run(_RENDER.format(rendering=rendering, tail="1"),
-                      distrust=True, trials=5)
-        f = _fn(result, "render")
-        assert f.category == "tested", (f.category, f.reason)
-        assert f.trials_failed == f.trials_run == 5
-        for trial in f.failures:
-            assert (trial.status, trial.trap_kind) == ("error", "float_conversion")
-            assert trial.attribution == (
-                "the runtime check of an obligation the verifier did not "
-                "prove: the float_to_int_domain obligation on "
-                f"`{quoted}` (line 6)"), trial.attribution
-        s = result.summary
-        assert (s.refuted, s.unattributed, s.failed) == (0, 0, 1)
-
-    @pytest.mark.parametrize("path", list(_RENDERINGS))
-    def test_each_rendering_beside_a_proved_check_is_unattributed(
-        self, path: str,
-    ) -> None:
+    def test_each_rendering_past_2_to_the_63_passes(self, path: str) -> None:
+        """Each rendering of a value the precondition puts above 1e19 used
+        to trap at its truncation (#1482); it prints now (#1978), alone and
+        beside a proved check of the kind it trapped as."""
         rendering, _ = _RENDERINGS[path]
-        result = _run(
-            _RENDER.format(rendering=rendering, tail="float_to_int(1.5)"),
-            distrust=True, trials=5)
-        f = _fn(result, "render")
-        assert f.category == "tested", (f.category, f.reason)
-        assert result.summary.refuted == 0
-        for trial in f.failures:
-            assert trial.status == "unattributed"
-            assert "(not proved)" in trial.attribution
-            assert "7:3 (proved)" in trial.attribution
+        for tail in ("1", "float_to_int(1.5)"):
+            result = _run(_RENDER.format(rendering=rendering, tail=tail),
+                          distrust=True, trials=5)
+            f = _fn(result, "render")
+            assert f.category == "tested", (f.category, f.reason)
+            assert f.trials_run > 0
+            assert f.trials_failed == 0, [t.attribution for t in f.failures]
+            s = result.summary
+            assert (s.refuted, s.unattributed, s.failed) == (0, 0, 0)
 
 
 # =====================================================================

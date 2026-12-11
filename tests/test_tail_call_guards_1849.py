@@ -545,7 +545,7 @@ public fn f(@Int -> @Option<Int>)
 """
 
 #: An emitter key the trap registry knows, for the planted check's record.
-_PLANTED_EMITTER = "wasm/calls_strings.py:_float_to_string_core"
+_PLANTED_EMITTER = "wasm/calls_math.py:_translate_floor"
 
 
 def _plant(monkeypatch: pytest.MonkeyPatch, *, after: bool) -> None:
@@ -553,6 +553,8 @@ def _plant(monkeypatch: pytest.MonkeyPatch, *, after: bool) -> None:
     beside each call of `wrap`, after it (where it would read the call's
     result) or before it, with no row in the table, so the tail-call rule
     cannot know of it."""
+    from vera.trap_registry import check_marker
+    from vera.wasm import context as context_module
     from vera.wasm.context import WasmContext
     original = WasmContext._translate_call
 
@@ -560,7 +562,9 @@ def _plant(monkeypatch: pytest.MonkeyPatch, *, after: bool) -> None:
         out = original(self, call, env, **kwargs)
         if out is None or call.name != "wrap":
             return out
-        check = "nop" + self._record_shared_check(emitter=_PLANTED_EMITTER)
+        check_id = next(context_module._CHECK_IDS)
+        self._emitted_checks[check_id] = (_PLANTED_EMITTER, None, (), None)
+        check = "nop" + check_marker(check_id)
         return [*out, check] if after else [check, *out]
 
     monkeypatch.setattr(WasmContext, "_translate_call", translate)

@@ -2650,7 +2650,14 @@ function buildImportObject(module, moduleBytes) {
     };
   }
   if (needed.has("decimal_to_string")) {
-    imports.vera.decimal_to_string = (h) => allocString(decimalStore.get(h));
+    // A zero prints without a sign, its scale kept (spec §9.7.2, #1978):
+    // the stored text of a negative zero is the zero's own after its "-".
+    // The value keeps its sign (decimal_to_float reads the stored text).
+    imports.vera.decimal_to_string = (h) => {
+      const s = decimalStore.get(h);
+      const d = decParse(s);
+      return allocString(d !== null && d.sign && d.coeff === 0n ? s.slice(1) : s);
+    };
   }
   if (needed.has("decimal_to_float")) {
     imports.vera.decimal_to_float = (h) => Number(decimalStore.get(h));

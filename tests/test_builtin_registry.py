@@ -583,7 +583,7 @@ def _convention_args(name: str, arity: int, lowering: Inline | Host
     b = lowering.binding
     if b is Binding.ARGS:
         return (*args, env), {}
-    if b in (Binding.ARGS_AT, Binding.ARGS_SITE):
+    if b is Binding.ARGS_AT:
         return (*args, env), {"at": call}
     if b is Binding.ARGS_CALL:
         return (*args, env, call), {}
@@ -628,14 +628,14 @@ def test_a_decimal_operations_literals_are_its_import() -> None:
 _AT_THE_CALL = [
     spec for spec in _ALL
     if isinstance(spec.lowering, (Inline, Host))
-    and spec.lowering.binding in (Binding.ARGS_AT, Binding.ARGS_SITE)
+    and spec.lowering.binding is Binding.ARGS_AT
 ]
 
 
 @pytest.mark.parametrize("spec", _AT_THE_CALL, ids=_ids(_AT_THE_CALL))
 def test_the_call_is_the_site_of_its_checks(spec: BuiltinSpec) -> None:
-    """`ARGS_AT` and `ARGS_SITE` hand the call to the emitter as the site of
-    the check it compiles, so every check in the probe is recorded at the
+    """`ARGS_AT` hands the call to the emitter as the site of the check it
+    compiles, so every check in the probe is recorded at the
     call."""
     source = probe_source(spec)
     _, _, _, call = probe_parts(spec)

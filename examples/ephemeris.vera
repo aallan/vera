@@ -469,12 +469,23 @@ private fn format_dec(@Deg -> @String)
   string_concat(string_concat(@String.0, string_concat(pad2(@Int.0), "d")), string_concat(string_concat(pad2(floor(@Float64.0)), "m"), string_concat(pad2(round((@Float64.0 - int_to_float(floor(@Float64.0))) * 60.0)), "s")))
 }
 
+-- A distance in AU to six decimal places, the precision the element set
+-- supports: `float_to_string` alone prints every digit that tells the value
+-- apart from its neighbours.
+private fn format_au(@Float64 -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  float_to_string(int_to_float(round(@Float64.0 * 1000000.0)) / 1000000.0)
+}
+
 private fn report(@String, @Vec3 -> @String)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  string_concat(string_concat("  ", string_concat(string_pad_end(@String.0, 7, " "), "RA ")), string_concat(string_concat(format_ra(right_ascension(@Vec3.0)), "   Dec "), string_concat(string_concat(format_dec(declination(@Vec3.0)), "   "), string_concat(float_to_string(vec_norm(@Vec3.0)), " AU"))))
+  string_concat(string_concat("  ", string_concat(string_pad_end(@String.0, 7, " "), "RA ")), string_concat(string_concat(format_ra(right_ascension(@Vec3.0)), "   Dec "), string_concat(string_concat(format_dec(declination(@Vec3.0)), "   "), string_concat(format_au(vec_norm(@Vec3.0)), " AU"))))
 }
 
 -- =============================================================================

@@ -351,13 +351,6 @@ class WasmContext(
         # so an entry whose instructions never reach the module drops out on
         # its own, and nothing has to be merged or rolled back.
         self._emitted_checks: CheckRecord = checks if checks is not None else {}
-        # #1482: the source node a desugared rendering stands for — the
-        # `show(...)` call a `float_to_string` call or a structural render was
-        # built for, the interpolated part a `to_string`-family call wraps.
-        # The verifier locates a rendering's obligation there, so the check a
-        # rendering emits is spanned there too (`_rendering_site`).  Keyed by
-        # the desugared node's id, holding the node so the id stays its own.
-        self._rendering_sites: dict[int, tuple[ast.Node, ast.Node]] = {}
         # R-1412 F3: the component type an enclosing construction hands
         # DOWN to a nested container literal standing in one of its
         # component positions, for a literal whose own span carries no
@@ -947,20 +940,6 @@ class WasmContext(
             )
         return self._record_row_check(row, emitter=emitter, at=at, path=path)
 
-    def _record_shared_check(self, *, emitter: str) -> str:
-        """Enter the check of a generated helper shared by every rendering
-        of its type (a recursive data type's `$show_<type>`, #1482): it
-        belongs to no one call, so it names no row and no span, and each
-        rendering's row is answered by the helper it reaches."""
-        if emitter not in TRAP_EMITTERS:
-            raise CodegenInvariantError(
-                f"trap emitter {emitter!r} is not in "
-                "vera.trap_registry.TRAP_EMITTERS", None,
-            )
-        check_id = next(_CHECK_IDS)
-        self._emitted_checks[check_id] = (emitter, None, (), None)
-        return check_marker(check_id)
-
     def _record_row_check(
         self, row: Row, *, emitter: str, at: ast.Node | None,
         path: tuple[str, ...],
@@ -1076,18 +1055,6 @@ class WasmContext(
         # One pass per line: `sub` never rescans its own replacement, so
         # the fresh marker is not re-keyed again.
         return [CHECK_MARKER_RE.sub(rekey, line) for line in lines]
-
-    def _register_rendering_site(self, node: ast.Node, site: ast.Node) -> None:
-        """Record that *node*, a node code generation built to render a value,
-        stands for *site* in the source (#1482): a `show(...)` call, or an
-        interpolated part."""
-        self._rendering_sites[id(node)] = (node, site)
-
-    def _rendering_site(self, node: ast.Node) -> ast.Node:
-        """The source node *node* renders for (see
-        :meth:`_register_rendering_site`), or *node* itself when it is one."""
-        entry = self._rendering_sites.get(id(node))
-        return entry[1] if entry is not None and entry[0] is node else node
 
     # -----------------------------------------------------------------
     # #1212 — the @Byte write boundary's literal width

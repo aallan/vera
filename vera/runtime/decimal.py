@@ -235,8 +235,12 @@ def register_decimal(
         def host_decimal_to_string(
             caller: wasmtime.Caller, h: int,
         ) -> tuple[int, int]:
-            s = str(decimal_store[h])
-            return _alloc_string(caller, s)
+            d = decimal_store[h]
+            # A zero prints without a sign, its scale kept (spec §9.7.2,
+            # #1978): `-0.0` is written `0.0`.  The value keeps its sign.
+            if d.is_zero() and d.is_signed():
+                d = d.copy_abs()
+            return _alloc_string(caller, str(d))
         linker.define_func(
             "vera", "decimal_to_string",
             wasmtime.FuncType([wasmtime.ValType.i32()],
