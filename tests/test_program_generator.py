@@ -89,10 +89,12 @@ ROOT = Path(__file__).resolve().parent.parent
 #: under: the file name a report gives the program.
 LABEL = gen.ENTRY
 
-#: The pull request lane's seeds: the first eight, 43, 173, 231 and 737, which
-#: between them write every construct of the grammar
-#: (:func:`test_the_pinned_seeds_reach_every_construct`).
-SEEDS = (0, 1, 2, 3, 4, 5, 6, 7, 43, 173, 231, 737)
+#: The pull request lane's seeds: 0 to 3, 5 to 7, 43, 69, 173, 231 and 737,
+#: which between them write every construct of the grammar
+#: (:func:`test_the_pinned_seeds_reach_every_construct`).  Seed 4 wrote
+#: the set's only `%` by a variable, and writes none once an integer
+#: remainder is a `Nat` to the generator (#1978); seed 69 writes one.
+SEEDS = (0, 1, 2, 3, 5, 6, 7, 43, 69, 173, 231, 737)
 
 #: Trials per public function in the distrust differential.
 TRIALS = int(os.environ.get("VERA_GENERATOR_TRIALS", "20"))
@@ -1362,6 +1364,44 @@ def test_repro_seed_5501256_a_tail_call_beside_a_handler_arm(tmp_path: Path) -> 
     `try_table` as a block, refused it with E699.  The contract and the
     four differentials hold of it."""
     hold(5501256, tmp_path)
+
+
+#: The seeds whose programs a generator that typed an integer `%` by the
+#: join (a `Nat` only of two `Nat` operands) wrote with a remainder where it
+#: believed it had an `Int`: an `Int` subtraction that is a `Nat` one (E502),
+#: and in seed 431 an array literal whose first element is one (E503).  An
+#: integer `%` is a `Nat` whatever its operands (spec §4.4, #1978).
+REMAINDER_SEEDS = (145, 377, 431, 612, 769, 771, 1005, 1061, 1801, 1911, 1954)
+
+
+@pytest.mark.parametrize("seed", REMAINDER_SEEDS)
+def test_repro_1978_a_remainder_is_a_nat_to_the_generator(seed: int, tmp_path: Path) -> None:
+    """The generator's own contract holds over the seeds that broke it when
+    its reading of `%` was the join: each program checks clean, is
+    canonical, and verifies with no error."""
+    files = gen.generate(seed).files()
+    finds = contract_finds(files, Stages.of(files, tmp_path))
+    assert not finds, "\n\n".join(f.detail for f in finds) + f"\n\n{files[LABEL]}"
+
+
+@pytest.mark.parametrize("left", ["Int", "Nat", "lit", "neg"])
+@pytest.mark.parametrize("right", ["Int", "Nat", "lit"])
+def test_repro_1978_the_generator_types_an_integer_remainder_as_nat(
+        left: str, right: str) -> None:
+    """Every operand pair: an integer `%` is a `Nat` to the generator, as it
+    is to the checker, so a subtraction of two remainders is a `Nat` one and
+    an `Int` position that takes an exact `Int` takes no remainder."""
+    def operand(kind: str) -> gen.Expr:
+        if kind == "lit":
+            return gen.Lit(7)
+        if kind == "neg":
+            return gen.Lit(-7)
+        return gen.Ref(gen.Binding(kind, gen.Iv(1, 9), gen.Iv(1, 9)))
+    rem = gen.Bin("%", operand(left), operand(right))
+    assert gen.static_type(rem) == "Nat"
+    assert gen.static_type(gen.Bin("-", rem, gen.Bin("%", operand(left), gen.Lit(5)))) == "Nat"
+    assert gen.static_type(gen.Bin("/", operand(left), operand(right))) == (
+        "Nat" if left == right == "Nat" else "Int")
 
 
 def _programs_in_a_process(seeds: Sequence[int], hash_seed: str) -> list[dict[str, str]]:

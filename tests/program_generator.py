@@ -16,7 +16,8 @@ What makes a program well formed, by construction rather than by retry:
 
 * **Every expression is drawn for a type**, and its static type is the
   checker's (spec §4.4): ``Nat <op> Nat`` is ``Nat``, and any mix with an
-  ``Int`` or a literal is ``Int``.  A ``@Nat`` position takes a ``Nat``, or an
+  ``Int`` or a literal is ``Int``, bar an integer ``%``, which is ``Nat``
+  whatever its operands.  A ``@Nat`` position takes a ``Nat``, or an
   ``Int`` the verifier can show is non-negative: the narrowing is obligated,
   and provable.
 * **A slot reference holds its binding, never an index.**  The index is
@@ -690,6 +691,11 @@ def static_type(e: Expr) -> str:
     if isinstance(e, Ref):
         return e.binding.type
     if isinstance(e, Bin):
+        if e.op == "%":
+            # An integer remainder is never negative, and its type says so
+            # whatever its operands' (spec §4.4, #1978): a subtraction of one
+            # is a `Nat` subtraction, and an exact `Int` position takes none.
+            return "Nat"
         if e.op in ARITH:
             both = static_type(e.left) == static_type(e.right) == "Nat"
             return "Nat" if both else "Int"

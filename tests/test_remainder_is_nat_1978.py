@@ -31,7 +31,10 @@ computed by: a literal-only expression folded at compile time, a parameter
 returned as a `@Nat`, a `let` at `@Nat`, a `let` at `@Int`, an array index
 `arr[i % n]` with `n` the array's length.  Over the same pairs, one program
 per type pair and route states what the type gives for every input (`0 <=
-r < |b|`), which the verifier proves and every run meets.
+r < |b|`), which the verifier proves and every run meets.  Those general
+cells and the index cells pass before the typing change too (the bound
+follows from the divisor through the solver's `mod`): they pin behaviour
+kept, not behaviour changed.
 
 What is not a cell, and why:
 
@@ -244,11 +247,16 @@ def test_the_type_is_nat_and_the_proof_and_the_run_agree(cell: Cell) -> None:
     ran = pipeline.run(compiled, "f", args)
     assert ran.trap is None, (cell.id, ran.trap)
     assert ran.value == value, (cell.id, ran.value, value)
-    assert ran.value >= 0
 
 
 # ---------------------------------------------------------------------
 # What the type states of every input is true of every run
+#
+# Behaviour kept, not behaviour changed: these 12 cells pass on the
+# compiler before #1978's typing change too, because the bound follows from
+# the divisor through the solver's `mod`, whatever the result's type.  They
+# pin that the change takes nothing away; they prove nothing about the
+# change, and are not counted as red-first cells.
 # ---------------------------------------------------------------------
 
 
@@ -289,14 +297,21 @@ def test_what_the_verifier_states_of_every_input_holds_of_every_run(
 
 # ---------------------------------------------------------------------
 # The index route: `arr[i % n]` with `n` the array's length
+#
+# Behaviour kept, not behaviour changed: these 11 cells pass on the
+# compiler before #1978's typing change too.  The index is in range by the
+# divisor (the solver's `mod` gives `0 <= r < n` for `n > 0`), as it was
+# when the remainder was an `Int`; the `Nat` type adds no fact the index
+# needed.  They pin that the change takes nothing away, and are not
+# counted as red-first cells.
 # ---------------------------------------------------------------------
 
 _ARRAY = [100, 101, 102, 103, 104, 105, 106]
 
 
 def index_program(ta: str) -> str:
-    """`arr[i % array_length(arr)]`: in range by the remainder's type and
-    the divisor, with no premise of its own."""
+    """`arr[i % array_length(arr)]`: in range by the divisor, with no
+    premise of its own."""
     elems = ", ".join(str(v) for v in _ARRAY)
     return (f"public fn f(@{ta} -> @Int)\n"
             f"  requires(true)\n"
@@ -312,7 +327,7 @@ INDEX_CELLS = [(ta, a) for ta in ("Int", "Nat")
 
 @pytest.mark.parametrize(("ta", "a"), INDEX_CELLS,
                          ids=[f"{t}-{a}" for t, a in INDEX_CELLS])
-def test_an_index_by_a_remainder_is_in_range_by_its_type(ta: str, a: int) -> None:
+def test_an_index_by_a_remainder_is_in_range_by_its_divisor(ta: str, a: int) -> None:
     general = pipeline.verify(index_program(ta), file=FILE)
     rows = _obligations(general, "f")
     assert ("index_bounds", "verified") in rows, rows
@@ -404,7 +419,8 @@ def test_repro_division_and_float_remainder_keep_their_types() -> None:
 
 def test_repro_index_by_a_remainder_needs_no_lower_bound_premise() -> None:
     """The decision's example: `i % n` is in range of an array of length
-    `n` by its type and the divisor."""
+    `n` by the divisor.  Behaviour kept: the compiler before the typing
+    change proves it too."""
     verified = pipeline.verify(index_program("Int"), file=FILE)
     assert ("index_bounds", "verified") in _obligations(verified, "f")
     assert verified.ok
@@ -487,6 +503,95 @@ def test_repro_the_subtraction_of_two_remainders_is_a_nat_subtraction() -> None:
     assert ("nat_sub", "verified") in _obligations(verified, "f")
 
 
+def _refused_and_traps(source: str, code: str, fn: str, args: list[int]) -> None:
+    """*source* is refused with *code* and a run of *fn* on *args* traps."""
+    verified = pipeline.verify(source, file=FILE)
+    assert code in {d.error_code for d in verified.errors}, sorted(_codes(verified))
+    ran = pipeline.run(_compiled(source), fn, args)
+    assert isinstance(ran.trap, WasmTrapError), (ran.value, ran.trap)
+
+
+def _verifies_and_returns(source: str, fn: str, args: list[int], value: int) -> None:
+    verified = pipeline.verify(source, file=FILE)
+    assert verified.ok, sorted(_codes(verified))
+    ran = pipeline.run(_compiled(source), fn, args)
+    assert ran.trap is None and ran.value == value, (ran.value, ran.trap)
+
+
+def test_repro_an_array_literal_led_by_a_remainder_is_an_array_of_nat() -> None:
+    """The upgrade note's first shape.  An array literal takes its first
+    element's type (#1952), so a remainder first makes it an `Array<Nat>`
+    and a negative element after it a narrowing: `[@Int.0 % 2, 3 * -3 * 3]`
+    returned `-27` from index 1 before the change, and is now refused
+    (E503) and traps.  `nat_to_int` on the remainder keeps the `Int`
+    element, as does putting an `Int` element first.  `array_append`,
+    whose type argument the literal fixes, is the same."""
+    body = "let @Array<Int> = [{}, 3 * -3 * 3];\n  @Array<Int>.0[1]"
+    _refused_and_traps(_fn("@Int", "Int", body.format("@Int.0 % 2")), "E503", "f", [1])
+    _verifies_and_returns(
+        _fn("@Int", "Int", body.format("nat_to_int(@Int.0 % 2)")), "f", [1], -27)
+    _verifies_and_returns(
+        _fn("@Int", "Int", "let @Array<Int> = [3 * -3 * 3, @Int.0 % 2];\n"
+            "  @Array<Int>.0[0]"), "f", [1], -27)
+    append = "let @Array<Int> = array_append([{}], 0 - 5);\n  @Array<Int>.0[1]"
+    _refused_and_traps(_fn("@Int", "Int", append.format("@Int.0 % 3")), "E503", "f", [1])
+    _verifies_and_returns(
+        _fn("@Int", "Int", append.format("nat_to_int(@Int.0 % 3)")), "f", [1], -5)
+
+
+def test_repro_a_contract_subtracting_two_remainders_is_a_nat_subtraction() -> None:
+    """The upgrade note's second shape.  A `let` cannot be written in a
+    contract; `nat_to_int` can, and makes the subtraction an `Int` one."""
+    body = "let @Int = @Int.1 % 3;\n  @Int.0 - @Int.1 % 5"
+    _refused_and_traps(
+        _fn("@Int, @Int", "Int", body, ensures="@Int.result == @Int.1 % 3 - @Int.0 % 5"),
+        "E502", "f", [1, 4])
+    _verifies_and_returns(
+        _fn("@Int, @Int", "Int", body,
+            ensures="@Int.result == nat_to_int(@Int.1 % 3) - @Int.0 % 5"),
+        "f", [1, 4], -3)
+
+
+def test_repro_a_refinement_subtracting_two_remainders_is_a_nat_subtraction() -> None:
+    """The upgrade note's third shape: a refinement predicate is a contract
+    of its type, and `nat_to_int` is its rewrite too."""
+    def program(predicate: str) -> str:
+        return (f"type P = {{ @Int | {predicate} < 100 }};\n\n"
+                + _fn("@Int", "Int", "let @P = @Int.0;\n  @P.0"))
+    _refused_and_traps(program("@Int.0 % 3 - @Int.0 % 5"), "E502", "f", [4])
+    _verifies_and_returns(program("nat_to_int(@Int.0 % 3) - @Int.0 % 5"), "f", [4], 4)
+
+
+_ID = ("private forall<T> fn id(@T -> @T)\n  requires(true)\n"
+       "  ensures(@T.result == @T.0)\n  effects(pure)\n{\n  @T.0\n}\n\n")
+
+
+def test_repro_a_literal_remainder_as_a_generic_argument_is_read_by_its_value() -> None:
+    """Spec §4.2: a literal-only remainder is a `Nat`, but as a generic
+    call's argument it is read by its value, and where nothing else fixes
+    the type argument it is `Int`.  So `id(1 % 3) - id(2 % 3)` is an `Int`
+    subtraction and returns `-1`, where `1 % 3 - 2 % 3` is a `Nat` one,
+    refused (E502) and a trap.  A remainder with a slot operand fixes `T`
+    at `Nat`: `id(@Int.0 % 3) - id((@Int.0 + 1) % 3)` is a `Nat`
+    subtraction the verifier leaves to the run (the calls' values are
+    stand-ins), which stops at `1`; `nat_to_int` inside the call keeps it
+    an `Int` one."""
+    lits = _ID + _fn("@Unit", "Int", "id(1 % 3) - id(2 % 3)")
+    _verifies_and_returns(lits, "f", [], -1)
+    _refused_and_traps(_fn("@Unit", "Int", "1 % 3 - 2 % 3"), "E502", "f", [])
+    slots = _ID + _fn("@Int", "Int", "id(@Int.0 % 3) - id((@Int.0 + 1) % 3)",
+                      requires="@Int.0 < 100")
+    verified = pipeline.verify(slots, file=FILE)
+    assert verified.ok and ("nat_sub", "tier3") in _obligations(verified, "f"), (
+        _obligations(verified, "f"))
+    ran = pipeline.run(_compiled(slots), "f", [1])
+    assert isinstance(ran.trap, WasmTrapError) and ran.trap.kind == "nat_underflow", ran
+    fixed = _ID + _fn("@Int", "Int",
+                      "id(nat_to_int(@Int.0 % 3)) - id(nat_to_int((@Int.0 + 1) % 3))",
+                      requires="@Int.0 < 100")
+    _verifies_and_returns(fixed, "f", [1], -1)
+
+
 def test_repro_a_subtraction_under_a_remainder_does_not_reach_its_sign() -> None:
     """`(@Nat.0 - 5) % 3` is never negative, whatever the `Int` subtraction
     inside it gives, so binding it into a `@Nat` is no narrowing: no
@@ -531,6 +636,31 @@ def test_repro_a_remainder_is_not_plainly_int() -> None:
     assert _plainly_int(tail("@Int.0 / 3"))
     assert not _plainly_int(tail("@Int.0 % 3"))
     assert not _plainly_int(tail("(0 - 7) % 2"))
+
+
+def _e526_fix(source: str) -> str:
+    verified = pipeline.verify(source, file=FILE)
+    fixes = [d.fix or "" for d in verified.errors if d.error_code == "E526"]
+    assert len(fixes) == 1, sorted(_codes(verified))
+    return fixes[0]
+
+
+def test_repro_a_fix_does_not_offer_a_clause_whose_remainders_cross() -> None:
+    """`_plainly_int` seen from the surface.  The divisor
+    `@Int.1 % 3 - @Int.0 % 5` is a `Nat` subtraction, safe under the `if`
+    that orders its operands; read at the entry, where nothing orders them,
+    `requires(@Int.1 % 3 - @Int.0 % 5 != 0)` would trap below zero on
+    `(0, 1)`, so the E526 fix does not offer it.  Where the entry's own
+    `requires` orders them, the same clause is offered.  A remainder read as
+    plainly `@Int` offers it in both."""
+    clause = "requires(@Int.1 % 3 - @Int.0 % 5 != 0)"
+    guarded = _fn("@Int, @Int", "Int",
+                  "if @Int.1 % 3 >= @Int.0 % 5 then {\n"
+                  "    10 / (@Int.1 % 3 - @Int.0 % 5)\n  } else {\n    0\n  }")
+    assert clause not in _e526_fix(guarded)
+    ordered = _fn("@Int, @Int", "Int", "10 / (@Int.1 % 3 - @Int.0 % 5)",
+                  requires="@Int.1 % 3 >= @Int.0 % 5")
+    assert clause in _e526_fix(ordered)
 
 
 def test_repro_a_literal_remainder_is_a_nat_and_folds_by_the_rule() -> None:
