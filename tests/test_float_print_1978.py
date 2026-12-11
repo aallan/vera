@@ -44,6 +44,7 @@ import functools
 import json
 import math
 import random
+import re
 import shutil
 import struct
 import subprocess
@@ -54,6 +55,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.codegen_helpers import reached_functions, trapping_instructions
 from vera.wasm.float_print import float_text
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -692,13 +694,21 @@ def test_repro_no_rendering_carries_an_obligation() -> None:
 
 
 def test_repro_the_module_has_no_rendering_trap() -> None:
-    """No instruction of the rendering can trap: no truncation, no division."""
-    wat = _param_module().result.wat
-    start = wat.index("(func $vera_float_to_string")
-    body = wat[start:wat.index("\n  )", start)]
-    for instruction in ("i64.trunc_f64_s", "i32.trunc_f64_s", "div_u",
-                        "rem_u", "unreachable"):
-        assert instruction not in body, instruction
+    """No instruction of the rendering can trap: no truncation, no division,
+    no `unreachable`, in every function it reaches, the big-number routines
+    included; and it reaches the allocator once, for the text it returns
+    (its working memory is the data segment's, #2016)."""
+    reached = reached_functions(_param_module().result.wat, "$vera_float_to_string")
+    for name in ("$vera_float_to_string", "$vera_ftoa_write", "$vera_ftoa_put",
+                 "$vera_bn_set", "$vera_bn_shl", "$vera_bn_mul",
+                 "$vera_bn_mul_pow10", "$vera_bn_sub", "$vera_bn_cmp", "$alloc"):
+        assert name in reached, (name, sorted(reached))
+    for name, body in reached.items():
+        assert not trapping_instructions(body), (name, trapping_instructions(body))
+    calls = [(name, callee) for name, body in reached.items()
+             for callee in re.findall(r"call (\$[\w.]+)", body)
+             if callee == "$alloc"]
+    assert calls == [("$vera_float_to_string", "$alloc")], calls
 
 
 def test_repro_the_command_line_text_of_the_edge_values() -> None:
@@ -874,3 +884,52 @@ def test_repro_an_exponent_form_reads_back() -> None:
     below `1e-6` and from `1e21` (#1869), which it refused."""
     assert oracle(1e-7) == "1e-7"
     assert _read_back(1e-7) == 0
+
+
+# ---------------------------------------------------------------------------
+# The longest text, which the printer's reserved region holds (#2016)
+# ---------------------------------------------------------------------------
+
+
+def _with_seventeen_digits(near: float) -> float:
+    """The first value from *near* up whose shortest digits number 17."""
+    x = near
+    while len(_shortest(x)[0]) != 17:
+        x = math.nextafter(x, math.inf)
+    return x
+
+
+#: Each notation's longest case: a whole value at the last place written
+#: without an exponent (`k` 21, whatever its digits), 17 digits with the
+#: point among them, 17 digits after the most leading zeros (`k` -5), and
+#: 17 digits in the exponent form at both ends of the range, with an
+#: exponent of two and of three digits.
+_LONGEST_CASES = {
+    "whole_k21": _with_seventeen_digits(1.2345678901234567e20),
+    "point_inside": _with_seventeen_digits(1234567890123456.7),
+    "leading_zeros_k-5": _with_seventeen_digits(1.2345678901234567e-6),
+    "exponent_k-6": _with_seventeen_digits(1.2345678901234567e-7),
+    "exponent_k22": _with_seventeen_digits(1.2345678901234567e21),
+    "exponent_e+308": _MAX,
+    "exponent_e-308": _MIN_NORMAL,
+    "exponent_e-100": _with_seventeen_digits(1.2345678901234567e-100),
+}
+
+
+def test_the_longest_text_fits_the_reserved_text_region() -> None:
+    """Over every notation at 17 digits and both signs, the longest text
+    `float_to_string` writes is `LONGEST_TEXT` bytes, and the region the
+    printer writes its text in (`TEXT_BYTES`) holds it: so a smaller
+    region than the longest text fails here, not in a program."""
+    from vera.wasm.float_print import LONGEST_TEXT, TEXT_BYTES
+
+    lengths = {}
+    for name, x in _LONGEST_CASES.items():
+        assert len(_shortest(x)[0]) == 17 and math.isfinite(x), name
+        for sign in (1.0, -1.0):
+            text = _fs(sign * x)
+            assert text == oracle(sign * x), (name, text)
+            lengths[text] = len(text.encode("utf-8"))
+    assert max(lengths.values()) == LONGEST_TEXT, lengths
+    assert lengths[oracle(-_LONGEST_CASES["leading_zeros_k-5"])] == LONGEST_TEXT
+    assert LONGEST_TEXT <= TEXT_BYTES

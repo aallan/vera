@@ -18,13 +18,17 @@ little-endian 32-bit limbs each, 1280 bits, where the largest any double
 needs is 1082 bits (:mod:`vera.wasm.bignum`, the routines `parse_float64`
 reads by too).  The arithmetic is exact, so the result is the same on
 every host that runs the module, and no instruction here can trap: the
-scratch space and the text are each one ``$alloc``, the digit and exponent
-extraction subtracts powers of ten rather than dividing, and the one
-float-to-integer conversion (the estimate of the decimal exponent, a
-magnitude below 400) saturates.
+digit and exponent extraction subtracts powers of ten rather than dividing,
+and the one float-to-integer conversion (the estimate of the decimal
+exponent, a magnitude below 400) saturates.
+
+The numbers and the text are written in a region of the data segment
+reserved once per module (:func:`scratch`), not on the collected heap, and
+the text is then copied into a block of its own length: the one
+``$alloc`` a rendering makes is its result (#2016).
 
 The functions are emitted once per module that renders a `Float64`, as the
-generated helpers are (:data:`HELPERS`, merged through
+generated helpers are (:func:`helpers`, merged through
 ``WasmContext._show_hash_helpers``).
 """
 
@@ -33,6 +37,7 @@ from __future__ import annotations
 import math
 
 from vera.wasm import bignum
+from vera.wasm.helpers import StringPool
 from vera.wasm.json_serde import format_json_number
 
 #: The name `float_to_string` calls: ``(param f64) (result i32 i32)``.
@@ -48,8 +53,9 @@ _PUT = """\
     i32.store8
   )"""
 
-#: The entry: the value's digits (``$digs``, ``$nd`` of them, the decimal
-#: point ``$k`` places after the first), then its text.
+#: The writer: the value's digits (``$digs``, ``$nd`` of them, the decimal
+#: point ``$k`` places after the first), then its text, at ``@TEXT@`` in the
+#: working region; it returns the text's address and length.
 #:
 #: ``$ok`` is whether the boundaries themselves read back as the value: a
 #: correctly rounded reading takes a tie to the even significand.  ``$uneq``
@@ -57,8 +63,8 @@ _PUT = """\
 #: half as far away as its upper one.  The estimate of ``$k`` is from the
 #: binary exponent and never above it; the loop after it raises it to the
 #: exact one.
-_ENTRY = """\
-  (func $vera_float_to_string (param $x f64) (result i32 i32)
+_WRITE = """\
+  (func $vera_ftoa_write (param $x f64) (result i32 i32)
     (local $buf i32) (local $len i32) (local $sgn i32) (local $kind i32)
     (local $bits i64) (local $be i32) (local $frac i64) (local $f i64)
     (local $e i32) (local $ok i32) (local $uneq i32) (local $sc i32)
@@ -145,8 +151,7 @@ _ENTRY = """\
       i32.gt_u
       i32.and
       local.set $uneq
-      i32.const 800
-      call $alloc
+      i32.const @SCRATCH@
       local.set $sc
       local.get $sc
       local.set $r
@@ -417,8 +422,7 @@ _ENTRY = """\
         end
       end
     end
-    i32.const 32
-    call $alloc
+    i32.const @TEXT@
     local.set $buf
     local.get $kind
     i32.const 1
@@ -840,12 +844,59 @@ _ENTRY = """\
     local.get $len
   )"""
 
-#: Every function `float_to_string` needs, by name.
-HELPERS: dict[str, str] = {
-    **bignum.HELPERS,
-    "$vera_ftoa_put": _PUT,
-    ENTRY: _ENTRY,
-}
+#: The entry: the text :data:`_WRITE` leaves in the working region, copied
+#: into a block of its own length, the one allocation a rendering makes.
+_ENTRY = """\
+  (func $vera_float_to_string (param $x f64) (result i32 i32)
+    (local $src i32) (local $len i32) (local $out i32)
+    local.get $x
+    call $vera_ftoa_write
+    local.set $len
+    local.set $src
+    local.get $len
+    call $alloc
+    local.tee $out
+    local.get $src
+    local.get $len
+    memory.copy
+    local.get $out
+    local.get $len
+  )"""
+
+#: The longest text the writer gives, a sign and at most 17 digits: 25
+#: bytes, ``-0.0000012345678901234567`` (``0.`` and five zeros before the
+#: digits, `k` = -5).  The other forms are shorter: a whole value at most
+#: 24 (`k` = 21: ``-123456789012345680000.0``), the point among the digits
+#: 19, and the exponent form 24 (``-2.2250738585072014e-308``).
+LONGEST_TEXT = 25
+
+#: The working region: the five numbers (:mod:`vera.wasm.bignum`, 160
+#: bytes each) and the text, at least `LONGEST_TEXT` bytes.
+SCRATCH_BYTES = 800
+TEXT_BYTES = 32
+
+
+def scratch(pool: StringPool) -> int:
+    """The address of the printer's working memory in *pool*'s module: the
+    numbers, then the text, 8-aligned, reserved once in the data region
+    (#2016), apart from the reader's (:func:`vera.wasm.float_parse.scratch`):
+    neither calls the other, and the printer calls nothing that renders
+    or reads a number, so no two uses of one region are live at once."""
+    base = pool.reserve_once(ENTRY, SCRATCH_BYTES + TEXT_BYTES + 7)
+    return (base + 7) & -8
+
+
+def helpers(scratch_at: int) -> dict[str, str]:
+    """Every function `float_to_string` needs, by name; *scratch_at* is the
+    working memory's address (:func:`scratch`)."""
+    write = (_WRITE.replace("@SCRATCH@", str(scratch_at))
+             .replace("@TEXT@", str(scratch_at + SCRATCH_BYTES)))
+    return {
+        **bignum.HELPERS,
+        "$vera_ftoa_put": _PUT,
+        "$vera_ftoa_write": write,
+        ENTRY: _ENTRY,
+    }
 
 
 def float_text(value: float) -> str:

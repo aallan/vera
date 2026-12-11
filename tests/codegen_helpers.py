@@ -31,6 +31,7 @@ from vera.codegen import (
     ExecuteResult,
 )
 from vera.codegen.api import WasmTrapError
+from vera.trap_registry import NATIVE_TRAPPING_INSTRUCTIONS
 
 
 # =====================================================================
@@ -89,6 +90,38 @@ def wat_fn_body(wat: str, name: str) -> str:
     rest = wat[match.end():]
     nxt = re.search(r"(?m)^\s*\(func \$", rest)
     return wat[match.start():match.end() + (nxt.start() if nxt else len(rest))]
+
+
+#: The instructions a generated routine that no value makes trap must not
+#: hold: those that trap by themselves on an operand (the native-trap scan's
+#: list, :data:`vera.trap_registry.NATIVE_TRAPPING_INSTRUCTIONS`) and
+#: ``unreachable``.  One list, read by the printer's and the reader's checks
+#: (#1869, #2016), so the two cannot drift.
+TRAPPING_INSTRUCTIONS = NATIVE_TRAPPING_INSTRUCTIONS | {"unreachable"}
+
+
+def reached_functions(wat: str, entry: str) -> dict[str, str]:
+    """The body of *entry* and of every function it calls, transitively;
+    the allocator by name alone (its body is the runtime's, not read)."""
+    bodies: dict[str, str] = {}
+    todo = [entry]
+    while todo:
+        name = todo.pop()
+        if name in bodies:
+            continue
+        if name == "$alloc":
+            bodies[name] = ""
+            continue
+        start = wat.index(f"(func {name} ")
+        bodies[name] = wat[start:wat.index("\n  )", start)]
+        todo += re.findall(r"call (\$[\w.]+)", bodies[name])
+    return bodies
+
+
+def trapping_instructions(body: str) -> set[str]:
+    """The :data:`TRAPPING_INSTRUCTIONS` *body* holds, read as tokens."""
+    return {token for token in re.split(r"[\s()]+", body)
+            if token in TRAPPING_INSTRUCTIONS}
 
 
 def wat_fn_names(wat: str) -> list[str]:
