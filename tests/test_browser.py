@@ -3064,6 +3064,35 @@ public fn main(@Unit -> @Unit)
         assert _parity_stdout(src, tmp_path, "dec1978") == (
             "1.000000000000000000000000000E+28")
 
+    def test_div_tie_away_from_zero_1978(self, tmp_path: Path) -> None:
+        """A quotient whose 29th digit is an exact 5 goes away from zero,
+        the tie ``round`` and ``decimal_round`` take (spec §9.7.2): after
+        an even digit (half-even went toward zero there), of both signs, and
+        a hair below the tie, which goes toward zero."""
+        src = self._PRELUDE + """
+private fn q(@Decimal, @Decimal -> @String)
+  requires(true) ensures(true) effects(pure)
+{
+  match decimal_div(@Decimal.1, @Decimal.0) {
+    Some(@Decimal) -> decimal_to_string(@Decimal.0),
+    None -> "none"
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(q(d("10000000000000000000000000005"), d("10")));
+  IO.print(" ");
+  IO.print(q(d("10000000000000000000000000005"), d("-10")));
+  IO.print(" ");
+  IO.print(q(d("100000000000000000000000000049"), d("100")))
+}
+"""
+        assert _parity_stdout(src, tmp_path, "dec1978") == (
+            "1000000000000000000000000001 -1000000000000000000000000001 "
+            "1000000000000000000000000000")
+
     def test_operand_order_and_sign_parity_1978(self, tmp_path: Path) -> None:
         """Each operation with its operands either way round and either
         sign: a sum whose first operand has the smaller exponent and one

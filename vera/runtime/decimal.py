@@ -16,6 +16,7 @@ from decimal import (
     MAX_PREC,
     MIN_EMIN,
     ROUND_HALF_EVEN,
+    ROUND_HALF_UP,
     Clamped,
     DecimalException,
     DivisionByZero,
@@ -84,7 +85,7 @@ _T = TypeVar("_T")
 
 # Spec §9.7.2 (#1978): addition, subtraction, multiplication, negation and
 # absolute value are exact, and division alone rounds, to 28 significant
-# digits, a tie to the even neighbour.  A result is held where its adjusted
+# digits, a tie away from zero.  A result is held where its adjusted
 # exponent (the exponent of its first digit) lies in the library's range,
 # ``MIN_EMIN`` to ``MAX_EMAX``; outside it the operation stops with
 # ``_range_message``, the browser's message too.
@@ -105,13 +106,14 @@ _DECIMAL_EXACT_CTX = PyContext(
            Rounded, Subnormal, Underflow],
 )
 
-#: Division: 28 significant digits, a tie to the even neighbour.  A rounding
+#: Division: 28 significant digits, a tie away from zero (``ROUND_HALF_UP``,
+#: the rule ``round`` and ``decimal_round`` take, spec §9.7.2).  A rounding
 #: is the rule here, so only the signals that move a result out of the
 #: range are traps.  ``divide`` runs it over operands moved to an adjusted
 #: exponent of 0, where no bound is near, so none of those signals is
 #: raised by a quotient the range holds.
 _DECIMAL_DIV_CTX = PyContext(
-    prec=28, rounding=ROUND_HALF_EVEN, Emax=MAX_EMAX, Emin=MIN_EMIN,
+    prec=28, rounding=ROUND_HALF_UP, Emax=MAX_EMAX, Emin=MIN_EMIN,
     traps=[Clamped, DivisionByZero, InvalidOperation, Overflow, Subnormal,
            Underflow],
 )

@@ -2300,7 +2300,7 @@ function buildImportObject(module, moduleBytes) {
   // engine giving the results the Python runtime's ``decimal.Decimal``
   // gives (spec §9.7.2, #1978): addition, subtraction, multiplication,
   // negation and absolute value exact, division to 28 significant
-  // digits with ROUND_HALF_EVEN.  It matches the
+  // digits, a tie away from zero.  It matches the
   // ``vera/runtime/decimal.py`` host op-for-op — arithmetic, division,
   // rounding, comparison, string form, and the two refusals — so
   // ``decimal_compare`` / ``decimal_eq`` can never contradict each
@@ -2403,9 +2403,10 @@ function buildImportObject(module, moduleBytes) {
     return sgn + mant + "E" + (adj >= 0n ? "+" : "-") + (adj < 0n ? -adj : adj).toString();
   }
 
-  // Round a value's coefficient to at most ``prec`` significant digits
-  // with ROUND_HALF_EVEN: division's rounding, the one operation that
-  // rounds (spec §9.7.2).
+  // Round a value's coefficient to at most ``prec`` significant digits,
+  // a tie away from zero (ROUND_HALF_UP on the magnitude): division's
+  // rounding, the one operation that rounds, with the tie rule ``round``
+  // and ``decimal_round`` take (spec §9.7.2).
   function decRoundToPrec(d, prec) {
     const nd = decNumDigits(d.coeff);
     if (BigInt(nd) <= prec) return d;
@@ -2413,12 +2414,9 @@ function buildImportObject(module, moduleBytes) {
     const pow = 10n ** drop;
     const q = d.coeff / pow;
     const r = d.coeff % pow;
-    const half = pow / 2n;
-    let up;
-    if (r > half) up = true;
-    else if (r < half) up = false;
-    else up = (q % 2n) === 1n;
-    let coeff = up ? q + 1n : q;
+    // ``pow`` is a power of ten past 1, so half of it is exact: a
+    // remainder of half or more rounds the magnitude up.
+    let coeff = 2n * r >= pow ? q + 1n : q;
     let exp = d.exp + drop;
     if (decNumDigits(coeff) > Number(prec)) { coeff /= 10n; exp += 1n; }
     return { sign: d.sign, coeff, exp };
@@ -2485,7 +2483,7 @@ function buildImportObject(module, moduleBytes) {
     return { sign: a.sign ^ b.sign, coeff: a.coeff * b.coeff, exp: a.exp + b.exp };
   }
 
-  // Division mirroring Python __truediv__ (prec 28, HALF_EVEN,
+  // Division mirroring Python __truediv__ (prec 28, HALF_UP,
   // ideal-exponent trailing-zero trimming).  Returns null on x/0.
   function decDiv(a, b) {
     if (decIsZero(b)) return null;
@@ -2505,7 +2503,7 @@ function buildImportObject(module, moduleBytes) {
       rem = a.coeff % divisor;
     }
     if (rem !== 0n) {
-      // Guard digit so the final HALF_EVEN round is correct.
+      // Guard digit so the final round sees no false tie.
       if (coeff % 5n === 0n) coeff += 1n;
     } else {
       // Exact quotient: reduce toward the ideal exponent (expA - expB).

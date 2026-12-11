@@ -4,7 +4,7 @@ division alone rounds, to 28 significant digits.
 The rule (spec §9.7.2): `decimal_add`, `decimal_sub`, `decimal_mul`,
 `decimal_neg` and `decimal_abs` return the exact value, so `10^28 + 1` is
 `10000000000000000000000000001`.  `decimal_div` returns the quotient
-rounded to 28 significant digits, a tie to the even neighbour, the exact
+rounded to 28 significant digits, a tie away from zero, the exact
 quotient written as near the operands' exponent difference as it can be.
 A result whose adjusted exponent lies outside
 `[-999999999999999999, 999999999999999999]` is refused on both hosts with
@@ -147,17 +147,17 @@ def o_abs(a: Dec) -> Dec:
     return (0, a[1], a[2])
 
 
-def _half_even(num: int, den: int) -> tuple[int, bool]:
-    """`num / den` (positive) rounded to an integer, a tie to the even one,
-    and whether it was exact."""
+def _half_away(num: int, den: int) -> tuple[int, bool]:
+    """`num / den` (positive) rounded to an integer, a tie away from zero
+    (up, for a magnitude), and whether it was exact."""
     q, r = divmod(num, den)
-    if 2 * r > den or (2 * r == den and q % 2 == 1):
+    if 2 * r >= den:
         q += 1
     return q, r == 0
 
 
 def o_div(a: Dec, b: Dec) -> Dec | None:
-    """The quotient to 28 significant digits, a tie to even; an exact one
+    """The quotient to 28 significant digits, a tie away from zero; an exact one
     written with the exponent nearest the ideal `ea - eb` it can take."""
     if b[1] == 0:
         return None
@@ -172,7 +172,7 @@ def o_div(a: Dec, b: Dec) -> Dec | None:
         p -= 1
     shift = 27 - p  # scale so the integer part has 28 digits
     n, d = (num * 10 ** shift, den) if shift >= 0 else (num, den * 10 ** -shift)
-    c, exact = _half_even(n, d)
+    c, exact = _half_away(n, d)
     e = ideal - shift
     if c == 10 ** 28:
         c, e = c // 10, e + 1
@@ -435,6 +435,21 @@ _ONE = (0, 1, 0)
 _MILLION = 10 ** 6 - 1          # 999999, the largest literal exponent
 _MAX28 = (0, 10 ** 28 - 1, EMAX - 27)  # 9.99…9E+999999999999999999, 28 nines
 
+#: Division's ties (spec §9.7.2): the quotient's 29th digit an exact 5 with
+#: nothing after it, which rounds away from zero, where half-even, the rule
+#: before, took each of these to the even neighbour, toward zero.
+_DIV_TIES: list[tuple[str, str, tuple[Dec, ...]]] = [
+    ("div_tie_after_even", "decimal_div", ((0, 10 ** 28 + 5, 0), (0, 10, 0))),
+    ("div_tie_after_even_negative", "decimal_div", ((1, 10 ** 28 + 5, 0), (0, 10, 0))),
+    ("div_tie_negative_divisor", "decimal_div", ((0, 10 ** 28 + 5, 0), (1, 10, 0))),
+    ("div_tie_fraction", "decimal_div", ((0, 10 ** 28 + 5, -28), _ONE)),
+    ("div_tie_fraction_negative", "decimal_div", ((1, 10 ** 28 + 5, -28), _ONE)),
+    ("div_tie_..98.5", "decimal_div", ((0, 10 ** 29 - 15, 0), (0, 10, 0))),
+    ("div_tie_-..98.5", "decimal_div", ((1, 10 ** 29 - 15, 0), (0, 10, 0))),
+    # A tie that carries into a new digit: -9999999999999999999999999999.5.
+    ("div_tie_-..99.5_carries", "decimal_div", ((1, 2 * 10 ** 28 - 1, 0), (0, 2, 0))),
+]
+
 #: Division at the bounds, decided by the rounded quotient (each in range).
 _DIV_ROUNDS_INTO_RANGE: list[tuple[str, str, tuple[Dec, ...]]] = [
     ("div_tiny/1+1E-29_rounds_up_to_tiny", "decimal_div",
@@ -489,12 +504,16 @@ _EDGES: list[tuple[str, str, tuple[Dec, ...]]] = [
     ("abs_-12345E+999999", "decimal_abs", ((1, 12345, _MILLION),)),
     ("neg_big", "decimal_neg", (_BIG,)),
     ("abs_tiny", "decimal_abs", ((1, 1, EMIN),)),
-    # Division: the 29th digit an exact 5 (a tie to the even neighbour), on
-    # either side of a tie, results that do not round, and the bounds.
-    ("div_tie_down", "decimal_div", ((0, 10 ** 28 + 5, 0), (0, 10, 0))),
-    ("div_tie_up", "decimal_div", ((0, 10 ** 28 + 15, 0), (0, 10, 0))),
-    ("div_tie_even", "decimal_div", ((0, 10 ** 28 + 25, 0), (0, 10, 0))),
-    ("div_tie_negative", "decimal_div", ((1, 10 ** 28 + 15, 0), (0, 10, 0))),
+    # Division: the 29th digit an exact 5 (a tie, away from zero), after an
+    # even digit and after an odd one (half-even took the first down), of
+    # either sign; just below and just above a tie; ties that carry; results
+    # that do not round; and the bounds.
+    *_DIV_TIES,
+    ("div_tie_after_odd", "decimal_div", ((0, 10 ** 28 + 15, 0), (0, 10, 0))),
+    ("div_tie_after_even_2", "decimal_div", ((0, 10 ** 28 + 25, 0), (0, 10, 0))),
+    ("div_tie_negative_after_odd", "decimal_div", ((1, 10 ** 28 + 15, 0), (0, 10, 0))),
+    ("div_just_below_tie", "decimal_div", ((0, 10 ** 29 + 49, 0), (0, 100, 0))),
+    ("div_just_below_tie_negative", "decimal_div", ((0, 10 ** 29 + 49, 0), (1, 100, 0))),
     ("div_above_tie", "decimal_div", ((0, 10 ** 29 + 51, 0), (0, 100, 0))),
     ("div_1/3", "decimal_div", (_ONE, (0, 3, 0))),
     ("div_2/3", "decimal_div", ((0, 2, 0), (0, 3, 0))),
@@ -653,13 +672,17 @@ class TestTheOracle:
         assert to_text(o_mul((0, 3333333333333333333333333333, -28), (0, 3, 0))) == (
             "0.9999999999999999999999999999")
 
-    def test_division_is_twenty_eight_digits_a_tie_to_even(self) -> None:
+    def test_division_is_twenty_eight_digits_a_tie_away_from_zero(self) -> None:
         assert to_text(o_div(_ONE, (0, 3, 0)) or _ONE) == "0.3333333333333333333333333333"
         assert to_text(o_div((0, 2, 0), (0, 3, 0)) or _ONE) == "0.6666666666666666666666666667"
         assert to_text(o_div((0, 10 ** 28 + 5, 0), (0, 10, 0)) or _ONE) == (
-            "1000000000000000000000000000")
+            "1000000000000000000000000001")
+        assert to_text(o_div((1, 10 ** 28 + 5, 0), (0, 10, 0)) or _ONE) == (
+            "-1000000000000000000000000001")
         assert to_text(o_div((0, 10 ** 28 + 15, 0), (0, 10, 0)) or _ONE) == (
             "1000000000000000000000000002")
+        assert to_text(o_div((0, 10 ** 29 + 49, 0), (0, 100, 0)) or _ONE) == (
+            "1000000000000000000000000000")
         assert to_text(o_div((0, 200, -2), (0, 4, 0)) or _ONE) == "0.50"
         assert to_text(o_div(_ONE, (0, 16, 0)) or _ONE) == "0.0625"
         assert o_div(_ONE, (0, 0, 3)) is None
@@ -1186,12 +1209,31 @@ def test_repro_neg_and_abs_are_exact() -> None:
         "-1.2345E+1000003", "1.2345E+1000003"]
 
 
-def test_repro_division_rounds_to_28_digits_a_tie_to_even() -> None:
-    lines = [_render("decimal_div", _edge(name)) for name in (
-        "div_tie_down", "div_tie_up", "div_tie_even", "div_tie_negative")]
-    assert run_native(program(lines), "decimal_repro").stdout.splitlines() == [
-        "1000000000000000000000000000", "1000000000000000000000000002",
-        "1000000000000000000000000002", "-1000000000000000000000000002"]
+#: The upgrade note's division example (changelog.d/+1978-decimal-exact.changed.md):
+#: `10000000000000000000000000005 / 10`, and its negative, and the ties after
+#: an odd digit and a carrying tie, which half-even rounded the same way.
+_TIE_LINES = [_render("decimal_div", _edge(name)) for name in (
+    "div_tie_after_even", "div_tie_negative_divisor", "div_tie_after_even_negative",
+    "div_tie_after_odd",
+    "div_tie_-..99.5_carries", "div_just_below_tie")]
+_TIE_WANT = [
+    "1000000000000000000000000001", "-1000000000000000000000000001",
+    "-1000000000000000000000000001", "1000000000000000000000000002", "-1.000000000000000000000000000E+28",
+    "1000000000000000000000000000"]
+
+
+def test_repro_division_rounds_to_28_digits_a_tie_away_from_zero() -> None:
+    """`10000000000000000000000000005 / 10` was `1000000000000000000000000000`
+    (half-even); a tie goes away from zero now, as `round` and
+    `decimal_round` take one."""
+    assert run_native(program(_TIE_LINES), "decimal_repro").stdout.splitlines() == _TIE_WANT
+
+
+@_needs_node
+def test_repro_browser_division_rounds_a_tie_away_from_zero(tmp_path: Path) -> None:
+    out = run_browser(program(_TIE_LINES), "decimal_repro", tmp_path)
+    assert not out.get("error"), out.get("error")
+    assert str(out["stdout"]).splitlines() == _TIE_WANT
 
 
 def test_repro_an_exponent_past_the_range_is_named() -> None:
