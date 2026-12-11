@@ -3940,8 +3940,9 @@ def test_every_assumption_is_stated_over_the_projections() -> None:
             "vera/verifier.py", _adds_to_the_solver).items()},
     }
     # `_premises` holds one refutation's premises and `_chosen_for_a_stand_in`
-    # its probes (#1696), each inside the scope `_premises` pushes.
-    assert set(writers) == {"smt.assume", "smt._check_refutation",
+    # its probes (#1696), each inside the scope `_premises` pushes;
+    # `_attempt_refutation` adds the negated goal there (#2013).
+    assert set(writers) == {"smt.assume", "smt._attempt_refutation",
                             "smt._premises", "smt._chosen_for_a_stand_in",
                             "verifier._full_premises_satisfiable"}, set(
         writers)
