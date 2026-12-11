@@ -108,7 +108,7 @@ Imports are only emitted when the program uses the corresponding host-backed fea
 
 ### 12.2.3 Linear Memory
 
-The module exports one page (64 KiB) of linear memory as `"vera.memory"`. The host runtime uses this export to read string data for `IO.print` and to write data returned by host functions (e.g., `IO.read_line`, `IO.read_file`).
+The module exports its linear memory as `"vera.memory"`. The memory's initial size is the number of 64 KiB pages that holds everything the layout places below the heap (Section 12.5): the string data and, when the program needs the allocator, the GC regions above it; it is at least one page, and the heap grows on demand from there. The host runtime uses this export to read string data for `IO.print` and to write data returned by host functions (e.g., `IO.read_line`, `IO.read_file`).
 
 When the program uses IO operations that return strings or ADTs (`IO.read_line`, `IO.read_char`, `IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`, `IO.args`, `IO.get_env`), the module also exports the `$alloc` function, as `"vera.alloc"`, so the host can allocate memory in the WASM linear memory for return values. The fire-and-forget operations (`IO.print`, `IO.exit`, `IO.sleep`, `IO.time`, `IO.stderr`) do not allocate: `vera.print`, `vera.stderr`, and `vera.sleep` take only primitive parameters and return nothing; `vera.time` returns an `i64` scalar; `vera.exit` traps without returning. Modules that use only these operations do not need `$alloc` exported.
 
@@ -645,7 +645,7 @@ A program with the wrapper table also has `$gc_wrap_base`, `$gc_wrap_ptr` and `$
 
 **Conservative scanning.** The collector treats any i32 word whose value falls within the heap range, has correct payload alignment and is a recorded object base as a potential pointer. This eliminates the need for type descriptors or GC maps. False positives merely retain dead objects (harmless for mark-sweep).
 
-**Memory growth.** If collection does not free enough space, `$alloc` calls `memory.grow` to extend linear memory beyond the initial 64 KiB page. If memory growth fails, the program traps as `heap_exhausted` (Section 12.4.6).
+**Memory growth.** If collection does not free enough space, `$alloc` calls `memory.grow` to extend linear memory beyond its initial size (Section 12.2.3). If memory growth fails, the program traps as `heap_exhausted` (Section 12.4.6).
 
 ## 12.6 Execution Flow
 
