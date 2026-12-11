@@ -339,8 +339,6 @@ class CallsMixin:
             return emit(*call.args, env)
         if binding is Binding.ARGS_AT:
             return emit(*call.args, env, at=call)
-        if binding is Binding.ARGS_SITE:
-            return emit(*call.args, env, at=self._rendering_site(call))
         if binding is Binding.ARGS_CALL:
             return emit(*call.args, env, call)
         if binding is Binding.CALL:

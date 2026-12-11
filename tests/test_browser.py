@@ -3674,6 +3674,11 @@ private fn d(@String -> @Decimal)
         after the point, so it keeps its own exponent, and ``round(0, 40)``
         is a zero that would take 41, so it keeps its own too.
         ``decimal_to_float`` had no caller at all.
+
+        ``decimal_to_string`` prints a negative zero as the zero of its
+        exponent (spec §9.7.2, #1978), so the ``-0`` the both-negative
+        rule yields is observed through ``decimal_to_float``: one over it
+        is ``-inf``, where one over a positive zero would be ``inf``.
         """
         src = self._PRELUDE + """
 public fn main(@Unit -> @Unit)
@@ -3682,6 +3687,8 @@ public fn main(@Unit -> @Unit)
   let @String = decimal_to_string(decimal_add(d("1"), d("-1")));
   let @String = string_concat(@String.0, string_concat("|",
     decimal_to_string(decimal_add(d("-0"), d("-0")))));
+  let @String = string_concat(@String.0, string_concat("|",
+    float_to_string(1.0 / decimal_to_float(decimal_add(d("-0"), d("-0"))))));
   let @String = string_concat(@String.0, string_concat("|",
     decimal_to_string(decimal_round(d("0"), 2))));
   let @String = string_concat(@String.0, string_concat("|",
@@ -3694,7 +3701,7 @@ public fn main(@Unit -> @Unit)
 }
 """
         out = _parity_stdout(src, tmp_path, "dec_branches")
-        assert out == "0|-0|0.00|1E+30|0|1.5"
+        assert out == "0|0|-inf|0.00|1E+30|0|1.5"
 
     def test_div_negative_shift_amount(self, tmp_path: Path) -> None:
         """``decDiv`` computes ``shiftAmt = digits(b) - digits(a) + 29``

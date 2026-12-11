@@ -491,18 +491,6 @@ TRAP_EMITTERS: dict[str, TrapEmitter] = _emitters(
         "wasm/calls_math.py:_translate_round", "float_conversion",
         ("float_to_int_domain",), "signal", "the conversion call",
     ),
-    # `float_to_string` takes the integer part it prints with an
-    # `i64.trunc_f64_s` that traps by itself on a finite magnitude of 2^63 or
-    # more (#1698, its #1482 instance; `KNOWN_TRAP_DEFECTS`).  The instruction is recorded as a
-    # check, so a trap there is read against the obligation the verifier
-    # records for the rendering, and never against the module's other checks
-    # of its kind.
-    TrapEmitter(
-        "wasm/calls_strings.py:_float_to_string_core", "float_conversion",
-        ("float_to_int_domain",), "native:i64.trunc_f64_s",
-        "the rendering: the `float_to_string(...)` or `show(...)` call, or "
-        "the interpolated part",
-    ),
     # --- contracts ------------------------------------------------------
     TrapEmitter(
         "codegen/contracts.py:_compile_preconditions", "contract_violation",
@@ -845,18 +833,6 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
         "divides by the constant 10",
     ),
     NativeSite(
-        "wasm/calls_strings.py:_float_to_string_core", "i64.rem_u", 2,
-        "divides by the constant 10",
-    ),
-    NativeSite(
-        "wasm/calls_strings.py:_float_to_string_core", "i64.div_u", 2,
-        "divides by the constant 10",
-    ),
-    NativeSite(
-        "wasm/calls_strings.py:_float_to_string_core", "i64.trunc_f64_s", 1,
-        "the fractional part scaled by 10^6 lies in [0, 10^6]",
-    ),
-    NativeSite(
         "wasm/calls_math.py:_trunc_after_domain_check", "i64.trunc_f64_s", 1,
         "preceded by the [-2^63, 2^63) domain check whose failure its "
         "caller signals as float_conversion",
@@ -885,16 +861,7 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
 #: a check by its emitter, as a :data:`NATIVE_TRAP_SITES` entry is: a trap is
 #: read against the checks the module's record holds, so a site missing
 #: from it would be read as one of the others (`vera test --distrust`).
-KNOWN_TRAP_DEFECTS: tuple[NativeSite, ...] = (
-    NativeSite(
-        "wasm/calls_strings.py:_float_to_string_core", "i64.trunc_f64_s", 1,
-        "#1502: the integer part of a finite value of magnitude 2^63 or "
-        "more does not fit the i64 the digit loop runs over, so the total "
-        "`float_to_string` traps, as float_conversion",
-        kind="float_conversion",
-        emitter="wasm/calls_strings.py:_float_to_string_core",
-    ),
-)
+KNOWN_TRAP_DEFECTS: tuple[NativeSite, ...] = ()
 
 #: Every ``throw`` code generation emits.  A thrown exception that no
 #: ``handle[Exn<T>]`` catches leaves the entry point it was called through,

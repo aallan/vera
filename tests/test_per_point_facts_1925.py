@@ -1030,12 +1030,11 @@ POINT_SITES: dict[tuple[str, str, str, int], tuple[str, str]] = {
     ("verifier.py", "_check_quotient_obligation", "at_row", 0): (
         "`int_overflow` of a signed quotient",
         "test_repro_a_quotient_before_a_call_is_not_proved_by_its_ensures"),
-    # The two float rows are decided without a query (a literal is
-    # classified, anything else is a runtime check), so no fact proves one
-    # and no test can be red without the block; it holds the point for the
-    # translation of the argument.
-    ("verifier.py", "_check_float_rendering", "at_row", 0): (
-        "`float_to_int_domain` of a rendered `Float64`", ""),
+    # The float row is decided without a query (a literal is classified,
+    # anything else is a runtime check), so no fact proves it and no test
+    # can be red without the block; it holds the point for the translation
+    # of the argument.  (A rendered `Float64` has no row since #1978: the
+    # rendering cannot trap.)
     ("verifier.py", "_check_float_to_int_domain_obligation", "at_row", 0): (
         "`float_to_int_domain` of a conversion", ""),
     ("verifier.py", "_check_nat_binding_obligation", "at_row", 0): (

@@ -701,7 +701,7 @@ WASM traps are unrecoverable runtime errors. The following conditions cause trap
 |-----------|-----------------|--------|------|
 | Integer division by zero | `i64.div_s`, `i64.rem_s` | `/` or `%` on `Int` or `Nat` | `divide_by_zero` |
 | Integer overflow (in `i64.div_s`) | `i64.div_s` | `Int.min_value / -1` | `overflow` |
-| Float-to-integer truncation of NaN, an infinity or a value past its range | `i64.trunc_f64_s`, etc. | `float_to_string` of a finite value of magnitude 2^63 or more; every other conversion is checked before it truncates (Chapter 11, Section 11.8.5) | `float_conversion` |
+| Float-to-integer truncation of NaN, an infinity or a value past its range | `i64.trunc_f64_s`, etc. | None in a compiled program: every conversion is checked before it truncates (Chapter 11, Section 11.8.5), and `float_to_string` truncates nothing (Chapter 9, Section 9.6.11) | `float_conversion` |
 | A failed runtime check | `unreachable`, after a `vera.contract_fail` or `vera.trap` call | A contract (a built-in's declared precondition included), arithmetic overflow (`abs(-2^63)` included), a `@Nat` narrowing, `@Nat` subtraction, an `assert`, an array or `string_char_code` index, a `Float64` to `Int` conversion, heap exhaustion, an exception leaving an entry point (Chapter 11, Section 11.8.5) | The kind the call names (Sections 12.4.3, 12.4.6) |
 | An exception leaving an export no boundary wraps | `throw` | A module not compiled from Vera; every Vera entry point declaring `Exn<T>` has a boundary | `uncaught_exception` |
 | A runtime-internal limit | `unreachable`, with no call before it | GC shadow-stack overflow, a collector limit, a WASI host I/O failure | `unreachable` |
