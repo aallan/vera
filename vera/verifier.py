@@ -1210,7 +1210,7 @@ def unestablished_reasons(
     the names the first one found — a ``where`` helper, whose bare name means
     a different function under every owner (#1418 review F3).
     """
-    rank = {"refuted": 3, "undecided": 2, "disclosed": 1}
+    rank = _REASON_RANK
     out: dict[str, str] = {}
     for o in obligations:
         reason = unestablished_reason(o)
@@ -1389,6 +1389,91 @@ class RefutationLedger:
                 alone=records_at[site] == 1,
             )
         return out_obls, merged
+
+
+#: How decided an unestablished reason is (`unestablished_reasons`): a
+#: refutation says more than a timeout, which says more than a disclosure.
+_REASON_RANK = {"refuted": 3, "undecided": 2, "disclosed": 1}
+
+
+@dataclass(frozen=True)
+class PassContext:
+    """Everything one pass of the disclosure fixpoint verifies under that an
+    earlier pass decided (#2017): the functions disclosed, and the reason
+    each was not established (`unestablished_reasons`), which the
+    diagnostics that cite a disclosed producer read.
+
+    Built by :class:`DisclosureFixpoint` alone and set on a verifier by
+    :meth:`apply` alone, so the cold fixpoint (`vera verify`) and the warm
+    one (the language server) cannot verify a pass under different state:
+    a piece of state one of them carries and the other forgets is a field
+    here or it is a bug.  The reasons are a sorted tuple so the context is
+    hashable and its :meth:`cache_key` is stable."""
+
+    disclosed: frozenset[str] = frozenset()
+    unestablished: tuple[tuple[str, str], ...] = ()
+
+    def apply(self, verifier: ContractVerifier) -> None:
+        """Set this context on *verifier*, before a pass."""
+        verifier._disclosed_fns = self.disclosed
+        verifier._unestablished = dict(self.unestablished)
+
+    def cache_key(self) -> str:
+        """What a verification slice cached by the warm session depends on
+        here: empty for the first pass's context, so a program that
+        discloses nothing keys its slices as before."""
+        if not self.disclosed and not self.unestablished:
+            return ""
+        return f"{sorted(self.disclosed)!r}\x1f{self.unestablished!r}"
+
+
+class DisclosureFixpoint:
+    """The ONE derivation of what the next pass of the disclosure fixpoint
+    verifies under, from the pass just run (#2017), for the cold fixpoint
+    (`ContractVerifier._rerun_until_disclosure_settles`) and the warm one
+    (`VerificationSession._verify_source_fixpoint`) alike.
+
+    :meth:`next_pass` settles the pass's streams through the refutation
+    ledger (#2013), reads the functions they disclose (`disclosed_fn_names`,
+    and those that hand on a disclosed value, `result_disclosed`, #1407),
+    and returns the context the next pass runs under, or None where the
+    pass disclosed nothing new and the fixpoint is settled.
+
+    The disclosed set only GROWS: the next pass runs under the union of
+    every set a pass produced.  A function a pass found unestablished (a
+    timeout, say) that a later pass happens to establish stays disclosed,
+    since handing its facts back would let a later pass assume more than an
+    earlier one, which is what the ledger's "a counterexample survives
+    fewer premises" rests on.  So the loop terminates: the set is bounded
+    by the program's functions and grows at every pass but the last.  A
+    function's reason is kept the same way, and where two passes give two,
+    the more decided one wins (`_REASON_RANK`)."""
+
+    def __init__(self, start: PassContext | None = None) -> None:
+        self.context = start if start is not None else PassContext()
+        self._refutations = RefutationLedger()
+
+    def next_pass(
+        self,
+        obligations: Sequence[ProofObligation],
+        diagnostics: Sequence[Diagnostic],
+        result_disclosed: Iterable[str],
+    ) -> tuple[list[ProofObligation], list[Diagnostic], PassContext | None]:
+        """The pass's settled streams, and the next pass's context (None
+        where the fixpoint is settled)."""
+        obls, diags = self._refutations.settle(obligations, diagnostics)
+        found = disclosed_fn_names(obls) | frozenset(result_disclosed)
+        if found <= self.context.disclosed:
+            return obls, diags, None
+        reasons = dict(self.context.unestablished)
+        for key, reason in unestablished_reasons(obls).items():
+            prev = reasons.get(key)
+            if prev is None or _REASON_RANK[reason] > _REASON_RANK[prev]:
+                reasons[key] = reason
+        self.context = PassContext(
+            disclosed=self.context.disclosed | found,
+            unestablished=tuple(sorted(reasons.items())))
+        return obls, diags, self.context
 
 
 def summarize(
@@ -1787,7 +1872,7 @@ class ContractVerifier:
         # is a disclosed value — a forwarding wrapper, a `where` helper.  They
         # carry no failed obligation, so
         # `disclosed_fn_names` cannot see them; they are recorded here as each
-        # body is translated, and unioned in by `_disclosed_fn_names` so the
+        # body is translated, and unioned in by `DisclosureFixpoint.next_pass` so the
         # existing fixpoint carries the taint one hop further per pass.
         # Mapped to the citation sites BEHIND each one, so a demotion reached
         # through a forwarder can still name the import at the far end of it
@@ -3719,23 +3804,23 @@ class ContractVerifier:
         verified after its caller therefore still proved at Tier 1.
 
         Iterating to a FIXPOINT is what closes that: each pass is run with the
-        full set the previous one produced, and the set only ever grows, so it
-        terminates — bounded by the number of functions, since a pass that adds
-        nothing new stops it.
+        union of every set the passes before it produced, so the set only ever
+        grows and the loop terminates — bounded by the number of functions,
+        since a pass that adds nothing new stops it (`DisclosureFixpoint`,
+        shared with the warm session, #2017).
         """
-        # #2013: a refutation by counterexample found in any pass stands;
-        # settled after every pass, so the disclosed set the next one runs
-        # under is read from the settled stream.
-        ledger = RefutationLedger()
-        self.obligations, self.errors = ledger.settle(
-            self.obligations, self.errors)
-        seen = self._disclosed_fns
+        # #2017: what the next pass runs under is derived by the one
+        # function the warm fixpoint uses too (`DisclosureFixpoint`), from
+        # the pass's streams settled by the #2013 refutation ledger.
+        fixpoint = DisclosureFixpoint(PassContext(
+            disclosed=self._disclosed_fns,
+            unestablished=tuple(sorted(self._unestablished.items()))))
         while True:
-            disclosed = self._disclosed_fn_names()
-            if disclosed <= seen:
+            self.obligations, self.errors, context = fixpoint.next_pass(
+                self.obligations, self.errors, self._result_disclosed_fns)
+            if context is None:
                 return
-            self._disclosed_fns = seen = disclosed
-            self._unestablished = unestablished_reasons(self.obligations)
+            context.apply(self)
             # Both buffers are rebuilt, matching the per-instance idiom in
             # `_verify_generic_instances`: a status and its diagnostic are
             # properties of the proof that produced them, and the previous
@@ -3755,10 +3840,13 @@ class ContractVerifier:
             # cannot shrink the set: the input `_disclosed_fns` only grows and
             # the analysis is monotone in it, so the fixpoint still terminates.
             self._result_disclosed_fns = {}
+            # #2017: the binder counter restarts as it does in the warm
+            # session's verifier, fresh for every pass, so a binder a later
+            # pass names in a goal or a counterexample is the same name on
+            # both paths.
+            self._quantifier_seq = 0
             self.register_program(program)
             self._verify_all_declarations(program)
-            self.obligations, self.errors = ledger.settle(
-                self.obligations, self.errors)
 
     def _verify_all_declarations(self, program: ast.Program) -> None:
         """One full verification pass over the program's own declarations."""
@@ -3868,18 +3956,6 @@ class ContractVerifier:
             decl, [node.predicate], smt, slot_env, facts,
             EvaluatedAt("predicate", type_text=type_text, owner=owner_text),
         )
-
-    def _disclosed_fn_names(self) -> frozenset[str]:
-        """This verifier's obligations, through the shared rule — plus the
-        functions that merely HAND ON a disclosed value (#1407).
-
-        The two halves answer the same question about different evidence.
-        `disclosed_fn_names` reads the obligation stream, which is where a
-        function that failed to establish its own declared type shows up.  A
-        forwarder leaves no such trace, so it is collected during body
-        translation instead; both feed the one set every consumer reads."""
-        return (disclosed_fn_names(self.obligations)
-                | frozenset(self._result_disclosed_fns))
 
     def _verify_shadowed_module_generics(self) -> None:
         """Verify each IMPORTED generic's clone at the type args the importer
@@ -5422,7 +5498,7 @@ class ContractVerifier:
         #       body term already carries the taint (the `let`, the branch
         #       join, the projection are all in it), so the question is just
         #       whether the value leaving here is a disclosed one.  Recorded,
-        #       not acted on: `_disclosed_fn_names` unions it and the
+        #       not acted on: `DisclosureFixpoint.next_pass` unions it and the
         #       `_rerun_until_disclosure_settles` fixpoint does the rest, one
         #       hop per pass, so a chain of wrappers of any depth terminates
         #       for the reason the fixpoint already terminates.

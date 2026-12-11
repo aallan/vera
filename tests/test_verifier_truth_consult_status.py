@@ -591,36 +591,57 @@ def test_the_disclosure_rerun_iterates_to_a_fixpoint(tmp_path: Path) -> None:
         pipeline.typed(source, file="f.vera"), source=source, file="f.vera")
 
     # {} -> {a} -> {a, b} -> {a, b}: two growths, then a repeat that settles.
-    sequence = [
+    passes = _drive_the_fixpoint(verifier, program, [
         frozenset({"a"}), frozenset({"a", "b"}), frozenset({"a", "b"}),
-    ]
-    seen_sets: list[frozenset[str]] = []
-    passes: list[frozenset[str]] = []
-
-    def fake_disclosed() -> frozenset[str]:
-        return sequence[min(len(seen_sets), len(sequence) - 1)]
-
-    def fake_pass(_program: object) -> None:
-        # The set the pass RAN UNDER — the property that matters, since a
-        # pass repeated under an unchanged set would be wasted work and a
-        # pass run under a stale one is the bug.
-        passes.append(verifier._disclosed_fns)
-
-    def fake_disclosed_recording() -> frozenset[str]:
-        out = fake_disclosed()
-        seen_sets.append(out)
-        return out
-
-    verifier._disclosed_fn_names = fake_disclosed_recording  # type: ignore[method-assign]
-    verifier._verify_all_declarations = fake_pass  # type: ignore[method-assign]
-    verifier.register_program = lambda _p: None  # type: ignore[method-assign]
-
-    verifier._rerun_until_disclosure_settles(program)
-
+    ])
     assert passes == [frozenset({"a"}), frozenset({"a", "b"})], (
         f"expected one re-verification per growth of the disclosed set, "
         f"each under the set the previous pass produced; got {passes}"
     )
+    assert verifier._disclosed_fns == frozenset({"a", "b"})
+
+
+def _drive_the_fixpoint(
+    verifier: object, program: object, sequence: list[frozenset[str]],
+) -> list[frozenset[str]]:
+    """Run the cold fixpoint with each pass disclosing the next set of
+    *sequence* (the first being what the initial pass disclosed), through
+    `_result_disclosed_fns`, the half of the disclosure evidence a pass
+    collects as it translates; returns the set each re-run ran UNDER, the
+    property that matters, since a pass repeated under an unchanged set is
+    wasted work and a pass run under a stale one is the bug."""
+    passes: list[frozenset[str]] = []
+    produced = iter(sequence[1:])
+
+    def fake_pass(_program: object) -> None:
+        passes.append(verifier._disclosed_fns)  # type: ignore[attr-defined]
+        last = sequence[-1]
+        verifier._result_disclosed_fns = dict.fromkeys(  # type: ignore[attr-defined]
+            next(produced, last), set())
+
+    verifier._result_disclosed_fns = dict.fromkeys(sequence[0], set())  # type: ignore[attr-defined]
+    verifier._verify_all_declarations = fake_pass  # type: ignore[attr-defined]
+    verifier.register_program = lambda _p: None  # type: ignore[attr-defined]
+    verifier._rerun_until_disclosure_settles(program)  # type: ignore[attr-defined]
+    return passes
+
+
+def test_2017_the_disclosed_set_only_grows(tmp_path: Path) -> None:
+    """A pass that discloses a DIFFERENT set (one that drops a function an
+    earlier pass disclosed) runs the next pass under the union, never the
+    new set alone (#2017): `{a}` then `{b}` re-runs under `{a, b}`, where a
+    replacing loop ran under `{b}` and handed `a`'s facts back.  Then the
+    pass that adds nothing stops it."""
+    from vera.verifier import ContractVerifier
+
+    source = "public fn f(@Int -> @Int)\n  requires(true) ensures(true) effects(pure)\n{ @Int.0 }\n"
+    program = _program_ast(source)
+    verifier = ContractVerifier(
+        pipeline.typed(source, file="f.vera"), source=source, file="f.vera")
+    passes = _drive_the_fixpoint(verifier, program, [
+        frozenset({"a"}), frozenset({"b"}), frozenset({"a", "b"}),
+    ])
+    assert passes == [frozenset({"a"}), frozenset({"a", "b"})], passes
     assert verifier._disclosed_fns == frozenset({"a", "b"})
 
 
@@ -641,7 +662,7 @@ def test_the_disclosure_rerun_does_not_run_when_nothing_is_disclosed(
         pipeline.typed(source, file="f.vera"), source=source, file="f.vera")
 
     passes: list[object] = []
-    verifier._disclosed_fn_names = lambda: frozenset()  # type: ignore[method-assign]
+    verifier._result_disclosed_fns = {}
     verifier._verify_all_declarations = lambda p: passes.append(p)  # type: ignore[method-assign]
 
     verifier._rerun_until_disclosure_settles(program)
