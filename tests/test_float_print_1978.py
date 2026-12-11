@@ -810,6 +810,11 @@ def test_repro_the_upgrade_notes_six_place_recipes() -> None:
     for x, (at_most, exactly) in cells.items():
         assert pipeline.run(compiled, "at_most", [x]).value == at_most, x
         assert pipeline.run(compiled, "exactly", [x]).value == exactly, x
+    # The exactly-six recipe holds below 1e22; from there the result would
+    # hold more than 28 digits and is the value unrounded (spec §9.7.2).
+    assert pipeline.run(compiled, "exactly", [9.9e21]).value == (
+        "9900000000000000000000.000000")
+    assert pipeline.run(compiled, "exactly", [1e22]).value == "1E+22"
 
 
 # ---------------------------------------------------------------------------
