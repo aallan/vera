@@ -162,7 +162,6 @@ class CallsHandlersMixin:
             desugared = self._built(ast.FnCall(
                 name=builtin, args=(arg,), span=arg.span,
             ), STRING)
-            self._register_rendering_site(desugared, call)
             return self._translate_call(desugared, env)
 
         # Composite (#911): ADT / Tuple / Option / Result / Array.  Render
@@ -173,9 +172,6 @@ class CallsHandlersMixin:
         value_instrs = self.translate_expr(arg, env)
         if value_instrs is None:
             return None
-        # Every `@Float64` the structural render reaches is checked at the
-        # `show` call, where the verifier records the rendering (#1482).
-        self._register_rendering_site(arg, call)
         composite = self._show_value(param_type, value_instrs, arg)
         if composite is not None:
             return composite
@@ -774,13 +770,7 @@ class CallsHandlersMixin:
         if base == "Byte":
             return self._byte_to_string_core(value_instrs)
         if base == "Float64":
-            # A generated helper (a recursive ADT's `$show_<type>`) is shared
-            # by every `show` of its type, so a check in it belongs to no one
-            # call and is spanned at none (#1482, PR #1634 review).
-            return self._float_to_string_core(
-                value_instrs,
-                None if self._derived_helper_depth
-                else self._rendering_site(node))
+            return self._float_to_string_core(value_instrs)
         if base == "String":
             return value_instrs  # a String is its own representation
         if base == "Unit":

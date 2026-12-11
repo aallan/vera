@@ -1339,11 +1339,12 @@ def test_the_termination_proof_sees_every_call_in_its_scope(
     assert "failed to decrease" in ran.trap_message, ran
 
 
-# The rendering walk behind `show` asks whether a type holds a `@Float64`
-# by descending its constructor fields.  A non-regular declaration gives that
-# descent no fixed point; the check refuses the declaration (E129, #1429's
-# rule), and verification runs only on a program the check accepts, so the
-# walk never meets one.
+# The rendering walk behind `show` asked whether a type holds a `@Float64`
+# by descending its constructor fields, until a rendering stopped carrying
+# an obligation (#1978).  A non-regular declaration gives any such descent
+# no fixed point; the check refuses the declaration (E129, #1429's rule),
+# and verification runs only on a program the check accepts, so no walk
+# over a shown type meets one.
 NON_REGULAR_SHOWN = """\
 private data Nest<T> { N(Nest<Option<T>>), Z }
 
@@ -1604,22 +1605,10 @@ _OPS: tuple[Op, ...] = (
            1.5, float("nan"), "tier3", concrete_only=True)
         for name in ("float_to_int", "floor", "ceil", "round")
     ),
-    # Rendering a `@Float64` as text truncates its integer part with the
-    # same instruction: `float_to_string`, and the `show` and the
-    # interpolated part that lower to it.  NaN and the infinities render;
-    # a finite magnitude of 2^63 or more traps.
-    *(
-        Op(name, "float_to_int_domain", "E529", "Float64", value,
-           _FLOAT_DOMAIN, "1.5", "10000000000000000000.0", 1.5, 1e19,
-           "tier3", offset=offset, concrete_only=True)
-        for name, value, offset in (
-            ("float_to_string", "string_length(float_to_string({v}))",
-             len("string_length(")),
-            ("show", "string_length(show({v}))", len("string_length(")),
-            ("interpolation", 'string_length("\\({v})")',
-             len('string_length("\\(')),
-        )
-    ),
+    # Rendering a `@Float64` as text truncated its integer part with the
+    # same instruction (#1482) until `float_to_string` printed every value
+    # (#1978): a rendering is no operation of this matrix now, and
+    # `test_no_rendering_is_obligated` holds that.
 )
 
 
@@ -4603,9 +4592,6 @@ def test_a_narrowing_over_an_untranslatable_adt_let_is_its_guards(
 # =====================================================================
 # E529's rationale names the values that reach the trap
 # =====================================================================
-#
-# `float_to_string` renders NaN and the infinities before it truncates, so
-# only a finite magnitude of 2^63 or more reaches `i64.trunc_f64_s`.
 def _e529_rationale(call: str) -> str:
     source = f"""\
 public fn main(@Unit -> @String)
@@ -4621,21 +4607,32 @@ public fn main(@Unit -> @String)
     return diag.rationale
 
 
-def test_the_e529_rationale_says_what_float_to_string_traps_on() -> None:
-    rationale = _e529_rationale("float_to_string(100000000000000000000000.0)")
-    assert "outside the i64 range" in rationale
-    assert "NaN and +/-infinity are rendered" in rationale
-    assert "on NaN" not in rationale
-    ran = _run("""\
-public fn main(@Unit -> @String)
+@pytest.mark.parametrize("value", [
+    "string_length(float_to_string({v}))",
+    "string_length(show({v}))",
+    'string_length("\\({v})")',
+    "string_length(show(Some({v})))",
+])
+def test_no_rendering_is_obligated(value: str) -> None:
+    """`float_to_string`, `show` and an interpolated part of a `@Float64`
+    print every value (#1978): no E529 for a constant past 2^63 or a NaN,
+    no Tier 3 domain over a parameter, and the run returns."""
+    for arg in ("100000000000000000000000.0", "0.0 / 0.0", "@Float64.0"):
+        source = f"""\
+public fn main(@Float64 -> @Int)
   requires(true)
   ensures(true)
   effects(pure)
-{
-  float_to_string(0.0 / 0.0)
-}
-""", "main", [])
-    assert ran.trap_kind is None, ran
+{{
+  {value.format(v=arg)}
+}}
+"""
+        v = pipeline.verify(source)
+        assert v.ok, v.errors
+        assert not [o for o in v.obligations
+                    if o.kind == "float_to_int_domain"], (value, arg)
+        ran = _run(source, "main", [1e19])
+        assert ran.trap_kind is None, ran
 
 
 def test_the_e529_rationale_says_what_float_to_int_traps_on() -> None:

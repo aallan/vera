@@ -27,6 +27,7 @@ from vera.introspect import builtins_payload, effects_payload, errors_payload
 from vera.parser import decode_source, parse, read_source, says_no_file
 from vera.transform import transform
 from vera.typed import build as build_typed
+from vera.wasm import float_print
 
 if TYPE_CHECKING:
     from vera.ast import Program
@@ -328,7 +329,11 @@ def run_envelope(
             "main" if "main" in exports
             else exports[0] if exports else None
         ),
-        "value": exec_result.value,
+        # A zero is a zero: `-0.0` is the number `0.0`, as `float_to_string`
+        # writes it (#1978).
+        "value": (exec_result.value + 0.0
+                  if isinstance(exec_result.value, float)
+                  else exec_result.value),
         "stdout": exec_result.stdout,
     }
     if exec_result.stderr:
@@ -1484,6 +1489,9 @@ def cmd_run(
             if not exec_result.stdout.endswith("\n"):
                 sys.stdout.write("\n")
                 sys.stdout.flush()
+        elif isinstance(exec_result.value, float):
+            # A `Float64` prints as `float_to_string` prints it (#1978).
+            print(float_print.float_text(exec_result.value))
         elif exec_result.value is not None:
             print(exec_result.value)
 

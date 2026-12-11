@@ -859,12 +859,9 @@ def _identity(files: dict[str, str], entry: str, tmp_path: Path) -> None:
     checks = [c for c in compiled.result.emitted_checks if not c.prelude]
     named: dict[int, int] = {}
     for check in checks:
-        if check.row is None:
-            # A generated helper shared by every rendering of its type
-            # (`_record_shared_check`, #1482): no row, no span.
-            assert (check.emitter.endswith(":_float_to_string_core")
-                    and check.line == 0), (check.emitter, check.line, check.column)
-            continue
+        # Every check names its row: none is shared by several renderings
+        # since `float_to_string` stopped truncating (#1978).
+        assert check.row is not None, (check.emitter, check.line, check.column)
         named[check.row] = named.get(check.row, 0) + 1
         row = table.rows[check.row]
         assert row.guard.check and row.answered_by is None, (
@@ -877,9 +874,7 @@ def _identity(files: dict[str, str], entry: str, tmp_path: Path) -> None:
                 or not (row.fn in held or row.fn.split("$where$")[0] in held)):
             continue
         count = named.get(row.id, 0)
-        # A rendering checks each `Float64` its inline lowering holds, one
-        # truncation per component (`show(Tuple(1.5, @Float64.0))`).
-        if count != 1 and not (row.kind == "float_to_int_domain" and count > 1):
+        if count != 1:
             span = row.node.span
             problems.append(
                 f"{row.kind} {row.path} at "

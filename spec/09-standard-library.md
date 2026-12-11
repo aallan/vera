@@ -1196,7 +1196,28 @@ public fn float_to_string(@Float64 -> @String)
   effects(pure)
 ```
 
-Renders a `Float64` as its decimal string (up to six fractional digits, trailing zeros trimmed but at least one kept, so `42.0` stays `"42.0"`). It is defined for every non-finite `Float64` and for every finite value whose magnitude is below 2^63. The three IEEE 754 non-finite classes render as fixed ASCII spellings:
+Renders a `Float64` as the shortest decimal that reads back as the same value ([#1978](https://github.com/aallan/vera/issues/1978)). It is defined for every `Float64` and never traps.
+
+- **The digits.** The fewest significant digits whose decimal reads back as the value: rounded once to the nearest `Float64`, a tie to the one whose significand is even, the decimal is the value again. Where more than one string of that many digits reads back, the one nearest the value; where two are equally near, the one whose last digit is even. So no non-zero value prints as zero, two different values never print alike, and `parse_float64(float_to_string(x))` is `x` for every finite `x`.
+- **Their placement.** As `json_stringify` places a number's (§9.7.1, ECMAScript's `Number::toString`): positionally from `1e-6` up to but not including `1e21`, and otherwise as one digit, the rest of the digits after a `.` if there are any, `e`, and the exponent with its sign and no padding. A whole value written positionally keeps one fractional digit, `.0`, so it reads as a `Float64`; the exponent form has none.
+- **The sign.** A negative value starts with `-`. A zero prints `"0.0"`, whatever its sign.
+
+| Input | Output |
+|-------|--------|
+| `42.0` | `"42.0"` |
+| `0.1` | `"0.1"` |
+| `0.1 + 0.2` | `"0.30000000000000004"` |
+| `1.0 / 3.0` | `"0.3333333333333333"` |
+| `0.000001` | `"0.000001"` |
+| `0.0000001` | `"1e-7"` |
+| `100000000000000000000.0` (`1e20`) | `"100000000000000000000.0"` |
+| `1e21` | `"1e+21"` |
+| the largest finite `Float64` | `"1.7976931348623157e+308"` |
+| the smallest positive `Float64` | `"5e-324"` |
+| `0.0 - 2.5` | `"-2.5"` |
+| `0.0` and `-0.0` | `"0.0"` |
+
+`show` and string interpolation of a `@Float64` print the same text, alone or inside a composite value (§9.8), and so does `vera run --fn` of a function that returns one. The three IEEE 754 non-finite classes render as fixed ASCII spellings:
 
 | Input | Output |
 |-------|--------|
@@ -1204,9 +1225,7 @@ Renders a `Float64` as its decimal string (up to six fractional digits, trailing
 | `+∞` (e.g. `infinity()`) | `"inf"` |
 | `-∞` (e.g. `log(0.0)`, `0.0 - infinity()`) | `"-inf"` |
 
-These spellings are chosen for cross-runtime parity: `float_to_string` compiles to inline WASM (no host import), so the Python host runtime and the browser runtime execute the same module and emit these bytes identically by construction. Because the math built-ins commit to IEEE 754 semantics (`log(0.0)` returns `-∞` and out-of-domain inputs return `NaN`, §9.6.10), these are ordinary, reachable values, not errors; rendering them never traps ([#857](https://github.com/aallan/vera/issues/857)).
-
-A finite value of magnitude 2^63 or more does trap: the integer part is extracted with `i64.trunc_f64_s`, which that magnitude overflows. Each call therefore carries the `E529` domain obligation (§6.4.3), as does every `show` or string interpolation of a `@Float64`, which lower to this function; the obligation is decided for a constant argument and checked at run time for a computed one.
+`float_to_string` compiles to WebAssembly in the module (no host import), with exact integer arithmetic for its digits, so the Python host runtime, the browser runtime and a WASI 0.2 host execute the same code and emit the same bytes by construction. Because the math built-ins commit to IEEE 754 semantics (`log(0.0)` returns `-∞` and out-of-domain inputs return `NaN`, §9.6.10), these are ordinary, reachable values, not errors; rendering them never traps ([#857](https://github.com/aallan/vera/issues/857)). Rendering carries no obligation (§6.4.3): the verifier states nothing about the text, so a contract over it is checked at run time.
 
 ```
 float_to_string(log(0.0))
@@ -2378,6 +2397,8 @@ Returns `1E+1999998` on both runtimes. `decimal_from_string` yields an
 `Option<Decimal>`, so the operand is unwrapped before it reaches
 `decimal_mul`, which takes two `Decimal`\ s.
 
+**A zero prints without a sign** ([#1978](https://github.com/aallan/vera/issues/1978)). `decimal_to_string` of a negative zero is the text of the zero of the same exponent: `decimal_from_string("-0")` prints `"0"`, `decimal_from_string("-0.00")` prints `"0.00"`, `decimal_from_float(-0.0)` prints `"0.0"`, and the product of `-1` and `0` prints `"0"`. The zero's scale still prints. Only the text drops the sign: the value keeps it, so `decimal_to_float` of a negative zero is `-0.0`.
+
 **Arithmetic:**
 
 <!-- render_lists:begin signatures-decimal-arithmetic -->
@@ -2392,7 +2413,7 @@ Returns `1E+1999998` on both runtimes. `decimal_from_string` yields an
 | `decimal_round(d, n)` | `Decimal, Int -> Decimal` | Round to `n` decimal places, a tie away from zero (below) |
 <!-- render_lists:end signatures-decimal-arithmetic -->
 
-**`decimal_round(d, n)`** returns the multiple of `10^-n` nearest to `d`, exactly, and a value exactly halfway between two such multiples rounds away from zero, the rule `round` follows (§9.6.9): `decimal_round` of `2.5` to `0` places is `3`, of `-2.5` is `-3`, of `0.125` to `2` places is `0.13`. A negative `n` rounds to that power of ten: `15` to `-1` places is `20` and `1250` to `-2` places is `1300`. The result holds `n` places, its exponent `-n`, when `n >= 0` (`1.5` to `3` places is `1.500`) and none, its exponent `0`, when `n < 0` (`20`, not `2E+1`), except where it would then take more than 28 digits, counted from its first nonzero digit (from the units digit for a zero), in which case the same value keeps the exponent it has: the operand's, or `-n` where it rounded (`1E+30` to `2` places is `1E+30`, and `0` to `40` places is `0`). The result prints as any `Decimal` of that value and exponent prints (`decimal_to_string`), so `0.00000001` to `8` places prints `1E-8`, as `decimal_from_string("0.00000001")` does. The rounding itself is never limited to 28 digits, so every `n` returns the rounded value; a zero result keeps the sign of `d`.
+**`decimal_round(d, n)`** returns the multiple of `10^-n` nearest to `d`, exactly, and a value exactly halfway between two such multiples rounds away from zero, the rule `round` follows (§9.6.9): `decimal_round` of `2.5` to `0` places is `3`, of `-2.5` is `-3`, of `0.125` to `2` places is `0.13`. A negative `n` rounds to that power of ten: `15` to `-1` places is `20` and `1250` to `-2` places is `1300`. The result holds `n` places, its exponent `-n`, when `n >= 0` (`1.5` to `3` places is `1.500`) and none, its exponent `0`, when `n < 0` (`20`, not `2E+1`), except where it would then take more than 28 digits, counted from its first nonzero digit (from the units digit for a zero), in which case the same value keeps the exponent it has: the operand's, or `-n` where it rounded (`1E+30` to `2` places is `1E+30`, and `0` to `40` places is `0`). The result prints as any `Decimal` of that value and exponent prints (`decimal_to_string`), so `0.00000001` to `8` places prints `1E-8`, as `decimal_from_string("0.00000001")` does. The rounding itself is never limited to 28 digits, so every `n` returns the rounded value; a zero result keeps the sign of `d`, which `decimal_to_string` does not print (`-0.4` to `0` places prints `0`).
 
 **Comparison:**
 
@@ -2855,7 +2876,7 @@ Operation: `show(@T -> @String)`. Returns a human-readable string representation
 
 Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADTs, `Tuple`, `Option`, `Result`, and `Array`) whose fields/elements are themselves `Show`-satisfying (structural auto-derivation, §9.8.2).
 
-`show(@Float64)` is backed by `float_to_string` and shares its domain: the non-finite classes render as `"nan"`, `"inf"`, and `"-inf"` (§9.6.11, [#857](https://github.com/aallan/vera/issues/857)), with the same spellings in both the Python and browser runtimes, and a finite value of magnitude 2^63 or more traps.
+`show(@Float64)` is backed by `float_to_string` and prints its text: the shortest decimal that reads back as the value, `"0.0"` for either zero, and `"nan"`, `"inf"` and `"-inf"` for the non-finite classes (§9.6.11, [#857](https://github.com/aallan/vera/issues/857), [#1978](https://github.com/aallan/vera/issues/1978)), with the same bytes in both the Python and browser runtimes. It never traps.
 
 ### 9.8.2 ADT Auto-Derivation
 
