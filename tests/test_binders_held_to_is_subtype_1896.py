@@ -18,8 +18,8 @@ The rule: each reads every type variable the join or the call left open as
 unknown (the enclosing function's own stay rigid), then asks `is_subtype`.
 A pair that fits only by a narrowing inside a function type is E190; any
 other is the site's own refusal: E342 at a clause parameter, E314 at a
-binder, E202 at an argument, E170 at a component, an element or the `let`
-an adopted result reaches.  A constructor or literal pattern over the
+binder, E202 at an argument, E162 at an array literal's element (#1948),
+E170 at a component or the `let` an adopted result reaches.  A constructor or literal pattern over the
 enclosing function's own bare type variable is E314 too: nothing says an
 `A` is an `Option`.
 
@@ -377,7 +377,7 @@ _SITE_CODE = {
     "exn-clause": "E342", "state-clause": "E342", "binder-top": "E314",
     "binder-some": "E314", "binder-tuple": "E314", "binder-ctor": "E314",
     "binder-nested": "E314", "binder-whole": "E314", "argument": "E202",
-    "component": "E170", "element": "E170", "adopted": "E170"}
+    "component": "E170", "element": "E162", "adopted": "E170"}
 
 _PRELUDE = (
     "type PF = fn(Int -> Int) effects(pure);\n"
@@ -548,6 +548,12 @@ def _open_shape_codes(position: str, mismatch: str) -> list[str]:
         return ["E314"]
     if position == "argument":
         return ["E202"] if row else []
+    if position == "element":
+        # An array literal's element meets the element type its context
+        # expects as an argument meets its parameter (spec §4.12.1, #1948):
+        # the call is instantiated there, and a row is refused at the
+        # element (E162).
+        return ["E162"] if row else []
     if position == "adopted":
         return ["E170"] if row else ["E170", "E202"]
     return ["E170"]
@@ -993,7 +999,7 @@ _LOST_VALUE = ("Tuple(array_map([1], first([]))[0], "
 
 
 @pytest.mark.parametrize(("form", "code"), [
-    ("argument", "E202"), ("element", "E170"), ("adopted", "E170")])
+    ("argument", "E202"), ("element", "E162"), ("adopted", "E170")])
 def test_a_lost_variable_beside_a_parameter_row_the_wrong_way_round(
         form: str, code: str) -> None:
     """The lost variable is read as unknown, and the `fn(P -> Int)` beside

@@ -423,8 +423,8 @@ class _Join:
         # A variable bound at one position takes its binding at every
         # other: one of *b*'s where *a* left that position unknown, and one
         # of *a*'s kept where *b* was unknown there.  *b* itself comes back
-        # where nothing changes, which `_join_elements` reads as a part that
-        # filled nothing.
+        # where nothing changes, so a caller tells a part that filled
+        # nothing by its identity.
         for _ in range(len(self.bound[0]) + len(self.bound[1]) + 1):
             again = joined
             for bound in self.bound:
@@ -1347,6 +1347,12 @@ class CallsMixin:
             # open: `idg([][0])` at `let @Int`, `array_reverse([])` at an
             # `Array<Int>`.
             held = helds[i]
+            # An argument whose synthesis reported an error is not
+            # synthesized again: the error stands once, as it was first
+            # reported, and a second synthesis against the parameter would
+            # report it again in other words (an array literal's element
+            # meets its context, spec §4.12.1, #1948).
+            again = held is None or held.clean
             if held is not None:
                 helds[i] = None
                 arg_ty = self._settle(args[i], held, param_ty, foreign=frozenset(
@@ -1362,14 +1368,15 @@ class CallsMixin:
             if isinstance(param_ty, UnknownType):
                 continue
             # Re-synth if arg still has unresolved TypeVars (bidirectional)
-            if contains_typevar(arg_ty) and not contains_typevar(param_ty):
+            if (again and contains_typevar(arg_ty)
+                    and not contains_typevar(param_ty)):
                 arg_ty = self._synth_expr(args[i], expected=param_ty)
                 if arg_ty is None or isinstance(arg_ty, UnknownType):
                     continue
                 arg_types[i] = arg_ty
             # Re-synth with expected type when subtype check would fail —
             # enables bidirectional coercion (e.g. IntLit → Byte).
-            if (not is_subtype(arg_ty, param_ty)
+            if (again and not is_subtype(arg_ty, param_ty)
                     and not contains_typevar(param_ty)):
                 re = self._synth_expr(args[i], expected=param_ty)
                 if re is not None and not isinstance(re, UnknownType):
@@ -1382,7 +1389,7 @@ class CallsMixin:
             # a negative one in a `Nat` position is the narrowing it is
             # (E503), and a nested generic call or constructor takes the
             # instantiation as its own context.
-            elif (fn_info.forall_vars
+            elif (again and fn_info.forall_vars
                     and not contains_typevar(param_ty)
                     and not types_equal(arg_ty, param_ty)
                     and contains_literal_hole(
@@ -3155,6 +3162,11 @@ class CallsMixin:
                              and i < len(field_types_for_expected)
                              and not contains_typevar(
                                  field_types_for_expected[i]))
+                    # Nor where a pattern that binds the argument gave it
+                    # its type (#1503): an array literal checked against
+                    # that type keeps it (spec §4.12.1, #1948), and its
+                    # elements are held to it.
+                    and not self._pattern_gave_type(expr.args[i])
                     and not types_equal(arg_ty, field_ty)
                     and contains_literal_hole(
                         self._literal_soft_type(expr.args[i], arg_ty)
@@ -3323,20 +3335,31 @@ class CallsMixin:
                 self._record_nested_ctor_targets(
                     arg, recorded, by_identity=by_identity)
 
+    def _pattern_gave_type(self, arg: ast.Expr) -> bool:
+        """Whether a pattern that binds the construction *arg* gave it a
+        closed type to be checked against (`_pattern_arg_targets`, #1503):
+        the type its synthesis met, which a later check against an
+        instantiated field does not replace."""
+        if not isinstance(arg, ast.ArrayLit) or arg.span is None:
+            return False
+        target = self._pattern_arg_targets.get(ast.span_key(arg))
+        return target is not None and self._closes(target)
+
     def _check_tuple_constructor(
         self, expr: ast.ConstructorCall, *,
         expected: Type | None = None,
     ) -> Type | None:
         """Type-check a variadic Tuple constructor: Tuple(a, b, ...).
 
-        A component is synthesized with no expected type, and checked
-        against the component *expected* names where that closes a part it
-        leaves open (`_settle`, #1812); where *expected*
-        is a tuple whose component is a `Nat` and a generic call in the
-        component let a negative literal fix an `Int` there, the component
-        is checked against it (``_check_in_literal_context``; PR #1583
-        review), so `let @Tuple<Nat, Nat> = Tuple(1, id(0 - 3))` is refused
-        (E503) as `let @Nat = id(0 - 3)` is."""
+        Where *expected* is a tuple of as many components, each argument
+        is checked against its component as a call's argument is checked
+        against its parameter (`_check_component`, spec §4.11.1; #1948,
+        part of #1952): a literal takes a `Byte` component where it holds
+        the literal's value, and a generic call takes the component as the
+        type its result is expected at, so in `let @Tuple<Nat, Nat> =
+        Tuple(1, id(0 - 3))` the call is `id` at `Int`, narrowed into the
+        component (§4.2).  The tuple's type is its arguments' types; the
+        context it meets holds it to its own."""
         if not expr.args:
             self._error(
                 expr,
@@ -3356,12 +3379,8 @@ class CallsMixin:
             components = base.type_args
         arg_types: list[Type] = []
         for i, arg in enumerate(expr.args):
-            t = self._settle(arg, self._synth_held(arg),
-                             components[i] if components is not None
-                             else None)
-            if components is not None:
-                t = self._check_in_literal_context(
-                    arg, t, components[i], component=True)
+            t = self._check_component(
+                arg, components[i] if components is not None else None)
             if t is not None and not isinstance(t, UnknownType):
                 arg_types.append(t)
             else:

@@ -678,4 +678,6 @@ def test_the_native_and_browser_hosts_agree_with_the_rule(
     if proc.returncode != 0 and "exnref" in proc.stderr:
         pytest.skip("Node.js lacks --experimental-wasm-exnref")
     assert proc.returncode == 0, proc.stderr
-    assert json.loads(proc.stdout)["stdout"] == expected
+    out = json.loads(proc.stdout)
+    assert out["error"] is None, out["error"]
+    assert out["stdout"] == expected

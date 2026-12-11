@@ -256,12 +256,16 @@ _IF_OTHER_HEAD = """public fn main(@Bool -> @Nat)
 
 
 def test_repro_a_later_element_fills_the_position_the_context_meets() -> None:
+    # The literal is checked against the parameter the call fixes, each
+    # element against its element type (spec §4.12.1, #1948): the element
+    # of another type is refused where it stands.
     checked = _checked(_ISSUE_CONTEXT)
+    literal = '[None, Some("abc")]'
     assert _where(checked) == [
-        ("E202", *_place(_ISSUE_CONTEXT, '[None, Some("abc")]'))]
+        ("E162", *_place(_ISSUE_CONTEXT, literal, literal.index("Some")))]
     assert checked.errors[0].description == (
-        "Argument 0 of 'second' has type Array<Option<String>>, expected "
-        "Array<Option<Nat>>.")
+        "Array literal element 1 has type Option<String>, but the literal's "
+        "element type is Option<Nat>, the type its context expects.")
 
 
 def test_repro_two_later_elements_that_disagree() -> None:
@@ -272,17 +276,19 @@ def test_repro_two_later_elements_that_disagree() -> None:
                          literal.index('Some("abc")')))]
     assert checked.errors[0].description == (
         "Array literal element 2 has type Option<String>, but the literal's "
-        "element type is Option<Int>, the type of element 0, completed by "
-        "element 1.")
+        "element type is Option<Int>, the join of the elements before it.")
 
 
 def test_repro_an_empty_literal_filled_two_deep() -> None:
+    # Each element is checked against the `Array<Nat>` its context gives
+    # it, the inner literal's own element against `Nat` (#1948).
     checked = _checked(_ISSUE_TWO_DEEP)
+    literal = '[[], ["abc"]]'
     assert _where(checked) == [
-        ("E170", *_place(_ISSUE_TWO_DEEP, '[[], ["abc"]]'))]
+        ("E162", *_place(_ISSUE_TWO_DEEP, literal, literal.index('"abc"')))]
     assert checked.errors[0].description == (
-        "Let binding expects Array<Array<Nat>>, value has type "
-        "Array<Array<String>>.")
+        "Array literal element 0 has type String, but the literal's element "
+        "type is Nat, the type its context expects.")
 
 
 _EMPTY_ELEMENTS = """
@@ -331,19 +337,18 @@ public fn f(@Bool, @Nat -> @Nat)
 
 def test_repro_a_context_the_join_cannot_fill_leaves_the_element_type(
 ) -> None:
-    """A literal whose element type leaves a position open, at a context
-    the join cannot fill it from (`Int`): the element type is the
-    elements' as the literal leaves it, `Tuple<Option<T$>, Int>`, and the
-    argument is refused (E202).  Killed: the fill's `filled is not None`
-    test dropped, which writes the failed fill over it and accepts the
-    call (PR 1864's mutation lane).  The program once reached the fill
-    through a refused `if` typed by its first branch; a refused join is
-    typed `Unknown` now (#1922), so it reaches it through a call."""
+    """A literal whose element leaves a position open, at a context of
+    another type (`Int`): the element is checked against the context's
+    element type and refused where it stands (E162, spec §4.12.1, #1948),
+    and the literal is the `Array<Int>` its context expects, which the
+    argument then fits.  The fill this once pinned (PR 1864's mutation
+    lane) is gone: the context is each element's expected type."""
     checked = _checked(_CONTEXT_NOT_FILLED)
     literal = "[Tuple(None, -1)]"
-    assert _where(checked) == [("E202", *_place(_CONTEXT_NOT_FILLED, literal))]
+    assert _where(checked) == [
+        ("E162", *_place(_CONTEXT_NOT_FILLED, literal, 1))]
     assert _literal_types(checked)[_place(_CONTEXT_NOT_FILLED, literal)] == (
-        "Array<Tuple<Option<T$>, Int>>")
+        "Array<Int>")
 
 
 def test_repro_result_parameters_filled_by_two_elements() -> None:
@@ -353,8 +358,7 @@ def test_repro_result_parameters_filled_by_two_elements() -> None:
         ("E162", *_place(_ISSUE_RESULT, literal, literal.index('Ok("x")')))]
     assert checked.errors[0].description == (
         "Array literal element 2 has type Result<String, ?>, but the "
-        "literal's element type is Result<Int, String>, the type of element "
-        "0, completed by element 1.")
+        "literal's element type is Result<Int, String>, the join of the elements before it.")
 
 
 def test_repro_rigid_type_variable_fills_the_position() -> None:
@@ -364,8 +368,7 @@ def test_repro_rigid_type_variable_fills_the_position() -> None:
         ("E162", *_place(_ISSUE_RIGID, literal, literal.index("Some(0)")))]
     assert checked.errors[0].description == (
         "Array literal element 2 has type Option<Int>, but the literal's "
-        "element type is Option<T>, the type of element 0, completed by "
-        "element 1.")
+        "element type is Option<T>, the join of the elements before it.")
 
 
 def test_repro_if_branch_fills_the_empty_branch() -> None:
@@ -374,9 +377,12 @@ def test_repro_if_branch_fills_the_empty_branch() -> None:
     # `Option<Nat>`: the branches then disagree (E301), at the `if`, as
     # `Some("abc")` beside `None` is reported at 6e272f19.  The refused
     # `if` is typed `Unknown`, which the parameter does not judge (#1922).
+    # Since #1948 the non-empty branch's literal is checked against that
+    # `Array<Nat>` too, and its `"abc"` is refused where it stands (E162);
+    # the branches then agree.
     checked = _checked(_IF_FIRST)
-    at = _place(_IF_FIRST, 'if true then { ["abc"] } else { [] }')
-    assert _where(checked) == [("E301", *at)]
+    at = _place(_IF_FIRST, '"abc"')
+    assert _where(checked) == [("E162", *at)]
 
 
 def test_repro_match_arm_of_another_type_after_an_open_arm() -> None:
@@ -643,25 +649,30 @@ def _build(cell: _Cell) -> _Built:
     source = _fn(body, ret=context.ret.format(c=c), params=params,
                  pre=head.pre + context.pre.format(c=c))
 
-    # The rule.  The parts' join is the first part's type, with the position
-    # it leaves open given by the first later part that fills it; a part of
-    # another type fills nothing and is refused.  A refused join is typed
-    # `Unknown` and fills nothing (#1922): an `if` of three parts refuses
-    # its inner `if`, and the outer joins the first part with that unknown,
-    # so no part fills the position.
+    if cell.context in _CLOSED:
+        return _build_against(cell, source, literal, parts, offsets,
+                              inner_at, c)
+
+    # The rule with nothing expected of the literal (spec §4.12.1, #1949):
+    # the parts' join, the join a `match`'s arms take, whatever their
+    # order, each position a part leaves open given by a part that fills
+    # it; a part with no join with the parts before it is refused.  A
+    # refused join is typed `Unknown` and fills nothing (#1922): an `if` of
+    # three parts refuses its inner `if`, and the outer joins the first
+    # part with that unknown, so no part fills the position.
     joined = None if filler.refused is not None else filler.joined
     if joined is None and (cell.context == "bare" or (
-            cell.head == "array" and cell.context == "generic"
-            and filler.refused is not None)):
+            cell.context == "generic" and filler.refused is not None)):
         # No context, or a refused literal at a generic call's argument:
-        # nothing fixes it.  An argument the check accepts is checked
-        # against its instantiated parameter once the call fixes it
-        # (#1812), so an empty literal's element type there is the
+        # nothing fixes it, since an argument whose check reported an
+        # error is not checked again.  An argument the check accepts is
+        # checked against its instantiated parameter once the call fixes
+        # it (#1812), so an empty literal's element type there is the
         # instance's, as at any other context.
         element = wrap_type.format(t=head.open_recorded)
     elif joined is None:
-        # A position the parts leave open takes the type the context
-        # expects of the element (spec §4.12.1, #1684 rule J).
+        # A position the parts leave open takes the type the instantiated
+        # parameter gives the argument (spec §5.9).
         element = wrap_type.format(t=head.type.format(x=filler.context))
     else:
         element = wrap_type.format(t=head.type.format(x=joined))
@@ -676,20 +687,24 @@ def _build(cell: _Cell) -> _Built:
     if filler.refused is not None:
         k = filler.refused
         if cell.site == "literal":
+            # The literal joins the elements whose types close first, then
+            # fills an open one from their join (#1949): beside a closed
+            # part of another type, the open part is the one refused.
+            others = "elements before it"
+            if cell.filler == "other_closed":
+                k, shown_joined = 0, parts[1][1]
+                others = "other elements"
+            elif filler.joined is None:
+                shown_joined = wrap_type.format(t=head.open_shown)
+            else:
+                shown_joined = wrap_type.format(
+                    t=head.type.format(x=filler.joined))
             expected.append(
                 ("E162", *_place(source, literal, offsets[k])))
-            shown_joined = (
-                wrap_type.format(t=head.open_shown) if filler.joined is None
-                else wrap_type.format(t=head.type.format(x=filler.joined)))
-            provenance = "the type of element 0"
-            if filler.completed_by:
-                by = " and ".join(str(i) for i in filler.completed_by)
-                noun = "element" if len(filler.completed_by) == 1 else (
-                    "elements")
-                provenance += f", completed by {noun} {by}"
             description = (
                 f"Array literal element {k} has type {parts[k][1]}, but the "
-                f"literal's element type is {shown_joined}, {provenance}.")
+                f"literal's element type is {shown_joined}, the join of the "
+                f"{others}.")
         elif cell.site == "if":
             expected.append(
                 ("E301", *_place(source, literal, shift + inner_at)))
@@ -707,6 +722,90 @@ def _build(cell: _Cell) -> _Built:
         at = context.at.format(lit=literal)
         expected.append((context.code, *_place(source, at)))
     return _Built(source, literal, expected, literal_type, description)
+
+
+#: The contexts that expect a closed array type of the literal: there the
+#: element type is the context's, and each element is checked against it
+#: (spec §4.12.1, #1948).
+_CLOSED = ("let", "arg", "ret")
+
+
+def _misfits(cell: _Cell, part: str) -> bool:
+    """Whether *part* of *cell* is no value of the type the context gives
+    the position: a filling part whose value's type is not the context's
+    (an `Int` literal is a `Nat` where a `Nat` is expected, §4.2), or a
+    part of another type."""
+    if part.startswith("fill:"):
+        value_type = VALUES[part.split(":")[1]][1]
+        wanted = FILLERS[cell.filler].context
+        return not (value_type == wanted
+                    or (value_type, wanted) == ("Int", "Nat"))
+    return part in ("other_closed", "other_open")
+
+
+def _inner_misfit(cell: _Cell, part: str, text: str) -> int | None:
+    """Where in *text*, the source of *part*, the misfit is refused when an
+    array literal inside the part holds it: a filling part of the `array`
+    head refuses its value in its own literal, and a part two deep is an
+    element of its own literal; `None` where the part is refused whole."""
+    if part.startswith("fill:") and cell.head == "array":
+        value = VALUES[part.split(":")[1]][0]
+        return text.index(f"[{value}]") + 1
+    if cell.depth == "two_deep":
+        return 1
+    return None
+
+
+def _build_against(cell: _Cell, source: str, literal: str,
+                   parts: list[tuple[str, str]], offsets: list[int],
+                   inner_at: int, c: str) -> _Built:
+    """*cell* at a context that expects `Array<c>`: the literal is an
+    `Array<c>`, each part checked against `c` as a call's argument is
+    against its parameter (spec §4.12.1), so an open part takes `c`'s
+    position, and a part of another type is refused at the innermost
+    array literal that holds it (E162).  An `if` or a `match` element is
+    checked against `c` too, each branch with `c` expected: where no array
+    literal inside a branch refuses the misfit, the branches' join does
+    (E301, E302), and the refused join gives the literal nothing to
+    judge (#1922)."""
+    filler = FILLERS[cell.filler]
+    shift = 0 if cell.site == "literal" else 1
+    expected: list[tuple[str, int, int]] = []
+    description = None
+    for k, part in enumerate(filler.parts):
+        if not _misfits(cell, part):
+            continue
+        inner = _inner_misfit(cell, part, parts[k][0])
+        if cell.site == "literal" or inner is not None:
+            at = shift + offsets[k] + (inner or 0)
+            expected.append(("E162", *_place(source, literal, at)))
+            if (cell.site == "literal" and inner is None
+                    and cell.depth == "direct"):
+                description = (
+                    f"Array literal element {k} has type "
+                    f"{_shown_against(cell, part, parts[k][1])}, but the "
+                    f"literal's element type is {c}, the type its context "
+                    f"expects.")
+        elif cell.site == "if":
+            # An `if` of three parts holds the last two in its inner `if`.
+            at = shift + (inner_at if k == len(filler.parts) - 1
+                          or len(filler.parts) == 2 else 0)
+            expected.append(("E301", *_place(source, literal, at)))
+        else:
+            expected.append(
+                ("E302", *_place(source, literal, shift + offsets[k])))
+    return _Built(source, literal, expected, f"Array<{c}>", description)
+
+
+def _shown_against(cell: _Cell, part: str, shown: str) -> str:
+    """The type a misfit *part* of *cell* has, checked against the
+    context, as a diagnostic shows it: a part synthesized against a type
+    it is not keeps its own (*shown*), bar the position it leaves open,
+    which the context fills: `Ok(5)` against `Result<String, String>` is a
+    `Result<Int, String>`."""
+    if cell.head == "result" and part.startswith("fill:"):
+        return shown.replace("?", "String")
+    return shown
 
 
 @pytest.mark.parametrize("cell", _params())
@@ -756,18 +855,23 @@ def test_context_fills_each_branch_before_the_join(
 # =====================================================================
 
 
-def test_mutant_an_element_before_the_filler_is_held_to_the_full_join(
+def test_mutant_an_element_before_the_filler_is_refused_by_the_join(
 ) -> None:
-    # Held to the join of the elements before it (`Option<?>`), or not held
-    # at all because it precedes the element that fills the position, the
-    # `5` is reported naming a type it was never compared with, or missed.
+    # The closed elements join first, in the order written, and the open
+    # one after them (#1949): the `Some(1)` has no join with the `5` before
+    # it, and the `None` none with that `Int`, each refused naming the join
+    # it was compared with.  Held to a join it was never compared with, or
+    # not held, one is named wrong or missed.
     literal = "[None, 5, Some(1)]"
     source = _fn(f"array_length({literal})")
     checked = _checked(source)
-    assert _where(checked) == [("E162", *_place(source, literal, 7))]
-    assert checked.errors[0].description == (
-        "Array literal element 1 has type Int, but the literal's element "
-        "type is Option<Int>, the type of element 0, completed by element 2.")
+    assert _where(checked) == [("E162", *_place(source, literal, 10)),
+                               ("E162", *_place(source, literal, 1))]
+    assert [e.description for e in checked.errors] == [
+        "Array literal element 2 has type Option<Int>, but the literal's "
+        "element type is Int, the join of the elements before it.",
+        "Array literal element 0 has type Option<?>, but the literal's "
+        "element type is Int, the join of the other elements."]
 
 
 def test_mutant_each_element_is_held_to_the_join_of_every_filler() -> None:
@@ -783,7 +887,7 @@ def test_mutant_each_element_is_held_to_the_join_of_every_filler() -> None:
     assert checked.errors[0].description == (
         "Array literal element 3 has type Tuple<Option<?>, Array<Int>>, but "
         "the literal's element type is Tuple<Option<Int>, Array<String>>, "
-        "the type of element 0, completed by elements 1 and 2.")
+        "the join of the elements before it.")
 
 
 def test_mutant_the_literal_is_given_the_joined_type() -> None:
@@ -857,7 +961,7 @@ def test_mutant_the_join_keeps_the_rigid_type_variable() -> None:
         ("E162", *_place(source, literal, literal.index("Some(0)")))]
     assert checked.errors[0].description == (
         "Array literal element 2 has type Option<Int>, but the literal's "
-        "element type is Option<T>, the type of element 0.")
+        "element type is Option<T>, the join of the elements before it.")
 
 
 def test_mutant_if_joins_what_re_synthesis_does_not_reach() -> None:
@@ -883,7 +987,7 @@ def test_mutant_a_match_arm_refused_in_an_argument_is_reported_once() -> None:
         ("E302", *_place(source, literal, literal.index("5")))]
     assert checked.errors[0].description == (
         "Match arm type Int is incompatible with previous arm type "
-        "Option<?>.")
+        "Option<Nat>.")
 
 
 # =====================================================================
@@ -1002,13 +1106,15 @@ SHAPES: dict[str, _Shape] = {
         # branch's type, which the call takes only where one `T` gives it
         # (#1690, #1684): the call keeps its own, and the branches
         # disagree.
-        {"literal": (1, "Tuple<Option<T$>, Option<T$>>"),
+        # The literal joins its closed elements first and fills the open
+        # one from them (#1949): `twice`'s one `T` cannot take both.
+        {"literal": (0, "Tuple<Option<T$>, Option<T$>>"),
          "if": (1, None),
          "match": (1, None)},
         description=(
-            "Array literal element 1 has type Tuple<Option<Int>, "
-            "Option<String>>, but the literal's element type is "
-            "Tuple<Option<?>, Option<?>>, the type of element 0.")),
+            "Array literal element 0 has type Tuple<Option<?>, Option<?>>, "
+            "but the literal's element type is Tuple<Option<Int>, "
+            "Option<String>>, the join of the other elements.")),
     "pair-agree": _Shape(
         ("P(None, None)", "P(Some(1), Some(2))"),
         _everywhere(None, "Pair<Option<Int>>")),
@@ -1018,8 +1124,7 @@ SHAPES: dict[str, _Shape] = {
          "match": (2, None)},
         description=(
             "Array literal element 2 has type Pair<Option<String>>, but the "
-            "literal's element type is Pair<Option<Int>>, the type of "
-            "element 0, completed by element 1.")),
+            "literal's element type is Pair<Option<Int>>, the join of the elements before it.")),
     # One part's variable at two positions, one of them where the joined
     # type is still unknown: the binding holds at both.  An `if`
     # synthesizes `dup(None)` again against the other part's type, which
@@ -1032,49 +1137,51 @@ SHAPES: dict[str, _Shape] = {
         _everywhere(None, "Tuple<Array<Int>, Array<Int>>")),
     "dup-disagree": _Shape(
         ("Tuple([1], [])", "dup(None)", 'Tuple([2], ["s"])'),
-        {"literal": (2, "Tuple<Array<Int>, Array<Int>>"),
+        {"literal": (1, "Tuple<Array<Int>, Array<Int>>"),
          "if": (2, None),
          # Refused at the third arm as at the third element and the `if`'s
          # else branch: `dup`'s two arrays are one type, which the first
          # arm makes `Array<Int>` (#1866: the arms are no longer checked
          # again against each other, which accepted the match alone).
          "match": (2, None)},
+        # The literal's closed elements join to `Tuple<Array<Int>,
+        # Array<String>>`, which `dup`'s one `T` cannot fill (#1949).
         description=(
-            "Array literal element 2 has type Tuple<Array<Int>, "
-            "Array<String>>, but the literal's element type is "
-            "Tuple<Array<Int>, Array<Int>>, the type of element 0, completed "
-            "by element 1.")),
-    # Withheld for behaviour: not filled, and the part that would give it a
-    # type is refused at every site, the element as the branch and the arm
-    # (#1684): the closure the call returns is compiled at a type of its
+            "Array literal element 1 has type Tuple<Array<?>, Array<?>>, "
+            "but the literal's element type is Tuple<Array<Int>, "
+            "Array<String>>, the join of the other elements.")),
+    # Withheld for behaviour: not filled, and refused at every site, the
+    # branch and the arm that would give it a type, and the open element
+    # itself in a literal, which joins its closed elements first (#1949;
+    # #1684): the closure the call returns is compiled at a type of its
     # own.  The call's open variable is a hole (`T$`), which leaves it as no
     # variable of its callee's (PR #1791 review).
     "fn-agree": _Shape(
         ("mkf(())", _NAT_ID),
-        {"literal": (1, "fn(T$ -> T$) effects(pure)"),
+        {"literal": (0, "fn(T$ -> T$) effects(pure)"),
          "if": (1, None), "match": (1, None)}),
     "fn-disagree": _Shape(
         ("mkf(())", _NAT_STR),
-        {"literal": (1, "fn(T$ -> T$) effects(pure)"),
+        {"literal": (0, "fn(T$ -> T$) effects(pure)"),
          "if": (1, None), "match": (1, None)}),
     "endo-agree": _Shape(
         ("mk(())", _NAT_ID),
-        {"literal": (1, "fn(T$ -> T$) effects(pure)"),
+        {"literal": (0, "fn(T$ -> T$) effects(pure)"),
          "if": (1, None), "match": (1, None)}),
     "endo-disagree": _Shape(
         ("mk(())", _NAT_STR),
-        {"literal": (1, "fn(T$ -> T$) effects(pure)"),
+        {"literal": (0, "fn(T$ -> T$) effects(pure)"),
          "if": (1, None), "match": (1, None)}),
     # A data type whose field holds a function over `T`: the same, the `if`
     # included, which synthesizes `mkbox(())` again against the other
     # branch's type and keeps the call's own (#1684).
     "box-agree": _Shape(
         ("mkbox(())", f"MkBox({_NAT_ID})"),
-        {"literal": (1, "Box<T$>"), "if": (1, None), "match": (1, None)}),
+        {"literal": (0, "Box<T$>"), "if": (1, None), "match": (1, None)}),
     "box-disagree": _Shape(
         ("mkbox(())",
          "MkBox(fn(@String -> @String) effects(pure) { @String.0 })"),
-        {"literal": (1, "Box<T$>"), "if": (1, None), "match": (1, None)}),
+        {"literal": (0, "Box<T$>"), "if": (1, None), "match": (1, None)}),
     # A built-in's variable bound through a refinement alias (#1688): an
     # `Int`, joined as any other.
     "refined-agree": _Shape(
@@ -1097,8 +1204,7 @@ SHAPES: dict[str, _Shape] = {
          "match": (2, None)},
         description=(
             "Array literal element 2 has type Map<Int, String>, but the "
-            "literal's element type is Map<String, Int>, the type of "
-            "element 0, completed by element 1.")),
+            "literal's element type is Map<String, Int>, the join of the elements before it.")),
     "set-agree": _Shape(
         ("set_new()", "set_add(set_new(), 5)"),
         _everywhere(None, "Set<Int>")),
@@ -1107,8 +1213,7 @@ SHAPES: dict[str, _Shape] = {
         {"literal": (2, "Set<Int>"), "if": (2, None), "match": (2, None)},
         description=(
             "Array literal element 2 has type Set<String>, but the literal's "
-            "element type is Set<Int>, the type of element 0, completed by "
-            "element 1.")),
+            "element type is Set<Int>, the join of the elements before it.")),
 }
 
 
@@ -1237,8 +1342,7 @@ def test_mutant_a_variable_that_occurs_twice_takes_one_type() -> None:
     literal = '[twice(None), Tuple(Some(1), Some("a"))]'
     source = _shape_source(f"array_length({literal})")
     checked = _checked(source)
-    assert _where(checked) == [
-        ("E162", *_place(source, literal, literal.index("Tuple(Some")))]
+    assert _where(checked) == [("E162", *_place(source, literal, 1))]
 
 
 def test_mutant_a_data_field_holding_a_function_keeps_its_variable() -> None:
@@ -1275,25 +1379,30 @@ def _lost_source(body: str) -> str:
 
 def test_mutant_a_lost_builtin_variable_is_not_filled() -> None:
     # `array_map`'s `B` is a parameter's, left unbound beside an argument
-    # nothing types: the literal keeps it, as it did before the join.
+    # nothing types: the join leaves it alone, and the element beside it
+    # gives the literal its type, as a `match` over the two arms does
+    # (`test_mutant_a_lost_builtin_variable_keeps_the_match_verdict`): the
+    # elements join as the arms do, in either order (#1949).
     literal = "[array_map([1], first([]))[0], 0 - 5]"
     source = _lost_source(f"array_length({literal})")
     checked = _checked(source)
     assert _where(checked) == []
-    assert _literal_types(checked)[_place(source, literal)] == "Array<B>"
+    assert _literal_types(checked)[_place(source, literal)] == "Array<Int>"
 
 
 def test_mutant_a_fresh_builtin_variable_is_filled() -> None:
-    # `map_new()`'s `K` and `V` are mentioned by no parameter: the later
-    # element fills them, and the context meets the joined type.
+    # `map_new()`'s `K` and `V` are mentioned by no parameter: the context
+    # fixes them, and the later element, whose arguments fix them another
+    # way, is refused where it stands (spec §4.12.1, #1948).
     literal = '[map_new(), map_insert(map_new(), "k", 1)]'
     source = _shape_source(f"takes({literal})") .replace(
         "\nprivate data Box", _TAKES.format(c="Map<Nat, String>")
         + "\nprivate data Box", 1)
     checked = _checked(source)
-    assert _where(checked) == [("E202", *_place(source, literal))]
+    assert _where(checked) == [
+        ("E162", *_place(source, literal, literal.index("map_insert")))]
     assert _literal_types(checked)[_place(source, literal)] == (
-        "Array<Map<String, Int>>")
+        "Array<Map<Nat, String>>")
 
 
 def test_mutant_a_lost_builtin_variable_keeps_the_match_verdict() -> None:
@@ -1321,9 +1430,17 @@ def test_fresh_builtin_variable_meets_its_context(site: str) -> None:
     source = _fn(f"takes({literal})", params="@M, @Bool, @Nat",
                  pre=_SHAPES_PRE + _TAKES.format(c="Map<Nat, String>"))
     checked = _checked(source)
-    assert _where(checked) == [("E202", *_place(source, literal))]
+    # Each part is checked against the `Map<Nat, String>` the context
+    # gives the element (#1948): the literal's element of another type is
+    # refused where it stands (E162), and an `if`'s or a `match`'s branch
+    # of another type at its join (E301, E302).
+    where = site_text.index("map_insert") + (0 if site == "literal" else 1)
+    code = {"literal": "E162", "if": "E301", "match": "E302"}[site]
+    if site == "if":
+        where = 1
+    assert _where(checked) == [(code, *_place(source, literal, where))]
     assert _literal_types(checked)[_place(source, literal)] == (
-        "Array<Map<String, Int>>")
+        "Array<Map<Nat, String>>")
 
 
 # R69's two programs for the fresh built-in variable, refused at check and
@@ -1360,7 +1477,7 @@ public fn main(@Unit -> @Unit)
 
 
 @pytest.mark.parametrize(("program", "code"), [
-    (_FRESH_DISAGREE_PROGRAM, "E162"), (_FRESH_CONTEXT_PROGRAM, "E202")],
+    (_FRESH_DISAGREE_PROGRAM, "E162"), (_FRESH_CONTEXT_PROGRAM, "E162")],
     ids=["disagree", "context"])
 def test_run_fresh_builtin_variable_is_refused_before_it_runs(
         program: str, code: str) -> None:
@@ -1424,7 +1541,9 @@ def test_effect_row_holds_its_variable(site: str) -> None:
                  pre=_CELL_PRE)
     checked = _checked(source)
     shift = 0 if site == "literal" else 1
-    at = 0 if site == "if" else offsets[1]
+    # A literal joins its closed element first and refuses the open one
+    # that cannot take it (#1949); a `match` refuses its second arm.
+    at = {"if": 0, "literal": offsets[0]}.get(site, offsets[1])
     assert _where(checked) == [
         (_CELL_REFUSAL[site], *_place(source, literal, shift + at))]
 
@@ -1438,8 +1557,7 @@ def test_mutant_an_effect_row_holds_behaviour() -> None:
     source = _fn(f"array_length({literal})", params="@Cell<Nat>, @Nat",
                  pre=_CELL_PRE)
     checked = _checked(source)
-    assert _where(checked) == [
-        ("E162", *_place(source, literal, len("[mkcell(()), ")))]
+    assert _where(checked) == [("E162", *_place(source, literal, 1))]
     assert _literal_types(checked)[_place(source, literal)] == "?"
 
 
@@ -1451,9 +1569,11 @@ def test_mutant_a_variable_bound_on_the_part_side_takes_one_type() -> None:
     literal = '[Tuple([1], []), dup(None), Tuple([2], ["s"])]'
     source = _shape_source(f"array_length({literal})")
     checked = _checked(source)
+    # The closed elements join first (#1949): `dup(None)`, filled from
+    # their join, would take both arrays' types in one `T`.
     assert _where(checked) == [
-        ("E162", *_place(source, literal, literal.index('Tuple([2]')))]
+        ("E162", *_place(source, literal, literal.index("dup(None)")))]
     assert checked.errors[0].description == (
-        "Array literal element 2 has type Tuple<Array<Int>, Array<String>>, "
-        "but the literal's element type is Tuple<Array<Int>, Array<Int>>, "
-        "the type of element 0, completed by element 1.")
+        "Array literal element 1 has type Tuple<Array<?>, Array<?>>, "
+        "but the literal's element type is Tuple<Array<Int>, "
+        "Array<String>>, the join of the other elements.")

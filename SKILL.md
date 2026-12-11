@@ -482,11 +482,11 @@ fn(Int -> Int) effects(pure)              -- function type
 
 ### Array literals
 
-Write `[1, 2, 3]` for a populated array and `[]` for an empty one. The element type is inferred from the elements when present, and from the surrounding type annotation when the literal is empty:
+Write `[1, 2, 3]` for a populated array and `[]` for an empty one. Where the surrounding type names the array type, that is the element type, and each element is checked against it as an argument is against its parameter (so `let @Array<Byte> = [1, 200];` holds bytes); where nothing names it, the element type is the join of the elements whatever order they come in, and an integer literal takes its type from the elements beside it as a literal argument does at a generic call (`[@Nat.0, -1]` is an `Array<Nat>` whose `-1` is refused, `E503`, in either order; declare `@Array<Int>` to hold both):
 
 <!-- vera:skip-parse category="FRAGMENT" reason="Array literal examples, bare let bindings (#513)" -->
 ```vera
-let @Array<Int> = [1, 2, 3];              -- populated: elements determine type
+let @Array<Int> = [1, 2, 3];              -- populated: annotation determines type
 let @Array<Bool> = [true, false];          -- populated, any element type
 let @Array<Int> = [];                      -- empty: annotation determines type
 let @Array<Array<Int>> = [[1, 2], [3, 4]]; -- nested arrays
