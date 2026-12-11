@@ -67,8 +67,10 @@ mutmut over the lines of those functions near the diff:
    mutmut is interrupted, then its process group terminated, then killed,
    and what it decided so far is reported, with where the time went
    (:func:`timing`); a run stopped before its first mutant says so in its
-   headline.  While mutmut runs, the record and the summary are kept on
-   disk as they stand, so a run ended from outside leaves them behind.
+   headline, whatever pass it was in, the engine's count of the window
+   included.  While mutmut runs, the record and the summary are kept on
+   disk as they stand, so a run ended from outside leaves them behind for
+   the upload, unless the runner itself is gone.
 
 Outputs: a table per function on stdout (and in ``--summary``, the job
 summary in CI), under a line that names the selection rule and counts the
@@ -85,7 +87,8 @@ that survives is listed, never failed: the headline says ``Listed:`` and a
 ``::notice::`` annotation repeats it on the pull request (MUTATION.md § CI
 says what is owed for one).  The code is 2 when the run itself failed,
 survivors or not, and whether or not the budget ran out first: the engine
-failed or counted no window, mutmut reported a mutant of a function the lane
+failed or counted no window (bar a pre-pass bound that ran out before the
+count), mutmut reported a mutant of a function the lane
 did not map to the diff or more or fewer of a function's mutants than its
 window holds, or the lane itself failed before mutmut decided anything; and
 0 otherwise, survivors and a run the budget stopped included.
@@ -204,6 +207,18 @@ _PROGRESS = re.compile(r"(?:^|[\r\n])[⠀-⣿]?\s*(\d+)/(\d+)\s")
 
 #: Seconds between the lane's looks at a running engine's log.
 POLL_S = 5.0
+
+#: What the engine's environment always holds (:func:`run_engine`).  The
+#: log is the lane's clock for the engine's phases, so the engine writes it
+#: unbuffered: mutmut prints its mutant phase's title with a plain ``print``,
+#: which a redirected stdout would hold in its buffer while the mutants run,
+#: and the lane would stop them as a pre-pass that reached no mutant.  And it
+#: writes UTF-8: a redirected stdout is otherwise in the locale's encoding,
+#: cp1252 on Windows, which has no ``⠋``, mutmut's first spinner frame.
+#: ``PYTHONIOENCODING`` sets the standard streams alone, on every supported
+#: Python, redirected or not, and outranks UTF-8 mode; ``PYTHONUTF8`` would
+#: change ``open()``'s default encoding in the tests the engine runs too.
+ENGINE_STDIO = {"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
 
 #: Seconds between rewrites of the record while the engine runs, when no
 #: phase has started since the last.
@@ -1227,13 +1242,14 @@ def run_engine(cmd: Sequence[str], *, cwd: Path, budget_s: float, log_path: Path
     the wait (a keyboard interrupt, a signal the caller turned into an
     exception, a test's timeout) ends the engine's whole process group
     before it propagates: the engine runs in a session of its own, so
-    nothing else would."""
+    nothing else would.  The engine's environment is ``env`` (this
+    process's when None) with :data:`ENGINE_STDIO` over it."""
     start = time.monotonic()
     posix = os.name == "posix"
+    child = {**(os.environ if env is None else env), **ENGINE_STDIO}
     with log_path.open("w", encoding="utf-8") as log:
         proc = subprocess.Popen(list(cmd), cwd=cwd, stdout=log, stderr=subprocess.STDOUT,
-                                env=None if env is None else dict(env),
-                                start_new_session=posix)
+                                env=child, start_new_session=posix)
         try:
             reason = _wait(proc, start, budget_s, poll)
             if reason is None:
@@ -1259,12 +1275,15 @@ def _wait(proc: subprocess.Popen[Any], start: float, budget_s: float,
             return None
         except subprocess.TimeoutExpired:
             pass
-        if time.monotonic() >= deadline:
+        # The poll is asked at the deadline too: a deadline reached before
+        # its first look (bounds shorter than POLL_S) is still the poll's to
+        # name, the pre-pass's stop where the engine never reached a mutant.
+        now = time.monotonic()
+        reason = None if poll is None else poll(now - start)
+        if reason is not None:
+            return reason
+        if now >= deadline:
             return "budget"
-        if poll is not None:
-            reason = poll(time.monotonic() - start)
-            if reason is not None:
-                return reason
 
 
 def _stop_engine(proc: subprocess.Popen[Any], posix: bool, grace_s: tuple[float, float],
@@ -2068,9 +2087,11 @@ def _write_json(path: str, record: Mapping[str, Any]) -> None:
 
 #: The headline of the record the lane keeps on disk while the engine runs:
 #: what a reader finds when the run was ended before the lane wrote its own.
-OUTSIDE_OUTCOME = ("Incomplete: the run was ended from outside (the job's time limit, a lost "
-                   "runner, a cancel) before the lane wrote its result; the phase and the time "
-                   "line say how far it got, and no mutant here was decided.")
+#: A record that reached the upload was ended by the step's limit or a
+#: cancel: a lost runner, or the job's own limit, uploads nothing.
+OUTSIDE_OUTCOME = ("Incomplete: the run was ended from outside (the step's time limit, a "
+                   "cancel) before the lane wrote its result; the phase and the time line say "
+                   "how far it got, and no mutant here was decided.")
 
 
 def _last_phase(attempts: Sequence[Mapping[str, Any]]) -> str:
@@ -2185,7 +2206,8 @@ def _lane(args: argparse.Namespace, repo: Path, workdir: Path, engine: list[str]
 
         def publish(so_far: list[dict[str, Any]]) -> None:
             """The record as it stands, on disk while the engine runs: a run
-            ended from outside leaves this behind for the upload."""
+            ended from outside leaves this behind for the upload, which runs
+            while the runner remains (the step's limit, a cancel)."""
             partial = {**record, "stopped": "outside", "exit_code": None,
                        "outcome": OUTSIDE_OUTCOME, "phase": _last_phase(so_far),
                        "elapsed_s": round(time.monotonic() - started, 1),
@@ -2244,7 +2266,14 @@ def _lane(args: argparse.Namespace, repo: Path, workdir: Path, engine: list[str]
             # that does not means the mapping or the narrowing went wrong.
             stopped = failed(stopped, "unmapped")
         counts = read_window_counts(counts_file)
-        if counts is None:
+        if counts is None and stopped == "prepass" and not attempts[-1]["phases"]:
+            # The engine counts the window before mutmut prints its first
+            # title, so the bound ran out in the count: nothing was
+            # generated, and this is the pre-pass's stop, not a failure.
+            record["window"]["error"] = (
+                "the passes before the first mutant ran past their bound before the engine "
+                "counted the window, so no mutant was generated to check against it")
+        elif counts is None:
             # Nothing says the engine generated the window's mutants alone.
             stopped = failed(stopped, "engine")
             record["window"]["error"] = (
