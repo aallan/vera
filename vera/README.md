@@ -172,7 +172,7 @@ execute(compile_result, ...)    # → run WASM via wasmtime
 | `  functions.py` | | Function body compilation, GC prologue/epilogue (Pass 2); the exception boundary an export declaring `Exn<T>` is called through, which names an escaping exception `uncaught_exception` (`_exn_boundary`) | |
 | `  closures.py` | | Closure lifting, GC instrumentation | |
 | `  contracts.py` | | Runtime pre/postconditions, old state snapshots, decreases termination guard (entry check-and-set, per-function chain state, ADT rank helpers, self-tail site checks); the refinement boundary guard derives its binder from `naming.refinement_binder_parts` and layers the erased-base skip and the nested-base E618 on top.  Also the ONE derivation of what that guard layer lowers: `_tuple_component_guard_sites` decomposes a boundary tuple for the emitter, the return-epilogue gate and the handler walk alike, and `_signature_refinement_predicates` enumerates every predicate a signature will be guarded by | |
-| `  assembly.py` | | WAT module assembly: the host imports a module uses, declared from the registry's rows; the memory, declared when the assembled text holds a memory instruction (`holds_memory_instruction`), a data segment or a host row asking for it; `$alloc`, `$gc_collect` | |
+| `  assembly.py` | | WAT module assembly: the host imports a module uses, declared from the registry's rows; the memory, declared when the assembled text holds a memory instruction (`holds_memory_instruction`), a data segment or a host row asking for it, at the pages its layout fills (`initial_pages`); `$alloc`, `$gc_collect` | |
 | `  validation.py` | | The check of every artifact the compiler builds, where it is built: the core module validated after assembly (`validate_module`), the wasi-p2 component constructed (`build_component`); a failure is E699 and nothing is written | |
 | `  compilability.py` | | Compilability checks, a row entry asking `lowering.py` rule 6 as the E699 backstop; the handler walk, which refuses a function whose handler names a `State` cell or `Exn` payload no lowering exists for (E607/E612) and declares nothing, walking each function's body, its contract predicates and every signature the guard layer will check, closures' included, cycle-guarded; and the declaration of a cell or tag, from the records each emitter keeps of the ones it uses, at the per-function and closure merges | |
 | `  wasi.py` | | WASI Preview 2 component/adapter emitter for `--target wasi-p2` / `--world server`; what each world refuses follows each registry row's WASI worlds | |
@@ -729,6 +729,8 @@ The allocator and garbage collector are implemented entirely in WASM, with no ho
 [data_end+80K, +144K)    GC wrapper table (4096 entries; only with host-backed values)
 [data_end+80K or +144K, ...)  Heap (objects with 4-byte headers)
 ```
+
+The module declares the pages that hold everything below the heap, at least one (`initial_pages` in `assembly.py`, #2008): the data and the GC regions are written before the allocator first grows memory, so none of them may lie past the declared size.
 
 **Allocator** (`$alloc` in `assembly.py`): Bump allocator with free-list overlay. Each allocation prepends a 4-byte header (`mark_bit | size << 1`). Allocation tries free-list first-fit, then bump, triggers GC on OOM, falls back to `memory.grow`.
 

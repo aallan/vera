@@ -177,7 +177,8 @@ def test_a_string_the_host_writes_is_held_in_declared_memory() -> None:
         "public fn main(@Unit -> @Int)\n  requires(true)\n  ensures(true)\n"
         "  effects(<IO>)\n{\n  let @String = IO.read_line(());\n"
         "  string_length(@String.0)\n}\n")
-    assert '(memory (export "vera.memory") 1)' in result.wat
+    # Its size is the layout's, the GC regions included (#2008).
+    assert '(memory (export "vera.memory") 2)' in result.wat
     assert pipeline.run(
         result, "main", [], stdin="hello\n").execution.value == 5
 
