@@ -670,6 +670,7 @@ MARKED_FILES = (
     "test_below_head_refinements_1542.py",
     "test_binder_position_generator.py",
     "test_boundary_guard_correctness_1466.py",
+    "test_builtin_preconditions_1978.py",
     "test_builtin_registry.py",
     "test_bytes_1711.py",
     "test_call_facts_after_obligations_1706.py",

@@ -459,6 +459,21 @@ TRAP_EMITTERS: dict[str, TrapEmitter] = _emitters(
         "string_index_out_of_bounds",
         ("call_pre",), "signal", "the `string_char_code(...)` call",
     ),
+    # A built-in's declared domain checked at the call through the contract
+    # channel, since the domain is the built-in's `requires` (#1978).
+    TrapEmitter(
+        "wasm/calls_math.py:_translate_clamp", "contract_violation",
+        ("call_pre",), "contract", "the `clamp(...)` call",
+    ),
+    TrapEmitter(
+        "wasm/calls_math.py:_translate_float_clamp", "contract_violation",
+        ("call_pre",), "contract", "the `float_clamp(...)` call",
+    ),
+    TrapEmitter(
+        "wasm/calls_containers.py:_translate_decimal_from_float",
+        "contract_violation", ("call_pre",), "contract",
+        "the `decimal_from_float(...)` call",
+    ),
     # --- Float64 -> Int -------------------------------------------------
     TrapEmitter(
         "wasm/calls_math.py:_translate_float_to_int", "float_conversion",
