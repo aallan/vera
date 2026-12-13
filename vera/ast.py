@@ -163,10 +163,13 @@ def _serialise(val: Any) -> Any:
     if isinstance(val, Enum):
         return val.value
     if isinstance(val, float):
-        if not math.isfinite(val):
-            from vera.wasm import float_print
-            return float_print.json_float(val)
-        return val + 0.0
+        # The tree as it is held: a finite float is written unchanged, and
+        # one JSON has no number for is the text `float_to_string` gives
+        # (#2009).
+        if math.isfinite(val):
+            return val
+        from vera.wasm import float_print
+        return float_print.json_float(val, zero_sign=True)
     if val is None or isinstance(val, (str, int, bool)):
         return val
     return str(val)  # pragma: no cover

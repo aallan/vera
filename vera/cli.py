@@ -130,23 +130,26 @@ def _read_stdin(path: str) -> str:
 # prints for the same result, whatever the result holds.
 
 
-def json_value(value: object) -> object:
+def json_value(value: object, *, zero_sign: bool) -> object:
     """Normalise *value* for a ``--json`` envelope (#2009).
 
     A non-finite ``Float64`` becomes the string ``float_to_string`` gives
-    (``"nan"``, ``"inf"`` or ``"-inf"``); a finite ``Float64`` stays a JSON
-    number with ``-0.0`` normalised to ``0.0`` (#1978).  Lists, tuples and
-    dicts are walked recursively so nested ``Float64`` values follow the
-    same rule.
+    (``"nan"``, ``"inf"`` or ``"-inf"``) and a finite one stays a JSON
+    number.  *zero_sign* is ``float_print.json_float``'s: a result is
+    written with ``-0.0`` as ``0.0`` (#1978), and a trial's argument keeps
+    the sign because it is the input that reproduces the failure.  Lists,
+    tuples and dicts are walked recursively so nested ``Float64`` values
+    follow the same rule.
     """
     if isinstance(value, float):
-        return float_print.json_float(value)
+        return float_print.json_float(value, zero_sign=zero_sign)
     if isinstance(value, list):
-        return [json_value(item) for item in value]
+        return [json_value(item, zero_sign=zero_sign) for item in value]
     if isinstance(value, tuple):
-        return tuple(json_value(item) for item in value)
+        return tuple(json_value(item, zero_sign=zero_sign) for item in value)
     if isinstance(value, dict):
-        return {k: json_value(v) for k, v in value.items()}
+        return {k: json_value(v, zero_sign=zero_sign)
+                for k, v in value.items()}
     return value
 
 
@@ -362,7 +365,7 @@ def run_envelope(
         # A non-finite `Float64` is its `float_to_string` text ("nan", "inf",
         # "-inf") and a finite one is a JSON number with `-0.0` normalised to
         # `0.0` (#1978, #2009).
-        "value": json_value(exec_result.value),
+        "value": json_value(exec_result.value, zero_sign=False),
         "stdout": exec_result.stdout,
     }
     if exec_result.stderr:
@@ -1736,7 +1739,9 @@ def _test_function_json(
 def _trial_json(t: TrialResult, distrust: bool) -> dict[str, object]:
     """One failing trial of a ``functions`` entry (see ``_test_function_json``)."""
     out: dict[str, object] = {
-        "args": json_value(t.args),
+        # The arguments as the trial ran them: the text report prints
+        # `-0.0` (`tester.render_args`), and so does this.
+        "args": json_value(t.args, zero_sign=True),
         "status": t.status,
         "message": t.message,
         "trap_kind": t.trap_kind or None,

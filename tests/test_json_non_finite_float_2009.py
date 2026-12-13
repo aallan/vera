@@ -5,7 +5,8 @@ non-finite floats at the writer (``allow_nan=False``).
 Class boundary: every value carrying a ``Float64`` that the toolchain writes
 into a ``--json`` envelope — ``vera run --json`` results (scalar and any
 composite nested in a list, tuple or dict), ``vera test --json`` trial
-arguments, ``vera verify --json`` counterexample diagnostics, and
+arguments (which keep the sign of a zero: an argument is the input that
+reproduces the failure), ``vera verify --json`` counterexample diagnostics, and
 ``vera ast --json`` float literals — plus every JSON writer call site in
 ``vera/cli.py`` and ``vera/runtime/server.py``.
 
@@ -85,12 +86,11 @@ def test_repro_2009_run_json_non_finite_float64(tmp_path: Path) -> None:
 
 def test_repro_2009_test_json_non_finite_counterexample(tmp_path: Path) -> None:
     """#2009: ``vera test --json`` writes non-finite ``Float64`` trial
-    arguments as ``"nan"``, ``"inf"``, ``"-inf"`` and ``-0.0`` as ``0.0``."""
+    arguments as ``"nan"``, ``"inf"`` and ``"-inf"``."""
     cases = [
         ("nan", "float_is_nan(@Float64.0)", "nan"),
         ("pinf", "float_is_infinite(@Float64.0) && @Float64.0 > 0.0", "inf"),
         ("ninf", "float_is_infinite(@Float64.0) && @Float64.0 < 0.0", "-inf"),
-        ("nzero", "@Float64.0 == 0.0 && 1.0 / @Float64.0 < 0.0", 0.0),
     ]
     for name, pin, expected in cases:
         src = f"""\
@@ -110,8 +110,46 @@ public fn f(@Float64 -> @Int)
         assert failures, env
         actual = failures[0]["args"]["@Float64.0"]
         assert actual == expected and type(actual) is type(expected), env
-        if isinstance(expected, float):
-            assert math.copysign(1.0, actual) > 0
+
+
+_NEGATIVE_ZERO_ONLY_SRC = """\
+public fn f(@Float64 -> @Int)
+  requires(@Float64.0 == 0.0 && 1.0 / @Float64.0 < 0.0)
+  ensures(string_length(int_to_string(@Int.result)) == 99)
+  effects(pure)
+{
+  0
+}
+"""
+
+
+def test_repro_2009_a_failing_trials_negative_zero_keeps_its_sign(
+    tmp_path: Path,
+) -> None:
+    """A failing trial's argument is the input that reproduces the failure,
+    so ``-0.0`` stays ``-0.0``.  The precondition here admits ``-0.0`` alone
+    (``1.0 / -0.0`` is negative infinity and ``1.0 / 0.0`` is positive), so
+    an envelope that wrote ``0.0`` would name an argument the function does
+    not accept, and would disagree with the text report."""
+    path = _write(tmp_path, "t_nzero.vera", _NEGATIVE_ZERO_ONLY_SRC)
+    ran = pipeline.cli("test", "--json", "--trials", "3", path)
+    assert ran.returncode == 1, ran.stdout
+    env = _strict_loads(ran.stdout)
+    actual = env["functions"][0]["failures"][0]["args"]["@Float64.0"]
+    assert type(actual) is float and actual == 0.0, env
+    assert math.copysign(1.0, actual) < 0, env
+    text = pipeline.cli("test", "--trials", "3", path)
+    assert "@Float64.0 = -0.0" in text.stdout, text.stdout
+
+
+def test_repro_2009_ast_json_keeps_a_float_as_it_is() -> None:
+    """``vera ast --json`` prints the tree, so a finite float is written as
+    it is held, sign of zero included."""
+    from vera.ast import _serialise
+
+    assert math.copysign(1.0, _serialise(-0.0)) < 0
+    assert math.copysign(1.0, _serialise(0.0)) > 0
+    assert _serialise(1.5) == 1.5
 
 
 def test_repro_2009_ast_json_overflow_float_literal(tmp_path: Path) -> None:
@@ -194,10 +232,35 @@ _FLOAT_SAMPLES: list[tuple[str, float]] = [
 ]
 
 
-def _expected_json_float(v: float) -> float | str:
+def _expected_result_float(v: float) -> float | str:
+    """What a result is written as: a zero is ``0.0`` (#1978)."""
     if not math.isfinite(v):
         return float_text(v)
     return v + 0.0
+
+
+def _expected_argument_float(v: float) -> float | str:
+    """What a trial's argument is written as: the value, sign of zero
+    included."""
+    if not math.isfinite(v):
+        return float_text(v)
+    return v
+
+
+def _same(got: Any, expected: Any) -> bool:
+    """*got* is *expected*, leaf by leaf, with the type and the sign of
+    every float compared: ``-0.0 == 0.0``, so ``==`` alone cannot tell a
+    zero that kept its sign from one that lost it."""
+    if isinstance(expected, list):
+        return (isinstance(got, list) and len(got) == len(expected)
+                and all(_same(g, e) for g, e in zip(got, expected)))
+    if isinstance(expected, dict):
+        return (isinstance(got, dict) and got.keys() == expected.keys()
+                and all(_same(got[k], e) for k, e in expected.items()))
+    if isinstance(expected, float):
+        return (type(got) is float and got == expected
+                and math.copysign(1.0, got) == math.copysign(1.0, expected))
+    return type(got) is type(expected) and got == expected
 
 
 def _wrap_shape(shape: str, val: float) -> Any:
@@ -215,7 +278,7 @@ def _wrap_shape(shape: str, val: float) -> Any:
 
 
 def _expected_shape(shape: str, val: float) -> Any:
-    ev = _expected_json_float(val)
+    ev = _expected_result_float(val)
     if shape == "scalar":
         return ev
     if shape == "array":
@@ -241,7 +304,7 @@ def test_matrix_run_envelope_float_shapes(
     env = cli.run_envelope("m.vera", "f", ["f"], er, [])
     raw = cli.dump_envelope(env)
     parsed = _strict_loads(raw)
-    assert parsed["value"] == _expected_shape(shape, val)
+    assert _same(parsed["value"], _expected_shape(shape, val)), raw
 
 
 @pytest.mark.parametrize("label,val", _FLOAT_SAMPLES, ids=[s[0] for s in _FLOAT_SAMPLES])
@@ -259,11 +322,8 @@ def test_matrix_trial_json_float_args(label: str, val: float) -> None:
     entry = cli._trial_json(trial, distrust=False)
     raw = cli.dump_envelope(entry)
     parsed = _strict_loads(raw)
-    got = parsed["args"]["@Float64.0"]
-    exp = _expected_json_float(val)
-    assert got == exp and type(got) is type(exp)
-    if isinstance(exp, float) and exp == 0.0:
-        assert math.copysign(1.0, got) > 0
+    assert _same(parsed["args"]["@Float64.0"], _expected_argument_float(val)), raw
+    assert parsed["args"]["@Int.0"] == 7 and parsed["args"]["@Bool.0"] is True
 
 
 # =====================================================================
@@ -318,7 +378,7 @@ public fn f(@Unit -> {ret_ty})
     if case_id not in (
         "array_float_result", "tuple_float_result", "option_float_result",
     ):
-        assert env["value"] == expected and type(env["value"]) is type(expected)
+        assert _same(env["value"], expected), ran.stdout
 
 
 # =====================================================================
