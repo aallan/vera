@@ -130,6 +130,36 @@ def _read_stdin(path: str) -> str:
 # prints for the same result, whatever the result holds.
 
 
+def json_value(value: object) -> object:
+    """Normalise *value* for a ``--json`` envelope (#2009).
+
+    A non-finite ``Float64`` becomes the string ``float_to_string`` gives
+    (``"nan"``, ``"inf"`` or ``"-inf"``); a finite ``Float64`` stays a JSON
+    number with ``-0.0`` normalised to ``0.0`` (#1978).  Lists, tuples and
+    dicts are walked recursively so nested ``Float64`` values follow the
+    same rule.
+    """
+    if isinstance(value, float):
+        return float_print.json_float(value)
+    if isinstance(value, list):
+        return [json_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(json_value(item) for item in value)
+    if isinstance(value, dict):
+        return {k: json_value(v) for k, v in value.items()}
+    return value
+
+
+def dump_envelope(payload: object, *, indent: int | None = 2) -> str:
+    """Serialise a ``--json`` envelope as strict RFC 8259 JSON (#2009).
+
+    Passes ``allow_nan=False`` so a non-finite ``float`` that escaped
+    :func:`json_value` raises ``ValueError`` at the writer rather than
+    emitting invalid ``NaN`` or ``Infinity`` tokens.
+    """
+    return json.dumps(payload, indent=indent, allow_nan=False)
+
+
 def diagnostics_envelope(
     path: str | None,
     errors: Sequence[Diagnostic],
@@ -329,11 +359,10 @@ def run_envelope(
             "main" if "main" in exports
             else exports[0] if exports else None
         ),
-        # A zero is a zero: `-0.0` is the number `0.0`, as `float_to_string`
-        # writes it (#1978).
-        "value": (exec_result.value + 0.0
-                  if isinstance(exec_result.value, float)
-                  else exec_result.value),
+        # A non-finite `Float64` is its `float_to_string` text ("nan", "inf",
+        # "-inf") and a finite one is a JSON number with `-0.0` normalised to
+        # `0.0` (#1978, #2009).
+        "value": json_value(exec_result.value),
         "stdout": exec_result.stdout,
     }
     if exec_result.stderr:
@@ -520,7 +549,7 @@ def cmd_check(
             result = diagnostics_envelope(path, errors, warnings)
             if explain_slots:
                 result["slot_environments"] = slot_json  # [] on error
-            print(json.dumps(result, indent=2))
+            print(dump_envelope(result, indent=2))
             return 1 if errors else 0
 
         for w in warnings:
@@ -554,7 +583,7 @@ def cmd_check(
                 err_result = diagnostics_envelope(path, [missing], [])
                 if explain_slots:
                     err_result["slot_environments"] = []
-                print(json.dumps(err_result, indent=2))
+                print(dump_envelope(err_result, indent=2))
                 return 1
             print(missing.format(), file=sys.stderr)
             return 1
@@ -571,7 +600,7 @@ def cmd_check(
                 err_result = diagnostics_envelope(path, [exc.diagnostic], [])
                 if explain_slots:
                     err_result["slot_environments"] = []
-                print(json.dumps(err_result, indent=2))
+                print(dump_envelope(err_result, indent=2))
                 return 1
             print(exc.diagnostic.format(), file=sys.stderr)
             return 1
@@ -629,7 +658,7 @@ def cmd_verify(path: str, as_json: bool = False, quiet: bool = False,
 
         if type_errors:
             if as_json:
-                print(json.dumps(
+                print(dump_envelope(
                     diagnostics_envelope(path, type_errors, type_warnings),
                     indent=2))
                 return 1
@@ -667,7 +696,7 @@ def cmd_verify(path: str, as_json: bool = False, quiet: bool = False,
                 # Absent under `--no-reconcile`, whose envelope is the
                 # verifier's alone.
                 result_dict["reconciliation"] = reconciled.report()
-            print(json.dumps(result_dict, indent=2))
+            print(dump_envelope(result_dict, indent=2))
             return 1 if errors else 0
 
         for w in all_warnings:
@@ -705,7 +734,7 @@ def cmd_verify(path: str, as_json: bool = False, quiet: bool = False,
         try:
             missing = command_errors.file_not_found(path)
             if as_json:
-                print(json.dumps(
+                print(dump_envelope(
                     diagnostics_envelope(path, [missing], []), indent=2))
                 return 1
             print(missing.format(), file=sys.stderr)
@@ -716,7 +745,7 @@ def cmd_verify(path: str, as_json: bool = False, quiet: bool = False,
     except VeraError as exc:
         try:
             if as_json:
-                print(json.dumps(
+                print(dump_envelope(
                     diagnostics_envelope(path, [exc.diagnostic], []),
                     indent=2))
                 return 1
@@ -798,7 +827,7 @@ def _internal_error_envelope(
                 "warnings": [],
             }
             payload.update(extra or {})
-            print(json.dumps(payload, indent=2))
+            print(dump_envelope(payload, indent=2))
             return 1
         for recorded_diag in recorded:
             print(recorded_diag.format(), file=sys.stderr)
@@ -816,9 +845,9 @@ def _internal_error_envelope(
                 '{"ok": false, "file": %s, "diagnostics": [{"severity": '
                 '"error", "error_code": "E699", "description": %s, '
                 '"location": {"line": 0, "column": 0}}], "warnings": []}'
-                % (json.dumps(str(path)), json.dumps(
+                % (json.dumps(str(path), allow_nan=False), json.dumps(
                     f"Internal compiler error while {doing} '{path}': "
-                    f"{type(exc).__name__}"))
+                    f"{type(exc).__name__}", allow_nan=False))
             )
         else:
             print(
@@ -857,7 +886,7 @@ def _report_compile_failure(
     caller adds ``"exports": []``).
     """
     if as_json:
-        print(json.dumps(
+        print(dump_envelope(
             compile_failure_envelope(path, refusal, all_warnings, extra),
             indent=2))
         return 1
@@ -884,7 +913,7 @@ def cmd_compile(
             f"--world {world} requires --target wasi-p2 "
             f"(the core and browser targets have no world concept)", path)
         if as_json:
-            print(json.dumps(
+            print(dump_envelope(
                 diagnostics_envelope(path, [contradiction], []), indent=2))
             return 1
         print(contradiction.format(), file=sys.stderr)
@@ -920,7 +949,7 @@ def cmd_compile(
 
         if type_errors:
             if as_json:
-                print(json.dumps(
+                print(dump_envelope(
                     diagnostics_envelope(path, type_errors, type_warnings),
                     indent=2))
                 return 1
@@ -945,7 +974,7 @@ def cmd_compile(
 
         if errors:
             if as_json:
-                print(json.dumps(
+                print(dump_envelope(
                     diagnostics_envelope(path, errors, all_warnings),
                     indent=2))
                 return 1
@@ -1026,7 +1055,7 @@ def cmd_compile(
                 )
 
         if as_json:
-            print(json.dumps(
+            print(dump_envelope(
                 compile_envelope(path, result.exports, all_warnings),
                 indent=2))
             return 0
@@ -1089,14 +1118,14 @@ def cmd_compile(
     except FileNotFoundError:
         missing = command_errors.file_not_found(path)
         if as_json:
-            print(json.dumps(
+            print(dump_envelope(
                 diagnostics_envelope(path, [missing], []), indent=2))
             return 1
         print(missing.format(), file=sys.stderr)
         return 1
     except VeraError as exc:
         if as_json:
-            print(json.dumps(
+            print(dump_envelope(
                 diagnostics_envelope(path, [exc.diagnostic], []), indent=2))
             return 1
         print(exc.diagnostic.format(), file=sys.stderr)
@@ -1215,7 +1244,7 @@ def cmd_run(
             "(or use `vera serve` for the native Python driver)", path)
     if contradiction is not None:
         if as_json:
-            print(json.dumps(
+            print(dump_envelope(
                 run_refusal_envelope(path, [contradiction]), indent=2))
             return 1
         print(contradiction.format(), file=sys.stderr)
@@ -1256,7 +1285,7 @@ def cmd_run(
 
         if type_errors:
             if as_json:
-                print(json.dumps(
+                print(dump_envelope(
                     run_refusal_envelope(path, type_errors), indent=2))
                 return 1
             for e in type_errors:
@@ -1271,7 +1300,7 @@ def cmd_run(
         if not result.ok:  # pragma: no cover — codegen errors after typecheck pass
             errors = [d for d in result.diagnostics if d.severity == "error"]
             if as_json:
-                print(json.dumps(
+                print(dump_envelope(
                     run_refusal_envelope(path, errors), indent=2))
                 return 1
             for e in errors:
@@ -1320,7 +1349,7 @@ def cmd_run(
                     dropped_envelope["warnings"] = [
                         w.to_dict() for w in codegen_warnings
                     ]
-                print(json.dumps(dropped_envelope, indent=2))
+                print(dump_envelope(dropped_envelope, indent=2))
                 return 1
             print(dropped.format(), file=sys.stderr)
             return 1
@@ -1356,7 +1385,7 @@ def cmd_run(
                     no_exports_envelope["warnings"] = [
                         w.to_dict() for w in codegen_warnings
                     ]
-                print(json.dumps(no_exports_envelope, indent=2))
+                print(dump_envelope(no_exports_envelope, indent=2))
                 return 1
             print(nothing.format(), file=sys.stderr)
             return 1
@@ -1387,7 +1416,7 @@ def cmd_run(
                 )
             unexported = command_errors.fn_not_exported(path, msg)
             if as_json:
-                print(json.dumps(
+                print(dump_envelope(
                     run_refusal_envelope(path, [unexported]), indent=2))
                 return 1
             print(unexported.format(), file=sys.stderr)
@@ -1415,7 +1444,7 @@ def cmd_run(
                     f"lifts a single entry); --fn {fn_name} is not "
                     f"available.  Use the default target for --fn.", path)
                 if as_json:
-                    print(json.dumps(
+                    print(dump_envelope(
                         run_refusal_envelope(path, [single]), indent=2))
                     return 1
                 print(single.format(), file=sys.stderr)
@@ -1433,7 +1462,7 @@ def cmd_run(
                 unhosted = command_errors.target_requirement(
                     path, f"--target wasi-p2: {exc}")
                 if as_json:
-                    print(json.dumps(
+                    print(dump_envelope(
                         run_refusal_envelope(path, [unhosted]), indent=2))
                     return 1
                 print(unhosted.format(), file=sys.stderr)
@@ -1470,7 +1499,7 @@ def cmd_run(
             )
 
         if as_json:
-            print(json.dumps(
+            print(dump_envelope(
                 run_envelope(path, fn_name, result.exports, exec_result,
                              codegen_warnings),
                 indent=2))
@@ -1513,13 +1542,13 @@ def cmd_run(
     except FileNotFoundError:
         missing = command_errors.file_not_found(path)
         if as_json:
-            print(json.dumps(run_refusal_envelope(path, [missing]), indent=2))
+            print(dump_envelope(run_refusal_envelope(path, [missing]), indent=2))
             return 1
         print(missing.format(), file=sys.stderr)
         return 1
     except VeraError as exc:
         if as_json:
-            print(json.dumps(
+            print(dump_envelope(
                 run_refusal_envelope(path, [exc.diagnostic]), indent=2))
             return 1
         print(exc.diagnostic.format(), file=sys.stderr)
@@ -1533,7 +1562,7 @@ def cmd_run(
             # JSON mode: pack stdout/stderr into the envelope. Writing
             # them to sys.stdout/sys.stderr would corrupt the JSON for
             # downstream consumers parsing our output.
-            print(json.dumps(trap_envelope(path, exc, sources), indent=2))
+            print(dump_envelope(trap_envelope(path, exc, sources), indent=2))
             return 1
 
         # Text mode: surface the captured streams to the corresponding
@@ -1626,7 +1655,7 @@ def cmd_run(
         # not fit the function's parameters (E909).
         unfit = command_errors.arguments_do_not_fit(path, str(exc))
         if as_json:
-            print(json.dumps(run_refusal_envelope(path, [unfit]), indent=2))
+            print(dump_envelope(run_refusal_envelope(path, [unfit]), indent=2))
             return 1
         print(unfit.format(), file=sys.stderr)
         return 1
@@ -1646,7 +1675,7 @@ def cmd_run(
             unclassified = command_errors.runtime_trap(
                 path, f"Unhandled WASM trap: {exc}")
             if as_json:
-                print(json.dumps(
+                print(dump_envelope(
                     run_refusal_envelope(path, [unclassified]), indent=2))
                 return 1
             print(unclassified.format(), file=sys.stderr)
@@ -1661,14 +1690,14 @@ def cmd_ast(path: str, as_json: bool = False) -> int:
         _p, _source, tree = _load_and_parse(path)
         ast = transform(tree)
         if as_json:
-            print(json.dumps(ast.to_dict(), indent=2))
+            print(dump_envelope(ast.to_dict(), indent=2))
         else:
             print(ast.pretty())
         return 0
     except FileNotFoundError:
         missing = command_errors.file_not_found(path)
         if as_json:
-            print(json.dumps(
+            print(dump_envelope(
                 diagnostics_envelope(path, [missing], []), indent=2))
             return 1
         print(missing.format(), file=sys.stderr)
@@ -1677,7 +1706,7 @@ def cmd_ast(path: str, as_json: bool = False) -> int:
         # Under --json a refusal is the envelope `vera compile --json`
         # prints for the same program (#1789), not text on stderr.
         if as_json:
-            print(json.dumps(
+            print(dump_envelope(
                 diagnostics_envelope(path, [exc.diagnostic], []), indent=2))
             return 1
         print(exc.diagnostic.format(), file=sys.stderr)
@@ -1707,7 +1736,7 @@ def _test_function_json(
 def _trial_json(t: TrialResult, distrust: bool) -> dict[str, object]:
     """One failing trial of a ``functions`` entry (see ``_test_function_json``)."""
     out: dict[str, object] = {
-        "args": t.args,
+        "args": json_value(t.args),
         "status": t.status,
         "message": t.message,
         "trap_kind": t.trap_kind or None,
@@ -1778,7 +1807,7 @@ def cmd_test(
                     "file": path,
                     "diagnostics": [e.to_dict() for e in type_errors],
                 }
-                print(json.dumps(result_dict, indent=2))
+                print(dump_envelope(result_dict, indent=2))
                 return 1
             for e in type_errors:
                 print(e.format(), file=sys.stderr)
@@ -1823,7 +1852,7 @@ def cmd_test(
             envelope["summary"] = summary_dict
             envelope["diagnostics"] = [
                 d.to_dict() for d in result.diagnostics]
-            print(json.dumps(envelope, indent=2))
+            print(dump_envelope(envelope, indent=2))
             return 1 if failing else 0
 
         # Human-readable output
@@ -1951,7 +1980,7 @@ def cmd_test(
         try:
             missing = command_errors.file_not_found(path)
             if as_json:
-                print(json.dumps({"ok": False, "file": path,
+                print(dump_envelope({"ok": False, "file": path,
                                   "diagnostics": [missing.to_dict()]},
                                  indent=2))
                 return 1
@@ -1967,7 +1996,7 @@ def cmd_test(
         # handler at all.
         try:
             if as_json:
-                print(json.dumps({"ok": False, "file": path,
+                print(dump_envelope({"ok": False, "file": path,
                                   "diagnostics": [exc.diagnostic.to_dict()]},
                                   indent=2))
                 return 1
@@ -2100,7 +2129,7 @@ def _emit_introspection(
     the human default.
     """
     if as_json:
-        print(json.dumps(payload, indent=2))
+        print(dump_envelope(payload, indent=2))
         return 0
     items = cast("list[dict[str, object]]", payload["items"])
     widths = [max((len(_render_cell(it.get(c, ""))) for it in items), default=0) for c in columns]
@@ -2138,7 +2167,7 @@ def _refuse_command_line(
     under ``--json`` the envelope, which names no file, and otherwise the
     diagnostic, then the usage text when *usage*."""
     if as_json:
-        print(json.dumps({"ok": False, "file": "",
+        print(dump_envelope({"ok": False, "file": "",
                           "diagnostics": [refusal.to_dict()]}, indent=2))
     else:
         print(refusal.format(), file=sys.stderr)

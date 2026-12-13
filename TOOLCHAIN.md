@@ -289,6 +289,10 @@ A `Bool` prints as `1` or `0`. An `Array`, a `Tuple`, an `Option` or another
 data type prints as the address of the value in memory, a number that says
 nothing about the value ([#1876](https://github.com/aallan/vera/issues/1876)).
 Return `show(value)` from a wrapper, or print it, to see the value.
+Under `--json`, `"value"` holds a JSON number for every finite `Float64`
+(with `-0.0` normalised to `0.0`) and the string `float_to_string` gives
+(`"nan"`, `"inf"`, or `"-inf"`) for a non-finite one, so the envelope is
+always valid RFC 8259 JSON.
 
 The entry is never substituted. If the function you asked for (`main`, or a
 `--fn` name) was declared but dropped from the compiled output (an `[E602]`
@@ -461,7 +465,7 @@ The intended agent loop is: emit a `.vera` file → `vera check --json` → if n
 the tier summary → `vera test --json` on the Tier-3 remainder.
 
 The diagnostic-producing commands `check` (and its alias `typecheck`), `verify`, `compile`, `run`, `test` and `ast` speak `--json`; the introspection commands (`builtins`, `effects`,
-`errors`) speak it natively. The rest (`parse`, `fmt`, `serve`, `lsp` and `version`) refuse the flag (E901), the refusal printed as the envelope. Diagnostic codes are **stable** (`vera errors`
+`errors`) speak it natively. The rest (`parse`, `fmt`, `serve`, `lsp` and `version`) refuse the flag (E901), the refusal printed as the envelope. Every `--json` envelope is written as strict RFC 8259 JSON (`allow_nan=False`): any finite `Float64` is a JSON number (`-0.0` normalised to `0.0`), and any non-finite `Float64` (a `Float64` result or decoded composite value in `vera run --json` — noting that composite WebAssembly return decoding itself is tracked in [#1876](https://github.com/aallan/vera/issues/1876) — a counterexample argument in `vera test --json`, or an overflowing literal in `vera ast --json`) is the string `float_to_string` gives (`"nan"`, `"inf"`, or `"-inf"`). Diagnostic codes are **stable** (`vera errors`
 lists them), so an agent can branch on `error_code` rather than parsing prose. See the [JSON diagnostics](CLAUDE.md#json-diagnostics)
 section of CLAUDE.md for the diagnostic schema, and `vera errors --json` for the
 live catalogue.

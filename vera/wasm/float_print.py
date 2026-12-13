@@ -911,3 +911,12 @@ def float_text(value: float) -> str:
         return "inf" if value > 0 else "-inf"
     text = format_json_number(value)
     return text if "." in text or "e" in text else text + ".0"
+
+
+def json_float(value: float) -> float | str:
+    """*value* for a ``--json`` envelope (#2009): ``"nan"``, ``"inf"`` or
+    ``"-inf"`` (as :func:`float_text` spells them) when non-finite, and a
+    JSON number otherwise, with ``-0.0`` normalised to ``0.0`` (#1978)."""
+    if not math.isfinite(value):
+        return float_text(value)
+    return value + 0.0
