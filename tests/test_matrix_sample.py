@@ -717,6 +717,7 @@ MARKED_FILES = (
     "test_handler_value_guards_1542.py",
     "test_index_nothing_types_1862.py",
     "test_join_recorded_type_1716.py",
+    "test_json_non_finite_float_2009.py",
     "test_kept_result_memory_2016.py",
     "test_keyed_string_hash_1736.py",
     "test_let_destruct_link_name.py",

@@ -189,7 +189,7 @@ def make_server(
                     "error": str(trap),
                     "trap_kind": trap.kind,
                     "frames": [f.to_dict() for f in trap.frames],
-                })
+                }, allow_nan=False)
                 self._respond(500, {"content-type": "application/json"},
                               payload)
                 if trap.stdout:
