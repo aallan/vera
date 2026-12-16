@@ -12,7 +12,6 @@ import wasmtime
 from vera.runtime.heap import (
     _ShadowGuard,
     _alloc_array_of_strings,
-    _alloc_result_err_string,
     _alloc_result_ok_i32,
     _alloc_string,
     _call_alloc,
@@ -41,27 +40,15 @@ def register_md(linker: wasmtime.Linker) -> None:
         caller: wasmtime.Caller, ptr: int, length: int,
     ) -> int:
         text = _read_wasm_string(caller, ptr, length)
-        # Parse errors are user-domain — convert to Result.Err.
-        # The shadow-stack work + write_md_block + Result.Ok
-        # alloc are deliberately OUTSIDE this except so host-
-        # side invariant violations (shadow-stack overflow
-        # from _ShadowGuard, unknown-tag ValueError from
-        # write_md_block's exhaustive match, AssertionErrors
-        # from internal bugs) propagate as wasmtime traps
-        # rather than being swallowed as parse errors.
-        # Matches the parse-only-in-try structure of
-        # host_html_parse and host_json_parse (both narrow
-        # their catch around only the parse call, with
-        # _ShadowGuard usage outside).
-        # A ``RecursionError`` is not a parse error: it is the boundary's
-        # (``vera.runtime.boundary``, #1502), whose message is Vera's own
-        # rather than Python's ``maximum recursion depth exceeded``.
-        try:
-            doc = _md_parse(text)
-        except RecursionError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
-            return _alloc_result_err_string(caller, str(exc))
+        # The §9.7.3 parser reads every text: nothing it raises is a
+        # parse error with a message of its own.  Whatever it raises
+        # (a ``RecursionError`` on deep nesting most of all) reaches the
+        # failure-value boundary (``vera.runtime.boundary``, #1502),
+        # which returns ``Err`` with the runtime's message, never the
+        # library's text; a ``RuntimeInvariantError`` from the
+        # marshalling below (``write_md_block``'s unknown tag) passes
+        # it, and stops the program.
+        doc = _md_parse(text)
         # #692: same shadow-stack-rooting concern as
         # ``host_html_parse`` / ``host_json_parse``.
         # write_md_block holds intermediate pointers (string

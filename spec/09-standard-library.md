@@ -2762,7 +2762,7 @@ public fn html_parse(@String -> @Result<HtmlNode, String>)
   effects(pure)
 ```
 
-Parses an HTML string into an `HtmlNode` tree. The parser is lenient (like browsers). Malformed HTML produces a best-effort tree rather than an error. Returns `Err` only on catastrophic parse failures.
+Parses an HTML string into an `HtmlNode` tree. The parser is lenient (like browsers). Malformed HTML produces a best-effort tree rather than an error. Returns `Err` only on catastrophic parse failures, and for an input the host cannot process, with a message naming `html_parse` (Chapter 12, Section 12.7.4). A numeric character reference of any length is read as the HTML standard reads it: one whose value is past U+10FFFF is U+FFFD, however many digits it has, and leading zeros do not change its value.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_to_string" -->
 ```

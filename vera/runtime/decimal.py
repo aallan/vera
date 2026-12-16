@@ -32,6 +32,7 @@ from decimal import Decimal as PyDecimal
 
 import wasmtime
 
+from vera.runtime import RuntimeInvariantError
 from vera.runtime.boundary import HostRefusal
 from vera.runtime.heap import (
     _WRAP_KIND_DECIMAL,
@@ -309,6 +310,19 @@ def register_decimal(
     # ``_emit_wrap_handle`` / JS ``wrapHandle``) and leaves ``bucket_ptr``
     # 0.
 
+    def _stored(op: str, h: int) -> PyDecimal:
+        """The value handle *h* names.  A handle the store does not hold
+        is the runtime's own state, never the input: a
+        :class:`RuntimeInvariantError`, which stops the program through
+        ``decimal_div``'s failure-value boundary rather than becoming its
+        ``None`` (#1502)."""
+        d = decimal_store.get(h)
+        if d is None:
+            raise RuntimeInvariantError(
+                f"{op}: the Decimal handle {h} names no value in this "
+                "host's store (a runtime defect: please report it)")
+        return d
+
     def _decimal_alloc(d: PyDecimal) -> int:
         h = _decimal_next_handle[0]
         _decimal_next_handle[0] = h + 1
@@ -365,7 +379,7 @@ def register_decimal(
         def host_decimal_to_string(
             caller: wasmtime.Caller, h: int,
         ) -> tuple[int, int]:
-            d = decimal_store[h]
+            d = _stored("decimal_to_string", h)
             # A zero prints without a sign, its scale kept (spec §9.7.2,
             # #1978): `-0.0` is written `0.0`.  The value keeps its sign.
             if d.is_zero() and d.is_signed():
@@ -384,7 +398,7 @@ def register_decimal(
         def host_decimal_to_float(
             _caller: wasmtime.Caller, h: int,
         ) -> float:
-            d = decimal_store[h]
+            d = _stored("decimal_to_float", h)
             return within_memory("decimal_to_float", lambda: float(d))
         linker.define_func(
             "vera", "decimal_to_float",
@@ -397,7 +411,7 @@ def register_decimal(
         def host_decimal_add(
             _caller: wasmtime.Caller, a: int, b: int,
         ) -> int:
-            da, db = decimal_store[a], decimal_store[b]
+            da, db = _stored("decimal_add", a), _stored("decimal_add", b)
             return _decimal_alloc(checked(
                 "decimal_add", lambda: _DECIMAL_EXACT_CTX.add(da, db)))
         linker.define_func(
@@ -412,7 +426,7 @@ def register_decimal(
         def host_decimal_sub(
             _caller: wasmtime.Caller, a: int, b: int,
         ) -> int:
-            da, db = decimal_store[a], decimal_store[b]
+            da, db = _stored("decimal_sub", a), _stored("decimal_sub", b)
             return _decimal_alloc(checked(
                 "decimal_sub", lambda: _DECIMAL_EXACT_CTX.subtract(da, db)))
         linker.define_func(
@@ -427,7 +441,7 @@ def register_decimal(
         def host_decimal_mul(
             _caller: wasmtime.Caller, a: int, b: int,
         ) -> int:
-            da, db = decimal_store[a], decimal_store[b]
+            da, db = _stored("decimal_mul", a), _stored("decimal_mul", b)
             return _decimal_alloc(checked(
                 "decimal_mul", lambda: _DECIMAL_EXACT_CTX.multiply(da, db)))
         linker.define_func(
@@ -450,7 +464,7 @@ def register_decimal(
             # host constructs ``Option<Decimal>`` internally
             # — its Some payload must be a wrapper pointer
             # to match what user code post-match expects.
-            dividend, divisor = decimal_store[a], decimal_store[b]
+            dividend, divisor = _stored("decimal_div", a), _stored("decimal_div", b)
             if divisor.is_zero():
                 return _alloc_option_none(caller)
             raw = _decimal_alloc(checked(
@@ -475,7 +489,7 @@ def register_decimal(
             # Exact, as addition is (#1978): the unary minus of the default
             # context rounded to 28 digits and refused an exponent past
             # 999999.  A zero comes back without a sign, as it did.
-            d = decimal_store[h]
+            d = _stored("decimal_neg", h)
             return _decimal_alloc(checked(
                 "decimal_neg", lambda: _DECIMAL_EXACT_CTX.minus(d)))
         linker.define_func(
@@ -489,7 +503,7 @@ def register_decimal(
         def host_decimal_compare(
             caller: wasmtime.Caller, a: int, b: int,
         ) -> int:
-            da, db = decimal_store[a], decimal_store[b]
+            da, db = _stored("decimal_compare", a), _stored("decimal_compare", b)
             # 0 Less, 1 Equal, 2 Greater.
             tag = within_memory(
                 "decimal_compare",
@@ -507,7 +521,7 @@ def register_decimal(
         def host_decimal_eq(
             _caller: wasmtime.Caller, a: int, b: int,
         ) -> int:
-            da, db = decimal_store[a], decimal_store[b]
+            da, db = _stored("decimal_eq", a), _stored("decimal_eq", b)
             return within_memory(
                 "decimal_eq", lambda: 1 if da == db else 0)
         linker.define_func(
@@ -522,7 +536,7 @@ def register_decimal(
         def host_decimal_round(
             _caller: wasmtime.Caller, h: int, places: int,
         ) -> int:
-            d = decimal_store[h]
+            d = _stored("decimal_round", h)
             return _decimal_alloc(checked(
                 "decimal_round", lambda: round_places(d, places)))
         linker.define_func(
@@ -537,7 +551,7 @@ def register_decimal(
         def host_decimal_abs(
             _caller: wasmtime.Caller, h: int,
         ) -> int:
-            d = decimal_store[h]
+            d = _stored("decimal_abs", h)
             return _decimal_alloc(checked(
                 "decimal_abs", lambda: _DECIMAL_EXACT_CTX.abs(d)))
         linker.define_func(

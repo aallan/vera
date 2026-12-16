@@ -81,7 +81,11 @@ def register_json(linker: wasmtime.Linker, ops_used: set[str]) -> None:
                 parsed = _json.loads(
                     text, parse_constant=record_non_finite,
                     parse_int=parse_int_literal)
-            except (ValueError, TypeError) as exc:
+            except _json.JSONDecodeError as exc:
+                # Malformed text: the parser's own message, which §9.7.1
+                # leaves unpinned.  Any other exception is no statement
+                # about the text's syntax, and reaches the failure-value
+                # boundary (#1502), whose message is the runtime's own.
                 return _alloc_result_err_string(caller, str(exc))
             if seen_constant:
                 return _alloc_result_err_string(

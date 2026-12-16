@@ -18,8 +18,10 @@ returns a value now:
 - :class:`HostRefusal`, a refusal the spec names (``Decimal``'s range and
   digits, §9.7.2), which reaches the program as ``host_error`` with its own
   message;
-- ``AssertionError``, an internal invariant of the host, which is a bug to
-  report rather than a property of the input;
+- ``AssertionError`` and :class:`~vera.runtime.RuntimeInvariantError`, an
+  internal invariant of the host or of the runtime's own state (a missing
+  export, a host handle its table does not hold, a corrupt shadow-stack
+  pointer), which is a bug to report rather than a property of the input;
 - ``KeyboardInterrupt`` and ``SystemExit``, which are not ``Exception``\\ s.
 
 ``VERA_DEBUG_HOST_ERRORS`` (ENVIRONMENT.md) re-raises the host's own
@@ -41,7 +43,7 @@ import wasmtime
 
 from vera.builtins import Failure
 from vera.envflags import flag_enabled
-from vera.runtime import runtime_export
+from vera.runtime import RuntimeInvariantError, runtime_export
 from vera.runtime.heap import (
     ShadowStackOverflow,
     _alloc_option_none,
@@ -57,7 +59,8 @@ class HostRefusal(RuntimeError):
 
 #: What leaves a failure-valued import as it entered it.
 _PASSED_ON: tuple[type[BaseException], ...] = (
-    wasmtime.Trap, wasmtime.WasmtimeError, HostRefusal, AssertionError)
+    wasmtime.Trap, wasmtime.WasmtimeError, HostRefusal, AssertionError,
+    RuntimeInvariantError)
 
 
 def refusal_message(builtin: str, exc: BaseException) -> str:

@@ -38,6 +38,7 @@ import json
 import re
 import shutil
 import subprocess
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -52,6 +53,9 @@ pytestmark = [
         "vera/runtime/regex.py",
         "vera/runtime/json.py",
         "vera/runtime/md.py",
+        "vera/runtime/html.py",
+        "vera/runtime/decimal.py",
+        "vera/runtime/heap.py",
         "vera/codegen/api.py",
         "vera/browser/runtime.mjs",
     ]),
@@ -265,14 +269,6 @@ class Cell:
     found: tuple[tuple[str, ...], str] = ((), "")
 
 
-#: `html_parse` of a decimal character reference of more than 4,300 digits:
-#: `HTMLParser`'s `int()` raises Python's integer-string limit, which
-#: `host_html_parse` catches as a `ValueError` and returns as the `Err`
-#: message, `sys.set_int_max_str_digits()` and all; HTML gives U+FFFD.
-_HTML_CHARREF = (("native",), "html_parse returns Python's integer-string-limit message "
-                 "for a character reference of more than 4,300 digits (found by #1502's matrix)")
-
-
 def _deep_html_text() -> str:
     return f'nest("<b>", "</b>", {DEEP})'
 
@@ -311,8 +307,12 @@ CELLS: dict[str, tuple[Cell, ...]] = {
     "html_parse": (
         Cell("nesting depth", f"show_rh(html_parse({_deep_html_text()}))"),
         Cell("sibling width", f'show_rh(html_parse(string_repeat("<i>x</i>", {WIDE})))'),
-        Cell("long numeral", 'show_rh(html_parse(string_concat("&#", string_concat(string_repeat("9", 5000), ";"))))',
-             found=_HTML_CHARREF),
+        Cell("long numeral", 'show_rh(html_parse(string_concat("&#", string_concat(string_repeat("9", 5000), ";"))))'),
+        Cell("long numeral (leading zeros)",
+             'show_rh(html_parse(string_concat("&#", string_concat(string_repeat("0", 5000), "65;"))))'),
+        Cell("long numeral (hex)", 'show_rh(html_parse(string_concat("&#x", string_concat(string_repeat("f", 5000), ";"))))'),
+        Cell("long numeral (attribute)",
+             'show_rh(html_parse(string_concat("<a title=\\"&#", string_concat(string_repeat("9", 5000), ";\\">x</a>"))))'),
     ),
     "html_to_string": (
         Cell("nesting depth", f"nat_to_string(string_length(html_to_string(deep_html({DEEP}))))",
@@ -675,8 +675,11 @@ def test_repro_the_wrapper_passes_the_runtime_trap_types() -> None:
 
     from vera.runtime.boundary import HostRefusal, failure_valued
 
+    from vera.runtime import RuntimeInvariantError
+
     for exc in (wasmtime.WasmtimeError("out of bounds memory access"),
                 HostRefusal("decimal_div: refused"), AssertionError("invariant"),
+                RuntimeInvariantError("the module exports no vera.gc_sp"),
                 KeyboardInterrupt(), SystemExit(3)):
         def raising(_caller: object, *_args: object, exc: BaseException = exc) -> int:
             raise exc
@@ -684,6 +687,371 @@ def test_repro_the_wrapper_passes_the_runtime_trap_types() -> None:
         bound = failure_valued("regex_match", Failure.ERR, raising)
         with pytest.raises(type(exc)):
             bound({})
+
+
+# ---------------------------------------------------------------------------
+# A runtime invariant inside a failure-valued import stops the program
+# ---------------------------------------------------------------------------
+#
+# The boundary converts what the host raises on its INPUT; the runtime's own
+# state is not the input.  Each cell breaks one invariant inside one wrapped
+# import, by editing the compiled module's text (an export taken away, a
+# handle the host never issued, a range past the end of memory), and runs the
+# edited module on both hosts: the program stops, with the kind and the defect
+# named, and never takes the failure value.  At the base of #1502's second
+# round each of these returned `Err` or `None` on at least one host.
+
+_INVARIANT_SRC = r"""
+public fn jp(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(match json_parse("{\"k\": [1, 2]}") { Ok(@Json) -> json_type(@Json.0), Err(@String) -> string_concat("Err: ", @String.0) })
+}
+
+public fn dfs(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(match decimal_from_string("1.5") { Some(@Decimal) -> decimal_to_string(@Decimal.0), None -> "None" })
+}
+
+public fn dd(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(match decimal_div(decimal_from_int(1), decimal_from_int(3)) { Some(@Decimal) -> decimal_to_string(@Decimal.0), None -> "None" })
+}
+
+public fn rm(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(match regex_match("abc", "b") { Ok(@Bool) -> if @Bool.0 then { "Ok(true)" } else { "Ok(false)" }, Err(@String) -> string_concat("Err: ", @String.0) })
+}
+"""
+
+
+def _edit(pattern: str, replacement: str) -> Callable[[str], str]:
+    """The module text with the first match of *pattern* replaced; a module
+    without one is the test's own error."""
+    def edit(wat: str) -> str:
+        edited, n = re.subn(pattern, replacement, wat, count=1)
+        assert n == 1, f"the module has no {pattern!r}"
+        return edited
+    return edit
+
+
+def _drop(line: str) -> Callable[[str], str]:
+    """The module text without *line*."""
+    return _edit(re.escape(line), "")
+
+
+def _forged_args(call: str, *args: int) -> Callable[[str], str]:
+    """The module text with the i32 arguments of the first ``call`` replaced
+    by *args*."""
+    pushes = "".join(f"    i32.const {a}\n" for a in args)
+    return _edit(re.escape(f"    call {call}\n"),
+                 "    drop\n" * len(args) + pushes + f"    call {call}\n")
+
+
+@dataclass(frozen=True)
+class Invariant:
+    """One runtime invariant broken inside one failure-valued import."""
+
+    #: The function of `_INVARIANT_SRC` that calls the import.
+    fn: str
+    #: The module text, broken.
+    edit: Callable[[str], str]
+    #: The trap kind the program stops with, on both hosts.
+    kind: str
+    #: Text the message holds on both hosts (empty: the kind's own).
+    names: str
+
+
+INVARIANTS: dict[str, Invariant] = {
+    "missing $gc_stack_limit (json_parse)": Invariant(
+        "jp", _drop('(export "vera.gc_stack_limit") '), "host_error", "gc_stack_limit"),
+    "missing map export (json_parse)": Invariant(
+        "jp", _drop('  (export "map_from_arrays$ks_vb" (func $map_from_arrays$ks_vb))\n'),
+        "host_error", "map_from_arrays$ks_vb"),
+    "missing register_wrapper (decimal_from_string)": Invariant(
+        "dfs", _drop('  (export "vera.register_wrapper" (func $register_wrapper))\n'),
+        "host_error", "register_wrapper"),
+    "missing allocator (json_parse)": Invariant(
+        "jp", _drop('  (export "vera.alloc" (func $alloc))\n'), "host_error", "vera.alloc"),
+    "negative shadow-stack pointer (json_parse)": Invariant(
+        "jp", _edit(r'(\(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )\d+', r"\g<1>-8"),
+        "host_error", "shadow-stack pointer is negative"),
+    "stale Decimal handle (decimal_div)": Invariant(
+        "dd", _forged_args("$vera.decimal_div", 99999, 99998), "host_error",
+        "Decimal handle 99999 names no value"),
+    "string past the end of memory (json_parse)": Invariant(
+        "jp", _forged_args("$vera.json_parse", 2147483000, 100), "out_of_bounds", ""),
+    "pattern past the end of memory (regex_match)": Invariant(
+        "rm", _forged_args("$vera.regex_match", 0, 0, 2147483000, 100), "out_of_bounds", ""),
+}
+
+
+@functools.lru_cache(maxsize=None)
+def _invariant_module(name: str) -> tuple[object, bytes]:
+    """The module with invariant *name* broken: its result for the native
+    host and its bytes for the browser."""
+    import dataclasses
+
+    import wasmtime
+
+    compiled = pipeline.compile(_INVARIANT_SRC, file="invariant.vera")
+    assert compiled.ok, compiled.diagnostics
+    wat = INVARIANTS[name].edit(compiled.wat)
+    wasm = wasmtime.wat2wasm(wat)
+    return dataclasses.replace(compiled.result, wat=wat, wasm_bytes=wasm), wasm
+
+
+def _invariant_cells() -> list[object]:
+    return [pytest.param(name, host, id=f"{name.split(' (')[0].replace(' ', '_')}-{host}")
+            for name in INVARIANTS for host in ("native", "browser")]
+
+
+@pytest.mark.parametrize(("name", "host"), _invariant_cells())
+def test_a_runtime_invariant_inside_a_failure_valued_import_stops_the_program(
+        name: str, host: str, tmp_path: Path) -> None:
+    invariant = INVARIANTS[name]
+    module, wasm = _invariant_module(name)
+    if host == "native":
+        ran = pipeline.run(module, invariant.fn)  # type: ignore[arg-type]
+        outcome = (Outcome(ran.trap.stdout, True, ran.trap.kind, str(ran.trap))
+                   if ran.trap is not None else Outcome(ran.stdout))
+    else:
+        if NODE is None:
+            pytest.skip("Node.js is not on PATH")
+        path = tmp_path / "invariant.wasm"
+        path.write_bytes(wasm)
+        proc = subprocess.run(
+            [NODE, "--experimental-wasm-exnref", str(HARNESS), str(path), "--fn", invariant.fn],
+            capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
+        out = json.loads(proc.stdout)
+        outcome = (Outcome(out.get("stdout", ""), True, out.get("trapKind") or "", out["error"])
+                   if out.get("error") else Outcome(out.get("stdout", "")))
+    assert outcome.trapped, f"{name} on {host} took a value: {outcome.stdout!r}"
+    assert outcome.kind == invariant.kind, outcome
+    assert invariant.names in outcome.message, outcome.message
+
+
+def test_every_runtime_state_raise_in_the_heap_is_the_invariant_type() -> None:
+    """A `raise` in `vera/runtime/heap.py` is the runtime's own state, and is
+    a `RuntimeInvariantError` the boundary passes, bar three named here: the
+    out-of-bounds containment, a `wasmtime.WasmtimeError` the boundary
+    already passes; the shadow-stack window's overflow on a large valid input
+    (#692), a property of the input this host's window cannot hold; and the
+    serve driver's two layout checks, which run outside any host import."""
+    import ast
+
+    tree = ast.parse((ROOT / "vera" / "runtime" / "heap.py").read_text(encoding="utf-8"))
+    raised: dict[str, int] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call):
+            func = node.exc.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "?")
+            raised[name] = raised.get(name, 0) + 1
+    assert set(raised) == {"RuntimeInvariantError", "WasmtimeError", "ShadowStackOverflow", "ValueError"}, raised
+    assert raised["ValueError"] == 2, "only build_request_adt's and decode_response_adt's layout checks"
+    assert raised["ShadowStackOverflow"] == 1
+
+
+def test_repro_browser_regex_memory_exhaustion_is_the_boundary_sentence(tmp_path: Path) -> None:
+    """A replacement that makes a string longer than V8 will allocate threw
+    `RangeError: Invalid string length` inside the browser's regex binding,
+    which returned it as `invalid regex: Invalid string length`, a pattern
+    refusal it is not; the native host names memory exhaustion with the
+    boundary's sentence, and so does the browser now.  Browser only: the
+    native host would build the 600-million-character string."""
+    if NODE is None:
+        pytest.skip("Node.js is not on PATH")
+    source = _HELPERS + """
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(show_rs(regex_replace(string_repeat("a", 1048576), "a+", string_repeat("$&", 600))))
+}
+"""
+    compiled = pipeline.compile(source, file="regex_memory.vera")
+    assert compiled.ok, compiled.diagnostics
+    wasm = tmp_path / "regex_memory.wasm"
+    wasm.write_bytes(compiled.result.wasm_bytes)
+    proc = subprocess.run(
+        [NODE, "--experimental-wasm-exnref", str(HARNESS), str(wasm), "--fn", "main"],
+        capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
+    out = json.loads(proc.stdout)
+    assert out.get("stdout") == ("Err: regex_replace cannot process this input on this host: "
+                                 "it needs more memory than this host can allocate"), out
+
+
+#: Each cause the boundary names, as the Python host raises it and as V8
+#: throws it: the two runtimes must give the same sentence (spec §12.7.4).
+_CAUSES = {
+    "nesting": (RecursionError, "new RangeError('Maximum call stack size exceeded')"),
+    "reachable values": ("ShadowStackOverflow", "new ShadowStackOverflow('full')"),
+    "memory (string)": (MemoryError, "new RangeError('Invalid string length')"),
+    "memory (buffer)": (MemoryError, "new RangeError('Array buffer allocation failed')"),
+    "memory (array)": (MemoryError, "new RangeError('Invalid array length')"),
+    "memory (BigInt)": (MemoryError, "new RangeError('Maximum BigInt size exceeded')"),
+    "anything else": (ValueError, "new TypeError('x')"),
+    "an argument out of range": (ValueError, "new RangeError('Invalid count value: -1')"),
+}
+
+
+@pytest.mark.parametrize("cause", list(_CAUSES))
+def test_both_runtimes_give_the_same_sentence_for_a_cause(cause: str, tmp_path: Path) -> None:
+    """The browser's `refusalMessage`, run in Node on the error V8 throws
+    for the cause, against the Python host's `refusal_message` on the
+    exception Python raises for it."""
+    if NODE is None:
+        pytest.skip("Node.js is not on PATH")
+    from vera.runtime.boundary import refusal_message
+    from vera.runtime.heap import ShadowStackOverflow
+
+    py_type, js_exc = _CAUSES[cause]
+    exc_type = ShadowStackOverflow if py_type == "ShadowStackOverflow" else py_type
+    assert isinstance(exc_type, type)
+    expected = refusal_message("json_parse", exc_type("full"))
+    runtime = (ROOT / "vera" / "browser" / "runtime.mjs").read_text(encoding="utf-8")
+
+    def lift(start: str, end: str) -> str:
+        begin = runtime.index(start)
+        return runtime[begin:runtime.index(end, begin) + len(end)]
+
+    script = "\n".join((
+        lift("class ShadowStackOverflow extends Error {", "\n}\n"),
+        lift("const ALLOCATION_FAILED =", ";\n"),
+        lift("function refusalMessage(builtin, e) {", "\n}\n"),
+        f"process.stdout.write(refusalMessage('json_parse', {js_exc}));",
+    ))
+    probe = tmp_path / "cause.mjs"
+    probe.write_text(script, encoding="utf-8")
+    proc = subprocess.run([NODE, str(probe)], capture_output=True, text=True,
+                          encoding="utf-8", timeout=60, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == expected
+
+
+# ---------------------------------------------------------------------------
+# A host that caught an exception and returned its text
+# ---------------------------------------------------------------------------
+#
+# The class of the `json_parse` long-integer row and the `html_parse` long
+# character reference: a host binding caught a library's exception before the
+# boundary saw it and returned the library's text as its `Err`.  Each cell
+# makes the library raise an exception carrying a sentinel text on an ordinary
+# input, and requires the `Err` to carry the boundary's message, not the
+# sentinel.  A text the spec gives the built-in (an invalid pattern's, a
+# malformed JSON document's) is not in the class.
+
+_SENTINEL = "a library's own words"
+
+
+def _raise_sentinel(*_args: object, **_kwargs: object) -> object:
+    raise ValueError(_SENTINEL)
+
+
+_CAUGHT = {
+    "json_parse": ("vera.wasm.json_serde.parse_int_literal", 'show_rj(json_parse("[1]"))'),
+    "md_parse": ("vera.markdown.parse_markdown", 'show_rm(md_parse("x"))'),
+    "html_parse": ("html.unescape", 'show_rh(html_parse("a &amp; b"))'),
+}
+
+
+@pytest.mark.parametrize("builtin", list(_CAUGHT))
+def test_a_library_exception_reaches_the_boundary(builtin: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    target, body = _CAUGHT[builtin]
+    monkeypatch.setattr(target, _raise_sentinel)
+    source = _HELPERS + f"""
+public fn main(@Unit -> @String)
+  requires(true) ensures(true) effects(pure)
+{{
+  {body}
+}}
+"""
+    ran = pipeline.run(source, "main", file=f"caught_{builtin}.vera")
+    assert ran.value == (f"Err: {builtin} cannot process this input on this host: "
+                         "this host's implementation failed on it")
+
+
+_CHARREFS = _HELPERS + r"""
+private fn text_of(@Result<HtmlNode, String> -> @String)
+  requires(true) ensures(true) effects(pure)
+{
+  match @Result<HtmlNode, String>.0 {
+    Ok(@HtmlNode) -> html_text(@HtmlNode.0),
+    Err(@String) -> string_concat("Err: ", @String.0)
+  }
+}
+
+public fn long_decimal(@Unit -> @String)
+  requires(true) ensures(true) effects(pure)
+{ text_of(html_parse(string_concat("<p>&#", string_concat(string_repeat("9", 5000), ";</p>")))) }
+
+public fn long_zeros(@Unit -> @String)
+  requires(true) ensures(true) effects(pure)
+{ text_of(html_parse(string_concat("<p>&#", string_concat(string_repeat("0", 5000), "65;</p>")))) }
+
+public fn long_hex(@Unit -> @String)
+  requires(true) ensures(true) effects(pure)
+{ text_of(html_parse(string_concat("<p>&#x", string_concat(string_repeat("F", 5000), "</p>")))) }
+
+public fn long_attribute(@Unit -> @String)
+  requires(true) ensures(true) effects(pure)
+{
+  match html_parse(string_concat("<a title=\"&#", string_concat(string_repeat("9", 5000), ";\">x</a>"))) {
+    Ok(@HtmlNode) -> match html_attr(@HtmlNode.0, "title") { Some(@String) -> @String.0, None -> "None" },
+    Err(@String) -> string_concat("Err: ", @String.0)
+  }
+}
+"""
+
+
+@pytest.mark.parametrize(("fn", "expected"), [
+    pytest.param(fn, expected, id=fn) for fn, expected in (
+        ("long_decimal", "\ufffd"), ("long_zeros", "A"), ("long_hex", "\ufffd"), ("long_attribute", "\ufffd"))
+])
+def test_repro_html_long_character_reference_is_read(fn: str, expected: str) -> None:
+    """`html_parse` of a numeric character reference of more than 4,300
+    digits returned Python's integer-string limit as its `Err`, advice to
+    call `sys.set_int_max_str_digits()` and all.  The HTML standard reads a
+    reference past U+10FFFF as U+FFFD, as the parser does for a shorter one,
+    and leading zeros leave its value."""
+    compiled = pipeline.compile(_CHARREFS, file="charrefs.vera")
+    assert compiled.ok, compiled.diagnostics
+    assert pipeline.run(compiled, fn).value == expected
+
+
+def _charref_forms() -> list[str]:
+    values = (0, 9, 10, 0x41, 0x7F, 0x80, 0x9F, 0xA0, 0xD7FF, 0xD800, 0xDFFF, 0xE000, 0xFFFD,
+              0x10FFFF, 0x110000, 99_999_999, 100_000_000, 0xFFFF_FFFF, 0x1_0000_0000)
+    forms = []
+    for v in values:
+        for digits in (str(v), f"x{v:x}", f"X{v:X}"):
+            for zeros in (0, 1, 7):
+                head = digits[0] if digits[0] in "xX" else ""
+                body = digits[len(head):]
+                for tail in (";", "", " t"):
+                    forms.append(f"&#{head}{'0' * zeros}{body}{tail}")
+    return forms
+
+
+def test_bounded_unescape_is_html_unescape_where_that_reads_the_reference() -> None:
+    """Every numeric reference shape `html.unescape` reads (decimal, `x`,
+    `X`, leading zeros, with and without its `;`, values across the
+    replacement boundaries) unescapes as it did; the bounded reading only
+    differs where `int()` would refuse the digits."""
+    import html
+
+    from vera.runtime.html import bounded_unescape
+
+    for form in _charref_forms():
+        assert bounded_unescape(form) == html.unescape(form), form
+        assert bounded_unescape(f"a{form}b&amp;") == html.unescape(f"a{form}b&amp;"), form
+    for long in ("&#" + "0" * 5000 + "65;", "&#x" + "0" * 5000 + "41", "&#" + "9" * 5000 + ";",
+                 "&#x" + "f" * 5000):
+        short = "&#" + ("x" if "x" in long else "") + long[2 + ("x" in long):].lstrip("0")
+        expected = "\ufffd" if len(short.strip("&#x;")) > 8 else html.unescape(short)
+        assert bounded_unescape(long) == expected, long[:20]
 
 
 # ---------------------------------------------------------------------------

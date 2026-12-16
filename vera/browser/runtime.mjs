@@ -205,55 +205,88 @@ const encoder = new TextEncoder();
 // Memory access helpers
 // ---------------------------------------------------------------------------
 
+/** The module's runtime export `name`, which the host needs: a module
+ * without it is a `RuntimeInvariantError` (the Python host's
+ * `vera.runtime.runtime_item`), never the `TypeError` of using `undefined`,
+ * which a failure-valued import would return as its failure value (#1502). */
+function rtRequired(name) {
+  const item = wasm ? rt(name) : undefined;
+  if (item === undefined) {
+    throw new RuntimeInvariantError(
+      `the module exports no ${RUNTIME_EXPORT_PREFIX}${name}, which the host reads; `
+      + 'it was not built by this compiler for this runtime (a runtime defect: '
+      + 'please report it)');
+  }
+  return item;
+}
+
 /** Get the WASM linear memory (never cache the buffer). */
 function mem() {
-  return rt('memory');
+  return rtRequired('memory');
+}
+
+/**
+ * The buffer of linear memory, with `[offset, offset + n)` inside it: a
+ * range outside it is a value the module handed over that the host cannot
+ * read or write, the runtime's own defect, and it stops the program as the
+ * native host's `out_of_bounds` (`heap._require_readable`), never as a
+ * `RangeError` a failure-valued import would return as its failure value
+ * (#1502).
+ */
+function memIn(offset, n, what) {
+  const buffer = mem().buffer;
+  if (!(offset >= 0 && n >= 0 && offset + n <= buffer.byteLength)) {
+    throw new RuntimeInvariantError(
+      `out of bounds memory access: host ${what} of ${n} byte(s) at offset `
+      + `${offset} exceeds WASM memory size ${buffer.byteLength}`, 'out_of_bounds');
+  }
+  return buffer;
 }
 
 /** Read a UTF-8 string from WASM memory. */
 function readString(ptr, len) {
   if (len === 0) return '';
-  return decoder.decode(new Uint8Array(mem().buffer, ptr, len));
+  return decoder.decode(new Uint8Array(memIn(ptr, len, 'string read'), ptr, len));
 }
 
 /** Write raw bytes into WASM memory at the given offset. */
 function writeBytes(offset, data) {
-  new Uint8Array(mem().buffer, offset, data.length).set(data);
+  new Uint8Array(memIn(offset, data.length, 'write'), offset, data.length).set(data);
 }
 
 /** Write a little-endian i32 into WASM memory. */
 function writeI32(offset, value) {
-  new DataView(mem().buffer).setInt32(offset, value | 0, true);
+  new DataView(memIn(offset, 4, 'i32 write')).setInt32(offset, value | 0, true);
 }
 
 /** Read a little-endian i32 from WASM memory. */
 function readI32(offset) {
-  return new DataView(mem().buffer).getInt32(offset, true);
+  return new DataView(memIn(offset, 4, 'i32 read')).getInt32(offset, true);
 }
 
 /** Write a little-endian i64 into WASM memory. */
 function writeI64(offset, value) {
-  new DataView(mem().buffer).setBigInt64(offset, BigInt(value), true);
+  new DataView(memIn(offset, 8, 'i64 write')).setBigInt64(offset, BigInt(value), true);
 }
 
 /** Read a little-endian i64 from WASM memory. */
 function readI64(offset) {
-  return new DataView(mem().buffer).getBigInt64(offset, true);
+  return new DataView(memIn(offset, 8, 'i64 read')).getBigInt64(offset, true);
 }
 
 /** Write a little-endian f64 into WASM memory. */
 function writeF64(offset, value) {
-  new DataView(mem().buffer).setFloat64(offset, value, true);
+  new DataView(memIn(offset, 8, 'f64 write')).setFloat64(offset, value, true);
 }
 
 /** Read a little-endian f64 from WASM memory. */
 function readF64(offset) {
-  return new DataView(mem().buffer).getFloat64(offset, true);
+  return new DataView(memIn(offset, 8, 'f64 read')).getFloat64(offset, true);
 }
 
 /** Call the exported $alloc to allocate WASM heap memory. */
 function alloc(size) {
-  return rt('alloc')(size);
+  return rtRequired('alloc')(size);
 }
 
 /** Allocate a UTF-8 string in WASM memory; returns [ptr, len]. */
@@ -287,7 +320,8 @@ function gcRooted(ptr, fn) {
   // `sp >= limit` and then spilled past the window.  Unreachable while
   // generated code advances $gc_sp in 4-byte steps from a 4-aligned base
   // — defence in depth, matching the CLI `_ShadowGuard.push` predicate.
-  if (sp < 0 || sp + 4 > rt('gc_stack_limit').value) {
+  if (sp < 0) throw negativeShadowSp(sp);
+  if (sp + 4 > rt('gc_stack_limit').value) {
     throw new ShadowStackOverflow('GC shadow stack overflow in browser runtime (gcRooted)');
   }
   writeI32(sp, ptr | 0);
@@ -334,7 +368,7 @@ function gcRooted(ptr, fn) {
 // and should surface immediately, not as a downstream UAF.
 function gcShadowPush(value) {
   if (!wasm || !rt('gc_sp') || !rt('gc_stack_limit')) {
-    throw new Error(
+    throw new RuntimeInvariantError(
       '#707 browser runtime: $gc_sp / $gc_stack_limit not exported; ' +
       'module was built without GC support — multi-alloc host builders ' +
       '(JSON / HTML / markdown) cannot root intermediates.  Recompile ' +
@@ -344,7 +378,8 @@ function gcShadowPush(value) {
   }
   const sp = rt('gc_sp').value;
   // #860, following #791: slot-complete bound — see `gcRooted` above.
-  if (sp < 0 || sp + 4 > rt('gc_stack_limit').value) {
+  if (sp < 0) throw negativeShadowSp(sp);
+  if (sp + 4 > rt('gc_stack_limit').value) {
     throw new ShadowStackOverflow('GC shadow stack overflow in browser runtime');
   }
   writeI32(sp, value | 0);
@@ -356,7 +391,7 @@ function gcShadowPop() {
   // gc_stack_limit travel together) so the pop won't underflow if
   // a future module ever exports one but not the other.
   if (!wasm || !rt('gc_sp') || !rt('gc_stack_limit')) {
-    throw new Error(
+    throw new RuntimeInvariantError(
       '#707 browser runtime: gcShadowPop called without $gc_sp / ' +
       '$gc_stack_limit exports — push/pop must be balanced under ' +
       'the same export-pair invariant'
@@ -668,6 +703,30 @@ class HostRefusal extends Error {
   }
 }
 
+/**
+ * The runtime's own state is not what it must be (a missing export, a host
+ * handle its table does not hold, a range of memory the host cannot read, a
+ * marshalling walk meeting a tag no constructor has): never about the input,
+ * so a failure-valued import lets it through and the program stops, as
+ * `host_error` with this message or as the trap `kind` it names
+ * (`out_of_bounds`).  The Python host's `vera.runtime.RuntimeInvariantError`.
+ */
+class RuntimeInvariantError extends Error {
+  constructor(message, kind = 'host_error') {
+    super(message);
+    this.name = 'RuntimeInvariantError';
+    this.kind = kind;
+  }
+}
+
+/** A negative shadow-stack pointer: the runtime's own state, not an
+ * overflow of the window (the Python host's `_ShadowGuard.push`). */
+function negativeShadowSp(sp) {
+  return new RuntimeInvariantError(
+    `#692: the host shadow-stack pointer is negative (sp=${sp}); a runtime `
+    + 'defect, please report it');
+}
+
 /** The host-side shadow-stack window is full (#692): the Python host's
  * `vera.runtime.heap.ShadowStackOverflow`. */
 class ShadowStackOverflow extends Error {
@@ -700,6 +759,10 @@ function classifyTrap(e) {
   if (typeof WebAssembly.Exception === 'function'
       && e instanceof WebAssembly.Exception) {
     return trapOfKind('uncaught_exception', '');
+  }
+  if (e instanceof RuntimeInvariantError && e.kind !== 'host_error') {
+    // A range the host could not read: the native host's `out_of_bounds`.
+    return trapOfKind(e.kind, '');
   }
   if (!(e instanceof WebAssembly.RuntimeError)) {
     const message = e && typeof e === 'object'
@@ -1463,7 +1526,7 @@ function writeMdInline(node) {
       return ptr;
     }
     default:
-      throw new Error(`Unknown MdInline tag: ${node.tag}`);
+      throw new RuntimeInvariantError(`Unknown MdInline tag: ${node.tag}`);
   }
 }
 
@@ -1592,7 +1655,7 @@ function writeMdBlock(node) {
       return ptr;
     }
     default:
-      throw new Error(`Unknown MdBlock tag: ${node.tag}`);
+      throw new RuntimeInvariantError(`Unknown MdBlock tag: ${node.tag}`);
   }
 }
 
@@ -1622,7 +1685,7 @@ function readMdInline(ptr) {
       readString(readI32(ptr + 4), readI32(ptr + 8)),
       readString(readI32(ptr + 12), readI32(ptr + 16))
     );
-    default: throw new Error(`Unknown MdInline tag: ${tag}`);
+    default: throw new RuntimeInvariantError(`Unknown MdInline tag: ${tag}`);
   }
 }
 
@@ -1679,7 +1742,7 @@ function readMdBlock(ptr) {
       return new MdTable(rows);
     }
     case 7: return new MdDocument(readBlockArray(readI32(ptr + 4), readI32(ptr + 8)));
-    default: throw new Error(`Unknown MdBlock tag: ${tag}`);
+    default: throw new RuntimeInvariantError(`Unknown MdBlock tag: ${tag}`);
   }
 }
 
@@ -1688,19 +1751,13 @@ function readMdBlock(ptr) {
 /** vera.md_parse(ptr, len) → Result<MdBlock, String> heap ptr. */
 function hostMdParse(ptr, len) {
   const text = readString(ptr, len);
-  // Only parseMarkdown failures become Err(String); a failure in the
-  // gcGuard walk below (rooting bug, shadow-stack overflow, builder
-  // invariant) is runtime infrastructure breakage and must trap
-  // loudly, never masquerade as a Markdown parse error.
-  let doc;
-  try {
-    doc = parseMarkdown(text);
-  } catch (e) {
-    // Call-stack exhaustion is not a parse error: it is the boundary's
-    // (`failureValued`, #1502), whose message is Vera's own.
-    if (e instanceof RangeError && /call stack/i.test(String(e.message))) throw e;
-    return allocResultErrString(e.message || String(e));
-  }
+  // The §9.7.3 parser reads every text: nothing it throws is a parse error
+  // with a message of its own.  Whatever it throws (call-stack exhaustion on
+  // deep nesting most of all) reaches the failure-value boundary
+  // (`failureValued`, #1502), whose message is the runtime's own; a
+  // `RuntimeInvariantError` from the builders below passes it, and stops
+  // the program (the Python host's `host_md_parse`).
+  const doc = parseMarkdown(text);
   // #744: same gcGuard discipline as the json_parse / html_parse
   // bindings — the whole tree walk runs under one guard (every
   // ``gcShadowPush`` made by the builders is popped wholesale on
@@ -1754,8 +1811,20 @@ function hostRegexMatch(inPtr, inLen, patPtr, patLen) {
     const matched = re.test(input);
     return allocResultOkI32(matched ? 1 : 0);
   } catch (e) {
-    return allocResultErrString(`invalid regex: ${e.message}`);
+    return allocResultErrString(regexRefusal(e));
   }
+}
+
+/**
+ * The `Err` message for a pattern the engine will not take: `RegExp`'s own
+ * `SyntaxError` text, as it was (spec §9.6.20).  Anything else a regex
+ * binding throws is not a statement about the pattern: it is rethrown to
+ * the failure-value boundary (`failureValued`, #1502), which gives the
+ * runtime's own message, or lets a runtime invariant stop the program.
+ */
+function regexRefusal(e) {
+  if (!(e instanceof SyntaxError)) throw e;
+  return `invalid regex: ${e.message}`;
 }
 
 /** vera.regex_find(inPtr, inLen, patPtr, patLen) → Result<Option<String>, String>. */
@@ -1773,7 +1842,7 @@ function hostRegexFind(inPtr, inLen, patPtr, patLen) {
     }
     return allocResultOkI32(optionPtr);
   } catch (e) {
-    return allocResultErrString(`invalid regex: ${e.message}`);
+    return allocResultErrString(regexRefusal(e));
   }
 }
 
@@ -1801,7 +1870,7 @@ function hostRegexFindAll(inPtr, inLen, patPtr, patLen) {
       return ptr;
     });
   } catch (e) {
-    return allocResultErrString(`invalid regex: ${e.message}`);
+    return allocResultErrString(regexRefusal(e));
   }
 }
 
@@ -1815,7 +1884,7 @@ function hostRegexReplace(inPtr, inLen, patPtr, patLen, repPtr, repLen) {
     const result = input.replace(re, replacement);
     return allocResultOkString(result);
   } catch (e) {
-    return allocResultErrString(`invalid regex: ${e.message}`);
+    return allocResultErrString(regexRefusal(e));
   }
 }
 
@@ -2116,6 +2185,15 @@ const FAILURE_VALUED = new Map([
 ]);
 
 /**
+ * How V8 words a `RangeError` for an allocation it could not make, the
+ * engine's `MemoryError`: a string, an array, a buffer or a BigInt past
+ * what it will allocate.  Any other `RangeError` (an argument out of range)
+ * is not about memory.
+ */
+const ALLOCATION_FAILED =
+  /invalid string length|invalid array length|invalid typed array length|allocation failed|out of memory|maximum bigint size/i;
+
+/**
  * The failure message for an error `builtin`'s binding threw on its input:
  * the built-in, then what about the input this host could not process: the
  * sentences `vera.runtime.boundary.refusal_message` gives for the same causes.
@@ -2126,6 +2204,8 @@ function refusalMessage(builtin, e) {
     why = 'it is nested more deeply than this host can follow';
   } else if (e instanceof ShadowStackOverflow) {
     why = 'it holds more values at once than this host can keep reachable';
+  } else if (e instanceof RangeError && ALLOCATION_FAILED.test(String(e.message))) {
+    why = 'it needs more memory than this host can allocate';
   } else {
     why = "this host's implementation failed on it";
   }
@@ -2137,7 +2217,8 @@ function refusalMessage(builtin, e) {
  * a failure-valued import, returning the failure value for any error it
  * throws on its input, around the whole call, with the shadow stack restored
  * to where it stood at the call.  The runtime's own trap types, a nested
- * guest trap or exception, and a `HostRefusal` leave it as they entered.
+ * guest trap or exception, a `HostRefusal` and a `RuntimeInvariantError`
+ * leave it as they entered.
  * `vera.runtime.boundary.failure_valued` on the Python host.
  */
 function failureValued(builtin, failure, fn) {
@@ -2147,7 +2228,7 @@ function failureValued(builtin, failure, fn) {
       return fn(...args);
     } catch (e) {
       if (e instanceof VeraTrap || e instanceof VeraExit || e instanceof HostRefusal
-          || e instanceof WebAssembly.RuntimeError
+          || e instanceof RuntimeInvariantError || e instanceof WebAssembly.RuntimeError
           || (typeof WebAssembly.Exception === 'function' && e instanceof WebAssembly.Exception)) {
         throw e;
       }
@@ -2276,6 +2357,7 @@ function buildImportObject(module, moduleBytes) {
   //   +8  0                    [Decimal is value-typed]
   function wrapHandle(kind, rawHandle) {
     const tag = _KIND_TO_TAG_JS[kind];
+    if (tag === undefined) throw new RuntimeInvariantError(`#573: unknown wrap kind ${kind}`);
     const ptr = alloc(12);
     writeI32(ptr, tag);
     // #578: tag the handle with bit-31 so the conservative scan
@@ -2293,7 +2375,7 @@ function buildImportObject(module, moduleBytes) {
     // permanent decimalStore leak per write.  That's a build-config
     // bug; raise rather than silently leak.
     if (!wasm || typeof rt('register_wrapper') !== "function") {
-      throw new Error(
+      throw new RuntimeInvariantError(
         '#707 browser runtime: $register_wrapper not exported; ' +
         'module was built without wrap-table support but is trying ' +
         'to wrap a host handle.  Recompile with a Decimal in use.'
@@ -2316,7 +2398,7 @@ function buildImportObject(module, moduleBytes) {
   function mapExport(name) {
     const fn = wasm && wasm[name];
     if (typeof fn !== 'function') {
-      throw new Error(
+      throw new RuntimeInvariantError(
         '#1676 browser runtime: the module exports no ' + name +
         ', the function a host builds or reads a map through'
       );
@@ -2735,7 +2817,21 @@ function buildImportObject(module, moduleBytes) {
   // Read a stored handle back into the value model.  Every stored string
   // is canonical (decToString's), so it always parses.
   function decimalGet(h) {
-    return decParse(decimalStore.get(h));
+    return decParse(decimalStored(h));
+  }
+  // The stored text handle `h` names.  A handle the store does not hold is
+  // the runtime's own state, never the input: a `RuntimeInvariantError`,
+  // which stops the program through decimal_div's failure-value boundary
+  // rather than becoming its None, and never the text "undefined" (#1502;
+  // the Python host's `_stored`).
+  function decimalStored(h) {
+    const s = decimalStore.get(h);
+    if (s === undefined) {
+      throw new RuntimeInvariantError(
+        `the Decimal handle ${h} names no value in this host's store `
+        + '(a runtime defect: please report it)');
+    }
+    return s;
   }
 
   if (needed.has("decimal_from_int")) {
@@ -2777,12 +2873,12 @@ function buildImportObject(module, moduleBytes) {
     // converts a long coefficient to a BigInt.
     const NEGATIVE_ZERO = /^-0(?:\.0*)?(?:E[+-]\d+)?$/;
     imports.vera.decimal_to_string = (h) => {
-      const s = decimalStore.get(h);
+      const s = decimalStored(h);
       return allocString(NEGATIVE_ZERO.test(s) ? s.slice(1) : s);
     };
   }
   if (needed.has("decimal_to_float")) {
-    imports.vera.decimal_to_float = (h) => Number(decimalStore.get(h));
+    imports.vera.decimal_to_float = (h) => Number(decimalStored(h));
   }
   if (needed.has("decimal_add")) {
     imports.vera.decimal_add = (a, b) => decimalAllocVal(decChecked(
@@ -3029,7 +3125,7 @@ function buildImportObject(module, moduleBytes) {
   function parseJsonOrdered(text) {
     let i = 0;
     const fail = (what) => {
-      throw new Error(
+      throw new RuntimeInvariantError(
         `json_parse: ${what} at offset ${i}, in text JSON.parse accepted ` +
         `— the order-preserving re-scan disagrees with JSON.parse`
       );
@@ -3175,7 +3271,7 @@ function buildImportObject(module, moduleBytes) {
         parts.push("}");
         return;
       }
-      throw new Error(
+      throw new RuntimeInvariantError(
         `json_stringify: readJson produced ${typeof node}, which is not a ` +
         `Json value; the ADT walk is wrong`
       );

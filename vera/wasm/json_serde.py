@@ -51,6 +51,8 @@ from typing import Any
 
 import wasmtime
 
+from vera.runtime import RuntimeInvariantError
+
 # Type aliases for host function callbacks
 AllocFn = Callable[[wasmtime.Caller, int], int]
 WriteI32Fn = Callable[[wasmtime.Caller, int, int], None]
@@ -644,7 +646,7 @@ def dumps_canonical(value: Any) -> str:
                 emit(item)
             parts.append("}")
         else:
-            raise TypeError(
+            raise RuntimeInvariantError(
                 f"json_stringify: read_json produced {type(node).__name__}, "
                 f"which is not a Json value; the ADT walk is wrong"
             )
