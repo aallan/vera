@@ -1905,6 +1905,8 @@ if args[0] == "run" and os.environ.get("FAKE_RUN_LOG"):
     sys.exit(1)
 if args[0] == "run":
     import time
+    # A slow start (a loaded runner): the handler below is installed this late.
+    time.sleep(float(os.environ.get("FAKE_START_DELAY", "0")))
     if os.environ.get("FAKE_RUN_TRAP_INT"):
         # The budget's stop: the engine takes its interrupt, marks that it
         # is stopping (the listing then shows what the stop leaves), winds
@@ -1929,6 +1931,8 @@ if args[0] == "run":
             (state / "exited").write_text("1", encoding="utf-8")
             sys.exit(0)
         signal.signal(signal.SIGINT, _stopping)
+        # From here an interrupt winds the engine down: before it, one ends it.
+        (state / "trapping").write_text("1", encoding="utf-8")
     if os.environ.get("FAKE_INFLIGHT") and os.environ.get("MUTATION_ORACLE_INFLIGHT"):
         # As the oracle plugin writes it for each mutant's run (this
         # process standing in for the worker).
@@ -2109,6 +2113,20 @@ def _night(repo: Path, tmp_path: Path, n: int, results: str, *, state: Path | No
     (tmp_path / "fake_mutmut.py").write_text(FAKE_ENGINE, encoding="utf-8")
     os.environ["FAKE_STATE"] = str(fake)
     out = tmp_path / f"slice{n}"
+    real_stop = sw.md._stop_engine
+
+    def stop_once_trapping(*args: Any, **kwargs: Any) -> Any:
+        # The budget is a clock and the stand-in's handler is an event: an
+        # interrupt sent before the handler is installed ends the engine
+        # where the cell means it to wind down, so the stop waits for it.
+        import time
+        deadline = time.monotonic() + 120
+        while not (fake / "trapping").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return real_stop(*args, **kwargs)
+
+    if os.environ.get("FAKE_RUN_TRAP_INT") and not real:
+        sw.md._stop_engine = stop_once_trapping
     try:
         code = sw.main(["night", "--slice", "0", "--of", "1", "--repo", str(repo), "--out", str(out),
                         "--workdir", str(tmp_path / f"work{n}"), "--max-children", "2",
@@ -2117,6 +2135,7 @@ def _night(repo: Path, tmp_path: Path, n: int, results: str, *, state: Path | No
                         *([] if real else
                           ["--engine", *(engine or [sys.executable, str(tmp_path / "fake_mutmut.py")])])])
     finally:
+        sw.md._stop_engine = real_stop
         del os.environ["FAKE_STATE"]
     return code, json.loads((out / "slice-0.json").read_text(encoding="utf-8")), _fake_calls(fake)
 
@@ -3804,6 +3823,18 @@ class TestTheStopsEdges:
         at_exit = json.loads(snapshot.read_text(encoding="utf-8"))
         assert at_exit["budget_stopped"] is True, at_exit.get("elapsed_s")
         assert sw.charged_in_flight({**at_exit, "leg": 4}) == []
+
+    def test_repro_a_stop_waits_for_an_engine_that_starts_slower_than_the_budget(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The cell above, with an engine that takes five budgets to install
+        its interrupt handler, as one did on a slow macOS runner on 15
+        December 2026: the budget's interrupt ended it before it could wind
+        down, and it left no record of its exit.  The stop is ordered after
+        the handler by an event."""
+        monkeypatch.setenv("FAKE_START_DELAY", "1.5")
+        self.test_a_record_published_after_the_stop_says_so_though_its_listing_began_before(
+            repo, tmp_path, monkeypatch)
 
     def test_the_report_says_a_cancelled_run_charges_no_loss(self) -> None:
         record = _record(0, 1, {}, stopped="engine", counts={})
