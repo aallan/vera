@@ -32,6 +32,7 @@ def register_json(linker: wasmtime.Linker, ops_used: set[str]) -> None:
 
     from vera.wasm.json_serde import (
         non_finite_parse_message,
+        parse_int_literal,
         dumps_canonical,
         first_domain_violation,
         read_json,
@@ -77,7 +78,9 @@ def register_json(linker: wasmtime.Linker, ops_used: set[str]) -> None:
                 return 0.0
 
             try:
-                parsed = _json.loads(text, parse_constant=record_non_finite)
+                parsed = _json.loads(
+                    text, parse_constant=record_non_finite,
+                    parse_int=parse_int_literal)
             except (ValueError, TypeError) as exc:
                 return _alloc_result_err_string(caller, str(exc))
             if seen_constant:

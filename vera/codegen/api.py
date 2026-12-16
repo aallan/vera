@@ -22,9 +22,10 @@ from typing import TYPE_CHECKING, Any
 
 import wasmtime
 
-from vera.builtins import HOST_FAMILIES, host_import
+from vera.builtins import HOST_FAMILIES, host_failure, host_import
 from vera.runtime import runtime_export
 from vera.runtime.async_http import register_async
+from vera.runtime.boundary import failure_valued
 from vera.wasm.helpers import CellNames
 from vera.runtime.decimal import register_decimal
 from vera.runtime.heap import (
@@ -426,6 +427,13 @@ class _ExactLinker:
                     func: Callable[..., Any], access_caller: bool = False) -> None:
         if module != "vera" or name not in self._imported or name in self.defined:
             return
+        row = host_import(name)
+        failure = host_failure(row) if row is not None else None
+        if row is not None and failure is not None:
+            # #1502: a built-in whose result has a failure value returns it
+            # for any exception its host raises (spec §12.7.4).
+            assert access_caller  # noqa: S101 — every such binding takes the caller
+            func = failure_valued(row.serves, failure, func)
         self._linker.define_func(module, name, ty, func, access_caller=access_caller)
         self.defined.add(name)
 

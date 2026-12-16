@@ -244,6 +244,13 @@ def _read_bytes_at(
 # success and exception paths.  Callers push freely without
 # counting; the outer ``with`` is the unwind boundary.
 
+class ShadowStackOverflow(RuntimeError):
+    """The host-side shadow-stack window is full (#692): a host walker
+    pushed more roots than ``$gc_stack_limit`` leaves room for.  Raised by
+    :meth:`_ShadowGuard.push`; a failure-valued import returns its failure
+    value for it (``vera.runtime.boundary``, #1502)."""
+
+
 class _ShadowGuard:
     """Push intermediate WASM heap pointers onto the GC shadow
     stack so they survive any ``$gc_collect`` that fires during
@@ -317,7 +324,7 @@ class _ShadowGuard:
             # ``$gc_sp`` in 4-byte steps from a 4-aligned base) —
             # defense-in-depth for hand-written fixtures / future
             # host paths.
-            raise RuntimeError(
+            raise ShadowStackOverflow(
                 f"#692: host shadow-stack overflow "
                 f"(sp={sp}, limit={limit})",
             )

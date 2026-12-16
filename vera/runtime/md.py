@@ -53,8 +53,13 @@ def register_md(linker: wasmtime.Linker) -> None:
         # host_html_parse and host_json_parse (both narrow
         # their catch around only the parse call, with
         # _ShadowGuard usage outside).
+        # A ``RecursionError`` is not a parse error: it is the boundary's
+        # (``vera.runtime.boundary``, #1502), whose message is Vera's own
+        # rather than Python's ``maximum recursion depth exceeded``.
         try:
             doc = _md_parse(text)
+        except RecursionError:
+            raise
         except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
             return _alloc_result_err_string(caller, str(exc))
         # #692: same shadow-stack-rooting concern as

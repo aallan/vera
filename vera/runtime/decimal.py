@@ -32,6 +32,7 @@ from decimal import Decimal as PyDecimal
 
 import wasmtime
 
+from vera.runtime.boundary import HostRefusal
 from vera.runtime.heap import (
     _WRAP_KIND_DECIMAL,
     _alloc_option_none,
@@ -162,8 +163,9 @@ def _digits_message(op: str) -> str:
 def within_memory(op: str, compute: Callable[[], _T]) -> _T:
     """*compute*'s result, or, where the host cannot allocate the digits it
     needs, the operation's named refusal (``_digits_message``, a
-    ``RuntimeError`` that reaches the program as a ``host_error``), never a
-    bare ``MemoryError``.  Every native operation whose work grows with its
+    :class:`HostRefusal` that reaches the program as a ``host_error``, and
+    that no failure-valued import turns into ``None``), never a bare
+    ``MemoryError``.  Every native operation whose work grows with its
     operands' digits runs inside it: construction from text, printing,
     conversion to a float, comparison, and (through ``checked``) every
     operation that returns a Decimal.  ``decimal_from_int`` and
@@ -172,19 +174,19 @@ def within_memory(op: str, compute: Callable[[], _T]) -> _T:
     try:
         return compute()
     except MemoryError:
-        raise RuntimeError(_digits_message(op)) from None
+        raise HostRefusal(_digits_message(op)) from None
 
 
 def checked(op: str, compute: Callable[[], PyDecimal]) -> PyDecimal:
     """*compute*'s result where a Decimal holds it, else the operation's
-    named refusal (a ``RuntimeError``, which reaches the program as a
+    named refusal (a :class:`HostRefusal`, which reaches the program as a
     ``host_error`` with this message), never the library's own exception."""
     try:
         d = within_memory(op, compute)
     except DecimalException:
-        raise RuntimeError(_range_message(op)) from None
+        raise HostRefusal(_range_message(op)) from None
     if not MIN_EMIN <= d.adjusted() <= MAX_EMAX:
-        raise RuntimeError(_range_message(op))
+        raise HostRefusal(_range_message(op))
     return d
 
 

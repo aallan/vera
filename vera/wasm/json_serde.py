@@ -202,6 +202,29 @@ def non_finite_number_message(name: str) -> str:
 # bounds as a control.
 _INT_ROUNDS_TO_INFINITY = 2**1024 - 2**970
 
+#: The most digits an integer literal below ``_INT_ROUNDS_TO_INFINITY`` can
+#: have: the bound is about ``1.8e308``, 309 digits.
+_INT_DIGITS_BELOW_INFINITY = len(str(_INT_ROUNDS_TO_INFINITY))
+
+
+def parse_int_literal(token: str) -> int:
+    """``json.loads``' ``parse_int``: the integer *token* writes, except one
+    too long to be below the rounding bound, which is the bound itself, of
+    its sign (#1502).
+
+    Python's ``int()`` refuses a digit string past 4,300 digits with its own
+    message, which told a Vera author to call
+    ``sys.set_int_max_str_digits()``; a literal that long overflows the
+    ``Float64`` a ``JNumber`` holds, so it is the overflow §9.7.1 pins one
+    message for, and :func:`first_domain_violation` finds it as it finds any
+    other.  RFC 8259 writes no leading zero, so a literal of more digits than
+    the bound has is past it.
+    """
+    digits = token.lstrip("-")
+    if len(digits) > _INT_DIGITS_BELOW_INFINITY:
+        return -_INT_ROUNDS_TO_INFINITY if token.startswith("-") else _INT_ROUNDS_TO_INFINITY
+    return int(token)
+
 
 def first_domain_violation(value: Any) -> str | None:
     """The ``Err`` message for the first out-of-domain value, or ``None``.

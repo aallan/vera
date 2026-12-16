@@ -8,6 +8,9 @@ The wasmtime host layer, extracted from `vera/codegen/api.py` (#421):
   Option / Array codecs, `_ShadowGuard`, and the helpers a host builds
   and reads a `Map<String, V>` through, which call the module's own map
   functions (#1676).
+- `boundary.py` — the rule at the host boundary (#1502): a built-in that
+  returns a `Result` or an `Option` returns its failure value for any
+  exception its host raises (`failure_valued`, `HostRefusal`).
 - one module per **optional effect family**, each exposing a single
   `register_<family>(linker, ...)` that defines and registers its
   wasmtime host callbacks: `random`, `math`, `md`, `json`, `regex`,

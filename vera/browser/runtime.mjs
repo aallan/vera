@@ -288,7 +288,7 @@ function gcRooted(ptr, fn) {
   // generated code advances $gc_sp in 4-byte steps from a 4-aligned base
   // — defence in depth, matching the CLI `_ShadowGuard.push` predicate.
   if (sp < 0 || sp + 4 > rt('gc_stack_limit').value) {
-    throw new Error('GC shadow stack overflow in browser runtime (gcRooted)');
+    throw new ShadowStackOverflow('GC shadow stack overflow in browser runtime (gcRooted)');
   }
   writeI32(sp, ptr | 0);
   rt('gc_sp').value = sp + 4;
@@ -345,7 +345,7 @@ function gcShadowPush(value) {
   const sp = rt('gc_sp').value;
   // #860, following #791: slot-complete bound — see `gcRooted` above.
   if (sp < 0 || sp + 4 > rt('gc_stack_limit').value) {
-    throw new Error('GC shadow stack overflow in browser runtime');
+    throw new ShadowStackOverflow('GC shadow stack overflow in browser runtime');
   }
   writeI32(sp, value | 0);
   rt('gc_sp').value = sp + 4;
@@ -652,6 +652,28 @@ class VeraTrap extends Error {
     this.name = 'VeraTrap';
     this.kind = kind;
     this.fix = fix;
+  }
+}
+
+/**
+ * A refusal the spec names for a host-backed built-in (`Decimal`'s range and
+ * digits, spec §9.7.2): it stops the program as `host_error` with its message,
+ * and a failure-valued import does not turn it into its failure value.  The
+ * Python host's `vera.runtime.boundary.HostRefusal`.
+ */
+class HostRefusal extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'HostRefusal';
+  }
+}
+
+/** The host-side shadow-stack window is full (#692): the Python host's
+ * `vera.runtime.heap.ShadowStackOverflow`. */
+class ShadowStackOverflow extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ShadowStackOverflow';
   }
 }
 
@@ -1674,6 +1696,9 @@ function hostMdParse(ptr, len) {
   try {
     doc = parseMarkdown(text);
   } catch (e) {
+    // Call-stack exhaustion is not a parse error: it is the boundary's
+    // (`failureValued`, #1502), whose message is Vera's own.
+    if (e instanceof RangeError && /call stack/i.test(String(e.message))) throw e;
     return allocResultErrString(e.message || String(e));
   }
   // #744: same gcGuard discipline as the json_parse / html_parse
@@ -2073,6 +2098,67 @@ function hostImportRow(name) {
   return undefined;
 }
 
+/**
+ * The imports that serve a built-in whose result type has a failure value,
+ * and that value: `vera.builtins.host_failure` of each registry row, which
+ * `tests/test_host_boundary_1502.py` holds this table to (#1502).
+ */
+const FAILURE_VALUED = new Map([
+  ["md_parse", "Err"],
+  ["regex_find", "Err"],
+  ["regex_find_all", "Err"],
+  ["regex_match", "Err"],
+  ["regex_replace", "Err"],
+  ["decimal_div", "None"],
+  ["decimal_from_string", "None"],
+  ["json_parse", "Err"],
+  ["html_parse", "Err"],
+]);
+
+/**
+ * The failure message for an error `builtin`'s binding threw on its input:
+ * the built-in, then what about the input this host could not process: the
+ * sentences `vera.runtime.boundary.refusal_message` gives for the same causes.
+ */
+function refusalMessage(builtin, e) {
+  let why;
+  if (e instanceof RangeError && /call stack/i.test(String(e.message))) {
+    why = 'it is nested more deeply than this host can follow';
+  } else if (e instanceof ShadowStackOverflow) {
+    why = 'it holds more values at once than this host can keep reachable';
+  } else {
+    why = "this host's implementation failed on it";
+  }
+  return `${builtin} cannot process this input on this host: ${why}`;
+}
+
+/**
+ * The rule at the host boundary (spec §12.7.4, #1502): `fn`, the binding of
+ * a failure-valued import, returning the failure value for any error it
+ * throws on its input, around the whole call, with the shadow stack restored
+ * to where it stood at the call.  The runtime's own trap types, a nested
+ * guest trap or exception, and a `HostRefusal` leave it as they entered.
+ * `vera.runtime.boundary.failure_valued` on the Python host.
+ */
+function failureValued(builtin, failure, fn) {
+  return (...args) => {
+    const sp = wasm && rt('gc_sp') ? rt('gc_sp').value : null;
+    try {
+      return fn(...args);
+    } catch (e) {
+      if (e instanceof VeraTrap || e instanceof VeraExit || e instanceof HostRefusal
+          || e instanceof WebAssembly.RuntimeError
+          || (typeof WebAssembly.Exception === 'function' && e instanceof WebAssembly.Exception)) {
+        throw e;
+      }
+      if (sp !== null) rt('gc_sp').value = sp;
+      return failure === 'None'
+        ? allocOptionNone()
+        : allocResultErrString(refusalMessage(builtin, e));
+    }
+  };
+}
+
 function buildImportObject(module, moduleBytes) {
   const imports = { vera: {} };
   const needed = new Set();
@@ -2434,7 +2520,7 @@ function buildImportObject(module, moduleBytes) {
       return compute();
     } catch (e) {
       if (e instanceof RangeError && !/call stack/i.test(String(e.message))) {
-        throw new Error(decDigitsMessage(op));
+        throw new HostRefusal(decDigitsMessage(op));
       }
       throw e;
     }
@@ -2453,7 +2539,7 @@ function buildImportObject(module, moduleBytes) {
     const d = decWithRoom(op, compute);
     const digits = d.coeff.toString();
     const adj = d.exp + BigInt(digits.length) - 1n;
-    if (adj > DEC_EMAX || adj < DEC_EMIN) throw new Error(decRangeMessage(op));
+    if (adj > DEC_EMAX || adj < DEC_EMIN) throw new HostRefusal(decRangeMessage(op));
     d.digits = digits;
     return d;
   }
@@ -3875,6 +3961,9 @@ function buildImportObject(module, moduleBytes) {
       throw new Error(
         `the browser runtime binds no vera.${name}, an import of the registry's`
         + ` ${row.family} row ${row.name}`);
+    }
+    if (FAILURE_VALUED.has(name)) {
+      imports.vera[name] = failureValued(name, FAILURE_VALUED.get(name), imports.vera[name]);
     }
   }
 

@@ -724,6 +724,14 @@ Array index expressions are bounds-checked at runtime. If the index is negative 
 
 For the bounds checking implementation, see Chapter 11, Section 11.12.
 
+### 12.7.4 Host Import Failures
+
+A host import returns a value of its declared type for every input its signature accepts ([#1502](https://github.com/aallan/vera/issues/1502)). For a host-backed built-in whose result type has a failure value, `Result<T, String>` or `Option<T>` (the four `regex_*` functions, `json_parse`, `html_parse`, `md_parse`, `decimal_div` and `decimal_from_string`), any failure of the host on its input, wherever in the call it happens (the parse, a check of the decoded value, or writing the result into the module's memory), returns that failure value: `None`, or `Err` with a message that names the built-in and says what about the input the host could not process, such as `json_parse cannot process this input on this host: it is nested more deeply than this host can follow`. The message is the runtime's own, never a host library's text. Every runtime states this rule once, where it binds the imports, rather than in each binding, and gives the same sentence for the same cause.
+
+Three things are not failures of the host on its input, and stop the program as they did: a trap of the module itself (an allocation that finds no memory, Section 12.7.1), a refusal the specification names for the built-in (the `Decimal` range and digits refusals, Chapter 9, Section 9.7.2), which is a `host_error` with its own message, and an internal invariant of the runtime. Where a built-in states a more specific `Err` for an input (an invalid pattern, Section 9.6.20; a number that overflows `Float64`, Section 9.7.1), it gives that one.
+
+A host-backed built-in whose signature is total, with no failure value, has nothing to return in its place: a failure of its host on an input stops the program with a `host_error`.
+
 ## 12.8 Limitations
 
 <!-- render_lists:begin limitations -->

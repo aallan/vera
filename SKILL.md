@@ -1278,7 +1278,7 @@ regex_find_all(@String.0, @String.1)             -- returns Result<Array<String>
 regex_replace(@String.0, @String.1, @String.2)   -- returns Result<String, String>
 ```
 
-All four regex functions take the input string as the first argument and the regex pattern as the second. `regex_replace` takes a third argument for the replacement string. All return `Result` types: `Err(msg)` for invalid patterns, `Ok(value)` on success.
+All four regex functions take the input string as the first argument and the regex pattern as the second. `regex_replace` takes a third argument for the replacement string. All return `Result` types: `Err(msg)` for invalid patterns, `Ok(value)` on success. A pattern or replacement the runtime's engine will not take (a huge repetition count, a replacement naming a missing group such as `\g<foo>`) is an `Err` too, never a trap; so is any input the host cannot process, for every built-in that returns a `Result` or an `Option` (`json_parse`, `html_parse`, `md_parse`, `decimal_from_string`, `decimal_div`), with a message naming the function (spec §12.7.4).
 
 `regex_match` tests whether the pattern matches anywhere in the input (substring match, not full-string). `regex_find` returns the first matching substring wrapped in `Option`. `regex_find_all` returns all non-overlapping matches as an `Array<String>`, always the full match strings (group 0), even when the pattern contains capture groups. `regex_replace` replaces only the **first** match.
 
