@@ -377,12 +377,10 @@ def test_the_generic_paragraph_counts_its_causes_right() -> None:
 
 def test_the_cause_texts_state_the_limits_the_code_sets() -> None:
     """Each capacity a cause names is the one `vera/codegen/assembly.py`
-    sets: 4-byte shadow-stack roots, 16-byte wrapper table entries.  The
-    mark worklist names none: a full worklist drops a push for a rescan to
-    find, and traps nothing (#1510)."""
-    from vera.codegen.assembly import (
-        GC_STACK_SIZE, GC_WRAPTABLE_ENTRY_SIZE, GC_WRAPTABLE_SIZE,
-    )
+    sets: 4-byte shadow-stack roots.  The mark worklist names none: a full
+    worklist drops a push for a rescan to find, and traps nothing (#1510).
+    Nor does the wrapper table, which grows with the heap (#1719)."""
+    from vera.codegen.assembly import GC_STACK_SIZE
     texts = {cause.key: cause.text for cause in UNREACHABLE_CAUSES}
 
     def spelled(n: int) -> str:
@@ -390,9 +388,9 @@ def test_the_cause_texts_state_the_limits_the_code_sets() -> None:
 
     assert spelled(GC_STACK_SIZE // 4) in texts["shadow_stack_overflow"]
     assert f"{GC_STACK_SIZE // 1024} KiB" in texts["shadow_stack_overflow"]
-    assert spelled(GC_WRAPTABLE_SIZE // GC_WRAPTABLE_ENTRY_SIZE) in texts[
-        "wrap_table_overflow"]
     assert not any("worklist" in text for text in texts.values())
+    assert not any("host-backed" in text or "wrapper table" in text
+                   for text in texts.values())
 
 
 def test_the_runtime_chapter_states_the_regions_the_code_sets() -> None:
@@ -478,17 +476,17 @@ def _wrap_kinds_registered() -> set[str]:
     return kinds
 
 
-def test_the_wrapper_table_cause_names_what_the_table_holds() -> None:
-    """The cause names the values that enter the wrapper table, derived from
-    the kinds every registration passes — and no other: a `Map` or `Set` is
-    a plain heap object and cannot fill it."""
+def test_the_wrapper_table_holds_what_the_registry_names() -> None:
+    """`WRAP_TABLE_VALUES` names the values that enter the wrapper table,
+    derived from the kinds every registration passes — and no other: a
+    `Map` or `Set` is a plain heap object and never enters it.  No cause of
+    the generic trap names the table: it grows with the heap, and a
+    registration that cannot grow it reports `heap_exhausted` (#1719)."""
     assert _wrap_kinds_registered() == set(WRAP_TABLE_VALUES)
-    text = next(cause.text for cause in UNREACHABLE_CAUSES
-                if cause.key == "wrap_table_overflow")
-    for value in WRAP_TABLE_VALUES.values():
-        assert value in text, value
-    for absent in ("`Map`", "`Set`", "JSON", "HTML", "container"):
-        assert absent not in text, absent
+    assert not any(cause.key == "wrap_table_overflow"
+                   for cause in UNREACHABLE_CAUSES)
+    assert not any(trap.cause == "wrap_table_overflow"
+                   for trap in INTERNAL_TRAPS)
 
 
 def test_every_wrapper_registration_goes_through_the_two_wrappers() -> None:

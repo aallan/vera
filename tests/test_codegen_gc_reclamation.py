@@ -526,7 +526,9 @@ public fn main(@Unit -> @Int)
         Post-fix the slow path roots the in-flight wrapper on
         the shadow stack, calls ``$gc_collect`` (which runs
         Phase 2c compaction), pops the root, and re-checks; only
-        if the table is still full does it trap.
+        if the table is still full does it trap.  #1719: a table
+        still more than half full after the collect now grows
+        into a heap block twice its size instead of trapping.
 
         This is a structural test rather than functional because
         triggering the slow path under a real workload is hard:
@@ -589,46 +591,29 @@ public fn main(@Unit -> @Int)
             "wrapper unreachable, Phase 3 frees it, and the "
             "post-collect append writes to a freed object."
         )
-        # And there should be a re-check after the collect — two
-        # `i32.ge_u` operations (the initial overflow check, and
-        # the post-compaction re-check).
-        assert body.count("i32.ge_u") >= 2, (
-            "#579 regression: $register_wrapper has fewer than 2 "
-            "`i32.ge_u` ops; the post-compaction re-check is "
-            "likely missing."
-        )
-        # Shadow-stack must be balanced on the trap path.  The
-        # pop of the temporary root must appear BEFORE the
-        # re-check guard — if the trap fires, the pop has
-        # already executed and the shadow stack is balanced.
-        # Pop idiom: ``global.get $gc_sp; i32.const 4; i32.sub;
-        # global.set $gc_sp``.  Re-check idiom: ``global.get
-        # $gc_wrap_ptr; global.get $gc_wrap_end; i32.ge_u``.
-        # Match both with the pop strictly preceding the
-        # re-check (in the same slow-path region).
-        balance_pattern = re.search(
+        # #1719: after the collect the table grows rather than trapping —
+        # an `$alloc` of a block, the entries copied into it — and the
+        # temporary root is popped after the growth, so it covers both
+        # the collect and the growth's own allocation.
+        grow_then_pop = re.search(
             r"call \$gc_collect.*?"
+            r"call \$alloc.*?"
+            r"memory\.copy.*?"
+            r"global\.set \$gc_wrap_end.*?"
             r"global\.get \$gc_sp\s+"
             r"i32\.const 4\s+"
             r"i32\.sub\s+"
-            r"global\.set \$gc_sp.*?"
-            r"global\.get \$gc_wrap_ptr\s+"
-            r"global\.get \$gc_wrap_end\s+"
-            r"i32\.ge_u",
+            r"global\.set \$gc_sp",
             body, re.DOTALL,
         )
-        assert balance_pattern is not None, (
-            "#579 regression: shadow-stack imbalance on trap "
-            "path.  The pop of the temporary root must appear "
-            "between $gc_collect and the post-compaction "
-            "re-check guard — otherwise the trap leaves $gc_sp "
-            "one slot above its caller-entry level.  Today the "
-            "trap is `unreachable` and the WASM module aborts, "
-            "so the imbalance has no observable effect, but "
-            "treating WAT shadow-stack discipline as a hard "
-            "invariant catches regressions before any future "
-            "change makes the trap recoverable."
+        assert grow_then_pop is not None, (
+            "#1719 regression: $register_wrapper's slow path does not "
+            "grow the table after its collection, or pops its root "
+            "before the growth's allocation."
         )
+        # The one `unreachable` left is the shadow-stack bound of the
+        # root push: a full table no longer traps.
+        assert len(re.findall(r"^\s*unreachable\s*$", body, re.M)) == 1, body
 
     def test_decimal_value_correct_after_gc_pressure(self) -> None:
         """Functional integrity for Decimal under GC pressure.

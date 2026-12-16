@@ -551,7 +551,7 @@ class ControlFlowMixin:
         all of: that arm is refused at the join (E190, #1885), as it is at
         any other flow into the type.  Without *report* nothing is refused
         here: an array literal holds each element to the join itself, one
-        report an element (`_check_array_elements`)."""
+        report an element (`_judge_element`)."""
         shared = _shared_facts(joined, arms)
         for expr, ty in arms if report else ():
             if expr is None or is_subtype(ty, shared):
@@ -640,6 +640,33 @@ class ControlFlowMixin:
         if merged is None and is_subtype(onto, ty):
             merged = ty
         return merged
+
+    def _join_step(self, onto: Type, ty: Type) -> Type | None:
+        """The structure of a value join of a value of type *ty* with what
+        the values before it give, *onto*: a `match`'s arms (spec §4.9) and
+        an array literal's elements with nothing expected of the literal
+        (spec §4.12.1), one value at a time (`_join`, #1668); `None` where
+        no type holds the two.  A value that does not complete (`Never`)
+        takes no part.  Where the values so far leave a position open and
+        this one leaves none, it is this value's type, with any part it
+        leaves unknown given by them; otherwise it is theirs, with each
+        position they leave open given by this value (`_join_either`).
+        The facts the join states are `_value_join`'s, read over every
+        value at once."""
+        if types_equal(onto, NEVER):
+            return ty
+        if types_equal(ty, NEVER):
+            return onto
+        if contains_typevar(onto) and not contains_typevar(ty):
+            outcome = self._join_parts(onto, ty)
+            if (outcome.joined is None and outcome.builtin
+                    and self._branches_agree(onto, ty)):
+                # A built-in's type variable the join leaves alone (one a
+                # failed substitution left, #1688): this value's type, as
+                # an arm after an open arm always gave.
+                return ty
+            return outcome.joined
+        return self._join_either(ty, onto)
 
     def _check_if(self, expr: ast.IfExpr, *,
                   expected: Type | None = None) -> Type | None:
@@ -787,29 +814,8 @@ class ControlFlowMixin:
 
             if result_type is None or isinstance(result_type, UnknownType):
                 result_type = arm_ty
-            elif types_equal(result_type, NEVER):
-                result_type = arm_ty
-            elif not types_equal(arm_ty, NEVER):
-                # The arms so far and this one have the type they have
-                # together (`_join`, #1668).  Where the arms so far leave a
-                # position open and this arm leaves none, it is this arm's
-                # type, with any part this arm leaves unknown given by
-                # them; otherwise it is theirs, with each position they
-                # leave open given by this arm.
-                joined: Type | None
-                if (contains_typevar(result_type)
-                        and not contains_typevar(arm_ty)):
-                    outcome = self._join_parts(result_type, arm_ty)
-                    joined = outcome.joined
-                    if (joined is None and outcome.builtin
-                            and self._branches_agree(result_type, arm_ty)):
-                        # A built-in's type variable the join leaves alone
-                        # (one a failed substitution left, #1688): this
-                        # arm's type, as an arm after an open arm always
-                        # gave.
-                        joined = arm_ty
-                else:
-                    joined = self._join_either(arm_ty, result_type)
+            else:
+                joined = self._join_step(result_type, arm_ty)
                 if joined is not None:
                     result_type = joined
                 else:
