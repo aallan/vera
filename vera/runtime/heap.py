@@ -4,7 +4,7 @@ Memory read/write, shadow-stack GC rooting, wrapper-ADT handle tagging,
 building and reading a map through the module's own exports, and
 Result/Option/Array allocation -- all
 parameterised by the `wasmtime.Caller` (memory is reached via
-`caller[runtime_export("memory")]` / `caller[runtime_export("alloc")]`), so they are plain module-level
+`runtime_item(caller, "memory")`, which reads `caller[runtime_export("memory")]`), so they are plain module-level
 functions.  Extracted from `execute()` in `vera/codegen/api.py` (#421).
 """
 
@@ -17,7 +17,7 @@ from typing import TypeVar
 import wasmtime
 
 from vera.runtime.text import safe_utf8_decode
-from vera.runtime import runtime_export
+from vera.runtime import RuntimeInvariantError, runtime_export, runtime_item
 
 
 def _slice_and_decode(
@@ -68,7 +68,7 @@ def _read_wasm_string(
     file-content consumers then surface their own "not found" errors when the
     replacement chars match nothing — a strict improvement over a traceback.
     """
-    memory = caller[runtime_export("memory")]
+    memory = runtime_item(caller, "memory")
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101
     mem_size = memory.data_len(caller)
     if length < 0 or ptr < 0 or ptr + length > mem_size:
@@ -115,7 +115,7 @@ def _write_bytes(
     O(n) Python-level assignments and turned bucket-array writes into
     an O(N²) hot path on large Map / Set chains (#706).
     """
-    memory = caller[runtime_export("memory")]
+    memory = runtime_item(caller, "memory")
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101
     memory.write(caller, data, offset)
 
@@ -127,7 +127,7 @@ def _write_i32(
 
 def _call_alloc(caller: wasmtime.Caller, size: int) -> int:
     """Call the exported $alloc to allocate WASM heap memory."""
-    alloc_fn = caller[runtime_export("alloc")]
+    alloc_fn = runtime_item(caller, "alloc")
     assert isinstance(alloc_fn, wasmtime.Func)  # noqa: S101
     ptr = alloc_fn(caller, size)
     assert isinstance(ptr, int)  # noqa: S101
@@ -198,7 +198,7 @@ def _read_i32_at(caller: wasmtime.Caller, offset: int) -> int:
     Bounds-checked via :func:`_require_readable` before the raw slice
     (#1442) — see there for why the check cannot live in the ctypes read.
     """
-    memory = caller[runtime_export("memory")]
+    memory = runtime_item(caller, "memory")
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101
     _require_readable(memory, caller, offset, 4, "i32")
     buf = memory.data_ptr(caller)
@@ -212,7 +212,7 @@ def _read_bytes_at(
     Bounds-checked via :func:`_require_readable` before the raw slice
     (#1442) — see there for why the check cannot live in the ctypes read.
     """
-    memory = caller[runtime_export("memory")]
+    memory = runtime_item(caller, "memory")
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101
     _require_readable(memory, caller, offset, length, "byte-range")
     buf = memory.data_ptr(caller)
@@ -244,6 +244,13 @@ def _read_bytes_at(
 # success and exception paths.  Callers push freely without
 # counting; the outer ``with`` is the unwind boundary.
 
+class ShadowStackOverflow(RuntimeError):
+    """The host-side shadow-stack window is full (#692): a host walker
+    pushed more roots than ``$gc_stack_limit`` leaves room for.  Raised by
+    :meth:`_ShadowGuard.push`; a failure-valued import returns its failure
+    value for it (``vera.runtime.boundary``, #1502)."""
+
+
 class _ShadowGuard:
     """Push intermediate WASM heap pointers onto the GC shadow
     stack so they survive any ``$gc_collect`` that fires during
@@ -262,15 +269,14 @@ class _ShadowGuard:
         # requires the GC).  But hand-crafted ``.wat`` fixtures
         # or future host imports that bypass the codegen flow
         # could trigger the KeyError below.  Re-raise as a
-        # clearer ``RuntimeError`` so the wasmtime trampoline
-        # surfaces a diagnostic that names the missing exports
-        # rather than a bare ``KeyError`` becoming a generic
-        # "python exception" trap.
+        # ``RuntimeInvariantError`` that names the missing exports:
+        # the state of the module, not the input, so a failure-valued
+        # import lets it through and the program stops (#1502).
         try:
             sp_global = caller[runtime_export("gc_sp")]
             limit_global = caller[runtime_export("gc_stack_limit")]
         except KeyError as exc:
-            raise RuntimeError(
+            raise RuntimeInvariantError(
                 "#692: host walker requires the module to "
                 "export `$gc_sp` and `$gc_stack_limit` (missing "
                 f"{exc}); the calling module was built without "
@@ -300,7 +306,17 @@ class _ShadowGuard:
         limit = self._limit_global.value(self._caller)
         assert isinstance(sp, int)  # noqa: S101
         assert isinstance(limit, int)  # noqa: S101
-        if sp < 0 or sp + 4 > limit:
+        if sp < 0:
+            # A negative pointer would index the ctypes buffer BEFORE
+            # the linear-memory base (#791): no input puts it there, so
+            # it is the runtime's own state, and stops the program
+            # through any failure-valued import (#1502).
+            raise RuntimeInvariantError(
+                f"#692: the host shadow-stack pointer is negative "
+                f"(sp={sp}, limit={limit}); a runtime defect, please "
+                "report it",
+            )
+        if sp + 4 > limit:
             # The host-side twin of the WAT-side bound (the
             # ``unreachable`` in ``gc_shadow_push``, which a host names
             # by the generic kind's shadow-stack cause): raised here as
@@ -310,14 +326,12 @@ class _ShadowGuard:
             # 4-byte slot at ``[sp..sp+3]``, so ``sp + 4 > limit``
             # (not ``sp >= limit``) rejects a misaligned ``gc_sp``
             # with 1-3 bytes of headroom that would otherwise
-            # partially spill past the window, and ``sp < 0``
-            # rejects a negative pointer that would index the
-            # ctypes buffer BEFORE the linear-memory base.
+            # partially spill past the window.
             # Unreachable via generated WAT (which advances
             # ``$gc_sp`` in 4-byte steps from a 4-aligned base) —
             # defense-in-depth for hand-written fixtures / future
             # host paths.
-            raise RuntimeError(
+            raise ShadowStackOverflow(
                 f"#692: host shadow-stack overflow "
                 f"(sp={sp}, limit={limit})",
             )
@@ -329,7 +343,7 @@ class _ShadowGuard:
         # NOT work here because wasmtime-py's ``data_ptr``
         # returns an LP_c_ubyte, which lacks the buffer
         # protocol that ``pack_into`` requires.
-        memory = self._caller[runtime_export("memory")]
+        memory = runtime_item(self._caller, "memory")
         assert isinstance(memory, wasmtime.Memory)  # noqa: S101
         buf = memory.data_ptr(self._caller)
         packed = struct.pack("<I", ptr & 0xFFFF_FFFF)
@@ -385,14 +399,12 @@ def _call_register_wrapper(
 
     Calls the exported ``$register_wrapper`` so Phase 2c of
     ``$gc_collect`` will fire ``host_decref_handle(kind, handle)``
-    when ``ptr`` becomes unreachable.  No-op when the WAT
-    module didn't enable the wrap table (i.e. no Map / Set /
-    Decimal use); host-side JSON / HTML parsers can call this
-    unconditionally and it'll just skip.
+    when ``ptr`` becomes unreachable.  A module that wraps a
+    handle (a ``Decimal`` in use) exports it; one that does not is
+    a :class:`RuntimeInvariantError` (``runtime_item``), never a
+    silent skip that would leak the handle's store entry.
     """
-    register_fn = caller[runtime_export("register_wrapper")]
-    if register_fn is None:  # pragma: no cover — wrap table disabled
-        return
+    register_fn = runtime_item(caller, "register_wrapper")
     assert isinstance(register_fn, wasmtime.Func)  # noqa: S101
     register_fn(caller, ptr, kind, handle)
 
@@ -439,7 +451,7 @@ def _validate_wrap_handle(
         type(raw_handle) is int
         and 0 <= raw_handle < 0x80000000
     ):
-        raise RuntimeError(
+        raise RuntimeInvariantError(
             f"#578: raw_handle={raw_handle!r} (kind={kind!r}, "
             f"body_ptr={body_ptr!r}) is outside the valid "
             f"range [0, 0x80000000); cannot tag for the "
@@ -468,7 +480,7 @@ def _wrap_handle(
     """
     tag = _KIND_TO_TAG_API.get(kind)
     if tag is None:  # pragma: no cover
-        raise ValueError(f"#573: unknown wrap kind {kind}")
+        raise RuntimeInvariantError(f"#573: unknown wrap kind {kind}")
     body_ptr = _call_alloc(caller, _WRAPPER_BODY_SIZE)
     _write_i32(caller, body_ptr, tag)
     # #578: validate raw_handle is in the unsigned-31-bit range
@@ -505,9 +517,12 @@ def _wrap_handle(
 # (``vera.wasm.hamt.HOST_MAPS``).
 
 def _map_export(caller: wasmtime.Caller, name: str) -> wasmtime.Func:
-    fn = caller[name]
-    if not isinstance(fn, wasmtime.Func):  # pragma: no cover — codegen exports it
-        raise RuntimeError(
+    try:
+        fn = caller[name]
+    except KeyError:
+        fn = None
+    if not isinstance(fn, wasmtime.Func):
+        raise RuntimeInvariantError(
             f"#1676: the module exports no {name}, the function a host "
             "builds or reads a map through")
     return fn
@@ -820,7 +835,7 @@ def _read_i32(caller: wasmtime.Caller, offset: int) -> int:
     derives from guest memory contents rather than from an allocator,
     which is exactly the shape that must not be trusted to a raw slice.
     """
-    memory = caller[runtime_export("memory")]
+    memory = runtime_item(caller, "memory")
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101
     _require_readable(memory, caller, offset, 4, "i32")
     buf = memory.data_ptr(caller)
@@ -836,7 +851,7 @@ def _read_f64(caller: wasmtime.Caller, offset: int) -> float:
     ``read_json`` sibling of :func:`_read_i32` above, and reached the
     same way.
     """
-    memory = caller[runtime_export("memory")]
+    memory = runtime_item(caller, "memory")
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101
     _require_readable(memory, caller, offset, 8, "f64")
     buf = memory.data_ptr(caller)
@@ -918,7 +933,7 @@ def _read_wasm_array_of_options_of_string(
         )
     if count == 0:
         return []
-    memory = caller[runtime_export("memory")]
+    memory = runtime_item(caller, "memory")
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101
     mem_size = memory.data_len(caller)
 

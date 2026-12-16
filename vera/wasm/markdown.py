@@ -56,7 +56,7 @@ from vera.markdown import (
     MdThematicBreak,
 )
 from vera.runtime.heap import _require_readable, _slice_and_decode
-from vera.runtime import runtime_export
+from vera.runtime import RuntimeInvariantError, runtime_item
 
 # Type aliases for the helper functions passed from api.py
 AllocFn = Callable[["wasmtime.Caller", int], int]
@@ -170,7 +170,7 @@ def write_md_inline(
         write_i32(caller, ptr + 16, s_len)
         return ptr
 
-    raise ValueError(f"Unknown MdInline type: {type(inline)}")  # pragma: no cover
+    raise RuntimeInvariantError(f"Unknown MdInline type: {type(inline)}")  # pragma: no cover
 
 
 def write_md_block(
@@ -290,7 +290,7 @@ def write_md_block(
         write_i32(caller, ptr + 8, arr_len)
         return ptr
 
-    raise ValueError(f"Unknown MdBlock type: {type(block)}")  # pragma: no cover
+    raise RuntimeInvariantError(f"Unknown MdBlock type: {type(block)}")  # pragma: no cover
 
 
 # -----------------------------------------------------------------
@@ -471,7 +471,7 @@ def _read_i32(caller: wasmtime.Caller, offset: int) -> int:
     friends), so an offset here is guest data, not an allocator's
     answer, and a raw ctypes slice would read the guard page.
     """
-    memory = caller[runtime_export("memory")]
+    memory = runtime_item(caller, "memory")
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101
     _require_readable(memory, caller, offset, 4, "i32")
     buf = memory.data_ptr(caller)
@@ -485,7 +485,7 @@ def _read_i64(caller: wasmtime.Caller, offset: int) -> int:
     Bounds-checked through ``heap._require_readable`` (#1442), as
     :func:`_read_i32` above and for the same reason.
     """
-    memory = caller[runtime_export("memory")]
+    memory = runtime_item(caller, "memory")
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101
     _require_readable(memory, caller, offset, 8, "i64")
     buf = memory.data_ptr(caller)
@@ -516,7 +516,7 @@ def _read_string(caller: wasmtime.Caller, ptr: int, length: int) -> str:
     """
     if length == 0:
         return ""  # pragma: no cover
-    memory = caller[runtime_export("memory")]
+    memory = runtime_item(caller, "memory")
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101
     _require_readable(memory, caller, ptr, length, "string")
     return _slice_and_decode(memory, caller, ptr, length)
@@ -559,7 +559,7 @@ def read_md_inline(caller: wasmtime.Caller, ptr: int) -> MdInline:
         src = _read_string_pair(caller, ptr + 12)
         return MdImage(alt, src)
 
-    raise ValueError(f"Unknown MdInline tag: {tag}")  # pragma: no cover
+    raise RuntimeInvariantError(f"Unknown MdInline tag: {tag}")  # pragma: no cover
 
 
 def read_md_block(caller: wasmtime.Caller, ptr: int) -> MdBlock:
@@ -600,7 +600,7 @@ def read_md_block(caller: wasmtime.Caller, ptr: int) -> MdBlock:
         blocks_7 = _read_block_array(caller, ptr + 4)
         return MdDocument(blocks_7)
 
-    raise ValueError(f"Unknown MdBlock tag: {tag}")  # pragma: no cover
+    raise RuntimeInvariantError(f"Unknown MdBlock tag: {tag}")  # pragma: no cover
 
 
 # -----------------------------------------------------------------

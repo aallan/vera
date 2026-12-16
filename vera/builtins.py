@@ -996,6 +996,37 @@ def host_import(name: str) -> HostImport | None:
     return next((r for r in _CELL_ROWS if name.startswith(r.name + "_")), None)
 
 
+class Failure(enum.Enum):
+    """The failure value of a host-backed built-in's result type (#1502)."""
+
+    ERR = "Err"
+    """``Result<T, String>``: ``Err`` with a message."""
+    NONE = "None"
+    """``Option<T>``: ``None``."""
+
+
+def host_failure(row: HostImport) -> Failure | None:
+    """The failure value of the built-in *row* serves, or None.
+
+    A host import that serves a built-in whose result type has a failure
+    value returns it for any exception its host raises on an input the
+    signature accepts (spec §12.7.4): the wrapper the Python host binds it
+    under (``vera.runtime.boundary``) and the browser runtime's
+    ``FAILURE_VALUED`` read this.  Derived from the signature, so a new
+    host built-in returning a ``Result`` or an ``Option`` joins without an
+    edit.  Effect operations are not built-ins and are not covered.
+    """
+    spec = BUILTINS.get(row.serves)
+    if spec is None or not isinstance(spec.lowering, Host):
+        return None
+    ret = spec.signature.ret
+    if isinstance(ret, AdtType) and ret.name == "Result":
+        return Failure.ERR
+    if isinstance(ret, AdtType) and ret.name == "Option":
+        return Failure.NONE
+    return None
+
+
 def wasi_refused(world: str) -> tuple[str, ...]:
     """The families a module calls by name whose rows *world*'s component
     implements none of, in :data:`HOST_FAMILIES`' order: a module that
@@ -1078,6 +1109,14 @@ def _validate() -> None:
                     r.family != low.family for r in served):  # pragma: no cover
                 raise ValueError(
                     f"built-in {spec.name}: no {low.family!r} host import serves it")
+    for row in HOST_IMPORTS:
+        builtin = BUILTINS.get(row.serves)
+        ret = builtin.signature.ret if builtin is not None else None
+        if (host_failure(row) is Failure.ERR and isinstance(ret, AdtType)
+                and ret.type_args[1] != STRING):  # pragma: no cover — table typo
+            raise ValueError(
+                f"host import {row.name}: a Result whose error is not a String"
+                " has no failure value the host can build")
 
 
 _validate()
