@@ -39,6 +39,14 @@ literal refused at exactly the elements that binding refuses, at check and
 at verify, and trapping where it traps: never weaker.  An accepted cell's obligations are the same in every order, and
 it runs, natively and with `VERA_EAGER_GC=1`, printing what a Python
 rendering of its values prints.
+
+A second matrix spans the joins with a real partial order, where two
+types can have no join while a third is above both: a function type's
+effect row and parameter, a refinement over a base, `Nat` and `Int`, and
+those under an `Option` and a tuple's component.  Every multiset of two
+and three elements of a group, in every order, has one verdict and one
+element type, and three elements are refused exactly where two of them
+are (`<IO>`, `<Random>` and `<IO, Random>` closures in any order).
 """
 
 from __future__ import annotations
@@ -168,7 +176,12 @@ def program(literal: str, context: str) -> str:
                f"  IO.print(show(@Array<Array<{t}>>.0[0]))")
     else:
         assert context == "tuple"
-        use = (f"let Tuple<@Array<{t}>, @Int> = Tuple({literal}, 0);\n"
+        # The tuple bound at its type first, so the `Tuple`'s component
+        # is what expects the array type (§4.11.1), not a pattern that
+        # destructures the construction in place.
+        use = (f"let @Tuple<Array<{t}>, Int> = Tuple({literal}, 0);\n"
+               f"  let Tuple<@Array<{t}>, @Int> = "
+               f"@Tuple<Array<{t}>, Int>.0;\n"
                f"  IO.print(show(@Array<{t}>.0))")
     return (_PRE + helpers
             + _fn("main", "@Unit", "Unit", _BINDINGS + use,
@@ -368,7 +381,11 @@ def test_one_element_type_in_every_order(
     first = next(iter(sources))
     verified = {order: pipeline.verify(s, reconcile=True)
                 for order, s in sources.items()}
-    traps = False
+    # Each order is judged on its own: one that verify refuses is not run,
+    # one that leaves a refusal to run time must trap, and the others run
+    # and print the values.  An order verify refuses does not excuse
+    # another order from its run.
+    trapping: set[tuple[str, ...]] = set()
     if t is None and _literal_beside_declared(first):
         # As strong as the generic call, in every order: refused at verify
         # where it is.  Directly as `show`'s argument the literal's element
@@ -379,7 +396,7 @@ def test_one_element_type_in_every_order(
         for order in sources:
             got = _codes(verified[order].errors)
             if context == "none" and want and not got:
-                traps = True
+                trapping.add(order)
                 continue
             assert got == want, (order, got, want)
     elif t is not None:
@@ -388,22 +405,26 @@ def test_one_element_type_in_every_order(
         for order in sources:
             alone_verify = sorted(c for k in order for c in _alone(k, t)[1])
             assert _codes(verified[order].errors) == alone_verify, order
-        traps = any(_alone(k, t)[2] for k in first)
-    if verified[first].errors:
-        return
+            if any(_alone(k, t)[2] for k in order):
+                trapping.add(order)
+    clean = []
     for order, source in sources.items():
+        if verified[order].errors:
+            continue
         ran = pipeline.run(source)
-        if traps:
+        if order in trapping:
             assert ran.trap is not None, order
             continue
         assert ran.trap is None, (order, ran.trap)
         assert ran.stdout == _rendered(order, element_type), order
-    if traps:
+        clean.append(order)
+    if not clean:
         return
     with monkeypatch.context() as patch:
         patch.setenv("VERA_EAGER_GC", "1")
-        ran = pipeline.run(sources[first])
-    assert ran.trap is None and ran.stdout == _rendered(first, element_type)
+        ran = pipeline.run(sources[clean[0]])
+    assert ran.trap is None and ran.stdout == _rendered(clean[0],
+                                                        element_type)
 
 
 def test_the_matrix_spans_the_class() -> None:
@@ -411,6 +432,98 @@ def test_the_matrix_spans_the_class() -> None:
     assert {c.values[1] for c in CELLS} == set(CONTEXTS)
     sizes = Counter(len(c.values[0]) for c in CELLS)
     assert sizes == {2: 78 * len(CONTEXTS), 3: 364 * len(CONTEXTS)}
+
+
+# =====================================================================
+# The joins with a real partial order, three elements in every order
+# =====================================================================
+
+#: Element kinds whose types are ordered by subtyping with pairs that have
+#: no order between them: a function type's effect row (`<IO>` and
+#: `<Random>` beside `<IO, Random>`), its parameter (contravariant), a
+#: refinement over a base, `Nat` and `Int`, and those under a data type's
+#: type argument and a tuple's component.  Group -> kind -> the element.
+_IO = 'fn(@Int -> @Int) effects(<IO>) { IO.print("i"); @Int.0 }'
+_RND = ("fn(@Int -> @Int) effects(<Random>) "
+        "{ Random.random_int(0, 1) + @Int.0 }")
+_BOTH = ('fn(@Int -> @Int) effects(<IO, Random>) { IO.print("b"); '
+         "Random.random_int(0, 1) + @Int.0 }")
+_PURE = "fn(@Int -> @Int) effects(pure) { @Int.0 }"
+ORDERED: dict[str, dict[str, str]] = {
+    "row": {"pure": _PURE, "io": _IO, "rnd": _RND, "both": _BOTH},
+    "param": {
+        "int": "fn(@Int -> @Int) effects(pure) { @Int.0 }",
+        "nat": "fn(@Nat -> @Int) effects(pure) { 0 }",
+        "pos": "fn(@PosInt -> @Int) effects(pure) { 0 }",
+        "small": "fn(@Small -> @Int) effects(pure) { 0 }",
+    },
+    "refined": {"int": "@Int.0", "nat": "@Nat.0", "pos": "@PosInt.0",
+                "small": "@Small.0"},
+    "option": {"io": f"Some({_IO})", "rnd": f"Some({_RND})",
+               "both": f"Some({_BOTH})", "none": "None"},
+    "tuple": {"io": f"Tuple({_IO}, @Nat.0)",
+              "rnd": f"Tuple({_RND}, @Int.0)",
+              "both": f"Tuple({_BOTH}, @PosInt.0)"},
+}
+
+_ORDERED_PRE = ("type PosInt = { @Int | @Int.0 > 0 };\n"
+                "type Small = { @Int | @Int.0 < 10 };\n\n")
+
+
+def _ordered_program(literal: str) -> str:
+    """`main` taking the literal's length, nothing expected of it."""
+    return _ORDERED_PRE + _fn(
+        "main", "@Nat, @Int, @PosInt, @Small", "Nat",
+        f"array_length({literal})", effects="<IO, Random>",
+        visibility="public")
+
+
+ORDERED_CELLS = [
+    pytest.param(group, kinds, id=f"{group}-{'+'.join(kinds)}")
+    for group, members in ORDERED.items()
+    for size in (2, 3)
+    for kinds in itertools.combinations_with_replacement(members, size)
+]
+
+
+@functools.cache
+def _ordered_verdict(group: str,
+                     order: tuple[str, ...]) -> tuple[bool, str | None]:
+    literal = "[" + ", ".join(ORDERED[group][k] for k in order) + "]"
+    checked = pipeline.check(_ordered_program(literal))
+    if not checked.ok:
+        assert set(_codes(checked.errors)) <= {"E162", "E190"}, (
+            order, [e.format() for e in checked.errors])
+        return False, None
+    return True, _type_of(checked, literal, ast.ArrayLit)
+
+
+@pytest.mark.parametrize(("group", "kinds"), ORDERED_CELLS)
+def test_a_partial_order_joins_alike_in_every_order(
+        group: str, kinds: tuple[str, ...]) -> None:
+    """Every order of the elements has one verdict and one element type
+    (spec §4.12.1), and the elements have a join exactly where every two of
+    them have one: three elements that two of them have no join among are
+    refused, whichever comes first, a third that is an upper bound of both
+    notwithstanding (`<IO>`, `<Random>` and `<IO, Random>` in any order).
+    The fold of the elements one at a time met the two first in one order
+    and refused them, and met the bound first in another and accepted
+    them."""
+    verdicts = {order: _ordered_verdict(group, order)
+                for order in orders(kinds)}
+    assert len(set(verdicts.values())) == 1, verdicts
+    pairs = {(a, b) for a, b in itertools.combinations(kinds, 2)}
+    pairwise = all(_ordered_verdict(group, pair)[0] for pair in pairs)
+    if len(kinds) == 3:
+        assert next(iter(verdicts.values()))[0] == pairwise, verdicts
+
+
+def test_the_ordered_matrix_spans_the_class() -> None:
+    sizes = Counter((c.values[0], len(c.values[1])) for c in ORDERED_CELLS)
+    assert sizes == {("row", 2): 10, ("row", 3): 20, ("param", 2): 10,
+                     ("param", 3): 20, ("refined", 2): 10,
+                     ("refined", 3): 20, ("option", 2): 10,
+                     ("option", 3): 20, ("tuple", 2): 6, ("tuple", 3): 10}
 
 
 # =====================================================================
@@ -571,3 +684,133 @@ def test_repro_a_tuple_argument_is_checked_against_its_component() -> None:
                 "  byte_to_int(@Byte.0) + @Int.0")
     assert pipeline.verify(source, reconcile=True).errors == ()
     assert pipeline.run(source, "f", [0]).value == 249
+
+
+# =====================================================================
+# Review round 1 (#2019)
+# =====================================================================
+
+def test_repro_two_rows_with_no_join_are_refused_whatever_bound_follows(
+        ) -> None:
+    """Closures under `<IO>`, `<Random>` and `<IO, Random>`: the fold of
+    the elements one at a time refused the order that met `<IO>` and
+    `<Random>` first (E162) and accepted the orders that met the bound
+    first.  The two narrower rows have no join, so every order is refused,
+    at an element; declared at the wider row, the literal checks and runs."""
+    for order in itertools.permutations((_IO, _RND, _BOTH)):
+        literal = "[" + ", ".join(order) + "]"
+        checked = pipeline.check(_ordered_program(literal))
+        assert _codes(checked.errors) == ["E162"], order
+    declared = _ORDERED_PRE + (
+        "type B = fn(Int -> Int) effects(<IO, Random>);\n\n") + _fn(
+        "main", "@Nat, @Int, @PosInt, @Small", "Nat",
+        f"let @Array<B> = [{_IO}, {_RND}, {_BOTH}];\n"
+        "  array_length(@Array<B>.0)",
+        effects="<IO, Random>", visibility="public")
+    assert pipeline.verify(declared, reconcile=True).errors == ()
+    ran = pipeline.run(declared, "main", [1, 2, 3, 4])
+    assert ran.trap is None and ran.value == 3
+
+
+#: A literal beside a declared `Byte`, with an element that does not
+#: return (`Never`), at the head and below it.
+_NEVER_SHAPES = {
+    "head": ("@Byte.0", "{lit}", "Byte"),
+    "tuple": ("Tuple(@Byte.0, 0)", "Tuple({lit}, 0)", "Tuple<Byte, Int>"),
+    "option": ("Some(@Byte.0)", "Some({lit})", "Option<Byte>"),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_NEVER_SHAPES))
+def test_repro_an_element_that_does_not_return_takes_no_part(
+        shape: str) -> None:
+    """`[Tuple(@Byte.0, 0), Tuple(7, 0), throw(1)]`: the `throw` is a
+    `Never`, which the join leaves out, and the test for a literal beside
+    a declared element read it as a shape no other element has, so the
+    `7` was not given `Byte` from its sibling and the literal was refused
+    (E162).  In every order the `7` is a `Byte`, and a `300` there is
+    refused where it stands (E149)."""
+    declared, literal, element = _NEVER_SHAPES[shape]
+    for lit, want in (("7", []), ("300", ["E149"])):
+        for order in itertools.permutations(
+                (declared, literal.format(lit=lit), "throw(1)")):
+            written = "[" + ", ".join(order) + "]"
+            source = _fn("f", "@Byte", "Nat", f"array_length({written})",
+                         effects="<Exn<Int>>", visibility="public")
+            checked = pipeline.check(source)
+            assert _codes(checked.errors) == want, (
+                order, [e.format() for e in checked.errors])
+            if not want:
+                assert _type_of(checked, written, ast.ArrayLit) == (
+                    f"Array<{element}>"), order
+
+
+_PARTLY_GENERIC = """private data W<T> { MkW(Array<Byte>, T) }
+
+private forall<A> fn g(@Tuple<Array<Byte>, A> -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  0
+}
+
+private forall<A> fn gw(@W<A> -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  array_length(match @W<A>.0 { MkW(@Array<Byte>, @A) -> @Array<Byte>.0 })
+}
+
+private forall<A> fn go(@Option<Tuple<Array<Byte>, A>> -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  0
+}
+
+public forall<U> fn h(@U -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  {call}
+}
+"""
+
+
+@pytest.mark.parametrize(("call", "codes"), [
+    pytest.param('g(Tuple([1, "s"], @U.0))', ["E162"], id="tuple"),
+    pytest.param('gw(MkW([1, "s"], @U.0))', ["E162"], id="data"),
+    pytest.param('go(Some(Tuple([1, "s"], @U.0)))', ["E162"],
+                 id="option-tuple"),
+    pytest.param("gw(MkW([1, 300], @U.0))", ["E213"], id="data-byte-range"),
+])
+def test_repro_a_refused_element_of_a_partly_generic_argument_once(
+        call: str, codes: list[str]) -> None:
+    """A constructor argument at a parameter the instantiation leaves
+    partly generic (`Tuple<Array<Byte>, U>`, `U` the caller's own) is
+    checked again against it, and that retry ran after the argument's own
+    synthesis had refused an element, refusing it a second time in other
+    words.  An argument whose synthesis reported an error is not
+    synthesized again, here as at every other retry of the call."""
+    checked = pipeline.check(_PARTLY_GENERIC.replace("{call}", call))
+    assert _codes(checked.errors) == codes, [
+        e.format() for e in checked.errors]
+
+
+def test_a_function_element_that_accepts_less_is_e190_at_it() -> None:
+    """Spec §4.12.1: an element that is not a `T` is refused where it
+    stands, `E162`, except a function value that `T` fits only by a
+    narrowing (its parameter a `Nat` where `T`'s is an `Int`), which is
+    refused where it stands as at any other flow into `T`, `E190`."""
+    source = ("type F = fn(Int -> Int) effects(pure);\n\n" + _fn(
+        "main", "@Unit", "Nat",
+        "let @Array<F> = [fn(@Int -> @Int) effects(pure) { @Int.0 }, "
+        "fn(@Nat -> @Int) effects(pure) { 0 }];\n"
+        "  array_length(@Array<F>.0)", visibility="public"))
+    errors = pipeline.check(source).errors
+    assert [(e.error_code, e.location.column) for e in errors] == [
+        ("E190", 63)], [e.format() for e in errors]

@@ -47,6 +47,7 @@ from vera.types import (
     is_literal_hole,
     is_subtype,
     NAT,
+    NEVER,
     literal_context,
     literal_takes_context,
     numeric_join,
@@ -167,7 +168,10 @@ def _literal_beside_declared(softs: Sequence[Type]) -> bool:
     """Whether, at some position of the element types *softs* (each with
     the positions its literals decide a hole, `_literal_soft_type`), one
     element's literal decides the type and another's is declared: an
-    integer type or a refinement of one."""
+    integer type or a refinement of one.  An element that does not
+    complete (`Never`) takes no part, as it takes none in the join
+    (`_join_step`)."""
+    softs = [s for s in softs if not types_equal(s, NEVER)]
     holes = [is_literal_hole(s) for s in softs]
     if any(holes):
         return any(not hole and base_type(s) in (INT, NAT, BYTE)
@@ -1921,7 +1925,7 @@ class ExpressionsMixin:
             if not report:
                 refused = True
                 continue
-            i = next(n for n, e in enumerate(expr.elements) if e is elem)
+            i = self._element_index(expr, elem)
             # An open element is met after every closed one, wherever it
             # is written.
             others = ("other elements" if closed and k >= len(closed)
@@ -1948,7 +1952,56 @@ class ExpressionsMixin:
             refused = True
         if refused:
             return None
+        pair = self._unjoined_pair(typed)
+        if pair is not None:
+            if report:
+                (i, other_ty), (n, ty) = (
+                    (self._element_index(expr, e), t) for e, t in pair)
+                self._error(
+                    pair[1][0],
+                    f"Array literal element {n} has type "
+                    f"{pretty_inferred_type(ty)}, which has no join with "
+                    f"element {i}'s type {pretty_inferred_type(other_ty)}.",
+                    rationale=self._ELEMENT_RATIONALE,
+                    fix=(f"Give elements {i} and {n} one type, or declare "
+                         "the array's type where the literal is bound "
+                         "(`let @Array<T> = [...]`), its element type one "
+                         "that every element's type is a subtype of, so "
+                         "each element is checked against it."),
+                    spec_ref='Chapter 4, Section 4.12.1 "Array Literals"',
+                    error_code="E162",
+                )
+            return None
         return self._value_join(joined, typed, report=False)
+
+    @staticmethod
+    def _element_index(expr: ast.ArrayLit, elem: ast.Expr) -> int:
+        """The position of *elem* among the elements of *expr*."""
+        return next(n for n, e in enumerate(expr.elements) if e is elem)
+
+    def _unjoined_pair(
+        self, typed: Sequence[tuple[ast.Expr, Type]],
+    ) -> tuple[tuple[ast.Expr, Type], tuple[ast.Expr, Type]] | None:
+        """Two of the elements *typed* that have no join with each other,
+        the earlier written first, or None where every two have one.
+
+        The fold of the elements meets them one at a time, so where two
+        have no join and a third is an upper bound of both (closures under
+        `<IO>`, `<Random>` and `<IO, Random>`), it refuses the two met
+        first and accepts the bound met first: an order the element type
+        may not depend on (spec §4.12.1).  Two elements with no join are
+        refused in every order, whatever the others are.  Each distinct
+        type is asked once, at the first element written with it."""
+        distinct: list[tuple[ast.Expr, Type]] = []
+        for elem, ty in typed:
+            if not any(types_equal(ty, seen) for _, seen in distinct):
+                distinct.append((elem, ty))
+        for j, (elem, ty) in enumerate(distinct):
+            for other, other_ty in distinct[:j]:
+                if (self._join_step(other_ty, ty) is None
+                        and self._join_step(ty, other_ty) is None):
+                    return (other, other_ty), (elem, ty)
+        return None
 
     def _zero_size_element(self, expr: ast.ArrayLit, element_type: Type,
                            expected_base: Type | None) -> None:

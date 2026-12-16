@@ -1409,8 +1409,10 @@ class CallsMixin:
             # Re-synth ctor expressions against the instantiated param:
             # the #971 fill adopts component-wise, typevar components stay
             # unconstrained, and the ctor check records each field's
-            # target exactly as on the concrete path.
-            if (contains_typevar(param_ty)
+            # target exactly as on the concrete path.  Not again where the
+            # argument's synthesis reported an error (`again`, above): a
+            # refused element of an array literal in it is refused once.
+            if (again and contains_typevar(param_ty)
                     and isinstance(param_ty, AdtType)
                     and isinstance(args[i], (
                         ast.ConstructorCall, ast.NullaryConstructor))):
