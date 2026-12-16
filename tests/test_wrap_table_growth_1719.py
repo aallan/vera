@@ -365,7 +365,7 @@ def test_a_memory_cap_reports_heap_exhausted(monkeypatch: pytest.MonkeyPatch,
             self.set_limits(memory_size=2 * 1024 * 1024)
 
     monkeypatch.setattr(wasmtime, "Store", Capped)
-    table = _run_native(_DECIMAL.format(n=200_000), False, monkeypatch, captured)
+    table = _run_native(_DECIMAL.format(n=50_000), False, monkeypatch, captured)
     assert table.trap_kind == "heap_exhausted"
 
 
