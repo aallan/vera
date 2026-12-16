@@ -1838,13 +1838,16 @@ class TestHeartbeat:
 
 
 FAKE_ENGINE = '''
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 state = Path(os.environ["FAKE_STATE"])
 args = sys.argv[1:]
-with (state / "calls.jsonl").open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"cwd": os.getcwd(), "args": args, "columns": os.environ.get("COLUMNS"),
-                         "bytecode_off": os.environ.get("PYTHONDONTWRITEBYTECODE")}) + "\\n")
+# One file a call: the sweep runs engine processes side by side, and two
+# appends to one file can interleave on Windows (#2022).
+(state / "calls").mkdir(exist_ok=True)
+(state / "calls" / f"{time.time_ns():020d}-{os.getpid()}.json").write_text(
+    json.dumps({"cwd": os.getcwd(), "args": args, "columns": os.environ.get("COLUMNS"),
+                "bytecode_off": os.environ.get("PYTHONDONTWRITEBYTECODE")}), encoding="utf-8")
 if args[0] == "--version":
     print("mutmut, version 3.8.0")
     sys.exit(0)
@@ -1902,6 +1905,8 @@ if args[0] == "run" and os.environ.get("FAKE_RUN_LOG"):
     sys.exit(1)
 if args[0] == "run":
     import time
+    # A slow start (a loaded runner): the handler below is installed this late.
+    time.sleep(float(os.environ.get("FAKE_START_DELAY", "0")))
     if os.environ.get("FAKE_RUN_TRAP_INT"):
         # The budget's stop: the engine takes its interrupt, marks that it
         # is stopping (the listing then shows what the stop leaves), winds
@@ -1926,6 +1931,8 @@ if args[0] == "run":
             (state / "exited").write_text("1", encoding="utf-8")
             sys.exit(0)
         signal.signal(signal.SIGINT, _stopping)
+        # From here an interrupt winds the engine down: before it, one ends it.
+        (state / "trapping").write_text("1", encoding="utf-8")
     if os.environ.get("FAKE_INFLIGHT") and os.environ.get("MUTATION_ORACLE_INFLIGHT"):
         # As the oracle plugin writes it for each mutant's run (this
         # process standing in for the worker).
@@ -2073,6 +2080,26 @@ def no_git_locators(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+def _fake_calls(fake: Path) -> list[dict[str, Any]]:
+    """The stand-in engine's calls, in the order they started: one file a
+    call, named by its start time."""
+    log = fake / "calls"
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(log.iterdir())] if log.exists() else []
+
+
+def test_repro_2022_engine_calls_made_side_by_side_are_each_read_whole(tmp_path: Path) -> None:
+    """Sixteen stand-in engines started at once leave sixteen whole records.
+    They once appended to one file, and on Windows two appends could
+    interleave and leave a line that was the tail of a record (#2022)."""
+    script = tmp_path / "fake_mutmut.py"
+    script.write_text(FAKE_ENGINE, encoding="utf-8")
+    env = {**os.environ, "FAKE_STATE": str(tmp_path)}
+    engines = [subprocess.Popen([sys.executable, str(script), "--version"], env=env,
+                                stdout=subprocess.DEVNULL) for _ in range(16)]
+    assert [engine.wait() for engine in engines] == [0] * 16
+    assert [call["args"] for call in _fake_calls(tmp_path)] == [["--version"]] * 16
+
+
 def _night(repo: Path, tmp_path: Path, n: int, results: str, *, state: Path | None = None,
            engine: list[str] | None = None, budget: float | None = None,
            extra: list[str] | None = None, real: bool = False,
@@ -2086,6 +2113,20 @@ def _night(repo: Path, tmp_path: Path, n: int, results: str, *, state: Path | No
     (tmp_path / "fake_mutmut.py").write_text(FAKE_ENGINE, encoding="utf-8")
     os.environ["FAKE_STATE"] = str(fake)
     out = tmp_path / f"slice{n}"
+    real_stop = sw.md._stop_engine
+
+    def stop_once_trapping(*args: Any, **kwargs: Any) -> Any:
+        # The budget is a clock and the stand-in's handler is an event: an
+        # interrupt sent before the handler is installed ends the engine
+        # where the cell means it to wind down, so the stop waits for it.
+        import time
+        deadline = time.monotonic() + 120
+        while not (fake / "trapping").exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return real_stop(*args, **kwargs)
+
+    if os.environ.get("FAKE_RUN_TRAP_INT") and not real:
+        sw.md._stop_engine = stop_once_trapping
     try:
         code = sw.main(["night", "--slice", "0", "--of", "1", "--repo", str(repo), "--out", str(out),
                         "--workdir", str(tmp_path / f"work{n}"), "--max-children", "2",
@@ -2094,10 +2135,9 @@ def _night(repo: Path, tmp_path: Path, n: int, results: str, *, state: Path | No
                         *([] if real else
                           ["--engine", *(engine or [sys.executable, str(tmp_path / "fake_mutmut.py")])])])
     finally:
+        sw.md._stop_engine = real_stop
         del os.environ["FAKE_STATE"]
-    calls = [json.loads(line) for line in (fake / "calls.jsonl").read_text(encoding="utf-8").splitlines()] if (
-        fake / "calls.jsonl").exists() else []
-    return code, json.loads((out / "slice-0.json").read_text(encoding="utf-8")), calls
+    return code, json.loads((out / "slice-0.json").read_text(encoding="utf-8")), _fake_calls(fake)
 
 
 def _stitch_cli(repo: Path, tmp_path: Path, n: int, state: Path | None) -> tuple[int, dict[str, Any]]:
@@ -3783,6 +3823,18 @@ class TestTheStopsEdges:
         at_exit = json.loads(snapshot.read_text(encoding="utf-8"))
         assert at_exit["budget_stopped"] is True, at_exit.get("elapsed_s")
         assert sw.charged_in_flight({**at_exit, "leg": 4}) == []
+
+    def test_repro_a_stop_waits_for_an_engine_that_starts_slower_than_the_budget(
+        self, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The cell above, with an engine that takes five budgets to install
+        its interrupt handler, as one did on a slow macOS runner on 15
+        December 2026: the budget's interrupt ended it before it could wind
+        down, and it left no record of its exit.  The stop is ordered after
+        the handler by an event."""
+        monkeypatch.setenv("FAKE_START_DELAY", "1.5")
+        self.test_a_record_published_after_the_stop_says_so_though_its_listing_began_before(
+            repo, tmp_path, monkeypatch)
 
     def test_the_report_says_a_cancelled_run_charges_no_loss(self) -> None:
         record = _record(0, 1, {}, stopped="engine", counts={})

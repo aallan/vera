@@ -172,7 +172,7 @@ class CallsHandlersMixin:
         value_instrs = self.translate_expr(arg, env)
         if value_instrs is None:
             return None
-        composite = self._show_value(param_type, value_instrs, arg)
+        composite = self._show_value(param_type, value_instrs)
         if composite is not None:
             return composite
 
@@ -302,7 +302,7 @@ class CallsHandlersMixin:
         # the constructor tag with each field's own hash, the field types
         # read off the checked type, see show) take `_hash_value`.
         param_type = vera_type
-        composite = self._hash_value(param_type, arg_instrs, arg)  # pragma: no mutate — equivalent: a hash reads no node (`_hash_value` passes it on only to the `show` helper's `Float64` rendering site)
+        composite = self._hash_value(param_type, arg_instrs)
         if composite is not None:
             return composite
 
@@ -585,7 +585,7 @@ class CallsHandlersMixin:
         return f"${kind}_{mangle_type_name(ptype)}"
 
     def _request_show_hash_helper(
-        self, kind: str, ptype: str, node: ast.Expr,
+        self, kind: str, ptype: str,
     ) -> str | None:
         """Ensure a recursive ``$show``/``$hash`` helper exists; return its name.
 
@@ -599,7 +599,7 @@ class CallsHandlersMixin:
         if fn_name in self._show_hash_helpers or fn_name in self._show_hash_pending:
             return fn_name
         self._show_hash_pending.add(fn_name)
-        body = self._generate_show_hash_helper(kind, fn_name, ptype, node)
+        body = self._generate_show_hash_helper(kind, fn_name, ptype)
         if body is None:
             self._show_hash_pending.discard(fn_name)
             return None
@@ -607,7 +607,7 @@ class CallsHandlersMixin:
         return fn_name
 
     def _generate_show_hash_helper(
-        self, kind: str, fn_name: str, ptype: str, node: ast.Expr,
+        self, kind: str, fn_name: str, ptype: str,
     ) -> str | None:
         """Generate the full WAT of a recursive ``$show``/``$hash`` helper.
 
@@ -636,12 +636,12 @@ class CallsHandlersMixin:
             return None
         self._derived_helper_depth += 1
         try:
-            return self._generate_show_hash_helper_body(kind, fn_name, ptype, node)
+            return self._generate_show_hash_helper_body(kind, fn_name, ptype)
         finally:
             self._derived_helper_depth -= 1
 
     def _generate_show_hash_helper_body(
-        self, kind: str, fn_name: str, ptype: str, node: ast.Expr,
+        self, kind: str, fn_name: str, ptype: str,
     ) -> str | None:
         """Body of :meth:`_generate_show_hash_helper` (depth-bound wrapper above)."""
         base, _ = self._split_param_type(ptype)
@@ -666,10 +666,10 @@ class CallsHandlersMixin:
             # time rather than expanding inline at compile time.
             value_instrs = ["local.get 0"]
             if kind == "show":
-                inner = self._show_adt(base, ptype, value_instrs, node, frozenset())
+                inner = self._show_adt(base, ptype, value_instrs, frozenset())
                 result_part = "(result i32 i32)"
             else:
-                inner = self._hash_adt(base, ptype, value_instrs, node, frozenset())
+                inner = self._hash_adt(base, ptype, value_instrs, frozenset())
                 result_part = "(result i64)"
             if inner is None:
                 return None
@@ -748,7 +748,6 @@ class CallsHandlersMixin:
         self,
         ptype: str,
         value_instrs: list[str],
-        node: ast.Expr,
         _seen: frozenset[str] | None = None,
     ) -> list[str] | None:
         """Render a value of parameterized type ``ptype`` to a String.
@@ -792,17 +791,16 @@ class CallsHandlersMixin:
             # see the payload type (`FI` -> `Int`), exactly as a literal
             # `Array<Int>` element does.
             elem_type = self._canonical_field_type(elem_type)
-            return self._show_array(elem_type, value_instrs, node, _seen)
+            return self._show_array(elem_type, value_instrs, _seen)
 
         # ADT / Tuple / Option / Result — heap pointer, tag-dispatched.
-        return self._show_adt(base, ptype, value_instrs, node, _seen)
+        return self._show_adt(base, ptype, value_instrs, _seen)
 
     def _show_adt(
         self,
         base: str,
         ptype: str,
         value_instrs: list[str],
-        node: ast.Expr,
         _seen: frozenset[str] | None,
     ) -> list[str] | None:
         seen = _seen or frozenset()
@@ -814,7 +812,7 @@ class CallsHandlersMixin:
         # clean skip; #924 routes it to a GENERATED self-calling helper
         # (`call $show_<type>`) so the finite value renders at run time.
         if ptype in seen:
-            fn_name = self._request_show_hash_helper("show", ptype, node)
+            fn_name = self._request_show_hash_helper("show", ptype)
             if fn_name is None:
                 return None
             return value_instrs + [f"call {fn_name}"]
@@ -888,7 +886,7 @@ class CallsHandlersMixin:
                                       self._const_string(", "), indent="  ",
                                       root_slot=root_slot)
                 load = self._load_field(ptr, offset, wt)
-                rendered = self._show_value(ftype, load, node, seen)
+                rendered = self._show_value(ftype, load, seen)
                 if rendered is None:
                     # Unrenderable field — abandon this whole show.
                     raise _ShowHashUnsupported
@@ -931,7 +929,6 @@ class CallsHandlersMixin:
         self,
         elem_type: str,
         value_instrs: list[str],
-        node: ast.Expr,
         _seen: frozenset[str] | None,
     ) -> list[str] | None:
         # Render a probe element to confirm the element type is showable and
@@ -951,7 +948,7 @@ class CallsHandlersMixin:
         elem_load = self._load_array_element(arr_ptr, idx, elem_type, elem_size)
         if elem_load is None:
             return None
-        elem_rendered = self._show_value(elem_type, elem_load, node, _seen)
+        elem_rendered = self._show_value(elem_type, elem_load, _seen)
         if elem_rendered is None:
             return None
 
@@ -1140,7 +1137,6 @@ class CallsHandlersMixin:
         self,
         ptype: str,
         value_instrs: list[str],
-        node: ast.Expr,
         _seen: frozenset[str] | None = None,
     ) -> list[str] | None:
         """Fold a value of type ``ptype`` into an i64 hash.
@@ -1169,8 +1165,8 @@ class CallsHandlersMixin:
             # #1091 / PR #1090 review: ground the element spelling (mirrors
             # the show Array arm above).
             elem_type = self._canonical_field_type(elem_type)
-            return self._hash_array(elem_type, value_instrs, node, _seen)
-        return self._hash_adt(base, ptype, value_instrs, node, _seen)
+            return self._hash_array(elem_type, value_instrs, _seen)
+        return self._hash_adt(base, ptype, value_instrs, _seen)
 
     def _hash_float64(self, value_instrs: list[str]) -> list[str]:
         """The hash of a `Float64`: the bits of its canonical form, the one
@@ -1211,7 +1207,6 @@ class CallsHandlersMixin:
         base: str,
         ptype: str,
         value_instrs: list[str],
-        node: ast.Expr,
         _seen: frozenset[str] | None,
     ) -> list[str] | None:
         seen = _seen or frozenset()
@@ -1221,7 +1216,7 @@ class CallsHandlersMixin:
         # generated self-calling helper (`call $hash_<type>`) that folds the
         # finite value at run time (#924).
         if ptype in seen:
-            fn_name = self._request_show_hash_helper("hash", ptype, node)
+            fn_name = self._request_show_hash_helper("hash", ptype)
             if fn_name is None:
                 return None
             return value_instrs + [f"call {fn_name}"]
@@ -1257,7 +1252,7 @@ class CallsHandlersMixin:
         def mix_ctor(fields: list[tuple[int, str, str]]) -> None:
             for offset, wt, ftype in fields:
                 load = self._load_field(ptr, offset, wt)
-                fh = self._hash_value(ftype, load, node, seen)
+                fh = self._hash_value(ftype, load, seen)
                 if fh is None:
                     raise _ShowHashUnsupported
                 fh_local = self.alloc_local("i64")
@@ -1291,7 +1286,6 @@ class CallsHandlersMixin:
         self,
         elem_type: str,
         value_instrs: list[str],
-        node: ast.Expr,
         _seen: frozenset[str] | None,
     ) -> list[str] | None:
         arr_ptr = self.alloc_local("i32")
@@ -1306,7 +1300,7 @@ class CallsHandlersMixin:
         elem_load = self._load_array_element(arr_ptr, idx, elem_type, elem_size)
         if elem_load is None:
             return None
-        elem_hash = self._hash_value(elem_type, elem_load, node, _seen)
+        elem_hash = self._hash_value(elem_type, elem_load, _seen)
         if elem_hash is None:
             return None
 

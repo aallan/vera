@@ -559,15 +559,13 @@ def _expected_type(pair: _Pair, expected: str) -> str | None:
 def _instance(site: str, pair: _Pair, expected: str) -> str | None:
     """The type the rule gives `T`.  At a call, the type both accept,
     whatever is expected.  At the array literal, the expected element type
-    where both values fit it (a `strong` value fits `weak`; neither fits
-    `unrelated`), otherwise the type both accept."""
+    wherever one is expected, each element checked against it and refused
+    where it does not fit (spec §4.12.1, #1948), otherwise the type both
+    accept."""
     if site != "array":
         return pair.join
     want = _expected_type(pair, expected)
-    if pair.join is not None and (
-            want == pair.weak or (want == pair.strong and pair.weak_fits)):
-        return want
-    return pair.join
+    return want if want is not None else pair.join
 
 
 def _read(pair: _Pair, want: str | None, value: str) -> str:
@@ -657,6 +655,9 @@ def _unproved(outcome: tuple[object, ...]) -> tuple[object, ...]:
             run)
 
 
+_OTHER_ORDER = {"strong_first": "weak_first", "weak_first": "strong_first"}
+
+
 @pytest.mark.parametrize("expected", EXPECTED)
 @pytest.mark.parametrize("order", ["strong_first", "weak_first"])
 @pytest.mark.parametrize("pair", list(PAIRS))
@@ -677,9 +678,16 @@ def test_a_call_s_variable_takes_one_type_whichever_comes_first(
         assert _outcome(source)[0], _outcome(source)
         return
     if site == "array":
-        # The literal bound at the element type the rule gives it.
+        # The literal bound at the element type the rule gives it, which
+        # is the cell itself where a type is expected: the verdict is the
+        # same in the other order, and a refusal is an element's own
+        # (E162, or E190 for a function value), never the binding's.
         twin = _program(site, p, order, expected, "", element=instance)
-        assert _outcome(source) == _outcome(twin), instance
+        outcome = _outcome(source)
+        assert outcome == _outcome(twin), instance
+        flipped = _program(site, p, _OTHER_ORDER[order], expected, "")
+        assert (outcome[0] or ("ok",)) == (_outcome(flipped)[0] or ("ok",))
+        assert set(outcome[0]) <= {"E162", "E190", "E202"}, outcome
         return
     key = "second" if site == "two_parameter" else "pick"
     checked = pipeline.check(source)
@@ -702,21 +710,22 @@ def test_a_call_s_variable_takes_one_type_whichever_comes_first(
 
 def test_repro_an_element_that_does_not_fit_the_context_leaves_it_untaken(
 ) -> None:
-    """`[f_io, f_pure]` bound at `Array<TakesIO>`: a function that takes a
-    pure callback does not fit one that takes an `IO` callback, so the
-    context is not taken as the element type and the literal is the
-    elements' join, whichever comes first, as the literal written at that
-    type behaves.  Killed: the context branch's `_fits(t, ctx)` with its
-    operands swapped, which asks whether the context fits each element
-    (PR 1864's mutation lane; a matrix cell alone killed it)."""
+    """`[f_io, f_pure]` bound at `Array<TakesIO>`: the context is the
+    element type, and a function that takes a pure callback does not fit
+    one that takes an `IO` callback, so the `f_pure` element is refused
+    where it stands (E162, spec §4.12.1, #1948), whichever comes first, and
+    the `f_io` element is not.  Killed: the element's `_fits(ty, element)`
+    with its operands swapped, which asks whether the context fits each
+    element, and accepts `f_pure` (PR 1864's mutation lane, re-aimed)."""
     pair = PAIRS["effect_row"]
-    instance = _instance("array", pair, "stronger")
-    assert instance == pair.join == "TakesPure"
-    for order in ("strong_first", "weak_first"):
+    assert _instance("array", pair, "stronger") == pair.strong == "TakesIO"
+    for order, index in (("strong_first", 1), ("weak_first", 0)):
         source = _program("array", pair, order, "stronger", "")
-        twin = _program("array", pair, order, "stronger", "",
-                        element=instance)
-        assert _outcome(source) == _outcome(twin), order
+        errors = pipeline.check(source).errors
+        assert [e.error_code for e in errors] == ["E162"], order
+        assert errors[0].description.startswith(
+            f"Array literal element {index} has type fn(fn(Int -> Int) "
+            "effects(pure) -> Int) effects(pure)"), errors[0].description
 
 
 def test_repro_a_variable_one_argument_fixes_does_not_stop_the_join(
@@ -1551,9 +1560,11 @@ def test_repro_an_open_call_takes_the_enclosing_function_s_own_type(
 def test_a_literal_meets_the_enclosing_function_s_own_type_as_before(
         body: str) -> None:
     """The literal half of the same check keeps its guard: `[1]` at
-    `Array<T>` and `Tuple(1, 2)` at a `T` component are refused (E170),
-    as at c35763d6."""
-    assert _codes(_in_rigid_g(body)) == ["E170"]
+    `Array<T>` and `Tuple(1, 2)` at a `T` component are refused, as at
+    c35763d6: the array literal's element where it stands (E162, its
+    element checked against `T`, #1948), the tuple at the binding (E170)."""
+    code = "E162" if body.startswith("let @Array") else "E170"
+    assert _codes(_in_rigid_g(body)) == [code]
 
 
 # ---------------------------------------------------------------------
@@ -2062,15 +2073,15 @@ def test_repro_an_unknown_element_context_decides_nothing() -> None:
 
 def test_repro_elements_that_agree_keep_their_type_whatever_the_context(
 ) -> None:
-    """Spec §4.12.1: the literal's context decides its element type only
-    where the elements' types differ.  Elements that agree are their own
-    type under a narrower context (`Array<Nat>` over two `@Int`) and under
-    a wider one (`Array<Int>` over two `@Nat`) alike, and the binding then
-    narrows or widens the literal as it does any value.  Elements that
-    differ take the context's element type, each fitting it."""
+    """Spec §4.12.1 since #1948: the literal's context is its element
+    type, whether its elements agree or differ, each element checked
+    against it as an argument is against its parameter.  Under a narrower
+    context (`Array<Nat>` over two `@Int`) each element narrows where it
+    stands; under a wider one (`Array<Int>` over two `@Nat`) each widens.
+    The name is the test's as #1887 wrote it; the rule it pins moved."""
     for formals, bound, literal, recorded in (
-            ("@Int, @Int", "Array<Nat>", "[@Int.0, @Int.1]", "Array<Int>"),
-            ("@Nat, @Nat", "Array<Int>", "[@Nat.0, @Nat.1]", "Array<Nat>"),
+            ("@Int, @Int", "Array<Nat>", "[@Int.0, @Int.1]", "Array<Nat>"),
+            ("@Nat, @Nat", "Array<Int>", "[@Nat.0, @Nat.1]", "Array<Int>"),
             ("@Int, @Nat", "Array<Nat>", "[@Int.0, @Nat.0]", "Array<Nat>"),
     ):
         source = _fn("f", formals, "Int", f"let @{bound} = {literal};\n0")
@@ -2093,28 +2104,28 @@ def test_repro_an_unknown_context_fixes_no_open_call() -> None:
 
 def test_repro_an_unjoinable_element_stops_the_join() -> None:
     """`[@Nat.0, "s", @Int.0]`: the `String` joins with nothing, so the
-    element type stays the first element's, `Nat`, and the one refusal is
-    the `String`'s E162 naming it."""
+    one refusal is the `String`'s E162 naming the join of the elements
+    before it, `Nat`; the `@Int.0` after it joins."""
     errors = pipeline.check(_fn("f", "@Nat, @Int", "Nat",
                                 'array_length([@Nat.0, "s", @Int.0])')).errors
     assert [e.error_code for e in errors] == ["E162"]
-    assert "element type is Nat, the type of element 0" in (
+    assert "element type is Nat, the join of the elements before it" in (
         errors[0].description), errors[0].description
 
 
 def test_repro_the_context_fills_only_what_the_element_leaves_open() -> None:
-    """`let @Array<Tuple<Int, Option<Int>>> = [Tuple(@PosInt.0, None)]`: the
-    context fills the `None`'s open payload and keeps the element's own
-    `PosInt` component: the literal is `Array<Tuple<PosInt, Option<Int>>>`.
-    Read the other way, the context's `Int` replaced the component's
-    refinement."""
+    """`let @Array<Tuple<Int, Option<Int>>> = [Tuple(@PosInt.0, None)]`:
+    the element is checked against the context's element type, which it
+    fits, the `PosInt` component widened and the `None`'s payload filled,
+    so the literal is the context's `Array<Tuple<Int, Option<Int>>>`
+    (spec §4.12.1, #1948).  The name is the test's as written before; the
+    element keeps no type of its own under a context now."""
     source = ("type PosInt = { @Int | @Int.0 > 0 };\n\n"
               + _fn("f", "@PosInt", "Int",
                     "let @Array<Tuple<Int, Option<Int>>> = "
                     "[Tuple(@PosInt.0, None)];\n0"))
     assert _codes(source) == []
-    assert "Array<Tuple<{@Int | ...}, Option<Int>>>" in _recorded_arrays(
-        source)
+    assert "Array<Tuple<Int, Option<Int>>>" in _recorded_arrays(source)
 
 
 def test_repro_a_module_qualified_open_call_takes_the_element_type() -> None:
