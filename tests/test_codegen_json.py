@@ -1107,8 +1107,11 @@ class TestCanonicalDumps:
 
     def test_rejects_values_outside_read_json_domain(self) -> None:
         """A type ``read_json`` cannot produce means the ADT walk went
-        wrong; a plausible-looking string would hide that."""
-        with pytest.raises(TypeError, match="not a Json value"):
+        wrong; a plausible-looking string would hide that.  It is the
+        runtime's own state, not the input (#1502)."""
+        from vera.runtime import RuntimeInvariantError
+
+        with pytest.raises(RuntimeInvariantError, match="not a Json value"):
             dumps_canonical({1, 2})
 
     def test_non_finite_inside_a_document_raises(self) -> None:
