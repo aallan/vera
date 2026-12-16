@@ -717,13 +717,17 @@ def _assert_refused_one_guard(src: str) -> None:
     """An `@Int` written in place at a `Nat` field inside an array element:
     the construction descent decides it where it is built (#1943), and the
     solver refutes it (`@Int.0` may be negative), so `vera verify` refuses it
-    (`E503`) and nothing else; the module still holds the coercion's one
-    check, so -5 traps as a narrowing does and 5 runs to 5."""
+    (`E503`) and nothing else; -5 traps as a narrowing does and 5 runs to 5.
+    The element is built at the element type its binding declares (spec
+    §4.12.1, #1948), so the `@Int` is the field's own narrowing, checked
+    where it is stored, and no array value is coerced: the module holds no
+    composite coercion's check (it held one when the element was built at
+    `Wrap<Int>` and the array coerced to `Array<Wrap<Nat>>`)."""
     verified = _verified(src)
     assert [d.error_code for d in verified.errors] == ["E503"], [
         (d.error_code, d.description[:120]) for d in verified.errors]
     assert "W004" not in {w.error_code for w in verified.warnings}
-    assert len(_coercion_checks(_compiled(src))) == 1
+    assert _coercion_checks(_compiled(src)) == []
     _assert_traps(_ran(src, "f", -5))
     _assert_returns(_ran(src, "f", 5), 5)
 

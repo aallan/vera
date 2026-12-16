@@ -1470,10 +1470,18 @@ KNOWN_MULTI_SITE_ERROR_CODES: dict[str, frozenset[tuple[str, str]]] = {
         ("vera/checker/resolution.py", "ResolutionMixin._report_unknown_type"),
         ("vera/checker/resolution.py", "ResolutionMixin._resolve_named_type"),
     }),
+    # An array literal's element that is not of the literal's element type
+    # (spec §4.12.1, #1952): one with no join with the other elements, and
+    # one the element type, joined or expected, does not admit.
+    "E162": frozenset({
+        ("vera/checker/expressions.py",
+         "ExpressionsMixin._join_element_types"),
+        ("vera/checker/expressions.py", "ExpressionsMixin._judge_element"),
+    }),
     # Zero-size element type has no WASM representation: the array-literal
     # inferred form and the written Array/Map/Set type-expression form.
     "E135": frozenset({
-        ("vera/checker/expressions.py", "ExpressionsMixin._array_element_type"),
+        ("vera/checker/expressions.py", "ExpressionsMixin._zero_size_element"),
         ("vera/checker/resolution.py",
          "ResolutionMixin._refuse_array_component"),
         ("vera/checker/resolution.py", "ResolutionMixin._resolve_named_type"),

@@ -2247,6 +2247,11 @@ class TestTheRepositoryConfig:
     def test_the_copy_holds_what_the_selected_tests_read(self) -> None:
         also = self._cfg()["also_copy"]
         assert "scripts/" in also and "AGENTS.md" in also
+        # `tests/test_program_generator.py::test_the_workflow_keeps_what_it_claims`
+        # reads `.github/workflows/nightly-generator.yml`: without the
+        # workflows in the copy it fails there, the lane drops it, and the
+        # stats pass runs twice.
+        assert ".github/workflows/" in also
 
     def test_every_selected_file_exists(self) -> None:
         for path in self._cfg()["pytest_add_cli_args_test_selection"]:

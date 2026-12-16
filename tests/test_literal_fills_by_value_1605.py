@@ -534,6 +534,21 @@ _POSITIONS: dict[str, tuple[str, str, str]] = {
     "index_nested": ("arev([[Tuple(1, 1)], [Tuple(1, {L})]])[1][0]",
                      "arev([[Tuple(1, {S})], [Tuple(1, {L})]])[1][0]",
                      "Tuple<{C}, {C}>"),
+    # The array positions with the literal's element FIRST (#1949): the
+    # literal takes its type from the sibling element beside it in either
+    # order, as a literal argument does (spec §4.12.1, §4.2).
+    "element_rev": ("arev([{L}])", "arev([{L}, {S}])", "Array<{C}>"),
+    "index_rev": ("arev([{L}])[0]", "arev([{L}, {S}])[1]", "{C}"),
+    "index_tuple_rev": ("arev([Tuple(1, {L}), Tuple(1, 1)])[0]",
+                        "arev([Tuple(1, {L}), Tuple(1, {S})])[0]",
+                        "Tuple<{C}, {C}>"),
+    "index_option_rev": (
+        "arev([Tuple(1, Some({L})), Tuple(1, Some(1))])[0]",
+        "arev([Tuple(1, Some({L})), Tuple(1, Some({S}))])[0]",
+        "Tuple<{C}, Option<{C}>>"),
+    "index_nested_rev": ("arev([[Tuple(1, {L})], [Tuple(1, 1)]])[0][0]",
+                         "arev([[Tuple(1, {L})], [Tuple(1, {S})]])[0][0]",
+                         "Tuple<{C}, {C}>"),
     # A generic constructor's field taken apart by a binder (W203 find 2):
     # the sibling fixes the constructor's parameter, and the literal is an
     # argument of `idg`, a call of its own, at that field.
@@ -544,7 +559,8 @@ _POSITIONS: dict[str, tuple[str, str, str]] = {
 }
 
 #: The positions whose literal sits in an element the index does not read.
-_INDEX_BESIDE = ("index_tuple", "index_option", "index_nested")
+_INDEX_BESIDE = ("index_tuple", "index_option", "index_nested",
+                 "index_tuple_rev", "index_option_rev", "index_nested_rev")
 #: The positions a binder takes a generic constructor's field apart at.
 _FIELDS = ("field_match", "field_destructure")
 
@@ -559,6 +575,7 @@ _SIBLINGS = {"none": None, "nat": "@Nat.0", "int": "@Int.0"}
 #: not reach, so a `Byte` binder over it is refused (E314, E170): not this
 #: rule's either.
 _BYTE_UNREACHED = ("element", "tuple", "index", "destructure",
+                   "element_rev", "index_rev",
                    *_INDEX_BESIDE, *_FIELDS)
 
 
@@ -677,7 +694,7 @@ def _disclosed_below_the_head(position: str, context: str) -> bool:
     check to emit, so its row is disclosed (an unguarded E506) and the value
     binds as it is, whatever it is: a 255 or a -3 at `Small` runs on."""
     return context == "Small" and position in (
-        "option", "element", "tuple", *_INDEX_BESIDE)
+        "option", "element", "element_rev", "tuple", *_INDEX_BESIDE)
 
 
 #: How many components a disclosed binding narrows below its head.
@@ -709,7 +726,7 @@ _CELLS = [
     # sibling `@Nat` that fixes it, is left Tier 3 and traps where the same
     # literal in a tuple component is refuted (E503), main alike: which the
     # verifier owes is not this rule's to say (W204 hand-over, Q2).
-    and not (p == "index_option" and s == "nat")
+    and not (p in ("index_option", "index_option_rev") and s == "nat")
 ]
 
 

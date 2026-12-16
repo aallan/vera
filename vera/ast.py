@@ -8,6 +8,7 @@ The hierarchy is shallow: Node → category base → concrete node.
 from __future__ import annotations
 
 import itertools
+import math
 from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum
 from typing import Any
@@ -161,7 +162,15 @@ def _serialise(val: Any) -> Any:
         return [_serialise(v) for v in val]
     if isinstance(val, Enum):
         return val.value
-    if val is None or isinstance(val, (str, int, float, bool)):
+    if isinstance(val, float):
+        # The tree as it is held: a finite float is written unchanged, and
+        # one JSON has no number for is the text `float_to_string` gives
+        # (#2009).
+        if math.isfinite(val):
+            return val
+        from vera.wasm import float_print
+        return float_print.json_float(val, zero_sign=True)
+    if val is None or isinstance(val, (str, int, bool)):
         return val
     return str(val)  # pragma: no cover
 

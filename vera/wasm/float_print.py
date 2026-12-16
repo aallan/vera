@@ -911,3 +911,17 @@ def float_text(value: float) -> str:
         return "inf" if value > 0 else "-inf"
     text = format_json_number(value)
     return text if "." in text or "e" in text else text + ".0"
+
+
+def json_float(value: float, *, zero_sign: bool) -> float | str:
+    """*value* for a ``--json`` envelope (#2009): ``"nan"``, ``"inf"`` or
+    ``"-inf"`` (as :func:`float_text` spells them) when non-finite, and a
+    JSON number otherwise.
+
+    *zero_sign* says whether ``-0.0`` keeps its sign.  A result does not:
+    a zero is written ``0.0``, as :func:`float_text` prints it (#1978).  An
+    input does: ``1.0 / -0.0`` and ``1.0 / 0.0`` differ, so an argument
+    written without its sign is a different argument."""
+    if not math.isfinite(value):
+        return float_text(value)
+    return value if zero_sign else value + 0.0

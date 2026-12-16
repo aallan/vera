@@ -1683,7 +1683,7 @@ that changes the generator, its instrument or the workflow, and any seeds
 when GitHub runs it, hours later on this repository.  A night's seeds start at
 its day's offset from 2026-10-01 times 100,000, so no two nights share one.
 On the runner's four workers the short night takes 1.24 s a program, so a
-night of 1,400 is about 29 minutes of the step's 45; on a laptop the warm differential is 0.87 s of a program's 1.20 s.
+night of 1,400 is about 29 minutes of the step's 75 (nights on `main` have taken 27 to 41, and a slow runner 1.6 times that); on a laptop the warm differential is 0.87 s of a program's 1.20 s.
 
 **A find.**  A find outside the known classes is minimised: a function, a
 module's function or the module dropped with a literal standing in for each

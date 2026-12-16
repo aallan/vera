@@ -794,10 +794,10 @@ WHOLE: dict[str, tuple[str, str, str, str]] = {
         "data type and make the array of that type."),
     "E162-element-type-open": ("E162", "check", ENDO + _fn("@Bool", "@Int",
         "let @Int = [mk(()), 1][0];\n  0"),
-        "Give element 1 the literal's element type, or give every element "
-        "the type `Int` if that is what the array holds.  To keep values of "
-        "different types in one array, wrap each in a constructor of one "
-        "data type and make the array of that type."),
+        "Give element 0 the type `Int`, or give every element element 0's "
+        "type if that is what the array holds.  To keep values of different "
+        "types in one array, wrap each in a constructor of one data type and "
+        "make the array of that type."),
     "E162-element-open": ("E162", "check", CASES["E162-open-variable"].source,
         "Give element 1 the type `fn(Int -> Int) effects(pure)`, or give "
         "every element element 1's type if that is what the array holds.  "
