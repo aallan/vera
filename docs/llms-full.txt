@@ -865,7 +865,7 @@ result_map(Ok(10), fn(@Int -> @Int) effects(pure) { @Int.0 + 1 })
 -- returns Ok(11)
 ```
 
-These are generic functions that follow the `domain_verb` naming convention. They are automatically injected and undergo normal monomorphization. If you define a function with the same name, your definition takes precedence, inside the prelude's own bodies as well as your code: the prelude's `json_get_string` calls `json_get` by bare name, so a user `json_get` changes its answer or, with a different signature, stops the module loading. Pick a distinct name unless you mean to replace the prelude's everywhere.
+These are generic functions that follow the `domain_verb` naming convention. They are automatically injected and undergo normal monomorphization. Their names are reserved, as every built-in's is: a function of your own with one of these names (or any other prelude function's, such as `json_get` or `html_attr`), at the top level or in a `where` block, is refused at `vera check` with E151. Pick a distinct name (`json_get_custom`, say).
 
 ### Array operations
 

@@ -19,8 +19,8 @@ those parameters.  Each built-in gets these cells:
 - for a `Host` record, the same call in a function code generation drops
   (E602) declares what no call declares: a module declares the imports its
   emitted code calls;
-- E151 refuses a declaration of its name, except a `Prelude` record's, whose
-  declaration replaces the prelude's body and is accepted;
+- E151 refuses a declaration of its name, a `Prelude` record's as every
+  other's (#1469 reserved the library's function names);
 - its emitter exists on `WasmContext` and takes the arguments its record's
   convention hands it, at the record's arity;
 - for a `Host` record, the Python host's binding table binds exactly the
@@ -1496,7 +1496,10 @@ def test_a_modules_private_show_does_not_displace_the_intrinsic(tmp_path: Path) 
 
 
 def test_the_prelude_records_are_the_prelude_bodies() -> None:
-    """A `Prelude` record's arity, and a non-generic one's types, are its body's."""
+    """A `Prelude` record's arity, and a non-generic one's types, are its
+    declaration's as written: the record is built from the declaration
+    (`prelude.library_builtins`), and this reads the declaration's type
+    expressions as text, beside the resolver that builds the record."""
     from vera import prelude
 
     from vera.ast import FnDecl, format_type

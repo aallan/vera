@@ -429,18 +429,14 @@ def test_the_distribution_check_refuses_a_wheel_without_a_library_file(
         module._check_wheel(short, name, version)
 
 
-def test_an_installed_copy_compiles_a_program_that_calls_the_library(
-        tmp_path: Path) -> None:
+def _installed_copy(site: Path) -> Path:
     """The files a wheel holds (every module of the `vera*` packages and
-    the package data `pyproject.toml` names), copied outside the checkout,
-    compile and run a program that calls a library function, in an
-    isolated interpreter that imports only that copy."""
-    import sys
+    the package data `pyproject.toml` names), copied under *site*; the
+    copy's `vera` package is returned."""
     import tomllib
 
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     package_data = data["tool"]["setuptools"]["package-data"]
-    site = tmp_path / "site"
     for source in (ROOT / "vera").rglob("*"):
         if not source.is_file() or "__pycache__" in source.parts:
             continue
@@ -453,24 +449,175 @@ def test_an_installed_copy_compiles_a_program_that_calls_the_library(
             target = site / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)
-    assert (site / "vera" / "library" / "json.vera").is_file()
+    return site / "vera"
+
+
+#: The start of a script run in an isolated interpreter that imports only
+#: the copy under ``sys.argv[1]``.
+_IN_COPY = (
+    "import json, sys; sys.path.insert(0, sys.argv[1]); import vera; "
+    "assert vera.__file__.startswith(sys.argv[1]), vera.__file__; ")
+
+#: ``vera`` with the arguments after the copy's site.
+_CLI = (_IN_COPY + "from vera.cli import main; "
+        "sys.argv = ['vera', *sys.argv[2:]]; sys.exit(main())")
+
+#: Each named built-in's record: its parameter and result types, or null.
+_RECORDS = (
+    _IN_COPY + "from vera.builtins import BUILTINS; "
+    "from vera.types import pretty_type; "
+    "print(json.dumps({n: [[pretty_type(p) for p in BUILTINS[n].signature.params], "
+    "pretty_type(BUILTINS[n].signature.ret)] if n in BUILTINS else None "
+    "for n in sys.argv[2:]}))")
+
+
+def _in_copy(site: Path, script: str, *args: str | Path) -> list[str]:
+    """The command that runs *script* in an isolated interpreter importing
+    only the copy under *site*, with *args*; each test runs it itself."""
+    import sys
+
+    return [sys.executable, "-I", "-c", script, str(site), *map(str, args)]
+
+
+def test_an_installed_copy_compiles_a_program_that_calls_the_library(
+        tmp_path: Path) -> None:
+    """The files a wheel holds, copied outside the checkout, compile and
+    run a program that calls a library function, in an isolated
+    interpreter that imports only that copy."""
+    site = tmp_path / "site"
+    assert (_installed_copy(site) / "library" / "json.vera").is_file()
     program = tmp_path / "length.vera"
     program.write_text(
         "public fn main(@Unit -> @Unit)\n  requires(true)\n  ensures(true)\n"
         "  effects(<IO>)\n{\n"
         '  IO.print(int_to_string(json_array_length(JArray([JNull, JNull]))));'
         "\n  ()\n}\n", encoding="utf-8")
-    script = (
-        "import sys; sys.path.insert(0, sys.argv[1]); import vera; "
-        "assert vera.__file__.startswith(sys.argv[1]), vera.__file__; "
-        "from vera.cli import main; sys.argv = ['vera', 'run', sys.argv[2]]; "
-        "sys.exit(main())")
     ran = subprocess.run(
-        [sys.executable, "-I", "-c", script, str(site), str(program)],
+        _in_copy(site, _CLI, "run", program), cwd=site.parent,
         capture_output=True, text=True, encoding="utf-8", timeout=120,
-        check=False, cwd=tmp_path)
+        check=False)
     assert ran.returncode == 0, ran.stderr
     assert ran.stdout.strip() == "2"
+
+
+# --- the registry's record of a library function is its declaration's ------
+
+_IS_NULL = """
+private fn json_is_null(@Json -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> true,
+    JBool(@Bool) -> false,
+    JNumber(@Float64) -> false,
+    JString(@String) -> false,
+    JArray(@Array<Json>) -> false,
+    JObject(@Map<String, Json>) -> false
+  }
+}
+"""
+
+
+def _edit_the_library(package: Path) -> None:
+    """In the copy *package*: `json_array_get`'s index retyped `@Nat` and a
+    function, `json_is_null`, added, each in the library file alone, and
+    the added function's `since` given, the one fact of its record a
+    declaration has no place for."""
+    json_file = package / "library" / "json.vera"
+    text = json_file.read_text(encoding="utf-8")
+    start = text.index("private fn json_array_get(@Json, @Int -> @Option<Json>)")
+    end = text.index("\nprivate fn", start)
+    text = text[:start] + text[start:end].replace("@Int", "@Nat") + text[end:]
+    json_file.write_text(text + _IS_NULL, encoding="utf-8")
+    registry = package / "builtins.py"
+    since = "LIBRARY_SINCE: Mapping[str, str] = {\n"
+    registry.write_text(registry.read_text(encoding="utf-8").replace(
+        since, since + '    "json_is_null": "0.2.12",\n'), encoding="utf-8")
+
+
+_CALLS_THE_EDITED_LIBRARY = """\
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print(if json_is_null(JNull) then { "null" } else { "other" });
+  ()
+}
+"""
+
+
+def test_repro_the_registry_follows_the_library_file(tmp_path: Path) -> None:
+    """A function added to a library file, and a parameter type changed in
+    one, reach the registry, `vera builtins --json` and the checker with
+    no edit to a signature anywhere else: the record is built from the
+    declaration."""
+    site = tmp_path / "site"
+    _edit_the_library(_installed_copy(site))
+    records = subprocess.run(
+        _in_copy(site, _RECORDS, "json_array_get", "json_is_null"),
+        cwd=site.parent,
+        capture_output=True, text=True, encoding="utf-8", timeout=120,
+        check=False)
+    assert records.returncode == 0, records.stderr
+    assert json.loads(records.stdout) == {
+        "json_array_get": [["Json", "Nat"], "Option<Json>"],
+        "json_is_null": [["Json"], "Bool"],
+    }
+    listed = subprocess.run(
+        _in_copy(site, _CLI, "builtins", "--json"), cwd=site.parent,
+        capture_output=True, text=True, encoding="utf-8", timeout=120,
+        check=False)
+    assert listed.returncode == 0, listed.stderr
+    assert {"name": "json_is_null", "module": "core", "kind": "function",
+            "since": "0.2.12"} in json.loads(listed.stdout)["items"]
+    program = tmp_path / "is_null.vera"
+    program.write_text(_CALLS_THE_EDITED_LIBRARY, encoding="utf-8")
+    ran = subprocess.run(
+        _in_copy(site, _CLI, "run", program), cwd=site.parent,
+        capture_output=True, text=True, encoding="utf-8", timeout=120,
+        check=False)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert ran.stdout.strip() == "null"
+
+
+def test_a_library_function_without_a_since_is_refused(tmp_path: Path) -> None:
+    """`LIBRARY_SINCE` holds the one fact a declaration cannot state, and
+    the registry refuses to build when its keys are not exactly the
+    library's functions."""
+    site = tmp_path / "site"
+    package = _installed_copy(site)
+    json_file = package / "library" / "json.vera"
+    json_file.write_text(
+        json_file.read_text(encoding="utf-8") + _IS_NULL, encoding="utf-8")
+    listed = subprocess.run(
+        _in_copy(site, _CLI, "builtins", "--json"), cwd=site.parent,
+        capture_output=True, text=True, encoding="utf-8", timeout=120,
+        check=False)
+    assert listed.returncode != 0
+    assert "LIBRARY_SINCE must name exactly the library's functions" in listed.stderr
+    assert "missing ['json_is_null']" in listed.stderr
+
+
+def test_repro_every_library_record_came_from_the_library() -> None:
+    """The registry says where each record came from: every function a
+    library file declares has a record built from that file, and no
+    other record is lowered as a library body."""
+    from vera.builtins import BUILTINS, Prelude
+
+    declared: dict[str, str] = {}
+    for path in sorted(LIBRARY.glob("*.vera")):
+        for tld in pipeline.parse(path).program.declarations:
+            if isinstance(tld.decl, ast.FnDecl):
+                declared[tld.decl.name] = path.stem
+    assert declared
+    came_from = {
+        name: getattr(spec.lowering, "file", None)
+        for name, spec in BUILTINS.items()
+        if isinstance(spec.lowering, Prelude)}
+    assert came_from == declared
 
 
 def test_the_call_graph_is_not_empty() -> None:

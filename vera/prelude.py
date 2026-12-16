@@ -21,8 +21,12 @@ import functools
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from types import MappingProxyType
+from typing import TYPE_CHECKING
 
 from vera import ast
+
+if TYPE_CHECKING:  # pragma: no cover — vera.builtins reads this module
+    from vera.builtins import BuiltinSpec
 
 
 # #851 — synthetic origin filename for prelude-injected declarations.
@@ -106,6 +110,23 @@ def _library_fns() -> Iterator[ast.FnDecl]:
     for tld in _library_program().declarations:
         if isinstance(tld.decl, ast.FnDecl):
             yield tld.decl
+
+
+def _file_of(decl: ast.Decl) -> str:
+    """The library file (a name in :data:`LIBRARY_FILES`) that declares
+    *decl*, a declaration of :func:`_library_program`: the file whose lines
+    of the joined buffer hold its first line."""
+    if decl.span is None:  # pragma: no cover — a parsed declaration has one
+        raise ValueError(f"library declaration {decl!r} has no position")
+    found = LIBRARY_FILES[0]
+    line = 1
+    for name in LIBRARY_FILES:
+        if line > decl.span.line:
+            break
+        found = name
+        # The buffer joins the files with one "\n".
+        line += library_source(name).count("\n") + 1
+    return found
 
 
 @functools.lru_cache(maxsize=1)
@@ -339,9 +360,90 @@ def prelude_forall_vars_read() -> Mapping[str, frozenset[str]]:
     for decl in _library_fns():
         if decl.forall_vars:
             read[decl.name] = frozenset(
-                v.removeprefix(_PRELUDE_TYPEVAR_PREFIX)
-                for v in _forall_vars_read(decl))
+                _registry_var(v) for v in _forall_vars_read(decl))
     return MappingProxyType(read)
+
+
+def _registry_var(name: str) -> str:
+    """A library type variable as the registry spells it: ``VeraT`` is
+    ``T``.  The library writes its own in the reserved ``Vera`` namespace;
+    the registry's are namespaced again where ``TypeEnv`` registers them
+    (#970)."""
+    return name.removeprefix(_PRELUDE_TYPEVAR_PREFIX)
+
+
+@functools.lru_cache(maxsize=1)
+def library_builtins() -> tuple[BuiltinSpec, ...]:
+    """The built-in registry's record of every function the library
+    declares, built from its declaration, in file order: the records
+    :data:`vera.builtins.BUILTINS` holds with a ``Prelude`` lowering.
+
+    The declaration is the one place a library function's name, signature
+    and contract are written.  Its parameter and result types, its type
+    variables, their constraints and its effect row are resolved here by
+    the resolver every reader of a type expression shares
+    (:func:`vera.naming.resolve_type_expr`), against the library's own type
+    aliases and data types, so the registry's signature is the one the
+    checker gives the declaration when it checks the library's bodies.  The
+    contract is not copied: the verifier and code generation read it from
+    the declaration.  What a declaration cannot state, the version that
+    first registered the function, is :data:`vera.builtins.LIBRARY_SINCE`,
+    and its keys must be exactly the library's functions.  Cached: the
+    files are the package's.
+    """
+    from vera.builtins import LIBRARY_SINCE, BuiltinSpec, Prelude, Signature
+    from vera.naming import (
+        AliasEnv,
+        alias_env_of_decls,
+        resolve_type_expr,
+        with_type_params,
+    )
+    from vera.types import (
+        FunctionType,
+        Type,
+        TypeVar,
+        contains_unknown,
+        substitute,
+    )
+
+    decls = [tld.decl for tld in _library_program().declarations]
+    aliases = alias_env_of_decls(
+        d for d in decls if isinstance(d, ast.TypeAliasDecl))
+    env = AliasEnv(
+        aliases=aliases.aliases, alias_params=aliases.alias_params,
+        data_types={d.name: index for index, d in enumerate(decls)
+                    if isinstance(d, ast.DataDecl)})
+    fns = [d for d in decls if isinstance(d, ast.FnDecl)]
+    names = {fn.name for fn in fns}
+    if names != set(LIBRARY_SINCE):
+        raise ValueError(
+            "vera.builtins.LIBRARY_SINCE must name exactly the library's"
+            f" functions: missing {sorted(names - set(LIBRARY_SINCE))},"
+            f" not in the library {sorted(set(LIBRARY_SINCE) - names)}")
+    specs: list[BuiltinSpec] = []
+    for fn in fns:
+        forall = fn.forall_vars or ()
+        rename: dict[str, Type] = {v: TypeVar(_registry_var(v)) for v in forall}
+        signature = substitute(resolve_type_expr(
+            ast.FnType(params=fn.params, return_type=fn.return_type,
+                       effect=fn.effect),
+            with_type_params(env, forall)), rename)
+        if (not isinstance(signature, FunctionType)
+                or contains_unknown(signature)):
+            raise ValueError(  # pragma: no cover — the library's own typo
+                f"library function {fn.name!r} has a type the registry"
+                " cannot state")
+        specs.append(BuiltinSpec(
+            fn.name,
+            Signature(
+                signature.params, signature.return_type,
+                tuple(map(_registry_var, forall)) or None,
+                signature.effect,
+                tuple((c.ability_name, _registry_var(c.type_var))
+                      for c in fn.forall_constraints or ())),
+            since=LIBRARY_SINCE[fn.name],
+            lowering=Prelude(_file_of(fn))))
+    return tuple(specs)
 
 
 @functools.lru_cache(maxsize=1)
