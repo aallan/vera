@@ -706,13 +706,18 @@ def execute(
     own["read_line"] = (read_line_type, host_read_line)
 
     # Host function: vera.read_file(ptr, len) -> i32  [Result<String,String>]
+    # The file's bytes, in binary mode: no line ending is translated on any
+    # platform (spec §9.5.1, #1731), as the WASI adapter reads them.  The
+    # strict decode keeps a file that is not UTF-8 an `Err` (spec §12.4.1.3);
+    # the `Ok` is the bytes themselves, which for UTF-8 are the decode's.
     def host_read_file(
         caller: wasmtime.Caller, ptr: int, length: int,
     ) -> int:
         path = _read_wasm_string(caller, ptr, length)
         try:
-            contents = Path(path).read_text(encoding="utf-8")
-            return _alloc_result_ok_string(caller, contents)
+            contents = Path(path).read_bytes()
+            contents.decode("utf-8")
+            return _alloc_result_ok_bytes(caller, contents)
         except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
             return _alloc_result_err_string(caller, str(exc))
 
@@ -730,9 +735,12 @@ def execute(
         d_ptr: int, d_len: int,
     ) -> int:
         path = _read_wasm_string(caller, p_ptr, p_len)
+        # Decoded as every String the host reads is (a byte that is not
+        # UTF-8 becomes U+FFFD), then written in binary mode, so no `\n`
+        # becomes `\r\n` on Windows (spec §9.5.1, #1731).
         data = _read_wasm_string(caller, d_ptr, d_len)
         try:
-            Path(path).write_text(data, encoding="utf-8")
+            Path(path).write_bytes(data.encode("utf-8"))
             return _alloc_result_ok_unit(caller)
         except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
             return _alloc_result_err_string(caller, str(exc))

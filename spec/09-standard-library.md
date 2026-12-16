@@ -392,6 +392,8 @@ public fn main(-> @Unit)
 }
 ```
 
+Neither `read_file` nor `write_file` translates a line ending, on any platform or target: `read_file` gives a `\r\n` or a lone `\r` in the file as it is, and `write_file` writes each `\n`, `\r\n` and `\r` in the string as it is, with no `\r` added on Windows.
+
 `read_bytes` and `write_bytes` move a file's bytes as they are: no byte is decoded, replaced or translated, a line ending included, on any platform. `read_bytes` is `Err` only for a file that cannot be opened or read, and an empty file is `Ok` of the empty array. `string_to_bytes` and `bytes_to_string` (Section 9.6.11) convert between bytes and a `String`.
 
 For the runtime implementation of IO operations, see Chapter 12, Section 12.4.1.

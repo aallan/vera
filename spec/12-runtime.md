@@ -211,7 +211,7 @@ The `execute()` function accepts an optional `stdin` parameter. If provided, `re
 
 **Behaviour:**
 1. Decode the file path from linear memory.
-2. Attempt to read the file contents as UTF-8.
+2. Attempt to read the file's bytes, with no line ending translated (Chapter 9, Section 9.5.1), and decode them as UTF-8.
 3. On success: construct a `Result.Ok` ADT on the WASM heap containing the file contents as a String (tag=0, str\_ptr, str\_len). Return the heap pointer.
 4. On failure: construct a `Result.Err` ADT containing the error message (tag=1, str\_ptr, str\_len). Return the heap pointer.
 
@@ -231,7 +231,7 @@ The host allocates memory via the exported `$alloc` function.
 
 **Behaviour:**
 1. Decode the file path and content from linear memory.
-2. Attempt to write the content to the file.
+2. Attempt to write the content to the file, with no line ending translated (Chapter 9, Section 9.5.1).
 3. On success: construct a `Result.Ok` ADT with tag=0 (no payload for Unit). Return the heap pointer.
 4. On failure: construct a `Result.Err` ADT containing the error message (tag=1, str\_ptr, str\_len). Return the heap pointer.
 

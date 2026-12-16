@@ -1498,8 +1498,8 @@ The IO effect is built-in, so no declaration is needed. It provides these operat
 | `IO.print` | `String -> Unit` | Print a string to stdout (no implicit newline; flushes per call) |
 | `IO.read_line` | `Unit -> String` | Read a line from stdin |
 | `IO.read_char` | `Unit -> Result<String, String>` | Read one character from stdin: cbreak mode on a Unix TTY, where Ctrl-D gives `Err("EOF")`; redirected input reads one character from the stdin stream and gives `Err("EOF")` at end of input.  Not supported on the browser target, which would need JSPI for suspend/resume. |
-| `IO.read_file` | `String -> Result<String, String>` | Read file contents |
-| `IO.write_file` | `String, String -> Result<Unit, String>` | Write string to file |
+| `IO.read_file` | `String -> Result<String, String>` | Read file contents, with no newline translation (a `\r\n` reads as it is) |
+| `IO.write_file` | `String, String -> Result<Unit, String>` | Write string to file, with no newline translation |
 | `IO.read_bytes` | `String -> Result<Array<Byte>, String>` | Read a file's bytes, unchanged (no UTF-8 decoding, no newline translation) |
 | `IO.write_bytes` | `String, Array<Byte> -> Result<Unit, String>` | Write bytes to a file, unchanged |
 | `IO.args` | `Unit -> Array<String>` | Get command-line arguments |
