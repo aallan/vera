@@ -13,6 +13,7 @@ from vera.wasm.helpers import (
     WasmSlotEnv,
     _is_host_handle_type,
     gc_shadow_push,
+    gc_shadow_push_slot,
 )
 
 
@@ -708,10 +709,11 @@ class CallsArraysMixin:
         # the caller will either consume the return immediately
         # or unwind the slot.  array_map's loop body stores the
         # return into `dst[idx]` and never unwinds — one slot
-        # leaks per iteration, exhausting the 16 KiB / 4 096-entry
-        # shadow stack at ~4 000 elements.  We compute the
-        # "needs unwind" flag here and emit a pop after the store
-        # in the loop body below.
+        # leaks per iteration, growing the shadow stack with the
+        # array.  We compute the "needs unwind" flag here and,
+        # after the store in the loop body below, restore the `$gc_sp`
+        # the loop started at, which pops that slot (#1719: a pop is a
+        # restore of a saved `$gc_sp`, never a step back).
         b_is_adt = (
             b_wasm == "i32"
             and b_type not in ("Bool", "Byte")
@@ -775,6 +777,10 @@ class CallsArraysMixin:
         sig_name = self._closure_sigs[sig_key]
 
         # Loop.
+        if b_needs_unwind:
+            loop_sp = self.alloc_local("i32")
+            instructions.append("global.get $gc_sp")
+            instructions.append(f"local.set {loop_sp}")
         instructions.append("i32.const 0")
         instructions.append(f"local.set {idx}")
         instructions.append("block $brk_map")
@@ -845,12 +851,10 @@ class CallsArraysMixin:
         # for heap-pointer returns; once we've stored the value into
         # `dst[idx]` (which is itself rooted via `gc_shadow_push(dst)`
         # before the loop), the per-iteration root is redundant.
-        # Without this pop, a 4 000-element `array_map<_, ADT>`
-        # exhausts the 16 KiB / 4 096-entry shadow stack.
+        # Without this pop, the shadow stack would grow by a root per
+        # element.
         if b_needs_unwind:
-            instructions.append("    global.get $gc_sp")
-            instructions.append("    i32.const 4")
-            instructions.append("    i32.sub")
+            instructions.append(f"    local.get {loop_sp}")
             instructions.append("    global.set $gc_sp")
 
         # idx++, loop.
@@ -1192,20 +1196,16 @@ class CallsArraysMixin:
         # 2. Evaluate init → U, save.  For pair U, stack order is
         # (ptr, len) from most recent push; pop len then ptr.
         instructions.extend(init_instrs)
-        # `gc_shadow_push` stores at `$gc_sp` and THEN advances it, so the
-        # slot's address is the pre-push `$gc_sp`.  Read once, here.
+        # The slot's address is `$gc_sp - 4` after the push, which may
+        # have opened a new chunk (#1719): `gc_shadow_push_slot` reads it.
         if u_is_pair:
             instructions.append(f"local.set {acc_len}")
             instructions.append(f"local.set {acc_ptr}")
-            instructions.append("global.get $gc_sp")
-            instructions.append(f"local.set {acc_root_addr}")
-            instructions.extend(gc_shadow_push(acc_ptr))
+            instructions.extend(gc_shadow_push_slot(acc_ptr, acc_root_addr))
         else:
             instructions.append(f"local.set {acc}")
             if u_needs_root:
-                instructions.append("global.get $gc_sp")
-                instructions.append(f"local.set {acc_root_addr}")
-                instructions.extend(gc_shadow_push(acc))
+                instructions.extend(gc_shadow_push_slot(acc, acc_root_addr))
 
         # 3. Evaluate fn → handle, save, shadow-push.
         instructions.extend(fn_instrs)
@@ -1229,6 +1229,10 @@ class CallsArraysMixin:
         sig_name = self._closure_sigs[sig_key]
 
         # 5. Loop.
+        if u_needs_root:
+            loop_sp = self.alloc_local("i32")
+            instructions.append("global.get $gc_sp")
+            instructions.append(f"local.set {loop_sp}")
         instructions.append("i32.const 0")
         instructions.append(f"local.set {idx}")
         instructions.append("block $brk_fold")
@@ -1281,18 +1285,12 @@ class CallsArraysMixin:
         # the return value as a fresh root (so a stash-then-GC
         # caller stays sound).  We're about to overwrite the
         # accumulator's pre-call slot in place, so the per-call
-        # post-push is redundant — and accumulating it across
-        # iterations both leaks shadow-stack space (overflow at
-        # ~4 000 elements) and breaks the `gc_sp - 8` arithmetic
-        # below: after the second iteration that offset addresses
-        # the leaked slot from the previous call, not the
-        # accumulator's pre-call slot.  Pop the closure's
-        # post-push here so the overwrite math operates on the
-        # original layout.
+        # post-push is redundant, and accumulating it across
+        # iterations would grow the shadow stack by a root per
+        # element.  Pop the closure's post-push here by restoring
+        # the `$gc_sp` the loop started at.
         if u_needs_root:
-            instructions.append("    global.get $gc_sp")
-            instructions.append("    i32.const 4")
-            instructions.append("    i32.sub")
+            instructions.append(f"    local.get {loop_sp}")
             instructions.append("    global.set $gc_sp")
 
         if u_is_pair:
@@ -1547,6 +1545,10 @@ class CallsArraysMixin:
         sig_name = self._closure_sigs[sig_key]
 
         # Loop
+        if b_needs_unwind:
+            loop_sp = self.alloc_local("i32")
+            ins.append("global.get $gc_sp")
+            ins.append(f"local.set {loop_sp}")
         ins.append("i32.const 0")
         ins.append(f"local.set {idx}")
         ins.append("block $brk_mapi")
@@ -1614,9 +1616,7 @@ class CallsArraysMixin:
         # #570: unwind the closure's post-restore return-value root.
         # See `_translate_array_map` for the long version — same fix.
         if b_needs_unwind:
-            ins.append("    global.get $gc_sp")
-            ins.append("    i32.const 4")
-            ins.append("    i32.sub")
+            ins.append(f"    local.get {loop_sp}")
             ins.append("    global.set $gc_sp")
 
         # idx++, loop
@@ -2268,7 +2268,13 @@ class CallsArraysMixin:
         # mirroring ``_translate_array_fold``'s accumulator rooting.
         if t_needs_root:
             root_local = tmp_a if t_is_pair else tmp
-            ins.extend(gc_shadow_push(root_local))
+            root_slot = self.alloc_local("i32")
+            ins.extend(gc_shadow_push_slot(root_local, root_slot))
+        # Where the shadow stack stands for the whole sort: each
+        # comparator call's return root is popped by restoring it.
+        sort_sp = self.alloc_local("i32")
+        ins.append("global.get $gc_sp")
+        ins.append(f"local.set {sort_sp}")
 
         # Initial copy: dst[k] = arr[k] for k in [0, arr_len).  Reuse
         # the i local as the loop counter.
@@ -2366,14 +2372,12 @@ class CallsArraysMixin:
             ins.append(f"    {t_load2} offset=0")
             ins.append(f"    local.set {tmp}")
         # Refresh the shadow-stack root with the newly-loaded
-        # pointer.  The slot is the most recently-pushed one
-        # (gc_sp - 4) for pair tmp_a / ADT tmp alike; no-op for
-        # primitive T where no slot was reserved.
+        # pointer, through the slot address its push captured, for
+        # pair tmp_a / ADT tmp alike; no-op for primitive T where no
+        # slot was reserved.
         if t_needs_root:
             root_local = tmp_a if t_is_pair else tmp
-            ins.append("    global.get $gc_sp")
-            ins.append("    i32.const 4")
-            ins.append("    i32.sub")
+            ins.append(f"    local.get {root_slot}")
             ins.append(f"    local.get {root_local}")
             ins.append("    i32.store")
 
@@ -2437,11 +2441,8 @@ class CallsArraysMixin:
         # pointer with ``i32.load offset=0`` — the per-call root is
         # redundant.  Without this pop, an ``n``-element insertion
         # sort can issue up to ``n*(n-1)/2`` comparator calls, each
-        # leaking 4 bytes; ~200 reverse-sorted elements suffices to
-        # exhaust the 16 KiB / 4 096-entry shadow stack.
-        ins.append("        global.get $gc_sp")
-        ins.append("        i32.const 4")
-        ins.append("        i32.sub")
+        # leaking a root.  The pop restores the sort's `$gc_sp`.
+        ins.append(f"        local.get {sort_sp}")
         ins.append("        global.set $gc_sp")
         ins.append("        i32.const 2")
         ins.append("        i32.ne")

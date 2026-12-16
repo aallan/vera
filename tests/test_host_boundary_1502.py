@@ -766,8 +766,8 @@ class Invariant:
 
 
 INVARIANTS: dict[str, Invariant] = {
-    "missing $gc_stack_limit (json_parse)": Invariant(
-        "jp", _drop('(export "vera.gc_stack_limit") '), "host_error", "gc_stack_limit"),
+    "missing $gc_push (json_parse)": Invariant(
+        "jp", _drop('  (export "vera.gc_push" (func $gc_push))\n'), "host_error", "gc_push"),
     "missing map export (json_parse)": Invariant(
         "jp", _drop('  (export "map_from_arrays$ks_vb" (func $map_from_arrays$ks_vb))\n'),
         "host_error", "map_from_arrays$ks_vb"),
@@ -776,9 +776,12 @@ INVARIANTS: dict[str, Invariant] = {
         "host_error", "register_wrapper"),
     "missing allocator (json_parse)": Invariant(
         "jp", _drop('  (export "vera.alloc" (func $alloc))\n'), "host_error", "vera.alloc"),
+    # The host pushes through the module's own `$gc_push` (#1719), which
+    # stores at `$gc_sp`: a negative one is an address past the end of
+    # memory, and the store traps there.
     "negative shadow-stack pointer (json_parse)": Invariant(
         "jp", _edit(r'(\(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )\d+', r"\g<1>-8"),
-        "host_error", "shadow-stack pointer is negative"),
+        "out_of_bounds", ""),
     "stale Decimal handle (decimal_div)": Invariant(
         "dd", _forged_args("$vera.decimal_div", 99999, 99998), "host_error",
         "Decimal handle 99999 names no value"),
@@ -836,11 +839,11 @@ def test_a_runtime_invariant_inside_a_failure_valued_import_stops_the_program(
 
 def test_every_runtime_state_raise_in_the_heap_is_the_invariant_type() -> None:
     """A `raise` in `vera/runtime/heap.py` is the runtime's own state, and is
-    a `RuntimeInvariantError` the boundary passes, bar three named here: the
+    a `RuntimeInvariantError` the boundary passes, bar two named here: the
     out-of-bounds containment, a `wasmtime.WasmtimeError` the boundary
-    already passes; the shadow-stack window's overflow on a large valid input
-    (#692), a property of the input this host's window cannot hold; and the
-    serve driver's two layout checks, which run outside any host import."""
+    already passes; and the serve driver's two layout checks, which run
+    outside any host import.  The shadow-stack window's overflow (#692) went
+    with the window (#1719): the host pushes through the module's push."""
     import ast
 
     tree = ast.parse((ROOT / "vera" / "runtime" / "heap.py").read_text(encoding="utf-8"))
@@ -850,9 +853,8 @@ def test_every_runtime_state_raise_in_the_heap_is_the_invariant_type() -> None:
             func = node.exc.func
             name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "?")
             raised[name] = raised.get(name, 0) + 1
-    assert set(raised) == {"RuntimeInvariantError", "WasmtimeError", "ShadowStackOverflow", "ValueError"}, raised
+    assert set(raised) == {"RuntimeInvariantError", "WasmtimeError", "ValueError"}, raised
     assert raised["ValueError"] == 2, "only build_request_adt's and decode_response_adt's layout checks"
-    assert raised["ShadowStackOverflow"] == 1
 
 
 def test_repro_browser_regex_memory_exhaustion_is_the_boundary_sentence(tmp_path: Path) -> None:
@@ -887,7 +889,6 @@ public fn main(@Unit -> @Unit)
 #: throws it: the two runtimes must give the same sentence (spec §12.7.4).
 _CAUSES = {
     "nesting": (RecursionError, "new RangeError('Maximum call stack size exceeded')"),
-    "reachable values": ("ShadowStackOverflow", "new ShadowStackOverflow('full')"),
     "memory (string)": (MemoryError, "new RangeError('Invalid string length')"),
     "memory (buffer)": (MemoryError, "new RangeError('Array buffer allocation failed')"),
     "memory (array)": (MemoryError, "new RangeError('Invalid array length')"),
@@ -905,11 +906,8 @@ def test_both_runtimes_give_the_same_sentence_for_a_cause(cause: str, tmp_path: 
     if NODE is None:
         pytest.skip("Node.js is not on PATH")
     from vera.runtime.boundary import refusal_message
-    from vera.runtime.heap import ShadowStackOverflow
 
-    py_type, js_exc = _CAUSES[cause]
-    exc_type = ShadowStackOverflow if py_type == "ShadowStackOverflow" else py_type
-    assert isinstance(exc_type, type)
+    exc_type, js_exc = _CAUSES[cause]
     expected = refusal_message("json_parse", exc_type("full"))
     runtime = (ROOT / "vera" / "browser" / "runtime.mjs").read_text(encoding="utf-8")
 
@@ -918,7 +916,6 @@ def test_both_runtimes_give_the_same_sentence_for_a_cause(cause: str, tmp_path: 
         return runtime[begin:runtime.index(end, begin) + len(end)]
 
     script = "\n".join((
-        lift("class ShadowStackOverflow extends Error {", "\n}\n"),
         lift("const ALLOCATION_FAILED =", ";\n"),
         lift("function refusalMessage(builtin, e) {", "\n}\n"),
         f"process.stdout.write(refusalMessage('json_parse', {js_exc}));",

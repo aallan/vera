@@ -144,7 +144,7 @@ const TRAP_TABLE = {
     "unreachable": {
       "code": 0,
       "description": "Reached `unreachable` WASM instruction",
-      "fix": "Three causes reach this trap, and none of them is a check on a value the program computed \u2014 every such check reports its own kind.  (1) GC shadow-stack overflow, which is what a DEEP RECURSION through a function holding heap references hits: every live frame roots its pointer parameters, its allocations, and the values it binds out of them, and the shadow stack holds 4 096 roots in total (16 KiB \u2014 `GC_STACK_SIZE` in `vera/codegen/assembly.py`).  A recursion that traps at a depth close to 4 096 divided by a small integer is this one: reduce the heap values live across the recursive call, or restructure so the call is in tail position (#549 GC-aware TCO restores `$gc_sp` at each hop, so the chain runs in constant shadow space).  (2) Under `--target wasi-p2`, a standard stream, file or HTTP body the host provides failed part-way through an operation \u2014 a write to a closed stdout, a read error on stdin \u2014 and the adapter stopped the program rather than lose data.  The host's I/O failed, not the program's logic: check what the program's input and output are connected to.  (3) An internal consistency check failed: a garbage-collector invariant (`VERA_GC_CHECK_MARKS`), a runtime tripwire, or code the compiler places where execution cannot arrive \u2014 after a call that never returns (`IO.exit`, a handler that always throws) or in a function it dropped.  A well-typed program cannot reach any of these, so reaching one is a bug in Vera: please file a minimal reproducer at https://github.com/aallan/vera/issues/new.",
+      "fix": "Two causes reach this trap, and none of them is a check on a value the program computed \u2014 every such check reports its own kind.  (1) Under `--target wasi-p2`, a standard stream, file or HTTP body the host provides failed part-way through an operation \u2014 a write to a closed stdout, a read error on stdin \u2014 and the adapter stopped the program rather than lose data.  The host's I/O failed, not the program's logic: check what the program's input and output are connected to.  (2) An internal consistency check failed: a garbage-collector invariant (`VERA_GC_CHECK_MARKS`), a runtime tripwire, or code the compiler places where execution cannot arrive \u2014 after a call that never returns (`IO.exit`, a handler that always throws) or in a function it dropped.  A well-typed program cannot reach any of these, so reaching one is a bug in Vera: please file a minimal reproducer at https://github.com/aallan/vera/issues/new.",
       "siteMessage": false
     }
   },
@@ -311,31 +311,18 @@ function allocString(str) {
  * #706 to close a pre-existing rooting gap in these helpers.
  */
 function gcRooted(ptr, fn) {
-  if (ptr === 0 || !wasm || !rt('gc_sp') || !rt('gc_stack_limit')) {
+  if (ptr === 0 || !wasm || !rt('gc_sp')) {
     return fn();
   }
-  const sp = rt('gc_sp').value;
-  // #860, following #791: slot-complete bound.  The write below is FOUR
-  // bytes at [sp..sp+3], so an sp with 1-3 bytes of headroom passed
-  // `sp >= limit` and then spilled past the window.  Unreachable while
-  // generated code advances $gc_sp in 4-byte steps from a 4-aligned base
-  // — defence in depth, matching the CLI `_ShadowGuard.push` predicate.
-  if (sp < 0) throw negativeShadowSp(sp);
-  if (sp + 4 > rt('gc_stack_limit').value) {
-    throw new ShadowStackOverflow('GC shadow stack overflow in browser runtime (gcRooted)');
-  }
-  writeI32(sp, ptr | 0);
-  rt('gc_sp').value = sp + 4;
-  try {
+  return gcGuard(() => {
+    gcShadowPush(ptr);
     return fn();
-  } finally {
-    rt('gc_sp').value = sp;
-  }
+  });
 }
 
-// PR #707 review: JS-side shadow-stack push/pop using
-// the exported ``$gc_sp`` / ``$gc_stack_limit`` mutable globals
-// (added in v0.0.158 / #692 for host-side rooting).  Needed
+// PR #707 review: JS-side shadow-stack push using the module's
+// ``$gc_push`` export, with ``gcGuard`` restoring the exported
+// ``$gc_sp`` to pop (#692 for host-side rooting).  Needed
 // because the JS multi-alloc patterns (``allocMapOf``, the
 // markdown tree builders, and any future caller) have the same
 // root-discipline problem as the CLI ``_ShadowGuard``: a
@@ -353,51 +340,30 @@ function gcRooted(ptr, fn) {
 // the module-level ``wasm`` binding, so behavior is unchanged for
 // the closure-scoped callers.
 //
-// ``gcShadowPush`` reads $gc_sp, writes the value, advances $gc_sp.
-// ``gcShadowPop`` decrements $gc_sp.  Stack-discipline must be
-// strict — callers MUST pair push with pop on every exit path
-// (try/finally), or run under ``gcGuard`` which restores $gc_sp
-// wholesale on exit.
+// ``gcShadowPush`` calls the module's own push (#1719), the one every
+// writer of the shadow stack uses: the stack is a chain of chunks the
+// module links as it grows, so the host neither writes a slot nor knows
+// a bound.  There is no pop: a caller runs under ``gcGuard``, which
+// restores $gc_sp wholesale on exit.
 // PR #707 review (silent-failure-hunter C1): symmetric with the
 // CLI-side ``_ShadowGuard`` discipline — raise rather than silently
 // degrade.  A caller reaching this point (allocMapOf, the
 // markdown builders, et al.) requires the value to be rooted across
-// an allocation window; if ``$gc_sp`` / ``$gc_stack_limit`` are
+// an allocation window; if ``$gc_sp`` / ``$gc_push`` are
 // missing the module was compiled without GC support but is still
 // trying to build multi-alloc values — that's a build-config bug
 // and should surface immediately, not as a downstream UAF.
 function gcShadowPush(value) {
-  if (!wasm || !rt('gc_sp') || !rt('gc_stack_limit')) {
+  if (!wasm || !rt('gc_sp') || !rt('gc_push')) {
     throw new RuntimeInvariantError(
-      '#707 browser runtime: $gc_sp / $gc_stack_limit not exported; ' +
+      '#707 browser runtime: $gc_sp / $gc_push not exported; ' +
       'module was built without GC support — multi-alloc host builders ' +
       '(JSON / HTML / markdown) cannot root intermediates.  Recompile ' +
       'with GC enabled (a module that allocates, or declares a JSON, ' +
       'HTML, Decimal or Markdown import, has it).'
     );
   }
-  const sp = rt('gc_sp').value;
-  // #860, following #791: slot-complete bound — see `gcRooted` above.
-  if (sp < 0) throw negativeShadowSp(sp);
-  if (sp + 4 > rt('gc_stack_limit').value) {
-    throw new ShadowStackOverflow('GC shadow stack overflow in browser runtime');
-  }
-  writeI32(sp, value | 0);
-  rt('gc_sp').value = sp + 4;
-}
-function gcShadowPop() {
-  // Symmetric guard with gcShadowPush — see comment above.  Both
-  // checked against the same export-pair invariant (gc_sp and
-  // gc_stack_limit travel together) so the pop won't underflow if
-  // a future module ever exports one but not the other.
-  if (!wasm || !rt('gc_sp') || !rt('gc_stack_limit')) {
-    throw new RuntimeInvariantError(
-      '#707 browser runtime: gcShadowPop called without $gc_sp / ' +
-      '$gc_stack_limit exports — push/pop must be balanced under ' +
-      'the same export-pair invariant'
-    );
-  }
-  rt('gc_sp').value -= 4;
+  rt('gc_push')(value | 0);
 }
 
 // #708 (PR #707): JS-side parallel of the CLI
@@ -716,23 +682,6 @@ class RuntimeInvariantError extends Error {
     super(message);
     this.name = 'RuntimeInvariantError';
     this.kind = kind;
-  }
-}
-
-/** A negative shadow-stack pointer: the runtime's own state, not an
- * overflow of the window (the Python host's `_ShadowGuard.push`). */
-function negativeShadowSp(sp) {
-  return new RuntimeInvariantError(
-    `#692: the host shadow-stack pointer is negative (sp=${sp}); a runtime `
-    + 'defect, please report it');
-}
-
-/** The host-side shadow-stack window is full (#692): the Python host's
- * `vera.runtime.heap.ShadowStackOverflow`. */
-class ShadowStackOverflow extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'ShadowStackOverflow';
   }
 }
 
@@ -2202,8 +2151,6 @@ function refusalMessage(builtin, e) {
   let why;
   if (e instanceof RangeError && /call stack/i.test(String(e.message))) {
     why = 'it is nested more deeply than this host can follow';
-  } else if (e instanceof ShadowStackOverflow) {
-    why = 'it holds more values at once than this host can keep reachable';
   } else if (e instanceof RangeError && ALLOCATION_FAILED.test(String(e.message))) {
     why = 'it needs more memory than this host can allocate';
   } else {
@@ -2999,16 +2946,11 @@ function buildImportObject(module, moduleBytes) {
         gcShadowPush(arrPtr);
         for (let i = 0; i < count; i++) {
           const ep = writeJson(value[i]);
-          // PR #707 review: push ep to root it across writeI32, then
-          // pop immediately after the store — once ep lives at
-          // ``arrPtr + i * 4`` and arrPtr is rooted, the conservative
-          // scan reaches ep via arrPtr's block, so the per-iteration
-          // push is no longer needed.  Without the matching pop the
-          // shadow stack grew O(count) and risked overflowing
-          // ``gc_stack_limit`` on large arrays.
-          gcShadowPush(ep);
+          // ep needs no root of its own: nothing allocates between its
+          // return and the store, and once it lives at
+          // ``arrPtr + i * 4`` the conservative scan reaches it through
+          // arrPtr's block, which is rooted.
           writeI32(arrPtr + i * 4, ep);
-          gcShadowPop();
         }
       }
       const ptr = alloc(16);
@@ -3835,14 +3777,10 @@ function buildImportObject(module, moduleBytes) {
       gcShadowPush(arrPtr);
       for (let i = 0; i < count; i++) {
         const cp = writeHtml(children[i]);
-        // PR #707 review: same push+pop pairing as the JArray loop in
-        // writeJson.  Once cp is stored at ``arrPtr + i * 4`` and
-        // arrPtr is rooted, the conservative scan reaches cp via
-        // arrPtr's block, so the per-iteration push can be popped.
-        // Keeps shadow stack depth O(1) instead of O(count).
-        gcShadowPush(cp);
+        // cp needs no root of its own, as in the JArray loop in
+        // writeJson: nothing allocates before it is stored into
+        // arrPtr's block, which is rooted.
         writeI32(arrPtr + i * 4, cp);
-        gcShadowPop();
       }
     }
     const ptr = alloc(24);

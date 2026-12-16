@@ -1445,7 +1445,7 @@ class DataMixin:
                 # The function epilogue's ``$gc_sp`` restore pops
                 # these on exit so the shadow stack stays bounded.
                 # PR #707 review: ``gc_shadow_push``
-                # references ``$gc_sp`` / ``$gc_stack_limit`` which
+                # references ``$gc_sp`` / ``$gc_push_slow`` which
                 # are only exported when ``needs_alloc`` is set on
                 # the surrounding context.  Without flipping it,
                 # a function that has a heap-pointer match binding

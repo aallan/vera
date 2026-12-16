@@ -133,10 +133,12 @@ class TestClassifyTrap:
         assert kind == "unreachable"
         assert "unreachable" in description.lower()
         # #1479: the paragraph is derived from the internal roster, so it
-        # names the runtime's own limits and says that no check on a
+        # names the runtime's own stops and says that no check on a
         # program value reaches this kind — not a non-exhaustive `match`,
-        # which the checker refuses and code generation never traps on.
-        assert "shadow-stack" in fix
+        # which the checker refuses and code generation never traps on,
+        # and not the shadow stack, which has no bound since #1719.
+        assert "runtime tripwire" in fix
+        assert "shadow" not in fix
         assert "none of them is a check on a value" in fix
         assert "non-exhaustive" not in fix
 

@@ -13,7 +13,7 @@ past the first page.  Every static stage accepted both.
 
 The class is every place the layout's size reaches the module as a
 constant.  The layout is computed once, in `_assemble_module`; the data
-segments, `$heap_ptr`, `$gc_sp`, `$gc_stack_base`, `$gc_stack_limit`,
+segments, `$heap_ptr`, `$gc_sp`, `$gc_stack_base`, `$gc_worklist_base`,
 `$gc_heap_start`, `$gc_worklist_end` and the wrap table's three globals are
 all derived from it, and the memory declaration was the one that was not.
 It is now `initial_pages(layout_end)`: the pages that hold everything below
@@ -219,7 +219,7 @@ def assert_memory_holds_the_layout(compiled: pipeline.Compiled) -> int:
     assert declared, "the module declares no memory"
     pages = int(declared.group(1))
     ends = [compiled.generator.string_pool.heap_offset]  # type: ignore[union-attr]
-    for name in ("gc_heap_start", "gc_stack_limit", "gc_worklist_end",
+    for name in ("gc_heap_start", "gc_worklist_base", "gc_worklist_end",
                  "gc_wrap_end"):
         value = _global(wat, name)
         if value is not None:
@@ -292,13 +292,17 @@ def test_data_either_side_of_a_page_boundary_runs(
 
 @functools.cache
 def _gc_regions() -> int:
-    """The bytes the allocator's fixed regions add above the data, read from
-    a compiled module's own globals."""
+    """The bytes the allocator's fixed regions add above the stack's base,
+    read from a compiled module's own globals.  The base is the data's end
+    rounded up to the shadow stack's chunk (#1719), which divides a page:
+    a layout either side of a boundary is data either side of a base whose
+    regions end on it, and the cells below place it there."""
     src, _ = calibrated("one_literal", 1000)
     compiled = pipeline.compile(src, file="pages.vera")
     start = _global(compiled.wat, "gc_heap_start")
-    assert start is not None
-    return start - 1000
+    base = _global(compiled.wat, "gc_stack_base")
+    assert start is not None and base is not None and PAGE % base == 0
+    return start - base
 
 
 @pytest.mark.parametrize("collector", COLLECTORS)

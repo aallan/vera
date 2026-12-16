@@ -120,19 +120,6 @@ WRAP_TABLE_VALUES: dict[str, str] = {
 
 UNREACHABLE_CAUSES: tuple[UnreachableCause, ...] = (
     UnreachableCause(
-        "shadow_stack_overflow",
-        "GC shadow-stack overflow, which is what a DEEP RECURSION through a "
-        "function holding heap references hits: every live frame roots its "
-        "pointer parameters, its allocations, and the values it binds out "
-        "of them, and the shadow stack holds 4 096 roots in total (16 KiB — "
-        "`GC_STACK_SIZE` in `vera/codegen/assembly.py`).  A recursion that "
-        "traps at a depth close to 4 096 divided by a small integer is this "
-        "one: reduce the heap values live across the recursive call, or "
-        "restructure so the call is in tail position (#549 GC-aware TCO "
-        "restores `$gc_sp` at each hop, so the chain runs in constant shadow "
-        "space).",
-    ),
-    UnreachableCause(
         "wasi_io_failure",
         "Under `--target wasi-p2`, a standard stream, file or HTTP body the "
         "host provides failed part-way through an operation — a write to a "
@@ -671,18 +658,9 @@ class InternalTrap:
 #: or entered here under one of the causes the generic paragraph lists.
 INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
     InternalTrap(
-        "wasm/helpers.py:gc_shadow_push", "shadow_stack_overflow", 1,
-        "the per-push bound on the GC shadow stack",
-    ),
-    InternalTrap(
-        "codegen/assembly.py:_emit_register_wrapper",
-        "shadow_stack_overflow", 1,
-        "rooting the in-flight wrapper across its slow path's collection "
-        "and the table's growth",
-    ),
-    InternalTrap(
-        "codegen/wasi.py:_SHADOW_PUSH_FN", "shadow_stack_overflow", 1,
-        "the WASI adapter's copy of the shadow-stack push",
+        "codegen/assembly.py:_emit_gc_collect", "compiler_bug", 1,
+        "the shadow stack's chain of chunks ending before the chunk `$gc_sp` "
+        "is in, which no push builds (#1719)",
     ),
     InternalTrap(
         "codegen/assembly.py:_emit_gc_assert_base", "compiler_bug", 1,

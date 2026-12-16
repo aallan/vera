@@ -1,10 +1,9 @@
-"""Tests for vera.codegen — gc_alloc (layout helpers, bump allocator, GC core, shadow-stack overflow, multi-page grow, worklist overflow).
+"""Tests for vera.codegen — gc_alloc (layout helpers, bump allocator, GC core, deep recursion past the old shadow-stack bound, multi-page grow, worklist overflow).
 
 Split from tests/test_codegen.py (#419). Shared helpers live in tests/codegen_helpers.py.
 """
 from __future__ import annotations
 
-import re
 
 from vera.codegen import (
     _align_up,
@@ -16,7 +15,6 @@ from tests.codegen_helpers import (
     _compile_ok,
     _run,
     _run_io,
-    _run_trap,
 )
 
 
@@ -108,20 +106,24 @@ public fn main(@Unit -> @Unit)
 { IO.print("hello") }
 """
         result = _compile_ok(source)
-        # "hello" is 5 bytes; GC adds 81920 (16K shadow stack + 64K
-        # worklist after #348's quadrupling of the worklist), so
-        # heap_ptr should start at 5 + 81920 = 81925.  Match the
+        # "hello" is 5 bytes; the shadow stack's first chunk starts at
+        # the next multiple of its 16K size (#1719), 16384, and GC adds
+        # 81920 (16K first chunk + 64K worklist after #348's quadrupling
+        # of the worklist), so heap_ptr should start at 16384 + 81920 =
+        # 98304.  Match the
         # declaration and its initializer in a single substring so a
-        # stale `i32.const 81925` elsewhere in the WAT (e.g. a future
+        # stale `i32.const 98304` elsewhere in the WAT (e.g. a future
         # constant in $alloc that happens to land on the same value)
         # can't satisfy the assertion on its own.
         assert (
-            '(global $heap_ptr (export "vera.heap_ptr") (mut i32) (i32.const 81925))'
+            '(global $heap_ptr (export "vera.heap_ptr") (mut i32) (i32.const 98304))'
             in result.wat
         )
 
     def test_heap_ptr_zero_without_strings(self) -> None:
-        """Without strings, heap starts at GC offset 81920 (16K stack + 64K worklist)."""
+        """Without strings, the first chunk still starts at 16384, never at
+        address 0, the end of the shadow stack's chain (#1719): the heap
+        starts at 16384 + 81920 (16K first chunk + 64K worklist)."""
         source = """\
 private data Flag { On, Off }
 
@@ -133,7 +135,7 @@ public fn f(-> @Int)
         # Combined declaration + initializer match (see
         # test_heap_ptr_starts_after_strings for the rationale).
         assert (
-            '(global $heap_ptr (export "vera.heap_ptr") (mut i32) (i32.const 81920))'
+            '(global $heap_ptr (export "vera.heap_ptr") (mut i32) (i32.const 98304))'
             in result.wat
         )
 
@@ -489,7 +491,9 @@ class TestGCShadowStackOverflow:
     the GC worklist, causing incorrect mark/sweep and silent data corruption
     in the first few array elements.
 
-    Fixed by increasing the shadow stack to 16K and adding an overflow guard.
+    Fixed by increasing the shadow stack to 16K and adding an overflow guard;
+    since #1719 the stack is a chain of chunks with no bound of its own, so
+    nothing overflows into the worklist and there is no guard to trip.
     """
 
     def test_deep_array_accumulation_bool(self) -> None:
@@ -527,42 +531,18 @@ public fn main(@Unit -> @Int)
 """
         assert _run(src) == 0  # first element must be false
 
-    def test_shadow_stack_overflow_traps(self) -> None:
-        """Overflow guard traps instead of silently corrupting memory.
+    def test_recursion_past_the_old_bound_returns(self) -> None:
+        """The recursion that once tripped the overflow guard returns.
 
-        Uses a NON-tail-recursive shape so each iteration stacks a
-        WASM frame and a fresh window of shadow-stack roots.
-
-        #549 made tail-recursive allocating functions safe (per-
-        iteration `$gc_sp` restore before each `return_call` keeps
-        shadow-stack usage flat regardless of iteration count).
-        Pre-#549 this test used a tail-recursive form that would
-        leak shadow-stack slots; post-#549 such a form runs cleanly
-        forever and no longer exercises the overflow guard.
-
-        To still exercise the guard, this test wraps the recursive
-        call in `array_append`, which moves it OUT of tail position.
-        The non-tail call stacks WASM frames, each frame's shadow-
-        stack roots survive across iterations, and at sufficient
-        depth the overflow guard trips.
-
-        Two-step assertion:
-        1. Structural — the WAT for `overflow` contains the shadow-
-           stack-overflow guard sequence (`global.get $gc_sp;
-           global.get $gc_stack_limit; i32.ge_u; if; unreachable;
-           end`).  Without this, a regression that silently drops
-           the guard could still pass `_run_trap` via an unrelated
-           trap class (e.g. heap exhaustion at a different scale).
-        2. Behavioural — `_run_trap` confirms the program actually
-           traps at the chosen 2000-iteration depth.
-
-        Iteration count calibration: the 16K shadow stack holds
-        ~4096 pointer slots (4 bytes each).  Each `overflow` frame
-        pushes 2 `@Array<Bool>` params (8 bytes) + 1 array_append
-        tmp root (4 bytes) = 12 bytes/frame, so the guard trips at
-        ~1,365 frames.  2000 chosen with ~1.5× safety margin so
-        the trap fires reliably even if per-frame size shrinks by
-        a slot in a future optimisation.
+        A NON-tail-recursive shape (the recursive call wrapped in
+        `array_append`), so each iteration stacks a WASM frame and a
+        fresh window of shadow-stack roots: about three a frame, so 2000
+        frames held some 6 000 roots, past the 4 096 the fixed 16 KiB
+        stack had, and this test pinned the trap that stopped it.  Since
+        #1719 the stack is a chain of chunks the module links as it
+        grows, with no bound of its own, so the recursion runs to its
+        value: the base case appends 2000 `false`s to `[false]`, and each
+        frame on the way out appends one `true`.
         """
         src = """
 private fn overflow(@Array<Bool>, @Array<Bool>, @Int -> @Array<Bool>)
@@ -593,48 +573,7 @@ public fn main(@Unit -> @Int)
   array_length(overflow([false], [false], 2000))
 }
 """
-        # Structural check: the WAT for `overflow` must contain
-        # the shadow-stack overflow guard.  The distinctive token
-        # is `global.get $gc_stack_limit`, which is only used by
-        # this guard in the entire emission surface.
-        #
-        # Boundary-safe extraction (\b after `$overflow`) so a
-        # future symbol like `$overflow_helper` couldn't false-
-        # match the function-start search.
-        compiled = _compile_ok(src)
-        overflow_match = re.search(r"\(func \$:overflow\b", compiled.wat)
-        assert overflow_match is not None, (
-            "`$overflow` function not found in emitted WAT"
-        )
-        overflow_start = overflow_match.start()
-        next_fn = re.search(
-            r"\(func \$", compiled.wat[overflow_start + 1:]
-        )
-        overflow_end = (
-            overflow_start + 1 + next_fn.start()
-            if next_fn is not None
-            else len(compiled.wat)
-        )
-        overflow_body = compiled.wat[overflow_start:overflow_end]
-        # The guard sequence emitted by `gc_shadow_push` in
-        # `vera/wasm/helpers.py` is:
-        #     global.get $gc_sp
-        #     global.get $gc_stack_limit
-        #     i32.ge_u
-        #     if
-        #       unreachable
-        #     end
-        # Check the distinctive parts as a substring; whitespace
-        # between lines may vary depending on emission context.
-        assert "global.get $gc_stack_limit" in overflow_body, (
-            f"Shadow-stack overflow guard missing from `$overflow` "
-            f"body — codegen must emit `global.get $gc_stack_limit` "
-            f"as part of every shadow-stack push.  Without the "
-            f"guard, _run_trap below could still pass via an "
-            f"unrelated trap class.  Body:\n{overflow_body[:2000]}"
-        )
-        # Behavioural check: the program actually traps.
-        _run_trap(src)
+        assert _run(src) == 1 + 2000 + 2000
 
     def test_deep_array_accumulation_preserves_length(self) -> None:
         """Verify array length is correct after deep single-param accumulation."""
@@ -833,8 +772,10 @@ public fn main(@Unit -> @Int)
 
         Pre-fix, `gc_heap_start = stack_base + 16 KiB stack + 16 KiB
         worklist = 32 768`.  Post-fix the worklist is 64 KiB so
-        `gc_heap_start = 16 384 + 65 536 = 81 920`.  Pinning the
-        constant against the WAT catches accidental size regressions.
+        `gc_heap_start = stack_base + 16 384 + 65 536`, with
+        `stack_base = 16 384` here (#1719: the first chunk is aligned to
+        its size and never at 0).  Pinning the constants against the WAT
+        catches accidental size regressions.
         """
         source = """\
 private data Box { MkBox(Int) }
@@ -844,12 +785,9 @@ public fn main(-> @Int)
 { match MkBox(42) { MkBox(@Int) -> @Int.0 } }
 """
         result = _compile_ok(source)
-        # gc_stack_limit = 16384 (16 KiB shadow stack)
-        # gc_heap_start  = 81920 (16 KiB stack + 64 KiB worklist)
-        # #692: $gc_stack_limit is now exported so host walkers
-        # can check shadow-stack overflow before pushing.
-        assert (
-            '(global $gc_stack_limit (export "vera.gc_stack_limit") '
-            'i32 (i32.const 16384))'
-        ) in result.wat
-        assert "(global $gc_heap_start i32 (i32.const 81920))" in result.wat
+        # gc_worklist_base = 32768 (16 KiB first chunk from 16384)
+        # gc_worklist_end  = 98304 (64 KiB worklist)
+        # gc_heap_start    = 98304
+        assert "(global $gc_worklist_base i32 (i32.const 32768))" in result.wat
+        assert "(global $gc_worklist_end i32 (i32.const 98304))" in result.wat
+        assert "(global $gc_heap_start i32 (i32.const 98304))" in result.wat

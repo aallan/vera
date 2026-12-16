@@ -88,7 +88,8 @@ scans or sweeps it:
   return areas (retptrs);
 - data crossing back into Vera (an `IO.read_file` or `IO.read_bytes`
   payload, the `IO.args` array) is copied out into ordinary GC-heap blocks with
-  explicit shadow-stack rooting, mirroring the host runtime's
+  explicit shadow-stack rooting through the module's own push (the
+  `vera.gc_push` export, §12.5.4), mirroring the host runtime's
   `_ShadowGuard` discipline.
 
 Host data larger than the arena (for example an argv list over

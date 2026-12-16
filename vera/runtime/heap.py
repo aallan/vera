@@ -17,7 +17,7 @@ from typing import TypeVar
 import wasmtime
 
 from vera.runtime.text import safe_utf8_decode
-from vera.runtime import RuntimeInvariantError, runtime_export, runtime_item
+from vera.runtime import RuntimeInvariantError, runtime_item
 
 
 def _slice_and_decode(
@@ -222,16 +222,12 @@ def _read_bytes_at(
 # #692: Host-side shadow-stack rooting for multi-alloc walkers
 # ------------------------------------------------------------------
 #
-# The conservative GC scan in ``$gc_collect`` (Phase 2a) only walks
-# the WASM shadow stack (``$gc_sp`` .. ``$gc_stack_limit``) when
-# tracing roots.  Host code that holds WASM heap pointers in
+# The conservative GC scan in ``$gc_collect`` only walks the WASM shadow
+# stack when tracing roots.  Host code that holds WASM heap pointers in
 # Python locals across multiple ``_call_alloc`` calls is therefore
-# invisible to GC — if one of those allocs triggers
-# ``$gc_collect`` (because bump-alloc would overflow current
-# memory), the Python-held pointers are reclaimed and the next
-# write scribbles into freed memory → free-list corruption →
-# ``Out-of-bounds memory access`` trap from inside ``$alloc``.
-# Same #570/#515/#593 bug class but on the host side.
+# invisible to GC — if one of those allocs triggers ``$gc_collect``, the
+# Python-held pointers are reclaimed and the next write scribbles into
+# freed memory.  Same #570/#515/#593 bug class but on the host side.
 #
 # ``_ShadowGuard`` provides exception-safe push/pop discipline.
 # Used by ``write_html`` / ``write_json`` / markdown serde to
@@ -242,14 +238,11 @@ def _read_bytes_at(
 # ``__exit__`` resets ``$gc_sp`` to that snapshot, atomically
 # popping every entry pushed within the ``with`` block — on both
 # success and exception paths.  Callers push freely without
-# counting; the outer ``with`` is the unwind boundary.
-
-class ShadowStackOverflow(RuntimeError):
-    """The host-side shadow-stack window is full (#692): a host walker
-    pushed more roots than ``$gc_stack_limit`` leaves room for.  Raised by
-    :meth:`_ShadowGuard.push`; a failure-valued import returns its failure
-    value for it (``vera.runtime.boundary``, #1502)."""
-
+# counting; the outer ``with`` is the unwind boundary.  A push calls
+# the module's own ``$gc_push`` export (#1719), the one push every
+# writer of the shadow stack uses: the stack is a chain of chunks the
+# module links as it grows, so the host neither writes a slot nor
+# knows a bound.
 
 class _ShadowGuard:
     """Push intermediate WASM heap pointers onto the GC shadow
@@ -258,34 +251,23 @@ class _ShadowGuard:
     resets ``$gc_sp`` to the entry value on both success and
     exception paths.  See #692."""
 
-    __slots__ = ("_caller", "_sp_global", "_limit_global", "_initial_sp")
+    __slots__ = ("_caller", "_sp_global", "_push", "_initial_sp")
 
     def __init__(self, caller: wasmtime.Caller) -> None:
         self._caller = caller
-        # Lookup-failure path: a host walker should never run
-        # against a module that didn't export ``$gc_sp`` /
-        # ``$gc_stack_limit`` (assembly.py exports both whenever
-        # ``$gc_collect`` is emitted, and any host walker
-        # requires the GC).  But hand-crafted ``.wat`` fixtures
-        # or future host imports that bypass the codegen flow
-        # could trigger the KeyError below.  Re-raise as a
-        # ``RuntimeInvariantError`` that names the missing exports:
-        # the state of the module, not the input, so a failure-valued
-        # import lets it through and the program stops (#1502).
-        try:
-            sp_global = caller[runtime_export("gc_sp")]
-            limit_global = caller[runtime_export("gc_stack_limit")]
-        except KeyError as exc:
-            raise RuntimeInvariantError(
-                "#692: host walker requires the module to "
-                "export `$gc_sp` and `$gc_stack_limit` (missing "
-                f"{exc}); the calling module was built without "
-                "GC support",
-            ) from exc
+        # A host walker never runs against a module without the
+        # collector (assembly.py exports both whenever ``$gc_collect``
+        # is emitted, and every host walker requires the GC); a module
+        # without them is the state of the module, not the input, so
+        # ``runtime_item`` raises a ``RuntimeInvariantError`` that a
+        # failure-valued import lets through and the program stops
+        # (#1502).
+        sp_global = runtime_item(caller, "gc_sp")
+        push = runtime_item(caller, "gc_push")
         assert isinstance(sp_global, wasmtime.Global)  # noqa: S101
+        assert isinstance(push, wasmtime.Func)  # noqa: S101
         self._sp_global = sp_global
-        assert isinstance(limit_global, wasmtime.Global)  # noqa: S101
-        self._limit_global = limit_global
+        self._push = push
         self._initial_sp: int | None = None
 
     def __enter__(self) -> "_ShadowGuard":
@@ -300,57 +282,10 @@ class _ShadowGuard:
         return _ShadowGuard(self._caller)
 
     def push(self, ptr: int) -> int:
-        """Push ``ptr`` onto the shadow stack.  Returns ``ptr``
-        for chaining inside an assignment expression."""
-        sp = self._sp_global.value(self._caller)
-        limit = self._limit_global.value(self._caller)
-        assert isinstance(sp, int)  # noqa: S101
-        assert isinstance(limit, int)  # noqa: S101
-        if sp < 0:
-            # A negative pointer would index the ctypes buffer BEFORE
-            # the linear-memory base (#791): no input puts it there, so
-            # it is the runtime's own state, and stops the program
-            # through any failure-valued import (#1502).
-            raise RuntimeInvariantError(
-                f"#692: the host shadow-stack pointer is negative "
-                f"(sp={sp}, limit={limit}); a runtime defect, please "
-                "report it",
-            )
-        if sp + 4 > limit:
-            # The host-side twin of the WAT-side bound (the
-            # ``unreachable`` in ``gc_shadow_push``, which a host names
-            # by the generic kind's shadow-stack cause): raised here as
-            # a host-side error, so it reaches the reader as
-            # ``host_error`` with this message, not as a wasmtime trap.
-            # #791: the bound is slot-complete — the push writes a
-            # 4-byte slot at ``[sp..sp+3]``, so ``sp + 4 > limit``
-            # (not ``sp >= limit``) rejects a misaligned ``gc_sp``
-            # with 1-3 bytes of headroom that would otherwise
-            # partially spill past the window.
-            # Unreachable via generated WAT (which advances
-            # ``$gc_sp`` in 4-byte steps from a 4-aligned base) —
-            # defense-in-depth for hand-written fixtures / future
-            # host paths.
-            raise ShadowStackOverflow(
-                f"#692: host shadow-stack overflow "
-                f"(sp={sp}, limit={limit})",
-            )
-        # Write i32 little-endian at [gc_sp].  Re-acquire
-        # ``data_ptr`` each push because ``memory.grow`` (which
-        # can fire inside ``_call_alloc``) can move the buffer.
-        # Byte-by-byte indexing through the ctypes pointer
-        # matches ``_write_bytes`` — ``struct.pack_into`` does
-        # NOT work here because wasmtime-py's ``data_ptr``
-        # returns an LP_c_ubyte, which lacks the buffer
-        # protocol that ``pack_into`` requires.
-        memory = runtime_item(self._caller, "memory")
-        assert isinstance(memory, wasmtime.Memory)  # noqa: S101
-        buf = memory.data_ptr(self._caller)
-        packed = struct.pack("<I", ptr & 0xFFFF_FFFF)
-        for i, b in enumerate(packed):
-            buf[sp + i] = b
-        # Advance gc_sp by 4 (i32 width).
-        self._sp_global.set_value(self._caller, sp + 4)
+        """Push ``ptr`` onto the shadow stack, through the module's
+        ``$gc_push``.  Returns ``ptr`` for chaining inside an assignment
+        expression."""
+        self._push(self._caller, ptr)
         return ptr
 
     def __exit__(

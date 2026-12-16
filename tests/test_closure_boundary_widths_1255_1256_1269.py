@@ -63,7 +63,8 @@ from vera.codegen import (
 )
 from vera.resolver import ModuleResolver
 from vera.skip import CodegenInvariantError
-from vera.wasm.helpers import MAX_INLINE_I32_VALUE
+from vera.wasm import helpers as wasm_helpers
+from vera.wasm.helpers import GC_STACK_CHUNK, MAX_INLINE_I32_VALUE
 
 # =====================================================================
 # Shared fixtures
@@ -97,14 +98,14 @@ private fn mk(@Int -> @{T})
 }}
 """
 
-# The opening of a `gc_shadow_push` sequence: the slot-complete overflow
-# bound (#860 — `$gc_sp + 4` against `$gc_stack_limit`, since the store
-# writes four bytes).  Matching the bound rather than the store is what
-# keeps this a PUSH count: the `$gc_sp` restore that closes a function or a
-# match scope reads the same global and stores nothing.
+# The opening of a `gc_shadow_push` sequence: `$gc_sp`'s offset in its
+# chunk, tested before the store (#1719: a push at a chunk's end links the
+# next).  Matching the test rather than the store is what keeps this a PUSH
+# count: the `$gc_sp` restore that closes a function or a match scope reads
+# the same global and stores nothing.
 _SHADOW_PUSH = re.compile(
-    r"global\.get \$gc_sp\n\s*i32\.const 4\n\s*i32\.add"
-    r"\n\s*global\.get \$gc_stack_limit")
+    rf"global\.get \$gc_sp\n\s*i32\.const {GC_STACK_CHUNK - 1}\n\s*i32\.and"
+    r"\n\s*if\n")
 
 
 def _fn_body(wat: str, name: str) -> str:
@@ -477,12 +478,12 @@ class TestTheHeapStartsAboveTheInlineScalarRange:
         """The guard fires when the property does not hold.
 
         Unreachable by construction, so it is exercised by shrinking the two
-        constants that create the margin — the exact edit a future layout
-        rework would make.  Without this the guard is untested code claiming
+        sizes that create the margin, the shadow stack's chunk and the
+        worklist — the exact edit a future layout rework would make.  Without this the guard is untested code claiming
         to defend an invariant, which is the state the invariant was already
         in when #1255 was filed.
         """
-        monkeypatch.setattr(assembly, "GC_STACK_SIZE", 16)
+        monkeypatch.setattr(wasm_helpers, "GC_STACK_CHUNK", 16)
         monkeypatch.setattr(assembly, "GC_WORKLIST_SIZE", 16)
         with pytest.raises(CodegenInvariantError, match="inline i32 scalar"):
             _compile_ok(_NO_STRING_POOL)

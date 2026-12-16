@@ -35,6 +35,7 @@ from vera.wasm.helpers import (
     _is_host_handle_type,
     bind_slot_value_from_stack,
     gc_shadow_push,
+    gc_shadow_push_slot,
 )
 
 
@@ -700,7 +701,7 @@ class CallsHandlersMixin:
         unconditionally shadow-pushes its struct pointer (`gc_shadow_push`),
         and each recursive `call $<kind>_<type>` re-enters and pushes again, so
         without a per-call ``$gc_sp`` restore a deep recursive value leaks one
-        shadow slot per level and overflows the 4 096-slot shadow stack (a
+        shadow slot per level, and the shadow stack grows with the value (a
         `hash` over a `List<Int>` allocates nothing yet still leaks the pointer
         push).  The frame saves ``$gc_sp`` on entry, roots the pointer
         parameter (local 0), and restores ``$gc_sp`` on exit — re-rooting the
@@ -980,7 +981,7 @@ class CallsHandlersMixin:
         # iteration (the separator, the element render, the concat results)
         # shadow-pushes its buffer with NO matching pop — those slots unwind
         # only at function exit, so in this loop they leak one-plus per element
-        # and overflow the 4 096-slot shadow stack on large arrays.  Restoring
+        # and grow the shadow stack with the array.  Restoring
         # $gc_sp to the snapshot at the end of the body reclaims them all; the
         # accumulator is separately rooted in `root_slot` (reserved BELOW the
         # snapshot), so the restore never orphans the live result.
@@ -1032,16 +1033,15 @@ class CallsHandlersMixin:
         address so the caller re-stores the current accumulator into that
         FIXED slot after each concat (`_reroot`) — exactly one live root
         regardless of loop length (unlike per-iteration pushes, which would
-        exhaust the shadow stack).  The slot unwinds at function exit with
+        grow the shadow stack with the loop).  The slot unwinds at function exit with
         the rest of the frame's shadow region — the same lifetime the
         existing `gc_shadow_push` roots already have.
         """
         slot_addr = self.alloc_local("i32")
-        # Capture the slot address (current $gc_sp) BEFORE the push advances it.
-        instrs.append(f"{indent}global.get $gc_sp")
-        instrs.append(f"{indent}local.set {slot_addr}")
         self.needs_alloc = True  # declares `$gc_sp` for the push (#1371)
-        instrs.extend(indent + i for i in gc_shadow_push(init_ptr))
+        # The slot's address is read after the push, which may open a new
+        # chunk (#1719).
+        instrs.extend(indent + i for i in gc_shadow_push_slot(init_ptr, slot_addr))
         return slot_addr
 
     def _reroot(

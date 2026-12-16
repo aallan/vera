@@ -3,10 +3,14 @@
 ``_translate_match`` rooted the scrutinee copy and every pattern binding on
 the GC shadow stack, and nothing popped them: the only reclamation was the
 function epilogue's ``$gc_sp`` restore, which runs once, at frame exit.  With
-the shadow stack at 4 096 roots (``GC_STACK_SIZE`` / 4) that showed up as a
-recursion ceiling, and overflow is a bare ``unreachable`` from
-``gc_shadow_push``'s bound check — no diagnostic, no location, on a program
-``check`` and ``verify`` both pass.
+the shadow stack then a fixed 4 096 roots that showed up as a recursion
+ceiling, and overflow was a bare ``unreachable`` from ``gc_shadow_push``'s
+bound check: no diagnostic, no location, on a program ``check`` and
+``verify`` both pass.  The stack has no fixed size since #1719 (a chain of
+chunks the module links as it grows), so the roots a frame holds are now
+read off the chain a run links (``tests/shadow_roots.py``) rather than off
+the depth at which the stack ran out; the depths quoted below are the ones
+the old bound gave.
 
 Two independent causes, both measured at the branch point:
 
@@ -62,81 +66,9 @@ from __future__ import annotations
 import pytest
 
 from vera.codegen import execute
-from vera.codegen.assembly import GC_STACK_SIZE
 
 from tests.codegen_helpers import _compile_ok
-from tests import pipeline
-
-
-# Roots the shadow stack holds: four bytes each.
-_SHADOW_ROOTS = GC_STACK_SIZE // 4
-
-# One root per frame is the floor for these programs: the pointer parameter,
-# rooted by the function prologue and live for the whole frame.
-_FLOOR_DEPTH = _SHADOW_ROOTS - 2
-
-# Above the floor, so "no trap in range" is distinguishable from "traps at the
-# floor" without the probe itself running out of shadow stack.
-_CEILING = _SHADOW_ROOTS + 104
-
-
-#: The endings a recursion this deep may have.  A shadow-stack overflow is a
-#: bare `unreachable` (`vera.trap_registry.INTERNAL_TRAPS`).  The K=4
-#: allocating-scrutinee and pointer-result frames are large enough that the
-#: WASM call stack runs out first, at depth 4 094, two frames short of the
-#: shadow bound (measured, #1611): the shadow stack had held every one of
-#: those frames, so that depth is a lower bound on the shadow depth and the
-#: roots per frame it gives an upper bound, which is the direction every
-#: cell here asserts.  Any other ending is not the quantity measured.
-_OVERFLOW_TRAPS = frozenset({"unreachable", "stack_exhausted"})
-
-
-def _runs(source: str) -> bool:
-    """Whether the program executes to completion (no shadow-stack trap).
-
-    The compile is OUTSIDE anything that reads as "did not run", and only
-    running out of stack does (#1611): with the compile inside an `except
-    Exception`, a program that stopped compiling measured depth 1 for every
-    shape, both sides of each cost comparison rounded to the same figure,
-    and every cell passed without running anything.
-    """
-    compiled = _compile_ok(source)
-    ran = pipeline.run(compiled, "main", [], capture_stderr=False)
-    if ran.ok:
-        return True
-    assert ran.trap is not None and ran.trap.kind in _OVERFLOW_TRAPS, (
-        f"the program ended other than by running out of stack: "
-        f"{ran.trap!r}")
-    return False
-
-
-def _max_depth(make_source, ceiling: int = _CEILING) -> int:
-    """Greatest recursion depth at which *make_source(depth)* still runs."""
-    if _runs(make_source(ceiling)):
-        return ceiling
-    lo, hi = 1, ceiling
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if _runs(make_source(mid)):
-            lo = mid
-        else:
-            hi = mid - 1
-    return lo
-
-
-def _roots_per_frame(make_source) -> int:
-    """Shadow roots one recursive frame holds, from its trap depth.
-
-    The physical quantity, rather than the depth itself.  A frame holding
-    *r* roots exhausts a 4 096-root stack at 4 096 / *r* levels, so the
-    depth also carries a small CONSTANT — the roots the outermost frame
-    holds, which do not repeat — and comparing raw depths would read that
-    constant as slope: the allocating-scrutinee family measures 4 095 at
-    K=1 and 4 093 at K=4, both of which are one root per frame.  Rounding
-    the ratio drops the constant and keeps the slope, which is the thing
-    the defect moved (1 → 4 → 7 → 13).
-    """
-    return round(_SHADOW_ROOTS / _max_depth(make_source))
+from tests.shadow_roots import roots_per_frame as _roots_per_frame
 
 
 def _int_valued_matches(k: int):
@@ -377,35 +309,34 @@ class TestMatchCostsNoShadowRoots1322:
             f"K={k}: #1371's block-statement scoping should reclaim it"
         )
 
-    def test_issue_repro_pair_scrutinee_passes_its_measured_ceiling(
+    def test_issue_repro_pair_scrutinee_costs_one_root(
         self,
     ) -> None:
         """``match @String.0`` recursing inside the arm, allocating nothing.
 
         Three roots per frame at the branch point (the prologue's parameter
-        root plus the scrutinee copy and the binder copy) → 1 364.  With
-        the duplicate roots gone it is the parameter root alone.
+        root plus the scrutinee copy and the binder copy), which trapped
+        past depth 1 364 on the old 4 096-root stack.  With the duplicate
+        roots gone it is the parameter root at most: none at all here,
+        since nothing allocates and the module has no collector.
         """
-        depth = _max_depth(_pair_scrutinee_recursion)
-        assert depth >= _FLOOR_DEPTH, (
-            f"a pair-scrutinee match that allocates nothing still traps at "
-            f"depth {depth}, short of the {_FLOOR_DEPTH} its one live root "
-            "allows (#1322)"
+        assert _roots_per_frame(_pair_scrutinee_recursion) <= 1, (
+            "a pair-scrutinee match that allocates nothing still holds more "
+            "than its parameter's root (#1322)"
         )
 
-    def test_a_field_binding_frame_reaches_the_shadow_stack_bound(
+    def test_a_field_binding_frame_costs_one_root(
         self,
     ) -> None:
         """One field-binding match per frame costs only the parameter root.
 
-        2 047 at the branch point — the parameter root plus the field's,
-        both held for the frame.  The field's root is still emitted; it is
-        reclaimed at arm exit.
+        Two at the branch point (2 047 on the old stack): the parameter
+        root plus the field's, both held for the frame.  The field's root
+        is still emitted; it is reclaimed at arm exit.
         """
-        depth = _max_depth(_adt_field_matches(1))
-        assert depth >= _FLOOR_DEPTH, (
-            f"a field-binding match still traps at depth {depth}, short of "
-            f"the {_FLOOR_DEPTH} its one live root allows (#1322)"
+        assert _roots_per_frame(_adt_field_matches(1)) == 1, (
+            "a field-binding match still holds its field's root for the "
+            "frame (#1322)"
         )
 
 

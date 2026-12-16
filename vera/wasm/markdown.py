@@ -306,15 +306,14 @@ def write_md_block(
 #
 # Allocation order in each helper is ``backing = alloc(...)``
 # followed immediately by ``guard.push(backing)``.  If
-# ``guard.push`` itself raises (shadow-stack overflow on
-# pathologically deep walks), the just-allocated ``backing``
-# block is unrooted.  This is the correct semantics: the
-# exception propagates as a wasmtime trap, the entire walk is
-# abandoned, and the next GC reclaims the leaked block.  A
-# future "fix" must NOT try to push BEFORE alloc (impossible
-# without a ptr) or wrap the push in try/except — both would
-# break the trap-on-overflow invariant the WAT-side helper
-# preserves.
+# ``guard.push`` itself traps (the module's push, which links a
+# chunk from the heap since #1719, finding memory exhausted), the
+# just-allocated ``backing`` block is unrooted.  This is the
+# correct semantics: the exception propagates as a wasmtime trap,
+# the entire walk is abandoned, and the next GC reclaims the
+# leaked block.  A future "fix" must NOT try to push BEFORE alloc
+# (impossible without a ptr) or wrap the push in try/except: both
+# would hide the trap the module's push raises.
 
 
 def _write_i64(

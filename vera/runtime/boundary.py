@@ -45,7 +45,6 @@ from vera.builtins import Failure
 from vera.envflags import flag_enabled
 from vera.runtime import RuntimeInvariantError, runtime_export
 from vera.runtime.heap import (
-    ShadowStackOverflow,
     _alloc_option_none,
     _alloc_result_err_string,
 )
@@ -69,8 +68,6 @@ def refusal_message(builtin: str, exc: BaseException) -> str:
     process."""
     if isinstance(exc, RecursionError):
         why = "it is nested more deeply than this host can follow"
-    elif isinstance(exc, ShadowStackOverflow):
-        why = "it holds more values at once than this host can keep reachable"
     elif isinstance(exc, MemoryError):
         why = "it needs more memory than this host can allocate"
     elif isinstance(exc, OverflowError):

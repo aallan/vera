@@ -75,6 +75,7 @@ import pytest
 import wasmtime
 
 from tests.codegen_helpers import _compile_ok
+from vera.wasm.helpers import GC_STACK_CHUNK, GC_STACK_CHUNK_HEADER
 
 pytestmark = pytest.mark.matrix(decides=["vera/codegen/assembly.py"])
 
@@ -204,11 +205,14 @@ class _Heap:
         return ptr
 
     def keep(self, *roots: int) -> None:
-        """The shadow stack holds exactly *roots*."""
+        """The shadow stack holds exactly *roots*, in its first chunk,
+        whose slots start past the chunk's header (#1719)."""
         self.roots = list(roots)
+        first = self.stack_base + GC_STACK_CHUNK_HEADER
+        assert first + 4 * len(self.roots) <= self.stack_base + GC_STACK_CHUNK
         for i, root in enumerate(self.roots):
-            self.w32(self.stack_base + 4 * i, root)
-        self._sp.set_value(self.store, self.stack_base + 4 * len(self.roots))
+            self.w32(first + 4 * i, root)
+        self._sp.set_value(self.store, first + 4 * len(self.roots))
 
     def collect(self) -> None:
         self._collect(self.store)
