@@ -289,6 +289,9 @@ A `Bool` prints as `1` or `0`. An `Array`, a `Tuple`, an `Option` or another
 data type prints as the address of the value in memory, a number that says
 nothing about the value ([#1876](https://github.com/aallan/vera/issues/1876)).
 Return `show(value)` from a wrapper, or print it, to see the value.
+Under `--json` the `"value"` field holds a JSON number for a finite `Float64`.
+A `-0.0` is written as `0.0`. A NaN or an infinity is the string
+`float_to_string` gives: `"nan"`, `"inf"`, or `"-inf"`.
 
 The entry is never substituted. If the function you asked for (`main`, or a
 `--fn` name) was declared but dropped from the compiled output (an `[E602]`
@@ -461,7 +464,7 @@ The intended agent loop is: emit a `.vera` file → `vera check --json` → if n
 the tier summary → `vera test --json` on the Tier-3 remainder.
 
 The diagnostic-producing commands `check` (and its alias `typecheck`), `verify`, `compile`, `run`, `test` and `ast` speak `--json`; the introspection commands (`builtins`, `effects`,
-`errors`) speak it natively. The rest (`parse`, `fmt`, `serve`, `lsp` and `version`) refuse the flag (E901), the refusal printed as the envelope. Diagnostic codes are **stable** (`vera errors`
+`errors`) speak it natively. The rest (`parse`, `fmt`, `serve`, `lsp` and `version`) refuse the flag (E901), the refusal printed as the envelope. Every `--json` envelope is strict RFC 8259 JSON. JSON has no number for a NaN or an infinity, so a non-finite `Float64` is the string `float_to_string` gives (`"nan"`, `"inf"`, or `"-inf"`) in a `vera run --json` result, in a failing trial's arguments in `vera test --json`, and in a float literal too large for `Float64` in `vera ast --json`. A result's `-0.0` is written `0.0`. A trial's argument keeps the sign of its zero because `1.0 / -0.0` and `1.0 / 0.0` differ. The text report prints the same value. Diagnostic codes are **stable** (`vera errors`
 lists them), so an agent can branch on `error_code` rather than parsing prose. See the [JSON diagnostics](CLAUDE.md#json-diagnostics)
 section of CLAUDE.md for the diagnostic schema, and `vera errors --json` for the
 live catalogue.
