@@ -518,21 +518,29 @@ def _verifies_and_returns(source: str, fn: str, args: list[int], value: int) -> 
     assert ran.trap is None and ran.value == value, (ran.value, ran.trap)
 
 
-def test_repro_an_array_literal_led_by_a_remainder_is_an_array_of_nat() -> None:
-    """The upgrade note's first shape.  An array literal takes its first
-    element's type (#1952), so a remainder first makes it an `Array<Nat>`
-    and a negative element after it a narrowing: `[@Int.0 % 2, 3 * -3 * 3]`
-    returned `-27` from index 1 before the change, and is now refused
-    (E503) and traps.  `nat_to_int` on the remainder keeps the `Int`
-    element, as does putting an `Int` element first.  `array_append`,
-    whose type argument the literal fixes, is the same."""
-    body = "let @Array<Int> = [{}, 3 * -3 * 3];\n  @Array<Int>.0[1]"
-    _refused_and_traps(_fn("@Int", "Int", body.format("@Int.0 % 2")), "E503", "f", [1])
-    _verifies_and_returns(
-        _fn("@Int", "Int", body.format("nat_to_int(@Int.0 % 2)")), "f", [1], -27)
-    _verifies_and_returns(
-        _fn("@Int", "Int", "let @Array<Int> = [3 * -3 * 3, @Int.0 % 2];\n"
-            "  @Array<Int>.0[0]"), "f", [1], -27)
+def test_repro_an_array_literal_holding_a_remainder_is_an_array_of_nat() -> None:
+    """The upgrade note's first shape.  Where the array's type is declared,
+    each element is checked against it (#1952), so a remainder in an
+    `@Array<Int>` literal changes nothing, in either order.  Where nothing
+    declares it, the remainder is the literal's one element with a declared
+    type, so the literal is an `Array<Nat>` in either order and a negative
+    literal beside it a narrowing: as `array_append`'s argument,
+    `[@Int.0 % 2, 3 * -3 * 3]` returned `-27` from index 1 before the
+    change, and is now refused (E503) and traps.  `nat_to_int` on the
+    remainder keeps the `Int` element.  An appended negative value is the
+    same narrowing."""
+    declared = "let @Array<Int> = [{}];\n  @Array<Int>.0[{}]"
+    for elements, index in (("@Int.0 % 2, 3 * -3 * 3", 1), ("3 * -3 * 3, @Int.0 % 2", 0)):
+        _verifies_and_returns(
+            _fn("@Int", "Int", declared.format(elements, index)), "f", [1], -27)
+    joined = "let @Array<Int> = array_append([{}], 0);\n  @Array<Int>.0[{}]"
+    for elements, index in (("@Int.0 % 2, 3 * -3 * 3", 1), ("3 * -3 * 3, @Int.0 % 2", 0)):
+        _refused_and_traps(
+            _fn("@Int", "Int", joined.format(elements, index)), "E503", "f", [1])
+    for elements, index in (("nat_to_int(@Int.0 % 2), 3 * -3 * 3", 1),
+                            ("3 * -3 * 3, nat_to_int(@Int.0 % 2)", 0)):
+        _verifies_and_returns(
+            _fn("@Int", "Int", joined.format(elements, index)), "f", [1], -27)
     append = "let @Array<Int> = array_append([{}], 0 - 5);\n  @Array<Int>.0[1]"
     _refused_and_traps(_fn("@Int", "Int", append.format("@Int.0 % 3")), "E503", "f", [1])
     _verifies_and_returns(
