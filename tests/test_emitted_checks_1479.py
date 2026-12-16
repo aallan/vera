@@ -114,6 +114,18 @@ FIXTURES: dict[str, tuple[str, int]] = {
     "wasm/calls_containers.py:_translate_decimal_from_float": (
         "public fn f(@Float64 -> @Float64)\n" + _HEAD
         + "{\n  decimal_to_float(decimal_from_float(@Float64.0))\n}\n", 4),
+    "wasm/calls_strings.py:_translate_string_repeat": (
+        "public fn f(@Nat -> @Nat)\n" + _HEAD
+        + '{\n  string_length(string_repeat("ab", @Nat.0))\n}\n', 4),
+    "wasm/calls_strings.py:_translate_string_pad_start": (
+        "public fn f(@Nat -> @Nat)\n" + _HEAD
+        + '{\n  string_length(string_pad_start("a", @Nat.0, "x"))\n}\n', 4),
+    "wasm/calls_strings.py:_translate_string_pad_end": (
+        "public fn f(@Nat -> @Nat)\n" + _HEAD
+        + '{\n  string_length(string_pad_end("a", @Nat.0, "x"))\n}\n', 4),
+    "wasm/calls_arrays.py:_translate_array_range": (
+        "public fn f(@Int, @Int -> @Int)\n" + _HEAD
+        + "{\n  array_length(array_range(@Int.1, @Int.0))\n}\n", 4),
     "wasm/calls_math.py:_translate_float_to_int": (
         "public fn f(@Float64 -> @Int)\n" + _HEAD
         + "{\n  float_to_int(@Float64.0)\n}\n", 4),
@@ -207,6 +219,22 @@ _DOMAIN_REFUSALS: list[tuple[str, list[int | float], str, str]] = [
     ("wasm/calls_containers.py:_translate_decimal_from_float", [-_INF],
      "decimal_from_float",
      "!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)"),
+    # #1502: a size past the 2^31 bytes no heap holds, and past 2^32, which
+    # the narrowing to i32 used to reduce to a small size.
+    ("wasm/calls_strings.py:_translate_string_repeat", [2000000000],
+     "string_repeat", "string_length(@String.0) * @Nat.0 < 2147483648"),
+    ("wasm/calls_strings.py:_translate_string_repeat", [2 ** 32 + 1],
+     "string_repeat", "string_length(@String.0) * @Nat.0 < 2147483648"),
+    ("wasm/calls_strings.py:_translate_string_pad_start", [2 ** 32 + 2],
+     "string_pad_start",
+     "@Nat.0 < 2147483648 || string_length(@String.0) == 0"),
+    ("wasm/calls_strings.py:_translate_string_pad_end", [2 ** 32 + 2],
+     "string_pad_end",
+     "@Nat.0 < 2147483648 || string_length(@String.0) == 0"),
+    ("wasm/calls_arrays.py:_translate_array_range", [0, 2 ** 32 + 1],
+     "array_range", "@Int.0 - @Int.1 < 268435456"),
+    ("wasm/calls_arrays.py:_translate_array_range",
+     [-(2 ** 63), 2 ** 63 - 1], "array_range", "@Int.0 - @Int.1 < 268435456"),
 ]
 
 
@@ -214,7 +242,10 @@ _DOMAIN_REFUSALS: list[tuple[str, list[int | float], str, str]] = [
     ("emitter", "args", "builtin", "pre"), _DOMAIN_REFUSALS,
     ids=["clamp-reversed", "float_clamp-reversed", "float_clamp-nan-lo",
          "float_clamp-nan-hi", "decimal_from_float-nan",
-         "decimal_from_float-inf", "decimal_from_float-neg-inf"])
+         "decimal_from_float-inf", "decimal_from_float-neg-inf",
+         "string_repeat-past-2^31", "string_repeat-past-2^32",
+         "string_pad_start-past-2^32", "string_pad_end-past-2^32",
+         "array_range-past-2^32", "array_range-whole-int-range"])
 def test_a_builtin_domain_fixture_fires_its_check(
     emitter: str, args: list[int | float], builtin: str, pre: str,
 ) -> None:
@@ -257,6 +288,25 @@ _UNDECIDED: dict[str, str] = {
         "  requires(true) ensures(true) effects(<Random>)\n"
         "{\n  decimal_to_float(decimal_from_float("
         "Random.random_float(())))\n}\n"),
+    # #1502: a string whose byte length the verifier cannot state, and a
+    # count from an effect operation.
+    "wasm/calls_strings.py:_translate_string_repeat": (
+        "public fn f(@String -> @Nat)\n" + _HEAD
+        + "{\n  string_length(string_repeat(@String.0, 3))\n}\n"),
+    **{
+        f"wasm/calls_strings.py:_translate_string_pad_{side}": (
+            "public fn f(@Unit -> @Nat)\n"
+            "  requires(true) ensures(true) effects(<Random>)\n"
+            "{\n  let @Nat = option_unwrap_or("
+            "int_to_nat(Random.random_int(0, 10)), 0);\n"
+            f'  string_length(string_pad_{side}("a", @Nat.0, "x"))\n}}\n')
+        for side in ("start", "end")
+    },
+    "wasm/calls_arrays.py:_translate_array_range": (
+        "public fn f(@Unit -> @Int)\n"
+        "  requires(true) ensures(true) effects(<Random>)\n"
+        "{\n  let @Int = Random.random_int(0, 10);\n"
+        "  array_length(array_range(0, @Int.0))\n}\n"),
 }
 
 

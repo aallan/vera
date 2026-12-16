@@ -840,9 +840,19 @@ private fn sum(@List<Int> -> @Int)
         # `format_au`, which rounds to six places first: its contract
         # (+2 T1) and its `round` row (+1 T3).  +1 T1, -1 T3:
         # 485/103/588 -> 486/102/588.
-        assert t1 == 486, f"Expected 486 T1, got {t1}"
-        assert t3 == 102, f"Expected 102 T3, got {t3}"
-        assert total == 588, f"Expected 588 total, got {total}"
+        #
+        # #1502: `string_repeat`, `string_pad_start`, `string_pad_end` and
+        # `array_range` declare their result's size bound, recorded at each
+        # call as a built-in's domain is.  Proved: `copy_bytes.vera` 21,
+        # `ephemeris.vera` 434 and 488, `life.vera` 196, `nested_closures.vera`
+        # 16 (twice) and 46 (three times), `string_utilities.vera` 182, 194
+        # and 208 (+12 T1), and `life.vera`'s `make_grid`, which states the
+        # bound, now has a precondition its call at 280 discharges (+1 T1).
+        # The count `life.vera` 197 reads from a closure's capture is checked
+        # at run time (+1 T3).  +13 T1, +1 T3: 486/102/588 -> 499/103/602.
+        assert t1 == 499, f"Expected 499 T1, got {t1}"
+        assert t3 == 103, f"Expected 103 T3, got {t3}"
+        assert total == 602, f"Expected 602 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance
         # is a REGRESSION in guard coverage rather than a new example.  The

@@ -741,15 +741,17 @@ This expression evaluates to `4`.
 
 ### 9.6.3 array\_range
 
-<!-- vera:skip-parse category="FRAGMENT" reason="array_range signature (no body)" -->
+<!-- vera:skip-parse category="FRAGMENT" reason="array_range signature with its declared precondition (no body)" -->
 ```vera
 public fn array_range(@Int, @Int -> @Array<Int>)
-  requires(true)
+  requires(@Int.0 - @Int.1 < 268435456)
   ensures(true)
   effects(pure)
 ```
 
 Produces an array of integers over the half-open interval `[start, end)`. The first argument is the start (inclusive) and the second is the end (exclusive). If `start >= end`, the result is an empty array. The elements are consecutive integers from `start` to `end - 1`.
+
+The result holds `end - start` elements of 8 bytes each, and a heap allocation of 2^31 bytes or more is one no heap can hold (Chapter 12, Section 12.5.2), so the call requires `end - start < 2^28` (268435456), which every empty range meets. The precondition is the built-in's declared `requires`, obligated at each call as a user function's is (§6.4.2, §6.4.3): `vera verify` proves it at the call, reports `E501` where a counterexample exists (`array_range(0, 4294967297)`, or a parameter count nothing bounds, which needs a `requires` that bounds it), and reports `E532`, a warning, where it cannot decide it. The check is compiled into every call, in 64-bit arithmetic before the count is narrowed, and a call that reaches run time outside it stops with a contract violation naming the built-in and the precondition (Section 11.8.5); no count is reduced modulo 2^32. A range inside the precondition that the heap still cannot hold traps as `heap_exhausted`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare array_range calls with their results in comments" -->
 ```vera
@@ -1541,13 +1543,13 @@ string_concat(string_from_char_code(72), string_from_char_code(105))  -- "Hi"
 
 #### string_repeat
 
-<!-- vera:skip-parse category="FRAGMENT" reason="string_repeat signature (no body)" -->
+<!-- vera:skip-parse category="FRAGMENT" reason="string_repeat signature with its declared precondition (no body)" -->
 ```vera
 public fn string_repeat(@String, @Nat -> @String)
-  requires(true) ensures(true) effects(pure)
+  requires(string_length(@String.0) * @Nat.0 < 2147483648) ensures(true) effects(pure)
 ```
 
-Repeats a string a given number of times. Allocates `length(s) × n` bytes of heap memory and fills the result by cycling through the source bytes.
+Repeats a string a given number of times. Allocates `length(s) × n` bytes of heap memory and fills the result by cycling through the source bytes. An allocation of 2^31 bytes or more is one no heap can hold (Chapter 12, Section 12.5.2), so the call requires `string_length(s) * n < 2^31`; an empty `s` meets it for every `n`, and `string_repeat("", n)` is `""`. The precondition is obligated at each call as `string_char_code`'s is: proved where the string is a literal and the count is bounded, `E501` where it may not hold (`string_repeat("a", 4294967297)`, or a literal string and a parameter count nothing bounds), and checked at run time (`E532`) where the string's byte length is not known statically. The check is compiled into every call and computes the product in 64-bit arithmetic before anything is narrowed, so no count is reduced modulo 2^32; a call outside it stops with a contract violation naming the built-in (Section 11.8.5), and a result inside it that the heap still cannot hold traps as `heap_exhausted`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_repeat calls with their results in comments" -->
 ```vera
@@ -2116,13 +2118,13 @@ string_trim_end("  hi  ")     -- "  hi"
 
 #### Padding
 
-<!-- vera:skip-parse category="FRAGMENT" reason="string_pad_start/pad_end signatures (no body, #470)" -->
+<!-- vera:skip-parse category="FRAGMENT" reason="string_pad_start/pad_end signatures with their declared precondition (no body, #470)" -->
 ```vera
 public fn string_pad_start(@String, @Nat, @String -> @String)
-  requires(true) ensures(true) effects(pure)
+  requires(@Nat.0 < 2147483648 || string_length(@String.0) == 0) ensures(true) effects(pure)
 
 public fn string_pad_end(@String, @Nat, @String -> @String)
-  requires(true) ensures(true) effects(pure)
+  requires(@Nat.0 < 2147483648 || string_length(@String.0) == 0) ensures(true) effects(pure)
 ```
 
 `string_pad_start(s, n, fill)` returns `s` left-padded with `fill` so the result has length at least `n` bytes. `string_pad_end(s, n, fill)` pads on the right. Semantics match JavaScript's `padStart` / `padEnd`:
@@ -2130,6 +2132,8 @@ public fn string_pad_end(@String, @Nat, @String -> @String)
 - If `string_length(s) >= n` the input is returned unchanged.
 - The fill cycles left-to-right and is truncated to exactly the padding length, not the next multiple of `string_length(fill)`.
 - An empty `fill` is a no-op (returns the input unchanged), so `pad_start` cannot infinitely loop.
+
+A pad allocates `n` bytes, and an allocation of 2^31 bytes or more is one no heap can hold (Chapter 12, Section 12.5.2), so each function requires `n < 2^31` or an empty `fill`. A call that returns its input unchanged meets it: an empty `fill` for every `n`, and an `n` no longer than `s`, since no string is 2^31 bytes long. The precondition is obligated at each call like a `requires` (§6.4.2, §6.4.3): proved for a literal `n` below the bound, `E501` where it may not hold (`string_pad_start("a", 4294967298, "x")`, or a parameter `n` nothing bounds with a non-empty literal `fill`), and checked at run time (`E532`) where the verifier cannot decide it. The check is compiled into every call and compares `n` in 64-bit arithmetic before it is narrowed, so no `n` is reduced modulo 2^32; a call outside it stops with a contract violation naming the built-in (Section 11.8.5).
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_pad_start, string_pad_end calls with their results in comments" -->
 ```vera

@@ -1627,6 +1627,29 @@ _OPS: tuple[Op, ...] = (
        offset=len("float_to_int(decimal_to_float("),
        pre_text="!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)",
        trap_text="Precondition violation in built-in decimal_from_float("),
+    # The size domains #1502 declared: a result no heap can hold.  Each
+    # true result is small or past the bound, so no cell allocates much.
+    Op("string_repeat", "call_pre", "E501", "Nat",
+       'string_length(string_repeat("ab", {v}))', "{v} < 1073741824",
+       "3", "2000000000", 3, 2000000000, "violated",
+       offset=len("string_length("),
+       pre_text="string_length(@String.0) * @Nat.0 < 2147483648",
+       trap_text="Precondition violation in built-in string_repeat("),
+    *(
+        Op(f"string_pad_{side}", "call_pre", "E501", "Nat",
+           f'string_length(string_pad_{side}("a", {{v}}, "x"))',
+           "{v} < 2147483648", "3", "3000000000", 3, 3000000000,
+           "violated", offset=len("string_length("),
+           pre_text="@Nat.0 < 2147483648 || string_length(@String.0) == 0",
+           trap_text=f"Precondition violation in built-in string_pad_{side}(")
+        for side in ("start", "end")
+    ),
+    Op("array_range", "call_pre", "E501", "Int",
+       "array_length(array_range(0, {v}))", "{v} < 268435456",
+       "3", "300000000", 3, 300000000, "violated",
+       offset=len("array_length("),
+       pre_text="@Int.0 - @Int.1 < 268435456",
+       trap_text="Precondition violation in built-in array_range("),
     *(
         Op(name, "float_to_int_domain", "E529", "Float64",
            f"{name}({{v}})", _FLOAT_DOMAIN, "1.5", "nan()",

@@ -122,7 +122,10 @@ def source(shape: str, units: int, long_len: int, tail_len: int) -> str:
         "private fn last_byte(@String -> @Nat)\n" + _C
         + "{\n  string_char_code(@String.0, "
         "nat_to_int(string_length(@String.0)) - 1)\n}\n")
-    body = [f'  let @String = "{"t" * (tail_len - 1)}{MARK}";',
+    # The range comes first: its call's precondition check interns a
+    # message (#1502), and the tail literal must stay the pool's last entry.
+    body = ["  let @Array<Int> = array_range(0, 2000);",
+            f'  let @String = "{"t" * (tail_len - 1)}{MARK}";',
             "  let @Nat = touch(@String.0, @String.0);",
             "  IO.print(int_to_string(nat_to_int(long_literal(()))));",
             '  IO.print(space(()));']
@@ -136,7 +139,6 @@ def source(shape: str, units: int, long_len: int, tail_len: int) -> str:
              '  IO.print(space(()));',
              "  IO.print(int_to_string(nat_to_int(last_byte(@String.0))));",
              '  IO.print(space(()));',
-             "  let @Array<Int> = array_range(0, 2000);",
              "  IO.print(int_to_string(nat_to_int(array_length(@Array<Int>.0))))"]
     decls.append("public fn main(@Unit -> @Unit)\n  requires(true)\n"
                  "  ensures(true)\n  effects(<IO>)\n{\n"

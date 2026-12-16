@@ -60,6 +60,9 @@ from vera.trap_registry import (
     NATIVE_TRAP_OPCODES,
     NATIVE_TRAP_SITES,
     NATIVE_TRAPPING_INSTRUCTIONS,
+    KNOWN_NARROWING_DEFECTS,
+    NARROWING_EMITTER,
+    SAFE_NARROWING_SITES,
     SAFE_NATIVE_SITES,
     SIGNAL_SITES,
     THROW_SITES,
@@ -104,8 +107,26 @@ _NATIVE = re.compile(
         re.escape(i) for i in sorted(NATIVE_TRAPPING_INSTRUCTIONS)) + r")(?![\w.])")
 
 #: The calls through which a check is emitted or recorded; each names its
-#: key or kind as its first argument.
-_EMISSION_CALLS = ("_emit_trap", "_record_check", "signal_instructions")
+#: key or kind as its first argument, bar the ones `_KEY_KEYWORD` and
+#: `_KEY_POSITION` name.
+_EMISSION_CALLS = ("_emit_trap", "_record_check", "signal_instructions",
+                   "_narrow_to_i32", "_translate_pad")
+
+#: The calls that take the key as the `emitter=` keyword: a `_record_check`
+#: that names its row first (#1695), and the padding scaffold, whose
+#: wrappers each pass their own row (#1502).
+_KEY_KEYWORD = frozenset({"_record_check", "_translate_pad"})
+
+#: The calls that take the key at another position: the narrowing of a
+#: size, after the value and its bound (#1502).
+_KEY_POSITION = {"_narrow_to_i32": 2}
+
+#: The calls whose key a row is emitted through.
+_KEYED_CALLS = frozenset({"_emit_trap", "_record_check", *_KEY_KEYWORD,
+                          *_KEY_POSITION})
+
+#: A raw narrowing of a 64-bit value to 32 bits.
+_WRAP = re.compile(r"(?<![\w$.])i32\.wrap_i64(?![\w.])")
 
 
 def _rel(path: Path) -> str:
@@ -204,12 +225,17 @@ def emission_calls_for_tree(
                 else func.id if isinstance(func, pyast.Name) else None)
         if name not in _EMISSION_CALLS:
             continue
-        # The key is the first argument, or, for a `_record_check` that
-        # names its row first (#1695), the `emitter=` keyword.
+        # The key is the first argument, the `emitter=` keyword, or the
+        # argument at the position `_KEY_POSITION` names.
         arg: pyast.expr | None = node.args[0] if node.args else None
-        if name == "_record_check":
+        if name in _KEY_KEYWORD:
             arg = next((kw.value for kw in node.keywords
                         if kw.arg == "emitter"), None)
+        elif name in _KEY_POSITION:
+            at = _KEY_POSITION[name]
+            arg = (node.args[at] if len(node.args) > at
+                   else next((kw.value for kw in node.keywords
+                              if kw.arg == "emitter"), None))
         literal = (arg.value if isinstance(arg, pyast.Constant)
                    and isinstance(arg.value, str) else None)
         out.append((name, f"{rel}:{owner.get(id(node), '<module>')}", literal))
@@ -256,6 +282,63 @@ def test_every_trap_the_codegen_emits_is_accounted_for() -> None:
     assert actual == expected, _diff(actual, expected)
 
 
+def narrowing_sites_for_tree(tree: pyast.AST, rel: str) -> Counter[str]:
+    """``site -> count`` of the raw ``i32.wrap_i64`` the module's WAT text
+    holds, read as :func:`literal_sites_for_tree` reads a trap."""
+    docstrings = _docstring_ids(tree)
+    owner = _owner_map(tree)
+    found: Counter[str] = Counter()
+    for node in pyast.walk(tree):
+        if not (isinstance(node, pyast.Constant)
+                and isinstance(node.value, str)) or id(node) in docstrings:
+            continue
+        site = f"{rel}:{owner.get(id(node), '<module>')}"
+        for line in node.value.split("\n"):
+            found[site] += len(_WRAP.findall(line.split(";;")[0]))
+    return +found
+
+
+def narrowing_sites() -> Counter[str]:
+    found: Counter[str] = Counter()
+    for path in codegen_sources():
+        tree = pyast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        found.update(narrowing_sites_for_tree(tree, _rel(path)))
+    return found
+
+
+def test_every_narrowing_is_the_emitter_or_registered() -> None:
+    """A 64-bit value reaches 32 bits through one emitter, which checks its
+    bound in i64 first (#1502); every raw ``i32.wrap_i64`` elsewhere is a
+    registered site with its reason, or a known defect with its issue.  A
+    new hand-written narrowing fails here until it is routed or registered,
+    and an entry its site no longer holds fails here too."""
+    expected: Counter[str] = Counter({NARROWING_EMITTER: 1})
+    for entry in (*SAFE_NARROWING_SITES, *KNOWN_NARROWING_DEFECTS):
+        expected[entry.site] += entry.count
+    actual = narrowing_sites()
+    extra, missing = actual - expected, expected - actual
+    assert actual == expected, (
+        "raw narrowings the registry does not account for (route each "
+        "through `_narrow_to_i32` or register it with its reason): "
+        f"{dict(extra)}; entries the code no longer holds: {dict(missing)}")
+    assert all(e.issue for e in KNOWN_NARROWING_DEFECTS)
+    assert not any(e.issue for e in SAFE_NARROWING_SITES)
+    assert all(e.reason for e in (*SAFE_NARROWING_SITES,
+                                  *KNOWN_NARROWING_DEFECTS))
+
+
+def test_the_narrowing_scan_sees_a_planted_wrap() -> None:
+    """The scan counts a raw wrap in an instruction list, a template and an
+    f-string, and not in a WAT comment or a docstring that names one."""
+    tree = pyast.parse(
+        'def emit(n):\n'
+        '    """Narrows with ``i32.wrap_i64`` once it is checked."""\n'
+        '    return ["local.get $n", "i32.wrap_i64", ";; i32.wrap_i64 here",\n'
+        '            f"local.get {n}\\n i32.wrap_i64", "i64.extend_i32_u"]\n')
+    assert narrowing_sites_for_tree(tree, "wasm/x.py") == Counter(
+        {"wasm/x.py:emit": 2})
+
+
 def test_the_enumeration_contains_the_emitters() -> None:
     """The scan reads the modules the emitters live in — a fact about today,
     asserted to lie inside the enumeration rather than being it."""
@@ -270,7 +353,11 @@ def test_the_enumeration_contains_the_emitters() -> None:
 #: `_rekey_checks`), which records each copy under the emitter its entry
 #: already names.
 _THE_PATH = "wasm/context.py:_emit_trap"
-_PASS_THROUGH = frozenset({_THE_PATH, "wasm/context.py:rekey"})
+_PASS_THROUGH = frozenset({_THE_PATH, "wasm/context.py:rekey",
+                           # The narrowing of a size, and the padding
+                           # scaffold, pass their caller's key on (#1502).
+                           NARROWING_EMITTER,
+                           "wasm/calls_strings.py:_translate_pad"})
 
 
 def test_every_emission_names_its_own_row() -> None:
@@ -305,7 +392,7 @@ def test_every_registry_row_is_emitted() -> None:
     """Every row names a function that emits — no row outlives its emitter."""
     calls = emission_calls()
     keyed = {literal for call, _site, literal in calls
-             if call in ("_emit_trap", "_record_check")}
+             if call in _KEYED_CALLS}
     rendered = {site for call, site, _ in calls
                 if call == "signal_instructions"}
     missing = [
@@ -1701,10 +1788,14 @@ except WasmTrapError as exc:
 #: size-header check, before any memory is touched), and a heap that keeps
 #: every value it builds until the host refuses `memory.grow` at the cap.
 HEAP_CASES: dict[str, str] = {
+    # 2^31 - 1 bytes is inside `string_repeat`'s size bound (#1502), which
+    # refuses a size of 2^31 or more before the allocator sees it; with its
+    # header the request is past 2^31, which the allocator refuses.
     "a single request of 2 GiB or more": _prog(
-        "private fn big(@Nat -> @String)\n" + _HEAD
+        "private fn big(@Nat -> @String)\n"
+        "  requires(@Nat.0 < 2147483648) ensures(true) effects(pure)\n"
         + '{\n  string_repeat("a", @Nat.0)\n}\n',
-        "string_length(big(3000000000))", "@Nat"),
+        "string_length(big(2147483647))", "@Nat"),
     "growth refused at the cap": (
         "private fn grow(@Nat, @Array<String> -> @Nat)\n"
         "  requires(true) ensures(true) decreases(@Nat.0) effects(pure)\n"

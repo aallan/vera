@@ -8,7 +8,11 @@ length of `s` and traps with `unreachable`, while spec §9 gave it
 program that trapped on every out-of-range index.  `clamp` and `float_clamp`
 (`lo <= hi`) and `decimal_from_float` (a finite argument) joined it with
 #1978: their translations check the domain at the call and report it through
-the contract channel (`violation_message`).
+the contract channel (`violation_message`).  `string_repeat`,
+`string_pad_start`, `string_pad_end` and `array_range` joined it with #1502:
+each result's size is decided by the arguments, and a size of 2^31 bytes or
+more is one no heap holds, so each declares the bound and checks it in i64
+before the size is narrowed to the i32 an allocation takes.
 
 Each entry here is that precondition, written as the Vera `requires` clause
 the built-in would carry if it were declared in Vera, over its parameters

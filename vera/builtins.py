@@ -289,6 +289,50 @@ _DECIMAL_FROM_FLOAT_DOMAIN = Domain(
 )
 
 
+# A result whose byte size the arguments decide (#1502): the size is the
+# `$alloc` request, and a request of 2^31 bytes or more is one no heap holds
+# (spec §12.5.2), so each domain keeps the request below 2^31 = 2147483648.
+# Each is checked in 64 bits before any value is narrowed to 32, so no
+# size is reduced modulo 2^32; running out of memory below that bound is
+# the machine's limit, and stays the `heap_exhausted` trap.
+#
+# `string_repeat(s, n)` asks for `string_length(s) * n` bytes, which is 0
+# for an empty `s` whatever `n` is.
+_STRING_REPEAT_DOMAIN = Domain(
+    requires="string_length(@String.0) * @Nat.0 < 2147483648",
+    trap=(
+        "the byte length times the count is compared with 2^31 in i64 "
+        "before the count is narrowed, and the call reports a contract "
+        "violation when it is not below it"
+    ),
+)
+# `string_pad_start(s, n, fill)` and `string_pad_end` ask for `n` bytes when
+# they pad, and for `string_length(s)` bytes when they do not.  An empty
+# `fill` returns `s` whatever `n` is, so it is in the domain; an `n` no
+# longer than `s` is below 2^31, since no string is that long, so the text
+# need not be named, and a call whose text the verifier cannot state (a
+# number rendered as text, padded to a literal width) is still decided.
+_STRING_PAD_DOMAIN = Domain(
+    requires="@Nat.0 < 2147483648 || string_length(@String.0) == 0",
+    trap=(
+        "the target length is compared with 2^31 in i64 before it is "
+        "narrowed, and the call reports a contract violation when it is "
+        "not below it and the fill is not empty"
+    ),
+)
+# `array_range(start, end)` asks for 8 bytes for each of its
+# `max(0, end - start)` `Int` elements: `8 * (end - start) < 2^31` is
+# `end - start < 2^28 = 268435456`, which an empty range meets.
+_ARRAY_RANGE_DOMAIN = Domain(
+    requires="@Int.0 - @Int.1 < 268435456",
+    trap=(
+        "the element count `end - start` is compared with 2^28 in i64, "
+        "without overflow, before it is narrowed, and the call reports a "
+        "contract violation when it is not below it"
+    ),
+)
+
+
 def _table(*specs: BuiltinSpec) -> dict[str, BuiltinSpec]:
     out: dict[str, BuiltinSpec] = {}
     for spec in specs:
@@ -307,7 +351,9 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("array_append", (_array(T), T), _array(T),
         forall=("T",), since="0.0.78", lowering=Inline("_translate_array_append")),
     _fn("array_range", (INT, INT), _array(INT),
-        since="0.0.78", lowering=Inline("_translate_array_range")),
+        since="0.0.78",
+        lowering=Inline("_translate_array_range", Binding.ARGS_AT),
+        domain=_ARRAY_RANGE_DOMAIN),
     _fn("array_concat", (_array(T), _array(T)), _array(T),
         forall=("T",), since="0.0.78", lowering=Inline("_translate_array_concat")),
     _fn("array_slice", (_array(T), INT, INT), _array(T),
@@ -443,7 +489,9 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("string_from_char_code", (NAT,), STRING,
         since="0.0.74", lowering=Inline("_translate_from_char_code")),
     _fn("string_repeat", (STRING, NAT), STRING,
-        since="0.0.75", lowering=Inline("_translate_string_repeat")),
+        since="0.0.75",
+        lowering=Inline("_translate_string_repeat", Binding.ARGS_AT),
+        domain=_STRING_REPEAT_DOMAIN),
     # --- Parsing and encoding ---------------------------------------------
     _fn("parse_nat", (STRING,), _result(NAT, STRING),
         since="0.0.50", lowering=Inline("_translate_parse_nat")),
@@ -599,9 +647,13 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("string_words", (STRING,), _array(STRING),
         since="0.0.118", lowering=Inline("_translate_string_words")),
     _fn("string_pad_start", (STRING, NAT, STRING), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_pad_start")),
+        since="0.0.118",
+        lowering=Inline("_translate_string_pad_start", Binding.ARGS_AT),
+        domain=_STRING_PAD_DOMAIN),
     _fn("string_pad_end", (STRING, NAT, STRING), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_pad_end")),
+        since="0.0.118",
+        lowering=Inline("_translate_string_pad_end", Binding.ARGS_AT),
+        domain=_STRING_PAD_DOMAIN),
     _fn("string_reverse", (STRING,), STRING,
         since="0.0.118", lowering=Inline("_translate_string_reverse")),
     _fn("string_trim_start", (STRING,), STRING,

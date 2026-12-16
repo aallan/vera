@@ -467,6 +467,28 @@ TRAP_EMITTERS: dict[str, TrapEmitter] = _emitters(
         "contract_violation", ("call_pre",), "contract",
         "the `decimal_from_float(...)` call",
     ),
+    # A size the arguments decide, checked in i64 before it is narrowed
+    # (#1502): a result no heap can hold is the call's precondition.
+    TrapEmitter(
+        "wasm/calls_strings.py:_translate_string_repeat",
+        "contract_violation", ("call_pre",), "contract",
+        "the `string_repeat(...)` call",
+    ),
+    TrapEmitter(
+        "wasm/calls_strings.py:_translate_string_pad_start",
+        "contract_violation", ("call_pre",), "contract",
+        "the `string_pad_start(...)` call",
+    ),
+    TrapEmitter(
+        "wasm/calls_strings.py:_translate_string_pad_end",
+        "contract_violation", ("call_pre",), "contract",
+        "the `string_pad_end(...)` call",
+    ),
+    TrapEmitter(
+        "wasm/calls_arrays.py:_translate_array_range",
+        "contract_violation", ("call_pre",), "contract",
+        "the `array_range(...)` call",
+    ),
     # --- Float64 -> Int -------------------------------------------------
     TrapEmitter(
         "wasm/calls_math.py:_translate_float_to_int", "float_conversion",
@@ -843,6 +865,125 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
         "a zero range (the full 2^64 span) returns before either remainder",
     ),
 )
+
+@dataclass(frozen=True)
+class NarrowingSite:
+    """An ``i32.wrap_i64`` code generation emits by hand, at one site."""
+
+    site: str
+    count: int
+    reason: str
+    """Why the value is below 2^32 where it is narrowed (a safe site), or
+    what it reduces modulo 2^32 (a known defect)."""
+
+    issue: int | None = None
+    """The issue that tracks a known defect; None for a safe site."""
+
+
+#: The one emitter that narrows a 64-bit size, count, length or index to
+#: 32 bits (#1502): it compares the value with its bound in i64 and raises
+#: the caller's trap row before it wraps, so no size is ever reduced modulo
+#: 2^32.  Every other ``i32.wrap_i64`` sits at a site below.
+NARROWING_EMITTER = "wasm/context.py:_narrow_to_i32"
+
+#: The sites that narrow by hand a value that is not a size, or a size the
+#: same function has already bounded below 2^32, each with its reason.  A
+#: new raw ``i32.wrap_i64`` fails `tests/test_named_traps_1479.py` until it
+#: is routed through :data:`NARROWING_EMITTER` or entered here.
+SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
+    NarrowingSite(
+        "wasm/calls_strings.py:_clamp_i64_to_range_then_wrap", 1,
+        "an index clamped in i64 to [0, max] on the instructions before, "
+        "max a string or array length, below 2^31 (#475)",
+    ),
+    NarrowingSite(
+        "wasm/calls_strings.py:_to_string_core", 1,
+        "a decimal digit, `n rem_u 10`",
+    ),
+    NarrowingSite(
+        "codegen/functions.py:_exn_boundary_digits", 1,
+        "a decimal digit, `n rem_u 10`",
+    ),
+    NarrowingSite(
+        "wasm/calls_math.py:_translate_int_to_byte", 1,
+        "a byte: the store runs only on the branch where the value's 0 to "
+        "255 range, tested in i64, held",
+    ),
+    NarrowingSite(
+        "codegen/wasi.py:_serve_handle", 1,
+        "an HTTP status, compared with 65535 in i64 before",
+    ),
+    NarrowingSite(
+        "codegen/wasi.py:_op_random_bool", 1,
+        "a random word's low bit, masked with `i64.and 1` before",
+    ),
+    NarrowingSite(
+        "codegen/functions.py:_compile_fn", 1,
+        "a `@Byte` body read at i64 width, an integer literal, which E149 "
+        "holds to 0 to 255",
+    ),
+    NarrowingSite(
+        "codegen/closures.py:_compile_lifted_closure", 1,
+        "a `@Byte` closure body's integer literal, which E149 holds to "
+        "0 to 255",
+    ),
+    NarrowingSite(
+        "codegen/contracts.py:_compile_decreases_entry", 2,
+        "an ADT measure's pointer and its saved baseline: i32 pointers the "
+        "measure widened to i64",
+    ),
+    NarrowingSite(
+        "codegen/contracts.py:_dec_self_tail_prefix", 2,
+        "an ADT measure's pointer and its saved baseline: i32 pointers the "
+        "measure widened to i64",
+    ),
+    NarrowingSite(
+        "wasm/hamt.py:_digit", 1,
+        "a hash word shifted right, masked to its 5-bit digit with "
+        "`i32.and 31` after",
+    ),
+    NarrowingSite(
+        "wasm/hamt.py:_hash_word", 2,
+        "a `String` key's word, which packs the i32 pointer and the i32 "
+        "length the module stored: each half is 32 bits wide",
+    ),
+    NarrowingSite(
+        "wasm/hamt.py:_key_equal", 2,
+        "a `String` key's word, which packs the i32 pointer and the i32 "
+        "length the module stored: each half is 32 bits wide",
+    ),
+    NarrowingSite(
+        "wasm/float_parse.py:_CMP", 1,
+        "the low bit of a double's bits, masked with `i32.and 1` after "
+        "(ties to even)",
+    ),
+    NarrowingSite(
+        "wasm/float_parse.py:_ENTRY_TAIL", 3,
+        "a double's biased exponent (`bits >> 52`, 11 bits), a decimal "
+        "exponent the instructions before hold between -324 and 310, and an "
+        "`i64.clz` count (0 to 64)",
+    ),
+    NarrowingSite(
+        "wasm/float_print.py:_WRITE", 2,
+        "a double's biased exponent (`bits >> 52` of its absolute value, "
+        "11 bits) and an `i64.clz` count (0 to 64)",
+    ),
+)
+
+#: The raw narrowings that reduce a value modulo 2^32 where the language
+#: says they must not.  Each names the issue that tracks it; an entry here
+#: is a known defect, not a design.
+KNOWN_NARROWING_DEFECTS: tuple[NarrowingSite, ...] = (
+    NarrowingSite(
+        "wasm/calls_strings.py:_translate_from_char_code", 1,
+        "a code point, narrowed and stored as its low byte: "
+        "`string_from_char_code(4294967361)` and `string_from_char_code(321)` "
+        "are both \"A\"; it is not a size, and the fix is a decision "
+        "about the built-in's domain (spec §9.6.14)",
+        issue=1502,
+    ),
+)
+
 
 #: Natively trapping instructions a user program reaches that trap where
 #: the language says they must not.  Each names the issue that tracks it;
