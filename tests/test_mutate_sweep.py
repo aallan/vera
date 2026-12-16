@@ -1838,13 +1838,16 @@ class TestHeartbeat:
 
 
 FAKE_ENGINE = '''
-import json, os, sys
+import json, os, sys, time
 from pathlib import Path
 state = Path(os.environ["FAKE_STATE"])
 args = sys.argv[1:]
-with (state / "calls.jsonl").open("a", encoding="utf-8") as fh:
-    fh.write(json.dumps({"cwd": os.getcwd(), "args": args, "columns": os.environ.get("COLUMNS"),
-                         "bytecode_off": os.environ.get("PYTHONDONTWRITEBYTECODE")}) + "\\n")
+# One file a call: the sweep runs engine processes side by side, and two
+# appends to one file can interleave on Windows (#2022).
+(state / "calls").mkdir(exist_ok=True)
+(state / "calls" / f"{time.time_ns():020d}-{os.getpid()}.json").write_text(
+    json.dumps({"cwd": os.getcwd(), "args": args, "columns": os.environ.get("COLUMNS"),
+                "bytecode_off": os.environ.get("PYTHONDONTWRITEBYTECODE")}), encoding="utf-8")
 if args[0] == "--version":
     print("mutmut, version 3.8.0")
     sys.exit(0)
@@ -2073,6 +2076,26 @@ def no_git_locators(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+def _fake_calls(fake: Path) -> list[dict[str, Any]]:
+    """The stand-in engine's calls, in the order they started: one file a
+    call, named by its start time."""
+    log = fake / "calls"
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(log.iterdir())] if log.exists() else []
+
+
+def test_repro_2022_engine_calls_made_side_by_side_are_each_read_whole(tmp_path: Path) -> None:
+    """Sixteen stand-in engines started at once leave sixteen whole records.
+    They once appended to one file, and on Windows two appends could
+    interleave and leave a line that was the tail of a record (#2022)."""
+    script = tmp_path / "fake_mutmut.py"
+    script.write_text(FAKE_ENGINE, encoding="utf-8")
+    env = {**os.environ, "FAKE_STATE": str(tmp_path)}
+    engines = [subprocess.Popen([sys.executable, str(script), "--version"], env=env,
+                                stdout=subprocess.DEVNULL) for _ in range(16)]
+    assert [engine.wait() for engine in engines] == [0] * 16
+    assert [call["args"] for call in _fake_calls(tmp_path)] == [["--version"]] * 16
+
+
 def _night(repo: Path, tmp_path: Path, n: int, results: str, *, state: Path | None = None,
            engine: list[str] | None = None, budget: float | None = None,
            extra: list[str] | None = None, real: bool = False,
@@ -2095,9 +2118,7 @@ def _night(repo: Path, tmp_path: Path, n: int, results: str, *, state: Path | No
                           ["--engine", *(engine or [sys.executable, str(tmp_path / "fake_mutmut.py")])])])
     finally:
         del os.environ["FAKE_STATE"]
-    calls = [json.loads(line) for line in (fake / "calls.jsonl").read_text(encoding="utf-8").splitlines()] if (
-        fake / "calls.jsonl").exists() else []
-    return code, json.loads((out / "slice-0.json").read_text(encoding="utf-8")), calls
+    return code, json.loads((out / "slice-0.json").read_text(encoding="utf-8")), _fake_calls(fake)
 
 
 def _stitch_cli(repo: Path, tmp_path: Path, n: int, state: Path | None) -> tuple[int, dict[str, Any]]:
