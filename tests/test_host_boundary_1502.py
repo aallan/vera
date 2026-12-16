@@ -23,10 +23,12 @@ from the registry, so a new host built-in joins it without an edit, and one
 with no adversarial input registered fails it
 (`test_every_registered_host_builtin_has_cells`).  Each cell runs natively
 and on the browser runtime (Node), the same module bytes; its result is a
-value of the declared type, or a refusal the spec names.  The cells whose
-total signature still traps (the recursive JSON, HTML and Markdown tree
-walks, and `html_query`'s rooting) are strict xfails naming #1502 and the
-cause: the second part of the fix makes those walks iterative.
+value of the declared type, or a refusal the spec names.  The cells of the
+total-signature tree built-ins (`json_stringify`, `html_to_string`,
+`html_text`, `html_query` and the Markdown render and queries) pass since
+the second part of #1502 made every JSON, HTML and Markdown tree walk
+iterative, its roots in a heap block (`tests/test_tree_walks_1502.py` is
+that part's own instrument, by depth and width).
 
 The reported instances are unparametrised `repro` tests.
 """
@@ -64,13 +66,13 @@ pytestmark = [
 
 @pytest.fixture(autouse=True)
 def _finalizers_at_the_recursion_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A `RecursionError` deep in a host walk runs wasmtime's own finalizers
-    (`Managed.__del__`) at the recursion limit, where they fail and Python
-    reports each as an ignored exception, as `main` does on the same inputs
-    (`html_parse` of 1,000 nested elements).  pytest's own hook fails to
-    format them there too, which no warning filter reaches, so this file's
-    tests, which provoke the depth on purpose, take the reports.  Part 2 of
-    #1502 makes the walks iterative, and with it the depth goes."""
+    """A `RecursionError` deep in a host's parse runs wasmtime's own
+    finalizers (`Managed.__del__`) at the recursion limit, where they fail
+    and Python reports each as an ignored exception (`md_parse` of 5,000
+    nested quotes: the Markdown parser is a recursive descent).  pytest's
+    own hook fails to format them there too, which no warning filter
+    reaches, so this file's tests, which provoke the depth on purpose, take
+    the reports.  The tree walks themselves are iterative (#1502 part 2)."""
     monkeypatch.setattr("sys.unraisablehook", lambda _report: None)
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -212,33 +214,52 @@ private fn squared(@Decimal, @Nat -> @Decimal)
   if @Nat.0 == 0 then { @Decimal.0 } else { squared(decimal_mul(@Decimal.0, @Decimal.0), @Nat.0 - 1) }
 }
 
-private fn deep_json(@Nat -> @Json)
+private fn wrap_json(@Json, @Nat -> @Json)
   requires(true) ensures(true) decreases(@Nat.0) effects(pure)
 {
-  if @Nat.0 == 0 then { JNull } else { JArray([deep_json(@Nat.0 - 1)]) }
+  if @Nat.0 == 0 then { @Json.0 } else { wrap_json(JArray([@Json.0]), @Nat.0 - 1) }
+}
+
+private fn deep_json(@Nat -> @Json)
+  requires(true) ensures(true) effects(pure)
+{ wrap_json(JNull, @Nat.0) }
+
+private fn wrap_html(@HtmlNode, @Nat -> @HtmlNode)
+  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
+{
+  if @Nat.0 == 0 then { @HtmlNode.0 } else { wrap_html(HtmlElement("b", map_new(), [@HtmlNode.0]), @Nat.0 - 1) }
 }
 
 private fn deep_html(@Nat -> @HtmlNode)
+  requires(true) ensures(true) effects(pure)
+{ wrap_html(HtmlText("x"), @Nat.0) }
+
+private fn wrap_quote(@MdBlock, @Nat -> @MdBlock)
   requires(true) ensures(true) decreases(@Nat.0) effects(pure)
 {
-  if @Nat.0 == 0 then { HtmlText("x") } else { HtmlElement("b", map_new(), [deep_html(@Nat.0 - 1)]) }
+  if @Nat.0 == 0 then { @MdBlock.0 } else { wrap_quote(MdBlockQuote([@MdBlock.0]), @Nat.0 - 1) }
 }
 
 private fn deep_quote(@Nat -> @MdBlock)
+  requires(true) ensures(true) effects(pure)
+{ wrap_quote(MdParagraph([MdText("x")]), @Nat.0) }
+
+private fn wrap_emph(@MdInline, @Nat -> @MdInline)
   requires(true) ensures(true) decreases(@Nat.0) effects(pure)
 {
-  if @Nat.0 == 0 then { MdParagraph([MdText("x")]) } else { MdBlockQuote([deep_quote(@Nat.0 - 1)]) }
+  if @Nat.0 == 0 then { @MdInline.0 } else { wrap_emph(MdEmph([@MdInline.0]), @Nat.0 - 1) }
 }
 
 private fn deep_emph(@Nat -> @MdInline)
-  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
-{
-  if @Nat.0 == 0 then { MdText("x") } else { MdEmph([deep_emph(@Nat.0 - 1)]) }
-}
+  requires(true) ensures(true) effects(pure)
+{ wrap_emph(MdText("x"), @Nat.0) }
 """
 
 #: How deep and how wide an adversarial input is: far past every limit this
 #: host or the browser's has (Python's recursion limit is 1,000 frames).
+#: The deep trees are built by tail calls, which run in constant shadow
+#: space: a builder that recursed 5,000 deep would overflow the module's
+#: own shadow stack (4,096 roots) before any host saw the tree.
 DEEP = 5000
 WIDE = 20000
 
@@ -261,9 +282,6 @@ class Cell:
     #: the start of its message.  The program stops with it, as
     #: `host_error`, on every host.
     refusal: str = ""
-    #: The hosts (``native``, ``browser``) on which the call still traps:
-    #: the second part of #1502, each a strict xfail naming the cause.
-    part2: tuple[str, ...] = ()
     #: A member found by this matrix and not fixed here: the hosts it fails
     #: on, and why (a strict xfail).
     found: tuple[tuple[str, ...], str] = ((), "")
@@ -299,8 +317,7 @@ CELLS: dict[str, tuple[Cell, ...]] = {
         Cell("extreme numeral", 'show_rj(json_parse("[1e999, 5e-324]"))'),
     ),
     "json_stringify": (
-        Cell("nesting depth", f"nat_to_string(string_length(json_stringify(deep_json({DEEP}))))",
-             part2=("native", "browser")),
+        Cell("nesting depth", f"nat_to_string(string_length(json_stringify(deep_json({DEEP}))))"),
         Cell("extreme numeral", f"json_stringify(JArray([JNumber({TINY}), JNumber({HUGE})]))"),
     ),
     # --- HTML ----------------------------------------------------------------
@@ -315,16 +332,13 @@ CELLS: dict[str, tuple[Cell, ...]] = {
              'show_rh(html_parse(string_concat("<a title=\\"&#", string_concat(string_repeat("9", 5000), ";\\">x</a>"))))'),
     ),
     "html_to_string": (
-        Cell("nesting depth", f"nat_to_string(string_length(html_to_string(deep_html({DEEP}))))",
-             part2=("native", "browser")),
+        Cell("nesting depth", f"nat_to_string(string_length(html_to_string(deep_html({DEEP}))))"),
     ),
     "html_text": (
-        Cell("nesting depth", f"nat_to_string(string_length(html_text(deep_html({DEEP}))))",
-             part2=("native", "browser")),
+        Cell("nesting depth", f"nat_to_string(string_length(html_text(deep_html({DEEP}))))"),
     ),
     "html_query": (
-        Cell("nesting depth", f'nat_to_string(array_length(html_query(deep_html({DEEP}), "b")))',
-             part2=("native", "browser")),
+        Cell("nesting depth", f'nat_to_string(array_length(html_query(deep_html({DEEP}), "b")))'),
     ),
     # --- Markdown ------------------------------------------------------------
     "md_parse": (
@@ -334,20 +348,17 @@ CELLS: dict[str, tuple[Cell, ...]] = {
         Cell("long numeral", 'show_rm(md_parse(string_concat(string_repeat("9", 5000), ". x")))'),
     ),
     "md_render": (
-        Cell("nesting depth", f"nat_to_string(string_length(md_render(deep_quote({DEEP}))))",
-             part2=("native", "browser")),
-        Cell("nesting depth (inline)", f"nat_to_string(string_length(md_render(MdParagraph([deep_emph({DEEP})]))))",
-             part2=("native", "browser")),
+        Cell("nesting depth", f"nat_to_string(string_length(md_render(deep_quote({DEEP}))))"),
+        Cell("nesting depth (inline)", f"nat_to_string(string_length(md_render(MdParagraph([deep_emph({DEEP})]))))"),
     ),
     "md_has_heading": (
-        Cell("nesting depth", f"yes_no(md_has_heading(deep_quote({DEEP}), 1))", part2=("native", "browser")),
+        Cell("nesting depth", f"yes_no(md_has_heading(deep_quote({DEEP}), 1))"),
     ),
     "md_has_code_block": (
-        Cell("nesting depth", f'yes_no(md_has_code_block(deep_quote({DEEP}), "x"))', part2=("native", "browser")),
+        Cell("nesting depth", f'yes_no(md_has_code_block(deep_quote({DEEP}), "x"))'),
     ),
     "md_extract_code_blocks": (
-        Cell("nesting depth", f'nat_to_string(array_length(md_extract_code_blocks(deep_quote({DEEP}), "x")))',
-             part2=("native", "browser")),
+        Cell("nesting depth", f'nat_to_string(array_length(md_extract_code_blocks(deep_quote({DEEP}), "x")))'),
     ),
     # --- Decimal -------------------------------------------------------------
     "decimal_from_string": (
@@ -444,11 +455,6 @@ def _cells() -> list[object]:
         for i, cell in enumerate(CELLS[builtin]):
             for host in ("native", "browser"):
                 marks = []
-                if host in cell.part2:
-                    marks.append(pytest.mark.xfail(
-                        strict=True,
-                        reason=f"#1502 part 2: {builtin} still traps on {cell.cause} "
-                               f"(a recursive tree walk, or html_query's rooting)"))
                 if host in cell.found[0]:
                     marks.append(pytest.mark.xfail(strict=True, reason=cell.found[1]))
                 params.append(pytest.param(
@@ -632,18 +638,20 @@ def test_repro_json_long_integer_has_the_pinned_message() -> None:
 
 
 def test_repro_the_module_goes_on_after_a_caught_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A `RecursionError` caught mid-marshalling leaves the module usable:
-    the roots the host pushed are released, and a later allocation and a
-    collection (one on every allocation, under eager GC) run correctly."""
+    """A `RecursionError` caught in a library's parse leaves the module
+    usable, and a tree deeper than the shadow stack has slots is marshalled
+    whole: a later allocation and a collection (one on every allocation,
+    under eager GC) run correctly.  `json.loads` follows 5,000 levels and
+    the HTML parser any number, so both return `Ok`; the Markdown parser
+    (`vera.markdown`, a recursive descent) stops near Python's recursion
+    limit."""
     monkeypatch.setenv("VERA_EAGER_GC", "1")
     compiled = pipeline.compile(_REPRO, file="repro_eager.vera")
     assert compiled.ok
     ran = pipeline.run(compiled, "deep_then_go_on")
     parts = ran.stdout.split("|")
-    assert parts[0] == ("Err: json_parse cannot process this input on this host: "
-                        "it is nested more deeply than this host can follow")
-    assert parts[1] == ("Err: html_parse cannot process this input on this host: "
-                        "it is nested more deeply than this host can follow")
+    assert parts[0] == "Ok: array"
+    assert parts[1] == "Ok"
     assert parts[2] == ("Err: md_parse cannot process this input on this host: "
                         "it is nested more deeply than this host can follow")
     assert parts[3] == str(len("[" * 200 + "null" + "]" * 200))

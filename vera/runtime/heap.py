@@ -373,6 +373,102 @@ class _ShadowGuard:
             self._caller, self._initial_sp,
         )
 
+    def next_slot(self) -> int:
+        """The address the next :meth:`push` writes its slot at."""
+        sp = self._sp_global.value(self._caller)
+        assert isinstance(sp, int)  # noqa: S101
+        return sp
+
+
+class _HostRoots:
+    """The roots of one host walk over a tree, held in a heap block (#1502).
+
+    A walk that builds or reads a JSON, HTML or Markdown tree holds, at any
+    moment, the intermediates of every node on the path from the root to
+    the node it is at: for a tree as deep as the input, more than the 4,096
+    slots the shadow stack has (#692).  This holds them in a block on the
+    module's own heap instead, rooted by ONE shadow-stack slot: the
+    collector marks the block, and through its words every pointer pushed
+    here, so the number of roots is bounded by the heap, not by the shadow
+    stack.  When the block is full a block twice its size takes its place:
+    it is allocated while the old one is still rooted, the old roots are
+    copied in, and the shadow slot is rewritten to name it.
+
+    A walk takes :meth:`mark` before a node and :meth:`release` after it,
+    so its roots are those of the path, never those of nodes it has
+    finished.  Released words are zeroed, so a finished intermediate is
+    not kept alive.  Used as a context manager: the shadow slot is popped
+    on the way out, on success and on an exception, as ``_ShadowGuard``
+    pops its window.
+    """
+
+    __slots__ = ("_caller", "_guard", "_slot", "_block", "_capacity", "_count")
+
+    #: The roots the first block holds; each block after holds twice as
+    #: many as the one before.
+    INITIAL_CAPACITY = 64
+
+    def __init__(self, caller: wasmtime.Caller) -> None:
+        self._caller = caller
+        self._guard = _ShadowGuard(caller)
+        self._slot = 0
+        self._block = 0
+        self._capacity = 0
+        self._count = 0
+
+    def __enter__(self) -> "_HostRoots":
+        self._guard.__enter__()
+        self._slot = self._guard.next_slot()
+        # The block's slot, 0 (no heap object) until the first push.
+        self._guard.push(0)
+        return self
+
+    def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+        self._guard.__exit__(exc_type, exc_val, exc_tb)
+
+    def push(self, ptr: int) -> int:
+        """Root ``ptr`` until a :meth:`release` to a mark taken before it."""
+        if self._count == self._capacity:
+            self._grow(ptr)
+        _write_i32(self._caller, self._block + 4 * self._count, ptr)
+        self._count += 1
+        return ptr
+
+    def mark(self) -> int:
+        """The point :meth:`release` returns to."""
+        return self._count
+
+    def release(self, mark: int) -> None:
+        """Drop every root pushed since ``mark`` was taken."""
+        if self._count > mark:
+            _write_bytes(
+                self._caller, self._block + 4 * mark,
+                bytes(4 * (self._count - mark)),
+            )
+            self._count = mark
+
+    def _grow(self, ptr: int) -> None:
+        capacity = max(self.INITIAL_CAPACITY, 2 * self._capacity)
+        # The old block stays rooted by the shadow slot across this
+        # allocation, which may collect, and ``ptr``, the root being
+        # pushed, by a shadow slot of its own until it is in the new
+        # block; nothing allocates between the allocation and the slot's
+        # rewrite below, so the new block is never unrooted across a
+        # collection.
+        with _ShadowGuard(self._caller) as guard:
+            guard.push(ptr)
+            block = _call_alloc(self._caller, 4 * capacity)
+        held = (
+            _read_bytes_at(self._caller, self._block, 4 * self._count)
+            if self._count else b""
+        )
+        _write_bytes(
+            self._caller, block, held + bytes(4 * (capacity - self._count)),
+        )
+        _write_i32(self._caller, self._slot, block)
+        self._block = block
+        self._capacity = capacity
+
 # #573: wrapper-ADT layout constants (must match
 # ``vera/wasm/calls_containers.py``).  Tag values are picked
 # well outside the user-ADT tag range as a debugging aid; the

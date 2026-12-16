@@ -10,7 +10,7 @@ from __future__ import annotations
 import wasmtime
 
 from vera.runtime.heap import (
-    _ShadowGuard,
+    _HostRoots,
     _rooted_read,
     _alloc_jobject_map,
     _alloc_result_err_string,
@@ -109,20 +109,18 @@ def register_json(linker: wasmtime.Linker, ops_used: set[str]) -> None:
             violation = first_domain_violation(parsed)
             if violation is not None:
                 return _alloc_result_err_string(caller, violation)
-            # #692: hold the shadow-stack window open across the
-            # full tree marshalling AND the final Result.Ok
-            # wrapper alloc.  ``guard.__exit__`` restores
-            # ``$gc_sp`` on the way out — pops everything we
-            # pushed.
-            with _ShadowGuard(caller) as guard:
+            # #692: hold the roots open across the full tree marshalling
+            # AND the final Result.Ok wrapper alloc.  They live in a heap
+            # block (#1502), so a tree of any depth fits; ``__exit__``
+            # releases them on the way out.
+            with _HostRoots(caller) as roots:
                 json_ptr = write_json(
                     caller, _call_alloc, _write_i32, _write_f64,
-                    _alloc_string, _alloc_jobject_map, guard, parsed,
+                    _alloc_string, _alloc_jobject_map, roots, parsed,
                 )
-                # Push the tree root before the Result.Ok alloc —
-                # that alloc could trigger GC and free the
-                # otherwise-unrooted tree.
-                guard.push(json_ptr)
+                # Root the tree before the Result.Ok alloc — that alloc
+                # could trigger GC and free the otherwise-unrooted tree.
+                roots.push(json_ptr)
                 return _alloc_result_ok_i32(caller, json_ptr)
 
         linker.define_func(

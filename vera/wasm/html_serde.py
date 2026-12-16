@@ -6,7 +6,7 @@ function bindings in vera.codegen.api.
 
 Write direction (Python -> WASM):
   write_html(caller, alloc, write_i32, alloc_string, map_alloc,
-             guard, node) -> int (heap pointer)
+             roots, node) -> int (heap pointer)
 
 Read direction (WASM -> Python):
   read_html(caller, ptr, read_i32, read_string,
@@ -25,11 +25,10 @@ Python HtmlNode representation:
   {"tag": "text", "content": "hello"}
   {"tag": "comment", "content": "<!-- ... -->"}
 
-#692: ``write_html`` takes a ``guard`` parameter — a context-manager
-helper from ``vera.codegen.api._ShadowGuard`` — that pushes
-intermediate WASM heap pointers (``name_ptr``, ``map_ptr``,
-``arr_ptr``) onto the GC shadow stack across sub-tree recursion and
-the final node body alloc.  Without this rooting, an alloc that
+#692: ``write_html`` takes a ``roots`` parameter — an open
+``vera.runtime.heap._HostRoots`` — that roots intermediate WASM heap
+pointers (``name_ptr``, ``map_ptr``, ``arr_ptr``) across the node's
+children and the final node body alloc.  Without this rooting, an alloc that
 triggers ``$gc_collect`` mid-walk reclaims those Python-held
 pointers and a subsequent write into freed memory corrupts the
 free list (concrete trap: ``Out-of-bounds memory access`` at
@@ -74,113 +73,90 @@ def write_html(
     write_i32: WriteI32Fn,
     alloc_string: AllocStringFn,
     map_alloc: MapAllocFn,
-    guard: Any,
+    roots: Any,
     node: dict[str, Any],
 ) -> int:
     """Write a Python HTML node dict to WASM memory as an HtmlNode ADT.
 
     Returns the heap pointer to the allocated HtmlNode.
 
-    *guard* is a ``_ShadowGuard`` (defined in
-    ``vera.codegen.api``) — an active context manager that owns
-    the WASM shadow-stack window for this walk.  Intermediate
-    pointers (name, map, arr) are pushed onto it via
-    ``guard.push(ptr)`` before any subsequent alloc that could
-    trigger ``$gc_collect``.  See module docstring + #692.
+    *roots* is an open ``_HostRoots`` (``vera.runtime.heap``).  Each node
+    roots its intermediates (name, map, children array, string) in it
+    before any subsequent alloc that could trigger ``$gc_collect``, and
+    releases them once the node is written, so the roots held at any moment
+    are those of the elements on the path from the root to the node being
+    written (#692).  They live in a heap block, not on the shadow stack, so
+    a tree of any depth and width fits (#1502).
 
-    The returned root pointer is NOT pushed onto the guard — the
-    caller (parent ``write_html`` writing into its child array,
-    or ``host_html_parse`` allocating the ``Result.Ok`` wrapper)
-    is responsible for rooting it before the next alloc.  This
-    keeps the contract symmetric across recursion depth.
+    The walk is a loop over an explicit stack of the open elements, not a
+    recursion, so no depth ends it (#1502).  It allocates in the order the
+    recursive walk did: an element's name, attributes and children array,
+    then each child, then the element's body.
+
+    The returned root pointer is NOT rooted: the caller (``host_html_parse``
+    allocating the ``Result.Ok`` wrapper) roots it before the next alloc.
     """
-    tag = node.get("tag", "text")
-
-    if tag == "element":
-        # HtmlElement(String, Map<String,String>, Array<HtmlNode>)
-        # tag=0, String(name) at +4, Map at +12, Array at +16, total=24
-        name = node.get("name", "")
-        attrs = node.get("attrs", {})
-        children = node.get("children", [])
-
-        # Allocate name string and root it — subsequent
-        # ``map_alloc`` / ``alloc`` calls may trigger GC.  ``push``
-        # is a no-op for the empty-string case (name_ptr == 0,
-        # which is the GC's sentinel for "not a heap object").
-        name_ptr, name_len = alloc_string(caller, name)
-        if name_ptr != 0:
-            guard.push(name_ptr)
-
-        # Allocate Map<String, String> for attributes: #1676,
-        # ``map_alloc`` (``_alloc_attrs``) builds it with the module's
-        # own map functions, in the attributes' order.
-        map_dict: dict[object, object] = {}
-        for k, v in attrs.items():
-            map_dict[str(k)] = str(v)
-        map_ptr = map_alloc(caller, map_dict)
-        guard.push(map_ptr)
-
-        # Allocate children array
-        child_count = len(children)
-        if child_count > 0:
-            arr_ptr = alloc(caller, child_count * 4)
-            guard.push(arr_ptr)
-            for i, child in enumerate(children):
-                # Recursive write_html may run many sub-allocs that
-                # trigger GC; the conservative scan reaches
-                # ``arr_ptr`` via ``guard``'s shadow-stack window
-                # and finds child pointers we've already written
-                # into its slots.  The freshly-returned
-                # ``child_ptr`` lives unrooted until we
-                # ``write_i32`` it into the rooted ``arr_ptr``
-                # slot — no allocations happen between the call
-                # and the write, so no GC window exists.
-                child_ptr = write_html(
-                    caller, alloc, write_i32, alloc_string,
-                    map_alloc, guard, child,
-                )
-                write_i32(caller, arr_ptr + i * 4, child_ptr)
-        else:
+    # An open element: [children, next index, name ptr, name len, map ptr,
+    # children array ptr, roots mark].
+    frames: list[list[Any]] = []
+    current: dict[str, Any] = node
+    while True:
+        ptr = -1
+        tag = current.get("tag", "text")
+        if tag == "element":
+            # HtmlElement(String, Map<String,String>, Array<HtmlNode>)
+            mark = roots.mark()
+            name_ptr, name_len = alloc_string(caller, current.get("name", ""))
+            if name_ptr != 0:
+                roots.push(name_ptr)
+            # #1676: ``map_alloc`` (``_alloc_attrs``) builds the attributes
+            # with the module's own map functions, in their order.
+            map_dict: dict[object, object] = {
+                str(k): str(v) for k, v in current.get("attrs", {}).items()}
+            map_ptr = roots.push(map_alloc(caller, map_dict))
+            children = current.get("children", [])
             arr_ptr = 0
-
-        # Allocate the HtmlElement node — by this point all field
-        # pointers are rooted (via guard pushes above for name and
-        # map, via guard.push(arr_ptr) for children, or = 0
-        # for the empty-children case) so this alloc is safe.
-        ptr = alloc(caller, 24)
-        write_i32(caller, ptr, _TAG_HTML_ELEMENT)
-        write_i32(caller, ptr + 4, name_ptr)
-        write_i32(caller, ptr + 8, name_len)
-        write_i32(caller, ptr + 12, map_ptr)
-        write_i32(caller, ptr + 16, arr_ptr)
-        write_i32(caller, ptr + 20, child_count)
-        return ptr
-
-    if tag == "comment":
-        # HtmlComment(String) — tag=2, String at +4, total=16.
-        # Two allocs (string + node body) → root the string before
-        # the body alloc fires.
-        content = node.get("content", "")
-        s_ptr, s_len = alloc_string(caller, content)
-        if s_ptr != 0:
-            guard.push(s_ptr)
-        ptr = alloc(caller, 16)
-        write_i32(caller, ptr, _TAG_HTML_COMMENT)
-        write_i32(caller, ptr + 4, s_ptr)
-        write_i32(caller, ptr + 8, s_len)
-        return ptr
-
-    # Default: HtmlText(String) — tag=1, String at +4, total=16.
-    # Same rooting discipline as the comment branch.
-    content = node.get("content", "")
-    s_ptr, s_len = alloc_string(caller, content)
-    if s_ptr != 0:
-        guard.push(s_ptr)
-    ptr = alloc(caller, 16)
-    write_i32(caller, ptr, _TAG_HTML_TEXT)
-    write_i32(caller, ptr + 4, s_ptr)
-    write_i32(caller, ptr + 8, s_len)
-    return ptr
+            if children:
+                arr_ptr = roots.push(alloc(caller, len(children) * 4))
+            frames.append([children, 0, name_ptr, name_len, map_ptr, arr_ptr, mark])
+        else:
+            # HtmlComment(String) tag=2 or HtmlText(String) tag=1, String at
+            # +4, total=16: the string is rooted across the body alloc.
+            mark = roots.mark()
+            s_ptr, s_len = alloc_string(caller, current.get("content", ""))
+            if s_ptr != 0:
+                roots.push(s_ptr)
+            ptr = alloc(caller, 16)
+            write_i32(caller, ptr, _TAG_HTML_COMMENT if tag == "comment" else _TAG_HTML_TEXT)
+            write_i32(caller, ptr + 4, s_ptr)
+            write_i32(caller, ptr + 8, s_len)
+            roots.release(mark)
+        # Store each finished node in its parent's rooted children array,
+        # close each element whose last child it was, and find the next
+        # child to write.
+        while True:
+            if ptr >= 0:
+                if not frames:
+                    return ptr
+                frame = frames[-1]
+                write_i32(caller, frame[5] + 4 * frame[1], ptr)
+                frame[1] += 1
+            children, i, name_ptr, name_len, map_ptr, arr_ptr, mark = frames[-1]
+            if i < len(children):
+                current = children[i]
+                break
+            frames.pop()
+            # The HtmlElement body: tag=0, String(name) at +4, Map at +12,
+            # Array at +16, total=24.  Its fields are rooted until it is
+            # written.
+            ptr = alloc(caller, 24)
+            write_i32(caller, ptr, _TAG_HTML_ELEMENT)
+            write_i32(caller, ptr + 4, name_ptr)
+            write_i32(caller, ptr + 8, name_len)
+            write_i32(caller, ptr + 12, map_ptr)
+            write_i32(caller, ptr + 16, arr_ptr)
+            write_i32(caller, ptr + 20, len(children))
+            roots.release(mark)
 
 
 def read_html(
@@ -192,12 +168,38 @@ def read_html(
 ) -> dict[str, Any]:
     """Read an HtmlNode ADT from WASM memory back to a Python dict.
 
-    Returns a dict with 'tag' key indicating the node type.
+    Returns a dict with 'tag' key indicating the node type, and a 'ptr'
+    key holding the node's own heap pointer, so a query can answer with
+    the nodes the tree already holds (#1502).
 
     ``decode_attrs(caller, map_ptr)`` reads an HtmlElement's
     ``Map<String, String>`` attributes, in the map's order, through the
     module's ``map_keys$ks`` and ``map_values$vs`` exports (#1676).
+
+    The walk is a loop over an explicit stack, not a recursion, so no
+    depth ends it (#1502); it reads the nodes in document order, as the
+    recursive walk did.
     """
+    holder: list[Any] = [None]
+    pending: list[tuple[int, list[Any], int]] = [(ptr, holder, 0)]
+    while pending:
+        node_ptr, container, place = pending.pop()
+        container[place] = _read_html_node(
+            caller, node_ptr, read_i32, read_string, decode_attrs, pending)
+    result: dict[str, Any] = holder[0]
+    return result
+
+
+def _read_html_node(
+    caller: wasmtime.Caller,
+    ptr: int,
+    read_i32: ReadI32Fn,
+    read_string: ReadStringFn,
+    decode_attrs: "Callable[[wasmtime.Caller, int], dict[Any, Any]]",
+    pending: list[tuple[int, list[Any], int]],
+) -> dict[str, Any]:
+    """The node at *ptr*, an element's children added to *pending*, last
+    first, to be read into its list."""
     tag = read_i32(caller, ptr)
 
     if tag == _TAG_HTML_ELEMENT:
@@ -217,38 +219,35 @@ def read_html(
         for k, v in decode_attrs(caller, map_ptr).items():
             attrs[str(k)] = str(v)
 
-        # Read children
-        children: list[dict[str, Any]] = []
-        for i in range(arr_len):
-            child_ptr = read_i32(caller, arr_ptr + i * 4)
-            children.append(read_html(
-                caller, child_ptr, read_i32, read_string, decode_attrs,
-            ))
+        children: list[Any] = [None] * arr_len
+        for i in range(arr_len - 1, -1, -1):
+            pending.append((read_i32(caller, arr_ptr + i * 4), children, i))
 
         return {
             "tag": "element",
             "name": name,
             "attrs": attrs,
             "children": children,
+            "ptr": ptr,
         }
 
     if tag == _TAG_HTML_COMMENT:
         s_ptr = read_i32(caller, ptr + 4)
         s_len = read_i32(caller, ptr + 8)
         content = read_string(caller, s_ptr, s_len)
-        return {"tag": "comment", "content": content}
+        return {"tag": "comment", "content": content, "ptr": ptr}
 
     if tag == _TAG_HTML_TEXT:
         s_ptr = read_i32(caller, ptr + 4)
         s_len = read_i32(caller, ptr + 8)
         content = read_string(caller, s_ptr, s_len)
-        return {"tag": "text", "content": content}
+        return {"tag": "text", "content": content, "ptr": ptr}
 
     import warnings
     warnings.warn(
         f"read_html: unknown tag {tag} at pointer {ptr}; "
         "possible memory corruption or unsupported HtmlNode layout",
         RuntimeWarning,
-        stacklevel=2,
+        stacklevel=3,
     )
-    return {"tag": "text", "content": ""}
+    return {"tag": "text", "content": "", "ptr": ptr}

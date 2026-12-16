@@ -10,7 +10,7 @@ from __future__ import annotations
 import wasmtime
 
 from vera.runtime.heap import (
-    _ShadowGuard,
+    _HostRoots,
     _alloc_array_of_strings,
     _alloc_result_ok_i32,
     _alloc_string,
@@ -49,18 +49,17 @@ def register_md(linker: wasmtime.Linker) -> None:
         # marshalling below (``write_md_block``'s unknown tag) passes
         # it, and stops the program.
         doc = _md_parse(text)
-        # #692: same shadow-stack-rooting concern as
-        # ``host_html_parse`` / ``host_json_parse``.
-        # write_md_block holds intermediate pointers (string
-        # bodies, child-array backings) in Python locals
-        # across many sub-allocs; ``guard`` keeps them
-        # visible to the conservative GC scan.
-        with _ShadowGuard(caller) as guard:
+        # #692: same rooting concern as ``host_html_parse`` /
+        # ``host_json_parse``.  write_md_block holds intermediate
+        # pointers (string bodies, child-array backings) in Python
+        # locals across many sub-allocs; ``roots`` keeps them visible to
+        # the conservative GC scan, in a heap block (#1502).
+        with _HostRoots(caller) as roots:
             block_ptr = write_md_block(
                 caller, _call_alloc, _write_i32,
-                _write_bytes, _alloc_string, guard, doc,
+                _write_bytes, _alloc_string, roots, doc,
             )
-            guard.push(block_ptr)
+            roots.push(block_ptr)
             return _alloc_result_ok_i32(caller, block_ptr)
 
     md_parse_type = wasmtime.FuncType(

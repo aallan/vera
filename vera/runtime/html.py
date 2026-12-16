@@ -22,6 +22,7 @@ from vera.runtime.heap import (
     _decode_attrs,
     _read_i32,
     _read_wasm_string,
+    _HostRoots,
     _ShadowGuard,
     _rooted_read,
     _write_i32,
@@ -82,6 +83,123 @@ def _bounded_html_parser() -> type[HTMLParser]:
 _BoundedHTMLParser = _bounded_html_parser()
 
 
+#: The elements with no end tag and no children (the HTML standard's void
+#: elements).
+_VOID_ELEMENTS = frozenset((
+    "area", "base", "br", "col", "embed", "hr", "img",
+    "input", "link", "meta", "param", "source", "track",
+    "wbr",
+))
+
+
+def _html_escape(s: str) -> str:
+    """Escape &, <, > for HTML text content."""
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _html_escape_attr(s: str) -> str:
+    """Escape &, <, >, " for HTML attribute values."""
+    return (s.replace("&", "&amp;").replace("<", "&lt;")
+             .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+# The walks below are loops over an explicit stack, not recursions, so no
+# depth or width of tree ends them (#1502).  Each visits the nodes in the
+# order the recursive walk it replaced did, and returns what it returned.
+
+
+def html_to_string_py(node: dict[str, Any]) -> str:
+    """Serialize a Python HtmlNode dict to HTML text (``html_to_string``)."""
+    parts: list[str] = []
+    # A node dict to write, or an element's end tag as its text.
+    pending: list[Any] = [node]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            parts.append(item)
+            continue
+        tag = item.get("tag", "text")
+        if tag == "text":
+            parts.append(_html_escape(str(item.get("content", ""))))
+            continue
+        if tag == "comment":
+            content = str(item.get("content", "")).replace("-->", "-- >")
+            parts.append(f"<!--{content}-->")
+            continue
+        name = item.get("name", "div")
+        attrs: dict[str, str] = item.get("attrs", {})
+        attr_str = "".join(f' {k}="{_html_escape_attr(v)}"' for k, v in attrs.items())
+        parts.append(f"<{name}{attr_str}>")
+        if str(name).lower() in _VOID_ELEMENTS:
+            continue
+        pending.append(f"</{name}>")
+        pending.extend(reversed(item.get("children", [])))
+    return "".join(parts)
+
+
+def html_text_py(node: dict[str, Any]) -> str:
+    """The text a Python HtmlNode dict holds, in document order
+    (``html_text``): an element's is its children's, a comment holds none."""
+    parts: list[str] = []
+    pending: list[dict[str, Any]] = [node]
+    while pending:
+        item = pending.pop()
+        tag = item.get("tag", "text")
+        if tag == "text":
+            parts.append(str(item.get("content", "")))
+        elif tag != "comment":
+            pending.extend(reversed(item.get("children", [])))
+    return "".join(parts)
+
+
+def _html_matches_selector(node: dict[str, Any], sel: str) -> bool:
+    """Check if a single element matches a simple selector."""
+    if node.get("tag") != "element":
+        return False
+    name = str(node.get("name", ""))
+    attrs: dict[str, str] = node.get("attrs", {})
+    if sel.startswith("#"):
+        return bool(attrs.get("id", "") == sel[1:])
+    if sel.startswith("."):
+        classes = str(attrs.get("class", "")).split()
+        return sel[1:] in classes
+    if sel.startswith("[") and sel.endswith("]"):
+        attr_name = sel[1:-1]
+        return bool(attr_name in attrs)
+    return bool(name == sel)
+
+
+def html_query_py(node: dict[str, Any], selector: str) -> list[dict[str, Any]]:
+    """The elements a simple descendant-combinator selector matches
+    (``html_query``), in the order the matching visits them.
+
+    A visit of an element at selector part *depth* that matches it either
+    takes the element (at the last part) or visits its children at the
+    next part; then, whether or not it matched, it visits its children
+    from the first part.  An element reached by more than one visit is
+    taken once per visit, as the recursive walk took it."""
+    results: list[dict[str, Any]] = []
+    parts = selector.strip().split()
+    if not parts:
+        return results
+    last = len(parts) - 1
+    pending: list[tuple[dict[str, Any], int]] = [(node, 0)]
+    while pending:
+        item, depth = pending.pop()
+        if item.get("tag") != "element":
+            continue
+        children = item.get("children", [])
+        # Pushed last first: the visits from the first part run after the
+        # visits at the next part, as the recursive walk made them.
+        pending.extend((child, 0) for child in reversed(children))
+        if _html_matches_selector(item, parts[depth]):
+            if depth == last:
+                results.append(item)
+            else:
+                pending.extend((child, depth + 1) for child in reversed(children))
+    return results
+
+
 def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
     """Register the requested HTML host functions on `linker`."""
     from vera.wasm.html_serde import read_html, write_html
@@ -108,11 +226,7 @@ def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
             }
             self._stack[-1]["children"].append(node)
             # Void elements don't get pushed
-            if tag.lower() not in (
-                "area", "base", "br", "col", "embed", "hr", "img",
-                "input", "link", "meta", "param", "source", "track",
-                "wbr",
-            ):
+            if tag.lower() not in _VOID_ELEMENTS:
                 self._stack.append(node)
 
         def handle_endtag(self, tag: str) -> None:
@@ -140,101 +254,6 @@ def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
                 return result
             return self._root
 
-    def _html_escape(s: str) -> str:
-        """Escape &, <, > for HTML text content."""
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-    def _html_escape_attr(s: str) -> str:
-        """Escape &, <, >, " for HTML attribute values."""
-        return (s.replace("&", "&amp;").replace("<", "&lt;")
-                 .replace(">", "&gt;").replace('"', "&quot;"))
-
-    def _html_to_string_py(node: dict[str, Any]) -> str:
-        """Serialize Python HtmlNode dict to HTML string."""
-        tag = node.get("tag", "text")
-        if tag == "text":
-            return _html_escape(str(node.get("content", "")))
-        if tag == "comment":
-            content = str(node.get("content", "")).replace("-->", "-- >")
-            return f"<!--{content}-->"
-        # element
-        name = node.get("name", "div")
-        attrs: dict[str, str] = node.get("attrs", {})
-        children: list[Any] = node.get("children", [])
-        attr_str = ""
-        for k, v in attrs.items():
-            attr_str += f' {k}="{_html_escape_attr(v)}"'
-        if str(name).lower() in (
-            "area", "base", "br", "col", "embed", "hr", "img",
-            "input", "link", "meta", "param", "source", "track",
-            "wbr",
-        ):
-            return f"<{name}{attr_str}>"
-        inner = "".join(_html_to_string_py(c) for c in children)
-        return f"<{name}{attr_str}>{inner}</{name}>"
-
-    def _html_query_py(
-        node: dict[str, Any], selector: str,
-    ) -> list[dict[str, Any]]:
-        """Simple CSS selector query on HtmlNode tree."""
-        results: list[dict[str, Any]] = []
-        parts = selector.strip().split()
-        if not parts:
-            return results
-        _html_query_walk(node, parts, 0, results)
-        return results
-
-    def _html_matches_selector(
-        node: dict[str, Any], sel: str,
-    ) -> bool:
-        """Check if a single element matches a simple selector."""
-        if node.get("tag") != "element":
-            return False
-        name = str(node.get("name", ""))
-        attrs: dict[str, str] = node.get("attrs", {})
-        if sel.startswith("#"):
-            return bool(attrs.get("id", "") == sel[1:])
-        if sel.startswith("."):
-            classes = str(attrs.get("class", "")).split()
-            return sel[1:] in classes
-        if sel.startswith("[") and sel.endswith("]"):
-            attr_name = sel[1:-1]
-            return bool(attr_name in attrs)
-        return bool(name == sel)
-
-    def _html_query_walk(
-        node: dict[str, Any],
-        parts: list[str],
-        depth: int,
-        results: list[dict[str, Any]],
-    ) -> None:
-        """Walk tree matching descendant combinator selectors."""
-        if node.get("tag") != "element":
-            return
-        if _html_matches_selector(node, parts[depth]):
-            if depth == len(parts) - 1:
-                results.append(node)
-            else:
-                # Continue matching remaining parts in descendants
-                for child in node.get("children", []):
-                    _html_query_walk(child, parts, depth + 1, results)
-        # Always try matching from the start in all descendants
-        for child in node.get("children", []):
-            _html_query_walk(child, parts, 0, results)
-
-    def _html_text_py(node: dict[str, Any]) -> str:
-        """Extract text content recursively from HtmlNode."""
-        tag = node.get("tag", "text")
-        if tag == "text":
-            return str(node.get("content", ""))
-        if tag == "comment":
-            return ""
-        # element — concatenate children text
-        children: list[Any] = node.get("children", [])
-        return "".join(
-            _html_text_py(c) for c in children
-        )
-
     if "html_parse" in ops_used:
         def host_html_parse(
             caller: wasmtime.Caller, ptr: int, length: int,
@@ -250,16 +269,16 @@ def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
             parser = _VeraHTMLParser()
             parser.feed(text)
             root = parser.get_root()
-            # #692: hold the shadow-stack window open across
-            # the full tree marshalling AND the final
-            # Result.Ok wrapper alloc.
-            with _ShadowGuard(caller) as guard:
+            # #692: hold the roots open across the full tree marshalling
+            # AND the final Result.Ok wrapper alloc.  They live in a heap
+            # block (#1502), so a tree of any depth and width fits.
+            with _HostRoots(caller) as roots:
                 html_ptr = write_html(
                     caller, _call_alloc, _write_i32,
                     _alloc_string, _alloc_attrs,
-                    guard, root,
+                    roots, root,
                 )
-                guard.push(html_ptr)
+                roots.push(html_ptr)
                 return _alloc_result_ok_i32(caller, html_ptr)
 
         linker.define_func(
@@ -279,7 +298,7 @@ def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
                 caller, ptr, _read_i32,
                 _read_wasm_string, _decode_attrs,
             ))
-            text = _html_to_string_py(node)
+            text = html_to_string_py(node)
             return _alloc_string(caller, text)
 
         linker.define_func(
@@ -296,42 +315,29 @@ def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
             caller: wasmtime.Caller,
             node_ptr: int, sel_ptr: int, sel_len: int,
         ) -> tuple[int, int]:
-            node = _rooted_read(caller, node_ptr, lambda: read_html(
-                caller, node_ptr, _read_i32,
-                _read_wasm_string, _decode_attrs,
-            ))
             selector = _read_wasm_string(caller, sel_ptr, sel_len)
-            matches = _html_query_py(node, selector)
-            count = len(matches)
-            if count > 0:
-                # #692: same shadow-stack-rooting concern as
-                # ``host_html_parse`` — arr_ptr would otherwise
-                # be reclaimed if a recursive write_html grew
-                # the heap mid-walk.  Push arr_ptr; each child
-                # write also routes through ``guard``.  The
-                # returned (arr_ptr, count) pair is unrooted
-                # at the point of return (``__exit__`` resets
-                # ``$gc_sp`` before the function returns); the
-                # WASM-side caller is responsible for re-rooting
-                # via ``gc_shadow_push`` once the values land in
-                # locals — emitted by ``_translate_html_query``
-                # in ``vera/wasm/calls_markup.py``.  Safe in
-                # practice because no allocation happens between
-                # the call return and the receiving local-store,
-                # but the guard's protection does NOT extend past
-                # the function boundary.
-                with _ShadowGuard(caller) as guard:
-                    arr_ptr = _call_alloc(caller, count * 4)
-                    guard.push(arr_ptr)
-                    for i, m in enumerate(matches):
-                        m_ptr = write_html(
-                            caller, _call_alloc, _write_i32,
-                            _alloc_string, _alloc_attrs,
-                            guard, m,
-                        )
-                        _write_i32(caller, arr_ptr + i * 4, m_ptr)
-            else:
+            # The input tree stays rooted across the read, whose map
+            # reads allocate, and across the result array's alloc: the
+            # matches are the tree's own nodes (#1502), immutable values a
+            # result may share, so nothing is written back and no match
+            # needs a root of its own.  The returned (arr_ptr, count) pair
+            # is unrooted once this returns; the WASM-side caller re-roots
+            # it via ``gc_shadow_push`` as the values land in locals
+            # (``_translate_html_query`` in ``vera/wasm/calls_markup.py``),
+            # with no allocation between the return and the store.
+            with _ShadowGuard(caller) as guard:
+                guard.push(node_ptr)
+                node = read_html(
+                    caller, node_ptr, _read_i32,
+                    _read_wasm_string, _decode_attrs,
+                )
+                matches = html_query_py(node, selector)
+                count = len(matches)
                 arr_ptr = 0
+                if count > 0:
+                    arr_ptr = _call_alloc(caller, count * 4)
+                    for i, m in enumerate(matches):
+                        _write_i32(caller, arr_ptr + i * 4, m["ptr"])
             return (arr_ptr, count)
 
         linker.define_func(
@@ -352,7 +358,7 @@ def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
                 caller, ptr, _read_i32,
                 _read_wasm_string, _decode_attrs,
             ))
-            text = _html_text_py(node)
+            text = html_text_py(node)
             return _alloc_string(caller, text)
 
         linker.define_func(

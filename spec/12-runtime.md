@@ -732,6 +732,8 @@ Three things are not failures of the host on its input, and stop the program as 
 
 A host-backed built-in whose signature is total, with no failure value, has nothing to return in its place: a failure of its host on an input stops the program with a `host_error`.
 
+The walks a runtime makes over a JSON, HTML or Markdown tree are not such a failure: checking a decoded value, writing a tree into the module's memory, reading one back, rendering it and querying it each follow any depth and any width the module's memory holds ([#1502](https://github.com/aallan/vera/issues/1502)). So `json_stringify`, `html_to_string`, `html_text`, `html_query`, `md_render`, `md_has_heading`, `md_has_code_block` and `md_extract_code_blocks` return their value for every tree, however it was built, and `json_parse`, `html_parse` and `md_parse` return `Err` for depth only where the parser the host calls stops, which differs from host to host. `html_query` returns the matching nodes of the tree it is given, in document order, not copies of them.
+
 ## 12.8 Limitations
 
 <!-- render_lists:begin limitations -->

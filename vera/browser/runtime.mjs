@@ -430,6 +430,96 @@ function gcGuard(fn) {
   }
 }
 
+// #1502: the roots of one host walk over a tree, held in a heap block —
+// the twin of the Python host's ``_HostRoots`` (``vera/runtime/heap.py``).
+// A walk building or reading a JSON, HTML or Markdown tree holds the
+// intermediates of every node on the path to the node it is at: for a
+// deep tree, more than the shadow stack's 4,096 slots.  They are held in a
+// block on the module's own heap instead, rooted by ONE shadow-stack slot,
+// so the collector marks them through the block and their number is
+// bounded by the heap.  A full block is replaced by one twice its size,
+// allocated while the old one (and the root being pushed) is still
+// rooted.  A walk takes ``mark()`` before a node and ``release(mark)``
+// after it, so its roots are those of the path; released words are zeroed.
+const HOST_ROOTS_INITIAL_CAPACITY = 64;
+class HostRoots {
+  constructor() {
+    this.slot = rt('gc_sp').value;
+    gcShadowPush(0);
+    this.block = 0;
+    this.capacity = 0;
+    this.count = 0;
+  }
+  push(ptr) {
+    if (this.count === this.capacity) this.grow(ptr);
+    writeI32(this.block + 4 * this.count, ptr);
+    this.count += 1;
+    return ptr;
+  }
+  mark() {
+    return this.count;
+  }
+  release(mark) {
+    if (this.count > mark) {
+      const start = this.block + 4 * mark;
+      const n = 4 * (this.count - mark);
+      new Uint8Array(memIn(start, n, 'write'), start, n).fill(0);
+      this.count = mark;
+    }
+  }
+  grow(ptr) {
+    const capacity = Math.max(HOST_ROOTS_INITIAL_CAPACITY, 2 * this.capacity);
+    const block = gcGuard(() => {
+      gcShadowPush(ptr);
+      return alloc(4 * capacity);
+    });
+    const bytes = new Uint8Array(memIn(block, 4 * capacity, 'write'));
+    if (this.count > 0) {
+      memIn(this.block, 4 * this.count, 'read');
+      bytes.copyWithin(block, this.block, this.block + 4 * this.count);
+    }
+    bytes.fill(0, block + 4 * this.count, block + 4 * capacity);
+    writeI32(this.slot, block);
+    this.block = block;
+    this.capacity = capacity;
+  }
+}
+
+/** Run ``fn(roots)`` with a fresh ``HostRoots``, its slot popped on the way
+ *  out, on success and on a throw. */
+function withHostRoots(fn) {
+  const savedSp = rt('gc_sp').value;
+  try {
+    return fn(new HostRoots());
+  } finally {
+    rt('gc_sp').value = savedSp;
+  }
+}
+
+/**
+ * Run a walk written as generators (#1502): ``start`` and every generator
+ * its requests make through ``step(request)`` run on an explicit stack,
+ * not the JS call stack, so no depth of tree ends the walk.  A node's
+ * generator yields a request for each node it holds and is sent back that
+ * node's result; ``yield*`` is used only for a node's own array helpers,
+ * never across nodes.
+ */
+function driveWalk(start, step) {
+  const stack = [start];
+  let sent;
+  for (;;) {
+    const next = stack[stack.length - 1].next(sent);
+    if (next.done) {
+      stack.pop();
+      if (stack.length === 0) return next.value;
+      sent = next.value;
+      continue;
+    }
+    stack.push(step(next.value));
+    sent = undefined;
+  }
+}
+
 /** Allocate Result.Ok(String) → heap pointer. Tag=0, str at +4/+8. */
 function allocResultOkString(str) {
   const [strPtr, strLen] = allocString(str);
@@ -1236,7 +1326,7 @@ export { parseMarkdown };
 
 // -- Renderer --
 
-function renderInline(node) {
+function renderInlineLeaf(node) {
   switch (node.tag) {
     case 'MdText': return node.text;
     case 'MdCode': {
@@ -1263,12 +1353,48 @@ function renderInline(node) {
         || stripsOwnSpaces) ? ' ' : '';
       return fence + pad + node.text + pad + fence;
     }
-    case 'MdEmph': return '*' + node.children.map(renderInline).join('') + '*';
-    case 'MdStrong': return '**' + node.children.map(renderInline).join('') + '**';
-    case 'MdLink': return '[' + node.children.map(renderInline).join('') + '](' + node.url + ')';
     case 'MdImage': return '![' + node.alt + '](' + node.url + ')';
     default: return '';
   }
+}
+
+// #1502: the renderer and the queries below walk a tree with a loop over
+// an explicit stack, not a recursion, so no depth or width of tree ends
+// them; each returns what the recursive walk it replaced returned, and
+// mirrors its twin in vera/markdown.py.
+
+/** Render a run of inlines (an inline's children, a paragraph's) to text. */
+function renderInlines(inlines) {
+  // An open run: the inline holding it (null for the run asked for), the
+  // run, and its inlines' text so far.
+  const frames = [{ owner: null, run: inlines, done: [] }];
+  for (;;) {
+    const top = frames[frames.length - 1];
+    if (top.done.length < top.run.length) {
+      const inline = top.run[top.done.length];
+      if (inline.tag === 'MdEmph' || inline.tag === 'MdStrong' || inline.tag === 'MdLink') {
+        frames.push({ owner: inline, run: inline.children, done: [] });
+      } else {
+        top.done.push(renderInlineLeaf(inline));
+      }
+      continue;
+    }
+    frames.pop();
+    let text = top.done.join('');
+    if (top.owner === null) return text;
+    if (top.owner.tag === 'MdEmph') text = '*' + text + '*';
+    else if (top.owner.tag === 'MdStrong') text = '**' + text + '**';
+    else text = '[' + text + '](' + top.owner.url + ')';
+    frames[frames.length - 1].done.push(text);
+  }
+}
+
+/** The blocks a block holds, in order (a list's items one after another),
+ *  or null for a block that holds none. */
+function mdBlockChildren(node) {
+  if (node.tag === 'MdDocument' || node.tag === 'MdBlockQuote') return node.children;
+  if (node.tag === 'MdList') return node.items.flat();
+  return null;
 }
 
 /**
@@ -1285,79 +1411,110 @@ function renderInline(node) {
  * fixed point.
  */
 function renderBlockLines(node) {
+  // An open container: the block, its children, and their lines so far.
+  const frames = [];
+  let current = node;
+  for (;;) {
+    const children = mdBlockChildren(current);
+    let result = null;
+    if (children === null) {
+      result = renderLeafBlockLines(current);
+    } else {
+      frames.push({ block: current, children, done: [] });
+    }
+    for (;;) {
+      if (result !== null) {
+        if (frames.length === 0) return result;
+        frames[frames.length - 1].done.push(result);
+      }
+      const top = frames[frames.length - 1];
+      if (top.done.length < top.children.length) {
+        current = top.children[top.done.length];
+        break;
+      }
+      frames.pop();
+      result = renderContainerLines(top.block, top.done);
+    }
+  }
+}
+
+/** The lines of a document, quote or list, given its children's lines. */
+function renderContainerLines(node, childLines) {
+  const out = [];
+  if (node.tag === 'MdDocument') {
+    for (const lines of childLines) {
+      // #1303 review: a child that renders to NOTHING — an MdList
+      // with no items, an MdTable with no rows — must not drag a
+      // separator in with it, or the blank line survives as a stray
+      // the next parse cannot attribute to anything and the render
+      // stops being a fixed point.  Mirrors _render_container.
+      if (lines.length === 0) continue;
+      if (out.length > 0) out.push('');
+      out.push(...lines);
+    }
+    return out;
+  }
+  if (node.tag === 'MdBlockQuote') {
+    // An empty quote still occupies a line; rendering it as nothing
+    // makes the block vanish on re-parse (mirrors _render_container).
+    if (node.children.length === 0) return ['>'];
+    childLines.forEach((lines, i) => {
+      // A child that renders nothing must not leave a bare '>'
+      // standing for it (#1303 review; mirrors _render_container).
+      if (lines.length === 0) return;
+      // A bare '>' between children, mirroring _render_container:
+      // without it a quote holding two paragraphs re-parses as one.
+      if (i > 0 && out.length > 0) out.push('>');
+      for (const line of lines) {
+        out.push(line ? '> ' + line : '>');
+      }
+    });
+    return out;
+  }
+  // MdList
+  let k = 0;
+  node.items.forEach((item, idx) => {
+    const marker = node.ordered ? `${idx + 1}.` : '-';
+    const indent = ' '.repeat(marker.length + 1);
+    const itemLines = [];
+    for (let c = 0; c < item.length; c++) {
+      for (const line of childLines[k]) itemLines.push(line);
+      k += 1;
+    }
+    if (itemLines.length === 0) {
+      // #1303 review: an item with no blocks is a value the PARSER
+      // produces — '- ' reads back as one empty item — so dropping
+      // it deleted the item and renumbered every ordered item after
+      // it.  The marker plus its space is what reads back; a bare
+      // '-' is a paragraph, since both item patterns require the
+      // whitespace.  Mirrors _render_container.
+      out.push(marker + ' ');
+      return;
+    }
+    itemLines.forEach((line, j) => {
+      out.push(j === 0 ? marker + ' ' + line : indent + line);
+    });
+  });
+  return out;
+}
+
+function renderLeafBlockLines(node) {
   switch (node.tag) {
     case 'MdParagraph':
-      return [node.children.map(renderInline).join('')];
+      return [renderInlines(node.children)];
     case 'MdHeading':
-      return ['#'.repeat(node.level) + ' ' + node.children.map(renderInline).join('')];
+      return ['#'.repeat(node.level) + ' ' + renderInlines(node.children)];
     case 'MdCodeBlock':
       return ['```' + node.lang, ...node.code.split('\n'), '```'];
-    case 'MdBlockQuote': {
-      // An empty quote still occupies a line; rendering it as nothing
-      // makes the block vanish on re-parse (mirrors _render_block).
-      if (node.children.length === 0) return ['>'];
-      const out = [];
-      node.children.forEach((child, i) => {
-        const childLines = renderBlockLines(child);
-        // A child that renders nothing must not leave a bare '>'
-        // standing for it (#1303 review; mirrors _render_block).
-        if (childLines.length === 0) return;
-        // A bare '>' between children, mirroring _render_block: without
-        // it a quote holding two paragraphs re-parses as one.
-        if (i > 0 && out.length > 0) out.push('>');
-        for (const line of childLines) {
-          out.push(line ? '> ' + line : '>');
-        }
-      });
-      return out;
-    }
-    case 'MdList': {
-      const out = [];
-      node.items.forEach((item, idx) => {
-        const marker = node.ordered ? `${idx + 1}.` : '-';
-        const indent = ' '.repeat(marker.length + 1);
-        const itemLines = [];
-        for (const child of item) itemLines.push(...renderBlockLines(child));
-        if (itemLines.length === 0) {
-          // #1303 review: an item with no blocks is a value the PARSER
-          // produces — '- ' reads back as one empty item — so dropping
-          // it deleted the item and renumbered every ordered item after
-          // it.  The marker plus its space is what reads back; a bare
-          // '-' is a paragraph, since both item patterns require the
-          // whitespace.  Mirrors _render_block.
-          out.push(marker + ' ');
-          return;
-        }
-        itemLines.forEach((line, j) => {
-          out.push(j === 0 ? marker + ' ' + line : indent + line);
-        });
-      });
-      return out;
-    }
     case 'MdThematicBreak':
       return ['---'];
     case 'MdTable': {
       if (node.rows.length === 0) return [];
-      const cell = cells => cells.map(renderInline).join('');
+      const cell = cells => renderInlines(cells);
       const out = ['| ' + node.rows[0].map(cell).join(' | ') + ' |'];
       out.push('| ' + node.rows[0].map(() => '---').join(' | ') + ' |');
       for (const row of node.rows.slice(1)) {
         out.push('| ' + row.map(cell).join(' | ') + ' |');
-      }
-      return out;
-    }
-    case 'MdDocument': {
-      const out = [];
-      for (const child of node.children) {
-        const childLines = renderBlockLines(child);
-        // #1303 review: a child that renders to NOTHING — an MdList
-        // with no items, an MdTable with no rows — must not drag a
-        // separator in with it, or the blank line survives as a stray
-        // the next parse cannot attribute to anything and the render
-        // stops being a fixed point.  Mirrors _render_block.
-        if (childLines.length === 0) continue;
-        if (out.length > 0) out.push('');
-        out.push(...childLines);
       }
       return out;
     }
@@ -1373,54 +1530,38 @@ function renderMarkdown(doc) {
 
 // -- Query helpers --
 
-function hasHeading(block, level) {
-  if (block.tag === 'MdHeading') return block.level === level;
-  const children = block.children || block.items;
-  if (Array.isArray(children)) {
-    for (const child of children) {
-      if (Array.isArray(child)) {
-        for (const c of child) { if (hasHeading(c, level)) return true; }
-      } else if (child && child.tag) {
-        if (hasHeading(child, level)) return true;
-      }
+/** A block and every block it holds, in document order. */
+function* mdBlocksInOrder(block) {
+  const pending = [block];
+  while (pending.length > 0) {
+    const node = pending.pop();
+    yield node;
+    const children = mdBlockChildren(node);
+    if (children) {
+      for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
     }
+  }
+}
+
+function hasHeading(block, level) {
+  for (const node of mdBlocksInOrder(block)) {
+    if (node.tag === 'MdHeading' && node.level === level) return true;
   }
   return false;
 }
 
 function hasCodeBlock(block, lang) {
-  if (block.tag === 'MdCodeBlock') return block.lang === lang;
-  const children = block.children || block.items;
-  if (Array.isArray(children)) {
-    for (const child of children) {
-      if (Array.isArray(child)) {
-        for (const c of child) { if (hasCodeBlock(c, lang)) return true; }
-      } else if (child && child.tag) {
-        if (hasCodeBlock(child, lang)) return true;
-      }
-    }
+  for (const node of mdBlocksInOrder(block)) {
+    if (node.tag === 'MdCodeBlock' && node.lang === lang) return true;
   }
   return false;
 }
 
 function extractCodeBlocks(block, lang) {
   const result = [];
-  function walk(node) {
-    if (node.tag === 'MdCodeBlock' && node.lang === lang) {
-      result.push(node.code);
-    }
-    const children = node.children || node.items;
-    if (Array.isArray(children)) {
-      for (const child of children) {
-        if (Array.isArray(child)) {
-          child.forEach(walk);
-        } else if (child && child.tag) {
-          walk(child);
-        }
-      }
-    }
+  for (const node of mdBlocksInOrder(block)) {
+    if (node.tag === 'MdCodeBlock' && node.lang === lang) result.push(node.code);
   }
-  walk(block);
   return result;
 }
 
@@ -1435,94 +1576,98 @@ function extractCodeBlocks(block, lang) {
 
 // #744 GC-rooting discipline (the #692 / #708 sibling that was
 // missed): these builders are multi-alloc walkers, so every
-// intermediate heap pointer held only in a JS local must be pushed
-// onto the WASM shadow stack (``gcShadowPush``) before any
-// subsequent ``alloc()`` that could fire ``$gc_collect``.  The
-// convention mirrors the CLI ``vera/wasm/markdown.py`` exactly:
-// **allocate fields first, root them, allocate the body last** —
-// that way the body's own pointer is never held in a JS local
-// across another alloc, so the body never needs rooting.  Array
-// helpers push their backing buffer before recursing into
-// children; element pointers are stored into the (rooted) backing
-// immediately on return, making them reachable via the
-// conservative scan without a per-element push.  Pushes are NOT
-// popped here — the entry point (``hostMdParse``) runs the whole
-// walk under ``gcGuard``, which restores ``$gc_sp`` wholesale.
-// The returned root pointer is NOT pushed — the caller roots it
-// before its next alloc (see ``hostMdParse``).
+// intermediate heap pointer held only in a JS local must be rooted
+// (``roots.push``, a ``HostRoots``, #1502) before any subsequent
+// ``alloc()`` that could fire ``$gc_collect``.  The convention mirrors
+// the CLI ``vera/wasm/markdown.py`` exactly: **allocate fields first,
+// root them, allocate the body last** — that way the body's own pointer
+// is never held in a JS local across another alloc, so the body never
+// needs rooting.  Array helpers root their backing buffer before
+// requesting children; element pointers are stored into the (rooted)
+// backing immediately, making them reachable via the conservative scan
+// without a per-element root.  Each node releases its roots once its body
+// is written.  The returned root pointer is NOT rooted — the caller roots
+// it before its next alloc (see ``hostMdParse``).
 
-function writeInlineArray(inlines) {
+function* writeInlineArray(roots, inlines) {
   const count = inlines.length;
   if (count === 0) return [0, 0];
   const backingPtr = alloc(count * 4);
-  gcShadowPush(backingPtr);
+  roots.push(backingPtr);
   for (let i = 0; i < count; i++) {
-    const ptr = writeMdInline(inlines[i]);
+    const ptr = yield [MD_INLINE, inlines[i]];
     writeI32(backingPtr + i * 4, ptr);
   }
   return [backingPtr, count];
 }
 
-function writeMdInline(node) {
+function* writeMdInlineSteps(roots, node) {
+  const mark = roots.mark();
   switch (node.tag) {
     case 'MdText': {  // tag=0, String at +4/+8, total=16
       const [sPtr, sLen] = allocString(node.text);
-      if (sPtr !== 0) gcShadowPush(sPtr);
+      if (sPtr !== 0) roots.push(sPtr);
       const ptr = alloc(12);
       writeI32(ptr, 0);
       writeI32(ptr + 4, sPtr);
       writeI32(ptr + 8, sLen);
+      roots.release(mark);
       return ptr;
     }
     case 'MdCode': {  // tag=1, String at +4/+8, total=16
       const [sPtr, sLen] = allocString(node.text);
-      if (sPtr !== 0) gcShadowPush(sPtr);
+      if (sPtr !== 0) roots.push(sPtr);
       const ptr = alloc(12);
       writeI32(ptr, 1);
       writeI32(ptr + 4, sPtr);
       writeI32(ptr + 8, sLen);
+      roots.release(mark);
       return ptr;
     }
     case 'MdEmph': {  // tag=2, Array at +4/+8, total=16
       // ``writeInlineArray`` already roots its backing buffer.
-      const [aPtr, aLen] = writeInlineArray(node.children);
+      const [aPtr, aLen] = yield* writeInlineArray(roots, node.children);
       const ptr = alloc(12);
       writeI32(ptr, 2);
       writeI32(ptr + 4, aPtr);
       writeI32(ptr + 8, aLen);
+      roots.release(mark);
       return ptr;
     }
     case 'MdStrong': {  // tag=3, Array at +4/+8, total=16
-      const [aPtr, aLen] = writeInlineArray(node.children);
+      const [aPtr, aLen] = yield* writeInlineArray(roots, node.children);
       const ptr = alloc(12);
       writeI32(ptr, 3);
       writeI32(ptr + 4, aPtr);
       writeI32(ptr + 8, aLen);
+      roots.release(mark);
       return ptr;
     }
     case 'MdLink': {  // tag=4, Array at +4/+8, String at +12/+16, total=24
-      const [aPtr, aLen] = writeInlineArray(node.children);
+      const [aPtr, aLen] = yield* writeInlineArray(roots, node.children);
       const [sPtr, sLen] = allocString(node.url);
-      if (sPtr !== 0) gcShadowPush(sPtr);
+      if (sPtr !== 0) roots.push(sPtr);
       const ptr = alloc(20);
       writeI32(ptr, 4);
       writeI32(ptr + 4, aPtr);
       writeI32(ptr + 8, aLen);
       writeI32(ptr + 12, sPtr);
       writeI32(ptr + 16, sLen);
+      roots.release(mark);
       return ptr;
     }
     case 'MdImage': {  // tag=5, String at +4/+8, String at +12/+16, total=24
       const [s1Ptr, s1Len] = allocString(node.alt);
-      if (s1Ptr !== 0) gcShadowPush(s1Ptr);
+      if (s1Ptr !== 0) roots.push(s1Ptr);
       const [s2Ptr, s2Len] = allocString(node.url);
-      if (s2Ptr !== 0) gcShadowPush(s2Ptr);
+      if (s2Ptr !== 0) roots.push(s2Ptr);
       const ptr = alloc(20);
       writeI32(ptr, 5);
       writeI32(ptr + 4, s1Ptr);
       writeI32(ptr + 8, s1Len);
       writeI32(ptr + 12, s2Ptr);
       writeI32(ptr + 16, s2Len);
+      roots.release(mark);
       return ptr;
     }
     default:
@@ -1530,58 +1675,63 @@ function writeMdInline(node) {
   }
 }
 
-function writeBlockArray(blocks) {
+function* writeBlockArray(roots, blocks) {
   const count = blocks.length;
   if (count === 0) return [0, 0];
   const backingPtr = alloc(count * 4);
-  gcShadowPush(backingPtr);
+  roots.push(backingPtr);
   for (let i = 0; i < count; i++) {
-    const ptr = writeMdBlock(blocks[i]);
+    const ptr = yield [MD_BLOCK, blocks[i]];
     writeI32(backingPtr + i * 4, ptr);
   }
   return [backingPtr, count];
 }
 
-function writeMdBlock(node) {
+function* writeMdBlockSteps(roots, node) {
+  const mark = roots.mark();
   switch (node.tag) {
     case 'MdParagraph': {  // tag=0, Array<MdInline> at +4/+8, total=16
       // ``writeInlineArray`` already roots its backing buffer.
-      const [aPtr, aLen] = writeInlineArray(node.children);
+      const [aPtr, aLen] = yield* writeInlineArray(roots, node.children);
       const ptr = alloc(12);
       writeI32(ptr, 0);
       writeI32(ptr + 4, aPtr);
       writeI32(ptr + 8, aLen);
+      roots.release(mark);
       return ptr;
     }
     case 'MdHeading': {  // tag=1, Nat(i64) at +8, Array at +16/+20, total=24
-      const [aPtr, aLen] = writeInlineArray(node.children);
+      const [aPtr, aLen] = yield* writeInlineArray(roots, node.children);
       const ptr = alloc(24);
       writeI32(ptr, 1);
       writeI64(ptr + 8, node.level);
       writeI32(ptr + 16, aPtr);
       writeI32(ptr + 20, aLen);
+      roots.release(mark);
       return ptr;
     }
     case 'MdCodeBlock': {  // tag=2, String at +4/+8, String at +12/+16, total=24
       const [s1Ptr, s1Len] = allocString(node.lang);
-      if (s1Ptr !== 0) gcShadowPush(s1Ptr);
+      if (s1Ptr !== 0) roots.push(s1Ptr);
       const [s2Ptr, s2Len] = allocString(node.code);
-      if (s2Ptr !== 0) gcShadowPush(s2Ptr);
+      if (s2Ptr !== 0) roots.push(s2Ptr);
       const ptr = alloc(20);
       writeI32(ptr, 2);
       writeI32(ptr + 4, s1Ptr);
       writeI32(ptr + 8, s1Len);
       writeI32(ptr + 12, s2Ptr);
       writeI32(ptr + 16, s2Len);
+      roots.release(mark);
       return ptr;
     }
     case 'MdBlockQuote': {  // tag=3, Array<MdBlock> at +4/+8, total=16
       // ``writeBlockArray`` already roots its backing buffer.
-      const [aPtr, aLen] = writeBlockArray(node.children);
+      const [aPtr, aLen] = yield* writeBlockArray(roots, node.children);
       const ptr = alloc(12);
       writeI32(ptr, 3);
       writeI32(ptr + 4, aPtr);
       writeI32(ptr + 8, aLen);
+      roots.release(mark);
       return ptr;
     }
     case 'MdList': {  // tag=4, Bool(i32) at +4, Array<Array<MdBlock>> at +8/+12, total=16
@@ -1593,9 +1743,9 @@ function writeMdBlock(node) {
       if (count > 0) {
         // Each element is an i32_pair (ptr, len) = 8 bytes
         backingPtr = alloc(count * 8);
-        gcShadowPush(backingPtr);
+        roots.push(backingPtr);
         for (let i = 0; i < count; i++) {
-          const [itemPtr, itemLen] = writeBlockArray(node.items[i]);
+          const [itemPtr, itemLen] = yield* writeBlockArray(roots, node.items[i]);
           writeI32(backingPtr + i * 8, itemPtr);
           writeI32(backingPtr + i * 8 + 4, itemLen);
         }
@@ -1605,11 +1755,13 @@ function writeMdBlock(node) {
       writeI32(ptr + 4, node.ordered ? 1 : 0);
       writeI32(ptr + 8, backingPtr);
       writeI32(ptr + 12, count);
+      roots.release(mark);
       return ptr;
     }
     case 'MdThematicBreak': {  // tag=5, no fields, total=8
       const ptr = alloc(4);
       writeI32(ptr, 5);
+      roots.release(mark);
       return ptr;
     }
     case 'MdTable': {  // tag=6, Array<Array<Array<MdInline>>> at +4/+8, total=16
@@ -1621,7 +1773,7 @@ function writeMdBlock(node) {
       if (rowCount > 0) {
         // Each row is Array<Array<MdInline>> — i32_pair (ptr, len) = 8 bytes
         rowsPtr = alloc(rowCount * 8);
-        gcShadowPush(rowsPtr);
+        roots.push(rowsPtr);
         for (let ri = 0; ri < rowCount; ri++) {
           const row = node.rows[ri];
           const cellCount = row.length;
@@ -1629,9 +1781,9 @@ function writeMdBlock(node) {
           if (cellCount > 0) {
             // Each cell is Array<MdInline> — i32_pair = 8 bytes
             cellsPtr = alloc(cellCount * 8);
-            gcShadowPush(cellsPtr);
+            roots.push(cellsPtr);
             for (let ci = 0; ci < cellCount; ci++) {
-              const [cPtr, cLen] = writeInlineArray(row[ci]);
+              const [cPtr, cLen] = yield* writeInlineArray(roots, row[ci]);
               writeI32(cellsPtr + ci * 8, cPtr);
               writeI32(cellsPtr + ci * 8 + 4, cLen);
             }
@@ -1644,14 +1796,16 @@ function writeMdBlock(node) {
       writeI32(ptr, 6);
       writeI32(ptr + 4, rowsPtr);
       writeI32(ptr + 8, rowCount);
+      roots.release(mark);
       return ptr;
     }
     case 'MdDocument': {  // tag=7, Array<MdBlock> at +4/+8, total=16
-      const [aPtr, aLen] = writeBlockArray(node.children);
+      const [aPtr, aLen] = yield* writeBlockArray(roots, node.children);
       const ptr = alloc(12);
       writeI32(ptr, 7);
       writeI32(ptr + 4, aPtr);
       writeI32(ptr + 8, aLen);
+      roots.release(mark);
       return ptr;
     }
     default:
@@ -1661,24 +1815,24 @@ function writeMdBlock(node) {
 
 // -- Read MdBlock/MdInline from WASM memory --
 
-function readInlineArray(ptr, len) {
+function* readInlineArray(ptr, len) {
   const result = [];
   for (let i = 0; i < len; i++) {
     const nodePtr = readI32(ptr + i * 4);
-    result.push(readMdInline(nodePtr));
+    result.push(yield [MD_INLINE, nodePtr]);
   }
   return result;
 }
 
-function readMdInline(ptr) {
+function* readMdInlineSteps(ptr) {
   const tag = readI32(ptr);
   switch (tag) {
     case 0: return new MdText(readString(readI32(ptr + 4), readI32(ptr + 8)));
     case 1: return new MdCode(readString(readI32(ptr + 4), readI32(ptr + 8)));
-    case 2: return new MdEmph(readInlineArray(readI32(ptr + 4), readI32(ptr + 8)));
-    case 3: return new MdStrong(readInlineArray(readI32(ptr + 4), readI32(ptr + 8)));
+    case 2: return new MdEmph(yield* readInlineArray(readI32(ptr + 4), readI32(ptr + 8)));
+    case 3: return new MdStrong(yield* readInlineArray(readI32(ptr + 4), readI32(ptr + 8)));
     case 4: return new MdLink(
-      readInlineArray(readI32(ptr + 4), readI32(ptr + 8)),
+      yield* readInlineArray(readI32(ptr + 4), readI32(ptr + 8)),
       readString(readI32(ptr + 12), readI32(ptr + 16))
     );
     case 5: return new MdImage(
@@ -1689,28 +1843,28 @@ function readMdInline(ptr) {
   }
 }
 
-function readBlockArray(ptr, len) {
+function* readBlockArray(ptr, len) {
   const result = [];
   for (let i = 0; i < len; i++) {
     const nodePtr = readI32(ptr + i * 4);
-    result.push(readMdBlock(nodePtr));
+    result.push(yield [MD_BLOCK, nodePtr]);
   }
   return result;
 }
 
-function readMdBlock(ptr) {
+function* readMdBlockSteps(ptr) {
   const tag = readI32(ptr);
   switch (tag) {
-    case 0: return new MdParagraph(readInlineArray(readI32(ptr + 4), readI32(ptr + 8)));
+    case 0: return new MdParagraph(yield* readInlineArray(readI32(ptr + 4), readI32(ptr + 8)));
     case 1: return new MdHeading(
       Number(readI64(ptr + 8)),
-      readInlineArray(readI32(ptr + 16), readI32(ptr + 20))
+      yield* readInlineArray(readI32(ptr + 16), readI32(ptr + 20))
     );
     case 2: return new MdCodeBlock(
       readString(readI32(ptr + 4), readI32(ptr + 8)),
       readString(readI32(ptr + 12), readI32(ptr + 16))
     );
-    case 3: return new MdBlockQuote(readBlockArray(readI32(ptr + 4), readI32(ptr + 8)));
+    case 3: return new MdBlockQuote(yield* readBlockArray(readI32(ptr + 4), readI32(ptr + 8)));
     case 4: {
       const ordered = readI32(ptr + 4) !== 0;
       const arrPtr = readI32(ptr + 8);
@@ -1719,7 +1873,7 @@ function readMdBlock(ptr) {
       for (let i = 0; i < arrLen; i++) {
         const itemPtr = readI32(arrPtr + i * 8);
         const itemLen = readI32(arrPtr + i * 8 + 4);
-        items.push(readBlockArray(itemPtr, itemLen));
+        items.push(yield* readBlockArray(itemPtr, itemLen));
       }
       return new MdList(ordered, items);
     }
@@ -1735,15 +1889,35 @@ function readMdBlock(ptr) {
         for (let ci = 0; ci < cellCount; ci++) {
           const inlPtr = readI32(cellsPtr + ci * 8);
           const inlLen = readI32(cellsPtr + ci * 8 + 4);
-          row.push(readInlineArray(inlPtr, inlLen));
+          row.push(yield* readInlineArray(inlPtr, inlLen));
         }
         rows.push(row);
       }
       return new MdTable(rows);
     }
-    case 7: return new MdDocument(readBlockArray(readI32(ptr + 4), readI32(ptr + 8)));
+    case 7: return new MdDocument(yield* readBlockArray(readI32(ptr + 4), readI32(ptr + 8)));
     default: throw new RuntimeInvariantError(`Unknown MdBlock tag: ${tag}`);
   }
+}
+
+// #1502: the writers and readers above are generators run by
+// ``driveWalk``, not recursions, so no depth of tree ends them: a node's
+// generator yields ``[MD_INLINE, node]`` or ``[MD_BLOCK, node]`` for each
+// node it holds and is sent back that node's pointer (write) or value
+// (read).  Each node releases its own roots once its body is written, so
+// the roots held are those of the path to the node being written.
+const MD_INLINE = 0;
+const MD_BLOCK = 1;
+
+function writeMdBlock(roots, node) {
+  const step = ([kind, n]) => (kind === MD_INLINE
+    ? writeMdInlineSteps(roots, n) : writeMdBlockSteps(roots, n));
+  return driveWalk(writeMdBlockSteps(roots, node), step);
+}
+
+function readMdBlock(ptr) {
+  const step = ([kind, p]) => (kind === MD_INLINE ? readMdInlineSteps(p) : readMdBlockSteps(p));
+  return driveWalk(readMdBlockSteps(ptr), step);
 }
 
 // -- Markdown host bindings --
@@ -1763,9 +1937,9 @@ function hostMdParse(ptr, len) {
   // ``gcShadowPush`` made by the builders is popped wholesale on
   // exit), and the returned root is pushed before
   // ``allocResultOkI32``'s alloc can fire GC.
-  return gcGuard(() => {
-    const blockPtr = writeMdBlock(doc);
-    gcShadowPush(blockPtr);
+  return withHostRoots((roots) => {
+    const blockPtr = writeMdBlock(roots, doc);
+    roots.push(blockPtr);
     return allocResultOkI32(blockPtr);
   });
 }
@@ -2938,14 +3112,91 @@ function buildImportObject(module, moduleBytes) {
   // are host imports; utility functions are compiled Vera source.
 
   // Write a JS value into WASM memory as a Json ADT, returns heap pointer.
-  function writeJson(value) {
-    // #708 (PR #707): wrap in gcGuard so intermediates
-    // (arrPtr, recursive results, string ptrs) can be shadow-pushed
-    // and atomically popped at function exit.  Mirrors the CLI
-    // ``write_json`` ``_ShadowGuard`` discipline from v0.0.158 (#692).
-    return gcGuard(() => writeJsonImpl(value));
+  //
+  // #1502: the twin of ``write_json`` (vera/wasm/json_serde.py).  The walk
+  // is a loop over an explicit stack of the open arrays and objects, not a
+  // recursion, so no depth ends it, and its roots live in ``roots`` (a
+  // ``HostRoots``, a heap block), so no depth or width overflows the
+  // shadow stack.  Each node roots its intermediates before any allocation
+  // that could fire ``$gc_collect`` (#708) and releases them once it is
+  // written, so the roots held are those of the path to the node being
+  // written.  It allocates in the order the recursive walk did.  The
+  // returned pointer is NOT rooted.
+  function writeJson(roots, value) {
+    const frames = [];
+    let node = value;
+    for (;;) {
+      let ptr = -1;
+      if (Array.isArray(node)) {
+        // JArray(Array<Json>) — tag=4, i32_pair at offset 4, total=16;
+        // the backing is rooted before the first member is written.
+        const mark = roots.mark();
+        const arrPtr = node.length > 0 ? roots.push(alloc(node.length * 4)) : 0;
+        frames.push({ isObject: false, members: node, i: 0, first: arrPtr, second: 0, mark });
+      } else if (node !== null && node !== undefined && typeof node === "object") {
+        // JObject(Map<String, Json>) — tag=5.  #1293: the entry source is
+        // a ``Map`` for anything ``parseJsonOrdered`` built, and iterating
+        // one yields insertion order.  ``Object.entries`` is kept for a
+        // plain object reaching here from somewhere else, but it is NOT
+        // order-preserving — array-index keys come out first, ascending —
+        // so nothing on the json_parse path may hand this branch one.
+        // #1676: the map is the module's own, built by one call of
+        // map_from_arrays$ks_vb from the keys array and the values array,
+        // both rooted before the first member is written.
+        const members = node instanceof Map ? [...node.entries()] : Object.entries(node);
+        const mark = roots.mark();
+        let keysPtr = 0;
+        let valsPtr = 0;
+        if (members.length > 0) {
+          keysPtr = roots.push(alloc(members.length * 8));
+          valsPtr = roots.push(alloc(members.length * 4));
+        }
+        frames.push({ isObject: true, members, i: 0, first: keysPtr, second: valsPtr, mark });
+      } else {
+        ptr = writeJsonLeaf(roots, node);
+      }
+      // Store each finished node in its parent, close each parent whose
+      // last member it was, and find the next member to write.
+      for (;;) {
+        if (ptr >= 0) {
+          if (frames.length === 0) return ptr;
+          const top = frames[frames.length - 1];
+          writeI32((top.isObject ? top.second : top.first) + top.i * 4, ptr);
+          top.i += 1;
+        }
+        const top = frames[frames.length - 1];
+        if (top.i < top.members.length) {
+          if (top.isObject) {
+            const [kp, kl] = allocString(String(top.members[top.i][0]));
+            writeI32(top.first + top.i * 8, kp);
+            writeI32(top.first + top.i * 8 + 4, kl);
+            node = top.members[top.i][1];
+          } else {
+            node = top.members[top.i];
+          }
+          break;
+        }
+        frames.pop();
+        if (top.isObject) {
+          const wrapperPtr = roots.push(mapExport('map_from_arrays$ks_vb')(
+            top.first, top.members.length, top.second, top.members.length));
+          ptr = alloc(8);
+          writeI32(ptr, 5);
+          writeI32(ptr + 4, wrapperPtr);
+        } else {
+          ptr = alloc(16);
+          writeI32(ptr, 4);
+          writeI32(ptr + 4, top.first);
+          writeI32(ptr + 8, top.members.length);
+        }
+        roots.release(top.mark);
+      }
+    }
   }
-  function writeJsonImpl(value) {
+
+  // A JSON value with no members (null, a boolean, a number, a string;
+  // anything else as its string), written and its pointer returned.
+  function writeJsonLeaf(roots, value) {
     if (value === null || value === undefined) {
       // JNull — tag=0, total=8
       const ptr = alloc(8);
@@ -2966,102 +3217,17 @@ function buildImportObject(module, moduleBytes) {
       writeF64(ptr + 8, value);
       return ptr;
     }
-    if (typeof value === "string") {
-      // JString(String) — tag=3, i32_pair at offset 4, total=16
-      //
-      // #708: allocate the JString body first, push it onto the
-      // shadow stack, then allocate the string buffer.  The
-      // ``allocString`` call below can fire ``$gc_collect``; without
-      // rooting the body, it gets reclaimed and the writes scribble
-      // freed memory.
-      const ptr = alloc(16);
-      writeI32(ptr, 3);
-      gcShadowPush(ptr);
-      const [sp, sl] = allocString(value);
-      writeI32(ptr + 4, sp);
-      writeI32(ptr + 8, sl);
-      return ptr;
-    }
-    if (Array.isArray(value)) {
-      // JArray(Array<Json>) — tag=4, i32_pair at offset 4, total=16
-      //
-      // #708: explicitly root ``arrPtr`` (the array backing) and
-      // each element's heap ptr before storing into the backing.
-      // Without these pushes, EAGER_GC reclaims ``arrPtr`` between
-      // the recursive ``writeJson(value[i])`` calls and the writes
-      // into it, leaving a JArray with a dangling backing pointer
-      // — the failure mode observed on the browser-side
-      // ``test_eager_gc_set_of_json_browser``.
-      const count = value.length;
-      let arrPtr = 0;
-      if (count > 0) {
-        arrPtr = alloc(count * 4);
-        gcShadowPush(arrPtr);
-        for (let i = 0; i < count; i++) {
-          const ep = writeJson(value[i]);
-          // PR #707 review: push ep to root it across writeI32, then
-          // pop immediately after the store — once ep lives at
-          // ``arrPtr + i * 4`` and arrPtr is rooted, the conservative
-          // scan reaches ep via arrPtr's block, so the per-iteration
-          // push is no longer needed.  Without the matching pop the
-          // shadow stack grew O(count) and risked overflowing
-          // ``gc_stack_limit`` on large arrays.
-          gcShadowPush(ep);
-          writeI32(arrPtr + i * 4, ep);
-          gcShadowPop();
-        }
-      }
-      const ptr = alloc(16);
-      writeI32(ptr, 4);
-      writeI32(ptr + 4, arrPtr);
-      writeI32(ptr + 8, count);
-      return ptr;
-    }
-    if (typeof value === "object") {
-      // JObject(Map<String, Json>) — tag=5, i32 wrapper ptr at offset 4 (#573)
-      //
-      // #1293: the entry source is a ``Map`` for anything
-      // ``parseJsonOrdered`` built, and iterating one yields insertion
-      // order.  ``Object.entries`` is kept for a plain object reaching
-      // here from somewhere else, but it is NOT order-preserving —
-      // array-index keys come out first, ascending — so nothing on the
-      // json_parse path may hand this branch one.
-      //
-      // #708: each recursive ``writeJson(v)`` call returns a heap
-      // ptr written into the rooted values array as soon as it is
-      // returned.  #1676: the map is the module's own, built by one call
-      // of map_from_arrays$ks_vb from the keys array and the values
-      // array, both rooted before the first member is written, and the
-      // map is rooted across the node's allocation.  Every root is in
-      // this node's own window (writeJson's gcGuard), so a node holds
-      // none once it is written (a root per member, held until the
-      // object was built, overflowed the shadow stack past about 4,090
-      // members).
-      const entries = value instanceof Map ? [...value.entries()] : Object.entries(value);
-      const count = entries.length;
-      let keysPtr = 0;
-      let valsPtr = 0;
-      if (count > 0) {
-        keysPtr = alloc(count * 8);
-        gcShadowPush(keysPtr);
-        valsPtr = alloc(count * 4);
-        gcShadowPush(valsPtr);
-      }
-      for (let i = 0; i < count; i++) {
-        const [kp, kl] = allocString(String(entries[i][0]));
-        writeI32(keysPtr + i * 8, kp);
-        writeI32(keysPtr + i * 8 + 4, kl);
-        writeI32(valsPtr + i * 4, writeJson(entries[i][1]));
-      }
-      const wrapperPtr = mapExport('map_from_arrays$ks_vb')(keysPtr, count, valsPtr, count);
-      gcShadowPush(wrapperPtr);
-      const ptr = alloc(8);
-      writeI32(ptr, 5);
-      writeI32(ptr + 4, wrapperPtr);
-      return ptr;
-    }
-    // Fallback: stringify
-    return writeJson(String(value));
+    // JString(String) — tag=3, i32_pair at offset 4, total=16; anything
+    // else as its string.  #708: the body is allocated first and rooted
+    // across ``allocString``, which can fire ``$gc_collect``.
+    const mark = roots.mark();
+    const ptr = roots.push(alloc(16));
+    writeI32(ptr, 3);
+    const [sp, sl] = allocString(typeof value === "string" ? value : String(value));
+    writeI32(ptr + 4, sp);
+    writeI32(ptr + 8, sl);
+    roots.release(mark);
+    return ptr;
   }
 
   // Read a Json ADT from WASM memory back to a JS value.  A JObject
@@ -3080,6 +3246,21 @@ function buildImportObject(module, moduleBytes) {
   // Both are silent, so the Map is not a stylistic preference: it is
   // the only JS shape that round-trips the ADT.
   function readJson(ptr) {
+    // #1502: a loop over an explicit stack, not a recursion, so no depth
+    // ends the read.  It visits the nodes in document order, and each
+    // container is made with its members' places in order before any
+    // member is read, so a Map keeps the ADT's order.
+    const holder = [null];
+    const pending = [[ptr, holder, 0]];
+    while (pending.length > 0) {
+      const [nodePtr, container, place] = pending.pop();
+      const value = readJsonNode(nodePtr, pending);
+      if (container instanceof Map) container.set(place, value);
+      else container[place] = value;
+    }
+    return holder[0];
+  }
+  function readJsonNode(ptr, pending) {
     const tag = readI32(ptr);
     if (tag === 0) return null;
     if (tag === 1) return readI32(ptr + 4) !== 0;
@@ -3088,9 +3269,9 @@ function buildImportObject(module, moduleBytes) {
     if (tag === 4) {
       const arrPtr = readI32(ptr + 4);
       const arrLen = readI32(ptr + 8);
-      const result = [];
-      for (let i = 0; i < arrLen; i++) {
-        result.push(readJson(readI32(arrPtr + i * 4)));
+      const result = new Array(arrLen).fill(null);
+      for (let i = arrLen - 1; i >= 0; i--) {
+        pending.push([readI32(arrPtr + i * 4), result, i]);
       }
       return result;
     }
@@ -3099,8 +3280,10 @@ function buildImportObject(module, moduleBytes) {
       // through its map_keys$ks and map_values$vb in the map's order,
       // which is the ADT's order; the values are i32 Json heap pointers.
       const result = new Map();
-      for (const [k, v] of mapEntries(readI32(ptr + 4), 'b')) {
-        result.set(k, readJson(v));
+      const entries = [...mapEntries(readI32(ptr + 4), 'b')];
+      for (const [k] of entries) result.set(k, null);
+      for (let i = entries.length - 1; i >= 0; i--) {
+        pending.push([entries[i][1], result, entries[i][0]]);
       }
       return result;
     }
@@ -3156,51 +3339,84 @@ function buildImportObject(module, moduleBytes) {
       if (i === start) fail("expected a value");
       return JSON.parse(text.slice(start, i));
     };
-    const scanValue = () => {
+    // #1502: a loop over an explicit stack of the open arrays and
+    // objects, not a recursion, so no depth of nesting ends the scan.
+    const readKey = (open) => {
       skipWs();
-      if (i >= text.length) fail("unexpected end of input");
-      const c = text[i];
-      if (c === "{") {
-        i++;
-        // A Map, so the order below is the document's.  A repeated key
-        // keeps its FIRST position and its LAST value, which is what a
-        // Python dict does on the reference host — and what JSON.parse
-        // does here, so the two agree on the duplicate case too.
-        const out = new Map();
+      if (text[i] !== '"') fail("expected a key");
+      open.key = scanString();
+      skipWs();
+      if (text[i] !== ":") fail("expected ':'");
+      i++;
+    };
+    const scanValue = () => {
+      const open = [];
+      for (;;) {
         skipWs();
-        if (text[i] === "}") { i++; return out; }
-        for (;;) {
-          skipWs();
-          if (text[i] !== '"') fail("expected a key");
-          const k = scanString();
-          skipWs();
-          if (text[i] !== ":") fail("expected ':'");
+        if (i >= text.length) fail("unexpected end of input");
+        const c = text[i];
+        let value;
+        if (c === "{") {
           i++;
-          out.set(k, scanValue());
+          // A Map, so the order below is the document's.  A repeated key
+          // keeps its FIRST position and its LAST value, which is what a
+          // Python dict does on the reference host — and what JSON.parse
+          // does here, so the two agree on the duplicate case too.
+          const out = new Map();
           skipWs();
-          if (text[i] === ",") { i++; continue; }
-          if (text[i] === "}") { i++; return out; }
-          fail("expected ',' or '}'");
+          if (text[i] === "}") {
+            i++;
+            value = out;
+          } else {
+            const container = { out, isObject: true, key: null };
+            open.push(container);
+            readKey(container);
+            continue;
+          }
+        } else if (c === "[") {
+          i++;
+          const out = [];
+          skipWs();
+          if (text[i] === "]") {
+            i++;
+            value = out;
+          } else {
+            open.push({ out, isObject: false, key: null });
+            continue;
+          }
+        } else if (c === '"') {
+          value = scanString();
+        } else if (text.startsWith("true", i)) {
+          i += 4; value = true;
+        } else if (text.startsWith("false", i)) {
+          i += 5; value = false;
+        } else if (text.startsWith("null", i)) {
+          i += 4; value = null;
+        } else {
+          value = scanNumber();
         }
-      }
-      if (c === "[") {
-        i++;
-        const out = [];
-        skipWs();
-        if (text[i] === "]") { i++; return out; }
+        // Store the finished value in the container it is a member of,
+        // close each container it ends, and find the next member.
         for (;;) {
-          out.push(scanValue());
+          if (open.length === 0) return value;
+          const top = open[open.length - 1];
+          if (top.isObject) top.out.set(top.key, value);
+          else top.out.push(value);
           skipWs();
-          if (text[i] === ",") { i++; continue; }
-          if (text[i] === "]") { i++; return out; }
-          fail("expected ',' or ']'");
+          if (text[i] === ",") {
+            i++;
+            if (top.isObject) readKey(top);
+            break;
+          }
+          if (text[i] === (top.isObject ? "}" : "]")) {
+            i++;
+            open.pop();
+            value = top.out;
+            continue;
+          }
+          fail(top.isObject ? "expected ',' or '}'" : "expected ',' or ']'");
         }
       }
-      if (c === '"') return scanString();
-      if (text.startsWith("true", i)) { i += 4; return true; }
-      if (text.startsWith("false", i)) { i += 5; return false; }
-      if (text.startsWith("null", i)) { i += 4; return null; }
-      return scanNumber();
     };
     const value = scanValue();
     skipWs();
@@ -3226,10 +3442,16 @@ function buildImportObject(module, moduleBytes) {
   // plausible-looking string would hide it.
   function stringifyCanonical(value) {
     const parts = [];
-    const emit = (node) => {
-      if (node === null) { parts.push("null"); return; }
-      if (node === true) { parts.push("true"); return; }
-      if (node === false) { parts.push("false"); return; }
+    // #1502: a loop over an explicit stack, not a recursion, so no depth
+    // ends the walk.  What is still to be written, last first: a value as
+    // ``[false, value]``, punctuation and keys as ``[true, text]``.
+    const pending = [[false, value]];
+    while (pending.length > 0) {
+      const [isText, node] = pending.pop();
+      if (isText) { parts.push(node); continue; }
+      if (node === null) { parts.push("null"); continue; }
+      if (node === true) { parts.push("true"); continue; }
+      if (node === false) { parts.push("false"); continue; }
       if (typeof node === "number") {
         // RFC 8259 has no NaN and no Infinity, so there is no right
         // value to return for one — only a right way to fail.  Bare
@@ -3246,37 +3468,34 @@ function buildImportObject(module, moduleBytes) {
           );
         }
         parts.push(String(node));
-        return;
+        continue;
       }
-      if (typeof node === "string") { parts.push(JSON.stringify(node)); return; }
+      if (typeof node === "string") { parts.push(JSON.stringify(node)); continue; }
       if (Array.isArray(node)) {
         parts.push("[");
-        node.forEach((item, idx) => {
-          if (idx) parts.push(",");
-          emit(item);
-        });
-        parts.push("]");
-        return;
+        pending.push([true, "]"]);
+        for (let i = node.length - 1; i >= 0; i--) {
+          pending.push([false, node[i]]);
+          if (i) pending.push([true, ","]);
+        }
+        continue;
       }
       if (node instanceof Map) {
         parts.push("{");
-        let first = true;
-        for (const [k, v] of node) {
-          if (!first) parts.push(",");
-          first = false;
-          parts.push(JSON.stringify(String(k)));
-          parts.push(":");
-          emit(v);
+        pending.push([true, "}"]);
+        const entries = [...node];
+        for (let i = entries.length - 1; i >= 0; i--) {
+          pending.push([false, entries[i][1]]);
+          pending.push([true, JSON.stringify(String(entries[i][0])) + ":"]);
+          if (i) pending.push([true, ","]);
         }
-        parts.push("}");
-        return;
+        continue;
       }
       throw new RuntimeInvariantError(
         `json_stringify: readJson produced ${typeof node}, which is not a ` +
         `Json value; the ADT walk is wrong`
       );
-    };
-    emit(value);
+    }
     return parts.join("");
   }
 
@@ -3430,41 +3649,45 @@ function buildImportObject(module, moduleBytes) {
   // valid RFC 8259 that JSON.parse accepts, decoding to Infinity, which
   // the bare-constant gate above never sees because the text IS valid
   // JSON.  Same exclusion, a different entry route, its own sentence.
-  function firstDomainViolation(node) {
-    if (typeof node === "string") {
-      const codePoint = firstLoneSurrogateInString(node);
-      return codePoint === null ? null : loneSurrogateMessage(codePoint);
-    }
-    if (typeof node === "number") {
-      if (Number.isFinite(node)) return null;
-      // NaN is unreachable from here — JSON.parse rejects the bare
-      // constant before this walk runs, and no numeric literal decodes
-      // to one — but it is named rather than folded into the negative
-      // branch, because ``node > 0`` is false for NaN and would report
-      // "-Infinity".  The reference host's twin gets the name from
-      // ``_NON_FINITE_NAMES``, which covers all three; a host that
-      // answers differently on a case neither can reach today is a
-      // divergence waiting for the day one of them can.
-      const name = Number.isNaN(node)
-        ? "NaN"
-        : (node > 0 ? "Infinity" : "-Infinity");
-      return nonFiniteNumberMessage(name);
-    }
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        const found = firstDomainViolation(item);
-        if (found !== null) return found;
-      }
-      return null;
-    }
-    if (node instanceof Map) {
-      for (const [key, item] of node) {
-        const codePoint = firstLoneSurrogateInString(String(key));
+  function firstDomainViolation(value) {
+    // #1502: a loop over an explicit stack, not a recursion, so no depth
+    // ends the walk.  What is still to be checked, last first: a key as
+    // ``[true, key]``, a value as ``[false, value]``; document order, so
+    // whichever violation comes first names the refusal.
+    const pending = [[false, value]];
+    while (pending.length > 0) {
+      const [isKey, node] = pending.pop();
+      if (isKey) {
+        const codePoint = firstLoneSurrogateInString(String(node));
         if (codePoint !== null) return loneSurrogateMessage(codePoint);
-        const found = firstDomainViolation(item);
-        if (found !== null) return found;
+        continue;
       }
-      return null;
+      if (typeof node === "string") {
+        const codePoint = firstLoneSurrogateInString(node);
+        if (codePoint !== null) return loneSurrogateMessage(codePoint);
+      } else if (typeof node === "number") {
+        if (Number.isFinite(node)) continue;
+        // NaN is unreachable from here — JSON.parse rejects the bare
+        // constant before this walk runs, and no numeric literal decodes
+        // to one — but it is named rather than folded into the negative
+        // branch, because ``node > 0`` is false for NaN and would report
+        // "-Infinity".  The reference host's twin gets the name from
+        // ``_NON_FINITE_NAMES``, which covers all three; a host that
+        // answers differently on a case neither can reach today is a
+        // divergence waiting for the day one of them can.
+        const name = Number.isNaN(node)
+          ? "NaN"
+          : (node > 0 ? "Infinity" : "-Infinity");
+        return nonFiniteNumberMessage(name);
+      } else if (Array.isArray(node)) {
+        for (let i = node.length - 1; i >= 0; i--) pending.push([false, node[i]]);
+      } else if (node instanceof Map) {
+        const entries = [...node];
+        for (let i = entries.length - 1; i >= 0; i--) {
+          pending.push([false, entries[i][1]]);
+          pending.push([true, entries[i][0]]);
+        }
+      }
     }
     return null;
   }
@@ -3511,13 +3734,12 @@ function buildImportObject(module, moduleBytes) {
       if (violation !== null) {
         return allocResultErrString(violation);
       }
-      // #708 (PR #707): wrap in gcGuard and push jsonPtr
-      // before allocResultOkI32's alloc can fire GC.  writeJson
-      // has its own internal guard that pops on return — by the
-      // time control returns here, jsonPtr is unrooted again.
-      return gcGuard(() => {
-        const jsonPtr = writeJson(parsed);
-        gcShadowPush(jsonPtr);
+      // #708 (PR #707): root jsonPtr before allocResultOkI32's alloc
+      // can fire GC; the roots (a heap block, #1502) are released on
+      // the way out.
+      return withHostRoots((roots) => {
+        const jsonPtr = writeJson(roots, parsed);
+        roots.push(jsonPtr);
         return allocResultOkI32(jsonPtr);
       });
     };
@@ -3789,84 +4011,92 @@ function buildImportObject(module, moduleBytes) {
   // HtmlElement: tag=0, String(name)+4, Map handle+12, Array(ptr,len)+16, total=24
   // HtmlText: tag=1, String(content)+4, total=16
   // HtmlComment: tag=2, String(content)+4, total=16
-  function writeHtml(node) {
-    // #708 (PR #707): same gcGuard discipline as writeJson.
-    return gcGuard(() => writeHtmlImpl(node));
-  }
-  function writeHtmlImpl(node) {
-    if (node.tag === 'comment') {
-      // #708: root the comment body's ptr before allocString fires GC.
-      const ptr = alloc(16);
-      writeI32(ptr, 2);
-      gcShadowPush(ptr);
-      const [sp, sl] = allocString(node.content || '');
-      writeI32(ptr + 4, sp);
-      writeI32(ptr + 8, sl);
-      return ptr;
-    }
-    if (node.tag === 'text') {
-      // Same #708 discipline as the comment branch.
-      const ptr = alloc(16);
-      writeI32(ptr, 1);
-      gcShadowPush(ptr);
-      const [sp, sl] = allocString(node.content || '');
-      writeI32(ptr + 4, sp);
-      writeI32(ptr + 8, sl);
-      return ptr;
-    }
-    // element
-    //
-    // #708: root each intermediate before any alloc that could
-    // fire GC.  The CLI ``write_html`` uses ``_ShadowGuard``
-    // pushing for the same set of intermediates (np, wrapperPtr,
-    // arrPtr, and each recursive child result).
-    const [np, nl] = allocString(node.name || '');
-    gcShadowPush(np);
-    // Attributes as Map<String, String>, built by the module's own map
-    // functions (#1676).
-    const wrapperPtr = allocMapOf(node.attrs ? Object.entries(node.attrs) : [], 's');
-    gcShadowPush(wrapperPtr);
-    // Children array
-    const children = node.children || [];
-    const count = children.length;
-    let arrPtr = 0;
-    if (count > 0) {
-      arrPtr = alloc(count * 4);
-      gcShadowPush(arrPtr);
-      for (let i = 0; i < count; i++) {
-        const cp = writeHtml(children[i]);
-        // PR #707 review: same push+pop pairing as the JArray loop in
-        // writeJson.  Once cp is stored at ``arrPtr + i * 4`` and
-        // arrPtr is rooted, the conservative scan reaches cp via
-        // arrPtr's block, so the per-iteration push can be popped.
-        // Keeps shadow stack depth O(1) instead of O(count).
-        gcShadowPush(cp);
-        writeI32(arrPtr + i * 4, cp);
-        gcShadowPop();
+  // #1502: the twin of ``write_html`` (vera/wasm/html_serde.py): a loop
+  // over an explicit stack of the open elements, not a recursion, its
+  // roots in ``roots`` (a ``HostRoots``, a heap block), each node's
+  // released once it is written, so no depth or width of tree ends it.
+  // It allocates in the order the recursive walk did.  The returned
+  // pointer is NOT rooted.
+  function writeHtml(roots, node) {
+    const frames = [];
+    let current = node;
+    for (;;) {
+      let ptr = -1;
+      if (current.tag === 'comment' || current.tag === 'text') {
+        // HtmlComment tag=2 / HtmlText tag=1, String(content)+4, total=16.
+        // #708: root the body's ptr before allocString fires GC.
+        const mark = roots.mark();
+        ptr = roots.push(alloc(16));
+        writeI32(ptr, current.tag === 'comment' ? 2 : 1);
+        const [sp, sl] = allocString(current.content || '');
+        writeI32(ptr + 4, sp);
+        writeI32(ptr + 8, sl);
+        roots.release(mark);
+      } else {
+        // element: #708, root each intermediate before any alloc that
+        // could fire GC.
+        const mark = roots.mark();
+        const [np, nl] = allocString(current.name || '');
+        roots.push(np);
+        // Attributes as Map<String, String>, built by the module's own
+        // map functions (#1676).
+        const wrapperPtr = roots.push(
+          allocMapOf(current.attrs ? Object.entries(current.attrs) : [], 's'));
+        const children = current.children || [];
+        const arrPtr = children.length > 0 ? roots.push(alloc(children.length * 4)) : 0;
+        frames.push({ children, i: 0, np, nl, wrapperPtr, arrPtr, mark });
+      }
+      // Store each finished node in its parent's rooted children array,
+      // close each element whose last child it was, and find the next.
+      for (;;) {
+        if (ptr >= 0) {
+          if (frames.length === 0) return ptr;
+          const top = frames[frames.length - 1];
+          writeI32(top.arrPtr + top.i * 4, ptr);
+          top.i += 1;
+        }
+        const top = frames[frames.length - 1];
+        if (top.i < top.children.length) {
+          current = top.children[top.i];
+          break;
+        }
+        frames.pop();
+        ptr = alloc(24);
+        writeI32(ptr, 0);
+        writeI32(ptr + 4, top.np);
+        writeI32(ptr + 8, top.nl);
+        writeI32(ptr + 12, top.wrapperPtr);
+        writeI32(ptr + 16, top.arrPtr);
+        writeI32(ptr + 20, top.children.length);
+        roots.release(top.mark);
       }
     }
-    const ptr = alloc(24);
-    writeI32(ptr, 0);
-    writeI32(ptr + 4, np);
-    writeI32(ptr + 8, nl);
-    writeI32(ptr + 12, wrapperPtr);
-    writeI32(ptr + 16, arrPtr);
-    writeI32(ptr + 20, count);
-    return ptr;
   }
 
-  // Read an HtmlNode ADT from WASM memory to a JS object.
+  // Read an HtmlNode ADT from WASM memory to a JS object, which keeps its
+  // own heap pointer as ``ptr`` so a query can answer with the nodes the
+  // tree already holds (#1502).  A loop over an explicit stack, in
+  // document order, not a recursion.
   function readHtml(ptr) {
+    const holder = [null];
+    const pending = [[ptr, holder, 0]];
+    while (pending.length > 0) {
+      const [nodePtr, container, place] = pending.pop();
+      container[place] = readHtmlNode(nodePtr, pending);
+    }
+    return holder[0];
+  }
+  function readHtmlNode(ptr, pending) {
     const tag = readI32(ptr);
     if (tag === 1) {
       const sp = readI32(ptr + 4);
       const sl = readI32(ptr + 8);
-      return { tag: 'text', content: readString(sp, sl) };
+      return { tag: 'text', content: readString(sp, sl), ptr };
     }
     if (tag === 2) {
       const sp = readI32(ptr + 4);
       const sl = readI32(ptr + 8);
-      return { tag: 'comment', content: readString(sp, sl) };
+      return { tag: 'comment', content: readString(sp, sl), ptr };
     }
     // tag === 0: element
     const np = readI32(ptr + 4);
@@ -3881,34 +4111,39 @@ function buildImportObject(module, moduleBytes) {
     for (const [k, v] of mapEntries(wrapperPtr, 's')) {
       attrs[k] = v;
     }
-    const children = [];
-    for (let i = 0; i < arrLen; i++) {
-      children.push(readHtml(readI32(arrPtr + i * 4)));
+    const children = new Array(arrLen).fill(null);
+    for (let i = arrLen - 1; i >= 0; i--) {
+      pending.push([readI32(arrPtr + i * 4), children, i]);
     }
-    return { tag: 'element', name, attrs, children };
+    return { tag: 'element', name, attrs, children, ptr };
   }
 
   // Convert DOM node tree to HtmlNode JS object
   function domToHtml(domNode) {
-    if (domNode.nodeType === 8) {
-      return { tag: 'comment', content: domNode.textContent || '' };
-    }
-    if (domNode.nodeType === 3) {
-      return { tag: 'text', content: domNode.textContent || '' };
-    }
-    if (domNode.nodeType === 1) {
-      const attrs = {};
-      for (const attr of domNode.attributes) {
-        attrs[attr.name] = attr.value;
+    // #1502: a loop over an explicit stack, not a recursion.
+    const holder = [null];
+    const pending = [[domNode, holder, 0]];
+    while (pending.length > 0) {
+      const [dom, container, place] = pending.pop();
+      let node;
+      if (dom.nodeType === 8) {
+        node = { tag: 'comment', content: dom.textContent || '' };
+      } else if (dom.nodeType === 1) {
+        const attrs = {};
+        for (const attr of dom.attributes) {
+          attrs[attr.name] = attr.value;
+        }
+        const kids = [...dom.childNodes];
+        const children = new Array(kids.length).fill(null);
+        for (let i = kids.length - 1; i >= 0; i--) pending.push([kids[i], children, i]);
+        node = { tag: 'element', name: dom.tagName.toLowerCase(), attrs, children };
+      } else {
+        // A text node, and other node types as text.
+        node = { tag: 'text', content: dom.textContent || '' };
       }
-      const children = [];
-      for (const child of domNode.childNodes) {
-        children.push(domToHtml(child));
-      }
-      return { tag: 'element', name: domNode.tagName.toLowerCase(), attrs, children };
+      container[place] = node;
     }
-    // Other node types: treat as text
-    return { tag: 'text', content: domNode.textContent || '' };
+    return holder[0];
   }
 
   // Simple HTML to string serializer
@@ -3919,30 +4154,51 @@ function buildImportObject(module, moduleBytes) {
     return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+  // #1502: htmlToString, htmlText and htmlQuery are loops over an explicit
+  // stack, not recursions, mirroring their twins in vera/runtime/html.py.
+  const HTML_VOID_ELEMENTS = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
   function htmlToString(node) {
-    if (node.tag === 'text') return escapeHtml(node.content || '');
-    if (node.tag === 'comment') {
-      const c = (node.content || '').replace(/-->/g, '-- >');
-      return `<!--${c}-->`;
-    }
-    const name = node.name || 'div';
-    let attrStr = '';
-    if (node.attrs) {
-      for (const [k, v] of Object.entries(node.attrs)) {
-        attrStr += ` ${k}="${escapeAttr(v)}"`;
+    const parts = [];
+    // A node to write, or an element's end tag as its text.
+    const pending = [node];
+    while (pending.length > 0) {
+      const item = pending.pop();
+      if (typeof item === 'string') { parts.push(item); continue; }
+      if (item.tag === 'text') { parts.push(escapeHtml(item.content || '')); continue; }
+      if (item.tag === 'comment') {
+        const c = (item.content || '').replace(/-->/g, '-- >');
+        parts.push(`<!--${c}-->`);
+        continue;
       }
+      const name = item.name || 'div';
+      let attrStr = '';
+      if (item.attrs) {
+        for (const [k, v] of Object.entries(item.attrs)) {
+          attrStr += ` ${k}="${escapeAttr(v)}"`;
+        }
+      }
+      parts.push(`<${name}${attrStr}>`);
+      if (HTML_VOID_ELEMENTS.has(name.toLowerCase())) continue;
+      pending.push(`</${name}>`);
+      const children = item.children || [];
+      for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
     }
-    const voidElems = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
-    if (voidElems.has(name.toLowerCase())) return `<${name}${attrStr}>`;
-    const inner = (node.children || []).map(htmlToString).join('');
-    return `<${name}${attrStr}>${inner}</${name}>`;
+    return parts.join('');
   }
 
-  // Extract text content recursively
+  // Extract text content, in document order
   function htmlText(node) {
-    if (node.tag === 'text') return node.content || '';
-    if (node.tag === 'comment') return '';
-    return (node.children || []).map(htmlText).join('');
+    const parts = [];
+    const pending = [node];
+    while (pending.length > 0) {
+      const item = pending.pop();
+      if (item.tag === 'text') parts.push(item.content || '');
+      else if (item.tag !== 'comment') {
+        const children = item.children || [];
+        for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
+      }
+    }
+    return parts.join('');
   }
 
   // Simple CSS selector matcher
@@ -3959,18 +4215,24 @@ function buildImportObject(module, moduleBytes) {
     const parts = selector.trim().split(/\s+/);
     if (!parts.length) return [];
     const results = [];
-    function walk(n, depth) {
-      if (n.tag !== 'element') return;
+    // A visit of an element at selector part ``depth`` that matches either
+    // takes it (at the last part) or visits its children at the next part;
+    // then it visits its children from the first part.  Pushed last first,
+    // so the visits run in the order the recursive walk made them.
+    const pending = [[node, 0]];
+    while (pending.length > 0) {
+      const [n, depth] = pending.pop();
+      if (n.tag !== 'element') continue;
+      const children = n.children || [];
+      for (let i = children.length - 1; i >= 0; i--) pending.push([children[i], 0]);
       if (htmlMatchesSelector(n, parts[depth])) {
         if (depth === parts.length - 1) {
           results.push(n);
         } else {
-          for (const c of (n.children || [])) walk(c, depth + 1);
+          for (let i = children.length - 1; i >= 0; i--) pending.push([children[i], depth + 1]);
         }
       }
-      for (const c of (n.children || [])) walk(c, 0);
     }
-    walk(node, 0);
     return results;
   }
 
@@ -3998,9 +4260,9 @@ function buildImportObject(module, moduleBytes) {
       // #708 (PR #707): same gcGuard discipline as
       // json_parse — root nodePtr before allocResultOkI32 fires
       // GC.
-      return gcGuard(() => {
-        const nodePtr = writeHtml(root);
-        gcShadowPush(nodePtr);
+      return withHostRoots((roots) => {
+        const nodePtr = writeHtml(roots, root);
+        roots.push(nodePtr);
         return allocResultOkI32(nodePtr);
       });
     };
@@ -4017,22 +4279,21 @@ function buildImportObject(module, moduleBytes) {
 
   if (needed.has("html_query")) {
     imports.vera.html_query = (nodePtr, selPtr, selLen) => {
-      // #1676: rooted for the whole read, since the map exports allocate.
-      const node = gcRooted(nodePtr, () => readHtml(nodePtr));
       const selector = readString(selPtr, selLen);
-      const matches = htmlQuery(node, selector);
-      const count = matches.length;
-      let arrPtr = 0;
-      if (count > 0) {
-        arrPtr = alloc(count * 4);
-        // GC-rooting (#706): root arrPtr across writeHtml's allocations.
-        gcRooted(arrPtr, () => {
-          for (let i = 0; i < count; i++) {
-            writeI32(arrPtr + i * 4, writeHtml(matches[i]));
-          }
-        });
-      }
-      return [arrPtr, count];
+      // The input tree stays rooted across the read, whose map reads
+      // allocate, and across the result array's alloc: the matches are
+      // the tree's own nodes (#1502), immutable values a result may share,
+      // so nothing is written back and no match needs a root of its own.
+      return gcRooted(nodePtr, () => {
+        const matches = htmlQuery(readHtml(nodePtr), selector);
+        const count = matches.length;
+        let arrPtr = 0;
+        if (count > 0) {
+          arrPtr = alloc(count * 4);
+          for (let i = 0; i < count; i++) writeI32(arrPtr + i * 4, matches[i].ptr);
+        }
+        return [arrPtr, count];
+      });
     };
   }
 

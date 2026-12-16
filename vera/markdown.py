@@ -20,6 +20,7 @@ Design constraints:
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from vera.markdown_grammar import (
@@ -517,12 +518,52 @@ def render_markdown(block: MdBlock) -> str:
     return "\n".join(lines)
 
 
+# The renderer and the queries below walk a tree with a loop over an
+# explicit stack, not a recursion, so no depth or width of tree ends them
+# (#1502); each returns what the recursive walk it replaced returned.
+
+
+def _block_children(block: MdBlock) -> tuple[MdBlock, ...] | None:
+    """The blocks *block* holds, in order (a list's items one after another),
+    or ``None`` for a block that holds none."""
+    if isinstance(block, (MdDocument, MdBlockQuote)):
+        return block.children
+    if isinstance(block, MdList):
+        return tuple(child for item in block.items for child in item)
+    return None
+
+
 def _render_block(block: MdBlock) -> list[str]:
     """Render a single block to lines of Markdown."""
+    # An open container: the block, its children, and their lines so far.
+    frames: list[tuple[MdBlock, tuple[MdBlock, ...], list[list[str]]]] = []
+    node = block
+    while True:
+        children = _block_children(node)
+        result: list[str] | None = None
+        if children is None:
+            result = _render_leaf_block(node)
+        else:
+            frames.append((node, children, []))
+        while True:
+            if result is not None:
+                if not frames:
+                    return result
+                frames[-1][2].append(result)
+            container, children, done = frames[-1]
+            if len(done) < len(children):
+                node = children[len(done)]
+                break
+            frames.pop()
+            result = _render_container(container, done)
+
+
+def _render_container(block: MdBlock, child_lines: list[list[str]]) -> list[str]:
+    """The lines of a document, quote or list, given its children's lines
+    in order."""
+    result: list[str] = []
     if isinstance(block, MdDocument):
-        result: list[str] = []
-        for child in block.children:
-            child_lines = _render_block(child)
+        for lines in child_lines:
             # #1303 review: a child that renders to NOTHING — an
             # `MdList` with no items, an `MdTable` with no rows — must
             # not drag a separator in with it.  Counting it made the
@@ -530,13 +571,69 @@ def _render_block(block: MdBlock) -> list[str]:
             # attribute to anything, so `MdDocument([MdList([]), p])`
             # rendered "\nafter" and re-rendered "after": not a fixed
             # point, which is the property §9.7.3 asks of the render.
-            if not child_lines:
+            if not lines:
                 continue
             if result:
                 result.append("")
-            result.extend(child_lines)
+            result.extend(lines)
         return result
 
+    if isinstance(block, MdBlockQuote):
+        if not block.children:
+            # A quote with nothing in it still occupies a line.  Render
+            # it as no lines at all and the block vanishes on re-parse,
+            # leaving the document's separator as a stray blank line —
+            # `---\n>` renders `---\n` and comes back as just `---`.
+            return [">"]
+        for i, lines in enumerate(child_lines):
+            # #1294 review: a bare ``>`` between children, exactly as
+            # MdDocument puts a blank line between its own.  Without it
+            # a quote holding two paragraphs renders as two adjacent
+            # quoted lines, which re-parses as ONE paragraph — the
+            # structure is gone and no later pass can tell.  The
+            # separator is unconditional rather than emitted only where
+            # the next block would otherwise merge: one construct, one
+            # textual representation (§0.2.3).
+            # Same zero-line guard as MdDocument: a child that renders
+            # nothing must not leave a bare `>` standing for it.
+            if not lines:
+                continue
+            if i > 0 and result:
+                result.append(">")
+            for line in lines:
+                result.append(f"> {line}" if line else ">")
+        return result
+
+    assert isinstance(block, MdList)  # noqa: S101
+    k = 0
+    for idx, item in enumerate(block.items):
+        marker = f"{idx + 1}." if block.ordered else "-"
+        item_lines: list[str] = []
+        for _ in item:
+            item_lines.extend(child_lines[k])
+            k += 1
+        if not item_lines:
+            # #1303 review: an item with no blocks is a value the
+            # PARSER produces — `- ` reads back as `MdList([()])` —
+            # so the renderer owed it a form.  Dropping it deleted
+            # the item outright, and in a multi-item list silently
+            # renumbered everything after it.  The marker plus its
+            # space is what the parser reads back: a bare `-` is a
+            # paragraph, because both item patterns require the
+            # whitespace.
+            result.append(f"{marker} ")
+            continue
+        for j, line in enumerate(item_lines):
+            if j == 0:
+                result.append(f"{marker} {line}")
+            else:
+                indent = " " * (len(marker) + 1)
+                result.append(f"{indent}{line}")
+    return result
+
+
+def _render_leaf_block(block: MdBlock) -> list[str]:
+    """The lines of a block that holds no blocks."""
     if isinstance(block, MdParagraph):
         return [_render_inlines(block.children)]
 
@@ -549,60 +646,6 @@ def _render_block(block: MdBlock) -> list[str]:
         lines.extend(block.code.split("\n"))
         lines.append("```")
         return lines
-
-    if isinstance(block, MdBlockQuote):
-        if not block.children:
-            # A quote with nothing in it still occupies a line.  Render
-            # it as no lines at all and the block vanishes on re-parse,
-            # leaving the document's separator as a stray blank line —
-            # `---\n>` renders `---\n` and comes back as just `---`.
-            return [">"]
-        result = []
-        for i, child in enumerate(block.children):
-            # #1294 review: a bare ``>`` between children, exactly as
-            # MdDocument puts a blank line between its own.  Without it
-            # a quote holding two paragraphs renders as two adjacent
-            # quoted lines, which re-parses as ONE paragraph — the
-            # structure is gone and no later pass can tell.  The
-            # separator is unconditional rather than emitted only where
-            # the next block would otherwise merge: one construct, one
-            # textual representation (§0.2.3).
-            child_lines = _render_block(child)
-            # Same zero-line guard as MdDocument: a child that renders
-            # nothing must not leave a bare `>` standing for it.
-            if not child_lines:
-                continue
-            if i > 0 and result:
-                result.append(">")
-            for line in child_lines:
-                result.append(f"> {line}" if line else ">")
-        return result
-
-    if isinstance(block, MdList):
-        result = []
-        for idx, item in enumerate(block.items):
-            marker = f"{idx + 1}." if block.ordered else "-"
-            item_lines: list[str] = []
-            for child in item:
-                item_lines.extend(_render_block(child))
-            if not item_lines:
-                # #1303 review: an item with no blocks is a value the
-                # PARSER produces — `- ` reads back as `MdList([()])` —
-                # so the renderer owed it a form.  Dropping it deleted
-                # the item outright, and in a multi-item list silently
-                # renumbered everything after it.  The marker plus its
-                # space is what the parser reads back: a bare `-` is a
-                # paragraph, because both item patterns require the
-                # whitespace.
-                result.append(f"{marker} ")
-                continue
-            for j, line in enumerate(item_lines):
-                if j == 0:
-                    result.append(f"{marker} {line}")
-                else:
-                    indent = " " * (len(marker) + 1)
-                    result.append(f"{indent}{line}")
-        return result
 
     if isinstance(block, MdThematicBreak):
         return ["---"]
@@ -669,83 +712,71 @@ def _render_code_span(code: str) -> str:
 
 def _render_inlines(inlines: tuple[MdInline, ...]) -> str:
     """Render inline content to a string."""
-    parts: list[str] = []
-    for inline in inlines:
-        if isinstance(inline, MdText):
-            parts.append(inline.text)
-        elif isinstance(inline, MdCode):
-            parts.append(_render_code_span(inline.code))
-        elif isinstance(inline, MdEmph):
-            parts.append(f"*{_render_inlines(inline.children)}*")
-        elif isinstance(inline, MdStrong):
-            parts.append(f"**{_render_inlines(inline.children)}**")
-        elif isinstance(inline, MdLink):
-            text = _render_inlines(inline.children)
-            parts.append(f"[{text}]({inline.url})")
-        elif isinstance(inline, MdImage):
-            parts.append(f"![{inline.alt}]({inline.src})")
-    return "".join(parts)
+    # An open run of inlines: the inline holding it (``None`` for the run
+    # asked for), the run, and its inlines' text so far.
+    frames: list[tuple[MdInline | None, tuple[MdInline, ...], list[str]]] = [
+        (None, inlines, [])]
+    while True:
+        owner, run, done = frames[-1]
+        if len(done) < len(run):
+            inline = run[len(done)]
+            if isinstance(inline, (MdEmph, MdStrong, MdLink)):
+                frames.append((inline, inline.children, []))
+            elif isinstance(inline, MdText):
+                done.append(inline.text)
+            elif isinstance(inline, MdCode):
+                done.append(_render_code_span(inline.code))
+            elif isinstance(inline, MdImage):
+                done.append(f"![{inline.alt}]({inline.src})")
+            else:
+                done.append("")
+            continue
+        frames.pop()
+        text = "".join(done)
+        if owner is None:
+            return text
+        if isinstance(owner, MdEmph):
+            text = f"*{text}*"
+        elif isinstance(owner, MdStrong):
+            text = f"**{text}**"
+        else:
+            assert isinstance(owner, MdLink)  # noqa: S101
+            text = f"[{text}]({owner.url})"
+        frames[-1][2].append(text)
 
 
 # =====================================================================
 # Query functions
 # =====================================================================
 
+def _blocks_in_order(block: MdBlock) -> Iterator[MdBlock]:
+    """*block* and every block it holds, in document order."""
+    pending: list[MdBlock] = [block]
+    while pending:
+        node = pending.pop()
+        yield node
+        children = _block_children(node)
+        if children:
+            pending.extend(reversed(children))
+
+
 def has_heading(block: MdBlock, level: int) -> bool:
     """Return True if the block tree contains a heading of the given level."""
-    if isinstance(block, MdHeading):
-        return block.level == level
-    if isinstance(block, MdDocument):
-        return any(has_heading(child, level) for child in block.children)
-    if isinstance(block, MdBlockQuote):
-        return any(has_heading(child, level) for child in block.children)
-    if isinstance(block, MdList):
-        return any(
-            has_heading(child, level)
-            for item in block.items
-            for child in item
-        )
-    return False
+    return any(
+        isinstance(node, MdHeading) and node.level == level
+        for node in _blocks_in_order(block))
 
 
 def has_code_block(block: MdBlock, language: str) -> bool:
     """Return True if the block tree contains a code block with the given language."""
-    if isinstance(block, MdCodeBlock):
-        return block.language == language
-    if isinstance(block, MdDocument):
-        return any(has_code_block(child, language) for child in block.children)
-    if isinstance(block, MdBlockQuote):
-        return any(has_code_block(child, language) for child in block.children)
-    if isinstance(block, MdList):
-        return any(
-            has_code_block(child, language)
-            for item in block.items
-            for child in item
-        )
-    return False
+    return any(
+        isinstance(node, MdCodeBlock) and node.language == language
+        for node in _blocks_in_order(block))
 
 
 def extract_code_blocks(block: MdBlock, language: str) -> list[str]:
-    """Extract code from all code blocks with the given language tag."""
-    results: list[str] = []
-    _collect_code_blocks(block, language, results)
-    return results
-
-
-def _collect_code_blocks(
-    block: MdBlock, language: str, acc: list[str],
-) -> None:
-    """Recursively collect code block contents matching a language."""
-    if isinstance(block, MdCodeBlock):
-        if block.language == language:
-            acc.append(block.code)
-    elif isinstance(block, MdDocument):
-        for child in block.children:
-            _collect_code_blocks(child, language, acc)
-    elif isinstance(block, MdBlockQuote):
-        for child in block.children:
-            _collect_code_blocks(child, language, acc)
-    elif isinstance(block, MdList):
-        for item in block.items:
-            for child in item:
-                _collect_code_blocks(child, language, acc)
+    """Extract code from all code blocks with the given language tag, in
+    document order."""
+    return [
+        node.code for node in _blocks_in_order(block)
+        if isinstance(node, MdCodeBlock) and node.language == language]

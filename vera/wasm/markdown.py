@@ -5,9 +5,9 @@ Provides bidirectional conversion between Python Markdown dataclasses
 host function bindings in vera.codegen.api.
 
 Write direction (Python → WASM):
-  write_md_inline(caller, alloc, write_i32, alloc_string, guard, inline) → ptr
+  write_md_inline(caller, alloc, write_i32, alloc_string, roots, inline) → ptr
   write_md_block(caller, alloc, write_i32, write_bytes, alloc_string,
-                 guard, block) → ptr
+                 roots, block) → ptr
 
 Read direction (WASM → Python):
   read_md_block(caller, ptr) → MdBlock
@@ -16,11 +16,12 @@ Read direction (WASM → Python):
 All layouts match the ConstructorLayout registrations in
 vera/codegen/registration.py.
 
-#692: ``guard`` is a ``_ShadowGuard`` from
-``vera.codegen.api`` — an active context manager owning the
-WASM shadow-stack window for this walk.  Intermediate heap
-pointers (strings, child arrays) are pushed onto it before
-any subsequent alloc that could trigger ``$gc_collect``.
+#692: ``roots`` is an open ``_HostRoots`` from ``vera.runtime.heap``,
+which holds this walk's roots in a heap block the collector scans
+(#1502).  Intermediate heap pointers (strings, child arrays) are pushed
+onto it before any subsequent alloc that could trigger ``$gc_collect``,
+and each node releases its own once its body is written, so the roots
+held are those of the path to the node being written.
 The convention applied throughout this module is **allocate
 fields first, root them, allocate the body last** — that way
 the body's own pointer is never held in a Python local
@@ -33,7 +34,8 @@ responsible for rooting it before the next alloc.
 from __future__ import annotations
 
 import struct
-from typing import Any, Callable
+from collections.abc import Callable, Generator
+from typing import Any
 
 import wasmtime
 
@@ -66,6 +68,42 @@ WriteBytesFn = Callable[["wasmtime.Caller", int, bytes], None]
 AllocStringFn = Callable[["wasmtime.Caller", str], tuple[int, int]]
 
 
+# The walks in both directions are written as generators run by one loop
+# (:func:`_drive`), not as recursions, so no depth of tree ends them
+# (#1502).  A node's generator does the node's own work and, for each node
+# it holds, yields a request (``(_INLINE, node)`` or ``(_BLOCK, node)``);
+# the loop starts that node's generator on top of an explicit stack of
+# them and sends its result back when it finishes.  A node's array
+# helpers are delegated to with ``yield from``, which nests generators
+# only as deep as one node's own arrays, never as deep as the tree.  Each
+# walk does its work in the order the recursive one did.
+
+#: A request for the pointer (write) or value (read) of an ``MdInline``.
+_INLINE = 0
+#: A request for the pointer (write) or value (read) of an ``MdBlock``.
+_BLOCK = 1
+
+_Steps = Generator[tuple[int, Any], Any, Any]
+
+
+def _drive(start: _Steps, step: Callable[[int, Any], _Steps]) -> Any:
+    """Run *start*, and every generator its requests make through *step*,
+    to its result."""
+    stack: list[_Steps] = [start]
+    sent: Any = None
+    while True:
+        try:
+            kind, node = stack[-1].send(sent)
+        except StopIteration as done:
+            stack.pop()
+            if not stack:
+                return done.value
+            sent = done.value
+            continue
+        stack.append(step(kind, node))
+        sent = None
+
+
 # =====================================================================
 # Write direction: Python → WASM memory
 # =====================================================================
@@ -76,10 +114,48 @@ def write_md_inline(
     alloc: AllocFn,
     write_i32: WriteI32Fn,
     alloc_string: AllocStringFn,
-    guard: Any,
+    roots: Any,
     inline: MdInline,
 ) -> int:
-    """Allocate an MdInline ADT node in WASM memory.  Returns the heap pointer.
+    """Allocate an MdInline ADT node in WASM memory.  Returns the heap pointer."""
+    def step(kind: int, node: Any) -> _Steps:
+        return _write_md_inline_steps(caller, alloc, write_i32, alloc_string, roots, node)
+    result: int = _drive(step(_INLINE, inline), step)
+    return result
+
+
+def write_md_block(
+    caller: wasmtime.Caller,
+    alloc: AllocFn,
+    write_i32: WriteI32Fn,
+    write_bytes: WriteBytesFn,
+    alloc_string: AllocStringFn,
+    roots: Any,
+    block: MdBlock,
+) -> int:
+    """Allocate an MdBlock ADT node in WASM memory.  Returns the heap pointer.
+
+    *roots* is an open ``_HostRoots`` (``vera.runtime.heap``); see the
+    module docstring for the rooting discipline.
+    """
+    def step(kind: int, node: Any) -> _Steps:
+        if kind == _INLINE:
+            return _write_md_inline_steps(caller, alloc, write_i32, alloc_string, roots, node)
+        return _write_md_block_steps(
+            caller, alloc, write_i32, write_bytes, alloc_string, roots, node)
+    result: int = _drive(step(_BLOCK, block), step)
+    return result
+
+
+def _write_md_inline_steps(
+    caller: wasmtime.Caller,
+    alloc: AllocFn,
+    write_i32: WriteI32Fn,
+    alloc_string: AllocStringFn,
+    roots: Any,
+    inline: MdInline,
+) -> _Steps:
+    """Write one MdInline node; its children are requested.
 
     MdInline layouts (from registration.py):
       MdText(String)           tag=0  (4, i32_pair)  total=16
@@ -89,100 +165,80 @@ def write_md_inline(
       MdLink(Array, String)    tag=4  (4, i32_pair) (12, i32_pair)  total=24
       MdImage(String, String)  tag=5  (4, i32_pair) (12, i32_pair)  total=24
 
-    #692: every branch allocates field contents first, roots them
-    via ``guard``, then allocates the body last.  This means the
-    body pointer is never held in a Python local across another
-    alloc, eliminating the GC-rooting hazard.
+    #692: every branch allocates field contents first, roots them, then
+    allocates the body last, so the body pointer is never held across
+    another alloc; the node's roots are released once its body is written.
     """
-    if isinstance(inline, MdText):
-        s_ptr, s_len = alloc_string(caller, inline.text)
+    mark = roots.mark()
+
+    if isinstance(inline, (MdText, MdCode)):
+        tag = 0 if isinstance(inline, MdText) else 1
+        s_ptr, s_len = alloc_string(
+            caller, inline.text if isinstance(inline, MdText) else inline.code)
         if s_ptr != 0:
-            guard.push(s_ptr)
+            roots.push(s_ptr)
         ptr = alloc(caller, 16)
-        write_i32(caller, ptr, 0)  # tag
+        write_i32(caller, ptr, tag)
         write_i32(caller, ptr + 4, s_ptr)
         write_i32(caller, ptr + 8, s_len)
+        roots.release(mark)
         return ptr
 
-    if isinstance(inline, MdCode):
-        s_ptr, s_len = alloc_string(caller, inline.code)
-        if s_ptr != 0:
-            guard.push(s_ptr)
+    if isinstance(inline, (MdEmph, MdStrong)):
+        # ``_write_inline_array`` roots its backing buffer.
+        arr_ptr, arr_len = yield from _write_inline_array(caller, alloc, write_i32, roots, inline.children)
         ptr = alloc(caller, 16)
-        write_i32(caller, ptr, 1)  # tag
-        write_i32(caller, ptr + 4, s_ptr)
-        write_i32(caller, ptr + 8, s_len)
-        return ptr
-
-    if isinstance(inline, MdEmph):
-        # ``_write_inline_array`` already roots its backing
-        # buffer via ``guard.push(backing)`` internally — no
-        # second push needed here (would double the shadow-stack
-        # footprint without protecting anything additional).
-        arr_ptr, arr_len = _write_inline_array(
-            caller, alloc, write_i32, alloc_string, guard, inline.children,
-        )
-        ptr = alloc(caller, 16)
-        write_i32(caller, ptr, 2)  # tag
+        write_i32(caller, ptr, 2 if isinstance(inline, MdEmph) else 3)  # tag
         write_i32(caller, ptr + 4, arr_ptr)
         write_i32(caller, ptr + 8, arr_len)
-        return ptr
-
-    if isinstance(inline, MdStrong):
-        arr_ptr, arr_len = _write_inline_array(
-            caller, alloc, write_i32, alloc_string, guard, inline.children,
-        )
-        ptr = alloc(caller, 16)
-        write_i32(caller, ptr, 3)  # tag
-        write_i32(caller, ptr + 4, arr_ptr)
-        write_i32(caller, ptr + 8, arr_len)
+        roots.release(mark)
         return ptr
 
     if isinstance(inline, MdLink):
-        arr_ptr, arr_len = _write_inline_array(
-            caller, alloc, write_i32, alloc_string, guard, inline.children,
-        )
-        # ``alloc_string`` does NOT push — root u_ptr explicitly
-        # before the final body alloc.
+        arr_ptr, arr_len = yield from _write_inline_array(caller, alloc, write_i32, roots, inline.children)
+        # ``alloc_string`` does NOT root — root u_ptr explicitly before
+        # the final body alloc.
         u_ptr, u_len = alloc_string(caller, inline.url)
         if u_ptr != 0:
-            guard.push(u_ptr)
+            roots.push(u_ptr)
         ptr = alloc(caller, 24)
         write_i32(caller, ptr, 4)  # tag
         write_i32(caller, ptr + 4, arr_ptr)
         write_i32(caller, ptr + 8, arr_len)
         write_i32(caller, ptr + 12, u_ptr)
         write_i32(caller, ptr + 16, u_len)
+        roots.release(mark)
         return ptr
 
     if isinstance(inline, MdImage):
         a_ptr, a_len = alloc_string(caller, inline.alt)
         if a_ptr != 0:
-            guard.push(a_ptr)
+            roots.push(a_ptr)
         s_ptr, s_len = alloc_string(caller, inline.src)
         if s_ptr != 0:
-            guard.push(s_ptr)
+            roots.push(s_ptr)
         ptr = alloc(caller, 24)
         write_i32(caller, ptr, 5)  # tag
         write_i32(caller, ptr + 4, a_ptr)
         write_i32(caller, ptr + 8, a_len)
         write_i32(caller, ptr + 12, s_ptr)
         write_i32(caller, ptr + 16, s_len)
+        roots.release(mark)
         return ptr
 
     raise RuntimeInvariantError(f"Unknown MdInline type: {type(inline)}")  # pragma: no cover
 
 
-def write_md_block(
+def _write_md_block_steps(
     caller: wasmtime.Caller,
     alloc: AllocFn,
     write_i32: WriteI32Fn,
     write_bytes: WriteBytesFn,
     alloc_string: AllocStringFn,
-    guard: Any,
+    roots: Any,
     block: MdBlock,
-) -> int:
-    """Allocate an MdBlock ADT node in WASM memory.  Returns the heap pointer.
+) -> _Steps:
+    """Write one MdBlock node; the nodes it holds are requested.
 
     MdBlock layouts (from registration.py):
       MdParagraph(Array<MdInline>)        tag=0  (4, i32_pair)         total=16
@@ -194,71 +250,64 @@ def write_md_block(
       MdTable(Array<Array<Array<MdInline>>>)  tag=6  (4, i32_pair)     total=16
       MdDocument(Array<MdBlock>)          tag=7  (4, i32_pair)         total=16
 
-    #692: fields-first-then-body convention as in ``write_md_inline``.
+    #692: fields-first-then-body convention as in ``_write_md_inline_steps``.
     """
+    mark = roots.mark()
+
     if isinstance(block, MdParagraph):
-        # See note in ``write_md_inline``'s MdEmph branch:
-        # ``_write_inline_array`` already roots its backing buffer.
-        arr_ptr, arr_len = _write_inline_array(
-            caller, alloc, write_i32, alloc_string, guard, block.children,
-        )
+        arr_ptr, arr_len = yield from _write_inline_array(caller, alloc, write_i32, roots, block.children)
         ptr = alloc(caller, 16)
         write_i32(caller, ptr, 0)  # tag
         write_i32(caller, ptr + 4, arr_ptr)
         write_i32(caller, ptr + 8, arr_len)
+        roots.release(mark)
         return ptr
 
     if isinstance(block, MdHeading):
-        arr_ptr, arr_len = _write_inline_array(
-            caller, alloc, write_i32, alloc_string, guard, block.children,
-        )
+        arr_ptr, arr_len = yield from _write_inline_array(caller, alloc, write_i32, roots, block.children)
         ptr = alloc(caller, 24)
         write_i32(caller, ptr, 1)  # tag
         # Nat at offset 8 as i64 (8-byte aligned)
         _write_i64(caller, write_bytes, ptr + 8, block.level)
         write_i32(caller, ptr + 16, arr_ptr)
         write_i32(caller, ptr + 20, arr_len)
+        roots.release(mark)
         return ptr
 
     if isinstance(block, MdCodeBlock):
         l_ptr, l_len = alloc_string(caller, block.language)
         if l_ptr != 0:
-            guard.push(l_ptr)
+            roots.push(l_ptr)
         c_ptr, c_len = alloc_string(caller, block.code)
         if c_ptr != 0:
-            guard.push(c_ptr)
+            roots.push(c_ptr)
         ptr = alloc(caller, 24)
         write_i32(caller, ptr, 2)  # tag
         write_i32(caller, ptr + 4, l_ptr)
         write_i32(caller, ptr + 8, l_len)
         write_i32(caller, ptr + 12, c_ptr)
         write_i32(caller, ptr + 16, c_len)
+        roots.release(mark)
         return ptr
 
-    if isinstance(block, MdBlockQuote):
-        # ``_write_block_array`` already roots its backing.
-        arr_ptr, arr_len = _write_block_array(
-            caller, alloc, write_i32, write_bytes, alloc_string,
-            guard, block.children,
-        )
+    if isinstance(block, (MdBlockQuote, MdDocument)):
+        arr_ptr, arr_len = yield from _write_block_array(caller, alloc, write_i32, roots, block.children)
         ptr = alloc(caller, 16)
-        write_i32(caller, ptr, 3)  # tag
+        write_i32(caller, ptr, 3 if isinstance(block, MdBlockQuote) else 7)  # tag
         write_i32(caller, ptr + 4, arr_ptr)
         write_i32(caller, ptr + 8, arr_len)
+        roots.release(mark)
         return ptr
 
     if isinstance(block, MdList):
         # Array<Array<MdBlock>> — outer array of inner arrays.
-        # ``_write_array_of_block_arrays`` already roots its backing.
-        arr_ptr, arr_len = _write_array_of_block_arrays(
-            caller, alloc, write_i32, write_bytes, alloc_string,
-            guard, block.items,
-        )
+        arr_ptr, arr_len = yield from _write_array_of_block_arrays(caller, alloc, write_i32, roots, block.items)
         ptr = alloc(caller, 16)
         write_i32(caller, ptr, 4)  # tag
         write_i32(caller, ptr + 4, 1 if block.ordered else 0)  # Bool
         write_i32(caller, ptr + 8, arr_ptr)
         write_i32(caller, ptr + 12, arr_len)
+        roots.release(mark)
         return ptr
 
     if isinstance(block, MdThematicBreak):
@@ -268,26 +317,12 @@ def write_md_block(
 
     if isinstance(block, MdTable):
         # Array<Array<Array<MdInline>>> — rows of cells of inlines.
-        # ``_write_table_data`` already roots its backing.
-        arr_ptr, arr_len = _write_table_data(
-            caller, alloc, write_i32, alloc_string, guard, block.rows,
-        )
+        arr_ptr, arr_len = yield from _write_table_data(caller, alloc, write_i32, roots, block.rows)
         ptr = alloc(caller, 16)
         write_i32(caller, ptr, 6)  # tag
         write_i32(caller, ptr + 4, arr_ptr)
         write_i32(caller, ptr + 8, arr_len)
-        return ptr
-
-    if isinstance(block, MdDocument):
-        # ``_write_block_array`` already roots its backing.
-        arr_ptr, arr_len = _write_block_array(
-            caller, alloc, write_i32, write_bytes, alloc_string,
-            guard, block.children,
-        )
-        ptr = alloc(caller, 16)
-        write_i32(caller, ptr, 7)  # tag
-        write_i32(caller, ptr + 4, arr_ptr)
-        write_i32(caller, ptr + 8, arr_len)
+        roots.release(mark)
         return ptr
 
     raise RuntimeInvariantError(f"Unknown MdBlock type: {type(block)}")  # pragma: no cover
@@ -297,24 +332,10 @@ def write_md_block(
 # Array writing helpers
 # -----------------------------------------------------------------
 #
-# #692: each helper pushes ``backing`` onto ``guard`` before
-# recursing into children — without this, sub-allocs during the
-# recursion can free the backing.  After the helper returns,
-# ``backing`` remains pushed (the caller is the one who decides
-# whether to pop it via the outer ``with`` boundary); the caller
-# can rely on the conservative scan finding the backing's slots.
-#
-# Allocation order in each helper is ``backing = alloc(...)``
-# followed immediately by ``guard.push(backing)``.  If
-# ``guard.push`` itself raises (shadow-stack overflow on
-# pathologically deep walks), the just-allocated ``backing``
-# block is unrooted.  This is the correct semantics: the
-# exception propagates as a wasmtime trap, the entire walk is
-# abandoned, and the next GC reclaims the leaked block.  A
-# future "fix" must NOT try to push BEFORE alloc (impossible
-# without a ptr) or wrap the push in try/except — both would
-# break the trap-on-overflow invariant the WAT-side helper
-# preserves.
+# #692: each helper roots ``backing`` before requesting the nodes that go
+# in it; the root stays until the node holding the array releases its
+# roots, once its own body is written.  A node's pointer, sent back from
+# its request, lands in the rooted backing before the next allocation.
 
 
 def _write_i64(
@@ -328,128 +349,73 @@ def _write_i64(
 
 
 def _write_inline_array(
-    caller: wasmtime.Caller,
-    alloc: AllocFn,
-    write_i32: WriteI32Fn,
-    alloc_string: AllocStringFn,
-    guard: Any,
+    caller: wasmtime.Caller, alloc: AllocFn, write_i32: WriteI32Fn, roots: Any,
     inlines: tuple[MdInline, ...],
-) -> tuple[int, int]:
-    """Write Array<MdInline> — backing buffer of i32 element pointers.
-
-    Pushes ``backing`` onto ``guard`` before iterating, so it
-    remains visible to GC across the recursive sub-walks; the
-    push stays in place after the helper returns (the caller's
-    outer ``with`` is what unwinds it).
-    """
+) -> Generator[tuple[int, Any], Any, tuple[int, int]]:
+    """Write Array<MdInline> — backing buffer of i32 element pointers."""
     count = len(inlines)
     if count == 0:
         return (0, 0)  # pragma: no cover
-    # Each element is an i32 pointer (4 bytes)
-    backing = alloc(caller, count * 4)
-    guard.push(backing)
+    backing = roots.push(alloc(caller, count * 4))
     for i, inline in enumerate(inlines):
-        elem_ptr = write_md_inline(
-            caller, alloc, write_i32, alloc_string, guard, inline,
-        )
+        elem_ptr = yield (_INLINE, inline)
         write_i32(caller, backing + i * 4, elem_ptr)
     return (backing, count)
 
 
 def _write_block_array(
-    caller: wasmtime.Caller,
-    alloc: AllocFn,
-    write_i32: WriteI32Fn,
-    write_bytes: WriteBytesFn,
-    alloc_string: AllocStringFn,
-    guard: Any,
+    caller: wasmtime.Caller, alloc: AllocFn, write_i32: WriteI32Fn, roots: Any,
     blocks: tuple[MdBlock, ...],
-) -> tuple[int, int]:
-    """Write Array<MdBlock> — backing buffer of i32 element pointers.
-
-    Same rooting contract as ``_write_inline_array``: backing
-    is pushed onto ``guard`` and remains pushed after return.
-    """
+) -> Generator[tuple[int, Any], Any, tuple[int, int]]:
+    """Write Array<MdBlock> — backing buffer of i32 element pointers."""
     count = len(blocks)
     if count == 0:
         return (0, 0)  # pragma: no cover
-    backing = alloc(caller, count * 4)
-    guard.push(backing)
+    backing = roots.push(alloc(caller, count * 4))
     for i, block in enumerate(blocks):
-        elem_ptr = write_md_block(
-            caller, alloc, write_i32, write_bytes, alloc_string,
-            guard, block,
-        )
+        elem_ptr = yield (_BLOCK, block)
         write_i32(caller, backing + i * 4, elem_ptr)
     return (backing, count)
 
 
 def _write_array_of_block_arrays(
-    caller: wasmtime.Caller,
-    alloc: AllocFn,
-    write_i32: WriteI32Fn,
-    write_bytes: WriteBytesFn,
-    alloc_string: AllocStringFn,
-    guard: Any,
+    caller: wasmtime.Caller, alloc: AllocFn, write_i32: WriteI32Fn, roots: Any,
     items: tuple[tuple[MdBlock, ...], ...],
-) -> tuple[int, int]:
-    """Write Array<Array<MdBlock>> — each inner array is an i32_pair.
-
-    Pushes the outer backing onto ``guard``; inner backings are
-    pushed by the recursive ``_write_block_array`` calls.
-    """
+) -> Generator[tuple[int, Any], Any, tuple[int, int]]:
+    """Write Array<Array<MdBlock>> — each inner array is an i32_pair."""
     count = len(items)
     if count == 0:
         return (0, 0)  # pragma: no cover
     # Each element is an i32_pair (ptr, len) = 8 bytes
-    backing = alloc(caller, count * 8)
-    guard.push(backing)
+    backing = roots.push(alloc(caller, count * 8))
     for i, item in enumerate(items):
-        inner_ptr, inner_len = _write_block_array(
-            caller, alloc, write_i32, write_bytes, alloc_string,
-            guard, item,
-        )
+        inner_ptr, inner_len = yield from _write_block_array(caller, alloc, write_i32, roots, item)
         write_i32(caller, backing + i * 8, inner_ptr)
         write_i32(caller, backing + i * 8 + 4, inner_len)
     return (backing, count)
 
 
 def _write_table_data(
-    caller: wasmtime.Caller,
-    alloc: AllocFn,
-    write_i32: WriteI32Fn,
-    alloc_string: AllocStringFn,
-    guard: Any,
+    caller: wasmtime.Caller, alloc: AllocFn, write_i32: WriteI32Fn, roots: Any,
     rows: tuple[tuple[tuple[MdInline, ...], ...], ...],
-) -> tuple[int, int]:
-    """Write Array<Array<Array<MdInline>>> — table rows.
-
-    Pushes the outer ``backing`` AND each row's ``cell_backing``
-    onto ``guard`` so all three levels of nesting stay rooted
-    during the inline-array recursion.
-    """
+) -> Generator[tuple[int, Any], Any, tuple[int, int]]:
+    """Write Array<Array<Array<MdInline>>> — table rows; the outer backing
+    and each row's ``cell_backing`` are rooted."""
     row_count = len(rows)
     if row_count == 0:
         return (0, 0)  # pragma: no cover
     # Each row is an i32_pair (ptr to Array<Array<MdInline>>, len)
-    backing = alloc(caller, row_count * 8)
-    guard.push(backing)
+    backing = roots.push(alloc(caller, row_count * 8))
     for i, row in enumerate(rows):
-        # Each row is Array<Array<MdInline>> — cells
         cell_count = len(row)
         if cell_count == 0:  # pragma: no cover
             write_i32(caller, backing + i * 8, 0)
             write_i32(caller, backing + i * 8 + 4, 0)
             continue
         # Each cell is an i32_pair (ptr to Array<MdInline>, len).
-        # Root cell_backing before iterating — sub-allocations
-        # during the inline-array recursion can pressure GC.
-        cell_backing = alloc(caller, cell_count * 8)
-        guard.push(cell_backing)
+        cell_backing = roots.push(alloc(caller, cell_count * 8))
         for j, cell in enumerate(row):
-            inline_ptr, inline_len = _write_inline_array(
-                caller, alloc, write_i32, alloc_string, guard, cell,
-            )
+            inline_ptr, inline_len = yield from _write_inline_array(caller, alloc, write_i32, roots, cell)
             write_i32(caller, cell_backing + j * 8, inline_ptr)
             write_i32(caller, cell_backing + j * 8 + 4, inline_len)
         write_i32(caller, backing + i * 8, cell_backing)
@@ -529,8 +495,30 @@ def _read_string_pair(caller: wasmtime.Caller, offset: int) -> str:
     return _read_string(caller, ptr, length)
 
 
+def _read_step(caller: wasmtime.Caller) -> Callable[[int, Any], _Steps]:
+    def step(kind: int, ptr: Any) -> _Steps:
+        if kind == _INLINE:
+            return _read_md_inline_steps(caller, ptr)
+        return _read_md_block_steps(caller, ptr)
+    return step
+
+
 def read_md_inline(caller: wasmtime.Caller, ptr: int) -> MdInline:
     """Read an MdInline ADT node from WASM memory."""
+    step = _read_step(caller)
+    result: MdInline = _drive(step(_INLINE, ptr), step)
+    return result
+
+
+def read_md_block(caller: wasmtime.Caller, ptr: int) -> MdBlock:
+    """Read an MdBlock ADT node from WASM memory."""
+    step = _read_step(caller)
+    result: MdBlock = _drive(step(_BLOCK, ptr), step)
+    return result
+
+
+def _read_md_inline_steps(caller: wasmtime.Caller, ptr: int) -> _Steps:
+    """Read one MdInline node; the inlines it holds are requested."""
     tag = _read_i32(caller, ptr)
 
     if tag == 0:  # MdText(String)
@@ -542,15 +530,15 @@ def read_md_inline(caller: wasmtime.Caller, ptr: int) -> MdInline:
         return MdCode(code)
 
     if tag == 2:  # MdEmph(Array<MdInline>)
-        children = _read_inline_array(caller, ptr + 4)
+        children = yield from _read_inline_array(caller, ptr + 4)
         return MdEmph(children)
 
     if tag == 3:  # MdStrong(Array<MdInline>)
-        children = _read_inline_array(caller, ptr + 4)
+        children = yield from _read_inline_array(caller, ptr + 4)
         return MdStrong(children)
 
     if tag == 4:  # MdLink(Array<MdInline>, String)
-        children = _read_inline_array(caller, ptr + 4)
+        children = yield from _read_inline_array(caller, ptr + 4)
         url = _read_string_pair(caller, ptr + 12)
         return MdLink(children, url)
 
@@ -562,17 +550,17 @@ def read_md_inline(caller: wasmtime.Caller, ptr: int) -> MdInline:
     raise RuntimeInvariantError(f"Unknown MdInline tag: {tag}")  # pragma: no cover
 
 
-def read_md_block(caller: wasmtime.Caller, ptr: int) -> MdBlock:
-    """Read an MdBlock ADT node from WASM memory."""
+def _read_md_block_steps(caller: wasmtime.Caller, ptr: int) -> _Steps:
+    """Read one MdBlock node; the nodes it holds are requested."""
     tag = _read_i32(caller, ptr)
 
     if tag == 0:  # MdParagraph(Array<MdInline>)
-        inlines_0 = _read_inline_array(caller, ptr + 4)
+        inlines_0 = yield from _read_inline_array(caller, ptr + 4)
         return MdParagraph(inlines_0)
 
     if tag == 1:  # MdHeading(Nat, Array<MdInline>)
         level = _read_i64(caller, ptr + 8)
-        inlines_1 = _read_inline_array(caller, ptr + 16)
+        inlines_1 = yield from _read_inline_array(caller, ptr + 16)
         return MdHeading(level, inlines_1)
 
     if tag == 2:  # MdCodeBlock(String, String)
@@ -581,23 +569,23 @@ def read_md_block(caller: wasmtime.Caller, ptr: int) -> MdBlock:
         return MdCodeBlock(language, code)
 
     if tag == 3:  # MdBlockQuote(Array<MdBlock>)
-        blocks_3 = _read_block_array(caller, ptr + 4)
+        blocks_3 = yield from _read_block_array(caller, ptr + 4)
         return MdBlockQuote(blocks_3)
 
     if tag == 4:  # MdList(Bool, Array<Array<MdBlock>>)
         ordered = _read_i32(caller, ptr + 4) != 0
-        items = _read_array_of_block_arrays(caller, ptr + 8)
+        items = yield from _read_array_of_block_arrays(caller, ptr + 8)
         return MdList(ordered, items)
 
     if tag == 5:  # MdThematicBreak
         return MdThematicBreak()
 
     if tag == 6:  # MdTable(Array<Array<Array<MdInline>>>)
-        rows = _read_table_data(caller, ptr + 4)
+        rows = yield from _read_table_data(caller, ptr + 4)
         return MdTable(rows)
 
     if tag == 7:  # MdDocument(Array<MdBlock>)
-        blocks_7 = _read_block_array(caller, ptr + 4)
+        blocks_7 = yield from _read_block_array(caller, ptr + 4)
         return MdDocument(blocks_7)
 
     raise RuntimeInvariantError(f"Unknown MdBlock tag: {tag}")  # pragma: no cover
@@ -610,7 +598,7 @@ def read_md_block(caller: wasmtime.Caller, ptr: int) -> MdBlock:
 
 def _read_inline_array(
     caller: wasmtime.Caller, offset: int,
-) -> tuple[MdInline, ...]:
+) -> Generator[tuple[int, Any], Any, tuple[MdInline, ...]]:
     """Read Array<MdInline> from an i32_pair at the given offset."""
     arr_ptr = _read_i32(caller, offset)
     arr_len = _read_i32(caller, offset + 4)
@@ -619,13 +607,13 @@ def _read_inline_array(
     result: list[MdInline] = []
     for i in range(arr_len):
         elem_ptr = _read_i32(caller, arr_ptr + i * 4)
-        result.append(read_md_inline(caller, elem_ptr))
+        result.append((yield (_INLINE, elem_ptr)))
     return tuple(result)
 
 
 def _read_block_array(
     caller: wasmtime.Caller, offset: int,
-) -> tuple[MdBlock, ...]:
+) -> Generator[tuple[int, Any], Any, tuple[MdBlock, ...]]:
     """Read Array<MdBlock> from an i32_pair at the given offset."""
     arr_ptr = _read_i32(caller, offset)
     arr_len = _read_i32(caller, offset + 4)
@@ -634,13 +622,13 @@ def _read_block_array(
     result: list[MdBlock] = []
     for i in range(arr_len):
         elem_ptr = _read_i32(caller, arr_ptr + i * 4)
-        result.append(read_md_block(caller, elem_ptr))
+        result.append((yield (_BLOCK, elem_ptr)))
     return tuple(result)
 
 
 def _read_array_of_block_arrays(
     caller: wasmtime.Caller, offset: int,
-) -> tuple[tuple[MdBlock, ...], ...]:
+) -> Generator[tuple[int, Any], Any, tuple[tuple[MdBlock, ...], ...]]:
     """Read Array<Array<MdBlock>> from an i32_pair at the given offset."""
     arr_ptr = _read_i32(caller, offset)
     arr_len = _read_i32(caller, offset + 4)
@@ -648,14 +636,14 @@ def _read_array_of_block_arrays(
         return ()  # pragma: no cover
     result: list[tuple[MdBlock, ...]] = []
     for i in range(arr_len):
-        inner = _read_block_array(caller, arr_ptr + i * 8)
+        inner = yield from _read_block_array(caller, arr_ptr + i * 8)
         result.append(inner)
     return tuple(result)
 
 
 def _read_table_data(
     caller: wasmtime.Caller, offset: int,
-) -> tuple[tuple[tuple[MdInline, ...], ...], ...]:
+) -> Generator[tuple[int, Any], Any, tuple[tuple[tuple[MdInline, ...], ...], ...]]:
     """Read Array<Array<Array<MdInline>>> from an i32_pair."""
     arr_ptr = _read_i32(caller, offset)
     arr_len = _read_i32(caller, offset + 4)
@@ -667,7 +655,7 @@ def _read_table_data(
         cell_len = _read_i32(caller, arr_ptr + i * 8 + 4)
         cells: list[tuple[MdInline, ...]] = []
         for j in range(cell_len):
-            inline_arr = _read_inline_array(caller, cell_ptr + j * 8)
+            inline_arr = yield from _read_inline_array(caller, cell_ptr + j * 8)
             cells.append(inline_arr)
         rows.append(tuple(cells))
     return tuple(rows)
