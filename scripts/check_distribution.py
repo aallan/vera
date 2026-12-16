@@ -21,6 +21,17 @@ def _project_identity() -> tuple[str, str]:
     return str(project["name"]), str(project["version"])
 
 
+def _library_files() -> set[str]:
+    """The standard library's source files, as package-relative POSIX
+    paths (``vera/library/json.vera``): the compiler reads every one of
+    them (spec section 9.1.2), so an archive missing one installs a
+    compiler that cannot compile a program."""
+    return {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "vera" / "library").glob("*.vera")
+    }
+
+
 def _check_metadata(raw: bytes, name: str, version: str, source: str) -> None:
     metadata = Parser().parsestr(raw.decode("utf-8"))
     if metadata["Name"] != name:
@@ -54,6 +65,7 @@ def _check_wheel(path: Path, name: str, version: str) -> None:
             f"{dist_info}/METADATA",
             f"{dist_info}/entry_points.txt",
             f"{dist_info}/RECORD",
+            *_library_files(),
         }
         missing = sorted(required - names)
         if missing:
@@ -91,6 +103,7 @@ def _check_sdist(path: Path, name: str, version: str) -> None:
             f"{top}/vera/grammar.lark",
             f"{top}/vera/browser/harness.mjs",
             f"{top}/vera/browser/runtime.mjs",
+            *(f"{top}/{name}" for name in _library_files()),
         }
         missing = sorted(required - names)
         if missing:

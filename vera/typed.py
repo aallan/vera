@@ -11,11 +11,18 @@ each generic call in a body that is not generic fixes an instance, and each
 generic call inside an instance's template fixes another, its recorded type
 arguments read under the instance's substitution, transitively.  The
 verifier and code generation read this one set.
+
+It derives, in the same walk, which of the library's functions the program
+reaches (spec section 9.1.2): the program's own declarations and the
+instances it needs are the roots, a call bound to a library function
+reaches it, and a reached library function's body reaches what it calls.
+A library function nobody reaches is not in the compiled module, and a
+generic call in its body fixes no instance (:attr:`TypedProgram.library`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any
 
@@ -106,20 +113,40 @@ class Template:
     origin: tuple[str, ...] | None
     ancestor: str | None
     calls: list[ast.Node] = field(default_factory=list)
+    #: The library functions that are not generic a call in its scope is
+    #: bound to, by name (:func:`derive_instances`).
+    library: list[str] = field(default_factory=list)
 
 
-def _calls_in(node: object, into: list[ast.Node],
-              recorded: Mapping[int, Instantiation]) -> None:
-    """Append each recorded generic call under *node*, a declaration's
-    ``where`` helpers left out (each is a scope of its own or a part of its
-    parent's, which :func:`_index` walks)."""
+@dataclass
+class _Scope:
+    """What one scope's calls reach: its recorded generic calls, and the
+    library functions that are not generic its calls are bound to."""
+
+    calls: list[ast.Node] = field(default_factory=list)
+    library: list[str] = field(default_factory=list)
+
+
+def _calls_in(node: object, into: _Scope | Template,
+              recorded: Mapping[int, Instantiation],
+              library: Container[str]) -> None:
+    """Append each recorded generic call under *node* to *into*, and each
+    library function a call under it is bound to, a declaration's ``where``
+    helpers left out (each is a scope of its own or a part of its parent's,
+    which :func:`_index` walks).  *node* is linked, so a call names the link
+    name of the declaration the resolver pass bound it to, which is unique
+    across the program (:class:`vera.binding.DeclId`): a call of a name in
+    *library*, the link names of the library's functions that are not
+    generic, is bound to that function."""
     stack: list[object] = [node]
     while stack:
         item = stack.pop()
         if isinstance(item, ast.Node):
-            if (isinstance(item, (ast.FnCall, ast.ModuleCall))
-                    and item.node_id in recorded):
-                into.append(item)
+            if isinstance(item, (ast.FnCall, ast.ModuleCall)):
+                if item.node_id in recorded:
+                    into.calls.append(item)
+                elif item.name in library:
+                    into.library.append(item.name)
             for f in fields(item):
                 if f.name in ("span", "where_fns") or f.metadata.get("identity"):
                     continue
@@ -129,20 +156,21 @@ def _calls_in(node: object, into: list[ast.Node],
 
 
 def _index(decl: ast.FnDecl, origin: tuple[str, ...] | None,
-           ancestor: str | None, scope: list[ast.Node],
+           ancestor: str | None, scope: _Scope | Template,
            templates: dict[str, Template],
-           recorded: Mapping[int, Instantiation]) -> None:
+           recorded: Mapping[int, Instantiation],
+           library: Container[str]) -> None:
     """Index *decl* and its ``where`` helpers: a generic one as a template
     whose scope its calls join, any other into the enclosing *scope*."""
-    own: list[ast.Node] = scope
+    own: _Scope | Template = scope
     inner: str | None = ancestor
     if decl.forall_vars:
         template = Template(decl, origin, ancestor)
         templates[decl.name] = template
-        own, inner = template.calls, decl.name
-    _calls_in(replace_where(decl), own, recorded)
+        own, inner = template, decl.name
+    _calls_in(replace_where(decl), own, recorded, library)
     for helper in decl.where_fns or ():
-        _index(helper, origin, inner, own, templates, recorded)
+        _index(helper, origin, inner, own, templates, recorded, library)
 
 
 def replace_where(decl: ast.FnDecl) -> ast.FnDecl:
@@ -154,12 +182,11 @@ def replace_where(decl: ast.FnDecl) -> ast.FnDecl:
 def _programs(
     linked_program: ast.Program,
     modules: Sequence[tuple[tuple[str, ...], ast.Program]],
-    prelude: Sequence[ast.TopLevelDecl],
 ) -> Iterator[tuple[tuple[str, ...] | None, ast.FnDecl]]:
-    """Every top-level function of the linked program, its modules and its
-    prelude, with the path of the module that declares it (``None`` for the
-    entry file and the prelude)."""
-    for tld in (*prelude, *linked_program.declarations):
+    """Every top-level function of the linked program and its modules, with
+    the path of the module that declares it (``None`` for the entry
+    file)."""
+    for tld in linked_program.declarations:
         if isinstance(tld.decl, ast.FnDecl):
             yield None, tld.decl
     for path, program in modules:
@@ -479,70 +506,124 @@ def derive_instances(
     prelude: Sequence[ast.TopLevelDecl],
     recorded: Mapping[int, Instantiation],
 ) -> tuple[dict[str, Template], list[Instance], dict[int, Instance],
-           list[Growth]]:
+           list[Growth], frozenset[str]]:
     """The templates of the linked program, the instances it needs, in the
     order they are reached, the instance each recorded call in a body that
-    is not generic calls, and the calls whose instances grow without bound
-    (E139), in a program with one of which no instance is derived.
+    is not generic calls, the calls whose instances grow without bound
+    (E139), in a program with one of which no instance is derived, and the
+    library functions the program reaches.
 
     Each recorded call in a body that is not generic fixes an instance at
     its recorded arguments; each recorded call in an instance's scope fixes
     one at its recorded arguments read under the instance's substitution,
-    under the instance of the callee's generic ancestor the chain holds."""
-    templates: dict[str, Template] = {}
-    seeds: list[ast.Node] = []
-    for origin, decl in _programs(linked_program, modules, prelude):
-        _index(decl, origin, None, seeds, templates, recorded)
+    under the instance of the callee's generic ancestor the chain holds.
 
-    instances: list[Instance] = []
-    by_ident: dict[tuple[object, ...], Instance] = {}
-    seed_targets: dict[int, Instance] = {}
+    The roots are the program's own declarations and its modules', and the
+    instances they need (a generic declaration's template is not a root: it
+    is compiled only through its instances).  A call *bound* to a library
+    function that is not generic reaches it, and a reached one's body is a
+    root in turn; a generic library function is reached through its
+    instances.  A library body nobody reaches seeds no instance.  The
+    library functions reached are its functions that are not generic and
+    the generic ones with an instance (spec section 9.1.2)."""
+    library_fns = [tld.decl for tld in prelude
+                   if isinstance(tld.decl, ast.FnDecl)]
+    library = frozenset(decl.name for decl in library_fns
+                        if not decl.forall_vars)
+    templates: dict[str, Template] = {}
+    # The library's scopes first, in the order the prelude declares them,
+    # then the program's: the order the instances are reached in.
+    library_scopes: dict[str, _Scope] = {}
+    for decl in library_fns:
+        library_scopes[decl.name] = _Scope()
+        _index(decl, None, None, library_scopes[decl.name], templates,
+               recorded, library)
+    program_scope = _Scope()
+    for origin, decl in _programs(linked_program, modules):
+        _index(decl, origin, None, program_scope, templates, recorded,
+               library)
+
     growing = growing_calls(templates, recorded)
     if growing:
         # E139: the instances never end, so none is derived; the check
         # reports each growing call (`judge`).
-        return templates, instances, seed_targets, growing
+        return templates, [], {}, growing, frozenset()
 
-    def reach(call: ast.Node, within: Instance | None) -> Instance | None:
-        record = recorded[call.node_id]  # type: ignore[index]
-        template = templates.get(record.callee)
-        if template is None:
-            return None
-        sigma: dict[str, Type] = dict(within.sigma) if within else {}
-        types = _own_args(template, record, sigma)
-        own = dict(zip(template.decl.forall_vars or (), types))
-        parent: Instance | None = None
-        if template.ancestor is not None:
-            parent = within
-            while parent is not None and parent.key != template.ancestor:
-                parent = parent.parent
-            if parent is None:
+    def derive(held: set[str]) -> tuple[list[Instance], dict[int, Instance]]:
+        """The instances the roots reach, the library functions *held*
+        among them."""
+        instances: list[Instance] = []
+        by_ident: dict[tuple[object, ...], Instance] = {}
+        seed_targets: dict[int, Instance] = {}
+
+        def reach(call: ast.Node, within: Instance | None) -> Instance | None:
+            record = recorded[call.node_id]  # type: ignore[index]
+            template = templates.get(record.callee)
+            if template is None:
                 return None
-        args = tuple(type_arg_name(t) for t in types)
-        ident = (record.callee, args,
-                 parent.ident if parent is not None else None)
-        found = by_ident.get(ident)
-        if found is None:
-            base = dict(parent.sigma) if parent is not None else {}
-            found = Instance(record.callee, args, parent, template.origin,
-                             {**base, **own})
-            by_ident[ident] = found
-            instances.append(found)
-        return found
+            sigma: dict[str, Type] = dict(within.sigma) if within else {}
+            types = _own_args(template, record, sigma)
+            own = dict(zip(template.decl.forall_vars or (), types))
+            parent: Instance | None = None
+            if template.ancestor is not None:
+                parent = within
+                while parent is not None and parent.key != template.ancestor:
+                    parent = parent.parent
+                if parent is None:
+                    return None
+            args = tuple(type_arg_name(t) for t in types)
+            ident = (record.callee, args,
+                     parent.ident if parent is not None else None)
+            found = by_ident.get(ident)
+            if found is None:
+                base = dict(parent.sigma) if parent is not None else {}
+                found = Instance(record.callee, args, parent, template.origin,
+                                 {**base, **own})
+                by_ident[ident] = found
+                instances.append(found)
+            return found
 
-    for call in seeds:
-        target = reach(call, None)
-        if target is not None:
-            seed_targets[call.node_id] = target  # type: ignore[index]
-    done = 0
-    while done < len(instances):
-        inst = instances[done]
-        done += 1
-        for call in templates[inst.key].calls:
-            target = reach(call, inst)
+        seeds = [call for name, scope in library_scopes.items()
+                 if name in held for call in scope.calls]
+        for call in (*seeds, *program_scope.calls):
+            target = reach(call, None)
             if target is not None:
-                inst.calls[call.node_id] = target  # type: ignore[index]
-    return templates, instances, seed_targets, growing
+                seed_targets[call.node_id] = target  # type: ignore[index]
+        done = 0
+        while done < len(instances):
+            inst = instances[done]
+            done += 1
+            for call in templates[inst.key].calls:
+                target = reach(call, inst)
+                if target is not None:
+                    inst.calls[call.node_id] = target  # type: ignore[index]
+        return instances, seed_targets
+
+    # The library functions reached, to a fixpoint: a held function's body
+    # and an instance's template can each call another, and an instance a
+    # held body seeds can reach more.  The set only grows, bounded by the
+    # library, so the loop ends.
+    held: set[str] = set()
+    while True:
+        instances, seed_targets = derive(held)
+        found = set(program_scope.library)
+        found.update(name for inst in instances
+                     for name in templates[inst.key].library)
+        pending = list(found)
+        while pending:
+            name = pending.pop()
+            for callee in library_scopes[name].library:
+                if callee not in found:
+                    found.add(callee)
+                    pending.append(callee)
+        if found <= held:
+            break
+        held |= found
+    reached = frozenset(
+        decl.name for decl in library_fns
+        if decl.name in held
+        or any(inst.key == decl.name for inst in instances))
+    return templates, instances, seed_targets, growing, reached
 
 
 # =====================================================================
@@ -595,6 +676,8 @@ class Derivation:
     #: The calls whose instances grow without bound (E139); when there is
     #: one, no instance is derived.
     growing: list[Growth] = field(default_factory=list)
+    #: The library functions the program reaches (:func:`derive_instances`).
+    library: frozenset[str] = frozenset()
 
 
 def derive_checked(program: ast.Program, modules: Sequence[ResolvedModule],
@@ -604,11 +687,11 @@ def derive_checked(program: ast.Program, modules: Sequence[ResolvedModule],
     """The :class:`Derivation` of a checked *program*: its one link, and
     the instances its *recorded* instantiations reach."""
     linked = link_checked(program, modules, binding, prelude, prelude_source)
-    templates, instances, seed_targets, growing = derive_instances(
+    templates, instances, seed_targets, growing, library = derive_instances(
         linked.program, [(m.path, m.program) for m in linked.modules],
         linked.prelude, recorded)
     return Derivation(linked, templates, instances, seed_targets,
-                      growing=growing)
+                      growing=growing, library=library)
 
 
 # =====================================================================
@@ -1532,6 +1615,11 @@ class TypedProgram:
     #: The instances a body that is not generic calls, each once, in the
     #: order the bodies are read.
     seeds: list[Instance] = field(default_factory=list)
+    #: The library functions the compiled module holds, by name: those the
+    #: program reaches (:func:`derive_instances`, spec section 9.1.2).  The
+    #: one answer to "which of the library's functions does this module
+    #: contain", read through :attr:`prelude`.
+    library: frozenset[str] = frozenset()
     _by_ident: dict[tuple[object, ...], Instance] | None = field(
         default=None, repr=False)
     _by_name: dict[str, Instance] | None = field(default=None, repr=False)
@@ -1539,6 +1627,17 @@ class TypedProgram:
         field(default=None, repr=False))
     _data_constructors: dict[str, tuple[str, ...]] | None = field(
         default=None, repr=False)
+
+    @property
+    def prelude(self) -> tuple[ast.TopLevelDecl, ...]:
+        """The prelude declarations the module is compiled with: every data
+        type and alias of the files the program takes, and of their
+        functions those in :attr:`library`.  Code generation compiles
+        these, and the obligation table lists their rows."""
+        return tuple(
+            tld for tld in self.linked.prelude
+            if not isinstance(tld.decl, ast.FnDecl)
+            or tld.decl.name in self.library)
 
     def instance(self, key: str, args: tuple[str, ...],
                  parent: Instance | None = None) -> Instance | None:
@@ -1808,5 +1907,5 @@ def build(program: ast.Program, modules: Sequence[ResolvedModule],
         program=program, modules=list(modules), linked=linked,
         templates=templates, instances=instances, semantic=semantic,
         target=target, call_targets=call_targets, origin=origin,
-        seeds=seeds)
+        seeds=seeds, library=derivation.library)
     return derivation.typed

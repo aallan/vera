@@ -6,10 +6,9 @@ Two defects pinned here:
    used to emit five `[E602]`/`[E604]` warnings about the generic
    Option/Result combinators (``option_unwrap_or``, ``option_map``,
    ``option_and_then``, ``result_unwrap_or``, ``result_map``) being
-   skipped, even when the program never referenced them.  Post-fix,
-   skip-warnings for prelude-injected functions are suppressed unless
-   the program actually references them (a transitive name-reference
-   scan over user + imported declarations, rooted outside the prelude).
+   skipped, even when the program never referenced them.  A library
+   function the program does not reach is now not compiled at all
+   (`TypedProgram.library`), so it has nothing to warn of.
 
 2. **Misattribution** — prelude-injected declarations carry spans from
    the synthetic prelude source buffer, and the diagnostic renderer
@@ -35,10 +34,7 @@ import pytest
 
 from vera import ast
 from vera.cli import cmd_compile
-from vera.codegen import CodeGenerator
-from vera.parser import parse
-from vera.prelude import PRELUDE_FILE, inject_prelude
-from vera.transform import transform
+from vera.prelude import PRELUDE_FILE
 
 from tests.codegen_helpers import _compile, _compile_example, _compile_ok
 
@@ -113,8 +109,7 @@ class TestUnreferencedPreludeWarningsSuppressed:
         """A program that successfully calls ``option_map`` (mono clone
         compiles) sees no warnings at all: the called combinator's
         template warning is suppressed by the #604 mono-compiled pass,
-        and the four uncalled combinators by the #851 reachability
-        pass."""
+        and the four uncalled combinators are not in the module."""
         result = _compile_example("closures.vera")
         warnings = [d for d in result.diagnostics if d.severity == "warning"]
         assert not warnings, (
@@ -148,76 +143,78 @@ public fn main(@Unit -> @Int)
 
 
 class TestReferencedPreludeWarningAttribution:
-    """#851 defect 2 — when a prelude skip-warning IS emitted (the
-    program references the skipped combinator), it is attributed to the
-    synthetic ``<prelude>`` origin, never to the user's file."""
+    """#851 defect 2 — a diagnostic about library code is attributed to
+    the synthetic ``<prelude>`` origin, never to the user's file.
 
-    def test_referenced_prelude_fn_still_warns(self) -> None:
-        """Referencing a skipped prelude combinator keeps its warning —
-        the honest signal that the function cannot compile — while the
-        four unreferenced combinators stay silent."""
+    A library function the program does not reach is not compiled at all
+    (`TypedProgram.library`, spec section 9.1.2), so the old probe, a
+    combinator referenced only from a generic nobody instantiates, now
+    draws no warning; the attribution is probed on a reached library
+    function's own nodes instead."""
+
+    def test_referenced_but_not_instantiated_fn_is_not_compiled(self) -> None:
+        """A combinator named only in a generic nobody instantiates has no
+        instance, so the module holds no copy of it and it warns of
+        nothing; the generic itself still draws its user-origin E600."""
         result = _compile(_REFERENCED_NOT_INSTANTIATED_SRC)
-        assert _warnings_for(result, "option_map"), (
-            f"Expected the E602 skip-warning for the referenced "
-            f"'option_map' to survive suppression; warnings: "
-            f"{[d.description for d in result.diagnostics if d.severity == 'warning']}"
-        )
         for name in _SKIPPED_PRELUDE_FNS:
-            if name == "option_map":
-                continue
-            assert not _warnings_for(result, name), (
-                f"Expected no warning for unreferenced prelude fn "
-                f"'{name}'"
-            )
+            assert not _warnings_for(result, name), name
+        assert "$:option_map" not in result.wat
+        assert _warnings_for(result, "helper")
+
+    @staticmethod
+    def _prelude_diagnostic(src: str, fn_name: str) -> object:
+        """A warning raised on the first node of library function
+        *fn_name*'s body, as code generation raises one while compiling it."""
+        compiled = pipeline.compile(src, file="test.vera")
+        gen = compiled.generator
+        assert gen is not None
+        typed = compiled.checked.typed
+        [decl] = [tld.decl for tld in typed.prelude
+                  if isinstance(tld.decl, ast.FnDecl)
+                  and tld.decl.name == fn_name]
+        gen._in_prelude_fn = True
+        gen._compiling_fn_key = fn_name
+        gen._warning(decl.body, f"Function '{fn_name}' probe",
+                     error_code="E602")
+        return gen.diagnostics[-1]
 
     def test_prelude_warning_carries_prelude_origin(self) -> None:
-        """The surviving option_map warning cites ``<prelude>``, not the
-        user's file, and never quotes a user source line."""
-        result = _compile(_REFERENCED_NOT_INSTANTIATED_SRC)
-        [diag] = _warnings_for(result, "option_map")
-        assert diag.location.file == PRELUDE_FILE, (
-            f"Expected prelude-origin file {PRELUDE_FILE!r}; got "
-            f"{diag.location.file!r}"
-        )
-        # No user source line may ever be quoted for prelude code.
-        user_lines = {
-            ln for ln in _REFERENCED_NOT_INSTANTIATED_SRC.splitlines() if ln
-        }
-        assert diag.source_line not in user_lines, (
-            f"Prelude-origin warning quotes a user source line: "
-            f"{diag.source_line!r}"
-        )
-        # The quoted line (when present) is real prelude source — it
-        # comes from the option_map body in the injected buffer.  Its
-        # type-parameter slot refs use the reserved ``Vera``-prefixed
-        # names (``@VeraA`` etc.) since #869 renamed the prelude
-        # combinators' internal type parameters off the bare single
-        # letters that collided with user ADTs.
-        if diag.source_line:
-            assert (
-                "@VeraA" in diag.source_line
-                or "OptionMapFn" in diag.source_line
-                or "option_map" in diag.source_line
-            ), (
-                f"Expected the quoted line to be prelude source from "
-                f"option_map; got {diag.source_line!r}"
-            )
+        """A warning on a library body cites ``<prelude>``, not the user's
+        file, quotes the library's own line, and never a user line."""
+        diag = self._prelude_diagnostic(_JSON_GET_STRING_SRC,
+                                        "json_get_string")
+        assert diag.location.file == PRELUDE_FILE
+        user_lines = {ln for ln in _JSON_GET_STRING_SRC.splitlines() if ln}
+        assert diag.source_line not in user_lines
+        assert diag.source_line.strip() and diag.source_line.strip() in {
+            ln.strip() for ln in typed_prelude_source(_JSON_GET_STRING_SRC)}
 
     def test_prelude_origin_in_json_dict(self) -> None:
         """The JSON path (`to_dict`) carries the synthetic file too."""
-        result = _compile(_REFERENCED_NOT_INSTANTIATED_SRC)
-        [diag] = _warnings_for(result, "option_map")
-        d = diag.to_dict()
-        location = d["location"]
+        diag = self._prelude_diagnostic(_JSON_GET_STRING_SRC,
+                                        "json_get_string")
+        location = diag.to_dict()["location"]
         assert isinstance(location, dict)
         assert location.get("file") == PRELUDE_FILE
 
-    def test_reachability_scan_is_transitive(self) -> None:
-        """The reference scan follows prelude-to-prelude calls: a user
-        call to ``json_get_string`` marks its callees ``json_get`` and
-        ``json_as_string`` referenced too, while the uncalled
-        Option/Result combinators stay unreferenced."""
-        src = """\
+    def test_reachability_is_transitive(self) -> None:
+        """The module holds what the program reaches, through library
+        bodies: a call to ``json_get_string`` holds its callees
+        ``json_get`` and ``json_as_string`` too, and no Option or Result
+        combinator, and no other Json function."""
+        typed = pipeline.typed(_JSON_GET_STRING_SRC, file="test.vera")
+        assert typed.library == {"json_get_string", "json_get",
+                                 "json_as_string"}
+
+
+def typed_prelude_source(src: str) -> list[str]:
+    """The lines of the prelude buffer *src* is compiled with."""
+    return pipeline.typed(src, file="test.vera").linked.prelude_source \
+        .splitlines()
+
+
+_JSON_GET_STRING_SRC = """\
 private fn get_name(@Json -> @Option<String>)
   requires(true)
   ensures(true)
@@ -234,27 +231,10 @@ public fn main(@Unit -> @Int)
   42
 }
 """
-        user_fn_names = {"get_name", "main"}
-        program = transform(parse(src))
-        inject_prelude(program)
-        gen = CodeGenerator(
-            pipeline.typed(src, file="test.vera"), source=src, file="test.vera")
-        gen._prelude_fn_names = {
-            tld.decl.name
-            for tld in program.declarations
-            if isinstance(tld.decl, ast.FnDecl)
-            and tld.decl.name not in user_fn_names
-        }
-        referenced = gen._referenced_prelude_fns(program)
-        assert "json_get_string" in referenced
-        assert "json_get" in referenced, (
-            "Transitive reference (json_get_string -> json_get) missed"
-        )
-        assert "json_as_string" in referenced
-        for name in _SKIPPED_PRELUDE_FNS:
-            assert name not in referenced, (
-                f"'{name}' wrongly marked referenced"
-            )
+
+
+class TestUserFunctionWarnings:
+    """Negative control: a user function keeps its user-origin warning."""
 
     def test_user_unsupported_fn_warns_with_user_location(self) -> None:
         """Negative control: a USER function skipped by codegen keeps

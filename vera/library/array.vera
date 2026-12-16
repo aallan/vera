@@ -1,0 +1,8 @@
+-- Standard library: the closure-parameter aliases of the array operations, in the
+-- reserved Vera namespace.  The operations themselves are built-ins.
+
+type VeraArrayMapFn<VeraA, VeraB> = fn(VeraA -> VeraB) effects(pure);
+
+type VeraArrayFilterFn<VeraT> = fn(VeraT -> Bool) effects(pure);
+
+type VeraArrayFoldFn<VeraT, VeraU> = fn(VeraU, VeraT -> VeraU) effects(pure);

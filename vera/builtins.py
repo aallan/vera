@@ -9,8 +9,9 @@ A built-in function is one :class:`BuiltinSpec` in :data:`BUILTINS`:
 - its **lowering**, how code generation lowers a call to it: ``Inline``, by an
   emitter of ``WasmContext`` that writes the computation in place; ``Host``,
   by an emitter that calls one of the host imports in :data:`HOST_IMPORTS`;
-  or ``Prelude``, as the Vera body ``vera/prelude.py`` injects, compiled like
-  any declaration;
+  or ``Prelude``, as the Vera body in the library's source
+  (``vera/library/*.vera``), compiled like any declaration where the program
+  reaches it;
 - its **domain**, for a built-in whose translation traps outside a range the
   verifier can state (``vera/builtin_domains.py`` parses it).
 
@@ -132,7 +133,8 @@ class Host:
 
 @dataclass(frozen=True)
 class Prelude:
-    """Lowered as the Vera body ``vera/prelude.py`` injects.
+    """Lowered as the Vera body in the standard library's source,
+    ``vera/library/*.vera``, which ``vera/prelude.py`` injects.
 
     A program may declare a function of the same name, which replaces the
     prelude's (``prelude.overridable_builtin_names``); E151 refuses every

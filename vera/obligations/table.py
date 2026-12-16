@@ -798,9 +798,10 @@ class _Builder:
         for mod in linked.modules:
             decls.extend(tld.decl for tld in mod.program.declarations
                          if isinstance(tld.decl, ast.FnDecl))
-        # The prelude's functions compile into the module like the user's,
-        # so their checks name rows too; `prelude` tells them apart.
-        prelude_decls = [tld.decl for tld in linked.prelude
+        # The library functions the module holds compile into it like the
+        # user's (`TypedProgram.prelude`), so their checks name rows too;
+        # `prelude` tells them apart.
+        prelude_decls = [tld.decl for tld in typed.prelude
                          if isinstance(tld.decl, ast.FnDecl)]
         for d in prelude_decls:
             self.prelude.add(d.name)
@@ -1169,7 +1170,7 @@ class _Builder:
             visit(linked.program, none)
             for mod in linked.modules:
                 visit(mod.program, none)
-            visit(tuple(linked.prelude), none)
+            visit(self.typed.prelude, none)
             for inst in self.typed.instances:
                 visit(inst.clone, none)
             # A checker type holds its predicate as the program writes it,

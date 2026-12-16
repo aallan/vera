@@ -1,0 +1,20 @@
+-- Standard library: the HtmlNode data type and html_attr (spec 9.7.4), in a program
+-- that uses HtmlNode.
+
+data HtmlNode {
+  HtmlElement(String, Map<String, String>, Array<HtmlNode>),
+  HtmlText(String),
+  HtmlComment(String)
+}
+
+private fn html_attr(@HtmlNode, @String -> @Option<String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @HtmlNode.0 {
+    HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> map_get(@Map<String, String>.0, @String.1),
+    HtmlText(@String) -> None,
+    HtmlComment(@String) -> None
+  }
+}

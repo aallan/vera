@@ -1,9 +1,12 @@
-"""Standard prelude — built-in ADT and combinator injection.
+"""Standard prelude — the library's injection.
 
 The prelude makes ``Option<T>``, ``Result<T, E>``, ``Ordering``, and
 ``UrlParts`` available in every program without explicit ``data``
-declarations.  It also injects combinator functions for Option/Result
-and higher-order array operations.
+declarations, with the Option and Result combinators, and ``Json``,
+``HtmlNode``, ``Request`` and ``Response`` with their functions in a
+program that uses them.  Every declaration is Vera source in the
+package's ``library/`` directory (:data:`LIBRARY_DIR`), which this module
+reads.
 
 All prelude declarations are prepended to the program's AST.  The prelude
 is a module whose names are reserved (#1469): a declaration that takes one
@@ -15,8 +18,8 @@ injects its declarations whatever the program declares.
 from __future__ import annotations
 
 import functools
-import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from pathlib import Path
 from types import MappingProxyType
 
 from vera import ast
@@ -43,476 +46,81 @@ PRELUDE_NAMESPACE: tuple[str, ...] = (PRELUDE_FILE,)
 
 
 # =====================================================================
-# Prelude Vera source
+# The library's Vera source
 # =====================================================================
+#
+# The prelude's declarations are Vera source in ``.vera`` files shipped
+# inside the package, under :data:`LIBRARY_DIR`, each in canonical form
+# (``vera fmt``): the ONE place a library declaration is written.  This
+# module reads them; nothing else writes a prelude declaration.
+#
+# Every file is a block injected whole.  ``core``, ``option``, ``result``
+# and ``array`` go into every program; ``json``, ``html``, ``request`` and
+# ``response`` only into a program (or a module it imports) that uses them:
+# a ``Json`` value allocates, and its accessors call ``map_get`` and the
+# like.  Which blocks a program takes is the only part of the prelude
+# decided per program (:func:`prelude_declarations`), and it is a choice
+# among the files, not source generated for the program.  Which of the
+# functions they declare the compiled module holds is the typed program's
+# (:attr:`vera.typed.TypedProgram.library`).
+#
+# The type parameters and the closure-parameter aliases the combinators
+# use are in the reserved ``Vera`` namespace (#869, #1184, #1221): a
+# combinator is a template reaching code generation only through its
+# clones, and E154 keeps user programs out of the namespace, so no name a
+# user declares re-types one of the library's.
 
-# Built-in ADTs — always injected; their names are reserved (#1469).
-_PRELUDE_DATA = """\
-data Option<T> { None, Some(T) }
-data Result<T, E> { Ok(T), Err(E) }
-data Ordering { Less, Equal, Greater }
-data UrlParts { UrlParts(String, String, String, String, String) }
-"""
+#: The package directory the library's ``.vera`` files are shipped in
+#: (``[tool.setuptools.package-data]`` in ``pyproject.toml``).
+LIBRARY_DIR = Path(__file__).parent / "library"
 
-# #305 — HttpServer handler types, injected only when the program
-# mentions them (same conditional pattern as Json / HtmlNode: the Map
-# headers field pulls heap and map machinery, which must not leak into
-# pure programs' WAT).
-# One block per HttpServer type: a module's demand for each is its own, so
-# one that declares its own `Request` still takes the prelude's `Response`.
-_HTTP_SERVER_TYPES = {
-    "Request": (
-        "data Request { Request(String, String, Map<String, String>, "
-        "String) }\n"),
-    "Response": "data Response { Response(Int, Map<String, String>, String) }\n",
-}
-_HTTP_SERVER_DATA = "".join(_HTTP_SERVER_TYPES.values())
-
-_JSON_DATA = """\
-data Json { JNull, JBool(Bool), JNumber(Float64), JString(String), JArray(Array<Json>), JObject(Map<String, Json>) }
-"""
-
-_HTML_DATA = """\
-data HtmlNode { HtmlElement(String, Map<String, String>, Array<HtmlNode>), HtmlText(String), HtmlComment(String) }
-"""
-
-# Every source block above that declares an ADT.  Read only by
-# :func:`prelude_adt_names`; a new prelude ADT block belongs here.
-_PRELUDE_DATA_SOURCES = (
-    _PRELUDE_DATA, _HTTP_SERVER_DATA, _JSON_DATA, _HTML_DATA,
+#: The library's files, by name, in the order they are injected: the
+#: order of the source buffer the injected declarations' spans index into.
+LIBRARY_FILES: tuple[str, ...] = (
+    "core", "option", "result", "array", "json", "html", "request",
+    "response",
 )
 
-_HTML_COMBINATORS = """\
-private fn html_attr(@HtmlNode, @String -> @Option<String>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @HtmlNode.0 {
-    HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> map_get(@Map<String, String>.0, @String.1),
-    HtmlText(@String) -> None,
-    HtmlComment(@String) -> None
-  }
-}
-"""
+@functools.lru_cache(maxsize=None)
+def library_source(name: str) -> str:
+    """The Vera source of the library file *name* (:data:`LIBRARY_FILES`),
+    read as every command reads a program (:func:`vera.parser.read_source`:
+    UTF-8, every line end a ``\\n``).  Cached: the files are the package's."""
+    from vera.parser import read_source
 
-# Type aliases needed by closure-taking combinators.
-#
-# #1221 — the DECLARED names below carry the same reserved ``Vera`` prefix
-# as the type parameters: they are codegen-internal, not a vocabulary user
-# programs write.  ``inject_prelude`` runs at codegen and at the verifier's
-# mono discovery, never at the checker, so every name it injects is a name
-# codegen resolves and the checker leaves opaque — two namespaces
-# disagreeing about one spelling.  Under the old user-facing names that
-# disagreement was writable: a program mixing ``ArrayMapFn<Int, Bool>`` with
-# the function type it aliases kept two parameter stacks at check and one at
-# codegen, and the emitted export read parameter 2 where the binding table
-# said parameter 1 (host-reachable, since the checker rejects every
-# Vera-source argument for the opaque head).  Reserving the names makes the
-# checker's ignorance correct by construction: E154 refuses a user
-# declaration OR reference in this namespace (spec §8.4.1), so no spelling a
-# program can contain resolves on one side only.  Function types have their
-# one canonical spelling — ``fn(Int -> Bool) effects(pure)`` — and a user
-# who wants a short name for it declares their own alias, visibly
-# (DESIGN.md principles 2, 3 and 6).
-#
-# #869 — the type-PARAMETER identifiers below (and on the ``forall``
-# combinators further down) use the reserved ``Vera``-prefixed names
-# ``VeraA``/``VeraB``/``VeraE``/``VeraT``/``VeraU`` rather than the bare
-# single letters ``A``/``B``/``E``/``T``/``U``.  A prelude generic is a
-# *template*: it reaches WAT only through monomorphized clones (call
-# sites are rewritten to mangled clone names in ``vera/wasm/calls.py``),
-# so while a type parameter stays abstract the template body cannot lower
-# and codegen's Pass-2 attempt is skipped.  A *user* ADT named with a
-# bare single letter (``data A``) put that letter into ``_adt_layouts``,
-# and codegen then resolved the identically-named prelude type parameter
-# to the concrete user ADT — lowering the ``option_map`` template cleanly
-# and emitting it as a bare-named function whose passed-in-closure
-# ``call_indirect`` referenced a function table the module never declared
-# (``unknown table 0`` at ``vera run`` on a check/verify-green program).
-# Reserved parameter names no ordinary user ADT spells keep prelude
-# internals invisible to user namespace decisions (spec §0.2 principle 4;
-# DESIGN.md principle 2 "explicitness — no implicit behaviour").  These
-# names are substitution keys only — they never appear in a mangled clone
-# suffix (``Monomorphizer._mangle_fn_name`` escapes the concrete type
-# *arguments*), so the rename is orthogonal to the #775/#883 injective
-# name mangling.
-_OPTION_TYPE_ALIASES = """\
-type VeraOptionMapFn<VeraA, VeraB> = fn(VeraA -> VeraB) effects(pure);
-type VeraOptionBindFn<VeraA, VeraB> = fn(VeraA -> Option<VeraB>) effects(pure);
-"""
-
-_RESULT_TYPE_ALIASES = """\
-type VeraResultMapFn<VeraA, VeraB> = fn(VeraA -> VeraB) effects(pure);
-"""
-
-_ARRAY_TYPE_ALIASES = """\
-type VeraArrayMapFn<VeraA, VeraB> = fn(VeraA -> VeraB) effects(pure);
-type VeraArrayFilterFn<VeraT> = fn(VeraT -> Bool) effects(pure);
-type VeraArrayFoldFn<VeraT, VeraU> = fn(VeraU, VeraT -> VeraU) effects(pure);
-"""
+    return read_source(LIBRARY_DIR / f"{name}.vera")
 
 
-# The blocks above are the ONE table of prelude alias declarations: both
-# consumers of the injection — codegen (Pass 1.2) and the verifier's mono
-# discovery — read it through :func:`inject_prelude`, so neither restates
-# a name the other has to match.  They go in unconditionally with the
-# bodies that need them (#1184): nothing a user program declares can take
-# a name out of this namespace, so there is no shadowing case to skip an
-# injection for, and a combinator whose parameter alias went missing would
-# emit an ``Int``-typed closure parameter (WASM validation failure at
-# ``vera run``) or silently produce a program with no exports.
-#
-# ``_ARRAY_COMBINATORS`` is empty, so no prelude declaration currently
-# resolves through the array block; it stays injected so a future array
-# combinator with a prelude body has its parameter aliases already in
-# place (array_map / array_filter / array_fold are emitted as iterative
-# WASM by codegen, #480).
-
-# Array higher-order operations.
-# array_map, array_filter, and array_fold are all emitted as iterative
-# WASM loops by codegen (#480) — none of them have prelude bodies now.
-# The ``_ARRAY_COMBINATORS`` source block is empty but kept for
-# symmetry with the Option/Result injection pattern; if a future
-# combinator lands as a prelude-injected recursive helper again, this
-# is where it goes.  De Bruijn slot references are commented for
-# clarity in any future additions.
-_ARRAY_COMBINATORS = ""
-
-_JSON_COMBINATORS = """\
-private fn json_get(@Json, @String -> @Option<Json>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> None,
-    JBool(@Bool) -> None,
-    JNumber(@Float64) -> None,
-    JString(@String) -> None,
-    JArray(@Array<Json>) -> None,
-    JObject(@Map<String, Json>) -> map_get(@Map<String, Json>.0, @String.0)
-  }
-}
-
-private fn json_array_get(@Json, @Int -> @Option<Json>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> None,
-    JBool(@Bool) -> None,
-    JNumber(@Float64) -> None,
-    JString(@String) -> None,
-    JArray(@Array<Json>) ->
-      if @Int.0 >= 0 && @Int.0 < array_length(@Array<Json>.0) then {
-        Some(@Array<Json>.0[@Int.0])
-      } else {
-        None
-      },
-    JObject(@Map<String, Json>) -> None
-  }
-}
-
-private fn json_array_length(@Json -> @Int)
-  requires(true)
-  ensures(@Int.result >= 0)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> 0,
-    JBool(@Bool) -> 0,
-    JNumber(@Float64) -> 0,
-    JString(@String) -> 0,
-    JArray(@Array<Json>) -> array_length(@Array<Json>.0),
-    JObject(@Map<String, Json>) -> 0
-  }
-}
-
-private fn json_keys(@Json -> @Array<String>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> [],
-    JBool(@Bool) -> [],
-    JNumber(@Float64) -> [],
-    JString(@String) -> [],
-    JArray(@Array<Json>) -> [],
-    JObject(@Map<String, Json>) -> map_keys(@Map<String, Json>.0)
-  }
-}
-
-private fn json_has_field(@Json, @String -> @Bool)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> false,
-    JBool(@Bool) -> false,
-    JNumber(@Float64) -> false,
-    JString(@String) -> false,
-    JArray(@Array<Json>) -> false,
-    JObject(@Map<String, Json>) -> map_contains(@Map<String, Json>.0, @String.0)
-  }
-}
-
-private fn json_type(@Json -> @String)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> "null",
-    JBool(@Bool) -> "bool",
-    JNumber(@Float64) -> "number",
-    JString(@String) -> "string",
-    JArray(@Array<Json>) -> "array",
-    JObject(@Map<String, Json>) -> "object"
-  }
-}
-
-private fn json_as_string(@Json -> @Option<String>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> None,
-    JBool(@Bool) -> None,
-    JNumber(@Float64) -> None,
-    JString(@String) -> Some(@String.0),
-    JArray(@Array<Json>) -> None,
-    JObject(@Map<String, Json>) -> None
-  }
-}
-
-private fn json_as_number(@Json -> @Option<Float64>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> None,
-    JBool(@Bool) -> None,
-    JNumber(@Float64) -> Some(@Float64.0),
-    JString(@String) -> None,
-    JArray(@Array<Json>) -> None,
-    JObject(@Map<String, Json>) -> None
-  }
-}
-
-private fn json_as_bool(@Json -> @Option<Bool>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> None,
-    JBool(@Bool) -> Some(@Bool.0),
-    JNumber(@Float64) -> None,
-    JString(@String) -> None,
-    JArray(@Array<Json>) -> None,
-    JObject(@Map<String, Json>) -> None
-  }
-}
-
-private fn json_as_int(@Json -> @Option<Int>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> None,
-    JBool(@Bool) -> None,
-    JNumber(@Float64) ->
-      if float_is_nan(@Float64.0)
-        || float_is_infinite(@Float64.0)
-        || @Float64.0 >= 9223372036854775808.0
-        || @Float64.0 < -9223372036854775808.0 then {
-        None
-      } else {
-        Some(float_to_int(@Float64.0))
-      },
-    JString(@String) -> None,
-    JArray(@Array<Json>) -> None,
-    JObject(@Map<String, Json>) -> None
-  }
-}
-
-private fn json_as_array(@Json -> @Option<Array<Json>>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> None,
-    JBool(@Bool) -> None,
-    JNumber(@Float64) -> None,
-    JString(@String) -> None,
-    JArray(@Array<Json>) -> Some(@Array<Json>.0),
-    JObject(@Map<String, Json>) -> None
-  }
-}
-
-private fn json_as_object(@Json -> @Option<Map<String, Json>>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Json.0 {
-    JNull -> None,
-    JBool(@Bool) -> None,
-    JNumber(@Float64) -> None,
-    JString(@String) -> None,
-    JArray(@Array<Json>) -> None,
-    JObject(@Map<String, Json>) -> Some(@Map<String, Json>.0)
-  }
-}
-
-private fn json_get_string(@Json, @String -> @Option<String>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match json_get(@Json.0, @String.0) {
-    None -> None,
-    Some(@Json) -> json_as_string(@Json.0)
-  }
-}
-
-private fn json_get_number(@Json, @String -> @Option<Float64>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match json_get(@Json.0, @String.0) {
-    None -> None,
-    Some(@Json) -> json_as_number(@Json.0)
-  }
-}
-
-private fn json_get_bool(@Json, @String -> @Option<Bool>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match json_get(@Json.0, @String.0) {
-    None -> None,
-    Some(@Json) -> json_as_bool(@Json.0)
-  }
-}
-
-private fn json_get_int(@Json, @String -> @Option<Int>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match json_get(@Json.0, @String.0) {
-    None -> None,
-    Some(@Json) -> json_as_int(@Json.0)
-  }
-}
-
-private fn json_get_array(@Json, @String -> @Option<Array<Json>>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match json_get(@Json.0, @String.0) {
-    None -> None,
-    Some(@Json) -> json_as_array(@Json.0)
-  }
-}
-"""
-
-_OPTION_COMBINATORS = """\
-private forall<VeraT> fn option_unwrap_or(@Option<VeraT>, @VeraT -> @VeraT)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Option<VeraT>.0 {
-    None -> @VeraT.0,
-    Some(@VeraT) -> @VeraT.0
-  }
-}
-
-private forall<VeraA, VeraB> fn option_map(@Option<VeraA>, @VeraOptionMapFn<VeraA, VeraB> -> @Option<VeraB>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Option<VeraA>.0 {
-    None -> None,
-    Some(@VeraA) -> Some(apply_fn(@VeraOptionMapFn<VeraA, VeraB>.0, @VeraA.0))
-  }
-}
-
-private forall<VeraA, VeraB> fn option_and_then(@Option<VeraA>, @VeraOptionBindFn<VeraA, VeraB> -> @Option<VeraB>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Option<VeraA>.0 {
-    None -> None,
-    Some(@VeraA) -> apply_fn(@VeraOptionBindFn<VeraA, VeraB>.0, @VeraA.0)
-  }
-}
-"""
-
-_RESULT_COMBINATORS = """\
-private forall<VeraT, VeraE> fn result_unwrap_or(@Result<VeraT, VeraE>, @VeraT -> @VeraT)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Result<VeraT, VeraE>.0 {
-    Ok(@VeraT) -> @VeraT.0,
-    Err(@VeraE) -> @VeraT.0
-  }
-}
-
-private forall<VeraA, VeraB, VeraE> fn result_map(@Result<VeraA, VeraE>, @VeraResultMapFn<VeraA, VeraB> -> @Result<VeraB, VeraE>)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  match @Result<VeraA, VeraE>.0 {
-    Ok(@VeraA) -> Ok(apply_fn(@VeraResultMapFn<VeraA, VeraB>.0, @VeraA.0)),
-    Err(@VeraE) -> Err(@VeraE.0)
-  }
-}
-"""
+@functools.lru_cache(maxsize=1)
+def _library_program() -> ast.Program:
+    """Every library file, parsed as one buffer (one parse costs less than
+    one per file).  Read-only: the cache hands every caller the same
+    object, and only the names, the data types and the type variables
+    are read off it; a program is compiled with declarations of its own
+    (:func:`prelude_declarations`)."""
+    return _parse_source("\n".join(map(library_source, LIBRARY_FILES)))
 
 
+def _library_fns() -> Iterator[ast.FnDecl]:
+    """Every function the library declares, in file order."""
+    for tld in _library_program().declarations:
+        if isinstance(tld.decl, ast.FnDecl):
+            yield tld.decl
+
+
+@functools.lru_cache(maxsize=1)
 def overridable_builtin_names() -> frozenset[str]:
-    """Every function the prelude declares in Vera source.
+    """Every function the library declares in Vera source.
 
     Each is a real Vera ``FnDecl`` injected by :func:`inject_prelude`.  Read
     by :func:`reserved_function_names`, which reserves them (#1469), and by
-    code generation and the verifier, which tell a prelude body from a user
-    one by name.
-
-    Derived from the combinator source blocks so the set stays in step if a
-    combinator is added or removed.  The iterative array built-ins
-    (``array_map`` / ``array_filter`` / ``array_fold``) are not here:
-    ``_ARRAY_COMBINATORS`` is empty (they are codegen-modelled, not
-    prelude-injected Vera bodies), so they are built-ins like ``abs``.
+    the resolver pass, which binds a call of one to the prelude's
+    declaration.  Derived by parsing the library's files, so a function
+    joins by being written there.  The iterative array built-ins
+    (``array_map`` / ``array_filter`` / ``array_fold``) are not here: they
+    are code-generation-modelled built-ins like ``abs``.
     """
-    names: set[str] = set()
-    for block in (
-        _OPTION_COMBINATORS,
-        _RESULT_COMBINATORS,
-        _JSON_COMBINATORS,
-        _HTML_COMBINATORS,
-        _ARRAY_COMBINATORS,
-    ):
-        names.update(re.findall(r"\bfn\s+([a-z_][A-Za-z0-9_]*)", block))
-    return frozenset(names)
+    return frozenset(decl.name for decl in _library_fns())
 
 
 # =====================================================================
@@ -690,47 +298,6 @@ def _node_mentions(node: object, names: frozenset[str]) -> bool:
     return False
 
 
-def mentioned_fn_names(node: object, targets: frozenset[str]) -> set[str]:
-    """Collect which of ``targets`` appear as call targets in a subtree.
-
-    Recursively walks the AST node's dataclass fields (same traversal
-    as :func:`_node_mentions`) and records every ``FnCall`` /
-    ``QualifiedCall`` / ``ModuleCall`` whose callee name is in
-    ``targets``.  Used by codegen's #851 reachability pass to decide
-    which prelude-injected functions a program actually references —
-    named functions can only be referenced by calls in Vera (there is
-    no bare-name function-value syntax), so call targets are the
-    complete reference surface.  ``QualifiedCall`` / ``ModuleCall``
-    targets resolve to effect ops / module functions rather than
-    prelude combinators, but including them keeps the scan a safe
-    over-approximation (a false "referenced" keeps a warning; it never
-    hides one).
-    """
-    found: set[str] = set()
-    _collect_mentioned_fn_names(node, targets, found)
-    return found
-
-
-def _collect_mentioned_fn_names(
-    node: object, targets: frozenset[str], found: set[str],
-) -> None:
-    """Recursive worker for :func:`mentioned_fn_names`."""
-    if isinstance(node, (ast.FnCall, ast.QualifiedCall, ast.ModuleCall)):
-        if node.name in targets:
-            found.add(node.name)
-    if hasattr(node, "__dataclass_fields__"):
-        for field_name in node.__dataclass_fields__:
-            val = getattr(node, field_name, None)
-            if val is None:
-                continue
-            if isinstance(val, (list, tuple)):
-                for item in val:
-                    if hasattr(item, "__dataclass_fields__"):
-                        _collect_mentioned_fn_names(item, targets, found)
-            elif hasattr(val, "__dataclass_fields__"):
-                _collect_mentioned_fn_names(val, targets, found)
-
-
 # =====================================================================
 # Parsing helpers
 # =====================================================================
@@ -763,19 +330,17 @@ def prelude_forall_vars_read() -> Mapping[str, frozenset[str]]:
     zero-size type where its body reads the variable) asks which it reads.
     The answer is the one a declaration gets
     (``vera.registration._forall_vars_read``), over the prelude's own
-    declaration, so the two cannot disagree.  Cached: the blocks are
-    constants.
+    declaration, so the two cannot disagree.  Cached: the files are the
+    package's.
     """
     from vera.registration import _forall_vars_read
 
     read: dict[str, frozenset[str]] = {}
-    for block in (_OPTION_COMBINATORS, _RESULT_COMBINATORS):
-        for tld in _parse_source(block).declarations:
-            decl = tld.decl
-            if isinstance(decl, ast.FnDecl) and decl.forall_vars:
-                read[decl.name] = frozenset(
-                    v.removeprefix(_PRELUDE_TYPEVAR_PREFIX)
-                    for v in _forall_vars_read(decl))
+    for decl in _library_fns():
+        if decl.forall_vars:
+            read[decl.name] = frozenset(
+                v.removeprefix(_PRELUDE_TYPEVAR_PREFIX)
+                for v in _forall_vars_read(decl))
     return MappingProxyType(read)
 
 
@@ -783,10 +348,10 @@ def prelude_forall_vars_read() -> Mapping[str, frozenset[str]]:
 def prelude_data_decls() -> Mapping[str, ast.DataDecl]:
     """The prelude's own ``data`` declarations, by name (#1277).
 
-    Derived by PARSING the same source blocks :func:`inject_prelude`
+    Derived by PARSING the library's files :func:`inject_prelude`
     concatenates, with the same parser, so a new prelude ADT joins by
     being written — no second list to keep in step, and no regex
-    approximating the grammar.  Cached: the blocks are constants.
+    approximating the grammar.  Cached: the files are the package's.
 
     Read through :func:`prelude_adt_names`, the one set of the prelude's
     type names that codegen's ADT-membership floor and the reserved type
@@ -797,10 +362,9 @@ def prelude_data_decls() -> Mapping[str, ast.DataDecl]:
     in the process.  The proxy makes the shared identity safe rather than
     merely undocumented.
     """
-    parsed = _parse_source("\n".join(_PRELUDE_DATA_SOURCES))
     return MappingProxyType({
         tld.decl.name: tld.decl
-        for tld in parsed.declarations
+        for tld in _library_program().declarations
         if isinstance(tld.decl, ast.DataDecl)
     })
 
@@ -823,8 +387,8 @@ def prelude_adt_names() -> frozenset[str]:
     it where the checker does not.  No declaration can take one of these
     names (:func:`reserved_type_names`, E158, #1469), so a name here never
     describes a user's layout.  Cached like :func:`prelude_data_decls`
-    beneath it, and for the same reason: the blocks are constants, so the
-    answer is too; ``_adt_members_in_scope`` reads it once per namespace.
+    beneath it, and for the same reason: the files are the package's, so
+    the answer is constant; ``_adt_members_in_scope`` reads it once per namespace.
     """
     return frozenset(prelude_data_decls())
 
@@ -878,11 +442,9 @@ def prelude_declarations(
       user-written type expression resolves through them.  User code
       that wants a short name for a function type declares its own
       alias.
-    - Array combinator bodies — none currently.  All three
-      (``array_map``, ``array_filter``, ``array_fold``) are emitted
-      as iterative WASM by codegen (#480), and ``_ARRAY_COMBINATORS`` is
-      empty, so adding a future recursive helper stays a one-line
-      change.
+    - No array function: ``array_map``, ``array_filter`` and
+      ``array_fold`` are built-ins emitted as iterative WASM by codegen
+      (#480); ``array.vera`` holds their closure-parameter aliases.
 
     *modules* maps the path of each module *program* imports, directly or
     not, to its program as the checker saw it.  The demand-injected blocks
@@ -900,36 +462,25 @@ def prelude_declarations(
     # function, E158 for a type), so no declaration a program makes stands
     # in for one, and none is skipped: the prelude is a module whose names
     # are its own.
-    source_parts: list[str] = [_PRELUDE_DATA]
-    source_parts.append(_OPTION_TYPE_ALIASES)
-    source_parts.append(_OPTION_COMBINATORS)
-    source_parts.append(_RESULT_TYPE_ALIASES)
-    source_parts.append(_RESULT_COMBINATORS)
-    # Array operations: the aliases always; the combinator bodies only when
-    # there are any.  `array_map`, `array_filter` and `array_fold` are all
-    # built-ins emitted as iterative WASM (#480), so `_ARRAY_COMBINATORS`
-    # is empty, and a future array helper that needs a prelude body is a
-    # one-line change here.
-    source_parts.append(_ARRAY_TYPE_ALIASES)
-    if _ARRAY_COMBINATORS:
-        source_parts.append(_ARRAY_COMBINATORS)
-
-    # The Json ADT and its utility functions, the HtmlNode ADT and
-    # html_attr, and the HttpServer handler types (#305): each only when
-    # the program or a module it imports uses it (a Json value triggers
-    # heap allocation; the utilities call map_get and the like).  A
-    # module's demand is per type (PR #1508 review).
-    if _source_mentions_json(program) or _modules_demand(modules, _JSON_NAMES):
-        source_parts.append(_JSON_DATA)
-        source_parts.append(_JSON_COMBINATORS)
-    if _source_mentions_html(program) or _modules_demand(modules, _HTML_NAMES):
-        source_parts.append(_HTML_DATA)
-        source_parts.append(_HTML_COMBINATORS)
+    #
+    # The Json and HtmlNode files, and each HttpServer type's (#305), only
+    # when the program or a module it imports uses them (a Json value
+    # triggers heap allocation; the accessors call map_get and the like).
+    # A module's demand is per type (PR #1508 review).
     entry_http = _source_mentions_http_server(program)
-    for http_type, http_source in _HTTP_SERVER_TYPES.items():
-        if entry_http or _modules_demand(
-                modules, _HTTP_SERVER_TYPE_NAMES[http_type]):
-            source_parts.append(http_source)
+    demanded = {
+        "json": (_source_mentions_json(program)
+                 or _modules_demand(modules, _JSON_NAMES)),
+        "html": (_source_mentions_html(program)
+                 or _modules_demand(modules, _HTML_NAMES)),
+        **{
+            http_type.lower(): entry_http or _modules_demand(
+                modules, _HTTP_SERVER_TYPE_NAMES[http_type])
+            for http_type in _HTTP_SERVER_TYPE_NAMES
+        },
+    }
+    source_parts = [library_source(name) for name in LIBRARY_FILES
+                    if demanded.get(name, True)]
 
     full_source = "\n".join(source_parts)
     parsed = _parse_source(full_source)

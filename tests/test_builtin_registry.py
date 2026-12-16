@@ -505,9 +505,7 @@ def _prelude_calls() -> frozenset[str]:
     their calls' imports (the `Map` a `JObject` holds)."""
     from vera import prelude
 
-    source = "".join((prelude._OPTION_COMBINATORS, prelude._RESULT_COMBINATORS,
-                      prelude._JSON_COMBINATORS, prelude._HTML_COMBINATORS,
-                      prelude._ARRAY_COMBINATORS))
+    source = "".join(map(prelude.library_source, prelude.LIBRARY_FILES))
     return frozenset(n for n in BUILTINS if re.search(rf"\b{n}\(", source))
 
 
@@ -1504,8 +1502,7 @@ def test_the_prelude_records_are_the_prelude_bodies() -> None:
     from vera.ast import FnDecl, format_type
 
     bodies: dict[str, FnDecl] = {}
-    for block in (prelude._OPTION_COMBINATORS, prelude._RESULT_COMBINATORS,
-                  prelude._JSON_COMBINATORS, prelude._HTML_COMBINATORS):
+    for block in map(prelude.library_source, prelude.LIBRARY_FILES):
         for tld in prelude._parse_source(block).declarations:
             if isinstance(tld.decl, FnDecl):
                 bodies[tld.decl.name] = tld.decl

@@ -51,6 +51,12 @@ Every Vera program implicitly has access to a **standard prelude** that provides
 
 In addition, Option/Result combinators (`option_unwrap_or`, `option_map`, `option_and_then`, `result_unwrap_or`, `result_map`) and array operations (`array_slice`, `array_map`, `array_filter`, `array_fold`) are automatically available.
 
+The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `json`, `html`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions; the rest are part of every program.
+
+A program's compiled module holds a library function only when the program **reaches** it: a function the program's own code calls (directly, as a function value, or in a contract), a function a reached library function calls, and a generic one at each instance a reached body needs (Chapter 11, Section 11.4.1).  A library function nothing reaches is not compiled, so a program pays nothing for the parts of the library it does not use.  The set is computed once, with the program's generic instances, and the verifier, code generation, the runtime-check reconciliation and `vera test` read that one set.
+
+The library's bodies are verified once, against their own contracts, as a program of their own; a program's verification covers the program's own declarations and reads a library function only through its signature.  A failure inside a library function is never reported at a line of the library's source: it is reported at the program's call that reached the library, naming the library function and the check that failed (Section 0.5.1).
+
 The prelude is a module whose names are **reserved** (§8.4.1): a `data` declaration, a `type` alias or a type parameter named after one of its data types is refused at check (**E158**), and a function or a `where` helper named after one of its functions (**E151**), in the entry file and in every module, so each prelude name means the prelude's declaration everywhere. A program that wants a variant of its own declares it under a name of its own (`data Maybe<T> { Nothing, Just(T) }`). Constructor names are not reserved.
 
 ## 9.2 Primitive Types
@@ -2203,7 +2209,7 @@ is_whitespace("\t")  -- true
 
 Vera provides eleven additional JSON accessor functions that eliminate the two-level pattern-match boilerplate (`match option ... { Some(@Json) -> match @Json.0 { JNumber(@Float64) -> ... } }`) that every JSON API consumer would otherwise write.
 
-Unlike the rest of the chapter-9 built-ins, these are **pure-Vera prelude functions**, not WASM translators. The compiler injects them into every module that references `Json` values, alongside the existing `json_get` / `json_keys` / `json_type` combinators. There are no new host imports and no dedicated WASM translator paths, but the accessors are still compiled as ordinary WASM functions (via the standard AST-to-WAT pipeline) whenever a module actually references them. A module that never calls any of the eleven accessors pays zero compiled-WASM cost for them.
+Unlike the rest of the chapter-9 built-ins, these are **pure-Vera prelude functions**, not WASM translators: they are written in the library's `json` file (Section 9.1.2), alongside the `json_get` / `json_keys` / `json_type` functions. There are no new host imports and no dedicated WASM translator paths; an accessor is compiled as an ordinary WASM function (via the standard AST-to-WAT pipeline) when the program reaches it (Section 9.1.2), with the library functions it calls, and a module that reaches none of the eleven accessors holds none of them.
 
 #### Layer 1: type-coercion accessors
 
@@ -2353,7 +2359,7 @@ The number rule is what makes serialization non-destructive: a document containi
 | `json_type(j)` | `Json -> String` | Returns `"null"`, `"bool"`, `"number"`, `"string"`, `"array"`, or `"object"` |
 <!-- render_lists:end signatures-json-type -->
 
-All JSON functions are pure. The `Json` type is a heap-allocated ADT: values are `i32` pointers into WASM linear memory with a tag + payload layout (like all Vera ADTs). Only `json_parse` and `json_stringify` are host imports (Python `json` / JavaScript `JSON`); the remaining utility functions (`json_get`, `json_has_field`, `json_type`, `json_keys`, `json_array_get`, `json_array_length`) are injected as Vera source from the standard prelude.
+All JSON functions are pure. The `Json` type is a heap-allocated ADT: values are `i32` pointers into WASM linear memory with a tag + payload layout (like all Vera ADTs). Only `json_parse` and `json_stringify` are host imports (Python `json` / JavaScript `JSON`); the remaining utility functions (`json_get`, `json_has_field`, `json_type`, `json_keys`, `json_array_get`, `json_array_length`) are Vera source in the standard prelude's `json` file, compiled into a module that reaches them (Section 9.1.2).
 
 **Example:**
 
@@ -2804,7 +2810,7 @@ public fn html_attr(@HtmlNode, @String -> @Option<String>)
   effects(pure)
 ```
 
-Returns the value of the named attribute if the node is an `HtmlElement` with that attribute present. Returns `None` for `HtmlText`, `HtmlComment`, or missing attributes. This is a pure Vera function (prelude-injected), not a host import.
+Returns the value of the named attribute if the node is an `HtmlElement` with that attribute present. Returns `None` for `HtmlText`, `HtmlComment`, or missing attributes. This is a pure Vera function in the standard library's source (Section 9.1.2), compiled into a module that reaches it, not a host import.
 
 **Design note.** The `HtmlNode` ADT is intentionally simple compared to a full DOM. It captures the structural essence of HTML documents without modelling CSS, JavaScript, or DOM events. This matches the agent use case: extract structured information from web pages.
 

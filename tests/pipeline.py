@@ -718,6 +718,52 @@ CALL_INDIRECT_RE = re.compile(r"(?m)^\s*call_indirect\b")
 TABLE_DECL_RE = re.compile(r"(?m)^\s*\(table\b")
 
 
+@dataclass(frozen=True)
+class LibraryVerified:
+    """The standard library's bodies verified against their own contracts
+    (spec section 9.1.2), under a program that reaches them, and the module
+    compiled from the same typed program."""
+
+    #: The typed program both read.
+    typed: TypedProgram
+    #: The verifier's result: the program's records, then the library's.
+    result: VerifyResult
+    #: How many of ``result.obligations`` are the program's own.
+    program_records: int
+    #: The compiled module.
+    compiled: CompileResult
+
+
+def verify_library(source: Source, *, file: str | None = None) -> LibraryVerified:
+    """Check *source*, verify it, then verify each library function it
+    reaches as the verifier verifies a program's own function: each one
+    that is not generic once, each generic at the instances the program
+    needs; and compile it from the same typed program, so the records and
+    the module's checks name the same obligation table's rows."""
+    from vera.verifier import ContractVerifier
+
+    front = check(source, file=file)
+    assert front.ok, _describe(front.errors)
+    typed = front.typed
+    verifier = ContractVerifier(typed, source=front.parsed.source,
+                                file=front.parsed.file)
+    verifier.verify_program(typed.program)
+    own = len(verifier.obligations)
+    for tld in typed.prelude:
+        decl = tld.decl
+        if not isinstance(decl, ast.FnDecl):
+            continue
+        if decl.forall_vars:
+            verifier._verify_generic_instances(
+                decl, tuple(sorted(verifier._instances.get(decl.name, set()))),
+                clone_name=decl.name)
+        else:
+            verifier._verify_fn(decl)
+    compiled = CodeGenerator(typed, source=front.parsed.source,
+                             file=front.parsed.file).compile_program()
+    return LibraryVerified(typed, verifier.result(), own, compiled)
+
+
 def assert_no_orphan_call_indirect(wat: str) -> None:
     """#1185: every emitted ``call_indirect`` has a table to dispatch on.
 
