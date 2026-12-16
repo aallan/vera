@@ -162,7 +162,7 @@ A diagnostic knob for debugging the host bindings themselves.  Set to `1`, `true
 VERA_DEBUG_HOST_ERRORS=1 vera run program.vera
 ```
 
-Read by `vera/codegen/api.py::execute`; affects how a failure is *presented*, never whether one happens.
+Read by `vera/codegen/api.py::execute`, and by the failure-value boundary in `vera/runtime/boundary.py`, which with it set re-raises the exception a `Result`- or `Option`-returning built-in's host raised instead of returning `Err` or `None` (spec §12.7.4, [#1502](https://github.com/aallan/vera/issues/1502)).  Outside that boundary it affects how a failure is *presented*, never whether one happens; at the boundary it turns a failure value back into the exception it stands for.
 
 **When to use it.**  Every exception escaping the guest invocation arrives as a classified Vera error (an E800 diagnostic with the host's own sentence, the captured `stdout`, and a source backtrace), because a user-level program must never produce a Python traceback regardless of what it does.  That is right for someone running a Vera program and unhelpful for someone who suspects the *binding* is wrong: the sentence survives, the Python frames that say where in the binding it came from do not.  They remain on the exception's `__cause__`, which serves a library caller and not a person reading a terminal.  This knob puts the frames back.
 

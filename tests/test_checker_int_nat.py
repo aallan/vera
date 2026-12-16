@@ -112,10 +112,11 @@ class TestMixedIntNatJoin755:
 """
         assert _synth_type(src, 6, 3, 18) == "Int"
 
-    def test_int_mod_nat_slot_types_as_int(self) -> None:
-        # Modulo likewise: `Int % Nat` joins to Int.  The result has the sign
-        # of the dividend (spec §4.4), so it can be negative — typing it Nat
-        # would be the same silent non-negativity assertion as `-`.
+    def test_int_mod_nat_slot_types_as_nat(self) -> None:
+        # Modulo is the one exception to the join (#1978): an integer
+        # remainder is Euclidean, never negative whatever the operands'
+        # signs (spec §4.4), so `Int % Nat` is a `Nat`, a type that states
+        # what the value already is.  `Int / Nat` above stays `Int`.
         src = """public fn h(@Int, @Nat -> @Int)
   requires(@Nat.0 > 0)
   ensures(true)
@@ -124,7 +125,7 @@ class TestMixedIntNatJoin755:
   @Int.0 % @Nat.0
 }
 """
-        assert _synth_type(src, 6, 3, 18) == "Int"
+        assert _synth_type(src, 6, 3, 18) == "Nat"
 
     def test_nat_plus_nat_stays_nat(self) -> None:
         # Guard against over-correction: a pure Nat/Nat join is still Nat.

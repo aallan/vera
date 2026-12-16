@@ -4035,7 +4035,7 @@ class TestAtImport:
 
     def test_the_tree_holds_the_seven_functions_the_sweep_met(self) -> None:
         """The three #1740 names, which no cycle's sample has drawn, and the
-        four the nights of cycles 2 and 3 scored as survivors, among the 26
+        four the nights of cycles 2 and 3 scored as survivors, among the 27
         the rule selects in the tree."""
         sources = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8")
                    for p in sorted((ROOT / "vera").rglob("*.py"))}
@@ -4049,7 +4049,7 @@ class TestAtImport:
         # decorated (an lru_cache): its call need not run its body.
         assert "vera/trap_registry.py::x_native_trap_conditions" not in found
         assert "vera/checker/registration.py::x_grammar_keyword_names" not in found
-        assert len(found) == 26
+        assert len(found) == 27
 
     def test_repro_a_generator_or_coroutine_functions_body_runs_later(self) -> None:
         """Calling a generator or coroutine function makes an object and runs

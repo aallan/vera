@@ -17,6 +17,7 @@ from vera.codegen import (
     compile,
     execute,
 )
+from vera.runtime import RuntimeInvariantError
 from vera.runtime.heap import (
     InstanceCaller,
     _ShadowGuard,
@@ -1554,7 +1555,9 @@ class TestShadowGuardPushBound791:
         assert isinstance(sp_global, wasmtime.Global)
         sp_global.set_value(caller, -8)
         with _ShadowGuard(caller) as guard:
+            # Not an overflow of the window but the runtime's own state:
+            # the failure-value boundary lets it through (#1502).
             with pytest.raises(
-                RuntimeError, match="host shadow-stack overflow",
+                RuntimeInvariantError, match="shadow-stack pointer is negative",
             ):
                 guard.push(0x1234)

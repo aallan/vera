@@ -6,13 +6,16 @@ callbacks call the module-level heap helpers in `vera.runtime.heap`.
 
 from __future__ import annotations
 
+import html as _html
+import importlib.util
+import re
+from html.parser import HTMLParser
 from typing import Any
 
 import wasmtime
 
 from vera.runtime.heap import (
     _alloc_attrs,
-    _alloc_result_err_string,
     _alloc_result_ok_i32,
     _alloc_string,
     _call_alloc,
@@ -25,13 +28,65 @@ from vera.runtime.heap import (
 )
 
 
+#: A numeric character reference as ``html.unescape`` reads one: ``&#`` and
+#: decimal digits, or ``&#x`` and hex digits, then an optional ``;``.  The
+#: leading zeros are apart from the digits that give its value.
+_NUMERIC_CHARREF = re.compile(r"&#(?:([xX])0*([0-9a-fA-F]+)|0*([0-9]+))(;?)")
+
+#: A reference with more significant digits than this, in either base, is
+#: past U+10FFFF.
+_CHARREF_DIGITS = 8
+
+
+def bounded_unescape(text: str) -> str:
+    """``html.unescape(text)``, for a numeric character reference of any
+    length (#1502).
+
+    ``html.unescape`` converts a reference's digits with ``int()``, which
+    Python refuses past 4,300 digits, so a long one raised Python's
+    integer-string limit out of the parser.  Each numeric reference is
+    written first with its leading zeros dropped, which leaves its value,
+    and so its character, as it was; one with more significant digits than
+    :data:`_CHARREF_DIGITS` is past U+10FFFF, and is written as the first
+    value past it, which ``html.unescape`` reads as U+FFFD, the character
+    the HTML standard gives a numeric reference outside the Unicode range,
+    as it does for a shorter one."""
+    def short(m: re.Match[str]) -> str:
+        x, hex_digits, dec_digits, semi = m.groups()
+        digits = hex_digits if x else dec_digits
+        if len(digits) > _CHARREF_DIGITS:
+            return "&#1114112" + semi
+        return f"&#{x}{digits}{semi}" if x else f"&#{digits}{semi}"
+    return _html.unescape(_NUMERIC_CHARREF.sub(short, text))
+
+
+def _bounded_html_parser() -> type[HTMLParser]:
+    """A private copy of ``html.parser`` whose ``unescape`` is
+    :func:`bounded_unescape`.
+
+    ``HTMLParser`` calls the module's own ``unescape`` for text and
+    attribute values; a copy of the module, not in ``sys.modules``, lets
+    this parser use the bounded one without changing ``html.parser`` for
+    any other code in the process."""
+    spec = importlib.util.find_spec("html.parser")
+    assert spec is not None and spec.loader is not None  # noqa: S101
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.unescape = bounded_unescape  # type: ignore[attr-defined]
+    parser: type[HTMLParser] = module.HTMLParser
+    return parser
+
+
+#: ``HTMLParser`` as :func:`_bounded_html_parser` builds it, its own class
+#: rather than the standard library's.
+_BoundedHTMLParser = _bounded_html_parser()
+
+
 def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
     """Register the requested HTML host functions on `linker`."""
-    from html.parser import HTMLParser as _HTMLParser
-
     from vera.wasm.html_serde import read_html, write_html
 
-    class _VeraHTMLParser(_HTMLParser):
+    class _VeraHTMLParser(_BoundedHTMLParser):  # type: ignore[misc,valid-type]
         """Lenient HTML parser producing a tree of node dicts."""
 
         def __init__(self) -> None:
@@ -185,35 +240,19 @@ def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
             caller: wasmtime.Caller, ptr: int, length: int,
         ) -> int:
             text = _read_wasm_string(caller, ptr, length)
-            # Parse-domain errors → Result.Err.  Narrow catch:
-            # parser failures (lenient HTMLParser raising on a
-            # genuinely malformed input) surface as
-            # ``Result.Err(str(exc))``.  We deliberately do NOT
-            # catch invariant violations (e.g. the
-            # ``_wrap_handle`` RuntimeError from #578 for an
-            # out-of-range handle, or any AssertionError from
-            # internal compiler bugs); those propagate as
-            # wasmtime traps so the diagnostic text reaches
-            # the user instead of being repackaged.
-            try:
-                parser = _VeraHTMLParser()
-                parser.feed(text)
-                root = parser.get_root()
-            except (ValueError, TypeError, AttributeError) as exc:
-                return _alloc_result_err_string(caller, str(exc))
+            # The parser is lenient: no input is malformed to it, so
+            # nothing it raises is a parse error with a message of its
+            # own.  Whatever it raises reaches the failure-value
+            # boundary (``vera.runtime.boundary``, #1502), which
+            # returns ``Err`` with the runtime's message, never the
+            # library's text; a ``RuntimeInvariantError`` from the
+            # marshalling below passes it, and stops the program.
+            parser = _VeraHTMLParser()
+            parser.feed(text)
+            root = parser.get_root()
             # #692: hold the shadow-stack window open across
             # the full tree marshalling AND the final
-            # Result.Ok wrapper alloc.  Shadow-stack work is
-            # OUTSIDE the parse try/except so host-side
-            # invariant violations (``_ShadowGuard`` overflow,
-            # ``_wrap_handle`` RuntimeError, AssertionErrors)
-            # propagate as wasmtime traps rather than being
-            # repackaged as user-domain parse errors.  Matches
-            # ``host_md_parse`` and ``host_json_parse``
-            # structurally — caught by pr-review-toolkit:
-            # before this restructure, the with-block was
-            # inside the narrow except above, contradicting
-            # the comment that claimed otherwise.
+            # Result.Ok wrapper alloc.
             with _ShadowGuard(caller) as guard:
                 html_ptr = write_html(
                     caller, _call_alloc, _write_i32,

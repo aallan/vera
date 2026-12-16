@@ -143,23 +143,39 @@ public fn f(@{param} -> @{ret})
 _LITERAL_ONLY = (
     "0", "5", "9223372036854775807",
     "0 - 3", "2 - 5", "(0 - 3) + 1", "(1 - 4) * 2", "(0 - 7) / 2",
-    "(0 - 7) % 2", "5 - 2", "(0 - 3) - (0 - 5)", "3 * 4", "7 / 0",
+    "5 - 2", "(0 - 3) - (0 - 5)", "3 * 4", "7 / 0",
+    "((0 - 7) % 2) - 3",
 )
+
+#: A remainder is a `Nat` whatever its operands (spec §4.4, #1978), and a
+#: literal-only one is no exception: its type is the operator's, not its
+#: value's (`7 % 0` computes no value and is a `Nat` too).
+_LITERAL_ONLY_REMAINDER = (
+    "(0 - 7) % 2", "7 % 2", "7 % (0 - 2)", "7 % 0", "(1 - 4) * 2 % 5",
+    "(7 % 5) - (5 % 3)",
+)
+
+
+def _literal_only_type(expr: str) -> str | None:
+    # Written as a tuple component, a position with no type of its own
+    # (`Tuple(...)` synthesizes each component with no expected type).
+    source = _fn(f"let Tuple<@Int, @Int> = Tuple(0, {expr});\n  @Int.0")
+    arts = pipeline.check(source).artifacts
+    line = source.splitlines().index(
+        f"  let Tuple<@Int, @Int> = Tuple(0, {expr});") + 1
+    col = len("  let Tuple<@Int, @Int> = Tuple(0, ") + 1
+    key = (line, col, line, col + len(expr))
+    return arts.expr_types[key]
 
 
 class TestALiteralOnlyExpressionIsInt:
     @pytest.mark.parametrize("expr", _LITERAL_ONLY)
     def test_synthesized_type(self, expr: str) -> None:
-        # Written as a tuple component, a position with no type of its own
-        # (`Tuple(...)` synthesizes each component with no expected type).
-        source = _fn(f"let Tuple<@Int, @Int> = Tuple(0, {expr});\n  @Int.0")
-        ast = parse_to_ast(source)
-        _diags, arts = typecheck_with_artifacts(ast, source)
-        line = source.splitlines().index(
-            f"  let Tuple<@Int, @Int> = Tuple(0, {expr});") + 1
-        col = len("  let Tuple<@Int, @Int> = Tuple(0, ") + 1
-        key = (line, col, line, col + len(expr))
-        assert arts.expr_types[key] == "Int"
+        assert _literal_only_type(expr) == "Int"
+
+    @pytest.mark.parametrize("expr", _LITERAL_ONLY_REMAINDER)
+    def test_a_remainder_is_nat(self, expr: str) -> None:
+        assert _literal_only_type(expr) == "Nat"
 
 
 # ---------------------------------------------------------------------

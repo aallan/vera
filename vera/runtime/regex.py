@@ -6,6 +6,8 @@ callbacks call the module-level heap helpers in `vera.runtime.heap`.
 
 from __future__ import annotations
 
+import re
+
 import wasmtime
 
 from vera.runtime.heap import (
@@ -21,6 +23,30 @@ from vera.runtime.heap import (
     _write_i32,
 )
 
+#: What ``re`` raises on a pattern or a replacement it will not take (#1502):
+#: ``re.error`` for a malformed one, and three more that are not
+#: ``re.error``: ``OverflowError`` for a repetition count past its engine's
+#: bound (``a{4294967296}``), ``RecursionError`` for a pattern nested past its
+#: parser's recursion, and ``IndexError`` for a replacement naming a group the
+#: pattern lacks (``\g<foo>``; a missing ``\1`` is ``re.error``).  Each is an
+#: ``Err``; anything else still reaches the boundary's own rule
+#: (``vera.runtime.boundary``).
+_REFUSED: tuple[type[Exception], ...] = (re.error, OverflowError, RecursionError, IndexError)
+
+
+def _refusal(exc: Exception) -> str:
+    """The ``Err`` message for a refused pattern or replacement: ``re``'s
+    own for a malformed one, as it was, and Vera's for the other three."""
+    if isinstance(exc, OverflowError):
+        return ("invalid regex: a repetition count in the pattern is larger "
+                "than this host's regex engine allows")
+    if isinstance(exc, RecursionError):
+        return ("invalid regex: the pattern is nested more deeply than this "
+                "host's regex engine allows")
+    if isinstance(exc, IndexError):
+        return "invalid replacement: it refers to a group the pattern does not define"
+    return f"invalid regex: {exc}"
+
 
 def register_regex(linker: wasmtime.Linker) -> None:
     """Register the requested Regex host functions on `linker`."""
@@ -35,9 +61,9 @@ def register_regex(linker: wasmtime.Linker) -> None:
         try:
             matched = _re.search(pattern, input_str) is not None
             return _alloc_result_ok_i32(caller, 1 if matched else 0)
-        except _re.error as exc:
+        except _REFUSED as exc:
             return _alloc_result_err_string(
-                caller, f"invalid regex: {exc}",
+                caller, _refusal(exc),
             )
 
     regex_match_type = wasmtime.FuncType(
@@ -64,9 +90,9 @@ def register_regex(linker: wasmtime.Linker) -> None:
             else:
                 option_ptr = _alloc_option_none(caller)
             return _alloc_result_ok_i32(caller, option_ptr)
-        except _re.error as exc:
+        except _REFUSED as exc:
             return _alloc_result_err_string(
-                caller, f"invalid regex: {exc}",
+                caller, _refusal(exc),
             )
 
     regex_find_type = wasmtime.FuncType(
@@ -105,9 +131,9 @@ def register_regex(linker: wasmtime.Linker) -> None:
                 _write_i32(caller, adt_ptr + 4, backing_ptr)
                 _write_i32(caller, adt_ptr + 8, count)
             return adt_ptr
-        except _re.error as exc:
+        except _REFUSED as exc:
             return _alloc_result_err_string(
-                caller, f"invalid regex: {exc}",
+                caller, _refusal(exc),
             )
 
     regex_find_all_type = wasmtime.FuncType(
@@ -133,9 +159,9 @@ def register_regex(linker: wasmtime.Linker) -> None:
                 pattern, replacement, input_str, count=1,
             )
             return _alloc_result_ok_string(caller, result_str)
-        except _re.error as exc:
+        except _REFUSED as exc:
             return _alloc_result_err_string(
-                caller, f"invalid regex: {exc}",
+                caller, _refusal(exc),
             )
 
     regex_replace_type = wasmtime.FuncType(
