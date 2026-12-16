@@ -12,6 +12,105 @@ from vera import ast
 from vera.wasm.helpers import WasmSlotEnv, gc_shadow_push
 
 
+#: The `Err` text of every check that a run of bytes is UTF-8, before the
+#: offset of the first byte that is not part of a well-formed sequence:
+#: `bytes_to_string` (spec §9.6.11) and `IO.read_file` (spec §9.5.1), on
+#: every host.  One sentence, the runtime's own, never a decoder's.
+INVALID_UTF8 = "invalid UTF-8 at byte "
+
+
+def utf8_scan(
+    src: str, n: str, i: str, lead: str, need: str, lo: str, hi: str,
+    second: str,
+) -> list[str]:
+    """WAT that checks the *n* bytes at *src* are well-formed UTF-8, by
+    Unicode's table of well-formed byte sequences (§3.9, Table 3-7), from
+    the offset *i* holds.
+
+    A lead byte from ``C2`` to ``F4`` names how many continuation bytes
+    follow it and the range its second byte must be in: ``A0``..``BF``
+    after ``E0``, ``80``..``9F`` after ``ED`` (no surrogate), ``90``..``BF``
+    after ``F0``, ``80``..``8F`` after ``F4`` (nothing above U+10FFFF),
+    ``80``..``BF`` otherwise; every later byte is in ``80``..``BF``.
+    ``80``..``C1`` and ``F5``..``FF`` lead nothing, and a sequence the
+    bytes end inside is not well formed.
+
+    The instructions fall through when every sequence is well formed, and
+    branch to the enclosing ``$u8_bad`` block, with *i* holding the offset
+    of the first byte of the first sequence that is not (the offset
+    CPython's strict decoder reports as ``start``), otherwise.  The other
+    arguments name ``i32`` locals the scan uses as scratch.  One emitter for
+    every such check, so `bytes_to_string` and the WASI adapter's
+    `IO.read_file` read one table.
+    """
+    def at(offset: int) -> list[str]:
+        # The byte `offset` past the sequence's first.
+        return [f"local.get {src}", f"local.get {i}", "i32.add",
+                f"i32.load8_u offset={offset}"]
+
+    def continuation(offset: int) -> list[str]:
+        # Leave the decode unless the byte is in 80..BF.
+        return [*at(offset), "i32.const 192", "i32.and", "i32.const 128",
+                "i32.ne", "br_if $u8_bad"]
+
+    ins: list[str] = []
+    ins.append("block $u8_ok")
+    ins.append("loop $u8_next")
+    # Every sequence read: well formed.
+    ins.extend([f"local.get {i}", f"local.get {n}", "i32.ge_u",
+                "br_if $u8_ok"])
+    ins.extend([*at(0), f"local.set {lead}"])
+    # ASCII is a sequence of one byte.
+    ins.extend([f"local.get {lead}", "i32.const 128", "i32.lt_u", "if",
+                f"  local.get {i}", "  i32.const 1", "  i32.add",
+                f"  local.set {i}", "  br $u8_next", "end"])
+    # 80..C1 and F5..FF lead no sequence.
+    ins.extend([f"local.get {lead}", "i32.const 194", "i32.lt_u",
+                "br_if $u8_bad",
+                f"local.get {lead}", "i32.const 244", "i32.gt_u",
+                "br_if $u8_bad"])
+    ins.extend(["i32.const 128", f"local.set {lo}",
+                "i32.const 191", f"local.set {hi}"])
+    ins.extend([
+        f"local.get {lead}", "i32.const 224", "i32.lt_u", "if",
+        "  i32.const 1", f"  local.set {need}",
+        "else",
+        f"  local.get {lead}", "  i32.const 240", "  i32.lt_u", "  if",
+        "    i32.const 2", f"    local.set {need}",
+        f"    local.get {lead}", "    i32.const 224", "    i32.eq", "    if",
+        "      i32.const 160", f"      local.set {lo}", "    end",
+        f"    local.get {lead}", "    i32.const 237", "    i32.eq", "    if",
+        "      i32.const 159", f"      local.set {hi}", "    end",
+        "  else",
+        "    i32.const 3", f"    local.set {need}",
+        f"    local.get {lead}", "    i32.const 240", "    i32.eq", "    if",
+        "      i32.const 144", f"      local.set {lo}", "    end",
+        f"    local.get {lead}", "    i32.const 244", "    i32.eq", "    if",
+        "      i32.const 143", f"      local.set {hi}", "    end",
+        "  end",
+        "end",
+    ])
+    # The sequence's last byte, `i + need`, is inside the array.
+    ins.extend([f"local.get {i}", f"local.get {need}", "i32.add",
+                f"local.get {n}", "i32.ge_u", "br_if $u8_bad"])
+    # The second byte in [lo, hi].
+    ins.extend([*at(1), f"local.tee {second}", f"local.get {lo}",
+                "i32.lt_u", "br_if $u8_bad",
+                f"local.get {second}", f"local.get {hi}", "i32.gt_u",
+                "br_if $u8_bad"])
+    # The third and fourth, continuation bytes.
+    ins.extend([f"local.get {need}", "i32.const 2", "i32.ge_u", "if",
+                *("  " + line for line in continuation(2)), "end"])
+    ins.extend([f"local.get {need}", "i32.const 3", "i32.eq", "if",
+                *("  " + line for line in continuation(3)), "end"])
+    ins.extend([f"local.get {i}", f"local.get {need}", "i32.add",
+                "i32.const 1", "i32.add", f"local.set {i}",
+                "br $u8_next"])
+    ins.append("end")  # loop $u8_next
+    ins.append("end")  # block $u8_ok
+    return ins
+
+
 class CallsEncodingMixin:
     """Methods for translating base64 and URL built-in functions."""
 
@@ -776,13 +875,7 @@ class CallsEncodingMixin:
         """Translate bytes_to_string(bytes) → Result<String, String> (i32 ptr).
 
         Decodes UTF-8 by Unicode's table of well-formed byte sequences
-        (§3.9, Table 3-7).  A lead byte from ``C2`` to ``F4`` names how many
-        continuation bytes follow it and the range its second byte must be
-        in: ``A0``..``BF`` after ``E0``, ``80``..``9F`` after ``ED`` (no
-        surrogate), ``90``..``BF`` after ``F0``, ``80``..``8F`` after ``F4``
-        (nothing above U+10FFFF), ``80``..``BF`` otherwise; every later byte
-        is in ``80``..``BF``.  ``80``..``C1`` and ``F5``..``FF`` lead
-        nothing, and a sequence the array ends inside is not well formed.
+        (§3.9, Table 3-7), which :func:`utf8_scan` emits.
 
         A well-formed array is copied into a string of its own, ``Ok``;
         any other is ``Err("invalid UTF-8 at byte N")``, ``N`` the offset of
@@ -799,7 +892,7 @@ class CallsEncodingMixin:
 
         self.needs_alloc = True
 
-        prefix_off, prefix_len = self.string_pool.intern("invalid UTF-8 at byte ")
+        prefix_off, prefix_len = self.string_pool.intern(INVALID_UTF8)
         empty_off, _ = self.string_pool.intern("")
 
         src = self.alloc_local("i32")
@@ -815,16 +908,6 @@ class CallsEncodingMixin:
         msg_ptr = self.alloc_local("i32")
         msg_len = self.alloc_local("i32")
 
-        def at(offset: int) -> list[str]:
-            # The byte `offset` past the sequence's first.
-            return [f"local.get {src}", f"local.get {i}", "i32.add",
-                    f"i32.load8_u offset={offset}"]
-
-        def continuation(offset: int) -> list[str]:
-            # Leave the decode unless the byte is in 80..BF.
-            return [*at(offset), "i32.const 192", "i32.and", "i32.const 128",
-                    "i32.ne", "br_if $u8_bad"]
-
         ins: list[str] = []
         ins.extend(arg_instrs)
         ins.append(f"local.set {n}")
@@ -834,60 +917,7 @@ class CallsEncodingMixin:
 
         ins.append("block $u8_done")
         ins.append("block $u8_bad")
-        ins.append("block $u8_ok")
-        ins.append("loop $u8_next")
-        # Every sequence read: well formed.
-        ins.extend([f"local.get {i}", f"local.get {n}", "i32.ge_u",
-                    "br_if $u8_ok"])
-        ins.extend([*at(0), f"local.set {lead}"])
-        # ASCII is a sequence of one byte.
-        ins.extend([f"local.get {lead}", "i32.const 128", "i32.lt_u", "if",
-                    f"  local.get {i}", "  i32.const 1", "  i32.add",
-                    f"  local.set {i}", "  br $u8_next", "end"])
-        # 80..C1 and F5..FF lead no sequence.
-        ins.extend([f"local.get {lead}", "i32.const 194", "i32.lt_u",
-                    "br_if $u8_bad",
-                    f"local.get {lead}", "i32.const 244", "i32.gt_u",
-                    "br_if $u8_bad"])
-        ins.extend(["i32.const 128", f"local.set {lo}",
-                    "i32.const 191", f"local.set {hi}"])
-        ins.extend([
-            f"local.get {lead}", "i32.const 224", "i32.lt_u", "if",
-            "  i32.const 1", f"  local.set {need}",
-            "else",
-            f"  local.get {lead}", "  i32.const 240", "  i32.lt_u", "  if",
-            "    i32.const 2", f"    local.set {need}",
-            f"    local.get {lead}", "    i32.const 224", "    i32.eq", "    if",
-            "      i32.const 160", f"      local.set {lo}", "    end",
-            f"    local.get {lead}", "    i32.const 237", "    i32.eq", "    if",
-            "      i32.const 159", f"      local.set {hi}", "    end",
-            "  else",
-            "    i32.const 3", f"    local.set {need}",
-            f"    local.get {lead}", "    i32.const 240", "    i32.eq", "    if",
-            "      i32.const 144", f"      local.set {lo}", "    end",
-            f"    local.get {lead}", "    i32.const 244", "    i32.eq", "    if",
-            "      i32.const 143", f"      local.set {hi}", "    end",
-            "  end",
-            "end",
-        ])
-        # The sequence's last byte, `i + need`, is inside the array.
-        ins.extend([f"local.get {i}", f"local.get {need}", "i32.add",
-                    f"local.get {n}", "i32.ge_u", "br_if $u8_bad"])
-        # The second byte in [lo, hi].
-        ins.extend([*at(1), f"local.tee {second}", f"local.get {lo}",
-                    "i32.lt_u", "br_if $u8_bad",
-                    f"local.get {second}", f"local.get {hi}", "i32.gt_u",
-                    "br_if $u8_bad"])
-        # The third and fourth, continuation bytes.
-        ins.extend([f"local.get {need}", "i32.const 2", "i32.ge_u", "if",
-                    *("  " + line for line in continuation(2)), "end"])
-        ins.extend([f"local.get {need}", "i32.const 3", "i32.eq", "if",
-                    *("  " + line for line in continuation(3)), "end"])
-        ins.extend([f"local.get {i}", f"local.get {need}", "i32.add",
-                    "i32.const 1", "i32.add", f"local.set {i}",
-                    "br $u8_next"])
-        ins.append("end")  # loop $u8_next
-        ins.append("end")  # block $u8_ok
+        ins.extend(utf8_scan(src, n, i, lead, need, lo, hi, second))
 
         # --- Ok: the bytes, copied into a string of their own ---------
         ins.append(f"i32.const {empty_off}")

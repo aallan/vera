@@ -1,38 +1,43 @@
 """`IO.read_file` and `IO.write_file` move a file's bytes on every host (#1731).
 
 The class is a hand-written host operation that follows its host's rules
-where the specification states one contract.  Its member here is the
-native host's file text: it read in text mode, with universal newlines, so
-`\\r\\n` and a lone `\\r` came back as `\\n`, and it wrote in text mode, so on
-Windows every `\\n` went to disk as `\\r\\n`.  The WASI command world's
-adapters move the bytes as they are (spec §13.4), and the native host now
-does the same: it reads and writes the file in binary mode, and neither
-operation translates a line ending on any platform (spec §9.5.1).
+where the specification states one contract.  Its members here are the file
+operations' handling of a file's bytes:
+
+- the native host read in text mode, with universal newlines, so `\\r\\n`
+  and a lone `\\r` came back as `\\n`, and wrote in text mode, so on Windows
+  every `\\n` went to disk as `\\r\\n`;
+- the native host wrote a `String` holding a byte that is not UTF-8 with
+  that byte replaced by U+FFFD, where the WASI command world wrote the bytes
+  as they are;
+- the WASI command world read a file that is not UTF-8 as an `Ok` holding
+  its bytes, where the native host gave an `Err`, in the text of Python's
+  decoder.
+
+Spec §9.5.1 states the one contract: neither operation translates a line
+ending; `write_file` writes the string's bytes as they are; `read_file` is
+`Err("invalid UTF-8 at byte N")` for a file that is not well-formed UTF-8,
+by `bytes_to_string`'s table and with its message, and otherwise `Ok` of the
+file's bytes, a byte-order mark included.
 
 The instrument crosses each payload with the hosts that perform the file
 operations, the native host and the WASI command world (the browser refuses
 both, which `tests/test_bytes_1711.py` holds), and with three directions:
 
 - **read**: the test writes the payload's bytes, and the program reads the
-  file and prints its length and its bytes in Base64;
+  file and prints its length and its bytes in Base64, or the `Err`;
 - **write**: the program builds a `String` holding the payload's bytes and
   writes it, and the test reads the file's bytes;
 - **round trip**: the program writes the payload and reads it back.
 
-Each cell asserts the bytes on disk or the string read back against the
-payload itself, not only that the two hosts agree.  The payloads are a CRLF
-file, a lone CR, LF alone (the control for Windows' translation on write), a
-UTF-8 byte-order mark, a NUL byte, an empty file, a megabyte of text with
-every line ending in it, and a payload that is not UTF-8.
-
-The last is a product that is not a settled cell.  What `IO.read_file`
-returns for a file that is not UTF-8, and what `IO.write_file` writes for a
-`String` holding bytes outside UTF-8 (`base64_decode` returns one), is not
-stated by spec §9.5.1, and the hosts differ today: the native host reads such
-a file as an `Err` and writes the string with each byte that does not decode
-replaced by U+FFFD, and the WASI component reads and writes the bytes as they
-are.  Those cells assert that the hosts agree and are strict `xfail`s, so the
-answer, when the specification gives it, turns them green.
+Each cell asserts the bytes on disk and the string or `Err` read back
+against the payload itself, not only that the two hosts agree.  The
+payloads are a CRLF file, a lone CR, LF alone (the control for Windows'
+translation on write), a UTF-8 byte-order mark, a NUL byte, an empty file,
+a megabyte of text with every line ending in it, and six that are not
+UTF-8: a bad byte at the start, in the middle and at the end, one after a
+four-byte character (so the offset is a byte's, not a character's), an
+encoded surrogate, and a three-byte sequence the file ends inside.
 """
 
 from __future__ import annotations
@@ -54,6 +59,7 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/codegen/wasi.py",
     "vera/runtime/heap.py",
     "vera/runtime/wasi_host.py",
+    "vera/wasm/calls_encoding.py",
 ])
 
 #: The unit the megabyte payload repeats: an ASCII letter, a two-byte
@@ -61,7 +67,7 @@ pytestmark = pytest.mark.matrix(decides=[
 _UNIT = b"ab\xc3\xa9\r\n\r\n\n"
 _REPEATS = (1 << 20) // len(_UNIT) + 1
 
-#: The payloads, by name.  Each holds well-formed UTF-8 bar `non_utf8`.
+#: The payloads, by name.
 PAYLOADS: dict[str, bytes] = {
     "crlf": b"a\r\nb\r\n",
     "lone_cr": b"a\rb\r",
@@ -70,12 +76,26 @@ PAYLOADS: dict[str, bytes] = {
     "nul": b"a\x00b\r\n",
     "empty": b"",
     "megabyte": _UNIT * _REPEATS,
+    "bad_start": b"\xffAB",
     "non_utf8": b"A\xffB\r\n",
+    "bad_end": b"AB\xff",
+    "bad_after_emoji": b"\xf0\x9f\x98\x80\xffz",
+    "surrogate": b"a\xed\xa0\x80b",
+    "truncated_end": b"AB\xe2\x82",
 }
 
-#: Payloads whose cells wait on the language question the module docstring
-#: names.
-_OPEN = frozenset({"non_utf8"})
+#: The payloads that are not well-formed UTF-8, each with the offset of the
+#: first byte of its first sequence that is not well formed: the `N` of
+#: `invalid UTF-8 at byte N`.  Written out, not computed by a decoder, so
+#: the oracle is not the native host's own.
+BAD_AT: dict[str, int] = {
+    "bad_start": 0,
+    "non_utf8": 1,
+    "bad_end": 2,
+    "bad_after_emoji": 4,
+    "surrogate": 1,
+    "truncated_end": 2,
+}
 
 TARGETS = ("native", "wasi-p2")
 DIRECTIONS = ("read", "write", "round_trip")
@@ -111,7 +131,7 @@ private fn shown(@Result<String, String> -> @String)
     Ok(@String) -> string_concat(string_concat(
       string_concat("ok ", nat_to_string(string_length(@String.0))), " "),
       base64_encode(@String.0)),
-    Err(@String) -> "err"
+    Err(@String) -> string_concat("err ", @String.0)
   }
 }
 
@@ -150,17 +170,21 @@ public fn main(@Unit -> @Unit)
 """
 
 
-def _shown(payload: bytes) -> str:
-    """What `shown` prints for an `Ok` holding *payload*."""
+def _read_back(name: str) -> str:
+    """What `shown` prints for `IO.read_file` of the payload *name*: an `Ok`
+    holding its bytes, or the `Err` naming its first bad byte."""
+    if name in BAD_AT:
+        return f"err invalid UTF-8 at byte {BAD_AT[name]}"
+    payload = PAYLOADS[name]
     return f"ok {len(payload)} {base64.b64encode(payload).decode('ascii')}"
 
 
-def _expected(direction: str, payload: bytes) -> str:
+def _expected(direction: str, name: str) -> str:
     if direction == "read":
-        return _shown(payload)
+        return _read_back(name)
     if direction == "write":
         return "written"
-    return f"written\n{_shown(payload)}"
+    return f"written\n{_read_back(name)}"
 
 
 def _compile(source: str, name: str) -> CompileResult:
@@ -196,7 +220,7 @@ def _run(direction: str, payload: bytes, target: str,
 def _cells() -> list[object]:
     return [pytest.param(name, direction, target,
                          id=f"{name}-{direction}-{target}")
-            for name in PAYLOADS if name not in _OPEN
+            for name in PAYLOADS
             for direction in DIRECTIONS
             for target in TARGETS]
 
@@ -206,40 +230,57 @@ def test_the_file_holds_the_string_s_bytes(
     name: str, direction: str, target: str,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The payload's bytes, unchanged, on disk and in the string read back,
-    on each host that performs the file operations."""
+    """The payload's bytes, unchanged, on disk; read back as the string
+    holding them, or for a payload that is not UTF-8 as the `Err` naming
+    its first bad byte; on each host that performs the file operations."""
     payload = PAYLOADS[name]
     monkeypatch.chdir(tmp_path)
     out, on_disk = _run(direction, payload, target, tmp_path)
-    assert out == _expected(direction, payload)
+    assert out == _expected(direction, name)
     if direction != "read":
         assert on_disk == payload
 
 
-_OPEN_REASON = (
-    "spec §9.5.1 does not say what IO.read_file returns for a file that is"
-    " not UTF-8, or what IO.write_file writes for a String that is not"
-    " UTF-8 (#1731)")
+# =====================================================================
+# The same table as bytes_to_string
+# =====================================================================
+
+_SAME_TABLE = _HELPERS + """\
+private fn shown_bytes(@Result<Array<Byte>, String> -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Result<Array<Byte>, String>.0 {
+    Ok(@Array<Byte>) -> shown(bytes_to_string(@Array<Byte>.0)),
+    Err(@String) -> string_concat("bytes err ", @String.0)
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print(shown(IO.read_file("in.bin")));
+  IO.print("\\n");
+  IO.print(shown_bytes(IO.read_bytes("in.bin")))
+}
+"""
 
 
-@pytest.mark.xfail(strict=True, reason=_OPEN_REASON)
-@pytest.mark.parametrize("direction", DIRECTIONS)
-@pytest.mark.parametrize("name", sorted(_OPEN))
-def test_the_hosts_agree_on_bytes_outside_utf8(
-    name: str, direction: str,
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("name", sorted(BAD_AT))
+def test_read_file_refuses_what_bytes_to_string_refuses(
+    name: str, target: str,
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """What each host prints and leaves on disk for a payload that is not
-    UTF-8.  No answer is asserted, only that the hosts give the same one:
-    the specification does not yet say which it is."""
-    payload = PAYLOADS[name]
-    seen = []
-    for target in TARGETS:
-        directory = tmp_path / target
-        directory.mkdir()
-        monkeypatch.chdir(directory)
-        seen.append(_run(direction, payload, target, directory))
-    assert seen[0] == seen[1]
+    """`IO.read_file` of a file that is not UTF-8 gives the `Err` that
+    `bytes_to_string` gives for the file's bytes, on each host."""
+    (tmp_path / "in.bin").write_bytes(PAYLOADS[name])
+    monkeypatch.chdir(tmp_path)
+    out = _stdout(_compile(_SAME_TABLE, "same_table"), target)
+    assert out == f"{_read_back(name)}\n{_read_back(name)}"
 
 
 # =====================================================================
@@ -287,16 +328,15 @@ def test_repro_1731_crlf_reads_back_as_written(
     assert (tmp_path / "crlf.txt").read_bytes() == b"a\r\nb\r\n"
 
 
-@pytest.mark.xfail(strict=True, reason=_OPEN_REASON)
-def test_repro_1731_the_hosts_agree_on_the_issue_s_program(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("target", TARGETS)
+def test_repro_1731_the_issue_s_program(
+    target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The issue's program whole: the two hosts print the same line."""
-    result = _compile(_REPRO, "repro_1731")
-    printed = []
-    for target in TARGETS:
-        directory = tmp_path / target
-        directory.mkdir()
-        monkeypatch.chdir(directory)
-        printed.append(_stdout(result, target))
-    assert printed[0] == printed[1]
+    """The issue's program whole, on each host: the three bytes `A`, `FF`,
+    `B` reach the disk as they are, and reading them back is the `Err`
+    naming the byte at offset 1."""
+    monkeypatch.chdir(tmp_path)
+    out = _stdout(_compile(_REPRO, "repro_1731"), target)
+    assert out == "crlf 6 bin err invalid UTF-8 at byte 1\n"
+    assert (tmp_path / "crlf.txt").read_bytes() == b"a\r\nb\r\n"
+    assert (tmp_path / "bin.dat").read_bytes() == b"A\xffB"

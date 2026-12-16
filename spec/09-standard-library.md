@@ -392,6 +392,8 @@ public fn main(-> @Unit)
 }
 ```
 
+`write_file` writes the bytes the string holds, as they are: no byte is decoded, replaced or translated, on any platform or target. `read_file` reads the file's bytes and checks that they are well-formed UTF-8 by the table `bytes_to_string` uses (Section 9.6.11). When they are, it is `Ok` of the string those bytes are; when they are not, it is `Err("invalid UTF-8 at byte N")`, where `N` is the zero-based offset of the first byte of the first sequence that is not well formed, the `Err` `bytes_to_string` gives for the same bytes. The message is the same sentence on every host. `read_bytes` is the operation for a file that is not text. A byte-order mark is kept: it is the UTF-8 encoding of U+FEFF, so a file that begins with one reads as a string that begins with U+FEFF, and writing that string writes the mark.
+
 Neither `read_file` nor `write_file` translates a line ending, on any platform or target: `read_file` gives a `\r\n` or a lone `\r` in the file as it is, and `write_file` writes each `\n`, `\r\n` and `\r` in the string as it is, with no `\r` added on Windows.
 
 `read_bytes` and `write_bytes` move a file's bytes as they are: no byte is decoded, replaced or translated, a line ending included, on any platform. `read_bytes` is `Err` only for a file that cannot be opened or read, and an empty file is `Ok` of the empty array. `string_to_bytes` and `bytes_to_string` (Section 9.6.11) convert between bytes and a `String`.

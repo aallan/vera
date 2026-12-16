@@ -69,6 +69,7 @@ from vera.builtins import (
     wasi_refused,
 )
 from vera.trap_registry import TRAP_KINDS, signal_instructions
+from vera.wasm.calls_encoding import INVALID_UTF8, utf8_scan
 
 if TYPE_CHECKING:
     from vera.codegen.api import CompileResult
@@ -773,6 +774,8 @@ def _build_statics(
         msgs["unk"] = "unknown filesystem error"
     if used & _FS_WRITERS:
         msgs["closed"] = "stream closed"
+    if "read_file" in used:
+        msgs["u8bad"] = INVALID_UTF8
 
     cursor = arena_base + _SLAB_SIZE
     errtab = 0
@@ -1263,7 +1266,115 @@ def _helper_funcs(used: set[str], lay: _Layout) -> list[str]:
         out.append(_strip_path())
         out.append(_errno_str(lay))
         out.append(_debug_string(lay))
+    if "read_file" in used:
+        out.append(_utf8_bad_at())
+        out.append(_utf8_err(lay))
     return out
+
+
+def _utf8_bad_at() -> str:
+    """``$utf8_bad_at(src, n)``: -1 when the *n* bytes at *src* are
+    well-formed UTF-8, and otherwise the offset of the first byte of the
+    first sequence that is not.  The scan is `bytes_to_string`'s own
+    (:func:`vera.wasm.calls_encoding.utf8_scan`), so `IO.read_file` reads a
+    file by the one table spec §9.6.11 states (spec §9.5.1, #1731)."""
+    scan = utf8_scan("$src", "$n", "$i", "$lead", "$need", "$lo", "$hi",
+                     "$second")
+    body = "".join(f"    {line}\n" for line in scan)
+    return (
+        "  (func $utf8_bad_at (param $src i32) (param $n i32) "
+        "(result i32)\n"
+        "    (local $i i32)\n"
+        "    (local $lead i32)\n"
+        "    (local $need i32)\n"
+        "    (local $lo i32)\n"
+        "    (local $hi i32)\n"
+        "    (local $second i32)\n"
+        "    block $u8_bad\n"
+        f"{body}"
+        "    i32.const -1\n"
+        "    return\n"
+        "    end\n"
+        "    local.get $i\n"
+        "  )"
+    )
+
+
+def _utf8_err(lay: _Layout) -> str:
+    """``$utf8_err(at)``: the `Err` of `IO.read_file` for a file that is not
+    UTF-8, ``invalid UTF-8 at byte N`` with *at* as ``N`` in decimal, the
+    sentence `bytes_to_string` and the native host give (spec §9.5.1)."""
+    pre_ptr, pre_len = lay.statics["u8bad"]
+    return (
+        "  (func $utf8_err (param $at i32) (result i32)\n"
+        "    (local $digits i32)\n"
+        "    (local $v i32)\n"
+        "    (local $len i32)\n"
+        "    (local $msg i32)\n"
+        "    (local $p i32)\n"
+        # How many decimal digits `at` has.
+        "    i32.const 1\n"
+        "    local.set $digits\n"
+        "    local.get $at\n"
+        "    local.set $v\n"
+        "    block $counted\n"
+        "    loop $count\n"
+        "      local.get $v\n"
+        "      i32.const 10\n"
+        "      i32.lt_u\n"
+        "      br_if $counted\n"
+        "      local.get $v\n"
+        "      i32.const 10\n"
+        "      i32.div_u\n"
+        "      local.set $v\n"
+        "      local.get $digits\n"
+        "      i32.const 1\n"
+        "      i32.add\n"
+        "      local.set $digits\n"
+        "      br $count\n"
+        "    end\n"
+        "    end\n"
+        # The message: the static prefix, then the digits.
+        f"    i32.const {pre_len}\n"
+        "    local.get $digits\n"
+        "    i32.add\n"
+        "    local.tee $len\n"
+        "    call $alloc\n"
+        "    local.set $msg\n"
+        "    local.get $msg\n"
+        f"    i32.const {pre_ptr}\n"
+        f"    i32.const {pre_len}\n"
+        "    memory.copy\n"
+        # The digits, from the last to the first.
+        "    local.get $msg\n"
+        "    local.get $len\n"
+        "    i32.add\n"
+        "    local.set $p\n"
+        "    local.get $at\n"
+        "    local.set $v\n"
+        "    loop $digit\n"
+        "      local.get $p\n"
+        "      i32.const 1\n"
+        "      i32.sub\n"
+        "      local.tee $p\n"
+        "      local.get $v\n"
+        "      i32.const 10\n"
+        "      i32.rem_u\n"
+        "      i32.const 48\n"
+        "      i32.add\n"
+        "      i32.store8\n"
+        "      local.get $v\n"
+        "      i32.const 10\n"
+        "      i32.div_u\n"
+        "      local.tee $v\n"
+        "      br_if $digit\n"
+        "    end\n"
+        "    i32.const 1\n"
+        "    local.get $msg\n"
+        "    local.get $len\n"
+        "    call $mk_res_str\n"
+        "  )"
+    )
 
 
 def _ensure_handle(which: str, lower: str) -> str:
@@ -2214,7 +2325,23 @@ def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
     """The adapter's read of a file whole: its bytes as they are, the `Ok`
     payload of `IO.read_file` and, under *name* ``read_bytes``, of
     `IO.read_bytes` (a `String` and an `Array<Byte>` lay their bytes out
-    alike)."""
+    alike).  `IO.read_file` checks the bytes are well-formed UTF-8 first,
+    and is the `Err` ``invalid UTF-8 at byte N`` when they are not (spec
+    §9.5.1, #1731); `IO.read_bytes` takes them as they are."""
+    utf8_check = (
+        "    local.get $buf\n"
+        "    local.get $n\n"
+        "    call $utf8_bad_at\n"
+        "    local.tee $bad\n"
+        "    i32.const -1\n"
+        "    i32.ne\n"
+        "    if\n"
+        "      local.get $bad\n"
+        "      call $utf8_err\n"
+        "      return\n"
+        "    end\n"
+    ) if name == "read_file" else ""
+    bad_local = "    (local $bad i32)\n" if name == "read_file" else ""
     nopre_ptr, nopre_len = lay.statics["nopre"]
     op = lay.slab("open")
     st = lay.slab("stream")
@@ -2233,6 +2360,7 @@ def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
         "    (local $new i32)\n"
         "    (local $mp i32)\n"
         "    (local $ml i32)\n"
+        f"{bad_local}"
         "    call $get_preopen\n"
         "    local.tee $dfd\n"
         "    i32.const -1\n"
@@ -2401,6 +2529,7 @@ def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
         "      call $mk_res_str\n"
         "      return\n"
         "    end\n"
+        f"{utf8_check}"
         "    i32.const 0\n"
         "    local.get $buf\n"
         "    local.get $n\n"

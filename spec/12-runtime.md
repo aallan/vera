@@ -211,9 +211,9 @@ The `execute()` function accepts an optional `stdin` parameter. If provided, `re
 
 **Behaviour:**
 1. Decode the file path from linear memory.
-2. Attempt to read the file's bytes, with no line ending translated (Chapter 9, Section 9.5.1), and decode them as UTF-8.
-3. On success: construct a `Result.Ok` ADT on the WASM heap containing the file contents as a String (tag=0, str\_ptr, str\_len). Return the heap pointer.
-4. On failure: construct a `Result.Err` ADT containing the error message (tag=1, str\_ptr, str\_len). Return the heap pointer.
+2. Attempt to read the file's bytes, with no line ending translated, and check that they are well-formed UTF-8 (Chapter 9, Section 9.5.1).
+3. On success: construct a `Result.Ok` ADT on the WASM heap containing the file's bytes as a String (tag=0, str\_ptr, str\_len). Return the heap pointer.
+4. On failure: construct a `Result.Err` ADT containing the error message (tag=1, str\_ptr, str\_len). Return the heap pointer. For bytes that are not well-formed UTF-8 the message is `invalid UTF-8 at byte N` (Chapter 9, Section 9.5.1).
 
 The host allocates memory via the exported `$alloc` function.
 
@@ -230,8 +230,8 @@ The host allocates memory via the exported `$alloc` function.
 **Returns:** `i32`, a heap pointer to a `Result<Unit, String>` ADT value.
 
 **Behaviour:**
-1. Decode the file path and content from linear memory.
-2. Attempt to write the content to the file, with no line ending translated (Chapter 9, Section 9.5.1).
+1. Decode the file path from linear memory, and read the content string's bytes.
+2. Attempt to write those bytes to the file as they are, with no byte decoded, replaced or translated, a line ending included (Chapter 9, Section 9.5.1).
 3. On success: construct a `Result.Ok` ADT with tag=0 (no payload for Unit). Return the heap pointer.
 4. On failure: construct a `Result.Err` ADT containing the error message (tag=1, str\_ptr, str\_len). Return the heap pointer.
 

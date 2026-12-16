@@ -102,7 +102,7 @@ Host data larger than the arena (for example an argv list over
 |---|---|
 | `IO.print` / `IO.stderr` | `wasi:cli/stdout`, `wasi:cli/stderr` + `wasi:io/streams` (chunked at the 4096-byte `blocking-write-and-flush` cap) |
 | `IO.read_line` / `IO.read_char` | `wasi:cli/stdin` + `wasi:io/streams` |
-| `IO.read_file` / `IO.write_file` / `IO.read_bytes` / `IO.write_bytes` | `wasi:filesystem/types` + `wasi:filesystem/preopens` (paths resolve against the first preopened directory; the bytes cross as they are, in both directions) |
+| `IO.read_file` / `IO.write_file` / `IO.read_bytes` / `IO.write_bytes` | `wasi:filesystem/types` + `wasi:filesystem/preopens` (paths resolve against the first preopened directory; a write puts the bytes it is given on disk as they are, `IO.read_bytes` gives the file's bytes as they are, and `IO.read_file` gives them only when they are well-formed UTF-8, and is `Err("invalid UTF-8 at byte N")` otherwise, as on every host: Chapter 9, Section 9.5.1) |
 | `IO.args` | `wasi:cli/environment.get-arguments` (skips `argv[0]`) |
 | `IO.get_env` | `wasi:cli/environment.get-environment` |
 | `IO.exit` | `wasi:cli/exit` (Section 13.6) |
