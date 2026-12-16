@@ -154,7 +154,12 @@ def test_repro_2009_ast_json_keeps_a_float_as_it_is() -> None:
 
 def test_repro_2009_ast_json_overflow_float_literal(tmp_path: Path) -> None:
     """#2009: ``vera ast --json`` on a decimal float literal that overflows
-    IEEE 754 binary64 writes ``"inf"``, never bare ``Infinity``."""
+    IEEE 754 binary64 wrote ``"inf"``.  Since #2021 no literal is infinite:
+    the program is refused (E041), the refusal a strict JSON envelope, and
+    the tree's writer still writes a non-finite float it is handed as the
+    text ``float_to_string`` gives, never bare ``Infinity``."""
+    from vera.ast import _serialise
+
     big = "9" * 310 + ".0"
     src = f"""\
 public fn f(@Unit -> @Float64)
@@ -167,11 +172,12 @@ public fn f(@Unit -> @Float64)
 """
     path = _write(tmp_path, "big.vera", src)
     ran = pipeline.cli("ast", "--json", path)
-    assert ran.returncode == 0, ran.stderr
+    assert ran.returncode != 0
     parsed = _strict_loads(ran.stdout)
-    body = parsed["declarations"][0]["decl"]["body"]["expr"]
-    assert body["_type"] == "FloatLit"
-    assert body["value"] == "inf"
+    assert [d["error_code"] for d in parsed["diagnostics"]] == ["E041"]
+    assert _serialise(math.inf) == "inf"
+    assert _serialise(-math.inf) == "-inf"
+    assert _serialise(math.nan) == "nan"
 
 
 def test_repro_2009_writer_refuses_unnormalised_non_finite() -> None:

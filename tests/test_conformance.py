@@ -279,14 +279,16 @@ _UNPARSED = _ENTRIES["ch01_whitespace_nbsp_rejected"]
 def test_a_parse_stage_negative_is_held_to_its_code() -> None:
     """The corpus's parse-stage negative passes its check stage, skips the
     two stages that need a parse, and is one of the programs the sweeps
-    skip; with another code it fails."""
+    skip, with the corpus's other parse-stage negative (#2021); with
+    another code it fails."""
     assert golden.error_stage(_UNPARSED) == "parse"
     TestConformance().test_check(_UNPARSED)
     for stage in ("test_parse", "test_format_idempotent"):
         with pytest.raises(pytest.skip.Exception):
             getattr(TestConformance(), stage)(_UNPARSED)
     assert golden.unparsed_programs(CONFORMANCE_DIR) == frozenset(
-        {(CONFORMANCE_DIR / _UNPARSED["file"]).resolve()})
+        (CONFORMANCE_DIR / name).resolve() for name in (
+            _UNPARSED["file"], "ch01_float_literal_too_large.vera"))
     with pytest.raises(AssertionError, match="to fail parse with E001"):
         TestConformance().test_check({**_UNPARSED, "expected_error": "E001"})
 

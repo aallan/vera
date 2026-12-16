@@ -266,6 +266,10 @@ PRE_CHECKER: dict[str, tuple[str, dict[str, str | bytes]]] = {
                       "  effects(pure)\n  ensures(true)\n{\n  @Int.0\n}\n"}),
     "E040": ("E040", {"main.vera": _INT + "  @Int.0 |> 1\n}\n"}),
     "E040_segment": ("E040", {"main.vera": _STR + '  "a \\(@Int.0 |> 1) b"\n}\n'}),
+    "E041": ("E041", {"main.vera": "public fn f(@Int -> @Float64)\n" + _H
+                      + "  " + "9" * 310 + ".0\n}\n"}),
+    "E041_segment": ("E041", {"main.vera": _STR + '  "a \\(' + "9" * 310
+                              + '.0) b"\n}\n'}),
 }
 
 #: The pre-checker codes no program raises, and why.
@@ -277,7 +281,7 @@ NOT_RAISED = {
 
 
 def test_the_matrix_covers_every_pre_checker_code() -> None:
-    """Every code of the parse range (E001-E040) is a cell or is named as
+    """Every code of the parse range (E001-E049) is a cell or is named as
     raised by no program."""
     pre = {c for c in ERROR_CODES if re.fullmatch(r"E0[0-4]\d", c)}
     covered = {code for code, _ in PRE_CHECKER.values()}

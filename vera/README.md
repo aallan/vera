@@ -86,7 +86,7 @@ execute(compile_result, ...)    # → run WASM via wasmtime
 | `grammar.lark` | Parse | LALR(1) grammar definition | *(consumed by Lark)* |
 | `parser.py` | Parse | Lark frontend, error diagnosis; the one reader of a source's bytes (E024) and of its characters (`source_text`: the leading mark dropped, line ends normalised, for a file and the language server's buffer alike) | `parse()`, `parse_file()`, `read_source()`, `decode_source()`, `source_text()` |
 | `lexical.py` | Parse | Shared lexical scanning (comment spans, blanking) | `scan_comments()`, `blank_block_comments()` |
-| `transform.py` | Transform | Lark tree → AST transformer; a pipe is built as the call it stands for, and a non-call right operand is refused (E040) | `transform()` |
+| `transform.py` | Transform | Lark tree → AST transformer; a pipe is built as the call it stands for, and a non-call right operand is refused (E040), as is a float literal whose nearest `Float64` is not finite (E041) | `transform()` |
 | `ast.py` | Transform | Frozen dataclass AST nodes, source formatting | `Program`, `Node`, `Expr`, `format_expr` |
 | `types.py` | Type check | Semantic type representation | `Type`, `is_subtype()` |
 | `prelude.py` | Type check | Standard prelude: built-in ADT and combinator injection | `inject_prelude()`, `prelude_adt_names()`, `overridable_builtin_names()` |
@@ -865,6 +865,7 @@ Every diagnostic has a unique code grouped by compiler phase, or, for E8xx and E
 | E030, E031 | Parse: `old()`/`new()` applied to an expression | `errors.py` factory |
 | E032 | Parse: contract clause after the effects clause | `errors.py` factory |
 | E040 | Transform: a pipe whose right operand is not a call | `transform.py` |
+| E041 | Transform: a float literal whose nearest `Float64` is not finite | `transform.py` |
 | E1xx | Type check: core + expressions | `checker/core.py`, `checker/expressions.py` |
 | E2xx | Type check: calls | `checker/calls.py` |
 | E3xx | Type check: control flow | `checker/control.py` |
