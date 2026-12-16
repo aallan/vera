@@ -40,13 +40,13 @@ from __future__ import annotations
 import functools
 import json
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import HARNESS, HAS_EXNREF, NEEDS_NODE_REASON, NODE
 from vera.runtime.wasi_host import execute_wasi_p2
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -54,9 +54,6 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/codegen/wasi.py",
 ])
 
-ROOT = Path(__file__).resolve().parent.parent
-NODE = shutil.which("node")
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
 PAGE = 65536
 
 _C = "  requires(true)\n  ensures(true)\n  effects(pure)\n"
@@ -122,10 +119,14 @@ def source(shape: str, units: int, long_len: int, tail_len: int) -> str:
         "private fn last_byte(@String -> @Nat)\n" + _C
         + "{\n  string_char_code(@String.0, "
         "nat_to_int(string_length(@String.0)) - 1)\n}\n")
-    # The range comes first: its call's precondition check interns a
-    # message (#1502), and the tail literal must stay the pool's last entry.
-    body = ["  let @Array<Int> = array_range(0, 2000);",
-            f'  let @String = "{"t" * (tail_len - 1)}{MARK}";',
+    # The run-time array, built by a function declared here: the range's
+    # precondition check interns a message (#1502), which is then interned
+    # before the tail, and `main` calls it only after `touch`, so nothing
+    # allocates before the tail's pointers are rooted.
+    decls.append(
+        "private fn two_thousand(@Unit -> @Array<Int>)\n" + _C
+        + "{\n  array_range(0, 2000)\n}\n")
+    body = [f'  let @String = "{"t" * (tail_len - 1)}{MARK}";',
             "  let @Nat = touch(@String.0, @String.0);",
             "  IO.print(int_to_string(nat_to_int(long_literal(()))));",
             '  IO.print(space(()));']
@@ -139,6 +140,7 @@ def source(shape: str, units: int, long_len: int, tail_len: int) -> str:
              '  IO.print(space(()));',
              "  IO.print(int_to_string(nat_to_int(last_byte(@String.0))));",
              '  IO.print(space(()));',
+             "  let @Array<Int> = two_thousand(());",
              "  IO.print(int_to_string(nat_to_int(array_length(@Array<Int>.0))))"]
     decls.append("public fn main(@Unit -> @Unit)\n  requires(true)\n"
                  "  ensures(true)\n  effects(<IO>)\n{\n"
@@ -240,16 +242,14 @@ def run_on(host: str, compiled: pipeline.Compiled, tmp_path: Path) -> str:
         return ran.execution.stdout
     if host == "wasi":
         return execute_wasi_p2(compiled.result).stdout
-    if NODE is None:
-        pytest.skip("Node.js is not installed")
+    if not HAS_EXNREF or NODE is None:
+        pytest.skip(NEEDS_NODE_REASON)
     wasm = tmp_path / "pages.wasm"
     wasm.write_bytes(compiled.wasm_bytes)
     proc = subprocess.run(
         [NODE, "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
         capture_output=True, text=True, encoding="utf-8", timeout=120,
         check=False)
-    if proc.returncode != 0 and "exnref" in proc.stderr:
-        pytest.skip("Node.js lacks --experimental-wasm-exnref")
     assert proc.returncode == 0, proc.stderr
     result = json.loads(proc.stdout)
     assert not result.get("error"), result.get("error")

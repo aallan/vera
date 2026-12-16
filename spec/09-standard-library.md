@@ -2056,7 +2056,7 @@ The callback-based combinators (`array_mapi`, `array_find`, `array_any`, `array_
 
 ### 9.6.22 String Utilities and Character Classification
 
-Vera provides eight additional string utilities and eight character classification primitives. All sixteen are implemented as inline WAT with no host imports, so they execute identically under the Python (`wasmtime`) and browser (Node.js / web) runtimes.
+Vera provides eight additional string utilities and eight character classification primitives. All sixteen are implemented as inline WAT rather than host functions, so they execute identically under the Python (`wasmtime`) and browser (Node.js / web) runtimes. A call reaches a host import only to report a trap (Chapter 11, Section 11.8.5): an allocation no heap can hold signals `heap_exhausted` through `vera.trap`, and a call of `string_pad_start` or `string_pad_end` outside its declared precondition reports through `vera.contract_fail`.
 
 All operations use **ASCII byte semantics**: classifiers test the first byte of the input string; case-conversion functions transform the first byte and pass remaining bytes through unchanged; structural splits work at the byte level. Unicode-aware variants are not provided.
 
@@ -2201,7 +2201,7 @@ is_alpha("9")   -- false
 is_whitespace("\t")  -- true
 ```
 
-**Verification:** all sixteen functions have Tier-1-verifiable signatures; their bodies fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations. Their `requires(true)` / `ensures(true)` contracts are total, so Tier 3 reduces to runtime trap-freedom: every input is accepted.
+**Verification:** all sixteen functions have Tier-1-verifiable signatures; their bodies fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations. Fourteen of them declare `requires(true)` and `ensures(true)`: those contracts are total, so Tier 3 reduces to runtime trap-freedom, and every input is accepted. `string_pad_start` and `string_pad_end` declare a precondition, `n < 2^31` or an empty `fill`, which is obligated at each call and checked when the call runs (see Padding above); an input outside it is refused.
 
 ### 9.6.23 JSON Typed Accessors
 

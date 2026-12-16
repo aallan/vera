@@ -21,7 +21,11 @@ the magnitudes either side of every constant it writes), crossed with
 In every cell three readers agree: the verifier's verdict (proved or E501
 for literals, E532 for parameters), the run-time outcome (the clause's own
 trap, or no trap), and an oracle that evaluates the declared clause in
-Python integers and floats, independent of both.
+Python integers and floats, independent of both.  The value an admitted
+`clamp` or `float_clamp` call returns is the oracle's of
+`test_builtin_preconditions_1978.py`, the one statement of those two
+definitions in the suite, compared bit for bit, so a zero of the wrong sign
+is a different value; the browser route reads the sign inside the program.
 
 A tuple the clause admits whose result needs more than a few bytes and less
 than the heap ceiling is verified but not run: running it would allocate up
@@ -41,17 +45,23 @@ import functools
 import json
 import math
 import re
-import shutil
 import subprocess
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from decimal import Decimal
 from itertools import product
 from pathlib import Path
 
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import HARNESS, NODE, needs_node
+from tests.test_builtin_preconditions_1978 import (
+    _float_lit,
+    _int_lit,
+    _same,
+    clamp_oracle,
+    float_clamp_oracle,
+)
 from vera import builtin_domains
 from vera.builtins import BUILTINS, Domain
 from vera.types import PrimitiveType, Type
@@ -66,10 +76,6 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/calls_math.py",
     "vera/wasm/calls_strings.py",
 ])
-
-ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 
 INT_MIN = -(2 ** 63)
 INT_MAX = 2 ** 63 - 1
@@ -256,17 +262,44 @@ def _u8(s: object) -> int:
     return len(s.encode("utf-8"))
 
 
-def _clamped(a: tuple[object, ...]) -> object:
+#: What `float_clamp`'s result is observed as: the result, but a zero as
+#: this marker with the zero's sign, read inside the program from the sign
+#: of `1.0 / r`.  The browser harness reports a JSON number, which writes
+#: `-0.0` as `0`, so the sign has to be read before the result leaves the
+#: module.  No `float_clamp` cell returns a value of this magnitude.
+ZERO_MARK = 2.0
+_FLOAT_CLAMP_WRAP = (
+    "let @Float64 = {call};\n"
+    "  if @Float64.0 == 0.0 then {{\n"
+    "    if 1.0 / @Float64.0 < 0.0 then {{ 0.0 - 2.0 }} else {{ 2.0 }}\n"
+    "  }} else {{\n    @Float64.0\n  }}")
+
+
+def _zero_marked(x: float | None) -> float | None:
+    """The value `_FLOAT_CLAMP_WRAP` returns for a result *x*."""
+    if x is not None and x == 0.0:
+        return math.copysign(ZERO_MARK, x)
+    return x
+
+
+def _float_clamp(a: tuple[object, ...]) -> float | None:
     v, lo, hi = a
-    return min(max(v, lo), hi)  # type: ignore[type-var]
+    assert isinstance(v, float) and isinstance(lo, float) and isinstance(hi, float)
+    return _zero_marked(float_clamp_oracle(v, lo, hi))
+
+
+def _clamp(a: tuple[object, ...]) -> int | None:
+    v, lo, hi = a
+    assert isinstance(v, int) and isinstance(lo, int) and isinstance(hi, int)
+    return clamp_oracle(v, lo, hi)
 
 
 SHAPES: dict[str, Shape] = {
     "string_char_code": Shape(
         "{call}", "Nat", lambda a: 0,
         lambda a: str(a[0]).encode("utf-8")[int(a[1])]),  # type: ignore[call-overload]
-    "clamp": Shape("{call}", "Int", lambda a: 0, _clamped),
-    "float_clamp": Shape("{call}", "Float64", lambda a: 0, _clamped),
+    "clamp": Shape("{call}", "Int", lambda a: 0, _clamp),
+    "float_clamp": Shape(_FLOAT_CLAMP_WRAP, "Float64", lambda a: 0, _float_clamp),
     "decimal_from_float": Shape(
         "decimal_to_float({call})", "Float64", lambda a: 0, lambda a: None),
     "string_repeat": Shape(
@@ -341,29 +374,20 @@ class TestTheOracle:
         assert oracle("array_range", (0, 2 ** 28)).kind == "refused"
         assert oracle("array_range", (-1, 2 ** 28 - 1)).kind == "refused"
 
+    def test_a_zero_result_is_marked_with_its_sign(self) -> None:
+        """`float_clamp`'s zeros are told apart by sign (spec §9.6.10), and
+        the marker coincides with no result a cell returns."""
+        assert oracle("float_clamp", (-1.0, 0.0, -0.0)) == Want("value", -ZERO_MARK)
+        assert oracle("float_clamp", (0.0, -1.0, -0.0)) == Want("value", -ZERO_MARK)
+        assert oracle("float_clamp", (-0.0, 0.0, 1.0)) == Want("value", ZERO_MARK)
+        for a in tuples("float_clamp"):
+            raw = float_clamp_oracle(*a)  # type: ignore[arg-type]
+            assert raw is None or abs(raw) != ZERO_MARK, a
+
 
 # ---------------------------------------------------------------------------
 # Writing the cells as programs
 # ---------------------------------------------------------------------------
-
-
-def _int_lit(n: int) -> str:
-    if n == INT_MIN:
-        return f"(0 - {INT_MAX} - 1)"
-    return str(n) if n >= 0 else f"(0 - {-n})"
-
-
-def _float_lit(x: float) -> str:
-    if math.isnan(x):
-        return "nan()"
-    if math.isinf(x):
-        return "infinity()" if x > 0 else "(0.0 - infinity())"
-    if x == 0.0:
-        return "((0.0 - 1.0) * 0.0)" if math.copysign(1.0, x) < 0 else "0.0"
-    if x < 0:
-        return f"(0.0 - {_float_lit(-x)})"
-    text = format(Decimal(repr(x)), "f")
-    return text if "." in text else text + ".0"
 
 
 def _string_lit(s: str) -> str:
@@ -516,9 +540,6 @@ def _native(compiled: pipeline.Compiled, fn: str, args: list[object]) -> Outcome
     return Outcome(None, "", ran.value)
 
 
-_needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
-
-
 def _node_arg(v: object) -> str:
     if isinstance(v, float):
         text = repr(v)
@@ -566,8 +587,11 @@ def _agrees(name: str, want: Want, got: Outcome) -> None:
         # infinity is `null`, and an `Int` past 2^53 is rounded.
         return
     if isinstance(want.n, float):
+        # Bit for bit, so a zero of the wrong sign is a different value
+        # (`float_clamp`'s zeros arrive as `ZERO_MARK`, signed, by either
+        # runtime).
         assert isinstance(got.value, (int, float)), got
-        assert float(got.value) == want.n, (got, want)
+        assert _same(float(got.value), want.n), (got, want)
     else:
         assert int(got.value) == want.n, (got, want)  # type: ignore[call-overload]
 
@@ -575,6 +599,10 @@ def _agrees(name: str, want: Want, got: Outcome) -> None:
 # ---------------------------------------------------------------------------
 # The differential
 # ---------------------------------------------------------------------------
+
+
+#: The runtimes a cell runs on; the browser where Node can run the harness.
+RUNTIMES = ["native", pytest.param("browser", marks=needs_node)]
 
 
 def _cells() -> Iterator[tuple[str, int]]:
@@ -596,7 +624,7 @@ def _cell_id(name: str, i: int) -> str:
 IDS = [_cell_id(n, i) for n, i in CELLS]
 
 
-@pytest.mark.parametrize("runtime", ["native", "browser"])
+@pytest.mark.parametrize("runtime", RUNTIMES)
 @pytest.mark.parametrize(("name", "index"), CELLS, ids=IDS)
 def test_a_literal_cell(name: str, index: int, runtime: str,
                         tmp_path_factory: pytest.TempPathFactory) -> None:
@@ -613,8 +641,6 @@ def test_a_literal_cell(name: str, index: int, runtime: str,
     if runtime == "native":
         got = _native(compiled, fn, [])
     else:
-        if NODE is None:
-            pytest.skip("Node.js not available")
         wasm = _wasm_file(compiled, tmp_path_factory.getbasetemp(),
                           f"domain_{name}_lit{index // _CHUNK}")
         got = _browser(wasm, fn, [])
@@ -632,7 +658,7 @@ def _param_verdict(name: str) -> str:
             else "violated/E501")
 
 
-@pytest.mark.parametrize("runtime", ["native", "browser"])
+@pytest.mark.parametrize("runtime", RUNTIMES)
 @pytest.mark.parametrize(("name", "index"), CELLS, ids=IDS)
 def test_a_parameter_cell(name: str, index: int, runtime: str,
                           tmp_path_factory: pytest.TempPathFactory) -> None:
@@ -650,8 +676,6 @@ def test_a_parameter_cell(name: str, index: int, runtime: str,
     if runtime == "native":
         got = _native(compiled, "p", args)
     else:
-        if NODE is None:
-            pytest.skip("Node.js not available")
         wasm = _wasm_file(compiled, tmp_path_factory.getbasetemp(),
                           f"domain_{name}_param")
         got = _browser(wasm, "p", args)

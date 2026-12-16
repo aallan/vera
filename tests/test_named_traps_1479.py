@@ -1867,7 +1867,7 @@ def test_heap_exhaustion_is_named_in_the_browser_under_a_memory_cap(
     assert build.returncode == 0, build.stderr[-2000:]
     wasm = tmp_path / "heap.wasm"
     wasm.write_bytes(build.stdout)
-    from tests.test_browser import HARNESS, NODE
+    from tests.node_helpers import HARNESS, NODE
     proc = subprocess.run(
         [NODE or "node", "--experimental-wasm-exnref",
          "--wasm-max-mem-pages=1024", str(HARNESS), str(wasm),

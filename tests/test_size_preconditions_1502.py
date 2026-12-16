@@ -35,7 +35,6 @@ from __future__ import annotations
 import functools
 import json
 import os
-import shutil
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -45,6 +44,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import HARNESS, NODE, needs_node as _needs_node
 from vera.builtins import BUILTINS
 from vera.types import PrimitiveType
 
@@ -56,9 +56,6 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/calls_arrays.py",
 ])
 
-ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 
 #: A `$alloc` request of this many bytes or more is one no heap holds.
 LIMIT = 2 ** 31
@@ -483,8 +480,6 @@ def test_a_parameter_call_natively(shape: Shape, m: int, eager: bool) -> None:
                     ran.trap.kind if ran.trap is not None else None,
                     str(ran.trap))
 
-
-_needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
 
 
 @functools.cache

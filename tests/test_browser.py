@@ -45,6 +45,7 @@ from vera.wasm.json_serde import (
     format_json_number,
 )
 from tests import pipeline
+from tests.node_helpers import HARNESS, HAS_EXNREF, NODE, needs_node
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -52,30 +53,11 @@ from tests import pipeline
 
 ROOT = Path(__file__).parent.parent
 EXAMPLES_DIR = ROOT / "examples"
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
 
 # Skip the entire module if Node.js is not available or lacks exnref support
-NODE = shutil.which("node")
-
-def _node_supports_exnref() -> bool:
-    """Check if the system Node.js supports --experimental-wasm-exnref."""
-    if NODE is None:
-        return False
-    try:
-        proc = subprocess.run(
-            [NODE, "--experimental-wasm-exnref", "-e", "0"],
-            capture_output=True, timeout=5,
-            check=False,
-        )
-        return proc.returncode == 0
-    except Exception:  # noqa: BLE001 — any failure means the node feature is unavailable
-        return False
-
-_HAS_EXNREF = _node_supports_exnref()
-pytestmark = pytest.mark.skipif(
-    not _HAS_EXNREF,
-    reason="Node.js not available or lacks --experimental-wasm-exnref support",
-)
+# (the probe is tests/node_helpers.py's, the one every harness test reads).
+_HAS_EXNREF = HAS_EXNREF
+pytestmark = needs_node
 
 
 # ---------------------------------------------------------------------------

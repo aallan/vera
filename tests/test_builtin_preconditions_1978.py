@@ -45,7 +45,6 @@ from __future__ import annotations
 import functools
 import json
 import math
-import shutil
 import struct
 import subprocess
 from decimal import Decimal
@@ -54,6 +53,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import HARNESS, NODE, needs_node as _needs_node
 from vera.builtins import BUILTINS
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -65,9 +65,6 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/smt.py",
 ])
 
-ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 
 INT_MIN = -(2 ** 63)
 INT_MAX = 2 ** 63 - 1
@@ -413,8 +410,6 @@ def test_decimal_from_float_of_a_literal_verifier_against_run(index: int) -> Non
 
 
 # --- under the browser runtime ----------------------------------------------
-
-_needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
 
 _SAME_SRC = """\
 private fn same(@Float64, @Float64 -> @Bool)
