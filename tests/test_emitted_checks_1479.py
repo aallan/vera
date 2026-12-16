@@ -40,8 +40,10 @@ from vera.codegen import CodeGenerator
 from vera.codegen.api import CompileResult, execute
 from vera.parser import parse_to_ast
 from vera.skip import CodegenInvariantError
+from vera.builtins import BUILTINS
 from vera.trap_registry import (
     CHECK_MARKER_RE,
+    DOMAIN_CHECK_EMITTERS,
     TRAP_EMITTERS,
     TRAP_KINDS,
     EmittedCheck,
@@ -102,30 +104,15 @@ FIXTURES: dict[str, tuple[str, int]] = {
         "public fn f(@Int -> @Int)\n" + _HEAD
         + "{\n  let @Array<Int> = [1, 2, 3];\n  @Array<Int>.0[@Int.0]\n}\n",
         5),
-    "wasm/calls_strings.py:_translate_char_code": (
+    # A built-in's declared domain, compiled at the call (#1502): one
+    # emitter for the contract channel and one for `string_char_code`'s
+    # index kind, whatever the built-in.
+    "wasm/calls.py:_domain_index_trap": (
         "public fn f(@Int -> @Nat)\n" + _HEAD
         + '{\n  string_char_code("abc", @Int.0)\n}\n', 4),
-    "wasm/calls_math.py:_translate_clamp": (
+    "wasm/calls.py:_domain_contract_trap": (
         "public fn f(@Int, @Int, @Int -> @Int)\n" + _HEAD
         + "{\n  clamp(@Int.2, @Int.1, @Int.0)\n}\n", 4),
-    "wasm/calls_math.py:_translate_float_clamp": (
-        "public fn f(@Float64, @Float64, @Float64 -> @Float64)\n" + _HEAD
-        + "{\n  float_clamp(@Float64.2, @Float64.1, @Float64.0)\n}\n", 4),
-    "wasm/calls_containers.py:_translate_decimal_from_float": (
-        "public fn f(@Float64 -> @Float64)\n" + _HEAD
-        + "{\n  decimal_to_float(decimal_from_float(@Float64.0))\n}\n", 4),
-    "wasm/calls_strings.py:_translate_string_repeat": (
-        "public fn f(@Nat -> @Nat)\n" + _HEAD
-        + '{\n  string_length(string_repeat("ab", @Nat.0))\n}\n', 4),
-    "wasm/calls_strings.py:_translate_string_pad_start": (
-        "public fn f(@Nat -> @Nat)\n" + _HEAD
-        + '{\n  string_length(string_pad_start("a", @Nat.0, "x"))\n}\n', 4),
-    "wasm/calls_strings.py:_translate_string_pad_end": (
-        "public fn f(@Nat -> @Nat)\n" + _HEAD
-        + '{\n  string_length(string_pad_end("a", @Nat.0, "x"))\n}\n', 4),
-    "wasm/calls_arrays.py:_translate_array_range": (
-        "public fn f(@Int, @Int -> @Int)\n" + _HEAD
-        + "{\n  array_length(array_range(@Int.1, @Int.0))\n}\n", 4),
     "wasm/calls_math.py:_translate_float_to_int": (
         "public fn f(@Float64 -> @Int)\n" + _HEAD
         + "{\n  float_to_int(@Float64.0)\n}\n", 4),
@@ -195,51 +182,72 @@ def test_a_fixture_records_its_emitter(emitter: str) -> None:
         assert check.prelude is False
 
 
-#: A built-in's declared domain (#1978), checked at the call through the
-#: contract channel: each fixture's emitter, a refused argument tuple, the
-#: built-in, and the `requires` its message must name.  NaN and the
-#: infinities are written as Python floats, which the host passes as f64.
+#: A call of each built-in that declares a domain reporting through the
+#: contract channel, over its parameters, so the verifier refutes its
+#: `call_pre` obligation (E501), and the line the call is on.
+_DOMAIN_CALLS: dict[str, str] = {
+    "clamp": FIXTURES["wasm/calls.py:_domain_contract_trap"][0],
+    "float_clamp": (
+        "public fn f(@Float64, @Float64, @Float64 -> @Float64)\n" + _HEAD
+        + "{\n  float_clamp(@Float64.2, @Float64.1, @Float64.0)\n}\n"),
+    "decimal_from_float": (
+        "public fn f(@Float64 -> @Float64)\n" + _HEAD
+        + "{\n  decimal_to_float(decimal_from_float(@Float64.0))\n}\n"),
+    "string_repeat": (
+        "public fn f(@Nat -> @Nat)\n" + _HEAD
+        + '{\n  string_length(string_repeat("ab", @Nat.0))\n}\n'),
+    "string_pad_start": (
+        "public fn f(@Nat -> @Nat)\n" + _HEAD
+        + '{\n  string_length(string_pad_start("a", @Nat.0, "x"))\n}\n'),
+    "string_pad_end": (
+        "public fn f(@Nat -> @Nat)\n" + _HEAD
+        + '{\n  string_length(string_pad_end("a", @Nat.0, "x"))\n}\n'),
+    "array_range": (
+        "public fn f(@Int, @Int -> @Int)\n" + _HEAD
+        + "{\n  array_length(array_range(@Int.1, @Int.0))\n}\n"),
+}
+
+
+def _domain_emitter(builtin: str) -> str:
+    domain = BUILTINS[builtin].domain
+    assert domain is not None, builtin
+    return DOMAIN_CHECK_EMITTERS[domain.kind]
+
+
+def test_every_contract_domain_has_a_call() -> None:
+    """The table above is every built-in whose domain reports through the
+    contract channel."""
+    assert set(_DOMAIN_CALLS) == {
+        name for name, spec in BUILTINS.items()
+        if spec.domain is not None
+        and spec.domain.kind == "contract_violation"}
+
+
+#: A refused argument tuple for each, NaN and the infinities written as
+#: Python floats, which the host passes as f64.
 _NAN = float("nan")
 _INF = float("inf")
-_DOMAIN_REFUSALS: list[tuple[str, list[int | float], str, str]] = [
-    ("wasm/calls_math.py:_translate_clamp", [5, 10, 0],
-     "clamp", "@Int.1 <= @Int.0"),
-    ("wasm/calls_math.py:_translate_float_clamp", [0.5, 1.0, 0.0],
-     "float_clamp", "@Float64.1 <= @Float64.0"),
-    ("wasm/calls_math.py:_translate_float_clamp", [0.5, _NAN, 1.0],
-     "float_clamp", "@Float64.1 <= @Float64.0"),
-    ("wasm/calls_math.py:_translate_float_clamp", [0.5, 0.0, _NAN],
-     "float_clamp", "@Float64.1 <= @Float64.0"),
-    ("wasm/calls_containers.py:_translate_decimal_from_float", [_NAN],
-     "decimal_from_float",
-     "!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)"),
-    ("wasm/calls_containers.py:_translate_decimal_from_float", [_INF],
-     "decimal_from_float",
-     "!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)"),
-    ("wasm/calls_containers.py:_translate_decimal_from_float", [-_INF],
-     "decimal_from_float",
-     "!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)"),
+_DOMAIN_REFUSALS: list[tuple[str, list[int | float]]] = [
+    ("clamp", [5, 10, 0]),
+    ("float_clamp", [0.5, 1.0, 0.0]),
+    ("float_clamp", [0.5, _NAN, 1.0]),
+    ("float_clamp", [0.5, 0.0, _NAN]),
+    ("decimal_from_float", [_NAN]),
+    ("decimal_from_float", [_INF]),
+    ("decimal_from_float", [-_INF]),
     # #1502: a size past the 2^31 bytes no heap holds, and past 2^32, which
     # the narrowing to i32 used to reduce to a small size.
-    ("wasm/calls_strings.py:_translate_string_repeat", [2000000000],
-     "string_repeat", "string_length(@String.0) * @Nat.0 < 2147483648"),
-    ("wasm/calls_strings.py:_translate_string_repeat", [2 ** 32 + 1],
-     "string_repeat", "string_length(@String.0) * @Nat.0 < 2147483648"),
-    ("wasm/calls_strings.py:_translate_string_pad_start", [2 ** 32 + 2],
-     "string_pad_start",
-     "@Nat.0 < 2147483648 || string_length(@String.0) == 0"),
-    ("wasm/calls_strings.py:_translate_string_pad_end", [2 ** 32 + 2],
-     "string_pad_end",
-     "@Nat.0 < 2147483648 || string_length(@String.0) == 0"),
-    ("wasm/calls_arrays.py:_translate_array_range", [0, 2 ** 32 + 1],
-     "array_range", "@Int.0 - @Int.1 < 268435456"),
-    ("wasm/calls_arrays.py:_translate_array_range",
-     [-(2 ** 63), 2 ** 63 - 1], "array_range", "@Int.0 - @Int.1 < 268435456"),
+    ("string_repeat", [2000000000]),
+    ("string_repeat", [2 ** 32 + 1]),
+    ("string_pad_start", [2 ** 32 + 2]),
+    ("string_pad_end", [2 ** 32 + 2]),
+    ("array_range", [0, 2 ** 32 + 1]),
+    ("array_range", [-(2 ** 63), 2 ** 63 - 1]),
 ]
 
 
 @pytest.mark.parametrize(
-    ("emitter", "args", "builtin", "pre"), _DOMAIN_REFUSALS,
+    ("builtin", "args"), _DOMAIN_REFUSALS,
     ids=["clamp-reversed", "float_clamp-reversed", "float_clamp-nan-lo",
          "float_clamp-nan-hi", "decimal_from_float-nan",
          "decimal_from_float-inf", "decimal_from_float-neg-inf",
@@ -247,15 +255,17 @@ _DOMAIN_REFUSALS: list[tuple[str, list[int | float], str, str]] = [
          "string_pad_start-past-2^32", "string_pad_end-past-2^32",
          "array_range-past-2^32", "array_range-whole-int-range"])
 def test_a_builtin_domain_fixture_fires_its_check(
-    emitter: str, args: list[int | float], builtin: str, pre: str,
+    builtin: str, args: list[int | float],
 ) -> None:
-    """The domain check the fixture records is the one that stops the call:
-    run outside the domain, the call traps with its row's kind, naming the
-    built-in and its `requires`; and the one check the record lists sits
-    where the verifier puts the call's
-    `call_pre` obligation, which it refutes (E501) over unconstrained
-    parameters."""
-    source, _line = FIXTURES[emitter]
+    """The domain check the call records is the one that stops it: run
+    outside the domain, the call traps with its row's kind, naming the
+    built-in and its declared `requires`; and the one check the record lists
+    sits where the verifier puts the call's `call_pre` obligation, which it
+    refutes (E501) over unconstrained parameters."""
+    emitter = _domain_emitter(builtin)
+    source = _DOMAIN_CALLS[builtin]
+    domain = BUILTINS[builtin].domain
+    assert domain is not None
     result = _compile(source)
     [check] = _by_emitter(result, emitter)
     ran = pipeline.run(result, "f", args)
@@ -263,7 +273,7 @@ def test_a_builtin_domain_fixture_fires_its_check(
     assert ran.trap.kind == TRAP_EMITTERS[emitter].kind
     message = str(ran.trap)
     assert f"Precondition violation in built-in {builtin}(" in message, message
-    assert f"requires({pre}) failed" in message, message
+    assert f"requires({domain.requires}) failed" in message, message
     verified = pipeline.verify(source, file="prog.vera")
     assert [(o.status, o.error_code, o.line, o.column)
             for o in verified.obligations if o.kind == "call_pre"] == [
@@ -273,28 +283,28 @@ def test_a_builtin_domain_fixture_fires_its_check(
 #: The same calls over a value the verifier cannot state, so each
 #: `call_pre` obligation is Tier 3 (E532) and the join must find the check.
 _UNDECIDED: dict[str, str] = {
-    "wasm/calls_math.py:_translate_clamp": (
+    "clamp": (
         "public fn f(@Int -> @Int)\n"
         "  requires(true) ensures(true) effects(<Random>)\n"
         "{\n  let @Int = Random.random_int(0, 10);\n"
         "  clamp(5, @Int.1, @Int.0)\n}\n"),
-    "wasm/calls_math.py:_translate_float_clamp": (
+    "float_clamp": (
         "public fn f(@Float64 -> @Float64)\n"
         "  requires(true) ensures(true) effects(<Random>)\n"
         "{\n  let @Float64 = Random.random_float(());\n"
         "  float_clamp(0.5, @Float64.0, @Float64.1)\n}\n"),
-    "wasm/calls_containers.py:_translate_decimal_from_float": (
+    "decimal_from_float": (
         "public fn f(@Unit -> @Float64)\n"
         "  requires(true) ensures(true) effects(<Random>)\n"
         "{\n  decimal_to_float(decimal_from_float("
         "Random.random_float(())))\n}\n"),
     # #1502: a string whose byte length the verifier cannot state, and a
     # count from an effect operation.
-    "wasm/calls_strings.py:_translate_string_repeat": (
+    "string_repeat": (
         "public fn f(@String -> @Nat)\n" + _HEAD
         + "{\n  string_length(string_repeat(@String.0, 3))\n}\n"),
     **{
-        f"wasm/calls_strings.py:_translate_string_pad_{side}": (
+        f"string_pad_{side}": (
             "public fn f(@Unit -> @Nat)\n"
             "  requires(true) ensures(true) effects(<Random>)\n"
             "{\n  let @Nat = option_unwrap_or("
@@ -302,21 +312,29 @@ _UNDECIDED: dict[str, str] = {
             f'  string_length(string_pad_{side}("a", @Nat.0, "x"))\n}}\n')
         for side in ("start", "end")
     },
-    "wasm/calls_arrays.py:_translate_array_range": (
+    "array_range": (
         "public fn f(@Unit -> @Int)\n"
         "  requires(true) ensures(true) effects(<Random>)\n"
         "{\n  let @Int = Random.random_int(0, 10);\n"
         "  array_length(array_range(0, @Int.0))\n}\n"),
+    "string_char_code": (
+        "public fn f(@String -> @Nat)\n" + _HEAD
+        + "{\n  string_char_code(@String.0, 0)\n}\n"),
 }
 
 
-@pytest.mark.parametrize("emitter", sorted(_UNDECIDED))
-def test_an_undecided_builtin_domain_check_is_reconciled(emitter: str) -> None:
+def test_every_domain_has_an_undecided_call() -> None:
+    assert set(_UNDECIDED) == {
+        name for name, spec in BUILTINS.items() if spec.domain is not None}
+
+
+@pytest.mark.parametrize("builtin", sorted(_UNDECIDED))
+def test_an_undecided_builtin_domain_check_is_reconciled(builtin: str) -> None:
     """`vera verify` joins the domain check with the Tier 3 `call_pre`
     obligation it is the runtime half of: one match, no mismatch, neither
     E541 nor W004."""
-    source = _UNDECIDED[emitter]
-    assert len(_by_emitter(_compile(source), emitter)) == 1
+    source = _UNDECIDED[builtin]
+    assert len(_by_emitter(_compile(source), _domain_emitter(builtin))) == 1
     verified = pipeline.verify(source, file="prog.vera", reconcile=True)
     assert verified.ok, verified.errors
     assert [(o.status, o.error_code) for o in verified.obligations

@@ -110,15 +110,14 @@ _NATIVE = re.compile(
 #: key or kind as its first argument, bar the ones `_KEY_KEYWORD` and
 #: `_KEY_POSITION` name.
 _EMISSION_CALLS = ("_emit_trap", "_record_check", "signal_instructions",
-                   "_narrow_to_i32", "_translate_pad")
+                   "_narrow_to_i32")
 
 #: The calls that take the key as the `emitter=` keyword: a `_record_check`
-#: that names its row first (#1695), and the padding scaffold, whose
-#: wrappers each pass their own row (#1502).
-_KEY_KEYWORD = frozenset({"_record_check", "_translate_pad"})
+#: that names its row first (#1695).
+_KEY_KEYWORD = frozenset({"_record_check"})
 
-#: The calls that take the key at another position: the narrowing of a
-#: size, after the value and its bound (#1502).
+#: The calls that take the key at another position: the narrowing of an
+#: index, after the value and its bound (#1502).
 _KEY_POSITION = {"_narrow_to_i32": 2}
 
 #: The calls whose key a row is emitted through.

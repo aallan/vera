@@ -51,6 +51,7 @@ from vera.types import PrimitiveType
 pytestmark = pytest.mark.matrix(decides=[
     "vera/builtins.py",
     "vera/builtin_domains.py",
+    "vera/wasm/calls.py",
     "vera/wasm/calls_strings.py",
     "vera/wasm/calls_arrays.py",
 ])
@@ -69,10 +70,18 @@ MAGNITUDES: tuple[int, ...] = (
     2 ** 31 - 1, 2 ** 31, 2 ** 32 - 1, 2 ** 32, 2 ** 32 + 1,
     2 ** 32 + 2 ** 31 + 1, 2 ** 33 + 2, INT_MAX)
 
-REPEAT_PRE = "string_length(@String.0) * @Nat.0 < 2147483648"
-PAD_PRE = "@Nat.0 < 2147483648 || string_length(@String.0) == 0"
-RANGE_PRE = "@Int.0 - @Int.1 < 268435456"
-CHAR_PRE = "@Int.0 >= 0 && @Int.0 < string_length(@String.0)"
+
+def _pre(name: str) -> str:
+    """The built-in's declared clause, as its record writes it."""
+    domain = BUILTINS[name].domain
+    assert domain is not None, name
+    return domain.requires
+
+
+REPEAT_PRE = _pre("string_repeat")
+PAD_PRE = _pre("string_pad_start")
+RANGE_PRE = _pre("array_range")
+CHAR_PRE = _pre("string_char_code")
 
 
 # ---------------------------------------------------------------------------

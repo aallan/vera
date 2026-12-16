@@ -54,10 +54,12 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from vera.builtins import BUILTINS
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/builtins.py",
     "vera/builtin_domains.py",
+    "vera/wasm/calls.py",
     "vera/wasm/calls_math.py",
     "vera/wasm/calls_containers.py",
     "vera/smt.py",
@@ -72,9 +74,19 @@ INT_MAX = 2 ** 63 - 1
 F_MAX = 1.7976931348623157e308
 MIN_SUB = 5e-324
 
-CLAMP_PRE = "@Int.1 <= @Int.0"
-FLOAT_CLAMP_PRE = "@Float64.1 <= @Float64.0"
-DECIMAL_PRE = "!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)"
+
+
+def _pre(name: str) -> str:
+    """The built-in's declared clause, as its record writes it: the
+    message names it, and the oracles below state it independently."""
+    domain = BUILTINS[name].domain
+    assert domain is not None, name
+    return domain.requires
+
+
+CLAMP_PRE = _pre("clamp")
+FLOAT_CLAMP_PRE = _pre("float_clamp")
+DECIMAL_PRE = _pre("decimal_from_float")
 
 
 # ---------------------------------------------------------------------------
@@ -783,11 +795,9 @@ def test_repro_an_undecided_call_is_checked_at_run_time_and_reconciled() -> None
     assert not [d for d in verified.diagnostics
                 if d.error_code in ("E541", "W004")]
     compiled = pipeline.compile(_OPAQUE_SRC, file="precond_opaque.vera")
-    for fn, emitter in (
-            ("cl", "wasm/calls_math.py:_translate_clamp"),
-            ("fc", "wasm/calls_math.py:_translate_float_clamp"),
-            ("df", "wasm/calls_containers.py:_translate_decimal_from_float")):
-        assert len(compiled.checks(emitter=emitter, function=fn)) == 1, fn
+    for fn in ("cl", "fc", "df"):
+        assert len(compiled.checks(
+            emitter="wasm/calls.py:_domain_contract_trap", function=fn)) == 1, fn
 
 
 def test_repro_the_model_assumes_no_order() -> None:

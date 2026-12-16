@@ -8,6 +8,7 @@ array_any, array_all, array_flatten, array_sort_by.
 from __future__ import annotations
 
 from vera import ast
+from vera.heap_layout import ELEMENT_BYTES
 from vera.skip import CodegenSkip
 from vera.wasm.helpers import (
     WasmSlotEnv,
@@ -15,10 +16,8 @@ from vera.wasm.helpers import (
     gc_shadow_push,
 )
 
-#: `array_range`'s element count no heap can hold: eight bytes an `Int`
-#: element, and a request of 2^31 bytes or more is refused (spec §12.5.2),
-#: so the declared domain is `end - start < 2^28` (#1502).
-_RANGE_COUNT_LIMIT = 2 ** 28
+#: The bytes of one `array_range` element, an `Int`.
+_INT_BYTES = ELEMENT_BYTES["Int"]
 
 
 class CallsArraysMixin:
@@ -252,19 +251,16 @@ class CallsArraysMixin:
         start_arg: ast.Expr,
         end_arg: ast.Expr,
         env: WasmSlotEnv,
-        *,
-        at: ast.Node | None,
     ) -> list[str] | None:
         """Translate array_range(start, end) → Array<Int>.
 
         Allocates an array of max(0, end - start) Int elements and fills
         it with consecutive integers [start, end), under the declared
-        domain `end - start < 2^28` (spec §9.6.3, #1502): eight bytes an
-        element, below the 2^31 bytes no heap holds.  The count is worked
-        out and compared in i64 once both arguments are evaluated, with
-        `end > start` compared before the subtraction so that no
-        difference overflows, and a range no heap can hold reports the
-        precondition and traps.  Only a count below 2^28 is narrowed.
+        domain that the range's bytes are below
+        `vera.heap_layout.ALLOC_REQUEST_LIMIT` (spec §9.6.3, #1502), which
+        the call checks over these same values before this runs
+        (`_lower_domain_call`): the count is below 2^28, so its narrowing
+        to i32 reduces nothing and its size in bytes is below 2^31.
         """
         start_instrs = self.translate_expr(start_arg, env)
         end_instrs = self.translate_expr(end_arg, env)
@@ -275,7 +271,6 @@ class CallsArraysMixin:
 
         start_val = self.alloc_local("i64")
         end_val = self.alloc_local("i64")
-        n_i64 = self.alloc_local("i64")
         n_i32 = self.alloc_local("i32")
         dst = self.alloc_local("i32")
         idx = self.alloc_local("i32")
@@ -290,9 +285,7 @@ class CallsArraysMixin:
 
         # n = end - start where end > start, else 0.  The order is read
         # with a signed compare, not off the difference's sign: where
-        # end > start the true difference is below 2^64, so the i64
-        # subtraction read unsigned is exact, and where end <= start the
-        # subtraction, which can overflow, is not used.
+        # end <= start the subtraction, which can overflow, is not used.
         instructions.append(f"local.get {end_val}")
         instructions.append(f"local.get {start_val}")
         instructions.append("i64.sub")
@@ -301,13 +294,8 @@ class CallsArraysMixin:
         instructions.append(f"local.get {start_val}")
         instructions.append("i64.gt_s")
         instructions.append("select")
-        instructions.append(f"local.set {n_i64}")
-        # The domain (#1502): n < 2^28, checked before n is narrowed.
-        instructions.extend(self._narrow_to_i32(
-            n_i64, _RANGE_COUNT_LIMIT,
-            "wasm/calls_arrays.py:_translate_array_range",
-            row=self._row(at, "call_pre") if at is not None else None,
-            message=self._domain_message(at)))
+        # Below 2^28 by the domain.
+        instructions.append("i32.wrap_i64")
         instructions.append(f"local.set {n_i32}")
 
         # Empty check: if n == 0 return (0, 0)
@@ -320,7 +308,7 @@ class CallsArraysMixin:
 
         # Allocate n * 8 bytes (Int elements are i64 = 8 bytes each)
         instructions.append(f"  local.get {n_i32}")
-        instructions.append("  i32.const 8")
+        instructions.append(f"  i32.const {_INT_BYTES}")
         instructions.append("  i32.mul")
         instructions.append("  call $alloc")
         instructions.append(f"  local.set {dst}")
@@ -338,7 +326,7 @@ class CallsArraysMixin:
         # Store start + idx at dst + idx*8
         instructions.append(f"      local.get {dst}")
         instructions.append(f"      local.get {idx}")
-        instructions.append("      i32.const 8")
+        instructions.append(f"      i32.const {_INT_BYTES}")
         instructions.append("      i32.mul")
         instructions.append("      i32.add")
         instructions.append(f"      local.get {start_val}")

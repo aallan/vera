@@ -447,47 +447,19 @@ TRAP_EMITTERS: dict[str, TrapEmitter] = _emitters(
         "wasm/data.py:_translate_index_expr", "index_out_of_bounds",
         ("index_bounds",), "signal", "the index expression `arr[i]`",
     ),
+    # A built-in's declared domain (#1480, #1978, #1502): its `requires`,
+    # compiled at the call over the call's own arguments
+    # (`WasmContext._lower_domain_call`), the one check of the domain.  It
+    # reports through the contract channel, as a precondition does, except
+    # `string_char_code`'s, which reports the index kind its sites carry.
     TrapEmitter(
-        "wasm/calls_strings.py:_translate_char_code",
-        "string_index_out_of_bounds",
+        "wasm/calls.py:_domain_contract_trap", "contract_violation",
+        ("call_pre",), "contract",
+        "the call of a built-in whose domain is declared",
+    ),
+    TrapEmitter(
+        "wasm/calls.py:_domain_index_trap", "string_index_out_of_bounds",
         ("call_pre",), "signal", "the `string_char_code(...)` call",
-    ),
-    # A built-in's declared domain checked at the call through the contract
-    # channel, since the domain is the built-in's `requires` (#1978).
-    TrapEmitter(
-        "wasm/calls_math.py:_translate_clamp", "contract_violation",
-        ("call_pre",), "contract", "the `clamp(...)` call",
-    ),
-    TrapEmitter(
-        "wasm/calls_math.py:_translate_float_clamp", "contract_violation",
-        ("call_pre",), "contract", "the `float_clamp(...)` call",
-    ),
-    TrapEmitter(
-        "wasm/calls_containers.py:_translate_decimal_from_float",
-        "contract_violation", ("call_pre",), "contract",
-        "the `decimal_from_float(...)` call",
-    ),
-    # A size the arguments decide, checked in i64 before it is narrowed
-    # (#1502): a result no heap can hold is the call's precondition.
-    TrapEmitter(
-        "wasm/calls_strings.py:_translate_string_repeat",
-        "contract_violation", ("call_pre",), "contract",
-        "the `string_repeat(...)` call",
-    ),
-    TrapEmitter(
-        "wasm/calls_strings.py:_translate_string_pad_start",
-        "contract_violation", ("call_pre",), "contract",
-        "the `string_pad_start(...)` call",
-    ),
-    TrapEmitter(
-        "wasm/calls_strings.py:_translate_string_pad_end",
-        "contract_violation", ("call_pre",), "contract",
-        "the `string_pad_end(...)` call",
-    ),
-    TrapEmitter(
-        "wasm/calls_arrays.py:_translate_array_range",
-        "contract_violation", ("call_pre",), "contract",
-        "the `array_range(...)` call",
     ),
     # --- Float64 -> Int -------------------------------------------------
     TrapEmitter(
@@ -866,6 +838,14 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
     ),
 )
 
+#: The emitter of a built-in's domain check, by the trap kind its record
+#: reports (`vera.builtins.Domain.kind`): the rows above.
+DOMAIN_CHECK_EMITTERS: dict[str, str] = {
+    "contract_violation": "wasm/calls.py:_domain_contract_trap",
+    "string_index_out_of_bounds": "wasm/calls.py:_domain_index_trap",
+}
+
+
 @dataclass(frozen=True)
 class NarrowingSite:
     """An ``i32.wrap_i64`` code generation emits by hand, at one site."""
@@ -880,17 +860,44 @@ class NarrowingSite:
     """The issue that tracks a known defect; None for a safe site."""
 
 
-#: The one emitter that narrows a 64-bit size, count, length or index to
+#: The one emitter that narrows a 64-bit index no declared clause bounds to
 #: 32 bits (#1502): it compares the value with its bound in i64 and raises
-#: the caller's trap row before it wraps, so no size is ever reduced modulo
+#: the caller's trap row before it wraps, so nothing is ever reduced modulo
 #: 2^32.  Every other ``i32.wrap_i64`` sits at a site below.
 NARROWING_EMITTER = "wasm/context.py:_narrow_to_i32"
 
-#: The sites that narrow by hand a value that is not a size, or a size the
-#: same function has already bounded below 2^32, each with its reason.  A
-#: new raw ``i32.wrap_i64`` fails `tests/test_named_traps_1479.py` until it
-#: is routed through :data:`NARROWING_EMITTER` or entered here.
+#: The reason of a narrowing a built-in's declared domain makes exact: the
+#: clause, compiled at the call over the same values, runs before the
+#: built-in's translation does (`WasmContext._lower_domain_call`), on every
+#: path, proved or not.
+_BY_THE_DOMAIN = (
+    "held below 2^32 by the built-in's declared domain, which the call "
+    "checks over the same values before the translation runs "
+    "(`_lower_domain_call`): "
+)
+
+#: The sites that narrow by hand a value that is not a size, or a value
+#: something before it has bounded below 2^32, each with its reason.  A new
+#: raw ``i32.wrap_i64`` fails `tests/test_named_traps_1479.py` until it is
+#: routed through :data:`NARROWING_EMITTER` or entered here.
 SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
+    NarrowingSite(
+        "wasm/calls_strings.py:_translate_char_code", 1,
+        _BY_THE_DOMAIN + "the index, in [0, string_length(s))",
+    ),
+    NarrowingSite(
+        "wasm/calls_strings.py:_translate_string_repeat", 1,
+        _BY_THE_DOMAIN + "the size `string_length(s) * n`, below 2^31",
+    ),
+    NarrowingSite(
+        "wasm/calls_strings.py:_translate_pad", 1,
+        _BY_THE_DOMAIN + "the target, read only where the fill is not "
+        "empty, and there below 2^31",
+    ),
+    NarrowingSite(
+        "wasm/calls_arrays.py:_translate_array_range", 1,
+        _BY_THE_DOMAIN + "the element count, below 2^28",
+    ),
     NarrowingSite(
         "wasm/calls_strings.py:_clamp_i64_to_range_then_wrap", 1,
         "an index clamped in i64 to [0, max] on the instructions before, "
