@@ -7,6 +7,7 @@ bottom-up, so children are already transformed when a parent runs.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -206,6 +207,32 @@ def _pipe_operand_error(right: Expr, meta: Any) -> TransformError:
             "result.  To chain calls, write the stages in order: "
             "'a |> f() |> g()' is 'g(f(a))'."),
         spec_ref='Chapter 4, Section 4.11.2 "Pipe Operator"',
+    )
+
+
+def _float_range_error(text: str, token: Token) -> TransformError:
+    """E041: a float literal whose nearest `Float64` is not finite (spec
+    §1.6, §4.2)."""
+    whole = text.split(".", 1)[0]
+    return _transform_error(
+        f"This float literal is too large for Float64: it has "
+        f"{len(whole)} digits before the decimal point, and the Float64 "
+        f"nearest it is not finite.",
+        token,
+        error_code="E041",
+        rationale=(
+            "A float literal is the Float64 nearest the decimal it writes.  "
+            "From 2^1024 - 2^970 up, about 1.8 * 10^308, that nearest value "
+            "is infinity, which the literal's text does not say.  Reading "
+            "it as infinity would compute with a value the program never "
+            "wrote, so the literal is refused, as an integer literal out of "
+            "range for its type is (E149)."),
+        fix=(
+            "Write infinity() where infinity is meant, and "
+            "0.0 - infinity() for negative infinity.  Otherwise write a "
+            "smaller literal: the largest finite Float64 is "
+            "179769313486231570000...0.0, 309 digits before the point."),
+        spec_ref='Chapter 1, Section 1.6 "Literals"',
     )
 
 
@@ -681,7 +708,16 @@ class VeraTransformer(Transformer):
         return int(token)
 
     def FLOAT_LIT(self, token: Token) -> float:
-        return float(token)
+        value = float(token)
+        # Python's `float()` rounds a decimal correctly, to the nearest
+        # `Float64` with ties to the even significand, and returns
+        # infinity exactly where that nearest value is not finite: from
+        # `2^1024 - 2^970` up, the bound `parse_float64` states (spec
+        # §9.6.15).  So `isinf` here is the nearest-value test the rule
+        # names.  A literal too small rounds to `0.0` and is accepted.
+        if math.isinf(value):
+            raise _float_range_error(str(token), token)
+        return value
 
     def STRING_LIT(
         self, token: Token,

@@ -161,6 +161,7 @@ Every diagnostic has a stable code grouped by compiler phase. Every `W` code is 
 - **E024**: A source file that is not UTF-8: the byte that does not decode, its offset, line and column, and the `iconv` command that converts the file to UTF-8 (an imported module's E024 is located in the module)
 - **E030–E032**: Contract syntax: an `old()`/`new()` argument that is not an effect reference (E030, E031), or a contract clause written after `effects` (E032)
 - **E040**: A pipe whose right operand is not a call: `a |> b` needs `b` to be a call with an argument list, such as `a |> f()`
+- **E041**: A float literal too large for `Float64`: its nearest `Float64` is not finite (309 or more digits before the point); write `infinity()` where infinity is meant
 - **E010**: Transform errors (internal)
 - **E1xx**: Type check: core + expressions (type mismatches, slot resolution, operators, declarations, termination)
 - **E2xx**: Type check: calls (unresolved functions, argument mismatches, module calls, ability operations)
@@ -1315,7 +1316,7 @@ nan()                              -- returns Float64 (quiet NaN)
 infinity()                         -- returns Float64 (positive infinity)
 ```
 
-`float_is_nan` and `float_is_infinite` test for IEEE 754 special values. `nan()` and `infinity()` construct them; use `0.0 - infinity()` for negative infinity. All four are Tier 3 (runtime-tested, not SMT-verifiable).
+`float_is_nan` and `float_is_infinite` test for IEEE 754 special values. `nan()` and `infinity()` construct them; use `0.0 - infinity()` for negative infinity. All four are Tier 3 (runtime-tested, not SMT-verifiable). No float literal is infinity: a literal whose nearest `Float64` is not finite, from `2^1024 - 2^970` up (309 digits before the point), is refused (E041), so write `infinity()` where infinity is meant. A non-zero literal too small for `Float64` is accepted and rounds, to `0.0` below half the smallest subnormal.
 
 **Float postconditions are near the solver's ceiling.** Contract predicates over `@Float64` are discharged against Z3's IEEE-754 sort, which costs roughly an order of magnitude more solver time than the integer equivalent of the same shape: a two-branch absolute difference runs to several seconds where the `@Int` version takes a fraction of one. Shapes that land near the default per-query budget (10 s) are therefore host-sensitive: the same program can report Tier 1 on a fast machine and Tier 3 on a slow or busy one. When a float contract falls to Tier 3, re-run it with a larger budget (`vera verify --timeout-ms 60000 file.vera`, or `VERA_Z3_TIMEOUT_MS` for a whole session) before concluding anything: a claim that proves with more time needed time, while one that stays Tier 3 at any budget is standing behind something the solver cannot see through at all, such as `sqrt` or `asin`. Only the second kind is a reason to restate the contract.
 

@@ -217,6 +217,7 @@ Every diagnostic carries a stable code, which `vera errors` lists. The prefix is
 | E024 | Parse: a source file that is not UTF-8 (lexical) |
 | E030–E032 | Parse: contract constructs (`old()`/`new()` arguments, a clause after `effects`) |
 | E040 | Transform: a pipe whose right operand is not a call |
+| E041 | Transform: a float literal whose nearest `Float64` is not finite |
 | E1xx | Type check: core + expressions |
 | E2xx | Type check: calls |
 | E3xx | Type check: control flow |
