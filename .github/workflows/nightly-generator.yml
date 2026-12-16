@@ -68,11 +68,14 @@ jobs:
       # nightly-stress.yml scopes its own.
       issues: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       # The night's seeds, sized to the per-program cost a pull request's
       # short night measures on this runner (1.24 s; TESTING.md § Program
-      # Generator): about 29 minutes of the step's 45.
+      # Generator): about 29 minutes at that cost.  Nights on `main` have
+      # taken 27 to 41 minutes, and a runner 1.6 times slower than the one
+      # the cost was measured on ran out of a 45-minute step at 94% of the
+      # night (#1932), so the step has 75.
       NIGHT: "night:1400"
       PULL_REQUEST_SEEDS: "0-999"
 
@@ -97,10 +100,10 @@ jobs:
           uv pip install --upgrade -e .
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
-      # The step stops short of the job's hour, so the report, the artifact
+      # The step stops short of the job's 90 minutes, so the report, the artifact
       # and the tracking issue still run when a night overruns.
       - name: Run the night
-        timeout-minutes: 45
+        timeout-minutes: 75
         env:
           VERA_GENERATOR_SEEDS: ${{ github.event_name == 'pull_request' && env.PULL_REQUEST_SEEDS || inputs.seeds || env.NIGHT }}
           VERA_GENERATOR_OUT: ${{ runner.temp }}/generator
