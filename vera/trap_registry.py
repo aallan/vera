@@ -106,11 +106,13 @@ class UnreachableCause:
 
 #: What the collector's wrapper table holds: every value whose registration
 #: passes one of these wrap kinds (``vera/wasm/calls_containers.py``'s
-#: ``_WRAP_KIND_*``), and nothing else.  The ``wrap_table_overflow`` cause
-#: names exactly these; ``tests/test_named_traps_1479.py`` holds the keys to
-#: the kinds every registration — code generation's ``_emit_wrap_handle`` and
-#: the host's ``_wrap_handle`` — is made with.  (``Map`` and ``Set`` values
-#: are plain heap objects since #706 and never enter it.)
+#: ``_WRAP_KIND_*``), and nothing else; ``tests/test_named_traps_1479.py``
+#: holds the keys to the kinds every registration — code generation's
+#: ``_emit_wrap_handle`` and the host's ``_wrap_handle`` — is made with.
+#: (``Map`` and ``Set`` values are plain heap objects since #706 and never
+#: enter it.)  The table grows with the heap (#1719), so no cause of the
+#: generic trap names it: a registration that cannot grow it reports
+#: ``heap_exhausted``, as every other allocation does.
 WRAP_TABLE_VALUES: dict[str, str] = {
     "_WRAP_KIND_DECIMAL": "`Decimal` values",
     "_WRAP_KIND_FUTURE": "pending async requests",
@@ -129,15 +131,6 @@ UNREACHABLE_CAUSES: tuple[UnreachableCause, ...] = (
         "restructure so the call is in tail position (#549 GC-aware TCO "
         "restores `$gc_sp` at each hop, so the chain runs in constant shadow "
         "space).",
-    ),
-    UnreachableCause(
-        "wrap_table_overflow",
-        "More than 4 096 host-backed values — "
-        + " and ".join(WRAP_TABLE_VALUES.values())
-        + " — were alive at once, and a collection freed none of them, so "
-        "the table that tracks their host handles had no room for another.  "
-        "Let values you no longer need become unreachable, and hold fewer "
-        "of them at once.",
     ),
     UnreachableCause(
         "wasi_io_failure",
@@ -684,16 +677,12 @@ INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
     InternalTrap(
         "codegen/assembly.py:_emit_register_wrapper",
         "shadow_stack_overflow", 1,
-        "rooting the in-flight wrapper before its slow-path collection",
+        "rooting the in-flight wrapper across its slow path's collection "
+        "and the table's growth",
     ),
     InternalTrap(
         "codegen/wasi.py:_SHADOW_PUSH_FN", "shadow_stack_overflow", 1,
         "the WASI adapter's copy of the shadow-stack push",
-    ),
-    InternalTrap(
-        "codegen/assembly.py:_emit_register_wrapper",
-        "wrap_table_overflow", 1,
-        "the wrapper table is still full after a collection",
     ),
     InternalTrap(
         "codegen/assembly.py:_emit_gc_assert_base", "compiler_bug", 1,

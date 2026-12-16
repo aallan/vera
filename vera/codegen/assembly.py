@@ -39,8 +39,11 @@ GC_STACK_SIZE = 16384  # 16 KiB shadow stack (4 096 roots)
 # object to record a drop against — so the worklist must hold at least as
 # many entries as the shadow stack holds roots (`_assemble_module` checks).
 GC_WORKLIST_SIZE = 65536  # 64 KiB worklist (16 384 entries)
-# #573: the wrapper table — 16 bytes per entry (obj_ptr / kind / handle /
-# reserved), 4 096 entries.
+# #573: the wrapper table — 16 bytes per entry (header / kind / handle /
+# reserved).  The layout's region holds its first 4 096 entries; #1719:
+# when a collection leaves the table more than half full it moves to a heap
+# block twice its size, so its capacity is bounded by the heap alone
+# (`_emit_register_wrapper`).
 GC_WRAPTABLE_SIZE = 65536
 GC_WRAPTABLE_ENTRY_SIZE = 16
 
@@ -367,14 +370,15 @@ class AssemblyMixin:
             gc_stack_base = data_end
             gc_stack_size = GC_STACK_SIZE
             gc_worklist_size = GC_WORKLIST_SIZE
-            # #573: wrap-table region for host-handle ADT wrappers.
-            # Sized for 4 096 simultaneously-live wrapper objects at
-            # 16 bytes per entry (obj_ptr / kind / handle / reserved).
-            # Sweep compacts in place, so the table grows with
-            # *live* wrappers, not total allocations.  Programs that
-            # don't use any wrap-table-backed type pay no memory
-            # cost — `_needs_wrap_table` gates inclusion of both
-            # this region and the corresponding sweep pass.
+            # #573: wrap-table region for host-handle ADT wrappers, 16
+            # bytes per entry: the table's first 4 096 entries.  Sweep
+            # compacts in place, so the table holds *live* wrappers, not
+            # total allocations, and #1719: a table its live wrappers
+            # fill moves to a heap block twice its size
+            # (`_emit_register_wrapper`).  Programs that don't use any
+            # wrap-table-backed type pay no memory cost —
+            # `_needs_wrap_table` gates inclusion of both this region and
+            # the corresponding sweep pass.
             #
             # It holds the values `vera.trap_registry.WRAP_TABLE_VALUES`
             # lists — `Decimal` values and pending async requests; `Map`
@@ -460,21 +464,12 @@ class AssemblyMixin:
                 f"  (global $gc_heap_start i32 "
                 f"(i32.const {gc_heap_start}))"
             )
-            # #573: dedicated worklist-end constant.  Pre-#573
-            # the mark phase used ``$gc_heap_start`` as the
-            # worklist upper bound, on the (correct-at-the-time)
-            # assumption that the worklist sat directly before
-            # the heap.  After the wrap-table region was
-            # inserted between worklist and heap, that
-            # assumption broke: the worklist would think it had
-            # ``worklist_size + wraptable_size`` of capacity and
-            # could grow into the wrap-table, corrupting
-            # entries.  Phase 2c would then operate on garbage
-            # (wrong obj_ptr / kind / handle triples), evicting
-            # arbitrary host-store entries.  This dedicated
-            # constant is always exactly one ``gc_worklist_size``
-            # past ``gc_stack_limit`` regardless of whether the
-            # wrap-table is enabled.
+            # #573: dedicated worklist-end constant, always exactly one
+            # ``gc_worklist_size`` past ``gc_stack_limit``.  The mark
+            # phase bounds the worklist by it rather than by
+            # ``$gc_heap_start``, so no region placed between the worklist
+            # and the heap could be taken for worklist capacity (#573 put
+            # the wrap table's first region there).
             gc_worklist_end = gc_stack_limit + gc_worklist_size
             parts.append(
                 f"  (global $gc_worklist_end i32 "
@@ -510,19 +505,15 @@ class AssemblyMixin:
                              "gc_rs_stop", "gc_rs_stop_off", "gc_rs_below")
             )
             if wrap_enabled:
+                # #1719: the table's start, the end of its entries and
+                # its end, all mutable: they start at the layout's region
+                # and move to each heap block the table grows into.
                 gc_wraptable_end = gc_wraptable_base + gc_wraptable_size
-                parts.append(
-                    f"  (global $gc_wrap_base i32 "
-                    f"(i32.const {gc_wraptable_base}))"
-                )
-                parts.append(
-                    f"  (global $gc_wrap_ptr (mut i32) "
-                    f"(i32.const {gc_wraptable_base}))"
-                )
-                parts.append(
-                    f"  (global $gc_wrap_end i32 "
-                    f"(i32.const {gc_wraptable_end}))"
-                )
+                for name, value in (("gc_wrap_base", gc_wraptable_base),
+                                    ("gc_wrap_ptr", gc_wraptable_base),
+                                    ("gc_wrap_end", gc_wraptable_end)):
+                    parts.append(
+                        f"  (global ${name} (mut i32) (i32.const {value}))")
             parts.append(self._emit_alloc())
             if wrap_enabled:
                 parts.append(self._emit_register_wrapper())
@@ -994,52 +985,70 @@ class AssemblyMixin:
     def _emit_register_wrapper(self) -> str:
         """Emit ``$register_wrapper(ptr, kind, handle)`` for #573.
 
-        Appends a 16-byte entry to the wrap-table region:
+        Appends a 16-byte entry to the wrap table:
 
         ::
 
-            offset 0: ptr   (i32) — pointer to wrapper ADT in the GC heap
-            offset 4: kind  (i32) — 1=Map, 2=Set, 3=Decimal, 4..N reserved
-            offset 8: handle (i32) — index into the host-side store
-            offset 12: reserved (zero) — alignment / future use
+            offset 0: header (i32) — the wrapper ADT's header address,
+                      its body pointer less 4
+            offset 4: kind   (i32) — 3=Decimal, 4=Future
+            offset 8: handle (i32) — index into the host-side store, with
+                      bit 31 set
+            offset 12: reserved (zero)
 
-        On overflow (4 096 simultaneously-live wrappers between
-        collections) the slow path triggers ``$gc_collect``, which
-        runs Phase 2c compaction — survivors are kept in place,
-        dead entries are dropped, ``$gc_wrap_ptr`` is reset to the
-        compacted end.  After the collect the overflow check is
-        re-evaluated; only if the table is *still* full do we trap
-        with ``unreachable`` (which means 4 096+ wrappers are
-        genuinely live and the program is over the budget; bumping
-        ``gc_wraptable_size`` is the cure).
+        No word of an entry is a payload address the mark phase would take
+        for a pointer (#1719): a header address is 8-aligned where a body
+        is 4 past an 8-aligned address, a kind is below the heap, and a
+        handle with bit 31 set lies above the 2 GiB heap ceiling, as in the
+        wrapper's own body (#578).  So a table in a heap block, which
+        nothing points to, marks no wrapper if a stale word reaches it.
 
-        The slow path roots the in-flight wrapper on the shadow
-        stack *before* calling ``$gc_collect`` because the wrapper
-        isn't in the wrap-table yet (that's what we're trying to
-        do) and its body has just been allocated by the caller —
-        without rooting, Phase 2b would mark it unreachable and
-        Phase 3 would link it into the free list, leaving us
-        appending to a freed object after the collect.  The pop
-        immediately after the collect keeps the shadow stack
-        stable so iterative builders' per-iteration push count
-        doesn't drift across calls.
+        The table grows (#1719).  ``$gc_wrap_base`` is its start,
+        ``$gc_wrap_ptr`` the end of its entries and ``$gc_wrap_end`` its
+        end.  It starts in the layout's region of 4 096 entries
+        (``GC_WRAPTABLE_SIZE``), so a program that never holds more than
+        that many live wrappers registers and collects exactly as it did
+        when the table was fixed.  A registration that finds the table full
+        takes the slow path:
+
+        1. It roots the in-flight wrapper on the shadow stack: the wrapper
+           is in no table yet and its body was just allocated by the
+           caller, so a collection would otherwise sweep it.
+        2. It collects: Phase 2c drops the entries of dead wrappers and
+           compacts the survivors (``_emit_phase_2c``).
+        3. When the survivors fill more than half of the table, it
+           allocates a heap block twice the table's size, copies the
+           entries (counted again, since the ``$alloc`` may itself have
+           collected), zeroes the rest of the block, and moves the three
+           globals to it.  An old heap block is referenced by nothing and
+           the next sweep frees it; the layout's region is left unused.
+        4. It pops the root.
+
+        So the table holds as many live wrappers as the heap holds, and a
+        collection the table starts frees at least half of it or is
+        followed by a doubling: registrations cost amortised constant
+        time.  When memory runs out, ``$alloc`` traps ``heap_exhausted``,
+        the kind every other allocation reports (a block of 2 GiB or more
+        included).  A collection never starts sooner than it did with the
+        fixed table: the first table has its capacity, and later ones more.
 
         The destructor side (firing ``host_decref_handle`` for
-        unmarked wrappers) lives in ``$gc_collect`` Phase 2c.
+        unmarked wrappers) lives in ``$gc_collect`` Phase 2c, which also
+        marks a heap block holding the table so the sweep keeps it.
         """
         return (
             "  (func $register_wrapper "
             "(param $ptr i32) (param $kind i32) (param $handle i32)\n"
-            "    ;; Overflow check: try compaction first, only\n"
-            "    ;; trap if still full afterwards (#573 / #579).\n"
+            "    (local $cap i32)\n"
+            "    (local $used i32)\n"
+            "    (local $new i32)\n"
             "    global.get $gc_wrap_ptr\n"
             "    global.get $gc_wrap_end\n"
             "    i32.ge_u\n"
             "    if\n"
-            "      ;; Slow path: root the in-flight wrapper, then\n"
-            "      ;; collect.  Without the push, Phase 2b marks the\n"
-            "      ;; in-flight wrapper unreachable and Phase 3\n"
-            "      ;; frees it; we'd append to a freed object.\n"
+            "      ;; Slow path: root the in-flight wrapper.  Without the\n"
+            "      ;; push, a collection here or in the $alloc below marks\n"
+            "      ;; it unreachable and the sweep frees it.\n"
             "      ;; Slot-complete bound (#860, following #791): the\n"
             "      ;; store below writes FOUR bytes, so the check is on\n"
             "      ;; $gc_sp + 4, not on $gc_sp — a $gc_sp within four\n"
@@ -1060,33 +1069,81 @@ class AssemblyMixin:
             "      i32.const 4\n"
             "      i32.add\n"
             "      global.set $gc_sp\n"
-            "      ;; Compact: Phase 2c walks the wrap-table,\n"
-            "      ;; drops unmarked entries, resets $gc_wrap_ptr.\n"
+            "      ;; Compact: Phase 2c drops the dead wrappers' entries\n"
+            "      ;; and moves $gc_wrap_ptr back.\n"
             "      call $gc_collect\n"
+            "      global.get $gc_wrap_end\n"
+            "      global.get $gc_wrap_base\n"
+            "      i32.sub\n"
+            "      local.set $cap\n"
+            "      ;; #1719: grow when the live entries fill more than\n"
+            "      ;; half of the table.\n"
+            "      global.get $gc_wrap_ptr\n"
+            "      global.get $gc_wrap_base\n"
+            "      i32.sub\n"
+            "      i32.const 1\n"
+            "      i32.shl\n"
+            "      local.get $cap\n"
+            "      i32.gt_u\n"
+            "      if\n"
+            "        ;; A block twice the table.  One of 2 GiB or more is\n"
+            "        ;; refused by $alloc as heap_exhausted.\n"
+            "        local.get $cap\n"
+            "        i32.const 1\n"
+            "        i32.shl\n"
+            "        local.tee $cap\n"
+            "        call $alloc\n"
+            "        local.set $new\n"
+            "        ;; The $alloc may have collected: count the entries now.\n"
+            "        global.get $gc_wrap_ptr\n"
+            "        global.get $gc_wrap_base\n"
+            "        i32.sub\n"
+            "        local.set $used\n"
+            "        local.get $new\n"
+            "        global.get $gc_wrap_base\n"
+            "        local.get $used\n"
+            "        memory.copy\n"
+            "        ;; Zero the rest: a reused block holds stale words.\n"
+            "        local.get $new\n"
+            "        local.get $used\n"
+            "        i32.add\n"
+            "        i32.const 0\n"
+            "        local.get $cap\n"
+            "        local.get $used\n"
+            "        i32.sub\n"
+            "        memory.fill\n"
+            "        local.get $new\n"
+            "        global.set $gc_wrap_base\n"
+            "        local.get $new\n"
+            "        local.get $used\n"
+            "        i32.add\n"
+            "        global.set $gc_wrap_ptr\n"
+            "        local.get $new\n"
+            "        local.get $cap\n"
+            "        i32.add\n"
+            "        global.set $gc_wrap_end\n"
+            "      end\n"
             "      ;; Pop the temporary root.\n"
             "      global.get $gc_sp\n"
             "      i32.const 4\n"
             "      i32.sub\n"
             "      global.set $gc_sp\n"
-            "      ;; Re-check; trap only if still full.\n"
-            "      global.get $gc_wrap_ptr\n"
-            "      global.get $gc_wrap_end\n"
-            "      i32.ge_u\n"
-            "      if\n"
-            "        unreachable\n"
-            "      end\n"
             "    end\n"
-            "    ;; entry[0] = ptr\n"
+            "    ;; entry[0] = the wrapper's header address\n"
             "    global.get $gc_wrap_ptr\n"
             "    local.get $ptr\n"
+            "    i32.const 4\n"
+            "    i32.sub\n"
             "    i32.store offset=0\n"
             "    ;; entry[4] = kind\n"
             "    global.get $gc_wrap_ptr\n"
             "    local.get $kind\n"
             "    i32.store offset=4\n"
-            "    ;; entry[8] = handle\n"
+            "    ;; entry[8] = handle, bit 31 set\n"
             "    global.get $gc_wrap_ptr\n"
             "    local.get $handle\n"
+            "    i32.const 0x80000000\n"
+            "    i32.or\n"
             "    i32.store offset=8\n"
             "    ;; entry[12] = 0 (reserved; explicit init covers re-use\n"
             "    ;; of compacted-out slots that may carry stale bytes).\n"
@@ -1104,7 +1161,15 @@ class AssemblyMixin:
     def _emit_phase_2c(self) -> str:
         """Emit Phase 2c of ``$gc_collect`` for #573.
 
-        Walks the wrap-table side index of host-handle wrapper
+        First, when the table has grown into a heap block (#1719), it marks
+        that block: nothing points to it, so the mark phase left it
+        unmarked, and the sweep would free it.  Setting the bit without
+        scanning the block keeps the entries from marking the wrappers they
+        index; their words are not payload addresses anyway
+        (``_emit_register_wrapper``).  The table's first home, the layout's
+        region below the heap, is no heap object and needs nothing.
+
+        Then it walks the wrap-table side index of host-handle wrapper
         objects.  After Phase 2b has completed marking, every
         wrapper-object's mark bit reflects reachability from the
         live root set.  For each entry:
@@ -1112,10 +1177,10 @@ class AssemblyMixin:
         * **Marked** → wrapper is reachable.  Copy entry to the
           compaction write pointer (``$wrap_write``) and advance.
         * **Unmarked** → wrapper is unreachable.  Call the
-          ``host_decref_handle(kind, handle)`` host import, which
-          evicts the corresponding entry from the Python-side
-          (or browser-side) store.  Drop the entry by *not*
-          copying it forward.
+          ``host_decref_handle(kind, handle)`` host import with the
+          handle's bit 31 cleared, which evicts the corresponding entry
+          from the Python-side (or browser-side) store.  Drop the entry
+          by *not* copying it forward.
 
         After the walk, ``$gc_wrap_ptr := $wrap_write``, so the
         wrap table tracks live wrappers only.  Runs **before**
@@ -1126,10 +1191,28 @@ class AssemblyMixin:
         """
         return (
             "    ;; === Phase 2c: Walk wrap table — fire destructors ===\n"
+            "    ;; #1719: keep a heap block holding the table (a heap\n"
+            "    ;; object nothing points to): mark it, without scanning\n"
+            "    ;; it.  The layout's first region is no heap object.\n"
+            "    global.get $gc_wrap_base\n"
+            "    global.get $gc_heap_start\n"
+            "    i32.ge_u\n"
+            "    if\n"
+            "      global.get $gc_wrap_base\n"
+            "      i32.const 4\n"
+            "      i32.sub\n"
+            "      global.get $gc_wrap_base\n"
+            "      i32.const 4\n"
+            "      i32.sub\n"
+            "      i32.load\n"
+            "      i32.const 1\n"
+            "      i32.or\n"
+            "      i32.store\n"
+            "    end\n"
             "    ;; #573: each wrap-table entry is 16 bytes:\n"
-            "    ;;   [0] obj_ptr — pointer to wrapper ADT body\n"
-            "    ;;   [4] kind    — 1=Map, 2=Set, 3=Decimal\n"
-            "    ;;   [8] handle  — i32 index into host-side store\n"
+            "    ;;   [0] header  — the wrapper's header address\n"
+            "    ;;   [4] kind    — 3=Decimal, 4=Future\n"
+            "    ;;   [8] handle  — host-side store index, bit 31 set\n"
             "    ;;   [12] reserved\n"
             "    ;; Compact in place: write pointer trails read.\n"
             "    global.get $gc_wrap_base\n"
@@ -1152,10 +1235,8 @@ class AssemblyMixin:
             "      local.get $wrap_read\n"
             "      i32.load offset=8\n"
             "      local.set $wrap_handle\n"
-            "      ;; Mark bit lives in header at obj_ptr - 4.\n"
+            "      ;; The mark bit is in the header the entry names.\n"
             "      local.get $obj_ptr\n"
-            "      i32.const 4\n"
-            "      i32.sub\n"
             "      i32.load\n"
             "      i32.const 1\n"
             "      i32.and\n"
@@ -1184,6 +1265,8 @@ class AssemblyMixin:
             "        ;; other unreachable allocation.\n"
             "        local.get $wrap_kind\n"
             "        local.get $wrap_handle\n"
+            "        i32.const 0x7FFFFFFF\n"
+            "        i32.and\n"
             "        call $vera.host_decref_handle\n"
             "      end\n"
             "      local.get $wrap_read\n"
@@ -1615,11 +1698,8 @@ class AssemblyMixin:
             + wrap_locals
             + "\n"
             "    ;; Worklist region: gc_stack_limit .. gc_worklist_end.\n"
-            "    ;; #573: use the dedicated worklist-end constant\n"
-            "    ;; rather than $gc_heap_start — with the wrap-table\n"
-            "    ;; enabled, $gc_heap_start sits past the wrap-table\n"
-            "    ;; and the worklist could grow into and corrupt\n"
-            "    ;; wrap-table entries.\n"
+            "    ;; #573: bounded by the dedicated worklist-end\n"
+            "    ;; constant, not by $gc_heap_start.\n"
             "    global.get $gc_stack_limit\n"
             "    local.set $wl_base\n"
             "    local.get $wl_base\n"
