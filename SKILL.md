@@ -1246,7 +1246,7 @@ html_text(@HtmlNode.0)                  -- returns String (extract text content)
 html_attr(@HtmlNode.0, @String.0)       -- returns Option<String> (get attribute value)
 ```
 
-`html_parse` is lenient (like browsers): malformed HTML produces a best-effort tree, not an error. `html_query` supports simple CSS selectors: tag name (`div`), class (`.classname`), ID (`#id`), attribute presence (`[href]`), and descendant combinator (`div p`). `html_text` recursively concatenates all text content, excluding comments. `html_attr` returns `None` for non-element nodes or missing attributes.
+`html_parse` is lenient (like browsers): malformed HTML produces a best-effort tree, not an error. An end tag closes the nearest open element of its name and everything opened inside it, so `<div><p>a</p><p>b</p></div>` is a `div` with two `p` children. `html_query` supports simple CSS selectors: tag name (`div`), class (`.classname`), ID (`#id`), attribute presence (`[href]`), and descendant combinator (`div p`). `html_text` recursively concatenates all text content, excluding comments. `html_attr` returns `None` for non-element nodes or missing attributes.
 
 **HtmlNode constructors:**
 

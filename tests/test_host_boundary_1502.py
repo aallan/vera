@@ -577,7 +577,7 @@ public fn long_integer(@Unit -> @String)
 public fn deep_then_go_on(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(show_rj(json_parse(nest("[", "]", 5000))));
+  IO.print(show_rj(json_parse(string_concat(string_repeat("[", 1000000), string_repeat("]", 1000000)))));
   IO.print("|");
   IO.print(show_rh(html_parse(nest("<b>", "</b>", 5000))));
   IO.print("|");
@@ -641,16 +641,27 @@ def test_repro_the_module_goes_on_after_a_caught_failure(monkeypatch: pytest.Mon
     """A `RecursionError` caught in a library's parse leaves the module
     usable, and a tree deeper than the shadow stack has slots is marshalled
     whole: a later allocation and a collection (one on every allocation,
-    under eager GC) run correctly.  `json.loads` follows 5,000 levels and
-    the HTML parser any number, so both return `Ok`; the Markdown parser
-    (`vera.markdown`, a recursive descent) stops near Python's recursion
-    limit."""
+    under eager GC) run correctly.
+
+    Each depth is one every supported host agrees on.  `json.loads` gives
+    up where the interpreter's C recursion check stops it, which differs by
+    platform and Python version (CPython 3.11 counts against
+    `sys.getrecursionlimit()`, 1,000; 3.12 and 3.13 against a C limit of
+    10,000 on Linux and macOS and 3,000 on Windows; 3.14 against the
+    thread's own stack, about 116,000 levels in an 8 MiB stack), so a
+    million levels is refused on every one, and the 200 levels the last
+    call parses are well under every one.  The HTML parser has no depth,
+    so 5,000 levels return `Ok` everywhere; the Markdown parser
+    (`vera.markdown`, a recursive descent) counts Python frames against
+    the same limit of 1,000 on every platform and version, so 5,000 levels
+    are refused everywhere."""
     monkeypatch.setenv("VERA_EAGER_GC", "1")
     compiled = pipeline.compile(_REPRO, file="repro_eager.vera")
     assert compiled.ok
     ran = pipeline.run(compiled, "deep_then_go_on")
     parts = ran.stdout.split("|")
-    assert parts[0] == "Ok: array"
+    assert parts[0] == ("Err: json_parse cannot process this input on this host: "
+                        "it is nested more deeply than this host can follow")
     assert parts[1] == "Ok"
     assert parts[2] == ("Err: md_parse cannot process this input on this host: "
                         "it is nested more deeply than this host can follow")

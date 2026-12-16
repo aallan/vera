@@ -229,11 +229,23 @@ def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
             if tag.lower() not in _VOID_ELEMENTS:
                 self._stack.append(node)
 
+        def handle_startendtag(
+            self, tag: str, attrs: list[tuple[str, str | None]],
+        ) -> None:
+            # A ``/`` before a start tag's ``>`` closes nothing: a void
+            # element has no children anyway, and on any other element
+            # the HTML standard ignores it, so ``<span/>`` opens a span.
+            self.handle_starttag(tag, attrs)
+
         def handle_endtag(self, tag: str) -> None:
-            # Pop back to matching tag (lenient)
+            # An end tag closes the nearest open element of its name, and
+            # every element opened inside it, so what follows belongs to
+            # that element's parent.  One with no open element of its name
+            # is ignored (spec §9.7.4).  The root the parser makes, at the
+            # bottom of the stack, is never closed.
             for i in range(len(self._stack) - 1, 0, -1):
                 if self._stack[i]["name"] == tag:
-                    self._stack[i + 1:] = []
+                    del self._stack[i:]
                     break
 
         def handle_data(self, data: str) -> None:
