@@ -651,6 +651,49 @@ def test_repro_m02b_1571_an_arm_runs_under_the_earlier_arms_negation() -> None:
     assert not ran.ok and "Postcondition" in str(ran.trap)
 
 
+#: M02 with the condition a CALL over a stand-in argument: `is_big`'s result
+#: is not `_opaque_`-named, but it is a value the stand-in decides, so it is
+#: registered (`_taint`) as one no refutation may rest on.
+M02C = _CHECK_POS + """
+private fn is_big(@Int -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0 > 100
+}
+
+public fn f(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result > 0)
+  effects(pure)
+{
+  let @Int = if is_big(apply_fn(fn(@Int -> @Int) effects(pure) { @Int.0 }, @Int.0)) then {
+    check_pos(@Int.0)
+  } else {
+    0
+  };
+  @Int.1
+}
+"""
+
+
+def test_kills_2014_a_registered_stand_in_without_the_prefix_is_one() -> None:
+    """`SmtContext._is_stand_in_const` counts a constant registered by
+    `_taint` as a stand-in whatever its name.  The refutation of `f`'s
+    `ensures` escapes `check_pos`'s claim by choosing `is_big`'s result
+    false, and that result is a value the stand-in argument decides, so the
+    refutation rests on it (R4) and `f`'s `ensures` is undecided, as M02's
+    is.  Counting only `_opaque_`-named constants, the verifier showed
+    `apply_fn`'s stand-in free and reported the `ensures` refuted (E500) on
+    a choice no counterexample may rest on."""
+    verified = _verify(M02C)
+    assert _ensures_status(verified, "f") == "tier3", _codes(verified)
+    assert not [d for d in verified.errors
+                if d.error_code == "E500" and "'f'" in d.description], \
+        _codes(verified)
+
+
 _RUN_LOOP = """\
 private fn step(@%(t)s -> @%(t)s)
   requires(true)
