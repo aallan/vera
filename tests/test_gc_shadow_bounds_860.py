@@ -160,9 +160,12 @@ _SLOT_COMPLETE_WAT = re.compile(
 _SLOT_START_JS = re.compile(r"sp\s*>=\s*rt\('gc_stack_limit'\)\.value")
 
 # The slot-COMPLETE form in JavaScript, matching `_ShadowGuard.push`'s
-# predicate (negative `sp` rejected outright).
+# two checks in its order: a negative `sp` is rejected first, as a
+# runtime invariant with its own error (#1502), and then the whole
+# four-byte slot is held to the limit.
 _SLOT_COMPLETE_JS = re.compile(
-    r"sp\s*<\s*0\s*\|\|\s*sp\s*\+\s*4\s*>\s*rt\('gc_stack_limit'\)\.value",
+    r"if\s*\(\s*sp\s*<\s*0\s*\)\s*throw\s+negativeShadowSp\(sp\);\s*"
+    r"if\s*\(\s*sp\s*\+\s*4\s*>\s*rt\('gc_stack_limit'\)\.value\s*\)",
 )
 
 
