@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -256,3 +257,128 @@ def test_repro_without_the_stand_in_nothing_is_disclosed() -> None:
             if o.fn_name == "g" and o.kind == "ensures"] == \
         [("verified", "")], _obls(cold.obligations)
     assert _diags(warm.verify_diagnostics) == _diags(cold.diagnostics)
+
+
+# =====================================================================
+# A context that discloses without a reason keys its own slices (#2014)
+# =====================================================================
+
+#: A library whose `mk` discloses: its payload is narrowed from an
+#: `Option<Int>` it did not build, so `refine_bind` is `tier3_unguarded`
+#: (the fixture of `tests/test_verifier_cross_module_disclosure.py`).
+_LIB_DISCLOSES = """\
+type NonNeg = { @Int | @Int.0 >= 0 };
+
+public fn mk(@Int -> @Option<NonNeg>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Option<Int> = Some(apply_fn(fn(@Int -> @Int) effects(pure) { @Int.0 }, @Int.0)); @Option<Int>.0
+}
+"""
+
+#: Two forwarders of the imported `mk`, and a caller that leans on the
+#: `NonNeg` the second hands on.  The forwarders owe nothing of their own,
+#: so each is disclosed by the value it returns alone (`result_disclosed`,
+#: #1407), with no reason: pass 2 runs under `{wrap}` and pass 3 under
+#: `{wrap, wrap2}`, both with no unestablished reason, and only pass 4,
+#: under which `use_it` is demoted, has one.
+_FORWARDS_TWICE = """\
+import lib;
+
+type NonNeg = { @Int | @Int.0 >= 0 };
+
+public fn use_it(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result >= 0)
+  effects(pure)
+{
+  match wrap2(@Int.0) {
+    Some(@NonNeg) -> @NonNeg.0,
+    None -> 0
+  }
+}
+
+public fn wrap(@Int -> @Option<NonNeg>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  lib::mk(@Int.0)
+}
+
+public fn wrap2(@Int -> @Option<NonNeg>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  wrap(@Int.0)
+}
+"""
+
+
+def _forwarders(tmp_path: Path) -> Path:
+    (tmp_path / "lib.vera").write_text(_LIB_DISCLOSES, encoding="utf-8")
+    main = tmp_path / "main.vera"
+    main.write_text(_FORWARDS_TWICE, encoding="utf-8")
+    return main
+
+
+def _use_it_ensures(obls: list[ProofObligation]) -> list[tuple[str, str]]:
+    return [(o.status, o.error_code) for o in obls
+            if o.fn_name == "use_it" and o.kind == "ensures"]
+
+
+def test_kills_2014_a_context_with_no_reason_keys_its_own_slices(
+        tmp_path: Path) -> None:
+    """`PassContext.cache_key` must tell apart every context that differs,
+    including one that discloses names with no unestablished reason: here
+    `{}`, `{wrap}` and `{wrap, wrap2}`.  Keyed alike (the key empty when
+    either half is), the warm session replayed `use_it`'s slice proved
+    under a context that had not yet withheld `wrap2`'s `NonNeg`, and
+    reported at Tier 1 the `ensures` that `vera verify` demotes (E534)."""
+    main = _forwarders(tmp_path)
+    contexts: list[PassContext] = []
+    real_apply = PassContext.apply
+
+    def apply(self: PassContext, verifier: ContractVerifier) -> None:
+        contexts.append(self)
+        real_apply(self, verifier)
+
+    cold = pipeline.verify(main).result
+    assert _use_it_ensures(cold.obligations) == [("tier3", "E534")], \
+        _obls(cold.obligations)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(PassContext, "apply", apply)
+        warm = VerificationSession().verify_source(
+            _FORWARDS_TWICE, file=str(main))
+    # The premise: two passes run under contexts that disclose and give
+    # no reason, and they differ.
+    reasonless = [c.disclosed for c in contexts
+                  if c.disclosed and not c.unestablished]
+    assert reasonless == [frozenset({"wrap"}),
+                          frozenset({"wrap", "wrap2"})], contexts
+    assert _obls(warm.obligations) == _obls(cold.obligations)
+    assert _diags(warm.verify_diagnostics) == _diags(cold.diagnostics)
+
+
+def test_kills_2014_a_replayed_slice_hands_on_its_forwarders(
+        tmp_path: Path) -> None:
+    """The same program verified twice on one session: the second run
+    replays every slice, and each must seed what its function hands on
+    (`FnCacheEntry.result_disclosed`), or no pass after the first learns
+    that `wrap` forwards a disclosed value, the fixpoint settles at once,
+    and `use_it`'s `ensures` replays at Tier 1 where `vera verify` demotes
+    it (E534)."""
+    main = _forwarders(tmp_path)
+    cold = pipeline.verify(main).result
+    session = VerificationSession()
+    first = session.verify_source(_FORWARDS_TWICE, file=str(main))
+    second = session.verify_source(_FORWARDS_TWICE, file=str(main))
+    assert session.last_run_stats.verified_fns == 0, session.last_run_stats
+    for warm in (first, second):
+        assert _use_it_ensures(warm.obligations) == [("tier3", "E534")], \
+            _obls(warm.obligations)
+        assert _obls(warm.obligations) == _obls(cold.obligations)
+        assert _diags(warm.verify_diagnostics) == _diags(cold.diagnostics)
