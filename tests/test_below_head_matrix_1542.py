@@ -350,6 +350,12 @@ def _hand_down_discloses(cell: Cell) -> bool:
     if cell.source == "join" and cell.position in ("destructure",
                                                    "subpattern"):
         return False
+    if cell.position == "array" and cell.shape in ("tuple", "nested"):
+        # An array literal's element is checked against the element type
+        # its binding expects (spec §4.12.1, #1948), so a tuple's literal
+        # component, and the nested shape's inner `Some(Green)`, is a
+        # construction at the unrefined component type the descent decides.
+        return False
     if cell.position in ("set_add", "map_key", "array", "map_insert"):
         return True
     # At a `let`, an argument or a binder the nested shape's `Some(Green)`
@@ -422,8 +428,12 @@ def _nat_unrecorded(cell: Cell, variant: str = "open") -> bool:
             or (cell.position == "destructure" and cell.source != "inplace")
             or (stored and (cell.source in ("call", "param", "letbound")
                             or cell.shape != "tuple")
+                # An array literal's element written in place, or a join,
+                # is checked against the element type its binding expects
+                # (spec §4.12.1, #1948): its `Nat` component has its row.
                 and not (cell.position == "array"
-                         and cell.source in ("call", "param", "letbound"))))
+                         and cell.source in ("call", "param", "letbound",
+                                             "inplace", "join"))))
 
 
 class TrackedOutcome(AssertionError):

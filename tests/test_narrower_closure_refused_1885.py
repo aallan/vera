@@ -583,7 +583,10 @@ _NAMED = {
     "if-join": ("the `let` binding", "declare the binding at"),
     "match-join": ("the `let` binding", "declare the binding at"),
     "return": ("the return type of 'mk'", "declare the return type of 'mk' at"),
-    "array-element": ("the `let` binding", "declare the binding at"),
+    # The element meets the element type its context expects, as an
+    # argument meets its parameter (spec §4.12.1, #1948).
+    "array-element": ("the literal's element type, the type its context "
+                      "expects,", "declare every element at"),
     "tuple-element": ("the `let` binding", "declare the binding at"),
     "option": ("the `let` binding", "declare the binding at"),
     "closure-return": ("the closure's declared return type",
@@ -600,7 +603,7 @@ _NAMED = {
 
 _BUILT_AROUND = ("if-join", "match-join", "array-element", "tuple-element",
                  "option")
-_HELD_INSIDE = ("array-element", "tuple-element", "option")
+_HELD_INSIDE = ("tuple-element", "option")
 
 
 def test_every_flow_names_what_gave_the_position_its_type() -> None:
@@ -1647,7 +1650,7 @@ def test_repro_each_element_of_an_array_is_reported_once_1885() -> None:
     """Two stored callbacks of two refinements at `Array<F>`: the join of
     the elements was E190 at element 0, then each element E162 against
     the join, three reports for two elements.  Each element is now held
-    to the join once, and is E190."""
+    once to the element type its context expects (§4.12.1), and is E190."""
     source = _ALIASES + (
         "type FP = fn(Pos -> Int) effects(pure);\n"
         "type FB = fn(Big -> Int) effects(pure);\n"
@@ -1660,8 +1663,8 @@ def test_repro_each_element_of_an_array_is_reported_once_1885() -> None:
     diagnostics = pipeline.check(source).errors
     assert [(d.error_code, d.location.column) for d in diagnostics] == [
         ("E190", 20), ("E190", 27)], [d.description for d in diagnostics]
-    assert all("where the literal's element type, the join of its "
-               "elements, gives it the type fn(Int -> Int) effects(pure)"
+    assert all("where the literal's element type, the type its context "
+               "expects, gives it the type fn(Int -> Int) effects(pure)"
                in d.description for d in diagnostics)
 
 
