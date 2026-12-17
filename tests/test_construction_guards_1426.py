@@ -747,8 +747,10 @@ def test_the_match_twin_reads_its_arm_condition_too(
 #: The callees' preconditions are ones the verifier cannot state, so each
 #: call demotes (E532), whatever its instantiation: a generic callee's
 #: decidable precondition is checked at its clone (#1468), which these
-#: fixtures, about one record per call site, are not about.
-_UNDECIDED_PRE = "array_length(array_range(0, array_length(@Array<{}>.0))) > 0"
+#: fixtures, about one record per call site, are not about.  The premise
+#: calls no built-in that declares a domain, whose own `call_pre` records
+#: would be further records at the callee (#1502).
+_UNDECIDED_PRE = "array_length(array_reverse(@Array<{}>.0)) > 0"
 
 _1459_GENERIC_CALLEE = _PRELUDE + """\
 private forall<T> fn head(@Array<T> -> @Option<T>)

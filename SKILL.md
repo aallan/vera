@@ -887,7 +887,7 @@ These are generic functions that follow the `domain_verb` naming convention. The
 ```vera
 array_length(@Array<Int>.0)             -- returns Int (the array length, flows to either Nat or Int positions)
 array_append(@Array<Int>.0, @Int.0)     -- returns Array<Int> (new array with element appended)
-array_range(@Int.0, @Int.1)             -- returns Array<Int> (integers [start, end))
+array_range(@Int.0, @Int.1)             -- returns Array<Int> (integers [start, end)); requires end - start < 268435456
 array_concat(@Array<Int>.0, @Array<Int>.1)  -- returns Array<Int> (merge two arrays)
 array_slice(@Array<Int>.0, @Int.0, @Int.1)  -- returns Array<Int> (elements [start, end))
 array_map(@Array<Int>.0, fn(@Int -> @Int) effects(pure) { ... })     -- returns Array<Int>
@@ -1052,7 +1052,7 @@ string_concat(@String.0, @String.1)     -- returns String
 string_slice(@String.0, @Nat.0, @Nat.1) -- returns String (start, end)
 string_char_code(@String.0, @Int.0)     -- returns Nat (ASCII code at index)
 string_from_char_code(@Nat.0)           -- returns String (single char from code point)
-string_repeat(@String.0, @Nat.0)        -- returns String (repeated N times)
+string_repeat(@String.0, @Nat.0)        -- returns String (repeated N times); requires string_length(s) * n < 2147483648
 parse_nat(@String.0)                    -- returns Result<Nat, String>
 parse_int(@String.0)                    -- returns Result<Int, String>
 parse_float64(@String.0)                -- returns Result<Float64, String>
@@ -1162,6 +1162,8 @@ is_lower(@String.0)                                -- returns Bool
 `string_chars` is the canonical bridge from `String` to `Array<String>`; combine it with `array_map`, `array_filter`, `array_fold` to thread per-byte logic through the array combinators. `string_lines` follows Python's `splitlines()` (trailing `\n` does not add an empty segment). `string_words` follows Python's `split()` with no args (runs collapse, empty segments discarded).
 
 `string_pad_start` and `string_pad_end` cycle the fill left-to-right and truncate to exactly the padding length, matching JavaScript's `padStart` / `padEnd`. If the input is already at least `n` bytes, the input is returned unchanged. An empty `fill` is a no-op.
+
+**A result's size is a precondition.** No heap holds 2^31 bytes, so `string_repeat(s, n)` requires `string_length(s) * n < 2147483648`, `string_pad_start` and `string_pad_end` require `n < 2147483648` or an empty `fill`, and `array_range(start, end)` (eight bytes an element) requires `end - start < 268435456`. Each is obligated at the call like `clamp`'s `lo <= hi`: a literal count is decided, a parameter count nothing bounds is E501 (`string_repeat("-", @Nat.0)` needs `requires(@Nat.0 < 2147483648)` on the caller, `array_range(0, @Int.0)` needs `requires(@Int.0 < 268435456)`), and a string the verifier cannot state is E532 and checked at run time. A call outside it stops with a contract violation; no count is ever reduced modulo 2^32.
 
 `char_to_upper` / `char_to_lower` convert only the **first byte** of the string; remaining bytes pass through unchanged. Useful for title-casing a token. The six classifiers all inspect only the first byte and return `false` for the empty string. All sixteen are ASCII-only, with no Unicode awareness.
 
@@ -1331,7 +1333,7 @@ clamp(@Int.0, @Int.1, @Int.2)       -- clamp(v, lo, hi) -> Int; requires lo <= h
 float_clamp(@Float64.0, @Float64.1, @Float64.2)  -- Float64 clamp; requires lo <= hi
 ```
 
-All log and trig functions follow IEEE 754 semantics: `NaN` for out-of-domain inputs (e.g. `log(-1.0)`, `asin(2.0)`), `±Infinity` for overflow. The logarithms' zero pole is not a domain error: `log(0.0)` / `log2(0.0)` / `log10(0.0)` return `-Infinity` in both runtimes. The argument order for `atan2` is `(y, x)`, matching POSIX / Python / JavaScript: `atan2(1.0, 1.0)` is `π/4`. `sign` and `clamp` are inlined as WAT (no host call). `clamp` and `float_clamp` require `lo <= hi`, a declared precondition obligated at each call like a `requires`. `vera verify` reports E501 where a counterexample exists: `clamp(5, 10, 0)`, or bounds that are parameters nothing orders, which need a `requires(@Int.1 <= @Int.0)` (for `clamp(@Int.2, @Int.1, @Int.0)`) or an `if` that orders them. Where it cannot decide the order (bounds from `Random`, say), it reports E532, a warning, and accepts the call. Every call is checked when it runs: a reversed interval stops the program with a contract violation. A NaN bound fails `float_clamp`'s precondition; a NaN value within valid bounds returns NaN. `pi()` and `e()` inline as `f64.const` constants. The log and trig functions fall to Tier 3 verification (they're uninterpreted in Z3's real-arithmetic fragment).
+All log and trig functions follow IEEE 754 semantics: `NaN` for out-of-domain inputs (e.g. `log(-1.0)`, `asin(2.0)`), `±Infinity` for overflow. The logarithms' zero pole is not a domain error: `log(0.0)` / `log2(0.0)` / `log10(0.0)` return `-Infinity` in both runtimes. The argument order for `atan2` is `(y, x)`, matching POSIX / Python / JavaScript: `atan2(1.0, 1.0)` is `π/4`. `sign` and `clamp` are inlined as WAT: no host call computes their value. `clamp` and `float_clamp` require `lo <= hi`, a declared precondition obligated at each call like a `requires`. `vera verify` reports E501 where a counterexample exists: `clamp(5, 10, 0)`, or bounds that are parameters nothing orders, which need a `requires(@Int.1 <= @Int.0)` (for `clamp(@Int.2, @Int.1, @Int.0)`) or an `if` that orders them. Where it cannot decide the order (bounds from `Random`, say), it reports E532, a warning, and accepts the call. Every call is checked when it runs: a reversed interval stops the program with a contract violation. A NaN bound fails `float_clamp`'s precondition; a NaN value within valid bounds returns NaN. `pi()` and `e()` inline as `f64.const` constants. The log and trig functions fall to Tier 3 verification (they're uninterpreted in Z3's real-arithmetic fragment).
 
 ### Type conversions
 

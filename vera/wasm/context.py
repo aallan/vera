@@ -851,6 +851,47 @@ class WasmContext(
         """Return WAT local declarations for non-parameter locals."""
         return [f"(local {name} {wt})" for name, wt in self._locals]
 
+    def _narrow_to_i32(
+        self,
+        value: str,
+        bound: list[str],
+        emitter: str,
+        *,
+        row: Row | None,
+        message: str | None = None,
+    ) -> list[str]:
+        """The one narrowing of a 64-bit index no declared clause bounds
+        to the i32 an address takes (#1502).
+
+        *value* is the i64 local holding it; *bound* the instructions that
+        push the i64 it must lie below, read unsigned (a length).  The
+        comparison is made in i64, before anything is narrowed, and a value
+        at or past the bound raises *emitter*'s trap through
+        :meth:`_emit_trap` (an array index's bounds check); only a value
+        below it is wrapped, so nothing is ever reduced modulo 2^32.  Leaves
+        the narrowed i32 on the stack.
+
+        A size, count or index a built-in's declared domain bounds is not
+        narrowed here: the domain's clause, compiled at the call
+        (`_lower_domain_call`), is its one check, and the narrowing after it
+        is a site `vera.trap_registry.SAFE_NARROWING_SITES` names.  A raw
+        ``i32.wrap_i64`` anywhere else in code generation is a site that
+        table names with its reason, or a defect `KNOWN_NARROWING_DEFECTS`
+        names with its issue (``tests/test_named_traps_1479.py`` holds
+        both).
+        """
+        return [
+            f"local.get {value}",
+            *bound,
+            "i64.ge_u",
+            "if",
+            *(f"  {i}" for i in self._emit_trap(
+                emitter, row=row, message=message)),
+            "end",
+            f"local.get {value}",
+            "i32.wrap_i64",
+        ]
+
     def _emit_trap(
         self,
         emitter: str,

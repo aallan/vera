@@ -23,7 +23,6 @@ from vera.wasm.helpers import (
     gc_shadow_push,
 )
 
-
 class CallsStringsMixin:
     """Methods for translating string built-in functions."""
 
@@ -360,20 +359,17 @@ class CallsStringsMixin:
         arg_s: ast.Expr,
         arg_idx: ast.Expr,
         env: WasmSlotEnv,
-        *,
-        at: ast.Node | None,
     ) -> list[str] | None:
         """Translate char_code(s, idx) → Nat (i64).
 
-        Returns the byte value at the given index in the string.
-        Signals ``string_index_out_of_bounds`` and traps when the index is
-        out of range (negative or >= ``string_length(s)``, #1479).  Pre-#475 there was
-        no bounds check at all — out-of-range indices read arbitrary
-        WASM linear memory at ``ptr_s + (wrapped index)``, which is
-        a real memory-safety hole.  The bounds check operates in i64
-        *before* narrowing to i32 so a large positive i64 index
-        cannot wrap to a small (in-range-looking) i32 and bypass
-        the check.
+        Returns the byte value at the given index in the string.  The
+        index's range, `0 <= idx < string_length(s)`, is the built-in's
+        declared domain, which the call checks over these same values before
+        this runs (`_lower_domain_call`, #1480), reporting
+        ``string_index_out_of_bounds``: so the index read here is in the
+        string, and its narrowing to i32 is exact.  Pre-#475 there was no
+        bounds check at all, and an out-of-range index read arbitrary
+        linear memory at ``ptr_s + (wrapped index)``.
         """
         s_instrs = self.translate_expr(arg_s, env)
         idx_instrs = self.translate_expr(arg_idx, env)
@@ -381,46 +377,17 @@ class CallsStringsMixin:
             return None
 
         ptr_s = self.alloc_local("i32")
-        len_s = self.alloc_local("i32")
-        len_s_i64 = self.alloc_local("i64")
-        idx_i64 = self.alloc_local("i64")
         idx = self.alloc_local("i32")
 
         instructions: list[str] = []
 
-        # Evaluate string -> (ptr, len)
+        # Evaluate string -> (ptr, len); the length is the domain's.
         instructions.extend(s_instrs)
-        instructions.append(f"local.set {len_s}")
+        instructions.append("drop")
         instructions.append(f"local.set {ptr_s}")
 
-        # Widen len_s to i64 for in-i64 bounds checking.
-        instructions.append(f"local.get {len_s}")
-        instructions.append("i64.extend_i32_u")
-        instructions.append(f"local.set {len_s_i64}")
-
-        # Evaluate index (i64) and stash it for the bounds checks.
+        # The index, in [0, len_s) by the domain checked at the call.
         instructions.extend(idx_instrs)
-        instructions.append(f"local.set {idx_i64}")
-
-        # Bounds check #475 finding 3: trap on idx < 0 || idx >= len_s_i64
-        # while still in i64 — narrowing first would let huge
-        # positive i64 values wrap to small (possibly in-range) i32
-        # values and silently bypass the check.  One condition and one
-        # trap (#1479): `(u64)idx >= (u64)len` is false exactly for
-        # 0 <= idx < len, a negative i64 reading as a huge unsigned one.
-        instructions.append(f"local.get {idx_i64}")
-        instructions.append(f"local.get {len_s_i64}")
-        instructions.append("i64.ge_u")
-        instructions.append("if")
-        instructions.extend(
-            f"  {i}" for i in self._emit_trap(
-                "wasm/calls_strings.py:_translate_char_code",
-                row=self._row(at, "call_pre"),
-                message=self._char_code_message(arg_s, arg_idx, at)))
-        instructions.append("end")
-
-        # Now safe to narrow to i32.
-        instructions.append(f"local.get {idx_i64}")
         instructions.append("i32.wrap_i64")
         instructions.append(f"local.set {idx}")
 
@@ -484,24 +451,23 @@ class CallsStringsMixin:
     ) -> list[str] | None:
         """Translate string_repeat(s, n) → String (i32_pair).
 
-        Allocates len(s)*n bytes and copies the source string n times.
+        Allocates len(s)*n bytes and copies the source string n times,
+        under the declared domain that the product is below
+        `vera.heap_layout.ALLOC_REQUEST_LIMIT` (spec §9.6.14, #1502), which
+        the call checks over these same values before this runs
+        (`_lower_domain_call`).  So the product, formed in i64, is exact and
+        below 2^31, and its narrowing to i32 reduces nothing; the count
+        itself is never narrowed.
         """
         s_instrs = self.translate_expr(arg_s, env)
         n_instrs = self.translate_expr(arg_n, env)
         if s_instrs is None or n_instrs is None:
             return None
 
-        # #757: runtime-guard an @Int -> @Nat narrowing of the count before it
-        # is wrapped to i32 and used in `len * count` (a negative would wrap to
-        # a huge i32 and overallocate).  Builtin translators bypass
-        # `_fn_nat_params`, so the guard is applied per-translator (CR #756).
-        n_instrs = self._guard_nat_narrowing(n_instrs, arg_n)
-
         self.needs_alloc = True
 
         ptr_s = self.alloc_local("i32")
         len_s = self.alloc_local("i32")
-        count = self.alloc_local("i32")
         total_len = self.alloc_local("i32")
         dst = self.alloc_local("i32")
         out_idx = self.alloc_local("i32")
@@ -518,15 +484,12 @@ class CallsStringsMixin:
         # the alloc (CR #756; matches the `gc_shadow_push(dst)` rooting).
         ins.extend(gc_shadow_push(ptr_s))
 
-        # Evaluate count (Nat = i64 → i32)
-        ins.extend(n_instrs)
-        ins.append("i32.wrap_i64")
-        ins.append(f"local.set {count}")
-
-        # total_len = len_s * count
+        # total = len_s * count, in i64: below 2^31 by the domain.
         ins.append(f"local.get {len_s}")
-        ins.append(f"local.get {count}")
-        ins.append("i32.mul")
+        ins.append("i64.extend_i32_u")
+        ins.extend(n_instrs)
+        ins.append("i64.mul")
+        ins.append("i32.wrap_i64")
         ins.append(f"local.set {total_len}")
 
         # Allocate output buffer
@@ -2966,8 +2929,7 @@ class CallsStringsMixin:
     ) -> list[str] | None:
         """string_pad_start(s, target_len, fill)."""
         return self._translate_pad(
-            arg_s, arg_target, arg_fill, env, pad_start=True,
-        )
+            arg_s, arg_target, arg_fill, env, pad_start=True)
 
     def _translate_string_pad_end(
         self,
@@ -2978,8 +2940,7 @@ class CallsStringsMixin:
     ) -> list[str] | None:
         """string_pad_end(s, target_len, fill)."""
         return self._translate_pad(
-            arg_s, arg_target, arg_fill, env, pad_start=False,
-        )
+            arg_s, arg_target, arg_fill, env, pad_start=False)
 
     def _translate_pad(
         self,
@@ -2993,14 +2954,19 @@ class CallsStringsMixin:
         """Shared scaffold for pad_start / pad_end.
 
         Algorithm:
-          1. target_i32 = wrap_i64(target_len)
-          2. if target_i32 <= slen: allocate slen bytes, copy s, return
-          3. if fill_len == 0: allocate slen bytes, copy s, return
-          4. pad_len = target_i32 - slen
-          5. allocate target_i32 bytes
-          6. if pad_start: fill dst[0..pad_len], then copy s into dst[pad_len..]
+          1. if target <= slen (in i64) or fill_len == 0: out_len = slen
+          2. otherwise out_len = target, narrowed
+          3. pad_len = out_len - slen
+          4. allocate out_len bytes
+          5. if pad_start: fill dst[0..pad_len], then copy s into dst[pad_len..]
              if pad_end:   copy s into dst[0..slen], then fill dst[slen..]
-          7. return (dst, target_i32)
+          6. return (dst, out_len)
+
+        The declared domain (spec §9.6.22, #1502), `target < 2^31 ||
+        fill_len == 0`, is checked over these same values before this runs
+        (`_lower_domain_call`), so the target is narrowed in step 2 only
+        where the fill is not empty and the domain has held it below 2^31:
+        no target is reduced modulo 2^32.
         """
         s_instrs = self.translate_expr(arg_s, env)
         target_instrs = self.translate_expr(arg_target, env)
@@ -3008,17 +2974,12 @@ class CallsStringsMixin:
         if s_instrs is None or target_instrs is None or fill_instrs is None:
             return None
 
-        # #757: runtime-guard an @Int -> @Nat narrowing of `target_len` before
-        # it is wrapped to i32 and used to size the allocation (a negative
-        # would wrap to a huge i32 and overallocate).  Per-translator because
-        # builtins bypass `_fn_nat_params` (CR #756).
-        target_instrs = self._guard_nat_narrowing(target_instrs, arg_target)
-
         self.needs_alloc = True
 
         ptr_s = self.alloc_local("i32")
         slen = self.alloc_local("i32")
-        target = self.alloc_local("i32")
+        target = self.alloc_local("i64")
+        keep = self.alloc_local("i32")
         ptr_f = self.alloc_local("i32")
         flen = self.alloc_local("i32")
         dst = self.alloc_local("i32")
@@ -3032,9 +2993,8 @@ class CallsStringsMixin:
         ins.append(f"local.set {ptr_s}")
         ins.extend(gc_shadow_push(ptr_s))
 
-        # target = wrap(i64)
+        # target, kept in i64 (a Nat: never negative here)
         ins.extend(target_instrs)
-        ins.append("i32.wrap_i64")
         ins.append(f"local.set {target}")
 
         ins.extend(fill_instrs)
@@ -3042,18 +3002,25 @@ class CallsStringsMixin:
         ins.append(f"local.set {ptr_f}")
         ins.extend(gc_shadow_push(ptr_f))
 
-        # If target <= slen OR flen == 0: no padding — out_len = slen.
-        # Otherwise: out_len = target.
+        # keep = target <= slen OR flen == 0, compared in i64: no padding,
+        # and the result is `s` whatever the target is.
         ins.append(f"local.get {target}")
         ins.append(f"local.get {slen}")
-        ins.append("i32.le_u")
+        ins.append("i64.extend_i32_u")
+        ins.append("i64.le_u")
         ins.append(f"local.get {flen}")
         ins.append("i32.eqz")
         ins.append("i32.or")
+        ins.append(f"local.set {keep}")
+
+        # out_len = slen when keeping `s`; otherwise the target, the
+        # result's size, below 2^31 there by the domain (a nonempty fill).
+        ins.append(f"local.get {keep}")
         ins.append("if (result i32)")
         ins.append(f"  local.get {slen}")
         ins.append("else")
         ins.append(f"  local.get {target}")
+        ins.append("  i32.wrap_i64")
         ins.append("end")
         ins.append(f"local.set {out_len}")
 

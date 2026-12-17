@@ -658,33 +658,19 @@ class CallsMathMixin:
             "i64.sub",
         ]
 
-    def _domain_message(self, at: ast.Node | None) -> str:
-        """The message of the check of a built-in's declared domain at the
-        call *at* (#1978), reported through the contract channel: the
-        runtime half of the call's ``call_pre`` row, the obligation the
-        verifier records for the domain at the same call."""
-        from vera.builtin_domains import violation_message
-
-        if not isinstance(at, ast.FnCall):  # pragma: no cover — ARGS_AT
-            raise TypeError("a domain check needs its call")
-        return violation_message(at, self._at_line(at))
-
     def _translate_clamp(
         self,
         val_arg: ast.Expr,
         min_arg: ast.Expr,
         max_arg: ast.Expr,
         env: WasmSlotEnv,
-        *,
-        at: ast.Node | None,
     ) -> list[str] | None:
         """Translate ``clamp(@Int, @Int, @Int) → @Int`` inline.
 
         `clamp(v, lo, hi)` = `min(max(v, lo), hi)`, under the declared
-        domain `lo <= hi` (spec §9.6.10, #1978): the call checks it once
-        its three arguments are evaluated, and a reversed interval reports
-        the precondition and traps.  The clamp itself is two ``select``
-        sequences — no branches.
+        domain `lo <= hi` (spec §9.6.10, #1978), which the call checks
+        before this runs (`_lower_domain_call`).  The clamp itself is two
+        ``select`` sequences — no branches.
 
         WASM ``select`` pops `[val1, val2, cond]` and pushes
         ``val1`` if ``cond != 0`` else ``val2``.  For ``max(v, lo)``
@@ -705,16 +691,6 @@ class CallsMathMixin:
             *val_instrs, f"local.set {v}",
             *min_instrs, f"local.set {lo}",
             *max_instrs, f"local.set {hi}",
-            # The domain: lo > hi is outside it.
-            f"local.get {lo}",
-            f"local.get {hi}",
-            "i64.gt_s",
-            "if",
-            *(f"  {i}" for i in self._emit_trap(
-                "wasm/calls_math.py:_translate_clamp",
-                row=self._row(at, "call_pre") if at is not None else None,
-                message=self._domain_message(at))),
-            "end",
             # max(v, lo): select v if (v > lo) else lo.
             f"local.get {v}",
             f"local.get {lo}",
@@ -738,14 +714,12 @@ class CallsMathMixin:
         min_arg: ast.Expr,
         max_arg: ast.Expr,
         env: WasmSlotEnv,
-        *,
-        at: ast.Node | None,
     ) -> list[str] | None:
         """Translate ``float_clamp(@Float64, @Float64, @Float64) → @Float64``.
 
         The declared domain is `lo <= hi` with the IEEE ``f64.le`` (spec
-        §9.6.10, #1978), false for a NaN bound, checked once the three
-        arguments are evaluated.  The clamp is ``f64.max`` then
+        §9.6.10, #1978), false for a NaN bound, which the call checks before
+        this runs (`_lower_domain_call`).  The clamp is ``f64.max`` then
         ``f64.min``, which propagate a NaN ``v``: within valid bounds,
         ``float_clamp(nan(), lo, hi)`` is NaN.
         """
@@ -761,18 +735,6 @@ class CallsMathMixin:
             *val_instrs, f"local.set {v}",
             *min_instrs, f"local.set {lo}",
             *max_instrs, f"local.set {hi}",
-            # The domain: anything but lo <= hi is outside it, a NaN
-            # bound included.
-            f"local.get {lo}",
-            f"local.get {hi}",
-            "f64.le",
-            "i32.eqz",
-            "if",
-            *(f"  {i}" for i in self._emit_trap(
-                "wasm/calls_math.py:_translate_float_clamp",
-                row=self._row(at, "call_pre") if at is not None else None,
-                message=self._domain_message(at))),
-            "end",
             # max(v, lo)
             f"local.get {v}",
             f"local.get {lo}",

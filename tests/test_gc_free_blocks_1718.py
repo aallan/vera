@@ -477,7 +477,12 @@ def _names_free_blocks(shape: str, width: str, trigger: str) -> bool:
     Phase 1b.  Which other ordinary cells do moves with where the heap's
     blocks fall: the array and list past the bound named none while every
     search of the free list started where the last stopped, and name some
-    again since a search from the head precedes each collection."""
+    again since a search from the head precedes each collection.  The
+    ordinary array past the bound names none again since each call of a
+    built-in that declares a domain interns its clause's message (#1502),
+    which moves the heap's first block."""
+    if (shape, width, trigger) == ("array", "past", "ordinary"):
+        return False
     return trigger == "eager" or width == "past"
 
 

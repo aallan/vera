@@ -218,8 +218,9 @@ class CallsContainersMixin:
         Three flavours by ``param_type`` / ``result_type``:
 
         * ``decimal_from_int`` — input is a primitive (i64), output is
-          Decimal.  WRAP result.  (``decimal_from_float`` checks its
-          domain first: ``_translate_decimal_from_float``.)
+          Decimal.  WRAP result.  (``decimal_from_float`` has its own,
+          ``_translate_decimal_from_float``, which runs after the call
+          has checked its declared domain.)
         * ``decimal_neg`` — input and output are both Decimal.
           UNWRAP input, WRAP result.
         * ``decimal_to_float`` — input Decimal, output f64.
@@ -246,33 +247,17 @@ class CallsContainersMixin:
         self, call: "ast.FnCall", env: WasmSlotEnv,
     ) -> list[str] | None:
         """decimal_from_float(f) → Decimal, under its declared domain: a
-        finite ``f`` (spec §9.7.2, #1978).
-
-        The argument is held in a local and tested before the host call,
-        so no host is handed a NaN or an infinity: ``|f| < inf`` is false
-        exactly for those, and the call then reports the precondition and
-        traps.  The conversion is the unary host call, its result wrapped.
+        finite ``f`` (spec §9.7.2, #1978), which the call checks before
+        this runs (`_lower_domain_call`), so no host is handed a NaN or an
+        infinity.  The conversion is the unary host call, its result
+        wrapped.
         """
         arg_instrs = self.translate_expr(call.args[0], env)
         if arg_instrs is None:
             return None
-        f = self.alloc_local("f64")
         wasm_name = self._register_decimal_import("decimal_from_float")
         return [
-            *arg_instrs, f"local.set {f}",
-            # The domain: |f| < inf is false for a NaN and an infinity.
-            f"local.get {f}",
-            "f64.abs",
-            "f64.const inf",
-            "f64.lt",
-            "i32.eqz",
-            "if",
-            *(f"  {i}" for i in self._emit_trap(
-                "wasm/calls_containers.py:_translate_decimal_from_float",
-                row=self._row(call, "call_pre"),
-                message=self._domain_message(call))),
-            "end",
-            f"local.get {f}",
+            *arg_instrs,
             f"call {wasm_name}",
             *self._emit_wrap_decimal_result(),
         ]
