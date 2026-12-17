@@ -75,6 +75,7 @@ import pytest
 import wasmtime
 
 from tests.codegen_helpers import _compile_ok
+from vera.wasm.helpers import GC_STACK_CHUNK, GC_STACK_CHUNK_HEADER
 
 pytestmark = pytest.mark.matrix(decides=["vera/codegen/assembly.py"])
 
@@ -105,7 +106,7 @@ _SPARE_PAGES = 4
 #: (the eager prefix's collection, at the top, is indented less), and its
 #: `memory.grow`.  At both, no block on the free list may fit the request.
 _PRESSURE_POINTS = (
-    ("      call $gc_collect\n", 0),
+    ("        call $gc_collect\n", 0),
     ("        memory.grow\n", 1),
 )
 
@@ -120,13 +121,13 @@ def _with_pressure_hook(wat: str) -> str:
     at = wat.index(imp)
     wat = (wat[:at] + '(import "dbg" "pressure" (func $dbg_pressure (param i32 i32)))\n  '
            + wat[at:])
-    head, alloc = wat.split("  (func $alloc ", 1)
+    head, alloc = wat.split("  (func $alloc_with ", 1)
     alloc, tail = alloc.split("\n  )\n", 1)
     for point, kind in _PRESSURE_POINTS:
         assert alloc.count(point) == 1, point
         alloc = alloc.replace(
             point, f"local.get $size\ni32.const {kind}\ncall $dbg_pressure\n" + point)
-    return head + "  (func $alloc " + alloc + "\n  )\n" + tail
+    return head + "  (func $alloc_with " + alloc + "\n  )\n" + tail
 
 
 @functools.cache
@@ -204,11 +205,14 @@ class _Heap:
         return ptr
 
     def keep(self, *roots: int) -> None:
-        """The shadow stack holds exactly *roots*."""
+        """The shadow stack holds exactly *roots*, in its first chunk,
+        whose slots start past the chunk's header (#1719)."""
         self.roots = list(roots)
+        first = self.stack_base + GC_STACK_CHUNK_HEADER
+        assert first + 4 * len(self.roots) <= self.stack_base + GC_STACK_CHUNK
         for i, root in enumerate(self.roots):
-            self.w32(self.stack_base + 4 * i, root)
-        self._sp.set_value(self.store, self.stack_base + 4 * len(self.roots))
+            self.w32(first + 4 * i, root)
+        self._sp.set_value(self.store, first + 4 * len(self.roots))
 
     def collect(self) -> None:
         self._collect(self.store)

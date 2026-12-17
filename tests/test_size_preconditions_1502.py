@@ -467,7 +467,7 @@ def _param_module(eager: bool) -> pipeline.Compiled:
     with _eager(eager):
         compiled = pipeline.compile(_PARAM_SRC, file="size_param.vera")
     assert compiled.ok, compiled.diagnostics
-    collects = "call $gc_collect" in compiled.wat.split("(func $alloc", 1)[1][:400]
+    collects = "call $gc_collect" in compiled.wat.split("(func $alloc_with", 1)[1][:600]
     assert collects == eager
     return compiled
 

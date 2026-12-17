@@ -5,10 +5,13 @@ epilogue's ``$gc_sp`` restore, which runs once, on the way out.  So a frame
 held a root for every heap pointer its body produced along the way, whether
 or not any of them were still live — ``string_length(string_concat(s, "!"))``
 repeated K times cost K permanent roots for K values that died immediately.
-With the shadow stack at 4 096 roots (``GC_STACK_SIZE`` / 4) the depth a
-recursion could reach became a function of how much its body allocated on
-the way past, and overflow is a bare ``unreachable``: no diagnostic, no
-location, on a program ``check`` and ``verify`` both pass.
+With the shadow stack then a fixed 4 096 roots the depth a recursion could
+reach became a function of how much its body allocated on the way past, and
+overflow was a bare ``unreachable``: no diagnostic, no location, on a program
+``check`` and ``verify`` both pass.  The stack has no fixed size since #1719
+(a chain of chunks the module links as it grows), so the roots a frame holds
+are now read off the chain a run links (``tests/shadow_roots.py``) rather
+than off the depth at which the stack ran out.
 
 #1322 was this defect in its match-shaped form and fixed it there.  This is
 the same discipline generalised: an expression's roots live exactly as long
@@ -55,12 +58,12 @@ from pathlib import Path
 import pytest
 
 from vera.codegen import execute
-from vera.codegen.assembly import GC_STACK_SIZE
 from vera.environment import TypeEnv
 from vera.types import AdtType, PrimitiveType
+from vera.wasm.helpers import GC_STACK_CHUNK
 
 from tests.codegen_helpers import _compile_ok, wat_fn_body
-from tests import pipeline
+from tests import shadow_roots
 
 
 # Data-section padding: an unused function holding one string literal, which
@@ -113,67 +116,24 @@ def _run_in_subprocess(source: str, tmp_path: Path) -> tuple[int, str]:
     return proc.returncode, (proc.stdout or "").strip()
 
 
-_SHADOW_ROOTS = GC_STACK_SIZE // 4
-
-# Above the shadow-stack capacity, so "no trap in range" is distinguishable
-# from "traps at one root per frame".
-_CEILING = _SHADOW_ROOTS + 104
-
 # A pointer-producing call whose value dies immediately: the String the
 # concat allocates is consumed by `string_length` and is dead from there on.
 _CALL = 'string_length(string_concat(@String.0, "!"))'
 
 
-def _runs(source: str) -> bool:
-    """Whether the program executes to completion (no shadow-stack trap).
-
-    The compile step is deliberately OUTSIDE the guard: `_compile_ok` raises
-    `AssertionError` for a compile error, and swallowing that would report a
-    program that stopped compiling as one that "costs more than one root per
-    frame" — a measurement failure disguised as a measurement.
-    """
-    compiled = _compile_ok(source)
-    ran = pipeline.run(compiled, "main", [], capture_stderr=False)
-    if ran.ok:
-        return True
-    # Only running out of stack is "did not run": any other trap is a
-    # program that failed for another reason, which no depth measures
-    # (#1611; the same reading as `test_codegen_match_shadow_scope_1322`).
-    assert ran.trap is not None and ran.trap.kind in (
-        "unreachable", "stack_exhausted"), (
-        f"the program ended other than by running out of stack: "
-        f"{ran.trap!r}")
-    return False
-
-
-def _max_depth(make_source) -> int:
-    if _runs(make_source(_CEILING)):
-        return _CEILING
-    lo, hi = 1, _CEILING
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if _runs(make_source(mid)):
-            lo = mid
-        else:
-            hi = mid - 1
-    return lo
-
-
 @functools.lru_cache(maxsize=None)
 def _roots_per_frame(shape, k: int) -> int:
-    """Shadow roots one recursive frame of `shape(k)` holds, from its trap
-    depth.
+    """Shadow roots one recursive frame of `shape(k)` holds, read off the
+    chain of chunks a run at `shadow_roots.DEPTH` frames links.
 
-    The physical quantity: a frame holding *r* roots traps at 4 096 / *r*
-    levels.  The depth also carries the outermost frame's own constant,
-    which does not repeat and which comparing raw depths would read as
-    slope; rounding the ratio drops it and keeps the slope, which is what
-    the defect moved.
+    The physical quantity: the peak over the depth.  The peak also carries
+    the outermost frame's own constant, which does not repeat; rounding the
+    ratio drops it and keeps the slope, which is what the defect moved.
 
     Cached on the shape and the count, so the `shape(1)` measurement every
-    K compares against is searched once (#1612).
+    K compares against is run once (#1612).
     """
-    return round(_SHADOW_ROOTS / _max_depth(shape(k)))
+    return shadow_roots.roots_per_frame(shape(k))
 
 
 def _program(body: str, extra: str = ""):
@@ -316,27 +276,30 @@ class TestRootLifetimeIsScoped1371:
         Equality across K also holds if every K cost the same WRONG number,
         which is what a fix that scoped nothing but made each call dearer
         would produce.  One root is the frame's pointer parameter, and
-        nothing else survives.
+        nothing else survives; none at all where the recursion is a tail
+        call, which restores `$gc_sp` before it jumps (the old 4 096-root
+        search read those as one, 4 096 / 4 200 rounded).
         """
-        assert _roots_per_frame(shape, 1) == 1, (
+        assert _roots_per_frame(shape, 1) <= 1, (
             "a frame holding one dead pointer-producing call keeps more "
             "than its parameter's root (#1371)"
         )
 
 
-def test_the_depth_search_runs_once_per_shape_and_count(monkeypatch) -> None:
+def test_the_measurement_runs_once_per_shape_and_count(monkeypatch) -> None:
     """The cache keys a measurement on its shape and count (#1612): each
     `shape(k)` is a fresh closure, so a key on the closure never hit, and
-    the `shape(1)` search ran again for every K.  The search is stubbed;
-    the cache is cleared either side, so no stubbed depth is left in it."""
+    the `shape(1)` measurement ran again for every K.  The measurement is
+    stubbed; the cache is cleared either side, so no stubbed count is left
+    in it."""
     searched: list[str] = []
 
     def stub(make_source) -> int:
         searched.append(make_source(1))
-        return _SHADOW_ROOTS
+        return 1
 
     _roots_per_frame.cache_clear()
-    monkeypatch.setattr(sys.modules[__name__], "_max_depth", stub)
+    monkeypatch.setattr(shadow_roots, "roots_per_frame", stub)
     try:
         for _ in range(3):
             assert _roots_per_frame(_block_statements, 1) == 1
@@ -992,11 +955,22 @@ _NEEDS_ALLOC_EXEMPT = {
     # sites that emit it, `_collection_fn` and `_export_host_string_maps`,
     # set the flag.
     "vera/wasm/hamt.py:_push",
+    "vera/wasm/hamt.py:_op_from_arrays",
+    # #1719: the push one level down.  `gc_shadow_push_slot` is the helper
+    # every reserved slot goes through (its callers are swept and set the
+    # flag); `_emit_shadow_push` and `_emit_register_wrapper` are the
+    # module's own `$gc_push` and `$register_wrapper`, emitted only inside
+    # the `if self._needs_alloc:` block that declares `$gc_sp`.
+    "vera/wasm/helpers.py:gc_shadow_push_slot",
+    "vera/codegen/assembly.py:_emit_shadow_push",
+    "vera/codegen/assembly.py:_emit_register_wrapper",
 }
 
 
 def _push_sites_without_needs_alloc() -> list[str]:
-    """Every function emitting `gc_shadow_push` that never sets the flag."""
+    """Every function emitting `gc_shadow_push` (or `gc_shadow_push_slot`,
+    the push that also captures its slot's address, #1719) that never sets
+    the flag."""
     import ast
 
     root = Path(__file__).resolve().parents[1]
@@ -1009,7 +983,7 @@ def _push_sites_without_needs_alloc() -> list[str]:
             pushes = [
                 n for n in ast.walk(node)
                 if isinstance(n, ast.Call)
-                and getattr(n.func, "id", "") == "gc_shadow_push"
+                and getattr(n.func, "id", "") in ("gc_shadow_push", "gc_shadow_push_slot")
             ]
             if not pushes:
                 continue
@@ -1112,6 +1086,32 @@ def _shadow_slot_trace(
     i = 0
     while i < len(lines):
         ln = lines[i]
+        # The push (#1719): `$gc_sp`'s offset in its chunk tested, the store
+        # and advance when the chunk has room, else `$gc_push_slow`, which
+        # links the next chunk.  Either way one slot deeper; the slow path's
+        # call is the push, not a callee re-rooting its result.
+        if (ln == "global.get $gc_sp" and lines[i + 1:i + 4]
+                == [f"i32.const {GC_STACK_CHUNK - 1}", "i32.and", "if"]
+                and lines[i + 4:i + 5] == ["global.get $gc_sp"]
+                and lines[i + 5:i + 6] and lines[i + 5].startswith("local.get ")
+                and lines[i + 5].split()[1].isdigit()
+                and lines[i + 6:i + 15] == [
+                    "i32.store", "global.get $gc_sp", "i32.const 4", "i32.add",
+                    "global.set $gc_sp", "else", lines[i + 5],
+                    "call $gc_push_slow", "end"]):
+            pushes.append((depth, int(lines[i + 5].split()[1])))
+            depth += 1
+            i += 15
+            continue
+        # The slot a push just wrote, its address captured after the push
+        # (`gc_shadow_push_slot`): `$gc_sp - 4` into a local.
+        if (ln == "global.get $gc_sp" and lines[i + 1:i + 3]
+                == ["i32.const 4", "i32.sub"]
+                and lines[i + 3:i + 4] and lines[i + 3].startswith("local.set ")
+                and lines[i + 3].split()[1].isdigit()):
+            captures[int(lines[i + 3].split()[1])] = depth - 1
+            i += 4
+            continue
         if ln.startswith("call_indirect") or ln.startswith("call $"):
             # A call whose callee re-roots a heap return leaves the shadow
             # stack one deeper; this flag is consumed by the explicit pop

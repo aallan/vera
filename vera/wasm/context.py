@@ -1134,9 +1134,10 @@ class WasmContext(
         pointer-producing expressions its body contained, whether or not any
         of them were still live — ``string_length(string_concat(s, "y"))``
         repeated K times cost K permanent roots for K values that died
-        immediately.  With the shadow stack at 4 096 roots, the depth a
+        immediately.  While the shadow stack was a fixed region (until
+        #1719 made it a chain of chunks the heap bounds), the depth a
         recursion could reach was a function of how much its body allocated
-        on the way past, and overflow is a bare ``unreachable``.  #1322 was
+        on the way past, and overflow was a bare ``unreachable``.  #1322 was
         this defect in its match-shaped form; ``_scope_match_shadow_roots``
         was its match-shaped fix, and this is that fix generalised — one
         discipline, one place, with the match as an ordinary case of it.

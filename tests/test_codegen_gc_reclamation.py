@@ -455,18 +455,23 @@ public fn main(@Unit -> @Bool)
             f"got {exec_result.value}"
         )
         store_size = exec_result.host_store_sizes.get("decimal", 0)
-        # Decimal accumulates ~2 entries per iteration pre-GC
-        # (the old accumulator + the from_int(idx)) plus the
-        # final decimal_eq pair.  Bound is more generous than
-        # Map because the arithmetic path is denser.
-        assert store_size < 1500, (
+        # The store holds the wrappers made since the last collection,
+        # so it rises and falls with where that collection fell: from
+        # 1 000 to 20 000 iterations it stayed under the wrap table's
+        # 4 096 entries (a full table collects), at any heap start
+        # (#1719 moved it).  Pre-fix it grew with the iterations.
+        from vera.codegen.assembly import (
+            GC_WRAPTABLE_ENTRY_SIZE, GC_WRAPTABLE_SIZE,
+        )
+        entries = GC_WRAPTABLE_SIZE // GC_WRAPTABLE_ENTRY_SIZE
+        assert store_size < entries, (
             f"#573 phase 3 regression: _decimal_store has "
             f"{store_size} entries after 5 000 decimal_add "
             f"iterations.  Pre-fix this was monotonic at "
             f"~10 000+; post-fix Phase 2c reclaims unreachable "
             f"Decimal wrappers via `kind == 3` in "
-            f"host_decref_handle.  A size > 1 500 indicates "
-            f"reclamation isn't keeping pace with allocation."
+            f"host_decref_handle.  A size of {entries} or more "
+            f"indicates reclamation isn't keeping pace with allocation."
         )
 
     def test_json_only_module_carries_no_wrap_table(self) -> None:
@@ -571,8 +576,8 @@ public fn main(@Unit -> @Int)
         # Slow path must shadow-push the in-flight wrapper before
         # the collect (otherwise GC frees the just-allocated
         # wrapper body and we append to a dangling pointer).
-        # The push idiom: global.get $gc_sp; local.get $ptr;
-        # i32.store; ...; global.set $gc_sp.
+        # The push idiom (#1719): the store and advance while the
+        # chunk has room, else `$gc_push_slow`, which links the next.
         push_before_collect = re.search(
             r"global\.get \$gc_sp\s+"
             r"local\.get \$ptr\s+"
@@ -580,7 +585,8 @@ public fn main(@Unit -> @Int)
             r"global\.get \$gc_sp\s+"
             r"i32\.const 4\s+"
             r"i32\.add\s+"
-            r"global\.set \$gc_sp.*?"
+            r"global\.set \$gc_sp\s+"
+            r"else\s+local\.get \$ptr\s+call \$gc_push_slow\s+end.*?"
             r"call \$gc_collect",
             body, re.DOTALL,
         )
@@ -594,15 +600,15 @@ public fn main(@Unit -> @Int)
         # #1719: after the collect the table grows rather than trapping —
         # an `$alloc` of a block, the entries copied into it — and the
         # temporary root is popped after the growth, so it covers both
-        # the collect and the growth's own allocation.
+        # the collect and the growth's own allocation.  A pop restores
+        # the `$gc_sp` saved before the push (#1719).
         grow_then_pop = re.search(
+            r"global\.get \$gc_sp\s+local\.set \$sp\s+.*?"
             r"call \$gc_collect.*?"
             r"call \$alloc.*?"
             r"memory\.copy.*?"
             r"global\.set \$gc_wrap_end.*?"
-            r"global\.get \$gc_sp\s+"
-            r"i32\.const 4\s+"
-            r"i32\.sub\s+"
+            r"local\.get \$sp\s+"
             r"global\.set \$gc_sp",
             body, re.DOTALL,
         )
@@ -611,9 +617,9 @@ public fn main(@Unit -> @Int)
             "grow the table after its collection, or pops its root "
             "before the growth's allocation."
         )
-        # The one `unreachable` left is the shadow-stack bound of the
-        # root push: a full table no longer traps.
-        assert len(re.findall(r"^\s*unreachable\s*$", body, re.M)) == 1, body
+        # No `unreachable` is left: a full table no longer traps, and
+        # the root push has no bound (#1719).
+        assert not re.findall(r"^\s*unreachable\s*$", body, re.M), body
 
     def test_decimal_value_correct_after_gc_pressure(self) -> None:
         """Functional integrity for Decimal under GC pressure.

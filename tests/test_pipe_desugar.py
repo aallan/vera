@@ -544,7 +544,7 @@ def _position_files(cell: Position, spelling: int) -> dict[str, str]:
 _DATA = re.compile(r'^\s*\(data \(i32\.const (\d+)\) "((?:[^"\\]|\\.)*)"\)$',
                    re.M)
 _LAYOUT = re.compile(r"(\(global \$(?:heap_ptr|gc_sp|gc_stack_base|"
-                     r"gc_stack_limit|gc_heap_start|gc_worklist_end|"
+                     r"gc_worklist_base|gc_heap_start|gc_worklist_end|"
                      r"gc_wrap_base|gc_wrap_ptr|gc_wrap_end)\b[^\n]*"
                      r"\(i32\.const )\d+\)")
 _ESCAPES = {"n": 10, "t": 9, "r": 13, '"': 34, "'": 39, "\\": 92}

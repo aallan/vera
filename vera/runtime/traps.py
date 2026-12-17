@@ -113,8 +113,8 @@ class WasmTrapError(RuntimeError):
         * ``stack_exhausted`` — WASM call stack overflow (#517-class).
         * ``unreachable`` — an ``unreachable`` no signal named: one of the
           internal causes ``vera.trap_registry.INTERNAL_TRAPS`` lists
-          (shadow-stack overflow, a collector limit, a WASI host I/O
-          failure, a compiler bug), never a check on a program value.
+          (a WASI host I/O failure, a runtime tripwire, a compiler bug),
+          never a check on a program value.
         * ``overflow`` — integer overflow trap.
         * ``nat_guard`` — a negative ``@Int`` was bound into a ``@Nat``
           slot and the narrowing guard caught it (#754).

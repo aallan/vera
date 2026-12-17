@@ -120,19 +120,6 @@ WRAP_TABLE_VALUES: dict[str, str] = {
 
 UNREACHABLE_CAUSES: tuple[UnreachableCause, ...] = (
     UnreachableCause(
-        "shadow_stack_overflow",
-        "GC shadow-stack overflow, which is what a DEEP RECURSION through a "
-        "function holding heap references hits: every live frame roots its "
-        "pointer parameters, its allocations, and the values it binds out "
-        "of them, and the shadow stack holds 4 096 roots in total (16 KiB — "
-        "`GC_STACK_SIZE` in `vera/codegen/assembly.py`).  A recursion that "
-        "traps at a depth close to 4 096 divided by a small integer is this "
-        "one: reduce the heap values live across the recursive call, or "
-        "restructure so the call is in tail position (#549 GC-aware TCO "
-        "restores `$gc_sp` at each hop, so the chain runs in constant shadow "
-        "space).",
-    ),
-    UnreachableCause(
         "wasi_io_failure",
         "Under `--target wasi-p2`, a standard stream, file or HTTP body the "
         "host provides failed part-way through an operation — a write to a "
@@ -168,9 +155,12 @@ def unreachable_fix_paragraph(
     is a check on a value the program computed — each of those reports its
     own kind.
     """
+    n = len(causes)
+    lead = ("One cause reaches this trap, and it is not" if n == 1 else
+            "Two causes reach this trap, and neither is" if n == 2 else
+            f"{_COUNT_WORDS[n - 1]} causes reach this trap, and none of them is")
     head = (
-        f"{_COUNT_WORDS[len(causes) - 1]} causes reach this trap, and none "
-        "of them is a check on a value the program computed — every such "
+        f"{lead} a check on a value the program computed — every such "
         "check reports its own kind."
     )
     body = "  ".join(
@@ -259,12 +249,17 @@ TRAP_KINDS: dict[str, TrapKind] = _kinds(
         "The program ran out of heap memory.  The heap has a 2 GiB ceiling "
         "— one allocation, and all live data together, must stay below "
         "2^31 bytes (`$alloc` in `vera/codegen/assembly.py`) — and the host "
-        "may refuse to grow memory before that.  The collector has already "
-        "reclaimed everything unreachable when this fires, so the live data "
-        "itself is too large: build smaller values (a very long "
-        "`string_repeat`, `array_range` or accumulated string is the usual "
-        "cause), or process the input in pieces instead of holding it all "
-        "at once.  Under `--target wasi-p2`, one host result (an argument "
+        "may refuse to grow memory before that.  An allocation collects "
+        "before it grows memory, so the live data itself is usually what is "
+        "too large: build smaller values (a very long `string_repeat`, "
+        "`array_range` or accumulated string is the usual cause), or process "
+        "the input in pieces instead of holding it all at once.  A deep "
+        "recursion can also stop here with unreachable data still in the "
+        "heap: the shadow stack grows by allocating a chunk without a "
+        "collection, so make the recursion shallower (an accumulator and a "
+        "tail call) where its depth grows with the input.  A collection "
+        "itself needs memory for its mark bitmap, one sixty-fourth of the "
+        "heap.  Under `--target wasi-p2`, one host result (an argument "
         "list, a line of input) must also fit the adapter's 64 KiB arena.",
     ),
     TrapKind(
@@ -505,7 +500,8 @@ TRAP_EMITTERS: dict[str, TrapEmitter] = _emitters(
     # --- runtime functions: one per module, no source site --------------
     TrapEmitter(
         "codegen/assembly.py:heap_trap", "heap_exhausted", (), "signal",
-        "none: renders the trap of `$alloc` (a request of 2 GiB or more, a "
+        "none: renders the trap of the allocator, `$alloc_with` (a request "
+        "of 2 GiB or more, a "
         "refused `memory.grow`, the 2 GiB heap ceiling), of "
         "`$gc_collect`'s mark-bitmap growth, and of the growth of the "
         "explicit stack a `decreases` rank walk keeps above the heap "
@@ -665,18 +661,9 @@ class InternalTrap:
 #: or entered here under one of the causes the generic paragraph lists.
 INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
     InternalTrap(
-        "wasm/helpers.py:gc_shadow_push", "shadow_stack_overflow", 1,
-        "the per-push bound on the GC shadow stack",
-    ),
-    InternalTrap(
-        "codegen/assembly.py:_emit_register_wrapper",
-        "shadow_stack_overflow", 1,
-        "rooting the in-flight wrapper across its slow path's collection "
-        "and the table's growth",
-    ),
-    InternalTrap(
-        "codegen/wasi.py:_SHADOW_PUSH_FN", "shadow_stack_overflow", 1,
-        "the WASI adapter's copy of the shadow-stack push",
+        "codegen/assembly.py:_emit_gc_collect", "compiler_bug", 1,
+        "the shadow stack's chain of chunks ending before the chunk `$gc_sp` "
+        "is in, which no push builds (#1719)",
     ),
     InternalTrap(
         "codegen/assembly.py:_emit_gc_assert_base", "compiler_bug", 1,

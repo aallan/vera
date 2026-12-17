@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from vera.heap_layout import ALLOC_REQUEST_LIMIT
+from vera.heap_layout import ALLOC_REQUEST_LIMIT, HANDLE_TAG, HEAP_CEILING
 from vera.builtins import (
     HOST_FAMILIES,
     Gate,
@@ -22,23 +22,24 @@ from vera.runtime import runtime_export
 from vera.monomorphize import mangle_type_name
 from vera.skip import CodegenInvariantError
 from vera.trap_registry import signal_instructions
-from vera.wasm.helpers import MAX_INLINE_I32_VALUE
+from vera.wasm import helpers as wasm_helpers
+from vera.wasm.helpers import MAX_INLINE_I32_VALUE, gc_shadow_push
 
-# The two fixed regions between the data section and the GC heap.  Named
-# because the #1255 heap-start invariant argues FROM them: they are
+# The fixed regions between the data section and the GC heap are the shadow
+# stack's first chunk (`GC_STACK_CHUNK` in `vera/wasm/helpers.py`, #1719),
+# the worklist and, with host-backed values, the wrapper table's first home.
+# Named because the #1255 heap-start invariant argues FROM them: they are
 # compile-time constants, so `$gc_heap_start` clears the inline i32 scalar
 # range whatever the data section holds — the guard below is what turns
 # that argument into something a layout change cannot silently invalidate.
-GC_STACK_SIZE = 16384  # 16 KiB shadow stack (4 096 roots)
 
 # The GC mark phase's worklist.  Its size bounds the collector's memory,
-# not the heap it can mark (#1510): a child push that finds it full is
-# dropped and the object being scanned recorded as dirty, and once the
-# worklist empties the dirty objects are scanned again, so marking
-# completes for any heap (`_emit_gc_collect`).  The seed's pushes are the
-# exception — one per shadow-stack root, onto an empty worklist, with no
-# object to record a drop against — so the worklist must hold at least as
-# many entries as the shadow stack holds roots (`_assemble_module` checks).
+# not the heap it can mark (#1510): a push that finds it full is dropped
+# and the object being scanned recorded as dirty, and once the worklist
+# empties the dirty objects are scanned again, so marking completes for any
+# heap (`_emit_gc_collect`).  A root the seed finds no room for is marked
+# and recorded the same way (#1719), so the worklist need not hold the
+# shadow stack, which has no bound of its own.
 GC_WORKLIST_SIZE = 65536  # 64 KiB worklist (16 384 entries)
 # #573: the wrapper table — 16 bytes per entry (header / kind / handle /
 # reserved).  The layout's region holds its first 4 096 entries; #1719:
@@ -368,8 +369,13 @@ class AssemblyMixin:
 
         # GC infrastructure: globals, allocator, and collector
         if self._needs_alloc:
-            gc_stack_base = data_end
-            gc_stack_size = GC_STACK_SIZE
+            # #1719: the shadow stack's first chunk, aligned to its size,
+            # as every chunk is (`gc_shadow_push`); later chunks are heap
+            # blocks `$gc_push_slow` links.  Never at address 0, which is
+            # the end of the chain: a module with no data would put it there.
+            gc_stack_chunk = wasm_helpers.GC_STACK_CHUNK
+            gc_stack_base = -(-max(data_end, 1) // gc_stack_chunk) * gc_stack_chunk
+            gc_stack_size = gc_stack_chunk
             gc_worklist_size = GC_WORKLIST_SIZE
             # #573: wrap-table region for host-handle ADT wrappers, 16
             # bytes per entry: the table's first 4 096 entries.  Sweep
@@ -387,13 +393,9 @@ class AssemblyMixin:
             gc_wraptable_size = GC_WRAPTABLE_SIZE
             wrap_enabled = self._needs_wrap_table
             wraptable_overhead = gc_wraptable_size if wrap_enabled else 0
-            gc_wraptable_base = (
-                data_end + gc_stack_size + gc_worklist_size
-            )
-            gc_heap_start = (
-                data_end + gc_stack_size + gc_worklist_size
-                + wraptable_overhead
-            )
+            gc_worklist_base = gc_stack_base + gc_stack_size
+            gc_wraptable_base = gc_worklist_base + gc_worklist_size
+            gc_heap_start = gc_wraptable_base + wraptable_overhead
             layout_end = gc_heap_start
             # #1255: the heap starts ABOVE every value an inline i32 scalar
             # can hold, which is what makes a scalar that reaches the shadow
@@ -405,7 +407,7 @@ class AssemblyMixin:
             # here needing that rejection; this keeps the property true by
             # construction rather than by the string pool's presence, which
             # is what it rested on when #1255 was filed.  The margin is
-            # structural — `gc_stack_size + gc_worklist_size` is 80 KiB of
+            # structural — `gc_worklist_size` alone is 64 KiB of
             # compile-time constant before `data_end` contributes anything —
             # so the guard can only fire if those constants are reworked,
             # which is exactly when the argument needs re-deriving.  A raise
@@ -417,61 +419,41 @@ class AssemblyMixin:
                     "conservative mark phase could not distinguish a @Byte "
                     "or @Bool value on the shadow stack from a heap pointer"
                 )
-            # #1510: the mark phase's seed pushes one 4-byte worklist entry
-            # per 4-byte shadow-stack root onto an empty worklist, and is the
-            # one push with no dirty object to record a dropped push against
-            # (`_emit_gc_collect`), so it must always fit.  It does while the
-            # worklist is no smaller than the shadow stack; a raise for the
-            # same reason as the guard above.
-            if gc_worklist_size < gc_stack_size:
-                raise CodegenInvariantError(
-                    f"the GC worklist ({gc_worklist_size} bytes) is smaller "
-                    f"than the shadow stack ({gc_stack_size} bytes): a "
-                    "collection's seed could fill the worklist with roots, "
-                    "and a root the seed dropped would be swept while live"
-                )
             parts.append(
                 f"  (global $heap_ptr (export \"{runtime_export('heap_ptr')}\") "
                 f"(mut i32) (i32.const {gc_heap_start}))"
             )
-            # #692: $gc_sp and $gc_stack_limit are exported so host
-            # walkers (`write_html`, `write_json`, markdown serde) can
-            # push intermediate WASM heap pointers onto the shadow
-            # stack across allocations.  Without that, a Python-held
-            # `arr_ptr` from `write_html` is invisible to the
-            # conservative GC scan; if a sub-walk triggers
-            # `$gc_collect` the block gets reclaimed and the next
-            # write scribbles into freed memory → free-list
-            # corruption → trap.  Same #570/#515/#593 bug class but
-            # on the host side.  $gc_sp is (mut) — the host
-            # advances it to push, resets it to pop.
-            # $gc_stack_limit is immutable — the host reads it to
-            # detect overflow before pushing.
+            # #692: $gc_sp is exported so host walkers (`write_html`,
+            # `write_json`, markdown serde) can root intermediate WASM heap
+            # pointers across allocations: they push through the module's
+            # `$gc_push` export (#1719) and pop by restoring the `$gc_sp`
+            # they saved.  Without that, a Python-held `arr_ptr` from
+            # `write_html` is invisible to the conservative GC scan; if a
+            # sub-walk triggers `$gc_collect` the block gets reclaimed and
+            # the next write scribbles into freed memory.  It starts past
+            # the first chunk's header.
             parts.append(
                 f"  (global $gc_sp (export \"{runtime_export('gc_sp')}\") (mut i32) "
-                f"(i32.const {gc_stack_base}))"
+                f"(i32.const {gc_stack_base + wasm_helpers.GC_STACK_CHUNK_HEADER}))"
             )
             parts.append(
                 f"  (global $gc_stack_base i32 "
                 f"(i32.const {gc_stack_base}))"
             )
-            gc_stack_limit = gc_stack_base + gc_stack_size
-            parts.append(
-                f"  (global $gc_stack_limit "
-                f"(export \"{runtime_export('gc_stack_limit')}\") "
-                f"i32 (i32.const {gc_stack_limit}))"
-            )
             parts.append(
                 f"  (global $gc_heap_start i32 "
                 f"(i32.const {gc_heap_start}))"
             )
-            # #573: dedicated worklist-end constant, always exactly one
-            # ``gc_worklist_size`` past ``gc_stack_limit``.  The mark
-            # phase bounds the worklist by it rather than by
-            # ``$gc_heap_start``, so no region placed between the worklist
-            # and the heap could be taken for worklist capacity (#573 put
-            # the wrap table's first region there).
-            gc_worklist_end = gc_stack_limit + gc_worklist_size
+            # #573: dedicated worklist constants.  The mark phase bounds
+            # the worklist by its end rather than by ``$gc_heap_start``,
+            # so no region placed between the worklist and the heap could
+            # be taken for worklist capacity (#573 put the wrap table's
+            # first region there).
+            parts.append(
+                f"  (global $gc_worklist_base i32 "
+                f"(i32.const {gc_worklist_base}))"
+            )
+            gc_worklist_end = gc_worklist_base + gc_worklist_size
             parts.append(
                 f"  (global $gc_worklist_end i32 "
                 f"(i32.const {gc_worklist_end}))"
@@ -516,6 +498,7 @@ class AssemblyMixin:
                     parts.append(
                         f"  (global ${name} (mut i32) (i32.const {value}))")
             parts.append(self._emit_alloc())
+            parts.extend(self._emit_shadow_push())
             if wrap_enabled:
                 parts.append(self._emit_register_wrapper())
                 # #573: export $register_wrapper so host helpers
@@ -531,6 +514,7 @@ class AssemblyMixin:
                     '(func $register_wrapper))'
                 )
             parts.append(self._emit_gc_base_bitmap_helpers())
+            parts.append(self._emit_gc_root_helpers())
             parts.append(self._emit_gc_collect())
 
         # #1172: per-guarded-function termination-measure state.  Each
@@ -656,16 +640,23 @@ class AssemblyMixin:
     # -----------------------------------------------------------------
 
     def _emit_alloc(self) -> str:
-        """Emit the $alloc function with GC headers, free list, and grow.
+        """Emit the allocator: ``$alloc_with`` and its entry ``$alloc``.
 
-        $alloc(payload_size) -> ptr  (ptr points past the 4-byte header)
+        $alloc_with(payload_size, collect) -> ptr  (ptr points past the
+        4-byte header).  ``$alloc(payload_size)`` is
+        ``$alloc_with(payload_size, 1)``: every allocation a program or a
+        host makes may collect.  ``$gc_push_slow`` passes 0, so the chunk a
+        push links is allocated without a collection (#1719: a push never
+        collects, ``gc_shadow_push``).  The choice is an argument, not
+        module state, so a trap inside the allocation leaves nothing behind
+        for a later call on the same instance to read.
 
         Algorithm:
           1. Try the free list (next fit from ``$gc_fl_prev``, #2016).
           2. Bump-allocate with a 4-byte object header.
           3. If OOM: search the free list from the head to where step 1
-             started (#2016), else run $gc_collect, retry the free list,
-             else memory.grow.
+             started (#2016), else (when *collect*) run $gc_collect, retry
+             the free list, else memory.grow.
 
         Diagnostic mode: when ``VERA_EAGER_GC=1`` (case-insensitive,
         also accepts ``true``/``yes``/``on``) is set in the environment
@@ -690,12 +681,15 @@ class AssemblyMixin:
             "    ;; VERA_EAGER_GC=1 — force GC on every alloc to surface\n"
             "    ;; missing shadow-stack roots (debugging knob, see\n"
             "    ;; AssemblyMixin._emit_alloc docstring).\n"
-            "    call $gc_collect\n"
+            "    local.get $collect\n"
+            "    if\n"
+            "      call $gc_collect\n"
+            "    end\n"
             if eager
             else ""
         )
         return (
-            "  (func $alloc (param $size i32) (result i32)\n"
+            "  (func $alloc_with (param $size i32) (param $collect i32) (result i32)\n"
             "    (local $total i32)\n"
             "    (local $ptr i32)\n"
             "    (local $prev i32)\n"
@@ -839,8 +833,12 @@ class AssemblyMixin:
             "        end\n"
             "        end\n"
             "      end\n"
-            "      ;; No free block fits: collect\n"
-            "      call $gc_collect\n"
+            "      ;; No free block fits: collect, unless the caller is a\n"
+            "      ;; push linking a chunk (#1719)\n"
+            "      local.get $collect\n"
+            "      if\n"
+            "        call $gc_collect\n"
+            "      end\n"
             "      ;; Retry free list after GC\n"
             "      i32.const 0\n"
             "      local.set $prev\n"
@@ -946,14 +944,14 @@ class AssemblyMixin:
             #    so step 2 is well-defined.
             "    ;; Step 1: total < 2 GiB\n"
             "    local.get $total\n"
-            "    i32.const 0x80000000\n"
+            f"    i32.const {HEAP_CEILING:#x}\n"
             "    i32.ge_u\n"
             "    if\n"
             + heap_trap("      ")
             + "    end\n"
             "    ;; Step 2: heap_ptr < 0x80000000 - total\n"
             "    global.get $heap_ptr\n"
-            "    i32.const 0x80000000\n"
+            f"    i32.const {HEAP_CEILING:#x}\n"
             "    local.get $total\n"
             "    i32.sub\n"
             "    i32.ge_u\n"
@@ -980,8 +978,96 @@ class AssemblyMixin:
             "    i32.const 4\n"
             "    i32.add\n"
             "  )\n"
+            "  (func $alloc (param $size i32) (result i32)\n"
+            "    local.get $size\n"
+            "    i32.const 1\n"
+            "    return_call $alloc_with\n"
+            "  )\n"
             + _ALLOC_TAKE
         )
+
+    @staticmethod
+    def _emit_shadow_push() -> list[str]:
+        """The shadow stack's push, as the module holds it (#1719).
+
+        ``$gc_push_slow(v)`` is the push's slow path, which
+        ``gc_shadow_push`` takes when ``$gc_sp`` stands at its chunk's end:
+        it moves to the chunk after this one, allocating and linking one
+        when none is linked yet, stores ``v`` there and leaves ``$gc_sp``
+        past it.  The allocation does not collect: it calls
+        ``$alloc_with`` with *collect* 0, so a push never collects (the
+        invariant ``gc_shadow_push`` states), and a trap inside the
+        allocation leaves no state that turns a later call's collections
+        off.  The only trap it can meet is the allocation's own
+        (``heap_exhausted``, or the engine's ``stack_exhausted`` at the
+        call), which comes before the chunk is linked or ``$gc_sp`` moves,
+        so the stack is left whole: ``$gc_sp`` at the full chunk's end, and
+        that chunk's link still 0.  A new chunk is a heap block of twice the chunk
+        size, so a chunk aligned to its size fits inside it whatever the
+        block's address; its header names the block, which the collector
+        marks without scanning, so the sweep keeps it.  A chunk once linked
+        is reused by every later push that reaches it, and never freed, so
+        no ``$gc_sp`` a frame saved stops naming a live chunk.  The chunk
+        allocation is the one way the stack's growth can fail, as
+        ``heap_exhausted``.
+
+        ``$gc_push(v)`` is ``gc_shadow_push`` as a function, exported for
+        the hosts and the WASI adapter, so every writer of the stack pushes
+        through the same sequence.
+        """
+        chunk = wasm_helpers.GC_STACK_CHUNK
+        header = wasm_helpers.GC_STACK_CHUNK_HEADER
+        slow = (
+            "  (func $gc_push_slow (param $v i32)\n"
+            "    (local $chunk i32)\n"
+            "    (local $next i32)\n"
+            "    (local $block i32)\n"
+            "    ;; $gc_sp is the end of the chunk that is full.\n"
+            "    global.get $gc_sp\n"
+            f"    i32.const {chunk}\n"
+            "    i32.sub\n"
+            "    local.tee $chunk\n"
+            "    i32.load\n"
+            "    local.tee $next\n"
+            "    i32.eqz\n"
+            "    if\n"
+            "      ;; No chunk after it yet: allocate one, aligned to its\n"
+            "      ;; size inside a block of twice that, and link it.\n"
+            "      ;; The allocation does not collect (the push's invariant).\n"
+            f"      i32.const {2 * chunk}\n"
+            "      i32.const 0\n"
+            "      call $alloc_with\n"
+            "      local.tee $block\n"
+            f"      i32.const {chunk - 1}\n"
+            "      i32.add\n"
+            f"      i32.const {-chunk}\n"
+            "      i32.and\n"
+            "      local.tee $next\n"
+            "      i32.const 0\n"
+            "      i32.store\n"
+            "      local.get $next\n"
+            "      local.get $block\n"
+            "      i32.store offset=4\n"
+            "      local.get $chunk\n"
+            "      local.get $next\n"
+            "      i32.store\n"
+            "    end\n"
+            "    local.get $next\n"
+            "    local.get $v\n"
+            f"    i32.store offset={header}\n"
+            "    local.get $next\n"
+            f"    i32.const {header + 4}\n"
+            "    i32.add\n"
+            "    global.set $gc_sp\n"
+            "  )"
+        )
+        push = (
+            "  (func $gc_push (param $v i32)\n"
+            + "".join(f"    {line}\n" for line in gc_shadow_push("$v"))
+            + "  )"
+        )
+        export = f'  (export "{runtime_export("gc_push")}" (func $gc_push))'
+        return [slow, push, export]
 
     def _emit_register_wrapper(self) -> str:
         """Emit ``$register_wrapper(ptr, kind, handle)`` for #573.
@@ -1023,7 +1109,7 @@ class AssemblyMixin:
            collected), zeroes the rest of the block, and moves the three
            globals to it.  An old heap block is referenced by nothing and
            the next sweep frees it; the layout's region is left unused.
-        4. It pops the root.
+        4. It pops the root, restoring the ``$gc_sp`` it saved.
 
         So the table holds as many live wrappers as the heap holds, and a
         collection the table starts frees at least half of it or is
@@ -1043,6 +1129,7 @@ class AssemblyMixin:
             "    (local $cap i32)\n"
             "    (local $used i32)\n"
             "    (local $new i32)\n"
+            "    (local $sp i32)\n"
             "    global.get $gc_wrap_ptr\n"
             "    global.get $gc_wrap_end\n"
             "    i32.ge_u\n"
@@ -1050,27 +1137,10 @@ class AssemblyMixin:
             "      ;; Slow path: root the in-flight wrapper.  Without the\n"
             "      ;; push, a collection here or in the $alloc below marks\n"
             "      ;; it unreachable and the sweep frees it.\n"
-            "      ;; Slot-complete bound (#860, following #791): the\n"
-            "      ;; store below writes FOUR bytes, so the check is on\n"
-            "      ;; $gc_sp + 4, not on $gc_sp — a $gc_sp within four\n"
-            "      ;; bytes of the limit passed `i32.ge_u` and then\n"
-            "      ;; stored past the end of the shadow stack.\n"
             "      global.get $gc_sp\n"
-            "      i32.const 4\n"
-            "      i32.add\n"
-            "      global.get $gc_stack_limit\n"
-            "      i32.gt_u\n"
-            "      if\n"
-            "        unreachable\n"
-            "      end\n"
-            "      global.get $gc_sp\n"
-            "      local.get $ptr\n"
-            "      i32.store\n"
-            "      global.get $gc_sp\n"
-            "      i32.const 4\n"
-            "      i32.add\n"
-            "      global.set $gc_sp\n"
-            "      ;; Compact: Phase 2c drops the dead wrappers' entries\n"
+            "      local.set $sp\n"
+            + "".join(f"      {line}\n" for line in gc_shadow_push("$ptr"))
+            + "      ;; Compact: Phase 2c drops the dead wrappers' entries\n"
             "      ;; and moves $gc_wrap_ptr back.\n"
             "      call $gc_collect\n"
             "      global.get $gc_wrap_end\n"
@@ -1125,9 +1195,7 @@ class AssemblyMixin:
             "        global.set $gc_wrap_end\n"
             "      end\n"
             "      ;; Pop the temporary root.\n"
-            "      global.get $gc_sp\n"
-            "      i32.const 4\n"
-            "      i32.sub\n"
+            "      local.get $sp\n"
             "      global.set $gc_sp\n"
             "    end\n"
             "    ;; entry[0] = the wrapper's header address\n"
@@ -1143,7 +1211,7 @@ class AssemblyMixin:
             "    ;; entry[8] = handle, bit 31 set\n"
             "    global.get $gc_wrap_ptr\n"
             "    local.get $handle\n"
-            "    i32.const 0x80000000\n"
+            f"    i32.const {HANDLE_TAG:#x}\n"
             "    i32.or\n"
             "    i32.store offset=8\n"
             "    ;; entry[12] = 0 (reserved; explicit init covers re-use\n"
@@ -1498,6 +1566,136 @@ class AssemblyMixin:
         )
 
     @staticmethod
+    def _emit_gc_root_helpers() -> str:
+        """The mark phase's two shared pieces (#1719).
+
+        ``$gc_note_drop(header, word)`` records the object at *header* as
+        dirty from *word* on, for the rescan of #1510: the lowest dirty
+        object's header in ``$gc_rs_lo`` with the word in ``$gc_rs_off``,
+        the highest in ``$gc_rs_hi``, and a drop below the object the last
+        walk stopped in (``$gc_rs_stop``) raises ``$gc_rs_below``, the
+        highest drop recorded below it.  A scan that finds the worklist full
+        calls it (``_emit_gc_scan``), and so does the seed.
+
+        ``$gc_seed(val, wl) -> wl`` takes one root: when *val* is an object
+        base it goes on the worklist at *wl*, and the worklist's new top is
+        returned.  The shadow stack has no bound, so its roots can outnumber
+        the worklist's entries: a root that finds the worklist full is
+        marked at once and recorded dirty from its first word, and the
+        rescan scans it.  A root is never dropped.
+
+        #578 invariant (do not weaken without revisiting the
+        spurious-retention proof): wrapper-handle fields are stored with
+        bit 31 set (`handle | 0x80000000`), and the $alloc heap-ceiling guard
+        keeps heap_ptr below 0x80000000, so a tagged value fails
+        `val < heap_ptr`.  tests/test_codegen_collections.py::
+        TestWrapperHandleTagging578 pins the bit and the ceiling.
+        """
+        note = (
+            "  (func $gc_note_drop (param $h i32) (param $off i32)\n"
+            "    local.get $h\n"
+            "    global.get $gc_rs_lo\n"
+            "    i32.lt_u\n"
+            "    if\n"
+            "      local.get $h\n"
+            "      global.set $gc_rs_lo\n"
+            "      local.get $off\n"
+            "      global.set $gc_rs_off\n"
+            "    end\n"
+            "    local.get $h\n"
+            "    global.get $gc_rs_hi\n"
+            "    i32.gt_u\n"
+            "    if\n"
+            "      local.get $h\n"
+            "      global.set $gc_rs_hi\n"
+            "    end\n"
+            "    ;; A drop below the object the last walk stopped in raises\n"
+            "    ;; the highest such drop, where the next walk jumps to that\n"
+            "    ;; object.\n"
+            "    local.get $h\n"
+            "    global.get $gc_rs_stop\n"
+            "    i32.lt_u\n"
+            "    if\n"
+            "      local.get $h\n"
+            "      global.get $gc_rs_below\n"
+            "      i32.gt_u\n"
+            "      if\n"
+            "        local.get $h\n"
+            "        global.set $gc_rs_below\n"
+            "      end\n"
+            "    end\n"
+            "  )"
+        )
+        seed = (
+            "  (func $gc_seed (param $val i32) (param $wl i32) (result i32)\n"
+            "    (local $h i32)\n"
+            "    (local $hd i32)\n"
+            "    local.get $val\n"
+            "    global.get $gc_heap_start\n"
+            "    i32.const 4\n"
+            "    i32.add\n"
+            "    i32.ge_u\n"
+            "    if\n"
+            "      local.get $val\n"
+            "      global.get $heap_ptr\n"
+            "      i32.lt_u\n"
+            "      if\n"
+            "        ;; Aligned as a payload, (val - gc_heap_start) % 8 == 4,\n"
+            "        ;; and (issues #515, #1382) a REAL object base: the mark\n"
+            "        ;; writes through it.\n"
+            "        local.get $val\n"
+            "        global.get $gc_heap_start\n"
+            "        i32.sub\n"
+            "        i32.const 7\n"
+            "        i32.and\n"
+            "        i32.const 4\n"
+            "        i32.eq\n"
+            "        local.get $val\n"
+            "        call $gc_is_base\n"
+            "        i32.and\n"
+            "        if\n"
+            "          local.get $wl\n"
+            "          global.get $gc_worklist_end\n"
+            "          i32.lt_u\n"
+            "          if\n"
+            "            local.get $wl\n"
+            "            local.get $val\n"
+            "            i32.store\n"
+            "            local.get $wl\n"
+            "            i32.const 4\n"
+            "            i32.add\n"
+            "            return\n"
+            "          end\n"
+            "          ;; The worklist is full: mark the root now and leave\n"
+            "          ;; its scan to the rescan of the dirty range.\n"
+            "          local.get $val\n"
+            "          i32.const 4\n"
+            "          i32.sub\n"
+            "          local.tee $h\n"
+            "          i32.load\n"
+            "          local.tee $hd\n"
+            "          i32.const 1\n"
+            "          i32.and\n"
+            "          i32.eqz\n"
+            "          if\n"
+            "            local.get $h\n"
+            "            local.get $hd\n"
+            "            i32.const 1\n"
+            "            i32.or\n"
+            "            i32.store\n"
+            "            local.get $h\n"
+            "            i32.const 0\n"
+            "            call $gc_note_drop\n"
+            "          end\n"
+            "        end\n"
+            "      end\n"
+            "    end\n"
+            "    local.get $wl\n"
+            "  )"
+        )
+        return note + "\n" + seed
+
+    @staticmethod
     def _emit_gc_scan(done: str, drop: str, loop: str, indent: str) -> str:
         """The mark phase's scan of one object's words, as WAT text.
 
@@ -1515,7 +1713,8 @@ class AssemblyMixin:
         collector spends its time in, and the range is held in module
         globals, which no register carries through that loop.  The Phase 2b
         drain and its rescan of the dirty range both scan through this,
-        under labels of their own.
+        under labels of their own; the recording is ``$gc_note_drop``, which
+        the seed shares (``_emit_gc_root_helpers``).
         """
         lines = (
             f"block {done}",
@@ -1606,47 +1805,8 @@ class AssemblyMixin:
             "local.get $obj_ptr",
             "i32.const 4",
             "i32.sub",
-            "global.get $gc_rs_lo",
-            "i32.lt_u",
-            "if",
-            "  local.get $obj_ptr",
-            "  i32.const 4",
-            "  i32.sub",
-            "  global.set $gc_rs_lo",
-            "  local.get $scan_ptr",
-            "  global.set $gc_rs_off",
-            "end",
-            "local.get $obj_ptr",
-            "i32.const 4",
-            "i32.sub",
-            "global.get $gc_rs_hi",
-            "i32.gt_u",
-            "if",
-            "  local.get $obj_ptr",
-            "  i32.const 4",
-            "  i32.sub",
-            "  global.set $gc_rs_hi",
-            "end",
-            ";; A drop below the object the last walk stopped in raises the",
-            ";; highest such drop, where the next walk jumps to that object.",
-            "local.get $obj_ptr",
-            "i32.const 4",
-            "i32.sub",
-            "global.get $gc_rs_stop",
-            "i32.lt_u",
-            "if",
-            "  local.get $obj_ptr",
-            "  i32.const 4",
-            "  i32.sub",
-            "  global.get $gc_rs_below",
-            "  i32.gt_u",
-            "  if",
-            "    local.get $obj_ptr",
-            "    i32.const 4",
-            "    i32.sub",
-            "    global.set $gc_rs_below",
-            "  end",
-            "end",
+            "local.get $scan_ptr",
+            "call $gc_note_drop",
             "end",
         )
         return "".join(f"{indent}{line}\n" for line in lines)
@@ -1696,12 +1856,13 @@ class AssemblyMixin:
             "    (local $run i32)\n"
             "    (local $end i32)\n"
             "    (local $tail i32)\n"
+            "    (local $ck_block i32)\n"
             + wrap_locals
             + "\n"
-            "    ;; Worklist region: gc_stack_limit .. gc_worklist_end.\n"
+            "    ;; Worklist region: gc_worklist_base .. gc_worklist_end.\n"
             "    ;; #573: bounded by the dedicated worklist-end\n"
             "    ;; constant, not by $gc_heap_start.\n"
-            "    global.get $gc_stack_limit\n"
+            "    global.get $gc_worklist_base\n"
             "    local.set $wl_base\n"
             "    local.get $wl_base\n"
             "    local.set $wl_ptr\n"
@@ -1810,84 +1971,114 @@ class AssemblyMixin:
             "    end\n"
             "\n"
             + self._emit_gc_unbase_free()
-            + "    ;; === Phase 2: Seed worklist from shadow stack ===\n"
+            + "    ;; === Phase 2: Seed worklist from the shadow stack ===\n"
+            "    ;; #1510's dirty range starts empty; a root the seed finds no\n"
+            "    ;; worklist room for is recorded in it ($gc_seed).\n"
+            "    i32.const -1\n"
+            "    global.set $gc_rs_lo\n"
+            "    i32.const 0\n"
+            "    global.set $gc_rs_hi\n"
+            "    i32.const 0\n"
+            "    global.set $gc_rs_stop\n"
+            "    i32.const 0\n"
+            "    global.set $gc_rs_stop_off\n"
+            "    i32.const 0\n"
+            "    global.set $gc_rs_below\n"
+            "    ;; #1719: the stack is a chain of chunks from $gc_stack_base.\n"
+            "    ;; Mark the heap block of each linked chunk, without scanning\n"
+            "    ;; it, so the sweep keeps it: its slots above $gc_sp are no\n"
+            "    ;; roots.  Marked before the drain, so no word that names\n"
+            "    ;; the block has it scanned.  A rescan of #1510's dirty\n"
+            "    ;; range does scan a marked block in its range, a chunk's\n"
+            "    ;; too: a stale slot there over-retains for that\n"
+            "    ;; collection only (spec 12.5.4, Mark).\n"
             "    global.get $gc_stack_base\n"
-            "    local.set $scan_ptr\n"
-            "    block $s_done\n"
-            "    loop $s_loop\n"
-            "      local.get $scan_ptr\n"
-            "      global.get $gc_sp\n"
-            "      i32.ge_u\n"
-            "      br_if $s_done\n"
-            "      local.get $scan_ptr\n"
-            "      i32.load\n"
-            "      local.set $val\n"
-            "      ;; Check if val is a valid heap pointer.\n"
-            "      ;;\n"
-            "      ;; #578 invariant (do not weaken without revisiting\n"
-            "      ;; the spurious-retention proof): wrapper-handle\n"
-            "      ;; fields are stored at body+4 with bit 31 set\n"
-            "      ;; (`handle | 0x80000000`).  The $alloc heap-ceiling\n"
-            "      ;; guard enforces heap_ptr < 0x80000000, so any\n"
-            "      ;; tagged value (>= 2 GiB) fails `val < heap_ptr`\n"
-            "      ;; below — they are structurally disjoint from\n"
-            "      ;; real heap pointers.  If a future change moves\n"
-            "      ;; the wrap tag to a different bit (e.g. `handle\n"
-            "      ;; | 0x40000000`) OR raises the heap ceiling above\n"
-            "      ;; 2 GiB, this scan can re-classify wrapper handles\n"
-            "      ;; as heap pointers and #578 reappears.  Two\n"
-            "      ;; structural tests pin the invariant against that\n"
-            "      ;; class of regression:\n"
-            "      ;; tests/test_codegen_collections.py::TestWrapperHandleTagging578::\n"
-            "      ;;   test_wrap_emits_tag_or (pins the bit)\n"
-            "      ;;   test_alloc_emits_heap_ceiling_guard (pins ceiling)\n"
-            "      local.get $val\n"
-            "      global.get $gc_heap_start\n"
-            "      i32.const 4\n"
-            "      i32.add\n"
-            "      i32.ge_u\n"
+            "    local.set $run\n"
+            "    block $ck_done\n"
+            "    loop $ck_loop\n"
+            "      local.get $run\n"
+            "      i32.load offset=4\n"
+            "      local.tee $ck_block\n"
             "      if\n"
-            "        local.get $val\n"
-            "        global.get $heap_ptr\n"
-            "        i32.lt_u\n"
-            "        if\n"
-            "          ;; Check alignment: (val - gc_heap_start) % 8 == 4\n"
-            "          local.get $val\n"
-            "          global.get $gc_heap_start\n"
-            "          i32.sub\n"
-            "          i32.const 7\n"
-            "          i32.and\n"
-            "          i32.const 4\n"
-            "          i32.eq\n"
-            "          ;; Layer 2 (issues #515, #1382): and it must be a REAL\n"
-            "          ;; object base.  The mark store writes through this\n"
-            "          ;; candidate, so a false positive that merely looks\n"
-            "          ;; aligned would corrupt whatever it points into.\n"
-            "          local.get $val\n"
-            "          call $gc_is_base\n"
-            "          i32.and\n"
-            "          if\n"
-            "            ;; Push onto worklist.  #1510: the seed cannot\n"
-            "            ;; overflow it — one entry per shadow-stack root,\n"
-            "            ;; onto an empty worklist no smaller than the\n"
-            "            ;; shadow stack (`_assemble_module` refuses a\n"
-            "            ;; layout where it is) — so this push, unlike a\n"
-            "            ;; child's in Phase 2b, needs no capacity test.\n"
-            "            local.get $wl_ptr\n"
-            "            local.get $val\n"
-            "            i32.store\n"
-            "            local.get $wl_ptr\n"
-            "            i32.const 4\n"
-            "            i32.add\n"
-            "            local.set $wl_ptr\n"
-            "          end\n"
-            "        end\n"
+            "        local.get $ck_block\n"
+            "        i32.const 4\n"
+            "        i32.sub\n"
+            "        local.get $ck_block\n"
+            "        i32.const 4\n"
+            "        i32.sub\n"
+            "        i32.load\n"
+            "        i32.const 1\n"
+            "        i32.or\n"
+            "        i32.store\n"
             "      end\n"
-            "      local.get $scan_ptr\n"
-            "      i32.const 4\n"
+            "      local.get $run\n"
+            "      i32.load\n"
+            "      local.tee $run\n"
+            "      i32.eqz\n"
+            "      br_if $ck_done\n"
+            "      br $ck_loop\n"
+            "    end\n"
+            "    end\n"
+            "    ;; The chunk $gc_sp is in: the one whose slots end at or\n"
+            "    ;; past it.  Every chunk before it on the chain is full.\n"
+            "    global.get $gc_sp\n"
+            "    i32.const 1\n"
+            "    i32.sub\n"
+            f"    i32.const {-wasm_helpers.GC_STACK_CHUNK}\n"
+            "    i32.and\n"
+            "    local.set $rs_end\n"
+            "    global.get $gc_stack_base\n"
+            "    local.set $run\n"
+            "    block $s_done\n"
+            "    loop $s_chunk\n"
+            "      ;; The chain ends before the chunk $gc_sp is in: a stack\n"
+            "      ;; no push built.  A runtime tripwire.\n"
+            "      local.get $run\n"
+            "      i32.eqz\n"
+            "      if\n"
+            "        unreachable\n"
+            "      end\n"
+            "      local.get $run\n"
+            f"      i32.const {wasm_helpers.GC_STACK_CHUNK_HEADER}\n"
             "      i32.add\n"
             "      local.set $scan_ptr\n"
-            "      br $s_loop\n"
+            "      ;; A full chunk's slots end at its end, the current one's\n"
+            "      ;; at $gc_sp.\n"
+            "      local.get $run\n"
+            f"      i32.const {wasm_helpers.GC_STACK_CHUNK}\n"
+            "      i32.add\n"
+            "      global.get $gc_sp\n"
+            "      local.get $run\n"
+            "      local.get $rs_end\n"
+            "      i32.ne\n"
+            "      select\n"
+            "      local.set $end\n"
+            "      block $s_cdone\n"
+            "      loop $s_loop\n"
+            "        local.get $scan_ptr\n"
+            "        local.get $end\n"
+            "        i32.ge_u\n"
+            "        br_if $s_cdone\n"
+            "        local.get $scan_ptr\n"
+            "        i32.load\n"
+            "        local.get $wl_ptr\n"
+            "        call $gc_seed\n"
+            "        local.set $wl_ptr\n"
+            "        local.get $scan_ptr\n"
+            "        i32.const 4\n"
+            "        i32.add\n"
+            "        local.set $scan_ptr\n"
+            "        br $s_loop\n"
+            "      end\n"
+            "      end\n"
+            "      local.get $run\n"
+            "      local.get $rs_end\n"
+            "      i32.eq\n"
+            "      br_if $s_done\n"
+            "      local.get $run\n"
+            "      i32.load\n"
+            "      local.set $run\n"
+            "      br $s_chunk\n"
             "    end\n"
             "    end\n"
             "\n"
@@ -1921,16 +2112,7 @@ class AssemblyMixin:
             "    ;; one that stops at or above it moves the resume point to\n"
             "    ;; its stop, with nothing below dirty; one that reaches its\n"
             "    ;; range's end leaves nothing pending and clears all three.\n"
-            "    i32.const -1\n"
-            "    global.set $gc_rs_lo\n"
-            "    i32.const 0\n"
-            "    global.set $gc_rs_hi\n"
-            "    i32.const 0\n"
-            "    global.set $gc_rs_stop\n"
-            "    i32.const 0\n"
-            "    global.set $gc_rs_stop_off\n"
-            "    i32.const 0\n"
-            "    global.set $gc_rs_below\n"
+            "    ;; The range starts as the seed left it (Phase 2).\n"
             "    block $mk_done\n"
             "    loop $mk_loop\n"
             "      block $m_done\n"
@@ -2144,6 +2326,8 @@ class AssemblyMixin:
             "    global.set $gc_fl_prev\n"
             "    i32.const 0\n"
             "    local.set $run\n"
+            "    i32.const 0\n"
+            "    local.set $tail\n"
             "    global.get $gc_heap_start\n"
             "    local.set $ptr\n"
             "    block $sw_done\n"

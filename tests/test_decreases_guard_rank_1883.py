@@ -31,12 +31,14 @@ cycle, whose tail calls lower to plain calls and are checked at entry two
 levels down), and the size (1,000, 32,000 and 100,000).  Each cell asserts the
 result, and the work: the nodes the guard's walks visit, counted by an
 instrumented build of the same module, held to a bound linear in n.  A tail
-loop runs at every size.  A non-tail or mutual loop is bounded by a stack by
-itself: at a size where it stops, the cell asserts that it stopped on a
-stack's own bound (the native stack, or the GC shadow stack's capacity guard,
-which the instrumented build marks), in the loop's own frame, and that the
-control, the same loop measured by an `Int` fuel it carries, whose guard
-walks and roots nothing, stops on the same bound at the same largest size.
+loop runs at every size.  A non-tail or mutual loop is bounded by the native
+stack by itself: at a size where it stops, the cell asserts that it stopped
+there, with the loop on the stack, and that the control, the same loop
+measured by an `Int` fuel it carries, whose guard walks and roots nothing,
+stops too and holds the same GC roots at its deepest as the loop does
+(read off the shadow stack's chain, `tests/shadow_roots.py`).  The GC
+shadow stack has no capacity of its own since #1719, so the largest size
+each reaches is the native stack's, which the two frames' sizes decide.
 
 What must not move is what the guard refuses.  The differential below runs a
 generated set of single hops (the same value, an equal copy, a field and a
@@ -59,6 +61,7 @@ import pytest
 import wasmtime
 
 from tests import pipeline
+from tests import shadow_roots
 from tests.codegen_helpers import _compile_ok, exceptions_engine
 from tests.codegen_helpers import skip_map_inserts  # noqa: F401  (the fixture)
 from vera.codegen.api import CompileResult
@@ -224,35 +227,11 @@ def _scalar_twin(shape: str, recursion: str) -> str:
     return prefix + loop + "\n" + _main(f"  {start}")
 
 
-_limits: dict[str, int] = {}
-
-
-def _limit(source: str) -> int:
-    """The largest size up to 32,000 at which the loop returns."""
-    if source not in _limits:
-        result = _compiled_once(source)
-        lo, hi = 0, 32_000
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if _run_counted(result, mid).value is not None:
-                lo = mid
-            else:
-                hi = mid - 1
-        _limits[source] = lo
-    return _limits[source]
-
-
 # =====================================================================
 # The instrumented build: count the nodes the guard visits
 # =====================================================================
 
 _VISIT_MARK = ";; dec-visit: one node counted"
-#: The GC shadow stack's capacity guard, which every root push runs, ends
-#: in a bare `unreachable`.  The instrumented build raises `$shadow_full`
-#: before it, so a trap is read as that bound only where the guard fired.
-_SHADOW_GUARD = re.compile(
-    r"(global\.get \$gc_stack_limit\n\s*i32\.gt_u\n\s*if\n\s*)unreachable")
-_SHADOW_MARK = "i32.const 1 global.set $shadow_full"
 _COUNT = ("global.get $dec_visits i64.const 1 i64.add "
           "global.set $dec_visits")
 
@@ -271,13 +250,10 @@ def _instrument(wat: str) -> str:
         out = re.sub(r"(\(func \$dec_size_\S+ \(param \$p i32\) "
                      r"\(result i64\)\n(?:\s*\(local [^\n]*\n)*)",
                      lambda m: m.group(1) + "    " + _COUNT + "\n", wat)
-    out = _SHADOW_GUARD.sub(r"\g<1>" + _SHADOW_MARK + " unreachable", out)
     first_global = out.index("  (global ")
     return (out[:first_global]
             + '  (global $dec_visits (export "dec_visits") (mut i64) '
-            "(i64.const 0))\n"
-            + '  (global $shadow_full (export "shadow_full") (mut i32) '
-            "(i32.const 0))\n" + out[first_global:])
+            "(i64.const 0))\n" + out[first_global:])
 
 
 @dataclass(frozen=True)
@@ -313,8 +289,6 @@ def _run_counted(result: CompileResult, n: int) -> _Run:
     visits = exports["dec_visits"]
     assert isinstance(main, wasmtime.Func)
     assert isinstance(visits, wasmtime.Global)
-    full = exports["shadow_full"]
-    assert isinstance(full, wasmtime.Global)
     try:
         value = main(store, n)
     except wasmtime.Trap as exc:
@@ -323,9 +297,6 @@ def _run_counted(result: CompileResult, n: int) -> _Run:
             return _Run(None, "stack_exhausted", None, frames)
         if signalled:
             return _Run(None, signalled[-1], None, frames)
-        if (exc.trap_code == wasmtime.TrapCode.UNREACHABLE
-                and full.value(store) == 1):
-            return _Run(None, "shadow_stack_exhausted", None, frames)
         # Any other trap keeps its own code, which no cell accepts.
         return _Run(None, f"trap:{exc.trap_code}", None, frames)
     count = visits.value(store)
@@ -405,12 +376,15 @@ def test_the_guard_ranks_in_linear_work_at_constant_depth(
         shape: str, recursion: str, size: int) -> None:
     """A self-tail loop returns its result at every size, in work linear in
     the size.  A non-tail or mutual loop holds a frame (and its GC roots)
-    per element, so a stack bounds it whatever the measure.  Where one
-    stops, it stops on a stack's own bound, in the loop's own frame, and
-    the control, the same loop measured by an `Int` it carries, stops too,
-    at the same largest size: the guard over the data type costs the loop
-    no depth.  Measured: 2,047 elements for the list loops, 1,365 for the
-    tree, 1,023 for the tuple, the same before #1883."""
+    per element, so the native stack bounds it whatever the measure.  Where
+    one stops, it stops there, with the loop on the stack, and the control,
+    the same loop measured by an `Int` it carries, stops too and holds the
+    same roots at a thousand elements: the guard over the data type roots
+    nothing per element.  The trap may land in the guard's own walk, the
+    deepest call when the stack runs out; that walk is one call deep
+    whatever the size.  Before #1719 the shadow stack's 4 096 roots stopped
+    them first, at the same size for loop and control (2,047 elements for
+    the list loops, 1,365 for the tree, 1,023 for the tuple)."""
     _decls, _call, expect = _LOOPS[(shape, recursion)]
     source = _loop_source(shape, recursion)
     ran = _run_counted(_compiled_once(source), size)
@@ -418,15 +392,14 @@ def test_the_guard_ranks_in_linear_work_at_constant_depth(
         assert recursion != "tail", (
             f"a self-tail loop trapped at {size}: {ran}")
         assert size > 1_000, f"stopped below the loop's own limit: {ran}"
-        assert ran.trap in ("stack_exhausted", "shadow_stack_exhausted"), ran
+        assert ran.trap == "stack_exhausted", ran
         assert ran.frames, ran
-        assert not ran.frames[0].startswith("dec_"), (
-            f"the guard, not the loop, stopped at {size}: {ran.frames[:3]}")
-        assert ran.frames[0] in (":walk", ":step"), ran.frames[:3]
+        assert {":walk", ":step"} & set(ran.frames[:3]), ran.frames[:3]
         control = _scalar_twin(shape, recursion)
         twin = _run_counted(_compiled_once(control), size)
         assert twin.value is None and twin.trap == ran.trap, (ran, twin)
-        assert _limit(source) == _limit(control)
+        assert (shadow_roots.peak_roots(source, "main", [1000])
+                == shadow_roots.peak_roots(control, "main", [1000]))
         return
     assert ran.value == expect(size)
     assert ran.visits is not None

@@ -761,13 +761,15 @@ def test_repro_maps_and_sets_of_every_instance_compile_for_the_server_world() ->
 
 
 def _counted_bytes(result: CompileResult) -> int:
-    """The bytes `$alloc` hands out while `main` runs a pure program."""
+    """The bytes the allocator (`$alloc_with`, which `$alloc` enters) hands
+    out while `main` runs a pure program."""
     wat = result.wat
     anchor = "  (global $gc_free_head"
     assert wat.count(anchor) == 1
     wat = wat.replace(
         anchor, '  (global $alloc_bytes (export "alloc_bytes") (mut i32) (i32.const 0))\n' + anchor)
-    head = re.search(r"  \(func \$alloc \(param \$size i32\) \(result i32\)\n(    \(local [^\n]*\n)+", wat)
+    head = re.search(r"  \(func \$alloc_with \(param \$size i32\) \(param \$collect i32\) "
+                     r"\(result i32\)\n(    \(local [^\n]*\n)+", wat)
     assert head is not None
     count = ("    global.get $alloc_bytes\n    local.get $size\n    i32.add\n"
              "    global.set $alloc_bytes\n")

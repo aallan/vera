@@ -73,7 +73,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 
-from vera.wasm.helpers import gc_shadow_push
+from vera.wasm.helpers import gc_shadow_push, gc_shadow_push_slot
 
 #: The representation tags, as an instance's name spells them.
 TAGS: tuple[str, ...] = ("i", "f", "s", "y", "b")
@@ -1228,7 +1228,7 @@ def _op_from_arrays(name: str, tags: dict[str, str]) -> tuple[str, tuple[str, ..
     body = [
         *_save(), *_push("kp"), *_push("vp"),
         "call $hamt$new", "local.set $m",
-        "global.get $gc_sp", "local.set $slot", *_push("m"),
+        *gc_shadow_push_slot("$m", "$slot"),
         "i32.const 0", "local.set $i",
         "block $done", "loop $pairs",
         "local.get $i", "local.get $kn", "i32.ge_u", "br_if $done",
