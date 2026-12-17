@@ -747,40 +747,38 @@ public fn f(-> @Int) requires(true) ensures(true) effects(pure) {
 
 
 class TestCharClassification:
-    """#471 — the six ASCII classifiers + two case converters.
+    """#471, #509 — the six string classifiers and ``string_capitalize``.
 
-    Each classifier loads the first byte and tests against one or
-    more ASCII ranges (subtract + unsigned-less-than trick for
-    ``is_digit``/`is_alpha`/`is_upper`/`is_lower`; direct equality
-    OR for ``is_whitespace``; OR'd pair for ``is_alphanumeric``).
-    Empty-string convention: always false.
+    Each classifier holds of a whole string: true when the string is
+    non-empty and every character is in the class, false for ``""``;
+    ``string_is_upper`` and ``string_is_lower`` ask for at least one
+    cased letter and none of the other case.  ``string_capitalize``
+    upper-cases the first character and lower-cases the rest.  The
+    generated matrix against Python's ``str`` methods is
+    ``tests/test_string_classifiers_509.py``; these are the named cases.
     """
 
-    def _run_bool(self, src: str) -> int:
-        """Compile a classifier call and return the i32 result."""
-        return _run(src)
-
     def test_no_host_imports_for_inline_builtins(self) -> None:
-        """Compile a program that uses all 16 #470/#471 built-ins and
-        assert none of them is routed through a host import.
+        """Compile a program that uses all fifteen #470/#471/#509
+        built-ins and assert none of them is routed through a host
+        import.
 
         Catches regressions in either direction: a refactor that
         adds a host import for one of these (the documented
-        contract is "inline WAT, no host calls"), or a sibling
-        builtin renamed to collide with one of our 16 names.
+        contract is "no host calls"), or a sibling builtin renamed
+        to collide with one of these names.
         """
         src = """\
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
 {
-  let @Bool = is_digit("5");
-  let @Bool = is_alpha("A");
-  let @Bool = is_alphanumeric("0");
-  let @Bool = is_whitespace(" ");
-  let @Bool = is_upper("A");
-  let @Bool = is_lower("a");
-  let @String = char_to_upper("a");
-  let @String = char_to_lower("A");
+  let @Bool = string_is_digit("5");
+  let @Bool = string_is_alpha("A");
+  let @Bool = string_is_alphanumeric("0");
+  let @Bool = string_is_whitespace(" ");
+  let @Bool = string_is_upper("A");
+  let @Bool = string_is_lower("a");
+  let @String = string_capitalize("a");
   let @String = string_reverse("ab");
   let @String = string_trim_start("  x");
   let @String = string_trim_end("x  ");
@@ -795,130 +793,78 @@ public fn main(-> @Int)
         result = _compile_ok(src)
         _assert_no_host_imports_for_inline_builtins(result.wat)
 
-    def test_is_digit(self) -> None:
-        """is_digit: '5' true, 'x' false, '' false, '9' true, '0' true."""
-        for s, expected in [("5", 1), ("x", 0), ("", 0), ("9", 1), ("0", 1)]:
-            src = f"""\
+    @staticmethod
+    def _holds(fn: str, literal: str) -> int:
+        """1 when ``fn(literal)`` is true, 0 when it is false."""
+        return _run(f"""\
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
-{{ if is_digit({json.dumps(s)}) then {{ 1 }} else {{ 0 }} }}
-"""
-            assert _run(src) == expected, f"is_digit({json.dumps(s)}) != {expected}"
+{{ if {fn}({literal}) then {{ 1 }} else {{ 0 }} }}
+""")
+
+    def test_is_digit(self) -> None:
+        """string_is_digit: every character a digit, and not empty."""
+        for s, expected in [("5", 1), ("x", 0), ("", 0), ("90", 1),
+                            ("1abc", 0), ("abc1", 0)]:
+            assert self._holds("string_is_digit", json.dumps(s)) == expected, s
 
     def test_is_alpha(self) -> None:
-        """is_alpha: ASCII A-Z and a-z only."""
-        for s, expected in [("a", 1), ("Z", 1), ("0", 0), ("!", 0), ("", 0)]:
-            src = f"""\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{{ if is_alpha({json.dumps(s)}) then {{ 1 }} else {{ 0 }} }}
-"""
-            assert _run(src) == expected, f"is_alpha({json.dumps(s)}) != {expected}"
+        """string_is_alpha: every character an ASCII letter."""
+        for s, expected in [("a", 1), ("Zy", 1), ("0", 0), ("a!", 0), ("", 0)]:
+            assert self._holds("string_is_alpha", json.dumps(s)) == expected, s
 
     def test_is_alphanumeric(self) -> None:
-        """is_alphanumeric: letter OR digit."""
-        for s, expected in [("a", 1), ("5", 1), ("Z", 1), (" ", 0), ("", 0)]:
-            src = f"""\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{{ if is_alphanumeric({json.dumps(s)}) then {{ 1 }} else {{ 0 }} }}
-"""
-            assert _run(src) == expected, f"is_alphanumeric({json.dumps(s)}) != {expected}"
+        """string_is_alphanumeric: every character a letter or a digit."""
+        for s, expected in [("a5", 1), ("5", 1), ("Z", 1), ("a 5", 0),
+                            ("", 0)]:
+            assert (self._holds("string_is_alphanumeric", json.dumps(s))
+                    == expected), s
 
     def test_is_whitespace(self) -> None:
-        """is_whitespace: Python str.isspace() ASCII set — space(32),
-        tab(9), LF(10), VT(11), FF(12), CR(13).  Non-whitespace and
-        empty string return 0.
+        """string_is_whitespace: every character one of space(32),
+        tab(9), LF(10), VT(11), FF(12), CR(13).
 
         Vera's lexer only recognizes \\n / \\t / \\r / \\0 as simple
         escapes (see `_SIMPLE_ESCAPES` in vera/transform.py); VT and
         FF are written as `\\u{0B}` / `\\u{0C}` unicode escapes.
         """
         cases = [
-            (" ", 1),
-            ("\t", 1),
-            ("\n", 1),
-            ("\u000b", 1),  # VT — spelled "\u{0B}" in Vera source
-            ("\u000c", 1),  # FF — spelled "\u{0C}" in Vera source
-            ("\r", 1),
-            ("a", 0),
-            ("0", 0),
-            ("", 0),
+            ('" "', 1),
+            ('"\\t"', 1),
+            ('"\\n"', 1),
+            ('"\\u{0B}"', 1),
+            ('"\\u{0C}"', 1),
+            ('"\\r"', 1),
+            ('" \\t\\r\\n"', 1),
+            ('" a"', 0),
+            ('"0"', 0),
+            ('""', 0),
         ]
-        _VERA_ESCAPES = {"\u000b": '"\\u{0B}"', "\u000c": '"\\u{0C}"'}
-        for s, expected in cases:
-            literal = _VERA_ESCAPES.get(s, json.dumps(s))
-            src = f"""\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{{ if is_whitespace({literal}) then {{ 1 }} else {{ 0 }} }}
-"""
-            assert _run(src) == expected, f"is_whitespace({literal}) != {expected}"
+        for literal, expected in cases:
+            assert self._holds("string_is_whitespace", literal) == expected, literal
 
     def test_is_upper(self) -> None:
-        """is_upper: 'A'..'Z' only."""
-        for s, expected in [("A", 1), ("Z", 1), ("a", 0), ("5", 0), ("", 0)]:
-            src = f"""\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{{ if is_upper({json.dumps(s)}) then {{ 1 }} else {{ 0 }} }}
-"""
-            assert _run(src) == expected, f"is_upper({json.dumps(s)}) != {expected}"
+        """string_is_upper: a cased letter, and no lower-case one."""
+        for s, expected in [("A", 1), ("A1", 1), ("Ab", 0), ("5", 0), ("", 0)]:
+            assert self._holds("string_is_upper", json.dumps(s)) == expected, s
 
     def test_is_lower(self) -> None:
-        """is_lower: 'a'..'z' only."""
-        for s, expected in [("a", 1), ("z", 1), ("A", 0), ("5", 0), ("", 0)]:
+        """string_is_lower: a cased letter, and no upper-case one."""
+        for s, expected in [("a", 1), ("a1", 1), ("aB", 0), ("5", 0), ("", 0)]:
+            assert self._holds("string_is_lower", json.dumps(s)) == expected, s
+
+    def test_capitalize(self) -> None:
+        """string_capitalize: the first character upper-cased and the
+        rest lower-cased; a non-letter first character stays, and the
+        empty string is returned empty."""
+        for s, expected in [("abc", "Abc"), ("ABC", "Abc"), ("5XY", "5xy"),
+                            ("aBC dEF", "Abc def"), ("", "")]:
             src = f"""\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{{ if is_lower({json.dumps(s)}) then {{ 1 }} else {{ 0 }} }}
-"""
-            assert _run(src) == expected, f"is_lower({json.dumps(s)}) != {expected}"
-
-    def test_char_to_upper_first_only(self) -> None:
-        """char_to_upper converts first char only; others untouched."""
-        src = """\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
-{ IO.print(char_to_upper("abc")) }
+{{ IO.print(string_capitalize({json.dumps(s)})) }}
 """
-        assert _run_io(src) == "Abc"
-
-    def test_char_to_upper_non_letter_pass_through(self) -> None:
-        """char_to_upper on non-letter first char: pass through."""
-        src = """\
-public fn main(-> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{ IO.print(char_to_upper("5xy")) }
-"""
-        assert _run_io(src) == "5xy"
-
-    def test_char_to_lower_first_only(self) -> None:
-        """char_to_lower converts first char only; others untouched."""
-        src = """\
-public fn main(-> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{ IO.print(char_to_lower("ABC")) }
-"""
-        assert _run_io(src) == "aBC"
-
-    def test_char_to_upper_empty(self) -> None:
-        """Empty string passes through."""
-        src = """\
-public fn main(-> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{ IO.print(char_to_upper("")) }
-"""
-        assert _run_io(src) == ""
-
-    def test_char_to_lower_empty(self) -> None:
-        """Empty string passes through (mirror of char_to_upper)."""
-        src = """\
-public fn main(-> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{ IO.print(char_to_lower("")) }
-"""
-        assert _run_io(src) == ""
+            assert _run_io(src) == expected, s
 
 
 class TestStringUtilities:
@@ -972,7 +918,7 @@ public fn main(-> @Unit)
     def test_string_trim_vt_ff_full_set(self) -> None:
         """Full Python isspace() ASCII set is recognised by both trim
         ends — exercises the same predicate _translate_trim shares
-        with is_whitespace and string_strip.  VT (0x0B) and FF (0x0C)
+        with string_is_whitespace and string_strip.  VT (0x0B) and FF (0x0C)
         are spelled with unicode escapes since Vera's lexer doesn't
         recognise \\v / \\f as simple escapes.
         """

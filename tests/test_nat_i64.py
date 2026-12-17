@@ -563,7 +563,7 @@ public fn g(@Nat -> @String)
   ensures(true)
   effects(pure)
 {
-  to_string(@Nat.0)
+  int_to_string(@Nat.0)
 }
 """
 

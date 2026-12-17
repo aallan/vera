@@ -37,7 +37,7 @@ pytestmark = pytest.mark.matrix(
 
 _PRELUDE = """\
 type Small = { @Int | @Int.0 < 10 };
-type Short = { @Int | string_length(to_string(@Int.0)) < 3 };
+type Short = { @Int | string_length(int_to_string(@Int.0)) < 3 };
 
 private fn sc(@Int -> @Int)
   requires(true)

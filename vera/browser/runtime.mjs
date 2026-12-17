@@ -2449,8 +2449,8 @@ function buildImportObject(module, moduleBytes) {
   // strips U+FEFF and every Unicode space separator but NOT
   // U+001C..U+001F or U+0085, while the reference host's ``str.strip``
   // does the opposite on both counts — so the accepted domain diverged
-  // in both directions.  This is the set ``is_whitespace`` already
-  // states: tab, LF, VT, FF, CR, space.  Mirrors _ASCII_WS in
+  // in both directions.  This is the set ``string_is_whitespace``
+  // tests: tab, LF, VT, FF, CR, space.  Mirrors _ASCII_WS in
   // vera/runtime/decimal.py.
   const DEC_WS = /^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g;
   const decStripWs = (str) => str.replace(DEC_WS, "");

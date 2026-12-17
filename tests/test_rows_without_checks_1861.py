@@ -66,7 +66,7 @@ HEADER = (
     "array_length(@Array<{ @Int | @Int.0 > 0 }>.0) > 0 };\n"
     # A predicate the solver neither proves nor refutes of an opaque value,
     # so a component held to it is checked at run time.
-    "type Short = { @Int | string_length(to_string(@Int.0)) < 3 };\n"
+    "type Short = { @Int | string_length(int_to_string(@Int.0)) < 3 };\n"
     # Refinements whose resolved base names no type (a function type,
     # behind an alias or as a type argument), and one a generic alias
     # writes over its parameter.
@@ -569,9 +569,9 @@ def test_repro_apply_fn_of_a_computed_value_checks_its_argument_at_the_call(
 #: a nested tuple behind a `String` pair (#1861 review).  Each reads its
 #: offset by the layout construction builds with.
 _LAYOUT = {
-    "after_a_bool": ('type Short = { @Int | string_length(to_string(@Int.0)) < 3 };\ntype F = fn(Tuple<Bool, Short> -> Int) effects(pure);\n\nprivate fn mk(@Int -> @Tuple<Bool, Int>)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  Tuple(true, @Int.0)\n}\n\npublic fn go(@Float64 -> @Int)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  let @F = fn(@Tuple<Bool, Int> -> @Int) effects(pure) {\n    match @Tuple<Bool, Int>.0 { Tuple(@Bool, @Int) -> @Int.0 }\n  };\n  apply_fn(@F.0, mk(float_to_int(@Float64.0)))\n}\n', 3),
-    "after_a_unit": ('type Short = { @Int | string_length(to_string(@Int.0)) < 3 };\ntype F = fn(Tuple<Unit, Short> -> Int) effects(pure);\n\nprivate fn mk(@Int -> @Tuple<Unit, Int>)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  Tuple((), @Int.0)\n}\n\npublic fn go(@Float64 -> @Int)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  let @F = fn(@Tuple<Unit, Int> -> @Int) effects(pure) {\n    match @Tuple<Unit, Int>.0 { Tuple(@Unit, @Int) -> @Int.0 }\n  };\n  apply_fn(@F.0, mk(float_to_int(@Float64.0)))\n}\n', 3),
-    "nested_behind_a_string": ('type Short = { @Int | string_length(to_string(@Int.0)) < 3 };\ntype F = fn(Tuple<Tuple<String, Short>, Int> -> Int) effects(pure);\n\nprivate fn mk(@Int -> @Tuple<Tuple<String, Int>, Int>)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  Tuple(Tuple("ab", @Int.0), 9)\n}\n\npublic fn go(@Float64 -> @Int)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  let @F = fn(@Tuple<Tuple<String, Int>, Int> -> @Int) effects(pure) {\n    match @Tuple<Tuple<String, Int>, Int>.0 {\n      Tuple(Tuple(@String, @Int), @Int) -> @Int.1 * 100 + @Int.0 * 10 + string_length(@String.0)\n    }\n  };\n  apply_fn(@F.0, mk(float_to_int(@Float64.0)))\n}\n', 392),
+    "after_a_bool": ('type Short = { @Int | string_length(int_to_string(@Int.0)) < 3 };\ntype F = fn(Tuple<Bool, Short> -> Int) effects(pure);\n\nprivate fn mk(@Int -> @Tuple<Bool, Int>)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  Tuple(true, @Int.0)\n}\n\npublic fn go(@Float64 -> @Int)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  let @F = fn(@Tuple<Bool, Int> -> @Int) effects(pure) {\n    match @Tuple<Bool, Int>.0 { Tuple(@Bool, @Int) -> @Int.0 }\n  };\n  apply_fn(@F.0, mk(float_to_int(@Float64.0)))\n}\n', 3),
+    "after_a_unit": ('type Short = { @Int | string_length(int_to_string(@Int.0)) < 3 };\ntype F = fn(Tuple<Unit, Short> -> Int) effects(pure);\n\nprivate fn mk(@Int -> @Tuple<Unit, Int>)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  Tuple((), @Int.0)\n}\n\npublic fn go(@Float64 -> @Int)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  let @F = fn(@Tuple<Unit, Int> -> @Int) effects(pure) {\n    match @Tuple<Unit, Int>.0 { Tuple(@Unit, @Int) -> @Int.0 }\n  };\n  apply_fn(@F.0, mk(float_to_int(@Float64.0)))\n}\n', 3),
+    "nested_behind_a_string": ('type Short = { @Int | string_length(int_to_string(@Int.0)) < 3 };\ntype F = fn(Tuple<Tuple<String, Short>, Int> -> Int) effects(pure);\n\nprivate fn mk(@Int -> @Tuple<Tuple<String, Int>, Int>)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  Tuple(Tuple("ab", @Int.0), 9)\n}\n\npublic fn go(@Float64 -> @Int)\n  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  let @F = fn(@Tuple<Tuple<String, Int>, Int> -> @Int) effects(pure) {\n    match @Tuple<Tuple<String, Int>, Int>.0 {\n      Tuple(Tuple(@String, @Int), @Int) -> @Int.1 * 100 + @Int.0 * 10 + string_length(@String.0)\n    }\n  };\n  apply_fn(@F.0, mk(float_to_int(@Float64.0)))\n}\n', 392),
 }
 
 
@@ -653,7 +653,7 @@ def test_the_composite_walk_lists_one_check_and_answers_the_rest() -> None:
 
 
 _TUPLE_COMPONENT = """\
-type Short = { @Int | string_length(to_string(@Int.0)) < 3 };
+type Short = { @Int | string_length(int_to_string(@Int.0)) < 3 };
 type F = fn(Tuple<Short, Int> -> Int) effects(pure);
 
 private fn take(@Tuple<Int, Int> -> @Int)

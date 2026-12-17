@@ -670,15 +670,17 @@ def emit_is_ascii_whitespace(byte_local: int | str, indent: str = "") -> list[st
 
     Reads the byte value from ``byte_local`` (a local's index, or its
     ``$name`` in a generated helper that names its locals) and leaves a
-    0/1 i32 on the operand stack.  Matches Python's ``str.isspace()`` ASCII set:
-    ``{tab(9), LF(10), VT(11), FF(12), CR(13), space(32)}``.  The
+    0/1 i32 on the operand stack.  The set is spec §9.6.22's:
+    ``{tab(9), LF(10), VT(11), FF(12), CR(13), space(32)}`` (Python's
+    ``str.isspace()`` also takes ``0x1C..0x1F``, which this set does not).  The
     four contiguous control codes 9..=13 collapse into a single
     branchless range check ``(byte - 9) < 5``.
 
-    All four sites that test for ASCII whitespace
-    (``_translate_is_whitespace``, ``_translate_trim``'s
-    ``_is_ws_inline`` closure, and the count and emit passes inside
-    ``_translate_structural_split`` for ``string_words``), and the
+    All three sites that test for ASCII whitespace
+    (``_translate_trim``'s ``_is_ws_inline`` closure, which
+    ``string_strip``, the trims and the library's
+    ``string_is_whitespace`` all reach, and the count and emit passes
+    inside ``_translate_structural_split`` for ``string_words``), and the
     four parsing built-ins (``vera/wasm/calls_parsing.py`` and the
     ``parse_float64`` helper in ``vera/wasm/float_parse.py``, #1869),
     MUST go through this helper rather than re-encoding the byte

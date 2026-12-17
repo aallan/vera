@@ -567,8 +567,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         forall=("T",), effect=_ASYNC, since="0.0.82",
         lowering=Inline("_translate_await")),
     # --- Conversions to String --------------------------------------------
-    _fn("to_string", (INT,), STRING,
-        since="0.0.50", lowering=Inline("_translate_to_string")),
     _fn("int_to_string", (INT,), STRING,
         since="0.0.64", lowering=Inline("_translate_to_string")),
     _fn("bool_to_string", (BOOL,), STRING,
@@ -622,26 +620,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.118", lowering=Inline("_translate_string_trim_start")),
     _fn("string_trim_end", (STRING,), STRING,
         since="0.0.118", lowering=Inline("_translate_string_trim_end")),
-    # --- Character classification and case (#471): each reads the first
-    # character; Vera has no Char type, so a character is a one-character
-    # String.  An empty string classifies false and converts to "".  The
-    # classifiers are ASCII-only -----------------------------------------
-    _fn("is_digit", (STRING,), BOOL,
-        since="0.0.118", lowering=Inline("_translate_is_digit")),
-    _fn("is_alpha", (STRING,), BOOL,
-        since="0.0.118", lowering=Inline("_translate_is_alpha")),
-    _fn("is_alphanumeric", (STRING,), BOOL,
-        since="0.0.118", lowering=Inline("_translate_is_alphanumeric")),
-    _fn("is_whitespace", (STRING,), BOOL,
-        since="0.0.118", lowering=Inline("_translate_is_whitespace")),
-    _fn("is_upper", (STRING,), BOOL,
-        since="0.0.118", lowering=Inline("_translate_is_upper")),
-    _fn("is_lower", (STRING,), BOOL,
-        since="0.0.118", lowering=Inline("_translate_is_lower")),
-    _fn("char_to_upper", (STRING,), STRING,
-        since="0.0.118", lowering=Inline("_translate_char_to_upper")),
-    _fn("char_to_lower", (STRING,), STRING,
-        since="0.0.118", lowering=Inline("_translate_char_to_lower")),
     # --- Numeric ------------------------------------------------------------
     _fn("abs", (INT,), NAT,
         since="0.0.70", lowering=Inline("_translate_abs", Binding.ARGS_AT)),
@@ -755,6 +733,14 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "json_get_array": "0.0.119",
     # --- Html (`html.vera`) ----------------------------------------------
     "html_attr": "0.0.100",
+    # --- String classifiers and capitalization (`string.vera`, #509) -----
+    "string_is_digit": "0.2.12",
+    "string_is_alpha": "0.2.12",
+    "string_is_alphanumeric": "0.2.12",
+    "string_is_whitespace": "0.2.12",
+    "string_is_upper": "0.2.12",
+    "string_is_lower": "0.2.12",
+    "string_capitalize": "0.2.12",
 }
 
 

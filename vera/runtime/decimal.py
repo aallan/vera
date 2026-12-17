@@ -79,7 +79,7 @@ def _exp_token_in_range(token: str) -> bool:
 # separators — while the browser's ``String.prototype.trim`` takes a
 # DIFFERENT set that includes U+FEFF and excludes the first two groups,
 # so the accepted domain diverged in both directions.  This is the set
-# ``is_whitespace`` already states (spec §9.7.x), which is the one the
+# ``string_is_whitespace`` already tests (spec §9.6.22), which is the one the
 # language has: tab, LF, VT, FF, CR, space.
 _ASCII_WS = "\t\n\v\f\r "
 

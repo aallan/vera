@@ -92,7 +92,7 @@ class CallsHandlersMixin:
 
     # Dispatch map: Vera type → to_string builtin name
     _SHOW_DISPATCH: ClassVar[dict[str, str]] = {
-        "Int": "to_string",
+        "Int": "int_to_string",
         "Nat": "nat_to_string",
         "Bool": "bool_to_string",
         "Byte": "byte_to_string",

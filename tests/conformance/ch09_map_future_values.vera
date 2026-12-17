@@ -56,9 +56,9 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<IO, Async>)
 {
-  IO.print(to_string(roundtrip_int(())));
-  IO.print(to_string(roundtrip_string(())));
-  IO.print(to_string(concat_map_values(())));
-  IO.print(to_string(set_future(())));
+  IO.print(int_to_string(roundtrip_int(())));
+  IO.print(int_to_string(roundtrip_string(())));
+  IO.print(int_to_string(concat_map_values(())));
+  IO.print(int_to_string(set_future(())));
   ()
 }

@@ -212,7 +212,7 @@ private fn f(@String -> @String)
         _check_ok("""
 private fn f(@Int -> @String)
   requires(true) ensures(true) effects(pure)
-{ to_string(@Int.0) }
+{ int_to_string(@Int.0) }
 """)
 
     def test_string_strip_ok(self) -> None:

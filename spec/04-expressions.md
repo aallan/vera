@@ -404,7 +404,7 @@ url_parse(@String.0)                    -- returns Result<UrlParts, String>
 url_join(@UrlParts.0)                   -- returns String
 async(@T.0)                            -- returns Future<T> (effects(<Async>))
 await(@Future<T>.0)                    -- returns T (effects(<Async>))
-to_string(@Int.0)                       -- returns String
+int_to_string(@Int.0)                       -- returns String
 int_to_string(@Int.0)                   -- returns String (alias for to_string)
 bool_to_string(@Bool.0)                 -- returns String ("true" or "false")
 nat_to_string(@Nat.0)                   -- returns String
@@ -439,7 +439,7 @@ Membership is decided on the expression's **resolved** type, not on how that typ
 
 **Canonical form.** `InterpolatedString` is a first-class AST node and the canonical representation for strings with embedded expressions. The formatter preserves interpolation syntax; it does not desugar to `string_concat`/`to_string` chains.
 
-**Compilation.** At the WASM level, interpolation desugars to a chain of `string_concat` and `*_to_string` calls. For example, `"a=\(@Int.0), b=\(@Bool.0)"` becomes `string_concat(string_concat(string_concat("a=", to_string(@Int.0)), ", b="), bool_to_string(@Bool.0))`.
+**Compilation.** At the WASM level, interpolation desugars to a chain of `string_concat` and `*_to_string` calls. For example, `"a=\(@Int.0), b=\(@Bool.0)"` becomes `string_concat(string_concat(string_concat("a=", int_to_string(@Int.0)), ", b="), bool_to_string(@Bool.0))`.
 
 **Limitation.** Expressions inside `\(...)` cannot contain string literals (nested `"` terminates the outer string in the regex lexer). Use `let` bindings for expressions that require string arguments:
 

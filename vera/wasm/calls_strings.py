@@ -4,13 +4,12 @@ Handles: string_length, string_concat, string_slice, string_char_code,
 string_from_char_code, string_repeat, string_contains, string_starts_with,
 string_ends_with, string_strip, string_upper, string_lower, string_index_of,
 string_replace, string_split, string_join, plus to-string conversions
-(to_string, bool_to_string, byte_to_string, float_to_string).
+(int_to_string, bool_to_string, byte_to_string, float_to_string).
 
 Also handles #470 utilities (string_chars, string_lines, string_words,
 string_pad_start, string_pad_end, string_reverse, string_trim_start,
-string_trim_end) and #471 character classification + case conversion
-(is_digit, is_alpha, is_alphanumeric, is_whitespace, is_upper, is_lower,
-char_to_upper, char_to_lower).
+string_trim_end).  The string classifiers and string_capitalize are
+library functions written in Vera (vera/library/string.vera, #509).
 """
 
 from __future__ import annotations
@@ -534,7 +533,7 @@ class CallsStringsMixin:
     def _translate_to_string(
         self, arg: ast.Expr, env: WasmSlotEnv,
     ) -> list[str] | None:
-        """Translate to_string(n) → String (i32_pair).
+        """Translate int_to_string(n) → String (i32_pair).
 
         Converts an integer to its decimal string representation.
         Uses a temporary 20-byte stack buffer (enough for i64),
@@ -860,7 +859,7 @@ class CallsStringsMixin:
         ``string_trim_start`` and ``string_trim_end``, so this
         delegates to ``_translate_trim`` with both flags set.
         Routing through one shared implementation guarantees the
-        whitespace predicate (Python's ``str.isspace()`` ASCII set —
+        whitespace predicate (the six bytes spec §9.6.22 names —
         tab(9), LF(10), VT(11), FF(12), CR(13), space(32)) stays in
         sync between strip and the two one-sided trim functions.
         Previously this method open-coded a narrower set
@@ -2373,320 +2372,6 @@ class CallsStringsMixin:
         # Result: (dst, total_len)
         ins.append(f"local.get {dst}")
         ins.append(f"local.get {total_len}")
-        return ins
-
-    # ==================================================================
-    # #471 — character classification.  Each classifier loads the first
-    # byte of the input string (or returns false for empty) and tests
-    # against a small set of ASCII ranges / literals.
-    #
-    # All six share scaffolding via ``_translate_classifier`` — a
-    # helper that emits the empty-check and the byte-load, then takes
-    # an inline "body" list that performs the range test on the loaded
-    # byte and leaves an i32 (0 or 1) on the stack.
-    # ==================================================================
-
-    def _translate_classifier(
-        self, arg: ast.Expr, env: WasmSlotEnv, *, body: list[str],
-    ) -> list[str] | None:
-        """Shared scaffold for ``is_*`` classifiers.
-
-        ``body`` is a list of WAT instructions that assumes the loaded
-        first byte is on the stack and must leave an i32 (0 or 1) on
-        the stack.  Empty-string convention: returns 0 (false).
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-
-        ptr = self.alloc_local("i32")
-        slen = self.alloc_local("i32")
-        result = self.alloc_local("i32")
-
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append(f"local.set {slen}")
-        ins.append(f"local.set {ptr}")
-
-        ins.append("i32.const 0")
-        ins.append(f"local.set {result}")
-
-        ins.append(f"local.get {slen}")
-        ins.append("i32.eqz")
-        ins.append("if")
-        ins.append("else")
-        ins.append(f"  local.get {ptr}")
-        ins.append("  i32.load8_u offset=0")
-        ins.extend(f"  {line}" for line in body)
-        ins.append(f"  local.set {result}")
-        ins.append("end")
-
-        ins.append(f"local.get {result}")
-        return ins
-
-    def _translate_is_digit(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """is_digit: byte in 48..=57 ('0'..='9').
-
-        Unsigned range trick: (byte - 48) < 10.
-        """
-        return self._translate_classifier(arg, env, body=[
-            "i32.const 48",
-            "i32.sub",
-            "i32.const 10",
-            "i32.lt_u",
-        ])
-
-    def _translate_is_alpha(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """is_alpha: byte in 65..=90 OR 97..=122 (A-Z or a-z).
-
-        Optimisation: OR the byte with 0x20 to fold the case, then
-        single range check for 97..=122.  Works because the ASCII
-        letter ranges differ by exactly bit 5 (0x20).
-        """
-        return self._translate_classifier(arg, env, body=[
-            "i32.const 32",
-            "i32.or",
-            "i32.const 97",
-            "i32.sub",
-            "i32.const 26",
-            "i32.lt_u",
-        ])
-
-    def _translate_is_alphanumeric(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """is_alphanumeric: digit OR alpha.
-
-        Load byte once; save to local; run digit check + alpha check;
-        OR results.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-
-        ptr = self.alloc_local("i32")
-        slen = self.alloc_local("i32")
-        result = self.alloc_local("i32")
-        byte = self.alloc_local("i32")
-
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append(f"local.set {slen}")
-        ins.append(f"local.set {ptr}")
-        ins.append("i32.const 0")
-        ins.append(f"local.set {result}")
-
-        ins.append(f"local.get {slen}")
-        ins.append("i32.eqz")
-        ins.append("if")
-        ins.append("else")
-        ins.append(f"  local.get {ptr}")
-        ins.append("  i32.load8_u offset=0")
-        ins.append(f"  local.set {byte}")
-        # digit check
-        ins.append(f"  local.get {byte}")
-        ins.append("  i32.const 48")
-        ins.append("  i32.sub")
-        ins.append("  i32.const 10")
-        ins.append("  i32.lt_u")
-        # alpha check (case-folded)
-        ins.append(f"  local.get {byte}")
-        ins.append("  i32.const 32")
-        ins.append("  i32.or")
-        ins.append("  i32.const 97")
-        ins.append("  i32.sub")
-        ins.append("  i32.const 26")
-        ins.append("  i32.lt_u")
-        ins.append("  i32.or")
-        ins.append(f"  local.set {result}")
-        ins.append("end")
-
-        ins.append(f"local.get {result}")
-        return ins
-
-    def _translate_is_whitespace(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """is_whitespace: byte in the ASCII whitespace set per Python's
-        ``str.isspace()`` — {tab(9), LF(10), VT(11), FF(12), CR(13),
-        space(32)}.  The four contiguous control codes 9..13 collapse
-        into one range check ``(byte - 9) < 5`` for branchless emit.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-
-        ptr = self.alloc_local("i32")
-        slen = self.alloc_local("i32")
-        result = self.alloc_local("i32")
-        byte = self.alloc_local("i32")
-
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append(f"local.set {slen}")
-        ins.append(f"local.set {ptr}")
-        ins.append("i32.const 0")
-        ins.append(f"local.set {result}")
-
-        ins.append(f"local.get {slen}")
-        ins.append("i32.eqz")
-        ins.append("if")
-        ins.append("else")
-        ins.append(f"  local.get {ptr}")
-        ins.append("  i32.load8_u offset=0")
-        ins.append(f"  local.set {byte}")
-        # Canonical ASCII whitespace predicate — see emit_is_ascii_whitespace
-        # in helpers.py.  All four whitespace-test sites in this file
-        # (this one + _translate_trim + the two passes inside
-        # _translate_structural_split) MUST go through that helper to
-        # stay in sync.  PR #510 round 2 caught the divergent open-coded
-        # copy in _translate_strip; PR #510 round 4 hoisted the helper.
-        ins.extend(emit_is_ascii_whitespace(byte, indent="  "))
-        ins.append(f"  local.set {result}")
-        ins.append("end")
-
-        ins.append(f"local.get {result}")
-        return ins
-
-    def _translate_is_upper(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """is_upper: byte in 65..=90 ('A'..='Z')."""
-        return self._translate_classifier(arg, env, body=[
-            "i32.const 65",
-            "i32.sub",
-            "i32.const 26",
-            "i32.lt_u",
-        ])
-
-    def _translate_is_lower(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """is_lower: byte in 97..=122 ('a'..='z')."""
-        return self._translate_classifier(arg, env, body=[
-            "i32.const 97",
-            "i32.sub",
-            "i32.const 26",
-            "i32.lt_u",
-        ])
-
-    # ==================================================================
-    # #471 — single-character case conversion.  Copy the whole string
-    # and flip the case of the first byte if it's an ASCII letter.
-    # ==================================================================
-
-    def _translate_char_to_upper(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """char_to_upper(s): if s[0] is a-z, uppercase it; else leave alone."""
-        return self._translate_char_case(arg, env, to_upper=True)
-
-    def _translate_char_to_lower(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """char_to_lower(s): if s[0] is A-Z, lowercase it; else leave alone."""
-        return self._translate_char_case(arg, env, to_upper=False)
-
-    def _translate_char_case(
-        self, arg: ast.Expr, env: WasmSlotEnv, *, to_upper: bool,
-    ) -> list[str] | None:
-        """Shared scaffold for char_to_upper / char_to_lower.
-
-        Allocates a new buffer the same size as the input, copies
-        every byte, then conditionally flips the first byte's case.
-        Empty strings pass through unchanged.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-
-        ptr = self.alloc_local("i32")
-        slen = self.alloc_local("i32")
-        dst = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
-        byte = self.alloc_local("i32")
-
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append(f"local.set {slen}")
-        ins.append(f"local.set {ptr}")
-        ins.extend(gc_shadow_push(ptr))
-
-        ins.append(f"local.get {slen}")
-        ins.append("call $alloc")
-        ins.append(f"local.set {dst}")
-        ins.extend(gc_shadow_push(dst))
-
-        # Copy all bytes
-        ins.append("i32.const 0")
-        ins.append(f"local.set {idx}")
-        ins.append("block $brk_ccp")
-        ins.append("  loop $lp_ccp")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    local.get {slen}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_ccp")
-        ins.append(f"    local.get {dst}")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {ptr}")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append("    i32.store8 offset=0")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {idx}")
-        ins.append("    br $lp_ccp")
-        ins.append("  end")
-        ins.append("end")
-
-        # If slen > 0: conditionally flip first byte's case
-        ins.append(f"local.get {slen}")
-        ins.append("i32.eqz")
-        ins.append("if")
-        ins.append("else")
-        ins.append(f"  local.get {dst}")
-        ins.append("  i32.load8_u offset=0")
-        ins.append(f"  local.set {byte}")
-        if to_upper:
-            # if 97 <= byte <= 122: dst[0] = byte - 32
-            ins.append(f"  local.get {byte}")
-            ins.append("  i32.const 97")
-            ins.append("  i32.sub")
-            ins.append("  i32.const 26")
-            ins.append("  i32.lt_u")
-            ins.append("  if")
-            ins.append(f"    local.get {dst}")
-            ins.append(f"    local.get {byte}")
-            ins.append("    i32.const 32")
-            ins.append("    i32.sub")
-            ins.append("    i32.store8 offset=0")
-            ins.append("  end")
-        else:
-            # if 65 <= byte <= 90: dst[0] = byte + 32
-            ins.append(f"  local.get {byte}")
-            ins.append("  i32.const 65")
-            ins.append("  i32.sub")
-            ins.append("  i32.const 26")
-            ins.append("  i32.lt_u")
-            ins.append("  if")
-            ins.append(f"    local.get {dst}")
-            ins.append(f"    local.get {byte}")
-            ins.append("    i32.const 32")
-            ins.append("    i32.add")
-            ins.append("    i32.store8 offset=0")
-            ins.append("  end")
-        ins.append("end")
-
-        ins.append(f"local.get {dst}")
-        ins.append(f"local.get {slen}")
         return ins
 
     # ==================================================================

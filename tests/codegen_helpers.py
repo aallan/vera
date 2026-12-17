@@ -405,9 +405,11 @@ def _compile_with_generator(source: str) -> tuple[CompileResult, CodeGenerator]:
 
 
 _INLINE_BUILTIN_NAMES = (
-    # #471 — character classifiers + first-byte case conversion
-    "is_digit", "is_alpha", "is_alphanumeric", "is_whitespace",
-    "is_upper", "is_lower", "char_to_upper", "char_to_lower",
+    # #471, #509 — the string classifiers and string_capitalize, which
+    # the library defines in Vera (vera/library/string.vera)
+    "string_is_digit", "string_is_alpha", "string_is_alphanumeric",
+    "string_is_whitespace", "string_is_upper", "string_is_lower",
+    "string_capitalize",
     # #470 — string utilities
     "string_chars", "string_lines", "string_words",
     "string_reverse", "string_trim_start", "string_trim_end",
@@ -416,8 +418,8 @@ _INLINE_BUILTIN_NAMES = (
 
 
 def _assert_no_host_imports_for_inline_builtins(wat: str) -> None:
-    """Assert the compiled WAT has no host imports for the 16 inline
-    built-ins added by #470 + #471.
+    """Assert the compiled WAT has no host imports for the fifteen
+    string built-ins added by #470, #471 and #509.
 
     These functions are documented as being implemented entirely
     inline in WAT (no host imports — bit-identical Python/browser
@@ -427,8 +429,8 @@ def _assert_no_host_imports_for_inline_builtins(wat: str) -> None:
     and this assertion would catch it.
 
     The check tolerates other unrelated imports (`IO.print`,
-    `gc_collect` host helpers, etc.) — it scans only for our 16
-    names.
+    `gc_collect` host helpers, etc.) — it scans only for these
+    fifteen names.
     """
     for name in _INLINE_BUILTIN_NAMES:
         marker = f'(import "vera" "{name}"'

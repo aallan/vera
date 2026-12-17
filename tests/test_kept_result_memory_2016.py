@@ -7,7 +7,7 @@ value allocated later is given, and that value holds all of it for as long
 as it lives.  `float_to_string`'s printer allocated 800 bytes of working
 memory and a 32-byte buffer for its text: a kept "1.5" held 824 bytes under
 `VERA_EAGER_GC=1` where the text needs 8.  The integer renderer
-(`to_string`, `int_to_string`, `nat_to_string`, `show` and interpolation of
+(`int_to_string`, `nat_to_string`, `show` and interpolation of
 an `Int` or a `Nat`) allocated a 20-byte buffer for its digits beside the
 exact-size text it returns.
 
@@ -77,6 +77,7 @@ _SORTED = 16  # `hamt$sorted`: two buffers of 4 bytes an entry (input-sized)
 _COPY = 8     # string_lines / string_words copy their input (input-sized)
 _PRELUDE = 16  # a prelude accessor's intermediate `Option<Json>`
 _DIGITS = 24  # the integer renderer's 20-byte digit buffer
+_CAPITALIZE = 32  # string_capitalize's two slices and their case-mapped copies, 8 each
 
 CELLS: dict[str, Cell] = {
     "array_append": Cell("Array<Int>", _A, "array_append(@Array<Int>.0, 3)", 48),
@@ -191,7 +192,6 @@ CELLS: dict[str, Cell] = {
     "regex_find": Cell("Result<Option<String>, String>", "", 'regex_find("ab", "a")', 52),
     "regex_find_all": Cell("Result<Array<String>, String>", "", 'regex_find_all("ab", "a")', 52),
     "regex_replace": Cell("Result<String, String>", "", 'regex_replace("ab", "a", "c")', 36),
-    "to_string": Cell("String", "", "to_string(7)", 24, _DIGITS),
     "int_to_string": Cell("String", "", "int_to_string(-12345)", 32, _DIGITS),
     "bool_to_string": Cell("String", "", "bool_to_string(true)", 16),
     "nat_to_string": Cell("String", "", "nat_to_string(7)", 24, _DIGITS),
@@ -215,8 +215,8 @@ CELLS: dict[str, Cell] = {
     "string_reverse": Cell("String", _S, "string_reverse(@String.0)", 24),
     "string_trim_start": Cell("String", 'let @String = " a";', "string_trim_start(@String.0)", 24),
     "string_trim_end": Cell("String", 'let @String = "a ";', "string_trim_end(@String.0)", 24),
-    "char_to_upper": Cell("String", _S, "char_to_upper(@String.0)", 24),
-    "char_to_lower": Cell("String", _S, "char_to_lower(@String.0)", 24),
+    "string_capitalize": Cell("String", _S, "string_capitalize(@String.0)", 24,
+                               _CAPITALIZE),
     "int_to_nat": Cell("Option<Nat>", "", "int_to_nat(5)", 36),
     "int_to_byte": Cell("Option<Byte>", "", "int_to_byte(5)", 28),
     # The renderings that are not registry entries.
