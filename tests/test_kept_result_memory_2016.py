@@ -29,7 +29,12 @@ array (`array_map` over `array_range(0, n)`) and reads the run's heap
 high-water (`peak_heap_bytes`, no clock) at `n` of 100 and 400.  Per item
 the heap may grow by `kept`: `array_range`'s 8-byte cell, the `array_map`
 cell (8 for a string or an array, 4 for a pointer), and the result's own
-blocks, each `align_up(size + 4, 8)`.  Under the ordinary collector, which
+blocks, each `align_up(size + 4, 8)`.  A block `$extend` made (the result of
+`string_concat`, `string_pad_end`, `array_append` and `array_concat`, and of a
+library function that ends in one, as `string_capitalize` does) holds its
+capacity, the length rounded up to a word, and its 4-byte used length
+(`EXTEND_TRAILER`, spec §12.5.2), so its `size` is the two together: a
+3-byte result is a 16-byte block where a slice's is 8.  Under the ordinary collector, which
 runs no collection at these sizes, every byte allocated is counted, so the
 bound is `kept + dropped`, `dropped` being what the cell's own inputs drop
 (a function literal's closure, an `Ordering` box) or a listed member's
@@ -215,7 +220,7 @@ CELLS: dict[str, Cell] = {
     "string_reverse": Cell("String", _S, "string_reverse(@String.0)", 24),
     "string_trim_start": Cell("String", 'let @String = " a";', "string_trim_start(@String.0)", 24),
     "string_trim_end": Cell("String", 'let @String = "a ";', "string_trim_end(@String.0)", 24),
-    "string_capitalize": Cell("String", _S, "string_capitalize(@String.0)", 24,
+    "string_capitalize": Cell("String", _S, "string_capitalize(@String.0)", 32,
                                _CAPITALIZE),
     "int_to_nat": Cell("Option<Nat>", "", "int_to_nat(5)", 36),
     "int_to_byte": Cell("Option<Byte>", "", "int_to_byte(5)", 28),
