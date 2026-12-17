@@ -171,10 +171,7 @@ class CrossModuleMixin:
 
         import dataclasses
 
-        from vera.monomorphize import (
-            collect_nested_generic_decls,
-            qualify_nested_generic_decls,
-        )
+        from vera.monomorphize import collect_nested_generic_decls
 
         # #1015: give every imported module AST the same #991 parent-qualified
         # where-helper hoist the main program gets at Pass 0 (core.py) — BEFORE
@@ -218,9 +215,7 @@ class CrossModuleMixin:
         self._resolved_modules = [
             dataclasses.replace(
                 mod,
-                program=self._hoist_nongeneric_where_helpers(
-                    qualify_nested_generic_decls(mod.program),
-                ),
+                program=self._hoist_where_helpers(mod.program),
             )
             for mod in self._resolved_modules
         ]

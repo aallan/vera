@@ -1699,6 +1699,7 @@ class TypedProgram:
     _by_ident: dict[tuple[object, ...], Instance] | None = field(
         default=None, repr=False)
     _by_name: dict[str, Instance] | None = field(default=None, repr=False)
+    _library_fns: frozenset[int] | None = field(default=None, repr=False)
     _constructors: dict[str, tuple[tuple[str, ...], tuple[Type, ...]]] | None = (
         field(default=None, repr=False))
     _data_constructors: dict[str, tuple[str, ...]] | None = field(
@@ -1714,6 +1715,31 @@ class TypedProgram:
             tld for tld in self.linked.prelude
             if not isinstance(tld.decl, ast.FnDecl)
             or tld.decl.name in self.library)
+
+    def is_library(self, decl: ast.FnDecl) -> bool:
+        """Whether *decl* is the library's: one of its functions or a
+        ``where`` helper of one, or a clone of either (spec section 9.1.2).
+
+        Asked of the declaration, never of its name: a clone's node stands
+        for its template's (:attr:`origin`), a helper hoisted out of a
+        function or a clone keeps its node's identity, and the library's
+        declarations are the linked prelude's.  So a generic library
+        function's helper, compiled under each clone of its function
+        (``option_unwrap_or$Int$where$keep``), is the library's however
+        many ``$`` segments its name has."""
+        if self._library_fns is None:
+            found: set[int] = set()
+            pending = [tld.decl for tld in self.linked.prelude
+                       if isinstance(tld.decl, ast.FnDecl)]
+            while pending:
+                fn = pending.pop()
+                if fn.node_id is not None:
+                    found.add(fn.node_id)
+                pending.extend(fn.where_fns or ())
+            self._library_fns = frozenset(found)
+        if decl.node_id is None:
+            return False
+        return self.origin.get(decl.node_id, decl.node_id) in self._library_fns
 
     def instance(self, key: str, args: tuple[str, ...],
                  parent: Instance | None = None) -> Instance | None:
