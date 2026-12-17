@@ -51,6 +51,7 @@ from tests import pipeline
 from tests.corpus_helpers import parseable
 from tests.gc_cap_sequences import HEAP_EXHAUSTED, PAGE, harness_source
 from vera.builtins import BUILTINS
+from vera.codegen import assembly
 from vera.heap_layout import ALLOC_REQUEST_LIMIT
 from vera.runtime import runtime_export
 from vera.types import AdtType, FunctionType, PrimitiveType, Type, TypeVar
@@ -495,27 +496,50 @@ def _counters() -> Iterator[None]:
             os.environ["VERA_WORK_COUNTERS"] = saved
 
 
-def _compile_probe() -> tuple[wasmtime.Engine, wasmtime.Module]:
-    """The module of a program that allocates, with the work counters."""
+#: `$alloc_n` as `vera/codegen/assembly.py` writes it, read when this file
+#: is imported, before any test can patch it.
+_AS_WRITTEN = assembly._ALLOC_N
+
+
+@dataclass(frozen=True)
+class _Compiled:
+    wat: str
+    engine: wasmtime.Engine
+    module: wasmtime.Module
+
+
+def _compile_probe() -> _Compiled:
+    """The module of a program that allocates, with the work counters,
+    compiled from whatever `assembly._ALLOC_N` holds now."""
     with _counters():
         wat = pipeline.compile(harness_source(0), file=FILE).wat
     config = wasmtime.Config()
     config.wasm_exceptions = True
     engine = wasmtime.Engine(config)
-    return engine, wasmtime.Module(engine, wat)
+    return _Compiled(wat, engine, wasmtime.Module(engine, wat))
 
 
 _probe_module = functools.cache(_compile_probe)
 
 
-def _probe(count: int, size: int,
-           compiled: tuple[wasmtime.Engine, wasmtime.Module] | None = None) -> _Probe:
+def _baseline() -> _Compiled:
+    """The probe module, shown to hold `$alloc_n` exactly as written.  The
+    cache is filled by whichever test asks first, so a mutant test that
+    patched the routine before asking would otherwise compare the mutant
+    with itself."""
+    compiled = _probe_module()
+    assert _AS_WRITTEN in compiled.wat, "the baseline holds a mutated $alloc_n"
+    return compiled
+
+
+def _probe(count: int, size: int, compiled: _Compiled | None = None) -> _Probe:
     """`$alloc_n(count, size)` on a fresh instance whose memory may grow by
     one page: what it trapped with, how many requests reached `$alloc`'s
     count (made after its bit-31 refusal, before it looks for room), and
     the block's header size when it returned.  *count* is read as
-    unsigned, as `$alloc_n` reads it."""
-    engine, module = compiled or _probe_module()
+    unsigned, as `$alloc_n` reads it.  Without *compiled*, the baseline."""
+    compiled = compiled or _baseline()
+    engine, module = compiled.engine, compiled.module
     count = count - 2 ** 64 if count >= 2 ** 63 else count  # wasmtime: signed
     size = size - 2 ** 32 if size >= 2 ** 31 else size
     store = wasmtime.Store(engine)
@@ -568,17 +592,21 @@ _LIMIT = f"i64.const {ALLOC_REQUEST_LIMIT:#x}\n    i64.lt_u"
 
 
 def _mutant(monkeypatch: pytest.MonkeyPatch, old: str, new: str,
-            nth: int) -> tuple[wasmtime.Engine, wasmtime.Module]:
+            nth: int) -> _Compiled:
     """The probe module with the *nth* occurrence of *old* in `$alloc_n`
-    replaced by *new*."""
-    from vera.codegen import assembly
-
-    text = assembly._ALLOC_N
+    replaced by *new*.  The baseline is compiled first, from the routine
+    as written, so the result of a mutant test does not depend on which
+    test filled the cache."""
+    _baseline()
+    text = _AS_WRITTEN
     at = -1
     for _ in range(nth + 1):
         at = text.index(old, at + 1)
-    monkeypatch.setattr(assembly, "_ALLOC_N", text[:at] + new + text[at + len(old):])
-    return _compile_probe()
+    mutated = text[:at] + new + text[at + len(old):]
+    monkeypatch.setattr(assembly, "_ALLOC_N", mutated)
+    compiled = _compile_probe()
+    assert mutated in compiled.wat and _AS_WRITTEN not in compiled.wat
+    return compiled
 
 
 @pytest.mark.parametrize("nth", [0, 1], ids=["count", "request"])
