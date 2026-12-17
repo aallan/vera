@@ -857,7 +857,7 @@ _ENTRY = """\
     local.tee $out
     local.get $src
     local.get $len
-    memory.copy
+    call $copy
     local.get $out
     local.get $len
   )"""

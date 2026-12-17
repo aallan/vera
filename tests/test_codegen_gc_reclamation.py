@@ -598,7 +598,7 @@ public fn main(@Unit -> @Int)
             "post-collect append writes to a freed object."
         )
         # #1719: after the collect the table grows rather than trapping —
-        # an `$alloc` of a block, the entries copied into it — and the
+        # an `$alloc` of a block, the entries copied into it by `$copy`, and the
         # temporary root is popped after the growth, so it covers both
         # the collect and the growth's own allocation.  A pop restores
         # the `$gc_sp` saved before the push (#1719).
@@ -606,7 +606,7 @@ public fn main(@Unit -> @Int)
             r"global\.get \$gc_sp\s+local\.set \$sp\s+.*?"
             r"call \$gc_collect.*?"
             r"call \$alloc.*?"
-            r"memory\.copy.*?"
+            r"call \$copy\s.*?"
             r"global\.set \$gc_wrap_end.*?"
             r"local\.get \$sp\s+"
             r"global\.set \$gc_sp",

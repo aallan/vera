@@ -1903,11 +1903,12 @@ _FUNC = re.compile(r"^  \(func \$(:?)([^\s()]+)", re.M)
 
 #: Runtime functions, emitted once per module and belonging to no source
 #: site, so their signals are not per-site checks: the allocator (its body
-#: `$alloc_with` and its entry `$alloc`, #1719), the collector, and (#1883) the `decreases` guard's rank walk, which grows
+#: `$alloc_with` and its entry `$alloc`, #1719), `$extend` (spec §12.5.2),
+#: the collector, and (#1883) the `decreases` guard's rank walk, which grows
 #: memory for its explicit stack and names its exhaustion as `$alloc`
 #: does.  Only a name without the `:` is exempt, so a user function of
 #: the same name (`$:alloc`, `$:dec_size_demo`) is counted.
-_RUNTIME_FUNCTIONS = {"alloc", "alloc_with", "gc_collect"}
+_RUNTIME_FUNCTIONS = {"alloc", "alloc_with", "extend", "gc_collect"}
 _RUNTIME_PREFIXES = ("dec_size_",)
 
 
@@ -1979,7 +1980,7 @@ def test_the_record_matches_every_signal_the_corpus_emits() -> None:
     assert not mismatches, mismatches
 
 
-@pytest.mark.parametrize("name", ["alloc", "gc_collect", "dec_size_demo"])
+@pytest.mark.parametrize("name", ["alloc", "extend", "gc_collect", "dec_size_demo"])
 def test_the_census_counts_a_user_function_named_as_a_runtime_one(
         name: str) -> None:
     """The census exempts the runtime's own functions by name, and a source

@@ -277,7 +277,7 @@ class FunctionCompilationMixin:
         else:
             out += ["local.set $xb_i32"]
         out += [f"i32.const {scratch}", f"i32.const {ptr}",
-                f"i32.const {length}", "memory.copy",
+                f"i32.const {length}", "call $copy",
                 "i32.const 0", "local.set $xb_n"]
         if base == "Int":
             out += [
@@ -302,7 +302,7 @@ class FunctionCompilationMixin:
                 f"  i32.const {true_ptr}", "else", f"  i32.const {false_ptr}",
                 "end", "local.get $xb_i32", "if (result i32)",
                 f"  i32.const {true_len}", "else", f"  i32.const {false_len}",
-                "end", "local.tee $xb_n", "memory.copy",
+                "end", "local.tee $xb_n", "call $copy",
             ]
         else:  # String: quoted, cut at a fixed length
             cut = _EXN_BOUNDARY_STRING_BYTES
@@ -322,13 +322,13 @@ class FunctionCompilationMixin:
                 "local.get $xb_len", f"i32.const {cut}", "i32.gt_u", "if",
                 *(_exn_boundary_back_up() * _EXN_BOUNDARY_BACK_UPS), "end",
                 f"i32.const {dst + 1}", "local.get $xb_ptr",
-                "local.get $xb_k", "memory.copy",
+                "local.get $xb_k", "call $copy",
                 "local.get $xb_k", "i32.const 1", "i32.add",
                 "local.set $xb_n",
                 "local.get $xb_len", f"i32.const {cut}", "i32.gt_u", "if",
                 f"  i32.const {dst}", "  local.get $xb_n", "  i32.add",
                 f"  i32.const {ellipsis_ptr}", f"  i32.const {ellipsis_len}",
-                "  memory.copy",
+                "  call $copy",
                 "  local.get $xb_n", f"  i32.const {ellipsis_len}", "  i32.add",
                 "  local.set $xb_n", "end",
                 f"i32.const {dst}", "local.get $xb_n", "i32.add",
@@ -545,16 +545,15 @@ class FunctionCompilationMixin:
         from the entry's whatever their spans, so an imported body reads it
         as a same-file body does.
         """
-        # #851 — diagnostics emitted while compiling a prelude-injected
-        # function (or a mono clone of one — the mangler's `base$Types`
-        # names strip back to a prelude base) must resolve their spans
-        # against the prelude buffer, not the user's file.  Every
+        # #851 — diagnostics emitted while compiling a library function
+        # (a helper of one, or a clone of either) must resolve their spans
+        # against the prelude buffer, not the user's file.  Whose
+        # declaration it is, is asked of the declaration
+        # (`TypedProgram.is_library`), not read off its name.  Every
         # `_compile_fn` entry overwrites the flag, so it is always
         # current for the function whose diagnostics are being emitted;
         # the Pass-2 loops in `compile_program` reset it when done.
-        self._in_prelude_fn = (
-            decl.name.split("$")[0] in self._prelude_fn_names
-        )
+        self._in_prelude_fn = self._typed.is_library(decl)
         # #1549: and the declaration being compiled, which every diagnostic
         # emitted from here on is keyed by (`_warning` / `_error`), so the
         # template-warning suppression in `compile_program` asks which

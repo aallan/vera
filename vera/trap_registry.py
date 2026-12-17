@@ -505,7 +505,9 @@ TRAP_EMITTERS: dict[str, TrapEmitter] = _emitters(
         "codegen/assembly.py:heap_trap", "heap_exhausted", (), "signal",
         "none: renders the trap of the allocator, `$alloc_with` (a request "
         "of 2 GiB or more, a "
-        "refused `memory.grow`, the 2 GiB heap ceiling), and of the growth of the "
+        "refused `memory.grow`, the 2 GiB heap ceiling), of "
+        "`$extend` (a value extended past the request limit, spec "
+        "§12.5.2), and of the growth of the "
         "explicit stack a `decreases` rank walk keeps above the heap "
         "(`$dec_size_<T>`, #1883), runtime functions emitted once per "
         "module or once per measured type", per_site=False,
@@ -786,15 +788,6 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
     NativeSite(
         "wasm/calls_encoding.py:_translate_base64_encode", "i32.rem_u", 1,
         "divides by the constant 3",
-    ),
-    NativeSite(
-        "wasm/calls_strings.py:_translate_string_repeat", "i32.rem_u", 1,
-        "the copy loop runs while the index is below length * count, which "
-        "is zero when the length is",
-    ),
-    NativeSite(
-        "wasm/calls_strings.py:_translate_pad", "i32.rem_u", 2,
-        "the fill loop runs only for a non-empty fill string",
     ),
     NativeSite(
         "wasm/calls_strings.py:_to_string_core", "i64.rem_u", 1,

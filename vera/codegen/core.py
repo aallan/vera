@@ -823,15 +823,14 @@ class CodeGenerator(
     def _is_prelude_origin(self, node: ast.Node) -> bool:
         """True when a diagnostic node belongs to prelude-injected code.
 
-        #851 — prelude declarations (and their mono clones, whose
-        mangled ``base$Types`` names strip back to a prelude base) carry
-        spans indexing the synthetic prelude buffer, not the user's
-        file.  Body nodes inside a prelude function are recognised via
-        the `_in_prelude_fn` flag `_compile_fn` maintains.
+        #851 — the library's declarations (its helpers and clones too,
+        `TypedProgram.is_library`) carry spans indexing the synthetic
+        prelude buffer, not the user's file.  Body nodes inside a library
+        function are recognised via the `_in_prelude_fn` flag
+        `_compile_fn` maintains.
         """
-        if isinstance(node, ast.FnDecl):
-            if node.name.split("$")[0] in self._prelude_fn_names:
-                return True
+        if isinstance(node, ast.FnDecl) and self._typed.is_library(node):
+            return True
         return self._in_prelude_fn
 
     def _library_fn_name(self) -> str | None:
@@ -2155,14 +2154,7 @@ class CodeGenerator(
         self._binding = linked.binding
         # The prelude declarations the module holds: the library functions
         # the program reaches, and nothing else of the library's functions
-        # (`TypedProgram.library`, spec section 9.1.2).
-        # A library function's `where` helpers are hoisted as a program's
-        # are (Pass 0 below), each under its parent's qualified name, so a
-        # check in a helper's body names the library function it serves.
-        self._linked_prelude = self._hoist_nongeneric_where_helpers(
-            dataclasses.replace(
-                program, declarations=tuple(self._typed.prelude)),
-        ).declarations
+        # (`TypedProgram.library`, spec section 9.1.2), hoisted at Pass 0.
         self._linked_prelude_source = linked.prelude_source
         from vera.binding import display_names
         self._fn_display_names = display_names(linked.binding)
@@ -2197,9 +2189,16 @@ class CodeGenerator(
         # (``a$where$leaf$where$g``) still lands on the identical name; the
         # verifier scopes helpers lexically on its un-hoisted copy, so applying
         # the SAME transform there keeps both sides keying instances identically.
-        program = qualify_nested_generic_decls(program)
-
-        program = self._hoist_nongeneric_where_helpers(program)
+        program = self._hoist_where_helpers(program)
+        # The library declarations the module holds take the same Pass 0
+        # (spec section 9.1.2): a library function's `where` helper is
+        # hoisted, registered and compiled as a program's own is.  They are
+        # injected after the program's registration (Pass 1.2), so they are
+        # transformed on their own, not with the program.
+        self._linked_prelude = self._hoist_where_helpers(
+            dataclasses.replace(
+                program, declarations=tuple(self._typed.prelude)),
+        ).declarations
 
         # #1299 / #1281: record which function names each namespace can NAME
         # — and which of those are ambiguous — before anything registers or
@@ -2405,23 +2404,21 @@ class CodeGenerator(
                             self._type_alias_params,
                         )
                     )
-            # #516 Stage 2 — keep monomorphized prelude clones out of
-            # `_fn_source_map`.  A clone like `option_unwrap_or$Int`
-            # inherits the original generic FnDecl's span, which for a
-            # prelude function points at the synthetic source string
-            # `inject_prelude` constructed.  Registering it here would
-            # re-introduce the same bogus-coordinates problem the
-            # post-prelude loop above scrubbed for the base names.
-            # The trap-frame resolver already handles monomorphized
-            # prelude calls correctly via the rightmost-`$` strip rule
-            # (it tags `option_unwrap_or$Int` as `<builtin>` because
-            # `option_unwrap_or` is in `prelude_fn_names`), so the
-            # entry here was dead weight.  Suffix-strip and check the
-            # base name against `_prelude_fn_names` to detect.
-            if "$" in mdecl.name:
-                base = mdecl.name.rsplit("$", 1)[0]
-                if base in self._prelude_fn_names:
-                    self._fn_source_map.pop(mdecl.name, None)
+            # #516 Stage 2 — keep the library's clones out of
+            # `_fn_source_map`, as the post-prelude loop above keeps its
+            # declarations: a clone inherits its template's span, a line of
+            # the library's source, which is not a line of the user's file
+            # (spec section 11.8.5).  The clone is recorded with the
+            # library's names instead, so the trap-frame resolver tags it
+            # `<builtin>` by its own name.  Whose declaration a clone is,
+            # is asked of the declaration (`TypedProgram.is_library`), never
+            # read off its name: a generic library function's helper is
+            # compiled under each clone of its function
+            # (`option_unwrap_or$Int$where$keep`), and no fixed number of
+            # `$` segments strips that back to a library name.
+            if self._typed.is_library(mdecl):
+                self._fn_source_map.pop(mdecl.name, None)
+                self._prelude_fn_names.add(mdecl.name)
 
         # Pass 1.6: rewrite ability operation calls → concrete expressions
         program, mono_decls = self._rewrite_ability_ops(program, mono_decls)
@@ -3193,6 +3190,16 @@ class CodeGenerator(
         composite arguments stay fully qualified (#914 finding 2).
         """
         return naming.slot_name_or_none(te, self._alias_env)
+
+    def _hoist_where_helpers(self, program: ast.Program) -> ast.Program:
+        """Pass 0, the one treatment of ``where`` helpers: every nested
+        generic helper parent-qualified (#1014), then every non-generic one
+        hoisted (#991), in that order (see the comment at Pass 0).  Applied
+        to the entry program, to each imported module and to the library
+        declarations the module holds, so a helper is named, registered and
+        compiled the same way whichever of them declares it."""
+        return self._hoist_nongeneric_where_helpers(
+            qualify_nested_generic_decls(program))
 
     def _hoist_nongeneric_where_helpers(
         self, program: ast.Program,
