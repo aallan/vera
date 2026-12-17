@@ -12,7 +12,8 @@ The class: everything a `where` helper can be in a program's function, it
 can be in a library function, with the same result.  The instrument crosses
 each helper shape (plain, recursive, two mutually recursive, one calling
 another, one calling another library function, one calling its own parent,
-a generic one, one with contracts and `decreases`, one with an effect row)
+a generic one, one with contracts and `decreases`, one with an effect row,
+one taking two unequal values of one type in an order that matters)
 with a non-generic and a generic library parent and with each way a program
 reaches the parent (from `main`, from a generic function of its own, from a
 refinement alias's predicate, from another library function).  Each cell
@@ -325,7 +326,30 @@ SHAPES: dict[str, tuple[str | dict[str, str], str]] = {
         "option_unwrap_or": "handle[Exn<Int>] {{\n      throw(@Int) -> "
                             "{{ {x} }}\n    }} in {{\n      raise({x})\n    }}",
     }, "{raise}"),
+    # Two parameters of one type, given unequal values, in an operation
+    # whose result depends on their order (De Bruijn: `@T.1` is the first):
+    # a call that swapped them, or a body that read one slot for the other,
+    # changes the value.  The second argument is "zz" for the `String`
+    # parent, and the parent's other `@VeraT`, the default (0 or 7), for the
+    # generic one.
+    "same_type": ({
+        "json_as_string": 'first({x}, "zz")',
+        "option_unwrap_or": "first({x}, @VeraT.1)",
+    }, "{first}"),
 }
+
+
+def _first_body(t: str) -> str:
+    """The body of `first(@t, @t -> @t)`, which is its first argument.
+    For a `String` it is computed by an operation that reads both, in an
+    order that matters: the first argument's length of the two joined, so
+    `first("abcd", "zz")` is "abcd" and the swap "zz".  A type variable
+    has no operation, so for `@VeraT` it is the first argument read by its
+    slot, `@VeraT.1`."""
+    if t == "String":
+        return ("string_slice(string_concat(@String.1, @String.0), 0, "
+                "string_length(@String.1))")
+    return f"@{t}.1"
 
 
 def _helpers(parent: Parent) -> dict[str, str]:
@@ -354,6 +378,7 @@ def _helpers(parent: Parent) -> dict[str, str]:
                            decreases="@Nat.0"),
         "raise": _helper("raise", f"@{t}", f"@{t}", "throw(7)",
                          effects="<Exn<Int>>"),
+        "first": _helper("first", f"@{t}, @{t}", f"@{t}", _first_body(t)),
     }
 
 
@@ -550,6 +575,16 @@ def test_native_a_library_helper_is_a_program_s_helper(
     # A helper is emitted exactly when its parent is.
     assert emitted_helpers(cell.library.wasm, cell.graph) == {
         (fn, helper) for fn in held for helper in cell.helpers[fn]}
+
+
+def test_repro_a_helper_s_two_values_of_one_type_keep_their_order() -> None:
+    """The cell a call that swaps two slots of one type fails: the generic
+    parent's `first(@VeraT.0, @VeraT.1)`, its payload and its default,
+    unequal (5 and 0), is the payload, so the program prints 57; swapped it
+    prints 7.  Every PR runs this one; the matrix samples the rest."""
+    cell = _cell("same_type", "generic_parent", "main")
+    assert cell.library.codes == cell.user.codes == ()
+    assert cell.library.stdout == cell.user.stdout == "57"
 
 
 @needs_node
@@ -815,14 +850,63 @@ public fn main(@Unit -> @Int)
 }}
 """
 
+#: A generic library function whose helper fails: the helper is a `where`
+#: helper of a generic declaration, so it is compiled under each clone of
+#: its parent (`option_unwrap_or$Int$where$<helper>`), not on its own.
+def _generic_failing(call: str, helper: str) -> str:
+    return (
+        "private forall<VeraT> fn option_unwrap_or(@Option<VeraT>, @VeraT"
+        " -> @VeraT)\n" + _HEAD
+        + "{\n  match @Option<VeraT>.0 {\n    None -> @VeraT.0,\n"
+        f"    Some(@VeraT) -> {call}\n  }}\n}}\nwhere {{\n{helper}}}\n")
+
+
+_GENERIC_INDEXING_HELPER = _generic_failing(
+    "at([@VeraT.0], 5)",
+    _helper("at", "@Array<VeraT>, @Int", "@VeraT", "@Array<VeraT>.0[@Int.0]"))
+
+_GENERIC_PROMISING_HELPER = _generic_failing(
+    "pick(@VeraT.0, 0)",
+    _helper("pick", "@VeraT, @Int", "@VeraT", "@VeraT.0",
+            ensures="@Int.0 > 0"))
+
+#: The program's function that reaches the generic parent; its call is not
+#: in tail position, so its frame is on the stack when the helper fails.
+_UNWRAP_CALLER = f"""\
+private fn unwrapped(@Int -> @Int)
+{_HEAD}{{
+  option_unwrap_or(Some(@Int.0), 0) + 1
+}}
+
+public fn main(@Unit -> @Int)
+{_HEAD}{{
+  unwrapped(3) + 1
+}}
+"""
+
+#: Each failure: the library's edits, the program, the line of the
+#: program's function the failure is placed at, what the message says, and
+#: the library function it names.
 _FAILURES = {
     "check": ({"json_array_get": _INDEXING_HELPER}, _GET_CALLER,
               "private fn tenth(@Json -> @Int)",
-              "Array index out of bounds (in library function json_array_get)"),
+              "Array index out of bounds (in library function json_array_get)",
+              "json_array_get"),
     "contract": ({"json_array_length": _PROMISING_HELPER}, _LENGTH_CALLER,
                  "private fn length_of(@Json -> @Int)",
                  "Postcondition violation in json_array_length$where$count"
-                 "(@Json -> @Int)\n  ensures(@Int.result > 0) failed"),
+                 "(@Json -> @Int)\n  ensures(@Int.result > 0) failed",
+                 "json_array_length"),
+    "generic_check": (
+        {"option_unwrap_or": _GENERIC_INDEXING_HELPER}, _UNWRAP_CALLER,
+        "private fn unwrapped(@Int -> @Int)",
+        "Array index out of bounds (in library function option_unwrap_or)",
+        "option_unwrap_or"),
+    "generic_contract": (
+        {"option_unwrap_or": _GENERIC_PROMISING_HELPER}, _UNWRAP_CALLER,
+        "private fn unwrapped(@Int -> @Int)",
+        "ensures(@Int.0 > 0) failed",
+        "option_unwrap_or"),
 }
 
 
@@ -834,8 +918,27 @@ def test_a_failure_in_a_helper_is_its_library_function_s(
     function, never a line of the library's source: as for a failure in a
     library body (spec sections 9.1.2 and 11.8.5).  A contract check names
     the helper by signature under its link name, as it names a program's
-    own helper (`length_of$where$count(@Int -> @Int)`)."""
-    edits, source, caller, said = _FAILURES[kind]
+    own helper (`length_of$where$count(@Int -> @Int)`).  A generic parent's
+    helper is compiled under each clone of the parent, and its frame is the
+    library's as the parent's is."""
+    _assert_placed_at_the_program_s_call(kind, tmp_path)
+
+
+def test_repro_a_generic_library_helper_s_failure_is_the_program_s_call(
+        tmp_path: Path) -> None:
+    """At 1a413791 the helper's clone (`option_unwrap_or$Int$where$at`) kept
+    a source-map entry: the Pass 1.5 cleanup stripped one `$` segment from
+    its name and found no library name, so the frame was placed at the
+    library's line of the helper against the user's file (a line the file
+    does not have, so no source line).  Whose declaration the clone is, is now
+    asked of the declaration (`TypedProgram.is_library`)."""
+    for kind in ("generic_check", "generic_contract"):
+        (tmp_path / kind).mkdir()
+        _assert_placed_at_the_program_s_call(kind, tmp_path / kind)
+
+
+def _assert_placed_at_the_program_s_call(kind: str, tmp_path: Path) -> None:
+    edits, source, caller, said, function = _FAILURES[kind]
     entry = tmp_path / "main.vera"
     entry.write_text(source, encoding="utf-8")
     with edited_library(edits, f"failure-{kind}"):
@@ -845,7 +948,7 @@ def test_a_failure_in_a_helper_is_its_library_function_s(
     assert diag["source_line"] == caller
     assert diag["location"]["line"] == source.splitlines().index(caller) + 1
     assert said in diag["description"]
-    assert "json_array_" in diag["description"]
+    assert function in diag["description"]
     assert "(line" not in diag["description"]
 
 
