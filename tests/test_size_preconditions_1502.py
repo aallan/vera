@@ -44,7 +44,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
-from tests.node_helpers import HARNESS, NODE, needs_node as _needs_node
+from tests.node_helpers import harness_command, needs_node as _needs_node
 from vera.builtins import BUILTINS
 from vera.types import PrimitiveType
 
@@ -497,8 +497,7 @@ def test_a_parameter_call_in_the_browser(
         tmp_path_factory: pytest.TempPathFactory) -> None:
     wasm = _param_wasm(eager, tmp_path_factory.getbasetemp())
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm),
-         "--fn", shape.fn, "--", *(str(a) for a in shape.args(m))],
+        harness_command(wasm, "--fn", shape.fn, "--", *(str(a) for a in shape.args(m))),
         capture_output=True, text=True, encoding="utf-8", timeout=60,
         check=False)
     assert proc.returncode == 0, proc.stderr

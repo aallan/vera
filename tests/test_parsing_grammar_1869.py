@@ -50,7 +50,6 @@ import functools
 import math
 import random
 import re
-import shutil
 import struct
 import subprocess
 from fractions import Fraction
@@ -60,6 +59,7 @@ from typing import Any
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import harness_command, needs_node
 from tests.codegen_helpers import reached_functions, trapping_instructions
 from tests.test_float_print_1978 import _ALL as _PRINTED_VALUES
 from tests.test_float_print_1978 import oracle as _printed
@@ -73,8 +73,6 @@ pytestmark = pytest.mark.matrix(decides=[
 ])
 
 ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 
 _MAX = 1.7976931348623157e308
 _MIN_NORMAL = 2.2250738585072014e-308
@@ -577,21 +575,6 @@ def _chunk_module(index: int) -> CompileResult:
     return _compile(_batch_program(CHUNKS[index]), f"rows_{index}")
 
 
-def _node_supports_exnref() -> bool:
-    if NODE is None:
-        return False
-    try:
-        proc = subprocess.run(
-            [NODE, "--experimental-wasm-exnref", "-e", "0"],
-            capture_output=True, timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return proc.returncode == 0
-
-
-_HAS_NODE = _node_supports_exnref()
-
-
 @functools.cache
 def _chunk_output(index: int, host: str) -> tuple[str, ...]:
     result = _chunk_module(index)
@@ -604,8 +587,7 @@ def _chunk_output(index: int, host: str) -> tuple[str, ...]:
             wasm = Path(tmp) / f"rows_{index}.wasm"
             wasm.write_bytes(result.wasm_bytes)
             proc = subprocess.run(
-                [NODE or "node", "--experimental-wasm-exnref", str(HARNESS),
-                 str(wasm)],
+                harness_command(wasm),
                 capture_output=True, text=True, encoding="utf-8", timeout=600,
                 check=False)
         assert proc.returncode == 0, proc.stderr
@@ -671,8 +653,7 @@ def _value_bits(text: str, eager: bool = False) -> int:
 
 _HOSTS = [
     "native", "eager", "wasi-p2",
-    pytest.param("browser", marks=pytest.mark.skipif(
-        not _HAS_NODE, reason="Node.js with exnref is not available")),
+    pytest.param("browser", marks=needs_node),
 ]
 
 
@@ -997,9 +978,7 @@ def test_repro_a_kept_result_holds_no_working_memory() -> None:
             assert peaks[0] == peaks[1], (eager, n, peaks)
 
 
-@pytest.mark.parametrize("host", ["wasi-p2", pytest.param(
-    "browser", marks=pytest.mark.skipif(
-        not _HAS_NODE, reason="Node.js with exnref is not available"))])
+@pytest.mark.parametrize("host", ["wasi-p2", pytest.param("browser", marks=needs_node)])
 def test_repro_the_edge_cells_on_each_host(host: str) -> None:
     _assert_rows(HOST_EDGES, host)
 

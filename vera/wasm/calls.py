@@ -13,6 +13,7 @@ from vera.builtin_domains import (
 )
 from vera.builtins import BUILTINS, INTRINSICS, Binding, Intrinsic
 from vera.obligations.table import REASON_NESTED_REFINEMENT, Row
+from vera.prelude import library_operations
 from vera.skip import CodegenInvariantError, CodegenSkip
 from vera.slots import bare_call_denotes_user_fn
 from vera.wasm.helpers import (
@@ -612,6 +613,12 @@ class CallsMixin:
             # not required.
             self._host_imports_used.add(call.name)
             instructions.append(f"call $vera.{call.name}")
+        elif (definition := library_operations().get(
+                (call.qualifier, call.name))) is not None:
+            # An operation the library defines (`IO.read_file`): a call of
+            # the function that defines it, which the typed program reached
+            # (spec 9.1.2).  No host implements it.
+            instructions.append(f"call ${symbol(definition)}")
         elif call.qualifier == "IO":
             self._host_imports_used.add(call.name)
             instructions.append(f"call $vera.{call.name}")

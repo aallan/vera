@@ -53,7 +53,6 @@ from __future__ import annotations
 
 import base64
 import json
-import shutil
 import subprocess
 from collections.abc import Iterable
 from pathlib import Path
@@ -62,6 +61,7 @@ from typing import Any
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import harness_command, needs_node
 from vera.codegen import CompileResult
 from vera.runtime.wasi_host import execute_wasi_p2
 
@@ -82,30 +82,11 @@ pytestmark = pytest.mark.matrix(decides=[
 ])
 
 ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
-
-
-def _node_supports_exnref() -> bool:
-    """Whether the Node.js on PATH runs the browser harness's modules."""
-    if NODE is None:
-        return False
-    try:
-        proc = subprocess.run(
-            [NODE, "--experimental-wasm-exnref", "-e", "0"],
-            capture_output=True, timeout=5, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return proc.returncode == 0
-
-
-_HAS_NODE = _node_supports_exnref()
 
 
 def _target_param(target: str) -> Any:
     if target == "browser":
-        return pytest.param(target, marks=pytest.mark.skipif(
-            not _HAS_NODE, reason="Node.js with exnref is not available"))
+        return pytest.param(target, marks=needs_node)
     return target
 
 
@@ -594,7 +575,7 @@ def _stdout(result: CompileResult, target: str, tmp_path: Path) -> str:
     wasm = tmp_path / "cell.wasm"
     wasm.write_bytes(result.wasm_bytes)
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=600,
         check=False)
     assert proc.returncode == 0, proc.stderr
@@ -710,7 +691,7 @@ def test_a_write_alone_reaches_the_file(
     assert (tmp_path / "w.bin").read_bytes() == "\0ÿ\r\n".encode("utf-8")
 
 
-@pytest.mark.skipif(not _HAS_NODE, reason="Node.js with exnref is not available")
+@needs_node
 def test_the_browser_refuses_the_file_operations_the_native_host_performs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

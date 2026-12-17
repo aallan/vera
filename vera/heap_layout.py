@@ -84,6 +84,10 @@ EXTEND_GROWTH = 2
 #: reads the handle as one.
 HANDLE_TAG = 1 << 31
 
+#: What an unwrap ANDs a stored handle with to clear :data:`HANDLE_TAG` and
+#: recover the raw handle the host store issued.
+HANDLE_MASK = HANDLE_TAG - 1
+
 #: The address the heap stays below (``$alloc``'s ceiling guard): no heap
 #: address carries :data:`HANDLE_TAG`.  It equals
 #: :data:`ALLOC_REQUEST_LIMIT` by coincidence of two layouts, the header's

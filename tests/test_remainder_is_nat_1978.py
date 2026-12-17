@@ -49,7 +49,6 @@ from __future__ import annotations
 
 import json
 import math
-import shutil
 import subprocess
 from dataclasses import dataclass
 from fractions import Fraction
@@ -58,6 +57,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import harness_command, needs_node as _needs_node
 from vera.codegen.api import WasmTrapError
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -68,8 +68,6 @@ pytestmark = pytest.mark.matrix(decides=[
 
 FILE = "remainder_nat.vera"
 ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 
 INT_MIN = -(2 ** 63)
 INT_MAX = 2 ** 63 - 1
@@ -686,9 +684,6 @@ def test_repro_a_literal_remainder_is_a_nat_and_folds_by_the_rule() -> None:
 # Under the browser runtime
 # =====================================================================
 
-_needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
-
-
 @_needs_node
 def test_the_browser_runtime_computes_the_same_remainders(tmp_path: Path) -> None:
     pairs = _pairs("Int", "Int")
@@ -702,7 +697,7 @@ def test_the_browser_runtime_computes_the_same_remainders(tmp_path: Path) -> Non
     wasm = tmp_path / "remainder_nat.wasm"
     wasm.write_bytes(compiled.wasm_bytes)
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=60,
         check=False)
     assert proc.returncode == 0, proc.stderr

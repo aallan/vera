@@ -49,6 +49,10 @@ import pytest
 
 from tests.guard_emitter_scan import codegen_sources
 from tests import pipeline
+from tests.node_helpers import (
+    HAS_EXNREF, NEEDS_NODE_REASON, harness_command, needs_node,
+)
+from tests.test_browser import _run_node
 from vera.checker import typecheck_with_artifacts
 from vera.codegen import compile as codegen_compile
 from vera.codegen.api import CompileResult, execute
@@ -649,7 +653,7 @@ def test_every_host_prints_the_derived_generic_paragraph(
         kind, fix = info.value.kind, info.value.fix
     else:
         if _NODE is None:
-            pytest.skip("Node.js not available or lacks exnref support")
+            pytest.skip(NEEDS_NODE_REASON)
         wasm = tmp_path / "deep.wasm"
         wasm.write_bytes(result.wasm_bytes)
         out = _NODE(wasm, fn="main")
@@ -1034,18 +1038,9 @@ def test_releasing_the_store_is_bounded() -> None:
     assert time.monotonic() - start < 2.0
 
 
-_NODE = None
-try:
-    from tests.test_browser import _HAS_EXNREF, _run_node
-    if _HAS_EXNREF:
-        _NODE = _run_node
-except ImportError:  # pragma: no cover — the browser harness module moved
-    _NODE = None
+_NODE = _run_node if HAS_EXNREF else None
 
-browser = pytest.mark.skipif(
-    _NODE is None,
-    reason="Node.js not available or lacks --experimental-wasm-exnref support",
-)
+browser = needs_node
 
 
 @browser
@@ -1254,7 +1249,7 @@ def test_a_planted_native_site_joins_the_matrix_and_is_named(
     """A site the scan has never seen is derived into the matrix with no
     edit here, and every host names each way it traps."""
     if host == "browser" and _NODE is None:
-        pytest.skip("Node.js not available or lacks exnref support")
+        pytest.skip(NEEDS_NODE_REASON)
     planted = native_trap_matrix(
         literal_sites_for_tree(_PLANTED_SITE, "wasm/planted.py"))
     assert [c.condition for c in planted] == [
@@ -1351,7 +1346,7 @@ def test_a_function_named_like_a_host_read_frame_cannot_forge_the_kind(
         kind = info.value.kind
     else:
         if _NODE is None:
-            pytest.skip("Node.js not available or lacks exnref support")
+            pytest.skip(NEEDS_NODE_REASON)
         wasm = tmp_path / "forged.wasm"
         wasm.write_bytes(result.wasm_bytes)
         out = _NODE(wasm, fn="main")
@@ -1884,11 +1879,8 @@ def test_heap_exhaustion_is_named_in_the_browser_under_a_memory_cap(
     assert build.returncode == 0, build.stderr[-2000:]
     wasm = tmp_path / "heap.wasm"
     wasm.write_bytes(build.stdout)
-    from tests.node_helpers import HARNESS, NODE
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref",
-         "--wasm-max-mem-pages=1024", str(HARNESS), str(wasm),
-         "--fn", "main"],
+        harness_command(wasm, "--fn", "main", flags=("--wasm-max-mem-pages=1024",)),
         capture_output=True, text=True, encoding="utf-8", timeout=300,
         check=False,
     )

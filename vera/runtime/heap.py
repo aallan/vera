@@ -16,6 +16,7 @@ from typing import TypeVar
 
 import wasmtime
 
+from vera.heap_layout import HANDLE_TAG
 from vera.runtime.text import safe_utf8_decode
 from vera.runtime import RuntimeInvariantError, runtime_item
 
@@ -384,12 +385,12 @@ def _validate_wrap_handle(
     # int in Python and silently aliases to handles 0 / 1).
     if not (
         type(raw_handle) is int
-        and 0 <= raw_handle < 0x80000000
+        and 0 <= raw_handle < HANDLE_TAG
     ):
         raise RuntimeInvariantError(
             f"#578: raw_handle={raw_handle!r} (kind={kind!r}, "
             f"body_ptr={body_ptr!r}) is outside the valid "
-            f"range [0, 0x80000000); cannot tag for the "
+            f"range [0, {HANDLE_TAG:#x}); cannot tag for the "
             f"conservative-scan disjointness invariant.  "
             f"Host-store handle counters must be unsigned "
             f"31-bit integers.  Either a counter overflowed, "
@@ -423,14 +424,14 @@ def _wrap_handle(
     # scope (extracted so unit tests can exercise the 5 failure
     # modes without standing up a wasmtime instance).
     _validate_wrap_handle(raw_handle, kind, body_ptr)
-    # #578: store the handle ORed with 0x80000000 so the
+    # #578: store the handle ORed with HANDLE_TAG so the
     # in-heap field can't be mistaken for a heap pointer by
     # the conservative GC scan.  Mirrors the WAT-side
     # ``_emit_wrap_handle`` in
     # ``vera/wasm/calls_containers.py``.  ``$register_wrapper``
     # still gets the RAW handle — the wrap table uses it for
     # ``host_decref_handle`` calls.
-    _write_i32(caller, body_ptr + 4, raw_handle | 0x80000000)
+    _write_i32(caller, body_ptr + 4, raw_handle | HANDLE_TAG)
     # A Decimal wrapper carries no bucket (value-typed), so +8 stays 0.
     _write_i32(caller, body_ptr + 8, 0)
     _call_register_wrapper(caller, body_ptr, kind, raw_handle)

@@ -54,6 +54,7 @@ import pytest
 
 from tests.codegen_helpers import skip_map_inserts  # noqa: F401  (the fixture)
 from tests import pipeline
+from tests.node_helpers import HARNESS, harness_command, needs_node
 from tests.module_fixture_helpers import build_multi_module, module_value
 from vera import builtins as registry
 from vera.builtins import (
@@ -422,7 +423,9 @@ _EVERY_BUILTIN_IMPORTS = (
 
 #: The declarations `_EVERY_EFFECT` makes, line for line and in order, as
 #: the base compiled them, with the rows added since (`read_bytes` and
-#: `write_bytes`, #1711) where the registry's order puts them.
+#: `write_bytes`, #1711) where the registry's order puts them, and without
+#: `read_file` and `write_file`, which the module defines over those two
+#: (#1731).
 _EVERY_EFFECT_IMPORTS = (
     '(import "vera" "args" (func $vera.args (result i32 i32)))',
     '(import "vera" "exit" (func $vera.exit (param i64)))',
@@ -430,13 +433,11 @@ _EVERY_EFFECT_IMPORTS = (
     '(import "vera" "print" (func $vera.print (param i32 i32)))',
     '(import "vera" "read_bytes" (func $vera.read_bytes (param i32 i32) (result i32)))',
     '(import "vera" "read_char" (func $vera.read_char (result i32)))',
-    '(import "vera" "read_file" (func $vera.read_file (param i32 i32) (result i32)))',
     '(import "vera" "read_line" (func $vera.read_line (result i32 i32)))',
     '(import "vera" "sleep" (func $vera.sleep (param i64)))',
     '(import "vera" "stderr" (func $vera.stderr (param i32 i32)))',
     '(import "vera" "time" (func $vera.time (result i64)))',
     '(import "vera" "write_bytes" (func $vera.write_bytes (param i32 i32 i32 i32) (result i32)))',
-    '(import "vera" "write_file" (func $vera.write_file (param i32 i32 i32 i32) (result i32)))',
     '(import "vera" "host_decref_handle" (func $vera.host_decref_handle (param i32) (param i32)))',
     '(import "vera" "http_get" (func $vera.http_get (param i32 i32) (result i32)))',
     '(import "vera" "http_post" (func $vera.http_post (param i32 i32 i32 i32) (result i32)))',
@@ -837,27 +838,25 @@ def test_a_corpus_modules_imports_are_roster_rows(path: Path) -> None:
     assert set(_bound(declared, compiled.result.state_types)) == set(declared)
 
 
+@needs_node
 def test_the_browser_refuses_an_import_no_row_declares(tmp_path: Path) -> None:
-    import shutil
     import subprocess
 
     import wasmtime
 
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("Node.js is not on PATH")
     compiled = pipeline.compile(_SIN).result
     wasm = tmp_path / "unknown.wasm"
     wasm.write_bytes(wasmtime.wat2wasm(_with_import(
         compiled.wat, '  (import "vera" "no_such_import" (func $vera.no_such_import))')))
     proc = subprocess.run(
-        [node, str(ROOT / "vera" / "browser" / "harness.mjs"), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
     # The harness reports a module it cannot initialise on stderr.
     assert proc.returncode != 0 and proc.stdout == "", proc.stdout
     assert "vera.no_such_import, which no row of the built-in registry" in proc.stderr
 
 
+@needs_node
 def test_the_browser_refuses_an_import_it_leaves_unbound(tmp_path: Path) -> None:
     """A declared import of a row the runtime binds nothing for is refused,
     naming its row: run on a copy of the runtime whose roster holds one more
@@ -867,10 +866,7 @@ def test_the_browser_refuses_an_import_it_leaves_unbound(tmp_path: Path) -> None
 
     import wasmtime
 
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("Node.js is not on PATH")
-    browser = ROOT / "vera" / "browser"
+    browser = HARNESS.parent
     runtime = (browser / "runtime.mjs").read_text(encoding="utf-8")
     roster_end = ("].map(([name, family, instance]) => [name, { name, family, instance }]));\n"
                   "// render_lists:end host-imports\n")
@@ -878,13 +874,13 @@ def test_the_browser_refuses_an_import_it_leaves_unbound(tmp_path: Path) -> None
     (tmp_path / "runtime.mjs").write_text(
         runtime.replace(roster_end, '  ["stand_in", "math", ""],\n' + roster_end),
         encoding="utf-8")
-    shutil.copy(browser / "harness.mjs", tmp_path / "harness.mjs")
+    shutil.copy(HARNESS, tmp_path / HARNESS.name)
     compiled = pipeline.compile(_SIN).result
     wasm = tmp_path / "unbound.wasm"
     wasm.write_bytes(wasmtime.wat2wasm(_with_import(
         compiled.wat, '  (import "vera" "stand_in" (func $vera.stand_in))')))
     proc = subprocess.run(
-        [node, str(tmp_path / "harness.mjs"), str(wasm)],
+        harness_command(wasm, harness=tmp_path / HARNESS.name),
         capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
     assert proc.returncode != 0 and proc.stdout == "", proc.stdout
     assert ("the browser runtime binds no vera.stand_in, an import of the registry's"
@@ -1101,8 +1097,9 @@ def test_compile_result_carries_no_family_set() -> None:
 
 
 def test_the_rendered_blocks_are_the_registrys() -> None:
-    """The browser runtime's roster and spec §9's signature tables are what
-    `scripts/render_lists.py` renders from the registry."""
+    """The browser runtime's roster and handle tag, and spec §9's signature
+    tables, are what `scripts/render_lists.py` renders from the registry and
+    from `vera.heap_layout`."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("render_lists", ROOT / "scripts" / "render_lists.py")
@@ -1111,8 +1108,9 @@ def test_the_rendered_blocks_are_the_registrys() -> None:
     spec.loader.exec_module(render_lists)
     blocks, errors = render_lists.plan(ROOT)
     assert errors == []
-    ours = [b for b in blocks if b.name == "host-imports" or b.name.startswith("signatures-")]
-    assert len(ours) == 1 + len(render_lists.SIGNATURE_BLOCKS)
+    ours = [b for b in blocks if b.name in ("host-imports", "handle-tag")
+            or b.name.startswith("signatures-")]
+    assert len(ours) == 2 + len(render_lists.SIGNATURE_BLOCKS)
     assert [b.name for b in ours if b.current != b.new] == []
 
 
@@ -1495,7 +1493,11 @@ def test_the_prelude_records_are_the_prelude_bodies() -> None:
         return format_type(te)
 
     prelude_specs = [spec for spec in _ALL if isinstance(spec.lowering, Prelude)]
-    assert {s.name for s in prelude_specs} == prelude.library_function_names()
+    # A function that defines an effect operation is not a built-in (spec
+    # §9.1.2): its signature is the operation's, which the next test holds.
+    assert {s.name for s in prelude_specs} == (
+        prelude.library_function_names()
+        - set(prelude.library_operations().values()))
     for spec in prelude_specs:
         decl = bodies[spec.name]
         assert len(decl.params) == spec.arity, spec.name
@@ -1545,13 +1547,20 @@ def _served_effects() -> list[str]:
 def test_a_host_effects_operations_each_have_a_row(effect: str) -> None:
     """An effect operation the host implements is one operation in its
     `EffectInfo` and one row serving it: an effect with one row has one for
-    every operation, and every row names an operation the effect has."""
+    every operation the library does not define, every row names an
+    operation the effect has, and no row serves one the library defines
+    (spec §9.1.2), whose `EffectInfo` signature is its definition's."""
     from vera.environment import TypeEnv
+    from vera.prelude import library_operation_signatures
 
-    ops = set(TypeEnv().effects[effect].operations)
+    info = TypeEnv().effects[effect].operations
+    defined = library_operation_signatures(effect)
     served = {row.serves.split(".", 1)[1] for row in HOST_IMPORTS
               if row.serves.startswith(f"{effect}.")}
-    assert served == ops
+    assert served == set(info) - set(defined)
+    for op, signature in defined.items():
+        assert (info[op].param_types, info[op].return_type) == (
+            signature.params, signature.ret), op
 
 
 def test_the_host_families_are_the_imports_families() -> None:
