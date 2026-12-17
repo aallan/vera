@@ -257,9 +257,12 @@ TRAP_KINDS: dict[str, TrapKind] = _kinds(
         "recursion can also stop here with unreachable data still in the "
         "heap: the shadow stack grows by allocating a chunk without a "
         "collection, so make the recursion shallower (an accumulator and a "
-        "tail call) where its depth grows with the input.  A collection "
-        "itself needs memory for its mark bitmap, one sixty-fourth of the "
-        "heap.  Under `--target wasi-p2`, one host result (an argument "
+        "tail call) where its depth grows with the input.  Memory holds the "
+        "heap, room for the collector's mark bitmap (one sixty-fourth of the "
+        "heap) and, after a collection, free space up to the bytes that "
+        "survived it, so under a memory limit the host sets, raise the limit "
+        "before shrinking a program whose live data fits it.  Under "
+        "`--target wasi-p2`, one host result (an argument "
         "list, a line of input) must also fit the adapter's 64 KiB arena.",
     ),
     TrapKind(
@@ -502,8 +505,7 @@ TRAP_EMITTERS: dict[str, TrapEmitter] = _emitters(
         "codegen/assembly.py:heap_trap", "heap_exhausted", (), "signal",
         "none: renders the trap of the allocator, `$alloc_with` (a request "
         "of 2 GiB or more, a "
-        "refused `memory.grow`, the 2 GiB heap ceiling), of "
-        "`$gc_collect`'s mark-bitmap growth, and of the growth of the "
+        "refused `memory.grow`, the 2 GiB heap ceiling), and of the growth of the "
         "explicit stack a `decreases` rank walk keeps above the heap "
         "(`$dec_size_<T>`, #1883), runtime functions emitted once per "
         "module or once per measured type", per_site=False,
@@ -820,6 +822,11 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
         "divides by the constant 10^6",
     ),
     NativeSite(
+        "codegen/assembly.py:_gc_grow_heap", "i64.div_u", 1,
+        "divides by the growth rule's constant denominator "
+        "(`GC_FREE_FRACTION`), which is not zero",
+    ),
+    NativeSite(
         "codegen/wasi.py:_op_random_int", "i64.rem_u", 2,
         "a zero range (the full 2^64 span) returns before either remainder",
     ),
@@ -884,6 +891,18 @@ SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
     NarrowingSite(
         "wasm/calls_arrays.py:_translate_array_range", 1,
         _BY_THE_DOMAIN + "the element count, below 2^28",
+    ),
+    NarrowingSite(
+        "codegen/assembly.py:_GC_GROW_TO", 1,
+        "a count of pages, below 2^17: the end it grows to is a heap end "
+        "below 2^32 (`$heap_ptr` below 2^31 plus a request below 2^31 + 8, "
+        "or the growth rule's end clamped to `HEAP_CEILING`) plus the mark "
+        "bitmap's room for it, a 64th of it",
+    ),
+    NarrowingSite(
+        "codegen/assembly.py:_emit_gc_collect", 1,
+        "the mark bitmap's bytes, `$gc_heap_need($heap_ptr) - $heap_ptr`: "
+        "a 64th of a heap below 2^31, so below 2^25",
     ),
     NarrowingSite(
         "wasm/calls_strings.py:_clamp_i64_to_range_then_wrap", 1,

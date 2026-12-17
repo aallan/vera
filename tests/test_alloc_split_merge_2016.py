@@ -75,6 +75,8 @@ import pytest
 import wasmtime
 
 from tests.codegen_helpers import _compile_ok
+from vera.codegen.assembly import GC_FREE_FRACTION
+from vera.heap_layout import HEAP_CEILING
 from vera.wasm.helpers import GC_STACK_CHUNK, GC_STACK_CHUNK_HEADER
 
 pytestmark = pytest.mark.matrix(decides=["vera/codegen/assembly.py"])
@@ -102,13 +104,33 @@ _SPARE_PAGES = 4
 
 #: The allocator's two pressure points, each spliced to call the host with
 #: the request's size first (`_Heap.pressure`): the collection `$alloc` runs
-#: when no free block it has looked at fits and the bump runs past memory
-#: (the eager prefix's collection, at the top, is indented less), and its
-#: `memory.grow`.  At both, no block on the free list may fit the request.
+#: when no free block it has looked at fits and the bump runs past the
+#: heap's usable end (the eager prefix's collection, at the top, is indented
+#: less), and its growth by the request (`$gc_grow_to`, which grows nothing
+#: when memory already reaches the end it is given).  At both, no block on
+#: the free list may fit the request.
 _PRESSURE_POINTS = (
     ("        call $gc_collect\n", 0),
-    ("        memory.grow\n", 1),
+    ("      call $gc_grow_to\n", 1),
 )
+
+
+def _need(start: int, top: int) -> int:
+    """Where memory must end for a heap from *start* to *top*: *top* plus
+    the mark bitmap's room, a bit an 8-byte granule rounded up to a byte
+    (spec §12.5.4, A collection allocates no memory)."""
+    return top + (top - start + 63) // 64
+
+
+def _usable(start: int, end: int) -> int:
+    """The heap's usable end in a memory that ends at *end*: the furthest
+    8-aligned `$heap_ptr` whose heap, with the bitmap's room, fits."""
+    top = (start + (end - start) * 64 // 65) & -8
+    while _need(start, top + 8) <= end:
+        top += 8
+    while _need(start, top) > end:
+        top -= 8
+    return top
 
 
 def _span(size: int) -> int:
@@ -158,7 +180,7 @@ class _Heap:
     """The harness module's allocator, collector and memory.
 
     ``pressed`` records each pressure point `$alloc` reached (0: the
-    collection, 1: `memory.grow`) with the request's size and every free
+    collection, 1: its growth by the request) with the request's size and every free
     block whose header fits it, read from the heap at that moment."""
 
     def __init__(self, eager: bool = False, spare: int = _SPARE_PAGES) -> None:
@@ -373,24 +395,44 @@ def test_a_rest_held_as_a_root_is_no_object(heap: _Heap) -> None:
 
 def test_repro_a_block_before_the_walks_start_is_reused_at_a_memory_cap() -> None:
     """A request too large for the one free block leaves the walks starting
-    after it; the bump then fills memory to under 16 bytes, and the store
-    is capped there.  A request the free block fits is given it.  When
-    the walk from where the last one stopped finds nothing, `$alloc` looks
-    at the blocks from the head to there before it collects: collecting
-    sizes the mark bitmap above `$heap_ptr` and grows memory when it does
-    not fit, which at the cap is the heap trap, though a block fits."""
+    after it; the bump then fills the heap to under 16 bytes of its usable
+    end, and the store is capped there.  A request the free block fits is
+    given it, with no collection and no growth.  When the walk from where
+    the last one stopped finds nothing, `$alloc` looks at the blocks from
+    the head to there before it collects: a collection where a block fits
+    would walk the whole heap for nothing."""
     heap = _Heap()
     left, block, right = _fenced(heap, 4092)
     big = heap.alloc(12284)
     assert big != block and heap.free_list() == [block]
-    room = heap.mem_end - heap.heap_ptr
+    room = _usable(heap.start, heap.mem_end) - heap.heap_ptr
     plug = heap.alloc(room - 12)
-    assert plug != block and heap.mem_end - heap.heap_ptr < 16
+    assert plug != block and _usable(heap.start, heap.mem_end) - heap.heap_ptr < 16
     heap.keep(left, right, big, plug)
     heap.store.set_limits(memory_size=heap.mem_end)
     assert heap.alloc(100) == block
     assert heap.pressed == []
     assert heap.free_list() == [block + _span(100)]
+
+
+def test_repro_a_refused_growth_by_the_rule_leaves_growth_by_the_request() -> None:
+    """The heap filled to under 16 bytes of its usable end by a block that
+    survives, and the store capped a page past the end.  A request of 1000
+    bytes collects; the rule then asks for memory past the cap (as much
+    again as survived), which the host refuses; the allocation goes on to
+    grow by the page its request and the bitmap's room lack, and is given
+    the memory there (spec §12.5.4)."""
+    heap = _Heap()
+    room = _usable(heap.start, heap.mem_end) - heap.heap_ptr
+    plug = heap.alloc(room - 12)
+    heap.keep(plug)
+    end = heap.mem_end
+    assert _usable(heap.start, end) - heap.heap_ptr < 16
+    heap.store.set_limits(memory_size=end + 0x10000)
+    got = heap.alloc(1000)
+    assert heap.mem_end == end + 0x10000
+    assert _need(heap.start, got - 4 + _span(1000)) <= heap.mem_end
+    assert [kind for kind, _, _ in heap.pressed] == [0, 1]  # collected, then grew
 
 
 # ---------------------------------------------------------------------------
@@ -503,7 +545,7 @@ class _Model:
         self.rover = 0
         self.steps = 0
         self.events = dict.fromkeys(
-            ("head_find", "collect", "collect_find", "grow", "bitmap_grow"), 0)
+            ("head_find", "collect", "rule_grow", "collect_find", "grow"), 0)
 
     def reachable(self) -> set[int]:
         seen: set[int] = set()
@@ -524,9 +566,10 @@ class _Model:
     def collect(self) -> None:
         """Reclaim what the roots do not reach; every gap between the
         blocks left is one free block, its header its whole payload.  The
-        mark bitmap, a bit an 8-byte granule above `$heap_ptr`, grows the
-        memory first when it does not fit."""
-        self._grow_to(self.top + ((self.top - self.start) >> 6) + 1, "bitmap_grow")
+        mark bitmap, a bit an 8-byte granule above `$heap_ptr`, always fits
+        in the memory there: a collection grows nothing (spec §12.5.4)."""
+        assert _need(self.start, self.top) <= self.end, (
+            "a collection found no room for its mark bitmap")
         live = self.reachable()
         self.blocks = {b: self.blocks[b] for b in live}
         self.marked = live
@@ -553,10 +596,15 @@ class _Model:
     def alloc(self, size: int) -> int:
         """The first free block past the rover whose payload fits, split;
         else, the walk having run out, a bump, and the walks start at the
-        list's end until the next collection.  When the bump would run past
-        memory: the first fitting block from the head up to where the walk
-        started; else a collection, the first fitting block of the list it
-        builds; else the memory grows by the pages the bump lacks."""
+        list's end until the next collection.  When the bump, with the mark
+        bitmap's room for the heap it ends, would run past memory: the first
+        fitting block from the head up to where the walk started; else a
+        collection, the first fitting block of the list it builds; else the
+        memory grows by the pages the bump and that room lack.  After that
+        collection, before the list is searched, the memory grows until the
+        free space from `$gc_heap_start` to the heap's usable end is at
+        least `GC_FREE_FRACTION` of the bytes that survived, with the
+        bitmap's room past it (spec §12.5.4)."""
         start = self.rover
         for node in sorted(self.free):
             if node > start:
@@ -564,7 +612,7 @@ class _Model:
                 if self.free[node] >= size:
                     return self._take(node, size)
         self.rover = max(self.free, default=0)
-        if self.top + _span(size) > self.end:
+        if _need(self.start, self.top + _span(size)) > self.end:
             for node in sorted(self.free) if start else ():
                 if node > start:
                     break
@@ -574,23 +622,31 @@ class _Model:
             assert not self.fitting(size), "the model collects past a fitting block"
             self.events["collect"] += 1
             self.collect()
+            live = sum(_span(self.blocks[b][0]) for b in self.marked)
+            num, den = GC_FREE_FRACTION
+            want = min(self.start + live + -(-live * num // den), HEAP_CEILING)
+            self._grow_to(_need(self.start, want), "rule_grow")
             for node in sorted(self.free):
                 if self.free[node] >= size:
                     self.events["collect_find"] += 1
                     return self._take(node, size)
             self.rover = max(self.free, default=0)
-            self._grow_to(self.top + _span(size), "grow")
+            self._grow_to(_need(self.start, self.top + _span(size)), "grow")
         self.top += _span(size)
         return self.top - _span(size) + 4
 
 
 #: The paths an allocation takes at the end of memory, and how often the
 #: sequences take each at least (`test_the_sequences_reach_the_end_of_memory`):
-#: a fifth of the counts measured when this was written (86 finds by the
-#: search from the head, 445 collections, 67 finds after one, 105 growths
-#: by `$alloc`, 1536 by the collection's bitmap).
-_EVENT_FLOORS = {"head_find": 17, "collect": 89, "collect_find": 13, "grow": 21,
-                 "bitmap_grow": 307}
+#: a fifth of the counts measured when this was written (59 finds by the
+#: search from the head, 937 collections, 937 growths by the rule after
+#: one, 71 finds after one).  The rule leaves room after every collection,
+#: so `$alloc`'s own growth by what a request lacks is reached only when
+#: the host refuses the rule's;
+#: `test_repro_a_refused_growth_by_the_rule_leaves_growth_by_the_request`
+#: takes that path.  A collection grows nothing (spec §12.5.4), and the
+#: model asserts at every one that its mark bitmap has room.
+_EVENT_FLOORS = {"head_find": 11, "collect": 187, "rule_grow": 187, "collect_find": 14}
 
 
 def _compare(heap: _Heap, model: _Model) -> None:
@@ -643,12 +699,11 @@ def _sequence(seed: int, eager: bool, heap: _Heap | None) -> _Model:
     plugs: set[int] = set()
 
     def plug() -> None:
-        # Half the plugs leave less than the collection's mark bitmap
-        # needs (it grows the memory), half a little more (it does not,
-        # and a request longer than what is left grows it in `$alloc`).
-        bitmap = ((model.end - model.start) >> 6) + 16
-        left = rng.randrange(512) + (bitmap if rng.random() < 0.5 else 0)
-        room = (model.end - model.top - left) & -8
+        # Half the plugs leave under 512 bytes below the heap's usable end
+        # (the memory's end less the mark bitmap's room), half a few KiB
+        # more, so requests both fit what is left and run past it.
+        left = rng.randrange(512) + (4096 if rng.random() < 0.5 else 0)
+        room = (_usable(model.start, model.end) - model.top - left) & -8
         if room < 16:
             return
         got = alloc(room - 8)
@@ -684,8 +739,7 @@ def _sequence(seed: int, eager: bool, heap: _Heap | None) -> _Model:
                 heap.keep(*model.roots)
         op = rng.random()
         if op < 0.55:
-            # Under pressure, also a request longer than the collection's
-            # mark bitmap, which is what `$alloc` itself grows memory for.
+            # Under pressure, also a request longer than a plug leaves.
             size = rng.choice(_SIZES + (4000,) if pressure else _SIZES)
             got = alloc(size)
             live = sorted(model.reachable())

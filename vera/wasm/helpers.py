@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from vera import ast
+from vera.envflags import flag_enabled
 from vera.skip import CodegenInvariantError
 from vera.types import (
     Type,
@@ -605,6 +606,58 @@ def contains_shadow_push(instructions: Iterable[str]) -> bool:
     which is assembled whole and never flows through an instruction list.
     """
     return any(i.strip() == _SHADOW_PUSH_MARKER for i in instructions)
+
+
+# =====================================================================
+# Work counters (VERA_WORK_COUNTERS)
+# =====================================================================
+
+#: The runtime's work counters, each an exported mutable ``i64`` global
+#: ``$work_<name>`` (export ``vera.work.<name>``) when the module is compiled
+#: with ``VERA_WORK_COUNTERS`` set, and absent otherwise.  Each is added to
+#: by :func:`work_count` at the site that does the work:
+#:
+#: ``alloc_calls``      ``$alloc_with``'s entry: one an allocation
+#: ``alloc_bytes``      the same: the request's span, ``align_up(size + 4, 8)``
+#: ``collections``      ``$gc_collect``'s entry: one a collection
+#: ``walked_bytes``     the same: ``$heap_ptr - $gc_heap_start``, the span
+#:                      the clear phase and the sweep each walk
+#: ``marked_bytes``     the sweep's end: the spans of the blocks it found
+#:                      marked, the bytes that survived the collection
+#: ``free_list_steps``  a step of any of ``$alloc_with``'s walks of the
+#:                      free list
+#:
+#: A new counter is a name here and a :func:`work_count` at its site; the
+#: globals, their exports and ``ExecuteResult.work`` are derived from this
+#: tuple.
+WORK_COUNTERS = (
+    "alloc_calls",
+    "alloc_bytes",
+    "collections",
+    "walked_bytes",
+    "marked_bytes",
+    "free_list_steps",
+)
+
+
+def work_counters_enabled() -> bool:
+    """Whether the module being compiled carries the work counters: the
+    compile-time switch ``VERA_WORK_COUNTERS`` (ENVIRONMENT.md)."""
+    return flag_enabled("VERA_WORK_COUNTERS")
+
+
+def work_count(name: str, value: list[str], indent: str = "") -> str:
+    """The WAT text that adds the ``i32`` *value* (its instructions) to the
+    work counter *name*, at *indent*; the empty string when the counters
+    are off, so a module compiled without them holds none of it."""
+    if name not in WORK_COUNTERS:
+        raise CodegenInvariantError(f"no work counter named {name!r}")
+    if not work_counters_enabled():
+        return ""
+    return "".join(
+        f"{indent}{instr}\n"
+        for instr in (f"global.get $work_{name}", *value, "i64.extend_i32_u",
+                      "i64.add", f"global.set $work_{name}"))
 
 
 # =====================================================================

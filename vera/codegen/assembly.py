@@ -23,7 +23,13 @@ from vera.monomorphize import mangle_type_name
 from vera.skip import CodegenInvariantError
 from vera.trap_registry import signal_instructions
 from vera.wasm import helpers as wasm_helpers
-from vera.wasm.helpers import MAX_INLINE_I32_VALUE, gc_shadow_push
+from vera.wasm.helpers import (
+    MAX_INLINE_I32_VALUE,
+    WORK_COUNTERS,
+    gc_shadow_push,
+    work_count,
+    work_counters_enabled,
+)
 
 # The fixed regions between the data section and the GC heap are the shadow
 # stack's first chunk (`GC_STACK_CHUNK` in `vera/wasm/helpers.py`, #1719),
@@ -199,6 +205,127 @@ _ALLOC_TAKE = """\
     i32.store
     local.get $node
   )"""
+
+#: The growth rule's fraction (spec §12.5.4, Memory growth): after a
+#: collection ``$alloc`` runs, the heap's free space is at least
+#: ``NUM / DEN`` of the bytes that survived it.  One, chosen by counting:
+#: on JSON documents of 1 and 10 MB parsed and written back, the
+#: collector walked and marked 19 to 30 bytes per allocated byte with a
+#: half (free space left in holes too small for the next request brings
+#: the next collection early), 7.5 to 9 with three quarters, and 4.2 to
+#: 5.5 with one, against 24 to 39 with growth by the request alone; one
+#: costs 13 to 40% more memory than that.
+GC_FREE_FRACTION = (1, 1)
+
+
+#: ``$gc_heap_need(top)``: where memory must end for a heap that ends at
+#: *top*: *top* plus the mark bitmap's room for that heap, a bit for each
+#: 8-byte granule from ``$gc_heap_start`` to *top*, rounded up to a byte
+#: (spec §12.5.4, A collection allocates no memory).  The one place the
+#: bitmap's size is computed: ``$gc_collect`` sizes the bitmap it builds by
+#: it, and ``$alloc_with``'s trigger, its growth by the request and the
+#: growth rule reserve the room by it.  In 64 bits, so no sum wraps; *top*
+#: is never below ``$gc_heap_start``.
+_GC_HEAP_NEED = """\
+  (func $gc_heap_need (param $top i64) (result i64)
+    local.get $top
+    local.get $top
+    global.get $gc_heap_start
+    i64.extend_i32_u
+    i64.sub
+    i64.const 63
+    i64.add
+    i64.const 6
+    i64.shr_u
+    i64.add
+  )"""
+
+#: ``$gc_grow_to(end) -> i32``: grows memory by the fewest pages that make
+#: it end at or past *end*, and returns what ``memory.grow`` returns (-1:
+#: the host refused), or 0 when memory already reaches *end*.  The one
+#: ``memory.grow`` of the allocator: its growth by a request and the
+#: growth rule's both call it.  *end* is below 2^33 (a heap below 2^32
+#: and its bitmap's room), so the page count is below 2^17.
+_GC_GROW_TO = """\
+  (func $gc_grow_to (param $end i64) (result i32)
+    (local $have i64)
+    memory.size
+    i64.extend_i32_u
+    i64.const 16
+    i64.shl
+    local.set $have
+    local.get $end
+    local.get $have
+    i64.le_u
+    if
+      i32.const 0
+      return
+    end
+    ;; pages = ceil((end - have) / 65536)
+    local.get $end
+    local.get $have
+    i64.sub
+    i64.const 65535
+    i64.add
+    i64.const 16
+    i64.shr_u
+    i32.wrap_i64
+    memory.grow
+  )"""
+
+
+def _gc_grow_heap() -> str:
+    """``$gc_grow_heap``: the growth rule, run after the collection
+    ``$alloc_with`` runs when memory runs out (spec §12.5.4).
+
+    The heap's usable end it wants is ``$gc_heap_start`` plus the
+    surviving bytes ``$gc_live`` plus ``GC_FREE_FRACTION`` of them,
+    rounded up, and at most ``HEAP_CEILING``; memory grows to that end
+    plus the mark bitmap's room for a heap that ends there
+    (``$gc_heap_need``, ``$gc_grow_to``).  In 64 bits, so no sum wraps.  A
+    growth the host refuses (a memory cap) is dropped: ``$alloc_with``
+    then goes on as it would without the rule, growing by what its
+    request lacks, and only a refusal of that traps ``heap_exhausted``.
+    Never called by the shadow stack's push, which does not collect."""
+    num, den = GC_FREE_FRACTION
+    if num < 0 or den < 1:
+        # The `i64.div_u` below is registered as safe on a nonzero
+        # denominator (trap_registry.SAFE_NATIVE_SITES).
+        raise CodegenInvariantError(f"GC_FREE_FRACTION {num}/{den}")
+    return (
+        "  (func $gc_grow_heap\n"
+        "    (local $want i64)\n"
+        "    ;; want = heap_start + live + ceil(live * NUM / DEN)\n"
+        "    global.get $gc_heap_start\n"
+        "    i64.extend_i32_u\n"
+        "    global.get $gc_live\n"
+        "    i64.extend_i32_u\n"
+        "    i64.add\n"
+        "    global.get $gc_live\n"
+        "    i64.extend_i32_u\n"
+        f"    i64.const {num}\n"
+        "    i64.mul\n"
+        f"    i64.const {den - 1}\n"
+        "    i64.add\n"
+        f"    i64.const {den}\n"
+        "    i64.div_u\n"
+        "    i64.add\n"
+        "    local.tee $want\n"
+        "    ;; never past the heap ceiling\n"
+        f"    i64.const {HEAP_CEILING:#x}\n"
+        "    i64.gt_u\n"
+        "    if\n"
+        f"      i64.const {HEAP_CEILING:#x}\n"
+        "      local.set $want\n"
+        "    end\n"
+        "    ;; memory to that end and the bitmap's room; a refusal is dropped\n"
+        "    local.get $want\n"
+        "    call $gc_heap_need\n"
+        "    call $gc_grow_to\n"
+        "    drop\n"
+        "  )"
+    )
+
 
 # #1433: the two ways a module BINDS a function identifier — a definition,
 # `(func $name ...)` opening its line, and a function import,
@@ -465,6 +592,12 @@ class AssemblyMixin:
             parts.append(
                 "  (global $gc_fl_prev (mut i32) (i32.const 0))"
             )
+            # The bytes of the blocks the last collection's sweep found
+            # marked, which `$gc_grow_heap` sizes the free space by (spec
+            # §12.5.4, Memory growth).
+            parts.append(
+                "  (global $gc_live (mut i32) (i32.const 0))"
+            )
             # #1382: origin of the transient object-base bitmap, rebuilt
             # at the top of every collection (see ``_emit_gc_collect``
             # Phase 0).  It lives immediately above ``$heap_ptr`` — scratch
@@ -497,6 +630,13 @@ class AssemblyMixin:
                                     ("gc_wrap_end", gc_wraptable_end)):
                     parts.append(
                         f"  (global ${name} (mut i32) (i32.const {value}))")
+            # The work counters (`VERA_WORK_COUNTERS`): an exported i64 each,
+            # added to at its one site by `work_count`; none without it.
+            if work_counters_enabled():
+                parts.extend(
+                    f'  (global $work_{name} (export '
+                    f'"{runtime_export("work." + name)}") (mut i64) (i64.const 0))'
+                    for name in WORK_COUNTERS)
             parts.append(self._emit_alloc())
             parts.extend(self._emit_shadow_push())
             if wrap_enabled:
@@ -653,10 +793,31 @@ class AssemblyMixin:
 
         Algorithm:
           1. Try the free list (next fit from ``$gc_fl_prev``, #2016).
-          2. Bump-allocate with a 4-byte object header.
+          2. Bump-allocate with a 4-byte object header, to an end whose
+             heap, with the mark bitmap's room (``$gc_heap_need``), fits.
           3. If OOM: search the free list from the head to where step 1
-             started (#2016), else (when *collect*) run $gc_collect, retry
-             the free list, else memory.grow.
+             started (#2016), else (when *collect*) run $gc_collect and
+             ``$gc_grow_heap`` (the growth rule below), retry the free
+             list, else grow memory by the pages the request and the
+             bitmap's room lack (``$gc_grow_to``).
+
+        When a collection runs and how much memory grows are decided here
+        and nowhere else: neither host has a copy.  A collection runs when
+        no free block fits a request and the bump would pass the heap's
+        usable end, the end of memory less the bitmap's room.  Every growth
+        keeps that room, so the bitmap a collection builds above
+        ``$heap_ptr`` always fits and a collection never grows memory
+        (spec §12.5.4, A collection allocates no memory).  After it,
+        ``$gc_grow_heap`` grows memory until the heap's free space (its
+        bytes from ``$gc_heap_start`` to the usable end that no surviving
+        block holds) is at least ``GC_FREE_FRACTION`` of
+        the bytes that survived (``$gc_live``, the sweep's sum), never past
+        ``HEAP_CEILING``; a growth the host refuses is dropped, and the
+        allocation goes on as it would without the rule (spec §12.5.4,
+        Memory growth).  Growing by the request alone kept the bytes
+        allocated between collections about constant while each collection
+        walked the whole heap, so the collector's work was the heap's size
+        times the collections: quadratic in a value being built.
 
         Diagnostic mode: when ``VERA_EAGER_GC=1`` (case-insensitive,
         also accepts ``true``/``yes``/``on``) is set in the environment
@@ -668,11 +829,14 @@ class AssemblyMixin:
         scale" into "fires on the very next allocation," giving a sharp
         signal for debugging GC-rooting regressions (#593).  Slow —
         orders of magnitude slower than normal — never enable in
-        production.
+        production.  That collection is not followed by the growth rule:
+        only the collection step 3 runs is, so eager mode grows memory
+        where an ordinary module does, when memory runs out.
 
         Every way it can run out of heap — a request of 2 GiB or more, a
-        ``memory.grow`` the host refuses, a heap that would pass the 2 GiB
-        ceiling — signals ``heap_exhausted`` through ``vera.trap`` before
+        growth by the request the host refuses, after the collection has
+        finished, a heap that would pass the 2 GiB ceiling — signals
+        ``heap_exhausted`` through ``vera.trap`` before
         trapping (#1479), so the runtime names the limit and the remedy
         instead of the generic ``unreachable``.
         """
@@ -716,7 +880,9 @@ class AssemblyMixin:
             "    i32.const -8\n"
             "    i32.and\n"
             "    local.set $total\n"
-            "\n"
+            + work_count("alloc_calls", ["i32.const 1"], "    ")
+            + work_count("alloc_bytes", ["local.get $total"], "    ")
+            + "\n"
             "    ;; --- Try free list (next fit, #2016) ---\n"
             "    ;; The walk starts after $gc_fl_prev, the node before\n"
             "    ;; where the last walk took a block or ran out (0: the\n"
@@ -738,7 +904,8 @@ class AssemblyMixin:
             "      local.get $node\n"
             "      i32.eqz\n"
             "      br_if $fl_done\n"
-            "      ;; node_size = header.size (bits 1-31; bit 0 = mark)\n"
+            + work_count("free_list_steps", ["i32.const 1"], "      ")
+            + "      ;; node_size = header.size (bits 1-31; bit 0 = mark)\n"
             "      local.get $node\n"
             "      i32.const 4\n"
             "      i32.sub\n"
@@ -774,20 +941,26 @@ class AssemblyMixin:
             "    global.set $gc_fl_prev\n"
             "\n"
             "    ;; --- Bump allocate ---\n"
+            "    ;; Only to an end whose heap, with the mark bitmap's room\n"
+            "    ;; for it, fits in memory (spec §12.5.4): the bitmap a\n"
+            "    ;; collection builds above $heap_ptr then always fits.\n"
             "    global.get $heap_ptr\n"
+            "    i64.extend_i32_u\n"
             "    local.get $total\n"
-            "    i32.add\n"
+            "    i64.extend_i32_u\n"
+            "    i64.add\n"
+            "    call $gc_heap_need\n"
             "    memory.size\n"
-            "    i32.const 16\n"
-            "    i32.shl\n"
-            "    i32.gt_u\n"
+            "    i64.extend_i32_u\n"
+            "    i64.const 16\n"
+            "    i64.shl\n"
+            "    i64.gt_u\n"
             "    if\n"
             "      ;; OOM.  Before collecting or growing, every free block\n"
             "      ;; has been looked at: the walk above passed those after\n"
-            "      ;; $start, so pass the head up to $start now (#2016).  A\n"
-            "      ;; collection sizes its mark bitmap above $heap_ptr and\n"
-            "      ;; grows memory when it does not fit, so at a memory cap\n"
-            "      ;; collecting where a skipped block fits would trap.\n"
+            "      ;; $start, so pass the head up to $start now (#2016), as\n"
+            "      ;; a collection costs a walk of the heap where a block\n"
+            "      ;; would do.\n"
             "      ;; One pass a collection attempt: the walk that finds a\n"
             "      ;; block here leaves the next to start before it.\n"
             "      local.get $start\n"
@@ -801,7 +974,8 @@ class AssemblyMixin:
             "          local.get $node\n"
             "          i32.eqz\n"
             "          br_if $hd_done\n"
-            "          local.get $node\n"
+            + work_count("free_list_steps", ["i32.const 1"], "          ")
+            + "          local.get $node\n"
             "          i32.const 4\n"
             "          i32.sub\n"
             "          i32.load\n"
@@ -838,6 +1012,7 @@ class AssemblyMixin:
             "      local.get $collect\n"
             "      if\n"
             "        call $gc_collect\n"
+            "        call $gc_grow_heap\n"
             "      end\n"
             "      ;; Retry free list after GC\n"
             "      i32.const 0\n"
@@ -849,7 +1024,8 @@ class AssemblyMixin:
             "        local.get $node\n"
             "        i32.eqz\n"
             "        br_if $fl2_done\n"
-            "        local.get $node\n"
+            + work_count("free_list_steps", ["i32.const 1"], "        ")
+            + "        local.get $node\n"
             "        i32.const 4\n"
             "        i32.sub\n"
             "        i32.load\n"
@@ -877,45 +1053,21 @@ class AssemblyMixin:
             "      end\n"
             "      local.get $prev\n"
             "      global.set $gc_fl_prev\n"
-            "      ;; Still OOM — grow memory.\n"
-            "      ;; #487: pre-fix this grew by exactly 1 page (64 KB)\n"
-            "      ;; regardless of how short of memory we were, so a\n"
-            "      ;; single allocation more than ~64 KB past the\n"
-            "      ;; current memory boundary would silently fall\n"
-            "      ;; through to the bump-allocate below and trap on\n"
-            "      ;; out-of-bounds memory access.  Post-fix: compute\n"
-            "      ;; the number of pages needed via\n"
-            "      ;;   shortage = (heap_ptr + total) - memory.size*65536\n"
-            "      ;;   pages_needed = ceil(shortage / 65536)\n"
-            "      ;;                = (shortage + 65535) >> 16\n"
-            "      ;; and grow by that many pages in a single call.\n"
+            "      ;; Still OOM: grow memory, in one call, by the pages the\n"
+            "      ;; request and the bitmap's room for the heap it ends\n"
+            "      ;; lack (#487: never by one page whatever the shortage).\n"
             "      global.get $heap_ptr\n"
+            "      i64.extend_i32_u\n"
             "      local.get $total\n"
-            "      i32.add\n"
-            "      memory.size\n"
-            "      i32.const 16\n"
-            "      i32.shl\n"
-            "      i32.gt_u\n"
+            "      i64.extend_i32_u\n"
+            "      i64.add\n"
+            "      call $gc_heap_need\n"
+            "      call $gc_grow_to\n"
+            "      i32.const -1\n"
+            "      i32.eq\n"
             "      if\n"
-            "        ;; pages_needed = (shortage + 65535) >> 16\n"
-            "        global.get $heap_ptr\n"
-            "        local.get $total\n"
-            "        i32.add\n"
-            "        memory.size\n"
-            "        i32.const 16\n"
-            "        i32.shl\n"
-            "        i32.sub\n"
-            "        i32.const 65535\n"
-            "        i32.add\n"
-            "        i32.const 16\n"
-            "        i32.shr_u\n"
-            "        memory.grow\n"
-            "        i32.const -1\n"
-            "        i32.eq\n"
-            "        if\n"
-            + heap_trap("          ")
-            + "        end\n"
-            "      end\n"
+            + heap_trap("        ")
+            + "      end\n"
             "    end\n"
             "\n"
             "    ;; #578: heap-ceiling guard.  heap_ptr + total must\n"
@@ -984,6 +1136,12 @@ class AssemblyMixin:
             "    return_call $alloc_with\n"
             "  )\n"
             + _ALLOC_TAKE
+            + "\n"
+            + _GC_HEAP_NEED
+            + "\n"
+            + _GC_GROW_TO
+            + "\n"
+            + _gc_grow_heap()
         )
 
     @staticmethod
@@ -1857,7 +2015,12 @@ class AssemblyMixin:
             "    (local $end i32)\n"
             "    (local $tail i32)\n"
             "    (local $ck_block i32)\n"
+            "    (local $live i32)\n"
             + wrap_locals
+            + work_count("collections", ["i32.const 1"], "    ")
+            + work_count("walked_bytes", ["global.get $heap_ptr",
+                                          "global.get $gc_heap_start",
+                                          "i32.sub"], "    ")
             + "\n"
             "    ;; Worklist region: gc_worklist_base .. gc_worklist_end.\n"
             "    ;; #573: bounded by the dedicated worklist-end\n"
@@ -1874,44 +2037,19 @@ class AssemblyMixin:
             "    ;; per 8-byte heap granule.  $heap_ptr cannot move during a\n"
             "    ;; collection (the only caller allocates after we return),\n"
             "    ;; so the region is stable here and free for the next bump\n"
-            "    ;; to reuse afterwards.  Phase 1 fills it as it walks.\n"
+            "    ;; to reuse afterwards.  Phase 1 fills it as it walks.  The\n"
+            "    ;; allocator keeps its room in memory (spec §12.5.4: a\n"
+            "    ;; collection allocates no memory), so nothing grows here.\n"
             "    global.get $heap_ptr\n"
             "    global.set $gc_bm_base\n"
             "    global.get $heap_ptr\n"
-            "    global.get $gc_heap_start\n"
-            "    i32.sub\n"
-            "    i32.const 6\n"
-            "    i32.shr_u\n"
-            "    i32.const 1\n"
-            "    i32.add\n"
+            "    i64.extend_i32_u\n"
+            "    call $gc_heap_need\n"
+            "    global.get $heap_ptr\n"
+            "    i64.extend_i32_u\n"
+            "    i64.sub\n"
+            "    i32.wrap_i64\n"
             "    local.set $bm_bytes\n"
-            "    ;; Grow memory if the bitmap would run past the end.\n"
-            "    global.get $gc_bm_base\n"
-            "    local.get $bm_bytes\n"
-            "    i32.add\n"
-            "    memory.size\n"
-            "    i32.const 16\n"
-            "    i32.shl\n"
-            "    i32.gt_u\n"
-            "    if\n"
-            "      global.get $gc_bm_base\n"
-            "      local.get $bm_bytes\n"
-            "      i32.add\n"
-            "      memory.size\n"
-            "      i32.const 16\n"
-            "      i32.shl\n"
-            "      i32.sub\n"
-            "      i32.const 65535\n"
-            "      i32.add\n"
-            "      i32.const 16\n"
-            "      i32.shr_u\n"
-            "      memory.grow\n"
-            "      i32.const -1\n"
-            "      i32.eq\n"
-            "      if\n"
-            + heap_trap("        ")
-            + "      end\n"
-            "    end\n"
             "    i32.const 0\n"
             "    local.set $bm_i\n"
             "    block $bz_done\n"
@@ -2328,6 +2466,8 @@ class AssemblyMixin:
             "    local.set $run\n"
             "    i32.const 0\n"
             "    local.set $tail\n"
+            "    i32.const 0\n"
+            "    local.set $live\n"
             "    global.get $gc_heap_start\n"
             "    local.set $ptr\n"
             "    block $sw_done\n"
@@ -2357,6 +2497,13 @@ class AssemblyMixin:
             "      if\n"
             "        i32.const 0\n"
             "        local.set $run\n"
+            "        ;; It survived: its span counts toward $gc_live\n"
+            "        local.get $live\n"
+            "        local.get $end\n"
+            "        local.get $ptr\n"
+            "        i32.sub\n"
+            "        i32.add\n"
+            "        local.set $live\n"
             "      else\n"
             "        local.get $run\n"
             "        i32.eqz\n"
@@ -2403,5 +2550,9 @@ class AssemblyMixin:
             "    ;; Update global free list head\n"
             "    local.get $free_head\n"
             "    global.set $gc_free_head\n"
-            "  )"
+            "    ;; What survived, for $alloc's growth rule (spec 12.5.4)\n"
+            "    local.get $live\n"
+            "    global.set $gc_live\n"
+            + work_count("marked_bytes", ["local.get $live"], "    ")
+            + "  )"
         )

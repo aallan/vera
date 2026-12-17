@@ -18,6 +18,7 @@ Vera reads a small set of `VERA_*` environment variables.  This document is the 
 | [`VERA_Z3_TIMEOUT_MS`](#vera_z3_timeout_ms) | Per-query Z3 budget in milliseconds; raises or lowers the Tier 1 / Tier 3 boundary | verify / test / language server | optional (defaults to `10000`) |
 | [`VERA_EAGER_GC`](#vera_eager_gc) | Force `$gc_collect` on every allocation; a debugging knob for GC-rooting bugs | compile-time (dev) | optional |
 | [`VERA_GC_CHECK_MARKS`](#vera_gc_check_marks) | Trap if a GC mark store targets an address that is not an object body; a debugging knob for conservative-scan false positives | compile-time (dev) | optional |
+| [`VERA_WORK_COUNTERS`](#vera_work_counters) | Compile the runtime's work counters (allocations, collections, the bytes a collection walks and marks, free-list steps) into the module; an instrument for tests that count work instead of timing it | compile-time (dev) | optional |
 | [`VERA_DEBUG_HOST_ERRORS`](#vera_debug_host_errors) | Re-raise a host callback's original exception instead of converting it; a debugging knob for host-binding bugs | runtime (dev) | optional |
 | [`VERA_DISTRUST_TRIALS`](#test-suite-knobs) | Trials per proved function in `tests/test_distrust_corpus.py` | dev / CI | optional (defaults to `5`) |
 | [`VERA_GENERATOR_SEEDS`](#test-suite-knobs), `VERA_GENERATOR_TRIALS`, `VERA_GENERATOR_EDITS`, `VERA_GENERATOR_OUT` | The seeds, trials, edits and output directory of the program-generator differential (`tests/test_program_generator.py`) | dev / CI | optional |
@@ -153,6 +154,30 @@ The mark phase is conservative: it classifies a word as a heap pointer from two 
 Candidates are validated against an object-base bitmap that Phase 1 fills as it walks, less the blocks on the free list, so the store cannot escape its object and never marks a free one. This knob checks that independently: it re-derives the answer by walking the heap from `$gc_heap_start` along the allocator's own `align_up(size + 4, 8)` chain and the free list from `$gc_free_head`, and traps when the target is not a body address it reached or is a block on the free list. It does not read the bitmap, so in a collector without the bitmap it fires.
 
 O(heap) per mark store on top of whatever `VERA_EAGER_GC` already costs, so it is slower still than that knob. Pair the two when a wrong answer smells like heap corruption; use neither in production.
+
+## `VERA_WORK_COUNTERS`
+
+An instrument for counting the runtime's work instead of timing it.  Set to `1`, `true`, `yes` or `on` (the same spellings [`VERA_EAGER_GC`](#vera_eager_gc) accepts, because both read the one predicate in `vera/envflags.py`) at **compile time** to give the module one exported `i64` global per counter, each added to at the one site that does the work:
+
+| Counter | Export | Counts |
+|---|---|---|
+| `alloc_calls` | `vera.work.alloc_calls` | allocations (`$alloc_with`'s calls) |
+| `alloc_bytes` | `vera.work.alloc_bytes` | the bytes they took, each a block's span: `align_up(size + 4, 8)` |
+| `collections` | `vera.work.collections` | collections (`$gc_collect`'s calls) |
+| `walked_bytes` | `vera.work.walked_bytes` | the heap's span at each collection, `$heap_ptr - $gc_heap_start`, which its clear phase and its sweep each walk |
+| `marked_bytes` | `vera.work.marked_bytes` | the bytes of the blocks each collection's sweep found marked: what survived it |
+| `free_list_steps` | `vera.work.free_list_steps` | the free blocks `$alloc_with`'s searches of the free list visited |
+
+```python
+import os
+os.environ["VERA_WORK_COUNTERS"] = "1"   # before the program is compiled
+result = execute(compiled, "main")
+result.work["walked_bytes"] + result.work["marked_bytes"]   # the collector's bytes
+```
+
+Read by `vera/wasm/helpers.py::work_counters_enabled`; the counters are listed once, in `WORK_COUNTERS` there, and `execute()` (`vera/codegen/api.py`) returns their values as `ExecuteResult.work`, empty for a module compiled without them.  Without the switch the module holds none of it: not a global, not an instruction.  `tests/test_gc_heap_growth_1731.py` reads them to hold the collector's work per allocated byte to a bound (spec §12.5.4).
+
+**Cost.**  An `i64` add at each counted site, a few per allocation and per collection; the module's behaviour is unchanged.  Like `VERA_EAGER_GC` it changes the WAT `vera compile` emits, so a module compiled with it differs from one compiled without.
 
 ## `VERA_DEBUG_HOST_ERRORS`
 
