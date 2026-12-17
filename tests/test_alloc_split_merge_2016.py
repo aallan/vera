@@ -75,6 +75,8 @@ import pytest
 import wasmtime
 
 from tests.codegen_helpers import _compile_ok
+from vera.codegen.assembly import GC_FREE_FRACTION
+from vera.heap_layout import HEAP_CEILING
 from vera.wasm.helpers import GC_STACK_CHUNK, GC_STACK_CHUNK_HEADER
 
 pytestmark = pytest.mark.matrix(decides=["vera/codegen/assembly.py"])
@@ -393,6 +395,27 @@ def test_repro_a_block_before_the_walks_start_is_reused_at_a_memory_cap() -> Non
     assert heap.free_list() == [block + _span(100)]
 
 
+def test_repro_a_refused_growth_by_the_rule_leaves_growth_by_the_request() -> None:
+    """Memory filled by a block that survives, with room above `$heap_ptr`
+    for the collection's mark bitmap and no more, and the store capped a
+    page past the end.  A request longer than that room collects; the
+    rule then asks for memory past the cap (as much again as survived),
+    which the host refuses; the allocation goes on to grow by the page it
+    lacks, and is given the memory there (spec §12.5.4)."""
+    heap = _Heap()
+    bitmap = ((heap.mem_end - heap.start) >> 6) + 16
+    room = (heap.mem_end - heap.heap_ptr - bitmap) & -8
+    plug = heap.alloc(room - 8)
+    heap.keep(plug)
+    end = heap.mem_end
+    left = end - heap.heap_ptr
+    heap.store.set_limits(memory_size=end + 0x10000)
+    got = heap.alloc(left + 64)
+    assert heap.mem_end == end + 0x10000
+    assert got + left + 64 <= heap.mem_end
+    assert heap.pressed[-1][0] == 1  # the request's own growth
+
+
 # ---------------------------------------------------------------------------
 # Every request against every freed block
 # ---------------------------------------------------------------------------
@@ -503,7 +526,8 @@ class _Model:
         self.rover = 0
         self.steps = 0
         self.events = dict.fromkeys(
-            ("head_find", "collect", "collect_find", "grow", "bitmap_grow"), 0)
+            ("head_find", "collect", "rule_grow", "collect_find", "grow",
+             "bitmap_grow"), 0)
 
     def reachable(self) -> set[int]:
         seen: set[int] = set()
@@ -556,7 +580,10 @@ class _Model:
         list's end until the next collection.  When the bump would run past
         memory: the first fitting block from the head up to where the walk
         started; else a collection, the first fitting block of the list it
-        builds; else the memory grows by the pages the bump lacks."""
+        builds; else the memory grows by the pages the bump lacks.  After
+        that collection, before the list is searched, the memory grows
+        until the free space past `$gc_heap_start` is at least
+        `GC_FREE_FRACTION` of the bytes that survived (spec §12.5.4)."""
         start = self.rover
         for node in sorted(self.free):
             if node > start:
@@ -574,6 +601,10 @@ class _Model:
             assert not self.fitting(size), "the model collects past a fitting block"
             self.events["collect"] += 1
             self.collect()
+            live = sum(_span(self.blocks[b][0]) for b in self.marked)
+            num, den = GC_FREE_FRACTION
+            self._grow_to(min(self.start + live + -(-live * num // den), HEAP_CEILING),
+                          "rule_grow")
             for node in sorted(self.free):
                 if self.free[node] >= size:
                     self.events["collect_find"] += 1
@@ -586,11 +617,15 @@ class _Model:
 
 #: The paths an allocation takes at the end of memory, and how often the
 #: sequences take each at least (`test_the_sequences_reach_the_end_of_memory`):
-#: a fifth of the counts measured when this was written (86 finds by the
-#: search from the head, 445 collections, 67 finds after one, 105 growths
-#: by `$alloc`, 1536 by the collection's bitmap).
-_EVENT_FLOORS = {"head_find": 17, "collect": 89, "collect_find": 13, "grow": 21,
-                 "bitmap_grow": 307}
+#: a fifth of the counts measured when this was written (74 finds by the
+#: search from the head, 439 collections, 357 growths by the rule after
+#: one, 67 finds after one, 1520 growths by the collection's bitmap).  The
+#: rule leaves room after every collection, so `$alloc`'s own growth by
+#: what a request lacks is reached only when the host refuses the rule's;
+#: `test_repro_a_refused_growth_by_the_rule_leaves_growth_by_the_request`
+#: takes that path.
+_EVENT_FLOORS = {"head_find": 17, "collect": 89, "rule_grow": 71, "collect_find": 13,
+                 "bitmap_grow": 304}
 
 
 def _compare(heap: _Heap, model: _Model) -> None:

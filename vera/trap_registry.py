@@ -820,6 +820,11 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
         "divides by the constant 10^6",
     ),
     NativeSite(
+        "codegen/assembly.py:_gc_grow_heap", "i64.div_u", 1,
+        "divides by the growth rule's constant denominator "
+        "(`GC_FREE_FRACTION`), which is not zero",
+    ),
+    NativeSite(
         "codegen/wasi.py:_op_random_int", "i64.rem_u", 2,
         "a zero range (the full 2^64 span) returns before either remainder",
     ),
@@ -884,6 +889,11 @@ SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
     NarrowingSite(
         "wasm/calls_arrays.py:_translate_array_range", 1,
         _BY_THE_DOMAIN + "the element count, below 2^28",
+    ),
+    NarrowingSite(
+        "codegen/assembly.py:_gc_grow_heap", 1,
+        "a count of pages, at most 2^15: the memory the growth rule wants "
+        "is clamped to `HEAP_CEILING` (2^31) on the instructions before",
     ),
     NarrowingSite(
         "wasm/calls_strings.py:_clamp_i64_to_range_then_wrap", 1,

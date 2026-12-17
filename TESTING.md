@@ -1126,6 +1126,10 @@ A missing shadow root then fails on the next allocation rather than occasionally
 
 The lane is a `pytest.mark.parametrize("eager_gc", [False, True], ids=["default_gc", "eager_gc"])` decorator plus a `monkeypatch` fixture that scopes the variable to the parametrised test instance.  The two tests left out, `test_array_fold_100k_iterations` (allocation pressure) and `test_10k_io_print_calls` (host import), would inflate the suite under eager GC without strengthening detection of their bug class.
 
+### Counting work instead of time
+
+A test that bounds the runtime's cost counts its work, never its time: a loaded CI runner can take several times as long as a laptop on the same cell.  `VERA_WORK_COUNTERS=1` at compile time gives the module an exported counter for allocations, the bytes they take, collections, the bytes each collection walks and marks, and free-list steps ([ENVIRONMENT.md](ENVIRONMENT.md)); `execute()` returns them as `ExecuteResult.work`.  `tests/test_gc_heap_growth_1731.py` holds the collector's bytes per allocated byte to a bound at two sizes of each program, so a cost that grows with the heap fails a count, not a clock.
+
 ### Configuration and behaviour
 
 **Default behaviour**: stress tests are skipped from the per-PR pytest run via `addopts = "-m 'not stress'"` in `pyproject.toml`.  Local invocation:

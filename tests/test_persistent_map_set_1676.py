@@ -492,14 +492,12 @@ def test_repro_1676_a_hundred_thousand_inserts_take_under_ten_seconds() -> None:
 
 @pytest.mark.stress
 @pytest.mark.budget(600)
-@pytest.mark.xfail(strict=True, reason=(
-    "the allocator, not the trie: from 10,000 to 100,000 inserts the "
-    "allocations per insert go 5.0 to 5.7 while the first-fit free-list "
-    "steps per allocation go 35 to 98, the collections 37 to 160 and the "
-    "heap 38 to 478 pages; measured 48.8 times as long"))
 def test_repro_1676_ten_times_the_inserts_take_at_most_fifteen_times_as_long() -> None:
     """An insert's cost grows with the depth of the trie, not with the map:
-    a cost that grew with the map would take a hundred times as long."""
+    a cost that grew with the map would take a hundred times as long.
+    Measured 10.3 to 10.6 times once a collection leaves free space in
+    proportion to what survived it (spec §12.5.4), and 28 times when memory
+    grew only by what a request lacked."""
     small = min(_timed_fold(10_000) for _ in range(3))
     large = _timed_fold(100_000)
     assert large <= 15 * small, (small, large)
