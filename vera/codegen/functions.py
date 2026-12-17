@@ -545,16 +545,15 @@ class FunctionCompilationMixin:
         from the entry's whatever their spans, so an imported body reads it
         as a same-file body does.
         """
-        # #851 — diagnostics emitted while compiling a prelude-injected
-        # function (or a mono clone of one — the mangler's `base$Types`
-        # names strip back to a prelude base) must resolve their spans
-        # against the prelude buffer, not the user's file.  Every
+        # #851 — diagnostics emitted while compiling a library function
+        # (a helper of one, or a clone of either) must resolve their spans
+        # against the prelude buffer, not the user's file.  Whose
+        # declaration it is, is asked of the declaration
+        # (`TypedProgram.is_library`), not read off its name.  Every
         # `_compile_fn` entry overwrites the flag, so it is always
         # current for the function whose diagnostics are being emitted;
         # the Pass-2 loops in `compile_program` reset it when done.
-        self._in_prelude_fn = (
-            decl.name.split("$")[0] in self._prelude_fn_names
-        )
+        self._in_prelude_fn = self._typed.is_library(decl)
         # #1549: and the declaration being compiled, which every diagnostic
         # emitted from here on is keyed by (`_warning` / `_error`), so the
         # template-warning suppression in `compile_program` asks which
