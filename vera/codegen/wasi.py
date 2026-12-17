@@ -1108,8 +1108,9 @@ def _adapter_fields(used: set[str], lay: _Layout) -> list[str]:
 #: push (#1719), the one every writer of the shadow stack uses, and
 #: `$gc_sp`, which an adapter saves before its pushes and restores to pop
 #: them.  With them `$alloc_n`, through which an adapter sizes a block of
-#: several cells, so no product it forms is reduced modulo 2^32 (#1502).  The core module's exports they are bound to are
-#: `_GC_ALIASES`, and the adapter instance's `env` exports `_GC_ENV`.
+#: several cells, so no product it forms is reduced modulo 2^32 (#1502).
+#: The core module's exports they are bound to are `_GC_ALIASES`, and the
+#: adapter instance's `env` exports `_GC_ENV`.
 _GC_IMPORTS = (
     '  (import "env" "gc_push" (func $shadow_push (param i32)))',
     '  (import "env" "alloc_n" (func $alloc_n (param i64 i32) (result i32)))',
