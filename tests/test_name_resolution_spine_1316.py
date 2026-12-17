@@ -1814,6 +1814,17 @@ class TestSiblingConstructorCollision:
         assert not verify_errors and not cg, (verify_errors, cg)
 
 
+_REACHES_JSON_GET = """
+private fn reaches_json_get(@Unit -> @Option<Json>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  json_get(JNull, "k")
+}
+"""
+
+
 class TestPreludeNamespaceScope:
     """A main-file shadow reaches the main file's bodies and nothing else."""
 
@@ -1938,8 +1949,10 @@ public fn main(@Unit -> @Int)
         ``type Json = Int;`` itself is refused at check (#1469).
         """
         _reserved(_alias_program("Json"), "Json")
+        # A module holds only the library functions its program reaches
+        # (#1731), so the program calls the one whose registry entry is read.
         _result, gen = _compile_with_generator(
-            _json_alias_program(_CONTROL_ADT))
+            _json_alias_program(_CONTROL_ADT) + _REACHES_JSON_GET)
         params, _ret = gen._fn_sigs["json_get"]
         assert params[0] == "i32", (
             f"json_get's registered parameter took the entry's width: {params}"
