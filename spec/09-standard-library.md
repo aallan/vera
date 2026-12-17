@@ -28,16 +28,20 @@ Built-in function names follow a consistent `domain_verb` convention to make nam
 | `source_to_target` | Type conversions; source and target types in the name | `int_to_float`, `float_to_int`, `nat_to_int`, `int_to_byte` |
 | `domain_is_predicate` | Boolean predicates: domain prefix + `is_` + property | `float_is_nan`, `string_is_digit` |
 | Prefix-less | Math universals only, names understood across all languages | `abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `pow` |
+| `parse_type` | The parsers of rule 8: a `String` read as a value of the named type | `parse_int`, `parse_nat` |
+| `async`, `await` | The two functions of the `Async` effect (rule 9) | `async`, `await` |
 
 **Key rules:**
 
 1. **String operations always use `string_` prefix**: `string_contains`, `string_starts_with`, `string_split`, `string_join`, `string_strip`, `string_upper`, `string_lower`, `string_capitalize`, `string_replace`, `string_index_of`, `string_char_code`, `string_from_char_code`, and the predicates `string_is_digit`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_whitespace`, `string_is_upper`, `string_is_lower`.
 2. **Predicates use `domain_is_`**: `float_is_nan`, `float_is_infinite`, `string_is_digit`.
 3. **Type conversions use `source_to_target`**: `int_to_float` (not `to_float`), `float_to_int`, `int_to_nat`, `int_to_string` (not `to_string`). Each side of `_to_` is a domain of rule 6.
-4. **Math functions and float constants are the only exceptions** to domain prefixing: <!-- builtin-names:prefix-less -->`abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `pow`, `sign`, `clamp`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `log10`, `pi`, `e`, `nan`, and `infinity`<!-- /builtin-names:prefix-less --> need no prefix because they are universally understood mathematical names.
+4. **Math functions and float constants need no domain prefix**: <!-- builtin-names:prefix-less -->`abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `pow`, `sign`, `clamp`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `log10`, `pi`, `e`, `nan`, and `infinity`<!-- /builtin-names:prefix-less -->, because they are universally understood mathematical names.
 5. **New functions MUST follow these patterns.** When adding a function, choose the pattern that matches its category. If uncertain, use `domain_verb`.
 6. **The domains** a name begins with are <!-- builtin-names:domains -->`array`, `base64`, `bool`, `byte`, `bytes`, `decimal`, `float`, `html`, `int`, `json`, `map`, `md`, `nat`, `option`, `regex`, `result`, `set`, `string` and `url`<!-- /builtin-names:domains -->. `bytes` is an `Array<Byte>` and `float` a `Float64`.
 7. **Names use American spelling** (`string_capitalize`, not `string_capitalise`), as Python and every mainstream standard library do, because a name exists to be predictable to a model.
+8. **The parsers are `parse_type`**: <!-- builtin-names:parsers -->`parse_int`, `parse_nat`, `parse_float64` and `parse_bool`<!-- /builtin-names:parsers --> each read a `String` as a value of the type their name ends with, and return a `Result` of that type and a `String` naming the failure. They are the one family whose name starts with a verb, and there are these four.
+9. **The `Async` effect's functions have no domain**: <!-- builtin-names:async -->`async` and `await`<!-- /builtin-names:async --> are the two functions of the `Async` effect, which has no operations (§9.5.4), so they are generic functions named for what they do to a `Future`.
 
 ### 9.1.2 Standard Prelude
 

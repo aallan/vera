@@ -9,14 +9,14 @@ rule, as spec §9.1.1 states it:
   domains rule 6 lists;
 - a name with an `is` word is `domain_is_predicate`;
 - every other name starts with a domain rule 6 lists, or is one of the
-  prefix-less names rule 4 lists.
+  prefix-less names rule 4 lists, the parsers rule 8 lists or the `Async`
+  functions rule 9 lists.
 
-The two lists are read from the spec itself, between the
-`builtin-names:domains` and `builtin-names:prefix-less` markers, so the
-spec is the one place they are written.  A name the rule refuses that
-this change does not rename is a strict expected failure here, with the
-reason; renaming one turns its cell green, and the strict mark then fails
-until the entry is removed.
+The four lists are read from the spec itself, between the
+`builtin-names:domains`, `builtin-names:prefix-less`,
+`builtin-names:parsers` and `builtin-names:async` markers, so the spec is
+the one place they are written.  A new parser or a third `Async` function
+fails here until the spec names it.
 
 The names this change removed, with no alias, are `REMOVED`, the one
 list of them: the refusal tests in `test_string_classifiers_509.py` read
@@ -62,12 +62,16 @@ REMOVED: tuple[str, ...] = (
 
 DOMAINS = _spec_list("builtin-names:domains")
 PREFIX_LESS = _spec_list("builtin-names:prefix-less")
+PARSERS = _spec_list("builtin-names:parsers")
+ASYNC = _spec_list("builtin-names:async")
 
 
 def refusal(name: str) -> str | None:
     """Why *name* breaks spec §9.1.1, or None when it follows it."""
-    if name in PREFIX_LESS:
+    if name in PREFIX_LESS or name in PARSERS or name in ASYNC:
         return None
+    if name.startswith("parse_"):
+        return f"{name!r} is a parser that rule 8 does not list"
     words = name.split("_")
     if "to" in words:
         at = words.index("to")
@@ -85,43 +89,26 @@ def refusal(name: str) -> str | None:
     if words[0] in DOMAINS and len(words) > 1:
         return None
     return (f"{name!r} starts with no domain of rule 6 and is not a"
-            " prefix-less name of rule 4")
+            " name rule 4, 8 or 9 lists")
 
-
-#: Names the rule refuses that are not renamed here, each with its reason.
-NOT_RENAMED: dict[str, str] = {
-    "parse_nat": "`parse` is a verb, not a domain: the naming of the parsers is a decision of its own",
-    "parse_int": "`parse` is a verb, not a domain: the naming of the parsers is a decision of its own",
-    "parse_float64": "`parse` is a verb, not a domain: the naming of the parsers is a decision of its own",
-    "parse_bool": "`parse` is a verb, not a domain: the naming of the parsers is a decision of its own",
-    "async": "an `Async` operation spelt as a function: a decision of its own",
-    "await": "an `Async` operation spelt as a function: a decision of its own",
-}
 
 _NAMES = sorted(item["name"] for item in builtins_payload()["items"])
 
 
-@pytest.mark.parametrize("name", [
-    pytest.param(name, marks=pytest.mark.xfail(
-        strict=True, reason=NOT_RENAMED[name]))
-    if name in NOT_RENAMED else name
-    for name in _NAMES
-])
+@pytest.mark.parametrize("name", _NAMES)
 def test_every_built_in_name_follows_the_rule(name: str) -> None:
     assert refusal(name) is None, refusal(name)
 
 
-def test_every_name_not_renamed_is_registered() -> None:
-    """An entry for a name the registry no longer holds is stale."""
-    assert set(NOT_RENAMED) <= set(_NAMES)
-
-
 def test_the_spec_lists_are_read() -> None:
-    """The two lists are where the test looks, and each prefix-less name
-    is a built-in (a name in rule 4 that is not registered is stale)."""
+    """The four lists are where the test looks, and each name rule 4, 8
+    or 9 lists is a built-in (a listed name not registered is stale)."""
     assert {"string", "float", "int"} <= DOMAINS
     assert {"abs", "nan", "infinity", "atan2", "e"} <= PREFIX_LESS
-    assert PREFIX_LESS <= set(_NAMES)
+    assert PARSERS == {"parse_int", "parse_nat", "parse_float64",
+                       "parse_bool"}
+    assert ASYNC == {"async", "await"}
+    assert PREFIX_LESS | PARSERS | ASYNC <= set(_NAMES)
 
 
 # The rule itself, on names that are not in the registry: what it refuses
@@ -129,6 +116,7 @@ def test_the_spec_lists_are_read() -> None:
 # everything.
 @pytest.mark.parametrize("name", [
     *REMOVED, "to_float", "string_to_thing", "is", "string", "string_is",
+    "parse_decimal", "async_all",
 ])
 def test_the_rule_refuses(name: str) -> None:
     assert refusal(name) is not None
