@@ -693,7 +693,10 @@ def test_the_tail_call_set_is_the_tables_alone(
         else:
             assert fn.assembled == fn.emitted
     assert sum(fn.emitted for fn in lowered if not fn.decreases) > 20
-    assert sum(fn.assembled or 0 for fn in lowered) > 100
+    # 83 since a module holds only the library functions its program
+    # reaches (#1731): the Json accessors' own tail calls were most of the
+    # rest, copied into every program that named `Json`.
+    assert sum(fn.assembled or 0 for fn in lowered) > 60
 
 
 def test_repro_the_record_counts_the_unguarded_tail_call(
@@ -798,7 +801,7 @@ def test_no_check_follows_a_return_call_in_the_corpus(
             tail_calls += compiled.wat.count("return_call ")
     assert scan.found == []
     assert errors == []
-    assert tail_calls > 100, "the corpus lost its tail calls"
+    assert tail_calls > 60, "the corpus lost its tail calls"
     assert scan.candidates >= 10, "no function held a tail call and a check"
 
 

@@ -4,13 +4,18 @@ A built-in function is one :class:`BuiltinSpec` in :data:`BUILTINS`:
 
 - its **signature**, the checker's view, which ``TypeEnv`` registers as the
   function's ``FunctionInfo`` (``vera/environment.py``) and ``vera builtins
-  --json`` publishes (``vera/introspect.py``);
+  --json`` publishes (``vera/introspect.py``).  A built-in the standard
+  library declares in Vera (a ``Prelude`` lowering) has no record written
+  here: its record is built from its declaration in ``vera/library/*.vera``
+  (:func:`vera.prelude.library_builtins`), and only its ``since`` is written
+  here (:data:`LIBRARY_SINCE`), since a declaration has no place for it;
 - its **since**, the version that first registered it;
 - its **lowering**, how code generation lowers a call to it: ``Inline``, by an
   emitter of ``WasmContext`` that writes the computation in place; ``Host``,
   by an emitter that calls one of the host imports in :data:`HOST_IMPORTS`;
-  or ``Prelude``, as the Vera body ``vera/prelude.py`` injects, compiled like
-  any declaration;
+  or ``Prelude``, as the Vera body in the library's source
+  (``vera/library/*.vera``), compiled like any declaration where the program
+  reaches it;
 - its **domain**, for a built-in whose translation traps outside a range the
   verifier can state (``vera/builtin_domains.py`` parses it).
 
@@ -43,11 +48,13 @@ declares, the hosts that bind them.
 from __future__ import annotations
 
 import enum
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 
+from vera.heap_layout import ALLOC_REQUEST_LIMIT, ELEMENT_BYTES
 from vera.trap_registry import (
     CONTRACT_SIGNAL,
+    DOMAIN_CHECK_EMITTERS,
     TRAP_EMITTERS,
     TRAP_IMPORT_WAT,
     TRAP_SIGNAL,
@@ -132,12 +139,21 @@ class Host:
 
 @dataclass(frozen=True)
 class Prelude:
-    """Lowered as the Vera body ``vera/prelude.py`` injects.
+    """Lowered as the Vera body in the standard library's source,
+    ``vera/library/*.vera``, which ``vera/prelude.py`` injects.
 
-    A program may declare a function of the same name, which replaces the
-    prelude's (``prelude.overridable_builtin_names``); E151 refuses every
-    other built-in's name.
+    A record with this lowering is not written in this module: it is built
+    from the function's declaration in the library
+    (:func:`vera.prelude.library_builtins`), which is where its name,
+    signature and contract are written.  A program may not declare a
+    function of the same name: E151 refuses it, as it refuses every other
+    built-in's (spec §9.1.2).
     """
+
+    #: The library file the record was built from: its name in
+    #: :data:`vera.prelude.LIBRARY_FILES` (``"json"`` for
+    #: ``vera/library/json.vera``).
+    file: str
 
 
 Lowering = Inline | Host | Prelude
@@ -145,12 +161,24 @@ Lowering = Inline | Host | Prelude
 
 @dataclass(frozen=True)
 class Domain:
-    """A trapping built-in's precondition, as a Vera ``requires`` (#1480)."""
+    """A built-in's precondition, as a Vera ``requires`` (#1480).
+
+    The clause is the one place the domain is written: the verifier proves
+    it at each call with the call's arguments for the parameters, and code
+    generation compiles the same clause, over the same arguments, into the
+    check that runs at the call (``WasmContext._lower_domain_call``).  So
+    the clause is written in the part of the language whose compiled reading
+    is its mathematical one: no operation in it divides, indexes, or leaves
+    `Int`'s range for any arguments of the parameters' types (a short-
+    circuited operand counts only where it runs), which
+    ``tests/test_builtin_domain_differential.py`` holds.
+    """
 
     #: The body of the ``requires``, over the built-in's parameters.
     requires: str
-    #: What the translation does outside the domain.
-    trap: str
+    #: The trap kind a call whose clause is false reports
+    #: (`vera.trap_registry.TRAP_KINDS`).
+    kind: str = "contract_violation"
 
 
 @dataclass(frozen=True)
@@ -196,7 +224,7 @@ class Intrinsic:
 # Built-in functions
 # =====================================================================
 
-T, U, A, B, E, K, V = (TypeVar(n) for n in ("T", "U", "A", "B", "E", "K", "V"))
+T, U, A, B, K, V = (TypeVar(n) for n in ("T", "U", "A", "B", "K", "V"))
 
 _JSON = AdtType("Json", ())
 _HTML = AdtType("HtmlNode", ())
@@ -252,39 +280,63 @@ def _fn(
 _MAP_K = (("Eq", "K"), ("Hash", "K"))
 _SET_T = (("Eq", "T"), ("Hash", "T"))
 
+# `string_char_code(s, i)` reads the byte at `i`: the index is in the string.
+# A violation reports the index kind its sites always have.
 _CHAR_CODE_DOMAIN = Domain(
     requires="@Int.0 >= 0 && @Int.0 < string_length(@String.0)",
-    trap=(
-        "the index is compared in i64 with the string's length in bytes, and "
-        "the call traps when it is negative or not below that length"
-    ),
+    kind="string_index_out_of_bounds",
 )
 
 # The two clamps' interval (#1978): `lo <= hi`, the IEEE `<=` for
 # `float_clamp`, so a NaN bound is outside it.
-_CLAMP_DOMAIN = Domain(
-    requires="@Int.1 <= @Int.0",
-    trap=(
-        "the bounds are compared before the clamp, and the call reports a "
-        "contract violation when `lo > hi`"
-    ),
-)
-_FLOAT_CLAMP_DOMAIN = Domain(
-    requires="@Float64.1 <= @Float64.0",
-    trap=(
-        "the bounds are compared with `f64.le` before the clamp, and the call "
-        "reports a contract violation when it is false: `lo > hi`, or a NaN "
-        "bound"
-    ),
-)
-# A `Decimal` is finite (#1978): the argument is tested before the host is
+_CLAMP_DOMAIN = Domain(requires="@Int.1 <= @Int.0")
+_FLOAT_CLAMP_DOMAIN = Domain(requires="@Float64.1 <= @Float64.0")
+# A `Decimal` is finite (#1978): the clause is checked before the host is
 # called, so neither host is handed a NaN or an infinity.
 _DECIMAL_FROM_FLOAT_DOMAIN = Domain(
     requires="!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)",
-    trap=(
-        "the argument's magnitude is compared with infinity before the host "
-        "call, and the call reports a contract violation when it is not "
-        "below it: a NaN or an infinity"
+)
+
+
+# A result whose byte size the arguments decide (#1502): the size is the
+# `$alloc` request, and a request of `ALLOC_REQUEST_LIMIT` (2^31) bytes or
+# more is one no heap holds (spec §12.5.2, `vera.heap_layout`), so each
+# domain keeps the request below it.  The numbers are written into the
+# clauses from that definition: the clause language could state
+# `2147483648 / 8`, but a division is an operation with a check of its own,
+# which a built-in's clause does not carry (`Domain`).  Running out of
+# memory below the limit is the machine's, and stays `heap_exhausted`.
+_REQUEST = ALLOC_REQUEST_LIMIT
+#
+# `string_repeat(s, n)` asks for `string_length(s) * n` bytes, 0 for an
+# empty `s` whatever `n` is.  The product is formed only where `n` is below
+# the limit, and a string's length is below 2^32, so it stays inside `Int`;
+# for a nonempty `s` the clause is `string_length(s) * n < 2^31`.
+_STRING_REPEAT_DOMAIN = Domain(
+    requires=(
+        f"string_length(@String.0) == 0 || @Nat.0 < {_REQUEST} "
+        f"&& string_length(@String.0) * @Nat.0 < {_REQUEST}"
+    ),
+)
+# `string_pad_start(s, n, fill)` and `string_pad_end` ask for `n` bytes when
+# they pad, and for `string_length(s)` bytes when they do not.  An empty
+# `fill` returns `s` whatever `n` is, so it is in the domain; an `n` no
+# longer than `s` is below 2^31, since no string is that long, so the text
+# need not be named, and a call whose text the verifier cannot state (a
+# number rendered as text, padded to a literal width) is still decided.
+_STRING_PAD_DOMAIN = Domain(
+    requires=f"@Nat.0 < {_REQUEST} || string_length(@String.0) == 0",
+)
+# `array_range(start, end)` asks for `ELEMENT_BYTES["Int"]` (8) bytes for
+# each of its `max(0, end - start)` elements: `8 * (end - start) < 2^31` is
+# `end - start < 2^28`, which an empty range meets.  The difference is
+# formed only where it stays inside `Int` (`start` not negative and `end`
+# past it), and `start + 2^28` where `start` is negative.
+_RANGE_COUNT = _REQUEST // ELEMENT_BYTES["Int"]
+_ARRAY_RANGE_DOMAIN = Domain(
+    requires=(
+        f"@Int.0 <= @Int.1 || @Int.1 < 0 && @Int.0 < @Int.1 + {_RANGE_COUNT} "
+        f"|| @Int.1 >= 0 && @Int.0 - @Int.1 < {_RANGE_COUNT}"
     ),
 )
 
@@ -298,8 +350,9 @@ def _table(*specs: BuiltinSpec) -> dict[str, BuiltinSpec]:
     return out
 
 
-#: Every built-in function, in the order ``TypeEnv`` registers them.
-BUILTINS: Mapping[str, BuiltinSpec] = _table(
+#: Every built-in function this module writes: every one but the library's
+#: (:data:`BUILTINS` adds those), in the order ``TypeEnv`` registers them.
+_WRITTEN: Mapping[str, BuiltinSpec] = _table(
     # --- Arrays: iterative WASM, the combinators over `call_indirect`
     # (#480, #466 phase 1) ---------------------------------------------
     _fn("array_length", (_array(T),), INT,
@@ -307,7 +360,9 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("array_append", (_array(T), T), _array(T),
         forall=("T",), since="0.0.78", lowering=Inline("_translate_array_append")),
     _fn("array_range", (INT, INT), _array(INT),
-        since="0.0.78", lowering=Inline("_translate_array_range")),
+        since="0.0.78",
+        lowering=Inline("_translate_array_range"),
+        domain=_ARRAY_RANGE_DOMAIN),
     _fn("array_concat", (_array(T), _array(T)), _array(T),
         forall=("T",), since="0.0.78", lowering=Inline("_translate_array_concat")),
     _fn("array_slice", (_array(T), INT, INT), _array(T),
@@ -419,17 +474,6 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("decimal_abs", (_DECIMAL,), _DECIMAL, since="0.0.97",
         lowering=Host("_translate_decimal_unary", "decimal", Binding.CALL_EXTRA,
                       ("decimal_abs", "i32", "i32"))),
-    # --- Option / Result combinators: prelude bodies --------------------
-    _fn("option_unwrap_or", (_option(T), T), T,
-        forall=("T",), since="0.0.89", lowering=Prelude()),
-    _fn("option_map", (_option(A), _pure_fn((A,), B)), _option(B),
-        forall=("A", "B"), since="0.0.89", lowering=Prelude()),
-    _fn("option_and_then", (_option(A), _pure_fn((A,), _option(B))), _option(B),
-        forall=("A", "B"), since="0.0.89", lowering=Prelude()),
-    _fn("result_unwrap_or", (_result(T, E), T), T,
-        forall=("T", "E"), since="0.0.89", lowering=Prelude()),
-    _fn("result_map", (_result(A, E), _pure_fn((A,), B)), _result(B, E),
-        forall=("A", "B", "E"), since="0.0.89", lowering=Prelude()),
     # --- Strings ----------------------------------------------------------
     _fn("string_length", (STRING,), NAT,
         since="0.0.50", lowering=Inline("_translate_string_length")),
@@ -438,12 +482,14 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("string_slice", (STRING, NAT, NAT), STRING,
         since="0.0.50", lowering=Inline("_translate_string_slice")),
     _fn("string_char_code", (STRING, INT), NAT,
-        since="0.0.50", lowering=Inline("_translate_char_code", Binding.ARGS_AT),
+        since="0.0.50", lowering=Inline("_translate_char_code"),
         domain=_CHAR_CODE_DOMAIN),
     _fn("string_from_char_code", (NAT,), STRING,
         since="0.0.74", lowering=Inline("_translate_from_char_code")),
     _fn("string_repeat", (STRING, NAT), STRING,
-        since="0.0.75", lowering=Inline("_translate_string_repeat")),
+        since="0.0.75",
+        lowering=Inline("_translate_string_repeat"),
+        domain=_STRING_REPEAT_DOMAIN),
     # --- Parsing and encoding ---------------------------------------------
     _fn("parse_nat", (STRING,), _result(NAT, STRING),
         since="0.0.50", lowering=Inline("_translate_parse_nat")),
@@ -488,47 +534,13 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
         since="0.0.84", lowering=Host("_translate_md_has_code_block", "md")),
     _fn("md_extract_code_blocks", (_MD, STRING), _array(STRING),
         since="0.0.84", lowering=Host("_translate_md_extract_code_blocks", "md")),
-    # --- Json (§9.7.1): parse and stringify are host imports, the
-    # utilities and the typed accessors (#366) prelude bodies -------------
+    # --- Json (§9.7.1): parse and stringify are host imports; the
+    # utilities and the typed accessors (#366) are the library's ---------
     _fn("json_parse", (STRING,), _result(_JSON, STRING),
         since="0.0.98", lowering=Host("_translate_json_parse", "json")),
     _fn("json_stringify", (_JSON,), STRING,
         since="0.0.98", lowering=Host("_translate_json_stringify", "json")),
-    _fn("json_get", (_JSON, STRING), _option(_JSON),
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_array_get", (_JSON, INT), _option(_JSON),
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_array_length", (_JSON,), INT,
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_keys", (_JSON,), _array(STRING),
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_has_field", (_JSON, STRING), BOOL,
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_type", (_JSON,), STRING,
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_as_string", (_JSON,), _option(STRING),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_as_number", (_JSON,), _option(FLOAT64),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_as_bool", (_JSON,), _option(BOOL),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_as_int", (_JSON,), _option(INT),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_as_array", (_JSON,), _option(_array(_JSON)),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_as_object", (_JSON,), _option(_map(STRING, _JSON)),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_get_string", (_JSON, STRING), _option(STRING),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_get_number", (_JSON, STRING), _option(FLOAT64),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_get_bool", (_JSON, STRING), _option(BOOL),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_get_int", (_JSON, STRING), _option(INT),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_get_array", (_JSON, STRING), _option(_array(_JSON)),
-        since="0.0.119", lowering=Prelude()),
-    # --- Html (§9.7.4): host imports; `html_attr` a prelude body --------
+    # --- Html (§9.7.4): host imports; `html_attr` is the library's ------
     _fn("html_parse", (STRING,), _result(_HTML, STRING),
         since="0.0.100", lowering=Host("_translate_html_parse", "html")),
     _fn("html_to_string", (_HTML,), STRING,
@@ -537,8 +549,6 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
         since="0.0.100", lowering=Host("_translate_html_query", "html")),
     _fn("html_text", (_HTML,), STRING,
         since="0.0.100", lowering=Host("_translate_html_text", "html")),
-    _fn("html_attr", (_HTML, STRING), _option(STRING),
-        since="0.0.100", lowering=Prelude()),
     # --- Regex (§9.6.15): host imports ------------------------------------
     _fn("regex_match", (STRING, STRING), _result(BOOL, STRING),
         since="0.0.86", lowering=Host("_translate_regex_match", "regex")),
@@ -599,9 +609,13 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("string_words", (STRING,), _array(STRING),
         since="0.0.118", lowering=Inline("_translate_string_words")),
     _fn("string_pad_start", (STRING, NAT, STRING), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_pad_start")),
+        since="0.0.118",
+        lowering=Inline("_translate_string_pad_start"),
+        domain=_STRING_PAD_DOMAIN),
     _fn("string_pad_end", (STRING, NAT, STRING), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_pad_end")),
+        since="0.0.118",
+        lowering=Inline("_translate_string_pad_end"),
+        domain=_STRING_PAD_DOMAIN),
     _fn("string_reverse", (STRING,), STRING,
         since="0.0.118", lowering=Inline("_translate_string_reverse")),
     _fn("string_trim_start", (STRING,), STRING,
@@ -678,11 +692,11 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("sign", (INT,), INT,
         since="0.0.116", lowering=Inline("_translate_sign")),
     _fn("clamp", (INT, INT, INT), INT,
-        since="0.0.116", lowering=Inline("_translate_clamp", Binding.ARGS_AT),
+        since="0.0.116", lowering=Inline("_translate_clamp"),
         domain=_CLAMP_DOMAIN),
     _fn("float_clamp", (FLOAT64, FLOAT64, FLOAT64), FLOAT64,
         since="0.0.116",
-        lowering=Inline("_translate_float_clamp", Binding.ARGS_AT),
+        lowering=Inline("_translate_float_clamp"),
         domain=_FLOAT_CLAMP_DOMAIN),
     # --- Numeric conversions ------------------------------------------------
     _fn("int_to_float", (INT,), FLOAT64,
@@ -708,6 +722,95 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
         since="0.0.72", lowering=Inline("_translate_infinity", Binding.NONE)),
 )
 
+#: The version that first registered each function the standard library
+#: declares in Vera: the one fact of a library function's record its
+#: declaration has no place for.  Every other part of the record is built
+#: from the declaration (:func:`vera.prelude.library_builtins`), which
+#: refuses to build when these keys are not exactly the library's
+#: functions, so a function added to the library is added here too.
+LIBRARY_SINCE: Mapping[str, str] = {
+    # --- Option / Result combinators (`option.vera`, `result.vera`) -------
+    "option_unwrap_or": "0.0.89",
+    "option_map": "0.0.89",
+    "option_and_then": "0.0.89",
+    "result_unwrap_or": "0.0.89",
+    "result_map": "0.0.89",
+    # --- Json utilities and typed accessors (`json.vera`, #366) ----------
+    "json_get": "0.0.98",
+    "json_array_get": "0.0.98",
+    "json_array_length": "0.0.98",
+    "json_keys": "0.0.98",
+    "json_has_field": "0.0.98",
+    "json_type": "0.0.98",
+    "json_as_string": "0.0.119",
+    "json_as_number": "0.0.119",
+    "json_as_bool": "0.0.119",
+    "json_as_int": "0.0.119",
+    "json_as_array": "0.0.119",
+    "json_as_object": "0.0.119",
+    "json_get_string": "0.0.119",
+    "json_get_number": "0.0.119",
+    "json_get_bool": "0.0.119",
+    "json_get_int": "0.0.119",
+    "json_get_array": "0.0.119",
+    # --- Html (`html.vera`) ----------------------------------------------
+    "html_attr": "0.0.100",
+}
+
+
+class _Registry(MutableMapping[str, BuiltinSpec]):
+    """:data:`BUILTINS`: the records this module writes, then the
+    library's, built from their declarations the first time the registry
+    is read (:func:`vera.prelude.library_builtins`), not when this module
+    is imported: building them parses the library, and this module's own
+    tables (:data:`INTRINSICS`, the import-time validation) read only the
+    written records (``_WRITTEN``).  No module reads it as it is imported,
+    so a command that reads no program (``vera version``) parses no
+    library.  A name both sides hold is refused.
+
+    A dict once built, as the registry was before the library's records
+    were built here: a test replaces a record with ``monkeypatch.setitem``
+    to watch a reader follow it.
+    """
+
+    def __init__(self, written: Mapping[str, BuiltinSpec]) -> None:
+        self._written = written
+        self._rows: dict[str, BuiltinSpec] | None = None
+
+    def _all(self) -> dict[str, BuiltinSpec]:
+        if self._rows is None:
+            from vera.prelude import library_builtins
+
+            rows = dict(self._written)
+            for spec in library_builtins():
+                if spec.name in rows:  # pragma: no cover — table typo
+                    raise ValueError(
+                        f"built-in {spec.name!r} is written in vera/builtins.py"
+                        " and declared in the library")
+                rows[spec.name] = spec
+            self._rows = rows
+        return self._rows
+
+    def __getitem__(self, name: str) -> BuiltinSpec:
+        return self._all()[name]
+
+    def __setitem__(self, name: str, spec: BuiltinSpec) -> None:
+        self._all()[name] = spec
+
+    def __delitem__(self, name: str) -> None:
+        del self._all()[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._all())
+
+    def __len__(self) -> int:
+        return len(self._all())
+
+
+#: Every built-in function, in the order ``TypeEnv`` registers them: the
+#: ones this module writes, then the library's, in its files' order.
+BUILTINS: Mapping[str, BuiltinSpec] = _Registry(_WRITTEN)
+
 #: The ability operations code generation lowers by name (§9.8).
 ABILITY_INTRINSICS: Mapping[str, AbilityIntrinsic] = {
     i.name: i for i in (
@@ -720,7 +823,9 @@ ABILITY_INTRINSICS: Mapping[str, AbilityIntrinsic] = {
 
 def _intrinsics() -> dict[str, Intrinsic]:
     out: dict[str, Intrinsic] = {}
-    for spec in BUILTINS.values():
+    # The records written here: every built-in with an emitter.  A library
+    # function's record is the library's, and its body is compiled.
+    for spec in _WRITTEN.values():
         if not isinstance(spec.lowering, Prelude):
             out[spec.name] = Intrinsic(spec.name, spec.arity, spec.lowering)
     for name, ability_op in ABILITY_INTRINSICS.items():
@@ -742,7 +847,12 @@ def trap_rows(name: str) -> list[TrapEmitter]:
     if intrinsic is None:
         return []
     suffix = ":" + intrinsic.lowering.emitter
-    return [row for key, row in TRAP_EMITTERS.items() if key.endswith(suffix)]
+    rows = [row for key, row in TRAP_EMITTERS.items() if key.endswith(suffix)]
+    spec = BUILTINS.get(name)
+    if spec is not None and spec.domain is not None:
+        # The domain is checked at the call, by the one domain emitter.
+        rows.append(TRAP_EMITTERS[DOMAIN_CHECK_EMITTERS[spec.domain.kind]])
+    return rows
 
 
 # =====================================================================
@@ -1016,7 +1126,7 @@ def host_failure(row: HostImport) -> Failure | None:
     host built-in returning a ``Result`` or an ``Option`` joins without an
     edit.  Effect operations are not built-ins and are not covered.
     """
-    spec = BUILTINS.get(row.serves)
+    spec = _WRITTEN.get(row.serves)  # a `Host` record is a written one
     if spec is None or not isinstance(spec.lowering, Host):
         return None
     ret = spec.signature.ret
@@ -1101,7 +1211,8 @@ def _validate() -> None:
             raise ValueError(
                 f"host import {row.name}: placeholders {sorted(slots)} outside"
                 f" a State cell's row")
-    for spec in BUILTINS.values():
+    # The written records: a library function's lowering is never `Host`.
+    for spec in _WRITTEN.values():
         low = spec.lowering
         if isinstance(low, Host):
             served = [r for r in HOST_IMPORTS if r.serves == spec.name]
@@ -1110,7 +1221,7 @@ def _validate() -> None:
                 raise ValueError(
                     f"built-in {spec.name}: no {low.family!r} host import serves it")
     for row in HOST_IMPORTS:
-        builtin = BUILTINS.get(row.serves)
+        builtin = _WRITTEN.get(row.serves)
         ret = builtin.signature.ret if builtin is not None else None
         if (host_failure(row) is Failure.ERR and isinstance(ret, AdtType)
                 and ret.type_args[1] != STRING):  # pragma: no cover — table typo

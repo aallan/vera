@@ -84,7 +84,7 @@ from vera.types import (
 
 from vera.checker.resolution import ResolutionMixin
 from vera.checker.modules import ModuleRegistration, ModulesMixin
-from vera.checker.registration import RegistrationMixin, _builtin_reject_names
+from vera.checker.registration import RegistrationMixin, builtin_reject_names
 from vera.checker.expressions import ExpressionsMixin
 from vera.checker.calls import CallsMixin
 from vera.checker.control import ControlFlowMixin
@@ -1462,7 +1462,7 @@ class TypeChecker(
             tld.decl.name for tld in program.declarations
             if isinstance(tld.decl, ast.FnDecl)
             and id(tld.decl) in self._refused_decl_ids
-            and tld.decl.name in _builtin_reject_names())
+            and tld.decl.name in builtin_reject_names())
         # #991 checker leg: pin each LOCAL top-level function's own info so
         # the scoped lookup prefers it over a nested helper of the same name
         # that clobbered the flat registry (helpers register last) — the

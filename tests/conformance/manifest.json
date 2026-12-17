@@ -128,6 +128,20 @@
     ]
   },
   {
+    "id": "ch01_float_literal_too_large",
+    "file": "ch01_float_literal_too_large.vera",
+    "chapter": 1,
+    "title": "A float literal whose nearest Float64 is not finite is refused (#2021)",
+    "level": "check",
+    "spec_ref": "Section 1.6",
+    "expected_error": "E041",
+    "expected_error_stage": "parse",
+    "features": [
+      "float64_literal",
+      "lexical_error"
+    ]
+  },
+  {
     "id": "ch02_builtin_types",
     "file": "ch02_builtin_types.vera",
     "chapter": 2,

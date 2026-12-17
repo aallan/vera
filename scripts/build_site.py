@@ -326,6 +326,7 @@ def build_llms_full_txt() -> str:
         "| E024 | Parse: source file not UTF-8 (lexical) |",
         "| E030-E032 | Parse: contract clauses |",
         "| E040 | Transform: pipe operand |",
+        "| E041 | Transform: float literal too large for Float64 |",
         "| E1xx | Type check: core + expressions |",
         "| E2xx | Type check: calls |",
         "| E3xx | Type check: control flow |",

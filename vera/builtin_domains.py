@@ -1,31 +1,39 @@
-"""The declared domains of the built-ins whose translation can trap (#1480).
+"""The declared domains of the built-ins (#1480, #1978, #1502).
 
-A built-in whose compiled translation checks its arguments and traps outside
-some range has a precondition, whether or not its signature says so.  Before
-#1480 none did: `string_char_code(s, i)` bounds-checks `i` against the byte
-length of `s` and traps with `unreachable`, while spec §9 gave it
-`requires(true)` and the verifier recorded nothing — so `vera verify` passed a
-program that trapped on every out-of-range index.  `clamp` and `float_clamp`
-(`lo <= hi`) and `decimal_from_float` (a finite argument) joined it with
-#1978: their translations check the domain at the call and report it through
-the contract channel (`violation_message`).
+A built-in that cannot return a value for some arguments has a precondition,
+whether or not its signature says so: `string_char_code(s, i)` has no byte
+to read outside the string, `clamp` no interval when `lo > hi`,
+`decimal_from_float` no `Decimal` for a NaN or an infinity, and
+`string_repeat`, `string_pad_start`, `string_pad_end` and `array_range` no
+heap for a result of 2^31 bytes or more (`vera.heap_layout`).
 
 Each entry here is that precondition, written as the Vera `requires` clause
 the built-in would carry if it were declared in Vera, over its parameters
-exactly as a user function's is.  It is written in the built-in's record in
-`vera.builtins` (#735), and this module derives its table from the records:
-the parameters from the record's signature, the trap from its emitter.  The
-verifier obligates it at every call
-site through the same call-site precondition machinery a user callee's
-`requires` goes through (E501 when it may not hold, E532 when it cannot be
-checked statically), with one difference: the check runs INLINE, at the call,
-so a discharged domain is recorded too — the call site is where the runtime
-check is, and so where its obligation is (`vera.smt.CallDischarge`).
+exactly as a user function's is.  It is written once, in the built-in's
+record in `vera.builtins` (#735), and this module derives its table from the
+records.  The one clause has two readers, as a user function's `requires`
+does (DESIGN principle 5):
 
-The domain is substituted with the call's ACTUAL arguments before it is
-translated, rather than read against a callee environment: the byte length of
-a string is modelled only for a literal (#802), so `string_length(@String.0)`
-over a bound term has no model, while `string_length("abc")` is exactly 3.
+- the verifier obligates it at every call site through the same call-site
+  precondition machinery a user callee's `requires` goes through (E501 when
+  it may not hold, E532 when it cannot be checked statically), with the
+  call's ACTUAL arguments substituted for the parameters before it is
+  translated: the byte length of a string is modelled only for a literal
+  (#802), so `string_length(@String.0)` over a bound term has no model, while
+  `string_length("abc")` is exactly 3;
+- code generation compiles the same clause at the call into the check that
+  runs there (`WasmContext._lower_domain_call`): the arguments are evaluated
+  once, in order, into locals, the clause is translated over those locals as
+  a `requires` is over a function's parameters, and a false clause reports
+  the precondition (`violation_message`) and traps, before the built-in's
+  own translation reads the same locals.  The check is compiled whether or
+  not the verifier proved the clause, as a user function's `requires` is,
+  so the call site is where both the runtime check and its obligation are
+  (`vera.smt.CallDischarge`), and a discharged domain is recorded too.
+
+The clause's nodes are typed by the checker, once, from
+`declaration_source` (`DomainContract.types`), so code generation reads the
+types of its operations as it reads a program's.
 
 A built-in whose trap is a native instruction the verifier already obligates
 under a kind of its own is NOT here: `float_to_int` (and `floor`, `ceil`,
@@ -37,6 +45,7 @@ across the float/integer boundary is not reliable (spec §6.4.3).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -56,8 +65,8 @@ class BuiltinDomain:
     result: str
     #: The domain, as the body of a Vera ``requires`` over those parameters.
     requires: str
-    #: What the compiled translation does outside the domain, and where.
-    trap: str
+    #: The trap kind a call outside the domain reports.
+    kind: str
 
 
 def _written(t: Type) -> str:
@@ -80,21 +89,24 @@ def _domain(spec: BuiltinSpec) -> BuiltinDomain:
         params=", ".join(f"@{_written(t)}" for t in spec.signature.params),
         result=f"@{_written(spec.signature.ret)}",
         requires=spec.domain.requires,
-        trap=f"{spec.domain.trap} (`{spec.lowering.emitter}`)",
+        kind=spec.domain.kind,
     )
 
 
-#: Every built-in whose compiled translation checks its arguments and traps
-#: outside a domain the verifier can state: the records that carry one.
-#: Enumerated from the translators (see the module docstring for the one
-#: family deliberately left out), and held to them by
-#: `tests/test_evaluated_position_obligations_1480.py`.
-BUILTIN_DOMAINS: tuple[BuiltinDomain, ...] = tuple(
-    _domain(spec) for spec in BUILTINS.values() if spec.domain is not None)
+@lru_cache(maxsize=1)
+def builtin_domains() -> tuple[BuiltinDomain, ...]:
+    """Every built-in with a declared domain: the records that carry one.
+    Read when first asked, not when this module is imported: reading every
+    record builds the library's records, which parses the library, and a
+    command that compiles no program needs none of it."""
+    return tuple(_domain(spec) for spec in BUILTINS.values()
+                 if spec.domain is not None)
 
-#: The names alone, for the translator's per-call test.
-BUILTIN_DOMAIN_NAMES: frozenset[str] = frozenset(
-    d.name for d in BUILTIN_DOMAINS)
+
+@lru_cache(maxsize=1)
+def builtin_domain_names() -> frozenset[str]:
+    """The names alone, for the translator's per-call test."""
+    return frozenset(d.name for d in builtin_domains())
 
 
 @dataclass(frozen=True)
@@ -104,16 +116,21 @@ class DomainContract:
     domain: BuiltinDomain
     params: tuple[ast.TypeExpr, ...]
     requires: ast.Requires
+    #: The declaration the clause was parsed from, which the checker types
+    #: (`clause_types`).
+    program: ast.Program
 
 
 def declaration_source(domain: BuiltinDomain) -> str:
-    """The built-in written as a Vera declaration carrying its domain.
+    """The built-in's domain written as a Vera declaration.
 
     Only the parameters and the `requires` are read back; the rest is there
-    so the text parses as a function declaration.
+    so the text parses and checks as a function declaration.  The function
+    is named `domain_of_<name>`, a name of its own, since a declaration may
+    not take a built-in's (E151).
     """
     return (
-        f"private fn {domain.name}({domain.params} -> @Unit)\n"
+        f"private fn domain_of_{domain.name}({domain.params} -> @Unit)\n"
         f"  requires({domain.requires})\n"
         f"  ensures(true)\n"
         f"  effects(pure)\n"
@@ -123,10 +140,15 @@ def declaration_source(domain: BuiltinDomain) -> str:
 
 @lru_cache(maxsize=None)
 def domain_contract(name: str) -> DomainContract | None:
-    """The parsed domain of built-in *name*, or None if it declares none."""
-    domain = next((d for d in BUILTIN_DOMAINS if d.name == name), None)
-    if domain is None:
+    """The parsed domain of built-in *name*, or None if it declares none.
+
+    Read from the built-in's record when first asked, so the verifier and
+    code generation both read the clause the record holds.
+    """
+    spec = BUILTINS.get(name)
+    if spec is None or spec.domain is None:
         return None
+    domain = _domain(spec)
     # Imported here, not at module level: the parser pulls in the grammar,
     # and a module the SMT layer imports should not load it until a call to
     # a trapping built-in actually needs its domain.
@@ -138,7 +160,35 @@ def domain_contract(name: str) -> DomainContract | None:
         raise AssertionError(f"domain of {name} did not parse as a function")
     requires = next(
         c for c in fn.contracts if isinstance(c, ast.Requires))
-    return DomainContract(domain, fn.params, requires)
+    return DomainContract(domain, fn.params, requires, program)
+
+
+@lru_cache(maxsize=None)
+def clause_types(name: str) -> Mapping[int, Type]:
+    """The checker's type of every node of built-in *name*'s clause, by
+    the node's identity: what code generation reads the clause's operations
+    by when it compiles the clause at a call.
+
+    The declaration is checked as a program is; a clause that does not
+    check is a defect in the record, refused here rather than compiled.
+    """
+    contract = domain_contract(name)
+    if contract is None:  # pragma: no cover — the caller's filter
+        raise ValueError(f"{name} declares no domain")
+    from vera.checker import typecheck_with_artifacts
+
+    source = declaration_source(contract.domain)
+    errors, artifacts = typecheck_with_artifacts(contract.program, source)
+    if errors:  # pragma: no cover — a record's clause that does not check
+        raise ValueError(
+            f"the domain of {name} does not check: "
+            + "; ".join(e.description for e in errors))
+    from vera.fold import walk
+
+    types = artifacts.node_semantic_types
+    return {node.node_id: types[node.node_id]
+            for node in walk(contract.requires.expr)
+            if node.node_id is not None and node.node_id in types}
 
 
 def violation_message(call: ast.FnCall, line: str) -> str:

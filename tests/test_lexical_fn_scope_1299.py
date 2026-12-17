@@ -747,6 +747,19 @@ def _top_decl(source: str, name: str) -> ast.FnDecl:
     raise AssertionError(f"no top-level fn {name!r} in the fixture")
 
 
+# A module holds only the library functions its program reaches (#1731), so
+# the program must call one for the prelude to register any.
+_REACHES_THE_PRELUDE = """
+private fn reaches_the_prelude(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  option_unwrap_or(Some(1), 0)
+}
+"""
+
+
 class TestTableInvariants:
     """Properties of the two tables the split created, asserted directly.
 
@@ -822,12 +835,13 @@ class TestTableInvariants:
         try:
             build_multi_module(
                 tmp_path,
-                {"lib.vera": _lib("private"), "main.vera": _main("(touch)")},
+                {"lib.vera": _lib("private"),
+                 "main.vera": _main("(touch)") + _REACHES_THE_PRELUDE},
             )
         finally:
             CodeGenerator._scoped_fn_names = original  # type: ignore[method-assign]
 
-        assert any(prelude for _, _, prelude in seen), (
+        assert any("option_unwrap_or" in prelude for _, _, prelude in seen), (
             "the prelude registered no function — the assertion is vacuous"
         )
         for scoped, registry, prelude in seen:

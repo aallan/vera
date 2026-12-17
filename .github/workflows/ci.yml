@@ -964,6 +964,10 @@ jobs:
             *"Hello, World!"*) ;;
             *) echo "::error::wheel smoke: unexpected 'vera run' output"; exit 1 ;;
           esac
+          # A program that calls the standard library's Vera source, which
+          # the wheel carries as package data (vera/library/*.vera).
+          cp "$GITHUB_WORKSPACE/examples/json.vera" "$RUNNER_TEMP/json.vera"
+          "$RUNNER_TEMP/veralang-wheel-smoke/bin/vera" run json.vera
 
   sbom:
     name: sbom

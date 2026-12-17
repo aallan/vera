@@ -51,7 +51,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, TYPE_CHECKING
 
 from vera import ast, binding, carriers, fold, naming, narrowing
-from vera.builtin_domains import BUILTIN_DOMAIN_NAMES
+from vera.builtin_domains import builtin_domain_names
 from vera.lowering import quantifier_predicate_refusals, tail_resume_arg
 from vera.obligations.core import ObligationKind, expr_text_for
 from vera.tail_position import compute_tail_call_sites, self_tail_calls
@@ -798,9 +798,10 @@ class _Builder:
         for mod in linked.modules:
             decls.extend(tld.decl for tld in mod.program.declarations
                          if isinstance(tld.decl, ast.FnDecl))
-        # The prelude's functions compile into the module like the user's,
-        # so their checks name rows too; `prelude` tells them apart.
-        prelude_decls = [tld.decl for tld in linked.prelude
+        # The library functions the module holds compile into it like the
+        # user's (`TypedProgram.prelude`), so their checks name rows too;
+        # `prelude` tells them apart.
+        prelude_decls = [tld.decl for tld in typed.prelude
                          if isinstance(tld.decl, ast.FnDecl)]
         for d in prelude_decls:
             self.prelude.add(d.name)
@@ -1169,7 +1170,7 @@ class _Builder:
             visit(linked.program, none)
             for mod in linked.modules:
                 visit(mod.program, none)
-            visit(tuple(linked.prelude), none)
+            visit(self.typed.prelude, none)
             for inst in self.typed.instances:
                 visit(inst.clone, none)
             # A checker type holds its predicate as the program writes it,
@@ -1646,7 +1647,7 @@ class _Builder:
         if isinstance(e, ast.FnCall) and name in NAT_ARG_UNGUARDED_BUILTINS:
             for arg in e.args:
                 self._arg_reason.setdefault(id(arg), REASON_STRING_SLICE)
-        if isinstance(e, ast.FnCall) and name in BUILTIN_DOMAIN_NAMES:
+        if isinstance(e, ast.FnCall) and name in builtin_domain_names():
             self.add("call_pre", e)
 
     def narrowing_rows(

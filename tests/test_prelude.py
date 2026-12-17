@@ -260,11 +260,7 @@ class TestPreludeInternalAliases:
 
         declared = {
             name
-            for block in (
-                prelude._OPTION_TYPE_ALIASES,
-                prelude._RESULT_TYPE_ALIASES,
-                prelude._ARRAY_TYPE_ALIASES,
-            )
+            for block in map(prelude.library_source, prelude.LIBRARY_FILES)
             for name in re.findall(
                 r"^type\s+([A-Za-z_][A-Za-z0-9_]*)", block, re.MULTILINE,
             )
@@ -291,21 +287,14 @@ class TestPreludeInternalAliases:
 
         unprefixed = {
             name.removeprefix("Vera")
-            for block in (
-                prelude._OPTION_TYPE_ALIASES,
-                prelude._RESULT_TYPE_ALIASES,
-                prelude._ARRAY_TYPE_ALIASES,
-            )
+            for block in map(prelude.library_source, prelude.LIBRARY_FILES)
             for name in re.findall(
                 r"^type\s+([A-Za-z_][A-Za-z0-9_]*)", block, re.MULTILINE,
             )
         }
         assert unprefixed, "no prelude alias blocks found — guard is inert"
-        for block_name in (
-            "_OPTION_COMBINATORS", "_RESULT_COMBINATORS",
-            "_ARRAY_COMBINATORS", "_JSON_COMBINATORS", "_HTML_COMBINATORS",
-        ):
-            block = getattr(prelude, block_name)
+        for block_name in prelude.LIBRARY_FILES:
+            block = prelude.library_source(block_name)
             for name in unprefixed:
                 assert not re.search(rf"(?<!Vera)\b{name}\b", block), (
                     f"{block_name} resolves through {name!r}, which the "

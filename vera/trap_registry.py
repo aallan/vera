@@ -447,25 +447,19 @@ TRAP_EMITTERS: dict[str, TrapEmitter] = _emitters(
         "wasm/data.py:_translate_index_expr", "index_out_of_bounds",
         ("index_bounds",), "signal", "the index expression `arr[i]`",
     ),
+    # A built-in's declared domain (#1480, #1978, #1502): its `requires`,
+    # compiled at the call over the call's own arguments
+    # (`WasmContext._lower_domain_call`), the one check of the domain.  It
+    # reports through the contract channel, as a precondition does, except
+    # `string_char_code`'s, which reports the index kind its sites carry.
     TrapEmitter(
-        "wasm/calls_strings.py:_translate_char_code",
-        "string_index_out_of_bounds",
+        "wasm/calls.py:_domain_contract_trap", "contract_violation",
+        ("call_pre",), "contract",
+        "the call of a built-in whose domain is declared",
+    ),
+    TrapEmitter(
+        "wasm/calls.py:_domain_index_trap", "string_index_out_of_bounds",
         ("call_pre",), "signal", "the `string_char_code(...)` call",
-    ),
-    # A built-in's declared domain checked at the call through the contract
-    # channel, since the domain is the built-in's `requires` (#1978).
-    TrapEmitter(
-        "wasm/calls_math.py:_translate_clamp", "contract_violation",
-        ("call_pre",), "contract", "the `clamp(...)` call",
-    ),
-    TrapEmitter(
-        "wasm/calls_math.py:_translate_float_clamp", "contract_violation",
-        ("call_pre",), "contract", "the `float_clamp(...)` call",
-    ),
-    TrapEmitter(
-        "wasm/calls_containers.py:_translate_decimal_from_float",
-        "contract_violation", ("call_pre",), "contract",
-        "the `decimal_from_float(...)` call",
     ),
     # --- Float64 -> Int -------------------------------------------------
     TrapEmitter(
@@ -851,6 +845,160 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
         "a zero range (the full 2^64 span) returns before either remainder",
     ),
 )
+
+#: The emitter of a built-in's domain check, by the trap kind its record
+#: reports (`vera.builtins.Domain.kind`): the rows above.
+DOMAIN_CHECK_EMITTERS: dict[str, str] = {
+    "contract_violation": "wasm/calls.py:_domain_contract_trap",
+    "string_index_out_of_bounds": "wasm/calls.py:_domain_index_trap",
+}
+
+
+@dataclass(frozen=True)
+class NarrowingSite:
+    """An ``i32.wrap_i64`` code generation emits by hand, at one site."""
+
+    site: str
+    count: int
+    reason: str
+    """Why the value is below 2^32 where it is narrowed (a safe site), or
+    what it reduces modulo 2^32 (a known defect)."""
+
+    issue: int | None = None
+    """The issue that tracks a known defect; None for a safe site."""
+
+
+#: The one emitter that narrows a 64-bit index no declared clause bounds to
+#: 32 bits (#1502): it compares the value with its bound in i64 and raises
+#: the caller's trap row before it wraps, so nothing is ever reduced modulo
+#: 2^32.  Every other ``i32.wrap_i64`` sits at a site below.
+NARROWING_EMITTER = "wasm/context.py:_narrow_to_i32"
+
+#: The reason of a narrowing a built-in's declared domain makes exact: the
+#: clause, compiled at the call over the same values, runs before the
+#: built-in's translation does (`WasmContext._lower_domain_call`), on every
+#: path, proved or not.
+_BY_THE_DOMAIN = (
+    "held below 2^32 by the built-in's declared domain, which the call "
+    "checks over the same values before the translation runs "
+    "(`_lower_domain_call`): "
+)
+
+#: The sites that narrow by hand a value that is not a size, or a value
+#: something before it has bounded below 2^32, each with its reason.  A new
+#: raw ``i32.wrap_i64`` fails `tests/test_named_traps_1479.py` until it is
+#: routed through :data:`NARROWING_EMITTER` or entered here.
+SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
+    NarrowingSite(
+        "wasm/calls_strings.py:_translate_char_code", 1,
+        _BY_THE_DOMAIN + "the index, in [0, string_length(s))",
+    ),
+    NarrowingSite(
+        "wasm/calls_strings.py:_translate_string_repeat", 1,
+        _BY_THE_DOMAIN + "the size `string_length(s) * n`, below 2^31",
+    ),
+    NarrowingSite(
+        "wasm/calls_strings.py:_translate_pad", 1,
+        _BY_THE_DOMAIN + "the target, read only where the fill is not "
+        "empty, and there below 2^31",
+    ),
+    NarrowingSite(
+        "wasm/calls_arrays.py:_translate_array_range", 1,
+        _BY_THE_DOMAIN + "the element count, below 2^28",
+    ),
+    NarrowingSite(
+        "wasm/calls_strings.py:_clamp_i64_to_range_then_wrap", 1,
+        "an index clamped in i64 to [0, max] on the instructions before, "
+        "max a string or array length, below 2^31 (#475)",
+    ),
+    NarrowingSite(
+        "wasm/calls_strings.py:_to_string_core", 1,
+        "a decimal digit, `n rem_u 10`",
+    ),
+    NarrowingSite(
+        "codegen/functions.py:_exn_boundary_digits", 1,
+        "a decimal digit, `n rem_u 10`",
+    ),
+    NarrowingSite(
+        "wasm/calls_math.py:_translate_int_to_byte", 1,
+        "a byte: the store runs only on the branch where the value's 0 to "
+        "255 range, tested in i64, held",
+    ),
+    NarrowingSite(
+        "codegen/wasi.py:_serve_handle", 1,
+        "an HTTP status, compared with 65535 in i64 before",
+    ),
+    NarrowingSite(
+        "codegen/wasi.py:_op_random_bool", 1,
+        "a random word's low bit, masked with `i64.and 1` before",
+    ),
+    NarrowingSite(
+        "codegen/functions.py:_compile_fn", 1,
+        "a `@Byte` body read at i64 width, an integer literal, which E149 "
+        "holds to 0 to 255",
+    ),
+    NarrowingSite(
+        "codegen/closures.py:_compile_lifted_closure", 1,
+        "a `@Byte` closure body's integer literal, which E149 holds to "
+        "0 to 255",
+    ),
+    NarrowingSite(
+        "codegen/contracts.py:_compile_decreases_entry", 2,
+        "an ADT measure's pointer and its saved baseline: i32 pointers the "
+        "measure widened to i64",
+    ),
+    NarrowingSite(
+        "codegen/contracts.py:_dec_self_tail_prefix", 2,
+        "an ADT measure's pointer and its saved baseline: i32 pointers the "
+        "measure widened to i64",
+    ),
+    NarrowingSite(
+        "wasm/hamt.py:_digit", 1,
+        "a hash word shifted right, masked to its 5-bit digit with "
+        "`i32.and 31` after",
+    ),
+    NarrowingSite(
+        "wasm/hamt.py:_hash_word", 2,
+        "a `String` key's word, which packs the i32 pointer and the i32 "
+        "length the module stored: each half is 32 bits wide",
+    ),
+    NarrowingSite(
+        "wasm/hamt.py:_key_equal", 2,
+        "a `String` key's word, which packs the i32 pointer and the i32 "
+        "length the module stored: each half is 32 bits wide",
+    ),
+    NarrowingSite(
+        "wasm/float_parse.py:_CMP", 1,
+        "the low bit of a double's bits, masked with `i32.and 1` after "
+        "(ties to even)",
+    ),
+    NarrowingSite(
+        "wasm/float_parse.py:_ENTRY_TAIL", 3,
+        "a double's biased exponent (`bits >> 52`, 11 bits), a decimal "
+        "exponent the instructions before hold between -324 and 310, and an "
+        "`i64.clz` count (0 to 64)",
+    ),
+    NarrowingSite(
+        "wasm/float_print.py:_WRITE", 2,
+        "a double's biased exponent (`bits >> 52` of its absolute value, "
+        "11 bits) and an `i64.clz` count (0 to 64)",
+    ),
+)
+
+#: The raw narrowings that reduce a value modulo 2^32 where the language
+#: says they must not.  Each names the issue that tracks it; an entry here
+#: is a known defect, not a design.
+KNOWN_NARROWING_DEFECTS: tuple[NarrowingSite, ...] = (
+    NarrowingSite(
+        "wasm/calls_strings.py:_translate_from_char_code", 1,
+        "a code point, narrowed and stored as its low byte: "
+        "`string_from_char_code(4294967361)` and `string_from_char_code(321)` "
+        "are both \"A\"; it is not a size, and the fix is a decision "
+        "about the built-in's domain (spec §9.6.14)",
+        issue=1502,
+    ),
+)
+
 
 #: Natively trapping instructions a user program reaches that trap where
 #: the language says they must not.  Each names the issue that tracks it;

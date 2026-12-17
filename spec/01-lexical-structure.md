@@ -175,6 +175,8 @@ One canonical form: no trailing zeros after the last significant digit, except t
 
 Scientific notation is not supported.
 
+A float literal is the `Float64` nearest the decimal it writes, a tie going to the one whose significand is even, as `parse_float64` reads a decimal (Chapter 9, Section 9.6.15). A literal whose nearest `Float64` is not finite, from `2^1024 - 2^970` up (309 digits before the point), is a compile error (**E041**), refused where it stands: no literal is infinity, and `infinity()` is written where infinity is meant. The largest finite `Float64` written out in full is accepted, and so is every decimal below the bound; a decimal between that largest value and the bound rounds down to it. A non-zero literal too small for `Float64` is accepted and is the `Float64` it rounds to, `0.0` below half the smallest subnormal `2^-1074`.
+
 ### String Literals
 
 String literals are enclosed in double quotes:

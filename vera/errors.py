@@ -1108,6 +1108,7 @@ ERROR_CODES: dict[str, str] = {
     "E032": "Contract clause after the effects clause",
     # E04x — Expression forms (transform)
     "E040": "Pipe's right operand is not a call",
+    "E041": "Float literal too large for Float64",
     # E1xx — Type Checker: Core & Expressions
     "E120": "Data invariant not Bool",
     "E121": "Function body type mismatch",

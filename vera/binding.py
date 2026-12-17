@@ -462,7 +462,7 @@ def bind_program(
     would have put it.  Code generation and the verifier pass none, since
     they run only on programs the check accepted."""
     from vera.environment import TypeEnv
-    from vera.prelude import overridable_builtin_names
+    from vera.prelude import library_function_names
 
     modules = {mod.path: mod for mod in resolved_modules}
     prelude_fns = {
@@ -471,7 +471,7 @@ def bind_program(
     }
     env = TypeEnv()
     builtins = (frozenset(env.functions)
-                - overridable_builtin_names()) | {"apply_fn"}
+                - library_function_names()) | {"apply_fn"}
     binder = _Binder(
         builtins, prelude_fns, modules,
         builtin_types=frozenset(env.data_types),

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import ClassVar, TypeVar
 
 from vera import ast, naming
+from vera.heap_layout import ELEMENT_BYTES
 from vera.monomorphize import (
     resolve_fn_type_alias,
     substitute_type_vars,
@@ -576,14 +577,7 @@ class InferenceMixin:
         used — e.g. ``Future<Int>`` is an 8-byte i64, not a 4-byte i32.
         """
         elem_type = self._resolve_element_name(elem_type)
-        sizes = {
-            "Int": 8,
-            "Nat": 8,
-            "Float64": 8,
-            "Bool": 1,
-            "Byte": 1,
-        }
-        size = sizes.get(elem_type)
+        size = ELEMENT_BYTES.get(elem_type)
         if size is not None:
             return size
         # Pair types: (ptr, len) = 8 bytes
