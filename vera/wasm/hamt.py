@@ -73,7 +73,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 
-from vera.wasm.helpers import gc_shadow_push, gc_shadow_push_slot
+from vera.wasm.helpers import (
+    alloc_elements,
+    gc_shadow_push,
+    gc_shadow_push_slot,
+    widen_count,
+)
 
 #: The representation tags, as an instance's name spells them.
 TAGS: tuple[str, ...] = ("i", "f", "s", "y", "b")
@@ -263,7 +268,15 @@ def _hit(cls: str, entry: str = "$e") -> list[str]:
 
 
 def _alloc(size: list[str], into: str) -> list[str]:
+    """A block of a fixed *size* (an ``i32.const``), into *into*, rooted."""
     return [*size, "call $alloc", f"local.set {into}", *_push(into[1:])]
+
+
+def _alloc_n(count: list[str], size: int, into: str) -> list[str]:
+    """*count* (an i32) cells of *size* bytes, into *into*, rooted: the
+    product is ``$alloc_n``'s (#1502), formed in 64 bits."""
+    return [*alloc_elements(widen_count(count), size), f"local.set {into}",
+            *_push(into[1:])]
 
 
 def _copy(dst: list[str], src: list[str], words: list[str]) -> list[str]:
@@ -469,7 +482,7 @@ def _hamt_node_set() -> str:
         ["i32"], [("size", "i32"), ("n", "i32")], [
             *_children("$node"), "i32.const 2", "i32.shl", "i32.const 8", "i32.add",
             "local.set $size",
-            *_alloc(["local.get $size"], "$n"),
+            *_alloc_n([*_children("$node"), "i32.const 2", "i32.add"], 4, "$n"),
             "local.get $n", "local.get $node", "local.get $size", "memory.copy",
             "local.get $n", "local.get $idx", "i32.const 2", "i32.shl", "i32.add",
             "local.get $child", "i32.store offset=8",
@@ -484,8 +497,7 @@ def _hamt_node_add_entry() -> str:
         [("node", "i32"), ("bit", "i32"), ("idx", "i32"), ("e", "i32")], ["i32"],
         [("cnt", "i32"), ("n", "i32")], [
             *_children("$node"), "local.set $cnt",
-            *_alloc(["local.get $cnt", "i32.const 1", "i32.add", "i32.const 2",
-                     "i32.shl", "i32.const 8", "i32.add"], "$n"),
+            *_alloc_n(["local.get $cnt", "i32.const 3", "i32.add"], 4, "$n"),
             "local.get $n", "local.get $node", "i32.load", "local.get $bit", "i32.or",
             "i32.store",
             "local.get $n", "local.get $node", "i32.load offset=4", "i32.store offset=4",
@@ -513,8 +525,7 @@ def _hamt_node_entry_to_sub() -> str:
             "local.get $node", "i32.load", "i32.popcnt", "local.set $ne",
             "local.get $node", "i32.load offset=4", "local.set $nm",
             *_below("$nm"), "local.set $p",
-            *_alloc(["local.get $cnt", "i32.const 2", "i32.shl", "i32.const 8",
-                     "i32.add"], "$n"),
+            *_alloc_n(["local.get $cnt", "i32.const 2", "i32.add"], 4, "$n"),
             "local.get $n", "local.get $node", "i32.load", "local.get $bit", "i32.xor",
             "i32.store",
             "local.get $n", "local.get $nm", "local.get $bit", "i32.or",
@@ -546,8 +557,7 @@ def _hamt_node_remove_entry() -> str:
         "hamt$node_remove_entry", [("node", "i32"), ("bit", "i32"), ("idx", "i32")],
         ["i32"], [("cnt", "i32"), ("n", "i32")], [
             *_children("$node"), "local.set $cnt",
-            *_alloc(["local.get $cnt", "i32.const 1", "i32.sub", "i32.const 2",
-                     "i32.shl", "i32.const 8", "i32.add"], "$n"),
+            *_alloc_n(["local.get $cnt", "i32.const 1", "i32.add"], 4, "$n"),
             "local.get $n", "local.get $node", "i32.load", "local.get $bit", "i32.xor",
             "i32.store",
             "local.get $n", "local.get $node", "i32.load offset=4", "i32.store offset=4",
@@ -573,8 +583,7 @@ def _hamt_node_sub_to_entry() -> str:
             *_children("$node"), "local.set $cnt",
             "local.get $node", "i32.load", "local.set $dm",
             *_below("$dm"), "local.set $q",
-            *_alloc(["local.get $cnt", "i32.const 2", "i32.shl", "i32.const 8",
-                     "i32.add"], "$n"),
+            *_alloc_n(["local.get $cnt", "i32.const 2", "i32.add"], 4, "$n"),
             "local.get $n", "local.get $dm", "local.get $bit", "i32.or", "i32.store",
             "local.get $n", "local.get $node", "i32.load offset=4", "local.get $bit",
             "i32.xor", "i32.store offset=4",
@@ -604,7 +613,8 @@ def _hamt_coll_set() -> str:
         [("size", "i32"), ("n", "i32")], [
             "local.get $node", "i32.load", "i32.const 2", "i32.shl", "i32.const 4",
             "i32.add", "local.set $size",
-            *_alloc(["local.get $size"], "$n"),
+            *_alloc_n(["local.get $node", "i32.load", "i32.const 1", "i32.add"],
+                      4, "$n"),
             "local.get $n", "local.get $node", "local.get $size", "memory.copy",
             "local.get $n", "local.get $i", "i32.const 2", "i32.shl", "i32.add",
             "local.get $e", "i32.store offset=4",
@@ -618,8 +628,7 @@ def _hamt_coll_add() -> str:
         "hamt$coll_add", [("node", "i32"), ("e", "i32")], ["i32"],
         [("cnt", "i32"), ("n", "i32")], [
             "local.get $node", "i32.load", "local.set $cnt",
-            *_alloc(["local.get $cnt", "i32.const 2", "i32.shl", "i32.const 8",
-                     "i32.add"], "$n"),
+            *_alloc_n(["local.get $cnt", "i32.const 2", "i32.add"], 4, "$n"),
             "local.get $n", "local.get $cnt", "i32.const 1", "i32.add", "i32.store",
             *_copy(["local.get $n", "i32.const 4", "i32.add"],
                    ["local.get $node", "i32.const 4", "i32.add"], ["local.get $cnt"]),
@@ -635,7 +644,7 @@ def _hamt_coll_remove() -> str:
         "hamt$coll_remove", [("node", "i32"), ("i", "i32")], ["i32"],
         [("cnt", "i32"), ("n", "i32")], [
             "local.get $node", "i32.load", "local.set $cnt",
-            *_alloc(["local.get $cnt", "i32.const 2", "i32.shl"], "$n"),
+            *_alloc_n(["local.get $cnt"], 4, "$n"),
             "local.get $n", "local.get $cnt", "i32.const 1", "i32.sub", "i32.store",
             *_copy(["local.get $n", "i32.const 4", "i32.add"],
                    ["local.get $node", "i32.const 4", "i32.add"], ["local.get $i"]),
@@ -965,8 +974,8 @@ def _hamt_sorted() -> str:
          ("i", "i32"), ("mid", "i32"), ("hi", "i32"), ("l", "i32"), ("r", "i32"),
          ("o", "i32")], [
             "local.get $m", "i32.load", "local.set $n",
-            *_alloc(["local.get $n", "i32.const 2", "i32.shl"], "$a"),
-            *_alloc(["local.get $n", "i32.const 2", "i32.shl"], "$b"),
+            *_alloc_n(["local.get $n"], 4, "$a"),
+            *_alloc_n(["local.get $n"], 4, "$b"),
             "local.get $m", "i32.load offset=4", "i32.const 0", "local.get $a",
             "i32.const 0", "call $hamt$collect", "drop",
             "i32.const 1", "local.set $w",
@@ -1189,7 +1198,7 @@ def _op_enumerate(name: str, tag: str, offset: int) -> tuple[str, tuple[str, ...
         "local.get $m", "i32.load", "local.tee $n", "i32.eqz",
         "if", *_restore(), "i32.const 0", "i32.const 0", "return", "end",
         "local.get $m", "call $hamt$sorted", "local.set $buf",
-        *_alloc(["local.get $n", f"i32.const {cell}", "i32.mul"], "$out"),
+        *_alloc_n(["local.get $n"], cell, "$out"),
         "i32.const 0", "local.set $i",
         "block $done", "loop $cells",
         "local.get $i", "local.get $n", "i32.ge_u", "br_if $done",

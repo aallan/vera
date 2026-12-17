@@ -291,9 +291,14 @@ function readF64(offset) {
   return new DataView(memIn(offset, 8, 'f64 read')).getFloat64(offset, true);
 }
 
-/** Call the exported $alloc to allocate WASM heap memory. */
+/** Call the exported $alloc to allocate WASM heap memory.  The i32 the
+ *  call passes reduces a size modulo 2^32, so a size of 2^32 or more (or one
+ *  that is not a whole number) is passed as 2^32 - 1, which $alloc refuses
+ *  as heap_exhausted as it refuses every request of 2^31 or more (#1502):
+ *  the allocator, not the host, decides what fits. */
 function alloc(size) {
-  return rtRequired('alloc')(size);
+  const exact = Number.isInteger(size) && size >= 0 && size < 2 ** 32;
+  return rtRequired('alloc')(exact ? size : 2 ** 32 - 1);
 }
 
 /** Allocate a UTF-8 string in WASM memory; returns [ptr, len]. */

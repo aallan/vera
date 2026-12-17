@@ -13,8 +13,10 @@ from vera.skip import CodegenSkip
 from vera.wasm.helpers import (
     WasmSlotEnv,
     _is_host_handle_type,
+    alloc_elements,
     gc_shadow_push,
     gc_shadow_push_slot,
+    widen_count,
 )
 
 #: The bytes of one `array_range` element, an `Int`.
@@ -186,11 +188,12 @@ class CallsArraysMixin:
         instructions.append("i32.mul")
         instructions.append(f"local.set {old_bytes}")
 
-        # Allocate: (len_arr + 1) * elem_size = old_bytes + elem_size
-        instructions.append(f"local.get {old_bytes}")
-        instructions.append(f"i32.const {elem_size}")
-        instructions.append("i32.add")
-        instructions.append("call $alloc")
+        # Allocate (len_arr + 1) elements; old_bytes is below 2^31 for an
+        # array that exists, so it is exact wherever the allocation is made
+        instructions.extend(alloc_elements(
+            [*widen_count([f"local.get {len_arr}"]),
+             "i64.const 1", "i64.add"],
+            elem_size))
         instructions.append(f"local.set {dst}")
         instructions.extend(gc_shadow_push(dst))
 
@@ -307,11 +310,9 @@ class CallsArraysMixin:
         instructions.append("  i32.const 0")
         instructions.append("else")
 
-        # Allocate n * 8 bytes (Int elements are i64 = 8 bytes each)
-        instructions.append(f"  local.get {n_i32}")
-        instructions.append(f"  i32.const {_INT_BYTES}")
-        instructions.append("  i32.mul")
-        instructions.append("  call $alloc")
+        # Allocate n Int elements (an i64, 8 bytes, each)
+        instructions.extend(f"  {line}" for line in alloc_elements(
+            widen_count([f"local.get {n_i32}"]), _INT_BYTES))
         instructions.append(f"  local.set {dst}")
         instructions.extend(f"  {line}" for line in gc_shadow_push(dst))
 
@@ -433,9 +434,12 @@ class CallsArraysMixin:
         instructions.append("  i32.mul")
         instructions.append(f"  local.set {total_bytes}")
 
-        # Allocate
-        instructions.append(f"  local.get {total_bytes}")
-        instructions.append("  call $alloc")
+        # Allocate len_a + len_b elements, the sum taken in i64; the i32
+        # sizes above are exact wherever the allocation is made
+        instructions.extend(f"  {line}" for line in alloc_elements(
+            [*widen_count([f"local.get {len_a}"]),
+             *widen_count([f"local.get {len_b}"]), "i64.add"],
+            elem_size))
         instructions.append(f"  local.set {dst}")
         instructions.extend(f"  {line}" for line in gc_shadow_push(dst))
 
@@ -611,9 +615,9 @@ class CallsArraysMixin:
         instructions.append("  i32.mul")
         instructions.append(f"  local.set {total_bytes}")
 
-        # Allocate
-        instructions.append(f"  local.get {total_bytes}")
-        instructions.append("  call $alloc")
+        # Allocate slice_len elements
+        instructions.extend(f"  {line}" for line in alloc_elements(
+            widen_count([f"local.get {slice_len}"]), elem_size))
         instructions.append(f"  local.set {dst}")
         instructions.extend(f"  {line}" for line in gc_shadow_push(dst))
 
@@ -758,10 +762,8 @@ class CallsArraysMixin:
         instructions.append(f"local.set {fn_tmp}")
         instructions.extend(gc_shadow_push(fn_tmp))
 
-        instructions.append(f"local.get {arr_len}")
-        instructions.append(f"i32.const {b_size}")
-        instructions.append("i32.mul")
-        instructions.append("call $alloc")
+        instructions.extend(alloc_elements(
+            widen_count([f"local.get {arr_len}"]), b_size))
         instructions.append(f"local.set {dst}")
         instructions.extend(gc_shadow_push(dst))
 
@@ -957,10 +959,8 @@ class CallsArraysMixin:
         instructions.extend(gc_shadow_push(fn_tmp))
 
         # Worst-case allocation: every element passes the predicate.
-        instructions.append(f"local.get {arr_len}")
-        instructions.append(f"i32.const {t_size}")
-        instructions.append("i32.mul")
-        instructions.append("call $alloc")
+        instructions.extend(alloc_elements(
+            widen_count([f"local.get {arr_len}"]), t_size))
         instructions.append(f"local.set {dst}")
         instructions.extend(gc_shadow_push(dst))
 
@@ -1381,10 +1381,8 @@ class CallsArraysMixin:
         ins.extend(gc_shadow_push(arr_ptr))
 
         # dst = $alloc(len * sizeof(T))
-        ins.append(f"local.get {arr_len}")
-        ins.append(f"i32.const {t_size}")
-        ins.append("i32.mul")
-        ins.append("call $alloc")
+        ins.extend(alloc_elements(
+            widen_count([f"local.get {arr_len}"]), t_size))
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
@@ -1527,10 +1525,8 @@ class CallsArraysMixin:
         ins.append(f"local.set {fn_tmp}")
         ins.extend(gc_shadow_push(fn_tmp))
 
-        ins.append(f"local.get {arr_len}")
-        ins.append(f"i32.const {b_size}")
-        ins.append("i32.mul")
-        ins.append("call $alloc")
+        ins.extend(alloc_elements(
+            widen_count([f"local.get {arr_len}"]), b_size))
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
@@ -1975,7 +1971,7 @@ class CallsArraysMixin:
 
         arr_ptr = self.alloc_local("i32")
         arr_len = self.alloc_local("i32")
-        total = self.alloc_local("i32")
+        total = self.alloc_local("i64")
         dst = self.alloc_local("i32")
         idx = self.alloc_local("i32")
         inner_slot = self.alloc_local("i32")
@@ -1992,8 +1988,9 @@ class CallsArraysMixin:
         ins.append(f"local.set {arr_ptr}")
         ins.extend(gc_shadow_push(arr_ptr))
 
-        # Pass 1: total = sum of inner lengths.
-        ins.append("i32.const 0")
+        # Pass 1: total = sum of inner lengths, in i64 (#1502): inner
+        # arrays may share one block, so the sum is not bounded by the heap.
+        ins.append("i64.const 0")
         ins.append(f"local.set {total}")
         ins.append("i32.const 0")
         ins.append(f"local.set {idx}")
@@ -2012,9 +2009,9 @@ class CallsArraysMixin:
         ins.append(f"    local.set {inner_slot}")
         # total += inner_slot[4] (inner len)
         ins.append(f"    local.get {total}")
-        ins.append(f"    local.get {inner_slot}")
-        ins.append("    i32.load offset=4")
-        ins.append("    i32.add")
+        ins.extend(f"    {line}" for line in widen_count(
+            [f"local.get {inner_slot}", "i32.load offset=4"]))
+        ins.append("    i64.add")
         ins.append(f"    local.set {total}")
         # idx++
         ins.append(f"    local.get {idx}")
@@ -2025,11 +2022,8 @@ class CallsArraysMixin:
         ins.append("  end")
         ins.append("end")
 
-        # dst = $alloc(total * sizeof(T))
-        ins.append(f"local.get {total}")
-        ins.append(f"i32.const {t_size}")
-        ins.append("i32.mul")
-        ins.append("call $alloc")
+        # dst = total elements of T
+        ins.extend(alloc_elements([f"local.get {total}"], t_size))
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
@@ -2123,9 +2117,9 @@ class CallsArraysMixin:
         ins.append("  end")
         ins.append("end")
 
-        # Result: (dst, total)
+        # Result: (dst, total), total being where the copy ended
         ins.append(f"local.get {dst}")
-        ins.append(f"local.get {total}")
+        ins.append(f"local.get {write_idx}")
         return ins
 
     def _translate_array_sort_by(
@@ -2226,10 +2220,8 @@ class CallsArraysMixin:
         ins.extend(gc_shadow_push(fn_tmp))
 
         # dst = $alloc(arr_len * sizeof(T))
-        ins.append(f"local.get {arr_len}")
-        ins.append(f"i32.const {t_size}")
-        ins.append("i32.mul")
-        ins.append("call $alloc")
+        ins.extend(alloc_elements(
+            widen_count([f"local.get {arr_len}"]), t_size))
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 

@@ -900,6 +900,12 @@ SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
         "bitmap's room for it, a 64th of it",
     ),
     NarrowingSite(
+        "codegen/assembly.py:_ALLOC_N", 1,
+        "a request `$alloc_n` has just compared with `ALLOC_REQUEST_LIMIT` "
+        "in i64: only one below 2^31 is narrowed, and any other is passed "
+        "as the limit itself, which `$alloc` refuses (#1502)",
+    ),
+    NarrowingSite(
         "codegen/assembly.py:_emit_gc_collect", 1,
         "the mark bitmap's bytes, `$gc_heap_need($heap_ptr) - $heap_ptr`: "
         "a 64th of a heap below 2^31, so below 2^25",

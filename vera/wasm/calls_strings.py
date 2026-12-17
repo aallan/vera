@@ -19,8 +19,10 @@ from vera import ast
 from vera.wasm import float_print
 from vera.wasm.helpers import (
     WasmSlotEnv,
+    alloc_elements,
     emit_is_ascii_whitespace,
     gc_shadow_push,
+    widen_count,
 )
 
 class CallsStringsMixin:
@@ -147,11 +149,10 @@ class CallsStringsMixin:
         instructions.append(f"local.set {len_b}")
         instructions.append(f"local.set {ptr_b}")
 
-        # Allocate: total_len = len_a + len_b
-        instructions.append(f"local.get {len_a}")
-        instructions.append(f"local.get {len_b}")
-        instructions.append("i32.add")
-        instructions.append("call $alloc")
+        # Allocate: total_len = len_a + len_b, summed in i64
+        instructions.extend(alloc_elements(
+            [*widen_count([f"local.get {len_a}"]),
+             *widen_count([f"local.get {len_b}"]), "i64.add"], 1))
         instructions.append(f"local.set {dst}")
         instructions.extend(gc_shadow_push(dst))
 
@@ -469,6 +470,7 @@ class CallsStringsMixin:
         ptr_s = self.alloc_local("i32")
         len_s = self.alloc_local("i32")
         total_len = self.alloc_local("i32")
+        count = self.alloc_local("i64")
         dst = self.alloc_local("i32")
         out_idx = self.alloc_local("i32")
 
@@ -485,16 +487,18 @@ class CallsStringsMixin:
         ins.extend(gc_shadow_push(ptr_s))
 
         # total = len_s * count, in i64: below 2^31 by the domain.
+        ins.extend(n_instrs)
+        ins.append(f"local.set {count}")
         ins.append(f"local.get {len_s}")
         ins.append("i64.extend_i32_u")
-        ins.extend(n_instrs)
+        ins.append(f"local.get {count}")
         ins.append("i64.mul")
         ins.append("i32.wrap_i64")
         ins.append(f"local.set {total_len}")
 
-        # Allocate output buffer
-        ins.append(f"local.get {total_len}")
-        ins.append("call $alloc")
+        # Allocate output buffer: count copies of len_s bytes
+        ins.extend(alloc_elements(
+            [f"local.get {count}"], [f"local.get {len_s}"]))
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
@@ -1536,7 +1540,7 @@ class CallsStringsMixin:
         i = self.alloc_local("i32")
         j = self.alloc_local("i32")
         matched = self.alloc_local("i32")
-        new_len = self.alloc_local("i32")
+        new_len64 = self.alloc_local("i64")
         dst = self.alloc_local("i32")
         out_idx = self.alloc_local("i32")
         copy_idx = self.alloc_local("i32")
@@ -1592,7 +1596,7 @@ class CallsStringsMixin:
         ins.append("    end")
         ins.append("  end")
         ins.append(f"  local.get {len_h}")
-        ins.append(f"  local.set {new_len}")
+        ins.append(f"  local.set {out_idx}")
         ins.append("  br $rp_main")
         ins.append("end")
 
@@ -1666,21 +1670,22 @@ class CallsStringsMixin:
         ins.append("  end")
         ins.append("end")
 
-        # Compute new_len = len_h - count * len_n + count * len_r
-        ins.append(f"local.get {len_h}")
-        ins.append(f"local.get {count}")
-        ins.append(f"local.get {len_n}")
-        ins.append("i32.mul")
-        ins.append("i32.sub")
-        ins.append(f"local.get {count}")
-        ins.append(f"local.get {len_r}")
-        ins.append("i32.mul")
-        ins.append("i32.add")
-        ins.append(f"local.set {new_len}")
+        # new_len = len_h - count * len_n + count * len_r, in i64 (#1502):
+        # with a short needle and a long replacement the 32-bit sum wrapped.
+        # Each product is below 2^62, and the sum is never negative.
+        ins.extend(widen_count([f"local.get {len_h}"]))
+        ins.extend(widen_count([f"local.get {count}"]))
+        ins.extend(widen_count([f"local.get {len_n}"]))
+        ins.append("i64.mul")
+        ins.append("i64.sub")
+        ins.extend(widen_count([f"local.get {count}"]))
+        ins.extend(widen_count([f"local.get {len_r}"]))
+        ins.append("i64.mul")
+        ins.append("i64.add")
+        ins.append(f"local.set {new_len64}")
 
         # Allocate result
-        ins.append(f"local.get {new_len}")
-        ins.append("call $alloc")
+        ins.extend(alloc_elements([f"local.get {new_len64}"], 1))
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
@@ -1803,9 +1808,9 @@ class CallsStringsMixin:
 
         ins.append("end")  # end $rp_main
 
-        # Result: (dst, new_len)
+        # Result: (dst, new_len), new_len being where the copy ended
         ins.append(f"local.get {dst}")
-        ins.append(f"local.get {new_len}")
+        ins.append(f"local.get {out_idx}")
         return ins
 
     def _translate_split(
@@ -1984,10 +1989,8 @@ class CallsStringsMixin:
         ins.append(f"local.set {seg_count}")
 
         # Allocate array: seg_count * 8 bytes
-        ins.append(f"local.get {seg_count}")
-        ins.append("i32.const 8")
-        ins.append("i32.mul")
-        ins.append("call $alloc")
+        ins.extend(alloc_elements(
+            widen_count([f"local.get {seg_count}"]), 8))
         ins.append(f"local.set {arr}")
         ins.extend(gc_shadow_push(arr))
 
@@ -2200,7 +2203,7 @@ class CallsStringsMixin:
         arr_count = self.alloc_local("i32")
         ptr_sep = self.alloc_local("i32")
         len_sep = self.alloc_local("i32")
-        total_len = self.alloc_local("i32")
+        total_len = self.alloc_local("i64")
         dst = self.alloc_local("i32")
         i = self.alloc_local("i32")
         out_idx = self.alloc_local("i32")
@@ -2219,8 +2222,9 @@ class CallsStringsMixin:
         ins.append(f"local.set {len_sep}")
         ins.append(f"local.set {ptr_sep}")
 
-        # ---- Pass 1: compute total length ----
-        ins.append("i32.const 0")
+        # ---- Pass 1: compute total length, in i64 (#1502): the strings
+        # may share one block, so the sum is not bounded by the heap ----
+        ins.append("i64.const 0")
         ins.append(f"local.set {total_len}")
         ins.append("i32.const 0")
         ins.append(f"local.set {i}")
@@ -2239,8 +2243,8 @@ class CallsStringsMixin:
         ins.append("    i32.load offset=4")
         ins.append(f"    local.set {str_len}")
         ins.append(f"    local.get {total_len}")
-        ins.append(f"    local.get {str_len}")
-        ins.append("    i32.add")
+        ins.extend(f"    {x}" for x in widen_count([f"local.get {str_len}"]))
+        ins.append("    i64.add")
         ins.append(f"    local.set {total_len}")
         ins.append(f"    local.get {i}")
         ins.append("    i32.const 1")
@@ -2256,18 +2260,17 @@ class CallsStringsMixin:
         ins.append("i32.gt_u")
         ins.append("if")
         ins.append(f"  local.get {total_len}")
-        ins.append(f"  local.get {arr_count}")
-        ins.append("  i32.const 1")
-        ins.append("  i32.sub")
-        ins.append(f"  local.get {len_sep}")
-        ins.append("  i32.mul")
-        ins.append("  i32.add")
+        ins.extend(f"  {x}" for x in widen_count([f"local.get {arr_count}"]))
+        ins.append("  i64.const 1")
+        ins.append("  i64.sub")
+        ins.extend(f"  {x}" for x in widen_count([f"local.get {len_sep}"]))
+        ins.append("  i64.mul")
+        ins.append("  i64.add")
         ins.append(f"  local.set {total_len}")
         ins.append("end")
 
         # Allocate result
-        ins.append(f"local.get {total_len}")
-        ins.append("call $alloc")
+        ins.extend(alloc_elements([f"local.get {total_len}"], 1))
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
@@ -2370,9 +2373,9 @@ class CallsStringsMixin:
         ins.append("  end")
         ins.append("end")
 
-        # Result: (dst, total_len)
+        # Result: (dst, total_len), total_len being where the copy ended
         ins.append(f"local.get {dst}")
-        ins.append(f"local.get {total_len}")
+        ins.append(f"local.get {out_idx}")
         return ins
 
     # ==================================================================
@@ -3216,10 +3219,8 @@ class CallsStringsMixin:
         ins.extend(gc_shadow_push(ptr_s))
 
         # outer = $alloc(slen * 8)
-        ins.append(f"local.get {slen}")
-        ins.append("i32.const 8")
-        ins.append("i32.mul")
-        ins.append("call $alloc")
+        ins.extend(alloc_elements(
+            widen_count([f"local.get {slen}"]), 8))
         ins.append(f"local.set {outer}")
         ins.extend(gc_shadow_push(outer))
 
@@ -3603,10 +3604,8 @@ class CallsStringsMixin:
             ins.append("end")
 
         # Allocate outer array buffer (count * 8 bytes)
-        ins.append(f"local.get {count}")
-        ins.append("i32.const 8")
-        ins.append("i32.mul")
-        ins.append("call $alloc")
+        ins.extend(alloc_elements(
+            widen_count([f"local.get {count}"]), 8))
         ins.append(f"local.set {outer}")
         ins.extend(gc_shadow_push(outer))
 
