@@ -249,12 +249,17 @@ TRAP_KINDS: dict[str, TrapKind] = _kinds(
         "The program ran out of heap memory.  The heap has a 2 GiB ceiling "
         "— one allocation, and all live data together, must stay below "
         "2^31 bytes (`$alloc` in `vera/codegen/assembly.py`) — and the host "
-        "may refuse to grow memory before that.  The collector has already "
-        "reclaimed everything unreachable when this fires, so the live data "
-        "itself is too large: build smaller values (a very long "
-        "`string_repeat`, `array_range` or accumulated string is the usual "
-        "cause), or process the input in pieces instead of holding it all "
-        "at once.  Under `--target wasi-p2`, one host result (an argument "
+        "may refuse to grow memory before that.  An allocation collects "
+        "before it grows memory, so the live data itself is usually what is "
+        "too large: build smaller values (a very long `string_repeat`, "
+        "`array_range` or accumulated string is the usual cause), or process "
+        "the input in pieces instead of holding it all at once.  A deep "
+        "recursion can also stop here with unreachable data still in the "
+        "heap: the shadow stack grows by allocating a chunk without a "
+        "collection, so make the recursion shallower (an accumulator and a "
+        "tail call) where its depth grows with the input.  A collection "
+        "itself needs memory for its mark bitmap, one sixty-fourth of the "
+        "heap.  Under `--target wasi-p2`, one host result (an argument "
         "list, a line of input) must also fit the adapter's 64 KiB arena.",
     ),
     TrapKind(
@@ -495,7 +500,8 @@ TRAP_EMITTERS: dict[str, TrapEmitter] = _emitters(
     # --- runtime functions: one per module, no source site --------------
     TrapEmitter(
         "codegen/assembly.py:heap_trap", "heap_exhausted", (), "signal",
-        "none: renders the trap of `$alloc` (a request of 2 GiB or more, a "
+        "none: renders the trap of the allocator, `$alloc_with` (a request "
+        "of 2 GiB or more, a "
         "refused `memory.grow`, the 2 GiB heap ceiling), of "
         "`$gc_collect`'s mark-bitmap growth, and of the growth of the "
         "explicit stack a `decreases` rank walk keeps above the heap "

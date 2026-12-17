@@ -1911,12 +1911,12 @@ _CONTRACT_CALL = re.compile(r"call \$vera\.contract_fail\b")
 _FUNC = re.compile(r"^  \(func \$(:?)([^\s()]+)", re.M)
 
 #: Runtime functions, emitted once per module and belonging to no source
-#: site, so their signals are not per-site checks: the allocator, the
-#: collector, and (#1883) the `decreases` guard's rank walk, which grows
+#: site, so their signals are not per-site checks: the allocator (its body
+#: `$alloc_with` and its entry `$alloc`, #1719), the collector, and (#1883) the `decreases` guard's rank walk, which grows
 #: memory for its explicit stack and names its exhaustion as `$alloc`
 #: does.  Only a name without the `:` is exempt, so a user function of
 #: the same name (`$:alloc`, `$:dec_size_demo`) is counted.
-_RUNTIME_FUNCTIONS = {"alloc", "gc_collect"}
+_RUNTIME_FUNCTIONS = {"alloc", "alloc_with", "gc_collect"}
 _RUNTIME_PREFIXES = ("dec_size_",)
 
 

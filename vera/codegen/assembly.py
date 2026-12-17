@@ -440,9 +440,6 @@ class AssemblyMixin:
                 f"  (global $gc_stack_base i32 "
                 f"(i32.const {gc_stack_base}))"
             )
-            # #1719: set while `$gc_push_slow` allocates a chunk, and
-            # `$gc_collect` does nothing while it is: a push never collects.
-            parts.append("  (global $gc_linking (mut i32) (i32.const 0))")
             parts.append(
                 f"  (global $gc_heap_start i32 "
                 f"(i32.const {gc_heap_start}))"
@@ -643,16 +640,23 @@ class AssemblyMixin:
     # -----------------------------------------------------------------
 
     def _emit_alloc(self) -> str:
-        """Emit the $alloc function with GC headers, free list, and grow.
+        """Emit the allocator: ``$alloc_with`` and its entry ``$alloc``.
 
-        $alloc(payload_size) -> ptr  (ptr points past the 4-byte header)
+        $alloc_with(payload_size, collect) -> ptr  (ptr points past the
+        4-byte header).  ``$alloc(payload_size)`` is
+        ``$alloc_with(payload_size, 1)``: every allocation a program or a
+        host makes may collect.  ``$gc_push_slow`` passes 0, so the chunk a
+        push links is allocated without a collection (#1719: a push never
+        collects, ``gc_shadow_push``).  The choice is an argument, not
+        module state, so a trap inside the allocation leaves nothing behind
+        for a later call on the same instance to read.
 
         Algorithm:
           1. Try the free list (next fit from ``$gc_fl_prev``, #2016).
           2. Bump-allocate with a 4-byte object header.
           3. If OOM: search the free list from the head to where step 1
-             started (#2016), else run $gc_collect, retry the free list,
-             else memory.grow.
+             started (#2016), else (when *collect*) run $gc_collect, retry
+             the free list, else memory.grow.
 
         Diagnostic mode: when ``VERA_EAGER_GC=1`` (case-insensitive,
         also accepts ``true``/``yes``/``on``) is set in the environment
@@ -677,12 +681,15 @@ class AssemblyMixin:
             "    ;; VERA_EAGER_GC=1 — force GC on every alloc to surface\n"
             "    ;; missing shadow-stack roots (debugging knob, see\n"
             "    ;; AssemblyMixin._emit_alloc docstring).\n"
-            "    call $gc_collect\n"
+            "    local.get $collect\n"
+            "    if\n"
+            "      call $gc_collect\n"
+            "    end\n"
             if eager
             else ""
         )
         return (
-            "  (func $alloc (param $size i32) (result i32)\n"
+            "  (func $alloc_with (param $size i32) (param $collect i32) (result i32)\n"
             "    (local $total i32)\n"
             "    (local $ptr i32)\n"
             "    (local $prev i32)\n"
@@ -826,8 +833,12 @@ class AssemblyMixin:
             "        end\n"
             "        end\n"
             "      end\n"
-            "      ;; No free block fits: collect\n"
-            "      call $gc_collect\n"
+            "      ;; No free block fits: collect, unless the caller is a\n"
+            "      ;; push linking a chunk (#1719)\n"
+            "      local.get $collect\n"
+            "      if\n"
+            "        call $gc_collect\n"
+            "      end\n"
             "      ;; Retry free list after GC\n"
             "      i32.const 0\n"
             "      local.set $prev\n"
@@ -967,6 +978,11 @@ class AssemblyMixin:
             "    i32.const 4\n"
             "    i32.add\n"
             "  )\n"
+            "  (func $alloc (param $size i32) (result i32)\n"
+            "    local.get $size\n"
+            "    i32.const 1\n"
+            "    return_call $alloc_with\n"
+            "  )\n"
             + _ALLOC_TAKE
         )
 
@@ -978,9 +994,15 @@ class AssemblyMixin:
         ``gc_shadow_push`` takes when ``$gc_sp`` stands at its chunk's end:
         it moves to the chunk after this one, allocating and linking one
         when none is linked yet, stores ``v`` there and leaves ``$gc_sp``
-        past it.  The allocation does not collect: ``$gc_linking`` is set
-        across it and ``$gc_collect`` returns at once while it is, so a push
-        never collects (the invariant ``gc_shadow_push`` states).  A new chunk is a heap block of twice the chunk
+        past it.  The allocation does not collect: it calls
+        ``$alloc_with`` with *collect* 0, so a push never collects (the
+        invariant ``gc_shadow_push`` states), and a trap inside the
+        allocation leaves no state that turns a later call's collections
+        off.  The only trap it can meet is the allocation's own
+        (``heap_exhausted``, or the engine's ``stack_exhausted`` at the
+        call), which comes before the chunk is linked or ``$gc_sp`` moves,
+        so the stack is left whole: ``$gc_sp`` at the full chunk's end, and
+        that chunk's link still 0.  A new chunk is a heap block of twice the chunk
         size, so a chunk aligned to its size fits inside it whatever the
         block's address; its header names the block, which the collector
         marks without scanning, so the sweep keeps it.  A chunk once linked
@@ -1011,13 +1033,10 @@ class AssemblyMixin:
             "    if\n"
             "      ;; No chunk after it yet: allocate one, aligned to its\n"
             "      ;; size inside a block of twice that, and link it.\n"
-            "      ;; No collection while it does (the push's invariant).\n"
-            "      i32.const 1\n"
-            "      global.set $gc_linking\n"
+            "      ;; The allocation does not collect (the push's invariant).\n"
             f"      i32.const {2 * chunk}\n"
-            "      call $alloc\n"
             "      i32.const 0\n"
-            "      global.set $gc_linking\n"
+            "      call $alloc_with\n"
             "      local.tee $block\n"
             f"      i32.const {chunk - 1}\n"
             "      i32.add\n"
@@ -1840,13 +1859,6 @@ class AssemblyMixin:
             "    (local $ck_block i32)\n"
             + wrap_locals
             + "\n"
-            "    ;; #1719: a push linking a chunk is allocating it, and a\n"
-            "    ;; push never collects (gc_shadow_push): its allocation\n"
-            "    ;; takes a free block or grows memory instead.\n"
-            "    global.get $gc_linking\n"
-            "    if\n"
-            "      return\n"
-            "    end\n"
             "    ;; Worklist region: gc_worklist_base .. gc_worklist_end.\n"
             "    ;; #573: bounded by the dedicated worklist-end\n"
             "    ;; constant, not by $gc_heap_start.\n"
@@ -1976,7 +1988,10 @@ class AssemblyMixin:
             "    ;; Mark the heap block of each linked chunk, without scanning\n"
             "    ;; it, so the sweep keeps it: its slots above $gc_sp are no\n"
             "    ;; roots.  Marked before the drain, so no word that names\n"
-            "    ;; the block has it scanned.\n"
+            "    ;; the block has it scanned.  A rescan of #1510's dirty\n"
+            "    ;; range does scan a marked block in its range, a chunk's\n"
+            "    ;; too: a stale slot there over-retains for that\n"
+            "    ;; collection only (spec 12.5.4, Mark).\n"
             "    global.get $gc_stack_base\n"
             "    local.set $run\n"
             "    block $ck_done\n"

@@ -106,7 +106,7 @@ _SPARE_PAGES = 4
 #: (the eager prefix's collection, at the top, is indented less), and its
 #: `memory.grow`.  At both, no block on the free list may fit the request.
 _PRESSURE_POINTS = (
-    ("      call $gc_collect\n", 0),
+    ("        call $gc_collect\n", 0),
     ("        memory.grow\n", 1),
 )
 
@@ -121,13 +121,13 @@ def _with_pressure_hook(wat: str) -> str:
     at = wat.index(imp)
     wat = (wat[:at] + '(import "dbg" "pressure" (func $dbg_pressure (param i32 i32)))\n  '
            + wat[at:])
-    head, alloc = wat.split("  (func $alloc ", 1)
+    head, alloc = wat.split("  (func $alloc_with ", 1)
     alloc, tail = alloc.split("\n  )\n", 1)
     for point, kind in _PRESSURE_POINTS:
         assert alloc.count(point) == 1, point
         alloc = alloc.replace(
             point, f"local.get $size\ni32.const {kind}\ncall $dbg_pressure\n" + point)
-    return head + "  (func $alloc " + alloc + "\n  )\n" + tail
+    return head + "  (func $alloc_with " + alloc + "\n  )\n" + tail
 
 
 @functools.cache

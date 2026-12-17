@@ -541,10 +541,10 @@ def gc_shadow_push(local_idx: int | str) -> list[str]:
     push ``$gc_sp - 4`` is the slot it wrote.  Nothing bounds the stack but
     the heap the chunks are allocated in.
 
-    THE INVARIANT: a push never collects.  ``$gc_push_slow`` sets
-    ``$gc_linking`` while it allocates a chunk, and ``$gc_collect`` returns
-    at once while it is set, so the allocation takes a free block or grows
-    memory.  A run of pushes is therefore atomic with respect to the
+    THE INVARIANT: a push never collects.  ``$gc_push_slow`` allocates a
+    chunk through ``$alloc_with`` with *collect* 0, so the allocation takes
+    a free block or grows memory; the choice is the call's argument, so a
+    trap inside it leaves no state behind.  A run of pushes is therefore atomic with respect to the
     collector, and every emitter and host may push several values held only
     in locals, one after another, with nothing else rooting the ones not yet
     pushed.  The prologue of a function a ``return_call`` enters depends on

@@ -560,8 +560,8 @@ def _stores_through_saved_sp(wat: str) -> tuple[set[str], set[str]]:
             nxt = lines[i + 1]
             if nxt.startswith("local.set "):
                 saved.add(nxt.split()[1])
-            elif lines[i + 1:i + 4] == ["i32.const 4", "i32.sub", lines[i + 3]] and \
-                    lines[i + 3].startswith("local.set "):
+            elif i + 3 < len(lines) and lines[i + 1:i + 3] == ["i32.const 4", "i32.sub"] \
+                    and lines[i + 3].startswith("local.set "):
                 after.add(f"{n}:{lines[i + 3].split()[1]}")
         for i in range(len(lines) - 2):
             a, b, c = lines[i:i + 3]
@@ -634,22 +634,34 @@ def _outcome(run_one: Callable[[int], tuple[object, str | None]], n: int) -> tup
     return value, kind
 
 
-def _call_stack_limit(run_one: Callable[[int], tuple[object, str | None]]) -> int:
-    """The deepest *n* that returns on this host: the engine's call stack
-    ends there, at a depth that is the host's (its frame sizes), so it is
-    measured, never written.  Doubles from 1,024 to the first
-    `stack_exhausted`, then bisects."""
+def _call_stack_limit(
+        run_one: Callable[[int], tuple[object, str | None]],
+) -> tuple[int, dict[int, tuple[object, str | None]]]:
+    """The deepest *n* that returns on this host, with every outcome the
+    search saw: the engine's call stack ends there, at a depth that is the
+    host's (its frame sizes), so it is measured, never written.  Doubles
+    from 1,024 to the first `stack_exhausted`, then bisects.  The caller
+    reads the outcomes at the limit and one deeper from what the search
+    saw, not from a second run: where the stack ends can move by a frame
+    from one process to the next (the stack's own start), and a second run
+    at the boundary failed once under load."""
+    seen: dict[int, tuple[object, str | None]] = {}
+
+    def at(n: int) -> str | None:
+        seen[n] = _outcome(run_one, n)
+        return seen[n][1]
+
     lo, hi = 0, 1024
-    while _outcome(run_one, hi)[1] is None:
+    while at(hi) is None:
         lo, hi = hi, hi * 2
         assert hi <= PAST_THE_CALL_STACK, "the call stack never ended"
     while hi - lo > 1:
         mid = (lo + hi) // 2
-        if _outcome(run_one, mid)[1] is None:
+        if at(mid) is None:
             lo = mid
         else:
             hi = mid
-    return lo
+    return lo, seen
 
 
 def _native(target: object, fn: str, **kw: object) -> Callable[[int], tuple[object, str | None]]:
@@ -677,15 +689,15 @@ def _assert_past_the_old_bound(run_one: Callable[[int], tuple[object, str | None
     depth this host reaches it returns its value, one deeper
     `stack_exhausted`.  A host whose call stack ends below 4,095 for the
     shape shows it by its own measurement."""
-    limit = _call_stack_limit(run_one)
+    limit, seen = _call_stack_limit(run_one)
     for n in OLD_BOUND:
         value, kind = _outcome(run_one, n)
         if kind is None:
             assert value == expected(n), (n, value)
         else:
             assert n > limit, (n, limit)
-    assert _outcome(run_one, limit) == (expected(limit), None)
-    assert _outcome(run_one, limit + 1)[1] == "stack_exhausted"
+    assert seen[limit] == (expected(limit), None)
+    assert seen[limit + 1][1] == "stack_exhausted"
 
 
 def test_repro_1719_returns_past_the_old_bound_natively() -> None:
@@ -765,7 +777,140 @@ def test_repro_a_module_with_no_data_collects(monkeypatch: pytest.MonkeyPatch) -
     assert ran.execution.value == 30
 
 
-_HOST_PAST_THE_OLD_BOUND = _ISSUE.replace("public fn depth", "private fn depth") + """
+# ---------------------------------------------------------------------------
+# A trap inside a push's chunk allocation, then a second call on the instance
+# ---------------------------------------------------------------------------
+
+#: `first` makes 40 MB of garbage, then recurses until the engine's call
+#: stack ends, every frame pushing its six `@Pt` parameters (a chunk of 32
+#: bytes holds six roots, so every frame links one) and no frame allocating,
+#: so the only allocations after the garbage are the chunks pushes link.
+#: `second` allocates 32 MB, which fits a 64 MiB memory only once the
+#: garbage is collected.  `{padding}` frames under the recursion move where
+#: the call stack ends against where a push links a chunk.
+_TRAP_THEN_CALL = """
+private data Pt {{ P(Nat) }}
+
+private fn pt_nat(@Pt -> @Nat)
+  requires(true) ensures(true) effects(pure)
+{{
+  match @Pt.0 {{ P(@Nat) -> @Nat.0 }}
+}}
+
+private fn dive(@Pt, @Pt, @Pt, @Pt, @Pt, @Pt, @Nat -> @Nat)
+  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
+{{
+  if @Nat.0 == 0 then {{ pt_nat(P(0)) }} else {{
+    1 + dive(@Pt.0, @Pt.1, @Pt.2, @Pt.3, @Pt.4, @Pt.5, @Nat.0 - 1)
+  }}
+}}
+
+private fn pad(@Pt, @Nat, @Nat -> @Nat)
+  requires(true) ensures(true) decreases(@Nat.1) effects(pure)
+{{
+  if @Nat.1 == 0 then {{ dive(@Pt.0, @Pt.0, @Pt.0, @Pt.0, @Pt.0, @Pt.0, @Nat.0) }} else {{
+    1 + pad(@Pt.0, @Nat.1 - 1, @Nat.0)
+  }}
+}}
+
+private fn burn(@Nat -> @Nat)
+  requires(true) ensures(true) effects(pure)
+{{
+  array_length(array_range(0, @Nat.0))
+}}
+
+public fn first(@Nat -> @Nat)
+  requires(true) ensures(true) effects(pure)
+{{
+  let @Pt = P(1);
+  burn(5000000) + pad(@Pt.0, {padding}, @Nat.0)
+}}
+
+public fn second(@Nat -> @Nat)
+  requires(true) ensures(true) effects(pure)
+{{
+  burn(@Nat.0)
+}}
+"""
+
+#: Two calls on one instance of the browser runtime, as a page makes them;
+#: the first call's engine error stack is kept, to name the function the
+#: call stack ended in.
+_TWO_CALLS = r"""
+import { readFileSync } from 'fs';
+const [, , runtimeUrl, wasmPath] = process.argv;
+let firstStack = null;
+const instantiate = WebAssembly.instantiate;
+WebAssembly.instantiate = async (...xs) => {
+  const inst = await instantiate(...xs);
+  const exports = {};
+  for (const [k, v] of Object.entries(inst.exports)) {
+    exports[k] = typeof v !== 'function' ? v : (...args) => {
+      try { return v(...args); } catch (e) {
+        if (firstStack === null) firstStack = String(e && e.stack);
+        throw e;
+      }
+    };
+  }
+  return { exports };
+};
+Error.stackTraceLimit = 8;
+const rt = await import(runtimeUrl);
+await rt.initFromBytes(readFileSync(wasmPath));
+const out = {};
+for (const [fn, arg] of [['first', 1000000n], ['second', 4000000n]]) {
+  try {
+    out[fn] = { value: String(rt.call(fn, arg)), kind: null };
+  } catch (e) {
+    out[fn] = { value: null, kind: e.kind || String(e) };
+  }
+}
+out.frames = (firstStack || '').split('\n').slice(1)
+  .map(line => line.trim().split(' ')[1]);
+process.stdout.write(JSON.stringify(out));
+"""
+
+#: Paddings swept: where the call stack ends moves by one frame each.
+TRAP_PADDINGS = 24
+
+
+@needs_node
+def test_repro_a_trap_inside_a_pushs_allocation_leaves_the_collector_on(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The browser runtime calls into the same instance after a trap.  While
+    a push linked a chunk it set a global that turned the collector off and
+    cleared it after the allocation, so a call whose stack ended inside that
+    allocation left the collector off, and the next call stopped
+    `heap_exhausted` with 40 MB of garbage in the heap.  The push now asks
+    the allocator not to collect by an argument, which no trap can leave
+    behind.  Each padding is a fresh instance; in some of them the call
+    stack ends inside the chunk's allocation, which the engine's stack shows
+    (the premise), and in every one the second call returns."""
+    from tests.node_helpers import ROOT
+    script = tmp_path / "two_calls.mjs"
+    script.write_text(_TWO_CALLS, encoding="utf-8")
+    runtime = (ROOT / "vera" / "browser" / "runtime.mjs").as_uri()
+    inside = []
+    for padding in range(TRAP_PADDINGS):
+        result = _compile(_TRAP_THEN_CALL.format(padding=padding), 32, True,
+                          monkeypatch).result
+        wasm = tmp_path / f"trap{padding}.wasm"
+        wasm.write_bytes(result.wasm_bytes)
+        proc = subprocess.run(
+            [NODE or "node", "--experimental-wasm-exnref", "--wasm-max-mem-pages=1024",
+             str(script), runtime, str(wasm)],
+            capture_output=True, text=True, encoding="utf-8", timeout=300, check=False)
+        out = json.loads(proc.stdout)
+        assert out["first"]["kind"] == "stack_exhausted", (padding, out["first"])
+        assert out["second"] == {"value": "4000000", "kind": None}, (padding, out)
+        frames = out["frames"]
+        # The call stack ended in a function `$gc_push_slow` called.
+        if "gc_push_slow" in frames[1:]:
+            inside.append(padding)
+    assert inside, "no padding ended the call stack inside a chunk's allocation"
+
+
+_HOST_PAST_THE_OLD_BOUND =_ISSUE.replace("public fn depth", "private fn depth") + """
 private fn tot(@Array<String>, @Nat, @Nat -> @Nat)
   requires(@Nat.0 <= array_length(@Array<String>.0)) ensures(true)
   decreases(@Nat.0) effects(pure)

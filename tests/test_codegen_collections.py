@@ -668,11 +668,11 @@ public fn main(@Unit -> @Int)
 }
 """
         result = _compile_ok(source)
-        # Locate $alloc via boundary-safe regex (not `find()`,
-        # which could false-match an `$alloc_xxx` symbol).
-        alloc_match = re.search(r"\(func \$alloc\b", result.wat)
+        # Locate the allocator's body, `$alloc_with` (#1719: `$alloc` is
+        # its entry), via boundary-safe regex (not `find()`).
+        alloc_match = re.search(r"\(func \$alloc_with\b", result.wat)
         assert alloc_match is not None, (
-            "`$alloc` function not found in WAT"
+            "`$alloc_with` function not found in WAT"
         )
         alloc_start = alloc_match.start()
         next_fn = re.search(

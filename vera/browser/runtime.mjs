@@ -78,7 +78,7 @@ const TRAP_TABLE = {
     "heap_exhausted": {
       "code": 9,
       "description": "Heap exhausted",
-      "fix": "The program ran out of heap memory.  The heap has a 2 GiB ceiling \u2014 one allocation, and all live data together, must stay below 2^31 bytes (`$alloc` in `vera/codegen/assembly.py`) \u2014 and the host may refuse to grow memory before that.  The collector has already reclaimed everything unreachable when this fires, so the live data itself is too large: build smaller values (a very long `string_repeat`, `array_range` or accumulated string is the usual cause), or process the input in pieces instead of holding it all at once.  Under `--target wasi-p2`, one host result (an argument list, a line of input) must also fit the adapter's 64 KiB arena.",
+      "fix": "The program ran out of heap memory.  The heap has a 2 GiB ceiling \u2014 one allocation, and all live data together, must stay below 2^31 bytes (`$alloc` in `vera/codegen/assembly.py`) \u2014 and the host may refuse to grow memory before that.  An allocation collects before it grows memory, so the live data itself is usually what is too large: build smaller values (a very long `string_repeat`, `array_range` or accumulated string is the usual cause), or process the input in pieces instead of holding it all at once.  A deep recursion can also stop here with unreachable data still in the heap: the shadow stack grows by allocating a chunk without a collection, so make the recursion shallower (an accumulator and a tail call) where its depth grows with the input.  A collection itself needs memory for its mark bitmap, one sixty-fourth of the heap.  Under `--target wasi-p2`, one host result (an argument list, a line of input) must also fit the adapter's 64 KiB arena.",
       "siteMessage": false
     },
     "host_error": {
@@ -349,18 +349,20 @@ function gcRooted(ptr, fn) {
 // CLI-side ``_ShadowGuard`` discipline — raise rather than silently
 // degrade.  A caller reaching this point (allocMapOf, the
 // markdown builders, et al.) requires the value to be rooted across
-// an allocation window; if ``$gc_sp`` / ``$gc_push`` are
-// missing the module was compiled without GC support but is still
-// trying to build multi-alloc values — that's a build-config bug
-// and should surface immediately, not as a downstream UAF.
+// an allocation window.  Every module this compiler builds with a
+// host import that allocates exports ``$gc_sp`` and ``$gc_push``, so
+// a module without them was built by another compiler release (one
+// before #1719 has no ``$gc_push``): the module and this runtime
+// disagree on the host ABI, which should surface immediately, not as
+// a downstream UAF.
 function gcShadowPush(value) {
   if (!wasm || !rt('gc_sp') || !rt('gc_push')) {
     throw new RuntimeInvariantError(
-      '#707 browser runtime: $gc_sp / $gc_push not exported; ' +
-      'module was built without GC support — multi-alloc host builders ' +
-      '(JSON / HTML / markdown) cannot root intermediates.  Recompile ' +
-      'with GC enabled (a module that allocates, or declares a JSON, ' +
-      'HTML, Decimal or Markdown import, has it).'
+      '#707 browser runtime: the module exports no vera.gc_sp / ' +
+      'vera.gc_push, which this runtime\'s host builders (JSON / HTML / ' +
+      'markdown) root their intermediates through; it was not built by ' +
+      'the compiler release this runtime ships with (the two disagree on ' +
+      'the host ABI).  Recompile the program with that release.'
     );
   }
   rt('gc_push')(value | 0);
