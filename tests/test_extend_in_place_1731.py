@@ -51,7 +51,7 @@ import pytest
 import wasmtime
 
 from tests import pipeline
-from tests.node_helpers import HARNESS, HAS_EXNREF, NODE, NEEDS_NODE_REASON
+from tests.node_helpers import HAS_EXNREF, harness_command, needs_node
 from vera.heap_layout import (
     ALLOC_REQUEST_LIMIT,
     EXTEND_GROWTH,
@@ -415,7 +415,7 @@ def _node_stdout(wasm: bytes, tmp_path: Path) -> str:
     path = tmp_path / "cell.wasm"
     path.write_bytes(wasm)
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(path)],
+        harness_command(path),
         capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
@@ -461,7 +461,7 @@ def test_the_generator_reaches_every_operation() -> None:
         assert seen == want, (kind.name, want - seen)
 
 
-@pytest.mark.skipif(not HAS_EXNREF, reason=NEEDS_NODE_REASON)
+@needs_node
 def test_repro_older_versions_survive_extension(tmp_path: Path) -> None:
     """The reported shape, by hand: an accumulator's older versions kept,
     extended twice, and read after the newest grew in place."""
