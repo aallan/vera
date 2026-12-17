@@ -8,7 +8,17 @@ from __future__ import annotations
 
 import re
 
-from vera.heap_layout import ALLOC_REQUEST_LIMIT, HANDLE_MASK, HANDLE_TAG, HEAP_CEILING
+from vera.heap_layout import (
+    ALLOC_REQUEST_LIMIT,
+    EXTEND_GROWTH,
+    EXTEND_TRAILER,
+    HANDLE_MASK,
+    HANDLE_TAG,
+    HEADER_EXTENDABLE,
+    HEADER_LOW_BITS,
+    HEADER_SIZE_UNIT,
+    HEAP_CEILING,
+)
 from vera.builtins import (
     HOST_FAMILIES,
     Gate,
@@ -129,13 +139,252 @@ _ALLOC_N = (
 )
 
 
+def _wat_lines(indent: str, *lines: str) -> str:
+    return "".join(f"{indent}{line}\n" for line in lines)
+
+
+#: A header's payload size, from the header on the stack (spec §12.5.2):
+#: every reader of a size takes it this one way, past the mark and the
+#: extendable flag (`vera.heap_layout`).
+def header_size(indent: str) -> str:
+    return _wat_lines(indent, f"i32.const {~HEADER_LOW_BITS}", "i32.and",
+                      "i32.const 1", "i32.shr_u")
+
+
+#: The header of a block handed out for a request of the size on the stack:
+#: the size rounded up to a word, shifted past the mark (unmarked) and the
+#: flag (clear).  `$alloc` and `$alloc_take` write it.
+_HEADER_OF_SIZE = _wat_lines(
+    "    ", f"i32.const {HEADER_SIZE_UNIT - 1}", "i32.add", "i32.const 1",
+    "i32.shl", f"i32.const {~HEADER_LOW_BITS}", "i32.and")
+
+
+def _scan_extent(indent: str) -> str:
+    """The mark scan's extent of the object at ``$obj_ptr``, given its
+    ``$header`` and its payload size in ``$obj_size``: an extendable block
+    is scanned over the words wholly inside its used length, which no
+    value's bytes pass, so no byte of its spare capacity or of the
+    used-length word itself is read as part of a pointer
+    (`vera.heap_layout`).  The used length rounded down to a word drops
+    only a word that ends past it, which holds no pointer a value holds:
+    a value's pointer is a whole word at a word offset, below its length.
+    The drain and the rescan both take the extent from here."""
+    return _wat_lines(
+        indent,
+        "local.get $header", f"i32.const {HEADER_EXTENDABLE}", "i32.and",
+        "if",
+        "  local.get $obj_ptr", "  local.get $obj_size", "  i32.add",
+        f"  i32.const {EXTEND_TRAILER}", "  i32.sub", "  i32.load",
+        f"  i32.const {-HEADER_SIZE_UNIT}", "  i32.and",
+        "  local.set $obj_size",
+        "end")
+
+
+def _copy() -> str:
+    """``$copy(dst, src, n)``: the module's one byte copy.  Every built-in,
+    and every runtime function, copies every run of bytes it copies
+    unchanged through it (``vera.wasm.helpers.copy_bytes``), so the
+    ``copied_bytes`` work counter, added to here, counts them all; a
+    built-in that transforms bytes as it writes them (a reversal, a case
+    change, an encoding, an escape) writes them itself."""
+    return (
+        "  (func $copy (param $dst i32) (param $src i32) (param $n i32)\n"
+        + work_count("copied_bytes", ["local.get $n"], "    ")
+        + "    local.get $dst\n"
+        "    local.get $src\n"
+        "    local.get $n\n"
+        "    memory.copy\n"
+        "  )"
+    )
+
+
+#: The bytes `$extend` refuses: a value that long has no block, its
+#: capacity rounded up to a word with the used length beside it.
+_EXTEND_LIMIT = ALLOC_REQUEST_LIMIT - 2 * HEADER_SIZE_UNIT
+
+#: What `$extend` adds to a capacity for the span of the block `$alloc`
+#: bumps for it, before the span's alignment to 8: the used length and
+#: the header, and 7 to round up (``align_up(capacity + 4 + 4, 8)``, as
+#: every walk steps).
+#: `$extend` computes the grown capacity and its span in an i32, for any
+#: value below `_EXTEND_LIMIT` bytes, and neither wraps
+#: (`tests/test_extend_in_place_1731.py` holds the bound).
+_SPAN_OVER_CAPACITY = EXTEND_TRAILER + 4 + 7
+
+
+def _emit_extend() -> str:
+    """``$extend(p, n, k) -> q``: the one way a built-in extends a value.
+
+    *p* and *n* are a value's address and its length in bytes; *k* is the
+    bytes to follow them.  The result *q* is a block whose first *n* bytes
+    are the value's and whose used length is ``n + k``; the caller writes
+    the *k* bytes at ``q + n`` before it allocates again.  The caller has
+    rooted *p* (and whatever it copies after), as it would around a
+    ``$alloc``.
+
+    In place, ``q`` is *p*: when *p* is an extendable block's address, its
+    used length is *n* and its capacity holds ``n + k``.  No other value
+    can see that write.  A value is an address and a length, and the
+    address of one held in the heap is its block's (the collector keeps a
+    block alive through its address alone, so no built-in returns an
+    address inside a block).  So every value whose address is *p* reads
+    the bytes below its own length; `$extend` is the only code that makes
+    one longer than the block's values before it, and it sets the used
+    length to that length.  The used length is therefore the longest any
+    value of *p* holds, the write lands at or past it, below the capacity,
+    on bytes no value reads, and any other holder of a value of length *n*
+    (the same value kept twice, an older version, one a closure, a data
+    structure or a host holds) now finds the used length longer than its
+    own, so extending it copies.
+
+    Otherwise *q* is a new extendable block: exactly ``n + k`` bytes, or
+    EXTEND_GROWTH times that when *p* was the newest value of an
+    extendable block that is full (the next extension of the result is
+    then in place) and the grown block, bumped from ``$heap_ptr``, would
+    end below the heap's ceiling, the bound ``$alloc_with`` holds every
+    bump to (spec §12.5.2).  So the grown request never passes the
+    ceiling where the exact one would not, and the capacity is the exact
+    one wherever the grown one does not fit (near the request limit among
+    them).  The block comes from ``$alloc``, which keeps the mark
+    bitmap's room for it (``$gc_heap_need``); ``$extend`` never moves
+    ``$heap_ptr`` or grows memory itself.  Under a memory limit the host
+    sets, the grown block can need a growth the limit refuses where the
+    exact one would not: ``$alloc`` then traps ``heap_exhausted`` after its
+    collection, which the cap contract allows (spec §12.5.4).  An empty
+    value names no block, so it is always copied.
+    """
+    size = header_size("          ")
+    word = _wat_lines("    ", f"i32.const {HEADER_SIZE_UNIT - 1}", "i32.add",
+                      f"i32.const {-HEADER_SIZE_UNIT}", "i32.and")
+    return (
+        "  (func $extend (param $p i32) (param $n i32) (param $k i32)"
+        " (result i32)\n"
+        "    (local $tot i32) (local $h i32) (local $cap i32)"
+        " (local $grow i32) (local $q i32)\n"
+        "    local.get $n\n"
+        "    local.get $k\n"
+        "    i32.add\n"
+        "    local.set $tot\n"
+        "    local.get $n\n"
+        "    if\n"
+        "      local.get $p\n"
+        "      global.get $gc_heap_start\n"
+        "      i32.ge_u\n"
+        "      local.get $p\n"
+        "      global.get $heap_ptr\n"
+        "      i32.lt_u\n"
+        "      i32.and\n"
+        "      if\n"
+        "        local.get $p\n"
+        "        i32.const 4\n"
+        "        i32.sub\n"
+        "        i32.load\n"
+        "        local.tee $h\n"
+        f"        i32.const {HEADER_EXTENDABLE}\n"
+        "        i32.and\n"
+        "        if\n"
+        "          local.get $h\n"
+        + size
+        + f"          i32.const {EXTEND_TRAILER}\n"
+        "          i32.sub\n"
+        "          local.set $cap\n"
+        "          ;; The newest value of its block: n is its used length\n"
+        "          local.get $p\n"
+        "          local.get $cap\n"
+        "          i32.add\n"
+        "          i32.load\n"
+        "          local.get $n\n"
+        "          i32.eq\n"
+        "          if\n"
+        "            local.get $tot\n"
+        "            local.get $cap\n"
+        "            i32.le_u\n"
+        "            if\n"
+        "              local.get $p\n"
+        "              local.get $cap\n"
+        "              i32.add\n"
+        "              local.get $tot\n"
+        "              i32.store\n"
+        "              local.get $p\n"
+        "              return\n"
+        "            end\n"
+        "            i32.const 1\n"
+        "            local.set $grow\n"
+        "          end\n"
+        "        end\n"
+        "      end\n"
+        "    end\n"
+        "    ;; A copy, into a new extendable block\n"
+        "    local.get $tot\n"
+        f"    i32.const {_EXTEND_LIMIT:#x}\n"
+        "    i32.ge_u\n"
+        "    if\n"
+        + heap_trap("      ")
+        + "    end\n"
+        "    ;; Its capacity, a whole number of words: the bytes times\n"
+        "    ;; the growth when the value was the newest of a full block\n"
+        "    ;; and the grown block, bumped from $heap_ptr, ends below\n"
+        "    ;; the heap's ceiling (the bound $alloc holds every bump\n"
+        "    ;; to), else the bytes\n"
+        "    local.get $tot\n"
+        f"    i32.const {EXTEND_GROWTH}\n"
+        "    i32.mul\n"
+        + word
+        + "    local.tee $cap\n"
+        "    local.get $tot\n"
+        + word
+        + "    local.get $grow\n"
+        "    local.get $cap\n"
+        f"    i32.const {_SPAN_OVER_CAPACITY}\n"
+        "    i32.add\n"
+        "    i32.const -8\n"
+        "    i32.and\n"
+        f"    i32.const {HEAP_CEILING:#x}\n"
+        "    global.get $heap_ptr\n"
+        "    i32.sub\n"
+        "    i32.lt_u\n"
+        "    i32.and\n"
+        "    select\n"
+        "    local.tee $cap\n"
+        "    ;; The block's size, through $alloc_n as every result's is\n"
+        "    ;; (#1502); here it is below 2^31 and exact either way\n"
+        "    i64.extend_i32_u\n"
+        f"    i64.const {EXTEND_TRAILER}\n"
+        "    i64.add\n"
+        "    i32.const 1\n"
+        "    call $alloc_n\n"
+        "    local.tee $q\n"
+        "    local.get $cap\n"
+        "    i32.add\n"
+        "    local.get $tot\n"
+        "    i32.store\n"
+        "    local.get $q\n"
+        "    i32.const 4\n"
+        "    i32.sub\n"
+        "    local.get $q\n"
+        "    i32.const 4\n"
+        "    i32.sub\n"
+        "    i32.load\n"
+        f"    i32.const {HEADER_EXTENDABLE}\n"
+        "    i32.or\n"
+        "    i32.store\n"
+        "    local.get $q\n"
+        "    local.get $p\n"
+        "    local.get $n\n"
+        "    call $copy\n"
+        "    local.get $q\n"
+        "  )"
+    )
+
+
 #: `$alloc`'s reuse of the free block at ``$node`` (payload ``$node_size``
 #: bytes, ``$prev`` the node before it on the free list, 0 when it is the
 #: head) for a request of ``$size`` bytes (#2016).  A block occupies
 #: ``align_up(size + 4, 8)`` bytes from its header, so the free block's
 #: span and the request's are multiples of 8 and differ by a multiple of 8.
-#: The header says ``$size`` (the span is the same; no load of the mark
-#: scan starts at or past the request's end, though the last word it loads
+#: The header says ``$size`` rounded up to a word (the span is the same;
+#: no load of the mark scan starts at or past the request's end, though
+#: the last word it loads
 #: can take up to 3 bytes of alignment slack past it, as for a bump
 #: allocation: `_emit_gc_scan`).  When the spans differ, the request
 #: keeps the front and the rest becomes a block of its own: a header whose
@@ -158,7 +407,8 @@ _ALLOC_N = (
 #: size``, holds exactly when the request's span fits the block's: a block
 #: whose object asked for 9 bytes is reused by a request for 12, both spans
 #: being 16.  A block handed OUT has the opposite header, the size its
-#: request asked for, so no load of the mark scan starts past the request.
+#: request asked for rounded up to a word, so no load of the mark scan
+#: starts past the request.
 #: The slack bytes a last word can take may be stale: a word they complete
 #: into another block's address keeps that block alive if it is allocated
 #: (any conservative scan of any word can), and marks nothing if it is free
@@ -246,8 +496,7 @@ _ALLOC_TAKE = """\
     i32.const 4
     i32.sub
     local.get $size
-    i32.const 1
-    i32.shl
+""" + _HEADER_OF_SIZE + """\
     i32.store
     local.get $node
   )"""
@@ -805,6 +1054,16 @@ class AssemblyMixin:
         for name in sorted(self._collection_exports):
             parts.append(f'  (export "{name}" (func ${name}))')
 
+        # The runtime's extension and its byte copy, which the built-ins
+        # and the runtime functions call (`_emit_extend`, `_copy`): held
+        # by the module that calls them, read from the text as the memory
+        # below is, so no emitter has a flag to set.
+        calls_extend = any("call $extend" in part for part in parts)
+        if calls_extend:
+            parts.append(_emit_extend())
+        if calls_extend or any("call $copy" in part for part in parts):
+            parts.append(_copy())
+
         # #1900: the module declares memory when its text holds an
         # instruction that reads or writes it, a data segment (the string
         # pool's), or when its host contract says so (`_needs_memory`: a
@@ -911,9 +1170,9 @@ class AssemblyMixin:
             "    (local $start i32)\n"
             + eager_prefix
             + "    ;; Enforce the 31-bit size invariant: the header packs\n"
-            "    ;; (size << 1) | mark into an i32, so size >= 2^31 would\n"
-            "    ;; wrap into bit 0 (mark) and silently produce a zero-\n"
-            "    ;; size header.  Trap cleanly instead.\n"
+            "    ;; the size, rounded up to a word, shifted left one bit,\n"
+            "    ;; so size >= 2^31 would wrap out of the i32 and produce\n"
+            "    ;; a short header.  Trap cleanly instead.\n"
             "    local.get $size\n"
             f"    i32.const {ALLOC_REQUEST_LIMIT:#x}\n"
             "    i32.and\n"
@@ -954,14 +1213,13 @@ class AssemblyMixin:
             "      i32.eqz\n"
             "      br_if $fl_done\n"
             + work_count("free_list_steps", ["i32.const 1"], "      ")
-            + "      ;; node_size = header.size (bits 1-31; bit 0 = mark)\n"
+            + "      ;; node_size = header.size (bits 3-31, in words)\n"
             "      local.get $node\n"
             "      i32.const 4\n"
             "      i32.sub\n"
             "      i32.load\n"
-            "      i32.const 1\n"
-            "      i32.shr_u\n"
-            "      local.set $node_size\n"
+            + header_size("      ")
+            + "      local.set $node_size\n"
             "      ;; if node_size >= requested size, reuse block (a free\n"
             "      ;; block's header states its whole payload, #2016)\n"
             "      local.get $node_size\n"
@@ -1028,9 +1286,8 @@ class AssemblyMixin:
             "          i32.const 4\n"
             "          i32.sub\n"
             "          i32.load\n"
-            "          i32.const 1\n"
-            "          i32.shr_u\n"
-            "          local.set $node_size\n"
+            + header_size("          ")
+            + "          local.set $node_size\n"
             "          local.get $node_size\n"
             "          local.get $size\n"
             "          i32.ge_u\n"
@@ -1078,9 +1335,8 @@ class AssemblyMixin:
             "        i32.const 4\n"
             "        i32.sub\n"
             "        i32.load\n"
-            "        i32.const 1\n"
-            "        i32.shr_u\n"
-            "        local.set $node_size\n"
+            + header_size("        ")
+            + "        local.set $node_size\n"
             "        local.get $node_size\n"
             "        local.get $size\n"
             "        i32.ge_u\n"
@@ -1163,12 +1419,12 @@ class AssemblyMixin:
             "    ;; Bump: store header, advance heap_ptr, return payload\n"
             "    global.get $heap_ptr\n"
             "    local.set $ptr\n"
-            "    ;; Header: (size << 1) | 0  (mark=0)\n"
+            "    ;; Header: the size, rounded up to a word, shifted past\n"
+            "    ;; the mark (0) and the extendable flag (0)\n"
             "    local.get $ptr\n"
             "    local.get $size\n"
-            "    i32.const 1\n"
-            "    i32.shl\n"
-            "    i32.store\n"
+            + _HEADER_OF_SIZE
+            + "    i32.store\n"
             "    ;; Advance heap_ptr\n"
             "    global.get $heap_ptr\n"
             "    local.get $total\n"
@@ -1384,7 +1640,7 @@ class AssemblyMixin:
             "        local.get $new\n"
             "        global.get $gc_wrap_base\n"
             "        local.get $used\n"
-            "        memory.copy\n"
+            "        call $copy\n"
             "        ;; Zero the rest: a reused block holds stale words.\n"
             "        local.get $new\n"
             "        local.get $used\n"
@@ -1758,9 +2014,8 @@ class AssemblyMixin:
             "      br_if $ab_found\n"
             "      local.get $w\n"
             "      i32.load\n"
-            "      i32.const 1\n"
-            "      i32.shr_u\n"
-            "      i32.const 11\n"
+            + header_size("      ")
+            + "      i32.const 11\n"
             "      i32.add\n"
             "      i32.const -8\n"
             "      i32.and\n"
@@ -2148,9 +2403,8 @@ class AssemblyMixin:
             "      ;; Advance: ptr += align_up(size + 4, 8)\n"
             "      local.get $ptr\n"
             "      i32.load\n"
-            "      i32.const 1\n"
-            "      i32.shr_u\n"
-            "      i32.const 11\n"
+            + header_size("      ")
+            + "      i32.const 11\n"
             "      i32.add\n"
             "      i32.const -8\n"
             "      i32.and\n"
@@ -2328,10 +2582,10 @@ class AssemblyMixin:
             "        local.set $header\n"
             "        ;; Compute obj_size early so we can sanity-check it.\n"
             "        local.get $header\n"
-            "        i32.const 1\n"
-            "        i32.shr_u\n"
-            "        local.set $obj_size\n"
-            "        ;; Layer 2 (issue #515): conservative-GC sanity check.\n"
+            + header_size("        ")
+            + "        local.set $obj_size\n"
+            + _scan_extent("        ")
+            + "        ;; Layer 2 (issue #515): conservative-GC sanity check.\n"
             "        ;; The Phase 2 worklist push only guards on alignment\n"
             "        ;; and range, not on header validity.  A non-pointer i32\n"
             "        ;; in payload data can satisfy those guards, in which\n"
@@ -2423,10 +2677,10 @@ class AssemblyMixin:
             "          i32.add\n"
             "          local.set $obj_ptr\n"
             "          local.get $header\n"
-            "          i32.const 1\n"
-            "          i32.shr_u\n"
-            "          local.set $obj_size\n"
-            "          ;; The resume object is scanned from its word.\n"
+            + header_size("          ")
+            + "          local.set $obj_size\n"
+            + _scan_extent("          ")
+            + "          ;; The resume object is scanned from its word.\n"
             "          local.get $ptr\n"
             "          global.get $gc_rs_stop\n"
             "          i32.eq\n"
@@ -2465,9 +2719,8 @@ class AssemblyMixin:
             "        local.set $scan_ptr\n"
             "        ;; Advance: ptr += align_up(size + 4, 8)\n"
             "        local.get $header\n"
-            "        i32.const 1\n"
-            "        i32.shr_u\n"
-            "        i32.const 11\n"
+            + header_size("        ")
+            + "        i32.const 11\n"
             "        i32.add\n"
             "        i32.const -8\n"
             "        i32.and\n"
@@ -2532,11 +2785,10 @@ class AssemblyMixin:
             "      local.get $ptr\n"
             "      i32.load\n"
             "      local.set $header\n"
-            "      ;; end = ptr + align_up(size + 4, 8), size = header >> 1\n"
+            "      ;; end = ptr + align_up(size + 4, 8), size = header.size\n"
             "      local.get $header\n"
-            "      i32.const 1\n"
-            "      i32.shr_u\n"
-            "      i32.const 11\n"
+            + header_size("      ")
+            + "      i32.const 11\n"
             "      i32.add\n"
             "      i32.const -8\n"
             "      i32.and\n"

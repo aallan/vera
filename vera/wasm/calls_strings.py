@@ -20,8 +20,11 @@ from vera.wasm import float_print
 from vera.wasm.helpers import (
     WasmSlotEnv,
     alloc_elements,
+    copy_bytes,
     emit_is_ascii_whitespace,
+    extend_value,
     gc_shadow_push,
+    repeat_bytes,
     widen_count,
 )
 
@@ -108,8 +111,9 @@ class CallsStringsMixin:
     ) -> list[str] | None:
         """Translate string_concat(a, b) → String.
 
-        Allocates a new buffer of size len_a + len_b, copies both
-        strings into it, and returns (new_ptr, total_len).
+        Extends *a* by *b*'s bytes (``$extend``, spec §12.5.2: in place
+        when *a* is the newest value of an extendable block with room,
+        else into a new block) and returns (ptr, len_a + len_b).
         """
         a_instrs = self.translate_expr(arg_a, env)
         b_instrs = self.translate_expr(arg_b, env)
@@ -135,7 +139,6 @@ class CallsStringsMixin:
         ptr_b = self.alloc_local("i32")
         len_b = self.alloc_local("i32")
         dst = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
 
         instructions: list[str] = []
 
@@ -149,64 +152,15 @@ class CallsStringsMixin:
         instructions.append(f"local.set {len_b}")
         instructions.append(f"local.set {ptr_b}")
 
-        # Allocate: total_len = len_a + len_b, summed in i64
-        instructions.extend(alloc_elements(
-            [*widen_count([f"local.get {len_a}"]),
-             *widen_count([f"local.get {len_b}"]), "i64.add"], 1))
-        instructions.append(f"local.set {dst}")
+        # a's bytes, with room for b's after them.  Each length is below
+        # 2^31, so `$extend`'s sum len_a + len_b is below 2^32 and exact,
+        # and `$extend` refuses a sum of 2^31 or more as `heap_exhausted`
+        # (#1502)
+        instructions.extend(extend_value(ptr_a, len_a, len_b, dst))
         instructions.extend(gc_shadow_push(dst))
-
-        # Copy string a: byte-by-byte loop
-        instructions.append("i32.const 0")
-        instructions.append(f"local.set {idx}")
-        instructions.append("block $brk_a")
-        instructions.append("  loop $lp_a")
-        instructions.append(f"    local.get {idx}")
-        instructions.append(f"    local.get {len_a}")
-        instructions.append("    i32.ge_u")
-        instructions.append("    br_if $brk_a")
-        instructions.append(f"    local.get {dst}")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.add")
-        instructions.append(f"    local.get {ptr_a}")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.add")
-        instructions.append("    i32.load8_u offset=0")
-        instructions.append("    i32.store8 offset=0")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.const 1")
-        instructions.append("    i32.add")
-        instructions.append(f"    local.set {idx}")
-        instructions.append("    br $lp_a")
-        instructions.append("  end")
-        instructions.append("end")
-
-        # Copy string b: byte-by-byte loop at offset len_a
-        instructions.append("i32.const 0")
-        instructions.append(f"local.set {idx}")
-        instructions.append("block $brk_b")
-        instructions.append("  loop $lp_b")
-        instructions.append(f"    local.get {idx}")
-        instructions.append(f"    local.get {len_b}")
-        instructions.append("    i32.ge_u")
-        instructions.append("    br_if $brk_b")
-        instructions.append(f"    local.get {dst}")
-        instructions.append(f"    local.get {len_a}")
-        instructions.append("    i32.add")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.add")
-        instructions.append(f"    local.get {ptr_b}")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.add")
-        instructions.append("    i32.load8_u offset=0")
-        instructions.append("    i32.store8 offset=0")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.const 1")
-        instructions.append("    i32.add")
-        instructions.append(f"    local.set {idx}")
-        instructions.append("    br $lp_b")
-        instructions.append("  end")
-        instructions.append("end")
+        instructions.extend(copy_bytes(
+            [f"local.get {dst}", f"local.get {len_a}", "i32.add"],
+            [f"local.get {ptr_b}"], [f"local.get {len_b}"]))
 
         # Push result (ptr, len)
         instructions.append(f"local.get {dst}")
@@ -249,7 +203,6 @@ class CallsStringsMixin:
         end = self.alloc_local("i32")
         new_len = self.alloc_local("i32")
         dst = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
 
         instructions: list[str] = []
 
@@ -309,31 +262,10 @@ class CallsStringsMixin:
         instructions.extend(gc_shadow_push(dst))
 
         # Copy bytes: byte-by-byte loop
-        instructions.append("i32.const 0")
-        instructions.append(f"local.set {idx}")
-        instructions.append("block $brk_s")
-        instructions.append("  loop $lp_s")
-        instructions.append(f"    local.get {idx}")
-        instructions.append(f"    local.get {new_len}")
-        instructions.append("    i32.ge_u")
-        instructions.append("    br_if $brk_s")
-        instructions.append(f"    local.get {dst}")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.add")
-        instructions.append(f"    local.get {ptr_s}")
-        instructions.append(f"    local.get {start}")
-        instructions.append("    i32.add")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.add")
-        instructions.append("    i32.load8_u offset=0")
-        instructions.append("    i32.store8 offset=0")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.const 1")
-        instructions.append("    i32.add")
-        instructions.append(f"    local.set {idx}")
-        instructions.append("    br $lp_s")
-        instructions.append("  end")
-        instructions.append("end")
+        instructions.extend(copy_bytes(
+            [f"local.get {dst}"],
+            [f"local.get {ptr_s}", f"local.get {start}", "i32.add"],
+            [f"local.get {new_len}"]))
 
         # Push result (ptr, len)
         instructions.append(f"local.get {dst}")
@@ -473,6 +405,7 @@ class CallsStringsMixin:
         count = self.alloc_local("i64")
         dst = self.alloc_local("i32")
         out_idx = self.alloc_local("i32")
+        step = self.alloc_local("i32")
 
         ins: list[str] = []
 
@@ -502,33 +435,8 @@ class CallsStringsMixin:
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
-        # Copy loop: out_idx = 0..total_len-1
-        ins.append("i32.const 0")
-        ins.append(f"local.set {out_idx}")
-        ins.append("block $brk_sr")
-        ins.append("  loop $lp_sr")
-        ins.append(f"    local.get {out_idx}")
-        ins.append(f"    local.get {total_len}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_sr")
-        # dst[out_idx] = src[out_idx % len_s]
-        ins.append(f"    local.get {dst}")
-        ins.append(f"    local.get {out_idx}")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {ptr_s}")
-        ins.append(f"    local.get {out_idx}")
-        ins.append(f"    local.get {len_s}")
-        ins.append("    i32.rem_u")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append("    i32.store8 offset=0")
-        ins.append(f"    local.get {out_idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {out_idx}")
-        ins.append("    br $lp_sr")
-        ins.append("  end")
-        ins.append("end")
+        # The source, repeated: total_len is 0 when len_s is
+        ins.extend(repeat_bytes(dst, ptr_s, len_s, total_len, out_idx, step))
 
         # Result: (dst, total_len)
         ins.append(f"local.get {dst}")
@@ -714,34 +622,10 @@ class CallsStringsMixin:
         instructions.append(f"local.set {dst}")
         instructions.extend(gc_shadow_push(dst))
         # Copy loop: dst[i] = buf[pos + i] for i in 0..slen
-        ci = self.alloc_local("i32")
-        instructions.append("i32.const 0")
-        instructions.append(f"local.set {ci}")
-        instructions.append("block $brk_cp")
-        instructions.append("loop $lp_cp")
-        instructions.append(f"  local.get {ci}")
-        instructions.append(f"  local.get {slen}")
-        instructions.append("  i32.ge_u")
-        instructions.append("  br_if $brk_cp")
-        # dst[ci] = buf[pos + ci]
-        instructions.append(f"  local.get {dst}")
-        instructions.append(f"  local.get {ci}")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.get {buf}")
-        instructions.append(f"  local.get {pos}")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.get {ci}")
-        instructions.append("  i32.add")
-        instructions.append("  i32.load8_u offset=0")
-        instructions.append("  i32.store8 offset=0")
-        # ci++
-        instructions.append(f"  local.get {ci}")
-        instructions.append("  i32.const 1")
-        instructions.append("  i32.add")
-        instructions.append(f"  local.set {ci}")
-        instructions.append("  br $lp_cp")
-        instructions.append("end")
-        instructions.append("end")
+        instructions.extend(copy_bytes(
+            [f"local.get {dst}"],
+            [f"local.get {buf}", f"local.get {pos}", "i32.add"],
+            [f"local.get {slen}"]))
 
         # Result: (dst, slen)
         instructions.append(f"local.get {dst}")
@@ -1543,7 +1427,7 @@ class CallsStringsMixin:
         new_len64 = self.alloc_local("i64")
         dst = self.alloc_local("i32")
         out_idx = self.alloc_local("i32")
-        copy_idx = self.alloc_local("i32")
+        run = self.alloc_local("i32")
 
         ins: list[str] = []
 
@@ -1572,29 +1456,10 @@ class CallsStringsMixin:
         ins.append("  call $alloc")
         ins.append(f"  local.set {dst}")
         ins.extend(f"  {x}" for x in gc_shadow_push(dst))
-        ins.append("  i32.const 0")
-        ins.append(f"  local.set {i}")
-        ins.append("  block $brk_rce")
-        ins.append("    loop $lp_rce")
-        ins.append(f"      local.get {i}")
-        ins.append(f"      local.get {len_h}")
-        ins.append("      i32.ge_u")
-        ins.append("      br_if $brk_rce")
-        ins.append(f"      local.get {dst}")
-        ins.append(f"      local.get {i}")
-        ins.append("      i32.add")
-        ins.append(f"      local.get {ptr_h}")
-        ins.append(f"      local.get {i}")
-        ins.append("      i32.add")
-        ins.append("      i32.load8_u offset=0")
-        ins.append("      i32.store8 offset=0")
-        ins.append(f"      local.get {i}")
-        ins.append("      i32.const 1")
-        ins.append("      i32.add")
-        ins.append(f"      local.set {i}")
-        ins.append("      br $lp_rce")
-        ins.append("    end")
-        ins.append("  end")
+        ins.extend(f"  {line}" for line in copy_bytes(
+            [f"local.get {dst}"],
+            [f"local.get {ptr_h}"],
+            [f"local.get {len_h}"]))
         ins.append(f"  local.get {len_h}")
         ins.append(f"  local.set {out_idx}")
         ins.append("  br $rp_main")
@@ -1690,8 +1555,19 @@ class CallsStringsMixin:
         ins.extend(gc_shadow_push(dst))
 
         # ---- Pass 2: copy with replacements ----
+        # The haystack's bytes between matches are copied a run at a
+        # time: the run from `run` to `i`, then out_idx moves past it.
+        copy_run = [
+            *copy_bytes([f"local.get {dst}", f"local.get {out_idx}", "i32.add"],
+                        [f"local.get {ptr_h}", f"local.get {run}", "i32.add"],
+                        [f"local.get {i}", f"local.get {run}", "i32.sub"]),
+            f"local.get {out_idx}", f"local.get {i}", "i32.add",
+            f"local.get {run}", "i32.sub", f"local.set {out_idx}",
+        ]
         ins.append("i32.const 0")
         ins.append(f"local.set {i}")
+        ins.append("i32.const 0")
+        ins.append(f"local.set {run}")
         ins.append("i32.const 0")
         ins.append(f"local.set {out_idx}")
 
@@ -1747,56 +1623,28 @@ class CallsStringsMixin:
         ins.append("      end")
         ins.append("    end")
 
-        # If matched: copy replacement, advance i by len_n
+        # If matched: copy the run of haystack bytes before it and the
+        # replacement, and advance i by len_n past it
         ins.append(f"    local.get {matched}")
         ins.append("    if")
+        ins.extend(f"      {line}" for line in copy_run)
         # Copy replacement bytes
-        ins.append("      i32.const 0")
-        ins.append(f"      local.set {copy_idx}")
-        ins.append("      block $brk_rpc")
-        ins.append("        loop $lp_rpc")
-        ins.append(f"          local.get {copy_idx}")
-        ins.append(f"          local.get {len_r}")
-        ins.append("          i32.ge_u")
-        ins.append("          br_if $brk_rpc")
-        ins.append(f"          local.get {dst}")
-        ins.append(f"          local.get {out_idx}")
-        ins.append("          i32.add")
-        ins.append(f"          local.get {ptr_r}")
-        ins.append(f"          local.get {copy_idx}")
-        ins.append("          i32.add")
-        ins.append("          i32.load8_u offset=0")
-        ins.append("          i32.store8 offset=0")
-        ins.append(f"          local.get {copy_idx}")
-        ins.append("          i32.const 1")
-        ins.append("          i32.add")
-        ins.append(f"          local.set {copy_idx}")
-        ins.append(f"          local.get {out_idx}")
-        ins.append("          i32.const 1")
-        ins.append("          i32.add")
-        ins.append(f"          local.set {out_idx}")
-        ins.append("          br $lp_rpc")
-        ins.append("        end")
-        ins.append("      end")
-        # Advance i by len_n
+        ins.extend(f"      {line}" for line in copy_bytes(
+            [f"local.get {dst}", f"local.get {out_idx}", "i32.add"],
+            [f"local.get {ptr_r}"],
+            [f"local.get {len_r}"]))
+        ins.append(f"      local.get {out_idx}")
+        ins.append(f"      local.get {len_r}")
+        ins.append("      i32.add")
+        ins.append(f"      local.set {out_idx}")
+        # Advance i by len_n; the next run starts there
         ins.append(f"      local.get {i}")
         ins.append(f"      local.get {len_n}")
         ins.append("      i32.add")
-        ins.append(f"      local.set {i}")
+        ins.append(f"      local.tee {i}")
+        ins.append(f"      local.set {run}")
         ins.append("    else")
-        # Copy one byte from haystack
-        ins.append(f"      local.get {dst}")
-        ins.append(f"      local.get {out_idx}")
-        ins.append("      i32.add")
-        ins.append(f"      local.get {ptr_h}")
-        ins.append(f"      local.get {i}")
-        ins.append("      i32.add")
-        ins.append("      i32.load8_u offset=0")
-        ins.append("      i32.store8 offset=0")
-        ins.append(f"      local.get {out_idx}")
-        ins.append("      i32.const 1")
-        ins.append("      i32.add")
-        ins.append(f"      local.set {out_idx}")
+        # The byte at i joins the run
         ins.append(f"      local.get {i}")
         ins.append("      i32.const 1")
         ins.append("      i32.add")
@@ -1805,6 +1653,8 @@ class CallsStringsMixin:
         ins.append("    br $lp_rp2")
         ins.append("  end")
         ins.append("end")
+        # The run after the last match: i is len_h here
+        ins.extend(copy_run)
 
         ins.append("end")  # end $rp_main
 
@@ -1848,7 +1698,6 @@ class CallsStringsMixin:
         matched = self.alloc_local("i32")
         seg_len = self.alloc_local("i32")
         seg_ptr = self.alloc_local("i32")
-        copy_idx = self.alloc_local("i32")
 
         ins: list[str] = []
 
@@ -1879,29 +1728,10 @@ class CallsStringsMixin:
         ins.append(f"  local.set {seg_ptr}")
         ins.extend(f"  {x}" for x in gc_shadow_push(seg_ptr))
         # Copy string bytes
-        ins.append("  i32.const 0")
-        ins.append(f"  local.set {i}")
-        ins.append("  block $brk_spe")
-        ins.append("    loop $lp_spe")
-        ins.append(f"      local.get {i}")
-        ins.append(f"      local.get {len_s}")
-        ins.append("      i32.ge_u")
-        ins.append("      br_if $brk_spe")
-        ins.append(f"      local.get {seg_ptr}")
-        ins.append(f"      local.get {i}")
-        ins.append("      i32.add")
-        ins.append(f"      local.get {ptr_s}")
-        ins.append(f"      local.get {i}")
-        ins.append("      i32.add")
-        ins.append("      i32.load8_u offset=0")
-        ins.append("      i32.store8 offset=0")
-        ins.append(f"      local.get {i}")
-        ins.append("      i32.const 1")
-        ins.append("      i32.add")
-        ins.append(f"      local.set {i}")
-        ins.append("      br $lp_spe")
-        ins.append("    end")
-        ins.append("  end")
+        ins.extend(f"  {line}" for line in copy_bytes(
+            [f"local.get {seg_ptr}"],
+            [f"local.get {ptr_s}"],
+            [f"local.get {len_s}"]))
         # Store (seg_ptr, len_s) at arr[0]
         ins.append(f"  local.get {arr}")
         ins.append(f"  local.get {seg_ptr}")
@@ -2058,31 +1888,10 @@ class CallsStringsMixin:
         ins.append(f"      local.set {seg_ptr}")
         ins.extend(f"      {x}" for x in gc_shadow_push(seg_ptr))
         # Copy segment bytes
-        ins.append("      i32.const 0")
-        ins.append(f"      local.set {copy_idx}")
-        ins.append("      block $brk_spc")
-        ins.append("        loop $lp_spc")
-        ins.append(f"          local.get {copy_idx}")
-        ins.append(f"          local.get {seg_len}")
-        ins.append("          i32.ge_u")
-        ins.append("          br_if $brk_spc")
-        ins.append(f"          local.get {seg_ptr}")
-        ins.append(f"          local.get {copy_idx}")
-        ins.append("          i32.add")
-        ins.append(f"          local.get {ptr_s}")
-        ins.append(f"          local.get {seg_start}")
-        ins.append("          i32.add")
-        ins.append(f"          local.get {copy_idx}")
-        ins.append("          i32.add")
-        ins.append("          i32.load8_u offset=0")
-        ins.append("          i32.store8 offset=0")
-        ins.append(f"          local.get {copy_idx}")
-        ins.append("          i32.const 1")
-        ins.append("          i32.add")
-        ins.append(f"          local.set {copy_idx}")
-        ins.append("          br $lp_spc")
-        ins.append("        end")
-        ins.append("      end")
+        ins.extend(f"      {line}" for line in copy_bytes(
+            [f"local.get {seg_ptr}"],
+            [f"local.get {ptr_s}", f"local.get {seg_start}", "i32.add"],
+            [f"local.get {seg_len}"]))
         # Store (seg_ptr, seg_len) in array
         ins.append(f"      local.get {arr}")
         ins.append(f"      local.get {seg_idx}")
@@ -2129,31 +1938,10 @@ class CallsStringsMixin:
         ins.append(f"local.set {seg_ptr}")
         ins.extend(gc_shadow_push(seg_ptr))
         # Copy last segment
-        ins.append("i32.const 0")
-        ins.append(f"local.set {copy_idx}")
-        ins.append("block $brk_spl")
-        ins.append("  loop $lp_spl")
-        ins.append(f"    local.get {copy_idx}")
-        ins.append(f"    local.get {seg_len}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_spl")
-        ins.append(f"    local.get {seg_ptr}")
-        ins.append(f"    local.get {copy_idx}")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {ptr_s}")
-        ins.append(f"    local.get {seg_start}")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {copy_idx}")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append("    i32.store8 offset=0")
-        ins.append(f"    local.get {copy_idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {copy_idx}")
-        ins.append("    br $lp_spl")
-        ins.append("  end")
-        ins.append("end")
+        ins.extend(copy_bytes(
+            [f"local.get {seg_ptr}"],
+            [f"local.get {ptr_s}", f"local.get {seg_start}", "i32.add"],
+            [f"local.get {seg_len}"]))
         # Store last segment in array
         ins.append(f"local.get {arr}")
         ins.append(f"local.get {seg_idx}")
@@ -2209,7 +1997,6 @@ class CallsStringsMixin:
         out_idx = self.alloc_local("i32")
         str_ptr = self.alloc_local("i32")
         str_len = self.alloc_local("i32")
-        copy_idx = self.alloc_local("i32")
 
         ins: list[str] = []
 
@@ -2302,33 +2089,14 @@ class CallsStringsMixin:
         ins.append("    i32.load offset=4")
         ins.append(f"    local.set {str_len}")
         # Copy string bytes
-        ins.append("    i32.const 0")
-        ins.append(f"    local.set {copy_idx}")
-        ins.append("    block $brk_jc")
-        ins.append("      loop $lp_jc")
-        ins.append(f"        local.get {copy_idx}")
-        ins.append(f"        local.get {str_len}")
-        ins.append("        i32.ge_u")
-        ins.append("        br_if $brk_jc")
-        ins.append(f"        local.get {dst}")
-        ins.append(f"        local.get {out_idx}")
-        ins.append("        i32.add")
-        ins.append(f"        local.get {str_ptr}")
-        ins.append(f"        local.get {copy_idx}")
-        ins.append("        i32.add")
-        ins.append("        i32.load8_u offset=0")
-        ins.append("        i32.store8 offset=0")
-        ins.append(f"        local.get {out_idx}")
-        ins.append("        i32.const 1")
-        ins.append("        i32.add")
-        ins.append(f"        local.set {out_idx}")
-        ins.append(f"        local.get {copy_idx}")
-        ins.append("        i32.const 1")
-        ins.append("        i32.add")
-        ins.append(f"        local.set {copy_idx}")
-        ins.append("        br $lp_jc")
-        ins.append("      end")
-        ins.append("    end")
+        ins.extend(f"    {line}" for line in copy_bytes(
+            [f"local.get {dst}", f"local.get {out_idx}", "i32.add"],
+            [f"local.get {str_ptr}"],
+            [f"local.get {str_len}"]))
+        ins.append(f"    local.get {out_idx}")
+        ins.append(f"    local.get {str_len}")
+        ins.append("    i32.add")
+        ins.append(f"    local.set {out_idx}")
         # If not last element, copy separator
         ins.append(f"    local.get {i}")
         ins.append(f"    local.get {arr_count}")
@@ -2336,33 +2104,14 @@ class CallsStringsMixin:
         ins.append("    i32.sub")
         ins.append("    i32.lt_u")
         ins.append("    if")
-        ins.append("      i32.const 0")
-        ins.append(f"      local.set {copy_idx}")
-        ins.append("      block $brk_js")
-        ins.append("        loop $lp_js")
-        ins.append(f"          local.get {copy_idx}")
-        ins.append(f"          local.get {len_sep}")
-        ins.append("          i32.ge_u")
-        ins.append("          br_if $brk_js")
-        ins.append(f"          local.get {dst}")
-        ins.append(f"          local.get {out_idx}")
-        ins.append("          i32.add")
-        ins.append(f"          local.get {ptr_sep}")
-        ins.append(f"          local.get {copy_idx}")
-        ins.append("          i32.add")
-        ins.append("          i32.load8_u offset=0")
-        ins.append("          i32.store8 offset=0")
-        ins.append(f"          local.get {out_idx}")
-        ins.append("          i32.const 1")
-        ins.append("          i32.add")
-        ins.append(f"          local.set {out_idx}")
-        ins.append(f"          local.get {copy_idx}")
-        ins.append("          i32.const 1")
-        ins.append("          i32.add")
-        ins.append(f"          local.set {copy_idx}")
-        ins.append("          br $lp_js")
-        ins.append("        end")
-        ins.append("      end")
+        ins.extend(f"      {line}" for line in copy_bytes(
+            [f"local.get {dst}", f"local.get {out_idx}", "i32.add"],
+            [f"local.get {ptr_sep}"],
+            [f"local.get {len_sep}"]))
+        ins.append(f"      local.get {out_idx}")
+        ins.append(f"      local.get {len_sep}")
+        ins.append("      i32.add")
+        ins.append(f"      local.set {out_idx}")
         ins.append("    end")
         # i++
         ins.append(f"    local.get {i}")
@@ -2611,7 +2360,6 @@ class CallsStringsMixin:
         ptr = self.alloc_local("i32")
         slen = self.alloc_local("i32")
         dst = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
         byte = self.alloc_local("i32")
 
         ins: list[str] = []
@@ -2626,29 +2374,10 @@ class CallsStringsMixin:
         ins.extend(gc_shadow_push(dst))
 
         # Copy all bytes
-        ins.append("i32.const 0")
-        ins.append(f"local.set {idx}")
-        ins.append("block $brk_ccp")
-        ins.append("  loop $lp_ccp")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    local.get {slen}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_ccp")
-        ins.append(f"    local.get {dst}")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {ptr}")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append("    i32.store8 offset=0")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {idx}")
-        ins.append("    br $lp_ccp")
-        ins.append("  end")
-        ins.append("end")
+        ins.extend(copy_bytes(
+            [f"local.get {dst}"],
+            [f"local.get {ptr}"],
+            [f"local.get {slen}"]))
 
         # If slen > 0: conditionally flip first byte's case
         ins.append(f"local.get {slen}")
@@ -2794,7 +2523,6 @@ class CallsStringsMixin:
         byte = self.alloc_local("i32")
         new_len = self.alloc_local("i32")
         dst = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
 
         ins: list[str] = []
         ins.extend(arg_instrs)
@@ -2883,31 +2611,10 @@ class CallsStringsMixin:
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
-        ins.append("i32.const 0")
-        ins.append(f"local.set {idx}")
-        ins.append("block $brk_cp")
-        ins.append("  loop $lp_cp")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    local.get {new_len}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_cp")
-        ins.append(f"    local.get {dst}")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {ptr}")
-        ins.append(f"    local.get {start}")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append("    i32.store8 offset=0")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {idx}")
-        ins.append("    br $lp_cp")
-        ins.append("  end")
-        ins.append("end")
+        ins.extend(copy_bytes(
+            [f"local.get {dst}"],
+            [f"local.get {ptr}", f"local.get {start}", "i32.add"],
+            [f"local.get {new_len}"]))
 
         ins.append(f"local.get {dst}")
         ins.append(f"local.get {new_len}")
@@ -2989,6 +2696,8 @@ class CallsStringsMixin:
         out_len = self.alloc_local("i32")
         pad_len = self.alloc_local("i32")
         idx = self.alloc_local("i32")
+        step = self.alloc_local("i32")
+        at = self.alloc_local("i32")
 
         ins: list[str] = []
         ins.extend(s_instrs)
@@ -3033,121 +2742,33 @@ class CallsStringsMixin:
         ins.append("i32.sub")
         ins.append(f"local.set {pad_len}")
 
-        # dst = $alloc(out_len)
-        ins.append(f"local.get {out_len}")
-        ins.append("call $alloc")
-        ins.append(f"local.set {dst}")
-        ins.extend(gc_shadow_push(dst))
-
         if pad_start:
-            # Fill phase: dst[i] = fill[i % flen] for i in [0, pad_len).
-            # Guarded against flen == 0 (pad_len is 0 in that case).
-            ins.append("i32.const 0")
-            ins.append(f"local.set {idx}")
-            ins.append("block $brk_pf")
-            ins.append("  loop $lp_pf")
-            ins.append(f"    local.get {idx}")
-            ins.append(f"    local.get {pad_len}")
-            ins.append("    i32.ge_u")
-            ins.append("    br_if $brk_pf")
-            ins.append(f"    local.get {dst}")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.add")
-            ins.append(f"    local.get {ptr_f}")
-            ins.append(f"    local.get {idx}")
-            ins.append(f"    local.get {flen}")
-            ins.append("    i32.rem_u")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.append("    i32.store8 offset=0")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.add")
-            ins.append(f"    local.set {idx}")
-            ins.append("    br $lp_pf")
-            ins.append("  end")
-            ins.append("end")
+            # dst = $alloc(out_len)
+            ins.append(f"local.get {out_len}")
+            ins.append("call $alloc")
+            ins.append(f"local.set {dst}")
+            ins.extend(gc_shadow_push(dst))
+
+            # Fill dst[0..pad_len] with the fill repeated (pad_len is 0
+            # when flen is).
+            ins.extend(repeat_bytes(dst, ptr_f, flen, pad_len, idx, step))
 
             # Copy s into dst[pad_len..]
-            ins.append("i32.const 0")
-            ins.append(f"local.set {idx}")
-            ins.append("block $brk_ps")
-            ins.append("  loop $lp_ps")
-            ins.append(f"    local.get {idx}")
-            ins.append(f"    local.get {slen}")
-            ins.append("    i32.ge_u")
-            ins.append("    br_if $brk_ps")
-            ins.append(f"    local.get {dst}")
-            ins.append(f"    local.get {pad_len}")
-            ins.append("    i32.add")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.add")
-            ins.append(f"    local.get {ptr_s}")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.append("    i32.store8 offset=0")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.add")
-            ins.append(f"    local.set {idx}")
-            ins.append("    br $lp_ps")
-            ins.append("  end")
-            ins.append("end")
+            ins.extend(copy_bytes(
+                [f"local.get {dst}", f"local.get {pad_len}", "i32.add"],
+                [f"local.get {ptr_s}"],
+                [f"local.get {slen}"]))
         else:
-            # pad_end: copy s first, then fill.
-            ins.append("i32.const 0")
-            ins.append(f"local.set {idx}")
-            ins.append("block $brk_ps")
-            ins.append("  loop $lp_ps")
-            ins.append(f"    local.get {idx}")
-            ins.append(f"    local.get {slen}")
-            ins.append("    i32.ge_u")
-            ins.append("    br_if $brk_ps")
-            ins.append(f"    local.get {dst}")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.add")
-            ins.append(f"    local.get {ptr_s}")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.append("    i32.store8 offset=0")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.add")
-            ins.append(f"    local.set {idx}")
-            ins.append("    br $lp_ps")
-            ins.append("  end")
-            ins.append("end")
+            # pad_end extends s by the fill (``$extend``, spec §12.5.2)
+            ins.extend(extend_value(ptr_s, slen, pad_len, dst))
+            ins.extend(gc_shadow_push(dst))
 
-            # Fill dst[slen..slen+pad_len]
-            ins.append("i32.const 0")
-            ins.append(f"local.set {idx}")
-            ins.append("block $brk_pf")
-            ins.append("  loop $lp_pf")
-            ins.append(f"    local.get {idx}")
-            ins.append(f"    local.get {pad_len}")
-            ins.append("    i32.ge_u")
-            ins.append("    br_if $brk_pf")
-            ins.append(f"    local.get {dst}")
-            ins.append(f"    local.get {slen}")
-            ins.append("    i32.add")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.add")
-            ins.append(f"    local.get {ptr_f}")
-            ins.append(f"    local.get {idx}")
-            ins.append(f"    local.get {flen}")
-            ins.append("    i32.rem_u")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.append("    i32.store8 offset=0")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.add")
-            ins.append(f"    local.set {idx}")
-            ins.append("    br $lp_pf")
-            ins.append("  end")
-            ins.append("end")
+            # Fill dst[slen..slen+pad_len] with the fill repeated
+            ins.append(f"local.get {dst}")
+            ins.append(f"local.get {slen}")
+            ins.append("i32.add")
+            ins.append(f"local.set {at}")
+            ins.extend(repeat_bytes(at, ptr_f, flen, pad_len, idx, step))
 
         ins.append(f"local.get {dst}")
         ins.append(f"local.get {out_len}")
@@ -3242,12 +2863,10 @@ class CallsStringsMixin:
         ins.append("    call $alloc")
         ins.append(f"    local.set {slice_ptr}")
         # slice_ptr[0] = ptr_s[idx]
-        ins.append(f"    local.get {slice_ptr}")
-        ins.append(f"    local.get {ptr_s}")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append("    i32.store8 offset=0")
+        ins.extend(f"    {line}" for line in copy_bytes(
+            [f"local.get {slice_ptr}"],
+            [f"local.get {ptr_s}", f"local.get {idx}", "i32.add"],
+            ["i32.const 1"]))
         # outer[idx*8 + 0] = slice_ptr
         ins.append(f"    local.get {outer}")
         ins.append(f"    local.get {idx}")
@@ -3344,11 +2963,8 @@ class CallsStringsMixin:
         byte = self.alloc_local("i32")
         slot = self.alloc_local("i32")
         slice_ptr = self.alloc_local("i32")
-        copy_i = self.alloc_local("i32")
         write_idx = self.alloc_local("i32")
         in_word = self.alloc_local("i32")
-
-        emit_slice_serial = [0]
 
         def _emit_slice(indent: str) -> list[str]:
             """Emit alloc+copy+store-into-outer for one segment.
@@ -3360,41 +2976,18 @@ class CallsStringsMixin:
                 bounds within ``data``.
               - ``data`` is rooted on the shadow stack.
             Side effect:
-              - ``slice_ptr`` and ``copy_i`` are clobbered.
+              - ``slice_ptr`` is clobbered.
             """
-            emit_slice_serial[0] += 1
-            n = emit_slice_serial[0]
             return [
                 # slice_ptr = $alloc(seg_len)
                 f"{indent}local.get {seg_len}",
                 f"{indent}call $alloc",
                 f"{indent}local.set {slice_ptr}",
                 # Copy data[seg_start .. seg_start+seg_len] -> slice_ptr
-                f"{indent}i32.const 0",
-                f"{indent}local.set {copy_i}",
-                f"{indent}block $brk_cp{n}",
-                f"{indent}  loop $lp_cp{n}",
-                f"{indent}    local.get {copy_i}",
-                f"{indent}    local.get {seg_len}",
-                f"{indent}    i32.ge_u",
-                f"{indent}    br_if $brk_cp{n}",
-                f"{indent}    local.get {slice_ptr}",
-                f"{indent}    local.get {copy_i}",
-                f"{indent}    i32.add",
-                f"{indent}    local.get {data}",
-                f"{indent}    local.get {seg_start}",
-                f"{indent}    i32.add",
-                f"{indent}    local.get {copy_i}",
-                f"{indent}    i32.add",
-                f"{indent}    i32.load8_u offset=0",
-                f"{indent}    i32.store8 offset=0",
-                f"{indent}    local.get {copy_i}",
-                f"{indent}    i32.const 1",
-                f"{indent}    i32.add",
-                f"{indent}    local.set {copy_i}",
-                f"{indent}    br $lp_cp{n}",
-                f"{indent}  end",
-                f"{indent}end",
+                *(f"{indent}{line}" for line in copy_bytes(
+                    [f"local.get {slice_ptr}"],
+                    [f"local.get {data}", f"local.get {seg_start}", "i32.add"],
+                    [f"local.get {seg_len}"])),
                 # Store (slice_ptr, seg_len) at slot
                 f"{indent}local.get {slot}",
                 f"{indent}local.get {slice_ptr}",
@@ -3416,29 +3009,10 @@ class CallsStringsMixin:
         ins.append("call $alloc")
         ins.append(f"local.set {data}")
         ins.extend(gc_shadow_push(data))
-        ins.append("i32.const 0")
-        ins.append(f"local.set {i}")
-        ins.append("block $brk_ss_cp")
-        ins.append("  loop $lp_ss_cp")
-        ins.append(f"    local.get {i}")
-        ins.append(f"    local.get {slen}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_ss_cp")
-        ins.append(f"    local.get {data}")
-        ins.append(f"    local.get {i}")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {ptr_s}")
-        ins.append(f"    local.get {i}")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append("    i32.store8 offset=0")
-        ins.append(f"    local.get {i}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {i}")
-        ins.append("    br $lp_ss_cp")
-        ins.append("  end")
-        ins.append("end")
+        ins.extend(copy_bytes(
+            [f"local.get {data}"],
+            [f"local.get {ptr_s}"],
+            [f"local.get {slen}"]))
 
         # Pass 1: count segments
         ins.append("i32.const 0")

@@ -52,7 +52,7 @@ from tests.corpus_helpers import parseable
 from tests.gc_cap_sequences import HEAP_EXHAUSTED, PAGE, harness_source
 from vera.builtins import BUILTINS
 from vera.codegen import assembly
-from vera.heap_layout import ALLOC_REQUEST_LIMIT
+from vera.heap_layout import ALLOC_REQUEST_LIMIT, header_size
 from vera.runtime import runtime_export
 from vera.types import AdtType, FunctionType, PrimitiveType, Type, TypeVar
 
@@ -557,13 +557,13 @@ def _probe(count: int, size: int, compiled: _Compiled | None = None) -> _Probe:
     except wasmtime.Trap:
         return _Probe(signals[0] if signals else None, calls.value(store), None)
     header = struct.unpack("<I", memory.read(store, ptr - 4, ptr))[0]
-    return _Probe(None, calls.value(store), header >> 1)
+    return _Probe(None, calls.value(store), header_size(header))
 
 
 @pytest.mark.parametrize(("count", "size", "expected"), [
     # Small products are exact, and a zero size asks for nothing.
     (3, 8, _Probe(None, 1, 24)),
-    (5, 1, _Probe(None, 1, 5)),
+    (12, 1, _Probe(None, 1, 12)),
     (0, 8, _Probe(None, 1, 0)),
     (2 ** 40, 0, _Probe(None, 1, 0)),
     # Below the limit: handed to `$alloc`, which counts it and finds no room.

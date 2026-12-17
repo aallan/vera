@@ -280,8 +280,8 @@ def _alloc_n(count: list[str], size: int, into: str) -> list[str]:
 
 
 def _copy(dst: list[str], src: list[str], words: list[str]) -> list[str]:
-    """``memory.copy`` of *words* 4-byte words."""
-    return [*dst, *src, *words, "i32.const 2", "i32.shl", "memory.copy"]
+    """``$copy`` of *words* 4-byte words."""
+    return [*dst, *src, *words, "i32.const 2", "i32.shl", "call $copy"]
 
 
 # =====================================================================
@@ -483,7 +483,7 @@ def _hamt_node_set() -> str:
             *_children("$node"), "i32.const 2", "i32.shl", "i32.const 8", "i32.add",
             "local.set $size",
             *_alloc_n([*_children("$node"), "i32.const 2", "i32.add"], 4, "$n"),
-            "local.get $n", "local.get $node", "local.get $size", "memory.copy",
+            "local.get $n", "local.get $node", "local.get $size", "call $copy",
             "local.get $n", "local.get $idx", "i32.const 2", "i32.shl", "i32.add",
             "local.get $child", "i32.store offset=8",
             "local.get $n",
@@ -615,7 +615,7 @@ def _hamt_coll_set() -> str:
             "i32.add", "local.set $size",
             *_alloc_n(["local.get $node", "i32.load", "i32.const 1", "i32.add"],
                       4, "$n"),
-            "local.get $n", "local.get $node", "local.get $size", "memory.copy",
+            "local.get $n", "local.get $node", "local.get $size", "call $copy",
             "local.get $n", "local.get $i", "i32.const 2", "i32.shl", "i32.add",
             "local.get $e", "i32.store offset=4",
             "local.get $n",

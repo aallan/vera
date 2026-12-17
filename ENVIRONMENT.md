@@ -167,6 +167,7 @@ An instrument for counting the runtime's work instead of timing it.  Set to `1`,
 | `walked_bytes` | `vera.work.walked_bytes` | the heap's span at each collection, `$heap_ptr - $gc_heap_start`, which its clear phase and its sweep each walk |
 | `marked_bytes` | `vera.work.marked_bytes` | the bytes of the blocks each collection's sweep found marked: what survived it |
 | `free_list_steps` | `vera.work.free_list_steps` | the free blocks `$alloc_with`'s searches of the free list visited |
+| `copied_bytes` | `vera.work.copied_bytes` | the bytes `$copy`, the module's one byte copy, copied: every run of bytes a built-in or the runtime copies unchanged, but not the bytes a built-in transforms as it writes them, such as a reversal, a case change, an encoding or an escape (spec §12.5.2) |
 
 ```python
 import os

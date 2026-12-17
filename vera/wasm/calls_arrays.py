@@ -14,6 +14,8 @@ from vera.wasm.helpers import (
     WasmSlotEnv,
     _is_host_handle_type,
     alloc_elements,
+    copy_bytes,
+    extend_value,
     gc_shadow_push,
     gc_shadow_push_slot,
     widen_count,
@@ -96,8 +98,10 @@ class CallsArraysMixin:
     ) -> list[str] | None:
         """Translate array_append(array, element) → Array<T>.
 
-        Allocates a new array of size (len + 1), copies the old elements
-        byte-by-byte, appends the new element, and returns (new_ptr, new_len).
+        Extends the array by one element's bytes (``$extend``, spec
+        §12.5.2: in place when the array is the newest value of an
+        extendable block with room, else into a new block), stores the
+        element after the old ones, and returns (ptr, len + 1).
         """
         arr_instrs = self.translate_expr(arr_arg, env)
         elem_instrs = self.translate_expr(elem_arg, env)
@@ -162,10 +166,10 @@ class CallsArraysMixin:
                 "i64" if bare_elem in ("Int", "Nat") else
                 "f64" if bare_elem == "Float64" else "i32"
             )
-        # Locals for copy loop and destination
+        # Locals for the destination
         dst = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
         old_bytes = self.alloc_local("i32")
+        elem_bytes = self.alloc_local("i32")
 
         instructions: list[str] = []
 
@@ -182,45 +186,21 @@ class CallsArraysMixin:
         else:
             instructions.append(f"local.set {elem_val}")
 
-        # Compute old_bytes = len_arr * elem_size
+        # old_bytes = len_arr * elem_size
         instructions.append(f"local.get {len_arr}")
         instructions.append(f"i32.const {elem_size}")
         instructions.append("i32.mul")
         instructions.append(f"local.set {old_bytes}")
+        instructions.append(f"i32.const {elem_size}")
+        instructions.append(f"local.set {elem_bytes}")
 
-        # Allocate (len_arr + 1) elements; old_bytes is below 2^31 for an
-        # array that exists, so it is exact wherever the allocation is made
-        instructions.extend(alloc_elements(
-            [*widen_count([f"local.get {len_arr}"]),
-             "i64.const 1", "i64.add"],
-            elem_size))
-        instructions.append(f"local.set {dst}")
+        # The old elements, with room for one more after them.  old_bytes
+        # is below 2^31 for an array that exists, so it and `$extend`'s
+        # sum, old_bytes + elem_bytes, are exact, and `$extend` refuses a
+        # sum it cannot hold as `heap_exhausted` (#1502)
+        instructions.extend(
+            extend_value(ptr_arr, old_bytes, elem_bytes, dst))
         instructions.extend(gc_shadow_push(dst))
-
-        # Copy old elements: byte-by-byte loop
-        instructions.append("i32.const 0")
-        instructions.append(f"local.set {idx}")
-        instructions.append("block $brk_copy")
-        instructions.append("  loop $lp_copy")
-        instructions.append(f"    local.get {idx}")
-        instructions.append(f"    local.get {old_bytes}")
-        instructions.append("    i32.ge_u")
-        instructions.append("    br_if $brk_copy")
-        instructions.append(f"    local.get {dst}")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.add")
-        instructions.append(f"    local.get {ptr_arr}")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.add")
-        instructions.append("    i32.load8_u offset=0")
-        instructions.append("    i32.store8 offset=0")
-        instructions.append(f"    local.get {idx}")
-        instructions.append("    i32.const 1")
-        instructions.append("    i32.add")
-        instructions.append(f"    local.set {idx}")
-        instructions.append("    br $lp_copy")
-        instructions.append("  end")
-        instructions.append("end")
 
         # Store new element at dst + old_bytes
         if is_pair:
@@ -359,8 +339,8 @@ class CallsArraysMixin:
     ) -> list[str] | None:
         """Translate array_concat(array_a, array_b) → Array<T>.
 
-        Allocates a new array of size (len_a + len_b), copies both arrays'
-        bytes contiguously, and returns (new_ptr, new_len).
+        Extends array A by array B's bytes (``$extend``, spec §12.5.2),
+        copies B's after A's, and returns (ptr, len_a + len_b).
         """
         arr_a_instrs = self.translate_expr(arr_a_arg, env)
         arr_b_instrs = self.translate_expr(arr_b_arg, env)
@@ -393,8 +373,7 @@ class CallsArraysMixin:
         dst = self.alloc_local("i32")
         total_len = self.alloc_local("i32")
         bytes_a = self.alloc_local("i32")
-        total_bytes = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
+        bytes_b = self.alloc_local("i32")
 
         instructions: list[str] = []
 
@@ -428,74 +407,23 @@ class CallsArraysMixin:
         instructions.append("  i32.mul")
         instructions.append(f"  local.set {bytes_a}")
 
-        # total_bytes = total_len * elem_size
-        instructions.append(f"  local.get {total_len}")
+        # bytes_b = len_b * elem_size
+        instructions.append(f"  local.get {len_b}")
         instructions.append(f"  i32.const {elem_size}")
         instructions.append("  i32.mul")
-        instructions.append(f"  local.set {total_bytes}")
+        instructions.append(f"  local.set {bytes_b}")
 
-        # Allocate len_a + len_b elements, the sum taken in i64; the i32
-        # sizes above are exact wherever the allocation is made
-        instructions.extend(f"  {line}" for line in alloc_elements(
-            [*widen_count([f"local.get {len_a}"]),
-             *widen_count([f"local.get {len_b}"]), "i64.add"],
-            elem_size))
-        instructions.append(f"  local.set {dst}")
+        # A's elements, with room for B's after them.  Each of bytes_a and
+        # bytes_b is below 2^31 for an array that exists, so their sum in
+        # `$extend` is below 2^32 and exact, and `$extend` refuses a sum
+        # of 2^31 or more as `heap_exhausted` (#1502)
+        instructions.extend(
+            f"  {line}"
+            for line in extend_value(ptr_a, bytes_a, bytes_b, dst))
         instructions.extend(f"  {line}" for line in gc_shadow_push(dst))
-
-        # Copy array A bytes: byte-by-byte loop
-        instructions.append("  i32.const 0")
-        instructions.append(f"  local.set {idx}")
-        instructions.append("  block $brk_a")
-        instructions.append("    loop $lp_a")
-        instructions.append(f"      local.get {idx}")
-        instructions.append(f"      local.get {bytes_a}")
-        instructions.append("      i32.ge_u")
-        instructions.append("      br_if $brk_a")
-        instructions.append(f"      local.get {dst}")
-        instructions.append(f"      local.get {idx}")
-        instructions.append("      i32.add")
-        instructions.append(f"      local.get {ptr_a}")
-        instructions.append(f"      local.get {idx}")
-        instructions.append("      i32.add")
-        instructions.append("      i32.load8_u offset=0")
-        instructions.append("      i32.store8 offset=0")
-        instructions.append(f"      local.get {idx}")
-        instructions.append("      i32.const 1")
-        instructions.append("      i32.add")
-        instructions.append(f"      local.set {idx}")
-        instructions.append("      br $lp_a")
-        instructions.append("    end")
-        instructions.append("  end")
-
-        # Copy array B bytes at offset bytes_a
-        instructions.append("  i32.const 0")
-        instructions.append(f"  local.set {idx}")
-        instructions.append("  block $brk_b")
-        instructions.append("    loop $lp_b")
-        instructions.append(f"      local.get {idx}")
-        instructions.append(f"      local.get {total_bytes}")
-        instructions.append(f"      local.get {bytes_a}")
-        instructions.append("      i32.sub")  # bytes_b = total_bytes - bytes_a
-        instructions.append("      i32.ge_u")
-        instructions.append("      br_if $brk_b")
-        instructions.append(f"      local.get {dst}")
-        instructions.append(f"      local.get {bytes_a}")
-        instructions.append("      i32.add")
-        instructions.append(f"      local.get {idx}")
-        instructions.append("      i32.add")
-        instructions.append(f"      local.get {ptr_b}")
-        instructions.append(f"      local.get {idx}")
-        instructions.append("      i32.add")
-        instructions.append("      i32.load8_u offset=0")
-        instructions.append("      i32.store8 offset=0")
-        instructions.append(f"      local.get {idx}")
-        instructions.append("      i32.const 1")
-        instructions.append("      i32.add")
-        instructions.append(f"      local.set {idx}")
-        instructions.append("      br $lp_b")
-        instructions.append("    end")
-        instructions.append("  end")
+        instructions.extend(f"  {line}" for line in copy_bytes(
+            [f"local.get {dst}", f"local.get {bytes_a}", "i32.add"],
+            [f"local.get {ptr_b}"], [f"local.get {bytes_b}"]))
 
         # Push result: (dst, total_len)
         instructions.append(f"  local.get {dst}")
@@ -553,7 +481,6 @@ class CallsArraysMixin:
         slice_len = self.alloc_local("i32")
         dst = self.alloc_local("i32")
         total_bytes = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
 
         instructions: list[str] = []
 
@@ -621,37 +548,12 @@ class CallsArraysMixin:
         instructions.append(f"  local.set {dst}")
         instructions.extend(f"  {line}" for line in gc_shadow_push(dst))
 
-        # Copy bytes: dst[i] = src[s * elem_size + i] for i in [0, total_bytes)
-        instructions.append("  i32.const 0")
-        instructions.append(f"  local.set {idx}")
-        instructions.append("  block $brk")
-        instructions.append("    loop $lp")
-        instructions.append(f"      local.get {idx}")
-        instructions.append(f"      local.get {total_bytes}")
-        instructions.append("      i32.ge_u")
-        instructions.append("      br_if $brk")
-        # dst[idx]
-        instructions.append(f"      local.get {dst}")
-        instructions.append(f"      local.get {idx}")
-        instructions.append("      i32.add")
-        # src[s * elem_size + idx]
-        instructions.append(f"      local.get {ptr}")
-        instructions.append(f"      local.get {s}")
-        instructions.append(f"      i32.const {elem_size}")
-        instructions.append("      i32.mul")
-        instructions.append("      i32.add")
-        instructions.append(f"      local.get {idx}")
-        instructions.append("      i32.add")
-        instructions.append("      i32.load8_u offset=0")
-        instructions.append("      i32.store8 offset=0")
-        # idx++
-        instructions.append(f"      local.get {idx}")
-        instructions.append("      i32.const 1")
-        instructions.append("      i32.add")
-        instructions.append(f"      local.set {idx}")
-        instructions.append("      br $lp")
-        instructions.append("    end")
-        instructions.append("  end")
+        # The slice's bytes: src[s * elem_size ..][0, total_bytes)
+        instructions.extend(f"  {line}" for line in copy_bytes(
+            [f"local.get {dst}"],
+            [f"local.get {ptr}", f"local.get {s}", f"i32.const {elem_size}",
+             "i32.mul", "i32.add"],
+            [f"local.get {total_bytes}"]))
 
         # Push result: (dst, slice_len)
         instructions.append(f"  local.get {dst}")
@@ -1965,7 +1867,6 @@ class CallsArraysMixin:
                 arr_arg,
                 "unsupported array_flatten element type for memory layout",
             )
-        t_is_pair = self._is_pair_element_type(t_type)
 
         self.needs_alloc = True
 
@@ -1978,9 +1879,6 @@ class CallsArraysMixin:
         inner_ptr = self.alloc_local("i32")
         inner_len = self.alloc_local("i32")
         write_idx = self.alloc_local("i32")
-        j = self.alloc_local("i32")
-        src_slot = self.alloc_local("i32")
-        dst_slot = self.alloc_local("i32")
 
         ins: list[str] = []
         ins.extend(arr_instrs)
@@ -2051,58 +1949,12 @@ class CallsArraysMixin:
         ins.append(f"    local.get {inner_slot}")
         ins.append("    i32.load offset=4")
         ins.append(f"    local.set {inner_len}")
-        # Inner loop: j in [0, inner_len) copy inner[j] → dst[write_idx + j]
-        ins.append("    i32.const 0")
-        ins.append(f"    local.set {j}")
-        ins.append("    block $brk_flat_inner")
-        ins.append("      loop $lp_flat_inner")
-        ins.append(f"        local.get {j}")
-        ins.append(f"        local.get {inner_len}")
-        ins.append("        i32.ge_u")
-        ins.append("        br_if $brk_flat_inner")
-        # src_slot = inner_ptr + j * sizeof(T)
-        ins.append(f"        local.get {inner_ptr}")
-        ins.append(f"        local.get {j}")
-        ins.append(f"        i32.const {t_size}")
-        ins.append("        i32.mul")
-        ins.append("        i32.add")
-        ins.append(f"        local.set {src_slot}")
-        # dst_slot = dst + (write_idx + j) * sizeof(T)
-        ins.append(f"        local.get {dst}")
-        ins.append(f"        local.get {write_idx}")
-        ins.append(f"        local.get {j}")
-        ins.append("        i32.add")
-        ins.append(f"        i32.const {t_size}")
-        ins.append("        i32.mul")
-        ins.append("        i32.add")
-        ins.append(f"        local.set {dst_slot}")
-        # Copy src_slot[0..sizeof(T)) → dst_slot
-        if t_is_pair:
-            ins.append(f"        local.get {dst_slot}")
-            ins.append(f"        local.get {src_slot}")
-            ins.append("        i32.load offset=0")
-            ins.append("        i32.store offset=0")
-            ins.append(f"        local.get {dst_slot}")
-            ins.append(f"        local.get {src_slot}")
-            ins.append("        i32.load offset=4")
-            ins.append("        i32.store offset=4")
-        else:
-            t_load = self._element_load_op(t_type)
-            t_store = self._element_store_op(t_type)
-            if t_load is None or t_store is None:  # pragma: no cover — defensive: helpers return None only for pair types, guarded above
-                raise CodegenSkip(arr_arg, "no load/store op for array_flatten element")
-            ins.append(f"        local.get {dst_slot}")
-            ins.append(f"        local.get {src_slot}")
-            ins.append(f"        {t_load} offset=0")
-            ins.append(f"        {t_store} offset=0")
-        # j++
-        ins.append(f"        local.get {j}")
-        ins.append("        i32.const 1")
-        ins.append("        i32.add")
-        ins.append(f"        local.set {j}")
-        ins.append("        br $lp_flat_inner")
-        ins.append("      end")
-        ins.append("    end")
+        # The inner array's elements → dst[write_idx ..]
+        ins.extend(f"    {line}" for line in copy_bytes(
+            [f"local.get {dst}", f"local.get {write_idx}",
+             f"i32.const {t_size}", "i32.mul", "i32.add"],
+            [f"local.get {inner_ptr}"],
+            [f"local.get {inner_len}", f"i32.const {t_size}", "i32.mul"]))
         # write_idx += inner_len
         ins.append(f"    local.get {write_idx}")
         ins.append(f"    local.get {inner_len}")
@@ -2275,53 +2127,11 @@ class CallsArraysMixin:
         ins.append("global.get $gc_sp")
         ins.append(f"local.set {sort_sp}")
 
-        # Initial copy: dst[k] = arr[k] for k in [0, arr_len).  Reuse
-        # the i local as the loop counter.
-        ins.append("i32.const 0")
-        ins.append(f"local.set {i}")
-        ins.append("block $brk_sort_copy")
-        ins.append("  loop $lp_sort_copy")
-        ins.append(f"    local.get {i}")
-        ins.append(f"    local.get {arr_len}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_sort_copy")
-        ins.append(f"    local.get {arr_ptr}")
-        ins.append(f"    local.get {i}")
-        ins.append(f"    i32.const {t_size}")
-        ins.append("    i32.mul")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {prev_slot}")  # reuse as src_slot
-        ins.append(f"    local.get {dst}")
-        ins.append(f"    local.get {i}")
-        ins.append(f"    i32.const {t_size}")
-        ins.append("    i32.mul")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {cur_slot}")  # reuse as dst_slot
-        if t_is_pair:
-            ins.append(f"    local.get {cur_slot}")
-            ins.append(f"    local.get {prev_slot}")
-            ins.append("    i32.load offset=0")
-            ins.append("    i32.store offset=0")
-            ins.append(f"    local.get {cur_slot}")
-            ins.append(f"    local.get {prev_slot}")
-            ins.append("    i32.load offset=4")
-            ins.append("    i32.store offset=4")
-        else:
-            t_load = self._element_load_op(t_type)
-            t_store = self._element_store_op(t_type)
-            if t_load is None or t_store is None:  # pragma: no cover — defensive: helpers return None only for pair types, guarded above
-                raise CodegenSkip(arr_arg, "no load/store op for array_sort_by element")
-            ins.append(f"    local.get {cur_slot}")
-            ins.append(f"    local.get {prev_slot}")
-            ins.append(f"    {t_load} offset=0")
-            ins.append(f"    {t_store} offset=0")
-        ins.append(f"    local.get {i}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {i}")
-        ins.append("    br $lp_sort_copy")
-        ins.append("  end")
-        ins.append("end")
+        # Initial copy: dst[k] = arr[k] for k in [0, arr_len).
+        ins.extend(copy_bytes(
+            [f"local.get {dst}"],
+            [f"local.get {arr_ptr}"],
+            [f"local.get {arr_len}", f"i32.const {t_size}", "i32.mul"]))
 
         # Closure signature: env + 2*T params → i32 (Ordering tag)
         t_param_types = ["i32", "i32"] if t_is_pair else [t_wasm]

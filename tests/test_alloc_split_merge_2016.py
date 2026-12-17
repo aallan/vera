@@ -76,7 +76,7 @@ import wasmtime
 
 from tests.codegen_helpers import _compile_ok
 from vera.codegen.assembly import GC_FREE_FRACTION
-from vera.heap_layout import HEAP_CEILING
+from vera.heap_layout import HEAP_CEILING, header_of_size, header_size
 from vera.wasm.helpers import GC_STACK_CHUNK, GC_STACK_CHUNK_HEADER
 
 pytestmark = pytest.mark.matrix(decides=["vera/codegen/assembly.py"])
@@ -246,7 +246,7 @@ class _Heap:
         return value
 
     def size(self, ptr: int) -> int:
-        return self.u32(ptr - 4) >> 1
+        return header_size(self.u32(ptr - 4))
 
     def end(self, ptr: int) -> int:
         """The address just past the block at *ptr*, by its header."""
@@ -258,7 +258,7 @@ class _Heap:
         out, at = [], self.start
         while at < self.heap_ptr:
             out.append(at + 4)
-            at += _span(self.u32(at) >> 1)
+            at += _span(header_size(self.u32(at)))
         assert at == self.heap_ptr, (at, self.heap_ptr)
         return out
 
@@ -298,10 +298,12 @@ def test_an_exact_fit_takes_the_block_whole(heap: _Heap) -> None:
 
 def test_a_rest_shorter_than_a_block_stays_with_the_request(heap: _Heap) -> None:
     """Payload 12 and request 9 both span 16 bytes: nothing to split off.
-    The header says 9, so no load of the mark scan starts past it."""
+    The header says 12, 9 rounded up to a word (spec §12.5.2): the mark
+    scan loads the words at offsets 0, 4 and 8, as it would for 9, and
+    none past them."""
     _, block, right = _fenced(heap, 12)
     assert heap.alloc(9) == block
-    assert heap.size(block) == 9 and heap.free_list() == []
+    assert heap.size(block) == 12 and heap.free_list() == []
     assert block - 4 + _span(9) == right - 4
 
 
@@ -463,14 +465,14 @@ def _request_against_freed(freed: int, request: int) -> list[str]:
         if got != block:
             errs.append(f"a request spanning {_span(request)} refused a free "
                         f"span of {_span(freed)}: got {got}, not {block}")
-        if heap.u32(got - 4) != request << 1:
+        if heap.u32(got - 4) != header_of_size(request):
             errs.append(f"handed-out header {heap.u32(got - 4):#x}")
         want = [block + _span(request)] if rest else []
         if heap.free_list() != want:
             errs.append(f"free list {heap.free_list()} is not {want}")
         if rest:
             node = want[0]
-            if heap.u32(node - 4) != (rest - 4) << 1 or heap.u32(node) != 0:
+            if heap.u32(node - 4) != header_of_size(rest - 4) or heap.u32(node) != 0:
                 errs.append(f"rest header {heap.u32(node - 4):#x}, link {heap.u32(node)}")
         if heap.heap_ptr != top:
             errs.append("the heap grew")
@@ -480,7 +482,7 @@ def _request_against_freed(freed: int, request: int) -> list[str]:
         errs.append("left fence written")
     if heap.mem.read(heap.store, right, right + 8) != b"\xbb" * 8:
         errs.append("right fence written")
-    if heap.u32(right - 4) >> 1 != 8:
+    if header_size(heap.u32(right - 4)) != 8:
         errs.append("right fence's header written")
     heap.chain()
     # A collection keeping the fences and the request gives the rest back,
@@ -656,11 +658,11 @@ def _compare(heap: _Heap, model: _Model) -> None:
     free = heap.free_list()
     assert free == sorted(model.free), "the free list is not the model's, in address order"
     for node in free:
-        assert heap.u32(node - 4) == model.free[node] << 1, (
+        assert heap.u32(node - 4) == header_of_size(model.free[node]), (
             "a free block's header is not its whole payload, unmarked", node)
     for block, (size, words) in model.blocks.items():
         header = heap.u32(block - 4)
-        assert header >> 1 == size, (block, header >> 1, size)
+        assert header & ~1 == header_of_size(size), (block, header, size)
         assert header & 1 == (block in model.marked), ("mark", block)
         for i, (_, value) in enumerate(words):
             assert heap.u32(block + 4 * i) == value, ("word", block, i)
@@ -810,8 +812,10 @@ def test_the_sequences_reach_the_end_of_memory() -> None:
 # ---------------------------------------------------------------------------
 
 #: Allocation-heavy programs, each `main` returning a value checked below.
-#: Appending to an array copies it, so that program's sizes are a tenth of
-#: the others'; each still makes as many allocations as its size.
+#: Appending to the newest version of an array extends it in place
+#: (spec §12.5.2), so that program also appends to the version before,
+#: which copies it: its sizes are a tenth of the others', and each program
+#: still makes as many allocations as its size.
 _TIMED = {
     "map_inserts": ("""\
 public fn main(-> @Int)
@@ -826,7 +830,7 @@ public fn main(-> @Int)
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
 {{
-  let @Array<Int> = array_fold(array_range(0, {n}), [0], fn(@Array<Int>, @Int -> @Array<Int>) effects(pure) {{ array_append(@Array<Int>.0, @Int.0) }});
+  let @Array<Int> = array_fold(array_range(0, {n}), [0], fn(@Array<Int>, @Int -> @Array<Int>) effects(pure) {{ let @Array<Int> = array_append(@Array<Int>.0, 0 - 1); array_append(@Array<Int>.1, @Int.0) }});
   array_length(@Array<Int>.0)
 }}
 """, 10, lambda n: n + 1),
