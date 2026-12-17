@@ -9,7 +9,12 @@ heap-allocating state machines in WAT.
 from __future__ import annotations
 
 from vera import ast
-from vera.wasm.helpers import WasmSlotEnv, gc_shadow_push
+from vera.wasm.helpers import (
+    WasmSlotEnv,
+    alloc_elements,
+    gc_shadow_push,
+    widen_count,
+)
 
 
 class CallsEncodingMixin:
@@ -67,20 +72,22 @@ class CallsEncodingMixin:
         ins.append(f"  i32.const {empty_len}")
         ins.append("else")
 
-        # out_len = ((slen + 2) / 3) * 4
+        # out_len = ((slen + 2) / 3) * 4: (slen + 2) / 3 groups of four
+        # bytes, allocated as such; the product is exact once `$alloc_n`
+        # has accepted it
         ins.append(f"local.get {slen}")
         ins.append("i32.const 2")
         ins.append("i32.add")
         ins.append("i32.const 3")
         ins.append("i32.div_u")
+        ins.append(f"local.tee {out_len}")
+        ins.append("i64.extend_i32_u")
+        ins.extend(alloc_elements([], 4))
+        ins.append(f"local.set {dst}")
+        ins.append(f"local.get {out_len}")
         ins.append("i32.const 4")
         ins.append("i32.mul")
         ins.append(f"local.set {out_len}")
-
-        # Allocate output buffer
-        ins.append(f"local.get {out_len}")
-        ins.append("call $alloc")
-        ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
         # rem = slen % 3; full = slen - rem
@@ -963,7 +970,7 @@ class CallsEncodingMixin:
         ptr = self.alloc_local("i32")
         slen = self.alloc_local("i32")
         dst = self.alloc_local("i32")
-        out_len = self.alloc_local("i32")
+        out_len = self.alloc_local("i64")
         i = self.alloc_local("i32")    # input index
         j = self.alloc_local("i32")    # output index
         ch = self.alloc_local("i32")   # current byte
@@ -984,8 +991,9 @@ class CallsEncodingMixin:
         ins.append("else")
 
         # First pass: count output length
-        # Each byte is either 1 (unreserved) or 3 (%XX)
-        ins.append("i32.const 0")
+        # Each byte is either 1 (unreserved) or 3 (%XX), summed in i64
+        # (#1502): three times a long input's length wrapped in 32 bits
+        ins.append("i64.const 0")
         ins.append(f"local.set {out_len}")
         ins.append("i32.const 0")
         ins.append(f"local.set {i}")
@@ -1053,8 +1061,8 @@ class CallsEncodingMixin:
 
         # Reserved: out_len += 3
         ins.append(f"    local.get {out_len}")
-        ins.append("    i32.const 3")
-        ins.append("    i32.add")
+        ins.append("    i64.const 3")
+        ins.append("    i64.add")
         ins.append(f"    local.set {out_len}")
         ins.append(f"    local.get {i}")
         ins.append("    i32.const 1")
@@ -1065,8 +1073,8 @@ class CallsEncodingMixin:
 
         # Unreserved: out_len += 1
         ins.append(f"    local.get {out_len}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
+        ins.append("    i64.const 1")
+        ins.append("    i64.add")
         ins.append(f"    local.set {out_len}")
         ins.append(f"    local.get {i}")
         ins.append("    i32.const 1")
@@ -1077,8 +1085,7 @@ class CallsEncodingMixin:
         ins.append("end")    # block $brk_cnt
 
         # Allocate output buffer
-        ins.append(f"local.get {out_len}")
-        ins.append("call $alloc")
+        ins.extend(alloc_elements([f"local.get {out_len}"], 1))
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
@@ -1208,9 +1215,10 @@ class CallsEncodingMixin:
         ins.append("  end")  # loop
         ins.append("end")    # block $brk_enc
 
-        # Leave (dst, out_len) on the stack
+        # Leave (dst, out_len) on the stack, out_len being where the
+        # writes ended
         ins.append(f"local.get {dst}")
-        ins.append(f"local.get {out_len}")
+        ins.append(f"local.get {j}")
 
         ins.append("end")  # else branch of empty check
 
@@ -2092,7 +2100,7 @@ class CallsEncodingMixin:
         has_query = self.alloc_local("i32")
         has_frag = self.alloc_local("i32")
         # Output
-        total = self.alloc_local("i32")
+        total = self.alloc_local("i64")
         dst = self.alloc_local("i32")
         k = self.alloc_local("i32")        # write cursor
 
@@ -2190,11 +2198,12 @@ class CallsEncodingMixin:
         ins.append(f"  local.set {has_frag}")
         ins.append("end")
 
-        # ---- Pass 1: compute total output length ----
+        # ---- Pass 1: compute total output length, in i64 (#1502):
+        # five strings that may share one block can sum past 2^32 ----
         # total = scheme_len + path_len
-        ins.append(f"local.get {s_len}")
-        ins.append(f"local.get {p_len}")
-        ins.append("i32.add")
+        ins.extend(widen_count([f"local.get {s_len}"]))
+        ins.extend(widen_count([f"local.get {p_len}"]))
+        ins.append("i64.add")
         ins.append(f"local.set {total}")
         # If scheme present: total += 1 (for ":") regardless of
         # whether there's an authority.  `http:path` round-trips
@@ -2206,8 +2215,8 @@ class CallsEncodingMixin:
         ins.append("i32.gt_u")
         ins.append("if")
         ins.append(f"  local.get {total}")
-        ins.append("  i32.const 1")
-        ins.append("  i32.add")
+        ins.append("  i64.const 1")
+        ins.append("  i64.add")
         ins.append(f"  local.set {total}")
         ins.append("end")
         # If has_auth: total += 2 (for "//") plus auth_len.  Pre-fix
@@ -2217,10 +2226,10 @@ class CallsEncodingMixin:
         ins.append(f"local.get {has_auth}")
         ins.append("if")
         ins.append(f"  local.get {total}")
-        ins.append("  i32.const 2")
-        ins.append("  i32.add")
-        ins.append(f"  local.get {a_len}")
-        ins.append("  i32.add")
+        ins.append("  i64.const 2")
+        ins.append("  i64.add")
+        ins.extend(f"  {x}" for x in widen_count([f"local.get {a_len}"]))
+        ins.append("  i64.add")
         ins.append(f"  local.set {total}")
         ins.append("end")
         # If has_query: total += 1 + query_len.  Pre-fix used
@@ -2229,40 +2238,41 @@ class CallsEncodingMixin:
         ins.append(f"local.get {has_query}")
         ins.append("if")
         ins.append(f"  local.get {total}")
-        ins.append("  i32.const 1")
-        ins.append("  i32.add")
-        ins.append(f"  local.get {q_len}")
-        ins.append("  i32.add")
+        ins.append("  i64.const 1")
+        ins.append("  i64.add")
+        ins.extend(f"  {x}" for x in widen_count([f"local.get {q_len}"]))
+        ins.append("  i64.add")
         ins.append(f"  local.set {total}")
         ins.append("end")
         # If has_frag: total += 1 + frag_len.  Same shape as has_query.
         ins.append(f"local.get {has_frag}")
         ins.append("if")
         ins.append(f"  local.get {total}")
-        ins.append("  i32.const 1")
-        ins.append("  i32.add")
-        ins.append(f"  local.get {f_len}")
-        ins.append("  i32.add")
+        ins.append("  i64.const 1")
+        ins.append("  i64.add")
+        ins.extend(f"  {x}" for x in widen_count([f"local.get {f_len}"]))
+        ins.append("  i64.add")
         ins.append(f"  local.set {total}")
         ins.append("end")
 
         # If total == 0: skip allocation, use empty string
         empty_off2, empty_len2 = self.string_pool.intern("")
         ins.append(f"local.get {total}")
-        ins.append("i32.eqz")
+        ins.append("i64.eqz")
         ins.append("if")
         ins.append(f"  i32.const {empty_off2}")
         ins.append(f"  local.set {dst}")
         ins.append("end")
 
+        ins.append("i32.const 0")
+        ins.append(f"local.set {k}")
         ins.append("block $uj_done")
         ins.append(f"local.get {total}")
-        ins.append("i32.eqz")
+        ins.append("i64.eqz")
         ins.append("br_if $uj_done")
 
         # ---- Pass 2: allocate and write ----
-        ins.append(f"local.get {total}")
-        ins.append("call $alloc")
+        ins.extend(alloc_elements([f"local.get {total}"], 1))
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
@@ -2424,7 +2434,8 @@ class CallsEncodingMixin:
 
         ins.append("end")  # block $uj_done
 
-        # Return (dst, total) as i32_pair
+        # Return (dst, total) as i32_pair, total being where the writes
+        # ended
         ins.append(f"local.get {dst}")
-        ins.append(f"local.get {total}")
+        ins.append(f"local.get {k}")
         return ins

@@ -5532,3 +5532,130 @@ public fn main(@Unit -> @Unit)
         out = _parity_stdout(self._SRC, tmp_path, "euclid_1978")
         assert out == ("-4,1 -3,1 4,1 1,9223372036854775801 0 "
                        "0.5 1.0 1.0"), out
+
+
+# ---------------------------------------------------------------------------
+# #1502: the browser host's own allocation requests
+# ---------------------------------------------------------------------------
+#
+# `alloc` in `runtime.mjs` hands a host-computed size to the module's
+# `vera.alloc`, whose i32 parameter reduces any JavaScript number modulo 2^32
+# (ToInt32).  The clamp passes every size that is not an integer in
+# [0, 2^32) as 2^32 - 1, which the allocator refuses as `heap_exhausted`
+# (spec §12.5.2).  `alloc` is not exported, so a Node module hook appends
+# `export { alloc, classifyTrap, rt }` to the shipped file's source as it loads,
+# under the shipped file's own URL: the function bodies run unmodified, and
+# the coverage this file's run records is the shipped file's.
+
+_ALLOC_HOOKS = """
+export async function load(url, context, next) {
+  const result = await next(url, context);
+  if (url === process.env.VERA_ALLOC_TARGET) {
+    const text = typeof result.source === 'string'
+      ? result.source : new TextDecoder().decode(result.source);
+    result.source = text + '\\nexport { alloc as __alloc, classifyTrap as __classify, rt as __rt };\\n';
+  }
+  return result;
+}
+"""
+
+_ALLOC_DRIVER = """
+import { register } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const [runtimePath, wasmPath, sizeText] = process.argv.slice(2);
+process.env.VERA_ALLOC_TARGET = pathToFileURL(runtimePath).href;
+register('data:text/javascript,' + encodeURIComponent(%s));
+const rt = await import(process.env.VERA_ALLOC_TARGET);
+await rt.init(readFileSync(wasmPath));
+const calls = () => Number(rt.__rt('work.alloc_calls').value);
+const size = Number(sizeText);
+let out;
+try {
+  const ptr = rt.__alloc(size);
+  const header = new DataView(rt.__rt('memory').buffer).getUint32(ptr - 4, true);
+  out = { ptr, block: header >>> 1, calls: calls() };
+} catch (e) {
+  const trap = rt.__classify(e);
+  out = { kind: trap.kind ?? null, name: trap.name, calls: calls() };
+}
+console.log(JSON.stringify(out));
+""" % json.dumps(_ALLOC_HOOKS)
+
+_ALLOC_PROGRAM = (
+    "public fn main(-> @Int)\n  requires(true)\n  ensures(true)\n"
+    "  effects(pure)\n{ array_reverse([1, 2, 3])[0] }\n")
+
+
+@pytest.fixture(scope="module")
+def _alloc_module(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """The driver script and a module compiled with the work counters."""
+    tmp = tmp_path_factory.mktemp("browser_alloc")
+    mp = pytest.MonkeyPatch()
+    mp.setenv("VERA_WORK_COUNTERS", "1")
+    try:
+        result = pipeline.compile(_ALLOC_PROGRAM, file="alloc.vera").result
+    finally:
+        mp.undo()
+    assert result.ok and "vera.work.alloc_calls" in result.wat
+    wasm = tmp / "alloc.wasm"
+    wasm.write_bytes(result.wasm_bytes)
+    driver = tmp / "alloc_driver.mjs"
+    driver.write_text(_ALLOC_DRIVER, encoding="utf-8")
+    return driver, wasm
+
+
+def _browser_alloc(module: tuple[Path, Path], size: str,
+                   runtime: Path = ROOT / "vera" / "browser" / "runtime.mjs") -> dict[str, Any]:
+    """`alloc(size)` in a fresh runtime: the block it returned, or the kind
+    of the trap it stopped with; and the requests `$alloc` counted (made
+    after its bit-31 refusal)."""
+    driver, wasm = module
+    proc = subprocess.run(
+        node_command(driver, str(runtime), str(wasm), size),
+        capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
+    assert proc.returncode == 0, proc.stderr
+    out: dict[str, Any] = json.loads(proc.stdout.strip().splitlines()[-1])
+    return out
+
+
+def test_repro_the_browser_alloc_returns_a_block_of_a_size_that_fits(
+    _alloc_module: tuple[Path, Path],
+) -> None:
+    out = _browser_alloc(_alloc_module, "24")
+    assert out["block"] == 24 and out["ptr"] % 8 == 4 and out["calls"] >= 1
+
+
+#: Sizes the clamp passes as 2^32 - 1, each with what the unclamped code
+#: would hand `vera.alloc` (ToInt32): 2^32 + 8 and -(2^32) + 8 become 8 and
+#: 1.5 becomes 1, which it would allocate; 2^32 would be 0.
+_CLAMPED = {
+    "2 ** 32 + 8": str(2 ** 32 + 8),
+    "2 ** 32": str(2 ** 32),
+    "2 ** 32 - 1": str(2 ** 32 - 1),
+    "2 ** 31": str(2 ** 31),
+    "-1": "-1",
+    "-(2 ** 32) + 8": str(-(2 ** 32) + 8),
+    "1.5": "1.5",
+    "NaN": "NaN",
+}
+
+
+@pytest.mark.parametrize("size", list(_CLAMPED.values()), ids=list(_CLAMPED))
+def test_repro_the_browser_alloc_refuses_a_size_past_the_i32_range(
+    _alloc_module: tuple[Path, Path], size: str,
+) -> None:
+    """Refused by `$alloc`'s bit-31 test, before its count: no pointer."""
+    before = _browser_alloc(_alloc_module, "0")["calls"]
+    out = _browser_alloc(_alloc_module, size)
+    assert out == {"kind": "heap_exhausted", "name": "VeraTrap", "calls": before - 1}
+
+
+def test_repro_the_browser_alloc_hands_the_largest_request_to_the_allocator(
+    _alloc_module: tuple[Path, Path],
+) -> None:
+    """2^31 - 1 passes the clamp unchanged: `$alloc` counts it, then finds
+    no heap that holds it."""
+    before = _browser_alloc(_alloc_module, "0")["calls"]
+    out = _browser_alloc(_alloc_module, str(2 ** 31 - 1))
+    assert out == {"kind": "heap_exhausted", "name": "VeraTrap", "calls": before}
