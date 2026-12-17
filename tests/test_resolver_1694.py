@@ -750,8 +750,12 @@ def test_binding_prelude_bodies_bind_the_prelude(tmp_path: Path) -> None:
     main = _decl(program, "main")
     assert (binding.of(_calls_in(main, "json_get_string")[0])
             == DeclId(PRELUDE, "json_get_string"))
+    # `json_parse` is the library's own (#1731), and `string_length` a
+    # built-in.
     assert binding.of(_calls_in(main, "json_parse")[0]) == DeclId(
-        BUILTIN, "json_parse")
+        PRELUDE, "json_parse")
+    assert binding.of(_calls_in(main, "string_length")[0]) == DeclId(
+        BUILTIN, "string_length")
     getter = binding.decls[DeclId(PRELUDE, "json_get_string")]
     assert (binding.of(_calls_in(getter, "json_get")[0])
             == DeclId(PRELUDE, "json_get"))

@@ -388,7 +388,7 @@ class AssemblyMixin:
         emitted (the `old()` snapshot reads the cells while it is).
 
         Every flag an import in use sets is set before anything is declared:
-        the wrap table's helpers come before the Json, Html and fused-async
+        the wrap table's helpers come before the Html and fused-async
         imports, whose use declares them too.
         """
         named: dict[str, list[str]] = {}
@@ -551,7 +551,7 @@ class AssemblyMixin:
                 f"(mut i32) (i32.const {gc_heap_start}))"
             )
             # #692: $gc_sp is exported so host walkers (`write_html`,
-            # `write_json`, markdown serde) can root intermediate WASM heap
+            # markdown serde) can root intermediate WASM heap
             # pointers across allocations: they push through the module's
             # `$gc_push` export (#1719) and pop by restoring the `$gc_sp`
             # they saved.  Without that, a Python-held `arr_ptr` from
@@ -642,9 +642,9 @@ class AssemblyMixin:
             if wrap_enabled:
                 parts.append(self._emit_register_wrapper())
                 # #573: export $register_wrapper so host helpers
-                # (JSON / HTML parsers in `vera/codegen/api.py`)
+                # (the HTML parser in `vera/codegen/api.py`)
                 # can register wrappers for Map allocations they
-                # build internally — otherwise JObject /
+                # build internally — otherwise
                 # HtmlElement field Maps wouldn't get reclaimed
                 # and would also break ``map_contains`` / ``map_get``
                 # at the WASM layer (which now expects wrapper

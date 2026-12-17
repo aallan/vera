@@ -1672,14 +1672,12 @@ def test_the_browser_names_an_exception_no_boundary_catches(
 
 @browser
 def test_the_browser_names_a_host_bindings_refusal(tmp_path: Path) -> None:
-    """A host binding that refuses (here `json_stringify` of a non-finite
-    number) leaves `call()` as `host_error` with the binding's own message,
-    as it does on wasmtime — not as the binding's bare `Error`."""
-    source = (
-        "public fn main(-> @Int)\n"
-        "  requires(true) ensures(true) effects(pure)\n"
-        "{\n  string_length(json_stringify(JNumber(nan())))\n}\n")
-    result = _compile(source)
+    """A host binding that refuses (here `decimal_mul`'s range refusal,
+    spec section 9.7.2) leaves `call()` as `host_error` with the binding's
+    own message, as it does on wasmtime — not as the binding's bare
+    `Error`."""
+    from tests.test_runtime_traps import TestHostCallbackErrorSurface1302
+    result = _compile(TestHostCallbackErrorSurface1302._SRC)
     with pytest.raises(WasmTrapError) as native:
         execute(result, fn_name="main")
     wasm = tmp_path / "host.wasm"
@@ -1688,7 +1686,8 @@ def test_the_browser_names_a_host_bindings_refusal(tmp_path: Path) -> None:
     out = _NODE(wasm, fn="main")
     assert native.value.kind == "host_error"
     assert out["trapKind"] == "host_error", out
-    assert out["error"] and out["fix"] == ""
+    assert out["error"].startswith("decimal_mul: the result's exponent is outside the range")
+    assert out["fix"] == ""
 
 
 # ---------------------------------------------------------------------------

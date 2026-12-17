@@ -4,7 +4,6 @@ Split from tests/test_codegen.py (#419). Shared helpers live in tests/codegen_he
 """
 from __future__ import annotations
 
-import pytest
 
 from tests import pipeline
 from tests.codegen_helpers import (
@@ -12,15 +11,15 @@ from tests.codegen_helpers import (
     _run,
     _run_io,
 )
-from vera.wasm.json_serde import dumps_canonical, format_json_number
 
 
 class TestJsonCollection:
     """Json ADT built-in operations: json_parse, json_stringify,
     json_get, json_has_field, json_array_length, json_keys, json_type."""
 
-    def test_json_parse_wat_import(self) -> None:
-        """json_parse generates a WASM host import."""
+    def test_json_parse_declares_no_import(self) -> None:
+        """json_parse is the module's own function (spec §9.7.1): the
+        module holds its body and imports nothing for it."""
         source = """
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
@@ -30,28 +29,30 @@ public fn main(-> @Int)
 }
 """
         result = _compile_ok(source)
-        assert '"json_parse"' in result.wat
+        assert '"json_parse"' not in result.wat
+        assert "(func $:json_parse " in result.wat
 
-    def test_json_stringify_wat_import(self) -> None:
-        """json_stringify generates a WASM host import."""
+    def test_json_stringify_declares_no_import(self) -> None:
+        """json_stringify is the module's own function (spec §9.7.1)."""
         source = """
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
 { string_length(json_stringify(JNull)) }
 """
         result = _compile_ok(source)
-        assert '"json_stringify"' in result.wat
+        assert '"json_stringify"' not in result.wat
+        assert "(func $:json_stringify " in result.wat
 
-    def test_json_no_imports_when_unused(self) -> None:
-        """Programs not using json_parse/json_stringify have no Json imports."""
+    def test_json_functions_absent_when_unused(self) -> None:
+        """A program that calls neither holds neither body."""
         source = """
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
 { json_array_length(JNull) }
 """
         result = _compile_ok(source)
-        assert '"json_parse"' not in result.wat
-        assert '"json_stringify"' not in result.wat
+        assert "$json_parse" not in result.wat
+        assert "$json_stringify" not in result.wat
 
     def test_json_null_array_length(self) -> None:
         """json_array_length(JNull) returns 0."""
@@ -985,137 +986,15 @@ public fn test(@Json -> @Option<Int>)
         assert '(import "vera" "json_parse"' not in result.wat
         assert '(import "vera" "json_stringify"' not in result.wat
 
-    def test_json_parse_does_force_its_host_import(self) -> None:
-        """Complementary test: json_parse IS a host import, so a
-        program using it SHOULD emit the corresponding import.  Pins
-        the direction of the invariant — if this test ever fails
-        without the previous two also failing, the check is wrong,
-        not the implementation.
-        """
+    def test_json_parse_declares_no_host_import(self) -> None:
+        """Complementary test: json_parse is the module's own function
+        (spec §9.7.1), so a program calling it holds its body and declares
+        no import for it."""
         src = """\
 public fn test(@String -> @Result<Json, String>)
   requires(true) ensures(true) effects(pure)
 { json_parse(@String.0) }
 """
         result = _compile_ok(src)
-        assert '(import "vera" "json_parse"' in result.wat, (
-            "json_parse IS a host import and its import table entry "
-            "must be present when the function is referenced."
-        )
-
-
-class TestCanonicalNumberFormat:
-    """``format_json_number`` — the canonical JSON number form (#1293).
-
-    ECMA-262 §6.1.6.1.20 Number::toString, which is what
-    ``JSON.stringify`` uses and what spec §9.7.1 now pins for both
-    runtimes.  Each case below is a *boundary* of that algorithm rather
-    than a sample, and every one of them is a place ``repr(float)``
-    disagrees — which is why ``json.dumps`` cannot produce this form no
-    matter how its separators are configured.
-    """
-
-    @pytest.mark.parametrize(("value", "expected"), [
-        # Integral values lose the fractional part repr insists on.
-        (0.0, "0"),
-        (-0.0, "0"),
-        (1.0, "1"),
-        (-1.0, "-1"),
-        (100.0, "100"),
-        (2.0, "2"),
-        # Non-integral values are untouched by that rule.
-        (3.5, "3.5"),
-        (-0.5, "-0.5"),
-        (0.1, "0.1"),
-        (12345.6789, "12345.6789"),
-        # Upper boundary: plain digits below 10^21, exponent from 10^21.
-        (1e15, "1000000000000000"),
-        (1e16, "10000000000000000"),
-        (1e20, "100000000000000000000"),
-        (1e21, "1e+21"),
-        (1e30, "1e+30"),
-        (123456789012345680.0, "123456789012345680"),
-        # Lower boundary: plain digits to 10^-6, exponent below it.
-        (1e-6, "0.000001"),
-        (1e-7, "1e-7"),
-        (1.5e-5, "0.000015"),
-        (1e-300, "1e-300"),
-        # Exponent spelling: signed, unpadded, mantissa point after the
-        # first digit only when there is more than one digit.
-        (1.25e-9, "1.25e-9"),
-        (5e-324, "5e-324"),
-        (1.7976931348623157e308, "1.7976931348623157e+308"),
-        (-1e21, "-1e+21"),
-    ])
-    def test_boundary(self, value: float, expected: str) -> None:
-        assert format_json_number(value) == expected
-
-    @pytest.mark.parametrize("value", [
-        float("nan"), float("inf"), float("-inf"),
-    ])
-    def test_non_finite_raises(self, value: float) -> None:
-        """No coercion to ``null``: the value has no JSON form, so the
-        call fails and says so."""
-        with pytest.raises(ValueError, match="not representable in JSON"):
-            format_json_number(value)
-
-    @pytest.mark.parametrize("value", [
-        0.0, 1.0, -1.0, 3.5, 1e15, 1e16, 1e21, 1e-6, 1e-7,
-        1.25e-9, 5e-324, 1.7976931348623157e308, 0.1, 12345.6789,
-    ])
-    def test_reparses_to_the_same_double(self, value: float) -> None:
-        """The rendering is lossless.
-
-        Shortening ``1.0`` to ``1`` is only safe if the shorter text
-        still reads back as the identical double — otherwise the
-        canonical form would be a lossy one.  ``repr``-derived digits
-        make that true by construction; this checks the *placement*
-        logic did not drop one.
-        """
-        assert float(format_json_number(value)) == value
-
-
-class TestCanonicalDumps:
-    """``dumps_canonical`` — the whole-document canonical form (#1293)."""
-
-    @pytest.mark.parametrize(("value", "expected"), [
-        (None, "null"),
-        (True, "true"),
-        (False, "false"),
-        (1.0, "1"),
-        ("hi", '"hi"'),
-        ([], "[]"),
-        ({}, "{}"),
-        ([1.0, 2.0], "[1,2]"),
-        ({"b": 1.0, "a": 2.0}, '{"b":1,"a":2}'),
-        ({"a": [1.0, {"c": None}]}, '{"a":[1,{"c":null}]}'),
-        # Separators carry no padding — the other #1293 axis.
-        ([1.5, 2.25], "[1.5,2.25]"),
-        # Non-ASCII text is emitted literally, matching JSON.stringify.
-        ("café", '"café"'),
-        ("tab\there", '"tab\\there"'),
-    ])
-    def test_shape(self, value: object, expected: str) -> None:
-        assert dumps_canonical(value) == expected
-
-    def test_object_keys_keep_insertion_order(self) -> None:
-        """Both hosts' maps preserve insertion order, so the canonical
-        form does too — sorting here would diverge from the browser."""
-        assert dumps_canonical({"z": 1.0, "a": 2.0, "m": 3.0}) == (
-            '{"z":1,"a":2,"m":3}'
-        )
-
-    def test_rejects_values_outside_read_json_domain(self) -> None:
-        """A type ``read_json`` cannot produce means the ADT walk went
-        wrong; a plausible-looking string would hide that.  It is the
-        runtime's own state, not the input (#1502)."""
-        from vera.runtime import RuntimeInvariantError
-
-        with pytest.raises(RuntimeInvariantError, match="not a Json value"):
-            dumps_canonical({1, 2})
-
-    def test_non_finite_inside_a_document_raises(self) -> None:
-        """The refusal is not just for a bare number — it survives the
-        recursive walk, so a NaN buried in an object still fails."""
-        with pytest.raises(ValueError, match="not representable in JSON"):
-            dumps_canonical({"a": [1.0, float("nan")]})
+        assert '(import "vera" "json_parse"' not in result.wat
+        assert "(func $:json_parse " in result.wat

@@ -2156,7 +2156,13 @@ class CodeGenerator(
         # The prelude declarations the module holds: the library functions
         # the program reaches, and nothing else of the library's functions
         # (`TypedProgram.library`, spec section 9.1.2).
-        self._linked_prelude = self._typed.prelude
+        # A library function's `where` helpers are hoisted as a program's
+        # are (Pass 0 below), each under its parent's qualified name, so a
+        # check in a helper's body names the library function it serves.
+        self._linked_prelude = self._hoist_nongeneric_where_helpers(
+            dataclasses.replace(
+                program, declarations=tuple(self._typed.prelude)),
+        ).declarations
         self._linked_prelude_source = linked.prelude_source
         from vera.binding import display_names
         self._fn_display_names = display_names(linked.binding)

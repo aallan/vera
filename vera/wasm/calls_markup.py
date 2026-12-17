@@ -21,49 +21,7 @@ from vera.wasm.helpers import WasmSlotEnv
 
 
 class CallsMarkupMixin:
-    """Methods for translating JSON, HTML, Markdown, Regex, and async built-ins."""
-
-    # ---- Json host-import builtins ------------------------------------
-
-    def _translate_json_parse(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """json_parse(s) → Result<Json, String> via host import.
-
-        String arg is (ptr, len) pair on stack → call $vera.json_parse → i32.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("json_parse")
-        # #1676: the host builds and reads a JSON object's members through the
-        # module's own map functions, which the module exports.
-        self._export_host_maps("b")
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append("call $vera.json_parse")
-        return ins
-
-    def _translate_json_stringify(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """json_stringify(j) → String via host import.
-
-        Json arg is i32 heap pointer → call $vera.json_stringify → (i32, i32).
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("json_stringify")
-        # #1676: the host builds and reads a JSON object's members through the
-        # module's own map functions, which the module exports.
-        self._export_host_maps("b")
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append("call $vera.json_stringify")
-        return ins
+    """Methods for translating HTML, Markdown, Regex, and async built-ins."""
 
     # ---- Html host-import builtins ------------------------------------
 

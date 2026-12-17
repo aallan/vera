@@ -59,6 +59,8 @@ A program's compiled module holds a library function only when the program **rea
 
 Each library function is declared `private` in its file: a program calls one from any file without an import, as it calls a built-in, but no `import` names one, and a module that holds one does not export it (Chapter 11, Section 11.4.4).
 
+A library function's `where` helpers belong to it, as any function's do (Chapter 5): one is compiled when its function is reached, is not a built-in, and is not a name a program can call or must avoid.  `json_parse` and `json_stringify` are written so (Section 9.7.1).
+
 The library's bodies are verified once, against their own contracts, as a program of their own; a program's verification covers the program's own declarations and reads a library function only through its signature.  A failure inside a library function is never reported at a line of the library's source: it is reported at the program's call that reached the library, naming the library function and the check that failed (Section 0.5.1).
 
 The prelude is a module whose names are **reserved** (§8.4.1): a `data` declaration, a `type` alias or a type parameter named after one of its data types is refused at check (**E158**), and a function or a `where` helper named after one of its functions (**E151**), in the entry file and in every module, so each prelude name means the prelude's declaration everywhere. A program that wants a variant of its own declares it under a name of its own (`data Maybe<T> { Nothing, Just(T) }`). Constructor names are not reserved.
@@ -2329,23 +2331,61 @@ The `Json` type is provided by the standard prelude, so no explicit `data` decla
 | `json_stringify(j)` | `Json -> String` | Serialize a Json value to its canonical JSON string |
 <!-- render_lists:end signatures-json-parse -->
 
-**`json_parse`'s accepted domain.** Both runtimes accept exactly RFC 8259-valid text that decodes to finite numbers and to strings that are sequences of Unicode scalar values. Text outside that domain MUST produce `Err` at the parse rather than a value, and for the two exclusions below the message MUST be the same on every runtime. The domain is defined here rather than inherited from whatever the host parser happens to accept (DESIGN.md: explicit over implicit). The two exclusions are where the host parsers disagree:
+`json_parse` and `json_stringify` are Vera source in the standard library's `json` file, compiled into a module that calls them (Section 9.1.2), as the accessors below are. No host parses or prints JSON for a Vera program, so every runtime runs the same code and gives the same result for the same input, byte for byte (§12.9.3). The rules below decide every behaviour of the two functions; where RFC 8259 leaves a choice to the implementation, the rule names the choice.
 
-- **A non-finite number, however it is written.** RFC 8259 has no literal for one, so the JavaScript constants `NaN`, `Infinity` and `-Infinity` are refused wherever a value may appear, nested or at the top level. A *syntactically valid* number whose magnitude overflows the `Float64` a `JNumber` holds is refused too, whether it is written with an exponent (`1e999`) or as plain digits (`1` followed by 309 zeros, or by 5,000: an integer literal of any length gets the one message, which is the runtime's own and not a host library's limit on converting digits). The distinction matters to a host whose parser decodes the two to different types, and not at all to the domain: RFC 8259 §6 sets no limit on a number's range but says an implementation may set one, and Vera's accepted range is the finite `Float64` values, which is exactly what `json_stringify` can write back. The bound is the point at which the nearest `Float64` becomes infinite, so a magnitude above the largest finite double that still *rounds* to it is accepted. Underflow is a different question and is *not* refused either: `1e-999` decodes to `0`, which is finite and in the domain. This is the input-side counterpart of the serialization rule below (a non-finite number has no JSON representation in either direction), and with both entry routes closed, the only way to reach the output-side refusal is to construct a `JNumber` from `nan()` or `infinity()`.
-- **A lone surrogate**: a `\uXXXX` escape in D800–DFFF with no matching partner. The text is grammatically legal, but its decoded value is not a sequence of scalar values, and a Vera `String` is. The alternatives are substituting U+FFFD, which silently yields a value the text did not encode, and admitting strings the rest of the language cannot represent (§0.2.6). A *matched* high-then-low pair is ordinary and is accepted: it denotes one astral scalar value.
+**`json_parse`'s grammar.** `json_parse` accepts exactly the text RFC 8259 §2 to §7 generates, and nothing else:
 
-Text malformed for any other reason also produces `Err`, but that message is the host parser's own and is not pinned. Text the host cannot process, such as arrays nested more deeply than it can follow, produces `Err` with a message naming `json_parse` (Chapter 12, Section 12.7.4).
+- **A document is one value,** of any of the six kinds (an RFC 8259 text may be a scalar), with optional whitespace before and after it, and nothing after that. An empty text, or one of whitespace alone, is refused.
+- **Whitespace** is the four RFC 8259 characters: space, horizontal tab, line feed and carriage return. A byte order mark is not whitespace and is refused: RFC 8259 §8.1 lets a parser ignore one, and ECMA-404 and Python's `json` refuse it, which is the stricter reading.
+- **Literals** are `true`, `false` and `null`, in lower case.
+- **Numbers** follow RFC 8259 §6: an optional `-`, then `0` or a digit 1 to 9 followed by digits, then an optional fraction (`.` and at least one digit), then an optional exponent (`e` or `E`, an optional sign, and at least one digit). A leading `+`, a leading zero before another digit (`01`), a bare `-`, a `.` with no digit after it, and an exponent with no digit are refused. So are the JavaScript constants `NaN`, `Infinity` and `-Infinity`, which RFC 8259 does not have; they get their own sentence below.
+- **Strings** are enclosed in `"`. A character U+0000 to U+001F written raw inside one is refused (RFC 8259 §7); U+007F and every character above U+001F may be written raw. The escapes are `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t` and `\u` with exactly four hexadecimal digits in either case. Any other character after a backslash is refused.
+- **Arrays and objects** separate their elements and members with `,`, and a key from its value with `:`. A key is a string. A trailing comma, a missing comma or colon, and a comment are refused.
 
-**Canonical serialization.** `json_stringify` has exactly one output form, per the one-canonical-form principle (§0.2.3), and every runtime produces it byte for byte (§12.9.3):
+**`json_parse`'s values.**
 
-- **Separators.** `,` between elements and members, `:` between a key and its value, with no surrounding whitespace. No indentation, no trailing newline.
+- **A number** decodes to the `Float64` nearest the decimal value it writes, ties to even, by `parse_float64` (§9.6.15), which reads every digit of the text and an exponent of any length. `-0` and `-0.0` decode to negative zero; `0e999` decodes to zero; a number whose magnitude is too small for the smallest subnormal decodes to a zero of its sign (`1e-999` is `0`). A number whose nearest `Float64` is infinite, written with an exponent (`1e999`) or as plain digits (a `1` followed by 309 zeros or by 5,000), is refused: RFC 8259 §6 lets an implementation set limits on the range of numbers it accepts, and Vera's accepted range is the finite `Float64` values, which is exactly what `json_stringify` can write back. The bound is the point where the nearest `Float64` becomes infinite, so a magnitude above the largest finite double that still rounds to it is accepted. This is the same decision the compiler makes for a float literal in source (§2.2).
+- **A string** decodes to the `String` its characters and escapes write. A high surrogate escape (`\uD800` to `\uDBFF`) followed at once by a low surrogate escape (`\uDC00` to `\uDFFF`) is one character, the astral scalar value the pair encodes. A surrogate escape in any other position (a high one not followed by a low one, a low one on its own, a pair in the wrong order) is a lone surrogate and is refused: a Vera `String` is a sequence of Unicode scalar values, and the alternatives are substituting U+FFFD, which silently yields a value the text did not encode, and admitting strings the rest of the language cannot represent (§0.2.6). `\u0000` is an ordinary character and is accepted.
+- **An object** decodes to a `Map<String, Json>` whose members are in the order their keys first appear in the text (Section 9.4.3). RFC 8259 §4 leaves a repeated key's meaning to the implementation; `json_parse` gives the key its **last** value, at the position of its **first** appearance, so `{"a":1,"b":2,"a":3}` decodes as `{"a":3,"b":2}` would. This is Python `json`'s rule and ECMAScript `JSON.parse`'s, and the rule `map_insert` follows for a key already present.
+- **Nesting** is bounded only by the heap. A document of any depth that fits in memory parses, and one that does not stops the program with `heap_exhausted` (Chapter 12, Section 12.5.2); the parser keeps the containers still open in a list on the heap, so depth costs no call stack.
+
+**`json_parse`'s refusals.** A text outside the grammar, or one that decodes outside the values above, produces `Err` and no value. The text is read from its first byte, and the `Err` describes the first byte at which it cannot be read on, so a document with two faults reports the earlier one. Each message is one of the sentences below, with *N* the byte offset counted from 0, and is the same on every runtime:
+
+| The text | The `Err` message |
+|---|---|
+| A value is required and the byte at *N* cannot begin one, or the text ends at *N* | `json_parse: expected a value at byte N` |
+| A literal is misspelled or cut short: *N* is its first byte that differs from `true`, `false` or `null` | `json_parse: invalid literal at byte N` |
+| A number breaks the grammar: *N* is the byte where a digit is required, or a digit after a leading zero | `json_parse: invalid number at byte N` |
+| A raw character U+0000 to U+001F at *N* inside a string | `json_parse: control character in a string at byte N` |
+| The text ends inside a string; *N* is the text's length | `json_parse: the text ends inside a string at byte N` |
+| An escape is not one of the nine forms, or its four hexadecimal digits are not there: *N* is its backslash | `json_parse: invalid escape at byte N` |
+| An array element is followed at *N* by neither `,` nor `]` | `json_parse: expected ',' or ']' at byte N` |
+| An object member is followed at *N* by neither `,` nor `}` | `json_parse: expected ',' or '}' at byte N` |
+| A key is required and the byte at *N* is not `"` | `json_parse: expected a string key at byte N` |
+| A key is followed at *N* by something other than `:` | `json_parse: expected ':' at byte N` |
+| The value ends, and the byte at *N* is not whitespace | `json_parse: unexpected text after the value at byte N` |
+| `NaN`, `Infinity` or `-Infinity` begins at *N* | `json_parse: NaN at byte N is not valid JSON — RFC 8259 has no NaN or Infinity.  json_parse accepts RFC 8259 text only, not the JavaScript constants: quote the value as a string, or write null.` (naming the constant written) |
+| A number beginning at *N* overflows | `json_parse: the number at byte N overflows to Infinity, which JSON cannot represent — RFC 8259 §6 lets an implementation set limits on the range of numbers it accepts, and Vera's accepted range is the finite Float64 values.  Keep the magnitude at or below 1.7976931348623157e308, or carry the value as a string.` (`-Infinity` for a negative number) |
+| A lone surrogate escape at *N* | `json_parse: \uD83D at byte N decodes to a lone surrogate, which is not a Unicode scalar value — a Vera string is a sequence of scalar values, so this text has no representable decoding.  Write the character as a matched high-then-low surrogate escape pair, or remove the escape.` (naming the escape's four digits in upper case) |
+
+A high surrogate escape followed by a backslash whose escape is malformed reports `invalid escape` at that second backslash. A failure the heap cannot hold is not an `Err`: it stops the program with `heap_exhausted`.
+
+**`json_stringify`'s form.** `json_stringify` has exactly one output form, per the one-canonical-form principle (§0.2.3):
+
+- **Separators.** `,` between elements and members, `:` between a key and its value, with no whitespace anywhere. No indentation, no trailing newline.
 - **Object members.** Emitted in the insertion order of the underlying `Map<String, Json>` (Section 9.4.3), not sorted.
-- **Strings.** Escaped per RFC 8259, with non-ASCII characters emitted literally rather than as `\uXXXX` escapes.
-- **Numbers.** Rendered by ECMAScript's `Number::toString` with radix 10 ([ECMA-262 §6.1.6.1.20](https://tc39.es/ecma262/#sec-numeric-types-number-tostring)). A `JNumber` wraps a `Float64`, so this is the rendering rule that matters most: an integral value carries no fractional part (`1`, not `1.0`), the notation switches to exponential at and above `1e21` and below `1e-6`, the exponent is signed and unpadded (`1e-7`, not `1e-07`), and negative zero renders `0`.
+- **Strings.** Enclosed in `"`. `"` is written `\"` and `\` is written `\\`. A character U+0000 to U+001F is written as its short escape where RFC 8259 has one (`\b`, `\f`, `\n`, `\r`, `\t`) and as `\u00` and two lower-case hexadecimal digits otherwise (`\u001f`). Every other character, `/`, U+007F, U+2028, U+2029 and every non-ASCII character included, is written as itself. This is Python `json`'s form with `ensure_ascii=False`, and ECMAScript `JSON.stringify`'s.
+- **Numbers.** Rendered by ECMAScript's `Number::toString` with radix 10 ([ECMA-262 §6.1.6.1.20](https://tc39.es/ecma262/#sec-numeric-types-number-tostring)), which is `float_to_string`'s text (§9.6.11) with a trailing `.0` removed: the same shortest digits that read back as the same `Float64`, from the same in-module printer. An integral value carries no fractional part (`1`, not `1.0`), the notation switches to exponential at and above `1e21` and below `1e-6`, the exponent is signed and unpadded (`1e-7`, not `1e-07`), and both zeros render `0`.
 
-The number rule is what makes serialization non-destructive: a document containing `1` re-serializes as `1`. A form that wrote `1.0` would silently alter integral values in transit, which §0.2.2 (explicitness, no implicit behaviour) rules out.
+The number rule is what makes serialization non-destructive: a document containing `1` re-serializes as `1`. A form that wrote `1.0` would silently alter integral values in transit, which §0.2.2 (explicitness, no implicit behaviour) rules out. For any document `json_parse` accepts, `json_stringify` of its value is a document `json_parse` reads back to an equal value (negative zero excepted, which prints `0`), and that text is a fixed point: stringifying the value it parses to gives the same text again.
 
-`NaN` and infinities have no JSON representation. `json_stringify` on a `JNumber` holding one **fails** rather than substituting `null`. Substituting would turn a value the format cannot carry into a different, valid one that no consumer could distinguish from a genuine `JNull`. Guard with `float_is_nan` / `float_is_infinite` (§9.6.12) before serializing.
+`NaN` and infinities have no JSON representation (RFC 8259 §6). `json_stringify` on a value holding one in a `JNumber` **fails** rather than substituting `null`, as Python `json` does with `allow_nan=False`: substituting would turn a value the format cannot carry into a different, valid one that no consumer could distinguish from a genuine `JNull`. The failure is an assertion in `json_stringify`'s body, which stops the program with trap kind `assertion_failed` (Chapter 11, Section 11.8.5) and the same sentence on every runtime, the browser's and `--target wasi-p2`'s included:
+
+```text
+Assertion failed (in library function json_stringify): assert(!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0))
+```
+
+Guard with `float_is_nan` / `float_is_infinite` (§9.6.12) before serializing. Depth is bounded only by the heap, as it is for `json_parse`.
 
 **Object access:**
 
@@ -2374,7 +2414,7 @@ The number rule is what makes serialization non-destructive: a document containi
 | `json_type(j)` | `Json -> String` | Returns `"null"`, `"bool"`, `"number"`, `"string"`, `"array"`, or `"object"` |
 <!-- render_lists:end signatures-json-type -->
 
-All JSON functions are pure. The `Json` type is a heap-allocated ADT: values are `i32` pointers into WASM linear memory with a tag + payload layout (like all Vera ADTs). Only `json_parse` and `json_stringify` are host imports (Python `json` / JavaScript `JSON`); the remaining utility functions (`json_get`, `json_has_field`, `json_type`, `json_keys`, `json_array_get`, `json_array_length`) are Vera source in the standard prelude's `json` file, compiled into a module that reaches them (Section 9.1.2).
+All JSON functions are pure. The `Json` type is a heap-allocated ADT: values are `i32` pointers into WASM linear memory with a tag + payload layout (like all Vera ADTs). Every JSON function, `json_parse` and `json_stringify` included, is Vera source in the standard library's `json` file, compiled into a module that reaches it (Section 9.1.2); none is a host import.
 
 **Example:**
 

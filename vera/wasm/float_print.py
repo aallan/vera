@@ -38,7 +38,6 @@ import math
 
 from vera.wasm import bignum
 from vera.wasm.helpers import StringPool
-from vera.wasm.json_serde import format_json_number
 
 #: The name `float_to_string` calls: ``(param f64) (result i32 i32)``.
 ENTRY = "$vera_float_to_string"
@@ -899,17 +898,61 @@ def helpers(scratch_at: int) -> dict[str, str]:
     }
 
 
+def _shortest_digits(value: float) -> tuple[str, int]:
+    """Decompose a positive, finite float into ``(digits, n)`` such that
+    ``value == int(digits) * 10 ** (n - len(digits))``.
+
+    ``digits`` carries no leading or trailing zeros, which makes it the
+    ``s`` of ECMA-262 §6.1.6.1.20 and ``n`` the position of the decimal
+    point relative to its first digit.  ``repr`` already yields the
+    shortest decimal that reads back as the same double, so the digits
+    are taken from it unchanged and only their *placement* is recomputed.
+    """
+    mantissa, _, exponent = repr(value).partition("e")
+    exp = int(exponent) if exponent else 0
+    int_part, _, frac_part = mantissa.partition(".")
+    digits = int(int_part + frac_part)
+    e10 = exp - len(frac_part)
+    while digits >= 10 and digits % 10 == 0:
+        digits //= 10
+        e10 += 1
+    text = str(digits)
+    return text, e10 + len(text)
+
+
+def _placed(value: float) -> str:
+    """The shortest round-trip digits of a finite *value*, placed as
+    ECMA-262 §6.1.6.1.20 Number::toString places them: either zero is
+    ``0``, a whole value up to 10^21 is written out, and the exponent
+    form carries an explicit sign."""
+    if value == 0.0:
+        return "0"
+    if value < 0.0:
+        return "-" + _placed(-value)
+    digits, n = _shortest_digits(value)
+    k = len(digits)
+    if k <= n <= 21:
+        return digits + "0" * (n - k)
+    if 0 < n <= 21:
+        return digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return "0." + "0" * (-n) + digits
+    exp = n - 1
+    mantissa = digits if k == 1 else digits[0] + "." + digits[1:]
+    return f"{mantissa}e{'+' if exp >= 0 else '-'}{abs(exp)}"
+
+
 def float_text(value: float) -> str:
     """The text `float_to_string` gives *value*, for a host that holds the
     `Float64` itself: the command line's printer of a returned value
     (``vera run --fn``).  The digits and their placement are
-    `json_stringify`'s (:func:`~vera.wasm.json_serde.format_json_number`,
-    which writes either zero as ``0``); the rest is this function's."""
+    :func:`_placed`'s, which writes either zero as ``0``; the rest is this
+    function's."""
     if math.isnan(value):
         return "nan"
     if math.isinf(value):
         return "inf" if value > 0 else "-inf"
-    text = format_json_number(value)
+    text = _placed(value)
     return text if "." in text or "e" in text else text + ".0"
 
 

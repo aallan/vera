@@ -1,5 +1,6 @@
--- Standard library: the Json data type and its accessors (spec 9.7.1), in a program
--- that uses Json.
+-- Standard library: the Json data type, json_parse and json_stringify, and the
+-- accessors (spec 9.7.1, 9.6.23), in a program that uses Json.  No host parses
+-- or prints JSON: every runtime runs these bodies.
 
 data Json {
   JNull,
@@ -250,5 +251,913 @@ private fn json_get_array(@Json, @String -> @Option<Array<Json>>)
   match json_get(@Json.0, @String.0) {
     None -> None,
     Some(@Json) -> json_as_array(@Json.0)
+  }
+}
+
+-- json_parse (spec 9.7.1): one pass over the text's bytes, the containers
+-- still open held in a list on the heap, so nesting costs no WebAssembly
+-- stack.  The list is made of Json values (a frame is a three-element JArray:
+-- the container read so far, the key whose value is being read or JNull, and
+-- the frames outside it), so the library adds no type of its own.
+private fn json_parse(@String -> @Result<Json, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  jp_loop(@String.0, JNull, None, jp_ws(@String.0, 0))
+}
+where {
+  fn jp_loop(@String, @Json, @Option<Json>, @Nat -> @Result<Json, String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    match @Option<Json>.0 {
+      None -> match jp_value(@String.0, @Json.0, @Nat.0) {
+        Err(@String) -> Err(@String.0),
+        Ok(@Tuple<Json, Option<Json>, Nat>) -> match @Tuple<Json, Option<Json>, Nat>.0 {
+          Tuple(@Json, @Option<Json>, @Nat) -> jp_loop(@String.0, @Json.0, @Option<Json>.0, @Nat.0)
+        }
+      },
+      Some(@Json) -> match @Json.1 {
+        JArray(@Array<Json>) -> match jp_after(@String.0, @Array<Json>.0, @Json.0, @Nat.0) {
+          Err(@String) -> Err(@String.0),
+          Ok(@Tuple<Json, Option<Json>, Nat>) -> match @Tuple<Json, Option<Json>, Nat>.0 {
+            Tuple(@Json, @Option<Json>, @Nat) -> jp_loop(@String.0, @Json.0, @Option<Json>.0, @Nat.0)
+          }
+        },
+        _ -> jp_finish(@String.0, @Json.0, jp_ws(@String.0, @Nat.0))
+      }
+    }
+  }
+
+  fn jp_finish(@String, @Json, @Nat -> @Result<Json, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 >= string_length(@String.0) then {
+      Ok(@Json.0)
+    } else {
+      Err(jp_message("unexpected text after the value", @Nat.0))
+    }
+  }
+
+  fn jp_message(@String, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    string_join(["json_parse: ", @String.0, " at byte ", nat_to_string(@Nat.0)], "")
+  }
+
+  fn jp_at(@String, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      string_char_code(@String.0, @Nat.0)
+    } else {
+      256
+    }
+  }
+
+  fn jp_is_digit(@Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    @Nat.0 >= 48 && @Nat.0 <= 57
+  }
+
+  fn jp_ws(@String, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      let @Nat = string_char_code(@String.0, @Nat.0);
+      if @Nat.0 == 32 || @Nat.0 == 9 || @Nat.0 == 10 || @Nat.0 == 13 then {
+        jp_ws(@String.0, @Nat.1 + 1)
+      } else {
+        @Nat.1
+      }
+    } else {
+      @Nat.0
+    }
+  }
+
+  fn jp_digits(@String, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      let @Nat = string_char_code(@String.0, @Nat.0);
+      if @Nat.0 >= 48 && @Nat.0 <= 57 then {
+        jp_digits(@String.0, @Nat.1 + 1)
+      } else {
+        @Nat.1
+      }
+    } else {
+      @Nat.0
+    }
+  }
+
+  -- How many bytes of the literal @String.0 the text @String.1 holds at
+  -- @Nat.1, counting from @Nat.0.
+  fn jp_matched(@String, @String, @Nat, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      if jp_at(@String.1, @Nat.1 + @Nat.0) == string_char_code(@String.0, @Nat.0) then {
+        jp_matched(@String.1, @String.0, @Nat.1, @Nat.0 + 1)
+      } else {
+        @Nat.0
+      }
+    } else {
+      @Nat.0
+    }
+  }
+
+  -- The literal @String.0 at @Nat.0, as @Json.0.
+  fn jp_literal(@String, @Json, @Json, @String, @Nat -> @Result<Tuple<Json, Option<Json>, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = jp_matched(@String.1, @String.0, @Nat.0, 0);
+    if @Nat.0 == string_length(@String.0) then {
+      Ok(Tuple(@Json.1, Some(@Json.0), @Nat.1 + @Nat.0))
+    } else {
+      Err(jp_message("invalid literal", @Nat.1 + @Nat.0))
+    }
+  }
+
+  -- Whether the JavaScript constant @String.0 is at @Nat.0.
+  fn jp_has(@String, @String, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    jp_matched(@String.1, @String.0, @Nat.0, 0) == string_length(@String.0)
+  }
+
+  fn jp_constant(@String, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    string_join(["json_parse: ", @String.0, " at byte ", nat_to_string(@Nat.0), " is not valid JSON — RFC 8259 has no NaN or Infinity.  json_parse accepts RFC 8259 text only, not the JavaScript constants: quote the value as a string, or write null."], "")
+  }
+
+  fn jp_overflow(@Bool, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @String = if @Bool.0 then {
+      "-Infinity"
+    } else {
+      "Infinity"
+    };
+    string_join(["json_parse: the number at byte ", nat_to_string(@Nat.0), " overflows to ", @String.0, ", which JSON cannot represent — RFC 8259 §6 lets an implementation set limits on the range of numbers it accepts, and Vera's accepted range is the finite Float64 values.  Keep the magnitude at or below 1.7976931348623157e308, or carry the value as a string."], "")
+  }
+
+  fn jp_hex_digit(@Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 < 10 then {
+      string_from_char_code(48 + @Nat.0)
+    } else {
+      string_from_char_code(55 + @Nat.0)
+    }
+  }
+
+  fn jp_lone(@Int, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match int_to_nat(@Int.0) {
+      Some(@Nat) -> string_join(["json_parse: \\u", jp_hex_digit(@Nat.0 / 4096 % 16), jp_hex_digit(@Nat.0 / 256 % 16), jp_hex_digit(@Nat.0 / 16 % 16), jp_hex_digit(@Nat.0 % 16), " at byte ", nat_to_string(@Nat.1), " decodes to a lone surrogate, which is not a Unicode scalar value — a Vera string is a sequence of scalar values, so this text has no representable decoding.  Write the character as a matched high-then-low surrogate escape pair, or remove the escape."], ""),
+      None -> jp_message("invalid escape", @Nat.0)
+    }
+  }
+
+  -- The number whose first byte is at @Nat.0.
+  fn jp_number(@String, @Nat -> @Result<Tuple<Json, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = if jp_at(@String.0, @Nat.0) == 45 then {
+      @Nat.0 + 1
+    } else {
+      @Nat.0
+    };
+    let @Nat = jp_at(@String.0, @Nat.0);
+    if @Nat.0 == 48 then {
+      if jp_is_digit(jp_at(@String.0, @Nat.1 + 1)) then {
+        Err(jp_message("invalid number", @Nat.1 + 1))
+      } else {
+        jp_fraction(@String.0, @Nat.2, @Nat.1 + 1)
+      }
+    } else {
+      if jp_is_digit(@Nat.0) then {
+        jp_fraction(@String.0, @Nat.2, jp_digits(@String.0, @Nat.1 + 1))
+      } else {
+        Err(jp_message("invalid number", @Nat.1))
+      }
+    }
+  }
+
+  -- The number from @Nat.1 whose integer part ends at @Nat.0.
+  fn jp_fraction(@String, @Nat, @Nat -> @Result<Tuple<Json, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if jp_at(@String.0, @Nat.0) == 46 then {
+      if jp_is_digit(jp_at(@String.0, @Nat.0 + 1)) then {
+        jp_exponent(@String.0, @Nat.1, jp_digits(@String.0, @Nat.0 + 2))
+      } else {
+        Err(jp_message("invalid number", @Nat.0 + 1))
+      }
+    } else {
+      jp_exponent(@String.0, @Nat.1, @Nat.0)
+    }
+  }
+
+  -- The number from @Nat.1 whose fraction ends at @Nat.0.
+  fn jp_exponent(@String, @Nat, @Nat -> @Result<Tuple<Json, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = jp_at(@String.0, @Nat.0);
+    if @Nat.0 == 101 || @Nat.0 == 69 then {
+      let @Nat = jp_at(@String.0, @Nat.1 + 1);
+      let @Nat = if @Nat.0 == 43 || @Nat.0 == 45 then {
+        @Nat.2 + 2
+      } else {
+        @Nat.2 + 1
+      };
+      if jp_is_digit(jp_at(@String.0, @Nat.0)) then {
+        jp_float(@String.0, @Nat.4, jp_digits(@String.0, @Nat.0 + 1))
+      } else {
+        Err(jp_message("invalid number", @Nat.0))
+      }
+    } else {
+      jp_float(@String.0, @Nat.2, @Nat.1)
+    }
+  }
+
+  -- The number in bytes [@Nat.1, @Nat.0), read by parse_float64.
+  fn jp_float(@String, @Nat, @Nat -> @Result<Tuple<Json, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match parse_float64(string_slice(@String.0, @Nat.1, @Nat.0)) {
+      Ok(@Float64) -> Ok(Tuple(JNumber(@Float64.0), @Nat.0)),
+      Err(@String) -> Err(jp_overflow(jp_at(@String.1, @Nat.1) == 45, @Nat.1))
+    }
+  }
+
+  -- The first index from @Nat.0 that ends a string's plain run: a quote,
+  -- a backslash, a control character or the end of the text.
+  fn jp_plain(@String, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      let @Nat = string_char_code(@String.0, @Nat.0);
+      if @Nat.0 == 34 || @Nat.0 == 92 || @Nat.0 < 32 then {
+        @Nat.1
+      } else {
+        jp_plain(@String.0, @Nat.1 + 1)
+      }
+    } else {
+      @Nat.0
+    }
+  }
+
+  -- The string whose opening quote is at @Nat.0: its text and the index
+  -- after its closing quote.
+  fn jp_string(@String, @Nat -> @Result<Tuple<String, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = jp_plain(@String.0, @Nat.0 + 1);
+    if jp_at(@String.0, @Nat.0) == 34 then {
+      Ok(Tuple(string_slice(@String.0, @Nat.1 + 1, @Nat.0), @Nat.0 + 1))
+    } else {
+      jp_string_rest(@String.0, "", @Nat.1 + 1, @Nat.0)
+    }
+  }
+
+  -- A string with escapes: @String.0 the text decoded before the run that
+  -- starts at @Nat.1, and @Nat.0 the end of that run.
+  fn jp_string_rest(@String, @String, @Nat, @Nat -> @Result<Tuple<String, Nat>, String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.1) - @Nat.0)
+    effects(pure)
+  {
+    let @Nat = jp_at(@String.1, @Nat.0);
+    if @Nat.0 == 34 then {
+      Ok(Tuple(string_concat(@String.0, string_slice(@String.1, @Nat.2, @Nat.1)), @Nat.1 + 1))
+    } else {
+      if @Nat.0 == 256 then {
+        Err(jp_message("the text ends inside a string", @Nat.1))
+      } else {
+        if @Nat.0 < 32 then {
+          Err(jp_message("control character in a string", @Nat.1))
+        } else {
+          match jp_escape(@String.1, @Nat.1) {
+            Err(@String) -> Err(@String.0),
+            Ok(@Tuple<String, Nat>) -> match @Tuple<String, Nat>.0 {
+              Tuple(@String, @Nat) -> jp_string_rest(@String.2, string_concat(string_concat(@String.1, string_slice(@String.2, @Nat.3, @Nat.2)), @String.0), @Nat.0, jp_plain(@String.2, @Nat.0))
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- The escape whose backslash is at @Nat.0: its text and the index after it.
+  fn jp_escape(@String, @Nat -> @Result<Tuple<String, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = jp_at(@String.0, @Nat.0 + 1);
+    if @Nat.0 == 34 || @Nat.0 == 92 || @Nat.0 == 47 then {
+      Ok(Tuple(string_from_char_code(@Nat.0), @Nat.1 + 2))
+    } else {
+      if @Nat.0 == 98 then {
+        Ok(Tuple(string_from_char_code(8), @Nat.1 + 2))
+      } else {
+        if @Nat.0 == 102 then {
+          Ok(Tuple(string_from_char_code(12), @Nat.1 + 2))
+        } else {
+          if @Nat.0 == 110 then {
+            Ok(Tuple(string_from_char_code(10), @Nat.1 + 2))
+          } else {
+            if @Nat.0 == 114 then {
+              Ok(Tuple(string_from_char_code(13), @Nat.1 + 2))
+            } else {
+              if @Nat.0 == 116 then {
+                Ok(Tuple(string_from_char_code(9), @Nat.1 + 2))
+              } else {
+                if @Nat.0 == 117 then {
+                  jp_unicode(@String.0, @Nat.1)
+                } else {
+                  Err(jp_message("invalid escape", @Nat.1))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  fn jp_hex_value(@Nat -> @Int)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 >= 48 && @Nat.0 <= 57 then {
+      nat_to_int(@Nat.0) - 48
+    } else {
+      if @Nat.0 >= 65 && @Nat.0 <= 70 then {
+        nat_to_int(@Nat.0) - 55
+      } else {
+        if @Nat.0 >= 97 && @Nat.0 <= 102 then {
+          nat_to_int(@Nat.0) - 87
+        } else {
+          -1
+        }
+      }
+    }
+  }
+
+  -- The four hex digits at @Nat.0 as a number, or -1.
+  fn jp_hex4(@String, @Nat -> @Int)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Int = jp_hex_value(jp_at(@String.0, @Nat.0));
+    let @Int = jp_hex_value(jp_at(@String.0, @Nat.0 + 1));
+    let @Int = jp_hex_value(jp_at(@String.0, @Nat.0 + 2));
+    let @Int = jp_hex_value(jp_at(@String.0, @Nat.0 + 3));
+    if @Int.3 < 0 || @Int.2 < 0 || @Int.1 < 0 || @Int.0 < 0 then {
+      -1
+    } else {
+      @Int.3 * 4096 + @Int.2 * 256 + @Int.1 * 16 + @Int.0
+    }
+  }
+
+  -- The \u escape whose backslash is at @Nat.0.
+  fn jp_unicode(@String, @Nat -> @Result<Tuple<String, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Int = jp_hex4(@String.0, @Nat.0 + 2);
+    if @Int.0 < 0 then {
+      Err(jp_message("invalid escape", @Nat.0))
+    } else {
+      if @Int.0 >= 55296 && @Int.0 <= 56319 then {
+        if jp_at(@String.0, @Nat.0 + 6) == 92 && jp_at(@String.0, @Nat.0 + 7) == 117 then {
+          let @Int = jp_hex4(@String.0, @Nat.0 + 8);
+          if @Int.0 < 0 then {
+            Err(jp_message("invalid escape", @Nat.0 + 6))
+          } else {
+            if @Int.0 >= 56320 && @Int.0 <= 57343 then {
+              jp_utf8(65536 + (@Int.1 - 55296) * 1024 + (@Int.0 - 56320), @Nat.0 + 12)
+            } else {
+              Err(jp_lone(@Int.1, @Nat.0))
+            }
+          }
+        } else {
+          Err(jp_lone(@Int.0, @Nat.0))
+        }
+      } else {
+        if @Int.0 >= 56320 && @Int.0 <= 57343 then {
+          Err(jp_lone(@Int.0, @Nat.0))
+        } else {
+          jp_utf8(@Int.0, @Nat.0 + 6)
+        }
+      }
+    }
+  }
+
+  fn jp_byte(@Int -> @Byte)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match int_to_byte(@Int.0) {
+      Some(@Byte) -> @Byte.0,
+      None -> 0
+    }
+  }
+
+  -- The scalar value @Int.0 as a string, and @Nat.0 passed through.
+  fn jp_utf8(@Int, @Nat -> @Result<Tuple<String, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Array<Byte> = if @Int.0 < 128 then {
+      [jp_byte(@Int.0)]
+    } else {
+      if @Int.0 < 2048 then {
+        [jp_byte(192 + @Int.0 / 64), jp_byte(128 + @Int.0 % 64)]
+      } else {
+        if @Int.0 < 65536 then {
+          [jp_byte(224 + @Int.0 / 4096), jp_byte(128 + @Int.0 / 64 % 64), jp_byte(128 + @Int.0 % 64)]
+        } else {
+          [jp_byte(240 + @Int.0 / 262144), jp_byte(128 + @Int.0 / 4096 % 64), jp_byte(128 + @Int.0 / 64 % 64), jp_byte(128 + @Int.0 % 64)]
+        }
+      }
+    };
+    match bytes_to_string(@Array<Byte>.0) {
+      Ok(@String) -> Ok(Tuple(@String.0, @Nat.0)),
+      Err(@String) -> Err(string_concat("json_parse: ", @String.0))
+    }
+  }
+
+  -- An open container: its value so far, the key whose value is being
+  -- read (JNull in an array), and the containers it is inside.
+  fn jp_frame(@Json, @Json, @Json -> @Json)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    JArray([@Json.2, @Json.1, @Json.0])
+  }
+
+  -- A value is expected at @Nat.0 (past any whitespace); @Json.0 is the
+  -- stack of open containers.
+  fn jp_value(@String, @Json, @Nat -> @Result<Tuple<Json, Option<Json>, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = jp_at(@String.0, @Nat.0);
+    if @Nat.0 == 91 then {
+      let @Nat = jp_ws(@String.0, @Nat.1 + 1);
+      if jp_at(@String.0, @Nat.0) == 93 then {
+        Ok(Tuple(@Json.0, Some(JArray([])), @Nat.0 + 1))
+      } else {
+        Ok(Tuple(jp_frame(JArray([]), JNull, @Json.0), None, @Nat.0))
+      }
+    } else {
+      if @Nat.0 == 123 then {
+        let @Nat = jp_ws(@String.0, @Nat.1 + 1);
+        if jp_at(@String.0, @Nat.0) == 125 then {
+          Ok(Tuple(@Json.0, Some(JObject(map_new())), @Nat.0 + 1))
+        } else {
+          jp_key(@String.0, map_new(), @Json.0, @Nat.0)
+        }
+      } else {
+        if @Nat.0 == 34 then {
+          match jp_string(@String.0, @Nat.1) {
+            Err(@String) -> Err(@String.0),
+            Ok(@Tuple<String, Nat>) -> match @Tuple<String, Nat>.0 {
+              Tuple(@String, @Nat) -> Ok(Tuple(@Json.0, Some(JString(@String.0)), @Nat.0))
+            }
+          }
+        } else {
+          jp_scalar(@String.0, @Json.0, @Nat.1, @Nat.0)
+        }
+      }
+    }
+  }
+
+  -- A value that is not a container or a string, whose first byte @Nat.0
+  -- is at @Nat.1.
+  fn jp_scalar(@String, @Json, @Nat, @Nat -> @Result<Tuple<Json, Option<Json>, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 == 116 then {
+      jp_literal(@String.0, @Json.0, JBool(true), "true", @Nat.1)
+    } else {
+      if @Nat.0 == 102 then {
+        jp_literal(@String.0, @Json.0, JBool(false), "false", @Nat.1)
+      } else {
+        if @Nat.0 == 110 then {
+          jp_literal(@String.0, @Json.0, JNull, "null", @Nat.1)
+        } else {
+          if @Nat.0 == 78 && jp_has(@String.0, "NaN", @Nat.1) then {
+            Err(jp_constant("NaN", @Nat.1))
+          } else {
+            if @Nat.0 == 73 && jp_has(@String.0, "Infinity", @Nat.1) then {
+              Err(jp_constant("Infinity", @Nat.1))
+            } else {
+              if @Nat.0 == 45 && jp_has(@String.0, "-Infinity", @Nat.1) then {
+                Err(jp_constant("-Infinity", @Nat.1))
+              } else {
+                if @Nat.0 == 45 || jp_is_digit(@Nat.0) then {
+                  match jp_number(@String.0, @Nat.1) {
+                    Err(@String) -> Err(@String.0),
+                    Ok(@Tuple<Json, Nat>) -> match @Tuple<Json, Nat>.0 {
+                      Tuple(@Json, @Nat) -> Ok(Tuple(@Json.1, Some(@Json.0), @Nat.0))
+                    }
+                  }
+                } else {
+                  Err(jp_message("expected a value", @Nat.1))
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- An object's member: its key's quote is expected at @Nat.0, the members
+  -- before it are @Map.0 and @Json.0 is the stack outside the object.
+  fn jp_key(@String, @Map<String, Json>, @Json, @Nat -> @Result<Tuple<Json, Option<Json>, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if jp_at(@String.0, @Nat.0) != 34 then {
+      Err(jp_message("expected a string key", @Nat.0))
+    } else {
+      match jp_string(@String.0, @Nat.0) {
+        Err(@String) -> Err(@String.0),
+        Ok(@Tuple<String, Nat>) -> match @Tuple<String, Nat>.0 {
+          Tuple(@String, @Nat) -> {
+            let @Nat = jp_ws(@String.1, @Nat.0);
+            if jp_at(@String.1, @Nat.0) != 58 then {
+              Err(jp_message("expected ':'", @Nat.0))
+            } else {
+              Ok(Tuple(jp_frame(JObject(@Map<String, Json>.0), JString(@String.0), @Json.0), None, jp_ws(@String.1, @Nat.0 + 1)))
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- The value @Json.0 ends just before @Nat.0, inside the container the
+  -- frame @Array<Json>.0 holds.
+  fn jp_after(@String, @Array<Json>, @Json, @Nat -> @Result<Tuple<Json, Option<Json>, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = jp_ws(@String.0, @Nat.0);
+    let @Nat = jp_at(@String.0, @Nat.0);
+    match @Array<Json>.0[0] {
+      JArray(@Array<Json>) -> {
+        let @Array<Json> = array_append(@Array<Json>.0, @Json.0);
+        if @Nat.0 == 44 then {
+          Ok(Tuple(jp_frame(JArray(@Array<Json>.0), JNull, @Array<Json>.2[2]), None, jp_ws(@String.0, @Nat.1 + 1)))
+        } else {
+          if @Nat.0 == 93 then {
+            Ok(Tuple(@Array<Json>.2[2], Some(JArray(@Array<Json>.0)), @Nat.1 + 1))
+          } else {
+            Err(jp_message("expected ',' or ']'", @Nat.1))
+          }
+        }
+      },
+      JObject(@Map<String, Json>) -> match @Array<Json>.0[1] {
+        JString(@String) -> {
+          let @Map<String, Json> = map_insert(@Map<String, Json>.0, @String.0, @Json.0);
+          if @Nat.0 == 44 then {
+            jp_key(@String.1, @Map<String, Json>.0, @Array<Json>.0[2], jp_ws(@String.1, @Nat.1 + 1))
+          } else {
+            if @Nat.0 == 125 then {
+              Ok(Tuple(@Array<Json>.0[2], Some(JObject(@Map<String, Json>.0)), @Nat.1 + 1))
+            } else {
+              Err(jp_message("expected ',' or '}'", @Nat.1))
+            }
+          }
+        },
+        _ -> Err("json_parse: an object's frame holds no key")
+      },
+      _ -> Err("json_parse: a frame holds no container")
+    }
+  }
+}
+
+-- json_stringify (spec 9.7.1): the work still to do is a list on the heap
+-- (a cell is a three-element JArray: JBool(true) and a JString to write as it
+-- is, or JBool(false) and a value to write, then the rest), and the text is
+-- appended in pieces to the newest version of one array and joined once.
+private fn json_stringify(@Json -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  js_loop(js_cell(false, @Json.0, JNull), [], 4611686018427387904)
+}
+where {
+  -- A cell of the work stack: a value to write (@Bool.0 false) or a text
+  -- to write as it is (true, the text a JString), then the rest.
+  fn js_cell(@Bool, @Json, @Json -> @Json)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    JArray([JBool(@Bool.0), @Json.1, @Json.0])
+  }
+
+  -- The loop: @Json.0 the work left, @Array<String>.0 the text so far in
+  -- pieces, and @Nat.0 a bound on the steps left.  Each step takes one cell,
+  -- and a value pushes at most two cells for each of its children, so a
+  -- value of n nodes takes at most 3n + 1 steps; a heap of 2^31 bytes holds
+  -- fewer than 2^28 nodes, so the bound of 2^62 is never reached.
+  fn js_loop(@Json, @Array<String>, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      string_join(@Array<String>.0, "")
+    } else {
+      match @Json.0 {
+        JArray(@Array<Json>) -> match @Array<Json>.0[0] {
+          JBool(@Bool) -> if @Bool.0 then {
+            js_loop(@Array<Json>.0[2], array_append(@Array<String>.0, js_text(@Array<Json>.0[1])), @Nat.0 - 1)
+          } else {
+            match js_value(@Array<Json>.0[1], @Array<Json>.0[2], @Array<String>.0) {
+              Tuple(@Json, @Array<String>) -> js_loop(@Json.0, @Array<String>.0, @Nat.0 - 1)
+            }
+          },
+          _ -> string_join(@Array<String>.0, "")
+        },
+        _ -> string_join(@Array<String>.0, "")
+      }
+    }
+  }
+
+  fn js_text(@Json -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @Json.0 {
+      JString(@String) -> @String.0,
+      _ -> ""
+    }
+  }
+
+  -- Write the value @Json.1, with @Json.0 the work after it.
+  fn js_value(@Json, @Json, @Array<String> -> @Tuple<Json, Array<String>>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @Json.1 {
+      JNull -> Tuple(@Json.0, array_append(@Array<String>.0, "null")),
+      JBool(@Bool) -> Tuple(@Json.0, array_append(@Array<String>.0, if @Bool.0 then { "true" } else { "false" })),
+      JNumber(@Float64) -> Tuple(@Json.0, array_append(@Array<String>.0, js_number(@Float64.0))),
+      JString(@String) -> Tuple(@Json.0, array_append(array_append(array_append(@Array<String>.0, "\""), js_escape(@String.0)), "\"")),
+      JArray(@Array<Json>) -> if array_length(@Array<Json>.0) == 0 then {
+        Tuple(@Json.0, array_append(@Array<String>.0, "[]"))
+      } else {
+        Tuple(js_items(@Array<Json>.0, array_length(@Array<Json>.0), js_cell(true, JString("]"), @Json.0)), array_append(@Array<String>.0, "["))
+      },
+      JObject(@Map<String, Json>) -> if map_size(@Map<String, Json>.0) == 0 then {
+        Tuple(@Json.0, array_append(@Array<String>.0, "{}"))
+      } else {
+        Tuple(js_object(map_keys(@Map<String, Json>.0), map_values(@Map<String, Json>.0), @Json.0), array_append(@Array<String>.0, "{"))
+      }
+    }
+  }
+
+  -- Push an object's members, then its closing brace, before @Json.0.
+  fn js_object(@Array<String>, @Array<Json>, @Json -> @Json)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if array_length(@Array<String>.0) == array_length(@Array<Json>.0) then {
+      js_members(@Array<String>.0, @Array<Json>.0, array_length(@Array<Json>.0), js_cell(true, JString("}"), @Json.0))
+    } else {
+      @Json.0
+    }
+  }
+
+  -- Push the first @Nat.0 items of an array, a comma before each but the
+  -- first, so the first is on top.
+  fn js_items(@Array<Json>, @Nat, @Json -> @Json)
+    requires(@Nat.0 <= array_length(@Array<Json>.0))
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      @Json.0
+    } else {
+      let @Json = js_cell(false, @Array<Json>.0[@Nat.0 - 1], @Json.0);
+      if @Nat.0 == 1 then {
+        @Json.0
+      } else {
+        js_items(@Array<Json>.0, @Nat.0 - 1, js_cell(true, JString(","), @Json.0))
+      }
+    }
+  }
+
+  -- Push the first @Nat.0 members of an object, each as its key's text
+  -- and its value.
+  fn js_members(@Array<String>, @Array<Json>, @Nat, @Json -> @Json)
+    requires(@Nat.0 <= array_length(@Array<String>.0) && @Nat.0 <= array_length(@Array<Json>.0))
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      @Json.0
+    } else {
+      let @Json = js_cell(false, @Array<Json>.0[@Nat.0 - 1], @Json.0);
+      let @String = string_join([if @Nat.0 == 1 then { "" } else { "," }, "\"", js_escape(@Array<String>.0[@Nat.0 - 1]), "\":"], "");
+      js_members(@Array<String>.0, @Array<Json>.0, @Nat.0 - 1, js_cell(true, JString(@String.0), @Json.0))
+    }
+  }
+
+  fn js_number(@Float64 -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    assert(!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0));
+    let @String = float_to_string(@Float64.0);
+    if string_ends_with(@String.0, ".0") then {
+      match int_to_nat(string_length(@String.0) - 2) {
+        Some(@Nat) -> string_slice(@String.0, 0, @Nat.0),
+        None -> @String.0
+      }
+    } else {
+      @String.0
+    }
+  }
+
+  fn js_needs_escape(@Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    @Nat.0 == 34 || @Nat.0 == 92 || @Nat.0 < 32
+  }
+
+  -- The first index from @Nat.0 whose byte is escaped, or the length.
+  fn js_plain(@String, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      if js_needs_escape(string_char_code(@String.0, @Nat.0)) then {
+        @Nat.0
+      } else {
+        js_plain(@String.0, @Nat.0 + 1)
+      }
+    } else {
+      @Nat.0
+    }
+  }
+
+  fn js_escape(@String -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = js_plain(@String.0, 0);
+    if @Nat.0 >= string_length(@String.0) then {
+      @String.0
+    } else {
+      string_join(js_escape_from(@String.0, [], 0, @Nat.0), "")
+    }
+  }
+
+  -- The pieces of @String.0 escaped: @Array<String>.0 the pieces before the
+  -- run from @Nat.1, whose escaped byte is at @Nat.0 (or the run ends the
+  -- string there).
+  fn js_escape_from(@String, @Array<String>, @Nat, @Nat -> @Array<String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      let @Array<String> = array_append(array_append(@Array<String>.0, string_slice(@String.0, @Nat.1, @Nat.0)), js_escape_byte(string_char_code(@String.0, @Nat.0)));
+      js_escape_from(@String.0, @Array<String>.0, @Nat.0 + 1, js_plain(@String.0, @Nat.0 + 1))
+    } else {
+      array_append(@Array<String>.0, string_slice(@String.0, @Nat.1, @Nat.0))
+    }
+  }
+
+  fn js_hex_digit(@Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 < 10 then {
+      string_from_char_code(48 + @Nat.0)
+    } else {
+      string_from_char_code(87 + @Nat.0)
+    }
+  }
+
+  fn js_escape_byte(@Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 == 34 then {
+      "\\\""
+    } else {
+      if @Nat.0 == 92 then {
+        "\\\\"
+      } else {
+        if @Nat.0 == 8 then {
+          "\\b"
+        } else {
+          if @Nat.0 == 12 then {
+            "\\f"
+          } else {
+            if @Nat.0 == 10 then {
+              "\\n"
+            } else {
+              if @Nat.0 == 13 then {
+                "\\r"
+              } else {
+                if @Nat.0 == 9 then {
+                  "\\t"
+                } else {
+                  string_join(["\\u00", js_hex_digit(@Nat.0 / 16), js_hex_digit(@Nat.0 % 16)], "")
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }

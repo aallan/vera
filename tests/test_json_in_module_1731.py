@@ -1,0 +1,804 @@
+"""Class instrument: `json_parse` and `json_stringify` are the module's own
+(#1731, spec §9.7.1).
+
+The class is every input on which the two functions could give a result
+other than the one spec §9.7.1 decides, or a different one on one runtime
+than on another.  Both functions are Vera source in `vera/library/json.vera`,
+compiled into the module, so a runtime holds no JSON code of its own; the
+instrument holds the one implementation to the spec on all three runtimes.
+
+Every document cell runs through one driver program, compiled once, on the
+native runtime, in Node (the browser runtime) and as a WASI 0.2 component,
+and the three outputs are compared byte for byte with each other and with
+`tests/json_spec_oracle.py`, which is the spec's rules written in Python from
+the spec's text.  The cells:
+
+* **generated documents**: seeded random values, written by Python's `json`
+  with random whitespace, escapes and `ensure_ascii`, which Python's `json`
+  and the oracle both read back to the value;
+* **the reject matrix**: single-edit mutations of documents over the
+  grammar's punctuation, and the named refusals (a leading zero, a bare
+  sign, an exponent with no digits, every prefix of a literal and of an
+  escape, every raw control character, the lone surrogates, text after the
+  value, an empty text and one of whitespace), each `Err` sentence and byte
+  offset against the oracle;
+* **the number matrix**: the `Float64` boundaries, halfway cases, long
+  mantissas and exponents from -400 to 400, each compared bit for bit with
+  Python's `float()`;
+* **round trips**: the text `json_stringify` gives each accepted document,
+  read again, gives itself (a fixed point after one round).
+
+Depth and width run from 1 to 1,000,000 by powers of ten, natively, to
+completion or `heap_exhausted` and nothing else; the cost gate counts the
+work of two sizes eight times apart.  A cell whose work is quadratic until
+appending to the newest version of a value is amortised O(1) (#2036) is a
+strict xfail naming it.
+"""
+
+from __future__ import annotations
+
+import base64
+import functools
+import json
+import math
+import os
+import random
+import re
+import struct
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+import wasmtime
+
+import vera
+
+
+from tests import json_spec_oracle as oracle
+from tests import pipeline
+from tests.node_helpers import NODE, harness_command
+
+pytestmark = pytest.mark.matrix(decides=[
+    "vera/library/json.vera",
+    "vera/binding.py",
+    "vera/codegen/core.py",
+    "vera/prelude.py",
+])
+
+def _cli(args: list[str], *, stdin: str = "") -> pipeline.CliResult:
+    """`vera <args>`, in process, as the command line runs it."""
+    return pipeline.cli(*args, stdin=stdin, budget_s=600)
+
+#: Reads a count, then that many base64 lines, and prints for each the
+#: base64 of `OK <json_stringify of the value>` (with ` -0` or ` +0` after a
+#: top-level zero, the sign `json_stringify` does not print) or `ERR <the
+#: Err message>`.
+DRIVER = """
+private fn zero_sign(@Json -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNumber(@Float64) -> if @Float64.0 == 0.0 then {
+      if 1.0 / @Float64.0 < 0.0 then { " -0" } else { " +0" }
+    } else {
+      ""
+    },
+    _ -> ""
+  }
+}
+
+private fn one(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match base64_decode(@String.0) {
+    Err(@String) -> string_concat("BAD ", @String.0),
+    Ok(@String) -> match json_parse(@String.0) {
+      Ok(@Json) -> string_join(["OK ", json_stringify(@Json.0), zero_sign(@Json.0)], ""),
+      Err(@String) -> string_concat("ERR ", @String.0)
+    }
+  }
+}
+
+private fn each(@Nat -> @Unit)
+  requires(true)
+  ensures(true)
+  decreases(@Nat.0)
+  effects(<IO>)
+{
+  if @Nat.0 == 0 then {
+    ()
+  } else {
+    let @String = IO.read_line(());
+    IO.print(string_concat(base64_encode(one(@String.0)), "\\n"));
+    each(@Nat.0 - 1)
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  match parse_nat(IO.read_line(())) {
+    Ok(@Nat) -> each(@Nat.0),
+    Err(@String) -> IO.print("bad count\\n")
+  }
+}
+"""
+
+
+# ---------------------------------------------------------------------------
+# The cells
+# ---------------------------------------------------------------------------
+
+def _random_string(rng: random.Random) -> str:
+    pool = ["a", "Z", " ", '"', "\\", "/", "\b", "\f", "\n", "\r", "\t",
+            "\x00", "\x01", "\x1f", "\x7f", "é", "€", " ", " ",
+            "﻿", "日", "\U0001F600", "\U00010000", "\U0010FFFF"]
+    return "".join(rng.choice(pool) for _ in range(rng.randrange(0, 8)))
+
+
+def _random_number(rng: random.Random) -> float:
+    kind = rng.randrange(6)
+    if kind == 0:
+        return float(rng.randrange(-10**6, 10**6))
+    if kind == 1:
+        return rng.uniform(-1e3, 1e3)
+    if kind == 2:
+        return struct.unpack("<d", struct.pack("<Q", rng.getrandbits(64) & ~(0x7FF << 52)
+                                               | (rng.randrange(1, 0x7FF) << 52)))[0]
+    if kind == 3:
+        return rng.choice([0.0, -0.0, 0.1, 1e21, 1e-7, 1e-6, 5e-324, 2.2250738585072014e-308])
+    if kind == 4:
+        return float(rng.randrange(-2**63, 2**63))
+    return rng.random() * 10 ** rng.randrange(-30, 30)
+
+
+def _random_value(rng: random.Random, depth: int) -> oracle.JsonValue:
+    kind = rng.randrange(7 if depth < 4 else 4)
+    if kind == 0:
+        return None
+    if kind == 1:
+        return rng.random() < 0.5
+    if kind == 2:
+        return _random_number(rng)
+    if kind == 3:
+        return _random_string(rng)
+    if kind in (4, 5):
+        return [_random_value(rng, depth + 1) for _ in range(rng.randrange(0, 5))]
+    members: dict[str, oracle.JsonValue] = {}
+    for _ in range(rng.randrange(0, 5)):
+        members[_random_string(rng)] = _random_value(rng, depth + 1)
+    return members
+
+
+def _spaced(text: str, rng: random.Random) -> str:
+    """*text* with RFC 8259 whitespace around its structural characters."""
+    out: list[str] = []
+    in_string = escaped = False
+    for ch in text:
+        if in_string:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        if ch in "[]{},:" and rng.random() < 0.3:
+            out.append(rng.choice([" ", "\t", "\n", "\r", "  \n"]))
+        out.append(ch)
+    return rng.choice(["", " ", "\n"]) + "".join(out) + rng.choice(["", " ", "\r\n"])
+
+
+def _generated() -> dict[str, str]:
+    rng = random.Random(1731)
+    cells: dict[str, str] = {}
+    for i in range(160):
+        value = _random_value(rng, 0)
+        text = json.dumps(value, ensure_ascii=rng.random() < 0.5,
+                          separators=(",", ":"), allow_nan=False)
+        cells[f"generated-{i:03d}"] = _spaced(text, rng)
+    return cells
+
+
+#: Documents the mutations start from, each touching every kind of value.
+_BASES = (
+    '{"a":[1,-2.5e3,true,false,null],"b":{"c":"d\\n"}}',
+    '[{"k":"v"},[],{},"\\u00e9\\ud83d\\ude00",0]',
+)
+_PUNCTUATION = ',:"[]{}'
+
+
+def _mutations() -> dict[str, str]:
+    cells: dict[str, str] = {}
+    for b, base in enumerate(_BASES):
+        for i, ch in enumerate(base):
+            if ch in _PUNCTUATION:
+                cells[f"drop-{b}-{i:02d}"] = base[:i] + base[i + 1:]
+            for extra in _PUNCTUATION:
+                if extra != ch and (i * 7 + ord(extra)) % 5 == 0:
+                    cells[f"insert-{b}-{i:02d}-{ord(extra)}"] = base[:i] + extra + base[i:]
+    return cells
+
+
+def _named_refusals() -> dict[str, str]:
+    cells = {
+        "leading-zero": "01", "leading-zero-neg": "-01", "leading-zero-frac": "00.5",
+        "bare-minus": "-", "bare-minus-array": "[-]", "plus": "+1",
+        "exponent-no-digits": "1e", "exponent-sign-no-digits": "1e+",
+        "fraction-no-digits": "1.", "fraction-then-exp": "1.e3", "dot-first": ".5",
+        "trailing-comma-array": "[1,]", "trailing-comma-object": '{"a":1,}',
+        "missing-comma": "[1 2]", "missing-colon": '{"a" 1}', "unquoted-key": "{a:1}",
+        "single-quote": "'a'", "comment": "[1 /* c */]", "line-comment": "// c\n1",
+        "text-after": "1 2", "text-after-object": "{} x", "empty": "", "whitespace": " \t\n\r",
+        "vertical-tab": "\v1", "nbsp": " 1", "bom": "﻿1",
+        "nan": "NaN", "infinity": "[Infinity]", "neg-infinity": '{"a":-Infinity}',
+        "nan-prefix": "Na", "infinity-in-array-late": "[1,NaN]",
+        "lone-high": '"\\ud83d"', "lone-high-then-char": '"\\ud83dx"',
+        "lone-low": '"\\ude00"', "reversed-pair": '"\\ude00\\ud83d"',
+        "lone-in-key": '{"\\ud800":1}', "high-then-bad-escape": '"\\ud83d\\u12"',
+        "high-then-high": '"\\ud83d\\ud83d"',
+        "unterminated": '"abc', "unterminated-escape": '"abc\\',
+        "bad-escape": '"\\x"', "unclosed-array": "[1", "unclosed-object": '{"a":1',
+        "upper-literal": "True", "nested-error": '{"a":[{"b":tru}]}',
+        "two-faults": "[01, x]",
+    }
+    for word in ("true", "false", "null"):
+        for n in range(1, len(word)):
+            cells[f"prefix-{word}-{n}"] = word[:n]
+            cells[f"prefix-{word}-{n}-then"] = "[" + word[:n] + "]"
+    for esc in ("\\", "\\u", "\\u1", "\\u12", "\\u123", "\\uD83D\\", "\\uD83D\\u", "\\uD83D\\uDE"):
+        cells[f"escape-prefix-{esc!r}"] = '"' + esc
+        cells[f"escape-prefix-{esc!r}-closed"] = '"' + esc + '"'
+    for code in range(0x20):
+        cells[f"raw-control-{code:02x}"] = '"a' + chr(code) + 'b"'
+    return cells
+
+
+#: Accepted documents whose printed text pins one decision each.
+_NAMED_DOCUMENTS = {
+    # A repeated key keeps its first position and takes its last value.
+    "repeated-key": '{"a":1,"b":2,"a":3}',
+    "repeated-key-nested": '{"o":{"x":1,"x":[2]},"o":{"y":3}}',
+    # Members print in the order they were read, not sorted.
+    "key-order": '{"b":1,"a":2,"c":{"z":0,"y":1}}',
+    # A surrogate pair decodes to one scalar value, printed as itself.
+    "surrogate-pair": '"\\ud83d\\ude00"',
+    "surrogate-pair-upper": '"\\uD834\\uDD1E x"',
+    "max-scalar": '"\\udbff\\udfff"',
+    # The printer's escapes: the short forms, `\u00XX` in lower case for
+    # the other controls, and every other character as itself.
+    "printer-escapes": '"\\u0000\\u0008\\u0009\\u000a\\u000c\\u000d\\u001f\\u001F\\"\\\\\\/\\u007f\\u2028\\u2029é"',
+    "escaped-key": '{"\\n\\u0001":"\\t"}',
+    "zero-forms": "[0,-0,0.0,-0.0,0e0,-0E-0]",
+}
+
+
+def _numbers() -> dict[str, str]:
+    cells = {
+        "largest-finite": "1.7976931348623157e308",
+        "rounds-to-largest": "1.7976931348623158e308",
+        "first-overflow": "1.7976931348623159e308",
+        "neg-overflow": "-1e309",
+        "smallest-normal": "2.2250738585072014e-308",
+        "smallest-subnormal": "5e-324",
+        "below-half-subnormal": "2e-324",
+        "half-subnormal": "2.4703282292062327e-324",
+        "above-half-subnormal": "2.4703282292062328e-324",
+        "halfway-even-down": "9007199254740993",
+        "halfway-even-up": "9007199254740995",
+        "halfway-just-above": "9007199254740993.0000000000000000001",
+        "halfway-long": "9007199254740992." + "0" * 300 + "1",
+        "minus-zero": "-0", "minus-zero-frac": "-0.0", "minus-zero-exp": "-0e5",
+        "zero-big-exp": "0e999", "tiny": "1e-999", "neg-tiny": "-1e-999",
+        "one": "1", "one-point-zero": "1.0", "upper-e": "1E2", "plus-exp": "1e+2",
+        "e21": "1e21", "below-e21": "999999999999999999999", "e-7": "1e-7", "e-6": "0.000001",
+        "huge-int": "1" + "0" * 400, "point-one": "0.1",
+    }
+    rng = random.Random(9071)
+    for digits in (17, 18, 19, 20, 25, 40, 100, 400, 800):
+        mantissa = str(rng.randrange(1, 10)) + "".join(str(rng.randrange(10)) for _ in range(digits - 1))
+        cells[f"mantissa-{digits}"] = mantissa
+        cells[f"mantissa-{digits}-scaled"] = mantissa[:1] + "." + mantissa[1:] + "e-" + str(rng.randrange(1, 300))
+    for exp in range(-400, 401, 25):
+        cells[f"exponent-{exp}"] = f"1.5e{exp}"
+        cells[f"exponent-{exp}-digits"] = f"123456789.987654321e{exp}"
+    return cells
+
+
+@functools.cache
+def _cells() -> dict[str, str]:
+    cells = {**_generated(), **_mutations(), **_named_refusals(),
+             **_NAMED_DOCUMENTS, **_numbers()}
+    # The round trips: the text the spec gives each accepted document is a
+    # document whose own text is itself.
+    for name, text in list(cells.items()):
+        try:
+            printed = oracle.dumps(oracle.parse(text))
+        except oracle.Refused:
+            continue
+        cells[f"round-trip-{name}"] = printed
+    return cells
+
+
+def _expected(text: str) -> str:
+    try:
+        value = oracle.parse(text)
+    except oracle.Refused as refused:
+        return "ERR " + str(refused)
+    out = "OK " + oracle.dumps(value)
+    if isinstance(value, float) and value == 0.0:
+        out += " -0" if math.copysign(1.0, value) < 0 else " +0"
+    return out
+
+
+# ---------------------------------------------------------------------------
+# The three runtimes, each run once over every cell
+# ---------------------------------------------------------------------------
+
+def _stdin(texts: list[str]) -> list[str]:
+    return [str(len(texts))] + [base64.b64encode(t.encode("utf-8")).decode("ascii") for t in texts]
+
+
+def _decode(stdout: str, count: int) -> list[str]:
+    lines = [base64.b64decode(line).decode("utf-8") for line in stdout.split("\n") if line]
+    assert len(lines) == count, (len(lines), count, stdout[-500:])
+    return lines
+
+
+@functools.cache
+def _driver_file(tmp: str) -> Path:
+    path = Path(tmp) / "json_driver.vera"
+    path.write_text(DRIVER, encoding="utf-8")
+    return path
+
+
+@functools.cache
+def _compiled():
+    compiled = pipeline.compile(DRIVER, file="json_driver.vera")
+    assert compiled.ok, compiled
+    return compiled.result
+
+
+def _native(texts: tuple[str, ...]) -> list[str]:
+    ran = pipeline.run(_compiled(), stdin="\n".join(_stdin(list(texts))) + "\n")
+    return _decode(ran.stdout, len(texts))
+
+
+def _browser(texts: tuple[str, ...], tmp: Path) -> list[str]:
+    wasm = tmp / "json_driver.wasm"
+    wasm.write_bytes(_compiled().wasm_bytes)
+    out: list[str] = []
+    # The harness takes stdin as one argument, lines joined by `\n`: in
+    # batches well under any platform's argument limit.
+    batch: list[str] = []
+    size = 0
+    for text in [*texts, None]:
+        if text is not None and size < 60_000:
+            batch.append(text)
+            size += len(text.encode("utf-8")) * 2 + 8
+            continue
+        proc = subprocess.run(
+            harness_command(wasm, "--stdin", "\\n".join(_stdin(batch))),
+            capture_output=True, text=True, encoding="utf-8", timeout=300, check=False)
+        assert proc.returncode == 0, proc.stderr
+        result = json.loads(proc.stdout)
+        assert not result.get("error"), result
+        out.extend(_decode(result["stdout"], len(batch)))
+        batch, size = ([text], len(text.encode("utf-8")) * 2 + 8) if text is not None else ([], 0)
+    return out
+
+
+def _wasi(texts: tuple[str, ...], tmp: Path) -> list[str]:
+    """The driver as a WASI component under `vera run --target wasi-p2`,
+    in a child process: the WASI host hands the component the process's
+    own stdin (`inherit_stdin`), which an in-process run cannot set."""
+    source = _driver_file(str(tmp))
+    # The child imports the `vera` this process did, wherever it lives.
+    home = str(Path(vera.__file__).resolve().parent.parent)
+    proc = subprocess.run(
+        [sys.executable, "-m", "vera.cli", "run", "--target", "wasi-p2", str(source)],
+        input="\n".join(_stdin(list(texts))) + "\n", capture_output=True, text=True,
+        encoding="utf-8", timeout=600, check=False, cwd=home,
+        env={**os.environ, "PYTHONPATH": home})
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    return _decode(proc.stdout, len(texts))
+
+
+@functools.cache
+def _outputs(tmp: str) -> dict[str, dict[str, str]]:
+    names = sorted(_cells())
+    texts = tuple(_cells()[n] for n in names)
+    native = _native(texts)
+    hosts = {"native": native}
+    if NODE is not None:
+        hosts["browser"] = _browser(texts, Path(tmp))
+    hosts["wasi"] = _wasi(texts, Path(tmp))
+    return {name: {host: out[i] for host, out in hosts.items()} for i, name in enumerate(names)}
+
+
+@pytest.fixture(scope="module")
+def outputs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, str]]:
+    return _outputs(str(tmp_path_factory.mktemp("json_in_module")))
+
+
+@pytest.mark.parametrize("cell", sorted(_cells()))
+def test_cell(cell: str, outputs: dict[str, dict[str, str]]) -> None:
+    """The runtimes agree byte for byte, and with the spec."""
+    got = outputs[cell]
+    expected = _expected(_cells()[cell])
+    assert set(got.values()) == {expected}, (cell, got, expected)
+
+
+@pytest.mark.parametrize("cell", sorted(n for n in _numbers()))
+def test_number_is_python_float_bit_for_bit(cell: str, outputs: dict[str, dict[str, str]]) -> None:
+    """An accepted number decodes to Python's `float()` of the same text,
+    bit for bit, its sign included."""
+    text = _numbers()[cell]
+    want = float(text)
+    got = outputs[cell]["native"]
+    if math.isinf(want):
+        assert got.startswith("ERR json_parse: the number at byte 0 overflows"), got
+        return
+    printed = got.split(" ")[1]
+    value = float(printed)
+    if value == 0.0:
+        value = -0.0 if got.endswith(" -0") else 0.0
+    assert struct.pack("<d", value) == struct.pack("<d", want), (cell, got)
+
+
+def _sentence(message: str) -> str:
+    """*message* with its byte offset, constant, sign and escape digits
+    taken out: the row of spec section 9.7.1's refusals table it is."""
+    message = re.sub(r"byte \d+", "byte N", message)
+    message = re.sub(r"^ERR json_parse: (NaN|-?Infinity) at", "ERR json_parse: CONSTANT at", message)
+    message = re.sub(r"overflows to -?Infinity", "overflows to INFINITY", message)
+    return re.sub(r"\\u[0-9A-F]{4} at", lambda _m: "\\uXXXX at", message)
+
+
+#: Every sentence of spec section 9.7.1's refusals table, written from the
+#: oracle's own functions, each form of a variable part included.
+_SPEC_SENTENCES = {
+    "ERR " + oracle._msg(what, 0) for what in (
+        "expected a value", "invalid literal", "invalid number",
+        "control character in a string", "the text ends inside a string",
+        "invalid escape", "expected ',' or ']'", "expected ',' or '}'",
+        "expected a string key", "expected ':'", "unexpected text after the value")
+} | {"ERR " + oracle.constant_message(c, 0) for c in ("NaN", "Infinity", "-Infinity")} \
+  | {"ERR " + oracle.overflow_message(neg, 0) for neg in (False, True)} \
+  | {"ERR " + oracle.lone_message(0xD83D, 0)}
+
+
+def test_the_reject_matrix_holds_every_sentence_of_the_spec() -> None:
+    """Every row of the refusals table, every constant and both overflow
+    signs, is some cell's expected output (so `test_cell` asserts each
+    sentence and its byte offset on every runtime)."""
+    raw = {_expected(text) for text in _cells().values()}
+    assert {_sentence(m) for m in _SPEC_SENTENCES} <= {_sentence(m) for m in raw}
+    for words in ("NaN", "-Infinity", "Infinity"):
+        assert any(m.startswith(f"ERR json_parse: {words} at") for m in raw), words
+    for sign in ("to Infinity", "to -Infinity"):
+        assert any(sign in m for m in raw), sign
+
+
+def test_a_repeated_key_prints_its_last_value_at_its_first_position(
+        outputs: dict[str, dict[str, str]]) -> None:
+    assert set(outputs["repeated-key"].values()) == {'OK {"a":3,"b":2}'}
+    assert set(outputs["repeated-key-nested"].values()) == {'OK {"o":{"y":3}}'}
+
+
+def test_generated_documents_are_python_json_documents() -> None:
+    """The generated cells are documents Python's `json` reads to the value
+    the oracle reads (so the oracle is not alone in deciding them)."""
+    for name, text in _generated().items():
+        assert oracle.python_json_agrees(text, oracle.parse(text)), name
+
+
+# ---------------------------------------------------------------------------
+# Depth and width, to completion or heap_exhausted only
+# ---------------------------------------------------------------------------
+
+_SHAPES = {
+    "nested-arrays": 'string_concat(string_repeat("[", {n}), string_repeat("]", {n}))',
+    "nested-objects": 'string_join([string_repeat("{{\\"k\\":", {n}), "1", string_repeat("}}", {n})], "")',
+    "wide-array": 'string_join(["[", string_repeat("1.5,", {n}), "0]"], "")',
+}
+
+#: The two operations a size cell runs: reading the document, and reading
+#: it then printing it.  Each returns a positive number on success (1, or
+#: the printed text's length) and a negative one for an `Err`.
+_SIZE_BODIES = {
+    "parse": "Ok(@Json) -> 1",
+    "round-trip": "Ok(@Json) -> nat_to_int(string_length(json_stringify(@Json.0)))",
+}
+
+_SIZE_PROGRAM = """
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  match json_parse({doc}) {{
+    {ok},
+    Err(@String) -> 0 - nat_to_int(string_length(@String.0))
+  }}
+}}
+"""
+
+#: The smallest size at which an operation on a shape is quadratic on this
+#: tree, because appending to the newest version of an array or a string
+#: copies it until #2036 makes it amortised O(1).  Those cells wait for
+#: #2036: they are expected failures that do not run, so the suite starts
+#: no quadratic work; #2036's merge removes the marks.
+_QUADRATIC_FROM = {
+    ("parse", "nested-arrays"): None, ("parse", "nested-objects"): None,
+    ("parse", "wide-array"): 10**4,
+    ("round-trip", "nested-arrays"): 10**4, ("round-trip", "nested-objects"): 10**4,
+    ("round-trip", "wide-array"): 10**4,
+}
+
+_PAGE = 65536
+
+#: A store limit well under the default, in pages: past it a deep document
+#: must stop with `heap_exhausted`, never a call-stack trap.
+_CAP_PAGES = 64
+
+
+def _run_size(op: str, shape: str, n: int, pages: int | None) -> object:
+    """The program's value, or its trap's kind, natively under a store
+    limit of *pages* (None: the default memory)."""
+    source = _SIZE_PROGRAM.format(doc=_SHAPES[shape].format(n=n), ok=_SIZE_BODIES[op])
+    compiled = pipeline.compile(source, file="size.vera")
+    assert compiled.ok, [d.description for d in compiled.diagnostics]
+    real = wasmtime.Store
+
+    class Capped(real):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)
+            if pages is not None:
+                self.set_limits(memory_size=pages * _PAGE)
+
+    wasmtime.Store = Capped  # type: ignore[misc]
+    try:
+        ran = pipeline.run(compiled.result, "main")
+    finally:
+        wasmtime.Store = real  # type: ignore[misc]
+    return ran.value if ran.trap is None else ran.trap.kind
+
+
+def len_of(op: str, shape: str, n: int) -> int:
+    """The value the size program returns for a document read whole."""
+    if op == "parse":
+        return 1
+    if shape == "nested-arrays":
+        return 2 * n
+    if shape == "nested-objects":
+        return 6 * n + 1
+    return len("[" + "1.5," * n + "0]")
+
+
+def _size_cells() -> list[object]:
+    cells: list[object] = []
+    for op in _SIZE_BODIES:
+        for shape in _SHAPES:
+            for k in range(7):
+                n = 10 ** k
+                for cap in (None, _CAP_PAGES):
+                    start = _QUADRATIC_FROM[(op, shape)]
+                    marks = [pytest.mark.xfail(
+                        run=False, strict=True,
+                        reason="quadratic until appending to the newest version is O(1) (#2036)")
+                    ] if start is not None and n >= start else []
+                    cells.append(pytest.param(
+                        op, shape, n, cap, marks=marks,
+                        id=f"{op}-{shape}-{n}-{'cap' if cap else 'default'}"))
+    return cells
+
+
+@pytest.mark.parametrize(("op", "shape", "n", "cap"), _size_cells())
+def test_depth_and_width(op: str, shape: str, n: int, cap: int | None) -> None:
+    """A document of any depth or width parses and prints, or the program
+    stops with `heap_exhausted`; never a call-stack trap or an `Err`."""
+    got = _run_size(op, shape, n, cap)
+    assert got == len_of(op, shape, n) or got == "heap_exhausted", (op, shape, n, cap, got)
+
+
+def test_eager_collection_sample(tmp_path: Path) -> None:
+    """A sample of the cells under a collection before every allocation
+    (`VERA_EAGER_GC=1`) prints what it prints without one."""
+    names = sorted(_cells())[::25]
+    texts = tuple(_cells()[n] for n in names)
+    os.environ["VERA_EAGER_GC"] = "1"
+    try:
+        compiled = pipeline.compile(DRIVER, file="json_driver_eager.vera")
+        assert compiled.ok
+        ran = pipeline.run(compiled, stdin="\n".join(_stdin(list(texts))) + "\n")
+    finally:
+        del os.environ["VERA_EAGER_GC"]
+    assert _decode(ran.stdout, len(texts)) == [_expected(t) for t in texts]
+
+
+# ---------------------------------------------------------------------------
+# The rows where the runtimes disagreed before (each red at 7ca4332d)
+# ---------------------------------------------------------------------------
+
+def test_repro_negative_zero_keeps_its_sign() -> None:
+    """`-0` decodes to negative zero on every runtime; the native host's
+    parser returned positive zero (an integer)."""
+    ran = pipeline.run(_compiled(), stdin="\n".join(_stdin(["-0"])) + "\n")
+    assert _decode(ran.stdout, 1) == ["OK 0 -0"]
+
+
+def test_repro_a_malformed_document_has_the_spec_s_sentence() -> None:
+    """Each runtime worded a malformed document's `Err` in its host parser's
+    words; the spec now gives the sentence and the byte."""
+    ran = pipeline.run(_compiled(), stdin="\n".join(_stdin(["[1,]"])) + "\n")
+    assert _decode(ran.stdout, 1) == ["ERR json_parse: expected a value at byte 3"]
+
+
+def test_repro_depth_is_bounded_by_memory_not_the_host() -> None:
+    """A document nested 1,000 deep parsed in the browser and was refused
+    natively ("nested more deeply than this host can follow")."""
+    assert _run_size("round-trip", "nested-arrays", 1000, None) == 2000
+
+
+def test_repro_the_wasi_target_takes_json(tmp_path: Path) -> None:
+    """`--target wasi-p2` refused a program calling `json_parse`."""
+    from vera.codegen.wasi import emit_wasi_component
+    emit_wasi_component(_compiled())
+
+
+_NAN_PROGRAM = """
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("before\\n");
+  IO.print(json_stringify(JArray([JNumber(1.0), JNumber(nan())])));
+  IO.print("after\\n")
+}
+"""
+
+#: What every runtime reports for `json_stringify` of a NaN.  At 7ca4332d
+#: the native and browser hosts stopped with trap kind `host_error` and the
+#: sentence "json_stringify: NaN is not representable in JSON ...", and
+#: `--target wasi-p2` refused the program (E908).
+_NAN_TRAP = ("assertion_failed",
+             "Assertion failed (in library function json_stringify): "
+             "assert(!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0))")
+
+
+def test_repro_stringify_of_nan_is_the_same_assertion_on_every_runtime(
+        tmp_path: Path) -> None:
+    source = tmp_path / "nan.vera"
+    source.write_text(_NAN_PROGRAM, encoding="utf-8")
+    seen: dict[str, tuple[str, str, str]] = {}
+    for target in ((), ("--target", "wasi-p2")):
+        proc = _cli(["run", "--json", *target, str(source)])
+        envelope = json.loads(proc.stdout)
+        [diag] = envelope["diagnostics"]
+        seen["wasi" if target else "native"] = (
+            diag.get("trap_kind"), diag["description"], envelope.get("stdout"))
+    assert set(seen.values()) == {(*_NAN_TRAP, "before\n")}, seen
+    if NODE is not None:
+        wasm = tmp_path / "nan.wasm"
+        compiled = pipeline.compile(_NAN_PROGRAM, file="nan.vera")
+        assert compiled.ok
+        wasm.write_bytes(compiled.wasm_bytes)
+        proc = subprocess.run(harness_command(wasm), capture_output=True, text=True,
+                              encoding="utf-8", timeout=300, check=False)
+        result = json.loads(proc.stdout)
+        seen["browser"] = (result["trapKind"], result["error"], result["stdout"])
+    assert set(seen.values()) == {(*_NAN_TRAP, "before\n")}, seen
+
+
+def test_repro_json_declares_no_host_import() -> None:
+    """The module imports nothing for JSON and holds both bodies."""
+    wat = _compiled().wat
+    assert '"json_parse"' not in wat and '"json_stringify"' not in wat
+    assert "(func $:json_parse " in wat and "(func $:json_stringify " in wat
+
+
+# ---------------------------------------------------------------------------
+# The cost gate: work at two sizes eight times apart
+# ---------------------------------------------------------------------------
+
+_COST_SHAPES = {
+    "nested-arrays": lambda n: "[" * n + "]" * n,
+    "flat-numbers": lambda n: "[" + ",".join("1.5" for _ in range(n)) + "]",
+    "escaped-string": lambda n: '"' + "abcdefghijklmn\\n" * n + '"',
+    "many-keys": lambda n: "{" + ",".join(f'"k{i}":{i}' for i in range(n)) + "}",
+}
+_COST_SMALL = 200
+_COST_FACTOR = 8
+
+_COST_PROGRAM = """
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  match json_parse(IO.read_line(())) {
+    Ok(@Json) -> IO.print(nat_to_string(string_length(json_stringify(@Json.0)))),
+    Err(@String) -> IO.print(@String.0)
+  }
+}
+"""
+
+
+@functools.cache
+def _work(shape: str, n: int) -> dict[str, int]:
+    saved = os.environ.pop("VERA_WORK_COUNTERS", None)
+    os.environ["VERA_WORK_COUNTERS"] = "1"
+    try:
+        compiled = pipeline.compile(_COST_PROGRAM, file="cost.vera")
+        assert compiled.ok, compiled
+    finally:
+        os.environ.pop("VERA_WORK_COUNTERS", None)
+        if saved is not None:
+            os.environ["VERA_WORK_COUNTERS"] = saved
+    doc = _COST_SHAPES[shape](n)
+    result: dict[str, object] = {}
+
+    def run() -> None:
+        result["ran"] = pipeline.run(compiled, stdin=doc + "\n").execution
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(120)
+    if worker.is_alive():
+        pytest.fail(f"{shape} at {n} did not finish in 120 s")
+    ran = result["ran"]
+    assert ran.stdout == str(len(oracle.dumps(oracle.parse(doc)))), ran.stdout[:200]
+    return dict(ran.work)
+
+
+def _cost_cells(gate: str, failing: set[str]) -> list[object]:
+    return [pytest.param(shape, id=shape, marks=[pytest.mark.xfail(
+        strict=True, reason="appending to the newest version copies it until #2036")]
+        if shape in failing else []) for shape in _COST_SHAPES]
+
+
+#: The shapes whose accumulators are long, so whose appends copy until
+#: #2036: every shape but nesting, which appends to short arrays only on
+#: the way in and to one long output on the way out.
+_APPEND_BOUND = {"nested-arrays", "flat-numbers", "escaped-string", "many-keys"}
+
+
+@pytest.mark.parametrize("shape", _cost_cells("alloc", _APPEND_BOUND))
+def test_allocated_bytes_grow_linearly(shape: str) -> None:
+    small = _work(shape, _COST_SMALL)
+    large = _work(shape, _COST_SMALL * _COST_FACTOR)
+    assert large["alloc_bytes"] / small["alloc_bytes"] <= 16, (small, large)
+
+
+@pytest.mark.parametrize("shape", _cost_cells("collector", _APPEND_BOUND))
+def test_collector_work_per_allocated_byte_is_bounded(shape: str) -> None:
+    large = _work(shape, _COST_SMALL * _COST_FACTOR)
+    per = (large["walked_bytes"] + large["marked_bytes"]) / large["alloc_bytes"]
+    assert per <= 6, (per, large)
+
+
+@pytest.mark.parametrize("shape", _cost_cells("free-list", _APPEND_BOUND))
+def test_free_list_steps_per_allocation_are_bounded(shape: str) -> None:
+    large = _work(shape, _COST_SMALL * _COST_FACTOR)
+    assert large["free_list_steps"] / large["alloc_calls"] <= 4, large
+
+
+@pytest.mark.parametrize("shape", _cost_cells("copied", set(_COST_SHAPES)))
+def test_copied_bytes_grow_linearly(shape: str) -> None:
+    """Bytes copied by appends, a counter #2036 adds."""
+    small = _work(shape, _COST_SMALL)
+    large = _work(shape, _COST_SMALL * _COST_FACTOR)
+    assert large["copied_bytes"] / small["copied_bytes"] <= 16, (small, large)

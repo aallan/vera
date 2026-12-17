@@ -2781,7 +2781,7 @@ class TestRuntimePackageImportHygiene421:
         import sys
 
         modules = [
-            "heap", "traps", "random", "math", "md", "json",
+            "heap", "traps", "random", "math", "md",
             "regex", "html", "decimal", "http", "inference",
             "state",
         ]
@@ -2920,9 +2920,9 @@ class TestHostCallbackErrorSurface1302:
     ``execute()`` used to convert an escaping exception into
     ``WasmTrapError`` only when its type name was ``Trap`` or
     ``WasmtimeError``.  A host import that raises an ordinary Python
-    exception — ``json_stringify`` refusing a non-finite ``JNumber``
-    (#1293) is the case that surfaced it — is re-raised through
-    wasmtime's trampoline and arrives at that handler as, say, a
+    exception (the host ``json_stringify`` refusing a non-finite
+    ``JNumber``, #1293, was the case that surfaced it) is re-raised
+    through wasmtime's trampoline and arrives at that handler as, say, a
     ``ValueError``, so the branch was skipped entirely: no
     classification, no source-map resolution, and the buffered
     stdout/stderr dropped on the way out.  The CLI's catch-all then let
@@ -2941,19 +2941,33 @@ class TestHostCallbackErrorSurface1302:
     both now reach the user in the same shape.
     """
 
-    # `json_stringify` of a NaN built in Vera, not parsed.  #1306 closed
-    # BOTH parse routes into this refusal — the bare constants and a
-    # number that overflows to an infinity — so a constructed `JNumber`
-    # is the one remaining way a user program reaches it, which is also
-    # exactly the program #1302 measured.  The classifier's reach is not
-    # limited to this route: it converts anything escaping the guest
-    # invocation, and the unit tests below drive it directly.
+    # A refusal the spec names for a host-backed built-in (`decimal_mul`'s
+    # range, spec §9.7.2) is the route: it is raised by the host callback,
+    # so it escapes the guest invocation as an ordinary Python exception.
+    # The classifier's reach is not limited to this route: it converts
+    # anything escaping the guest invocation, and the unit tests below
+    # drive it directly.
     _SRC = """
+private fn dec(@String -> @Decimal)
+  requires(true) ensures(true) effects(pure)
+{
+  match decimal_from_string(@String.0) {
+    Some(@Decimal) -> @Decimal.0,
+    None -> decimal_from_int(0)
+  }
+}
+
+private fn squared(@Decimal, @Nat -> @Decimal)
+  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
+{
+  if @Nat.0 == 0 then { @Decimal.0 } else { squared(decimal_mul(@Decimal.0, @Decimal.0), @Nat.0 - 1) }
+}
+
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   IO.print("before");
-  IO.print(json_stringify(JNumber(nan())))
+  IO.print(decimal_to_string(decimal_mul(squared(dec("1e999999"), 39), squared(dec("1e999999"), 39))))
 }
 """
 
@@ -2981,14 +2995,14 @@ public fn main(@Unit -> @Unit)
         exc = excinfo.value
         assert exc.kind == "host_error"
         # The host's own sentence survives verbatim — it is the
-        # instruction the user needs, and #1293 wrote it deliberately.
-        assert "json_stringify: NaN is not representable in JSON" in str(exc)
+        # instruction the user needs.
+        assert "decimal_mul: the result's exponent is outside the range" in str(exc)
         # #522: output written before the failure is carried, not
         # dropped.  This is the field the pre-fix path discarded.
         assert exc.stdout == "before"
         # The original exception stays reachable for anyone debugging
         # the host binding itself.
-        assert isinstance(exc.__cause__, ValueError)
+        assert isinstance(exc.__cause__, RuntimeError)
 
     def test_text_mode_prints_a_vera_error_not_a_traceback(
         self, tmp_path: Path, capsys: CaptureFixture[str],
@@ -3006,7 +3020,7 @@ public fn main(@Unit -> @Unit)
         captured = capsys.readouterr()
         assert "before" in captured.out
         assert "[E800] Error at" in captured.err
-        assert "  json_stringify: NaN is not representable" in captured.err
+        assert "  decimal_mul: the result's exponent is outside the range" in captured.err
         assert "Traceback (most recent call last)" not in captured.err
         assert 'File "' not in captured.err
         assert "wasmtime" not in captured.err
@@ -3031,7 +3045,7 @@ public fn main(@Unit -> @Unit)
         assert envelope["ok"] is False
         diag = envelope["diagnostics"][0]
         assert diag["trap_kind"] == "host_error"
-        assert "json_stringify: NaN is not representable" in diag["description"]
+        assert "decimal_mul: the result's exponent is outside the range" in diag["description"]
         # Shape stability: the fields every trap diagnostic carries.
         assert diag["fix"] == ""
         assert isinstance(diag["frames"], list)
@@ -3076,10 +3090,10 @@ class TestHostErrorDebugKnob1302:
 
         monkeypatch.setenv("VERA_DEBUG_HOST_ERRORS", "1")
         result = self._compile(tmp_path)
-        with pytest.raises(ValueError) as excinfo:
+        with pytest.raises(RuntimeError) as excinfo:
             execute(result)
         assert not isinstance(excinfo.value, WasmTrapError)
-        assert "json_stringify: NaN is not representable" in str(excinfo.value)
+        assert "decimal_mul: the result's exponent is outside the range" in str(excinfo.value)
 
     def test_without_the_knob_the_conversion_still_happens(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -3126,7 +3140,7 @@ class TestHostErrorDebugKnob1302:
 
         monkeypatch.setenv("VERA_DEBUG_HOST_ERRORS", value)
         result = self._compile(tmp_path)
-        expected: type[BaseException] = ValueError if enabled else WasmTrapError
+        expected: type[BaseException] = RuntimeError if enabled else WasmTrapError
         with pytest.raises(expected):
             execute(result)
 
@@ -3144,7 +3158,7 @@ class TestHostErrorDebugKnob1302:
         monkeypatch.setenv("VERA_DEBUG_HOST_ERRORS", "1")
         path = tmp_path / "knob_cli.vera"
         path.write_text(self._SRC, encoding="utf-8")
-        with pytest.raises(ValueError):
+        with pytest.raises(RuntimeError):
             cmd_run(str(path))
 
 
@@ -3171,8 +3185,8 @@ class TestHostCallbackBaseExceptionBoundary1302:
     conversion sits on.
 
     Both raise from inside a real host callback rather than from a
-    synthetic harness, by monkeypatching the function ``register_json``
-    imports per call, so the exception travels the true path: through
+    synthetic harness, by monkeypatching the function the ``decimal_mul``
+    binding calls per call, so the exception travels the true path: through
     wasmtime's trampoline and out of ``func(store, *call_args)``.
     """
 
@@ -3189,13 +3203,13 @@ class TestHostCallbackBaseExceptionBoundary1302:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """It exits per ``SystemExit``, not as ``kind="host_error"``."""
-        import vera.wasm.json_serde as json_serde
+        import vera.runtime.decimal as host_decimal
         from vera.codegen import execute
 
-        def _exit(_value: object) -> str:
+        def _exit(_op: str, _compute: object) -> object:
             raise SystemExit(3)
 
-        monkeypatch.setattr(json_serde, "dumps_canonical", _exit)
+        monkeypatch.setattr(host_decimal, "checked", _exit)
         result = self._compile(tmp_path)
 
         with pytest.raises(SystemExit) as excinfo:
@@ -3214,13 +3228,13 @@ class TestHostCallbackBaseExceptionBoundary1302:
         that stole ``KeyboardInterrupt`` would be caught here even if the
         sleep path were left alone.
         """
-        import vera.wasm.json_serde as json_serde
+        import vera.runtime.decimal as host_decimal
         from vera.codegen import execute
 
-        def _interrupt(_value: object) -> str:
+        def _interrupt(_op: str, _compute: object) -> object:
             raise KeyboardInterrupt
 
-        monkeypatch.setattr(json_serde, "dumps_canonical", _interrupt)
+        monkeypatch.setattr(host_decimal, "checked", _interrupt)
         result = self._compile(tmp_path)
 
         exec_result = execute(result)
