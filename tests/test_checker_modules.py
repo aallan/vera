@@ -1275,14 +1275,11 @@ class TestReservedTypePrefix:
             if name.startswith("Vera"):
                 found.setdefault(kind, set()).add(name)
 
-        for const in dir(prelude_mod):
-            value = getattr(prelude_mod, const)
-            if not isinstance(value, str) or "Vera" not in value:
-                continue
-            try:
-                prog = parse_to_ast(value)
-            except Exception:  # noqa: BLE001 — not every constant is a program
-                continue
+        # The library's source is the files the prelude reads (#1731), and
+        # every one of them is a program.
+        assert prelude_mod.LIBRARY_FILES
+        for library_file in prelude_mod.LIBRARY_FILES:
+            prog = parse_to_ast(prelude_mod.library_source(library_file))
             for top in prog.declarations:
                 d = top.decl
                 note(type(d).__name__, getattr(d, "name", "") or "")
