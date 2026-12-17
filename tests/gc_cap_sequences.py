@@ -8,15 +8,20 @@ starts, and a list of operations.  An operation allocates a block of a
 size drawn from five bands (small, medium, a page give or take a few
 bytes, sizes whose spans meet a freed block's at the free list's split
 threshold, and blocks past 64 KiB), keeping it as a root or dropping it at
-once; drops one root; or drops every root.
+once; drops one root; or drops every root.  An append sequence also extends
+a root's value by `$extend` (spec §12.5.2), the way `string_concat` and
+`array_append` do, either replacing the root with the longer value or
+keeping both, so older versions stay live beside the newer ones.
 
 The harness module is the program's own, compiled with the work counters
 (`VERA_WORK_COUNTERS`), with a few lines spliced in to observe it: a flag
 set around every `call $gc_collect`, so a trap inside a collection leaves
 it set; and exports of `$gc_live`, `$gc_heap_start` and the shadow stack's
-base.  The harness writes a stamp into every block it keeps, a value no
-heap address has, and reads them all back at the end: that is a run's
-output.
+base, and of `$extend`.  The harness writes a stamp into every block it
+keeps, a value no heap address has, and into the last word of every
+extension; a value carries the stamps of every extension it is built from,
+at their offsets, and the harness reads every kept value's stamps back at
+the end: that is a run's output.
 """
 
 from __future__ import annotations
@@ -29,6 +34,10 @@ from dataclasses import dataclass, field
 
 import wasmtime
 
+from vera.heap_layout import (
+    EXTEND_GROWTH, EXTEND_TRAILER, HEADER_EXTENDABLE, HEADER_SIZE_UNIT,
+    HEAP_CEILING, header_size,
+)
 from vera.runtime import runtime_export
 from vera.trap_registry import TRAP_KINDS
 from vera.wasm.helpers import WORK_COUNTERS
@@ -54,11 +63,13 @@ def span(size: int) -> int:
 
 def harness_source(pad: int) -> str:
     """The harness program: it allocates (so the module holds the
-    allocator and exports `vera.alloc`), and holds *pad* bytes of data."""
+    allocator and exports `vera.alloc`), appends (so it holds `$extend`),
+    and holds *pad* bytes of data."""
     text = "x" * pad
     return ("public fn main(-> @Int)\n  requires(true)\n  ensures(true)\n"
             "  effects(pure)\n"
-            f'{{ array_reverse([1, 2, 3])[0] + string_length("{text}") }}\n')
+            f'{{ array_length(array_append(array_reverse([1, 2, 3]), 4))'
+            f' + string_length("{text}") }}\n')
 
 
 _COLLECT_CALL = re.compile(r"^([ \t]*)call \$gc_collect\n", re.M)
@@ -77,7 +88,8 @@ def instrumented(wat: str) -> str:
         '  (global $seq_in_gc (export "seq.in_gc") (mut i32) (i32.const 0))\n'
         '  (export "seq.stack_base" (global $gc_stack_base))\n'
         '  (export "seq.heap_start" (global $gc_heap_start))\n'
-        '  (export "seq.live" (global $gc_live))\n)')
+        '  (export "seq.live" (global $gc_live))\n'
+        '  (export "seq.extend" (func $extend))\n)')
 
 
 @dataclass(frozen=True)
@@ -86,7 +98,10 @@ class Sequence:
     pad: int
     spare: int
     ops: tuple[tuple[str, int, int], ...]
-    """("alloc", size, kept 0/1), ("drop", index, 0), ("clear", 0, 0)."""
+    """("alloc", size, kept 0/1), ("drop", index, 0), ("clear", 0, 0);
+    in an append sequence also ("extend", index, k), which replaces the
+    root with its value extended by k bytes, and ("branch", index, k),
+    which keeps both."""
 
 
 def _size(rng: random.Random, dropped: list[int]) -> int:
@@ -105,9 +120,10 @@ def _size(rng: random.Random, dropped: list[int]) -> int:
     return rng.randrange(PAGE + 1, 5 * PAGE)
 
 
-def sequence(seed: int) -> Sequence:
-    """Seed *seed*'s sequence."""
-    rng = random.Random(seed)
+def sequence(seed: int, appends: bool = False) -> Sequence:
+    """Seed *seed*'s sequence; with *appends*, its append sequence (whose
+    draws are its own, so a plain sequence is what it always was)."""
+    rng = random.Random(f"appends {seed}" if appends else seed)
     pad = PADS[seed % len(PADS)]
     spare = rng.randrange(0, 4)
     ops: list[tuple[str, int, int]] = []
@@ -115,6 +131,17 @@ def sequence(seed: int) -> Sequence:
     dropped: list[int] = []
     for _ in range(rng.randrange(30, 121)):
         op = rng.random()
+        if appends and kept and op < 0.35:
+            i = rng.randrange(len(kept))
+            k = max(4, _size(rng, dropped) // rng.choice((1, 4, 16)))
+            branch = rng.random() < 0.4 and len(kept) < MAX_ROOTS
+            ops.append(("branch" if branch else "extend", i, k))
+            if branch:
+                kept.append(kept[i] + k)
+            else:
+                dropped.append(kept[i])
+                kept[i] += k
+            continue
         if op < 0.70 or not kept:
             size = _size(rng, dropped)
             keep = int(rng.random() < 0.45 and len(kept) < MAX_ROOTS)
@@ -166,6 +193,27 @@ class Outcome:
     trap: Trap | None = None
 
 
+def extend_request(memory: bytes, heap: tuple[int, int], p: int, n: int,
+                   k: int) -> int | None:
+    """The bytes `$extend(p, n, k)` asks `$alloc` for, by spec §12.5.2,
+    from *memory* and *heap* (`$gc_heap_start`, `$heap_ptr`) before the
+    call; None when it extends in place and allocates nothing."""
+    tot = n + k
+    grow = False
+    if n and heap[0] <= p < heap[1]:
+        (head,) = struct.unpack_from("<I", memory, p - 4)
+        if head & HEADER_EXTENDABLE:
+            cap = header_size(head) - EXTEND_TRAILER
+            (used,) = struct.unpack_from("<I", memory, p + cap)
+            if used == n and tot <= cap:
+                return None
+            grow = used == n
+    unit = HEADER_SIZE_UNIT
+    if grow and heap[1] + span(EXTEND_GROWTH * (tot + unit) + EXTEND_TRAILER) < HEAP_CEILING:
+        tot *= EXTEND_GROWTH
+    return (tot + unit - 1) // unit * unit + EXTEND_TRAILER
+
+
 def stamp(seed: int, i: int) -> int:
     """The stamp the *i*-th allocation's block gets: at or above 2^31,
     which no heap address is, so the conservative scan follows none."""
@@ -210,6 +258,7 @@ class Harness:
             return Outcome(False, 0)
         memory = exports["vera.memory"]
         alloc, sp = exports["vera.alloc"], exports["vera.gc_sp"]
+        extend = exports["seq.extend"]
         first = exports["seq.stack_base"].value(store) + CHUNK_HEADER
         out = Outcome(False, 0, heap_start=exports["seq.heap_start"].value(store))
         counters = {name: exports[runtime_export("work." + name)]
@@ -224,10 +273,11 @@ class Harness:
             except wasmtime.WasmtimeError:  # a cap below the spare pages
                 return out
         out.start_pages = pages()
-        roots: list[tuple[int, int]] = []  # (pointer, stamp)
+        # (pointer, length, the stamps it holds, each (offset, stamp))
+        roots: list[tuple[int, int, tuple[tuple[int, int], ...]]] = []
 
         def keep() -> None:
-            for i, (root, _) in enumerate(roots):
+            for i, (root, _, _) in enumerate(roots):
                 memory.write(store, struct.pack("<I", root), first + 4 * i)
             sp.set_value(store, first + 4 * len(roots))
 
@@ -252,8 +302,41 @@ class Harness:
                     tag = stamp(seq.seed, i)
                     if a >= 4:
                         memory.write(store, struct.pack("<I", tag), ptr)
-                    roots.append((ptr, tag if a >= 4 else 0))
+                    roots.append((ptr, a, ((0, tag),) if a >= 4 else ()))
                     keep()
+            elif kind in ("extend", "branch"):
+                if not roots:
+                    continue
+                j = a % len(roots)
+                p, n, tags = roots[j]
+                before = counters["collections"].value(store)
+                top = exports["vera.heap_ptr"].value(store)
+                request = extend_request(
+                    memory.read(store, 0, memory.data_len(store)),
+                    (out.heap_start, top), p, n, b)
+                try:
+                    q = extend(store, p, n, b)
+                except wasmtime.Trap:
+                    assert request is not None, "an extension in place trapped"
+                    out.trap = Trap(
+                        request, signals[-1] if signals else None,
+                        bool(exports["seq.in_gc"].value(store)),
+                        counters["collections"].value(store) - before,
+                        self._need(out.heap_start, top + span(request)),
+                        memory.data_len(store))
+                    break
+                assert (q == p) == (request is None), (p, q, request)
+                out.returned.append(q)
+                out.live_max = max(out.live_max, exports["seq.live"].value(store))
+                # The caller writes the k bytes: zeros, the last word a stamp.
+                tag = stamp(seq.seed, i)
+                memory.write(store, bytes(b - 4) + struct.pack("<I", tag), q + n)
+                grown = (q, n + b, (*tags, (n + b - 4, tag)))
+                if kind == "branch" and len(roots) < MAX_ROOTS:
+                    roots.append(grown)
+                else:
+                    roots[j] = grown
+                keep()
             elif kind == "drop":
                 # Modulo the roots there are, so a shrunk sequence (one
                 # with operations taken out) still reads as one.
@@ -265,10 +348,10 @@ class Harness:
                 keep()
         else:
             out.completed = True
-            out.expected = tuple(tag for _, tag in roots)
+            out.expected = tuple(tag for _, _, tags in roots for _, tag in tags)
             out.output = tuple(
-                struct.unpack("<I", memory.read(store, p, p + 4))[0] if tag else 0
-                for p, tag in roots)
+                struct.unpack("<I", memory.read(store, p + at, p + at + 4))[0]
+                for p, _, tags in roots for at, _ in tags)
         out.pages = pages()
         out.heap_ptr = exports["vera.heap_ptr"].value(store)
         out.work = {name: c.value(store) for name, c in counters.items()}

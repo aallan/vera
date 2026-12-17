@@ -24,13 +24,11 @@ Beside it, the runtime's own decisions are pinned in a harness module that
 exports `$extend` (`_Runtime`): when it extends in place and when it copies,
 the capacity it gives, that the collector never scans the spare capacity,
 and that no block `$alloc` hands out (a host's included) is extendable.  The
-red-first pins count the bytes `$alloc` is asked for while a string and an
-array are built from n pieces (`test_repro_*`).
-
-The work counter: the module's one byte copy is `$copy`, and the place a
-copied-bytes counter adds its `$n` is marked there.  Until the module has a
-work counter, the repro pins count allocated bytes by a splice into
-`$alloc_with`, which holds at every revision.
+red-first pins count, with the runtime's work counters (`VERA_WORK_COUNTERS`),
+the bytes allocated and the bytes `$copy`, the module's one byte copy,
+copies while a `String`, an `Array<Int>` and an `Array<String>` are built
+by n appends, at two sizes eight times apart, through the programs and the
+runner of `tests/test_gc_heap_growth_1731.py`.
 """
 
 from __future__ import annotations
@@ -39,7 +37,6 @@ import functools
 import json
 import os
 import random
-import re
 import subprocess
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -52,6 +49,9 @@ import wasmtime
 
 from tests import pipeline
 from tests.node_helpers import HAS_EXNREF, harness_command, needs_node
+from tests.test_gc_heap_growth_1731 import (
+    FACTOR, GC_PER_ALLOC, SIZES, _collector_per_alloc, _run,
+)
 from vera.heap_layout import (
     ALLOC_REQUEST_LIMIT,
     EXTEND_GROWTH,
@@ -675,66 +675,32 @@ def test_repro_an_extension_past_the_limit_traps() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Red-first: the bytes allocated while a value is built from n pieces
+# Red-first: the work done while a value is built by n appends
 # ---------------------------------------------------------------------------
 
-_BUILD_STRING = """\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{{
-  string_length(array_fold(array_range(0, {n}), "", fn(@String, @Int -> @String) effects(pure) {{ string_concat(@String.0, "abcdefgh") }}))
-}}
-"""
+#: The programs of `tests/test_gc_heap_growth_1731.py` that build a value
+#: by appends to its newest version: a `String` from n pieces, and an
+#: `Array<Int>` and an `Array<String>` from n elements.  Their collector
+#: work per allocated byte is held there; their allocated and copied bytes
+#: here.
+APPENDS = ("string_appends", "int_array_appends", "string_array_appends")
 
-_BUILD_ARRAY = """\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{{
-  array_length(array_fold(array_range(0, {n}), [0], fn(@Array<Int>, @Int -> @Array<Int>) effects(pure) {{ array_append(@Array<Int>.0, @Int.0) }}))
-}}
-"""
+#: How much more work the larger size may do than the smaller: linear is
+#: FACTOR, quadratic FACTOR squared.  Measured: 8.0 to 8.4 (allocated and
+#: copied bytes); 63.6 to 63.9 allocated bytes before `$extend`.
+WORK_GROWTH = 2 * FACTOR
 
 
-def _allocated_bytes(source: str) -> tuple[int, int]:
-    """`main`'s value and the bytes `$alloc_with` was asked for, by a
-    counter spliced into a copy of the module (nothing counted is in the
-    compiled module itself).  The splice's anchor is `$alloc_with`'s
-    entry, which every revision since #1719 has."""
-    with _eager_gc(False):
-        wat = pipeline.compile(source, file="built.vera").result.wat or ""
-    anchor = "  (func $alloc_with (param $size i32) (param $collect i32) (result i32)\n"
-    locals_end = re.search(re.escape(anchor) + r"(?:    \(local [^\n]*\n)*", wat)
-    assert locals_end, "no $alloc_with"
-    at = locals_end.end()
-    count = ("    global.get $dbg_bytes\n    local.get $size\n    i64.extend_i32_u\n"
-             "    i64.add\n    global.set $dbg_bytes\n")
-    wat = wat[:at] + count + wat[at:]
-    head = wat.index("  (global ")
-    wat = (wat[:head] + '  (global $dbg_bytes (export "dbg_bytes") (mut i64) (i64.const 0))\n'
-           + wat[head:])
-    engine = wasmtime.Engine()
-    store = wasmtime.Store(engine)
-    linker = wasmtime.Linker(engine)
-    module = wasmtime.Module(engine, wat)
-    for imported in module.imports:
-        assert isinstance(imported.type, wasmtime.FuncType)
-        linker.define_func(imported.module, imported.name or "", imported.type,
-                           lambda *args: None)
-    exports = linker.instantiate(store, module).exports(store)
-    value = exports["main"](store)
-    return int(value), int(exports["dbg_bytes"].value(store))
-
-
-@pytest.mark.parametrize("program, piece", [(_BUILD_STRING, 8), (_BUILD_ARRAY, 8)],
-                         ids=["string", "array"])
-def test_repro_building_from_n_pieces_allocates_linear_bytes(
-        program: str, piece: int) -> None:
-    """Eight times the pieces allocate at most sixteen times the bytes
-    (linear: eight; quadratic: sixty-four), and the bytes stay within a
-    constant factor of the value's own."""
-    small, large = 500, 4000
-    v_small, b_small = _allocated_bytes(program.format(n=small))
-    v_large, b_large = _allocated_bytes(program.format(n=large))
-    assert v_large * piece >= large * piece and v_small >= small
-    assert b_large <= 16 * b_small, (b_small, b_large)
-    assert b_large <= 8 * large * piece * 4, (b_large, large * piece)
+@pytest.mark.parametrize("program", APPENDS)
+def test_repro_building_by_appends_allocates_and_copies_linear_bytes(program: str) -> None:
+    """Eight times the appends allocate and copy at most sixteen times the
+    bytes (the work counters `alloc_bytes` and `copied_bytes`), and the
+    collector walks and marks at most GC_PER_ALLOC bytes for each byte
+    allocated."""
+    small = _run(program, SIZES[program])
+    large = _run(program, SIZES[program] * FACTOR)
+    for counter in ("alloc_bytes", "copied_bytes"):
+        assert small[counter] > 0, (program, counter, small)
+        growth = large[counter] / small[counter]
+        assert growth <= WORK_GROWTH, (program, counter, growth, small, large)
+    assert _collector_per_alloc(large) <= GC_PER_ALLOC, (program, large)

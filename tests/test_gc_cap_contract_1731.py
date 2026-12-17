@@ -18,7 +18,8 @@ The contract, as the spec states it:
    never from inside a collection; which one is not monotone in the cap.
 
 The instrument asserts the branch's own contract over seeded allocation
-sequences (`tests/gc_cap_sequences.py`), run on the module's own allocator
+sequences (`tests/gc_cap_sequences.py`), some of them extending values by
+`$extend` (spec §12.5.2) among the allocations, run on the module's own allocator
 under a wasmtime store limit: (a) no `memory.grow` reachable from
 `$gc_collect` in the emitted WAT, the harness modules' and every corpus
 program's; (b) capped at its uncapped final pages, a sequence does exactly
@@ -65,8 +66,13 @@ pytestmark = pytest.mark.matrix(decides=["vera/codegen/assembly.py"])
 
 ROOT = Path(__file__).resolve().parent.parent
 
-#: The sequences: seeds 0 to 599 of `tests/gc_cap_sequences.sequence`.
+#: The sequences: seeds 0 to 599 of `tests/gc_cap_sequences.sequence`,
+#: and seeds 0 to 199 of its append sequences, which extend values by
+#: `$extend` among the allocations and keep older versions beside newer.
 SEEDS = range(600)
+APPEND_SEEDS = range(200)
+CASES = ([pytest.param((seed, False), id=str(seed)) for seed in SEEDS]
+         + [pytest.param((seed, True), id=f"appends-{seed}") for seed in APPEND_SEEDS])
 
 
 def _need(start: int, top: int) -> int:
@@ -153,9 +159,9 @@ def test_no_memory_grow_is_reachable_from_a_collection_in_the_corpus() -> None:
 # ---------------------------------------------------------------------------
 
 @functools.cache
-def _uncapped(seed: int) -> Outcome:
-    out = _harness().run(sequence(seed), None)
-    assert out.completed and out.output == out.expected, seed
+def _uncapped(case: tuple[int, bool]) -> Outcome:
+    out = _harness().run(sequence(*case), None)
+    assert out.completed and out.output == out.expected, case
     return out
 
 
@@ -169,19 +175,19 @@ def _bound(out: Outcome) -> int:
                _page(_need(start, out.heap_ptr)))
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-def test_capped_at_its_uncapped_size_a_run_is_the_same_run(seed: int) -> None:
-    free = _uncapped(seed)
-    capped = _harness().run(sequence(seed), free.pages)
+@pytest.mark.parametrize("case", CASES)
+def test_capped_at_its_uncapped_size_a_run_is_the_same_run(case: tuple[int, bool]) -> None:
+    free = _uncapped(case)
+    capped = _harness().run(sequence(*case), free.pages)
     assert capped.completed, capped.trap
     assert capped.returned == free.returned
     assert capped.output == free.output == free.expected
     assert capped.work == free.work and capped.pages == free.pages
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-def test_memory_ends_within_the_bound(seed: int) -> None:
-    out = _uncapped(seed)
+@pytest.mark.parametrize("case", CASES)
+def test_memory_ends_within_the_bound(case: tuple[int, bool]) -> None:
+    out = _uncapped(case)
     assert out.pages * PAGE <= _bound(out), (out.pages, _bound(out) // PAGE, out.live_max)
 
 
@@ -202,10 +208,12 @@ def _check_capped(seq: Sequence, out: Outcome, cap: int) -> None:
     assert trap.need > cap * PAGE and trap.memory <= cap * PAGE, (seq.seed, cap, trap)
 
 
-@pytest.mark.parametrize("seed", SEEDS)
-def test_below_its_uncapped_size_a_run_completes_or_runs_out_in_an_allocation(seed: int) -> None:
-    seq = sequence(seed)
-    top = _uncapped(seed).pages
+@pytest.mark.parametrize("case", CASES)
+def test_below_its_uncapped_size_a_run_completes_or_runs_out_in_an_allocation(
+        case: tuple[int, bool]) -> None:
+    seed = case[0]
+    seq = sequence(*case)
+    top = _uncapped(case).pages
     caps: list[int] = []
     cap = top - 1
     while cap >= 1:
@@ -218,7 +226,7 @@ def test_below_its_uncapped_size_a_run_completes_or_runs_out_in_an_allocation(se
     rng = random.Random(seed)
     for cap in sorted({rng.randrange(1, max(2, cap)) for _ in range(3)}):
         _check_capped(seq, _harness().run(seq, cap), cap)
-    assert caps, seed
+    assert caps, case
 
 
 # ---------------------------------------------------------------------------
