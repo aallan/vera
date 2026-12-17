@@ -504,12 +504,15 @@ def _relinked_call(
 ) -> ast.Expr:
     """*node*, naming *target* by its link name.
 
-    A built-in or a prelude function keeps its bare name, which is its link
-    name; every other declaration, a ``where`` helper included, is named by
-    the one name it has in the linked program, so no later pass asks which
-    declaration a call's name means.  A qualified call becomes a plain one.
+    A built-in or a top-level prelude function keeps its bare name, which is
+    its link name; every other declaration, a ``where`` helper included
+    (a library function's helper too, ``<parent>$where$<name>``), is named
+    by the one name it has in the linked program, so no later pass asks
+    which declaration a call's name means.  A qualified call becomes a
+    plain one.
     """
-    if target is not None and target.owner not in (BUILTIN, PRELUDE):
+    if target is not None and (target.owner not in (BUILTIN, PRELUDE)
+                               or target.scope):
         return ast.FnCall(
             name=target.link_name, args=args, piped=node.piped,
             stage_span=node.stage_span, span=node.span,

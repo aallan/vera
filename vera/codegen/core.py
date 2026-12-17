@@ -2155,8 +2155,7 @@ class CodeGenerator(
         self._binding = linked.binding
         # The prelude declarations the module holds: the library functions
         # the program reaches, and nothing else of the library's functions
-        # (`TypedProgram.library`, spec section 9.1.2).
-        self._linked_prelude = self._typed.prelude
+        # (`TypedProgram.library`, spec section 9.1.2), hoisted at Pass 0.
         self._linked_prelude_source = linked.prelude_source
         from vera.binding import display_names
         self._fn_display_names = display_names(linked.binding)
@@ -2191,9 +2190,16 @@ class CodeGenerator(
         # (``a$where$leaf$where$g``) still lands on the identical name; the
         # verifier scopes helpers lexically on its un-hoisted copy, so applying
         # the SAME transform there keeps both sides keying instances identically.
-        program = qualify_nested_generic_decls(program)
-
-        program = self._hoist_nongeneric_where_helpers(program)
+        program = self._hoist_where_helpers(program)
+        # The library declarations the module holds take the same Pass 0
+        # (spec section 9.1.2): a library function's `where` helper is
+        # hoisted, registered and compiled as a program's own is.  They are
+        # injected after the program's registration (Pass 1.2), so they are
+        # transformed on their own, not with the program.
+        self._linked_prelude = self._hoist_where_helpers(
+            dataclasses.replace(
+                program, declarations=tuple(self._typed.prelude)),
+        ).declarations
 
         # #1299 / #1281: record which function names each namespace can NAME
         # — and which of those are ambiguous — before anything registers or
@@ -3187,6 +3193,16 @@ class CodeGenerator(
         composite arguments stay fully qualified (#914 finding 2).
         """
         return naming.slot_name_or_none(te, self._alias_env)
+
+    def _hoist_where_helpers(self, program: ast.Program) -> ast.Program:
+        """Pass 0, the one treatment of ``where`` helpers: every nested
+        generic helper parent-qualified (#1014), then every non-generic one
+        hoisted (#991), in that order (see the comment at Pass 0).  Applied
+        to the entry program, to each imported module and to the library
+        declarations the module holds, so a helper is named, registered and
+        compiled the same way whichever of them declares it."""
+        return self._hoist_nongeneric_where_helpers(
+            qualify_nested_generic_decls(program))
 
     def _hoist_nongeneric_where_helpers(
         self, program: ast.Program,
