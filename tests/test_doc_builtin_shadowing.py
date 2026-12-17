@@ -1,7 +1,7 @@
 """Tests for scripts/check_doc_builtin_shadowing.py (#819).
 
 The gate fails CI when a documentation example *defines* a function named
-after an opaque built-in (which `vera check` rejects with E151). It exists
+after a built-in or a library function (which `vera check` rejects with E151). It exists
 because the other doc validators only *parse* example blocks, so an
 E151-shadowing example would otherwise slip through — as several did in
 SKILL.md / DE_BRUIJN.md after the E151 work (#817), caught only by a manual
@@ -31,13 +31,15 @@ find_shadowing_defs = _mod.find_shadowing_defs
 reject_names = _mod.reject_names
 
 
-def test_reject_set_includes_opaque_builtins_excludes_combinators() -> None:
-    """The reject set is the opaque built-ins: `clamp`/`abs` in, the
-    prelude-injected overridable combinators (`option_map`) out."""
+def test_reject_set_is_the_names_e151_refuses() -> None:
+    """The reject set is the checker's: the built-ins (`clamp`, `abs`) and
+    the library's functions (`option_map`), which a program may not
+    declare either (E151)."""
+    from vera.checker.registration import builtin_reject_names
+
     reject = reject_names()
-    assert "clamp" in reject
-    assert "abs" in reject
-    assert "option_map" not in reject  # overridable combinator — sound to override
+    assert reject == builtin_reject_names()
+    assert {"clamp", "abs", "option_map", "json_get"} <= reject
 
 
 def test_flags_top_level_builtin_redefinition() -> None:
@@ -83,9 +85,11 @@ def test_ignores_non_builtin_name() -> None:
     assert find_shadowing_defs("public fn clamp_to_range(@Int -> @Int)\n", reject) == []
 
 
-def test_ignores_overridable_combinator() -> None:
+def test_flags_a_library_function() -> None:
+    """A library function's name is refused as a built-in's is (E151)."""
     reject = reject_names()
-    assert find_shadowing_defs("fn option_map(@Int -> @Int)\n", reject) == []
+    assert find_shadowing_defs("fn option_map(@Int -> @Int)\n", reject) == [
+        (1, "option_map")]
 
 
 def test_ignores_prose_mention() -> None:

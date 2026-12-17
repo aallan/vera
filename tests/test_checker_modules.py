@@ -2324,7 +2324,7 @@ public fn {name}(@Int -> @Int)
         import re
 
         from vera.checker.registration import (
-            _builtin_reject_names,
+            builtin_reject_names,
             _RESERVED_FN_NAMES,
         )
 
@@ -2358,7 +2358,7 @@ public fn {name}(@Int -> @Int)
         # advice that trades one error for another is not a fix.
         assert suggestion not in _RESERVED_FN_NAMES, (name, suggestion,
                                                       diag.fix)
-        assert suggestion not in _builtin_reject_names(), (name, suggestion,
+        assert suggestion not in builtin_reject_names(), (name, suggestion,
                                                            diag.fix)
 
     def test_handle_stays_legal(self) -> None:

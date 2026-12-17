@@ -764,10 +764,9 @@ class _Registry(MutableMapping[str, BuiltinSpec]):
     is read (:func:`vera.prelude.library_builtins`), not when this module
     is imported: building them parses the library, and this module's own
     tables (:data:`INTRINSICS`, the import-time validation) read only the
-    written records (``_WRITTEN``).  The first read comes when a module
-    that reads the registry as it is imported is imported
-    (``vera.builtin_domains``, ``vera.monomorphize``), which every command
-    does.  A name both sides hold is refused.
+    written records (``_WRITTEN``).  No module reads it as it is imported,
+    so a command that reads no program (``vera version``) parses no
+    library.  A name both sides hold is refused.
 
     A dict once built, as the registry was before the library's records
     were built here: a test replaces a record with ``monkeypatch.setitem``

@@ -130,13 +130,13 @@ def _file_of(decl: ast.Decl) -> str:
 
 
 @functools.lru_cache(maxsize=1)
-def overridable_builtin_names() -> frozenset[str]:
+def library_function_names() -> frozenset[str]:
     """Every function the library declares in Vera source.
 
     Each is a real Vera ``FnDecl`` injected by :func:`inject_prelude`.  Read
-    by :func:`reserved_function_names`, which reserves them (#1469), and by
-    the resolver pass, which binds a call of one to the prelude's
-    declaration.  Derived by parsing the library's files, so a function
+    by :func:`reserved_function_names`, which reserves them (#1469): no
+    program declaration may take one (E151).  Read too by the resolver
+    pass, which binds a call of one to the prelude's declaration.  Derived by parsing the library's files, so a function
     joins by being written there.  The iterative array built-ins
     (``array_map`` / ``array_filter`` / ``array_fold``) are not here: they
     are code-generation-modelled built-ins like ``abs``.
@@ -169,7 +169,7 @@ def reserved_function_names() -> frozenset[str]:
     """The function names no declaration may take: every function the
     prelude declares (#1469).  A ``fn`` or a ``where`` helper of one of
     these names is refused at check (E151), as a built-in's is."""
-    return overridable_builtin_names()
+    return library_function_names()
 
 
 @functools.lru_cache(maxsize=1)

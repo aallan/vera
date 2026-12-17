@@ -3663,7 +3663,7 @@ import ast as _pyast  # noqa: E402
 
 from tests import guard_emitter_scan  # noqa: E402
 from vera import binders  # noqa: E402
-from vera.builtin_domains import BUILTIN_DOMAINS  # noqa: E402
+from vera.builtin_domains import builtin_domains  # noqa: E402
 
 #: The bound each call below that this file makes to the pipeline had as a
 #: `vera` process; in process it is the call's budget (tests/pipeline.py).
@@ -3764,7 +3764,7 @@ def test_every_declared_domain_is_an_operation() -> None:
     `vera.builtin_domains` without a matrix row reddens here.
     """
     ops = {op.name for op in _OPS}
-    declared = {d.name for d in BUILTIN_DOMAINS}
+    declared = {d.name for d in builtin_domains()}
     assert declared <= ops, declared - ops
     from vera.verifier import _FLOAT_CONVERSIONS
     assert set(_FLOAT_CONVERSIONS) <= ops, set(_FLOAT_CONVERSIONS) - ops

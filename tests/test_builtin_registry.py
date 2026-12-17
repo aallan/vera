@@ -44,7 +44,6 @@ intrinsics to their behaviour, which no record decides.
 
 from __future__ import annotations
 
-import ast as pyast
 import inspect
 import re
 from collections.abc import Iterator
@@ -1101,26 +1100,6 @@ def test_compile_result_carries_no_family_set() -> None:
             if f.name.endswith("_ops_used")] == []
 
 
-def test_the_return_tables_are_the_records() -> None:
-    """`vera/monomorphize.py`'s two return tables are read from the records:
-    no literal table is written, and every name is its record's,
-    `string_length`'s `Nat` included (the historical `Int` it was named by
-    kept two clone namers agreeing, and clone names now come from the
-    checker's instantiation, #1679)."""
-    from vera import monomorphize
-
-    source = (ROOT / "vera" / "monomorphize.py").read_text(encoding="utf-8")
-    for node in pyast.walk(pyast.parse(source)):
-        if isinstance(node, (pyast.Assign, pyast.AnnAssign)):
-            targets = node.targets if isinstance(node, pyast.Assign) else [node.target]
-            names = {pyast.unparse(target) for target in targets}
-            if names & {"_BUILTIN_VERA_RETURN_TYPES", "_BUILTIN_PARAMETERIZED_RETURNS"}:
-                assert not isinstance(node.value, pyast.Dict), names
-    assert not hasattr(monomorphize, "_HISTORICAL_RETURN_NAMES")
-    assert monomorphize._BUILTIN_VERA_RETURN_TYPES["string_length"] == "Nat"
-    assert BUILTINS["string_length"].signature.ret.name == "Nat"
-
-
 def test_the_rendered_blocks_are_the_registrys() -> None:
     """The browser runtime's roster and spec §9's signature tables are what
     `scripts/render_lists.py` renders from the registry."""
@@ -1245,17 +1224,17 @@ def test_a_builtins_version_lives_in_its_record() -> None:
 
 def test_the_domain_has_one_source() -> None:
     """A domain is written in its record; `builtin_domains` derives its own."""
-    from vera.builtin_domains import BUILTIN_DOMAINS
+    from vera.builtin_domains import builtin_domains
 
     with_domain = [spec for spec in _ALL if spec.domain is not None]
-    assert [d.name for d in BUILTIN_DOMAINS] == [s.name for s in with_domain]
-    for domain, spec in zip(BUILTIN_DOMAINS, with_domain, strict=True):
+    assert [d.name for d in builtin_domains()] == [s.name for s in with_domain]
+    for domain, spec in zip(builtin_domains(), with_domain, strict=True):
         assert spec.domain is not None
         assert domain.requires == spec.domain.requires
         assert domain.params == ", ".join(
             f"@{_surface(t, {}, '')}" for t in spec.signature.params)
     # The base wrote this one by hand; the derivation must give its text.
-    by_name = {d.name: d for d in BUILTIN_DOMAINS}
+    by_name = {d.name: d for d in builtin_domains()}
     assert by_name["string_char_code"].params == "@String, @Int"
     for spec in with_domain:
         assert spec.domain is not None
@@ -1516,7 +1495,7 @@ def test_the_prelude_records_are_the_prelude_bodies() -> None:
         return format_type(te)
 
     prelude_specs = [spec for spec in _ALL if isinstance(spec.lowering, Prelude)]
-    assert {s.name for s in prelude_specs} == prelude.overridable_builtin_names()
+    assert {s.name for s in prelude_specs} == prelude.library_function_names()
     for spec in prelude_specs:
         decl = bodies[spec.name]
         assert len(decl.params) == spec.arity, spec.name

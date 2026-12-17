@@ -5,8 +5,8 @@ from __future__ import annotations
 from vera import ast
 from vera.binding import body_symbol, symbol
 from vera.builtin_domains import (
-    BUILTIN_DOMAIN_NAMES,
     DomainContract,
+    builtin_domain_names,
     clause_types,
     domain_contract,
     violation_message,
@@ -97,7 +97,7 @@ class CallsMixin:
         if not bare_call_denotes_user_fn(call.name, self._scoped_fns):
             intrinsic = INTRINSICS.get(call.name)
             if intrinsic is not None and len(call.args) == intrinsic.arity:
-                if call.name in BUILTIN_DOMAIN_NAMES:
+                if call.name in builtin_domain_names():
                     return self._lower_domain_call(intrinsic, call, env)
                 return self._lower_intrinsic(intrinsic, call, env)
 

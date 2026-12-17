@@ -14,7 +14,20 @@ function, inside a function value, only in a contract, only from a generic
 instance) and both hosts, and asserts that the module's functions, read
 from the binary's name section, are the reachable set this file computes
 from the library's own call graph, and that the program prints what the
-function computes.  The red-first pins are the ``repro`` functions.
+function computes.
+
+A second instrument crosses every position code generation can lower a
+library call from (a body, each contract, an `assert`, a `where` helper, a
+closure, a handler, a generic reached directly or through another, a
+template no instance needs, and a refinement alias's predicate on a
+parameter, a return, a `let`, a constructor field, an array element, an
+option payload, a function type, an `Exn` payload, a `State` cell, a
+quantifier's index, through another alias and in an imported module) with a
+library function from each file, and asserts that the module holds exactly
+the function and its library callees, that the module's own code calls each,
+and, where the call is in a check, that a wrong value traps.  The corpus
+differential holds every corpus program's module to the same.  The
+red-first pins are the ``repro`` functions.
 """
 
 from __future__ import annotations
@@ -23,9 +36,10 @@ import collections
 import dataclasses
 import functools
 import json
+import re
 import shutil
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -187,7 +201,7 @@ _HEAD = "  requires(true)\n  ensures(true)\n  effects(pure)\n"
 _HELPERS = f"""\
 private fn fix_obj(@Unit -> @Json)
 {_HEAD}{{
-  match json_parse("{{\\"n\\": 2.0, \\"s\\": \\"xy\\", \\"b\\": true, \\"arr\\": [1, 2, 3], \\"o\\": {{\\"k\\": 1}}}}") {{
+  match json_parse("{{\\"n\\": 2.0, \\"s\\": \\"xy\\", \\"b\\": true, \\"f\\": false, \\"arr\\": [1, 2, 3], \\"o\\": {{\\"k\\": 1}}}}") {{
     Ok(@Json) -> @Json.0,
     Err(@String) -> JNull
   }}
@@ -229,6 +243,22 @@ private fn ok_or_zero(@Result<Int, String> -> @Int)
     Err(@String) -> 0
   }}
 }}
+
+private fn bool_code(@Option<Bool> -> @Int)
+{_HEAD}{{
+  match @Option<Bool>.0 {{
+    Some(@Bool) -> if @Bool.0 then {{ 1 }} else {{ 2 }},
+    None -> 3
+  }}
+}}
+
+private fn len_or_zero(@Option<String> -> @Int)
+{_HEAD}{{
+  match @Option<String>.0 {{
+    Some(@String) -> nat_to_int(string_length(@String.0)),
+    None -> 0
+  }}
+}}
 """
 
 #: Each library function: an `@Int` expression that calls it on fixed
@@ -238,19 +268,27 @@ USES: dict[str, tuple[str, int]] = {
     "json_get": ('some_flag(json_get(fix_obj(()), "s"))', 1),
     "json_array_get": ("some_flag(json_array_get(fix_arr(()), 1))", 1),
     "json_array_length": ("json_array_length(fix_arr(()))", 3),
-    "json_keys": ("array_length(json_keys(fix_obj(())))", 5),
+    "json_keys": ("array_length(json_keys(fix_obj(())))", 6),
     "json_has_field": (
         'if json_has_field(fix_obj(()), "b") then { 7 } else { 0 }', 7),
     "json_type": ("nat_to_int(string_length(json_type(fix_obj(()))))", 6),
     "json_as_string": ('some_flag(json_as_string(JString("xy")))', 1),
     "json_as_number": ("some_flag(json_as_number(JNumber(2.5)))", 1),
-    "json_as_bool": ("some_flag(json_as_bool(JBool(true)))", 1),
+    # A payload of each value and a `None`, each its own digit, so a
+    # constant `Some(true)` or a dropped payload prints another number.
+    "json_as_bool": (
+        "bool_code(json_as_bool(JBool(true))) * 100"
+        " + bool_code(json_as_bool(JBool(false))) * 10"
+        " + bool_code(json_as_bool(JNull))", 123),
     "json_as_int": ("int_or_zero(json_as_int(JNumber(7.0)))", 7),
     "json_as_array": ("some_flag(json_as_array(fix_arr(())))", 1),
     "json_as_object": ("some_flag(json_as_object(fix_obj(())))", 1),
     "json_get_string": ('some_flag(json_get_string(fix_obj(()), "s"))', 1),
     "json_get_number": ('some_flag(json_get_number(fix_obj(()), "n"))', 1),
-    "json_get_bool": ('some_flag(json_get_bool(fix_obj(()), "b"))', 1),
+    "json_get_bool": (
+        'bool_code(json_get_bool(fix_obj(()), "b")) * 100'
+        ' + bool_code(json_get_bool(fix_obj(()), "f")) * 10'
+        ' + bool_code(json_get_bool(fix_obj(()), "n"))', 123),
     "json_get_int": ('int_or_zero(json_get_int(fix_obj(()), "n"))', 2),
     "json_get_array": ('some_flag(json_get_array(fix_obj(()), "arr"))', 1),
     "html_attr": ('some_flag(html_attr(fix_html(()), "href"))', 1),
@@ -427,6 +465,26 @@ def test_the_distribution_check_refuses_a_wheel_without_a_library_file(
                 archive.writestr(member, text)
     with pytest.raises(ValueError, match=dropped):
         module._check_wheel(short, name, version)
+    stale = "vera/library/stale.vera"
+    extra = tmp_path / "extra.whl"
+    with zipfile.ZipFile(extra, "w") as archive:
+        for member, text in {**members, stale: ""}.items():
+            archive.writestr(member, text)
+    with pytest.raises(ValueError, match=f"unexpected .*{stale}"):
+        module._check_wheel(extra, name, version)
+    module._library_files = lambda: set()
+    with pytest.raises(ValueError, match="holds no .vera files"):
+        module._check_wheel(whole, name, version)
+
+
+def test_the_library_files_named_are_the_files_on_disk() -> None:
+    """`LIBRARY_FILES` states the order the files are injected in, which
+    the files on disk do not; the names it lists are the files there, no
+    more and no fewer."""
+    from vera.prelude import LIBRARY_FILES
+
+    assert len(set(LIBRARY_FILES)) == len(LIBRARY_FILES)
+    assert set(LIBRARY_FILES) == {p.stem for p in LIBRARY.glob("*.vera")}
 
 
 def _installed_copy(site: Path) -> Path:
@@ -647,6 +705,445 @@ def test_browser_module_holds_the_reachable_library(
 
 
 # ---------------------------------------------------------------------------
+# Every position a library call can be lowered from
+# ---------------------------------------------------------------------------
+#
+# The class: every place in a program code generation can lower a call to a
+# library function from.  Each position below writes one library call there
+# and nowhere else, and each cell asserts that the program compiles and runs
+# to its value on both hosts, that the module holds exactly the function and
+# its library callees (named, from the library's own call graph above, an
+# oracle that knows nothing of the compiler's walk), that the typed
+# program's set is that set, and that something the module emits calls each
+# one it holds (`called_library`, read from the module's text).
+
+
+def called_library(wat: str) -> set[str]:
+    """The library functions the module's own code calls: those reachable
+    from a function that is not a library function's, through `call`,
+    `return_call`, `ref.func` and the function table, read from the module's
+    text."""
+    graph = library_graph()
+    bodies: dict[str, set[str]] = {}
+    for chunk in wat.split("\n  (func ")[1:]:
+        name = chunk.split(None, 1)[0]
+        bodies[name] = set(re.findall(
+            r"(?:return_call|call|ref\.func) (\$[^\s)]+)", chunk))
+    table = set(re.findall(r"\$[^\s)]+", " ".join(
+        re.findall(r"\(elem[^\n]*", wat))))
+
+    def base(symbol: str) -> str:
+        return symbol.removeprefix("$").removeprefix(":").split("$")[0]
+
+    library = {n for n in bodies if base(n) in graph}
+    seen = {n for n in bodies if n not in library} | (table & bodies.keys())
+    pending = list(seen)
+    while pending:
+        for target in bodies.get(pending.pop(), ()):
+            if target not in seen:
+                seen.add(target)
+                pending.append(target)
+    return {base(n) for n in library & seen}
+
+
+def closure(name: str) -> set[str]:
+    """*name* and the library functions it reaches, from the library's own
+    call graph."""
+    graph = library_graph()
+    found, pending = {name}, [name]
+    while pending:
+        for callee in graph[pending.pop()]:
+            if callee not in found:
+                found.add(callee)
+                pending.append(callee)
+    return found
+
+
+#: A spread of library functions, one from each library file that declares
+#: functions, one that calls others and two generic ones: an `@Int`
+#: expression calling it, and its value.
+SPREAD: dict[str, tuple[str, int]] = {
+    "json_array_length": ("json_array_length(fix_arr(()))", 3),
+    "json_get_string": ('len_or_zero(json_get_string(fix_obj(()), "s"))', 2),
+    "html_attr": ('len_or_zero(html_attr(fix_html(()), "href"))', 1),
+    "option_unwrap_or": ("option_unwrap_or(Some(5), 0)", 5),
+    "result_map": USES["result_map"],
+}
+
+
+def _use(params: str, ret: str, body: str, *, requires: str = "true",
+         ensures: str = "true", extra: str = "", name: str = "use_it",
+         vis: str = "private") -> str:
+    return (f"{vis} fn {name}({params} -> {ret})\n  requires({requires})\n"
+            f"  ensures({ensures})\n{extra}  effects(pure)\n{{\n  {body}\n}}\n")
+
+
+def _alias(expr: str, want: int) -> str:
+    return f"type Named = {{ @Int | @Int.0 == {want} && {expr} == {want} }};\n"
+
+
+@dataclasses.dataclass(frozen=True)
+class Position:
+    """One place a call is lowered from.  *build* takes the call's
+    expression, the value a check demands (*want*) and the value the
+    program carries (*value*), and gives the program's files (`main.vera`
+    the entry), which print *value* when the two agree.  *check* says a
+    program with ``value != want`` traps: the call is in a run-time check."""
+
+    build: Callable[[str, int, int], dict[str, str]]
+    check: bool = False
+    #: A type declaration's text: a generic call there fixes no instance,
+    #: and code generation refuses it (E617), as it did before the library
+    #: moved into the module.
+    in_type: bool = False
+    #: A template's own body, lowered at its erased types: a generic call
+    #: there fixes no instance either.
+    in_template: bool = False
+
+
+def _one(*parts: str) -> dict[str, str]:
+    return {"main.vera": "\n".join(parts)}
+
+
+def _p_alias(params: str, body: str, call: str) -> Callable[
+        [str, int, int], dict[str, str]]:
+    return lambda e, w, v: _one(
+        _alias(e, w), _HELPERS, _OK_FOUR,
+        _use(params, "@Int", body), _main(call.format(v=v)))
+
+
+POSITIONS: dict[str, Position] = {
+    "body": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR, _use("@Unit", "@Int", f"{e} + {v - w}"),
+        _main("use_it(())"))),
+    "requires": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR, _use("@Int", "@Int", "@Int.0",
+                                 requires=f"{e} == @Int.0"),
+        _main(f"use_it({v})")), check=True),
+    "ensures": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR, _use("@Int", "@Int", "@Int.0",
+                                 ensures=f"@Int.result == {e}"),
+        _main(f"use_it({v})")), check=True),
+    "decreases": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR, _use(
+            "@Nat", "@Int",
+            f"if @Nat.0 == 0 then {{ {v} }} else {{ use_it(@Nat.0 - 1) + 0 }}",
+            extra=(f"  decreases(if {e} == {w} then {{ @Nat.0 }}"
+                   " else { @Nat.0 })\n")),
+        _main("use_it(2)"))),
+    "assert": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR, _use("@Int", "@Int",
+                                 f"assert({e} == @Int.0);\n  @Int.0"),
+        _main(f"use_it({v})")), check=True),
+    "where": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR,
+        _use("@Unit", "@Int", "helper(())").rstrip("\n")
+        + f"\nwhere {{\n  fn helper(@Unit -> @Int)\n{_HEAD}  {{\n"
+          f"    {e} + {v - w}\n  }}\n}}\n",
+        _main("use_it(())"))),
+    "closure": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR, _use(
+            "@Unit", "@Int",
+            f"array_map([0], fn(@Int -> @Int) effects(pure) {{ {e} }})[0]"
+            f" + {v - w}"),
+        _main("use_it(())"))),
+    "handler": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR, _use(
+            "@Unit", "@Int",
+            f"handle[Exn<Int>] {{ throw(@Int) -> {e} + {v - w} }}"
+            " in { throw(1) }"),
+        _main("use_it(())"))),
+    "generic": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR,
+        f"private forall<T> fn use_it(@T -> @Int)\n{_HEAD}"
+        f"{{\n  {e} + {v - w}\n}}\n", _main("use_it(0)"))),
+    "generic_through_generic": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR,
+        f"private forall<T> fn inner(@T -> @Int)\n{_HEAD}"
+        f"{{\n  {e} + {v - w}\n}}\n",
+        f"private forall<T> fn use_it(@T -> @Int)\n{_HEAD}"
+        "{\n  inner(@T.0)\n}\n", _main("use_it(0)"))),
+    # A public template no instance needs, its type parameter unused: code
+    # generation lowers it at its erased types and exports it.
+    "template_unused": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR,
+        f"public forall<T> fn tpl(@Int -> @Int)\n{_HEAD}"
+        f"{{\n  {e} + @Int.0\n}}\n", _main(f"{v}")),
+        in_template=True),
+    "template_erased": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR,
+        f"private forall<T> fn tpl(@Option<T> -> @Int)\n{_HEAD}"
+        f"{{\n  {e}\n}}\n", _main(f"{v}")), in_template=True),
+    "alias_parameter": Position(
+        _p_alias("@Named", "@Named.0", "use_it({v})"), check=True,
+        in_type=True),
+    "alias_return": Position(lambda e, w, v: _one(
+        _alias(e, w), _HELPERS, _OK_FOUR, _use("@Int", "@Named", "@Int.0"),
+        _main(f"use_it({v})")), check=True, in_type=True),
+    "alias_let": Position(
+        _p_alias("@Int", "let @Named = @Int.0;\n  @Named.0", "use_it({v})"),
+        check=True, in_type=True),
+    "alias_constructor_field": Position(lambda e, w, v: _one(
+        _alias(e, w), "private data Box {\n  Box(Named)\n}\n", _HELPERS,
+        _OK_FOUR, _use("@Int", "@Int",
+                       "match Box(@Int.0) {\n    Box(@Named) -> @Named.0\n  }"),
+        _main(f"use_it({v})")), check=True, in_type=True),
+    "alias_array_element": Position(
+        _p_alias("@Array<Named>", "@Array<Named>.0[0]", "use_it([{v}])"),
+        check=True, in_type=True),
+    "alias_option_payload": Position(_p_alias(
+        "@Option<Named>",
+        "match @Option<Named>.0 {\n    Some(@Named) -> @Named.0,\n"
+        "    None -> 0\n  }", "use_it(Some({v}))"), check=True, in_type=True),
+    "alias_of_alias": Position(lambda e, w, v: _one(
+        _alias(e, w), "type Again = Named;\n", _HELPERS, _OK_FOUR,
+        _use("@Again", "@Int", "@Again.0"), _main(f"use_it({v})")),
+        check=True, in_type=True),
+    "alias_function_type": Position(lambda e, w, v: _one(
+        _alias(e, w), "type Taker = fn(Named -> Int) effects(pure);\n",
+        _HELPERS, _OK_FOUR,
+        _use("@Taker", "@Int", f"apply_fn(@Taker.0, {v})"),
+        _main("use_it(fn(@Named -> @Int) effects(pure) { @Named.0 })")),
+        check=True, in_type=True),
+    "alias_exn_payload": Position(_p_alias(
+        "@Int", "handle[Exn<Named>] { throw(@Named) -> @Named.0 }"
+        " in { throw(@Int.0) }", "use_it({v})"), check=True, in_type=True),
+    "alias_state_cell": Position(_p_alias(
+        "@Int", "handle[State<Named>](@Named = @Int.0) {\n"
+        "    get(@Unit) -> resume(@Named.0),\n    put(@Named) -> resume(())\n"
+        "  } in { get(()) }", "use_it({v})"), check=True, in_type=True),
+    "alias_quantifier_index": Position(lambda e, w, v: _one(
+        _alias(e, w), _HELPERS, _OK_FOUR, _use(
+            "@Unit", "@Int",
+            "if forall(@Named, 1, fn(@Int -> @Bool) effects(pure) { true })"
+            f" then {{ {v} }} else {{ 0 }}"),
+        _main("use_it(())")), in_type=True),
+    # A module's own alias, which no other file can name (spec 8.4.1), on
+    # the parameter of a function the entry imports.
+    "alias_in_a_module": Position(lambda e, w, v: {
+        "main.vera": "import lib.named;\n\n" + _main(f"use_it({v})"),
+        "lib/named.vera": "\n".join([
+            "module lib.named;\n", _alias(e, w), _HELPERS, _OK_FOUR,
+            _use("@Named", "@Int", "@Named.0", vis="public")]),
+    }, check=True, in_type=True),
+}
+
+#: The positions where the call is written but not lowered: an `assume` is
+#: taken on trust and never evaluated (spec section 6.2.6).
+UNLOWERED: dict[str, Position] = {
+    "assume": Position(lambda e, w, v: _one(
+        _HELPERS, _OK_FOUR, _use("@Int", "@Int",
+                                 f"assume({e} == {w});\n  @Int.0"),
+        _main(f"use_it({v})"))),
+}
+
+
+def _position_cells() -> Iterator[tuple[str, str]]:
+    generic = {"option_unwrap_or", "result_map"}
+    for position, spec in {**POSITIONS, **UNLOWERED}.items():
+        for name in SPREAD:
+            # A generic call fixes an instance wherever it is written, an
+            # `assume` included, and none in a type's text or a template's
+            # own body: those cells are about instances, not this class.
+            if name in generic and (spec.in_type or spec.in_template
+                                    or position in UNLOWERED):
+                continue
+            yield position, name
+
+
+POSITION_CELLS = list(_position_cells())
+
+
+@functools.cache
+def _site() -> Path:
+    import tempfile
+    return Path(tempfile.mkdtemp(prefix="vera_1731_"))
+
+
+def _write(position: str, name: str, value_off: int) -> Path:
+    """The cell's files, under a directory of its own; the entry's path."""
+    expr, digest = SPREAD[name]
+    spec = {**POSITIONS, **UNLOWERED}[position]
+    files = spec.build(expr, digest, digest + value_off)
+    where = _site() / f"{position}-{name}-{value_off}"
+    for rel, text in files.items():
+        target = where / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    return where / "main.vera"
+
+
+@functools.cache
+def _position_compiled(position: str, name: str,
+                       value_off: int = 0) -> pipeline.Compiled:
+    compiled = pipeline.compile(_write(position, name, value_off))
+    assert compiled.ok, [d.description for d in compiled.diagnostics]
+    return compiled
+
+
+def _expected(position: str, name: str) -> set[str]:
+    return set() if position in UNLOWERED else closure(name)
+
+
+@pytest.mark.parametrize(("position", "name"), POSITION_CELLS,
+                         ids=[f"{p}-{n}" for p, n in POSITION_CELLS])
+def test_native_position_holds_exactly_what_it_calls(
+        position: str, name: str) -> None:
+    compiled = _position_compiled(position, name)
+    expected = _expected(position, name)
+    assert held_library(compiled.wasm_bytes) == expected
+    assert compiled.checked.typed.library == expected
+    assert called_library(compiled.wat) == expected
+    assert pipeline.run(compiled).stdout == str(SPREAD[name][1])
+
+
+@pytest.mark.skipif(NODE is None, reason="Node.js not available")
+@pytest.mark.parametrize(("position", "name"), POSITION_CELLS,
+                         ids=[f"{p}-{n}" for p, n in POSITION_CELLS])
+def test_browser_position_runs(position: str, name: str,
+                               tmp_path: Path) -> None:
+    compiled = _position_compiled(position, name)
+    assert _node(compiled.wasm_bytes, tmp_path) == str(SPREAD[name][1])
+
+
+CHECK_CELLS = [(p, n) for p, n in POSITION_CELLS
+               if p in POSITIONS and POSITIONS[p].check]
+
+
+@pytest.mark.parametrize(("position", "name"), CHECK_CELLS,
+                         ids=[f"{p}-{n}" for p, n in CHECK_CELLS])
+def test_a_check_that_calls_the_library_fails_on_a_wrong_value(
+        position: str, name: str) -> None:
+    """The same program carrying a value the check refuses traps: the call
+    is in a check the module runs, not only in a function it holds."""
+    compiled = _position_compiled(position, name, 1)
+    ran = pipeline.run(compiled)
+    assert ran.trap is not None, ran.stdout
+    assert str(SPREAD[name][1] + 1) not in ran.stdout
+
+
+def test_repro_an_alias_predicate_reaches_the_library() -> None:
+    """A refinement alias whose predicate calls `json_has_field`, on a
+    parameter of a function whose body calls nothing: the guard calls it,
+    so the module holds it (at the base commit, E617: the call target was
+    not registered in the module)."""
+    source = (
+        'type Named = { @Json | json_has_field(@Json.0, "name") };\n\n'
+        "public fn probe(@Named -> @Int)\n" + _HEAD + "{\n  1\n}\n")
+    compiled = pipeline.compile(source, file="alias.vera")
+    assert compiled.ok, [d.description for d in compiled.diagnostics]
+    assert held_library(compiled.wasm_bytes) == {"json_has_field"}
+    assert called_library(compiled.wat) == {"json_has_field"}
+
+
+_TEMPLATE = """\
+public forall<T> fn tpl(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  json_array_length(JArray([JNull, JNull])) + @Int.0
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  7
+}
+"""
+
+
+def test_repro_a_template_no_instance_needs_keeps_its_library_callees() -> None:
+    """A public generic whose type parameter is unused and which nothing
+    instantiates is lowered at its erased types and exported, as it was
+    before the library moved into the module; its body's library call is
+    held (at the base commit, E602 skipped it and its export was gone)."""
+    compiled = pipeline.compile(_TEMPLATE, file="template.vera")
+    assert compiled.ok
+    assert not [d for d in compiled.diagnostics if d.error_code == "E602"]
+    assert "tpl" in compiled.exports
+    assert held_library(compiled.wasm_bytes) == {"json_array_length"}
+    assert pipeline.run(compiled, fn="tpl", args=[3]).value == 5
+
+
+_BARE_TEMPLATE = _TEMPLATE.replace("fn tpl(@Int -> @Int)", "fn tpl(@T -> @Int)"
+                                   ).replace(" + @Int.0", "")
+
+
+def test_a_template_code_generation_cannot_lower_still_holds_its_callees() -> None:
+    """The one place the module holds more than its code calls: a template
+    with a bare type-variable parameter, which nothing instantiates.  The
+    typed program counts its body as lowered, as the obligation table lists
+    its rows; code generation cannot represent `@T` and skips it (E600).
+    Pinned both ways, so a change to either side is seen."""
+    compiled = pipeline.compile(_BARE_TEMPLATE, file="bare.vera")
+    assert compiled.ok
+    assert [d.error_code for d in compiled.diagnostics] == ["E600"]
+    assert held_library(compiled.wasm_bytes) == {"json_array_length"}
+    assert called_library(compiled.wat) == set()
+
+
+def test_an_uninstantiated_generic_reaches_only_its_own_call() -> None:
+    """An instantiated generic beside one nothing instantiates, each
+    calling a different library function: both are lowered (the first by
+    its clone, the second at its erased types), so the module holds both
+    and nothing else, named here rather than by `reachable`."""
+    source = "\n".join([
+        f"private forall<T> fn used(@T -> @Int)\n{_HEAD}"
+        "{\n  json_array_length(JArray([JNull]))\n}\n",
+        f"private forall<T> fn unused(@Option<T> -> @Int)\n{_HEAD}"
+        '{\n  if json_has_field(JNull, "k") then { 1 } else { 0 }\n}\n',
+        _main("used(0)")])
+    compiled = pipeline.compile(source, file="two.vera")
+    assert compiled.ok
+    assert held_library(compiled.wasm_bytes) == {
+        "json_array_length", "json_has_field"}
+    assert pipeline.run(compiled).stdout == "1"
+
+
+# ---------------------------------------------------------------------------
+# The corpus differential
+# ---------------------------------------------------------------------------
+
+
+@functools.cache
+def _negative_fixtures() -> frozenset[str]:
+    """The conformance programs the manifest says are refused."""
+    manifest = json.loads((ROOT / "tests" / "conformance" / "manifest.json")
+                          .read_text(encoding="utf-8"))
+    return frozenset(entry["file"] for entry in manifest
+                     if entry.get("expected_error"))
+
+
+def _corpus() -> list[Path]:
+    from tests.corpus_helpers import parseable
+    return parseable([*sorted((ROOT / "examples").glob("*.vera")),
+                      *sorted((ROOT / "tests" / "conformance").glob("*.vera"))])
+
+
+@pytest.mark.parametrize("path", _corpus(),
+                         ids=lambda p: f"{p.parent.name}/{p.stem}")
+def test_corpus_module_holds_what_its_code_calls(path: Path) -> None:
+    """Over every corpus program code generation accepts: no library call
+    is left without its function, the module holds exactly the typed
+    program's set, and its own code calls every library function it
+    holds."""
+    if path.name in _negative_fixtures():
+        pytest.skip("a negative fixture: refused by design")
+    compiled = pipeline.compile(path)
+    if [d.error_code for d in compiled.errors] == ["E614"]:
+        pytest.skip("a typed hole, which code generation refuses (E614)")
+    assert compiled.ok, [d.description for d in compiled.diagnostics]
+    assert not [d.description for d in compiled.diagnostics
+                if "not registered in this module" in d.description]
+    held = held_library(compiled.wasm_bytes)
+    assert held == compiled.checked.typed.library
+    assert held == called_library(compiled.wat)
+
+
+# ---------------------------------------------------------------------------
 # The red-first pins
 # ---------------------------------------------------------------------------
 
@@ -809,7 +1306,7 @@ def broken_library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     def clear() -> None:
         for name in ("library_source", "_library_program",
-                     "overridable_builtin_names", "prelude_forall_vars_read",
+                     "library_function_names", "prelude_forall_vars_read",
                      "prelude_data_decls", "prelude_adt_names"):
             getattr(prelude, name).cache_clear()
 

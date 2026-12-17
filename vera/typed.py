@@ -116,50 +116,69 @@ class Template:
     #: The library functions that are not generic a call in its scope is
     #: bound to, by name (:func:`derive_instances`).
     library: list[str] = field(default_factory=list)
+    #: The type declarations a type in its scope names (:class:`_Scope`).
+    types: list[str] = field(default_factory=list)
 
 
 @dataclass
 class _Scope:
-    """What one scope's calls reach: its recorded generic calls, and the
-    library functions that are not generic its calls are bound to."""
+    """What one declaration references: its recorded generic calls, the
+    library functions that are not generic its calls are bound to, and the
+    type declarations (an alias, a data type, an effect) a type written in
+    it names, whose own types and predicates are lowered wherever the type
+    is (a refinement's guard, a constructor's field, an operation's
+    parameter)."""
 
     calls: list[ast.Node] = field(default_factory=list)
     library: list[str] = field(default_factory=list)
+    types: list[str] = field(default_factory=list)
 
 
 def _calls_in(node: object, into: _Scope | Template,
               recorded: Mapping[int, Instantiation],
-              library: Container[str]) -> None:
-    """Append each recorded generic call under *node* to *into*, and each
-    library function a call under it is bound to, a declaration's ``where``
-    helpers left out (each is a scope of its own or a part of its parent's,
-    which :func:`_index` walks).  *node* is linked, so a call names the link
-    name of the declaration the resolver pass bound it to, which is unique
+              library: Container[str],
+              types: Container[str] = ()) -> None:
+    """Append each recorded generic call under *node* to *into*, each
+    library function a call under it is bound to, and each type
+    declaration a type under it names, a declaration's ``where`` helpers
+    left out (each is a scope of its own or a part of its parent's, which
+    :func:`_index` walks).  *node* is linked, so a call names the link name
+    of the declaration the resolver pass bound it to, which is unique
     across the program (:class:`vera.binding.DeclId`): a call of a name in
     *library*, the link names of the library's functions that are not
-    generic, is bound to that function."""
-    stack: list[object] = [node]
+    generic, is bound to that function, and a type or effect named by a
+    name in *types* is that declaration."""
+    # An `assume` is taken on trust and never evaluated (spec section
+    # 6.2.6), so a library function or a type named only inside one is not
+    # lowered; a generic call in one still fixes its instance, which the
+    # verifier reads.
+    stack: list[tuple[object, bool]] = [(node, True)]
     while stack:
-        item = stack.pop()
+        item, lowered = stack.pop()
         if isinstance(item, ast.Node):
+            if isinstance(item, ast.AssumeExpr):
+                lowered = False
             if isinstance(item, (ast.FnCall, ast.ModuleCall)):
                 if item.node_id in recorded:
                     into.calls.append(item)
-                elif item.name in library:
+                elif lowered and item.name in library:
                     into.library.append(item.name)
+            elif (lowered and isinstance(item, ast.NamedType)
+                    and item.name in types):
+                into.types.append(item.name)
             for f in fields(item):
                 if f.name in ("span", "where_fns") or f.metadata.get("identity"):
                     continue
-                stack.append(getattr(item, f.name))
+                stack.append((getattr(item, f.name), lowered))
         elif isinstance(item, tuple):
-            stack.extend(reversed(item))
+            stack.extend((part, lowered) for part in reversed(item))
 
 
 def _index(decl: ast.FnDecl, origin: tuple[str, ...] | None,
            ancestor: str | None, scope: _Scope | Template,
            templates: dict[str, Template],
            recorded: Mapping[int, Instantiation],
-           library: Container[str]) -> None:
+           library: Container[str], types: Container[str] = ()) -> None:
     """Index *decl* and its ``where`` helpers: a generic one as a template
     whose scope its calls join, any other into the enclosing *scope*."""
     own: _Scope | Template = scope
@@ -168,9 +187,26 @@ def _index(decl: ast.FnDecl, origin: tuple[str, ...] | None,
         template = Template(decl, origin, ancestor)
         templates[decl.name] = template
         own, inner = template, decl.name
-    _calls_in(replace_where(decl), own, recorded, library)
+    _calls_in(replace_where(decl), own, recorded, library, types)
     for helper in decl.where_fns or ():
-        _index(helper, origin, inner, own, templates, recorded, library)
+        _index(helper, origin, inner, own, templates, recorded, library,
+               types)
+
+
+#: The declarations a type can name, whose text is lowered where the type
+#: is: an alias's type (a refinement's predicate), a data type's
+#: constructor fields.  A data type's ``invariant`` is not lowered, and is
+#: not walked; nor is a user effect's operation, whose handler is refused
+#: (E340).
+_TypeDecl = ast.TypeAliasDecl | ast.DataDecl
+
+
+def _type_parts(decl: _TypeDecl) -> object:
+    """The parts of *decl* code generation can lower where its name is
+    written."""
+    if isinstance(decl, ast.TypeAliasDecl):
+        return decl.type_expr
+    return decl.constructors
 
 
 def replace_where(decl: ast.FnDecl) -> ast.FnDecl:
@@ -518,18 +554,32 @@ def derive_instances(
     one at its recorded arguments read under the instance's substitution,
     under the instance of the callee's generic ancestor the chain holds.
 
-    The roots are the program's own declarations and its modules', and the
-    instances they need (a generic declaration's template is not a root: it
-    is compiled only through its instances).  A call *bound* to a library
-    function that is not generic reaches it, and a reached one's body is a
-    root in turn; a generic library function is reached through its
-    instances.  A library body nobody reaches seeds no instance.  The
-    library functions reached are its functions that are not generic and
-    the generic ones with an instance (spec section 9.1.2)."""
+    Which library functions the module holds is a question about what code
+    generation lowers, and it lowers every declaration of the program and
+    its modules, each where its own text says: a body, its contracts, its
+    signature's guards, a template at its erased types (a public one is
+    exported), and, wherever a type is written, the declaration the type
+    names (an alias's refinement predicate, a data type's constructor
+    fields, an effect's operations), transitively.  So the walk follows
+    references, not code generation's positions: the roots are the
+    program's own declarations and its modules', templates included, each
+    walked whole; a call *bound* to a library function that is not generic
+    reaches it, a type name reaches its declaration, and a reached
+    declaration's text reaches what it names in turn.  A generic library
+    function is reached through its instances.  A library body nobody
+    reaches seeds no instance.  The library functions reached are its
+    functions that are not generic and the generic ones with an instance
+    (spec section 9.1.2)."""
     library_fns = [tld.decl for tld in prelude
                    if isinstance(tld.decl, ast.FnDecl)]
     library = frozenset(decl.name for decl in library_fns
                         if not decl.forall_vars)
+    type_decls: dict[str, _TypeDecl] = {}
+    for tld in (*prelude, *linked_program.declarations,
+                *(t for _path, program in modules
+                  for t in program.declarations)):
+        if isinstance(tld.decl, (ast.TypeAliasDecl, ast.DataDecl)):
+            type_decls.setdefault(tld.decl.name, tld.decl)
     templates: dict[str, Template] = {}
     # The library's scopes first, in the order the prelude declares them,
     # then the program's: the order the instances are reached in.
@@ -537,11 +587,24 @@ def derive_instances(
     for decl in library_fns:
         library_scopes[decl.name] = _Scope()
         _index(decl, None, None, library_scopes[decl.name], templates,
-               recorded, library)
+               recorded, library, type_decls)
+    library_templates = set(templates)
     program_scope = _Scope()
     for origin, decl in _programs(linked_program, modules):
         _index(decl, origin, None, program_scope, templates, recorded,
-               library)
+               library, type_decls)
+    # A template of the program's is lowered at its erased types whether or
+    # not an instance needs it, so what it names is reached; its generic
+    # calls fix no instance, their types being its own variables.
+    for key, template in templates.items():
+        if key not in library_templates:
+            program_scope.library.extend(template.library)
+            program_scope.types.extend(template.types)
+    type_scopes: dict[str, _Scope] = {}
+    for name, tdecl in type_decls.items():
+        type_scopes[name] = _Scope()
+        _calls_in(_type_parts(tdecl), type_scopes[name], recorded, library,
+                  type_decls)
 
     growing = growing_calls(templates, recorded)
     if growing:
@@ -606,16 +669,20 @@ def derive_instances(
     held: set[str] = set()
     while True:
         instances, seed_targets = derive(held)
-        found = set(program_scope.library)
-        found.update(name for inst in instances
-                     for name in templates[inst.key].library)
-        pending = list(found)
-        while pending:
-            name = pending.pop()
-            for callee in library_scopes[name].library:
+        scopes: list[_Scope | Template] = [
+            program_scope, *(templates[inst.key] for inst in instances)]
+        found: set[str] = set()
+        named: set[str] = set()
+        while scopes:
+            scope = scopes.pop()
+            for callee in scope.library:
                 if callee not in found:
                     found.add(callee)
-                    pending.append(callee)
+                    scopes.append(library_scopes[callee])
+            for type_name in scope.types:
+                if type_name not in named:
+                    named.add(type_name)
+                    scopes.append(type_scopes[type_name])
         if found <= held:
             break
         held |= found

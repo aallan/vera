@@ -28,7 +28,7 @@ from vera import ast, fold, naming, narrowing, patterns
 from vera.monomorphize import mangle_type_name, unmangle_type_name
 from vera import carriers
 from vera.regularity import RegularityIndex, adt_names_in
-from vera.builtin_domains import BUILTIN_DOMAIN_NAMES, domain_contract
+from vera.builtin_domains import builtin_domain_names, domain_contract
 from vera.lowering import compare_desugar
 from vera.slots import substitute_parameters
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
@@ -3397,7 +3397,7 @@ class SmtContext:
         # declared domain has that domain checked here, at every call, the
         # way a user callee's `requires` is.  The value is translated below
         # exactly as before: the check adds an obligation, not a model.
-        if (call.name in BUILTIN_DOMAIN_NAMES
+        if (call.name in builtin_domain_names()
                 and self._resolves_to_builtin(call.name)):
             self._check_builtin_domain(call, env)
 
@@ -3667,7 +3667,7 @@ class SmtContext:
         if not isinstance(call, ast.FnCall):
             return
         if self._resolves_to_builtin(call.name):
-            if call.name in BUILTIN_DOMAIN_NAMES:
+            if call.name in builtin_domain_names():
                 self._check_builtin_domain(call, env)
             return
         if self._fn_lookup is None:  # pragma: no cover — resolved above

@@ -51,7 +51,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, TYPE_CHECKING
 
 from vera import ast, binding, carriers, fold, naming, narrowing
-from vera.builtin_domains import BUILTIN_DOMAIN_NAMES
+from vera.builtin_domains import builtin_domain_names
 from vera.lowering import quantifier_predicate_refusals, tail_resume_arg
 from vera.obligations.core import ObligationKind, expr_text_for
 from vera.tail_position import compute_tail_call_sites, self_tail_calls
@@ -1647,7 +1647,7 @@ class _Builder:
         if isinstance(e, ast.FnCall) and name in NAT_ARG_UNGUARDED_BUILTINS:
             for arg in e.args:
                 self._arg_reason.setdefault(id(arg), REASON_STRING_SLICE)
-        if isinstance(e, ast.FnCall) and name in BUILTIN_DOMAIN_NAMES:
+        if isinstance(e, ast.FnCall) and name in builtin_domain_names():
             self.add("call_pre", e)
 
     def narrowing_rows(
