@@ -45,7 +45,7 @@ from vera.runtime.heap import (
 from tests import pipeline
 
 # A pure, allocation-performing program: it exports ``$alloc`` and the GC
-# globals (``$gc_sp`` / ``$gc_stack_limit``) and imports only the trap signal
+# globals (``$gc_sp`` and the push ``vera.gc_push``) and imports only the trap signal
 # its allocator names heap exhaustion through (#1479), so it instantiates with
 # that one stub and the heap allocators can be driven directly against it.
 # The allocating call is one with no declared domain: a call of a built-in

@@ -462,18 +462,13 @@ def test_the_generic_paragraph_counts_its_causes_right() -> None:
 
 
 def test_the_cause_texts_state_the_limits_the_code_sets() -> None:
-    """Each capacity a cause names is the one `vera/codegen/assembly.py`
-    sets: 4-byte shadow-stack roots.  The mark worklist names none: a full
-    worklist drops a push for a rescan to find, and traps nothing (#1510).
-    Nor does the wrapper table, which grows with the heap (#1719)."""
-    from vera.codegen.assembly import GC_STACK_SIZE
+    """No cause names a capacity: the shadow stack has none since #1719 (a
+    chain of chunks the module links as it grows), the mark worklist's
+    full push is dropped for a rescan to find and traps nothing (#1510),
+    and the wrapper table grows with the heap (#1719)."""
     texts = {cause.key: cause.text for cause in UNREACHABLE_CAUSES}
-
-    def spelled(n: int) -> str:
-        return f"{n:,}".replace(",", " ")
-
-    assert spelled(GC_STACK_SIZE // 4) in texts["shadow_stack_overflow"]
-    assert f"{GC_STACK_SIZE // 1024} KiB" in texts["shadow_stack_overflow"]
+    assert "shadow_stack_overflow" not in texts
+    assert not any("KiB" in text or "4 096" in text for text in texts.values())
     assert not any("worklist" in text for text in texts.values())
     assert not any("host-backed" in text or "wrapper table" in text
                    for text in texts.values())
@@ -481,29 +476,34 @@ def test_the_cause_texts_state_the_limits_the_code_sets() -> None:
 
 def test_the_runtime_chapter_states_the_regions_the_code_sets() -> None:
     """Spec §12.5.1's layout — its text version, its prose and its diagram —
-    gives each GC region the size `vera/codegen/assembly.py` sets, and the
-    heap the start those sizes add up to."""
+    gives each GC region the size `vera/codegen/assembly.py` sets, from the
+    shadow stack's first chunk (`vera/wasm/helpers.py`), and the heap the
+    start those sizes add up to."""
     from vera.codegen.assembly import (
-        GC_STACK_SIZE, GC_WORKLIST_SIZE, GC_WRAPTABLE_ENTRY_SIZE,
-        GC_WRAPTABLE_SIZE,
+        GC_WORKLIST_SIZE, GC_WRAPTABLE_ENTRY_SIZE, GC_WRAPTABLE_SIZE,
     )
+    from vera.wasm.helpers import GC_STACK_CHUNK, GC_STACK_CHUNK_HEADER
     chapter = (ROOT / "spec" / "12-runtime.md").read_text(encoding="utf-8")
     start = chapter.index("### 12.5.1 Linear Memory Layout")
     section = chapter[start:chapter.index("### 12.5.2", start)]
     diagram = (ROOT / "assets" / "diagrams" / "memory-layout.svg").read_text(
         encoding="utf-8")
-    heap = GC_STACK_SIZE + GC_WORKLIST_SIZE
-    for text in (f"GC shadow stack ({GC_STACK_SIZE} bytes)",
+    heap = GC_STACK_CHUNK + GC_WORKLIST_SIZE
+    roots = (GC_STACK_CHUNK - GC_STACK_CHUNK_HEADER) // 4
+    for text in ("GC shadow stack, first chunk",
+                 f"({GC_STACK_CHUNK} bytes)",
                  f"GC mark worklist ({GC_WORKLIST_SIZE} bytes)",
                  f"GC wrapper table ({GC_WRAPTABLE_SIZE} bytes)",
-                 f"data_end + {GC_STACK_SIZE}\n", f"data_end + {heap}\n",
-                 f"data_end + {heap + GC_WRAPTABLE_SIZE}\n",
-                 f"{GC_STACK_SIZE} bytes, {GC_STACK_SIZE // 4} roots",
+                 f"stack_base + {GC_STACK_CHUNK}\n", f"stack_base + {heap}\n",
+                 f"stack_base + {heap + GC_WRAPTABLE_SIZE}\n",
+                 f"the first multiple of {GC_STACK_CHUNK} at or above `data_end`",
+                 f"{GC_STACK_CHUNK} bytes, an {GC_STACK_CHUNK_HEADER}-byte header "
+                 f"and {roots} roots",
                  f"{GC_WORKLIST_SIZE} bytes, {GC_WORKLIST_SIZE // 4} entries",
                  f"{GC_WRAPTABLE_SIZE} bytes, "
                  f"{GC_WRAPTABLE_SIZE // GC_WRAPTABLE_ENTRY_SIZE} entries of "
                  f"{GC_WRAPTABLE_ENTRY_SIZE} bytes",
-                 f"`data_end + {heap}`, or `data_end + "
+                 f"`stack_base + {heap}`, or `stack_base + "
                  f"{heap + GC_WRAPTABLE_SIZE}` with the wrapper table"):
         assert text in section, text
 
@@ -512,29 +512,30 @@ def test_the_runtime_chapter_states_the_regions_the_code_sets() -> None:
 
     # The chapter's other statement of the heap start (the globals table)
     # and the module map's layout say the same.
-    assert (f"(`data_end + {heap}`, or `data_end + "
+    assert (f"(`stack_base + {heap}`, or `stack_base + "
             f"{heap + GC_WRAPTABLE_SIZE}` with the wrapper table") in chapter
     readme = (ROOT / "vera" / "README.md").read_text(encoding="utf-8")
     k = 1024
-    for text in (f"[data_end, +{GC_STACK_SIZE // k}K)",
-                 f"[data_end+{GC_STACK_SIZE // k}K, +{heap // k}K)     GC mark "
+    for text in (f"[stack_base, +{GC_STACK_CHUNK // k}K)       GC shadow stack's "
+                 f"first chunk ({roots} root slots)",
+                 f"[stack_base+{GC_STACK_CHUNK // k}K, +{heap // k}K)   GC mark "
                  f"worklist ({GC_WORKLIST_SIZE // 4} entries)",
-                 f"[data_end+{heap // k}K, "
-                 f"+{(heap + GC_WRAPTABLE_SIZE) // k}K)    GC wrapper table",
-                 f"[data_end+{heap // k}K or "
+                 f"[stack_base+{heap // k}K, "
+                 f"+{(heap + GC_WRAPTABLE_SIZE) // k}K)  GC wrapper table",
+                 f"[stack_base+{heap // k}K or "
                  f"+{(heap + GC_WRAPTABLE_SIZE) // k}K, ...)"):
         assert text in readme, text
-    for stale in (r"data_end \+ 8192(?!\d)", r"\+32K\)"):
+    for stale in (r"data_end \+ 8192(?!\d)", r"\+32K\)", r"data_end \+ 16384",
+                  r"\[data_end, \+16K\)", r"gc_stack_limit"):
         assert not re.search(stale, chapter + readme), stale
 
-    for text in (f"{spelled(GC_STACK_SIZE)} bytes · "
-                 f"{spelled(GC_STACK_SIZE // 4)} roots",
+    for text in (f"{spelled(GC_STACK_CHUNK)} bytes · {spelled(roots)} roots",
                  f"{spelled(GC_WORKLIST_SIZE)} bytes · "
                  f"{spelled(GC_WORKLIST_SIZE // 4)} entries",
                  f"{spelled(GC_WRAPTABLE_SIZE)} bytes · only with",
-                 f"data_end + {spelled(GC_STACK_SIZE)}<",
-                 f"data_end + {spelled(heap)}<",
-                 f"data_end + {spelled(heap + GC_WRAPTABLE_SIZE)} = "):
+                 f"stack_base + {spelled(GC_STACK_CHUNK)}<",
+                 f"stack_base + {spelled(heap)}<",
+                 f"stack_base + {spelled(heap + GC_WRAPTABLE_SIZE)} = "):
         assert text in diagram, text
 
 
@@ -599,19 +600,35 @@ def test_every_wrapper_registration_goes_through_the_two_wrappers() -> None:
     assert callers == {"_wrap_handle"}, callers
 
 
-#: A non-tail recursion holding heap values: every frame roots its four
-#: `String`s, so the shadow stack's bound is reached long before any
-#: engine's own call stack is — V8's included — the commonest way to the
-#: generic kind.
-_SHADOW_STACK_DEEP = (
-    "private fn deep(@Nat, @String, @String, @String, @String -> @String)\n"
+#: A loop that allocates past the first heap page, so the collector runs.
+_CHURN = (
+    "private fn churn(@Nat, @Nat -> @Nat)\n"
     "  requires(true) ensures(true) decreases(@Nat.0) effects(pure)\n"
-    "{\n  if @Nat.0 == 0 then { @String.0 } else {\n"
-    "    string_concat(deep(@Nat.0 - 1, @String.3, @String.2, @String.1,"
-    " @String.0), @String.3)\n  }\n}\n"
+    "{\n  if @Nat.0 == 0 then { @Nat.1 } else {\n"
+    '    churn(@Nat.1 + string_length(string_repeat("y", 4096)), @Nat.0 - 1)\n'
+    "  }\n}\n"
     "public fn main(-> @Nat)\n"
     "  requires(true) ensures(true) effects(pure)\n"
-    '{\n  string_length(deep(20000, "a", "b", "c", "d"))\n}\n')
+    "{\n  churn(0, 2000)\n}\n")
+
+
+def _broken_chain(result: CompileResult) -> CompileResult:
+    """*result* with `$gc_sp` starting in a chunk the shadow stack's chain
+    does not reach, so the collector's tripwire fires at the first
+    collection: a runtime tripwire, one of the generic kind's causes.
+    No program reaches the generic kind by itself since the shadow stack's
+    bound went (#1719), which was the commonest way to it."""
+    import dataclasses
+
+    import wasmtime
+
+    from vera.wasm.helpers import GC_STACK_CHUNK
+    wat, n = re.subn(
+        r'(\(global \$gc_sp \(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )(\d+)',
+        lambda m: m.group(1) + str(int(m.group(2)) + GC_STACK_CHUNK),
+        result.wat)
+    assert n == 1
+    return dataclasses.replace(result, wat=wat, wasm_bytes=wasmtime.wat2wasm(wat))
 
 
 @pytest.mark.parametrize("host", ["wasmtime", "wasi", "browser"])
@@ -620,7 +637,7 @@ def test_every_host_prints_the_derived_generic_paragraph(
 ) -> None:
     """A trap that reaches the generic kind carries, on every host, exactly
     the paragraph the registry derives — not a copy of it."""
-    result = _compile(_SHADOW_STACK_DEEP)
+    result = _broken_chain(_compile(_CHURN))
     if host == "wasmtime":
         with pytest.raises(WasmTrapError) as info:
             execute(result, fn_name="main")
@@ -1894,12 +1911,12 @@ _CONTRACT_CALL = re.compile(r"call \$vera\.contract_fail\b")
 _FUNC = re.compile(r"^  \(func \$(:?)([^\s()]+)", re.M)
 
 #: Runtime functions, emitted once per module and belonging to no source
-#: site, so their signals are not per-site checks: the allocator, the
-#: collector, and (#1883) the `decreases` guard's rank walk, which grows
+#: site, so their signals are not per-site checks: the allocator (its body
+#: `$alloc_with` and its entry `$alloc`, #1719), the collector, and (#1883) the `decreases` guard's rank walk, which grows
 #: memory for its explicit stack and names its exhaustion as `$alloc`
 #: does.  Only a name without the `:` is exempt, so a user function of
 #: the same name (`$:alloc`, `$:dec_size_demo`) is counted.
-_RUNTIME_FUNCTIONS = {"alloc", "gc_collect"}
+_RUNTIME_FUNCTIONS = {"alloc", "alloc_with", "gc_collect"}
 _RUNTIME_PREFIXES = ("dec_size_",)
 
 

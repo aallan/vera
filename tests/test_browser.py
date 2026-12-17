@@ -2365,7 +2365,7 @@ class TestBrowserMapHostStoreGCReachability695:
     PR #707 review (pr-test-analyzer I3): the JS-side
     ``attach_bucket_to_wrapper`` implementation (~115 LOC of bucket
     population, val-word-first ordering, zero-fill, BigInt→0
-    coercion, JS ``gcShadowPush`` / ``gcShadowPop`` discipline,
+    coercion, JS ``gcShadowPush`` / ``gcGuard`` discipline,
     ``readJson`` / ``readHtml`` bit-31 mask) was covered only by
     stdout-parity tests with default GC pressure.  A regression in
     any of those browser-side paths would silently ship.  Since #1676
@@ -2383,10 +2383,10 @@ class TestBrowserMapHostStoreGCReachability695:
 
     Why this matters specifically: the browser runtime can't access
     the WAT shadow stack the way the Python ``_ShadowGuard`` does, so
-    it uses the JS ``gcShadowPush`` / ``gcShadowPop`` helpers added
+    it uses the JS ``gcShadowPush`` / ``gcGuard`` helpers added
     in commit ``1ff7f7c``.  Those helpers drive the exported
-    ``$gc_sp`` / ``$gc_stack_limit`` mutable globals — a contract
-    that needs CI gating, not just code review.
+    ``vera.gc_push`` function and ``$gc_sp`` mutable global (#1719) —
+    a contract that needs CI gating, not just code review.
     """
 
     def _run_eager_gc_node(

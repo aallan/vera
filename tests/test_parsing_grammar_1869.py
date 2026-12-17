@@ -563,7 +563,7 @@ def _compile(source: str, name: str, eager: bool = False) -> CompileResult:
     assert compiled.ok, [d.description for d in compiled.diagnostics][:5]
     result = compiled.result
     if eager:
-        assert "call $gc_collect" in result.wat.split("(func $alloc", 1)[1][:400]
+        assert "call $gc_collect" in result.wat.split("(func $alloc_with", 1)[1][:600]
     return result
 
 

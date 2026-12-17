@@ -1079,7 +1079,7 @@ jobs:
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
       - name: Run browser parity tests
-        run: pytest tests/test_browser.py -v
+        run: pytest tests/test_browser.py tests/test_shadow_stack_chunks_1719.py::test_repro_the_browser_host_writes_a_trees_children_across_chunks tests/test_host_boundary_1502.py::test_a_runtime_invariant_inside_a_failure_valued_import_stops_the_program -v
         env:
           NODE_V8_COVERAGE: ${{ runner.temp }}/v8-coverage
 

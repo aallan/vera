@@ -761,6 +761,7 @@ MARKED_FILES = (
     "test_rows_without_checks_1861.py",
     "test_secret_redaction_1854.py",
     "test_self_qualified_calls_1558.py",
+    "test_shadow_stack_chunks_1719.py",
     "test_short_circuit_1501.py",
     "test_sibling_provenance_1866.py",
     "test_size_preconditions_1502.py",

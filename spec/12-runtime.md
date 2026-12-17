@@ -550,7 +550,7 @@ As with `contract_fail`, the WASM code always follows a `call $vera.trap` with `
 
 ### 12.5.1 Linear Memory Layout
 
-![Linear memory layout: string constants, the 16 KiB GC shadow stack, the 64 KiB mark worklist, the 64 KiB wrapper table a program holding host-backed values carries, and the heap growing toward higher addresses in memory that memory.grow extends.](../assets/diagrams/memory-layout.svg)
+![Linear memory layout: string constants, the 16 KiB first chunk of the GC shadow stack, the 64 KiB mark worklist, the 64 KiB wrapper table a program holding host-backed values carries, and the heap growing toward higher addresses in memory that memory.grow extends.](../assets/diagrams/memory-layout.svg)
 
 <details>
 <summary>Text version</summary>
@@ -558,16 +558,18 @@ As with `contract_fail`, the WASM code always follows a `call $vera.trap` with `
 ```text
 ┌──────────────────────────────────┐  offset 0
 │  String constants (data section) │
-├──────────────────────────────────┤  data_end
-│  GC shadow stack (16384 bytes)   │
-├──────────────────────────────────┤  data_end + 16384
+├──────────────────────────────────┤  stack_base (data_end rounded up
+│  GC shadow stack, first chunk    │    to a multiple of 16384)
+│  (16384 bytes)                   │
+├──────────────────────────────────┤  stack_base + 16384
 │  GC mark worklist (65536 bytes)  │
-├──────────────────────────────────┤  data_end + 81920
+├──────────────────────────────────┤  stack_base + 81920
 │  GC wrapper table (65536 bytes)  │
 │  (only with host-backed values)  │
-├──────────────────────────────────┤  data_end + 147456
+├──────────────────────────────────┤  stack_base + 147456
 │  Heap-allocated data             │
-│  (ADTs, closures, arrays)        │
+│  (ADTs, closures, arrays, and    │
+│  the shadow stack's next chunks) │
 │  ↓ grows toward higher addresses │
 ├──────────────────────────────────┤
 │  (unused)                        │
@@ -576,7 +578,7 @@ As with `contract_fail`, the WASM code always follows a `call $vera.trap` with `
 
 </details>
 
-String constants occupy the lowest addresses, with the scratch an entry point's exception boundary builds its message in (Chapter 11, Section 11.8.5). The GC shadow stack follows the string data: 16384 bytes, 4096 roots. The mark worklist follows it: 65536 bytes, 16384 entries. A program that holds host-backed values (`Decimal` values or pending async requests) has the wrapper table next: 65536 bytes, 4096 entries of 16 bytes. That region is the table's first home, not its limit: when a collection the table starts leaves it more than half full, the table moves to a heap block twice its size, so a program may hold as many host-backed values at once as its heap holds, and one whose memory runs out reports `heap_exhausted` (Section 12.4.6). The heap grows toward higher addresses from `$heap_ptr`'s initial value: `data_end + 81920`, or `data_end + 147456` with the wrapper table. The GC infrastructure (shadow stack, worklist, wrapper table and heap offset) is only emitted when the program needs the allocator (Section 12.5.2).
+String constants occupy the lowest addresses, with the scratch an entry point's exception boundary builds its message in (Chapter 11, Section 11.8.5). The GC shadow stack's first chunk follows the string data, at `stack_base`, the first multiple of 16384 at or above `data_end` (16384 itself when there is no data, since address 0 ends the chain below): 16384 bytes, an 8-byte header and 4094 roots. The stack is a chain of chunks, each 16384 bytes and aligned to 16384. A chunk's header holds the address of the chunk after it (0 when none is linked yet) and the heap block that holds it (0 for the first chunk). A push that finds its chunk full links the next chunk, a heap block of twice the chunk's size with the chunk aligned inside it, or moves into the chunk already linked there. A chunk once linked is kept for the rest of the run, so a saved `$gc_sp` always names a chunk on the chain. The stack has no size of its own: a program may hold as many roots as its heap has room for chunks, and one whose memory runs out reports `heap_exhausted` (Section 12.4.6). A recursion runs until the engine's call stack runs out, as `stack_exhausted` (Section 12.7.1). The mark worklist follows the first chunk: 65536 bytes, 16384 entries. A program that holds host-backed values (`Decimal` values or pending async requests) has the wrapper table next: 65536 bytes, 4096 entries of 16 bytes. That region is the table's first home, not its limit: when a collection the table starts leaves it more than half full, the table moves to a heap block twice its size, so a program may hold as many host-backed values at once as its heap holds, and one whose memory runs out reports `heap_exhausted` (Section 12.4.6). The heap grows toward higher addresses from `$heap_ptr`'s initial value: `stack_base + 81920`, or `stack_base + 147456` with the wrapper table. The GC infrastructure (shadow stack, worklist, wrapper table and heap offset) is only emitted when the program needs the allocator (Section 12.5.2).
 
 ### 12.5.2 Allocator
 
@@ -616,16 +618,21 @@ The runtime implements a conservative mark-sweep garbage collector entirely in W
 
 ![Allocation and collection: $alloc aligns the request, tries the free list, bumps if there is room, and otherwise runs the collector (clear the marks and record each block as an object base; mark from shadow-stack roots, scanning conservatively for object bases and rescanning when a full worklist dropped a push; sweep unmarked blocks onto the free list) before retrying and finally growing memory.](../assets/diagrams/gc-cycle.svg)
 
-**Shadow stack.** WASM does not support stack scanning, so the compiler maintains an explicit shadow stack in linear memory. The compiler pushes live heap pointers onto it at function entry (pointer-type parameters), after each `call $alloc` (newly allocated objects), and manages save/restore at function exit. Thirteen globals track the shadow stack and GC state:
+**Shadow stack.** WASM does not support stack scanning, so the compiler maintains an explicit shadow stack in linear memory, a chain of chunks (Section 12.5.1). The compiler pushes live heap pointers onto it at function entry (pointer-type parameters), after each `call $alloc` (newly allocated objects), and manages save/restore at function exit. A push tests `$gc_sp`'s offset in its chunk before it stores: at a chunk's end it calls `$gc_push_slow`, which moves into the next chunk, allocating and linking one when none is linked yet. **A push never runs a collection**: `$gc_push_slow` allocates a chunk through `$alloc_with` with its `collect` argument 0, so the allocation takes a free block or grows memory, and `$alloc` is `$alloc_with` with `collect` 1. The choice is an argument, not module state, so a trap inside the allocation leaves nothing that a later call on the same instance reads. A run of pushes is therefore atomic with respect to the collector.
+
+**The rooting rule.** A heap value must be reachable from a root at every collection that runs between its creation and its last use. A root is a shadow-stack slot below `$gc_sp`, or a word of an object reachable from one; a WASM local or a host's own variable is not a root. Only an allocation can run a collection, and a push never does, so a value held only in a local is safe until the next allocation, and pushing it before that allocation roots it from then on. Its slot roots it until `$gc_sp` is restored to an address at or below the slot. Code may restore `$gc_sp` (to pop) only where no value pushed above the restored address is used after the next allocation, unless something else roots it: a slot below the restored address, an object that is itself rooted and holds it, or a caller that pushes it before it allocates. The compiler keeps the rule this way: an allocation's result is pushed before anything else allocates, a caller's frame roots the arguments of an ordinary or indirect call until the callee returns, the arguments of a `return_call`, whose caller has restored `$gc_sp` before the call and whose callee's pushes overwrite the slots that held them, are held only in the callee's locals until its prologue has pushed them all, which no collection can interrupt, and a function's epilogue restores `$gc_sp` and pushes its result back before it returns. A host applies it the same way (Section 12.3): it pushes each value it allocates before its next allocation, and restores the `$gc_sp` it saved only once the values it pushed are stored in a rooted object, returned, or dead.
+
+The cost of a push that never collects is at the memory's limit: a chunk the heap has no free block for grows memory where a collection might have made room, and a push that cannot grow it stops as `heap_exhausted`. Nothing else bounds the shadow stack, so a deep recursion stops only where the engine's call stack ends, as `stack_exhausted`, at a depth that is the host's (it depends on the engine and on the machine's frame sizes, and no program may rely on it), or where memory cannot grow, as `heap_exhausted`. A pop restores a `$gc_sp` saved before the pushes it undoes, never subtracts from it, so it may move back into an earlier chunk. The module holds the one push and exports it as `"vera.gc_push"`: the hosts' own pushes (Section 12.3) and a WASI component's adapter (Chapter 13) call it, and restore the exported `"vera.gc_sp"` to pop. Fourteen globals track the shadow stack and GC state:
 
 | Global | Type | Purpose |
 |--------|------|---------|
 | `$gc_sp` | `mut i32` | Shadow stack pointer (current top); exported as `"vera.gc_sp"` so host helpers can root pointers they hold |
-| `$gc_stack_base` | `i32` | Shadow stack base address (`data_end`) |
-| `$gc_stack_limit` | `i32` | Shadow stack end (`data_end + 16384`); exported as `"vera.gc_stack_limit"` |
-| `$gc_worklist_end` | `i32` | Mark worklist end (`data_end + 81920`) |
-| `$gc_heap_start` | `i32` | Heap start address (`data_end + 81920`, or `data_end + 147456` with the wrapper table; Section 12.5.1) |
+| `$gc_stack_base` | `i32` | The shadow stack's first chunk (`stack_base`, Section 12.5.1), where the chain starts |
+| `$gc_worklist_base` | `i32` | Mark worklist start (`stack_base + 16384`) |
+| `$gc_worklist_end` | `i32` | Mark worklist end (`stack_base + 81920`) |
+| `$gc_heap_start` | `i32` | Heap start address (`stack_base + 81920`, or `stack_base + 147456` with the wrapper table; Section 12.5.1) |
 | `$gc_free_head` | `mut i32` | Free list head pointer |
+| `$gc_fl_prev` | `mut i32` | The free block `$alloc`'s next search starts from (Section 12.5.2) |
 | `$gc_bm_base` | `mut i32` | Base of the object-base bitmap a collection builds |
 | `$gc_rs_lo` | `mut i32` | Header of the lowest object whose child a full mark worklist dropped |
 | `$gc_rs_off` | `mut i32` | Word offset in that object at which its push was dropped |
@@ -639,7 +646,7 @@ A program with the wrapper table also has `$gc_wrap_base`, `$gc_wrap_ptr` and `$
 **Collection phases.** The `$gc_collect` function performs these phases:
 
 1. **Clear marks:** Walk the heap linearly from `$gc_heap_start` to `$heap_ptr`, clearing the mark bit in each object header and recording each object's base address in a transient bitmap placed just above `$heap_ptr` (one bit per 8-byte granule), then walk the free list and clear the bit of each block on it: a free block holds no object, so no word that names it, a stale word in a reused block or an integer equal to its address, marks it or the free chain its first word links on to.
-2. **Mark:** Seed a worklist from shadow stack entries that point into the heap. Drain the worklist iteratively: for each object, set its mark bit, then conservatively scan every i32-aligned word in the payload. Any word that looks like a valid heap pointer (correct range and alignment, and recorded in the bitmap as an object base) is pushed onto the worklist. The worklist's size bounds the collector's memory, not the heap it can mark: a push that finds the worklist full is dropped and the object being scanned recorded, and once the worklist empties the recorded objects are scanned again, until a drain drops nothing. A rescan that fills the worklist stops there, and the next resumes the object it stopped in at the word it stopped at, however far below it a later drop moves the recorded range's start; the stretch between the highest such drop and that object holds nothing recorded and is not walked. Marking therefore completes for any heap the program can allocate. The seed never overflows the worklist, which holds no fewer entries than the shadow stack has roots.
+2. **Mark:** Mark the heap block of each chunk on the shadow stack's chain without scanning it, so the sweep keeps it and the drain never scans it. Seed a worklist from the shadow stack's entries that point into the heap: every slot of each chunk before the one `$gc_sp` is in, and that chunk's slots below `$gc_sp`. Drain the worklist iteratively: for each object, set its mark bit, then conservatively scan every i32-aligned word in the payload. Any word that looks like a valid heap pointer (correct range and alignment, and recorded in the bitmap as an object base) is pushed onto the worklist. The worklist's size bounds the collector's memory, not the heap it can mark: a push that finds the worklist full is dropped and the object being scanned recorded, and once the worklist empties the recorded objects are scanned again, until a drain drops nothing. A rescan that fills the worklist stops there, and the next resumes the object it stopped in at the word it stopped at, however far below it a later drop moves the recorded range's start; the stretch between the highest such drop and that object holds nothing recorded and is not walked. A root the seed finds no room for is marked where it is and recorded as a dropped push is, so the rescan scans it. Marking therefore completes for any heap the program can allocate, and for any number of roots. A rescan scans every marked object in the recorded range, a chunk's block among them, and there a slot above `$gc_sp` still holding an address an earlier push left, or a word of the block outside its chunk, keeps the object it names, and what that object reaches, for that collection. That only keeps more than it must: a word is taken for a pointer only when it is an object base the bitmap recorded, so nothing live is freed and the mark bit is set only in a real object's header. It happens only in a collection whose worklist filled and whose recorded range covers the chunk's block, and the object is reclaimed by the first later collection that does not rescan that block, or once a push overwrites the slot.
 3. **Wrapper table** (only with the wrapper table): when the table is in a heap block, mark that block without scanning it, so the sweep keeps it and its entries mark nothing; then release the host resource of each unmarked wrapper and compact the table. An entry holds the wrapper's header address and its host handle with bit 31 set, so no word of the table is a value step 2 would take for a pointer.
 4. **Sweep:** Walk the heap again, linking unmarked objects into the free list for reuse by `$alloc`. A run of adjacent unmarked blocks becomes one free block, whose header states the run's whole payload (a lone unmarked block's header is rewritten the same way, since its object may have asked for up to 7 bytes less than its span), so the pieces step 2 of `$alloc` splits off join their freed neighbours and a larger request fits them again. The free list is in address order, and the sweep sets the starting point of step 2 of `$alloc` back to its head, so after each collection the searches move up the heap from its lowest free block.
 
@@ -704,7 +711,7 @@ WASM traps are unrecoverable runtime errors. The following conditions cause trap
 | Float-to-integer truncation of NaN, an infinity or a value past its range | `i64.trunc_f64_s`, etc. | None in a compiled program: every conversion is checked before it truncates (Chapter 11, Section 11.8.5), and `float_to_string` truncates nothing (Chapter 9, Section 9.6.11) | `float_conversion` |
 | A failed runtime check | `unreachable`, after a `vera.contract_fail` or `vera.trap` call | A contract (a built-in's declared precondition included), arithmetic overflow (`abs(-2^63)` included), a `@Nat` narrowing, `@Nat` subtraction, an `assert`, an array or `string_char_code` index, a `Float64` to `Int` conversion, heap exhaustion, an exception leaving an entry point (Chapter 11, Section 11.8.5) | The kind the call names (Sections 12.4.3, 12.4.6) |
 | An exception leaving an export no boundary wraps | `throw` | A module not compiled from Vera; every Vera entry point declaring `Exn<T>` has a boundary | `uncaught_exception` |
-| A runtime-internal limit | `unreachable`, with no call before it | GC shadow-stack overflow, a collector limit, a WASI host I/O failure | `unreachable` |
+| A runtime-internal stop | `unreachable`, with no call before it | A WASI host I/O failure, or a runtime tripwire (the shadow stack's chain ending before the chunk `$gc_sp` is in, which no push builds) | `unreachable` |
 | Out-of-bounds memory access | `i64.load`, etc. | Invalid pointer dereference by a runtime helper | `out_of_bounds` |
 | Call stack exhaustion | (none) | Recursion deeper than the engine's stack | `stack_exhausted` |
 

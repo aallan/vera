@@ -20,6 +20,17 @@ from collections.abc import Mapping
 #: The smallest ``$alloc`` request no heap holds: 2^31 bytes.
 ALLOC_REQUEST_LIMIT = 2 ** 31
 
+#: The bit a wrapper ADT sets on the host handle it stores (#578), so the
+#: collector's conservative scan, which follows only heap addresses, never
+#: reads the handle as one.
+HANDLE_TAG = 1 << 31
+
+#: The address the heap stays below (``$alloc``'s ceiling guard): no heap
+#: address carries :data:`HANDLE_TAG`.  It equals
+#: :data:`ALLOC_REQUEST_LIMIT` by coincidence of two layouts, the header's
+#: shifted size and the handle's tag bit, and follows from the second.
+HEAP_CEILING = HANDLE_TAG
+
 #: The bytes one element of each inline-held element type takes in an
 #: array's backing store.  A pair (`String`, `Array<T>`) is eight bytes, and
 #: any other type a four-byte pointer; those are code generation's

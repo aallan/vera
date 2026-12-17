@@ -120,7 +120,7 @@ def instrument(wat: str) -> str:
     wat = _splice(wat, "    (local $rs_end i32)\n", "".join(
         f"    (local $dbg_{x} i32)\n" for x in "abcdefgh"), after=True)
     wat = _splice(
-        wat, "    ;; Worklist region: gc_stack_limit .. gc_worklist_end.\n",
+        wat, "    ;; Worklist region: gc_worklist_base .. gc_worklist_end.\n",
         "    i32.const 0\n    global.set $dbg_chwm\n")
     wat = _splice(wat, "        ;; Pop from worklist\n", (
         "local.get $wl_ptr\nlocal.get $wl_base\ni32.sub\ni32.const 2\n"
@@ -151,7 +151,9 @@ def instrument(wat: str) -> str:
         "local.get $dbg_c\ni32.load\ni32.const 1\ni32.shr_u\ni32.const 11\n"
         "i32.add\ni32.const -8\ni32.and\nlocal.get $dbg_c\ni32.add\n"
         "local.set $dbg_c\nbr $dbg_hl\nend\nend\n"
-        # e, f = the live blocks and words; g = f + the roots
+        # e, f = the live blocks and words; g = f + the roots, counted
+        # from the first chunk's start: these programs' stacks stay in it
+        # (#1719: 4 094 roots before a push links the next)
         "local.get $dbg_e\nlocal.get $dbg_b\ni32.sub\nlocal.set $dbg_e\n"
         "local.get $dbg_f\nlocal.get $dbg_d\ni32.sub\nlocal.set $dbg_f\n"
         "global.get $gc_sp\nglobal.get $gc_stack_base\ni32.sub\ni32.const 2\n"
@@ -478,12 +480,12 @@ def _names_free_blocks(shape: str, width: str, trigger: str) -> bool:
     blocks fall: the array and list past the bound named none while every
     search of the free list started where the last stopped, and name some
     again since a search from the head precedes each collection.  The
-    ordinary array past the bound names none again since each call of a
-    built-in that declares a domain interns its clause's message (#1502),
-    which moves the heap's first block."""
-    if (shape, width, trigger) == ("array", "past", "ordinary"):
-        return False
-    return trigger == "eager" or width == "past"
+    ordinary array past the bound named one free block in 43 collections
+    with the heap at `data_end + 81 920`, and none with eight bytes more
+    data; it names none since #1719 starts the heap at a multiple of 16 KiB,
+    and since each call of a built-in that declares a domain interns its
+    clause's message (#1502), which moves the heap's first block."""
+    return trigger == "eager" or (width == "past" and shape != "array")
 
 
 def _assert_no_free_block_marked(shape: str, width: str, trigger: str,

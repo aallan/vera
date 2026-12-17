@@ -577,7 +577,7 @@ def _compile_eager(source: str, name: str,
     with monkeypatch.context() as patch:
         patch.setenv("VERA_EAGER_GC", "1")
         result = _compile(source, name)
-    assert "call $gc_collect" in result.wat.split("(func $alloc", 1)[1][:400]
+    assert "call $gc_collect" in result.wat.split("(func $alloc_with", 1)[1][:600]
     return result
 
 

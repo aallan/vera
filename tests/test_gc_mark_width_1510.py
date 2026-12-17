@@ -685,9 +685,9 @@ def _counted_run(
          "local.get $obj_ptr\nlocal.get $scan_ptr\ni32.add\n"
          "global.set $rs_high\nend\n"
          "          ;; A dropped push ends the walk here, the rest of\n"),
-        ("    ;; Worklist region: gc_stack_limit .. gc_worklist_end.\n",
+        ("    ;; Worklist region: gc_worklist_base .. gc_worklist_end.\n",
          "    i32.const 0\n    global.set $walking\n"
-         "    ;; Worklist region: gc_stack_limit .. gc_worklist_end.\n"),
+         "    ;; Worklist region: gc_worklist_base .. gc_worklist_end.\n"),
         ("    ;; === Phase 3: Sweep — build free list ===\n",
          counts + "call $:probe_marked\n"
          "    ;; === Phase 3: Sweep — build free list ===\n"),
@@ -837,16 +837,14 @@ def test_a_walk_that_fills_the_worklist_stops_there() -> None:
 
 def _counted_at(source: str, want: int, layout: int,
                 monkeypatch: pytest.MonkeyPatch) -> list[_Walked]:
-    """*source* run with `_counted_run` at a layout whose shadow stack and
-    worklist are both *layout* bytes, the smallest worklist the seed guard
-    accepts beside that shadow stack.  A smaller worklist takes more walks
+    """*source* run with `_counted_run` at a layout whose worklist is
+    *layout* bytes.  A smaller worklist takes more walks
     over the same structure, so a lost resume point costs as much against
     the span as at the default layout over a structure that many times
     larger.  Asserts the value is *want*, and the premise: walks that began
     at a drop below their resume object."""
     from vera.codegen import assembly
 
-    monkeypatch.setattr(assembly, "GC_STACK_SIZE", layout)
     monkeypatch.setattr(assembly, "GC_WORKLIST_SIZE", layout)
     result = _compile(source, "counted", False, monkeypatch)
     value, _, walked = _counted_run(result)
@@ -906,40 +904,56 @@ def test_a_walk_resumes_a_drop_below_its_stop_at_the_dropped_word(
         256, monkeypatch))
 
 
-def test_the_worklist_holds_every_root_the_seed_can_push() -> None:
-    """The seed pushes one 4-byte entry per 4-byte shadow-stack root onto
-    an empty worklist and has no object to record a dropped push against,
-    so the worklist must be no smaller than the shadow stack."""
-    from vera.codegen.assembly import GC_STACK_SIZE, GC_WORKLIST_SIZE
+#: A recursion whose every frame roots the head of a two-cell list, deeper
+#: than a worklist of `_SMALL_WORKLIST` bytes has entries.  The inner cell's
+#: root goes when its statement ends (#1371), so only a scan of the head
+#: reaches it.
+_MANY_ROOTS = """
+private data Lst { Nil, Cons(Nat, Lst) }
 
-    assert GC_STACK_SIZE % 4 == 0 and GC_WORKLIST_SIZE % 4 == 0
-    assert GC_WORKLIST_SIZE // 4 >= GC_STACK_SIZE // 4
+private fn sum(@Lst, @Nat -> @Nat)
+  requires(true) ensures(true) decreases(@Lst.0) effects(pure)
+{
+  match @Lst.0 { Nil -> @Nat.0, Cons(@Nat, @Lst) -> sum(@Lst.0, @Nat.1 + @Nat.0) }
+}
+
+private fn deep(@Nat -> @Nat)
+  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
+{
+  if @Nat.0 == 0 then { 0 } else {
+    let @Lst = Cons(@Nat.0, Cons(@Nat.0, Nil));
+    deep(@Nat.0 - 1) + sum(@Lst.0, 0)
+  }
+}
+
+public fn main(-> @Nat)
+  requires(true) ensures(true) effects(pure)
+{
+  deep(400)
+}
+"""
+
+#: 16 entries.
+_SMALL_WORKLIST = 64
 
 
-def test_a_worklist_smaller_than_the_shadow_stack_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("eager", [False, True], ids=["ordinary", "eager"])
+def test_a_seed_with_more_roots_than_the_worklist_holds_marks_them_all(
+    eager: bool, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Code generation refuses a layout whose worklist is smaller than its
-    shadow stack, the edit a layout rework would make, rather than emit a
-    seed that could drop a root."""
-    from vera.codegen import assembly
-    from vera.skip import CodegenInvariantError
-
-    monkeypatch.setattr(assembly, "GC_WORKLIST_SIZE",
-                        assembly.GC_STACK_SIZE - 4)
-    with pytest.raises(CodegenInvariantError,
-                       match="smaller than the shadow stack"):
-        pipeline.compile(_program("array", 10, 1), file="small_wl.vera").result
-
-
-def test_a_worklist_the_size_of_the_shadow_stack_still_marks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The guard's nearest accepted layout, a worklist exactly the size of
-    the shadow stack (4,096 entries), compiles, and marks 20,000 strings
-    through about five walks a collection."""
+    """#1719: the shadow stack has no size of its own, so no worklist holds
+    every root it may have, and the guard that refused a worklist smaller
+    than the stack went with the stack's bound.  A root the seed finds no
+    room for is marked where it is and recorded as a dropped push is, and
+    the rescan scans it, so the cell only it reaches stays: 400 rooted
+    lists against 16 entries return every list's sum."""
     from vera.codegen import assembly
 
-    monkeypatch.setattr(assembly, "GC_WORKLIST_SIZE", assembly.GC_STACK_SIZE)
-    _assert_value("array", 20000, CHURN["normal"], False, "native",
-                  tmp_path, monkeypatch)
+    monkeypatch.setattr(assembly, "GC_WORKLIST_SIZE", _SMALL_WORKLIST)
+    if eager:
+        monkeypatch.setenv("VERA_EAGER_GC", "1")
+    else:
+        monkeypatch.delenv("VERA_EAGER_GC", raising=False)
+    ran = pipeline.run(_MANY_ROOTS, "main", [], file="many_roots.vera")
+    assert ran.trap is None, (ran.trap.kind, str(ran.trap)[:300])
+    assert ran.execution.value == 2 * (400 * 401 // 2)

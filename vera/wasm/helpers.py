@@ -504,41 +504,88 @@ def bind_slot_value_from_stack(
 # GC shadow stack helper
 # =====================================================================
 
-# The line that opens every ``gc_shadow_push`` sequence.  Named once so the
-# emitter below and :func:`contains_shadow_push` read the SAME spelling — two
+# The shadow stack is a chain of chunks (#1719), each ``GC_STACK_CHUNK`` bytes
+# and aligned to its size, so ``$gc_sp`` stands at a chunk's end exactly when
+# ``$gc_sp & (GC_STACK_CHUNK - 1)`` is zero.  A chunk opens with a header of
+# ``GC_STACK_CHUNK_HEADER`` bytes: the next chunk's address (0 while none is
+# linked) and the address of the heap block the chunk lies in (0 for the first
+# chunk, which the layout places below the heap).  Its roots follow.  Chunks
+# never move and, once linked, are kept, so a ``$gc_sp`` a frame saved is an
+# address that stays valid for as long as the run.  Read through the module
+# at each use, so a test can make the chunks small enough to cross a boundary
+# every few roots; the size is a power of two no smaller than 16.
+GC_STACK_CHUNK = 16384
+GC_STACK_CHUNK_HEADER = 8
+
+# The line every ``gc_shadow_push`` sequence holds and nothing else does: its
+# call to the slow path.  Named once so the emitter below and
+# :func:`contains_shadow_push` read the SAME spelling — two
 # independently-maintained copies would let a reworded emitter silently stop
 # being detected, and the detector's caller (#1322's match scoping) would then
 # emit no ``$gc_sp`` restore for a match that does push.
-_SHADOW_PUSH_MARKER = "global.get $gc_stack_limit"
+_SHADOW_PUSH_MARKER = "call $gc_push_slow"
 
 
 def gc_shadow_push(local_idx: int | str) -> list[str]:
     """Generate WAT instructions to push an i32 value onto the GC shadow stack.
 
+    The one push (#1719): every root a compiled program pushes goes through
+    this sequence, and the module's ``$gc_push`` export, which the hosts and
+    the WASI adapter call, is this sequence too (``_assemble_module``).
+
     Stores the value from ``local_idx`` (a local's index, or its ``$name``
-    in a generated helper that names its locals) at the current shadow-stack
-    pointer (``$gc_sp``) and advances ``$gc_sp`` by 4 bytes.  Traps
-    if the push would overflow the shadow stack into the GC worklist
-    region — bounding the FULL four-byte slot, not just its first byte
-    (#791, and its four siblings in #860), so a ``$gc_sp`` that lands
-    within four bytes of ``$gc_stack_limit`` cannot store past the end.
+    in a generated helper that names its locals) at ``$gc_sp`` and advances
+    ``$gc_sp`` by 4 bytes, unless ``$gc_sp`` stands at its chunk's end: then
+    ``$gc_push_slow`` moves to the next chunk, linking one when none is, and
+    pushes the value there.  The test comes before the store, so after any
+    push ``$gc_sp - 4`` is the slot it wrote.  Nothing bounds the stack but
+    the heap the chunks are allocated in.
+
+    THE INVARIANT: a push never collects.  ``$gc_push_slow`` allocates a
+    chunk through ``$alloc_with`` with *collect* 0, so the allocation takes
+    a free block or grows memory; the choice is the call's argument, so a
+    trap inside it leaves no state behind.  A run of pushes is therefore atomic with respect to the
+    collector, and every emitter and host may push several values held only
+    in locals, one after another, with nothing else rooting the ones not yet
+    pushed.  The prologue of a function a ``return_call`` enters depends on
+    it: its caller restored ``$gc_sp`` before the call, so the callee's
+    pushes overwrite the slots that rooted its arguments, and an argument
+    read out of an array is rooted by nothing else at all (#1719; spec
+    §12.5).  A push that could collect would free the arguments it had not
+    pushed yet.
     """
     return [
         "global.get $gc_sp",
-        "i32.const 4",
-        "i32.add",
-        _SHADOW_PUSH_MARKER,
-        "i32.gt_u",
+        f"i32.const {GC_STACK_CHUNK - 1}",
+        "i32.and",
         "if",
-        "  unreachable",  # shadow stack overflow
+        "  global.get $gc_sp",
+        f"  local.get {local_idx}",
+        "  i32.store",
+        "  global.get $gc_sp",
+        "  i32.const 4",
+        "  i32.add",
+        "  global.set $gc_sp",
+        "else",
+        f"  local.get {local_idx}",
+        f"  {_SHADOW_PUSH_MARKER}",
         "end",
-        "global.get $gc_sp",
-        f"local.get {local_idx}",
-        "i32.store",
+    ]
+
+
+def gc_shadow_push_slot(local_idx: int | str, slot_local: int | str) -> list[str]:
+    """:func:`gc_shadow_push`, then the address of the slot it wrote into
+    *slot_local*, for a root that is overwritten in place later.
+
+    The address is ``$gc_sp - 4`` AFTER the push: the push may open a new
+    chunk, so ``$gc_sp`` before it is not where the value goes (#1719).
+    """
+    return [
+        *gc_shadow_push(local_idx),
         "global.get $gc_sp",
         "i32.const 4",
-        "i32.add",
-        "global.set $gc_sp",
+        "i32.sub",
+        f"local.set {slot_local}",
     ]
 
 
@@ -553,10 +600,9 @@ def contains_shadow_push(instructions: Iterable[str]) -> bool:
     reference to ``$gc_sp``, a global that only exists when it does.
 
     Several call sites indent the emitted lines before appending them, so the
-    match is on the stripped line.  ``$gc_stack_limit`` is read nowhere else
-    inside a function body: its only other consumers are ``$register_wrapper``
-    and the collector in ``vera/codegen/assembly.py``, which are assembled as
-    whole functions and never flow through an instruction list.
+    match is on the stripped line.  ``$gc_push_slow`` is called nowhere else
+    inside a function body: its one other caller is the module's ``$gc_push``,
+    which is assembled whole and never flows through an instruction list.
     """
     return any(i.strip() == _SHADOW_PUSH_MARKER for i in instructions)
 

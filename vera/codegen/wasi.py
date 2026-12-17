@@ -1081,8 +1081,7 @@ def _adapter_fields(used: set[str], lay: _Layout) -> list[str]:
     if lay.has_alloc:
         fields += [
             '  (import "env" "alloc" (func $alloc (param i32) (result i32)))',
-            '  (import "env" "gc_sp" (global $gc_sp (mut i32)))',
-            '  (import "env" "gc_stack_limit" (global $gc_stack_limit i32))',
+            *_GC_IMPORTS,
         ]
     for key in lowers:
         fields.append(_LOWERS[key][1])
@@ -1117,35 +1116,25 @@ def _adapter_fields(used: set[str], lay: _Layout) -> list[str]:
     return fields
 
 
-#: Adapter helper bodies shared VERBATIM by both worlds (any drift
-#: would silently fork the GC-rooting discipline between them).
-_SHADOW_PUSH_FN = (
-    "  (func $shadow_push (param $v i32)\n"
-    "    global.get $gc_sp\n"
-    "    global.get $gc_stack_limit\n"
-    "    i32.ge_u\n"
-    "    if\n"
-    "      unreachable\n"
-    "    end\n"
-    "    global.get $gc_sp\n"
-    "    local.get $v\n"
-    "    i32.store\n"
-    "    global.get $gc_sp\n"
-    "    i32.const 4\n"
-    "    i32.add\n"
-    "    global.set $gc_sp\n"
-    "  )"
+#: What an adapter of either world imports to root a GC pointer it holds
+#: only in a local across a later `$alloc` (#593 class): the module's own
+#: push (#1719), the one every writer of the shadow stack uses, and
+#: `$gc_sp`, which an adapter saves before its pushes and restores to pop
+#: them.  The core module's exports they are bound to are
+#: `_GC_ALIASES`, and the adapter instance's `env` exports `_GC_ENV`.
+_GC_IMPORTS = (
+    '  (import "env" "gc_push" (func $shadow_push (param i32)))',
+    '  (import "env" "gc_sp" (global $gc_sp (mut i32)))',
 )
-_SHADOW_POP_FN = (
-    "  (func $shadow_pop_n (param $n i32)\n"
-    "    global.get $gc_sp\n"
-    "    local.get $n\n"
-    "    i32.const 4\n"
-    "    i32.mul\n"
-    "    i32.sub\n"
-    "    global.set $gc_sp\n"
-    "  )"
+_GC_ALIASES = (
+    '  (alias core export $main "vera.gc_push" (core func $f_push))',
+    '  (alias core export $main "vera.gc_sp" (core global $g_sp))',
 )
+_GC_ENV = (
+    '      (export "gc_push" (func $f_push))',
+    '      (export "gc_sp" (global $g_sp))',
+)
+
 _BYTES_EQ_FN = (
     "  (func $bytes_eq (param $a i32) (param $b i32) "
     "(param $n i32) (result i32)\n"
@@ -1196,11 +1185,6 @@ def _helper_funcs(used: set[str], lay: _Layout) -> list[str]:
             "  )"
         )
     if lay.has_alloc:
-        # Mirrors helpers.gc_shadow_push / _ShadowGuard in
-        # vera/runtime/heap.py: root GC pointers held only in adapter
-        # locals across a subsequent $alloc (#593 class).
-        out.append(_SHADOW_PUSH_FN)
-        out.append(_SHADOW_POP_FN)
         # 12-byte {tag, ptr, len} Result/Option payload ADT, matching
         # vera/runtime/heap.py layouts.  The payload pointer is rooted
         # across the struct alloc; rooting a GC-exempt pointer (arena
@@ -1209,6 +1193,9 @@ def _helper_funcs(used: set[str], lay: _Layout) -> list[str]:
             "  (func $mk_res_str (param $tag i32) (param $mp i32) "
             "(param $ml i32) (result i32)\n"
             "    (local $adt i32)\n"
+            "    (local $sp i32)\n"
+            "    global.get $gc_sp\n"
+            "    local.set $sp\n"
             "    local.get $mp\n"
             "    if\n"
             "      local.get $mp\n"
@@ -1217,11 +1204,8 @@ def _helper_funcs(used: set[str], lay: _Layout) -> list[str]:
             "    i32.const 12\n"
             "    call $alloc\n"
             "    local.set $adt\n"
-            "    local.get $mp\n"
-            "    if\n"
-            "      i32.const 1\n"
-            "      call $shadow_pop_n\n"
-            "    end\n"
+            "    local.get $sp\n"
+            "    global.set $gc_sp\n"
             "    local.get $adt\n"
             "    local.get $tag\n"
             "    i32.store\n"
@@ -1923,6 +1907,7 @@ def _op_args(lay: _Layout) -> str:
         "    (local $src i32)\n"
         "    (local $len i32)\n"
         "    (local $sp i32)\n"
+        "    (local $root i32)\n"
         "    call $arena_reset\n"
         f"    i32.const {args}\n"
         "    call $l_get_args\n"
@@ -1949,6 +1934,8 @@ def _op_args(lay: _Layout) -> str:
         "    i32.shl\n"
         "    call $alloc\n"
         "    local.set $backing\n"
+        "    global.get $gc_sp\n"
+        "    local.set $root\n"
         "    local.get $backing\n"
         "    call $shadow_push\n"
         "    block $done\n"
@@ -2002,8 +1989,8 @@ def _op_args(lay: _Layout) -> str:
         "      br $each\n"
         "    end\n"
         "    end\n"
-        "    i32.const 1\n"
-        "    call $shadow_pop_n\n"
+        "    local.get $root\n"
+        "    global.set $gc_sp\n"
         "    local.get $backing\n"
         "    local.get $n\n"
         "  )"
@@ -2023,6 +2010,7 @@ def _op_read_line(lay: _Layout) -> str:
     return (
         "  (func $op_read_line (result i32 i32)\n"
         "    (local $buf i32)\n"
+        "    (local $sp i32)\n"
         "    (local $cap i32)\n"
         "    (local $n i32)\n"
         "    (local $b i32)\n"
@@ -2049,6 +2037,8 @@ def _op_read_line(lay: _Layout) -> str:
         "      local.get $cap\n"
         "      i32.eq\n"
         "      if\n"
+        "        global.get $gc_sp\n"
+        "        local.set $sp\n"
         "        local.get $buf\n"
         "        call $shadow_push\n"
         "        local.get $cap\n"
@@ -2056,8 +2046,8 @@ def _op_read_line(lay: _Layout) -> str:
         "        i32.shl\n"
         "        call $alloc\n"
         "        local.set $new\n"
-        "        i32.const 1\n"
-        "        call $shadow_pop_n\n"
+        "        local.get $sp\n"
+        "        global.set $gc_sp\n"
         "        local.get $new\n"
         "        local.get $buf\n"
         "        local.get $n\n"
@@ -2223,6 +2213,7 @@ def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
         f"  (func $op_{name} (param $pp i32) (param $pl i32) "
         "(result i32)\n"
         "    (local $dfd i32)\n"
+        "    (local $sp i32)\n"
         "    (local $fd i32)\n"
         "    (local $s i32)\n"
         "    (local $buf i32)\n"
@@ -2353,6 +2344,8 @@ def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
         "        local.get $cap\n"
         "        i32.le_u\n"
         "        br_if $capok\n"
+        "        global.get $gc_sp\n"
+        "        local.set $sp\n"
         "        local.get $buf\n"
         "        call $shadow_push\n"
         "        local.get $cap\n"
@@ -2360,8 +2353,8 @@ def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
         "        i32.shl\n"
         "        call $alloc\n"
         "        local.set $new\n"
-        "        i32.const 1\n"
-        "        call $shadow_pop_n\n"
+        "        local.get $sp\n"
+        "        global.set $gc_sp\n"
         "        local.get $new\n"
         "        local.get $buf\n"
         "        local.get $n\n"
@@ -2637,13 +2630,7 @@ def _assemble_component(
         parts.append(
             '  (alias core export $main "vera.alloc" (core func $f_alloc))'
         )
-        parts.append(
-            '  (alias core export $main "vera.gc_sp" (core global $g_sp))'
-        )
-        parts.append(
-            '  (alias core export $main "vera.gc_stack_limit" '
-            "(core global $g_lim))"
-        )
+        parts.extend(_GC_ALIASES)
 
     for key in lowers:
         parts.append(_LOWERS[key][0])
@@ -2665,8 +2652,7 @@ def _assemble_component(
         if lay.has_alloc:
             env_exports += [
                 '      (export "alloc" (func $f_alloc))',
-                '      (export "gc_sp" (global $g_sp))',
-                '      (export "gc_stack_limit" (global $g_lim))',
+                *_GC_ENV,
             ]
         parts.append(f"  (core instance $adapter (instantiate ${ADAPTER_MODULE}")
         parts.append('    (with "env" (instance')
@@ -3155,7 +3141,9 @@ def _serve_handle(
     ``_server_adt_layouts``) — never hardcoded.
 
     Rooting: mp/pp/w/buf are shadow-pushed across the allocation
-    window and popped together after the Request ADT is built (the
+    window, through the module's own push (#1719), and popped together
+    after the Request ADT is built by restoring the ``$gc_sp`` saved
+    before them (the
     ADT itself needs no push — ``handle``'s own GC prologue roots its
     parameter, and no allocation happens in between).  The headers
     are the module's own ``Map<String, String>``, built by one call of
@@ -3220,6 +3208,8 @@ def _serve_handle(
     (local $wp2 i32)
     (local $wn i32)
     (local $wleft i32)
+    (local $sp0 i32)
+    (local $sp1 i32)
     call $arena_reset
     ;; ---- method -> GC string ----
     local.get $req
@@ -3254,6 +3244,8 @@ def _serve_handle(
       local.get $ml
       memory.copy
     end
+    global.get $gc_sp
+    local.set $sp0
     local.get $mp
     call $shadow_push ;; root: method
     ;; ---- path-with-query -> GC string ----
@@ -3307,6 +3299,8 @@ def _serve_handle(
     i32.shl
     call $alloc
     local.set $hk
+    global.get $gc_sp
+    local.set $sp1
     local.get $hk
     call $shadow_push
     local.get $ecnt
@@ -3440,8 +3434,8 @@ def _serve_handle(
     local.get $ecnt
     call $map_from_arrays
     local.set $w
-    i32.const 2
-    call $shadow_pop_n
+    local.get $sp1
+    global.set $gc_sp
     local.get $w
     call $shadow_push ;; root: headers
     ;; ---- body -> GC buffer (grow-by-doubling, 16 KiB chunks) ----
@@ -3509,6 +3503,8 @@ def _serve_handle(
         local.get $bcap
         i32.le_u
         br_if $capok
+        global.get $gc_sp
+        local.set $sp1
         local.get $buf
         call $shadow_push ;; root: body-grow
         local.get $bcap
@@ -3516,8 +3512,8 @@ def _serve_handle(
         i32.shl
         call $alloc
         local.set $new
-        i32.const 1
-        call $shadow_pop_n
+        local.get $sp1
+        global.set $gc_sp
         local.get $new
         local.get $buf
         local.get $bn
@@ -3584,8 +3580,8 @@ def _serve_handle(
     local.get $adt
     local.get $bn
     i32.store offset={b_off + 4}
-    i32.const 4
-    call $shadow_pop_n
+    local.get $sp0
+    global.set $gc_sp
     ;; ---- the verified handler ----
     local.get $adt
     call $vera_handle
@@ -3601,6 +3597,8 @@ def _serve_handle(
     ;; map_values$vs (#1676), which allocate, so the response and the
     ;; keys array stay rooted until the second call returns; the loop
     ;; below writes only the arena, so it reads both arrays unrooted
+    global.get $gc_sp
+    local.set $sp1
     local.get $resp
     call $shadow_push ;; root: response
     local.get $rw
@@ -3613,8 +3611,8 @@ def _serve_handle(
     call $map_values
     drop
     local.set $hv
-    i32.const 2
-    call $shadow_pop_n
+    local.get $sp1
+    global.set $gc_sp
     ;; -> from-list entries in the arena
     call $arena_reset
     global.get $arena_ptr
@@ -4047,16 +4045,14 @@ _SERVER_BASE_DROPS = frozenset({"error", "istream", "ostream"})
 def _server_helper_funcs(
     used: dict[str, _OpSpec], lay: _Layout, statics_base: int,
 ) -> list[str]:
-    """Adapter helpers for the server world (always-on rooting; IO
-    helpers gated by the op set)."""
+    """Adapter helpers for the server world (the method and error
+    responders always; IO helpers gated by the op set)."""
     names = set(used)
     out = [
         "  (func $arena_reset\n"
         f"    i32.const {lay.bump_start}\n"
         "    global.set $arena_ptr\n"
         "  )",
-        _SHADOW_PUSH_FN,
-        _SHADOW_POP_FN,
         _method_src(statics_base),
         _respond_err(),
     ]
@@ -4090,8 +4086,7 @@ def _server_adapter_fields(
         f'  (import "env" "tbl" (table {_SERVER_TABLE_SIZE} funcref))',
         '  (import "env" "arena_ptr" (global $arena_ptr (mut i32)))',
         '  (import "env" "alloc" (func $alloc (param i32) (result i32)))',
-        '  (import "env" "gc_sp" (global $gc_sp (mut i32)))',
-        '  (import "env" "gc_stack_limit" (global $gc_stack_limit i32))',
+        *_GC_IMPORTS,
         '  (import "env" "vera_handle"'
         ' (func $vera_handle (param i32) (result i32)))',
         # #1676: the module's own map functions, which build the
@@ -4175,11 +4170,7 @@ def _assemble_server_component(
         "(core global $g_arena))"
     )
     parts.append('  (alias core export $main "vera.alloc" (core func $f_alloc))')
-    parts.append('  (alias core export $main "vera.gc_sp" (core global $g_sp))')
-    parts.append(
-        '  (alias core export $main "vera.gc_stack_limit" '
-        "(core global $g_lim))"
-    )
+    parts.extend(_GC_ALIASES)
     parts.append('  (alias core export $main "handle" (core func $f_handle))')
     parts.append(
         '  (alias core export $main "map_from_arrays$ks_vs" (core func $f_mfa))')
@@ -4207,8 +4198,7 @@ def _assemble_server_component(
     parts.append('      (export "tbl" (table $tbl))')
     parts.append('      (export "arena_ptr" (global $g_arena))')
     parts.append('      (export "alloc" (func $f_alloc))')
-    parts.append('      (export "gc_sp" (global $g_sp))')
-    parts.append('      (export "gc_stack_limit" (global $g_lim))')
+    parts.extend(_GC_ENV)
     parts.append('      (export "vera_handle" (func $f_handle))')
     parts.append('      (export "map_from_arrays" (func $f_mfa))')
     parts.append('      (export "map_keys" (func $f_mkeys))')
