@@ -198,7 +198,7 @@ pytest --cov=vera --matrix=full  # with coverage
 VERA_JS_COVERAGE=1 pytest tests/test_browser.py -v  # JS coverage
 ```
 
-The browser-parity job measures the JavaScript coverage of `vera/browser/` with V8's built-in coverage and uploads it to Codecov. See [TESTING.md](TESTING.md) for the full testing reference: coverage data, test helpers, and guidelines for adding tests.  See [ENVIRONMENT.md](ENVIRONMENT.md) for all `VERA_*` environment variables (provider keys, runtime knobs, and debug flags like `VERA_EAGER_GC` for hunting GC-rooting bugs and `VERA_DEBUG_HOST_ERRORS` for host-binding ones).
+The browser-parity job measures the JavaScript coverage of `vera/browser/` with V8's built-in coverage and uploads it to Codecov. See [TESTING.md](TESTING.md) for the full testing reference: coverage data, test helpers, and guidelines for adding tests.  See [ENVIRONMENT.md](ENVIRONMENT.md) for all `VERA_*` environment variables (provider keys, runtime knobs, and debug flags like `VERA_EAGER_GC` for hunting GC-rooting bugs and `VERA_DEBUG_HOST_ERRORS` for host-binding ones, and `VERA_WORK_COUNTERS`, which compiles in the counters a test reads to bound the runtime's work without timing it).
 
 **The program generator** writes a Vera program from a seed, with a module beside it when it imports one, and holds it to the generator's contract and four differentials ([TESTING.md](TESTING.md) § Program Generator).  To run it against a change, over a thousand seeds or one:
 

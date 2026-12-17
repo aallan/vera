@@ -215,7 +215,7 @@ private fn empty_int_array(-> @Array<Int>)
 # cannot park `$heap_ptr` on a chosen bitmap-byte residue.  Both
 # mechanisms below were therefore invisible to every behavioural test
 # in this file — verified by mutation: deleting the Phase 2 seed gate,
-# or the `+ 1` byte from the Phase 0 bitmap size, leaves all of the
+# or the rounding up of the Phase 0 bitmap size, leaves all of the
 # above green.  These drive the real emitted collector directly.
 
 _HARNESS_SRC = """\
@@ -324,13 +324,13 @@ class TestSeedGateIsLoadBearing1382:
 class TestBitmapCoversTheTopGranule1382:
     """Phase 0 must size the bitmap to cover the LAST heap granule.
 
-    ``bm_bytes = ((heap_ptr - heap_start) >> 6) + 1``.  The final byte is
-    partial — the top granules' bits live in it — and dropping the ``+ 1``
-    puts it outside two spans at once: the zeroing loop, so stale base
-    bits from an earlier collection survive into the next one and can make
-    a dead interior address read as a base; and the ``memory.grow`` bound,
-    so the write is one byte past what was checked when the heap ends at
-    the edge of memory.
+    ``bm_bytes = (heap_ptr - heap_start + 63) >> 6`` (``$gc_heap_need``).
+    The final byte is partial — the top granules' bits live in it — and
+    rounding down puts it outside two spans at once: the zeroing loop, so
+    stale base bits from an earlier collection survive into the next one
+    and can make a dead interior address read as a base; and the room the
+    allocator keeps above ``$heap_ptr``, so the write is one byte past it
+    when the heap ends at its usable end.
 
     Pinned twice over, behaviourally and structurally.
 
@@ -340,7 +340,7 @@ class TestBitmapCoversTheTopGranule1382:
     freed (a sweep that reuses blocks leaves ``$heap_ptr`` still, and the
     planted candidate then lands on a legitimate base); the final partial
     byte must be poisoned, since it is the stale-bit path and not the
-    write path that the ``+ 1`` protects; and the sentinel must have bit 0
+    write path that rounding up protects; and the sentinel must have bit 0
     CLEAR, or the mark bit's ``| 1`` lands on a bit that is already set and
     the corruption is invisible.  The earlier attempt missed the first two
     and used ``0xABCDEF01`` for the third, so it stayed green against the
@@ -359,7 +359,7 @@ class TestBitmapCoversTheTopGranule1382:
         plants a NON-base candidate whose granule lives in that byte —
         the interior of the last object, which passes both cheap tests.
 
-        With the ``+ 1`` the byte is inside the zeroed span, the stale
+        Rounded up, the byte is inside the zeroed span, the stale
         bits are cleared, the candidate is refused, and the live word one
         below it survives.  Without it the byte is never zeroed, the
         poison reads back as a set base bit, and Phase 2b ORs the mark bit
@@ -411,29 +411,34 @@ class TestBitmapCoversTheTopGranule1382:
         )
 
     def test_phase_0_sizes_the_bitmap_inclusively(self) -> None:
-        """The emitted size is ``(span >> 6) + 1``, not ``span >> 6``."""
+        """Phase 0 sizes the bitmap by ``$gc_heap_need`` (the one place the
+        bitmap's size is computed, spec §12.5.4), and that rounds the
+        heap's span up to whole bytes: ``(span + 63) >> 6``, not
+        ``span >> 6``, so the partial final byte is zeroed."""
         wat = _compile_ok(_HARNESS_SRC).wat or ""
-        i = wat.find("Grow memory if the bitmap would run past the end")
-        assert i >= 0, "Phase 0 bitmap sizing marker missing"
-        head = wat[:i]
-        j = head.rfind("global.get $gc_heap_start")
-        assert j >= 0, "bitmap span computation missing"
-        opcodes = [
-            tok
-            for raw in head[j:].splitlines()
-            for tok in raw.strip().split(";;", 1)[0].strip().split()
-        ]
-        assert opcodes == [
-            "global.get", "$gc_heap_start",
-            "i32.sub",
-            "i32.const", "6", "i32.shr_u",
-            "i32.const", "1", "i32.add",
-            "local.set", "$bm_bytes",
+
+        def opcodes(text: str) -> list[str]:
+            return [tok for raw in text.splitlines()
+                    for tok in raw.strip().split(";;", 1)[0].strip().split()]
+
+        i = wat.find("global.set $gc_bm_base")
+        assert i >= 0, "Phase 0 bitmap base missing"
+        phase0 = opcodes(wat[i:wat.index("local.set $bm_bytes", i)])
+        assert phase0[2:] == [
+            "global.get", "$heap_ptr", "i64.extend_i32_u",
+            "call", "$gc_heap_need",
+            "global.get", "$heap_ptr", "i64.extend_i32_u",
+            "i64.sub", "i32.wrap_i64",
+        ], f"Phase 0 bitmap sizing drifted: {phase0!r}"
+        head = wat.index("(func $gc_heap_need")
+        need = opcodes(wat[head:wat.index("\n  )", head)])
+        assert need[-8:] == [
+            "i64.sub", "i64.const", "63", "i64.add",
+            "i64.const", "6", "i64.shr_u", "i64.add",
         ], (
-            f"Phase 0 bitmap sizing drifted: {opcodes!r}. Without the "
-            f"trailing `i32.const 1 / i32.add` the partial final byte "
-            f"falls outside both the zeroing loop and the grow bound."
-        )
+            f"$gc_heap_need drifted: {need!r}. Without the `+ 63` the "
+            f"partial final byte falls outside the zeroing loop and the "
+            f"room the allocator keeps.")
 
     def test_bitmap_bit_capacity_exceeds_the_top_granule_index(
         self, monkeypatch: pytest.MonkeyPatch,
@@ -444,7 +449,7 @@ class TestBitmapCoversTheTopGranule1382:
         `$gc_heap_start` from the emitted global, and confirms the byte
         count Phase 0 computes holds a bit for the highest granule an
         object can occupy — the inclusive bound, which is exactly what the
-        `+ 1` buys.
+        rounding up buys.
         """
         monkeypatch.setenv("VERA_EAGER_GC", "1")
         wat = _compile_ok(_HARNESS_SRC).wat or ""
@@ -458,7 +463,7 @@ class TestBitmapCoversTheTopGranule1382:
         heap_ptr = gc.heap_ptr.value(gc.store)
         assert isinstance(heap_ptr, int) and heap_ptr > heap_start
         span = heap_ptr - heap_start
-        bm_bytes = (span >> 6) + 1
+        bm_bytes = (span + 63) >> 6
         top_granule = (span - 1) >> 3
         assert bm_bytes * 8 > top_granule, (
             f"bitmap holds {bm_bytes * 8} bits but the top granule index "
@@ -469,7 +474,7 @@ class TestBitmapCoversTheTopGranule1382:
 class TestTopOfHeapAllocationRunsUnderCollection1382:
     """Premise for the sizing assertion: the top-of-heap path runs.
 
-    Not a pin for the `+ 1` — it stays green with the `+ 1` removed
+    Not a pin for the rounding — it stays green with it removed
     (mutation-checked), because the base-bit write and read share an
     index computation.  It does exercise a rooted last-allocated object
     across a forced collection at eight byte-residues.
