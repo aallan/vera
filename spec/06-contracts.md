@@ -462,6 +462,8 @@ obligation whose proof lands near the budget is Tier 1 on a fast host and Tier 3
 a slow one, so raising the budget is what distinguishes a claim that needed more
 time from one the solver can never see through.
 
+Tier 1 knows two facts of every array's length: it is non-negative, and it times the bytes one element takes is below the allocator's request limit (Chapter 12, Section 12.5.2), since every array is one block the allocator handed out (Chapter 9, Section 9.6.1 states the bound and the element sizes it is stated with).
+
 A fully Tier 1-verified program has the strongest guarantee: the contracts hold for all inputs. A program with Tier 3 contracts may fail at runtime if the contracts are violated.
 
 `vera verify` reports a one-line summary:

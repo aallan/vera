@@ -34,6 +34,9 @@ from vera.slots import substitute_parameters
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera import literals
 from vera.literals import NO_LITERAL
+from vera.heap_layout import (
+    MIN_ELEMENT_BYTES, element_bytes, is_pair_name, length_limit,
+)
 from vera.types import (
     AdtType,
     PrimitiveType,
@@ -46,6 +49,7 @@ from vera.types import (
     FLOAT64,
     INT,
     NAT,
+    PRIMITIVES,
     STRING,
 )
 
@@ -2395,13 +2399,43 @@ class SmtContext:
         if key not in self._length_axioms_asserted:
             self._length_axioms_asserted.add(key)
             some = z3.Const(f"_len_arg_{len(self._length_axioms_asserted)}", sort)
+            # #1502: and below the length no array of the sort's elements
+            # reaches, the allocator's own bound (`length_limit`).
+            limit = length_limit(self._element_bytes_of(sort))
             # TOTALITY: one application's value, pointwise, so stage 2 carries
             # its ground instances rather than dropping it (#1457).
             self.register_axiom(
-                z3.ForAll([some], fn(some) >= 0),
+                z3.ForAll([some], z3.And(fn(some) >= 0, fn(some) < limit)),
                 AxiomKind.TOTALITY, fn.name(),
             )
         return fn
+
+    def _element_bytes_of(self, sort: z3.SortRef) -> int:
+        """The bytes one element of an array of *sort* takes, as far as the
+        sort tells: the smallest :func:`vera.heap_layout.element_bytes` of
+        any element type whose arrays are modelled at *sort*, so the bound
+        :meth:`_get_length_fn` states is true of every one of them (#1502).
+
+        An ``Array_<elt>`` sort's element is a nested array (a pair), or a
+        primitive whose sort is *elt* (``Int`` and ``Nat`` share one), or a
+        data type's or a container's sort.  A data type's is given the
+        smallest size any element takes: a ``Future<T>``'s sort is a data
+        type's, and its cells are its payload's, so a sort does not say how
+        large they are.  So is every sort that is not an ``Array_`` one: the
+        seeded ``Int`` symbol, which an array of an element with no sort
+        (``Byte``, ``Unit``, a type variable, a function) is modelled at.
+        """
+        element = self._array_element_sorts.get(str(sort))
+        if element is None:
+            return MIN_ELEMENT_BYTES
+        if str(element) in self._array_element_sorts:
+            return element_bytes("Array", pair=is_pair_name("Array"))
+        sizes = [
+            element_bytes(name, pair=is_pair_name(name))
+            for name, ty in PRIMITIVES.items()
+            if self._vera_type_to_z3_sort(ty) == element
+        ]
+        return min(sizes, default=MIN_ELEMENT_BYTES)
 
     def register_axiom(
         self, axiom: z3.BoolRef, kind: AxiomKind, symbol: str,

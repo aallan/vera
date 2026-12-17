@@ -730,6 +730,8 @@ public forall<T> fn array_length(@Array<T> -> @Int)
 
 Returns the number of elements in an array. The result is always non-negative. `array_length` is generic over the element type.
 
+The result is also below the length no array of its element type reaches: an array's elements lie in one block the allocator handed out, at least as large as the length times the bytes one element takes (Chapter 11, Section 11.12.1), and the allocator refuses a request at its limit or above (Chapter 12, Section 12.5.2), so that product is below the limit. The verifier assumes both facts of every array (Chapter 6, Section 6.8), so `array_range(0, array_length(@Array<Int>.0))` meets `array_range`'s precondition (Section 9.6.3) while `array_range(0, array_length(@Array<Int>.0) + 1)` does not. Where its model of an array does not fix the element's size (an element of type `Byte`, a data type, a `Future`, a type variable or a function, and an array of arrays passed as a parameter), it assumes the smallest size any element takes, so an `Array<Byte>`'s length bounds no `Array<Int>` range.
+
 ```
 let @Array<Int> = [10, 20, 30];
 array_length(@Array<Int>.0)

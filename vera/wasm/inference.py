@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import ClassVar, TypeVar
 
 from vera import ast, naming
-from vera.heap_layout import ELEMENT_BYTES
+from vera.heap_layout import element_bytes, is_pair_name
 from vera.monomorphize import (
     resolve_fn_type_alias,
     substitute_type_vars,
@@ -564,7 +564,7 @@ class InferenceMixin:
         # reading of its name, here exactly as at every other decider.
         if self._declares_adt(elem_type):
             return False
-        return elem_type == "String" or elem_type == "Array" or elem_type.startswith("Array<")
+        return is_pair_name(elem_type)
 
     def _element_mem_size(self, elem_type: str) -> int | None:
         """Get memory size in bytes for an array element type.
@@ -576,15 +576,11 @@ class InferenceMixin:
         ``Future<…>`` is stripped first (#1045) so the payload's size is
         used — e.g. ``Future<Int>`` is an 8-byte i64, not a 4-byte i32.
         """
-        elem_type = self._resolve_element_name(elem_type)
-        size = ELEMENT_BYTES.get(elem_type)
-        if size is not None:
-            return size
-        # Pair types: (ptr, len) = 8 bytes
-        if self._is_pair_element_type(elem_type):
-            return 8
-        # ADT / other compound types: i32 heap pointer = 4 bytes
-        return 4
+        # The size is `vera.heap_layout.element_bytes`'s, the one table the
+        # verifier's length bound reads too; this decides only the name and
+        # whether it is a pair, which a declared data type's never is.
+        name = self._resolve_element_name(elem_type)
+        return element_bytes(name, pair=self._is_pair_element_type(name))
 
 
     def _element_load_op(self, elem_type: str) -> str | None:
