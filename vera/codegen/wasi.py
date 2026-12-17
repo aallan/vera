@@ -69,7 +69,6 @@ from vera.builtins import (
     wasi_refused,
 )
 from vera.trap_registry import TRAP_KINDS, signal_instructions
-from vera.wasm.calls_encoding import INVALID_UTF8, utf8_scan
 
 if TYPE_CHECKING:
     from vera.codegen.api import CompileResult
@@ -174,20 +173,6 @@ _OPS: dict[str, _OpSpec] = {
         ("io/error", "io/streams", "cli/stdin"),
         ("get-stdin", "bread"), ("error",), needs_alloc=True,
     ),
-    "read_file": _op(
-        4, "i32 i32", "i32",
-        ("io/error", "io/streams", "filesystem/types",
-         "filesystem/preopens"),
-        ("get-directories", "open-at", "read-via", "bread", "err-dbg"),
-        ("error", "istream", "desc"), needs_alloc=True,
-    ),
-    "write_file": _op(
-        5, "i32 i32 i32 i32", "i32",
-        ("io/error", "io/streams", "filesystem/types",
-         "filesystem/preopens"),
-        ("get-directories", "open-at", "write-via", "bwf", "err-dbg"),
-        ("error", "ostream", "desc"), needs_alloc=True,
-    ),
     "args": _op(
         6, "", "i32 i32",
         ("cli/environment",), ("get-arguments",), (), needs_alloc=True,
@@ -225,8 +210,9 @@ _OPS: dict[str, _OpSpec] = {
     # supplies it.  Slots 16 to 25 held the server world's map ops until
     # #1676 made a map the module's own code.
     "hash_key": _op(16, "", "i64", ("random/random",), ("rand64",)),
-    # #1711: a file's bytes, through read_file's and write_file's adapter
-    # bodies, which move the bytes as they are.
+    # #1711: a file's bytes, moved as they are.  Slots 4 and 5 held
+    # `IO.read_file` and `IO.write_file` until the standard library defined
+    # them over these two (spec 9.1.2, 9.5.1).
     "read_bytes": _op(
         26, "i32 i32", "i32",
         ("io/error", "io/streams", "filesystem/types",
@@ -261,8 +247,8 @@ _STDERR_WRITERS = frozenset({"stderr", "contract_fail", "trap"})
 #: The ops that reach a file through the first preopened directory, and so
 #: need the cached preopen descriptor and the filesystem error names; and
 #: the two of them that write one.
-_FS_OPS = frozenset({"read_file", "write_file", "read_bytes", "write_bytes"})
-_FS_WRITERS = frozenset({"write_file", "write_bytes"})
+_FS_OPS = frozenset({"read_bytes", "write_bytes"})
+_FS_WRITERS = frozenset({"write_bytes"})
 
 #: Entries the cli world's dispatch table holds — one past the highest slot
 #: in :data:`_OPS`, and the same number the core module imports.  Derived
@@ -774,8 +760,6 @@ def _build_statics(
         msgs["unk"] = "unknown filesystem error"
     if used & _FS_WRITERS:
         msgs["closed"] = "stream closed"
-    if "read_file" in used:
-        msgs["u8bad"] = INVALID_UTF8
 
     cursor = arena_base + _SLAB_SIZE
     errtab = 0
@@ -1104,7 +1088,7 @@ def _adapter_fields(used: set[str], lay: _Layout) -> list[str]:
         # descriptor is cached for the process lifetime — get-directories
         # returns a fresh OWNED descriptor per call, so re-fetching per
         # file op would leak one handle into the instance's resource
-        # table on every IO.read_file/write_file (CR review, PR #849).
+        # table on every IO.read_bytes/write_bytes (CR review, PR #849).
         fields.append("  (global $preopen_fd (mut i32) (i32.const -2))")
 
     segments, _refs, _errtab, _bump = _build_statics(used, lay.arena_base)
@@ -1266,115 +1250,7 @@ def _helper_funcs(used: set[str], lay: _Layout) -> list[str]:
         out.append(_strip_path())
         out.append(_errno_str(lay))
         out.append(_debug_string(lay))
-    if "read_file" in used:
-        out.append(_utf8_bad_at())
-        out.append(_utf8_err(lay))
     return out
-
-
-def _utf8_bad_at() -> str:
-    """``$utf8_bad_at(src, n)``: -1 when the *n* bytes at *src* are
-    well-formed UTF-8, and otherwise the offset of the first byte of the
-    first sequence that is not.  The scan is `bytes_to_string`'s own
-    (:func:`vera.wasm.calls_encoding.utf8_scan`), so `IO.read_file` reads a
-    file by the one table spec §9.6.11 states (spec §9.5.1, #1731)."""
-    scan = utf8_scan("$src", "$n", "$i", "$lead", "$need", "$lo", "$hi",
-                     "$second")
-    body = "".join(f"    {line}\n" for line in scan)
-    return (
-        "  (func $utf8_bad_at (param $src i32) (param $n i32) "
-        "(result i32)\n"
-        "    (local $i i32)\n"
-        "    (local $lead i32)\n"
-        "    (local $need i32)\n"
-        "    (local $lo i32)\n"
-        "    (local $hi i32)\n"
-        "    (local $second i32)\n"
-        "    block $u8_bad\n"
-        f"{body}"
-        "    i32.const -1\n"
-        "    return\n"
-        "    end\n"
-        "    local.get $i\n"
-        "  )"
-    )
-
-
-def _utf8_err(lay: _Layout) -> str:
-    """``$utf8_err(at)``: the `Err` of `IO.read_file` for a file that is not
-    UTF-8, ``invalid UTF-8 at byte N`` with *at* as ``N`` in decimal, the
-    sentence `bytes_to_string` and the native host give (spec §9.5.1)."""
-    pre_ptr, pre_len = lay.statics["u8bad"]
-    return (
-        "  (func $utf8_err (param $at i32) (result i32)\n"
-        "    (local $digits i32)\n"
-        "    (local $v i32)\n"
-        "    (local $len i32)\n"
-        "    (local $msg i32)\n"
-        "    (local $p i32)\n"
-        # How many decimal digits `at` has.
-        "    i32.const 1\n"
-        "    local.set $digits\n"
-        "    local.get $at\n"
-        "    local.set $v\n"
-        "    block $counted\n"
-        "    loop $count\n"
-        "      local.get $v\n"
-        "      i32.const 10\n"
-        "      i32.lt_u\n"
-        "      br_if $counted\n"
-        "      local.get $v\n"
-        "      i32.const 10\n"
-        "      i32.div_u\n"
-        "      local.set $v\n"
-        "      local.get $digits\n"
-        "      i32.const 1\n"
-        "      i32.add\n"
-        "      local.set $digits\n"
-        "      br $count\n"
-        "    end\n"
-        "    end\n"
-        # The message: the static prefix, then the digits.
-        f"    i32.const {pre_len}\n"
-        "    local.get $digits\n"
-        "    i32.add\n"
-        "    local.tee $len\n"
-        "    call $alloc\n"
-        "    local.set $msg\n"
-        "    local.get $msg\n"
-        f"    i32.const {pre_ptr}\n"
-        f"    i32.const {pre_len}\n"
-        "    memory.copy\n"
-        # The digits, from the last to the first.
-        "    local.get $msg\n"
-        "    local.get $len\n"
-        "    i32.add\n"
-        "    local.set $p\n"
-        "    local.get $at\n"
-        "    local.set $v\n"
-        "    loop $digit\n"
-        "      local.get $p\n"
-        "      i32.const 1\n"
-        "      i32.sub\n"
-        "      local.tee $p\n"
-        "      local.get $v\n"
-        "      i32.const 10\n"
-        "      i32.rem_u\n"
-        "      i32.const 48\n"
-        "      i32.add\n"
-        "      i32.store8\n"
-        "      local.get $v\n"
-        "      i32.const 10\n"
-        "      i32.div_u\n"
-        "      local.tee $v\n"
-        "      br_if $digit\n"
-        "    end\n"
-        "    i32.const 1\n"
-        "    local.get $msg\n"
-        "    local.get $len\n"
-        "    call $mk_res_str\n"
-        "  )"
-    )
 
 
 def _ensure_handle(which: str, lower: str) -> str:
@@ -1517,8 +1393,8 @@ def _get_preopen(lay: _Layout) -> str:
     Fetched ONCE and cached in ``$preopen_fd`` (sentinel -2 =
     unfetched): every ``get-directories`` call returns a fresh OWNED
     descriptor list, so fetching per file op would leak one handle
-    into the instance's resource table on every ``IO.read_file`` /
-    ``write_file`` (CR review, PR #849).  The cached descriptor (and
+    into the instance's resource table on every ``IO.read_bytes`` /
+    ``write_bytes`` (CR review, PR #849).  The cached descriptor (and
     any extra preopens in the one fetched list) are process-lifetime
     resources, same as the cached std stream handles.  v1 uses the
     first preopen only (the runner preopens CWD at "/"); multi-preopen
@@ -2321,27 +2197,11 @@ def _op_read_char(lay: _Layout) -> str:
     )
 
 
-def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
+def _op_read_bytes(lay: _Layout) -> str:
     """The adapter's read of a file whole: its bytes as they are, the `Ok`
-    payload of `IO.read_file` and, under *name* ``read_bytes``, of
-    `IO.read_bytes` (a `String` and an `Array<Byte>` lay their bytes out
-    alike).  `IO.read_file` checks the bytes are well-formed UTF-8 first,
-    and is the `Err` ``invalid UTF-8 at byte N`` when they are not (spec
-    §9.5.1, #1731); `IO.read_bytes` takes them as they are."""
-    utf8_check = (
-        "    local.get $buf\n"
-        "    local.get $n\n"
-        "    call $utf8_bad_at\n"
-        "    local.tee $bad\n"
-        "    i32.const -1\n"
-        "    i32.ne\n"
-        "    if\n"
-        "      local.get $bad\n"
-        "      call $utf8_err\n"
-        "      return\n"
-        "    end\n"
-    ) if name == "read_file" else ""
-    bad_local = "    (local $bad i32)\n" if name == "read_file" else ""
+    payload of `IO.read_bytes`.  `IO.read_file` is the module's, over this
+    (spec 9.5.1): the adapter decodes nothing."""
+    name = "read_bytes"
     nopre_ptr, nopre_len = lay.statics["nopre"]
     op = lay.slab("open")
     st = lay.slab("stream")
@@ -2360,7 +2220,6 @@ def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
         "    (local $new i32)\n"
         "    (local $mp i32)\n"
         "    (local $ml i32)\n"
-        f"{bad_local}"
         "    call $get_preopen\n"
         "    local.tee $dfd\n"
         "    i32.const -1\n"
@@ -2529,7 +2388,6 @@ def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
         "      call $mk_res_str\n"
         "      return\n"
         "    end\n"
-        f"{utf8_check}"
         "    i32.const 0\n"
         "    local.get $buf\n"
         "    local.get $n\n"
@@ -2538,10 +2396,11 @@ def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
     )
 
 
-def _op_write_file(lay: _Layout, name: str = "write_file") -> str:
+def _op_write_bytes(lay: _Layout) -> str:
     """The adapter's write of a file whole from the bytes of its data, as
-    they are: `IO.write_file`'s string and, under *name* ``write_bytes``,
-    `IO.write_bytes`'s array."""
+    they are: `IO.write_bytes`'s array.  `IO.write_file` is the module's,
+    over this (spec 9.5.1): the adapter encodes nothing."""
+    name = "write_bytes"
     nopre_ptr, nopre_len = lay.statics["nopre"]
     closed_ptr, closed_len = lay.statics["closed"]
     op = lay.slab("open")
@@ -2581,7 +2440,7 @@ def _op_write_file(lay: _Layout, name: str = "write_file") -> str:
         f"    i32.const {op}\n"
         "    call $l_open_at\n"
         f"    i32.const {op}\n"
-        # u8 discriminant loads — see $write_or_trap / $op_read_file.
+        # u8 discriminant loads — see $write_or_trap / $op_read_bytes.
         "    i32.load8_u\n"
         "    if\n"
         f"      i32.const {op}\n"
@@ -2693,8 +2552,6 @@ _OP_EMITTERS: dict[str, Callable[[_Layout], str]] = {
     "stderr": _op_stderr,
     "read_line": _op_read_line,
     "read_char": _op_read_char,
-    "read_file": _op_read_file,
-    "write_file": _op_write_file,
     "args": _op_args,
     "get_env": _op_get_env,
     "time": _op_time,
@@ -2706,8 +2563,8 @@ _OP_EMITTERS: dict[str, Callable[[_Layout], str]] = {
     "hash_key": _op_hash_key,
     "contract_fail": _op_contract_fail,
     "trap": _op_trap,
-    "read_bytes": lambda lay: _op_read_file(lay, "read_bytes"),
-    "write_bytes": lambda lay: _op_write_file(lay, "write_bytes"),
+    "read_bytes": _op_read_bytes,
+    "write_bytes": _op_write_bytes,
 }
 
 
@@ -2963,14 +2820,14 @@ _SERVER_REJECTED_OPS: dict[str, str] = {
                  " wasmtime serve)",
     "read_char": "IO.read_char (stdin is a closed stream under"
                  " wasmtime serve)",
-    "read_file": "IO.read_file (wasi:filesystem is not in the"
-                 " wasmtime serve proxy world)",
-    "write_file": "IO.write_file (wasi:filesystem is not in the"
-                  " wasmtime serve proxy world)",
+    # `IO.read_file` and `IO.write_file` are the module's, over these two
+    # (spec 9.5.1), so a handler that calls one is refused here, naming it.
     "read_bytes": "IO.read_bytes (wasi:filesystem is not in the"
-                  " wasmtime serve proxy world)",
+                  " wasmtime serve proxy world), which IO.read_file reads"
+                  " through",
     "write_bytes": "IO.write_bytes (wasi:filesystem is not in the"
-                   " wasmtime serve proxy world)",
+                   " wasmtime serve proxy world), which IO.write_file"
+                   " writes through",
     "args": "IO.args (wasi:cli/environment is not in the wasmtime"
             " serve proxy world)",
     "get_env": "IO.get_env (wasi:cli/environment is not in the"

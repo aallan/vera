@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 from vera import ast
 
 if TYPE_CHECKING:  # pragma: no cover — vera.builtins reads this module
-    from vera.builtins import BuiltinSpec
+    from vera.builtins import BuiltinSpec, Signature
 
 
 # #851 — synthetic origin filename for prelude-injected declarations.
@@ -81,7 +81,7 @@ LIBRARY_DIR = Path(__file__).parent / "library"
 #: The library's files, by name, in the order they are injected: the
 #: order of the source buffer the injected declarations' spans index into.
 LIBRARY_FILES: tuple[str, ...] = (
-    "core", "option", "result", "array", "json", "html", "request",
+    "core", "option", "result", "array", "io", "json", "html", "request",
     "response",
 )
 
@@ -372,11 +372,56 @@ def _registry_var(name: str) -> str:
     return name.removeprefix(_PRELUDE_TYPEVAR_PREFIX)
 
 
+#: The library file whose functions define operations of the ``IO`` effect
+#: (spec §9.1.2), and the prefix that names the operation each defines:
+#: ``io_read_file`` in ``io.vera`` is the definition of ``IO.read_file``.
+_OPERATION_FILE = "io"
+_OPERATION_EFFECT = "IO"
+_OPERATION_PREFIX = "io_"
+
+
+def _defines_operation(fn: ast.FnDecl) -> bool:
+    """Whether the library function *fn* is the definition of an effect
+    operation (:func:`library_operations`) rather than a built-in."""
+    return (_file_of(fn) == _OPERATION_FILE
+            and fn.name.startswith(_OPERATION_PREFIX))
+
+
 @functools.lru_cache(maxsize=1)
-def library_builtins() -> tuple[BuiltinSpec, ...]:
-    """The built-in registry's record of every function the library
-    declares, built from its declaration, in file order: the records
-    :data:`vera.builtins.BUILTINS` holds with a ``Prelude`` lowering.
+def library_operations() -> Mapping[tuple[str, str], str]:
+    """The effect operations the library defines, each by the link name of
+    the function that defines it: ``("IO", "read_file")`` is
+    ``io_read_file`` (spec §9.1.2).
+
+    The function's declaration is the one place the operation's signature
+    is written (:func:`library_operation_signatures`, which the checker's
+    ``IO`` effect reads); a qualified call of the operation is a call of
+    the function, which the typed program reaches
+    (:func:`vera.typed.derive`) and code generation calls; and the function
+    is not a built-in a program calls by name (:func:`library_builtins`
+    leaves it out).  A host implements no such operation: it performs the
+    byte operation the function's body calls.  Cached: the files are the
+    package's.
+    """
+    return MappingProxyType({
+        (_OPERATION_EFFECT, fn.name.removeprefix(_OPERATION_PREFIX)): fn.name
+        for fn in _library_fns() if _defines_operation(fn)
+    })
+
+
+def library_operation_signatures(effect: str) -> Mapping[str, Signature]:
+    """The signature of each operation of *effect* the library defines, by
+    operation name, resolved from its defining function's declaration as a
+    built-in record's is (:func:`_library_signatures`)."""
+    signatures = _library_signatures()
+    return {op: signatures[fn] for (eff, op), fn in library_operations().items()
+            if eff == effect}
+
+
+@functools.lru_cache(maxsize=1)
+def _library_signatures() -> Mapping[str, Signature]:
+    """The registry's signature of every function the library declares, by
+    name, in file order.
 
     The declaration is the one place a library function's name, signature
     and contract are written.  Its parameter and result types, its type
@@ -384,14 +429,10 @@ def library_builtins() -> tuple[BuiltinSpec, ...]:
     the resolver every reader of a type expression shares
     (:func:`vera.naming.resolve_type_expr`), against the library's own type
     aliases and data types, so the registry's signature is the one the
-    checker gives the declaration when it checks the library's bodies.  The
-    contract is not copied: the verifier and code generation read it from
-    the declaration.  What a declaration cannot state, the version that
-    first registered the function, is :data:`vera.builtins.LIBRARY_SINCE`,
-    and its keys must be exactly the library's functions.  Cached: the
-    files are the package's.
+    checker gives the declaration when it checks the library's bodies.
+    Cached: the files are the package's.
     """
-    from vera.builtins import LIBRARY_SINCE, BuiltinSpec, Prelude, Signature
+    from vera.builtins import Signature
     from vera.naming import (
         AliasEnv,
         alias_env_of_decls,
@@ -413,15 +454,8 @@ def library_builtins() -> tuple[BuiltinSpec, ...]:
         aliases=aliases.aliases, alias_params=aliases.alias_params,
         data_types={d.name: index for index, d in enumerate(decls)
                     if isinstance(d, ast.DataDecl)})
-    fns = [d for d in decls if isinstance(d, ast.FnDecl)]
-    names = {fn.name for fn in fns}
-    if names != set(LIBRARY_SINCE):
-        raise ValueError(
-            "vera.builtins.LIBRARY_SINCE must name exactly the library's"
-            f" functions: missing {sorted(names - set(LIBRARY_SINCE))},"
-            f" not in the library {sorted(set(LIBRARY_SINCE) - names)}")
-    specs: list[BuiltinSpec] = []
-    for fn in fns:
+    out: dict[str, Signature] = {}
+    for fn in (d for d in decls if isinstance(d, ast.FnDecl)):
         forall = fn.forall_vars or ()
         rename: dict[str, Type] = {v: TypeVar(_registry_var(v)) for v in forall}
         signature = substitute(resolve_type_expr(
@@ -433,17 +467,43 @@ def library_builtins() -> tuple[BuiltinSpec, ...]:
             raise ValueError(  # pragma: no cover — the library's own typo
                 f"library function {fn.name!r} has a type the registry"
                 " cannot state")
-        specs.append(BuiltinSpec(
-            fn.name,
-            Signature(
-                signature.params, signature.return_type,
-                tuple(map(_registry_var, forall)) or None,
-                signature.effect,
-                tuple((c.ability_name, _registry_var(c.type_var))
-                      for c in fn.forall_constraints or ())),
-            since=LIBRARY_SINCE[fn.name],
-            lowering=Prelude(_file_of(fn))))
-    return tuple(specs)
+        out[fn.name] = Signature(
+            signature.params, signature.return_type,
+            tuple(map(_registry_var, forall)) or None,
+            signature.effect,
+            tuple((c.ability_name, _registry_var(c.type_var))
+                  for c in fn.forall_constraints or ()))
+    return MappingProxyType(out)
+
+
+@functools.lru_cache(maxsize=1)
+def library_builtins() -> tuple[BuiltinSpec, ...]:
+    """The built-in registry's record of every function the library
+    declares that does not define an effect operation
+    (:func:`library_operations`), built from its declaration
+    (:func:`_library_signatures`), in file order: the records
+    :data:`vera.builtins.BUILTINS` holds with a ``Prelude`` lowering.
+
+    The contract is not copied: the verifier and code generation read it
+    from the declaration.  What a declaration cannot state, the version
+    that first registered the function, is
+    :data:`vera.builtins.LIBRARY_SINCE`, and its keys must be exactly the
+    library's built-ins.  Cached: the files are the package's.
+    """
+    from vera.builtins import LIBRARY_SINCE, BuiltinSpec, Prelude
+
+    fns = [fn for fn in _library_fns() if not _defines_operation(fn)]
+    names = {fn.name for fn in fns}
+    if names != set(LIBRARY_SINCE):
+        raise ValueError(
+            "vera.builtins.LIBRARY_SINCE must name exactly the library's"
+            f" functions: missing {sorted(names - set(LIBRARY_SINCE))},"
+            f" not in the library {sorted(set(LIBRARY_SINCE) - names)}")
+    signatures = _library_signatures()
+    return tuple(
+        BuiltinSpec(fn.name, signatures[fn.name], since=LIBRARY_SINCE[fn.name],
+                    lowering=Prelude(_file_of(fn)))
+        for fn in fns)
 
 
 @functools.lru_cache(maxsize=1)

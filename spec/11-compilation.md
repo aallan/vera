@@ -275,14 +275,12 @@ The memory is exported so the host runtime can read string data for IO operation
 
 ### 11.7.1 IO
 
-The `IO` effect is implemented via host imports. Each IO operation the program uses generates a corresponding import. The WASM import signatures:
+The `IO` effect is implemented via host imports. Each IO operation the program uses generates a corresponding import, except `read_file` and `write_file`, which the standard library defines over `read_bytes` and `write_bytes` (Chapter 9, Section 9.5.1): a program that uses one is compiled with its library definition, which imports the byte operation. The WASM import signatures:
 
 | Operation | Import signature |
 |-----------|-----------------|
 | `print` | `(import "vera" "print" (func $vera.print (param i32 i32)))` |
 | `read_line` | `(import "vera" "read_line" (func $vera.read_line (result i32 i32)))` |
-| `read_file` | `(import "vera" "read_file" (func $vera.read_file (param i32 i32) (result i32)))` |
-| `write_file` | `(import "vera" "write_file" (func $vera.write_file (param i32 i32 i32 i32) (result i32)))` |
 | `read_bytes` | `(import "vera" "read_bytes" (func $vera.read_bytes (param i32 i32) (result i32)))` |
 | `write_bytes` | `(import "vera" "write_bytes" (func $vera.write_bytes (param i32 i32 i32 i32) (result i32)))` |
 | `args` | `(import "vera" "args" (func $vera.args (result i32 i32)))` |
@@ -293,7 +291,7 @@ The `IO` effect is implemented via host imports. Each IO operation the program u
 | `time` | `(import "vera" "time" (func $vera.time (result i64)))` |
 | `stderr` | `(import "vera" "stderr" (func $vera.stderr (param i32 i32)))` |
 
-Only the operations the program uses are imported. Operations that return host-allocated data (`read_line`, `read_char`, `read_file`, `write_file`, `read_bytes`, `write_bytes`, `args`, `get_env`) cause the module to export its `$alloc` function, as `"vera.alloc"`, so the host can allocate WASM memory.  Every name the module exports its runtime under starts with `vera.`, which no Vera identifier can spell, so a program's public function named `alloc` is exported beside the allocator.
+Only the operations the program uses are imported. Operations that return host-allocated data (`read_line`, `read_char`, `read_bytes`, `write_bytes`, `args`, `get_env`) cause the module to export its `$alloc` function, as `"vera.alloc"`, so the host can allocate WASM memory.  Every name the module exports its runtime under starts with `vera.`, which no Vera identifier can spell, so a program's public function named `alloc` is exported beside the allocator.
 
 `IO.exit` emits `unreachable` after the call since the process terminates. Operations returning `Result` or `Option` return an `i32` heap pointer to the ADT; operations returning `String` or `Array<String>` return an `(i32, i32)` pair.
 

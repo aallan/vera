@@ -833,14 +833,6 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
         "divides by the constant 10^6",
     ),
     NativeSite(
-        "codegen/wasi.py:_utf8_err", "i32.div_u", 2,
-        "divides by the constant 10",
-    ),
-    NativeSite(
-        "codegen/wasi.py:_utf8_err", "i32.rem_u", 1,
-        "divides by the constant 10",
-    ),
-    NativeSite(
         "codegen/wasi.py:_op_random_int", "i64.rem_u", 2,
         "a zero range (the full 2^64 span) returns before either remainder",
     ),

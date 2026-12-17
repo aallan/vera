@@ -35,10 +35,8 @@ The module imports host functions from the runtime for two distinct reasons. The
 | `vera.print` | `(i32, i32) -> ()` | Program uses `IO.print` |
 | `vera.read_line` | `() -> (i32, i32)` | Program uses `IO.read_line` |
 | `vera.read_char` | `() -> (i32)` | Program uses `IO.read_char` |
-| `vera.read_file` | `(i32, i32) -> (i32)` | Program uses `IO.read_file` |
-| `vera.write_file` | `(i32, i32, i32, i32) -> (i32)` | Program uses `IO.write_file` |
-| `vera.read_bytes` | `(i32, i32) -> (i32)` | Program uses `IO.read_bytes` |
-| `vera.write_bytes` | `(i32, i32, i32, i32) -> (i32)` | Program uses `IO.write_bytes` |
+| `vera.read_bytes` | `(i32, i32) -> (i32)` | Program uses `IO.read_bytes` or `IO.read_file` |
+| `vera.write_bytes` | `(i32, i32, i32, i32) -> (i32)` | Program uses `IO.write_bytes` or `IO.write_file` |
 | `vera.args` | `() -> (i32, i32)` | Program uses `IO.args` |
 | `vera.exit` | `(i64) -> ()` | Program uses `IO.exit` |
 | `vera.get_env` | `(i32, i32) -> (i32)` | Program uses `IO.get_env` |
@@ -108,7 +106,7 @@ Imports are only emitted when the program uses the corresponding host-backed fea
 
 ### 12.2.3 Linear Memory
 
-The module exports its linear memory as `"vera.memory"`. The memory's initial size is the number of 64 KiB pages that holds everything the layout places below the heap (Section 12.5): the string data and, when the program needs the allocator, the GC regions above it; it is at least one page, and the heap grows on demand from there. The host runtime uses this export to read string data for `IO.print` and to write data returned by host functions (e.g., `IO.read_line`, `IO.read_file`).
+The module exports its linear memory as `"vera.memory"`. The memory's initial size is the number of 64 KiB pages that holds everything the layout places below the heap (Section 12.5): the string data and, when the program needs the allocator, the GC regions above it; it is at least one page, and the heap grows on demand from there. The host runtime uses this export to read string data for `IO.print` and to write data returned by host functions (e.g., `IO.read_line`, `IO.read_bytes`).
 
 When the program uses IO operations that return strings or ADTs (`IO.read_line`, `IO.read_char`, `IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`, `IO.args`, `IO.get_env`), the module also exports the `$alloc` function, as `"vera.alloc"`, so the host can allocate memory in the WASM linear memory for return values. The fire-and-forget operations (`IO.print`, `IO.exit`, `IO.sleep`, `IO.time`, `IO.stderr`) do not allocate: `vera.print`, `vera.stderr`, and `vera.sleep` take only primitive parameters and return nothing; `vera.time` returns an `i64` scalar; `vera.exit` traps without returning. Modules that use only these operations do not need `$alloc` exported.
 
@@ -148,7 +146,7 @@ Each execution creates a fresh engine, module, linker, and store. There is no pe
 The linker resolves all imports before instantiation. If the module imports a host function that the linker has not defined, instantiation fails with an error.
 
 The linker registers host functions before instantiation:
-1. IO host functions, registered for each IO operation the module imports (`vera.print`, `vera.read_line`, `vera.read_char`, `vera.read_file`, `vera.write_file`, `vera.read_bytes`, `vera.write_bytes`, `vera.args`, `vera.exit`, `vera.get_env`, `vera.sleep`, `vera.time`, `vera.stderr`).
+1. IO host functions, registered for each IO operation the module imports (`vera.print`, `vera.read_line`, `vera.read_char`, `vera.read_bytes`, `vera.write_bytes`, `vera.args`, `vera.exit`, `vera.get_env`, `vera.sleep`, `vera.time`, `vera.stderr`).
 2. `vera.state_get_{T}` / `vera.state_put_{T}` / `vera.state_push_{T}` / `vera.state_pop_{T}`, registered for each concrete `State<T>` type used by the program.
 3. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; the math functions (`vera.log`, `vera.sin`, …); Markdown, Regex, JSON, HTML and `Decimal`; `Http`, the fused `Async` requests, `Inference` and `DB`; the wrapper table's handle imports; and `vera.hash_key`. Each binder defines only the imports of its family the module declares.
 
@@ -167,7 +165,7 @@ Arguments are passed as WASM values. The CLI parses string arguments to integers
 
 ### 12.4.1 IO Operations
 
-The IO effect provides thirteen host function bindings. Each is imported only when the program uses the corresponding `IO.*` qualified call.
+The IO effect provides eleven host function bindings. Each is imported only when the program uses the corresponding `IO.*` qualified call. `IO.read_file` and `IO.write_file` are not among them: the standard library defines them over `IO.read_bytes` and `IO.write_bytes` (Chapter 9, Sections 9.1.2 and 9.5.1), so a program that uses one imports the byte operation beneath it.
 
 #### 12.4.1.1 IO.print
 
@@ -201,39 +199,11 @@ The `execute()` function accepts an optional `stdin` parameter. If provided, `re
 
 #### 12.4.1.3 IO.read\_file
 
-**Import:** `(import "vera" "read_file" (func $vera.read_file (param i32 i32) (result i32)))`
-
-**Parameters:**
-- `path_ptr` (i32): byte offset of the file path string.
-- `path_len` (i32): length of the file path in bytes.
-
-**Returns:** `i32`, a heap pointer to a `Result<String, String>` ADT value.
-
-**Behaviour:**
-1. Decode the file path from linear memory.
-2. Attempt to read the file's bytes, with no line ending translated, and check that they are well-formed UTF-8 (Chapter 9, Section 9.5.1).
-3. On success: construct a `Result.Ok` ADT on the WASM heap containing the file's bytes as a String (tag=0, str\_ptr, str\_len). Return the heap pointer.
-4. On failure: construct a `Result.Err` ADT containing the error message (tag=1, str\_ptr, str\_len). Return the heap pointer. For bytes that are not well-formed UTF-8 the message is `invalid UTF-8 at byte N` (Chapter 9, Section 9.5.1).
-
-The host allocates memory via the exported `$alloc` function.
+No import. `IO.read_file(p)` is the library function `io_read_file`, compiled into the module: it calls `vera.read_bytes` (Section 12.4.1.12) and decodes the bytes with `bytes_to_string`'s inline code (Chapter 9, Sections 9.5.1 and 9.6.11). No host decodes a file's bytes.
 
 #### 12.4.1.4 IO.write\_file
 
-**Import:** `(import "vera" "write_file" (func $vera.write_file (param i32 i32 i32 i32) (result i32)))`
-
-**Parameters:**
-- `path_ptr` (i32): byte offset of the file path string.
-- `path_len` (i32): length of the file path in bytes.
-- `data_ptr` (i32): byte offset of the content string.
-- `data_len` (i32): length of the content in bytes.
-
-**Returns:** `i32`, a heap pointer to a `Result<Unit, String>` ADT value.
-
-**Behaviour:**
-1. Decode the file path from linear memory, and read the content string's bytes.
-2. Attempt to write those bytes to the file as they are, with no byte decoded, replaced or translated, a line ending included (Chapter 9, Section 9.5.1).
-3. On success: construct a `Result.Ok` ADT with tag=0 (no payload for Unit). Return the heap pointer.
-4. On failure: construct a `Result.Err` ADT containing the error message (tag=1, str\_ptr, str\_len). Return the heap pointer.
+No import. `IO.write_file(p, s)` is the library function `io_write_file`, compiled into the module: it calls `vera.write_bytes` (Section 12.4.1.13) with `string_to_bytes(s)` (Chapter 9, Section 9.5.1). No host encodes a string.
 
 #### 12.4.1.5 IO.args
 
@@ -785,8 +755,7 @@ The browser runtime provides browser-appropriate implementations of IO operation
 | `IO.print` | Appends to internal buffer, flushed via `getStdout()` | Writes to stdout capture buffer |
 | `IO.read_line` | Reads from pre-queued input array, falls back to `prompt()` | Reads from `stdin` parameter or process stdin |
 | `IO.read_char` | Returns `Result.Err`, since reading a key needs JSPI suspend/resume and the browser runtime does not implement it | Unix TTY: `tty.setcbreak()` then `sys.stdin.read(1)`, terminal restored in a `finally`. cbreak, not raw, so `ISIG` stays on and Ctrl-C still raises `SIGINT` (exit 130) instead of arriving as a byte; Ctrl-D (`\x04`) reaches the read as a literal in cbreak and is mapped to `Err("EOF")`. Windows TTY: `msvcrt.getwch()`. Redirected or piped stdin (either platform): `sys.stdin.read(1)`, where a `\x04` in the stream is an ordinary character and only an empty read is `Err("EOF")` |
-| `IO.read_file` | Returns `Result.Err("File I/O not available in browser")` | Reads from filesystem |
-| `IO.write_file` | Returns `Result.Err("File I/O not available in browser")` | Writes to filesystem |
+| `IO.read_bytes`, `IO.write_bytes` | Return `Result.Err("File I/O not available in browser")`, and so do `IO.read_file` and `IO.write_file`, which the module defines over them | Read and write the filesystem |
 | `IO.args` | Returns configurable array (default empty) | Returns CLI arguments |
 | `IO.exit` | Throws `VeraExit` error with exit code | Raises `_VeraExit` exception |
 | `IO.get_env` | Returns `Option.None` (configurable map) | Reads from `os.environ` |

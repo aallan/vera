@@ -568,17 +568,9 @@ function hostReadLine() {
   return allocString(line);
 }
 
-/** vera.read_file(pathPtr, pathLen) → Result<String, String> heap ptr. */
-function hostReadFile(_pathPtr, _pathLen) {
-  return allocResultErrString('File I/O not available in browser');
-}
-
-/** vera.write_file(pPtr, pLen, dPtr, dLen) → Result<Unit, String> heap ptr. */
-function hostWriteFile(_pPtr, _pLen, _dPtr, _dLen) {
-  return allocResultErrString('File I/O not available in browser');
-}
-
-/** vera.read_bytes(pathPtr, pathLen) → Result<Array<Byte>, String> heap ptr. */
+/** vera.read_bytes(pathPtr, pathLen) → Result<Array<Byte>, String> heap ptr.
+ * `IO.read_file` and `IO.write_file` are the module's own, over this and
+ * `write_bytes` (spec §9.5.1), so they are refused with the same `Err`. */
 function hostReadBytes(_pathPtr, _pathLen) {
   return allocResultErrString('File I/O not available in browser');
 }
@@ -1896,8 +1888,6 @@ const IO_BINDINGS = {
   print: hostPrint,
   read_line: hostReadLine,
   read_char: hostReadChar,
-  read_file: hostReadFile,
-  write_file: hostWriteFile,
   read_bytes: hostReadBytes,
   write_bytes: hostWriteBytes,
   args: hostArgs,
@@ -2080,13 +2070,11 @@ const HOST_IMPORT_ROWS = new Map([
   ["print", "io", ""],
   ["read_bytes", "io", ""],
   ["read_char", "io", ""],
-  ["read_file", "io", ""],
   ["read_line", "io", ""],
   ["sleep", "io", ""],
   ["stderr", "io", ""],
   ["time", "io", ""],
   ["write_bytes", "io", ""],
-  ["write_file", "io", ""],
   ["md_extract_code_blocks", "md", ""],
   ["md_has_code_block", "md", ""],
   ["md_has_heading", "md", ""],

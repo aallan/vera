@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from vera import ast
 from vera.errors import span_bounds, span_text
+from vera.prelude import library_operations
 from vera.types import (
     AdtType,
     FunctionType,
@@ -163,6 +164,14 @@ def _calls_in(node: object, into: _Scope | Template,
                     into.calls.append(item)
                 elif lowered and item.name in library:
                     into.library.append(item.name)
+            elif lowered and isinstance(item, ast.QualifiedCall):
+                # An operation the library defines is a call of the function
+                # that defines it (spec 9.1.2): `IO.read_file` reaches
+                # `io_read_file`.
+                definition = library_operations().get(
+                    (item.qualifier, item.name))
+                if definition is not None and definition in library:
+                    into.library.append(definition)
             elif (lowered and isinstance(item, ast.NamedType)
                     and item.name in types):
                 into.types.append(item.name)

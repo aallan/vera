@@ -384,8 +384,8 @@ The `IO` effect is built-in and provides these operations for interacting with t
 | `print` | `String -> Unit` | Write a UTF-8 string to stdout |
 | `read_line` | `Unit -> String` | Read a line from stdin |
 | `read_char` | `Unit -> Result<String, String>` | Read one character from stdin: cbreak mode on a Unix TTY, where Ctrl-D gives `Err("EOF")`; redirected input reads one character from the stdin stream and gives `Err("EOF")` at end of input |
-| `read_file` | `String -> Result<String, String>` | Read entire file as UTF-8 |
-| `write_file` | `String, String -> Result<Unit, String>` | Write string to file |
+| `read_file` | `String -> Result<String, String>` | Read entire file as UTF-8, `Err` for bytes that are not; defined in the library over `read_bytes` (Chapter 9, Section 9.5.1) |
+| `write_file` | `String, String -> Result<Unit, String>` | Write a string's bytes to file; defined in the library over `write_bytes` (Chapter 9, Section 9.5.1) |
 | `read_bytes` | `String -> Result<Array<Byte>, String>` | Read entire file as its bytes, unchanged |
 | `write_bytes` | `String, Array<Byte> -> Result<Unit, String>` | Write bytes to file, unchanged |
 | `args` | `Unit -> Array<String>` | Get command-line arguments |

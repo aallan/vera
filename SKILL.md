@@ -1374,7 +1374,7 @@ infinity()                         -- returns Float64 (positive infinity)
 The reserved names, in full, from `vera.prelude` (the one source):
 
 <!-- render_lists:begin reserved-names -->
-- A function or a `where` helper (`E151`): `html_attr`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_type`, `option_and_then`, `option_map`, `option_unwrap_or`, `result_map`, `result_unwrap_or`.
+- A function or a `where` helper (`E151`): `html_attr`, `io_read_file`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_type`, `option_and_then`, `option_map`, `option_unwrap_or`, `result_map`, `result_unwrap_or`.
 - A `data` declaration, a `type` alias or a type parameter (`E158`): `Array`, `Decimal`, `Future`, `HtmlNode`, `Json`, `Map`, `MdBlock`, `MdInline`, `Option`, `Ordering`, `Request`, `Response`, `Result`, `Set`, `Tuple`, `UrlParts`.
 <!-- render_lists:end reserved-names -->
 
@@ -1545,8 +1545,8 @@ The IO effect is built-in, so no declaration is needed. It provides these operat
 | `IO.print` | `String -> Unit` | Print a string to stdout (no implicit newline; flushes per call) |
 | `IO.read_line` | `Unit -> String` | Read a line from stdin |
 | `IO.read_char` | `Unit -> Result<String, String>` | Read one character from stdin: cbreak mode on a Unix TTY, where Ctrl-D gives `Err("EOF")`; redirected input reads one character from the stdin stream and gives `Err("EOF")` at end of input.  Not supported on the browser target, which would need JSPI for suspend/resume. |
-| `IO.read_file` | `String -> Result<String, String>` | Read file contents, with no newline translation (a `\r\n` reads as it is) and a byte-order mark kept as U+FEFF; a file that is not UTF-8 is `Err("invalid UTF-8 at byte N")` on every host (use `IO.read_bytes` for it) |
-| `IO.write_file` | `String, String -> Result<Unit, String>` | Write the string's bytes to a file as they are, with no newline translation |
+| `IO.read_file` | `String -> Result<String, String>` | Read file contents: `bytes_to_string` of `IO.read_bytes`, defined in the module, so the same on every host.  No newline translation (a `\r\n` reads as it is), a byte-order mark kept as U+FEFF, and a file that is not UTF-8 is `Err("invalid UTF-8 at byte N")` (use `IO.read_bytes` for it) |
+| `IO.write_file` | `String, String -> Result<Unit, String>` | Write the string's bytes to a file as they are, with no newline translation: `IO.write_bytes` of `string_to_bytes`, defined in the module |
 | `IO.read_bytes` | `String -> Result<Array<Byte>, String>` | Read a file's bytes, unchanged (no UTF-8 decoding, no newline translation) |
 | `IO.write_bytes` | `String, Array<Byte> -> Result<Unit, String>` | Write bytes to a file, unchanged |
 | `IO.args` | `Unit -> Array<String>` | Get command-line arguments |
