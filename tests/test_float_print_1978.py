@@ -45,7 +45,6 @@ import json
 import math
 import random
 import re
-import shutil
 import struct
 import subprocess
 from decimal import Decimal
@@ -55,6 +54,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import HAS_EXNREF, harness_command, needs_node as _needs_node
 from tests.codegen_helpers import reached_functions, trapping_instructions
 from vera.wasm.float_print import float_text
 
@@ -69,8 +69,6 @@ pytestmark = pytest.mark.matrix(decides=[
 ])
 
 ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 
 _MAX = 1.7976931348623157e308
 _MIN_NORMAL = 2.2250738585072014e-308
@@ -402,8 +400,6 @@ def test_a_parameter_by_each_route(name: str, route: str) -> None:
 # Literals in one program, under both hosts
 # ---------------------------------------------------------------------------
 
-_needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
-
 _ALL = [*_FLOATS.values(), *_SAMPLE]
 
 
@@ -430,7 +426,7 @@ def _print_module() -> pipeline.Compiled:
 
 def _node(wasm: Path) -> dict[str, object]:
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
     )
     assert proc.returncode == 0, proc.stderr
@@ -773,7 +769,7 @@ def test_repro_a_negative_decimal_keeps_its_sign_on_both_hosts(
     want = ["-0.001", "-1E+3", "-1E-7", "0E+3", "0.000"]
     compiled = pipeline.compile(_decimal_program(cells), file="r.vera")
     assert pipeline.run(compiled).stdout.splitlines() == want
-    if NODE is None:
+    if not HAS_EXNREF:
         return
     wasm = tmp_path / "r.wasm"
     wasm.write_bytes(compiled.result.wasm_bytes)

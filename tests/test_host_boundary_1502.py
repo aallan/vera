@@ -36,7 +36,6 @@ from __future__ import annotations
 import functools
 import json
 import re
-import shutil
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -45,6 +44,9 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import (
+    HAS_EXNREF, NEEDS_NODE_REASON, NODE, harness_command, node_command,
+)
 from vera.builtins import BUILTINS, HOST_IMPORTS, Failure, Host, host_failure
 
 pytestmark = [
@@ -74,8 +76,6 @@ def _finalizers_at_the_recursion_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.unraisablehook", lambda _report: None)
 
 ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 
 #: Text a failure message must never carry: a library's own words for the
 #: causes the issue names, or an instruction about Python.
@@ -479,12 +479,12 @@ def _native(builtin: str, i: int) -> Outcome:
 
 
 def _browser(builtin: str, i: int, tmp_path: Path) -> Outcome:
-    if NODE is None:
-        pytest.skip("Node.js is not on PATH")
+    if not HAS_EXNREF:
+        pytest.skip(NEEDS_NODE_REASON)
     wasm = tmp_path / f"{builtin}.wasm"
     wasm.write_bytes(_compiled(builtin).result.wasm_bytes)
     proc = subprocess.run(
-        [NODE, "--experimental-wasm-exnref", str(HARNESS), str(wasm), "--fn", f"c{i}"],
+        harness_command(wasm, "--fn", f"c{i}"),
         capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
@@ -822,12 +822,12 @@ def test_a_runtime_invariant_inside_a_failure_valued_import_stops_the_program(
         outcome = (Outcome(ran.trap.stdout, True, ran.trap.kind, str(ran.trap))
                    if ran.trap is not None else Outcome(ran.stdout))
     else:
-        if NODE is None:
-            pytest.skip("Node.js is not on PATH")
+        if not HAS_EXNREF:
+            pytest.skip(NEEDS_NODE_REASON)
         path = tmp_path / "invariant.wasm"
         path.write_bytes(wasm)
         proc = subprocess.run(
-            [NODE, "--experimental-wasm-exnref", str(HARNESS), str(path), "--fn", invariant.fn],
+            harness_command(path, "--fn", invariant.fn),
             capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
         out = json.loads(proc.stdout)
         outcome = (Outcome(out.get("stdout", ""), True, out.get("trapKind") or "", out["error"])
@@ -864,8 +864,8 @@ def test_repro_browser_regex_memory_exhaustion_is_the_boundary_sentence(tmp_path
     refusal it is not; the native host names memory exhaustion with the
     boundary's sentence, and so does the browser now.  Browser only: the
     native host would build the 600-million-character string."""
-    if NODE is None:
-        pytest.skip("Node.js is not on PATH")
+    if not HAS_EXNREF:
+        pytest.skip(NEEDS_NODE_REASON)
     source = _HELPERS + """
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -878,7 +878,7 @@ public fn main(@Unit -> @Unit)
     wasm = tmp_path / "regex_memory.wasm"
     wasm.write_bytes(compiled.result.wasm_bytes)
     proc = subprocess.run(
-        [NODE, "--experimental-wasm-exnref", str(HARNESS), str(wasm), "--fn", "main"],
+        harness_command(wasm, "--fn", "main"),
         capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
     out = json.loads(proc.stdout)
     assert out.get("stdout") == ("Err: regex_replace cannot process this input on this host: "
@@ -922,7 +922,7 @@ def test_both_runtimes_give_the_same_sentence_for_a_cause(cause: str, tmp_path: 
     ))
     probe = tmp_path / "cause.mjs"
     probe.write_text(script, encoding="utf-8")
-    proc = subprocess.run([NODE, str(probe)], capture_output=True, text=True,
+    proc = subprocess.run(node_command(probe), capture_output=True, text=True,
                           encoding="utf-8", timeout=60, check=False)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == expected
@@ -1094,13 +1094,13 @@ def test_repro_random_int_reversed_bounds_wasi(tmp_path: Path) -> None:
 
 @pytest.mark.xfail(strict=True, reason=_RANDOM_REASON)
 def test_repro_random_int_reversed_bounds_browser(tmp_path: Path) -> None:
-    if NODE is None:
-        pytest.skip("Node.js is not on PATH")
+    if not HAS_EXNREF:
+        pytest.skip(NEEDS_NODE_REASON)
     compiled = pipeline.compile(_RANDOM, file="random.vera")
     wasm = tmp_path / "random.wasm"
     wasm.write_bytes(compiled.result.wasm_bytes)
     proc = subprocess.run(
-        [NODE, "--experimental-wasm-exnref", str(HARNESS), str(wasm), "--fn", "main"],
+        harness_command(wasm, "--fn", "main"),
         capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
     out = json.loads(proc.stdout)
     assert out.get("trapKind") == "contract_violation"

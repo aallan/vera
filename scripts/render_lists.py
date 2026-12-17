@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Write the lists that have one source into the files that show them.
 
-A list has one source and is rendered, never copied.  Six lists are
+A list has one source and is rendered, never copied.  Seven lists are
 rendered here, each between a pair of `render_lists` markers in the file
 that shows it:
 
@@ -24,6 +24,10 @@ that shows it:
   registry's ``HOST_IMPORTS`` (``vera/builtins.py``), into the browser
   runtime's roster (``vera/browser/runtime.mjs``), which its import object
   holds every module's imports to.
+- ``handle-tag``: the bit a wrapper ADT sets on the host handle it stores,
+  ``HANDLE_TAG`` in ``vera/heap_layout.py``, into the browser runtime
+  (``vera/browser/runtime.mjs``), which tags a handle it wraps with it as the
+  compiled module and the Python host do.
 - ``signatures-*``: the signature tables of spec chapter 9, from the
   registry's records and the effects' operations (``vera effects``).  Within
   a table only each row's Signature cell is written; its name and its
@@ -617,6 +621,41 @@ def roster_blocks(
 
 
 # ---------------------------------------------------------------------------
+# The wrapper handle's tag bit
+# ---------------------------------------------------------------------------
+
+
+def handle_tag() -> int:
+    """The bit a wrapper ADT sets on the host handle it stores, from the
+    module that is its one source.  The caller puts the tree's root first on
+    `sys.path`."""
+    from vera.heap_layout import HANDLE_TAG
+
+    return HANDLE_TAG
+
+
+def render_handle_tag(tag: int) -> str:
+    """The browser runtime's constant, as it belongs between its markers."""
+    return (
+        "// The bit a wrapper ADT sets on the host handle it stores (#578), so the\n"
+        "// collector's conservative scan never reads the handle as a heap address:\n"
+        "// HANDLE_TAG in vera/heap_layout.py.  scripts/render_lists.py writes this block.\n"
+        f"const HANDLE_TAG = {tag:#x};\n"
+    )
+
+
+def handle_tag_blocks(root: Path, tag: int) -> tuple[list[Rendered], list[str]]:
+    """The browser runtime's tag as it is and as `tag` renders it, and every
+    reason it cannot be rendered."""
+    read = _read(root, ROSTER, {"handle-tag"})
+    if isinstance(read, str):
+        return [], [read]
+    text, spans = read
+    start, end = spans["handle-tag"]
+    return [Rendered(ROSTER, "handle-tag", text[start:end], render_handle_tag(tag))], []
+
+
+# ---------------------------------------------------------------------------
 # The reserved names
 # ---------------------------------------------------------------------------
 
@@ -819,7 +858,7 @@ def signature_blocks(
 
 def _targets(root: Path) -> dict[str, set[str]]:
     targets: dict[str, set[str]] = {path: {"effects"} for path in EFFECT_TARGETS}
-    targets.setdefault(ROSTER, set()).add("host-imports")
+    targets.setdefault(ROSTER, set()).update({"host-imports", "handle-tag"})
     targets.setdefault(SPEC, set()).update(SIGNATURE_BLOCKS)
     for path in RESERVED_TARGETS:
         targets.setdefault(path, set()).add("reserved-names")
@@ -834,12 +873,13 @@ def _targets(root: Path) -> dict[str, set[str]]:
 def plan(
     root: Path, *, effects: Sequence[str] | None = None,
     host_rows: Sequence[tuple[str, str, str]] | None = None,
+    tag: int | None = None,
     known_signatures: dict[str | None, dict[str, str]] | None = None,
     reserved: tuple[Sequence[str], Sequence[str]] | None = None,
     commands: str | None = None,
 ) -> tuple[list[Rendered], list[str]]:
     """Every block in the tree, as it is and as its source renders it, and
-    every reason a block cannot be rendered.  `effects`, `host_rows`,
+    every reason a block cannot be rendered.  `effects`, `host_rows`, `tag`,
     `known_signatures`, `reserved` and `commands` stand in for the
     registries; by default the tree's own are read."""
     names = list(effects) if effects is not None else effect_names()
@@ -847,6 +887,7 @@ def plan(
     for more, more_errors in (
         limitation_blocks(root),
         roster_blocks(root, host_rows if host_rows is not None else host_import_rows()),
+        handle_tag_blocks(root, tag if tag is not None else handle_tag()),
         signature_blocks(
             root, known_signatures if known_signatures is not None else signatures()),
         reserved_blocks(

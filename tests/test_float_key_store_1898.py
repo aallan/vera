@@ -26,7 +26,6 @@ from __future__ import annotations
 import json
 import math
 import re
-import shutil
 import struct
 import subprocess
 from functools import lru_cache
@@ -36,6 +35,7 @@ import pytest
 import wasmtime
 
 from tests import pipeline
+from tests.node_helpers import harness_command, needs_node as _needs_node
 from vera.codegen import CompileResult
 
 # A class instrument (tests/matrix_sample.py): a pull request runs a sample of
@@ -44,26 +44,6 @@ from vera.codegen import CompileResult
 pytestmark = pytest.mark.matrix(decides=["vera/wasm/hamt.py"])
 
 ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
-
-
-def _node_supports_exnref() -> bool:
-    """Whether the Node.js on PATH runs the browser harness's modules."""
-    if NODE is None:
-        return False
-    try:
-        proc = subprocess.run(
-            [NODE, "--experimental-wasm-exnref", "-e", "0"],
-            capture_output=True, timeout=5, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return proc.returncode == 0
-
-
-_needs_node = pytest.mark.skipif(
-    not _node_supports_exnref(),
-    reason="Node.js with --experimental-wasm-exnref is not available")
 
 
 @lru_cache(maxsize=128)
@@ -83,7 +63,7 @@ def _browser(source: str, tmp_path: Path) -> str:
     wasm = tmp_path / "cell.wasm"
     wasm.write_bytes(_compiled(source).wasm_bytes)
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=600, check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)

@@ -52,7 +52,6 @@ import functools
 import itertools
 import json
 import math
-import shutil
 import struct
 import subprocess
 from decimal import Decimal
@@ -62,6 +61,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import HAS_EXNREF, NEEDS_NODE_REASON, harness_command
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/lowering.py",
@@ -626,9 +626,6 @@ def test_repro_the_verifier_refutes_the_old_rule() -> None:
 # 4. The browser host
 # =====================================================================
 
-NODE = shutil.which("node")
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-
 #: The values the browser program builds, each as the native matrix's.
 BROWSER_VALUES = ("zero", "negzero", "pos", "neg", "inf", "neginf", "max",
                   "nan", "negnan")
@@ -667,16 +664,14 @@ def test_the_native_and_browser_hosts_agree_with_the_rule(
                          for d in compiled.errors]
     expected = _browser_expected()
     assert pipeline.run(compiled).stdout == expected
-    if NODE is None:
-        pytest.skip("Node.js is not installed")
+    if not HAS_EXNREF:
+        pytest.skip(NEEDS_NODE_REASON)
     wasm = tmp_path / "order.wasm"
     wasm.write_bytes(compiled.wasm_bytes)
     proc = subprocess.run(
-        [NODE, "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=60,
         check=False)
-    if proc.returncode != 0 and "exnref" in proc.stderr:
-        pytest.skip("Node.js lacks --experimental-wasm-exnref")
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
     assert out["error"] is None, out["error"]

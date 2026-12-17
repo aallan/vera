@@ -54,6 +54,7 @@ import pytest
 
 from tests.codegen_helpers import skip_map_inserts  # noqa: F401  (the fixture)
 from tests import pipeline
+from tests.node_helpers import HARNESS, harness_command, needs_node
 from tests.module_fixture_helpers import build_multi_module, module_value
 from vera import builtins as registry
 from vera.builtins import (
@@ -837,27 +838,25 @@ def test_a_corpus_modules_imports_are_roster_rows(path: Path) -> None:
     assert set(_bound(declared, compiled.result.state_types)) == set(declared)
 
 
+@needs_node
 def test_the_browser_refuses_an_import_no_row_declares(tmp_path: Path) -> None:
-    import shutil
     import subprocess
 
     import wasmtime
 
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("Node.js is not on PATH")
     compiled = pipeline.compile(_SIN).result
     wasm = tmp_path / "unknown.wasm"
     wasm.write_bytes(wasmtime.wat2wasm(_with_import(
         compiled.wat, '  (import "vera" "no_such_import" (func $vera.no_such_import))')))
     proc = subprocess.run(
-        [node, str(ROOT / "vera" / "browser" / "harness.mjs"), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
     # The harness reports a module it cannot initialise on stderr.
     assert proc.returncode != 0 and proc.stdout == "", proc.stdout
     assert "vera.no_such_import, which no row of the built-in registry" in proc.stderr
 
 
+@needs_node
 def test_the_browser_refuses_an_import_it_leaves_unbound(tmp_path: Path) -> None:
     """A declared import of a row the runtime binds nothing for is refused,
     naming its row: run on a copy of the runtime whose roster holds one more
@@ -867,10 +866,7 @@ def test_the_browser_refuses_an_import_it_leaves_unbound(tmp_path: Path) -> None
 
     import wasmtime
 
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("Node.js is not on PATH")
-    browser = ROOT / "vera" / "browser"
+    browser = HARNESS.parent
     runtime = (browser / "runtime.mjs").read_text(encoding="utf-8")
     roster_end = ("].map(([name, family, instance]) => [name, { name, family, instance }]));\n"
                   "// render_lists:end host-imports\n")
@@ -878,13 +874,13 @@ def test_the_browser_refuses_an_import_it_leaves_unbound(tmp_path: Path) -> None
     (tmp_path / "runtime.mjs").write_text(
         runtime.replace(roster_end, '  ["stand_in", "math", ""],\n' + roster_end),
         encoding="utf-8")
-    shutil.copy(browser / "harness.mjs", tmp_path / "harness.mjs")
+    shutil.copy(HARNESS, tmp_path / HARNESS.name)
     compiled = pipeline.compile(_SIN).result
     wasm = tmp_path / "unbound.wasm"
     wasm.write_bytes(wasmtime.wat2wasm(_with_import(
         compiled.wat, '  (import "vera" "stand_in" (func $vera.stand_in))')))
     proc = subprocess.run(
-        [node, str(tmp_path / "harness.mjs"), str(wasm)],
+        harness_command(wasm, harness=tmp_path / HARNESS.name),
         capture_output=True, text=True, encoding="utf-8", timeout=60, check=False)
     assert proc.returncode != 0 and proc.stdout == "", proc.stdout
     assert ("the browser runtime binds no vera.stand_in, an import of the registry's"
@@ -1101,8 +1097,9 @@ def test_compile_result_carries_no_family_set() -> None:
 
 
 def test_the_rendered_blocks_are_the_registrys() -> None:
-    """The browser runtime's roster and spec §9's signature tables are what
-    `scripts/render_lists.py` renders from the registry."""
+    """The browser runtime's roster and handle tag, and spec §9's signature
+    tables, are what `scripts/render_lists.py` renders from the registry and
+    from `vera.heap_layout`."""
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("render_lists", ROOT / "scripts" / "render_lists.py")
@@ -1111,8 +1108,9 @@ def test_the_rendered_blocks_are_the_registrys() -> None:
     spec.loader.exec_module(render_lists)
     blocks, errors = render_lists.plan(ROOT)
     assert errors == []
-    ours = [b for b in blocks if b.name == "host-imports" or b.name.startswith("signatures-")]
-    assert len(ours) == 1 + len(render_lists.SIGNATURE_BLOCKS)
+    ours = [b for b in blocks if b.name in ("host-imports", "handle-tag")
+            or b.name.startswith("signatures-")]
+    assert len(ours) == 2 + len(render_lists.SIGNATURE_BLOCKS)
     assert [b.name for b in ours if b.current != b.new] == []
 
 

@@ -33,13 +33,13 @@ from __future__ import annotations
 
 import itertools
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import HAS_EXNREF, NEEDS_NODE_REASON, harness_command
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/calls_handlers.py",
@@ -325,10 +325,6 @@ def test_repro_the_verifier_translates_each_compare_operand_once(
 # The browser host
 # =====================================================================
 
-NODE = shutil.which("node")
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-
-
 def test_the_browser_host_evaluates_each_operand_once(tmp_path: Path) -> None:
     """One module holding every `Float64` cell, run under Node."""
     body = []
@@ -348,15 +344,13 @@ def test_the_browser_host_evaluates_each_operand_once(tmp_path: Path) -> None:
     assert compiled.ok, [d.description[:100] for d in compiled.errors]
     expected_out = "".join(want) + "\n"
     assert pipeline.run(compiled).stdout == expected_out
-    if NODE is None:
-        pytest.skip("Node.js is not installed")
+    if not HAS_EXNREF:
+        pytest.skip(NEEDS_NODE_REASON)
     wasm = tmp_path / "once.wasm"
     wasm.write_bytes(compiled.wasm_bytes)
     proc = subprocess.run(
-        [NODE, "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=60,
         check=False)
-    if proc.returncode != 0 and "exnref" in proc.stderr:
-        pytest.skip("Node.js lacks --experimental-wasm-exnref")
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["stdout"] == expected_out

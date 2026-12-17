@@ -53,7 +53,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
-from tests.node_helpers import HARNESS, NODE, needs_node as _needs_node
+from tests.node_helpers import harness_command, needs_node as _needs_node
 from vera.builtins import BUILTINS
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -428,7 +428,7 @@ private fn same(@Float64, @Float64 -> @Bool)
 
 def _node(wasm: Path) -> dict[str, object]:
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
     )
     assert proc.returncode == 0, proc.stderr

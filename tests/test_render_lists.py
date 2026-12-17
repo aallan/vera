@@ -223,6 +223,9 @@ _REGISTRY_FILES = {
         "// render_lists:begin host-imports\n"
         "// stale\n"
         "// render_lists:end host-imports\n"
+        "// render_lists:begin handle-tag\n"
+        "// stale\n"
+        "// render_lists:end handle-tag\n"
         "export function f() {}\n"
     ),
     RL.SPEC: _signature_tables(),
@@ -794,7 +797,8 @@ class TestCheckAndWrite:
         assert errors == []
         data = RL.load_limitations(ROOT)
         assert not isinstance(data, list), data
-        expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 1
+        # The roster and the handle tag in the browser runtime are two blocks.
+        expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 2
                     + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 1)
         assert len({(b.path, b.name) for b in blocks}) == len(blocks) == expected
 
@@ -828,6 +832,20 @@ class TestRegistryBlocks:
         after, _ = RL.plan(root, host_rows=[*rows, ("gamma", "gamma", "")])
         moved = [b.name for b, c in zip(before, after) if b.new != c.new]
         assert moved == ["host-imports"]
+
+    def test_the_handle_tag_renders_from_its_source_and_moves_alone(
+            self, tmp_path: Path) -> None:
+        """The browser runtime's `HANDLE_TAG` is the value it is given (the
+        tree's own is `vera.heap_layout.HANDLE_TAG`), and a different value
+        changes that block and no other."""
+        root = _tree(tmp_path)
+        before, errors = RL.plan(root, tag=1 << 31)
+        assert errors == []
+        assert "const HANDLE_TAG = 0x80000000;\n" in _rendered(before)[(RL.ROSTER, "handle-tag")]
+        after, _ = RL.plan(root, tag=1 << 30)
+        assert "const HANDLE_TAG = 0x40000000;\n" in _rendered(after)[(RL.ROSTER, "handle-tag")]
+        moved = [b.name for b, c in zip(before, after) if b.new != c.new]
+        assert moved == ["handle-tag"]
 
     def test_a_row_gets_its_signature_and_keeps_its_words(self, tmp_path: Path) -> None:
         root = _tree(tmp_path)
