@@ -56,7 +56,7 @@ import vera
 
 from tests import json_spec_oracle as oracle
 from tests import pipeline
-from tests.node_helpers import NODE, harness_command
+from tests.node_helpers import NODE, run_harness
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/library/json.vera",
@@ -374,27 +374,14 @@ def _native(texts: tuple[str, ...]) -> list[str]:
 
 
 def _browser(texts: tuple[str, ...], tmp: Path) -> list[str]:
+    """Every text in one run of the browser harness, its input in a file."""
     wasm = tmp / "json_driver.wasm"
     wasm.write_bytes(_compiled().wasm_bytes)
-    out: list[str] = []
-    # The harness takes stdin as one argument, lines joined by `\n`: in
-    # batches well under any platform's argument limit.
-    batch: list[str] = []
-    size = 0
-    for text in [*texts, None]:
-        if text is not None and size < 60_000:
-            batch.append(text)
-            size += len(text.encode("utf-8")) * 2 + 8
-            continue
-        proc = subprocess.run(
-            harness_command(wasm, "--stdin", "\\n".join(_stdin(batch))),
-            capture_output=True, text=True, encoding="utf-8", timeout=300, check=False)
-        assert proc.returncode == 0, proc.stderr
-        result = json.loads(proc.stdout)
-        assert not result.get("error"), result
-        out.extend(_decode(result["stdout"], len(batch)))
-        batch, size = ([text], len(text.encode("utf-8")) * 2 + 8) if text is not None else ([], 0)
-    return out
+    proc = run_harness(wasm, stdin="\n".join(_stdin(list(texts))))
+    assert proc.returncode == 0, proc.stderr
+    result = json.loads(proc.stdout)
+    assert not result.get("error"), result
+    return _decode(result["stdout"], len(texts))
 
 
 def _wasi(texts: tuple[str, ...], tmp: Path) -> list[str]:
@@ -406,11 +393,13 @@ def _wasi(texts: tuple[str, ...], tmp: Path) -> list[str]:
     home = str(Path(vera.__file__).resolve().parent.parent)
     proc = subprocess.run(
         [sys.executable, "-m", "vera.cli", "run", "--target", "wasi-p2", str(source)],
-        input="\n".join(_stdin(list(texts))) + "\n", capture_output=True, text=True,
-        encoding="utf-8", timeout=600, check=False, cwd=home,
+        # Bytes both ways: a text-mode pipe on Windows writes each `\n` as
+        # `\r\n`, and the driver reads whole lines.
+        input=("\n".join(_stdin(list(texts))) + "\n").encode("utf-8"),
+        capture_output=True, timeout=600, check=False, cwd=home,
         env={**os.environ, "PYTHONPATH": home})
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    return _decode(proc.stdout, len(texts))
+    assert proc.returncode == 0, proc.stderr[-2000:].decode("utf-8", "replace")
+    return _decode(proc.stdout.decode("utf-8"), len(texts))
 
 
 @functools.cache
@@ -728,8 +717,7 @@ def test_repro_a_non_finite_jnumber_stops_the_program_on_every_runtime(
         compiled = pipeline.compile(_NAN_PROGRAM, file="nan.vera")
         assert compiled.ok
         wasm.write_bytes(compiled.wasm_bytes)
-        proc = subprocess.run(harness_command(wasm), capture_output=True, text=True,
-                              encoding="utf-8", timeout=300, check=False)
+        proc = run_harness(wasm)
         result = json.loads(proc.stdout)
         seen["browser"] = (result["trapKind"], result["error"].split("\n")[0],
                            result["stdout"])

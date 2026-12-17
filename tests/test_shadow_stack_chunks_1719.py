@@ -373,9 +373,8 @@ def _run_node(wasm_bytes: bytes, tmp_path: Path, fn: str = "main",
               fn_args: tuple[str, ...] = ()) -> dict[str, object]:
     wasm = tmp_path / "chunks.wasm"
     wasm.write_bytes(wasm_bytes)
-    cmd = harness_command(wasm, "--fn", fn, "--args", ",".join(ARGS))
-    if fn_args:
-        cmd += ["--", *fn_args]
+    cmd = harness_command(wasm, "--fn", fn, "--args", ",".join(ARGS),
+                          *(["--", *fn_args] if fn_args else []))
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                           timeout=300, check=False)
     try:

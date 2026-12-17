@@ -253,19 +253,25 @@ Refinement predicates MUST be drawn from the following decidable logic fragment:
 - Comparison: `==`, `!=`, `<`, `>`, `<=`, `>=`
 - Boolean connectives: `&&`, `||`, `!`, `==>`  (where `==>` is logical implication)
 - Conditional: `if P then { A } else { B }` over allowed sub-expressions, whose condition guards each branch (§2.6)
-- `array_length(@Array<T>.n)`, the array length
-- `string_length(@String.n)`, the string length in bytes
+- Calls to these built-in functions, which the verifier models:
+  - `array_length`, `map_size` and `set_size`: a size, known to be non-negative and nothing more
+  - `abs`, `min` and `max` over `Int`, and `nat_to_int` and `byte_to_int`, each the identity
+  - `string_contains`, `string_starts_with` and `string_ends_with`
+  - `float_is_nan`, `float_is_infinite`, `float_clamp`, `nan()` and `infinity()`
+  - `eq` and `compare`, as `==` and the `Ordering` comparison (§9.8)
+  - `int_to_float` and `float_to_int`, with a constant argument only
+- A call to a function the program declares, modelled by its contract alone: its result is a value its `ensures` describes (§6.4.2)
 - `true`, `false`
 - Parenthesised sub-expressions
 
 **Not allowed in predicates (static verification):**
-- Function calls (except `array_length` and `string_length`)
+- Any other function call.  `string_length` is one over any argument but a string literal: it counts bytes, which the solver's string length does not, so `{ @String | string_length(@String.0) > 0 }` is checked at run time (Tier 3).  `map_contains` and `set_contains` are others
 - Non-linear arithmetic (e.g., `@Int.0 * @Int.1`)
 - Quantifiers (`forall`, `exists`)
 - Array element access
-- String content inspection
+- String content inspection other than the three string calls above
 
-This fragment corresponds to quantifier-free linear integer arithmetic (QF_LIA) extended with uninterpreted length functions. It is decidable, and Z3 handles it efficiently.
+Its integer part is quantifier-free linear integer arithmetic (QF_LIA) extended with uninterpreted size functions, which is decidable, and Z3 handles it efficiently.  The string and `Float64` calls are decided in Z3's string and floating-point theories.
 
 Predicates outside this fragment may appear in contracts (Chapter 6) where they are handled by Tier 2 (guided verification) or Tier 3 (runtime fallback).
 

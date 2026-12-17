@@ -28,7 +28,7 @@ from vera.markdown import parse_markdown
 from vera.markdown_grammar import js_grammar_block
 from tests.md_parse_corpus import CLASS_REPROS, encode_json, md_corpus
 from tests import pipeline
-from tests.node_helpers import harness_command, needs_node, node_command
+from tests.node_helpers import needs_node, node_command, run_harness
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -115,27 +115,21 @@ def _run_node(
     args: str | None = None,
     env: str | None = None,
 ) -> dict[str, Any]:
-    """Execute a .wasm module via the Node.js harness, returning parsed JSON."""
-    cmd: list[str] = harness_command(wasm_path)
+    """Execute a .wasm module via the Node.js harness, returning parsed JSON.
+    *stdin*'s lines are separated by ``\n`` and reach the program in a file."""
+    options: list[str] = []
     if fn:
-        cmd.extend(["--fn", fn])
-    if stdin is not None:
-        cmd.extend(["--stdin", stdin])
+        options += ["--fn", fn]
     if args is not None:
-        cmd.extend(["--args", args])
+        options += ["--args", args]
     if env is not None:
-        cmd.extend(["--env", env])
+        options += ["--env", env]
     if fn_args:
-        cmd.append("--")
-        cmd.extend(fn_args)
+        options += ["--", *fn_args]
 
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
+    proc = run_harness(
+        wasm_path, *options, stdin=stdin,
         timeout=60,  # Windows runner Node startup variance + cold V8 exnref codegen — see #694
-        check=False,
     )
     if proc.returncode != 0:
         raise RuntimeError(
