@@ -527,6 +527,61 @@ GC_STACK_CHUNK_HEADER = 8
 _SHADOW_PUSH_MARKER = "call $gc_push_slow"
 
 
+def copy_bytes(dst: Iterable[str], src: Iterable[str],
+               n: Iterable[str]) -> list[str]:
+    """Copy *n* bytes from *src* to *dst*: the module's one copy,
+    ``$copy`` (``vera/codegen/assembly.py``), which every built-in calls
+    for every run of bytes it copies unchanged.  Each argument is the
+    instructions that push it."""
+    return [*dst, *src, *n, "call $copy"]
+
+
+def repeat_bytes(dst: str, src: str, n: str, total: str, done: str,
+                 step: str) -> list[str]:
+    """Fill the *total* bytes at *dst* with the *n* bytes at *src* repeated,
+    the last repetition cut short, through :func:`copy_bytes`: one copy of
+    the pattern, then copies of what is filled so far, each doubling it.
+    The arguments are i32 locals, *done* and *step* scratch; *n* is not 0
+    unless *total* is."""
+    return [
+        f"local.get {total}", "if",
+        # done = min(n, total): the pattern, once
+        f"  local.get {n}", f"  local.get {total}",
+        f"  local.get {n}", f"  local.get {total}", "  i32.lt_u", "  select",
+        f"  local.set {done}",
+        *(f"  {line}" for line in copy_bytes(
+            [f"local.get {dst}"], [f"local.get {src}"], [f"local.get {done}"])),
+        "  block $rb_done", "  loop $rb_loop",
+        f"    local.get {done}", f"    local.get {total}", "    i32.ge_u",
+        "    br_if $rb_done",
+        # step = min(total - done, done)
+        f"    local.get {total}", f"    local.get {done}", "    i32.sub",
+        f"    local.tee {step}", f"    local.get {done}",
+        f"    local.get {step}", f"    local.get {done}", "    i32.lt_u",
+        "    select", f"    local.set {step}",
+        *(f"    {line}" for line in copy_bytes(
+            [f"local.get {dst}", f"local.get {done}", "i32.add"],
+            [f"local.get {dst}"], [f"local.get {step}"])),
+        f"    local.get {done}", f"    local.get {step}", "    i32.add",
+        f"    local.set {done}",
+        "    br $rb_loop", "  end", "  end",
+        "end",
+    ]
+
+
+def extend_value(ptr: int | str, n_bytes: int | str, k_bytes: int | str,
+                 into: int | str) -> list[str]:
+    """``into = $extend(ptr, n_bytes, k_bytes)``, from locals: a block whose
+    first *n_bytes* bytes are the value at *ptr* and whose used length is
+    ``n_bytes + k_bytes`` (spec §12.5.2).  The one way a built-in extends a
+    value: the caller writes the *k_bytes* bytes at ``into + n_bytes``
+    before it allocates again, and roots *into* as it roots an
+    allocation's result (``gc_shadow_push``).  It may allocate: the caller
+    has rooted the value at *ptr* and whatever it copies in after."""
+    return [f"local.get {ptr}", f"local.get {n_bytes}", f"local.get {k_bytes}",
+            "call $extend", f"local.set {into}"]
+
+
 def gc_shadow_push(local_idx: int | str) -> list[str]:
     """Generate WAT instructions to push an i32 value onto the GC shadow stack.
 
@@ -626,6 +681,8 @@ def contains_shadow_push(instructions: Iterable[str]) -> bool:
 #:                      marked, the bytes that survived the collection
 #: ``free_list_steps``  a step of any of ``$alloc_with``'s walks of the
 #:                      free list
+#: ``copied_bytes``     ``$copy``'s entry: the bytes it copies, which are
+#:                      every run of bytes the module copies unchanged
 #:
 #: A new counter is a name here and a :func:`work_count` at its site; the
 #: globals, their exports and ``ExecuteResult.work`` are derived from this
@@ -637,6 +694,7 @@ WORK_COUNTERS = (
     "walked_bytes",
     "marked_bytes",
     "free_list_steps",
+    "copied_bytes",
 )
 
 

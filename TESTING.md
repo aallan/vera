@@ -1128,7 +1128,7 @@ The lane is a `pytest.mark.parametrize("eager_gc", [False, True], ids=["default_
 
 ### Counting work instead of time
 
-A test that bounds the runtime's cost counts its work, never its time: a loaded CI runner can take several times as long as a laptop on the same cell.  `VERA_WORK_COUNTERS=1` at compile time gives the module an exported counter for allocations, the bytes they take, collections, the bytes each collection walks and marks, and free-list steps ([ENVIRONMENT.md](ENVIRONMENT.md)); `execute()` returns them as `ExecuteResult.work`.  `tests/test_gc_heap_growth_1731.py` holds the collector's bytes per allocated byte to a bound at two sizes of each program, so a cost that grows with the heap fails a count, not a clock.
+A test that bounds the runtime's cost counts its work, never its time: a loaded CI runner can take several times as long as a laptop on the same cell.  `VERA_WORK_COUNTERS=1` at compile time gives the module an exported counter for allocations, the bytes they take, collections, the bytes each collection walks and marks, free-list steps, and the bytes copied ([ENVIRONMENT.md](ENVIRONMENT.md)); `execute()` returns them as `ExecuteResult.work`.  `tests/test_gc_heap_growth_1731.py` holds the collector's bytes per allocated byte to a bound at two sizes of each program, so a cost that grows with the heap fails a count, not a clock.  `tests/test_extend_in_place_1731.py` holds the bytes allocated and copied in building a value by appends to a linear bound, the same way.
 
 ### Configuration and behaviour
 

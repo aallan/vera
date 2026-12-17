@@ -753,6 +753,8 @@ public forall<T> fn array_append(@Array<T>, @T -> @Array<T>)
 
 Returns a new array with the element appended at the end. The returned array has length `array_length(input) + 1`, with the new element at the last index. The original array is unchanged (arrays are immutable values). `array_append` is generic over the element type.
 
+**Cost.** Appending to the newest version of an array (the one the last append returned, while nothing has appended to that version since) extends it in place when its block has room, and otherwise copies it into a block with room for as many elements again when that block fits below the heap's ceiling (Section 12.5.2 states the condition), so building an array of `n` elements by repeated `array_append` copies `O(n)` bytes in all while the grown blocks fit. Where a grown block does not fit, the copy has room for the new element alone, and each such append copies the whole array. Appending to any other version copies it, and leaves every version unchanged (Section 12.5.2).
+
 ```
 let @Array<Int> = array_append([10, 20, 30], 40);
 array_length(@Array<Int>.0)
@@ -793,6 +795,8 @@ public forall<T> fn array_concat(@Array<T>, @Array<T> -> @Array<T>)
 ```
 
 Merges two arrays into a single array. The elements of the first array appear before the elements of the second. The result has length `array_length(first) + array_length(second)`. Both input arrays are unchanged (arrays are immutable values). `array_concat` is generic over the element type.
+
+**Cost.** `array_concat(a, b)` extends `a` as `array_append` does (Section 9.6.2), so a loop that concatenates onto the newest version of an accumulator copies each element `O(1)` times on average while the grown blocks fit below the heap's ceiling (Section 12.5.2).
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare array_concat calls with their results in comments" -->
 ```vera
@@ -1423,7 +1427,9 @@ match string_index_of("hello world", "world") {
 
 ### 9.6.14 String Transformation
 
-String transformation functions produce new strings by modifying characters or structure. All allocate heap memory for the result and register it with the GC shadow stack. All are pure and Tier 3.
+String transformation functions produce new strings by modifying characters or structure. Each allocates heap memory for its result, except that `string_concat` and `string_pad_end` can return their first argument's block extended in place (below), and all register the result with the GC shadow stack. All are pure and Tier 3.
+
+**Cost of `string_concat`.** `string_concat(a, b)`, and so string interpolation (Section 4.13.1), extends `a` as `array_append` extends an array (Section 9.6.2): in place when `a` is the newest version of its string and its block has room, else into a block with room for as many bytes again when that block fits below the heap's ceiling (Section 12.5.2). So a string built from `n` pieces by repeated `string_concat` onto its newest version copies `O(total length)` bytes, not `O(n × total length)`, while the grown blocks fit. `string_pad_end` extends its string the same way. Every version stays unchanged (Section 12.5.2).
 
 #### string\_strip
 
