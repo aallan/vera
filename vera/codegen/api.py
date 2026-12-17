@@ -709,44 +709,20 @@ def execute(
     )
     own["read_line"] = (read_line_type, host_read_line)
 
-    # Host function: vera.read_file(ptr, len) -> i32  [Result<String,String>]
-    def host_read_file(
-        caller: wasmtime.Caller, ptr: int, length: int,
-    ) -> int:
-        path = _read_wasm_string(caller, ptr, length)
-        try:
-            contents = Path(path).read_text(encoding="utf-8")
-            return _alloc_result_ok_string(caller, contents)
-        except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
-            return _alloc_result_err_string(caller, str(exc))
+    # `IO.read_file` and `IO.write_file` are not host functions: the
+    # standard library defines them over the two byte operations below, so
+    # what String a file's bytes make is decided in the module and on no
+    # host (spec 9.1.2, 9.5.1).
 
-    read_file_type = wasmtime.FuncType(
+    read_bytes_type = wasmtime.FuncType(
         [wasmtime.ValType.i32(), wasmtime.ValType.i32()],
         [wasmtime.ValType.i32()],
     )
-    own["read_file"] = (read_file_type, host_read_file)
-
-    # Host function: vera.write_file(p_ptr, p_len, d_ptr, d_len) -> i32
-    # Result<Unit, String>
-    def host_write_file(
-        caller: wasmtime.Caller,
-        p_ptr: int, p_len: int,
-        d_ptr: int, d_len: int,
-    ) -> int:
-        path = _read_wasm_string(caller, p_ptr, p_len)
-        data = _read_wasm_string(caller, d_ptr, d_len)
-        try:
-            Path(path).write_text(data, encoding="utf-8")
-            return _alloc_result_ok_unit(caller)
-        except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
-            return _alloc_result_err_string(caller, str(exc))
-
-    write_file_type = wasmtime.FuncType(
+    write_bytes_type = wasmtime.FuncType(
         [wasmtime.ValType.i32(), wasmtime.ValType.i32(),
          wasmtime.ValType.i32(), wasmtime.ValType.i32()],
         [wasmtime.ValType.i32()],
     )
-    own["write_file"] = (write_file_type, host_write_file)
 
     # Host function: vera.read_bytes(ptr, len) -> i32
     # [Result<Array<Byte>, String>]: the file's bytes, unchanged (#1711).
@@ -760,7 +736,7 @@ def execute(
             return _alloc_result_err_string(caller, str(exc))
         return _alloc_result_ok_bytes(caller, data)
 
-    own["read_bytes"] = (read_file_type, host_read_bytes)
+    own["read_bytes"] = (read_bytes_type, host_read_bytes)
 
     # Host function: vera.write_bytes(p_ptr, p_len, d_ptr, d_len) -> i32
     # [Result<Unit, String>]: the array's bytes, unchanged (#1711).
@@ -777,7 +753,7 @@ def execute(
             return _alloc_result_err_string(caller, str(exc))
         return _alloc_result_ok_unit(caller)
 
-    own["write_bytes"] = (write_file_type, host_write_bytes)
+    own["write_bytes"] = (write_bytes_type, host_write_bytes)
 
     # Host function: vera.args() -> (i32, i32)  [Array<String> pair]
     def host_args(caller: wasmtime.Caller) -> tuple[int, int]:

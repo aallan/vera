@@ -1,0 +1,22 @@
+-- Standard library: the IO operations defined in the module (spec 9.1.2, 9.5.1).
+-- io_op is the definition of IO.op: a host performs only the byte operation
+-- beneath it, so what String some bytes make is decided here, once.
+
+private fn io_read_file(@String -> @Result<String, String>)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  match IO.read_bytes(@String.0) {
+    Ok(@Array<Byte>) -> bytes_to_string(@Array<Byte>.0),
+    Err(@String) -> Err(@String.0)
+  }
+}
+
+private fn io_write_file(@String, @String -> @Result<Unit, String>)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.write_bytes(@String.1, string_to_bytes(@String.0))
+}

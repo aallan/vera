@@ -173,20 +173,6 @@ _OPS: dict[str, _OpSpec] = {
         ("io/error", "io/streams", "cli/stdin"),
         ("get-stdin", "bread"), ("error",), needs_alloc=True,
     ),
-    "read_file": _op(
-        4, "i32 i32", "i32",
-        ("io/error", "io/streams", "filesystem/types",
-         "filesystem/preopens"),
-        ("get-directories", "open-at", "read-via", "bread", "err-dbg"),
-        ("error", "istream", "desc"), needs_alloc=True,
-    ),
-    "write_file": _op(
-        5, "i32 i32 i32 i32", "i32",
-        ("io/error", "io/streams", "filesystem/types",
-         "filesystem/preopens"),
-        ("get-directories", "open-at", "write-via", "bwf", "err-dbg"),
-        ("error", "ostream", "desc"), needs_alloc=True,
-    ),
     "args": _op(
         6, "", "i32 i32",
         ("cli/environment",), ("get-arguments",), (), needs_alloc=True,
@@ -224,8 +210,9 @@ _OPS: dict[str, _OpSpec] = {
     # supplies it.  Slots 16 to 25 held the server world's map ops until
     # #1676 made a map the module's own code.
     "hash_key": _op(16, "", "i64", ("random/random",), ("rand64",)),
-    # #1711: a file's bytes, through read_file's and write_file's adapter
-    # bodies, which move the bytes as they are.
+    # #1711: a file's bytes, moved as they are.  Slots 4 and 5 held
+    # `IO.read_file` and `IO.write_file` until the standard library defined
+    # them over these two (spec 9.1.2, 9.5.1).
     "read_bytes": _op(
         26, "i32 i32", "i32",
         ("io/error", "io/streams", "filesystem/types",
@@ -260,8 +247,8 @@ _STDERR_WRITERS = frozenset({"stderr", "contract_fail", "trap"})
 #: The ops that reach a file through the first preopened directory, and so
 #: need the cached preopen descriptor and the filesystem error names; and
 #: the two of them that write one.
-_FS_OPS = frozenset({"read_file", "write_file", "read_bytes", "write_bytes"})
-_FS_WRITERS = frozenset({"write_file", "write_bytes"})
+_FS_OPS = frozenset({"read_bytes", "write_bytes"})
+_FS_WRITERS = frozenset({"write_bytes"})
 
 #: Entries the cli world's dispatch table holds — one past the highest slot
 #: in :data:`_OPS`, and the same number the core module imports.  Derived
@@ -1100,7 +1087,7 @@ def _adapter_fields(used: set[str], lay: _Layout) -> list[str]:
         # descriptor is cached for the process lifetime — get-directories
         # returns a fresh OWNED descriptor per call, so re-fetching per
         # file op would leak one handle into the instance's resource
-        # table on every IO.read_file/write_file (CR review, PR #849).
+        # table on every IO.read_bytes/write_bytes (CR review, PR #849).
         fields.append("  (global $preopen_fd (mut i32) (i32.const -2))")
 
     segments, _refs, _errtab, _bump = _build_statics(used, lay.arena_base)
@@ -1390,8 +1377,8 @@ def _get_preopen(lay: _Layout) -> str:
     Fetched ONCE and cached in ``$preopen_fd`` (sentinel -2 =
     unfetched): every ``get-directories`` call returns a fresh OWNED
     descriptor list, so fetching per file op would leak one handle
-    into the instance's resource table on every ``IO.read_file`` /
-    ``write_file`` (CR review, PR #849).  The cached descriptor (and
+    into the instance's resource table on every ``IO.read_bytes`` /
+    ``write_bytes`` (CR review, PR #849).  The cached descriptor (and
     any extra preopens in the one fetched list) are process-lifetime
     resources, same as the cached std stream handles.  v1 uses the
     first preopen only (the runner preopens CWD at "/"); multi-preopen
@@ -2000,12 +1987,11 @@ def _op_args(lay: _Layout) -> str:
 def _op_read_line(lay: _Layout) -> str:
     # Grow-by-doubling GC buffer; the old buffer is rooted across the
     # doubled alloc.  Strips the trailing newline AND a trailing \r
-    # before it (host parity: the core path reads stdin through
-    # Python's universal-newlines text layer, so CRLF input never
-    # yields a trailing \r there, on any platform — surfaced by the
-    # windows-latest CI matrix).  A lone \r line *separator* is not
-    # treated as a terminator (that would need cross-call byte
-    # pushback); documented divergence in spec section 13.6.  EOF
+    # before it.  A lone \r line *separator* is not treated as a
+    # terminator (that would need cross-call byte pushback).  The core
+    # host reads through CPython's stdin, which strips the \r of CRLF
+    # only on Windows, where it also ends a line at a lone \r: the
+    # divergence spec section 13.6 states and #1731 holds open.  EOF
     # with no bytes returns the empty string (0,0).
     return (
         "  (func $op_read_line (result i32 i32)\n"
@@ -2200,11 +2186,11 @@ def _op_read_char(lay: _Layout) -> str:
     )
 
 
-def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
+def _op_read_bytes(lay: _Layout) -> str:
     """The adapter's read of a file whole: its bytes as they are, the `Ok`
-    payload of `IO.read_file` and, under *name* ``read_bytes``, of
-    `IO.read_bytes` (a `String` and an `Array<Byte>` lay their bytes out
-    alike)."""
+    payload of `IO.read_bytes`.  `IO.read_file` is the module's, over this
+    (spec 9.5.1): the adapter decodes nothing."""
+    name = "read_bytes"
     nopre_ptr, nopre_len = lay.statics["nopre"]
     op = lay.slab("open")
     st = lay.slab("stream")
@@ -2402,10 +2388,11 @@ def _op_read_file(lay: _Layout, name: str = "read_file") -> str:
     )
 
 
-def _op_write_file(lay: _Layout, name: str = "write_file") -> str:
+def _op_write_bytes(lay: _Layout) -> str:
     """The adapter's write of a file whole from the bytes of its data, as
-    they are: `IO.write_file`'s string and, under *name* ``write_bytes``,
-    `IO.write_bytes`'s array."""
+    they are: `IO.write_bytes`'s array.  `IO.write_file` is the module's,
+    over this (spec 9.5.1): the adapter encodes nothing."""
+    name = "write_bytes"
     nopre_ptr, nopre_len = lay.statics["nopre"]
     closed_ptr, closed_len = lay.statics["closed"]
     op = lay.slab("open")
@@ -2445,7 +2432,7 @@ def _op_write_file(lay: _Layout, name: str = "write_file") -> str:
         f"    i32.const {op}\n"
         "    call $l_open_at\n"
         f"    i32.const {op}\n"
-        # u8 discriminant loads — see $write_or_trap / $op_read_file.
+        # u8 discriminant loads — see $write_or_trap / $op_read_bytes.
         "    i32.load8_u\n"
         "    if\n"
         f"      i32.const {op}\n"
@@ -2557,8 +2544,6 @@ _OP_EMITTERS: dict[str, Callable[[_Layout], str]] = {
     "stderr": _op_stderr,
     "read_line": _op_read_line,
     "read_char": _op_read_char,
-    "read_file": _op_read_file,
-    "write_file": _op_write_file,
     "args": _op_args,
     "get_env": _op_get_env,
     "time": _op_time,
@@ -2570,8 +2555,8 @@ _OP_EMITTERS: dict[str, Callable[[_Layout], str]] = {
     "hash_key": _op_hash_key,
     "contract_fail": _op_contract_fail,
     "trap": _op_trap,
-    "read_bytes": lambda lay: _op_read_file(lay, "read_bytes"),
-    "write_bytes": lambda lay: _op_write_file(lay, "write_bytes"),
+    "read_bytes": _op_read_bytes,
+    "write_bytes": _op_write_bytes,
 }
 
 
@@ -2820,14 +2805,14 @@ _SERVER_REJECTED_OPS: dict[str, str] = {
                  " wasmtime serve)",
     "read_char": "IO.read_char (stdin is a closed stream under"
                  " wasmtime serve)",
-    "read_file": "IO.read_file (wasi:filesystem is not in the"
-                 " wasmtime serve proxy world)",
-    "write_file": "IO.write_file (wasi:filesystem is not in the"
-                  " wasmtime serve proxy world)",
+    # `IO.read_file` and `IO.write_file` are the module's, over these two
+    # (spec 9.5.1), so a handler that calls one is refused here, naming it.
     "read_bytes": "IO.read_bytes (wasi:filesystem is not in the"
-                  " wasmtime serve proxy world)",
+                  " wasmtime serve proxy world), which IO.read_file reads"
+                  " through",
     "write_bytes": "IO.write_bytes (wasi:filesystem is not in the"
-                   " wasmtime serve proxy world)",
+                   " wasmtime serve proxy world), which IO.write_file"
+                   " writes through",
     "args": "IO.args (wasi:cli/environment is not in the wasmtime"
             " serve proxy world)",
     "get_env": "IO.get_env (wasi:cli/environment is not in the"

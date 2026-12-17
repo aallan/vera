@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from vera import ast
 from vera.builtins import BUILTINS, BuiltinSpec, Inline, Prelude
+from vera.prelude import library_operation_signatures
 from vera.types import (
     BOOL,
     BUILTIN_TYPEVAR_MARKER,
@@ -637,14 +638,6 @@ class TypeEnv:
             operations={
                 "print": OpInfo("print", (STRING,), UNIT, "IO"),
                 "read_line": OpInfo("read_line", (UNIT,), STRING, "IO"),
-                "read_file": OpInfo(
-                    "read_file", (STRING,),
-                    AdtType("Result", (STRING, STRING)), "IO",
-                ),
-                "write_file": OpInfo(
-                    "write_file", (STRING, STRING),
-                    AdtType("Result", (UNIT, STRING)), "IO",
-                ),
                 # A file's bytes, unchanged in both directions (#1711).
                 "read_bytes": OpInfo(
                     "read_bytes", (STRING,),
@@ -677,6 +670,14 @@ class TypeEnv:
                     "read_char", (UNIT,),
                     AdtType("Result", (STRING, STRING)), "IO",
                 ),
+                # The operations the standard library defines over the
+                # byte operations above (`IO.read_file`, `IO.write_file`):
+                # each signature is its defining function's declaration in
+                # `vera/library/io.vera` (spec 9.1.2, 9.5.1).
+                **{
+                    op: OpInfo(op, sig.params, sig.ret, "IO")
+                    for op, sig in library_operation_signatures("IO").items()
+                },
             },
         )
 

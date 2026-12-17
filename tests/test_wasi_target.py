@@ -1074,7 +1074,7 @@ _CONF_DIR = Path(__file__).parent / "conformance"
 # clocks) or need external input (stdin, filesystem state) — a
 # byte-equivalence differential over them would be flaky, not wrong.
 _NONDETERMINISTIC_OPS = frozenset({
-    "read_line", "read_char", "read_file", "write_file",
+    "read_line", "read_char", "read_bytes", "write_bytes",
     "random_int", "random_float", "random_bool", "time",
 })
 
