@@ -716,6 +716,7 @@ MARKED_FILES = (
     "test_float_order_hash_1978.py",
     "test_float_print_1978.py",
     "test_function_type_instance_1783.py",
+    "test_gc_cap_contract_1731.py",
     "test_gc_free_blocks_1718.py",
     "test_gc_heap_growth_1731.py",
     "test_gc_mark_width_1510.py",

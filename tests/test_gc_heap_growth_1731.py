@@ -13,9 +13,10 @@ marked 25 bytes for every byte it allocated, and the ratio grew with the
 map.
 
 Now a collection `$alloc` runs is followed by `$gc_grow_heap`: when the
-heap's free space (its bytes from `$gc_heap_start` to the end of memory
-that no surviving block holds) is less than the bytes that survived,
-memory grows until it is not, never past the heap ceiling; a growth the
+heap's free space (its bytes from `$gc_heap_start` to the heap's usable
+end, the end of memory less the mark bitmap's room, that no surviving
+block holds) is less than the bytes that survived, memory grows until it
+is not, never past the heap ceiling; a growth the
 host refuses leaves the allocation to go on as it did before, growing by
 what the request lacks and only then trapping `heap_exhausted`.  The next
 collection therefore comes after about as many bytes again as survived
@@ -28,9 +29,8 @@ work counters (`VERA_WORK_COUNTERS`, `WORK_COUNTERS` in
 around the collection it runs, walks the heap after the collection and
 the growth that follow it and reads, from the mark bits the sweep leaves,
 the bytes that survived; it counts collections after which the free space
-is short of them, and collections after which memory grew past
-what the rule, the collection's own mark bitmap and the memory already
-there need.  Every cell runs a program that builds a value the way
+is short of them, and collections after which memory grew past what the
+rule, with the bitmap's room, and the memory already there need.  Every cell runs a program that builds a value the way
 programs do without appending to an accumulator, at two sizes eight times
 apart, and asserts at the larger size the collector's bytes (walked plus
 marked) per allocated byte under `GC_PER_ALLOC`, the allocation's growth
@@ -38,11 +38,9 @@ between the sizes under `ALLOC_GROWTH`, and the probe's two counts zero.
 The `String` hash's key import is bound to a constant, so every count is a
 function of the program alone.
 
-The caps: a program that runs within a memory cap without the rule runs
-within it with the rule, on each host that has one (a wasmtime store
-limit, under the native and the WASI hosts; Node's page limit; the 2 GiB
-heap ceiling), because a growth the cap refuses falls back to what the
-request lacks.  Under `VERA_EAGER_GC=1` the collection before every
+What a memory cap guarantees, and that a collection allocates no memory,
+is `tests/test_gc_cap_contract_1731.py`'s; the 2 GiB heap ceiling is
+here.  Under `VERA_EAGER_GC=1` the collection before every
 allocation is not followed by the rule; only the collection `$alloc` runs
 when memory runs out is.
 """
@@ -50,17 +48,14 @@ when memory runs out is.
 from __future__ import annotations
 
 import functools
-import json
 import os
-import subprocess
 import threading
-from pathlib import Path
 
 import pytest
 import wasmtime
 
 from tests import pipeline
-from tests.node_helpers import harness_command, needs_node
+from vera.heap_layout import HEAP_CEILING
 from vera.runtime import runtime_export
 from vera.wasm.helpers import WORK_COUNTERS
 
@@ -178,14 +173,14 @@ SIZES = {"array_map": 4000, "map_fold": 4000, "deep_list": 250,
 #: the heap's blocks from `$gc_heap_start` to `$heap_ptr` (each spans
 #: `align_up(size + 4, 8)` bytes from its header) and sums the spans of the
 #: ones whose header carries the mark the collection left, the bytes that
-#: survived.  `probe.short` counts collections after which the free space,
-#: the memory's end less `$gc_heap_start` less those bytes, is less than
-#: NUM / DEN of them; `probe.over` collections after which the memory's end
-#: is past the page that holds the largest of: the end before the
-#: collection, `$heap_ptr` plus the collection's mark bitmap (a bit an
-#: 8-byte granule), and `$gc_heap_start` plus the surviving bytes plus
-#: NUM / DEN of them.  `probe.max_live` is the most bytes that survived any
-#: collection.
+#: survived.  The rule's end is `$gc_heap_start` plus those bytes plus
+#: NUM / DEN of them, at most `HEAP_CEILING`, and its memory that end plus
+#: the mark bitmap's room for a heap ending there (a bit an 8-byte granule,
+#: rounded up to a byte), the formula written here from spec §12.5.4.
+#: `probe.short` counts collections after which memory is short of that;
+#: `probe.over` collections after which memory is past the page that holds
+#: the larger of that and the end before the collection.  `probe.max_live`
+#: is the most bytes that survived any collection.
 _PROBE = f"""\
   (global $probe_before (mut i32) (i32.const 0))
   (global $probe_checks (export "probe.checks") (mut i32) (i32.const 0))
@@ -251,47 +246,10 @@ _PROBE = f"""\
     i64.const 16
     i64.shl
     local.set $end
-    ;; short: DEN * free < NUM * live
-    local.get $end
-    global.get $gc_heap_start
-    i64.extend_i32_u
-    i64.sub
-    local.get $live
-    i64.sub
-    i64.const {DEN}
-    i64.mul
-    local.get $live
-    i64.const {NUM}
-    i64.mul
-    i64.lt_s
-    if
-      global.get $probe_short
-      i32.const 1
-      i32.add
-      global.set $probe_short
-    end
-    ;; need: the largest of the three ends, rounded up to a page
-    global.get $probe_before
-    i64.extend_i32_u
-    local.set $need
-    global.get $heap_ptr
-    i64.extend_i32_u
-    global.get $heap_ptr
-    global.get $gc_heap_start
-    i32.sub
-    i32.const 6
-    i32.shr_u
-    i32.const 1
-    i32.add
-    i64.extend_i32_u
-    i64.add
-    local.tee $bitmap
-    local.get $need
-    i64.gt_u
-    if
-      local.get $bitmap
-      local.set $need
-    end
+    ;; want: the heap's usable end the rule asks for, heap_start + live
+    ;; + ceil(live * NUM / DEN), at most HEAP_CEILING; need: want plus
+    ;; the mark bitmap's room, a bit an 8-byte granule rounded up to a
+    ;; byte (spec §12.5.4), written here, not called from the module
     global.get $gc_heap_start
     i64.extend_i32_u
     local.get $live
@@ -304,6 +262,38 @@ _PROBE = f"""\
     i64.const {DEN}
     i64.div_u
     i64.add
+    local.tee $need
+    i64.const {HEAP_CEILING}
+    i64.gt_u
+    if
+      i64.const {HEAP_CEILING}
+      local.set $need
+    end
+    local.get $need
+    local.get $need
+    global.get $gc_heap_start
+    i64.extend_i32_u
+    i64.sub
+    i64.const 63
+    i64.add
+    i64.const 6
+    i64.shr_u
+    i64.add
+    local.set $need
+    ;; short: the usable end is short of want, so memory of need
+    local.get $end
+    local.get $need
+    i64.lt_u
+    if
+      global.get $probe_short
+      i32.const 1
+      i32.add
+      global.set $probe_short
+    end
+    ;; over: memory past the page that holds the larger of need and the
+    ;; end before the collection
+    global.get $probe_before
+    i64.extend_i32_u
     local.tee $bitmap
     local.get $need
     i64.gt_u
@@ -484,156 +474,16 @@ def test_the_counters_are_absent_without_the_switch() -> None:
     assert work["alloc_calls"] > 0 and work["alloc_bytes"] >= 16 * work["alloc_calls"]
 
 
-# ---------------------------------------------------------------------------
-# Under a memory cap
-# ---------------------------------------------------------------------------
-
-#: The program the cap cells run.  Uncapped, the rule grows its memory past
-#: the cap; today's growth, by what each request lacks, fits under it.
-_CAPPED = ("array_map", 32_000)
-
-
-def _fits(wat: str, pages: int) -> bool:
-    """Whether *wat*'s `main` returns its value with the memory capped at
-    *pages* by the store (a refused growth traps `heap_exhausted`, which
-    calls the refused `vera.trap` import)."""
-    program, n = _CAPPED
-    config = wasmtime.Config()
-    config.wasm_exceptions = True
-    engine = wasmtime.Engine(config)
-    store = wasmtime.Store(engine)
-    store.set_limits(memory_size=pages * _PAGE)
-    try:
-        exports = _instantiate(wat, store, engine)
-        return exports["main"](store) == PROGRAMS[program][1](n)  # type: ignore[operator]
-    except (AssertionError, wasmtime.WasmtimeError, wasmtime.Trap):
-        return False
-
-
-def _todays_build(counters: bool = False):
-    """The capped program compiled with a `$gc_grow_heap` that does
-    nothing: memory grows only by what a request lacks, as before the
-    rule."""
-    import vera.codegen.assembly as assembly
-    program, n = _CAPPED
-    rule = assembly._gc_grow_heap
-    assembly._gc_grow_heap = lambda: "  (func $gc_grow_heap)"
-    try:
-        return _compile(PROGRAMS[program][0].format(n=n), counters=counters)  # type: ignore[union-attr]
-    finally:
-        assembly._gc_grow_heap = rule
-
-
-@functools.cache
-def _cap_pages() -> int:
-    """The cap: the fewest pages today's build runs in, found by a search."""
-    wat = _todays_build().wat
-    low, high = 1, 64 * 1024 // 64  # a page fits nothing; 64 MiB fits all
-    assert _fits(wat, high)
-    while high - low > 1:
-        mid = (low + high) // 2
-        if _fits(wat, mid):
-            high = mid
-        else:
-            low = mid
-    return high
-
-
-def _wasi_fits(result: object, pages: int) -> bool:
-    """Whether the WASI 0.2 host runs *result* to its value with the
-    memory capped at *pages*."""
-    from vera.runtime.traps import WasmTrapError
-    from vera.runtime.wasi_host import execute_wasi_p2
-    program, n = _CAPPED
-    real = wasmtime.Store
-
-    class Capped(real):  # type: ignore[misc, valid-type]
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            super().__init__(*args, **kwargs)
-            self.set_limits(memory_size=pages * _PAGE)
-
-    wasmtime.Store = Capped  # type: ignore[misc]
-    try:
-        return execute_wasi_p2(result).value == PROGRAMS[program][1](n)  # type: ignore[arg-type, operator]
-    except WasmTrapError as trap:  # a refused growth traps heap_exhausted
-        assert "Heap exhausted" in str(trap), trap
-        return False
-    finally:
-        wasmtime.Store = real  # type: ignore[misc]
-
-
-@functools.cache
-def _wasi_cap_pages() -> int:
-    """The cap for the WASI host, whose component lays memory out a little
-    differently: the fewest pages today's build runs in there, searched
-    upwards from the core module's."""
-    today = _todays_build()
-    for pages in range(_cap_pages(), _cap_pages() + 64):
-        if _wasi_fits(today, pages):
-            return pages
-    raise AssertionError("today's build fits no cap near the core module's")
-
-
-def test_the_cap_is_below_the_rule_and_above_the_need() -> None:
-    """The cap cells' premise: the rule's growth, uncapped, passes the cap
-    (so the cap refuses it), and the program fits today's growth under it."""
-    program, n = _CAPPED
-    assert _run(program, n)["memory"] > _cap_pages() * _PAGE
-    assert not _fits(_todays_build().wat, _cap_pages() - 1)
-
-
-def test_under_a_wasmtime_store_limit_the_program_still_runs(
-        monkeypatch: pytest.MonkeyPatch) -> None:
-    program, n = _CAPPED
-    source, expected = PROGRAMS[program]
-    result = _compile(source.format(n=n), counters=False)  # type: ignore[union-attr]
-    cap = _cap_pages() * _PAGE
-    real = wasmtime.Store
-
-    class Capped(real):  # type: ignore[misc, valid-type]
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            super().__init__(*args, **kwargs)
-            self.set_limits(memory_size=cap)
-
-    monkeypatch.setattr(wasmtime, "Store", Capped)
-    from vera.codegen.api import execute
-    ran = execute(result, "main")
-    assert ran.value == expected(n)  # type: ignore[operator]
-
-
-def test_under_a_wasmtime_store_limit_the_wasi_component_still_runs() -> None:
-    program, n = _CAPPED
-    result = _compile(PROGRAMS[program][0].format(n=n), counters=False)  # type: ignore[union-attr]
-    assert not _wasi_fits(_todays_build(), _wasi_cap_pages() - 1)
-    assert _wasi_fits(result, _wasi_cap_pages())
-
-
-@needs_node
-def test_under_nodes_page_limit_the_program_still_runs(tmp_path: Path) -> None:
-    program, n = _CAPPED
-    source, expected = PROGRAMS[program]
-    result = _compile(source.format(n=n), counters=False)  # type: ignore[union-attr]
-    wasm = tmp_path / "capped.wasm"
-    wasm.write_bytes(result.wasm_bytes)
-    proc = subprocess.run(
-        harness_command(wasm, "--fn", "main",
-                        flags=(f"--wasm-max-mem-pages={_cap_pages()}",)),
-        capture_output=True, text=True, encoding="utf-8", timeout=300, check=False)
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    out = json.loads(proc.stdout)
-    assert out["error"] is None, out
-    assert out["value"] == expected(n)  # type: ignore[operator]
-
-
 def test_the_growth_stops_at_the_heap_ceiling() -> None:
-    """With 1.5 GiB surviving, the rule asks for 3 GiB past the heap's
-    start; the growth stops at the 2 GiB ceiling (`HEAP_CEILING`), so the
-    memory ends there exactly.  Nothing is written to the memory grown."""
-    from vera.heap_layout import HEAP_CEILING
+    """With 1.5 GiB surviving, the rule asks for a heap 3 GiB past its
+    start; it stops at the 2 GiB ceiling (`HEAP_CEILING`), so memory ends
+    at the page that holds the ceiling plus the mark bitmap's room for a
+    heap ending there.  Nothing is written to the memory grown."""
     wat = _compile(PROGRAMS["array_map"][0].format(n=10), counters=False).wat  # type: ignore[union-attr]
     wat = (wat.rstrip()[:-1]
            + '  (export "dbg.live" (global $gc_live))\n'
-           + '  (export "dbg.grow" (func $gc_grow_heap))\n)')
+           + '  (export "dbg.grow" (func $gc_grow_heap))\n'
+           + '  (export "dbg.start" (global $gc_heap_start))\n)')
     config = wasmtime.Config()
     config.wasm_exceptions = True
     engine = wasmtime.Engine(config)
@@ -641,4 +491,6 @@ def test_the_growth_stops_at_the_heap_ceiling() -> None:
     exports = _instantiate(wat, store, engine)
     exports["dbg.live"].set_value(store, 3 << 29)
     exports["dbg.grow"](store)
-    assert exports[runtime_export("memory")].data_len(store) == HEAP_CEILING
+    start = exports["dbg.start"].value(store)
+    need = HEAP_CEILING + (HEAP_CEILING - start + 63) // 64
+    assert exports[runtime_export("memory")].data_len(store) == -(-need // _PAGE) * _PAGE
