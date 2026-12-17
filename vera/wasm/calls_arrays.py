@@ -8,12 +8,16 @@ array_any, array_all, array_flatten, array_sort_by.
 from __future__ import annotations
 
 from vera import ast
+from vera.heap_layout import ELEMENT_BYTES
 from vera.skip import CodegenSkip
 from vera.wasm.helpers import (
     WasmSlotEnv,
     _is_host_handle_type,
     gc_shadow_push,
 )
+
+#: The bytes of one `array_range` element, an `Int`.
+_INT_BYTES = ELEMENT_BYTES["Int"]
 
 
 class CallsArraysMixin:
@@ -251,7 +255,12 @@ class CallsArraysMixin:
         """Translate array_range(start, end) → Array<Int>.
 
         Allocates an array of max(0, end - start) Int elements and fills
-        it with consecutive integers [start, end).
+        it with consecutive integers [start, end), under the declared
+        domain that the range's bytes are below
+        `vera.heap_layout.ALLOC_REQUEST_LIMIT` (spec §9.6.3, #1502), which
+        the call checks over these same values before this runs
+        (`_lower_domain_call`): the count is below 2^28, so its narrowing
+        to i32 reduces nothing and its size in bytes is below 2^31.
         """
         start_instrs = self.translate_expr(start_arg, env)
         end_instrs = self.translate_expr(end_arg, env)
@@ -262,7 +271,6 @@ class CallsArraysMixin:
 
         start_val = self.alloc_local("i64")
         end_val = self.alloc_local("i64")
-        n_i64 = self.alloc_local("i64")
         n_i32 = self.alloc_local("i32")
         dst = self.alloc_local("i32")
         idx = self.alloc_local("i32")
@@ -275,19 +283,18 @@ class CallsArraysMixin:
         instructions.extend(end_instrs)
         instructions.append(f"local.set {end_val}")
 
-        # n = max(0, end - start)
+        # n = end - start where end > start, else 0.  The order is read
+        # with a signed compare, not off the difference's sign: where
+        # end <= start the subtraction, which can overflow, is not used.
         instructions.append(f"local.get {end_val}")
         instructions.append(f"local.get {start_val}")
         instructions.append("i64.sub")
-        instructions.append(f"local.set {n_i64}")
-        instructions.append(f"local.get {n_i64}")
         instructions.append("i64.const 0")
-        instructions.append("i64.lt_s")
-        instructions.append("if")
-        instructions.append("  i64.const 0")
-        instructions.append(f"  local.set {n_i64}")
-        instructions.append("end")
-        instructions.append(f"local.get {n_i64}")
+        instructions.append(f"local.get {end_val}")
+        instructions.append(f"local.get {start_val}")
+        instructions.append("i64.gt_s")
+        instructions.append("select")
+        # Below 2^28 by the domain.
         instructions.append("i32.wrap_i64")
         instructions.append(f"local.set {n_i32}")
 
@@ -301,7 +308,7 @@ class CallsArraysMixin:
 
         # Allocate n * 8 bytes (Int elements are i64 = 8 bytes each)
         instructions.append(f"  local.get {n_i32}")
-        instructions.append("  i32.const 8")
+        instructions.append(f"  i32.const {_INT_BYTES}")
         instructions.append("  i32.mul")
         instructions.append("  call $alloc")
         instructions.append(f"  local.set {dst}")
@@ -319,7 +326,7 @@ class CallsArraysMixin:
         # Store start + idx at dst + idx*8
         instructions.append(f"      local.get {dst}")
         instructions.append(f"      local.get {idx}")
-        instructions.append("      i32.const 8")
+        instructions.append(f"      i32.const {_INT_BYTES}")
         instructions.append("      i32.mul")
         instructions.append("      i32.add")
         instructions.append(f"      local.get {start_val}")

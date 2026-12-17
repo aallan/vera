@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from vera.heap_layout import ALLOC_REQUEST_LIMIT
 from vera.builtins import (
     HOST_FAMILIES,
     Gate,
@@ -707,7 +708,7 @@ class AssemblyMixin:
             "    ;; wrap into bit 0 (mark) and silently produce a zero-\n"
             "    ;; size header.  Trap cleanly instead.\n"
             "    local.get $size\n"
-            "    i32.const 0x80000000\n"
+            f"    i32.const {ALLOC_REQUEST_LIMIT:#x}\n"
             "    i32.and\n"
             "    if\n"
             + heap_trap("      ")

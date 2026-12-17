@@ -397,8 +397,11 @@ _CALLEE_SHAPES = ("mono", "forall", "where", "imported")
 _PRECONDITIONS: dict[str, tuple[str, str, list[tuple[str, str]]]] = {
     "false": ("false", "5", [("violated", "E501")]),
     "refutable": ("@Int.0 > 10", "3", [("violated", "E501")]),
+    # A rendering the verifier cannot state, so the precondition holds and
+    # is not proved; no built-in in it has a precondition of its own (an
+    # `array_range` stand-in did until its size bound, #1502).
     "satisfiable_unprovable": (
-        "array_length(array_range(0, @Int.0)) > 3", "5",
+        "string_length(int_to_string(@Int.0)) > 0", "5",
         [("tier3", "E532")]),
     # A discharged precondition is its row's record since #1695.
     "provable": ("@Int.0 > 0", "5", [("verified", "")]),
@@ -413,7 +416,7 @@ _UNDECIDED_GENERIC_PRE = (
     _fn("private forall<T> fn first_len(@Array<T> -> @Nat)",
         "array_length(@Array<T>.0)").replace(
         "requires(true)",
-        "requires(array_length(array_range(0, array_length(@Array<T>.0))) > 0)",
+        "requires(string_length(int_to_string(array_length(@Array<T>.0))) > 0)",
         1)
     + "\n" + _fn("public fn main(@Unit -> @Nat)", "first_len([1, 2])"))
 

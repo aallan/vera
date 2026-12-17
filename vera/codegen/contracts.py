@@ -6,12 +6,13 @@ postcondition checks with informative failure messages.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import ClassVar
 
 from vera import ast, carriers, naming
 from vera.codegen.assembly import heap_trap
+from vera.heap_layout import ELEMENT_BYTES
 from vera.monomorphize import mangle_type_name
 from vera.obligations.table import ENTRY, MEASURE, RETURN, Evaluation, Row
 from vera.skip import CodegenSkip
@@ -118,9 +119,7 @@ class ContractsMixin:
     #: The element stride per RESOLVED element base — the same set the
     #: verifier's `_GUARDABLE_ELEMENT_BASES` names, and the reason a
     #: pair-represented base is declined rather than half-checked.
-    _ELEMENT_STRIDES: ClassVar[dict[str, int]] = {
-        "Int": 8, "Nat": 8, "Float64": 8, "Bool": 1, "Byte": 1,
-    }
+    _ELEMENT_STRIDES: ClassVar[Mapping[str, int]] = ELEMENT_BYTES
 
     #: The load for one element of each base, paired with the stride above so
     #: the two cannot disagree about a width.
@@ -459,12 +458,11 @@ class ContractsMixin:
                 resolved = self._resolve_type_alias(resolved.base_type)
             if not isinstance(resolved, ast.NamedType):
                 return []
-            # The element stride, keyed on the RESOLVED element name.  Inlined
-            # rather than calling `_element_mem_size`: that helper lives on the
-            # WASM inference mixin, which the contract layer does not compose.
-            # Kept to the same table, and deliberately fail-closed — an element
-            # whose size is not one of these yields no guard rather than a guard
-            # walking the wrong stride.
+            # The element stride, keyed on the RESOLVED element name, from
+            # `vera.heap_layout.ELEMENT_BYTES`, the table `_element_mem_size`
+            # reads too.  Deliberately fail-closed: an element whose size is
+            # not one of these yields no guard rather than a guard walking
+            # the wrong stride.
             stride = self._ELEMENT_STRIDES.get(resolved.name)
             load_op = self._ELEMENT_LOADS.get(resolved.name)
             if stride is None or load_op is None:

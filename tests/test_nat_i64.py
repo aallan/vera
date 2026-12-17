@@ -975,8 +975,11 @@ def test_repro_a_generic_stores_no_negative_in_a_nat_collection() -> None:
     assert _trap_kind(source, "f", 0) == "nat_guard"
 
 
-#: A condition the verifier cannot translate, false at `f(0)`.
-_UNDECIDED = "array_length(array_range(0, @Int.0)) > 3"
+#: A condition the verifier cannot translate, false at `f(0)`.  The count
+#: is `@Int.0 % 4`, a `Nat` below 4, so the call's own precondition
+#: (`array_range`'s size bound, #1502) is proved and the condition stays
+#: the only thing undecided.
+_UNDECIDED = "array_length(array_range(0, @Int.0 % 4)) > 3"
 
 
 @dataclass(frozen=True)

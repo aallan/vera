@@ -906,6 +906,8 @@ A test module's other helpers are its own rather than shared through `conftest.p
 
 Four groups of test files share helpers through a module of their own: the `test_checker_*.py` files import theirs from `tests/checker_helpers.py`; the `test_codegen_*.py` feature files import theirs, with the `_INLINE_BUILTIN_NAMES` fixture constant, from `tests/codegen_helpers.py`; the `test_verifier_*.py` theme files import theirs, with the `EXAMPLES_DIR` / `ALL_EXAMPLES` corpus constants and the `_MK` source template, from `tests/verifier_helpers.py`; and the two `json_parse` accept-domain batteries share their Vera probe program, its JSON-into-a-Vera-literal escaper, the `OK:` / `ERR:` output protocol and the two integer-overflow boundary constants through `tests/json_domain_helpers.py`.  The batteries share them because a reference-host battery and a cross-host one only mean the same thing if they send `json_parse` the same bytes; one mutation of that escaper reddens both, which a second copy would lose.
 
+A test file that runs a compiled module in the browser harness under Node reads whether it can from `tests/node_helpers.py`: `NODE`, `HARNESS`, and `needs_node`, a skip that holds unless the `node` on `PATH` starts with `--experimental-wasm-exnref`.  A Node that lacks the flag (Node 18, say) exits before it loads the module, so a file that asks only whether `node` exists fails there instead of skipping.
+
 `tests/md_parse_corpus.py` and `tests/md_parse_bridge.mjs` are the two legs of
 the `md_parse` parity gate, and are a pair for the same reason: the
 Python module holds the corpus AND the canonical positional ADT encoding, and
