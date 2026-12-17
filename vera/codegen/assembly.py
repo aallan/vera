@@ -93,6 +93,52 @@ def heap_trap(indent: str) -> str:
         f"{indent}{instr}\n" for instr in signal_instructions("heap_exhausted"))
 
 
+#: The one place the size of a result is computed (#1502): ``$alloc_n(count,
+#: size)`` allocates ``count`` elements of ``size`` bytes each.  ``count`` is
+#: an i64 (a length, or a sum of lengths widened before it was added), and
+#: the product is formed in 64 bits, where it cannot wrap: a count below
+#: 2^31 times a size below 2^32 is below 2^63.  A request of
+#: ``ALLOC_REQUEST_LIMIT`` bytes or more is handed to ``$alloc`` as exactly
+#: that limit, which ``$alloc`` refuses as ``heap_exhausted`` (its bit-31
+#: test), so the refusal is the allocator's own and is raised in one place.
+#: A built-in that sized its result in 32 bits reduced it modulo 2^32, was
+#: handed a block smaller than the elements it then wrote, and wrote past it
+#: until memory ended.  A zero ``size`` asks for nothing, whatever the count.
+_ALLOC_N = (
+    "  (func $alloc_n (param $count i64) (param $size i32) (result i32)\n"
+    "    (local $req i64)\n"
+    "    local.get $count\n"
+    f"    i64.const {ALLOC_REQUEST_LIMIT:#x}\n"
+    "    i64.lt_u\n"
+    "    if (result i64)\n"
+    "      local.get $count\n"
+    "      local.get $size\n"
+    "      i64.extend_i32_u\n"
+    "      i64.mul\n"
+    "    else\n"
+    "      ;; count >= 2^31: no request below the limit unless size is 0\n"
+    "      local.get $size\n"
+    "      i32.eqz\n"
+    "      if (result i64)\n"
+    "        i64.const 0\n"
+    "      else\n"
+    f"        i64.const {ALLOC_REQUEST_LIMIT:#x}\n"
+    "      end\n"
+    "    end\n"
+    "    local.tee $req\n"
+    f"    i64.const {ALLOC_REQUEST_LIMIT:#x}\n"
+    "    i64.lt_u\n"
+    "    if (result i32)\n"
+    "      local.get $req\n"
+    "      i32.wrap_i64\n"
+    "    else\n"
+    f"      i32.const {ALLOC_REQUEST_LIMIT:#x}\n"
+    "    end\n"
+    "    return_call $alloc\n"
+    "  )\n"
+)
+
+
 def _wat_lines(indent: str, *lines: str) -> str:
     return "".join(f"{indent}{line}\n" for line in lines)
 
@@ -300,9 +346,13 @@ def _emit_extend() -> str:
         "    i32.and\n"
         "    select\n"
         "    local.tee $cap\n"
-        f"    i32.const {EXTEND_TRAILER}\n"
-        "    i32.add\n"
-        "    call $alloc\n"
+        "    ;; The block's size, through $alloc_n as every result's is\n"
+        "    ;; (#1502); here it is below 2^31 and exact either way\n"
+        "    i64.extend_i32_u\n"
+        f"    i64.const {EXTEND_TRAILER}\n"
+        "    i64.add\n"
+        "    i32.const 1\n"
+        "    call $alloc_n\n"
         "    local.tee $q\n"
         "    local.get $cap\n"
         "    i32.add\n"
@@ -948,6 +998,9 @@ class AssemblyMixin:
         if self._needs_alloc:
             parts.append(
                 f'  (export "{runtime_export("alloc")}" (func $alloc))')
+            # The WASI adapter sizes what it allocates through it (#1502)
+            parts.append(
+                f'  (export "{runtime_export("alloc_n")}" (func $alloc_n))')
 
         # Closure type declarations (for call_indirect)
         for sig_content, sig_name in self._closure_sigs.items():
@@ -1387,6 +1440,7 @@ class AssemblyMixin:
             "    i32.const 1\n"
             "    return_call $alloc_with\n"
             "  )\n"
+            + _ALLOC_N
             + _ALLOC_TAKE
             + "\n"
             + _GC_HEAP_NEED
@@ -1567,14 +1621,17 @@ class AssemblyMixin:
             "      local.get $cap\n"
             "      i32.gt_u\n"
             "      if\n"
-            "        ;; A block twice the table.  One of 2 GiB or more is\n"
-            "        ;; refused by $alloc as heap_exhausted.\n"
+            "        ;; A block twice the table: two of $cap bytes, which\n"
+            "        ;; $alloc_n refuses as heap_exhausted at 2 GiB or more.\n"
+            "        local.get $cap\n"
+            "        i64.extend_i32_u\n"
+            "        i32.const 2\n"
+            "        call $alloc_n\n"
+            "        local.set $new\n"
             "        local.get $cap\n"
             "        i32.const 1\n"
             "        i32.shl\n"
-            "        local.tee $cap\n"
-            "        call $alloc\n"
-            "        local.set $new\n"
+            "        local.set $cap\n"
             "        ;; The $alloc may have collected: count the entries now.\n"
             "        global.get $gc_wrap_ptr\n"
             "        global.get $gc_wrap_base\n"

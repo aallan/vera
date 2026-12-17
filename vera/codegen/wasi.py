@@ -1107,18 +1107,23 @@ def _adapter_fields(used: set[str], lay: _Layout) -> list[str]:
 #: only in a local across a later `$alloc` (#593 class): the module's own
 #: push (#1719), the one every writer of the shadow stack uses, and
 #: `$gc_sp`, which an adapter saves before its pushes and restores to pop
-#: them.  The core module's exports they are bound to are
-#: `_GC_ALIASES`, and the adapter instance's `env` exports `_GC_ENV`.
+#: them.  With them `$alloc_n`, through which an adapter sizes a block of
+#: several cells, so no product it forms is reduced modulo 2^32 (#1502).
+#: The core module's exports they are bound to are `_GC_ALIASES`, and the
+#: adapter instance's `env` exports `_GC_ENV`.
 _GC_IMPORTS = (
     '  (import "env" "gc_push" (func $shadow_push (param i32)))',
+    '  (import "env" "alloc_n" (func $alloc_n (param i64 i32) (result i32)))',
     '  (import "env" "gc_sp" (global $gc_sp (mut i32)))',
 )
 _GC_ALIASES = (
     '  (alias core export $main "vera.gc_push" (core func $f_push))',
+    '  (alias core export $main "vera.alloc_n" (core func $f_alloc_n))',
     '  (alias core export $main "vera.gc_sp" (core global $g_sp))',
 )
 _GC_ENV = (
     '      (export "gc_push" (func $f_push))',
+    '      (export "alloc_n" (func $f_alloc_n))',
     '      (export "gc_sp" (global $g_sp))',
 )
 
@@ -1917,9 +1922,9 @@ def _op_args(lay: _Layout) -> str:
         "    i32.sub\n"
         "    local.set $n\n"
         "    local.get $n\n"
-        "    i32.const 3\n"
-        "    i32.shl\n"
-        "    call $alloc\n"
+        "    i64.extend_i32_u\n"
+        "    i32.const 8\n"
+        "    call $alloc_n\n"
         "    local.set $backing\n"
         "    global.get $gc_sp\n"
         "    local.set $root\n"
@@ -2028,9 +2033,9 @@ def _op_read_line(lay: _Layout) -> str:
         "        local.get $buf\n"
         "        call $shadow_push\n"
         "        local.get $cap\n"
-        "        i32.const 1\n"
-        "        i32.shl\n"
-        "        call $alloc\n"
+        "        i64.extend_i32_u\n"
+        "        i32.const 2\n"
+        "        call $alloc_n\n"
         "        local.set $new\n"
         "        local.get $sp\n"
         "        global.set $gc_sp\n"
@@ -2335,9 +2340,9 @@ def _op_read_bytes(lay: _Layout) -> str:
         "        local.get $buf\n"
         "        call $shadow_push\n"
         "        local.get $cap\n"
-        "        i32.const 1\n"
-        "        i32.shl\n"
-        "        call $alloc\n"
+        "        i64.extend_i32_u\n"
+        "        i32.const 2\n"
+        "        call $alloc_n\n"
         "        local.set $new\n"
         "        local.get $sp\n"
         "        global.set $gc_sp\n"
@@ -3280,18 +3285,18 @@ def _serve_handle(
     ;; a keys array and a values array of (ptr, len) cells, rooted
     ;; while each header's strings are copied in
     local.get $ecnt
-    i32.const 3
-    i32.shl
-    call $alloc
+    i64.extend_i32_u
+    i32.const 8
+    call $alloc_n
     local.set $hk
     global.get $gc_sp
     local.set $sp1
     local.get $hk
     call $shadow_push
     local.get $ecnt
-    i32.const 3
-    i32.shl
-    call $alloc
+    i64.extend_i32_u
+    i32.const 8
+    call $alloc_n
     local.set $hv
     local.get $hv
     call $shadow_push
@@ -3493,9 +3498,9 @@ def _serve_handle(
         local.get $buf
         call $shadow_push ;; root: body-grow
         local.get $bcap
-        i32.const 1
-        i32.shl
-        call $alloc
+        i64.extend_i32_u
+        i32.const 2
+        call $alloc_n
         local.set $new
         local.get $sp1
         global.set $gc_sp

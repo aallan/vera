@@ -91,7 +91,8 @@ scans or sweeps it:
   payload, the `IO.args` array) is copied out into ordinary GC-heap blocks with
   explicit shadow-stack rooting through the module's own push (the
   `vera.gc_push` export, §12.5.4), mirroring the host runtime's
-  `_ShadowGuard` discipline.
+  `_ShadowGuard` discipline; a block of several cells is sized through
+  the module's `vera.alloc_n` export (§12.2.3, §12.5.2).
 
 Host data larger than the arena (for example an argv list over
 64 KiB) traps cleanly rather than overflowing into the GC heap.

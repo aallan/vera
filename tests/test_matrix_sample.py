@@ -795,6 +795,7 @@ MARKED_FILES = (
     "test_per_point_facts_matrix_1925.py",
     "test_refused_join_is_unknown_1922.py",
     "test_call_result_facts_matrix_1963.py",
+    "test_checked_sizes_1502.py",
 )
 UNMARKED_FILES = (
     "test_obligations.py",

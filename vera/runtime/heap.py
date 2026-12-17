@@ -120,6 +120,11 @@ def _write_bytes(
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101
     memory.write(caller, data, offset)
 
+#: The values an i32 argument carries: a size at or past it would be reduced
+#: modulo it at the call (#1502).
+_I32_SPAN = 2 ** 32
+
+
 def _write_i32(
     caller: wasmtime.Caller, offset: int, value: int,
 ) -> None:
@@ -127,10 +132,15 @@ def _write_i32(
     _write_bytes(caller, offset, struct.pack("<I", value & 0xFFFF_FFFF))
 
 def _call_alloc(caller: wasmtime.Caller, size: int) -> int:
-    """Call the exported $alloc to allocate WASM heap memory."""
+    """Call the exported $alloc to allocate WASM heap memory.
+
+    The i32 the call passes reduces a size modulo 2^32, so a size of 2^32
+    or more is passed as 2^32 - 1, which ``$alloc`` refuses as
+    ``heap_exhausted`` as it refuses every request of 2^31 or more (#1502):
+    the allocator, not the host, decides what fits."""
     alloc_fn = runtime_item(caller, "alloc")
     assert isinstance(alloc_fn, wasmtime.Func)  # noqa: S101
-    ptr = alloc_fn(caller, size)
+    ptr = alloc_fn(caller, size if 0 <= size < _I32_SPAN else _I32_SPAN - 1)
     assert isinstance(ptr, int)  # noqa: S101
     return ptr
 
