@@ -11,8 +11,8 @@ carried its own push with its own limit check.
 The stack is now a chain of chunks of `GC_STACK_CHUNK` bytes, each aligned
 to its size (`gc_shadow_push` in `vera/wasm/helpers.py`).  A push that finds
 `$gc_sp` at its chunk's end calls `$gc_push_slow`, which links the next
-chunk (a heap block) or reuses one already linked; the value it pushes is
-held in `$gc_inflight` across that allocation.  Chunks never move, so a
+chunk (a heap block) or reuses one already linked, and the allocation never
+collects, so a run of pushes is atomic.  Chunks never move, so a
 saved `$gc_sp` stays valid.  The collector's seed scans every chunk before
 the one `$gc_sp` is in whole and that one up to `$gc_sp`, marks each
 chunk's block without scanning it, and marks a root the worklist has no
@@ -30,12 +30,18 @@ run, so every chunk boundary is crossed at every phase, with chunks of 32
 and 64 bytes (the test makes them small; the shipped size is 16 KiB) × the
 hosts (native, Node, and `--target wasi-p2` where the shape compiles there)
 × ordinary and eager collection.  Each cell asserts the exact checksum the
-test computes from the shape's definition.
+test computes from the shape's definition.  A second family checks that a callee's
+prologue keeps every argument, across arities, argument types, the way the
+callee is reached and every phase of a chunk crossing.
 
-The `repro` tests are #1719's program at the shipped chunk size: it returns
-at 4,095 and at 6,000 natively, and past the call stack it stops with
-`stack_exhausted`, natively and in Node, never `unreachable` or
-`host_error`.
+The `repro` tests are #1719's program.  At the shipped chunk size, natively
+and in Node, it returns its value at 4,095 or stops as `stack_exhausted`,
+never `unreachable` or `host_error`; it returns at the deepest depth the
+host's call stack reaches, which the test measures because it is the
+host's (its frame sizes), and stops as `stack_exhausted` one deeper.  At a
+32-byte chunk it links dozens of chunks at a depth every host reaches, on
+every route, so the proof that the stack grows past its old bound does not
+depend on the platform.
 
 Counts and values are asserted, never time.
 """
@@ -267,6 +273,30 @@ private fn depth(@Nat -> @Nat)
         lambda d: d * len(json.dumps({"k": ["ab", "cde"], "m": "xyz"},
                                      separators=(",", ":"))),
         ("native", "node")),
+    # `html_query` per frame over a tree the program builds, its matches
+    # live across the recursion: the host writes each match back, pushing
+    # the node's name, its attribute map and its children's array, and
+    # storing each child into the array it has rooted.
+    "html": ("""
+private fn hq(@Nat -> @Nat)
+  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
+{
+  if @Nat.0 == 0 then { 0 } else {
+    let @Array<HtmlNode> = html_query(HtmlElement("div", map_new(), [
+      HtmlElement("p", map_insert(map_new(), "k", "v"), [HtmlText("ab"), HtmlText("c")]),
+      HtmlElement("p", map_new(), [HtmlText(nat_to_string(@Nat.0 % 10))])]), "p");
+    hq(@Nat.0 - 1) + array_length(@Array<HtmlNode>.0)
+      + string_length(html_text(@Array<HtmlNode>.0[0]))
+      + string_length(html_text(@Array<HtmlNode>.0[1]))
+  }
+}
+
+private fn depth(@Nat -> @Nat)
+  requires(true) ensures(true) effects(pure)
+{
+  hq(@Nat.0)
+}
+""", "Nat", "pure", lambda d: 6 * d, ("native", "node")),
     # A `throw` from the bottom of a recursion whose frames root a list,
     # caught at the top: the handler restores `$gc_sp` across chunks, and
     # the stack is built again over the chunks the throw left linked.
@@ -392,6 +422,17 @@ def test_every_depth_returns_its_value(shape: str, host: str, chunk: int, eager:
                                        tmp_path: Path) -> None:
     assert _value(shape, host, chunk, eager, monkeypatch, tmp_path) == _expected(shape)
 
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_repro_the_browser_host_writes_a_trees_children_across_chunks(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The `html` shape's eager cell in Node, unsampled: the browser runtime's
+    `writeHtml` stores each child into an array it has rooted, at every
+    phase of a chunk crossing.  The browser-parity job runs this test with
+    `tests/test_browser.py`, so the JavaScript coverage it reports reaches
+    the children's loop, which nothing in `tests/test_browser.py` builds."""
+    assert _value("html", "node", 32, True, monkeypatch, tmp_path) == _expected("html")
 
 def _instances(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, object]]:
     """Every instance the native host makes from here on, with its store, so
@@ -580,13 +621,80 @@ public fn depth(@Nat -> @Nat)
 #: Deeper than any engine's call stack lets the recursion go.
 PAST_THE_CALL_STACK = 200_000
 
+#: The depth that trapped `unreachable` on the 16 KiB region, one root past
+#: it, and the two after it.
+OLD_BOUND = (4095, 4096, 4097)
 
-@pytest.mark.parametrize("n", [4095, 6000])
-def test_repro_1719_returns_past_the_old_bound_natively(n: int) -> None:
+#: A depth every host's call stack reaches, which at the test's 32-byte
+#: chunk (six roots after the header) links dozens of chunks.
+MANY_CHUNKS = 300
+
+
+def _outcome(run_one: Callable[[int], tuple[object, str | None]], n: int) -> tuple[object, str | None]:
+    """The value at depth *n*, or the trap's kind; any other trap fails."""
+    value, kind = run_one(n)
+    assert kind in (None, "stack_exhausted"), (n, kind, value)
+    return value, kind
+
+
+def _call_stack_limit(run_one: Callable[[int], tuple[object, str | None]]) -> int:
+    """The deepest *n* that returns on this host: the engine's call stack
+    ends there, at a depth that is the host's (its frame sizes), so it is
+    measured, never written.  Doubles from 1,024 to the first
+    `stack_exhausted`, then bisects."""
+    lo, hi = 0, 1024
+    while _outcome(run_one, hi)[1] is None:
+        lo, hi = hi, hi * 2
+        assert hi <= PAST_THE_CALL_STACK, "the call stack never ended"
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if _outcome(run_one, mid)[1] is None:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def _native(target: object, fn: str, **kw: object) -> Callable[[int], tuple[object, str | None]]:
+    def run_one(n: int) -> tuple[object, str | None]:
+        ran = pipeline.run(target, fn, [n], **kw)  # type: ignore[arg-type]
+        if ran.trap is not None:
+            return str(ran.trap)[:300], ran.trap.kind
+        return ran.execution.value, None
+    return run_one
+
+
+def _node(wasm: bytes, tmp_path: Path, fn: str) -> Callable[[int], tuple[object, str | None]]:
+    def run_one(n: int) -> tuple[object, str | None]:
+        out = _run_node(wasm, tmp_path, fn, (str(n),))
+        if out["error"] is not None:
+            return out, str(out.get("trapKind"))
+        return out["value"], None
+    return run_one
+
+
+def _assert_past_the_old_bound(run_one: Callable[[int], tuple[object, str | None]],
+                               expected: Callable[[int], int]) -> None:
+    """At the old bound a recursion returns its value, or stops only where
+    this host's call stack ends, never `unreachable`; and at the deepest
+    depth this host reaches it returns its value, one deeper
+    `stack_exhausted`.  A host whose call stack ends below 4,095 for the
+    shape shows it by its own measurement."""
+    limit = _call_stack_limit(run_one)
+    for n in OLD_BOUND:
+        value, kind = _outcome(run_one, n)
+        if kind is None:
+            assert value == expected(n), (n, value)
+        else:
+            assert n > limit, (n, limit)
+    assert _outcome(run_one, limit) == (expected(limit), None)
+    assert _outcome(run_one, limit + 1)[1] == "stack_exhausted"
+
+
+def test_repro_1719_returns_past_the_old_bound_natively() -> None:
     """4,095 trapped `unreachable` on the 16 KiB region, one root past it."""
-    ran = pipeline.run(_ISSUE, "depth", [n], file="issue.vera")
-    assert ran.trap is None, (ran.trap.kind, str(ran.trap)[:300])
-    assert ran.execution.value == n
+    compiled = pipeline.compile(_ISSUE, file="issue.vera")
+    _assert_past_the_old_bound(_native(compiled.result, "depth"), lambda n: n)
 
 
 def test_repro_1719_past_the_call_stack_is_stack_exhausted_natively() -> None:
@@ -599,11 +707,40 @@ def test_repro_1719_past_the_call_stack_is_stack_exhausted_natively() -> None:
 def test_repro_1719_past_the_old_bound_and_the_call_stack_in_node(
         tmp_path: Path) -> None:
     result = pipeline.compile(_ISSUE, file="issue.vera").result
-    out = _run_node(result.wasm_bytes, tmp_path, "depth", ("4095",))
-    assert out["error"] is None, out
-    assert out["value"] == 4095
+    _assert_past_the_old_bound(_node(result.wasm_bytes, tmp_path, "depth"), lambda n: n)
     out = _run_node(result.wasm_bytes, tmp_path, "depth", (str(PAST_THE_CALL_STACK),))
     assert out["trapKind"] == "stack_exhausted", out
+
+
+@pytest.mark.parametrize("route", ["native", "node", "wasi"])
+def test_repro_1719_links_dozens_of_chunks_on_every_route(
+        route: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Past the old bound on every host, at a depth every call stack
+    reaches: at a 32-byte chunk the recursion links dozens of chunks, as
+    4,095 frames do at the shipped size, so the platform's frame sizes
+    decide nothing here."""
+    src = _ISSUE.replace("public fn depth(@Nat -> @Nat)", "private fn depth(@Nat -> @Nat)") + f"""
+public fn main(@Unit -> @Nat)
+  requires(true) ensures(true) effects(pure)
+{{
+  depth({MANY_CHUNKS})
+}}
+"""
+    result = _compile(src, 32, True, monkeypatch).result
+    if route == "native":
+        ran = pipeline.run(result, "main", [])
+        assert ran.trap is None, (ran.trap.kind, str(ran.trap)[:300])
+        value = ran.execution.value
+    elif route == "node":
+        if NODE is None:
+            pytest.skip("node is not installed")
+        out = _run_node(result.wasm_bytes, tmp_path)
+        assert out["error"] is None, out
+        value = out["value"]
+    else:
+        from vera.runtime.wasi_host import execute_wasi_p2
+        value = execute_wasi_p2(result, cli_args=list(ARGS)).value
+    assert value == MANY_CHUNKS
 
 
 #: No string literal and no contract message: the module has no data, so its
@@ -649,18 +786,265 @@ private fn deep(@Nat, @Lst -> @Nat)
   } else { deep(@Nat.0 - 1, Cons(@Nat.0, @Lst.0)) + 0 }
 }
 
-public fn main(-> @Nat)
+public fn main(@Nat -> @Nat)
   requires(true) ensures(true) effects(<IO>)
 {
-  deep(5000, Nil)
+  deep(@Nat.0, Nil)
 }
 """
 
 
 def test_repro_1719_a_host_push_past_the_old_bound_natively() -> None:
-    """A host built-in called below 5,000 rooted frames, its pushes past
-    the old region, through the module's push."""
-    ran = pipeline.run(_HOST_PAST_THE_OLD_BOUND, "main", [], file="host.vera",
-                       cli_args=list(ARGS))
+    """A host built-in called below thousands of rooted frames, its pushes
+    past the old region, through the module's push: at the old bound and at
+    the deepest depth this host's call stack reaches, measured."""
+    compiled = pipeline.compile(_HOST_PAST_THE_OLD_BOUND, file="host.vera")
+    _assert_past_the_old_bound(
+        _native(compiled.result, "main", cli_args=list(ARGS)),
+        lambda n: sum(len(x) for x in ARGS) + n)
+
+
+def test_repro_1719_a_host_push_across_dozens_of_chunks(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same host push below a depth every call stack reaches, at a
+    32-byte chunk: dozens of chunks linked before the host pushes."""
+    result = _compile(_HOST_PAST_THE_OLD_BOUND, 32, True, monkeypatch).result
+    ran = pipeline.run(result, "main", [MANY_CHUNKS], cli_args=list(ARGS))
     assert ran.trap is None, (ran.trap.kind, str(ran.trap)[:300])
-    assert ran.execution.value == sum(len(x) for x in ARGS) + 5000
+    assert ran.execution.value == sum(len(x) for x in ARGS) + MANY_CHUNKS
+
+
+# ---------------------------------------------------------------------------
+# A callee's arguments across its prologue's pushes
+# ---------------------------------------------------------------------------
+#
+# A prologue pushes its pointer parameters one after another, and a push at a
+# chunk's end may link the next chunk.  While it does, the parameters it has
+# not pushed yet are held only in WebAssembly locals.  At an ordinary call
+# the caller's frame still roots them, but at a `return_call` the caller has
+# restored `$gc_sp` first, and the callee's pushes overwrite the slots that
+# held them.  An argument read out of an array (`@Array<T>.0[i]`) is not
+# pushed by the caller, so a callee tail-called with array elements has, at
+# its k-th push, nothing rooting its later arguments but the array's slot it
+# has already overwritten.  While a push that linked a chunk could collect,
+# the six-argument array cells under a tail call returned the junk the
+# callee allocated where an argument had been; a push no longer collects
+# (`gc_shadow_push`), and every cell holds.  The family crosses the callee's arity and
+# parameter types with where its arguments come from (built fresh in the
+# argument list, or read out of an array the tail chain built) and how it is
+# reached (an ordinary call, a tail call, `apply_fn` of a closure, which
+# compiles to `call_indirect` in tail position as elsewhere: the compiler
+# emits no `return_call_indirect`, a call inside a handler's body, and a
+# host built-in taking several strings), at every padding below `entry`, so
+# each of the callee's pushes is, in some run, the one that links a chunk.
+# Each run starts a fresh instance, so no earlier run has linked the chunk.
+# The callee first allocates a block like each argument's, then digests
+# every argument: a freed argument is overwritten and its digest changes.
+
+_TY = {"S": "String", "A": "Array<Nat>", "P": "Pt", "F": "Fn1"}
+
+_ARGS_PRELUDE = """
+private data Pt { P2(Nat, Nat) }
+
+type Fn1 = fn(Nat -> Nat) effects(pure);
+"""
+
+
+def _arg(t: str, tag: int, nat: str) -> str:
+    """A fresh value of type *t*: one allocation, from the `Nat` *nat*."""
+    if t == "S":
+        return f"nat_to_string(({nat}) * 10 + {tag})"
+    if t == "A":
+        return f"[{nat}, {nat} + {tag}, {nat} + {2 * tag}]"
+    if t == "P":
+        return f"P2({nat}, {tag})"
+    # Inside the closure its own parameter is `@Nat.0`.
+    return f"fn(@Nat -> @Nat) effects(pure) {{ @Nat.0 + ({nat.replace('@Nat.0', '@Nat.1')}) * {tag} }}"
+
+
+def _arg_digest(t: str, tag: int, n: int) -> str:
+    """What the callee's digest of `_arg(t, tag, n)` prints."""
+    if t == "S":
+        return str(n * 10 + tag)
+    if t == "A":
+        return str(n + 10 * (n + tag) + 100 * (n + 2 * tag))
+    if t == "P":
+        return str(n * 1000 + tag)
+    return str(5 + n * tag)
+
+
+def _digest(t: str, ref: str) -> str:
+    if t == "S":
+        return ref
+    if t == "A":
+        return f"nat_to_string({ref}[0] + 10 * {ref}[1] + 100 * {ref}[2])"
+    if t == "P":
+        return f"(match {ref} {{ P2(@Nat, @Nat) -> nat_to_string(@Nat.1 * 1000 + @Nat.0) }})"
+    return f"nat_to_string(apply_fn({ref}, 5))"
+
+
+def _refs(order: str) -> list[str]:
+    """The slot reference of each parameter of a signature *order*."""
+    return [f"@{_TY[t]}.{order[i + 1:].count(t)}" for i, t in enumerate(order)]
+
+
+#: The callee's own allocations before it reads its arguments, one like each
+#: argument kind; their value is 10.
+_JUNK = ("string_length(nat_to_string(1234)) + array_length([1, 2, 3]) + "
+         "(match P2(1, 2) { P2(@Nat, @Nat) -> @Nat.0 }) + "
+         "apply_fn(fn(@Nat -> @Nat) effects(pure) { @Nat.0 + 1 }, 0)")
+
+#: How the callee is reached, from `f`, whose body this is.
+_CALLS = {
+    "ordinary": 'string_concat(g({args}), "")',
+    "tail": "g({args})",
+    "closure": "apply_fn(gv(), {args})",
+    "handler": 'handle[Exn<Nat>] {{ throw(@Nat) -> {{ "caught" }} }} in {{ g({args}) }}',
+}
+
+
+def _args_program(order: str, source: str, call: str) -> str:
+    """`main(n, p)`: `p` frames, each rooting one value, then `entry`, which
+    reaches `g` through `f`; `g` returns the digest of its arguments."""
+    n_args = len(order)
+    params = ", ".join(f"@{_TY[t]}" for t in order)
+    body = '"."'
+    for t, r in reversed(list(zip(order, _refs(order), strict=True))):
+        body = f'string_concat({_digest(t, r)}, string_concat("|", {body}))'
+    src = _ARGS_PRELUDE + f"""
+private fn g({params} -> @String)
+  requires(true) ensures(true) effects(pure)
+{{
+  let @Nat = {_JUNK};
+  string_concat(nat_to_string(@Nat.0), {body})
+}}
+"""
+    if source == "fresh":
+        args = ", ".join(_arg(t, i + 1, "@Nat.0") for i, t in enumerate(order))
+        seed_ty, seed, f_param = "Pt", "P2(0, 0)", "@Nat"
+        entry = "f(@Nat.0)"
+    else:
+        # The tail chain builds the array: `entry` roots it only in a slot
+        # `f`'s `return_call` gives up.
+        el = _TY[order[0]]
+        seed_ty, seed, f_param = f"Array<{el}>", f"[{_arg(order[0], 0, '0')}]", f"@Array<{el}>"
+        args = ", ".join(f"@Array<{el}>.0[{i + 1}]" for i in range(n_args))
+        entry = f"let @Nat = array_length([@Nat.0]);\n  f(build({n_args}, @{seed_ty}.0))"
+        src += f"""
+private fn build(@Nat, @{seed_ty} -> @{seed_ty})
+  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
+{{
+  if @Nat.0 == 0 then {{ @{seed_ty}.0 }} else {{
+    build(@Nat.0 - 1, array_append(@{seed_ty}.0, {_arg(order[0], 1, "@Nat.0 + 100")}))
+  }}
+}}
+"""
+    if call == "closure":
+        src += f"""
+type GFn = fn({", ".join(_TY[t] for t in order)} -> String) effects(pure);
+
+private fn gv(-> @GFn)
+  requires(true) ensures(true) effects(pure)
+{{
+  fn({params} -> @String) effects(pure) {{ g({", ".join(_refs(order))}) }}
+}}
+"""
+    return src + f"""
+private fn f({f_param} -> @String)
+  requires(true) ensures(true) effects(pure)
+{{
+  {_CALLS[call].format(args=args)}
+}}
+
+private fn entry(@Nat, @{seed_ty} -> @String)
+  requires(true) ensures(true) effects(pure)
+{{
+  {entry}
+}}
+
+private fn pad(@Nat, @Nat, @{seed_ty} -> @String)
+  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
+{{
+  if @Nat.0 == 0 then {{ entry(@Nat.1, @{seed_ty}.0) }} else {{
+    string_concat(pad(@Nat.1, @Nat.0 - 1, @{seed_ty}.0), "")
+  }}
+}}
+
+public fn main(@Nat, @Nat -> @String)
+  requires(true) ensures(true) effects(pure)
+{{
+  pad(@Nat.1, @Nat.0, {seed})
+}}
+"""
+
+
+def _args_expected(order: str, source: str, n: int) -> str:
+    if source == "fresh":
+        vals = [_arg_digest(t, i + 1, n) for i, t in enumerate(order)]
+    else:
+        # `build` appended tag 1 at 100 + k, for k from the arity down to 1.
+        vals = [_arg_digest(t, 1, 100 + len(order) - i) for i, t in enumerate(order)]
+    return "10" + "".join(f"{v}|" for v in vals) + "."
+
+
+#: A host built-in that takes several strings, each built in its argument
+#: list: (program body of `f`, the value `main(n, p)` returns).
+_HOST_ARGS = {
+    "regex_find_all": (
+        "match regex_find_all(nat_to_string(@Nat.0 * 100 + 12), nat_to_string(@Nat.0 - 6)) {\n"
+        "    Ok(@Array<String>) -> string_concat(nat_to_string(array_length(@Array<String>.0)),"
+        " @Array<String>.0[0]),\n"
+        "    Err(@String) -> @String.0\n  }",
+        lambda n: f"1{n - 6}"),
+    "regex_replace": (
+        "match regex_replace(nat_to_string(@Nat.0 * 100 + 12), nat_to_string(@Nat.0 - 6),"
+        " nat_to_string(@Nat.0 + 2)) {\n"
+        "    Ok(@String) -> @String.0,\n    Err(@String) -> @String.0\n  }",
+        lambda n: str(n * 100 + 12).replace(str(n - 6), str(n + 2))),
+}
+
+#: `main`'s `n`; the arguments' digests depend on it.
+_ARGS_N = 7
+#: Paddings 0 .. P - 1, one run each: every slot of the 64-byte chunk.
+_ARGS_P = 14
+
+
+def _args_cells() -> list[object]:
+    cells = []
+    shapes: list[tuple[str, str, str]] = [
+        (order, "fresh", call) for order in ("SA", "PSF", "SAPFS") for call in _CALLS]
+    # An array is of one type, so the read-out arguments are too.  Six is
+    # the least arity whose prologue reaches the chain's end: `build` and
+    # `entry` have pushed four slots above the callee's frame, and the
+    # pushes that land in them link nothing.
+    shapes += [(t * k, "array", call) for t in "SAPF" for k in (2, 3, 5, 6) for call in _CALLS]
+    shapes += [(host, "fresh", "host") for host in _HOST_ARGS]
+    for order, source, call in shapes:
+        for chunk in CHUNKS:
+            cells.append(pytest.param(order, source, call, chunk,
+                                      id=f"{order}-{source}-{call}-{chunk}"))
+    return cells
+
+
+@pytest.mark.parametrize(("order", "source", "call", "chunk"), _args_cells())
+def test_every_argument_survives_its_callees_prologue(
+        order: str, source: str, call: str, chunk: int,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    if call == "host":
+        body, value = _HOST_ARGS[order]
+        src = _args_program("SA", "fresh", "tail").replace(
+            "  g(nat_to_string((@Nat.0) * 10 + 1), "
+            "[@Nat.0, @Nat.0 + 2, @Nat.0 + 4])", "  " + body, 1)
+        assert body in src
+        expected = value(_ARGS_N)
+    else:
+        src = _args_program(order, source, call)
+        expected = _args_expected(order, source, _ARGS_N)
+    compiled = _compile(src, chunk, True, monkeypatch)
+    wrong = {}
+    for p in range(_ARGS_P):
+        ran = pipeline.run(compiled, "main", [_ARGS_N, p])
+        got = (ran.trap.kind if ran.trap is not None else ran.execution.value)
+        if got != expected:
+            wrong[p] = got
+    assert not wrong, (expected, wrong)

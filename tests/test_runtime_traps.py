@@ -139,7 +139,7 @@ class TestClassifyTrap:
         # and not the shadow stack, which has no bound since #1719.
         assert "runtime tripwire" in fix
         assert "shadow" not in fix
-        assert "none of them is a check on a value" in fix
+        assert "neither is a check on a value" in fix
         assert "non-exhaustive" not in fix
 
     def test_integer_overflow(self) -> None:

@@ -540,6 +540,19 @@ def gc_shadow_push(local_idx: int | str) -> list[str]:
     pushes the value there.  The test comes before the store, so after any
     push ``$gc_sp - 4`` is the slot it wrote.  Nothing bounds the stack but
     the heap the chunks are allocated in.
+
+    THE INVARIANT: a push never collects.  ``$gc_push_slow`` sets
+    ``$gc_linking`` while it allocates a chunk, and ``$gc_collect`` returns
+    at once while it is set, so the allocation takes a free block or grows
+    memory.  A run of pushes is therefore atomic with respect to the
+    collector, and every emitter and host may push several values held only
+    in locals, one after another, with nothing else rooting the ones not yet
+    pushed.  The prologue of a function a ``return_call`` enters depends on
+    it: its caller restored ``$gc_sp`` before the call, so the callee's
+    pushes overwrite the slots that rooted its arguments, and an argument
+    read out of an array is rooted by nothing else at all (#1719; spec
+    §12.5).  A push that could collect would free the arguments it had not
+    pushed yet.
     """
     return [
         "global.get $gc_sp",

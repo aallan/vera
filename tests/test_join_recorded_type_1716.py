@@ -905,9 +905,10 @@ def test_repro_1716_the_generated_joins_that_stated_an_arms_fact(
 # at `Result<Nat, String>`).  Its record is now the arms' shared type, not
 # the target, where at base it was the target: the table lists the rows of
 # the join's value by its leaves, so nothing is obligated or guarded twice.
-# Each cell pins the rows (bar `requires` and `ensures`), the compiled
-# module's trap count and a clean reconciliation, as measured at f71c401c,
-# in both orders of the arms and at a return, a `let` and an argument.
+# Each cell pins the rows (bar `requires` and `ensures`), the run-time
+# checks the compiled module holds in the program's functions, and a clean
+# reconciliation, as measured at f71c401c, in both orders of the arms and at
+# a return, a `let` and an argument.
 
 #: shape -> (parameters, target, arm a, arm b, the rows at base by position);
 #: `JOIN` in a row's text stands for the join as the program writes it.
@@ -945,14 +946,25 @@ ROW_SHAPES: dict[str, tuple[str, str, str, str, dict[str, list[tuple[str, str, s
                       [("nat_bind", "tier3", "@Option<Int>.0 [Some.0]")])),
 }
 
-#: The compiled module's `unreachable` count at base, by shape and position.
-ROW_TRAPS = {
-    "a construction checked at the target": {"return": 12, "let": 12, "argument": 11},
-    "a slot beside an open arm": {"return": 11, "let": 11, "argument": 10},
-    "a slot beside a slot": {"return": 1, "let": 9, "argument": 1},
-    "a literal construction": {"return": 11, "let": 11, "argument": 10},
-    "a literal beside a refined slot": {"return": 2, "let": 2, "argument": 2},
-    "a join inside a join": {"return": 13, "let": 13, "argument": 12},
+#: The run-time checks the module holds in the program's own functions, by
+#: shape and position: (function, trap kind, the obligation it is the runtime
+#: half of), as at base.  Read from the module's record of its checks, so the
+#: runtime's own traps (the allocator's, the collector's, the shadow stack's)
+#: are not counted; the count of the word `unreachable` this replaced held
+#: one per shadow-stack push at base, and so measured the push, not the join.
+_NAT = [("f", "nat_guard", "nat_bind")]
+_COERCE = [("f", "nat_guard", "component_coercion")]
+_REFINED = [("f", "contract_violation", "refine_bind")] * 2
+ROW_CHECKS: dict[str, dict[str, list[tuple[str, str, str]]]] = {
+    "a construction checked at the target": dict.fromkeys(("return", "let", "argument"), _NAT),
+    "a slot beside an open arm": dict.fromkeys(("return", "let", "argument"), _COERCE),
+    "a slot beside a slot": dict.fromkeys(("return", "let", "argument"), _COERCE),
+    "a literal construction": dict.fromkeys(("return", "let", "argument"), _COERCE),
+    "a literal beside a refined slot": {
+        "return": _REFINED, "let": _REFINED,
+        "argument": [("f", "contract_violation", "refine_bind"),
+                     ("g", "contract_violation", "refine_bind")]},
+    "a join inside a join": dict.fromkeys(("return", "let", "argument"), _COERCE),
 }
 
 
@@ -993,7 +1005,9 @@ def test_a_join_under_a_target_lists_its_arms_rows_once(
     assert {d.error_code for d in verified.diagnostics} & {
         "W004", "E541"} == set()
     compiled = pipeline.compile(source, file=FILE)
-    assert compiled.wat.count("unreachable") == ROW_TRAPS[shape][position]
+    assert sorted((c.function, c.kind, ob) for c in compiled.checks()
+                  if not c.prelude for ob in c.obligations) == sorted(
+        ROW_CHECKS[shape][position])
 
 
 def test_a_never_arm_takes_no_part_in_a_match() -> None:

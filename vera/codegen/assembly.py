@@ -439,9 +439,9 @@ class AssemblyMixin:
                 f"  (global $gc_stack_base i32 "
                 f"(i32.const {gc_stack_base}))"
             )
-            # #1719: the value `$gc_push_slow` is pushing while it links a
-            # chunk; its `$alloc` can collect, and the seed roots it.
-            parts.append("  (global $gc_inflight (mut i32) (i32.const 0))")
+            # #1719: set while `$gc_push_slow` allocates a chunk, and
+            # `$gc_collect` does nothing while it is: a push never collects.
+            parts.append("  (global $gc_linking (mut i32) (i32.const 0))")
             parts.append(
                 f"  (global $gc_heap_start i32 "
                 f"(i32.const {gc_heap_start}))"
@@ -977,9 +977,9 @@ class AssemblyMixin:
         ``gc_shadow_push`` takes when ``$gc_sp`` stands at its chunk's end:
         it moves to the chunk after this one, allocating and linking one
         when none is linked yet, stores ``v`` there and leaves ``$gc_sp``
-        past it.  The allocation can collect, so ``v``, held in no slot
-        yet, is held in ``$gc_inflight``, which the collector's seed roots,
-        until it is stored.  A new chunk is a heap block of twice the chunk
+        past it.  The allocation does not collect: ``$gc_linking`` is set
+        across it and ``$gc_collect`` returns at once while it is, so a push
+        never collects (the invariant ``gc_shadow_push`` states).  A new chunk is a heap block of twice the chunk
         size, so a chunk aligned to its size fits inside it whatever the
         block's address; its header names the block, which the collector
         marks without scanning, so the sweep keeps it.  A chunk once linked
@@ -999,8 +999,6 @@ class AssemblyMixin:
             "    (local $chunk i32)\n"
             "    (local $next i32)\n"
             "    (local $block i32)\n"
-            "    local.get $v\n"
-            "    global.set $gc_inflight\n"
             "    ;; $gc_sp is the end of the chunk that is full.\n"
             "    global.get $gc_sp\n"
             f"    i32.const {chunk}\n"
@@ -1012,8 +1010,13 @@ class AssemblyMixin:
             "    if\n"
             "      ;; No chunk after it yet: allocate one, aligned to its\n"
             "      ;; size inside a block of twice that, and link it.\n"
+            "      ;; No collection while it does (the push's invariant).\n"
+            "      i32.const 1\n"
+            "      global.set $gc_linking\n"
             f"      i32.const {2 * chunk}\n"
             "      call $alloc\n"
+            "      i32.const 0\n"
+            "      global.set $gc_linking\n"
             "      local.tee $block\n"
             f"      i32.const {chunk - 1}\n"
             "      i32.add\n"
@@ -1036,8 +1039,6 @@ class AssemblyMixin:
             f"    i32.const {header + 4}\n"
             "    i32.add\n"
             "    global.set $gc_sp\n"
-            "    i32.const 0\n"
-            "    global.set $gc_inflight\n"
             "  )"
         )
         push = (
@@ -1838,6 +1839,13 @@ class AssemblyMixin:
             "    (local $ck_block i32)\n"
             + wrap_locals
             + "\n"
+            "    ;; #1719: a push linking a chunk is allocating it, and a\n"
+            "    ;; push never collects (gc_shadow_push): its allocation\n"
+            "    ;; takes a free block or grows memory instead.\n"
+            "    global.get $gc_linking\n"
+            "    if\n"
+            "      return\n"
+            "    end\n"
             "    ;; Worklist region: gc_worklist_base .. gc_worklist_end.\n"
             "    ;; #573: bounded by the dedicated worklist-end\n"
             "    ;; constant, not by $gc_heap_start.\n"
@@ -1995,11 +2003,6 @@ class AssemblyMixin:
             "      br $ck_loop\n"
             "    end\n"
             "    end\n"
-            "    ;; The value a push is storing while it links a chunk.\n"
-            "    global.get $gc_inflight\n"
-            "    local.get $wl_ptr\n"
-            "    call $gc_seed\n"
-            "    local.set $wl_ptr\n"
             "    ;; The chunk $gc_sp is in: the one whose slots end at or\n"
             "    ;; past it.  Every chunk before it on the chain is full.\n"
             "    global.get $gc_sp\n"

@@ -155,9 +155,12 @@ def unreachable_fix_paragraph(
     is a check on a value the program computed — each of those reports its
     own kind.
     """
+    n = len(causes)
+    lead = ("One cause reaches this trap, and it is not" if n == 1 else
+            "Two causes reach this trap, and neither is" if n == 2 else
+            f"{_COUNT_WORDS[n - 1]} causes reach this trap, and none of them is")
     head = (
-        f"{_COUNT_WORDS[len(causes) - 1]} causes reach this trap, and none "
-        "of them is a check on a value the program computed — every such "
+        f"{lead} a check on a value the program computed — every such "
         "check reports its own kind."
     )
     body = "  ".join(
