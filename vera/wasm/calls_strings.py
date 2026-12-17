@@ -23,6 +23,7 @@ from vera.wasm.helpers import (
     emit_is_ascii_whitespace,
     extend_value,
     gc_shadow_push,
+    repeat_bytes,
 )
 
 class CallsStringsMixin:
@@ -398,6 +399,7 @@ class CallsStringsMixin:
         total_len = self.alloc_local("i32")
         dst = self.alloc_local("i32")
         out_idx = self.alloc_local("i32")
+        step = self.alloc_local("i32")
 
         ins: list[str] = []
 
@@ -425,33 +427,8 @@ class CallsStringsMixin:
         ins.append(f"local.set {dst}")
         ins.extend(gc_shadow_push(dst))
 
-        # Copy loop: out_idx = 0..total_len-1
-        ins.append("i32.const 0")
-        ins.append(f"local.set {out_idx}")
-        ins.append("block $brk_sr")
-        ins.append("  loop $lp_sr")
-        ins.append(f"    local.get {out_idx}")
-        ins.append(f"    local.get {total_len}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_sr")
-        # dst[out_idx] = src[out_idx % len_s]
-        ins.append(f"    local.get {dst}")
-        ins.append(f"    local.get {out_idx}")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {ptr_s}")
-        ins.append(f"    local.get {out_idx}")
-        ins.append(f"    local.get {len_s}")
-        ins.append("    i32.rem_u")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append("    i32.store8 offset=0")
-        ins.append(f"    local.get {out_idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {out_idx}")
-        ins.append("    br $lp_sr")
-        ins.append("  end")
-        ins.append("end")
+        # The source, repeated: total_len is 0 when len_s is
+        ins.extend(repeat_bytes(dst, ptr_s, len_s, total_len, out_idx, step))
 
         # Result: (dst, total_len)
         ins.append(f"local.get {dst}")
@@ -1442,6 +1419,7 @@ class CallsStringsMixin:
         new_len = self.alloc_local("i32")
         dst = self.alloc_local("i32")
         out_idx = self.alloc_local("i32")
+        run = self.alloc_local("i32")
 
         ins: list[str] = []
 
@@ -1568,8 +1546,19 @@ class CallsStringsMixin:
         ins.extend(gc_shadow_push(dst))
 
         # ---- Pass 2: copy with replacements ----
+        # The haystack's bytes between matches are copied a run at a
+        # time: the run from `run` to `i`, then out_idx moves past it.
+        copy_run = [
+            *copy_bytes([f"local.get {dst}", f"local.get {out_idx}", "i32.add"],
+                        [f"local.get {ptr_h}", f"local.get {run}", "i32.add"],
+                        [f"local.get {i}", f"local.get {run}", "i32.sub"]),
+            f"local.get {out_idx}", f"local.get {i}", "i32.add",
+            f"local.get {run}", "i32.sub", f"local.set {out_idx}",
+        ]
         ins.append("i32.const 0")
         ins.append(f"local.set {i}")
+        ins.append("i32.const 0")
+        ins.append(f"local.set {run}")
         ins.append("i32.const 0")
         ins.append(f"local.set {out_idx}")
 
@@ -1625,9 +1614,11 @@ class CallsStringsMixin:
         ins.append("      end")
         ins.append("    end")
 
-        # If matched: copy replacement, advance i by len_n
+        # If matched: copy the run of haystack bytes before it and the
+        # replacement, and advance i by len_n past it
         ins.append(f"    local.get {matched}")
         ins.append("    if")
+        ins.extend(f"      {line}" for line in copy_run)
         # Copy replacement bytes
         ins.extend(f"      {line}" for line in copy_bytes(
             [f"local.get {dst}", f"local.get {out_idx}", "i32.add"],
@@ -1637,25 +1628,14 @@ class CallsStringsMixin:
         ins.append(f"      local.get {len_r}")
         ins.append("      i32.add")
         ins.append(f"      local.set {out_idx}")
-        # Advance i by len_n
+        # Advance i by len_n; the next run starts there
         ins.append(f"      local.get {i}")
         ins.append(f"      local.get {len_n}")
         ins.append("      i32.add")
-        ins.append(f"      local.set {i}")
+        ins.append(f"      local.tee {i}")
+        ins.append(f"      local.set {run}")
         ins.append("    else")
-        # Copy one byte from haystack
-        ins.append(f"      local.get {dst}")
-        ins.append(f"      local.get {out_idx}")
-        ins.append("      i32.add")
-        ins.append(f"      local.get {ptr_h}")
-        ins.append(f"      local.get {i}")
-        ins.append("      i32.add")
-        ins.append("      i32.load8_u offset=0")
-        ins.append("      i32.store8 offset=0")
-        ins.append(f"      local.get {out_idx}")
-        ins.append("      i32.const 1")
-        ins.append("      i32.add")
-        ins.append(f"      local.set {out_idx}")
+        # The byte at i joins the run
         ins.append(f"      local.get {i}")
         ins.append("      i32.const 1")
         ins.append("      i32.add")
@@ -1664,6 +1644,8 @@ class CallsStringsMixin:
         ins.append("    br $lp_rp2")
         ins.append("  end")
         ins.append("end")
+        # The run after the last match: i is len_h here
+        ins.extend(copy_run)
 
         ins.append("end")  # end $rp_main
 
@@ -2707,6 +2689,8 @@ class CallsStringsMixin:
         out_len = self.alloc_local("i32")
         pad_len = self.alloc_local("i32")
         idx = self.alloc_local("i32")
+        step = self.alloc_local("i32")
+        at = self.alloc_local("i32")
 
         ins: list[str] = []
         ins.extend(s_instrs)
@@ -2758,33 +2742,9 @@ class CallsStringsMixin:
             ins.append(f"local.set {dst}")
             ins.extend(gc_shadow_push(dst))
 
-            # Fill phase: dst[i] = fill[i % flen] for i in [0, pad_len).
-            # Guarded against flen == 0 (pad_len is 0 in that case).
-            ins.append("i32.const 0")
-            ins.append(f"local.set {idx}")
-            ins.append("block $brk_pf")
-            ins.append("  loop $lp_pf")
-            ins.append(f"    local.get {idx}")
-            ins.append(f"    local.get {pad_len}")
-            ins.append("    i32.ge_u")
-            ins.append("    br_if $brk_pf")
-            ins.append(f"    local.get {dst}")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.add")
-            ins.append(f"    local.get {ptr_f}")
-            ins.append(f"    local.get {idx}")
-            ins.append(f"    local.get {flen}")
-            ins.append("    i32.rem_u")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.append("    i32.store8 offset=0")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.add")
-            ins.append(f"    local.set {idx}")
-            ins.append("    br $lp_pf")
-            ins.append("  end")
-            ins.append("end")
+            # Fill dst[0..pad_len] with the fill repeated (pad_len is 0
+            # when flen is).
+            ins.extend(repeat_bytes(dst, ptr_f, flen, pad_len, idx, step))
 
             # Copy s into dst[pad_len..]
             ins.extend(copy_bytes(
@@ -2796,34 +2756,12 @@ class CallsStringsMixin:
             ins.extend(extend_value(ptr_s, slen, pad_len, dst))
             ins.extend(gc_shadow_push(dst))
 
-            # Fill dst[slen..slen+pad_len]
-            ins.append("i32.const 0")
-            ins.append(f"local.set {idx}")
-            ins.append("block $brk_pf")
-            ins.append("  loop $lp_pf")
-            ins.append(f"    local.get {idx}")
-            ins.append(f"    local.get {pad_len}")
-            ins.append("    i32.ge_u")
-            ins.append("    br_if $brk_pf")
-            ins.append(f"    local.get {dst}")
-            ins.append(f"    local.get {slen}")
-            ins.append("    i32.add")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.add")
-            ins.append(f"    local.get {ptr_f}")
-            ins.append(f"    local.get {idx}")
-            ins.append(f"    local.get {flen}")
-            ins.append("    i32.rem_u")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.append("    i32.store8 offset=0")
-            ins.append(f"    local.get {idx}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.add")
-            ins.append(f"    local.set {idx}")
-            ins.append("    br $lp_pf")
-            ins.append("  end")
-            ins.append("end")
+            # Fill dst[slen..slen+pad_len] with the fill repeated
+            ins.append(f"local.get {dst}")
+            ins.append(f"local.get {slen}")
+            ins.append("i32.add")
+            ins.append(f"local.set {at}")
+            ins.extend(repeat_bytes(at, ptr_f, flen, pad_len, idx, step))
 
         ins.append(f"local.get {dst}")
         ins.append(f"local.get {out_len}")
@@ -2920,12 +2858,10 @@ class CallsStringsMixin:
         ins.append("    call $alloc")
         ins.append(f"    local.set {slice_ptr}")
         # slice_ptr[0] = ptr_s[idx]
-        ins.append(f"    local.get {slice_ptr}")
-        ins.append(f"    local.get {ptr_s}")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append("    i32.store8 offset=0")
+        ins.extend(f"    {line}" for line in copy_bytes(
+            [f"local.get {slice_ptr}"],
+            [f"local.get {ptr_s}", f"local.get {idx}", "i32.add"],
+            ["i32.const 1"]))
         # outer[idx*8 + 0] = slice_ptr
         ins.append(f"    local.get {outer}")
         ins.append(f"    local.get {idx}")

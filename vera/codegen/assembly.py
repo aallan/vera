@@ -116,24 +116,31 @@ _HEADER_OF_SIZE = _wat_lines(
 def _scan_extent(indent: str) -> str:
     """The mark scan's extent of the object at ``$obj_ptr``, given its
     ``$header`` and its payload size in ``$obj_size``: an extendable block
-    is scanned to its used length, which no value's bytes pass, so its
-    spare capacity and the used-length word itself are never read as
-    pointers (`vera.heap_layout`)."""
+    is scanned over the words wholly inside its used length, which no
+    value's bytes pass, so no byte of its spare capacity or of the
+    used-length word itself is read as part of a pointer
+    (`vera.heap_layout`).  The used length rounded down to a word drops
+    only a word that ends past it, which holds no pointer a value holds:
+    a value's pointer is a whole word at a word offset, below its length.
+    The drain and the rescan both take the extent from here."""
     return _wat_lines(
         indent,
         "local.get $header", f"i32.const {HEADER_EXTENDABLE}", "i32.and",
         "if",
         "  local.get $obj_ptr", "  local.get $obj_size", "  i32.add",
         f"  i32.const {EXTEND_TRAILER}", "  i32.sub", "  i32.load",
+        f"  i32.const {-HEADER_SIZE_UNIT}", "  i32.and",
         "  local.set $obj_size",
         "end")
 
 
 def _copy() -> str:
     """``$copy(dst, src, n)``: the module's one byte copy.  Every built-in,
-    and every runtime function, that copies bytes calls it
-    (``vera.wasm.helpers.copy_bytes``), so the ``copied_bytes`` work
-    counter, added to here, counts every byte the module copies."""
+    and every runtime function, copies every run of bytes it copies
+    unchanged through it (``vera.wasm.helpers.copy_bytes``), so the
+    ``copied_bytes`` work counter, added to here, counts them all; a
+    built-in that transforms bytes as it writes them (a reversal, a case
+    change, an encoding, an escape) writes them itself."""
     return (
         "  (func $copy (param $dst i32) (param $src i32) (param $n i32)\n"
         + work_count("copied_bytes", ["local.get $n"], "    ")
@@ -149,14 +156,14 @@ def _copy() -> str:
 #: capacity rounded up to a word with the used length beside it.
 _EXTEND_LIMIT = ALLOC_REQUEST_LIMIT - 2 * HEADER_SIZE_UNIT
 
-#: What a grown block's span can exceed EXTEND_GROWTH times the bytes by,
-#: divided by EXTEND_GROWTH: the capacity's rounding to a word (3), the
-#: used length (4), the header (4) and the span's alignment to 8 (7).
-_GROWN_SLACK = (3 + EXTEND_TRAILER + 4 + 7 + EXTEND_GROWTH - 1) // EXTEND_GROWTH
-
-#: EXTEND_GROWTH, a power of two, as a shift: `$extend` divides the room
-#: by it without a division, which would be a trap site.
-_GROWTH_SHIFT = EXTEND_GROWTH.bit_length() - 1
+#: What `$extend` adds to a capacity for the span of the block `$alloc`
+#: bumps for it, before the span's alignment to 8: the used length and
+#: the header, and 7 to round up (``align_up(capacity + 4 + 4, 8)``, as
+#: every walk steps).
+#: `$extend` computes the grown capacity and its span in an i32, for any
+#: value below `_EXTEND_LIMIT` bytes, and neither wraps
+#: (`tests/test_extend_in_place_1731.py` holds the bound).
+_SPAN_OVER_CAPACITY = EXTEND_TRAILER + 4 + 7
 
 
 def _emit_extend() -> str:
@@ -187,11 +194,12 @@ def _emit_extend() -> str:
     Otherwise *q* is a new extendable block: exactly ``n + k`` bytes, or
     EXTEND_GROWTH times that when *p* was the newest value of an
     extendable block that is full (the next extension of the result is
-    then in place) and the grown block fits by bumping ``$heap_ptr``
-    below the heap's ceiling.  So the grown request never passes the
-    ceiling ``$alloc_with`` holds a bump below, and the capacity is the
-    exact one wherever the grown one might not fit (near the request limit
-    among them).  The block comes from ``$alloc``, which keeps the mark
+    then in place) and the grown block, bumped from ``$heap_ptr``, would
+    end below the heap's ceiling, the bound ``$alloc_with`` holds every
+    bump to (spec §12.5.2).  So the grown request never passes the
+    ceiling where the exact one would not, and the capacity is the exact
+    one wherever the grown one does not fit (near the request limit among
+    them).  The block comes from ``$alloc``, which keeps the mark
     bitmap's room for it (``$gc_heap_need``); ``$extend`` never moves
     ``$heap_ptr`` or grows memory itself.  Under a memory limit the host
     sets, the grown block can need a growth the limit refuses where the
@@ -200,6 +208,8 @@ def _emit_extend() -> str:
     value names no block, so it is always copied.
     """
     size = header_size("          ")
+    word = _wat_lines("    ", f"i32.const {HEADER_SIZE_UNIT - 1}", "i32.add",
+                      f"i32.const {-HEADER_SIZE_UNIT}", "i32.and")
     return (
         "  (func $extend (param $p i32) (param $n i32) (param $k i32)"
         " (result i32)\n"
@@ -265,29 +275,30 @@ def _emit_extend() -> str:
         "    if\n"
         + heap_trap("      ")
         + "    end\n"
-        "    ;; Its capacity: the bytes, times the growth when the value\n"
-        "    ;; was the newest of a full block and the grown block fits\n"
-        "    ;; below the heap's ceiling from $heap_ptr, else the bytes\n"
+        "    ;; Its capacity, a whole number of words: the bytes times\n"
+        "    ;; the growth when the value was the newest of a full block\n"
+        "    ;; and the grown block, bumped from $heap_ptr, ends below\n"
+        "    ;; the heap's ceiling (the bound $alloc holds every bump\n"
+        "    ;; to), else the bytes\n"
         "    local.get $tot\n"
         f"    i32.const {EXTEND_GROWTH}\n"
         "    i32.mul\n"
+        + word
+        + "    local.tee $cap\n"
         "    local.get $tot\n"
-        "    local.get $grow\n"
-        "    local.get $tot\n"
-        f"    i32.const {_GROWN_SLACK}\n"
+        + word
+        + "    local.get $grow\n"
+        "    local.get $cap\n"
+        f"    i32.const {_SPAN_OVER_CAPACITY}\n"
         "    i32.add\n"
+        "    i32.const -8\n"
+        "    i32.and\n"
         f"    i32.const {HEAP_CEILING:#x}\n"
         "    global.get $heap_ptr\n"
         "    i32.sub\n"
-        f"    i32.const {_GROWTH_SHIFT}\n"
-        "    i32.shr_u\n"
-        "    i32.le_u\n"
+        "    i32.lt_u\n"
         "    i32.and\n"
         "    select\n"
-        f"    i32.const {HEADER_SIZE_UNIT - 1}\n"
-        "    i32.add\n"
-        f"    i32.const {-HEADER_SIZE_UNIT}\n"
-        "    i32.and\n"
         "    local.tee $cap\n"
         f"    i32.const {EXTEND_TRAILER}\n"
         "    i32.add\n"

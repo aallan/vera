@@ -606,7 +606,7 @@ public fn main(@Unit -> @Int)
             r"global\.get \$gc_sp\s+local\.set \$sp\s+.*?"
             r"call \$gc_collect.*?"
             r"call \$alloc.*?"
-            r"call \$copy.*?"
+            r"call \$copy\s.*?"
             r"global\.set \$gc_wrap_end.*?"
             r"local\.get \$sp\s+"
             r"global\.set \$gc_sp",

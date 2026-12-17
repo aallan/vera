@@ -48,17 +48,20 @@ import pytest
 import wasmtime
 
 from tests import pipeline
+from tests.gc_cap_sequences import extend_request
 from tests.node_helpers import HAS_EXNREF, harness_command, needs_node
 from tests.test_gc_heap_growth_1731 import (
-    FACTOR, GC_PER_ALLOC, SIZES, _collector_per_alloc, _run,
+    FACTOR, GC_PER_ALLOC, SIZES, _collector_per_alloc, _compile, _run,
 )
 from vera.heap_layout import (
     ALLOC_REQUEST_LIMIT,
     EXTEND_GROWTH,
     EXTEND_TRAILER,
     HEADER_EXTENDABLE,
+    HEAP_CEILING,
     header_size,
 )
+from vera.trap_registry import TRAP_KINDS
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/codegen/assembly.py",
@@ -495,6 +498,7 @@ _EXPORTS = (
     '  (export "dbg_collect" (func $gc_collect))\n'
     '  (export "dbg_free_head" (global $gc_free_head))\n'
     '  (export "dbg_stack_base" (global $gc_stack_base))\n'
+    '  (export "dbg_heap_start" (global $gc_heap_start))\n'
 )
 
 
@@ -657,6 +661,83 @@ def test_repro_the_spare_capacity_is_never_scanned() -> None:
     assert rt2.extendable(p2) and rt2.used(p2) == 8
 
 
+def test_repro_a_word_straddling_an_unaligned_used_length_is_never_scanned() -> None:
+    """With 13 bytes used, the word at offset 12 holds one byte of the
+    value and three of spare capacity: the scan reads only words wholly
+    inside the used length, so that word, naming another block, keeps
+    nothing alive.  A value's pointer is a whole word at a word offset,
+    all of it below the used length, so no pointer a value holds is in
+    such a word."""
+    rt = _Runtime()
+    p = rt.extend(rt.built(8), 8, 5)
+    assert rt.used(p) == 13 and rt.capacity(p) >= 16
+    other = rt.alloc(16)
+    rt.w32(p + 12, other)
+    rt.keep(p)
+    rt.collect()
+    assert other in rt.free_list()
+    # The same word below an aligned used length keeps it.
+    rt2 = _Runtime()
+    p2 = rt2.extend(rt2.built(8), 8, 8)
+    assert rt2.used(p2) == 16
+    other2 = rt2.alloc(16)
+    rt2.w32(p2 + 12, other2)
+    rt2.keep(p2)
+    rt2.collect()
+    assert other2 not in rt2.free_list()
+
+
+def _near_the_ceiling(room: int, k: int) -> tuple[_Runtime, int, int]:
+    """A full 8-byte extendable block extended by *k* bytes with *room*
+    bytes left between `$heap_ptr` and the heap's ceiling: the runtime,
+    the result, and the bytes the cap oracle predicts `$alloc` is asked
+    for (`tests/gc_cap_sequences.extend_request`)."""
+    rt = _Runtime()
+    p = rt.built(8)
+    heap_start = int(rt.e["dbg_heap_start"].value(rt.store))
+    top = HEAP_CEILING - room
+    # Memory holds the heap to the ceiling and the mark bitmap's room for
+    # it, so `$alloc` bumps without collecting.
+    want = HEAP_CEILING + (HEAP_CEILING >> 5)
+    rt.mem.grow(rt.store, (want - rt.mem.data_len(rt.store)) // 65536 + 1)
+    rt.e["vera.heap_ptr"].set_value(rt.store, top)
+    request = extend_request(rt.u32, (heap_start, top), p, 8, k)
+    q = rt.extend(p, 8, k)
+    assert not rt.trapped and q == top + 4, (q, top)
+    assert rt.used(q) == 8 + k
+    return rt, q, request
+
+
+def test_repro_doubling_near_the_ceiling_when_the_grown_block_fits() -> None:
+    """Spec §12.5.2: the doubled capacity is used exactly when the grown
+    block, bumped from `$heap_ptr`, ends below the ceiling.  With 40
+    bytes left, 9 bytes double to a capacity of 20, a span of 32."""
+    rt, q, request = _near_the_ceiling(40, 1)
+    assert rt.capacity(q) == 20 and request == 20 + EXTEND_TRAILER
+
+
+def test_repro_doubling_near_the_ceiling_when_the_grown_block_does_not_fit() -> None:
+    """With 32 bytes left, a span of 32 would end at the ceiling: the
+    capacity is the exact one, 12."""
+    rt, q, request = _near_the_ceiling(32, 1)
+    assert rt.capacity(q) == 12 and request == 12 + EXTEND_TRAILER
+
+
+def test_repro_doubling_near_the_ceiling_takes_no_slack_past_the_span() -> None:
+    """With 40 bytes left, 12 bytes double to a capacity of 24, a span of
+    32, which fits: the rule is the span itself, not a bound on it."""
+    rt, q, request = _near_the_ceiling(40, 4)
+    assert rt.capacity(q) == 24 and request == 24 + EXTEND_TRAILER
+
+
+def test_the_grown_span_fits_an_i32() -> None:
+    """`$extend` computes the grown capacity of the longest value it takes,
+    and that capacity's span, in an i32: neither wraps."""
+    from vera.codegen.assembly import _EXTEND_LIMIT, _SPAN_OVER_CAPACITY
+    grown = (EXTEND_GROWTH * (_EXTEND_LIMIT - 1) + 3) // 4 * 4
+    assert grown + _SPAN_OVER_CAPACITY < 2 ** 32
+
+
 def test_repro_doubling_stops_short_of_the_request_limit() -> None:
     """Near the request limit the capacity is the exact one: twice
     `2^30` bytes would be a request past the limit, a trap."""
@@ -669,9 +750,95 @@ def test_repro_doubling_stops_short_of_the_request_limit() -> None:
 
 
 def test_repro_an_extension_past_the_limit_traps() -> None:
+    """The named trap, `heap_exhausted`, not a bare `unreachable`."""
     rt = _Runtime()
+    p = rt.built(8)
+    assert not rt.trapped
     with pytest.raises(wasmtime.Trap):
-        rt.extend(rt.built(8), 8, ALLOC_REQUEST_LIMIT - 16)
+        rt.extend(p, 8, ALLOC_REQUEST_LIMIT - 16)
+    assert rt.trapped == [TRAP_KINDS["heap_exhausted"].code]
+
+
+# ---------------------------------------------------------------------------
+# A left operand extended inside its own call's right operand
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["string", "ints"])
+def test_repro_the_left_operand_extended_by_its_own_right_operand(
+        name: str, tmp_path: Path) -> None:
+    """``f(x, f(x, e))``, with ``x`` the newest value of a block with room:
+    the inner call extends ``x`` in place, so when the outer call runs,
+    ``x``'s length is no longer the used length and the outer call
+    copies.  The result is ``x`` twice and ``e``, and ``x`` still reads as
+    its own bytes."""
+    kind = KINDS[name]
+    prog = Program(kind, random.Random(0))
+    first, pieces = (("ab", ["cd", "e"]) if kind.is_string else ([1, 2], [3, 4]))
+    prog.bind(kind.value_literal(first), first)
+    for piece in pieces:  # a full block, then a doubled one: room to spare
+        prog.bind(prog.append_expr(prog.at(len(prog.values) - 1), piece),
+                  kind.extend(prog.values[-1], piece))
+    x = len(prog.values) - 1
+    extra = "!" if kind.is_string else 9
+    inner = prog.append_expr(prog.at(x), extra)
+    prog.bind(prog.concat_expr(prog.at(x), inner),
+              prog.values[x] + kind.extend(prog.values[x], extra))
+    # ``x`` extended again: a copy, which leaves the nested result whole.
+    again = "?" if kind.is_string else 7
+    prog.bind(prog.append_expr(prog.at(x), again), kind.extend(prog.values[x], again))
+    _run_cell(prog, False, tmp_path, HAS_EXNREF)
+    _run_cell(prog, True, tmp_path, HAS_EXNREF)
+
+
+# ---------------------------------------------------------------------------
+# Every run of bytes copied unchanged goes through `$copy`
+# ---------------------------------------------------------------------------
+
+#: A built-in that copies a run of bytes unchanged, in a program returning
+#: an `Int`, and the bytes it copies.  Literals are in the data segment and
+#: an array literal is built by stores, so the built-in's are the only
+#: bytes the program copies.
+COPIES = {
+    "string_repeat": ('string_length(string_repeat("abc", 5))', 15),
+    "string_pad_start": ('string_length(string_pad_start("ab", 7, "xyz"))', 7),
+    "string_pad_end": ('string_length(string_pad_end("ab", 7, "xyz"))', 7),
+    "string_replace": ('string_length(string_replace("a-bc-d", "-", "+"))', 6),
+    "string_chars": ('array_length(string_chars("abc"))', 3),
+    "array_sort_by": (
+        "array_sort_by([3, 1, 2], fn(@Int, @Int -> @Ordering) effects(pure) "
+        "{ if @Int.1 < @Int.0 then { Less } else { Greater } })[0]", 24),
+}
+
+
+def test_the_module_holds_one_memory_copy() -> None:
+    """The emitters write `memory.copy` once, in `$copy`: a copy written
+    any other way with that instruction would not be counted.  (A copy
+    written as a loop of loads and stores cannot be told by its text from
+    the reversals, the encoders' table lookups and a sort's moves, which
+    have the same shape, so `COPIES` holds the built-ins that copy by
+    their counts instead.)  The WASI adapter is a module of its own."""
+    root = Path(__file__).resolve().parent.parent / "vera"
+    sites = [
+        f"{path.relative_to(root).as_posix()}:{n}"
+        for path in sorted([*root.glob("wasm/*.py"), *root.glob("codegen/*.py")])
+        if path.name != "wasi.py"
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+        if "memory.copy" in line.split("#")[0]
+    ]
+    assert len(sites) == 1 and sites[0].startswith("codegen/assembly.py:"), sites
+
+
+@pytest.mark.parametrize("builtin", sorted(COPIES))
+def test_repro_every_run_copied_unchanged_is_counted(builtin: str) -> None:
+    """`copied_bytes` counts every byte `$copy` copies, and every built-in
+    that copies a run of bytes unchanged copies it through `$copy`."""
+    expr, copied = COPIES[builtin]
+    source = ("public fn main(-> @Int)\n  requires(true)\n  ensures(true)\n"
+              f"  effects(pure)\n{{ {expr} }}\n")
+    from vera.codegen.api import execute
+    work = execute(_compile(source), "main").work
+    assert work["copied_bytes"] == copied, (builtin, work)
 
 
 # ---------------------------------------------------------------------------

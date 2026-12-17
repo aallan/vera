@@ -193,25 +193,32 @@ class Outcome:
     trap: Trap | None = None
 
 
-def extend_request(memory: bytes, heap: tuple[int, int], p: int, n: int,
-                   k: int) -> int | None:
+def extend_request(word: Callable[[int], int], heap: tuple[int, int], p: int,
+                   n: int, k: int) -> int | None:
     """The bytes `$extend(p, n, k)` asks `$alloc` for, by spec §12.5.2,
-    from *memory* and *heap* (`$gc_heap_start`, `$heap_ptr`) before the
-    call; None when it extends in place and allocates nothing."""
+    from the memory's words (*word* reads the i32 at an address) and
+    *heap* (`$gc_heap_start`, `$heap_ptr`) before the call; None when it
+    extends in place and allocates nothing."""
     tot = n + k
     grow = False
     if n and heap[0] <= p < heap[1]:
-        (head,) = struct.unpack_from("<I", memory, p - 4)
+        head = word(p - 4)
         if head & HEADER_EXTENDABLE:
             cap = header_size(head) - EXTEND_TRAILER
-            (used,) = struct.unpack_from("<I", memory, p + cap)
+            used = word(p + cap)
             if used == n and tot <= cap:
                 return None
             grow = used == n
-    unit = HEADER_SIZE_UNIT
-    if grow and heap[1] + span(EXTEND_GROWTH * (tot + unit) + EXTEND_TRAILER) < HEAP_CEILING:
-        tot *= EXTEND_GROWTH
-    return (tot + unit - 1) // unit * unit + EXTEND_TRAILER
+    def request(capacity: int) -> int:
+        unit = HEADER_SIZE_UNIT
+        return (capacity + unit - 1) // unit * unit + EXTEND_TRAILER
+
+    # The grown block is used exactly when, bumped from `$heap_ptr`, it
+    # ends below the ceiling.
+    grown = request(EXTEND_GROWTH * tot)
+    if grow and heap[1] + span(grown) < HEAP_CEILING:
+        return grown
+    return request(tot)
 
 
 def stamp(seed: int, i: int) -> int:
@@ -312,7 +319,8 @@ class Harness:
                 before = counters["collections"].value(store)
                 top = exports["vera.heap_ptr"].value(store)
                 request = extend_request(
-                    memory.read(store, 0, memory.data_len(store)),
+                    lambda at: struct.unpack(
+                        "<I", memory.read(store, at, at + 4))[0],
                     (out.heap_start, top), p, n, b)
                 try:
                     q = extend(store, p, n, b)

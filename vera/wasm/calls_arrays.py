@@ -2133,53 +2133,11 @@ class CallsArraysMixin:
         ins.append("global.get $gc_sp")
         ins.append(f"local.set {sort_sp}")
 
-        # Initial copy: dst[k] = arr[k] for k in [0, arr_len).  Reuse
-        # the i local as the loop counter.
-        ins.append("i32.const 0")
-        ins.append(f"local.set {i}")
-        ins.append("block $brk_sort_copy")
-        ins.append("  loop $lp_sort_copy")
-        ins.append(f"    local.get {i}")
-        ins.append(f"    local.get {arr_len}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_sort_copy")
-        ins.append(f"    local.get {arr_ptr}")
-        ins.append(f"    local.get {i}")
-        ins.append(f"    i32.const {t_size}")
-        ins.append("    i32.mul")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {prev_slot}")  # reuse as src_slot
-        ins.append(f"    local.get {dst}")
-        ins.append(f"    local.get {i}")
-        ins.append(f"    i32.const {t_size}")
-        ins.append("    i32.mul")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {cur_slot}")  # reuse as dst_slot
-        if t_is_pair:
-            ins.append(f"    local.get {cur_slot}")
-            ins.append(f"    local.get {prev_slot}")
-            ins.append("    i32.load offset=0")
-            ins.append("    i32.store offset=0")
-            ins.append(f"    local.get {cur_slot}")
-            ins.append(f"    local.get {prev_slot}")
-            ins.append("    i32.load offset=4")
-            ins.append("    i32.store offset=4")
-        else:
-            t_load = self._element_load_op(t_type)
-            t_store = self._element_store_op(t_type)
-            if t_load is None or t_store is None:  # pragma: no cover — defensive: helpers return None only for pair types, guarded above
-                raise CodegenSkip(arr_arg, "no load/store op for array_sort_by element")
-            ins.append(f"    local.get {cur_slot}")
-            ins.append(f"    local.get {prev_slot}")
-            ins.append(f"    {t_load} offset=0")
-            ins.append(f"    {t_store} offset=0")
-        ins.append(f"    local.get {i}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {i}")
-        ins.append("    br $lp_sort_copy")
-        ins.append("  end")
-        ins.append("end")
+        # Initial copy: dst[k] = arr[k] for k in [0, arr_len).
+        ins.extend(copy_bytes(
+            [f"local.get {dst}"],
+            [f"local.get {arr_ptr}"],
+            [f"local.get {arr_len}", f"i32.const {t_size}", "i32.mul"]))
 
         # Closure signature: env + 2*T params → i32 (Ordering tag)
         t_param_types = ["i32", "i32"] if t_is_pair else [t_wasm]
