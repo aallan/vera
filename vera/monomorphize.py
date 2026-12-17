@@ -1080,41 +1080,6 @@ def unmangle_type_name(mangled: str) -> str:
     return "".join(out)
 
 
-def _builtin_return_tables() -> tuple[
-    dict[str, str], dict[str, tuple[str, tuple[str, ...]]]
-]:
-    """The two tables, from the registry's records."""
-    from vera.builtins import BUILTINS
-    from vera.types import (
-        AdtType, FunctionType, PrimitiveType, RefinedType, Type, TypeVar, pretty_type,
-    )
-
-    def concrete(ty: Type) -> bool:
-        if isinstance(ty, TypeVar):
-            return False
-        if isinstance(ty, AdtType):
-            return all(concrete(a) for a in ty.type_args)
-        if isinstance(ty, RefinedType):
-            return concrete(ty.base)
-        if isinstance(ty, FunctionType):
-            return all(concrete(p) for p in ty.params) and concrete(ty.return_type)
-        return True
-
-    simple: dict[str, str] = {}
-    parameterized: dict[str, tuple[str, tuple[str, ...]]] = {}
-    for name, spec in BUILTINS.items():
-        ret = spec.signature.ret
-        if isinstance(ret, (PrimitiveType, AdtType)):
-            simple[name] = ret.name
-        if isinstance(ret, AdtType) and ret.type_args and concrete(ret):
-            parameterized[name] = (
-                ret.name, tuple(pretty_type(a) for a in ret.type_args))
-    return simple, parameterized
-
-
-_BUILTIN_VERA_RETURN_TYPES, _BUILTIN_PARAMETERIZED_RETURNS = _builtin_return_tables()
-
-
 class Monomorphizer:
     """The clone builder: a generic declaration's copy at one instantiation
     (:meth:`monomorphize_fn`), the type-name parse and render its

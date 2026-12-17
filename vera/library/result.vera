@@ -1,0 +1,26 @@
+-- Standard library: the Result combinators (spec 9.3.7) and the closure-parameter
+-- alias they resolve through, in the reserved Vera namespace.
+
+type VeraResultMapFn<VeraA, VeraB> = fn(VeraA -> VeraB) effects(pure);
+
+private forall<VeraT, VeraE> fn result_unwrap_or(@Result<VeraT, VeraE>, @VeraT -> @VeraT)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Result<VeraT, VeraE>.0 {
+    Ok(@VeraT) -> @VeraT.0,
+    Err(@VeraE) -> @VeraT.0
+  }
+}
+
+private forall<VeraA, VeraB, VeraE> fn result_map(@Result<VeraA, VeraE>, @VeraResultMapFn<VeraA, VeraB> -> @Result<VeraB, VeraE>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Result<VeraA, VeraE>.0 {
+    Ok(@VeraA) -> Ok(apply_fn(@VeraResultMapFn<VeraA, VeraB>.0, @VeraA.0)),
+    Err(@VeraE) -> Err(@VeraE.0)
+  }
+}

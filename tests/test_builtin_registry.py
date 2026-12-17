@@ -19,8 +19,8 @@ those parameters.  Each built-in gets these cells:
 - for a `Host` record, the same call in a function code generation drops
   (E602) declares what no call declares: a module declares the imports its
   emitted code calls;
-- E151 refuses a declaration of its name, except a `Prelude` record's, whose
-  declaration replaces the prelude's body and is accepted;
+- E151 refuses a declaration of its name, a `Prelude` record's as every
+  other's (#1469 reserved the library's function names);
 - its emitter exists on `WasmContext` and takes the arguments its record's
   convention hands it, at the record's arity;
 - for a `Host` record, the Python host's binding table binds exactly the
@@ -44,7 +44,6 @@ intrinsics to their behaviour, which no record decides.
 
 from __future__ import annotations
 
-import ast as pyast
 import inspect
 import re
 from collections.abc import Iterator
@@ -505,9 +504,7 @@ def _prelude_calls() -> frozenset[str]:
     their calls' imports (the `Map` a `JObject` holds)."""
     from vera import prelude
 
-    source = "".join((prelude._OPTION_COMBINATORS, prelude._RESULT_COMBINATORS,
-                      prelude._JSON_COMBINATORS, prelude._HTML_COMBINATORS,
-                      prelude._ARRAY_COMBINATORS))
+    source = "".join(map(prelude.library_source, prelude.LIBRARY_FILES))
     return frozenset(n for n in BUILTINS if re.search(rf"\b{n}\(", source))
 
 
@@ -1103,26 +1100,6 @@ def test_compile_result_carries_no_family_set() -> None:
             if f.name.endswith("_ops_used")] == []
 
 
-def test_the_return_tables_are_the_records() -> None:
-    """`vera/monomorphize.py`'s two return tables are read from the records:
-    no literal table is written, and every name is its record's,
-    `string_length`'s `Nat` included (the historical `Int` it was named by
-    kept two clone namers agreeing, and clone names now come from the
-    checker's instantiation, #1679)."""
-    from vera import monomorphize
-
-    source = (ROOT / "vera" / "monomorphize.py").read_text(encoding="utf-8")
-    for node in pyast.walk(pyast.parse(source)):
-        if isinstance(node, (pyast.Assign, pyast.AnnAssign)):
-            targets = node.targets if isinstance(node, pyast.Assign) else [node.target]
-            names = {pyast.unparse(target) for target in targets}
-            if names & {"_BUILTIN_VERA_RETURN_TYPES", "_BUILTIN_PARAMETERIZED_RETURNS"}:
-                assert not isinstance(node.value, pyast.Dict), names
-    assert not hasattr(monomorphize, "_HISTORICAL_RETURN_NAMES")
-    assert monomorphize._BUILTIN_VERA_RETURN_TYPES["string_length"] == "Nat"
-    assert BUILTINS["string_length"].signature.ret.name == "Nat"
-
-
 def test_the_rendered_blocks_are_the_registrys() -> None:
     """The browser runtime's roster and spec §9's signature tables are what
     `scripts/render_lists.py` renders from the registry."""
@@ -1247,17 +1224,17 @@ def test_a_builtins_version_lives_in_its_record() -> None:
 
 def test_the_domain_has_one_source() -> None:
     """A domain is written in its record; `builtin_domains` derives its own."""
-    from vera.builtin_domains import BUILTIN_DOMAINS
+    from vera.builtin_domains import builtin_domains
 
     with_domain = [spec for spec in _ALL if spec.domain is not None]
-    assert [d.name for d in BUILTIN_DOMAINS] == [s.name for s in with_domain]
-    for domain, spec in zip(BUILTIN_DOMAINS, with_domain, strict=True):
+    assert [d.name for d in builtin_domains()] == [s.name for s in with_domain]
+    for domain, spec in zip(builtin_domains(), with_domain, strict=True):
         assert spec.domain is not None
         assert domain.requires == spec.domain.requires
         assert domain.params == ", ".join(
             f"@{_surface(t, {}, '')}" for t in spec.signature.params)
     # The base wrote this one by hand; the derivation must give its text.
-    by_name = {d.name: d for d in BUILTIN_DOMAINS}
+    by_name = {d.name: d for d in builtin_domains()}
     assert by_name["string_char_code"].params == "@String, @Int"
     for spec in with_domain:
         assert spec.domain is not None
@@ -1500,14 +1477,16 @@ def test_a_modules_private_show_does_not_displace_the_intrinsic(tmp_path: Path) 
 
 
 def test_the_prelude_records_are_the_prelude_bodies() -> None:
-    """A `Prelude` record's arity, and a non-generic one's types, are its body's."""
+    """A `Prelude` record's arity, and a non-generic one's types, are its
+    declaration's as written: the record is built from the declaration
+    (`prelude.library_builtins`), and this reads the declaration's type
+    expressions as text, beside the resolver that builds the record."""
     from vera import prelude
 
     from vera.ast import FnDecl, format_type
 
     bodies: dict[str, FnDecl] = {}
-    for block in (prelude._OPTION_COMBINATORS, prelude._RESULT_COMBINATORS,
-                  prelude._JSON_COMBINATORS, prelude._HTML_COMBINATORS):
+    for block in map(prelude.library_source, prelude.LIBRARY_FILES):
         for tld in prelude._parse_source(block).declarations:
             if isinstance(tld.decl, FnDecl):
                 bodies[tld.decl.name] = tld.decl
@@ -1516,7 +1495,7 @@ def test_the_prelude_records_are_the_prelude_bodies() -> None:
         return format_type(te)
 
     prelude_specs = [spec for spec in _ALL if isinstance(spec.lowering, Prelude)]
-    assert {s.name for s in prelude_specs} == prelude.overridable_builtin_names()
+    assert {s.name for s in prelude_specs} == prelude.library_function_names()
     for spec in prelude_specs:
         decl = bodies[spec.name]
         assert len(decl.params) == spec.arity, spec.name

@@ -706,6 +706,9 @@ class FunctionCompilationMixin:
             adt_tp_param_names=getattr(self, "_adt_tp_param_names", None),
             fn_display_names=self._fn_display_names,
         )
+        # A check in a library body names the library function, not a line
+        # of the library's source (`OperatorsMixin._at_line`, spec 11.8.5).
+        ctx.library_fn = self._library_fn_name()
         # #773 / PR #870 review: the direct `==` path checks structural-Eq
         # derivability through the SAME gate the generic constraint path uses.
         ctx.set_adt_eq_derivable(self._adt_satisfies_eq)

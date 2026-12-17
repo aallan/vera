@@ -39,7 +39,6 @@ from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera.prelude import (
     PRELUDE_FILE,
     PRELUDE_NAMESPACE,
-    mentioned_fn_names,
     prelude_adt_names,
 )
 from vera.obligations.table import ObligationTable
@@ -93,9 +92,10 @@ _WAT_FN_DEF_RE = re.compile(r"^\s*\(func \$([^\s()]+)(.*)$", re.MULTILINE)
 # (`vera.trap_registry.INTERNAL_TRAPS`) can list the stub's `unreachable`.
 _DROPPED_CLOSURE_BODY = "unreachable"
 #: The codes of a skipped template's warnings, which `_compile_program`
-#: suppresses where a clone of the template compiled, or the template is
-#: a prelude function the program never references: an unsupported
-#: parameter type (E600), return type (E601) or body (E602).
+#: suppresses where a clone of the template compiled: an unsupported
+#: parameter type (E600), return type (E601) or body (E602).  A library
+#: function the program does not reach is not compiled at all
+#: (`TypedProgram.library`), so it warns of nothing.
 _SKIP_WARNING_CODES = frozenset({"E600", "E601", "E602"})
 _WAT_CALL_RE = re.compile(r"\b(?:return_call|call)\s+\$([^\s()]+)")
 # #1185: an INDIRECT call names no function symbol at all — it dispatches
@@ -834,6 +834,16 @@ class CodeGenerator(
                 return True
         return self._in_prelude_fn
 
+    def _library_fn_name(self) -> str | None:
+        """The library function whose body is compiling, by its source name
+        (a clone's ``base$Types`` name read back to its base), or None for a
+        program's own: what a runtime check in the body names in place of a
+        line (`OperatorsMixin._at_line`, spec section 11.8.5)."""
+        key = self._compiling_fn_key
+        if not self._in_prelude_fn or key is None:
+            return None
+        return key.split("$")[0]
+
     def _diag_location(
         self, node: ast.Node,
     ) -> Placed:
@@ -1002,44 +1012,6 @@ class CodeGenerator(
             raise CodegenInvariantError(
                 f"{stray} record marker(s) outside every function body", None)
         return out
-
-    def _referenced_prelude_fns(self, program: ast.Program) -> set[str]:
-        """Prelude-injected function names the program references (#851).
-
-        A transitive call-target scan: the roots are every non-prelude
-        declaration (all user decls — including generic ones the mono
-        collector never scans — plus imported module fns and their
-        Pass-2.6 shadowed variants); a prelude fn is referenced when a
-        root (or the body of an already-referenced prelude fn, e.g.
-        ``json_get_string`` calling ``json_get``) names it as a call
-        target.  Feeds the unreferenced-prelude warning suppression in
-        ``compile_program``.
-        """
-        targets = frozenset(self._prelude_fn_names)
-        if not targets:
-            return set()  # pragma: no cover — guarded by the caller
-        prelude_decls: dict[str, ast.FnDecl] = {}
-        roots: list[object] = []
-        for tld in program.declarations:
-            decl = tld.decl
-            if isinstance(decl, ast.FnDecl) and decl.name in targets:
-                prelude_decls[decl.name] = decl
-            else:
-                roots.append(decl)
-        roots.extend(idecl for _path, idecl in self._imported_fn_decls)
-        referenced: set[str] = set()
-        work = roots
-        while work:
-            node = work.pop()
-            for name in mentioned_fn_names(node, targets):
-                if name not in referenced:
-                    referenced.add(name)
-                    # Transitive: a referenced prelude fn's own body
-                    # can reference further prelude fns.
-                    called = prelude_decls.get(name)
-                    if called is not None:
-                        work.append(called)
-        return referenced
 
     def _harvest_interp_inference_failures(
         self,
@@ -2181,7 +2153,10 @@ class CodeGenerator(
         program = linked.program
         self._resolved_modules = list(linked.modules)
         self._binding = linked.binding
-        self._linked_prelude = linked.prelude
+        # The prelude declarations the module holds: the library functions
+        # the program reaches, and nothing else of the library's functions
+        # (`TypedProgram.library`, spec section 9.1.2).
+        self._linked_prelude = self._typed.prelude
         self._linked_prelude_source = linked.prelude_source
         from vera.binding import display_names
         self._fn_display_names = display_names(linked.binding)
@@ -2793,53 +2768,6 @@ class CodeGenerator(
                             continue
                     kept.append(d)
                 self.diagnostics = kept
-
-        # #851 — suppress skip-warnings for prelude-injected functions
-        # the program never references.
-        #
-        # The generic Option/Result combinators the prelude injects
-        # (`option_unwrap_or`, `option_map`, …) can never compile as
-        # templates (forall params / nested binding patterns), so Pass
-        # 2 warned and skipped them on EVERY compile — five warnings of
-        # pure noise about code the user didn't write and doesn't call.
-        # A skip-warning for prelude code is only an honest signal when
-        # the program actually references the skipped function; then it
-        # survives (attributed to `<prelude>` via `_diag_location`) as
-        # the pre-runtime explanation for why the call can't be served.
-        #
-        # "Referenced" is a transitive call-target scan rooted at every
-        # non-prelude declaration (user decls incl. generics the mono
-        # collector never visits, plus imported module fns) — see
-        # `_referenced_prelude_fns`.  It over-approximates reachability
-        # (a call inside dead user code still counts), which is the
-        # safe direction: a false "referenced" keeps a warning, never
-        # hides one.  User-origin unsupported functions are untouched —
-        # only names in `_prelude_fn_names` (which excludes user-
-        # shadowed combinators, skipped at injection) are eligible.
-        #
-        # This filter runs AFTER the #604 mono-compiled suppression
-        # above: that pass drops template warnings for combinators the
-        # program calls *successfully*; this one drops the rest of the
-        # prelude set the program never mentions.  Between them, a
-        # program that calls `option_map` end-to-end compiles with zero
-        # warnings, and one that references it without a compilable
-        # instantiation keeps exactly the option_map warning.
-        if self._prelude_fn_names:
-            referenced = self._referenced_prelude_fns(program)
-            unreferenced = self._prelude_fn_names - referenced
-            if unreferenced:
-                suppressible_codes = _SKIP_WARNING_CODES
-                self.diagnostics = [
-                    d for d in self.diagnostics
-                    if not (
-                        d.severity == "warning"
-                        and d.error_code in suppressible_codes
-                        and any(
-                            d.description.startswith(f"Function '{name}' ")
-                            for name in unreferenced
-                        )
-                    )
-                ]
 
         # #1100: drop the (transitive) callers of every skipped function
         # so no `call $skipped` survives into module assembly.  Runs after

@@ -17063,13 +17063,14 @@ class ContractVerifier:
     def _source_functions(
         self,
     ) -> dict[int, tuple[ast.FnDecl, tuple[str, ...]]]:
-        """Every function the program writes, its modules' and its
-        prelude's, a ``where`` helper included, by its identity, with the
-        type parameters in scope over it (:func:`vera.slots.fn_scopes`)."""
+        """Every function the program writes, its modules' and the library
+        functions it reaches (``TypedProgram.prelude``), a ``where`` helper
+        included, by its identity, with the type parameters in scope over it
+        (:func:`vera.slots.fn_scopes`)."""
         if self._source_fns is None:
             linked = self._typed.linked
             found: dict[int, tuple[ast.FnDecl, tuple[str, ...]]] = {}
-            tlds = (*linked.prelude, *linked.program.declarations,
+            tlds = (*self._typed.prelude, *linked.program.declarations,
                     *(t for m in linked.modules for t in m.program.declarations))
             for tld in tlds:
                 if isinstance(tld.decl, ast.FnDecl):

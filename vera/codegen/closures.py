@@ -374,6 +374,10 @@ class ClosureLiftingMixin:
             adt_tp_param_names=getattr(self, "_adt_tp_param_names", None),
             fn_display_names=self._fn_display_names,
         )
+        # A lifted closure's checks are placed as its enclosing function's
+        # are: in a library body, by the library function's name
+        # (`OperatorsMixin._at_line`, spec 11.8.5).
+        ctx.library_fn = self._library_fn_name()
         # #773 / PR #870 review: direct `==` derivability gate inside closure
         # bodies — same oracle as the per-function ctx in functions.py.
         ctx.set_adt_eq_derivable(self._adt_satisfies_eq)

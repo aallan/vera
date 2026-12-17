@@ -1,0 +1,39 @@
+-- Standard library: the Option combinators (spec 9.3.7) and the closure-parameter
+-- aliases they resolve through, in the reserved Vera namespace.
+
+type VeraOptionMapFn<VeraA, VeraB> = fn(VeraA -> VeraB) effects(pure);
+
+type VeraOptionBindFn<VeraA, VeraB> = fn(VeraA -> Option<VeraB>) effects(pure);
+
+private forall<VeraT> fn option_unwrap_or(@Option<VeraT>, @VeraT -> @VeraT)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Option<VeraT>.0 {
+    None -> @VeraT.0,
+    Some(@VeraT) -> @VeraT.0
+  }
+}
+
+private forall<VeraA, VeraB> fn option_map(@Option<VeraA>, @VeraOptionMapFn<VeraA, VeraB> -> @Option<VeraB>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Option<VeraA>.0 {
+    None -> None,
+    Some(@VeraA) -> Some(apply_fn(@VeraOptionMapFn<VeraA, VeraB>.0, @VeraA.0))
+  }
+}
+
+private forall<VeraA, VeraB> fn option_and_then(@Option<VeraA>, @VeraOptionBindFn<VeraA, VeraB> -> @Option<VeraB>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Option<VeraA>.0 {
+    None -> None,
+    Some(@VeraA) -> apply_fn(@VeraOptionBindFn<VeraA, VeraB>.0, @VeraA.0)
+  }
+}

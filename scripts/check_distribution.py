@@ -21,6 +21,40 @@ def _project_identity() -> tuple[str, str]:
     return str(project["name"]), str(project["version"])
 
 
+def _library_files() -> set[str]:
+    """The standard library's source files, as package-relative POSIX
+    paths (``vera/library/json.vera``): the compiler reads every one of
+    them (spec section 9.1.2), so an archive missing one installs a
+    compiler that cannot compile a program.  Read from the tree, not from
+    ``vera.prelude``: the job that runs this script installs only the build
+    tools, and the tree's files are held to ``LIBRARY_FILES`` by
+    ``tests/test_library_in_module_1731.py``."""
+    return {
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "vera" / "library").glob("*.vera")
+    }
+
+
+def _check_library(names: set[str], prefix: str, source: str) -> None:
+    """The archive's ``vera/library/*.vera`` files are the tree's, no more
+    and no fewer, and there is at least one: a file left behind in a cached
+    build directory is as wrong as a file missing."""
+    expected = {f"{prefix}{rel}" for rel in _library_files()}
+    if not expected:
+        raise ValueError(f"{source}: vera/library holds no .vera files")
+    archived = {
+        member for member in names
+        if member.startswith(f"{prefix}vera/library/")
+        and member.endswith(".vera")
+    }
+    if archived != expected:
+        raise ValueError(
+            f"{source}: library files differ: missing "
+            f"{sorted(expected - archived)}, unexpected "
+            f"{sorted(archived - expected)}"
+        )
+
+
 def _check_metadata(raw: bytes, name: str, version: str, source: str) -> None:
     metadata = Parser().parsestr(raw.decode("utf-8"))
     if metadata["Name"] != name:
@@ -58,6 +92,7 @@ def _check_wheel(path: Path, name: str, version: str) -> None:
         missing = sorted(required - names)
         if missing:
             raise ValueError(f"{path.name}: required files missing: {missing}")
+        _check_library(names, "", path.name)
         if any(item.startswith("tests/") for item in names):
             raise ValueError(f"{path.name}: wheel must not include tests/")
         if not any(item == f"{dist_info}/licenses/LICENSE" for item in names):
@@ -95,6 +130,7 @@ def _check_sdist(path: Path, name: str, version: str) -> None:
         missing = sorted(required - names)
         if missing:
             raise ValueError(f"{path.name}: required files missing: {missing}")
+        _check_library(names, f"{top}/", path.name)
         _check_no_generated_files(names, path.name)
         metadata_file = archive.extractfile(f"{top}/PKG-INFO")
         if metadata_file is None:

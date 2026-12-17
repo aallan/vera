@@ -258,6 +258,13 @@ class OperatorsMixin:
     through mixin composition.
     """
 
+    #: The library function whose body this context compiles, by name, or
+    #: None for a program's own (spec section 11.8.5): a runtime check in a
+    #: library body names the function, never a line of the library's
+    #: source (:meth:`_at_line`).  Set by code generation after it builds
+    #: the context, for the function and for each closure lifted from it.
+    library_fn: str | None = None
+
     # -----------------------------------------------------------------
     # Slot references
     # -----------------------------------------------------------------
@@ -2243,10 +2250,20 @@ class OperatorsMixin:
         return self._record_check(
             row, emitter="wasm/operators.py:_note_quotient_overflow")
 
-    @staticmethod
-    def _at_line(at: ast.Node | None) -> str:
-        """`` (line N)`` for a trap message, or nothing for an unspanned
-        node — the backtrace names the function, and this names the line."""
+    def _at_line(self, at: ast.Node | None) -> str:
+        """Where a trap message says its check is: `` (line N)`` in a
+        program's own code, `` (in library function f)`` in the body of the
+        library's ``f``, or nothing for an unspanned node.  The backtrace
+        names the function, and this names the line.
+
+        The one place a check's message is placed, so both hosts print the
+        same text (the message is interned in the module).  A library
+        function's line is a line of the library's source, which is not a
+        line of the user's file, so it is never printed (spec section
+        11.8.5): the message names the library function, and the failure is
+        placed at the user's function that called it."""
+        if self.library_fn is not None:
+            return f" (in library function {self.library_fn})"
         if at is None or at.span is None:
             return ""
         return f" (line {at.span.line})"
