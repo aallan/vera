@@ -78,8 +78,33 @@ def _nodes(node: object) -> Iterator[ast.Node]:
             stack.extend(item)
 
 
+#: Spec section 9.1.2: the function `io_op` in `io.vera` is the definition
+#: of the operation `IO.op`, so a qualified call `IO.op(...)` calls it.
+#: Stated here from the spec, not read from the compiler.
+_OPERATION_PREFIX = {"IO": "io_"}
+
+
 def _called(node: object) -> set[str]:
-    return {n.name for n in _nodes(node) if isinstance(n, ast.FnCall)}
+    called = {n.name for n in _nodes(node) if isinstance(n, ast.FnCall)}
+    called |= {_OPERATION_PREFIX[n.qualifier] + n.name for n in _nodes(node)
+               if isinstance(n, ast.QualifiedCall)
+               and n.qualifier in _OPERATION_PREFIX}
+    return called
+
+
+def _head_of(name: str) -> str:
+    """The contracts and effect row of a function that uses the library
+    function *name*: an operation's definition needs its effect."""
+    if _defines_operation(name):
+        return _HEAD.replace("effects(pure)", "effects(<IO>)")
+    return _HEAD
+
+
+def _defines_operation(name: str) -> bool:
+    """Whether the library function *name* defines an effect operation
+    (spec section 9.1.2) rather than being a built-in a program calls."""
+    return any(name.startswith(prefix)
+               for prefix in _OPERATION_PREFIX.values())
 
 
 @functools.cache
@@ -304,6 +329,15 @@ USES: dict[str, tuple[str, int]] = {
     "result_map": (
         "ok_or_zero(result_map(ok_four(()), "
         "fn(@Int -> @Int) effects(pure) { @Int.0 + 1 }))", 5),
+    # The operations the library defines, called as operations.  A path
+    # under a directory that does not exist fails on every host, the
+    # browser's included, so the cell writes nothing and reads nothing.
+    "io_read_file": (
+        'match IO.read_file("no-such-dir/in.txt") '
+        "{ Ok(@String) -> 1, Err(@String) -> 2 }", 2),
+    "io_write_file": (
+        'match IO.write_file("no-such-dir/out.txt", "x") '
+        "{ Ok(@Unit) -> 1, Err(@String) -> 3 }", 3),
 }
 
 _OK_FOUR = f"""\
@@ -324,8 +358,9 @@ def _main(call: str) -> str:
         f"  IO.print(int_to_string({call}));\n  ()\n}}\n")
 
 
-def program(expr: str, digest: int, way: str) -> str:
-    """A program whose `main` prints *expr*'s value, reached *way*."""
+def program(expr: str, digest: int, way: str, head: str = _HEAD) -> str:
+    """A program whose `main` prints *expr*'s value, reached *way*, from
+    a function declared with *head* (its contracts and effect row)."""
     if way == "function_value":
         body = (f"array_map([0], fn(@Int -> @Int) effects(pure) "
                 f"{{ {expr} }})[0]")
@@ -337,11 +372,11 @@ def program(expr: str, digest: int, way: str) -> str:
                f"{{\n  {digest}\n}}\n")
         call = "use_it(())"
     elif way == "generic":
-        use = (f"private forall<T> fn use_it(@T -> @Int)\n{_HEAD}"
+        use = (f"private forall<T> fn use_it(@T -> @Int)\n{head}"
                f"{{\n  {expr}\n}}\n")
         call = "use_it(0)"
     else:
-        use = f"private fn use_it(@Unit -> @Int)\n{_HEAD}{{\n  {expr}\n}}\n"
+        use = f"private fn use_it(@Unit -> @Int)\n{head}{{\n  {expr}\n}}\n"
         call = "use_it(())"
     return "\n".join([_HELPERS, _OK_FOUR, use, _main(call)])
 
@@ -356,8 +391,14 @@ def _cells() -> Iterator[tuple[str, str]]:
     function calls it."""
     for name in sorted(library_graph()):
         for way in WAYS:
-            if way != "via_library" or _callers(name):
-                yield name, way
+            if way == "via_library" and not _callers(name):
+                continue
+            # An operation's definition has an effect row: a pure closure
+            # or a contract cannot call it.
+            if _defines_operation(name) and way in ("function_value",
+                                                    "contract"):
+                continue
+            yield name, way
 
 
 CELLS = list(_cells())
@@ -368,7 +409,8 @@ def _cell_program(name: str, way: str) -> tuple[str, int]:
     if way == "via_library":
         name = _callers(name)[0]
     expr, digest = USES[name]
-    return program(expr, digest, way if way != "via_library" else "direct"), digest
+    return program(expr, digest, way if way != "via_library" else "direct",
+                   _head_of(name)), digest
 
 
 @functools.cache
@@ -675,7 +717,9 @@ def test_repro_every_library_record_came_from_the_library() -> None:
         name: getattr(spec.lowering, "file", None)
         for name, spec in BUILTINS.items()
         if isinstance(spec.lowering, Prelude)}
-    assert came_from == declared
+    # An operation's definition is not a built-in (spec section 9.1.2).
+    assert came_from == {name: file for name, file in declared.items()
+                         if not _defines_operation(name)}
 
 
 def test_the_call_graph_is_not_empty() -> None:
@@ -1214,7 +1258,8 @@ def _probe() -> str:
     """A program that reaches every library function, each from its own
     public function."""
     return "\n".join([_HELPERS, _OK_FOUR, *(
-        f"public fn use_{name}(@Unit -> @Int)\n{_HEAD}{{\n  {expr}\n}}\n"
+        f"public fn use_{name}(@Unit -> @Int)\n{_head_of(name)}"
+        f"{{\n  {expr}\n}}\n"
         for name, (expr, _digest) in sorted(USES.items()))])
 
 
