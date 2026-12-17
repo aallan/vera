@@ -22,7 +22,7 @@ PR's base, `type Celsius = Float64;` + `"\\(@Celsius.0)"` compiled to
     Function 'main' body contains unsupported expressions — skipped.
 
 with `Available exports: (none)`.  Codegen's dispatch keyed on the
-inferred type NAME (`Celsius`) against its own copy of the to_string
+inferred type NAME (`Celsius`) against its own copy of the `*_to_string`
 table, and never resolved the alias either.  Fixing only the checker
 would have moved refinements from a loud rejection to that silent drop,
 so both halves resolve through the shared alias/refinement walker
@@ -152,7 +152,7 @@ class TestStillRejected:
 
 
 class TestOneTable:
-    """The checker and codegen read the same to_string table (#1347).
+    """The checker and codegen read the same `*_to_string` table (#1347).
 
     Two hand-maintained copies existed, the second carrying the comment
     "must match checker's map".  A second copy is what let the two sides

@@ -550,7 +550,7 @@ private fn sum(@List<Int> -> @Int)
         #   Stage 2b (binding sites): `generics.vera::test_generics`
         #   (`let @Int = identity(42)`, identity<Nat>) +1 T3; `string_ops.vera::main`
         #   (`let @Int = string_length("hello")` — verified, literal length) +1 T1
-        #   and (`to_string(@Nat.0)` call-arg from a parse_nat result) +1 T3:
+        #   and (`int_to_string(@Nat.0)` call-arg from a parse_nat result) +1 T3:
         #   270/86/356 -> 271/88/359.
         #
         # #813 follow-up site 1 (the explicit `nat_to_int` built-in): its declared
@@ -851,7 +851,7 @@ private fn sum(@List<Int> -> @Int)
         # The count `life.vera` 197 reads from a closure's capture is checked
         # at run time (+1 T3).  +13 T1, +1 T3: 486/102/588 -> 499/103/602.
         #
-        # #509: `char_to_upper` and `char_to_lower` are one function,
+        # #509: the two first-character case functions are one function,
         # `string_capitalize`, so `string_utilities.vera`'s
         # `title_case_demo` and `whisper_demo` are one `capitalize_demo`:
         # one function fewer, its `requires` and `ensures` (-2 T1):

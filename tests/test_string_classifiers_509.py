@@ -46,6 +46,7 @@ import pytest
 
 from tests import pipeline
 from tests.node_helpers import harness_command, needs_node
+from tests.test_builtin_names_509 import REMOVED
 from vera.codegen import CompileResult
 from vera.runtime.wasi_host import execute_wasi_p2
 
@@ -238,25 +239,15 @@ def test_repro_capitalize_lowers_the_rest() -> None:
     assert _value('string_capitalize("aBC dEF")', "String") == "Abc def"
 
 
-@pytest.mark.parametrize("old", [
-    "is_digit", "is_alpha", "is_alphanumeric", "is_whitespace", "is_upper",
-    "is_lower", "char_to_upper", "char_to_lower",
-])
+@pytest.mark.parametrize("old", REMOVED)
 def test_repro_an_old_name_is_refused(old: str) -> None:
     """Each old name is gone, with no alias: a call is an unresolved
-    function (E200)."""
+    function (E200).  `to_string` was a second spelling of
+    `int_to_string`, so it takes an `@Int`."""
+    arg = "Int" if old == "to_string" else "String"
     result = "Bool" if old.startswith("is_") else "String"
-    src = (f"public fn f(@String -> @{result})\n  requires(true)\n  ensures(true)\n"
-           f"  effects(pure)\n{{\n  {old}(@String.0)\n}}\n")
-    checked = pipeline.check(src, file="old.vera")
-    assert [d.error_code for d in checked.diagnostics] == ["E200"], [
-        (d.error_code, d.description) for d in checked.diagnostics]
-
-
-def test_repro_to_string_is_refused() -> None:
-    """`to_string` was a second spelling of `int_to_string`: it is gone."""
-    src = ("public fn f(@Int -> @String)\n  requires(true)\n  ensures(true)\n"
-           "  effects(pure)\n{\n  to_string(@Int.0)\n}\n")
+    src = (f"public fn f(@{arg} -> @{result})\n  requires(true)\n"
+           f"  ensures(true)\n  effects(pure)\n{{\n  {old}(@{arg}.0)\n}}\n")
     checked = pipeline.check(src, file="old.vera")
     assert [d.error_code for d in checked.diagnostics] == ["E200"], [
         (d.error_code, d.description) for d in checked.diagnostics]

@@ -2752,7 +2752,7 @@ function buildImportObject(module, moduleBytes) {
   const decimalStore = new Map();
   let decimalNextHandle = 1;
   // Store the CANONICAL string form so every op parses a lossless
-  // operand and to_string matches Python exactly.
+  // operand and decimal_to_string matches Python exactly.
   function decimalAllocVal(d) {
     const h = decimalNextHandle++;
     decimalStore.set(h, decToString(d));
@@ -2797,7 +2797,7 @@ function buildImportObject(module, moduleBytes) {
         ? decWithRoom("decimal_from_string", () => decParse(s))
         : null;
       if (d !== null) {
-        // Store the canonical form so to_string matches Python exactly.
+        // Store the canonical form so decimal_to_string matches Python exactly.
         const h = decimalAllocVal(d);
         // #573 phase 3: wrap before stuffing into Some.
         // GC-rooting (#706): root the wrapper across the Option alloc —

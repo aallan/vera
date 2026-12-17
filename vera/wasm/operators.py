@@ -1773,7 +1773,7 @@ class OperatorsMixin:
             return resolved.name
         return name
 
-    # Type -> to_string builtin dispatch: the checker's table itself
+    # Type -> `*_to_string` built-in dispatch: the checker's table itself
     # (#1347), not a copy that has to be kept matching it by comment.
     _INTERP_TO_STRING: ClassVar[dict[str, str]] = TO_STRING_BUILTINS
 
@@ -1783,7 +1783,7 @@ class OperatorsMixin:
         """Translate an interpolated string to a chain of string_concat calls.
 
         Desugars at the WASM level: ``"a\\(x)b"`` becomes
-        ``string_concat(string_concat("a", to_string(x)), "b")``.
+        ``string_concat(string_concat("a", int_to_string(x)), "b")``.
         Each part is translated to ``(ptr, len)`` on the stack, then
         folded left with ``string_concat``.
         """
@@ -1821,7 +1821,7 @@ class OperatorsMixin:
                     # never reached, and the reading repairs nothing.
                     parts.append(p)
                 elif vera_type in self._INTERP_TO_STRING:
-                    # Wrap with the appropriate to_string call.
+                    # Wrap with the appropriate `*_to_string` call.
                     fn_name = self._INTERP_TO_STRING[vera_type]
                     wrapper = self._built(ast.FnCall(
                         name=fn_name, args=(p,), span=expr.span,
@@ -1830,11 +1830,11 @@ class OperatorsMixin:
                 else:
                     # #630 Tier 2 — record every inference failure and
                     # bail at the end.  Pre-#630 this branch silently
-                    # wrapped `p` in `to_string(...)`, which reads its
+                    # wrapped `p` in `int_to_string(...)`, which reads its
                     # arg as `i64`.  When the part's type name is
                     # None or a non-recognised name (e.g. an `i32_pair`
                     # String/Array value the canonicaliser couldn't
-                    # walk), the `to_string` wrapper produced invalid
+                    # walk), the `int_to_string` wrapper produced invalid
                     # WASM — `expected i64, found i32` at validation.
                     # That silent fallthrough was the amplifier that
                     # turned every canonicalisation gap (the ten
