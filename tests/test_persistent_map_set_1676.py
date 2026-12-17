@@ -24,10 +24,10 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import re
 import shutil
 import subprocess
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -43,6 +43,7 @@ from tests.node_helpers import (
 from vera.builtins import BUILTINS, HOST_IMPORTS
 from vera.codegen import CompileResult
 from vera.runtime.wasi_host import execute_wasi_p2
+from vera.wasm.helpers import WORK_COUNTERS
 
 # A generated class instrument (tests/matrix_sample.py): a pull request runs
 # a sample of its parametrised cells, and every cell when it changes this
@@ -448,43 +449,79 @@ public fn main(@Unit -> @Int)
 """
 
 
-def _timed_fold(n: int) -> float:
-    """Seconds `main` of the issue's fold over *n* keys takes to run,
-    compilation excluded, with its value checked."""
-    result = _compiled(_issue_fold(n))
-    started = time.perf_counter()
+@lru_cache(maxsize=4)
+def _fold_work(n: int) -> tuple[tuple[str, int], ...]:
+    """The work `main` of the issue's fold over *n* keys does, counted by
+    the module's own work counters (`VERA_WORK_COUNTERS`, `WORK_COUNTERS`
+    in `vera/wasm/helpers.py`), with its value checked.  The keys are
+    `Int`s, whose hash takes no key from the host, so every count is a
+    function of the program.  These tests bound work, never time."""
+    saved = os.environ.get("VERA_WORK_COUNTERS")
+    os.environ["VERA_WORK_COUNTERS"] = "1"
+    try:
+        compiled = pipeline.compile(_issue_fold(n), file="fold.vera")
+    finally:
+        if saved is None:
+            os.environ.pop("VERA_WORK_COUNTERS", None)
+        else:
+            os.environ["VERA_WORK_COUNTERS"] = saved
+    result = compiled.result
+    assert result.ok, result.diagnostics
     ran = pipeline.run(result, budget_s=600)
-    elapsed = time.perf_counter() - started
     assert ran.trap is None, ran.trap
     assert ran.execution.value == n // 2
-    return elapsed
+    work = ran.execution.work
+    assert sorted(work) == sorted(WORK_COUNTERS), work
+    return tuple(sorted(work.items()))
+
+
+def _collector(work: dict[str, int]) -> int:
+    """The collector's bytes: walked by its phases and marked live."""
+    return work["walked_bytes"] + work["marked_bytes"]
+
+
+#: Bytes allocated per insert at either size: the path an insert copies is
+#: as deep as the trie, so it grows with the logarithm of the map, not with
+#: the map.  Measured 345 at 10,000 inserts and 438 at 100,000 (the study's
+#: count of requested bytes; the counters count spans).
+ALLOC_PER_INSERT = 640
+#: Free-list blocks `$alloc`'s walks visit per allocation (#2016): the
+#: walks pass each free block at most once between collections.
+STEPS_PER_ALLOC = 4
 
 
 @pytest.mark.stress
 @pytest.mark.budget(600)
-def test_repro_1676_the_issue_fold_takes_under_a_second() -> None:
-    """The acceptance test the decision named: 10,000 inserts, measured at
-    48 to 94 s when the issue was opened and 50.4 s at c1fc89b2."""
-    assert _timed_fold(10_000) < 1.0
+@pytest.mark.parametrize("n", [10_000, 100_000])
+def test_repro_1676_an_insert_costs_the_depth_of_the_trie(n: int) -> None:
+    """The acceptance tests the decision named, as work: 10,000 inserts
+    (48 to 94 s when the issue was opened, 50.4 s at c1fc89b2) and 100,000.
+    An insert allocates a path as deep as the trie, and `$alloc`'s walks
+    stay short; the collector's share is bounded by the next test."""
+    work = dict(_fold_work(n))
+    assert work["alloc_bytes"] <= ALLOC_PER_INSERT * n, work
+    assert work["free_list_steps"] <= STEPS_PER_ALLOC * work["alloc_calls"], work
+
+
+#: How much more work ten times the inserts may do: an insert's cost grows
+#: with the depth of the trie, not with the map, so allocation grows a
+#: little faster than tenfold (measured 12.7), and the collector's work
+#: with it.  Counted by the study's instrument at 6e2af87a, the collector
+#: did 42.1 times as much (13.4 M bytes walked and marked, then 565.1 M),
+#: because memory grew only by what a request lacked; with the growth rule
+#: of spec §12.5.4, 12 to 16 times.  A cost that grew with the map would be
+#: a hundred times.
+ALLOC_GROWTH_TENFOLD = 15
+COLLECTOR_GROWTH_TENFOLD = 20
 
 
 @pytest.mark.stress
 @pytest.mark.budget(600)
-def test_repro_1676_a_hundred_thousand_inserts_take_under_ten_seconds() -> None:
-    assert _timed_fold(100_000) < 10.0
-
-
-@pytest.mark.stress
-@pytest.mark.budget(600)
-def test_repro_1676_ten_times_the_inserts_take_at_most_fifteen_times_as_long() -> None:
-    """An insert's cost grows with the depth of the trie, not with the map:
-    a cost that grew with the map would take a hundred times as long.
-    Measured 10.3 to 10.6 times once a collection leaves free space in
-    proportion to what survived it (spec §12.5.4), and 28 times when memory
-    grew only by what a request lacked."""
-    small = min(_timed_fold(10_000) for _ in range(3))
-    large = _timed_fold(100_000)
-    assert large <= 15 * small, (small, large)
+def test_repro_1676_ten_times_the_inserts_do_at_most_twenty_times_the_work() -> None:
+    small = dict(_fold_work(10_000))
+    large = dict(_fold_work(100_000))
+    assert large["alloc_bytes"] <= ALLOC_GROWTH_TENFOLD * small["alloc_bytes"], (small, large)
+    assert _collector(large) <= COLLECTOR_GROWTH_TENFOLD * _collector(small), (small, large)
 
 
 #: Issue #1729's program: a `Set<Byte>` and a `Map<Bool, Int>` enumerated
