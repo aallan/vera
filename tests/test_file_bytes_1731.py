@@ -77,7 +77,8 @@ _UNIT = b"ab\xc3\xa9\r\n\r\n\n"
 _REPEATS = (1 << 20) // len(_UNIT) + 1
 
 #: The byte contents, by name: well-formed UTF-8 first, then each kind of
-#: sequence that is not.
+#: sequence that is not; `_generated` below adds the ill-formed sequences
+#: made from the structure of UTF-8, and the well-formed ones at their edges.
 CONTENTS: dict[str, bytes] = {
     "empty": b"",
     "ascii": b"plain text",
@@ -99,6 +100,64 @@ CONTENTS: dict[str, bytes] = {
     "past_f4_lead": b"a\xf5\x80\x80\x80b",
     "bad_after_emoji": b"\xf0\x9f\x98\x80\xffz",
 }
+
+#: A well-formed sequence of each length, the shapes the generated contents
+#: below break one byte at a time.
+_SEQUENCES = {2: b"\xc3\xa9", 3: b"\xe2\x82\xac", 4: b"\xf0\x9f\x98\x80"}
+
+#: The range a lead byte's second byte must be in (Unicode §3.9, Table
+#: 3-7): the four leads with a restricted range, and one lead of each length
+#: whose range is the whole `80`..`BF`.  Only the contents are made from
+#: this table; whether a content is well formed is the oracle's answer.
+_SECOND = {
+    0xC2: (0x80, 0xBF), 0xE0: (0xA0, 0xBF), 0xE1: (0x80, 0xBF),
+    0xED: (0x80, 0x9F), 0xF0: (0x90, 0xBF), 0xF1: (0x80, 0xBF),
+    0xF4: (0x80, 0x8F),
+}
+
+#: Bytes that lead no sequence: the overlong leads `C0` and `C1`, `F5` to
+#: `FF`, and the two ends of the continuation range.
+_NO_LEAD = (0x80, 0xBF, 0xC0, 0xC1, *range(0xF5, 0x100))
+
+
+#: The well-formed prefixes: `A` and a sequence of two, three or four bytes.
+_AFTER_2, _AFTER_3, _AFTER_4 = (b"A" + _SEQUENCES[n] for n in (2, 3, 4))
+
+
+def _length(lead: int) -> int:
+    return 2 if lead < 0xE0 else 3 if lead < 0xF0 else 4
+
+
+def _generated() -> dict[str, bytes]:
+    """The contents made from the structure of UTF-8, each after `A` and a
+    well-formed sequence of two bytes (the first group), three (the second)
+    or four (the third), so the offset an `Err` names differs by group and
+    the decoder has stepped over a sequence first, and, where it is not cut
+    short, before an ASCII `Z`:
+
+    - each continuation byte of a sequence of each length replaced by an
+      ASCII byte, by a lead byte, and by the end of the input;
+    - each lead in `_SECOND` with the second byte just below its range, at
+      each end of it, and just above it, the later bytes continuation bytes;
+    - each byte in `_NO_LEAD` where a sequence's lead would be."""
+    out: dict[str, bytes] = {}
+    for length, seq in _SEQUENCES.items():
+        for k in range(1, length):
+            at = f"seq{length}_byte{k + 1}"
+            out[f"{at}_ascii"] = _AFTER_2 + seq[:k] + b"B" + seq[k + 1:] + b"Z"
+            out[f"{at}_lead"] = _AFTER_2 + seq[:k] + seq[:1] + seq[k + 1:] + b"Z"
+            out[f"{at}_end"] = _AFTER_2 + seq[:k]
+    for lead, (lo, hi) in _SECOND.items():
+        rest = b"\x80" * (_length(lead) - 2)
+        for second in (lo - 1, lo, hi, hi + 1):
+            out[f"lead_{lead:02x}_second_{second:02x}"] = (
+                _AFTER_3 + bytes([lead, second]) + rest + b"Z")
+    for lead in _NO_LEAD:
+        out[f"lead_{lead:02x}"] = _AFTER_4 + bytes([lead]) + b"\x80\x80\x80Z"
+    return out
+
+
+CONTENTS.update(_generated())
 
 TARGETS = ("native", "wasi-p2")
 DIRECTIONS = ("read", "write", "round_trip")
@@ -303,6 +362,32 @@ def test_repro_1731_native_err_is_vera_s_sentence(
     (tmp_path / "in.bin").write_bytes(b"A\xffB")
     out = _stdout(_compile(_program("read", b""), "repro_err"), "native")
     assert out == "err invalid UTF-8 at byte 1"
+
+
+#: One content for each check of the decoder a mutant removed and the
+#: matrix caught: the third and the fourth byte of a sequence as
+#: continuation bytes (an ASCII byte in either survived the matrix before
+#: these cells), the second byte's range after `F4`, `ED` and `E0`, and the
+#: leads `C0` and `C1`.
+_DECODER_KILLERS = (
+    "seq3_byte3_ascii", "seq4_byte4_ascii", "lead_f4_second_90",
+    "lead_ed_second_a0", "lead_e0_second_9f", "lead_c0", "lead_c1",
+)
+
+
+@pytest.mark.parametrize("target", TARGETS)
+def test_repro_1731_each_decoder_check_has_a_content(
+    target: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every pull request reads these contents, which the matrix samples:
+    each is the oracle's `Err` on both hosts, at the offset Python's
+    strict decoder names."""
+    monkeypatch.chdir(tmp_path)
+    reader = _compile(_program("read", b""), "decoder_killers")
+    for name in _DECODER_KILLERS:
+        content = CONTENTS[name]
+        (tmp_path / "in.bin").write_bytes(content)
+        assert _stdout(reader, target) == oracle(content), name
 
 
 _READ_LINE = """\

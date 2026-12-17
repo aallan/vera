@@ -395,7 +395,7 @@ The `IO` effect is built-in and provides these operations for interacting with t
 | `time` | `Unit -> Nat` | Current Unix time in milliseconds |
 | `stderr` | `String -> Unit` | Write a UTF-8 string to stderr |
 
-IO operations are handled by the runtime (see Chapter 12, Section 12.4.1). `IO` is built-in: the operations are available automatically when `effects(<IO>)` is specified, and an `effect IO { ... }` declaration is a compile error (`E152`). See Chapter 9, Section 9.5.1 for detailed documentation and examples.
+IO operations are performed by the host runtime, except an operation the standard library defines over others, which is a function compiled into the module (Chapter 9, Section 9.1.2; Chapter 12, Section 12.4.1). `IO` is built-in: the operations are available automatically when `effects(<IO>)` is specified, and an `effect IO { ... }` declaration is a compile error (`E152`). See Chapter 9, Section 9.5.1 for detailed documentation and examples.
 
 ### 7.7.2 `Exn<E>`
 
