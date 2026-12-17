@@ -22,6 +22,8 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import HAS_EXNREF, needs_node
+from tests.test_browser import _run_node
 from vera.codegen.api import CompileResult, execute
 from vera.runtime.traps import WasmTrapError
 
@@ -43,18 +45,9 @@ CHARACTERS = {1: "a", 2: "é", 3: "€", 4: "😀"}
 OFFSETS = range(-4, 2)
 TAIL = "bcd"
 
-_NODE = None
-try:
-    from tests.test_browser import _HAS_EXNREF, _run_node
-    if _HAS_EXNREF:
-        _NODE = _run_node
-except ImportError:  # pragma: no cover — the browser harness module moved
-    _NODE = None
+_NODE = _run_node if HAS_EXNREF else None
 
-browser = pytest.mark.skipif(
-    _NODE is None,
-    reason="Node.js not available or lacks --experimental-wasm-exnref support",
-)
+browser = needs_node
 
 
 def thrown(width: int, offset: int) -> str:

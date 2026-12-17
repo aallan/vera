@@ -60,7 +60,7 @@ import pytest
 import wasmtime
 
 from tests import pipeline
-from tests.node_helpers import HARNESS, NODE, needs_node
+from tests.node_helpers import harness_command, needs_node
 from vera.runtime import runtime_export
 from vera.wasm.helpers import WORK_COUNTERS
 
@@ -616,9 +616,8 @@ def test_under_nodes_page_limit_the_program_still_runs(tmp_path: Path) -> None:
     wasm = tmp_path / "capped.wasm"
     wasm.write_bytes(result.wasm_bytes)
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref",
-         f"--wasm-max-mem-pages={_cap_pages()}", str(HARNESS), str(wasm),
-         "--fn", "main"],
+        harness_command(wasm, "--fn", "main",
+                        flags=(f"--wasm-max-mem-pages={_cap_pages()}",)),
         capture_output=True, text=True, encoding="utf-8", timeout=300, check=False)
     assert proc.returncode == 0, proc.stderr[-2000:]
     out = json.loads(proc.stdout)

@@ -18,6 +18,7 @@ call.
 from __future__ import annotations
 
 from vera import ast, naming
+from vera.heap_layout import HANDLE_MASK, HANDLE_TAG
 from vera.skip import CodegenInvariantError, CodegenSkip
 from vera.wasm import hamt
 from vera.wasm.helpers import WasmSlotEnv, gc_shadow_push
@@ -51,7 +52,7 @@ _KIND_TO_TAG: dict[int, int] = {
 
 # Wrapper ADT body size:
 #   +0  tag (i32)                                     [#573]
-#   +4  handle | 0x80000000 (bit-31 tagged)           [#578]
+#   +4  handle | HANDLE_TAG (bit-31 tagged)           [#578]
 #   +8  0, the field Map's and Set's buckets once held [#695/#706]
 #
 # Must agree with ``_WRAPPER_BODY_SIZE`` in ``vera/runtime/heap.py``.
@@ -111,19 +112,19 @@ class CallsContainersMixin:
             f"i32.const {tag_value}",
             "i32.store offset=0",
             # Store TAGGED handle at body[4].  #578: OR with
-            # 0x80000000 so the in-heap field cannot be mistaken
-            # for a heap pointer by the conservative GC scan.
-            # The heap-ceiling guard in $alloc enforces
-            # heap_ptr < 0x80000000, so a value with bit 31 set
-            # is guaranteed outside the heap-range check.  The
-            # raw handle is recovered by ANDing with 0x7FFFFFFF
-            # at the unwrap site.  Note: ``$register_wrapper``
+            # HANDLE_TAG (`vera.heap_layout`) so the in-heap field
+            # cannot be mistaken for a heap pointer by the
+            # conservative GC scan.  The heap-ceiling guard in
+            # $alloc enforces heap_ptr < HEAP_CEILING, so a value
+            # with the tag set is guaranteed outside the
+            # heap-range check.  The raw handle is recovered by
+            # ANDing with HANDLE_MASK at the unwrap site.  Note: ``$register_wrapper``
             # below still receives the RAW handle — the wrap
             # table needs it for ``host_decref_handle`` calls
             # during Phase 2c.
             f"local.get {wrapper_temp}",
             f"local.get {handle_temp}",
-            "i32.const 0x80000000",
+            f"i32.const {HANDLE_TAG:#x}",
             "i32.or",
             "i32.store offset=4",
             # Write 0 at +8 (bucket_ptr).  No wrap kind uses a bucket
@@ -171,13 +172,13 @@ class CallsContainersMixin:
         body offset 4).
 
         #578: the in-heap field stores the handle ORed with
-        0x80000000 so the conservative GC scan can never mistake
-        it for a heap pointer.  AND with 0x7FFFFFFF here to
-        recover the raw handle.
+        ``HANDLE_TAG`` (``vera.heap_layout``) so the conservative GC
+        scan can never mistake it for a heap pointer.  AND with
+        ``HANDLE_MASK`` here to recover the raw handle.
         """
         return [
             "i32.load offset=4",
-            "i32.const 0x7FFFFFFF",
+            f"i32.const 0x{HANDLE_MASK:X}",
             "i32.and",
         ]
 

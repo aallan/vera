@@ -45,7 +45,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -55,13 +54,12 @@ import pytest
 import wasmtime
 
 from tests import pipeline
+from tests.node_helpers import harness_command, needs_node
 from vera.codegen.assembly import GC_WRAPTABLE_ENTRY_SIZE, GC_WRAPTABLE_SIZE
 
 pytestmark = pytest.mark.matrix(decides=["vera/codegen/assembly.py"])
 
 ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 
 #: The region's entries: the table's first capacity.
 REGION_ENTRIES = GC_WRAPTABLE_SIZE // GC_WRAPTABLE_ENTRY_SIZE
@@ -266,7 +264,7 @@ def test_native_width(kind: str, n: int, eager: bool, monkeypatch: pytest.Monkey
     _assert_no_word_is_a_payload_address(table)
 
 
-@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@needs_node
 @pytest.mark.parametrize("eager", [False, True], ids=["ordinary", "eager"])
 @pytest.mark.parametrize("n", WIDTHS)
 @pytest.mark.parametrize("kind", sorted(KINDS))
@@ -276,8 +274,7 @@ def test_browser_width(kind: str, n: int, eager: bool, monkeypatch: pytest.Monke
     wasm = tmp_path / "wrap.wasm"
     wasm.write_bytes(compiled.result.wasm_bytes)
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm),
-         "--fn", "main"],
+        harness_command(wasm, "--fn", "main"),
         capture_output=True, text=True, encoding="utf-8", timeout=120, check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
@@ -657,7 +654,7 @@ def test_native_interleaved_survivors(
     assert {name: len(v) for name, v in refs.items()} == {name: 0 for name in refs}
 
 
-@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@needs_node
 @pytest.mark.parametrize("eager", [False, True], ids=["ordinary", "eager"])
 @pytest.mark.parametrize("mode", sorted(MODES))
 @pytest.mark.parametrize("placement", sorted(PLACEMENTS))
@@ -674,8 +671,7 @@ def test_browser_interleaved_survivors(kind: str, placement: str, mode: str, eag
     wasm = tmp_path / "wrap.wasm"
     wasm.write_bytes(compiled.result.wasm_bytes)
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm),
-         "--fn", "main"],
+        harness_command(wasm, "--fn", "main"),
         capture_output=True, text=True, encoding="utf-8", timeout=300, check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)

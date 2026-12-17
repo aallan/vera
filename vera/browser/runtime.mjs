@@ -176,6 +176,13 @@ const TRAP_TABLE = {
   ]
 };
 // END GENERATED TRAP TABLE
+
+// render_lists:begin handle-tag
+// The bit a wrapper ADT sets on the host handle it stores (#578), so the
+// collector's conservative scan never reads the handle as a heap address:
+// HANDLE_TAG in vera/heap_layout.py.  scripts/render_lists.py writes this block.
+const HANDLE_TAG = 0x80000000;
+// render_lists:end handle-tag
 const stateCells = {}; // State<T> stacks: { TypeName: [value, ...] } — top is [-1]
 // #920: the WASM value type (`i32`/`i64`/`f64`) of each State<T> cell, keyed
 // by the mangled type suffix — the SAME key as `stateCells`.  Populated from
@@ -2289,7 +2296,7 @@ function buildImportObject(module, moduleBytes) {
   // Wrapper body layout (must match _WRAPPER_BODY_SIZE in
   // vera/runtime/heap.py and vera/wasm/calls_containers.py):
   //   +0  tag (i32)            [#573]
-  //   +4  handle | 0x80000000  [#578 — bit-31 tag keeps it out
+  //   +4  handle | HANDLE_TAG  [#578 — bit-31 tag keeps it out
   //                             of the conservative GC scan]
   //   +8  0                    [Decimal is value-typed]
   function wrapHandle(kind, rawHandle) {
@@ -2300,7 +2307,7 @@ function buildImportObject(module, moduleBytes) {
     // #578: tag the handle with bit-31 so the conservative scan
     // never mistakes it for a heap pointer.  Matches the
     // WAT-emitted ``_emit_wrap_handle`` discipline.
-    writeI32(ptr + 4, (rawHandle | 0x80000000) | 0);
+    writeI32(ptr + 4, (rawHandle | HANDLE_TAG) | 0);
     writeI32(ptr + 8, 0);
     // PR #707 review (silent-failure-hunter C2): symmetric with the
     // CLI-side ``_call_register_wrapper`` discipline.  A caller

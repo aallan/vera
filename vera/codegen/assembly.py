@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from vera.heap_layout import ALLOC_REQUEST_LIMIT, HANDLE_TAG, HEAP_CEILING
+from vera.heap_layout import ALLOC_REQUEST_LIMIT, HANDLE_MASK, HANDLE_TAG, HEAP_CEILING
 from vera.builtins import (
     HOST_FAMILIES,
     Gate,
@@ -1042,11 +1042,11 @@ class AssemblyMixin:
             "    end\n"
             "\n"
             "    ;; #578: heap-ceiling guard.  heap_ptr + total must\n"
-            "    ;; stay below 0x80000000 (2 GiB) so wrapper handles\n"
+            f"    ;; stay below {HEAP_CEILING:#x} (2 GiB) so wrapper handles\n"
             "    ;; tagged with bit 31 in their in-heap field remain\n"
             "    ;; outside the conservative-scan heap-range check.\n"
             "    ;; Without this guard, a >2 GiB heap would let real\n"
-            "    ;; heap pointers reach 0x80000000+ and start colliding\n"
+            f"    ;; heap pointers reach {HEAP_CEILING:#x}+ and start colliding\n"
             "    ;; with the tagged-handle pattern, reintroducing the\n"
             "    ;; spurious-retention bug.  Programs we have measured\n"
             "    ;; stay well below the 2 GiB ceiling; this trap fires\n"
@@ -1072,7 +1072,7 @@ class AssemblyMixin:
             "    if\n"
             + heap_trap("      ")
             + "    end\n"
-            "    ;; Step 2: heap_ptr < 0x80000000 - total\n"
+            f"    ;; Step 2: heap_ptr < {HEAP_CEILING:#x} - total\n"
             "    global.get $heap_ptr\n"
             f"    i32.const {HEAP_CEILING:#x}\n"
             "    local.get $total\n"
@@ -1459,7 +1459,7 @@ class AssemblyMixin:
             "        ;; other unreachable allocation.\n"
             "        local.get $wrap_kind\n"
             "        local.get $wrap_handle\n"
-            "        i32.const 0x7FFFFFFF\n"
+            f"        i32.const 0x{HANDLE_MASK:X}\n"
             "        i32.and\n"
             "        call $vera.host_decref_handle\n"
             "      end\n"

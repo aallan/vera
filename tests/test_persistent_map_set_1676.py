@@ -37,6 +37,9 @@ import pytest
 import wasmtime
 
 from tests import pipeline
+from tests.node_helpers import (
+    HAS_EXNREF, NEEDS_NODE_REASON, harness_command, needs_node as _needs_node,
+)
 from vera.builtins import BUILTINS, HOST_IMPORTS
 from vera.codegen import CompileResult
 from vera.runtime.wasi_host import execute_wasi_p2
@@ -50,27 +53,8 @@ pytestmark = pytest.mark.matrix(decides=[
 ])
 
 ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 WASMTIME_CLI = shutil.which("wasmtime")
 
-
-def _node_supports_exnref() -> bool:
-    """Whether the Node.js on PATH runs the browser harness's modules."""
-    if NODE is None:
-        return False
-    try:
-        proc = subprocess.run(
-            [NODE, "--experimental-wasm-exnref", "-e", "0"],
-            capture_output=True, timeout=5, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return proc.returncode == 0
-
-
-_HAS_NODE = _node_supports_exnref()
-_needs_node = pytest.mark.skipif(
-    not _HAS_NODE, reason="Node.js with --experimental-wasm-exnref is not available")
 _needs_wasmtime_cli = pytest.mark.skipif(
     WASMTIME_CLI is None, reason="the stock wasmtime CLI (wasmtime serve) is not installed")
 
@@ -98,7 +82,7 @@ def _browser(result: CompileResult, tmp_path: Path) -> str:
     wasm = tmp_path / "cell.wasm"
     wasm.write_bytes(result.wasm_bytes)
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=600, check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
@@ -847,8 +831,8 @@ def test_repro_json_parse_builds_a_10000_member_object(host: str, tmp_path: Path
     object's map, and a 4,100-member object overflowed the shadow stack
     (`#692: host shadow-stack overflow`; the browser's
     `GC shadow stack overflow`): the widest that parsed had 4,091."""
-    if host == "browser" and not _HAS_NODE:
-        pytest.skip("Node.js with --experimental-wasm-exnref is not available")
+    if host == "browser" and not HAS_EXNREF:
+        pytest.skip(NEEDS_NODE_REASON)
     out = HOSTS[host](_compiled(_wide_object(10_000)), tmp_path)
     assert out == "10000 127781\n"
 
@@ -904,8 +888,8 @@ def test_json_parse_builds_a_document_of_any_width(
     objects, and 1,363 for an object of objects; only an array of numbers
     had no limit.  Each string, array and object is now built in a
     shadow-stack window of its own and holds no root once it is written."""
-    if host == "browser" and not _HAS_NODE:
-        pytest.skip("Node.js with --experimental-wasm-exnref is not available")
+    if host == "browser" and not HAS_EXNREF:
+        pytest.skip(NEEDS_NODE_REASON)
     source, expected = _json_document(shape, 10_000)
     assert HOSTS[host](_compiled(source), tmp_path) == expected
 
@@ -956,8 +940,8 @@ def test_html_attributes_keep_their_order(host: str, tmp_path: Path) -> None:
     than parsing one, because the Node harness has no `DOMParser`, and the
     browser's builder (`allocMapOf`) has no caller but `html_parse` and
     `html_query`, so no other test reaches it."""
-    if host == "browser" and not _HAS_NODE:
-        pytest.skip("Node.js with --experimental-wasm-exnref is not available")
+    if host == "browser" and not HAS_EXNREF:
+        pytest.skip(NEEDS_NODE_REASON)
     out = HOSTS[host](_compiled(_HTML_ATTRIBUTES), tmp_path)
     assert out == 'z,a,m 1,2,3 <p z="1" a="2" m="3">x</p>\n'
 
@@ -1003,8 +987,8 @@ def test_a_host_reads_a_map_under_a_collection_at_every_allocation(
     `VERA_EAGER_GC=1` a collection runs inside every read.  The host roots
     the value it was given for the whole read, and the map and its keys
     array around each, so nothing a later read reaches is swept."""
-    if host == "browser" and not _HAS_NODE:
-        pytest.skip("Node.js with --experimental-wasm-exnref is not available")
+    if host == "browser" and not HAS_EXNREF:
+        pytest.skip(NEEDS_NODE_REASON)
     expr, expected = _HOST_READS[shape]
     with monkeypatch.context() as patch:
         patch.setenv("VERA_EAGER_GC", "1")
@@ -1553,7 +1537,7 @@ def test_a_wide_map_keeps_every_key_in_the_browser(tmp_path: Path) -> None:
     wasm = tmp_path / "wide.wasm"
     wasm.write_bytes(result.wasm_bytes)
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=600, check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
