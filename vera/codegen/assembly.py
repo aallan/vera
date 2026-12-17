@@ -23,7 +23,13 @@ from vera.monomorphize import mangle_type_name
 from vera.skip import CodegenInvariantError
 from vera.trap_registry import signal_instructions
 from vera.wasm import helpers as wasm_helpers
-from vera.wasm.helpers import MAX_INLINE_I32_VALUE, gc_shadow_push
+from vera.wasm.helpers import (
+    MAX_INLINE_I32_VALUE,
+    WORK_COUNTERS,
+    gc_shadow_push,
+    work_count,
+    work_counters_enabled,
+)
 
 # The fixed regions between the data section and the GC heap are the shadow
 # stack's first chunk (`GC_STACK_CHUNK` in `vera/wasm/helpers.py`, #1719),
@@ -497,6 +503,13 @@ class AssemblyMixin:
                                     ("gc_wrap_end", gc_wraptable_end)):
                     parts.append(
                         f"  (global ${name} (mut i32) (i32.const {value}))")
+            # The work counters (`VERA_WORK_COUNTERS`): an exported i64 each,
+            # added to at its one site by `work_count`; none without it.
+            if work_counters_enabled():
+                parts.extend(
+                    f'  (global $work_{name} (export '
+                    f'"{runtime_export("work." + name)}") (mut i64) (i64.const 0))'
+                    for name in WORK_COUNTERS)
             parts.append(self._emit_alloc())
             parts.extend(self._emit_shadow_push())
             if wrap_enabled:
@@ -716,7 +729,9 @@ class AssemblyMixin:
             "    i32.const -8\n"
             "    i32.and\n"
             "    local.set $total\n"
-            "\n"
+            + work_count("alloc_calls", ["i32.const 1"], "    ")
+            + work_count("alloc_bytes", ["local.get $total"], "    ")
+            + "\n"
             "    ;; --- Try free list (next fit, #2016) ---\n"
             "    ;; The walk starts after $gc_fl_prev, the node before\n"
             "    ;; where the last walk took a block or ran out (0: the\n"
@@ -738,7 +753,8 @@ class AssemblyMixin:
             "      local.get $node\n"
             "      i32.eqz\n"
             "      br_if $fl_done\n"
-            "      ;; node_size = header.size (bits 1-31; bit 0 = mark)\n"
+            + work_count("free_list_steps", ["i32.const 1"], "      ")
+            + "      ;; node_size = header.size (bits 1-31; bit 0 = mark)\n"
             "      local.get $node\n"
             "      i32.const 4\n"
             "      i32.sub\n"
@@ -801,7 +817,8 @@ class AssemblyMixin:
             "          local.get $node\n"
             "          i32.eqz\n"
             "          br_if $hd_done\n"
-            "          local.get $node\n"
+            + work_count("free_list_steps", ["i32.const 1"], "          ")
+            + "          local.get $node\n"
             "          i32.const 4\n"
             "          i32.sub\n"
             "          i32.load\n"
@@ -849,7 +866,8 @@ class AssemblyMixin:
             "        local.get $node\n"
             "        i32.eqz\n"
             "        br_if $fl2_done\n"
-            "        local.get $node\n"
+            + work_count("free_list_steps", ["i32.const 1"], "        ")
+            + "        local.get $node\n"
             "        i32.const 4\n"
             "        i32.sub\n"
             "        i32.load\n"
@@ -1858,6 +1876,10 @@ class AssemblyMixin:
             "    (local $tail i32)\n"
             "    (local $ck_block i32)\n"
             + wrap_locals
+            + work_count("collections", ["i32.const 1"], "    ")
+            + work_count("walked_bytes", ["global.get $heap_ptr",
+                                          "global.get $gc_heap_start",
+                                          "i32.sub"], "    ")
             + "\n"
             "    ;; Worklist region: gc_worklist_base .. gc_worklist_end.\n"
             "    ;; #573: bounded by the dedicated worklist-end\n"
@@ -2357,7 +2379,9 @@ class AssemblyMixin:
             "      if\n"
             "        i32.const 0\n"
             "        local.set $run\n"
-            "      else\n"
+            + work_count("marked_bytes", ["local.get $end", "local.get $ptr",
+                                          "i32.sub"], "        ")
+            + "      else\n"
             "        local.get $run\n"
             "        i32.eqz\n"
             "        if\n"

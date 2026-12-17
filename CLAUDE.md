@@ -72,6 +72,7 @@ pytest tests/ -v                  # Run the test suite (see TESTING.md); each cl
 pytest tests/ -v --matrix=full    # The same, with every cell of every class-instrument matrix
 VERA_JS_COVERAGE=1 pytest tests/test_browser.py -v  # Browser tests with JS coverage
 VERA_EAGER_GC=1 vera run file.vera  # Force GC on every alloc (see ENVIRONMENT.md, debug knob for GC-rooting bugs)
+VERA_WORK_COUNTERS=1 vera compile file.vera  # Compile in the runtime's work counters (see ENVIRONMENT.md; execute() returns them as ExecuteResult.work)
 VERA_DEBUG_HOST_ERRORS=1 vera run file.vera  # Re-raise a host callback's own exception (see ENVIRONMENT.md, debug knob for host-binding bugs)
 mypy vera/                        # Type-check the compiler itself
 

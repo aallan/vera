@@ -26,7 +26,7 @@ from vera.builtins import HOST_FAMILIES, host_failure, host_import
 from vera.runtime import runtime_export
 from vera.runtime.async_http import register_async
 from vera.runtime.boundary import failure_valued
-from vera.wasm.helpers import CellNames
+from vera.wasm.helpers import WORK_COUNTERS, CellNames
 from vera.runtime.decimal import register_decimal
 from vera.runtime.heap import (
     InstanceCaller,
@@ -251,6 +251,10 @@ class ExecuteResult:
     # working free-list plateaus heap_ptr; a leak grows it linearly).
     # 0 for modules compiled without the GC runtime.
     peak_heap_bytes: int = 0
+    # The runtime's work counters, by name (`WORK_COUNTERS` in
+    # `vera/wasm/helpers.py`), read after the program returns: empty unless
+    # the module was compiled with `VERA_WORK_COUNTERS` (ENVIRONMENT.md).
+    work: dict[str, int] = field(default_factory=dict)
 
 
 class _VeraExit(Exception):
@@ -1188,6 +1192,19 @@ def execute(
         val = hp.value(store)
         return val if isinstance(val, int) else 0
 
+    def _work_counts() -> dict[str, int]:
+        """The work counters the module exports (`VERA_WORK_COUNTERS`), by
+        name; empty for a module compiled without them."""
+        exports = instance.exports(store)
+        counts: dict[str, int] = {}
+        for name in WORK_COUNTERS:
+            counter = exports.get(runtime_export("work." + name))
+            if isinstance(counter, wasmtime.Global):
+                val = counter.value(store)
+                if isinstance(val, int):
+                    counts[name] = val
+        return counts
+
     # Determine function to call.
     #
     # #1183: falling through to `exports[0]` is a convenience for the
@@ -1389,6 +1406,7 @@ def execute(
                 k: len(v) for k, v in _host_store_refs.items()
             },
             peak_heap_bytes=_peak_heap_bytes(),
+            work=_work_counts(),
         )
     except KeyboardInterrupt:
         # Ctrl-C arriving while a host import is on the stack (e.g.
@@ -1425,6 +1443,7 @@ def execute(
                 k: len(v) for k, v in _host_store_refs.items()
             },
             peak_heap_bytes=_peak_heap_bytes(),
+            work=_work_counts(),
         )
     except Exception as exc:
         # _VeraExit may be wrapped by wasmtime in a Trap/WasmtimeError.
@@ -1442,6 +1461,7 @@ def execute(
                         k: len(v) for k, v in _host_store_refs.items()
                     },
                     peak_heap_bytes=_peak_heap_bytes(),
+                    work=_work_counts(),
                 )
             cause = cause.__cause__ or cause.__context__
             if cause is exc:
@@ -1590,5 +1610,6 @@ def execute(
         state={k: v[-1] for k, v in state_store.items()},
         host_store_sizes={k: len(v) for k, v in _host_store_refs.items()},
         peak_heap_bytes=_peak_heap_bytes(),
+        work=_work_counts(),
         http_response=http_response,
     )
