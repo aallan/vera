@@ -55,6 +55,7 @@ import pytest
 import wasmtime
 
 from tests import pipeline
+from vera.codegen.assembly import header_size
 from vera.heap_layout import HEAP_CEILING
 from vera.runtime import runtime_export
 from vera.wasm.helpers import WORK_COUNTERS
@@ -162,11 +163,39 @@ public fn main(-> @Int)
   string_length(string_join(map_values(@Map<Int, String>.0), ""))
 }}
 """, lambda n: 8 * n),
+    # A string built by n appends of a piece to the newest version.
+    "string_appends": ("""\
+public fn main(-> @Int)
+""" + _HEAD + """\
+{{
+  string_length(array_fold(array_range(0, {n}), "", fn(@String, @Int -> @String) effects(pure) {{ string_concat(@String.0, "abcdefgh") }}))
+}}
+""", lambda n: 8 * n),
+    # An `Array<Int>` built by n appends to the newest version, then summed.
+    "int_array_appends": ("""\
+public fn main(-> @Int)
+""" + _HEAD + """\
+{{
+  let @Array<Int> = array_fold(array_range(0, {n}), array_range(0, 0), fn(@Array<Int>, @Int -> @Array<Int>) effects(pure) {{ array_append(@Array<Int>.0, @Int.0 * 3) }});
+  array_fold(@Array<Int>.0, 0, fn(@Int, @Int -> @Int) effects(pure) {{ @Int.0 + @Int.1 }})
+}}
+""", lambda n: 3 * n * (n - 1) // 2),
+    # An `Array<String>` built by n appends to the newest version, each
+    # element a string of its own, then measured.
+    "string_array_appends": ("""\
+public fn main(-> @Int)
+""" + _HEAD + """\
+{{
+  let @Array<String> = array_fold(array_range(0, {n}), array_map(array_range(0, 0), fn(@Int -> @String) effects(pure) {{ "" }}), fn(@Array<String>, @Int -> @Array<String>) effects(pure) {{ array_append(@Array<String>.0, int_to_string(@Int.0 * 7919)) }});
+  array_fold(@Array<String>.0, 0, fn(@Int, @String -> @Int) effects(pure) {{ @Int.0 + string_length(@String.0) }})
+}}
+""", lambda n: sum(len(str(i * 7919)) for i in range(n))),
 }
 
 #: A cell's sizes: n and FACTOR * n.
 SIZES = {"array_map": 4000, "map_fold": 4000, "deep_list": 250,
-         "churn": 4000, "map_join": 4000}
+         "churn": 4000, "map_join": 4000, "string_appends": 2000,
+         "int_array_appends": 2000, "string_array_appends": 2000}
 
 #: The probe: `$probe_pre` before the collection `$alloc` runs records the
 #: memory's end; `$probe_post`, after it and the growth that follows, walks
@@ -180,7 +209,9 @@ SIZES = {"array_map": 4000, "map_fold": 4000, "deep_list": 250,
 #: `probe.short` counts collections after which memory is short of that;
 #: `probe.over` collections after which memory is past the page that holds
 #: the larger of that and the end before the collection.  `probe.max_live`
-#: is the most bytes that survived any collection.
+#: is the most bytes that survived any collection.  A header's size is
+#: read by the module's own reader (`header_size`, spec §12.5.2).
+_HEADER_SIZE = header_size("      ")
 _PROBE = f"""\
   (global $probe_before (mut i32) (i32.const 0))
   (global $probe_checks (export "probe.checks") (mut i32) (i32.const 0))
@@ -205,9 +236,7 @@ _PROBE = f"""\
       br_if $done
       local.get $p
       i32.load
-      i32.const 1
-      i32.shr_u
-      i32.const 11
+{_HEADER_SIZE}      i32.const 11
       i32.add
       i32.const -8
       i32.and

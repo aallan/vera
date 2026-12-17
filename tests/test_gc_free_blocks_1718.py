@@ -68,6 +68,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from vera.codegen.assembly import header_size
 
 pytestmark = pytest.mark.matrix(decides=["vera/codegen/assembly.py"])
 
@@ -92,10 +93,13 @@ def _inc(name: str) -> str:
             f"global.set $dbg_{name}\n")
 
 
-#: A block's scanned words from its header at the address on the stack:
-#: `(size + 3) >> 2`, the words `_emit_gc_scan` reads.
-_WORDS = ("i32.load\ni32.const 1\ni32.shr_u\ni32.const 3\ni32.add\n"
-          "i32.const 2\ni32.shr_u\n")
+#: The payload size a header on the stack records (`header_size`, spec
+#: §12.5.2: the header's low bits are the mark and the extendable flag).
+_SIZE = header_size("") + "\n"
+
+#: A block's words from its header at the address on the stack:
+#: `(size + 3) >> 2`, the words `_emit_gc_scan` reads at most.
+_WORDS = "i32.load\n" + _SIZE + "i32.const 3\ni32.add\ni32.const 2\ni32.shr_u\n"
 
 
 def _splice(wat: str, anchor: str, code: str, after: bool = False) -> str:
@@ -148,7 +152,7 @@ def instrument(wat: str) -> str:
         "if\nlocal.get $dbg_e\ni32.const 1\ni32.add\nlocal.set $dbg_e\n"
         "local.get $dbg_f\nlocal.get $dbg_c\n" + _WORDS
         + "i32.add\nlocal.set $dbg_f\nend\n"
-        "local.get $dbg_c\ni32.load\ni32.const 1\ni32.shr_u\ni32.const 11\n"
+        "local.get $dbg_c\ni32.load\n" + _SIZE + "i32.const 11\n"
         "i32.add\ni32.const -8\ni32.and\nlocal.get $dbg_c\ni32.add\n"
         "local.set $dbg_c\nbr $dbg_hl\nend\nend\n"
         # e, f = the live blocks and words; g = f + the roots, counted

@@ -63,6 +63,7 @@ import pytest
 from tests import pipeline
 from tests.node_helpers import harness_command, needs_node
 from vera.codegen import CompileResult
+from vera.heap_layout import header_size
 from vera.runtime.wasi_host import execute_wasi_p2
 
 # A generated class instrument (tests/matrix_sample.py): a pull request runs a
@@ -686,7 +687,7 @@ def _counted_run(
     def walk(first: int, top: int, words: int, headers: int) -> None:
         header = int.from_bytes(
             exports["vera.memory"].read(store, top, top + 4), "little")
-        end = top + (((header >> 1) + 11) & ~7)  # the walk's own advance
+        end = top + ((header_size(header) + 11) & ~7)  # the walk's own advance
         starts.append((first, top, end, words, headers))
 
     def marked(words: int, headers: int) -> None:
