@@ -949,6 +949,8 @@ Addition, subtraction, multiplication, negation and absolute value keep every di
 
 The `Json` type has six constructors: `JNull`, `JBool(Bool)`, `JNumber(Float64)`, `JString(String)`, `JArray(Array<Json>)`, `JObject(Map<String, Json>)`. It is provided by the standard prelude, so no `data` declaration is needed.
 
+A `JNumber` is finite by its type: its field is the refinement `{ @Float64 | !float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0) }`, since JSON has no NaN or infinity. A literal (`JNumber(1.5)`) needs nothing. A computed `Float64` needs a guard, `if float_is_nan(@Float64.0) || float_is_infinite(@Float64.0) then { JNull } else { JNumber(@Float64.0) }`, or a `requires` stating the predicate; otherwise `vera verify` refuses the construction with E505, and an unverified run stops there with a refinement violation.
+
 **What `json_parse` accepts.** Exactly RFC 8259-valid text that decodes to finite numbers and strings of Unicode scalar values (spec §9.7.1). Anything else is `Err`, at the parse. Both functions are the standard library's own Vera code, compiled into your module, so the result and every `Err` message are the same on every runtime: natively, in the browser and under `--target wasi-p2`. Depth is bounded by memory, not the call stack. Two consequences bear on the `Err` arm:
 
 - A **non-finite number** never parses, however it is written. The constants `NaN`, `Infinity` and `-Infinity` are not JSON at all; a number that merely *overflows*, like `1e999`, is syntactically fine and still refused, because what it decodes to is an infinity. Underflow is different: `1e-999` gives you `0` and parses. If a producer you do not control emits any of these, fix the producer or pre-process the text; there is no flag to admit them.
@@ -956,7 +958,7 @@ The `Json` type has six constructors: `JNull`, `JBool(Bool)`, `JNumber(Float64)`
 
 Everything else that fails is a syntax error. Each `Err` is one of the sentences in spec §9.7.1's refusals table, naming the byte offset (from 0) where the text stops being JSON: `json_parse("[1,]")` is `Err("json_parse: expected a value at byte 3")`. A repeated key keeps its first position and takes its last value.
 
-`json_stringify` prints one form: no whitespace, members in insertion order, numbers in ECMAScript's shortest form (`1`, not `1.0`). A `JNumber` holding a NaN or an infinity has no JSON form, and stringifying it stops the program with an `assertion_failed` trap naming `json_stringify`; test with `float_is_nan` / `float_is_infinite` first.
+`json_stringify` prints one form: no whitespace, members in insertion order, numbers in ECMAScript's shortest form (`1`, not `1.0`). It is total: every `Json` value prints, because no `JNumber` holds a NaN or an infinity.
 
 ```vera
 json_parse("{\"name\":\"Vera\"}")               -- returns Result<Json, String>
@@ -993,7 +995,7 @@ For the common case of "unwrap `Option<Json>` and match on a specific constructo
 json_as_string(@Json.0)   -- Option<String>
 json_as_number(@Json.0)   -- Option<Float64>
 json_as_bool(@Json.0)     -- Option<Bool>
-json_as_int(@Json.0)      -- Option<Int>     (truncates; None for NaN/inf/|f| >= 2^63)
+json_as_int(@Json.0)      -- Option<Int>     (truncates; None for |f| >= 2^63)
 json_as_array(@Json.0)    -- Option<Array<Json>>
 json_as_object(@Json.0)   -- Option<Map<String, Json>>
 

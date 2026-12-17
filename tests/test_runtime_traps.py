@@ -3249,12 +3249,10 @@ class TestClassifyHostError1302:
 
     def test_uses_the_exception_message_as_the_description(self) -> None:
         kind, description, fix = _classify_host_error(
-            ValueError("json_stringify: NaN is not representable in JSON"),
+            ValueError("a host refused its argument"),
         )
         assert kind == "host_error"
-        assert description == (
-            "json_stringify: NaN is not representable in JSON"
-        )
+        assert description == "a host refused its argument"
         # Same rule as ``contract_violation``: the message already is
         # the instruction, so a canned paragraph under it is noise.
         assert fix == ""

@@ -73,16 +73,16 @@ public fn test_json_as_int_match(@Unit -> @Int)
 }
 
 -- ================================================================
--- test_json_as_int_nan
--- JNumber(NaN) → None — json_as_int guards against trap.
+-- test_json_as_int_out_of_range
+-- A JNumber at or above 2^63 → None: json_as_int guards the Int range.
+-- (A JNumber is finite by its type, so no NaN or infinity reaches it.)
 -- ================================================================
-public fn test_json_as_int_nan(@Unit -> @Int)
+public fn test_json_as_int_out_of_range(@Unit -> @Int)
   requires(true)
   ensures(@Int.result == 1)
   effects(pure)
 {
-  -- 0.0 / 0.0 is NaN
-  match json_as_int(JNumber(0.0 / 0.0)) {
+  match json_as_int(JNumber(10000000000000000000.0)) {
     Some(@Int) -> 0,
     None -> 1
   }
@@ -286,7 +286,7 @@ public fn main(@Unit -> @Unit)
 {
   IO.print("as string \(test_json_as_string_match(())) \(test_json_as_string_mismatch(()))\n");
   IO.print("as bool \(test_json_as_bool_match(()))\n");
-  IO.print("as int \(test_json_as_int_match(())) \(test_json_as_int_nan(()))\n");
+  IO.print("as int \(test_json_as_int_match(())) \(test_json_as_int_out_of_range(()))\n");
   IO.print("as number \(test_json_as_number_match(()))\n");
   IO.print("as array \(test_json_as_array(()))\n");
   IO.print("as object \(test_json_as_object(()))\n");

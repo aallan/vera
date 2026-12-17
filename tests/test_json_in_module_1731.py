@@ -30,9 +30,7 @@ the spec's text.  The cells:
 
 Depth and width run from 1 to 1,000,000 by powers of ten, natively, to
 completion or `heap_exhausted` and nothing else; the cost gate counts the
-work of two sizes eight times apart.  A cell whose work is quadratic until
-appending to the newest version of a value is amortised O(1) (#2036) is a
-strict xfail naming it.
+work of two sizes eight times apart.
 """
 
 from __future__ import annotations
@@ -535,18 +533,6 @@ public fn main(@Unit -> @Int)
 }}
 """
 
-#: The smallest size at which an operation on a shape is quadratic on this
-#: tree, because appending to the newest version of an array or a string
-#: copies it until #2036 makes it amortised O(1).  Those cells wait for
-#: #2036: they are expected failures that do not run, so the suite starts
-#: no quadratic work; #2036's merge removes the marks.
-_QUADRATIC_FROM = {
-    ("parse", "nested-arrays"): None, ("parse", "nested-objects"): None,
-    ("parse", "wide-array"): 10**4,
-    ("round-trip", "nested-arrays"): 10**4, ("round-trip", "nested-objects"): 10**4,
-    ("round-trip", "wide-array"): 10**4,
-}
-
 _PAGE = 65536
 
 #: A store limit well under the default, in pages: past it a deep document
@@ -594,13 +580,8 @@ def _size_cells() -> list[object]:
             for k in range(7):
                 n = 10 ** k
                 for cap in (None, _CAP_PAGES):
-                    start = _QUADRATIC_FROM[(op, shape)]
-                    marks = [pytest.mark.xfail(
-                        run=False, strict=True,
-                        reason="quadratic until appending to the newest version is O(1) (#2036)")
-                    ] if start is not None and n >= start else []
                     cells.append(pytest.param(
-                        op, shape, n, cap, marks=marks,
+                        op, shape, n, cap,
                         id=f"{op}-{shape}-{n}-{'cap' if cap else 'default'}"))
     return cells
 
@@ -658,6 +639,57 @@ def test_repro_the_wasi_target_takes_json(tmp_path: Path) -> None:
     emit_wasi_component(_compiled())
 
 
+# ---------------------------------------------------------------------------
+# A JSON number is finite by its type (spec section 9.7.1): `JNumber`'s field
+# is refined, so a NaN or an infinity never reaches `json_stringify`
+# ---------------------------------------------------------------------------
+
+def _constructs(expr: str, *, param: str = "", requires: str = "true") -> str:
+    """A program whose `build` returns `json_stringify` of `JNumber(<expr>)`
+    (*param* its parameter list), its construction on line 5."""
+    return (f"public fn build({param or '@Unit'} -> @String)\n"
+            f"  requires({requires})\n  ensures(true)\n  effects(pure)\n"
+            f"{{ json_stringify(JNumber({expr})) }}\n")
+
+
+#: A computed `Float64` that is not finite, written each way a program
+#: writes one.
+_NON_FINITE = {"nan-division": "0.0 / 0.0", "nan": "nan()",
+               "infinity": "infinity()", "negative-infinity": "0.0 - infinity()"}
+
+
+@pytest.mark.parametrize("name", sorted(_NON_FINITE))
+def test_repro_a_non_finite_jnumber_is_refused_where_it_is_built(name: str) -> None:
+    """`vera verify` refuses `JNumber` of a value that is not finite with
+    E505, at the line that builds it."""
+    verified = pipeline.verify(_constructs(_NON_FINITE[name]), file="build.vera")
+    assert [(d.error_code, d.location.line) for d in verified.errors] == [("E505", 5)]
+
+
+def test_repro_an_unguarded_jnumber_of_a_parameter_is_refused() -> None:
+    verified = pipeline.verify(_constructs("@Float64.0", param="@Float64"), file="build.vera")
+    assert [(d.error_code, d.location.line) for d in verified.errors] == [("E505", 5)]
+
+
+def test_a_guarded_or_required_jnumber_verifies() -> None:
+    """The two ways a program establishes the predicate: a guard, and a
+    precondition its callers discharge.  A literal needs neither."""
+    guarded = """\
+public fn build(@Float64 -> @Option<Json>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if float_is_nan(@Float64.0) || float_is_infinite(@Float64.0) then { None } else { Some(JNumber(@Float64.0)) }
+}
+"""
+    required = _constructs("@Float64.0", param="@Float64",
+                           requires="!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)")
+    for source in (guarded, required, _constructs("1.5")):
+        verified = pipeline.verify(source, file="build.vera")
+        assert verified.ok, [(d.error_code, d.description) for d in verified.errors]
+
+
 _NAN_PROGRAM = """
 public fn main(@Unit -> @Unit)
   requires(true)
@@ -670,16 +702,15 @@ public fn main(@Unit -> @Unit)
 }
 """
 
-#: What every runtime reports for `json_stringify` of a NaN.  At 7ca4332d
-#: the native and browser hosts stopped with trap kind `host_error` and the
-#: sentence "json_stringify: NaN is not representable in JSON ...", and
+#: What every runtime reports for a program that builds `JNumber(nan())`
+#: and runs without `vera verify`: the construction stops it, before
+#: `json_stringify` is called.  At 7ca4332d the native and browser hosts
+#: stopped inside `json_stringify` with trap kind `host_error`, and
 #: `--target wasi-p2` refused the program (E908).
-_NAN_TRAP = ("assertion_failed",
-             "Assertion failed (in library function json_stringify): "
-             "assert(!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0))")
+_NAN_TRAP = ("contract_violation", "Refinement violation in JNumber(…) construction")
 
 
-def test_repro_stringify_of_nan_is_the_same_assertion_on_every_runtime(
+def test_repro_a_non_finite_jnumber_stops_the_program_on_every_runtime(
         tmp_path: Path) -> None:
     source = tmp_path / "nan.vera"
     source.write_text(_NAN_PROGRAM, encoding="utf-8")
@@ -689,7 +720,8 @@ def test_repro_stringify_of_nan_is_the_same_assertion_on_every_runtime(
         envelope = json.loads(proc.stdout)
         [diag] = envelope["diagnostics"]
         seen["wasi" if target else "native"] = (
-            diag.get("trap_kind"), diag["description"], envelope.get("stdout"))
+            diag.get("trap_kind"), diag["description"].split("\n")[0],
+            envelope.get("stdout"))
     assert set(seen.values()) == {(*_NAN_TRAP, "before\n")}, seen
     if NODE is not None:
         wasm = tmp_path / "nan.wasm"
@@ -699,7 +731,8 @@ def test_repro_stringify_of_nan_is_the_same_assertion_on_every_runtime(
         proc = subprocess.run(harness_command(wasm), capture_output=True, text=True,
                               encoding="utf-8", timeout=300, check=False)
         result = json.loads(proc.stdout)
-        seen["browser"] = (result["trapKind"], result["error"], result["stdout"])
+        seen["browser"] = (result["trapKind"], result["error"].split("\n")[0],
+                           result["stdout"])
     assert set(seen.values()) == {(*_NAN_TRAP, "before\n")}, seen
 
 
@@ -760,45 +793,35 @@ def _work(shape: str, n: int) -> dict[str, int]:
     if worker.is_alive():
         pytest.fail(f"{shape} at {n} did not finish in 120 s")
     ran = result["ran"]
-    assert ran.stdout == str(len(oracle.dumps(oracle.parse(doc)))), ran.stdout[:200]
+    # Each shape is written in json_stringify's canonical form, so the round
+    # trip prints the document itself.
+    assert ran.stdout == str(len(doc)), ran.stdout[:200]
     return dict(ran.work)
 
 
-def _cost_cells(gate: str, failing: set[str]) -> list[object]:
-    return [pytest.param(shape, id=shape, marks=[pytest.mark.xfail(
-        strict=True, reason="appending to the newest version copies it until #2036")]
-        if shape in failing else []) for shape in _COST_SHAPES]
-
-
-#: The shapes whose accumulators are long, so whose appends copy until
-#: #2036: every shape but nesting, which appends to short arrays only on
-#: the way in and to one long output on the way out.
-_APPEND_BOUND = {"nested-arrays", "flat-numbers", "escaped-string", "many-keys"}
-
-
-@pytest.mark.parametrize("shape", _cost_cells("alloc", _APPEND_BOUND))
+@pytest.mark.parametrize("shape", sorted(_COST_SHAPES))
 def test_allocated_bytes_grow_linearly(shape: str) -> None:
     small = _work(shape, _COST_SMALL)
     large = _work(shape, _COST_SMALL * _COST_FACTOR)
     assert large["alloc_bytes"] / small["alloc_bytes"] <= 16, (small, large)
 
 
-@pytest.mark.parametrize("shape", _cost_cells("collector", _APPEND_BOUND))
+@pytest.mark.parametrize("shape", sorted(_COST_SHAPES))
 def test_collector_work_per_allocated_byte_is_bounded(shape: str) -> None:
     large = _work(shape, _COST_SMALL * _COST_FACTOR)
     per = (large["walked_bytes"] + large["marked_bytes"]) / large["alloc_bytes"]
     assert per <= 6, (per, large)
 
 
-@pytest.mark.parametrize("shape", _cost_cells("free-list", _APPEND_BOUND))
+@pytest.mark.parametrize("shape", sorted(_COST_SHAPES))
 def test_free_list_steps_per_allocation_are_bounded(shape: str) -> None:
     large = _work(shape, _COST_SMALL * _COST_FACTOR)
     assert large["free_list_steps"] / large["alloc_calls"] <= 4, large
 
 
-@pytest.mark.parametrize("shape", _cost_cells("copied", set(_COST_SHAPES)))
+@pytest.mark.parametrize("shape", sorted(_COST_SHAPES))
 def test_copied_bytes_grow_linearly(shape: str) -> None:
-    """Bytes copied by appends, a counter #2036 adds."""
+    """Bytes an append copies when it cannot extend in place (#2036)."""
     small = _work(shape, _COST_SMALL)
     large = _work(shape, _COST_SMALL * _COST_FACTOR)
     assert large["copied_bytes"] / small["copied_bytes"] <= 16, (small, large)

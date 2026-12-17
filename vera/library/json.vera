@@ -2,10 +2,12 @@
 -- accessors (spec 9.7.1, 9.6.23), in a program that uses Json.  No host parses
 -- or prints JSON: every runtime runs these bodies.
 
+-- A JSON number is finite (RFC 8259 section 6 has no NaN and no infinity):
+-- this refinement is the one place the rule is written (spec 9.7.1).
 data Json {
   JNull,
   JBool(Bool),
-  JNumber(Float64),
+  JNumber({ @Float64 | !float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0) }),
   JString(String),
   JArray(Array<Json>),
   JObject(Map<String, Json>)
@@ -158,7 +160,7 @@ private fn json_as_int(@Json -> @Option<Int>)
   match @Json.0 {
     JNull -> None,
     JBool(@Bool) -> None,
-    JNumber(@Float64) -> if float_is_nan(@Float64.0) || float_is_infinite(@Float64.0) || @Float64.0 >= 9223372036854776000.0 || @Float64.0 < -9223372036854776000.0 then {
+    JNumber(@Float64) -> if @Float64.0 >= 9223372036854776000.0 || @Float64.0 < -9223372036854776000.0 then {
       None
     } else {
       Some(float_to_int(@Float64.0))
@@ -1045,7 +1047,6 @@ where {
     ensures(true)
     effects(pure)
   {
-    assert(!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0));
     let @String = float_to_string(@Float64.0);
     if string_ends_with(@String.0, ".0") then {
       match int_to_nat(string_length(@String.0) - 2) {

@@ -2259,7 +2259,7 @@ private fn json_as_object(@Json -> @Option<Map<String, Json>>)
 
 Each `json_as_*` returns `Some(value)` when the Json's constructor matches the requested type, `None` otherwise. The accessors are disjoint. At most one returns `Some` for any given Json value.
 
-`json_as_int` is the one asymmetric case: it applies `float_to_int` to the underlying `Float64`, truncating toward zero. `float_to_int` (aka WASM's `i64.trunc_f64_s`) traps on NaN, ±infinity, and any finite float outside the closed-open i64 range `[-2^63, 2^63)`, that is, `f < -2^63` or `f >= 2^63`. The range is asymmetric because two's-complement i64 can represent `-2^63 = INT64_MIN` exactly but not `+2^63`. `json_as_int` guards all four trap paths (`float_is_nan`, `float_is_infinite`, plus explicit bounds `f >= 9223372036854775808.0` and `f < -9223372036854775808.0`) and returns `None` for every non-representable-as-Int input. At the inclusive lower bound, `json_as_int(JNumber(-9223372036854775808.0))` returns `Some(INT64_MIN)`.
+`json_as_int` is the one asymmetric case: it applies `float_to_int` to the underlying `Float64`, truncating toward zero. `float_to_int` (aka WASM's `i64.trunc_f64_s`) traps on NaN, ±infinity, and any finite float outside the closed-open i64 range `[-2^63, 2^63)`, that is, `f < -2^63` or `f >= 2^63`. The range is asymmetric because two's-complement i64 can represent `-2^63 = INT64_MIN` exactly but not `+2^63`. A `JNumber` is finite by its type (Section 9.7.1), so the NaN and infinity paths cannot be reached; `json_as_int` guards the other two with explicit bounds (`f >= 9223372036854775808.0` and `f < -9223372036854775808.0`) and returns `None` for every finite value outside the `Int` range. At the inclusive lower bound, `json_as_int(JNumber(-9223372036854775808.0))` returns `Some(INT64_MIN)`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare json_as_string, json_as_int calls with their results in comments" -->
 ```vera
@@ -2267,8 +2267,7 @@ json_as_string(JString("hi"))              -- Some("hi")
 json_as_string(JNumber(1.0))               -- None
 json_as_int(JNumber(42.7))                 -- Some(42)
 json_as_int(JNumber(-3.9))                 -- Some(-3)   -- toward-zero truncation
-json_as_int(JNumber(0.0 / 0.0))            -- None       -- NaN guard
-json_as_int(JNumber(infinity()))           -- None       -- infinity guard
+json_as_int(JNumber(10000000000000000000.0)) -- None     -- above the Int range
 ```
 
 #### Layer 2: compound field accessors
@@ -2319,7 +2318,7 @@ json_get_int(obj, "name")                  -- None (wrong type)
 public data Json {
   JNull,
   JBool(Bool),
-  JNumber(Float64),
+  JNumber({ @Float64 | !float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0) }),
   JString(String),
   JArray(Array<Json>),
   JObject(Map<String, Json>)
@@ -2327,6 +2326,15 @@ public data Json {
 ```
 
 The `Json` type is provided by the standard prelude, so no explicit `data` declaration is required. JSON values are constructed with the six variant constructors and destructured via `match`.
+
+A JSON number is finite: RFC 8259 §6 has no NaN and no infinity, so `JNumber`'s field is a refinement of `Float64` (Chapter 2, Section 2.6) that excludes them, and this declaration is the one place the rule is written. A construction is checked as any refined constructor field is (Chapter 2, Sections 2.6.4 and 2.6.5): `vera verify` proves it, or refuses it with E505 at the construction when the value may not be finite, or leaves it to a run-time check that stops the program with a refinement violation. A literal such as `JNumber(1.5)` needs nothing. A computed value needs a guard or a precondition:
+
+<!-- vera:skip-parse category="FRAGMENT" reason="a bare if expression showing the guard a computed JNumber needs" -->
+```vera
+if float_is_nan(@Float64.0) || float_is_infinite(@Float64.0) then { JNull } else { JNumber(@Float64.0) }
+```
+
+A `JNumber` therefore never holds a NaN or an infinity, and every function over `Json` may rely on it.
 
 **Parsing and serialization:**
 
@@ -2385,13 +2393,7 @@ A high surrogate escape followed by a backslash whose escape is malformed report
 
 The number rule is what makes serialization non-destructive: a document containing `1` re-serializes as `1`. A form that wrote `1.0` would silently alter integral values in transit, which §0.2.2 (explicitness, no implicit behaviour) rules out. For any document `json_parse` accepts, `json_stringify` of its value is a document `json_parse` reads back to an equal value (negative zero excepted, which prints `0`), and that text is a fixed point: stringifying the value it parses to gives the same text again.
 
-`NaN` and infinities have no JSON representation (RFC 8259 §6). `json_stringify` on a value holding one in a `JNumber` **fails** rather than substituting `null`, as Python `json` does with `allow_nan=False`: substituting would turn a value the format cannot carry into a different, valid one that no consumer could distinguish from a genuine `JNull`. The failure is an assertion in `json_stringify`'s body, which stops the program with trap kind `assertion_failed` (Chapter 11, Section 11.8.5) and the same sentence on every runtime, the browser's and `--target wasi-p2`'s included:
-
-```text
-Assertion failed (in library function json_stringify): assert(!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0))
-```
-
-Guard with `float_is_nan` / `float_is_infinite` (§9.6.12) before serializing. Depth is bounded only by the heap, as it is for `json_parse`.
+`json_stringify` is total: every `Json` value has a JSON text, since a `JNumber` holds no NaN or infinity (above). Depth is bounded only by the heap, as it is for `json_parse`.
 
 **Object access:**
 

@@ -1506,24 +1506,6 @@ public fn main(-> @Unit)
     None -> IO.print("?")
   };
   IO.print(",");
-  -- json_as_int on NaN returns None
-  match json_as_int(JNumber(0.0 / 0.0)) {
-    Some(@Int) -> IO.print("!"),
-    None -> IO.print("none")
-  };
-  IO.print(",");
-  -- json_as_int on +inf returns None
-  match json_as_int(JNumber(infinity())) {
-    Some(@Int) -> IO.print("!"),
-    None -> IO.print("none")
-  };
-  IO.print(",");
-  -- json_as_int on -inf returns None
-  match json_as_int(JNumber(0.0 - infinity())) {
-    Some(@Int) -> IO.print("!"),
-    None -> IO.print("none")
-  };
-  IO.print(",");
   -- json_as_int on +2^63 (finite overflow; i64 upper bound is
   -- exclusive) returns None
   match json_as_int(JNumber(9223372036854775808.0)) {
@@ -1575,11 +1557,10 @@ public fn main(-> @Unit)
         wasm_path, _ = _compile_vera(source, tmp_path)
         node = _run_node(wasm_path)
         assert node["stdout"] == (
-            # hi, none (mismatch), 3.14, true, 42, none (NaN),
-            # none (+inf), none (-inf), none (+2^63),
+            # hi, none (mismatch), 3.14, true, 42, none (+2^63),
             # (-2^63 branch: "true;" + INT64_MIN+1 = "-9223372036854775807"),
             # none (below -2^63), 2 (array length), obj.
-            "hi,none,3.14,true,42,none,none,none,none,"
+            "hi,none,3.14,true,42,none,"
             "true;-9223372036854775807,none,2,obj"
         )
 

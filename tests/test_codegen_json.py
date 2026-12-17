@@ -399,7 +399,7 @@ public fn main(-> @Int)
         assert _run(source) == 5
 
     def test_json_stringify_number_negative(self) -> None:
-        """json_stringify(JNumber(-3.5)) exercises read_json f64 path."""
+        """json_stringify(JNumber(-3.5)) prints a negative number."""
         source = """
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
@@ -464,14 +464,12 @@ class TestJsonTypedAccessors:
     functions (no new WASM translators).  Six Layer-1 type-coercion
     accessors (Json → Option<T>) and five Layer-2 compound field
     accessors (Json, String → Option<T> = json_get + json_as_T
-    composed).  ``json_as_int`` specifically guards every
-    ``float_to_int`` (i.e. ``i64.trunc_f64_s``) trap path — NaN,
-    +infinity, -infinity, and any finite float outside the
-    closed-open i64 range ``[-2^63, 2^63)`` (that is,
-    ``f >= 2^63`` or ``f < -2^63``; ``-2^63 = INT64_MIN`` is itself
-    representable) — via ``float_is_nan`` / ``float_is_infinite``
-    plus explicit bounds against ±9223372036854775808.0, returning
-    ``None`` for every non-representable-as-Int input.
+    composed).  A ``JNumber`` is finite by its type, so ``json_as_int``
+    guards the one ``float_to_int`` (i.e. ``i64.trunc_f64_s``) trap path
+    left: a finite float outside the closed-open i64 range
+    ``[-2^63, 2^63)`` (``-2^63 = INT64_MIN`` is itself representable),
+    with explicit bounds against ±9223372036854775808.0, returning
+    ``None`` for every finite value outside the ``Int`` range.
     """
 
     # ----- Layer 1: json_as_* -----
@@ -571,57 +569,8 @@ public fn main(-> @Int)
 """
         assert _run(src) == -3
 
-    def test_json_as_int_nan_returns_none(self) -> None:
-        """JNumber(NaN) → None — guard prevents float_to_int trap.
-
-        Without the `float_is_nan || float_is_infinite` guard in the
-        prelude body, `float_to_int(NaN)` would trap.  This test
-        pins that the accessor returns None cleanly instead.
-        """
-        src = """\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{
-  match json_as_int(JNumber(0.0 / 0.0)) {
-    Some(@Int) -> 0,
-    None -> 1
-  }
-}
-"""
-        assert _run(src) == 1
-
-    def test_json_as_int_infinity_returns_none(self) -> None:
-        """JNumber(±inf) → None.  Both signs of infinity are trap
-        inputs for ``i64.trunc_f64_s`` (distinct from the finite
-        out-of-range case below) and the guard covers them via
-        ``float_is_infinite``, which is sign-agnostic.
-        """
-        src_pos = """\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{
-  match json_as_int(JNumber(infinity())) {
-    Some(@Int) -> 0,
-    None -> 1
-  }
-}
-"""
-        assert _run(src_pos) == 1
-        src_neg = """\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{
-  match json_as_int(JNumber(0.0 - infinity())) {
-    Some(@Int) -> 0,
-    None -> 1
-  }
-}
-"""
-        assert _run(src_neg) == 1
-
     def test_json_as_int_finite_overflow_returns_none(self) -> None:
-        """JNumber with |f| >= 2^63 → None — the guard also covers
-        finite-but-out-of-range values, not just NaN/infinity.
+        """JNumber with |f| >= 2^63 → None: the range guard.
 
         ``i64.trunc_f64_s`` (emitted by ``float_to_int``) traps when
         the float exceeds the i64 range.  9223372036854775808.0 is

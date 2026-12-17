@@ -1256,11 +1256,15 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                    ("verified", "div_zero"): 19, ("verified", "int_overflow"): 22,
                    ("tier3", "call_pre"): 5, ("tier3", "decreases"): 6,
                    ("tier3", "index_bounds"): 6, ("tier3", "int_overflow"): 53,
-                   ("tier3", "nat_sub"): 6},
+                   ("tier3", "nat_sub"): 6,
+                   # JNumber's refined field: proved where a parsed value is
+                   # placed in an array or a map, checked at run time over
+                   # parse_float64's Ok (a built-in states no ensures).
+                   ("verified", "refine_bind"): 2, ("tier3", "refine_bind"): 1},
     "json_stringify": {("verified", "requires"): 15, ("verified", "ensures"): 15,
                        ("verified", "div_zero"): 2, ("verified", "index_bounds"): 1,
                        ("verified", "int_overflow"): 12, ("verified", "nat_bind"): 5,
-                       ("tier3", "assert"): 1, ("tier3", "call_pre"): 6,
+                       ("verified", "refine_bind"): 3, ("tier3", "call_pre"): 6,
                        ("tier3", "decreases"): 5, ("tier3", "index_bounds"): 7,
                        ("tier3", "int_overflow"): 1, ("tier3", "nat_bind"): 1,
                        ("tier3", "nat_sub"): 2},

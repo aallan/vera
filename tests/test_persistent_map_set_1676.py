@@ -862,10 +862,6 @@ public fn main(@Unit -> @Unit)
 """
 
 
-@pytest.mark.xfail(
-    run=False, strict=True,
-    reason="json_parse is in the module (#1731): a 10,000-member document is "
-           "quadratic until appending to the newest version is O(1) (#2036)")
 @pytest.mark.parametrize("host", [h for h in ("native", "browser")])
 def test_repro_json_parse_builds_a_10000_member_object(host: str, tmp_path: Path) -> None:
     """At c1fc89b2 the host rooted every member's value while it built the
@@ -916,10 +912,6 @@ public fn main(@Unit -> @Unit)
     return source, f"{text}\n"
 
 
-@pytest.mark.xfail(
-    run=False, strict=True,
-    reason="json_parse is in the module (#1731): a 10,000-member document is "
-           "quadratic until appending to the newest version is O(1) (#2036)")
 @pytest.mark.parametrize("host", ["native", "browser"])
 @pytest.mark.parametrize("shape", list(_JSON_SHAPES))
 def test_json_parse_builds_a_document_of_any_width(
