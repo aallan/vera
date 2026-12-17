@@ -86,7 +86,7 @@ scans or sweeps it:
   op entry;
 - a 128-byte slab at the arena base holds the fixed-size canonical-ABI
   return areas (retptrs);
-- data crossing back into Vera (an `IO.read_file` or `IO.read_bytes`
+- data crossing back into Vera (an `IO.read_bytes`
   payload, the `IO.args` array) is copied out into ordinary GC-heap blocks with
   explicit shadow-stack rooting through the module's own push (the
   `vera.gc_push` export, §12.5.4), mirroring the host runtime's
@@ -103,7 +103,7 @@ Host data larger than the arena (for example an argv list over
 |---|---|
 | `IO.print` / `IO.stderr` | `wasi:cli/stdout`, `wasi:cli/stderr` + `wasi:io/streams` (chunked at the 4096-byte `blocking-write-and-flush` cap) |
 | `IO.read_line` / `IO.read_char` | `wasi:cli/stdin` + `wasi:io/streams` |
-| `IO.read_file` / `IO.write_file` / `IO.read_bytes` / `IO.write_bytes` | `wasi:filesystem/types` + `wasi:filesystem/preopens` (paths resolve against the first preopened directory; the bytes cross as they are, in both directions) |
+| `IO.read_file` / `IO.write_file` / `IO.read_bytes` / `IO.write_bytes` | `wasi:filesystem/types` + `wasi:filesystem/preopens` (paths resolve against the first preopened directory; the adapter implements `IO.read_bytes` and `IO.write_bytes`, which move the bytes as they are, and the module defines `IO.read_file` and `IO.write_file` over them: Chapter 9, Section 9.5.1) |
 | `IO.args` | `wasi:cli/environment.get-arguments` (skips `argv[0]`) |
 | `IO.get_env` | `wasi:cli/environment.get-environment` |
 | `IO.exit` | `wasi:cli/exit` (Section 13.6) |
@@ -168,14 +168,16 @@ pinned by tests:
   `os.environ` live.  Observable only if the host environment mutates
   mid-run.
 - **String-returning `main` reports no value** (Section 13.5).
-- **A lone `\r` is not a line terminator for `IO.read_line`.**  The
-  adapter strips `\n` and a `\r` immediately before it (CRLF input,
-  which is what Windows pipes contain, matches the core host, whose
-  Python text layer does the same), but a bare `\r` *separator*
-  (classic-Mac line endings) is returned as content where the core
-  host treats it as a line break.  `IO.read_char` reads raw UTF-8
+- **`IO.read_line` ends a line where the core host may not.**  The
+  adapter reads stdin's bytes and strips `\n` and a `\r`
+  immediately before it, and returns a bare `\r` *separator*
+  (classic-Mac line endings) as content, on every platform.  The core
+  host reads through CPython's stdin, whose newline mode depends on
+  the platform: on Linux and macOS it translates nothing, so a CRLF
+  line keeps its `\r` there; on Windows it has universal newlines,
+  so `\r\n` and a bare `\r` each end a line.  `IO.read_char` reads raw UTF-8
   codepoints, so it sees the `\r` of a CRLF pair that the core host's
-  text layer collapses.
+  stdin collapses on Windows.
 
 ## 13.7 The Server World (`--world server`)
 

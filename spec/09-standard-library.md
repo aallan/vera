@@ -51,7 +51,9 @@ Every Vera program implicitly has access to a **standard prelude** that provides
 
 In addition, Option/Result combinators (`option_unwrap_or`, `option_map`, `option_and_then`, `result_unwrap_or`, `result_map`) and array operations (`array_slice`, `array_map`, `array_filter`, `array_fold`) are automatically available.
 
-The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `json`, `html`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions; the rest are part of every program.
+The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `io`, `json`, `html`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions; the rest are part of every program.
+
+An operation of the `IO` effect may be defined in the library rather than by a host: the function `io_op` in `io.vera` is the definition of the operation `IO.op`.  Its declaration is where the operation's signature is written; a qualified call `IO.op(...)` is a call of it, reached as a call of any library function is; and it is not a built-in a program calls by its own name (a call `io_op(...)` is refused as a call of an unknown function, E200, and a declaration of that name as a redefinition, E151).  `IO.read_file` and `IO.write_file` are defined so (Section 9.5.1).
 
 A program's compiled module holds a library function only when the program **reaches** it: a function a declaration of the program or of a module it imports calls anywhere it is lowered (its body, a closure or a handler in it, a `where` helper, a contract, an `assert`, and a generic declaration's own body, which is compiled at its erased types whether or not an instance needs it), a function called in the declaration of a type such a declaration names (a refinement alias's predicate, at any depth of aliases and type arguments, or a constructor field's type), a function a reached library function calls, and a generic one at each instance a reached body needs (Chapter 11, Section 11.4.1).  An `assume` is not evaluated (Chapter 6, Section 6.2.6), so a call written only in one reaches nothing.  A library function nothing reaches is not compiled, so a program pays nothing for the parts of the library it does not use.  The set is computed once, with the program's generic instances, and the verifier, code generation, the runtime-check reconciliation and `vera test` read that one set.
 
@@ -369,7 +371,7 @@ The `IO` effect has no type parameters. All IO operations are invoked as qualifi
 | `stderr` | `String -> Unit` | Write a UTF-8 string to stderr |
 <!-- render_lists:end signatures-io -->
 
-The `IO` effect is registered as a built-in: the operations above are in scope for any function whose effect row names `IO`, and no declaration brings them there. An `effect IO { ... }` block in a program is a compile error (`E152`), by the same one-canonical-form rule that forbids redefining a built-in function (`E151`, Section 9.6). The rule is name-keyed and unconditional: a block whose operation signatures agree with the built-in is rejected too, because it is a second textual spelling of the same program (Chapter 0, Section 0.2, design goal 3). It also cannot be honoured. Code generation lowers every qualified `IO.op(...)` call to the fixed host import selected by the qualifier and never reads the declaration, so a block whose signatures diverge from the built-in would compile to structurally invalid WebAssembly.
+The `IO` effect is registered as a built-in: the operations above are in scope for any function whose effect row names `IO`, and no declaration brings them there. An `effect IO { ... }` block in a program is a compile error (`E152`), by the same one-canonical-form rule that forbids redefining a built-in function (`E151`, Section 9.6). The rule is name-keyed and unconditional: a block whose operation signatures agree with the built-in is rejected too, because it is a second textual spelling of the same program (Chapter 0, Section 0.2, design goal 3). It also cannot be honoured. Code generation lowers a qualified `IO.op(...)` call by its qualifier and operation name alone, to the fixed host import they select or, for an operation the standard library defines (Section 9.1.2), to a call of the library function that defines it, and never reads a program's declaration, so a block whose signatures diverge from the built-in would compile to structurally invalid WebAssembly.
 
 The same rule holds for every built-in effect, marker effects included. Chapter 7, Section 7.7 states it once for the whole registered set rather than naming them here, so the rule cannot fall out of step with the registry as effects are added.
 
@@ -400,7 +402,14 @@ public fn main(-> @Unit)
 }
 ```
 
-`read_bytes` and `write_bytes` move a file's bytes as they are: no byte is decoded, replaced or translated, a line ending included, on any platform. `read_bytes` is `Err` only for a file that cannot be opened or read, and an empty file is `Ok` of the empty array. `string_to_bytes` and `bytes_to_string` (Section 9.6.11) convert between bytes and a `String`.
+`read_bytes` and `write_bytes` move a file's bytes as they are: no byte is decoded, replaced or translated, a line ending included, on any platform. `read_bytes` is `Err` only for a file that cannot be opened or read, and an empty file is `Ok` of the empty array. They are the only file operations a host performs.
+
+`read_file` and `write_file` are defined in the standard library over them (Section 9.1.2), so what `String` a file's bytes make, and what bytes a `String` makes, is decided in the compiled module and not by a host:
+
+- `IO.read_file(p)` is `bytes_to_string(b)` where `IO.read_bytes(p)` is `Ok(b)`, and the same `Err` where `IO.read_bytes(p)` is `Err`. A file whose bytes are well-formed UTF-8 is `Ok` of the string those bytes are; any other is `Err("invalid UTF-8 at byte N")`, the `Err` `bytes_to_string` gives for the same bytes (Section 9.6.11), the same sentence on every host. `read_bytes` is the operation for a file that is not text.
+- `IO.write_file(p, s)` is `IO.write_bytes(p, string_to_bytes(s))`: it writes the bytes the string holds.
+
+So neither translates a line ending, on any platform or target: `read_file` gives a `\r\n` or a lone `\r` in the file as it is, and `write_file` writes each `\n`, `\r\n` and `\r` in the string as it is, with no `\r` added on Windows. A byte-order mark is kept: it is the UTF-8 encoding of U+FEFF, so a file that begins with one reads as a string that begins with U+FEFF, and writing that string writes the mark.
 
 For the runtime implementation of IO operations, see Chapter 12, Section 12.4.1.
 

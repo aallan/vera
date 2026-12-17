@@ -994,13 +994,11 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
     _io("print", _I32_PAIR, (), server=True),
     _io("read_bytes", _I32_PAIR, ("i32",), alloc=True),
     _io("read_char", (), ("i32",), alloc=True),
-    _io("read_file", _I32_PAIR, ("i32",), alloc=True),
     _io("read_line", (), _I32_PAIR, alloc=True),
     _io("sleep", ("i64",), (), server=True),
     _io("stderr", _I32_PAIR, (), server=True),
     _io("time", (), ("i64",), server=True),
     _io("write_bytes", ("i32", "i32", "i32", "i32"), ("i32",), alloc=True),
-    _io("write_file", ("i32", "i32", "i32", "i32"), ("i32",), alloc=True),
     # --- Markdown (§9.7.3) --------------------------------------------------
     _md("md_extract_code_blocks", ("i32", "i32", "i32"), _I32_PAIR),
     _md("md_has_code_block", ("i32", "i32", "i32"), ("i32",)),

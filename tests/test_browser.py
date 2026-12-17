@@ -4681,9 +4681,10 @@ public fn main(@Unit -> @Unit)
         assert out == "nomatch|err|err|err|err"
 
     def test_read_file_is_err_stub_in_browser(self, tmp_path: Path) -> None:
-        """``IO.read_file`` has no browser implementation, so
-        ``hostReadFile`` returns ``Err('File I/O not available in
-        browser')`` where the native runtime really reads the file.  A
+        """``IO.read_file`` is the module's, over ``IO.read_bytes``,
+        which has no browser implementation, so ``hostReadBytes`` returns
+        ``Err('File I/O not available in browser')`` where the native
+        runtime really reads the file.  A
         deliberate non-parity path — it is why ``file_io`` is excluded
         from ``EXAMPLES_WITH_MAIN`` — so both sides are pinned, not
         compared.
@@ -4691,7 +4692,7 @@ public fn main(@Unit -> @Unit)
         The file must **exist**.  Against a missing path the native host
         also returns ``Err``, so the browser stub and a genuine
         not-found are indistinguishable and the assertion would hold
-        even if ``hostReadFile`` were fully implemented — the
+        even if ``hostReadBytes`` were fully implemented — the
         coinciding-default trap.  Reading a file that is really there
         is what makes ``Ok`` reachable on one side only.
         """
@@ -4718,7 +4719,8 @@ public fn main(@Unit -> @Unit)
 
         ``test_file_io_returns_error`` runs the ``file_io`` example
         through Node and asserts only that the harness reported no
-        error, which holds whether ``hostWriteFile`` returns ``Err`` or
+        error, which holds whether ``hostWriteBytes`` (beneath the
+        module's ``IO.write_file``) returns ``Err`` or
         writes the file for real — smoke coverage, not a pin on the
         branch.  This asserts the branch: the same module bytes print
         ``ok`` under wasmtime and ``err`` under Node.
@@ -4727,7 +4729,7 @@ public fn main(@Unit -> @Unit)
         unwritable path the native host also returns ``Err``, so the
         stub and a genuine permission failure would be
         indistinguishable and the assertion would hold even if
-        ``hostWriteFile`` were fully implemented — the coinciding-default
+        ``hostWriteBytes`` were fully implemented — the coinciding-default
         trap that the ``read_file`` case documents in the other
         direction.  Reading the file back afterwards is what proves the
         native ``Ok`` arm really wrote, rather than merely reporting

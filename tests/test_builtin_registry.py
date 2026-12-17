@@ -423,7 +423,9 @@ _EVERY_BUILTIN_IMPORTS = (
 
 #: The declarations `_EVERY_EFFECT` makes, line for line and in order, as
 #: the base compiled them, with the rows added since (`read_bytes` and
-#: `write_bytes`, #1711) where the registry's order puts them.
+#: `write_bytes`, #1711) where the registry's order puts them, and without
+#: `read_file` and `write_file`, which the module defines over those two
+#: (#1731).
 _EVERY_EFFECT_IMPORTS = (
     '(import "vera" "args" (func $vera.args (result i32 i32)))',
     '(import "vera" "exit" (func $vera.exit (param i64)))',
@@ -431,13 +433,11 @@ _EVERY_EFFECT_IMPORTS = (
     '(import "vera" "print" (func $vera.print (param i32 i32)))',
     '(import "vera" "read_bytes" (func $vera.read_bytes (param i32 i32) (result i32)))',
     '(import "vera" "read_char" (func $vera.read_char (result i32)))',
-    '(import "vera" "read_file" (func $vera.read_file (param i32 i32) (result i32)))',
     '(import "vera" "read_line" (func $vera.read_line (result i32 i32)))',
     '(import "vera" "sleep" (func $vera.sleep (param i64)))',
     '(import "vera" "stderr" (func $vera.stderr (param i32 i32)))',
     '(import "vera" "time" (func $vera.time (result i64)))',
     '(import "vera" "write_bytes" (func $vera.write_bytes (param i32 i32 i32 i32) (result i32)))',
-    '(import "vera" "write_file" (func $vera.write_file (param i32 i32 i32 i32) (result i32)))',
     '(import "vera" "host_decref_handle" (func $vera.host_decref_handle (param i32) (param i32)))',
     '(import "vera" "http_get" (func $vera.http_get (param i32 i32) (result i32)))',
     '(import "vera" "http_post" (func $vera.http_post (param i32 i32 i32 i32) (result i32)))',
@@ -1493,7 +1493,11 @@ def test_the_prelude_records_are_the_prelude_bodies() -> None:
         return format_type(te)
 
     prelude_specs = [spec for spec in _ALL if isinstance(spec.lowering, Prelude)]
-    assert {s.name for s in prelude_specs} == prelude.library_function_names()
+    # A function that defines an effect operation is not a built-in (spec
+    # §9.1.2): its signature is the operation's, which the next test holds.
+    assert {s.name for s in prelude_specs} == (
+        prelude.library_function_names()
+        - set(prelude.library_operations().values()))
     for spec in prelude_specs:
         decl = bodies[spec.name]
         assert len(decl.params) == spec.arity, spec.name
@@ -1543,13 +1547,20 @@ def _served_effects() -> list[str]:
 def test_a_host_effects_operations_each_have_a_row(effect: str) -> None:
     """An effect operation the host implements is one operation in its
     `EffectInfo` and one row serving it: an effect with one row has one for
-    every operation, and every row names an operation the effect has."""
+    every operation the library does not define, every row names an
+    operation the effect has, and no row serves one the library defines
+    (spec §9.1.2), whose `EffectInfo` signature is its definition's."""
     from vera.environment import TypeEnv
+    from vera.prelude import library_operation_signatures
 
-    ops = set(TypeEnv().effects[effect].operations)
+    info = TypeEnv().effects[effect].operations
+    defined = library_operation_signatures(effect)
     served = {row.serves.split(".", 1)[1] for row in HOST_IMPORTS
               if row.serves.startswith(f"{effect}.")}
-    assert served == ops
+    assert served == set(info) - set(defined)
+    for op, signature in defined.items():
+        assert (info[op].param_types, info[op].return_type) == (
+            signature.params, signature.ret), op
 
 
 def test_the_host_families_are_the_imports_families() -> None:
