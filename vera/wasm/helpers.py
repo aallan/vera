@@ -527,6 +527,28 @@ GC_STACK_CHUNK_HEADER = 8
 _SHADOW_PUSH_MARKER = "call $gc_push_slow"
 
 
+def alloc_elements(count: list[str], size: list[str] | int) -> list[str]:
+    """Allocate *count* elements of *size* bytes each (#1502).
+
+    *count* pushes an i64: a length widened by :func:`widen_count`, or a sum
+    of such.  *size* is the element's byte size, or instructions pushing it
+    as an i32.  The product is formed by ``$alloc_n``
+    (``vera/codegen/assembly.py``), in 64 bits, and a request that cannot
+    fit is the allocator's own ``heap_exhausted``: no emitter multiplies or
+    adds a size it hands ``$alloc``.  Leaves the block's pointer on the
+    stack."""
+    size_instrs = [f"i32.const {size}"] if isinstance(size, int) else size
+    return [*count, *size_instrs, "call $alloc_n"]
+
+
+def widen_count(value: list[str]) -> list[str]:
+    """*value* (an i32 length or count, read unsigned) as the i64 an element
+    count is summed in (#1502).  Fewer than 2^31 terms each below 2^32 sum
+    below 2^63, so a count summed after this cannot wrap, where the same sum
+    in 32 bits was reduced modulo 2^32."""
+    return [*value, "i64.extend_i32_u"]
+
+
 def copy_bytes(dst: Iterable[str], src: Iterable[str],
                n: Iterable[str]) -> list[str]:
     """Copy *n* bytes from *src* to *dst*: the module's one copy,
