@@ -14,6 +14,7 @@ runtime (runtime.mjs).
 from __future__ import annotations
 
 from vera import ast
+from vera.heap_layout import HANDLE_MASK
 from vera.wasm.async_fusion import fused_async_arg_target, is_fused_future_type
 from vera.wasm.calls_containers import _FUTURE_HANDLE_TAG, _WRAP_KIND_FUTURE
 from vera.wasm.helpers import WasmSlotEnv
@@ -415,7 +416,7 @@ class CallsMarkupMixin:
             "if (result i32)",
             f"local.get {value_tmp}",
             "i32.load offset=4",
-            "i32.const 0x7FFFFFFF",
+            f"i32.const 0x{HANDLE_MASK:X}",
             "i32.and",
             "call $vera.async_await",
             "else",

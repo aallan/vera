@@ -37,7 +37,6 @@ from __future__ import annotations
 import functools
 import json
 import math
-import shutil
 import struct
 import subprocess
 from decimal import Decimal
@@ -47,6 +46,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import harness_command, needs_node as _needs_node
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/calls_math.py",
@@ -56,8 +56,6 @@ pytestmark = pytest.mark.matrix(decides=[
 ])
 
 ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 
 _INT_LOW = -(2 ** 63)
 _INT_HIGH = 2 ** 63  # exclusive
@@ -335,12 +333,9 @@ def test_round_of_a_literal_verifier_against_run(name: str) -> None:
 
 # --- under the browser runtime ----------------------------------------------
 
-_needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
-
-
 def _node(wasm: Path) -> dict[str, object]:
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=60, check=False,
     )
     assert proc.returncode == 0, proc.stderr

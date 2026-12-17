@@ -54,7 +54,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
-from tests.node_helpers import HARNESS, NODE, needs_node
+from tests.node_helpers import harness_command, needs_node
 from tests.test_builtin_preconditions_1978 import (
     _float_lit,
     _int_lit,
@@ -557,8 +557,7 @@ def _wasm_file(compiled: pipeline.Compiled, tmp: Path, stem: str) -> Path:
 
 def _browser(wasm: Path, fn: str, args: list[object]) -> Outcome:
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm),
-         "--fn", fn, "--", *(_node_arg(a) for a in args)],
+        harness_command(wasm, "--fn", fn, "--", *(_node_arg(a) for a in args)),
         capture_output=True, text=True, encoding="utf-8", timeout=60,
         check=False)
     assert proc.returncode == 0, proc.stderr

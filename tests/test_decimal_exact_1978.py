@@ -45,7 +45,6 @@ import decimal
 import functools
 import json
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -53,6 +52,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import harness_command, needs_node as _needs_node
 from vera.runtime import decimal as native_decimal
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -61,9 +61,6 @@ pytestmark = pytest.mark.matrix(decides=[
 ])
 
 ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
-_needs_node = pytest.mark.skipif(NODE is None, reason="Node.js not available")
 
 #: The adjusted-exponent range a `Decimal` holds (spec §9.7.2).
 EMAX = 999999999999999999
@@ -582,7 +579,7 @@ def program(lines: list[str]) -> str:
 
 def _node(wasm: Path) -> dict[str, object]:
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=120, check=False,
     )
     assert proc.returncode == 0, proc.stderr

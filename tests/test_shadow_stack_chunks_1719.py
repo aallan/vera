@@ -56,7 +56,9 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
-from tests.node_helpers import HARNESS, HAS_EXNREF, NEEDS_NODE_REASON, NODE, needs_node
+from tests.node_helpers import (
+    EXNREF_FLAG, HAS_EXNREF, NEEDS_NODE_REASON, harness_command, needs_node, node_command,
+)
 from vera.wasm import helpers
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -371,8 +373,7 @@ def _run_node(wasm_bytes: bytes, tmp_path: Path, fn: str = "main",
               fn_args: tuple[str, ...] = ()) -> dict[str, object]:
     wasm = tmp_path / "chunks.wasm"
     wasm.write_bytes(wasm_bytes)
-    cmd = [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(wasm),
-           "--fn", fn, "--args", ",".join(ARGS)]
+    cmd = harness_command(wasm, "--fn", fn, "--args", ",".join(ARGS))
     if fn_args:
         cmd += ["--", *fn_args]
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
@@ -897,8 +898,8 @@ def test_repro_a_trap_inside_a_pushs_allocation_leaves_the_collector_on(
         wasm = tmp_path / f"trap{padding}.wasm"
         wasm.write_bytes(result.wasm_bytes)
         proc = subprocess.run(
-            [NODE or "node", "--experimental-wasm-exnref", "--wasm-max-mem-pages=1024",
-             str(script), runtime, str(wasm)],
+            node_command(script, runtime, str(wasm),
+                         flags=(EXNREF_FLAG, "--wasm-max-mem-pages=1024")),
             capture_output=True, text=True, encoding="utf-8", timeout=300, check=False)
         out = json.loads(proc.stdout)
         assert out["first"]["kind"] == "stack_exhausted", (padding, out["first"])

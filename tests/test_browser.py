@@ -45,7 +45,7 @@ from vera.wasm.json_serde import (
     format_json_number,
 )
 from tests import pipeline
-from tests.node_helpers import HARNESS, HAS_EXNREF, NODE, needs_node
+from tests.node_helpers import harness_command, needs_node, node_command
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -56,7 +56,6 @@ EXAMPLES_DIR = ROOT / "examples"
 
 # Skip the entire module if Node.js is not available or lacks exnref support
 # (the probe is tests/node_helpers.py's, the one every harness test reads).
-_HAS_EXNREF = HAS_EXNREF
 pytestmark = needs_node
 
 
@@ -134,13 +133,7 @@ def _run_node(
     env: str | None = None,
 ) -> dict[str, Any]:
     """Execute a .wasm module via the Node.js harness, returning parsed JSON."""
-    cmd: list[str] = [
-        NODE or "node",
-        # Enable WASM exception handling (exnref) for Vera's Exn<T> effect
-        "--experimental-wasm-exnref",
-        str(HARNESS),
-        str(wasm_path),
-    ]
+    cmd: list[str] = harness_command(wasm_path)
     if fn:
         cmd.extend(["--fn", fn])
     if stdin is not None:
@@ -4538,7 +4531,7 @@ class TestCanonicalNumberFormatMatchesEcmascript1293:
             encoding="utf-8",
         )
         proc = subprocess.run(
-            [NODE or "node", str(script)],
+            node_command(script),
             capture_output=True, text=True, encoding="utf-8",
             timeout=60, check=True,
         )
@@ -5365,8 +5358,7 @@ class TestMdParseCrossHostAdtDifferential1301:
             json.dumps(inputs, ensure_ascii=True), encoding="utf-8",
         )
         proc = subprocess.run(
-            [NODE or "node", str(ROOT / "tests" / "md_parse_bridge.mjs"),
-             str(payload)],
+            node_command(ROOT / "tests" / "md_parse_bridge.mjs", str(payload)),
             capture_output=True,
             text=True,
             encoding="utf-8",

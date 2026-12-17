@@ -46,7 +46,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
-from tests.node_helpers import HARNESS, HAS_EXNREF, NEEDS_NODE_REASON, NODE
+from tests.node_helpers import HAS_EXNREF, NEEDS_NODE_REASON, harness_command
 from vera.runtime.wasi_host import execute_wasi_p2
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -242,12 +242,12 @@ def run_on(host: str, compiled: pipeline.Compiled, tmp_path: Path) -> str:
         return ran.execution.stdout
     if host == "wasi":
         return execute_wasi_p2(compiled.result).stdout
-    if not HAS_EXNREF or NODE is None:
+    if not HAS_EXNREF:
         pytest.skip(NEEDS_NODE_REASON)
     wasm = tmp_path / "pages.wasm"
     wasm.write_bytes(compiled.wasm_bytes)
     proc = subprocess.run(
-        [NODE, "--experimental-wasm-exnref", str(HARNESS), str(wasm)],
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=120,
         check=False)
     assert proc.returncode == 0, proc.stderr

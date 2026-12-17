@@ -45,6 +45,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import harness_command, needs_node
 from vera import ast
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -56,8 +57,6 @@ pytestmark = pytest.mark.matrix(decides=[
 
 ROOT = Path(__file__).resolve().parent.parent
 LIBRARY = ROOT / "vera" / "library"
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 
 
 # ---------------------------------------------------------------------------
@@ -383,7 +382,7 @@ def _node(wasm: bytes, tmp_path: Path) -> str:
     path = tmp_path / "cell.wasm"
     path.write_bytes(wasm)
     proc = subprocess.run(
-        [NODE or "node", "--experimental-wasm-exnref", str(HARNESS), str(path)],
+        harness_command(path),
         capture_output=True, text=True, encoding="utf-8", timeout=60,
         check=False)
     assert proc.returncode == 0, proc.stderr
@@ -694,7 +693,7 @@ def test_native_module_holds_the_reachable_library(name: str, way: str) -> None:
     assert stdout == str(digest)
 
 
-@pytest.mark.skipif(NODE is None, reason="Node.js not available")
+@needs_node
 @pytest.mark.parametrize(("name", "way"), CELLS,
                          ids=[f"{n}-{w}" for n, w in CELLS])
 def test_browser_module_holds_the_reachable_library(
@@ -997,7 +996,7 @@ def test_native_position_holds_exactly_what_it_calls(
     assert pipeline.run(compiled).stdout == str(SPREAD[name][1])
 
 
-@pytest.mark.skipif(NODE is None, reason="Node.js not available")
+@needs_node
 @pytest.mark.parametrize(("position", "name"), POSITION_CELLS,
                          ids=[f"{p}-{n}" for p, n in POSITION_CELLS])
 def test_browser_position_runs(position: str, name: str,

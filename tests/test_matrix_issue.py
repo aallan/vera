@@ -38,9 +38,10 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.node_helpers import NODE, node_command
+
 ROOT = Path(__file__).resolve().parent.parent
 CI = ROOT / ".github" / "workflows" / "ci.yml"
-NODE = shutil.which("node")
 
 TITLE = "CI: full test matrix failing on main"
 NIGHTLY_TITLE = "Nightly matrix: full test matrix failing on main"
@@ -147,7 +148,7 @@ def _file(
         "workflow": workflow, "env": env,
     }), encoding="utf-8")
     result = subprocess.run(
-        [NODE, str(tmp_path / "harness.js"), str(tmp_path / "script.js"), str(tmp_path / "case.json")],
+        node_command(tmp_path / "harness.js", str(tmp_path / "script.js"), str(tmp_path / "case.json")),
         capture_output=True, text=True, encoding="utf-8", check=False,
     )
     assert result.returncode == 0, result.stderr
