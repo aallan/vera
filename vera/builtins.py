@@ -46,8 +46,10 @@ import enum
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 
+from vera.heap_layout import ALLOC_REQUEST_LIMIT, ELEMENT_BYTES
 from vera.trap_registry import (
     CONTRACT_SIGNAL,
+    DOMAIN_CHECK_EMITTERS,
     TRAP_EMITTERS,
     TRAP_IMPORT_WAT,
     TRAP_SIGNAL,
@@ -145,12 +147,24 @@ Lowering = Inline | Host | Prelude
 
 @dataclass(frozen=True)
 class Domain:
-    """A trapping built-in's precondition, as a Vera ``requires`` (#1480)."""
+    """A built-in's precondition, as a Vera ``requires`` (#1480).
+
+    The clause is the one place the domain is written: the verifier proves
+    it at each call with the call's arguments for the parameters, and code
+    generation compiles the same clause, over the same arguments, into the
+    check that runs at the call (``WasmContext._lower_domain_call``).  So
+    the clause is written in the part of the language whose compiled reading
+    is its mathematical one: no operation in it divides, indexes, or leaves
+    `Int`'s range for any arguments of the parameters' types (a short-
+    circuited operand counts only where it runs), which
+    ``tests/test_builtin_domain_differential.py`` holds.
+    """
 
     #: The body of the ``requires``, over the built-in's parameters.
     requires: str
-    #: What the translation does outside the domain.
-    trap: str
+    #: The trap kind a call whose clause is false reports
+    #: (`vera.trap_registry.TRAP_KINDS`).
+    kind: str = "contract_violation"
 
 
 @dataclass(frozen=True)
@@ -252,39 +266,63 @@ def _fn(
 _MAP_K = (("Eq", "K"), ("Hash", "K"))
 _SET_T = (("Eq", "T"), ("Hash", "T"))
 
+# `string_char_code(s, i)` reads the byte at `i`: the index is in the string.
+# A violation reports the index kind its sites always have.
 _CHAR_CODE_DOMAIN = Domain(
     requires="@Int.0 >= 0 && @Int.0 < string_length(@String.0)",
-    trap=(
-        "the index is compared in i64 with the string's length in bytes, and "
-        "the call traps when it is negative or not below that length"
-    ),
+    kind="string_index_out_of_bounds",
 )
 
 # The two clamps' interval (#1978): `lo <= hi`, the IEEE `<=` for
 # `float_clamp`, so a NaN bound is outside it.
-_CLAMP_DOMAIN = Domain(
-    requires="@Int.1 <= @Int.0",
-    trap=(
-        "the bounds are compared before the clamp, and the call reports a "
-        "contract violation when `lo > hi`"
-    ),
-)
-_FLOAT_CLAMP_DOMAIN = Domain(
-    requires="@Float64.1 <= @Float64.0",
-    trap=(
-        "the bounds are compared with `f64.le` before the clamp, and the call "
-        "reports a contract violation when it is false: `lo > hi`, or a NaN "
-        "bound"
-    ),
-)
-# A `Decimal` is finite (#1978): the argument is tested before the host is
+_CLAMP_DOMAIN = Domain(requires="@Int.1 <= @Int.0")
+_FLOAT_CLAMP_DOMAIN = Domain(requires="@Float64.1 <= @Float64.0")
+# A `Decimal` is finite (#1978): the clause is checked before the host is
 # called, so neither host is handed a NaN or an infinity.
 _DECIMAL_FROM_FLOAT_DOMAIN = Domain(
     requires="!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)",
-    trap=(
-        "the argument's magnitude is compared with infinity before the host "
-        "call, and the call reports a contract violation when it is not "
-        "below it: a NaN or an infinity"
+)
+
+
+# A result whose byte size the arguments decide (#1502): the size is the
+# `$alloc` request, and a request of `ALLOC_REQUEST_LIMIT` (2^31) bytes or
+# more is one no heap holds (spec §12.5.2, `vera.heap_layout`), so each
+# domain keeps the request below it.  The numbers are written into the
+# clauses from that definition: the clause language could state
+# `2147483648 / 8`, but a division is an operation with a check of its own,
+# which a built-in's clause does not carry (`Domain`).  Running out of
+# memory below the limit is the machine's, and stays `heap_exhausted`.
+_REQUEST = ALLOC_REQUEST_LIMIT
+#
+# `string_repeat(s, n)` asks for `string_length(s) * n` bytes, 0 for an
+# empty `s` whatever `n` is.  The product is formed only where `n` is below
+# the limit, and a string's length is below 2^32, so it stays inside `Int`;
+# for a nonempty `s` the clause is `string_length(s) * n < 2^31`.
+_STRING_REPEAT_DOMAIN = Domain(
+    requires=(
+        f"string_length(@String.0) == 0 || @Nat.0 < {_REQUEST} "
+        f"&& string_length(@String.0) * @Nat.0 < {_REQUEST}"
+    ),
+)
+# `string_pad_start(s, n, fill)` and `string_pad_end` ask for `n` bytes when
+# they pad, and for `string_length(s)` bytes when they do not.  An empty
+# `fill` returns `s` whatever `n` is, so it is in the domain; an `n` no
+# longer than `s` is below 2^31, since no string is that long, so the text
+# need not be named, and a call whose text the verifier cannot state (a
+# number rendered as text, padded to a literal width) is still decided.
+_STRING_PAD_DOMAIN = Domain(
+    requires=f"@Nat.0 < {_REQUEST} || string_length(@String.0) == 0",
+)
+# `array_range(start, end)` asks for `ELEMENT_BYTES["Int"]` (8) bytes for
+# each of its `max(0, end - start)` elements: `8 * (end - start) < 2^31` is
+# `end - start < 2^28`, which an empty range meets.  The difference is
+# formed only where it stays inside `Int` (`start` not negative and `end`
+# past it), and `start + 2^28` where `start` is negative.
+_RANGE_COUNT = _REQUEST // ELEMENT_BYTES["Int"]
+_ARRAY_RANGE_DOMAIN = Domain(
+    requires=(
+        f"@Int.0 <= @Int.1 || @Int.1 < 0 && @Int.0 < @Int.1 + {_RANGE_COUNT} "
+        f"|| @Int.1 >= 0 && @Int.0 - @Int.1 < {_RANGE_COUNT}"
     ),
 )
 
@@ -307,7 +345,9 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("array_append", (_array(T), T), _array(T),
         forall=("T",), since="0.0.78", lowering=Inline("_translate_array_append")),
     _fn("array_range", (INT, INT), _array(INT),
-        since="0.0.78", lowering=Inline("_translate_array_range")),
+        since="0.0.78",
+        lowering=Inline("_translate_array_range"),
+        domain=_ARRAY_RANGE_DOMAIN),
     _fn("array_concat", (_array(T), _array(T)), _array(T),
         forall=("T",), since="0.0.78", lowering=Inline("_translate_array_concat")),
     _fn("array_slice", (_array(T), INT, INT), _array(T),
@@ -438,12 +478,14 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("string_slice", (STRING, NAT, NAT), STRING,
         since="0.0.50", lowering=Inline("_translate_string_slice")),
     _fn("string_char_code", (STRING, INT), NAT,
-        since="0.0.50", lowering=Inline("_translate_char_code", Binding.ARGS_AT),
+        since="0.0.50", lowering=Inline("_translate_char_code"),
         domain=_CHAR_CODE_DOMAIN),
     _fn("string_from_char_code", (NAT,), STRING,
         since="0.0.74", lowering=Inline("_translate_from_char_code")),
     _fn("string_repeat", (STRING, NAT), STRING,
-        since="0.0.75", lowering=Inline("_translate_string_repeat")),
+        since="0.0.75",
+        lowering=Inline("_translate_string_repeat"),
+        domain=_STRING_REPEAT_DOMAIN),
     # --- Parsing and encoding ---------------------------------------------
     _fn("parse_nat", (STRING,), _result(NAT, STRING),
         since="0.0.50", lowering=Inline("_translate_parse_nat")),
@@ -599,9 +641,13 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("string_words", (STRING,), _array(STRING),
         since="0.0.118", lowering=Inline("_translate_string_words")),
     _fn("string_pad_start", (STRING, NAT, STRING), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_pad_start")),
+        since="0.0.118",
+        lowering=Inline("_translate_string_pad_start"),
+        domain=_STRING_PAD_DOMAIN),
     _fn("string_pad_end", (STRING, NAT, STRING), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_pad_end")),
+        since="0.0.118",
+        lowering=Inline("_translate_string_pad_end"),
+        domain=_STRING_PAD_DOMAIN),
     _fn("string_reverse", (STRING,), STRING,
         since="0.0.118", lowering=Inline("_translate_string_reverse")),
     _fn("string_trim_start", (STRING,), STRING,
@@ -678,11 +724,11 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("sign", (INT,), INT,
         since="0.0.116", lowering=Inline("_translate_sign")),
     _fn("clamp", (INT, INT, INT), INT,
-        since="0.0.116", lowering=Inline("_translate_clamp", Binding.ARGS_AT),
+        since="0.0.116", lowering=Inline("_translate_clamp"),
         domain=_CLAMP_DOMAIN),
     _fn("float_clamp", (FLOAT64, FLOAT64, FLOAT64), FLOAT64,
         since="0.0.116",
-        lowering=Inline("_translate_float_clamp", Binding.ARGS_AT),
+        lowering=Inline("_translate_float_clamp"),
         domain=_FLOAT_CLAMP_DOMAIN),
     # --- Numeric conversions ------------------------------------------------
     _fn("int_to_float", (INT,), FLOAT64,
@@ -742,7 +788,12 @@ def trap_rows(name: str) -> list[TrapEmitter]:
     if intrinsic is None:
         return []
     suffix = ":" + intrinsic.lowering.emitter
-    return [row for key, row in TRAP_EMITTERS.items() if key.endswith(suffix)]
+    rows = [row for key, row in TRAP_EMITTERS.items() if key.endswith(suffix)]
+    spec = BUILTINS.get(name)
+    if spec is not None and spec.domain is not None:
+        # The domain is checked at the call, by the one domain emitter.
+        rows.append(TRAP_EMITTERS[DOMAIN_CHECK_EMITTERS[spec.domain.kind]])
+    return rows
 
 
 # =====================================================================

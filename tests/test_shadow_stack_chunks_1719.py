@@ -49,7 +49,6 @@ Counts and values are asserted, never time.
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -57,6 +56,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
+from tests.node_helpers import HARNESS, HAS_EXNREF, NEEDS_NODE_REASON, NODE, needs_node
 from vera.wasm import helpers
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -70,9 +70,6 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/helpers.py",
 ])
 
-ROOT = Path(__file__).resolve().parent.parent
-HARNESS = ROOT / "vera" / "browser" / "harness.mjs"
-NODE = shutil.which("node")
 
 #: Depths swept in one run: 0 .. D - 1.
 D = 16
@@ -408,7 +405,7 @@ def _cells() -> list[object]:
         for host in SHAPES[shape][4]:
             for chunk in CHUNKS:
                 for eager in (False, True):
-                    marks = ([pytest.mark.skipif(NODE is None, reason="node is not installed")]
+                    marks = ([needs_node]
                              if host == "node" else [])
                     cells.append(pytest.param(
                         shape, host, chunk, eager, marks=marks,
@@ -424,7 +421,7 @@ def test_every_depth_returns_its_value(shape: str, host: str, chunk: int, eager:
 
 
 
-@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@needs_node
 def test_repro_the_browser_host_writes_a_trees_children_across_chunks(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The `html` shape's eager cell in Node, unsampled: the browser runtime's
@@ -703,7 +700,7 @@ def test_repro_1719_past_the_call_stack_is_stack_exhausted_natively() -> None:
     assert ran.trap.kind == "stack_exhausted", (ran.trap.kind, str(ran.trap)[:300])
 
 
-@pytest.mark.skipif(NODE is None, reason="node is not installed")
+@needs_node
 def test_repro_1719_past_the_old_bound_and_the_call_stack_in_node(
         tmp_path: Path) -> None:
     result = pipeline.compile(_ISSUE, file="issue.vera").result
@@ -732,8 +729,8 @@ public fn main(@Unit -> @Nat)
         assert ran.trap is None, (ran.trap.kind, str(ran.trap)[:300])
         value = ran.execution.value
     elif route == "node":
-        if NODE is None:
-            pytest.skip("node is not installed")
+        if not HAS_EXNREF:
+            pytest.skip(NEEDS_NODE_REASON)
         out = _run_node(result.wasm_bytes, tmp_path)
         assert out["error"] is None, out
         value = out["value"]
@@ -743,13 +740,14 @@ public fn main(@Unit -> @Nat)
     assert value == MANY_CHUNKS
 
 
-#: No string literal and no contract message: the module has no data, so its
-#: regions start at address 0.
+#: No string literal, no contract message and no built-in that declares a
+#: domain (whose call interns its clause's message, #1502): the module has no
+#: data, so its regions start at address 0.
 _NO_DATA = """
 public fn main(@Unit -> @Int)
   requires(true) ensures(true) effects(pure)
 {
-  array_length(array_range(0, 10)) + array_length(array_range(0, 20))
+  array_length([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) + array_length([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
 }
 """
 

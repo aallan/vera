@@ -741,15 +741,17 @@ This expression evaluates to `4`.
 
 ### 9.6.3 array\_range
 
-<!-- vera:skip-parse category="FRAGMENT" reason="array_range signature (no body)" -->
+<!-- vera:skip-parse category="FRAGMENT" reason="array_range signature with its declared precondition (no body)" -->
 ```vera
 public fn array_range(@Int, @Int -> @Array<Int>)
-  requires(true)
+  requires(@Int.0 <= @Int.1 || @Int.1 < 0 && @Int.0 < @Int.1 + 268435456 || @Int.1 >= 0 && @Int.0 - @Int.1 < 268435456)
   ensures(true)
   effects(pure)
 ```
 
 Produces an array of integers over the half-open interval `[start, end)`. The first argument is the start (inclusive) and the second is the end (exclusive). If `start >= end`, the result is an empty array. The elements are consecutive integers from `start` to `end - 1`.
+
+The result holds `end - start` elements of 8 bytes each, and a heap allocation of 2^31 bytes or more is one no heap can hold (Chapter 12, Section 12.5.2), so the call requires `end - start < 2^28` (268435456), which every empty range meets. The declared `requires` states it by the sign of `start` so that no subtraction in it can overflow an `Int`: an empty range, or a negative `start` with `end < start + 2^28`, or a non-negative `start` with `end - start < 2^28`. The precondition is obligated at each call as a user function's is (§6.4.2, §6.4.3): `vera verify` proves it at the call, reports `E501` where a counterexample exists (`array_range(0, 4294967297)`, or a parameter count nothing bounds, which needs a `requires` that bounds it), and reports `E532`, a warning, where it cannot decide it. The clause is compiled into every call as it is written (§6.4.2), and a call that reaches run time outside it stops with a contract violation naming the built-in and the precondition (Section 11.8.5); no count is reduced modulo 2^32. A range inside the precondition that the heap still cannot hold traps as `heap_exhausted`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare array_range calls with their results in comments" -->
 ```vera
@@ -1541,13 +1543,13 @@ string_concat(string_from_char_code(72), string_from_char_code(105))  -- "Hi"
 
 #### string_repeat
 
-<!-- vera:skip-parse category="FRAGMENT" reason="string_repeat signature (no body)" -->
+<!-- vera:skip-parse category="FRAGMENT" reason="string_repeat signature with its declared precondition (no body)" -->
 ```vera
 public fn string_repeat(@String, @Nat -> @String)
-  requires(true) ensures(true) effects(pure)
+  requires(string_length(@String.0) == 0 || @Nat.0 < 2147483648 && string_length(@String.0) * @Nat.0 < 2147483648) ensures(true) effects(pure)
 ```
 
-Repeats a string a given number of times. Allocates `length(s) × n` bytes of heap memory and fills the result by cycling through the source bytes.
+Repeats a string a given number of times. Allocates `length(s) × n` bytes of heap memory and fills the result by cycling through the source bytes. An allocation of 2^31 bytes or more is one no heap can hold (Chapter 12, Section 12.5.2), so the call requires `string_length(s) * n < 2^31`; an empty `s` meets it for every `n`, and `string_repeat("", n)` is `""`. The declared `requires` bounds `n` before it multiplies, so that the product of a non-empty string's length and `n` cannot overflow an `Int`. The precondition is obligated at each call as `string_char_code`'s is: proved where the string is a literal and the count is bounded, `E501` where it may not hold (`string_repeat("a", 4294967297)`, or a literal string and a parameter count nothing bounds), and checked at run time (`E532`) where the string's byte length is not known statically. The clause is compiled into every call as it is written (§6.4.2), so no count is reduced modulo 2^32; a call outside it stops with a contract violation naming the built-in (Section 11.8.5), and a result inside it that the heap still cannot hold traps as `heap_exhausted`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_repeat calls with their results in comments" -->
 ```vera
@@ -2054,7 +2056,7 @@ The callback-based combinators (`array_mapi`, `array_find`, `array_any`, `array_
 
 ### 9.6.22 String Utilities and Character Classification
 
-Vera provides eight additional string utilities and eight character classification primitives. All sixteen are implemented as inline WAT with no host imports, so they execute identically under the Python (`wasmtime`) and browser (Node.js / web) runtimes.
+Vera provides eight additional string utilities and eight character classification primitives. All sixteen are implemented as inline WAT rather than host functions, so they execute identically under the Python (`wasmtime`) and browser (Node.js / web) runtimes. A call reaches a host import only to report a trap (Chapter 11, Section 11.8.5): an allocation no heap can hold signals `heap_exhausted` through `vera.trap`, and a call of `string_pad_start` or `string_pad_end` outside its declared precondition reports through `vera.contract_fail`.
 
 All operations use **ASCII byte semantics**: classifiers test the first byte of the input string; case-conversion functions transform the first byte and pass remaining bytes through unchanged; structural splits work at the byte level. Unicode-aware variants are not provided.
 
@@ -2116,13 +2118,13 @@ string_trim_end("  hi  ")     -- "  hi"
 
 #### Padding
 
-<!-- vera:skip-parse category="FRAGMENT" reason="string_pad_start/pad_end signatures (no body, #470)" -->
+<!-- vera:skip-parse category="FRAGMENT" reason="string_pad_start/pad_end signatures with their declared precondition (no body, #470)" -->
 ```vera
 public fn string_pad_start(@String, @Nat, @String -> @String)
-  requires(true) ensures(true) effects(pure)
+  requires(@Nat.0 < 2147483648 || string_length(@String.0) == 0) ensures(true) effects(pure)
 
 public fn string_pad_end(@String, @Nat, @String -> @String)
-  requires(true) ensures(true) effects(pure)
+  requires(@Nat.0 < 2147483648 || string_length(@String.0) == 0) ensures(true) effects(pure)
 ```
 
 `string_pad_start(s, n, fill)` returns `s` left-padded with `fill` so the result has length at least `n` bytes. `string_pad_end(s, n, fill)` pads on the right. Semantics match JavaScript's `padStart` / `padEnd`:
@@ -2130,6 +2132,8 @@ public fn string_pad_end(@String, @Nat, @String -> @String)
 - If `string_length(s) >= n` the input is returned unchanged.
 - The fill cycles left-to-right and is truncated to exactly the padding length, not the next multiple of `string_length(fill)`.
 - An empty `fill` is a no-op (returns the input unchanged), so `pad_start` cannot infinitely loop.
+
+A pad allocates `n` bytes, and an allocation of 2^31 bytes or more is one no heap can hold (Chapter 12, Section 12.5.2), so each function requires `n < 2^31` or an empty `fill`. A call that returns its input unchanged meets it: an empty `fill` for every `n`, and an `n` no longer than `s`, since no string is 2^31 bytes long. The precondition is obligated at each call like a `requires` (§6.4.2, §6.4.3): proved for a literal `n` below the bound, `E501` where it may not hold (`string_pad_start("a", 4294967298, "x")`, or a parameter `n` nothing bounds with a non-empty literal `fill`), and checked at run time (`E532`) where the verifier cannot decide it. The clause is compiled into every call as it is written (§6.4.2), so no `n` is reduced modulo 2^32; a call outside it stops with a contract violation naming the built-in (Section 11.8.5).
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_pad_start, string_pad_end calls with their results in comments" -->
 ```vera
@@ -2197,7 +2201,7 @@ is_alpha("9")   -- false
 is_whitespace("\t")  -- true
 ```
 
-**Verification:** all sixteen functions have Tier-1-verifiable signatures; their bodies fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations. Their `requires(true)` / `ensures(true)` contracts are total, so Tier 3 reduces to runtime trap-freedom: every input is accepted.
+**Verification:** all sixteen functions have Tier-1-verifiable signatures; their bodies fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations. Fourteen of them declare `requires(true)` and `ensures(true)`: those contracts are total, so Tier 3 reduces to runtime trap-freedom, and every input is accepted. `string_pad_start` and `string_pad_end` declare a precondition, `n < 2^31` or an empty `fill`, which is obligated at each call and checked when the call runs (see Padding above); an input outside it is refused.
 
 ### 9.6.23 JSON Typed Accessors
 

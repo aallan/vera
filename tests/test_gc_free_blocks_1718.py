@@ -482,8 +482,9 @@ def _names_free_blocks(shape: str, width: str, trigger: str) -> bool:
     again since a search from the head precedes each collection.  The
     ordinary array past the bound named one free block in 43 collections
     with the heap at `data_end + 81 920`, and none with eight bytes more
-    data; since #1719 the heap starts at a multiple of 16 KiB, where it
-    names none."""
+    data; it names none since #1719 starts the heap at a multiple of 16 KiB,
+    and since each call of a built-in that declares a domain interns its
+    clause's message (#1502), which moves the heap's first block."""
     return trigger == "eager" or (width == "past" and shape != "array")
 
 

@@ -2061,19 +2061,12 @@ class DataMixin:
         # it and read element 1.  `(u64)idx >= (u64)len` is false exactly
         # for 0 <= idx < len — a negative i64 reads as a huge unsigned one.
         instructions.extend(idx_instrs)
-        instructions.append(f"local.tee {tmp_idx64}")
-        instructions.append(f"local.get {tmp_len}")
-        instructions.append("i64.extend_i32_u")
-        instructions.append("i64.ge_u")
-        instructions.append("if")
-        instructions.extend(
-            f"  {i}" for i in self._emit_trap(
-                "wasm/data.py:_translate_index_expr",
-                row=self._row(expr, "index_bounds"),
-                message=self._index_message(expr)))
-        instructions.append("end")
-        instructions.append(f"local.get {tmp_idx64}")
-        instructions.append("i32.wrap_i64")
+        instructions.append(f"local.set {tmp_idx64}")
+        instructions.extend(self._narrow_to_i32(
+            tmp_idx64, [f"local.get {tmp_len}", "i64.extend_i32_u"],
+            "wasm/data.py:_translate_index_expr",
+            row=self._row(expr, "index_bounds"),
+            message=self._index_message(expr)))
         instructions.append(f"local.set {tmp_idx}")
         # Compute address: ptr + idx * elem_size
         instructions.append(f"local.get {tmp_ptr}")

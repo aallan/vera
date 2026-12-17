@@ -48,10 +48,13 @@ from tests import pipeline
 # globals (``$gc_sp`` and the push ``vera.gc_push``) and imports only the trap signal
 # its allocator names heap exhaustion through (#1479), so it instantiates with
 # that one stub and the heap allocators can be driven directly against it.
+# The allocating call is one with no declared domain: a call of a built-in
+# that declares one checks its clause through the contract channel, a second
+# import (#1502).
 _HARNESS_SRC = (
     "public fn main(-> @String)\n"
     "  requires(true) ensures(true) effects(pure)\n"
-    '{ string_repeat("ab", 3) }'
+    '{ string_concat("ab", "cd") }'
 )
 
 

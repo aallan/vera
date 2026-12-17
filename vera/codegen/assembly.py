@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from vera.heap_layout import ALLOC_REQUEST_LIMIT, HANDLE_TAG, HEAP_CEILING
 from vera.builtins import (
     HOST_FAMILIES,
     Gate,
@@ -694,7 +695,7 @@ class AssemblyMixin:
             "    ;; wrap into bit 0 (mark) and silently produce a zero-\n"
             "    ;; size header.  Trap cleanly instead.\n"
             "    local.get $size\n"
-            "    i32.const 0x80000000\n"
+            f"    i32.const {ALLOC_REQUEST_LIMIT:#x}\n"
             "    i32.and\n"
             "    if\n"
             + heap_trap("      ")
@@ -932,14 +933,14 @@ class AssemblyMixin:
             #    so step 2 is well-defined.
             "    ;; Step 1: total < 2 GiB\n"
             "    local.get $total\n"
-            "    i32.const 0x80000000\n"
+            f"    i32.const {HEAP_CEILING:#x}\n"
             "    i32.ge_u\n"
             "    if\n"
             + heap_trap("      ")
             + "    end\n"
             "    ;; Step 2: heap_ptr < 0x80000000 - total\n"
             "    global.get $heap_ptr\n"
-            "    i32.const 0x80000000\n"
+            f"    i32.const {HEAP_CEILING:#x}\n"
             "    local.get $total\n"
             "    i32.sub\n"
             "    i32.ge_u\n"
@@ -1191,7 +1192,7 @@ class AssemblyMixin:
             "    ;; entry[8] = handle, bit 31 set\n"
             "    global.get $gc_wrap_ptr\n"
             "    local.get $handle\n"
-            "    i32.const 0x80000000\n"
+            f"    i32.const {HANDLE_TAG:#x}\n"
             "    i32.or\n"
             "    i32.store offset=8\n"
             "    ;; entry[12] = 0 (reserved; explicit init covers re-use\n"

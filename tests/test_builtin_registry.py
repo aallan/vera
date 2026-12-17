@@ -1266,7 +1266,9 @@ def test_the_domain_has_one_source() -> None:
             for path in sorted((ROOT / "vera").rglob("*.py"))
             if spec.domain.requires in path.read_text(encoding="utf-8")
         ]
-        assert holders == ["vera/builtins.py"]
+        # The record writes it (a size clause from `vera.heap_layout`, so its
+        # whole text is in no file); no other module may hold a copy.
+        assert set(holders) <= {"vera/builtins.py"}, holders
 
 
 def test_a_builtins_trap_rows_are_its_emitters() -> None:

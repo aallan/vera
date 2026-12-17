@@ -27,6 +27,7 @@ from dataclasses import dataclass, replace
 
 import pytest
 
+from vera.builtins import BUILTINS
 from vera.checker import typecheck_with_artifacts
 from vera.obligations.core import ProofObligation
 from vera.parser import parse_to_ast
@@ -1580,6 +1581,13 @@ class Op:
         return ("verified", "violated", "tier3")
 
 
+def _pre(name: str) -> str:
+    """The built-in's declared clause, as its record writes it."""
+    domain = BUILTINS[name].domain
+    assert domain is not None, name
+    return domain.requires
+
+
 _OPS: tuple[Op, ...] = (
     # The subtrahend is a `@Nat`: `{v} - 5` is a `Nat - Int`, an `@Int`
     # subtraction, which cannot underflow.
@@ -1604,18 +1612,18 @@ _OPS: tuple[Op, ...] = (
     Op("string_char_code", "call_pre", "E501", "Int",
        'string_char_code("abc", {v})', "{v} >= 0 && {v} < 3",
        "1", "7", 1, 7, "violated",
-       pre_text="@Int.0 >= 0 && @Int.0 < string_length(@String.0)"),
+       pre_text=_pre("string_char_code")),
     # The domains #1978 declared: an interval in order, and a finite
     # argument.  A `@Float64` value is taken to an `@Int` to stand where
     # the positions compare with `0`; the record is at the inner call.
     Op("clamp", "call_pre", "E501", "Int", "clamp(0, {v}, 5)",
        "{v} <= 5", "2", "7", 2, 7, "violated",
-       pre_text="@Int.1 <= @Int.0",
+       pre_text=_pre("clamp"),
        trap_text="Precondition violation in built-in clamp("),
     Op("float_clamp", "call_pre", "E501", "Float64",
        "float_to_int(float_clamp(0.5, {v}, 5.0))", "{v} <= 5.0",
        "2.0", "7.0", 2.0, 7.0, "violated", offset=len("float_to_int("),
-       pre_text="@Float64.1 <= @Float64.0",
+       pre_text=_pre("float_clamp"),
        trap_text="Precondition violation in built-in float_clamp("),
     Op("decimal_from_float", "call_pre", "E501", "Float64",
        "float_to_int(decimal_to_float(decimal_from_float({v})))",
@@ -1625,8 +1633,31 @@ _OPS: tuple[Op, ...] = (
        "!float_is_infinite({v}) && !float_is_nan({v})", "1.5", "nan()",
        1.5, float("nan"), "violated",
        offset=len("float_to_int(decimal_to_float("),
-       pre_text="!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)",
+       pre_text=_pre("decimal_from_float"),
        trap_text="Precondition violation in built-in decimal_from_float("),
+    # The size domains #1502 declared: a result no heap can hold.  Each
+    # true result is small or past the bound, so no cell allocates much.
+    Op("string_repeat", "call_pre", "E501", "Nat",
+       'string_length(string_repeat("ab", {v}))', "{v} < 1073741824",
+       "3", "2000000000", 3, 2000000000, "violated",
+       offset=len("string_length("),
+       pre_text=_pre("string_repeat"),
+       trap_text="Precondition violation in built-in string_repeat("),
+    *(
+        Op(f"string_pad_{side}", "call_pre", "E501", "Nat",
+           f'string_length(string_pad_{side}("a", {{v}}, "x"))',
+           "{v} < 2147483648", "3", "3000000000", 3, 3000000000,
+           "violated", offset=len("string_length("),
+           pre_text=_pre(f"string_pad_{side}"),
+           trap_text=f"Precondition violation in built-in string_pad_{side}(")
+        for side in ("start", "end")
+    ),
+    Op("array_range", "call_pre", "E501", "Int",
+       "array_length(array_range(0, {v}))", "{v} < 268435456",
+       "3", "300000000", 3, 300000000, "violated",
+       offset=len("array_length("),
+       pre_text=_pre("array_range"),
+       trap_text="Precondition violation in built-in array_range("),
     *(
         Op(name, "float_to_int_domain", "E529", "Float64",
            f"{name}({{v}})", _FLOAT_DOMAIN, "1.5", "nan()",
