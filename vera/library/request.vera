@@ -1,0 +1,6 @@
+-- Standard library: the HttpServer handler's Request type (spec 9.5.6), in a program
+-- that uses it.
+
+data Request {
+  Request(String, String, Map<String, String>, String)
+}

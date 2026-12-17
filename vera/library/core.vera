@@ -1,0 +1,21 @@
+-- Standard library: the prelude's data types, in every program (spec 9.1.2).
+
+data Option<T> {
+  None,
+  Some(T)
+}
+
+data Result<T, E> {
+  Ok(T),
+  Err(E)
+}
+
+data Ordering {
+  Less,
+  Equal,
+  Greater
+}
+
+data UrlParts {
+  UrlParts(String, String, String, String, String)
+}

@@ -1,0 +1,1 @@
+- `SKILL.md` no longer says a function of a program's own may take a prelude function's name and replace it: the compiler refuses such a declaration with E151, at the top level and in a `where` block, as it has since the prelude's names were reserved ([#1469](https://github.com/aallan/vera/issues/1469)).

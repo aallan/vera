@@ -1,0 +1,254 @@
+-- Standard library: the Json data type and its accessors (spec 9.7.1), in a program
+-- that uses Json.
+
+data Json {
+  JNull,
+  JBool(Bool),
+  JNumber(Float64),
+  JString(String),
+  JArray(Array<Json>),
+  JObject(Map<String, Json>)
+}
+
+private fn json_get(@Json, @String -> @Option<Json>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> None,
+    JBool(@Bool) -> None,
+    JNumber(@Float64) -> None,
+    JString(@String) -> None,
+    JArray(@Array<Json>) -> None,
+    JObject(@Map<String, Json>) -> map_get(@Map<String, Json>.0, @String.0)
+  }
+}
+
+private fn json_array_get(@Json, @Int -> @Option<Json>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> None,
+    JBool(@Bool) -> None,
+    JNumber(@Float64) -> None,
+    JString(@String) -> None,
+    JArray(@Array<Json>) -> if @Int.0 >= 0 && @Int.0 < array_length(@Array<Json>.0) then {
+      Some(@Array<Json>.0[@Int.0])
+    } else {
+      None
+    },
+    JObject(@Map<String, Json>) -> None
+  }
+}
+
+private fn json_array_length(@Json -> @Int)
+  requires(true)
+  ensures(@Int.result >= 0)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> 0,
+    JBool(@Bool) -> 0,
+    JNumber(@Float64) -> 0,
+    JString(@String) -> 0,
+    JArray(@Array<Json>) -> array_length(@Array<Json>.0),
+    JObject(@Map<String, Json>) -> 0
+  }
+}
+
+private fn json_keys(@Json -> @Array<String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> [],
+    JBool(@Bool) -> [],
+    JNumber(@Float64) -> [],
+    JString(@String) -> [],
+    JArray(@Array<Json>) -> [],
+    JObject(@Map<String, Json>) -> map_keys(@Map<String, Json>.0)
+  }
+}
+
+private fn json_has_field(@Json, @String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> false,
+    JBool(@Bool) -> false,
+    JNumber(@Float64) -> false,
+    JString(@String) -> false,
+    JArray(@Array<Json>) -> false,
+    JObject(@Map<String, Json>) -> map_contains(@Map<String, Json>.0, @String.0)
+  }
+}
+
+private fn json_type(@Json -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> "null",
+    JBool(@Bool) -> "bool",
+    JNumber(@Float64) -> "number",
+    JString(@String) -> "string",
+    JArray(@Array<Json>) -> "array",
+    JObject(@Map<String, Json>) -> "object"
+  }
+}
+
+private fn json_as_string(@Json -> @Option<String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> None,
+    JBool(@Bool) -> None,
+    JNumber(@Float64) -> None,
+    JString(@String) -> Some(@String.0),
+    JArray(@Array<Json>) -> None,
+    JObject(@Map<String, Json>) -> None
+  }
+}
+
+private fn json_as_number(@Json -> @Option<Float64>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> None,
+    JBool(@Bool) -> None,
+    JNumber(@Float64) -> Some(@Float64.0),
+    JString(@String) -> None,
+    JArray(@Array<Json>) -> None,
+    JObject(@Map<String, Json>) -> None
+  }
+}
+
+private fn json_as_bool(@Json -> @Option<Bool>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> None,
+    JBool(@Bool) -> Some(@Bool.0),
+    JNumber(@Float64) -> None,
+    JString(@String) -> None,
+    JArray(@Array<Json>) -> None,
+    JObject(@Map<String, Json>) -> None
+  }
+}
+
+private fn json_as_int(@Json -> @Option<Int>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> None,
+    JBool(@Bool) -> None,
+    JNumber(@Float64) -> if float_is_nan(@Float64.0) || float_is_infinite(@Float64.0) || @Float64.0 >= 9223372036854776000.0 || @Float64.0 < -9223372036854776000.0 then {
+      None
+    } else {
+      Some(float_to_int(@Float64.0))
+    },
+    JString(@String) -> None,
+    JArray(@Array<Json>) -> None,
+    JObject(@Map<String, Json>) -> None
+  }
+}
+
+private fn json_as_array(@Json -> @Option<Array<Json>>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> None,
+    JBool(@Bool) -> None,
+    JNumber(@Float64) -> None,
+    JString(@String) -> None,
+    JArray(@Array<Json>) -> Some(@Array<Json>.0),
+    JObject(@Map<String, Json>) -> None
+  }
+}
+
+private fn json_as_object(@Json -> @Option<Map<String, Json>>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Json.0 {
+    JNull -> None,
+    JBool(@Bool) -> None,
+    JNumber(@Float64) -> None,
+    JString(@String) -> None,
+    JArray(@Array<Json>) -> None,
+    JObject(@Map<String, Json>) -> Some(@Map<String, Json>.0)
+  }
+}
+
+private fn json_get_string(@Json, @String -> @Option<String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match json_get(@Json.0, @String.0) {
+    None -> None,
+    Some(@Json) -> json_as_string(@Json.0)
+  }
+}
+
+private fn json_get_number(@Json, @String -> @Option<Float64>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match json_get(@Json.0, @String.0) {
+    None -> None,
+    Some(@Json) -> json_as_number(@Json.0)
+  }
+}
+
+private fn json_get_bool(@Json, @String -> @Option<Bool>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match json_get(@Json.0, @String.0) {
+    None -> None,
+    Some(@Json) -> json_as_bool(@Json.0)
+  }
+}
+
+private fn json_get_int(@Json, @String -> @Option<Int>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match json_get(@Json.0, @String.0) {
+    None -> None,
+    Some(@Json) -> json_as_int(@Json.0)
+  }
+}
+
+private fn json_get_array(@Json, @String -> @Option<Array<Json>>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match json_get(@Json.0, @String.0) {
+    None -> None,
+    Some(@Json) -> json_as_array(@Json.0)
+  }
+}

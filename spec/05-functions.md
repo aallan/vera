@@ -392,7 +392,7 @@ Functions can be polymorphic over effects:
 
 <!-- vera:skip-parse category="FRAGMENT" reason="fn(A -> B) in param position" -->
 ```
-private forall<A, B, E> fn option_map(@Option<A>, fn(A -> B) effects(<E>) -> @Option<B>)
+private forall<A, B, E> fn map_option(@Option<A>, fn(A -> B) effects(<E>) -> @Option<B>)
   requires(true)
   ensures(true)
   effects(<E>)

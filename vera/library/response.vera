@@ -1,0 +1,6 @@
+-- Standard library: the HttpServer handler's Response type (spec 9.5.6), in a program
+-- that uses it.
+
+data Response {
+  Response(Int, Map<String, String>, String)
+}

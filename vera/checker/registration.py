@@ -29,7 +29,7 @@ _RESERVED_TYPE_PREFIX_RE = re.compile(r"\AVera[A-Z0-9]")
 
 
 @functools.lru_cache(maxsize=1)
-def _builtin_reject_names() -> frozenset[str]:
+def builtin_reject_names() -> frozenset[str]:
     """Function names a user/module ``fn`` must not take (E151).
 
     The full built-in registry and every prelude function, which are
@@ -433,7 +433,7 @@ class RegistrationMixin:
             return False
         from vera.prelude import reserved_function_names
 
-        rejected = decl.name in _builtin_reject_names()
+        rejected = decl.name in builtin_reject_names()
         if rejected and decl.name in reserved_function_names():
             self._refused_decl_ids.add(id(decl))
             bn = decl.name

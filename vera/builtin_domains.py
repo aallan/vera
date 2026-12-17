@@ -93,13 +93,20 @@ def _domain(spec: BuiltinSpec) -> BuiltinDomain:
     )
 
 
-#: Every built-in with a declared domain: the records that carry one.
-BUILTIN_DOMAINS: tuple[BuiltinDomain, ...] = tuple(
-    _domain(spec) for spec in BUILTINS.values() if spec.domain is not None)
+@lru_cache(maxsize=1)
+def builtin_domains() -> tuple[BuiltinDomain, ...]:
+    """Every built-in with a declared domain: the records that carry one.
+    Read when first asked, not when this module is imported: reading every
+    record builds the library's records, which parses the library, and a
+    command that compiles no program needs none of it."""
+    return tuple(_domain(spec) for spec in BUILTINS.values()
+                 if spec.domain is not None)
 
-#: The names alone, for the translator's per-call test.
-BUILTIN_DOMAIN_NAMES: frozenset[str] = frozenset(
-    d.name for d in BUILTIN_DOMAINS)
+
+@lru_cache(maxsize=1)
+def builtin_domain_names() -> frozenset[str]:
+    """The names alone, for the translator's per-call test."""
+    return frozenset(d.name for d in builtin_domains())
 
 
 @dataclass(frozen=True)

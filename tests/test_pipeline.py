@@ -1064,8 +1064,9 @@ def test_a_function_with_no_check_holds_none() -> None:
 
 
 def test_the_prelude_filter_tells_the_prelude_from_the_program() -> None:
-    """A program calling `json_array_length` carries three checks of the
-    prelude functions it injects beside its own one."""
+    """A program calling `json_array_length` carries that library function's
+    check beside its own one, and no check of a library function it does not
+    reach (#1731)."""
     result = pipeline.compile(
         "public fn f(@Int -> @Int)\n"
         "  requires(true) ensures(true) effects(pure)\n"
@@ -1074,7 +1075,9 @@ def test_the_prelude_filter_tells_the_prelude_from_the_program() -> None:
     ours = pipeline.checks(result, prelude=False)
     assert [(c.function, c.kind) for c in ours] == [("f", "nat_guard")]
     theirs = pipeline.checks(result, prelude=True)
-    assert len(theirs) == 3 and all(c.prelude for c in theirs), theirs
+    assert [(c.function, c.kind) for c in theirs] == [
+        ("json_array_length", "contract_violation")], theirs
+    assert all(c.prelude for c in theirs), theirs
 
 
 @pytest.mark.parametrize("filters", [

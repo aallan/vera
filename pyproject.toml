@@ -103,7 +103,7 @@ vera = "vera.cli:main"
 include = ["vera*"]
 
 [tool.setuptools.package-data]
-"vera" = ["*.lark"]
+"vera" = ["*.lark", "library/*.vera"]
 "vera.browser" = ["*.mjs"]
 
 [build-system]

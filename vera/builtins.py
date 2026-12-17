@@ -4,13 +4,18 @@ A built-in function is one :class:`BuiltinSpec` in :data:`BUILTINS`:
 
 - its **signature**, the checker's view, which ``TypeEnv`` registers as the
   function's ``FunctionInfo`` (``vera/environment.py``) and ``vera builtins
-  --json`` publishes (``vera/introspect.py``);
+  --json`` publishes (``vera/introspect.py``).  A built-in the standard
+  library declares in Vera (a ``Prelude`` lowering) has no record written
+  here: its record is built from its declaration in ``vera/library/*.vera``
+  (:func:`vera.prelude.library_builtins`), and only its ``since`` is written
+  here (:data:`LIBRARY_SINCE`), since a declaration has no place for it;
 - its **since**, the version that first registered it;
 - its **lowering**, how code generation lowers a call to it: ``Inline``, by an
   emitter of ``WasmContext`` that writes the computation in place; ``Host``,
   by an emitter that calls one of the host imports in :data:`HOST_IMPORTS`;
-  or ``Prelude``, as the Vera body ``vera/prelude.py`` injects, compiled like
-  any declaration;
+  or ``Prelude``, as the Vera body in the library's source
+  (``vera/library/*.vera``), compiled like any declaration where the program
+  reaches it;
 - its **domain**, for a built-in whose translation traps outside a range the
   verifier can state (``vera/builtin_domains.py`` parses it).
 
@@ -43,7 +48,7 @@ declares, the hosts that bind them.
 from __future__ import annotations
 
 import enum
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 
 from vera.heap_layout import ALLOC_REQUEST_LIMIT, ELEMENT_BYTES
@@ -134,12 +139,21 @@ class Host:
 
 @dataclass(frozen=True)
 class Prelude:
-    """Lowered as the Vera body ``vera/prelude.py`` injects.
+    """Lowered as the Vera body in the standard library's source,
+    ``vera/library/*.vera``, which ``vera/prelude.py`` injects.
 
-    A program may declare a function of the same name, which replaces the
-    prelude's (``prelude.overridable_builtin_names``); E151 refuses every
-    other built-in's name.
+    A record with this lowering is not written in this module: it is built
+    from the function's declaration in the library
+    (:func:`vera.prelude.library_builtins`), which is where its name,
+    signature and contract are written.  A program may not declare a
+    function of the same name: E151 refuses it, as it refuses every other
+    built-in's (spec §9.1.2).
     """
+
+    #: The library file the record was built from: its name in
+    #: :data:`vera.prelude.LIBRARY_FILES` (``"json"`` for
+    #: ``vera/library/json.vera``).
+    file: str
 
 
 Lowering = Inline | Host | Prelude
@@ -210,7 +224,7 @@ class Intrinsic:
 # Built-in functions
 # =====================================================================
 
-T, U, A, B, E, K, V = (TypeVar(n) for n in ("T", "U", "A", "B", "E", "K", "V"))
+T, U, A, B, K, V = (TypeVar(n) for n in ("T", "U", "A", "B", "K", "V"))
 
 _JSON = AdtType("Json", ())
 _HTML = AdtType("HtmlNode", ())
@@ -336,8 +350,9 @@ def _table(*specs: BuiltinSpec) -> dict[str, BuiltinSpec]:
     return out
 
 
-#: Every built-in function, in the order ``TypeEnv`` registers them.
-BUILTINS: Mapping[str, BuiltinSpec] = _table(
+#: Every built-in function this module writes: every one but the library's
+#: (:data:`BUILTINS` adds those), in the order ``TypeEnv`` registers them.
+_WRITTEN: Mapping[str, BuiltinSpec] = _table(
     # --- Arrays: iterative WASM, the combinators over `call_indirect`
     # (#480, #466 phase 1) ---------------------------------------------
     _fn("array_length", (_array(T),), INT,
@@ -459,17 +474,6 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
     _fn("decimal_abs", (_DECIMAL,), _DECIMAL, since="0.0.97",
         lowering=Host("_translate_decimal_unary", "decimal", Binding.CALL_EXTRA,
                       ("decimal_abs", "i32", "i32"))),
-    # --- Option / Result combinators: prelude bodies --------------------
-    _fn("option_unwrap_or", (_option(T), T), T,
-        forall=("T",), since="0.0.89", lowering=Prelude()),
-    _fn("option_map", (_option(A), _pure_fn((A,), B)), _option(B),
-        forall=("A", "B"), since="0.0.89", lowering=Prelude()),
-    _fn("option_and_then", (_option(A), _pure_fn((A,), _option(B))), _option(B),
-        forall=("A", "B"), since="0.0.89", lowering=Prelude()),
-    _fn("result_unwrap_or", (_result(T, E), T), T,
-        forall=("T", "E"), since="0.0.89", lowering=Prelude()),
-    _fn("result_map", (_result(A, E), _pure_fn((A,), B)), _result(B, E),
-        forall=("A", "B", "E"), since="0.0.89", lowering=Prelude()),
     # --- Strings ----------------------------------------------------------
     _fn("string_length", (STRING,), NAT,
         since="0.0.50", lowering=Inline("_translate_string_length")),
@@ -530,47 +534,13 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
         since="0.0.84", lowering=Host("_translate_md_has_code_block", "md")),
     _fn("md_extract_code_blocks", (_MD, STRING), _array(STRING),
         since="0.0.84", lowering=Host("_translate_md_extract_code_blocks", "md")),
-    # --- Json (§9.7.1): parse and stringify are host imports, the
-    # utilities and the typed accessors (#366) prelude bodies -------------
+    # --- Json (§9.7.1): parse and stringify are host imports; the
+    # utilities and the typed accessors (#366) are the library's ---------
     _fn("json_parse", (STRING,), _result(_JSON, STRING),
         since="0.0.98", lowering=Host("_translate_json_parse", "json")),
     _fn("json_stringify", (_JSON,), STRING,
         since="0.0.98", lowering=Host("_translate_json_stringify", "json")),
-    _fn("json_get", (_JSON, STRING), _option(_JSON),
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_array_get", (_JSON, INT), _option(_JSON),
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_array_length", (_JSON,), INT,
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_keys", (_JSON,), _array(STRING),
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_has_field", (_JSON, STRING), BOOL,
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_type", (_JSON,), STRING,
-        since="0.0.98", lowering=Prelude()),
-    _fn("json_as_string", (_JSON,), _option(STRING),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_as_number", (_JSON,), _option(FLOAT64),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_as_bool", (_JSON,), _option(BOOL),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_as_int", (_JSON,), _option(INT),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_as_array", (_JSON,), _option(_array(_JSON)),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_as_object", (_JSON,), _option(_map(STRING, _JSON)),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_get_string", (_JSON, STRING), _option(STRING),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_get_number", (_JSON, STRING), _option(FLOAT64),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_get_bool", (_JSON, STRING), _option(BOOL),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_get_int", (_JSON, STRING), _option(INT),
-        since="0.0.119", lowering=Prelude()),
-    _fn("json_get_array", (_JSON, STRING), _option(_array(_JSON)),
-        since="0.0.119", lowering=Prelude()),
-    # --- Html (§9.7.4): host imports; `html_attr` a prelude body --------
+    # --- Html (§9.7.4): host imports; `html_attr` is the library's ------
     _fn("html_parse", (STRING,), _result(_HTML, STRING),
         since="0.0.100", lowering=Host("_translate_html_parse", "html")),
     _fn("html_to_string", (_HTML,), STRING,
@@ -579,8 +549,6 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
         since="0.0.100", lowering=Host("_translate_html_query", "html")),
     _fn("html_text", (_HTML,), STRING,
         since="0.0.100", lowering=Host("_translate_html_text", "html")),
-    _fn("html_attr", (_HTML, STRING), _option(STRING),
-        since="0.0.100", lowering=Prelude()),
     # --- Regex (§9.6.15): host imports ------------------------------------
     _fn("regex_match", (STRING, STRING), _result(BOOL, STRING),
         since="0.0.86", lowering=Host("_translate_regex_match", "regex")),
@@ -754,6 +722,95 @@ BUILTINS: Mapping[str, BuiltinSpec] = _table(
         since="0.0.72", lowering=Inline("_translate_infinity", Binding.NONE)),
 )
 
+#: The version that first registered each function the standard library
+#: declares in Vera: the one fact of a library function's record its
+#: declaration has no place for.  Every other part of the record is built
+#: from the declaration (:func:`vera.prelude.library_builtins`), which
+#: refuses to build when these keys are not exactly the library's
+#: functions, so a function added to the library is added here too.
+LIBRARY_SINCE: Mapping[str, str] = {
+    # --- Option / Result combinators (`option.vera`, `result.vera`) -------
+    "option_unwrap_or": "0.0.89",
+    "option_map": "0.0.89",
+    "option_and_then": "0.0.89",
+    "result_unwrap_or": "0.0.89",
+    "result_map": "0.0.89",
+    # --- Json utilities and typed accessors (`json.vera`, #366) ----------
+    "json_get": "0.0.98",
+    "json_array_get": "0.0.98",
+    "json_array_length": "0.0.98",
+    "json_keys": "0.0.98",
+    "json_has_field": "0.0.98",
+    "json_type": "0.0.98",
+    "json_as_string": "0.0.119",
+    "json_as_number": "0.0.119",
+    "json_as_bool": "0.0.119",
+    "json_as_int": "0.0.119",
+    "json_as_array": "0.0.119",
+    "json_as_object": "0.0.119",
+    "json_get_string": "0.0.119",
+    "json_get_number": "0.0.119",
+    "json_get_bool": "0.0.119",
+    "json_get_int": "0.0.119",
+    "json_get_array": "0.0.119",
+    # --- Html (`html.vera`) ----------------------------------------------
+    "html_attr": "0.0.100",
+}
+
+
+class _Registry(MutableMapping[str, BuiltinSpec]):
+    """:data:`BUILTINS`: the records this module writes, then the
+    library's, built from their declarations the first time the registry
+    is read (:func:`vera.prelude.library_builtins`), not when this module
+    is imported: building them parses the library, and this module's own
+    tables (:data:`INTRINSICS`, the import-time validation) read only the
+    written records (``_WRITTEN``).  No module reads it as it is imported,
+    so a command that reads no program (``vera version``) parses no
+    library.  A name both sides hold is refused.
+
+    A dict once built, as the registry was before the library's records
+    were built here: a test replaces a record with ``monkeypatch.setitem``
+    to watch a reader follow it.
+    """
+
+    def __init__(self, written: Mapping[str, BuiltinSpec]) -> None:
+        self._written = written
+        self._rows: dict[str, BuiltinSpec] | None = None
+
+    def _all(self) -> dict[str, BuiltinSpec]:
+        if self._rows is None:
+            from vera.prelude import library_builtins
+
+            rows = dict(self._written)
+            for spec in library_builtins():
+                if spec.name in rows:  # pragma: no cover — table typo
+                    raise ValueError(
+                        f"built-in {spec.name!r} is written in vera/builtins.py"
+                        " and declared in the library")
+                rows[spec.name] = spec
+            self._rows = rows
+        return self._rows
+
+    def __getitem__(self, name: str) -> BuiltinSpec:
+        return self._all()[name]
+
+    def __setitem__(self, name: str, spec: BuiltinSpec) -> None:
+        self._all()[name] = spec
+
+    def __delitem__(self, name: str) -> None:
+        del self._all()[name]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._all())
+
+    def __len__(self) -> int:
+        return len(self._all())
+
+
+#: Every built-in function, in the order ``TypeEnv`` registers them: the
+#: ones this module writes, then the library's, in its files' order.
+BUILTINS: Mapping[str, BuiltinSpec] = _Registry(_WRITTEN)
+
 #: The ability operations code generation lowers by name (§9.8).
 ABILITY_INTRINSICS: Mapping[str, AbilityIntrinsic] = {
     i.name: i for i in (
@@ -766,7 +823,9 @@ ABILITY_INTRINSICS: Mapping[str, AbilityIntrinsic] = {
 
 def _intrinsics() -> dict[str, Intrinsic]:
     out: dict[str, Intrinsic] = {}
-    for spec in BUILTINS.values():
+    # The records written here: every built-in with an emitter.  A library
+    # function's record is the library's, and its body is compiled.
+    for spec in _WRITTEN.values():
         if not isinstance(spec.lowering, Prelude):
             out[spec.name] = Intrinsic(spec.name, spec.arity, spec.lowering)
     for name, ability_op in ABILITY_INTRINSICS.items():
@@ -1067,7 +1126,7 @@ def host_failure(row: HostImport) -> Failure | None:
     host built-in returning a ``Result`` or an ``Option`` joins without an
     edit.  Effect operations are not built-ins and are not covered.
     """
-    spec = BUILTINS.get(row.serves)
+    spec = _WRITTEN.get(row.serves)  # a `Host` record is a written one
     if spec is None or not isinstance(spec.lowering, Host):
         return None
     ret = spec.signature.ret
@@ -1152,7 +1211,8 @@ def _validate() -> None:
             raise ValueError(
                 f"host import {row.name}: placeholders {sorted(slots)} outside"
                 f" a State cell's row")
-    for spec in BUILTINS.values():
+    # The written records: a library function's lowering is never `Host`.
+    for spec in _WRITTEN.values():
         low = spec.lowering
         if isinstance(low, Host):
             served = [r for r in HOST_IMPORTS if r.serves == spec.name]
@@ -1161,7 +1221,7 @@ def _validate() -> None:
                 raise ValueError(
                     f"built-in {spec.name}: no {low.family!r} host import serves it")
     for row in HOST_IMPORTS:
-        builtin = BUILTINS.get(row.serves)
+        builtin = _WRITTEN.get(row.serves)
         ret = builtin.signature.ret if builtin is not None else None
         if (host_failure(row) is Failure.ERR and isinstance(ret, AdtType)
                 and ret.type_args[1] != STRING):  # pragma: no cover — table typo
