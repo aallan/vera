@@ -277,7 +277,7 @@ class FunctionCompilationMixin:
         else:
             out += ["local.set $xb_i32"]
         out += [f"i32.const {scratch}", f"i32.const {ptr}",
-                f"i32.const {length}", "memory.copy",
+                f"i32.const {length}", "call $copy",
                 "i32.const 0", "local.set $xb_n"]
         if base == "Int":
             out += [
@@ -302,7 +302,7 @@ class FunctionCompilationMixin:
                 f"  i32.const {true_ptr}", "else", f"  i32.const {false_ptr}",
                 "end", "local.get $xb_i32", "if (result i32)",
                 f"  i32.const {true_len}", "else", f"  i32.const {false_len}",
-                "end", "local.tee $xb_n", "memory.copy",
+                "end", "local.tee $xb_n", "call $copy",
             ]
         else:  # String: quoted, cut at a fixed length
             cut = _EXN_BOUNDARY_STRING_BYTES
@@ -322,13 +322,13 @@ class FunctionCompilationMixin:
                 "local.get $xb_len", f"i32.const {cut}", "i32.gt_u", "if",
                 *(_exn_boundary_back_up() * _EXN_BOUNDARY_BACK_UPS), "end",
                 f"i32.const {dst + 1}", "local.get $xb_ptr",
-                "local.get $xb_k", "memory.copy",
+                "local.get $xb_k", "call $copy",
                 "local.get $xb_k", "i32.const 1", "i32.add",
                 "local.set $xb_n",
                 "local.get $xb_len", f"i32.const {cut}", "i32.gt_u", "if",
                 f"  i32.const {dst}", "  local.get $xb_n", "  i32.add",
                 f"  i32.const {ellipsis_ptr}", f"  i32.const {ellipsis_len}",
-                "  memory.copy",
+                "  call $copy",
                 "  local.get $xb_n", f"  i32.const {ellipsis_len}", "  i32.add",
                 "  local.set $xb_n", "end",
                 f"i32.const {dst}", "local.get $xb_n", "i32.add",

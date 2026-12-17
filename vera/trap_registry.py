@@ -503,7 +503,9 @@ TRAP_EMITTERS: dict[str, TrapEmitter] = _emitters(
         "none: renders the trap of the allocator, `$alloc_with` (a request "
         "of 2 GiB or more, a "
         "refused `memory.grow`, the 2 GiB heap ceiling), of "
-        "`$gc_collect`'s mark-bitmap growth, and of the growth of the "
+        "`$extend` (a value extended past the request limit, spec "
+        "§12.5.2), of `$gc_collect`'s mark-bitmap growth, and of the "
+        "growth of the "
         "explicit stack a `decreases` rank walk keeps above the heap "
         "(`$dec_size_<T>`, #1883), runtime functions emitted once per "
         "module or once per measured type", per_site=False,

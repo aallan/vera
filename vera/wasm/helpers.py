@@ -526,6 +526,27 @@ GC_STACK_CHUNK_HEADER = 8
 _SHADOW_PUSH_MARKER = "call $gc_push_slow"
 
 
+def copy_bytes(dst: Iterable[str], src: Iterable[str],
+               n: Iterable[str]) -> list[str]:
+    """Copy *n* bytes from *src* to *dst*: the module's one copy,
+    ``$copy`` (``vera/codegen/assembly.py``), which every built-in that
+    copies bytes calls.  Each argument is the instructions that push it."""
+    return [*dst, *src, *n, "call $copy"]
+
+
+def extend_value(ptr: int | str, n_bytes: int | str, k_bytes: int | str,
+                 into: int | str) -> list[str]:
+    """``into = $extend(ptr, n_bytes, k_bytes)``, from locals: a block whose
+    first *n_bytes* bytes are the value at *ptr* and whose used length is
+    ``n_bytes + k_bytes`` (spec §12.5.2).  The one way a built-in extends a
+    value: the caller writes the *k_bytes* bytes at ``into + n_bytes``
+    before it allocates again, and roots *into* as it roots an
+    allocation's result (``gc_shadow_push``).  It may allocate: the caller
+    has rooted the value at *ptr* and whatever it copies in after."""
+    return [f"local.get {ptr}", f"local.get {n_bytes}", f"local.get {k_bytes}",
+            "call $extend", f"local.set {into}"]
+
+
 def gc_shadow_push(local_idx: int | str) -> list[str]:
     """Generate WAT instructions to push an i32 value onto the GC shadow stack.
 
