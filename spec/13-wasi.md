@@ -167,14 +167,16 @@ pinned by tests:
   `os.environ` live.  Observable only if the host environment mutates
   mid-run.
 - **String-returning `main` reports no value** (Section 13.5).
-- **A lone `\r` is not a line terminator for `IO.read_line`.**  The
-  adapter strips `\n` and a `\r` immediately before it (CRLF input,
-  which is what Windows pipes contain, matches the core host, whose
-  Python text layer does the same), but a bare `\r` *separator*
-  (classic-Mac line endings) is returned as content where the core
-  host treats it as a line break.  `IO.read_char` reads raw UTF-8
+- **`IO.read_line` ends a line where the core host may not.**  The
+  adapter reads stdin's bytes and strips `\n` and a `\r`
+  immediately before it, and returns a bare `\r` *separator*
+  (classic-Mac line endings) as content, on every platform.  The core
+  host reads through CPython's stdin, whose newline mode depends on
+  the platform: on Linux and macOS it translates nothing, so a CRLF
+  line keeps its `\r` there; on Windows it has universal newlines,
+  so `\r\n` and a bare `\r` each end a line.  `IO.read_char` reads raw UTF-8
   codepoints, so it sees the `\r` of a CRLF pair that the core host's
-  text layer collapses.
+  stdin collapses on Windows.
 
 ## 13.7 The Server World (`--world server`)
 

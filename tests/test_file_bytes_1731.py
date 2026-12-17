@@ -306,19 +306,39 @@ def test_repro_1731_native_err_is_vera_s_sentence(
 
 
 _READ_LINE = """\
+private fn line(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  base64_encode_bytes(string_to_bytes(IO.read_line(())))
+}
+
 public fn main(@Unit -> @Unit)
   requires(true)
   ensures(true)
   effects(<IO>)
 {
-  IO.print(base64_encode_bytes(string_to_bytes(IO.read_line(()))))
+  let @String = line(());
+  let @String = line(());
+  let @String = line(());
+  IO.print(string_join([@String.2, @String.1, @String.0], " "))
 }
 """
 
+#: A CRLF line and a line holding a lone CR, through a pipe.  The hosts
+#: disagree about it on every platform, for a different reason on each:
+#: on Linux and macOS CPython's stdin translates no line ending, so the
+#: native host keeps the `\\r` of `ab\\r\\n` where the WASI adapter strips
+#: it; on Windows CPython's stdin has universal newlines, so the native
+#: host agrees about `ab\\r\\n` but ends a line at the lone `\\r` of
+#: `c\\rd`, which the WASI adapter keeps as content.
+_CR_LINES = b"ab\r\nc\rd\n"
+
 
 def _read_line_on(target: str, stdin: bytes, directory: Path) -> tuple[int, bytes]:
-    """`vera run` of `_READ_LINE` on *target* with *stdin*: its exit
-    status and what it printed, the line's bytes in Base64."""
+    """`vera run` of `_READ_LINE` on *target* with *stdin* through a pipe:
+    its exit status and what it printed, three lines' bytes in Base64."""
     source = directory / "read_line.vera"
     source.write_text(_READ_LINE, encoding="utf-8")
     command = [sys.executable, "-m", "vera.cli", "run"]
@@ -326,17 +346,31 @@ def _read_line_on(target: str, stdin: bytes, directory: Path) -> tuple[int, byte
         command += ["--target", target]
     proc = subprocess.run([*command, str(source)], input=stdin,
                           capture_output=True, timeout=300, check=False)
-    return proc.returncode, proc.stdout.strip()
+    return proc.returncode, proc.stdout.rstrip(b"\r\n")
+
+
+def _b64(*lines: bytes) -> bytes:
+    return b" ".join(base64.b64encode(each) for each in lines)
+
+
+def test_read_line_under_wasi_ends_a_line_at_lf_alone(tmp_path: Path) -> None:
+    """The WASI adapter reads stdin's bytes and decides the line itself, on
+    every platform: it strips the `\\n` and a `\\r` just before it, and a
+    lone `\\r` is content (spec section 13.6)."""
+    assert _read_line_on("wasi-p2", _CR_LINES, tmp_path) == (
+        0, _b64(b"ab", b"c\rd", b""))
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "#1731: which String IO.read_line makes of a line ending in CRLF is an "
-    "open choice; natively the `\\r` is kept and under WASI it is stripped"))
-def test_repro_1731_read_line_crlf_is_one_string(tmp_path: Path) -> None:
-    """`ab\\r\\n` on stdin: natively `ab\\r` (`YWIN`), under WASI `ab`
-    (`YWI=`), at 54ed9224 and here."""
-    native = _read_line_on("native", b"ab\r\n", tmp_path)
-    wasi = _read_line_on("wasi-p2", b"ab\r\n", tmp_path)
+    "#1731: where IO.read_line ends a line is an open choice; the native "
+    "host takes CPython's stdin newline mode, which differs by platform, "
+    "and the WASI adapter strips CRLF and keeps a lone CR"))
+def test_repro_1731_read_line_cr_is_one_answer(tmp_path: Path) -> None:
+    """`ab\\r\\nc\\rd\\n` on stdin: under WASI `ab`, `c\\rd`; natively
+    `ab\\r`, `c\\rd` on Linux and macOS, and `ab`, `c`, `d` on Windows.
+    The two hosts disagree on every platform, at 54ed9224 and here."""
+    native = _read_line_on("native", _CR_LINES, tmp_path)
+    wasi = _read_line_on("wasi-p2", _CR_LINES, tmp_path)
     assert native == wasi
 
 

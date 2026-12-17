@@ -2000,12 +2000,11 @@ def _op_args(lay: _Layout) -> str:
 def _op_read_line(lay: _Layout) -> str:
     # Grow-by-doubling GC buffer; the old buffer is rooted across the
     # doubled alloc.  Strips the trailing newline AND a trailing \r
-    # before it (host parity: the core path reads stdin through
-    # Python's universal-newlines text layer, so CRLF input never
-    # yields a trailing \r there, on any platform — surfaced by the
-    # windows-latest CI matrix).  A lone \r line *separator* is not
-    # treated as a terminator (that would need cross-call byte
-    # pushback); documented divergence in spec section 13.6.  EOF
+    # before it.  A lone \r line *separator* is not treated as a
+    # terminator (that would need cross-call byte pushback).  The core
+    # host reads through CPython's stdin, which strips the \r of CRLF
+    # only on Windows, where it also ends a line at a lone \r: the
+    # divergence spec section 13.6 states and #1731 holds open.  EOF
     # with no bytes returns the empty string (0,0).
     return (
         "  (func $op_read_line (result i32 i32)\n"
