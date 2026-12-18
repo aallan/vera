@@ -50,7 +50,6 @@ from vera.runtime.html import register_html
 from vera.runtime.http import register_http
 from vera.runtime.db import register_db
 from vera.runtime.inference import register_inference
-from vera.runtime.math import register_math
 from vera.runtime.md import register_md
 from vera.runtime.random import register_random
 from vera.runtime.regex import register_regex
@@ -493,7 +492,6 @@ HOST_BINDERS: Mapping[str, Binder] = {
     "inference": lambda linker, names, env: register_inference(linker, names, env.env_vars),
     "db": lambda linker, names, env: register_db(linker, names, env.env_vars),
     "random": lambda linker, names, env: register_random(linker, names),
-    "math": lambda linker, names, env: register_math(linker, names),
     "hash": _bind_hash_key,
     "contract": _bind_own,
     "trap": _bind_own,

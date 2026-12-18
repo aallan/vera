@@ -389,16 +389,9 @@ CELLS: dict[str, tuple[Cell, ...]] = {
         Cell("extreme numeral", f"show_dec(decimal_from_float({HUGE}))"),
         Cell("extreme numeral (small)", f"show_dec(decimal_from_float({TINY}))"),
     ),
-    # --- Math: a NaN or an infinity, never a trap ------------------------------
-    **{name: (
-        Cell("extreme numeral", f"float_to_string({name}(0.0 - {HUGE}))"),
-        Cell("non-finite", f"float_to_string({name}(infinity()))"),
-        Cell("non-finite (NaN)", f"float_to_string({name}(nan()))"),
-    ) for name in ("log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan")},
-    "atan2": (
-        Cell("non-finite", "float_to_string(atan2(nan(), infinity()))"),
-        Cell("extreme numeral", f"float_to_string(atan2({HUGE}, {TINY}))"),
-    ),
+    # The ten maths functions are no longer host imports (#1731): the module
+    # defines them, and tests/test_maths_in_module_1731.py runs their
+    # non-finite and extreme arguments on every host.
 }
 
 

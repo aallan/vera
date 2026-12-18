@@ -352,6 +352,21 @@ USES: dict[str, tuple[str, int]] = {
         " else { 8 } } else { 0 }", 8),
     "string_capitalize": (
         'if string_capitalize("aBC") == "Abc" then { 9 } else { 0 }', 9),
+    # The maths functions (#1731), each at an argument whose FDLIBM result
+    # is written out in full, so a result one bit off prints 0.  `sin` is
+    # taken past 2^20 pi/2, on `__kernel_rem_pio2`'s path, so a cell that
+    # reaches that path's helpers through `sin` runs them.
+    "log": ("if log(8.0) == 2.0794415416798357 then { 11 } else { 0 }", 11),
+    "log2": ("if log2(3.0) == 1.584962500721156 then { 12 } else { 0 }", 12),
+    "log10": ("if log10(4.0) == 0.6020599913279624 then { 13 } else { 0 }", 13),
+    "sin": ("if sin(10000000000000000000000.0) == 0.0 - 0.8522008497671888"
+            " then { 14 } else { 0 }", 14),
+    "cos": ("if cos(6.0) == 0.9601702866503661 then { 15 } else { 0 }", 15),
+    "tan": ("if tan(7.0) == 0.8714479827243187 then { 16 } else { 0 }", 16),
+    "asin": ("if asin(0.25) == 0.25268025514207865 then { 17 } else { 0 }", 17),
+    "acos": ("if acos(0.5) == 1.0471975511965979 then { 18 } else { 0 }", 18),
+    "atan": ("if atan(8.0) == 1.446441332248135 then { 19 } else { 0 }", 19),
+    "atan2": ("if atan2(1.0, 2.0) == 0.4636476090008061 then { 20 } else { 0 }", 20),
     # The operations the library defines, called as operations.  A path
     # under a directory that does not exist fails on every host, the
     # browser's included, so the cell writes nothing and reads nothing.
@@ -420,12 +435,27 @@ def _callers(name: str) -> list[str]:
     return sorted(g for g, calls in library_graph().items() if name in calls)
 
 
+def library_private(name: str) -> bool:
+    """Whether *name* is in the library's reserved namespace (`vera_`,
+    #1731): a function the library's own functions call and a program does
+    not, so it has no use of its own, and is reached through a public one."""
+    return name.startswith("vera_")
+
+
+def _public_reacher(name: str) -> str:
+    """The first public library function whose call graph reaches *name*."""
+    return sorted(g for g in library_graph()
+                  if not library_private(g) and name in closure(g) - {g})[0]
+
+
 def _cells() -> Iterator[tuple[str, str]]:
     """Each library function with each way a program can reach it; one
     reached only through another library function where some library
     function calls it."""
     for name in sorted(library_graph()):
         for way in WAYS:
+            if library_private(name) and way != "via_library":
+                continue
             if way == "via_library" and not _callers(name):
                 continue
             # An operation's definition has an effect row: a pure closure
@@ -442,7 +472,8 @@ CELLS = list(_cells())
 def _cell_program(name: str, way: str) -> tuple[str, int]:
     """The program of a cell, and what it prints."""
     if way == "via_library":
-        name = _callers(name)[0]
+        name = (_public_reacher(name) if library_private(name)
+                else _callers(name)[0])
     expr, digest = USES[name]
     return program(expr, digest, way if way != "via_library" else "direct",
                    _head_of(name)), digest
@@ -467,8 +498,13 @@ def _node(wasm: bytes, tmp_path: Path) -> str:
 
 
 def test_every_library_function_has_a_use() -> None:
-    """A library function the instrument has no use for would escape it."""
-    assert set(USES) == set(library_graph())
+    """A library function the instrument has no use for would escape it:
+    each public one has a use, and each private one is reached through one."""
+    graph = library_graph()
+    assert set(USES) == {name for name in graph if not library_private(name)}
+    for name in graph:
+        if library_private(name):
+            assert _public_reacher(name) in USES, name
 
 
 @pytest.mark.parametrize("path", sorted(LIBRARY.glob("*.vera")),
@@ -525,6 +561,7 @@ def test_the_distribution_check_refuses_a_wheel_without_a_library_file(
         f"{info}/METADATA": f"Name: {name}\nVersion: {version}\n",
         f"{info}/entry_points.txt": "[console_scripts]\nvera = vera.cli:main\n",
         f"{info}/RECORD": "", f"{info}/licenses/LICENSE": "",
+        f"{info}/licenses/THIRD_PARTY_LICENSES.md": "",
         **{path: "" for path in module._library_files()},
     }
     whole = tmp_path / "whole.whl"
@@ -1309,6 +1346,50 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "io_read_char": {("verified", "requires"): 3, ("verified", "ensures"): 3,
                      ("tier3", "decreases"): 1, ("verified", "int_overflow"): 2,
                      ("verified", "nat_bind"): 2},
+    # #1731: the maths functions, FDLIBM 5.3 (spec section 9.6.10), and the
+    # library-private functions two or more of them share.  Every Tier 3
+    # record but three is on `__kernel_rem_pio2`'s path (`vera_krp` and the
+    # functions it calls), whose loops and array sizes the verifier cannot
+    # bound, so they are checked where they run.
+    **{name: {("verified", "requires"): 1, ("verified", "ensures"): 1}
+       for name in ('vera_asin_ratio', 'vera_floor_small', 'vera_huge', 'vera_tiny', 'vera_trunc_small')},
+    "acos": {("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "asin": {("verified", "div_zero"): 1, ("verified", "ensures"): 2, ("verified", "requires"): 2},
+    "atan": {("verified", "div_zero"): 1, ("verified", "ensures"): 5, ("verified", "requires"): 5},
+    "atan2": {("tier3", "int_overflow"): 1, ("verified", "call_pre"): 1, ("verified", "div_zero"): 3, ("verified", "ensures"): 3, ("verified", "int_overflow"): 2, ("verified", "requires"): 3},
+    "cos": {("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "log": {("verified", "call_pre"): 3, ("verified", "div_zero"): 5, ("verified", "ensures"): 4, ("verified", "int_overflow"): 7, ("verified", "requires"): 4},
+    "log10": {("verified", "call_pre"): 2, ("verified", "div_zero"): 3, ("verified", "ensures"): 3, ("verified", "int_overflow"): 6, ("verified", "requires"): 3},
+    "log2": {("verified", "call_pre"): 2, ("verified", "div_zero"): 2, ("verified", "ensures"): 2, ("verified", "int_overflow"): 4, ("verified", "requires"): 2},
+    "sin": {("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "tan": {("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_from_words": {("verified", "div_zero"): 2, ("verified", "ensures"): 1, ("verified", "int_overflow"): 3, ("verified", "requires"): 1},
+    "vera_high_word": {("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_int_small": {("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "int_overflow"): 1, ("verified", "requires"): 1},
+    "vera_k_cos": {("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "int_overflow"): 1, ("verified", "requires"): 1},
+    "vera_k_sin": {("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_k_tan": {("verified", "div_zero"): 1, ("verified", "ensures"): 3, ("verified", "requires"): 3},
+    "vera_krp": {("tier3", "call_pre"): 1, ("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "int_overflow"): 4, ("verified", "requires"): 1},
+    "vera_krp_chop_zero": {("tier3", "call_pre"): 2, ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 1, ("verified", "ensures"): 1, ("verified", "int_overflow"): 5, ("verified", "requires"): 1},
+    "vera_krp_complement": {("tier3", "call_pre"): 3, ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 3, ("verified", "ensures"): 1, ("verified", "int_overflow"): 6, ("verified", "requires"): 1},
+    "vera_krp_convert": {("tier3", "call_pre"): 5, ("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "int_overflow"): 2, ("verified", "requires"): 1},
+    "vera_krp_distill": {("tier3", "call_pre"): 2, ("tier3", "decreases"): 1, ("verified", "ensures"): 1, ("verified", "int_overflow"): 3, ("verified", "requires"): 1},
+    "vera_krp_fq": {("tier3", "call_pre"): 1, ("verified", "ensures"): 1, ("verified", "int_overflow"): 1, ("verified", "requires"): 1},
+    "vera_krp_fq_sum": {("tier3", "call_pre"): 1, ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 1, ("verified", "ensures"): 2, ("verified", "int_overflow"): 3, ("verified", "requires"): 2},
+    "vera_krp_get": {("verified", "ensures"): 1, ("verified", "index_bounds"): 1, ("verified", "requires"): 1},
+    "vera_krp_iget": {("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "index_bounds"): 1, ("verified", "requires"): 1},
+    "vera_krp_needed": {("tier3", "call_pre"): 1, ("tier3", "decreases"): 1, ("tier3", "ensures"): 1, ("tier3", "int_overflow"): 1, ("verified", "int_overflow"): 3, ("verified", "requires"): 1},
+    "vera_krp_q": {("verified", "ensures"): 3, ("verified", "int_overflow"): 2, ("verified", "requires"): 3},
+    "vera_krp_qs": {("tier3", "call_pre"): 1, ("tier3", "decreases"): 1, ("verified", "ensures"): 1, ("verified", "int_overflow"): 2, ("verified", "requires"): 1},
+    "vera_krp_round": {("tier3", "call_pre"): 14, ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 3, ("verified", "call_pre"): 4, ("verified", "div_zero"): 5, ("verified", "ensures"): 5, ("verified", "int_overflow"): 17, ("verified", "requires"): 5},
+    "vera_krp_set_last": {("verified", "ensures"): 1, ("verified", "int_overflow"): 1, ("verified", "requires"): 1},
+    "vera_krp_sum_down": {("tier3", "call_pre"): 2, ("tier3", "decreases"): 1, ("verified", "ensures"): 1, ("verified", "int_overflow"): 2, ("verified", "requires"): 1},
+    "vera_krp_sum_up": {("tier3", "call_pre"): 2, ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 1, ("verified", "ensures"): 1, ("verified", "int_overflow"): 2, ("verified", "requires"): 1},
+    "vera_krp_zero_above": {("tier3", "call_pre"): 1, ("tier3", "decreases"): 1, ("verified", "ensures"): 1, ("verified", "int_overflow"): 1, ("verified", "requires"): 1},
+    "vera_low_word": {("verified", "div_zero"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_rem_pio2": {("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 1, ("verified", "div_zero"): 14, ("verified", "ensures"): 5, ("verified", "int_overflow"): 7, ("verified", "requires"): 5},
+    "vera_scalbn": {("tier3", "call_pre"): 2, ("verified", "div_zero"): 7, ("verified", "ensures"): 2, ("verified", "int_overflow"): 9, ("verified", "requires"): 2},
+    "vera_trig_finish": {("verified", "div_zero"): 2, ("verified", "ensures"): 1, ("verified", "int_overflow"): 2, ("verified", "requires"): 1},
 }
 
 

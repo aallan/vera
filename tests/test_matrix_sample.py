@@ -741,6 +741,7 @@ MARKED_FILES = (
     "test_lsp_positions_1788.py",
     "test_match_unknown_scrutinee_1671.py",
     "test_matrix_rerun.py",
+    "test_maths_in_module_1731.py",
     "test_memory_follows_reads_1900.py",
     "test_memory_pages_2008.py",
     "test_module_identity_1904.py",

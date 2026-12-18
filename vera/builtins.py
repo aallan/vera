@@ -632,29 +632,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.70", lowering=Inline("_translate_sqrt")),
     _fn("pow", (FLOAT64, INT), FLOAT64,
         since="0.0.70", lowering=Inline("_translate_pow")),
-    # --- Logarithms and trigonometry (#467): host imports, since WASM has
-    # no instruction for them.  Both hosts return NaN outside the domain
-    # and -Infinity at a logarithm's pole (#790) ---------------------------
-    _fn("log", (FLOAT64,), FLOAT64,
-        since="0.0.116", lowering=Host("_translate_math_unary_host", "math", Binding.NAMED)),
-    _fn("log2", (FLOAT64,), FLOAT64,
-        since="0.0.116", lowering=Host("_translate_math_unary_host", "math", Binding.NAMED)),
-    _fn("log10", (FLOAT64,), FLOAT64,
-        since="0.0.116", lowering=Host("_translate_math_unary_host", "math", Binding.NAMED)),
-    _fn("sin", (FLOAT64,), FLOAT64,
-        since="0.0.116", lowering=Host("_translate_math_unary_host", "math", Binding.NAMED)),
-    _fn("cos", (FLOAT64,), FLOAT64,
-        since="0.0.116", lowering=Host("_translate_math_unary_host", "math", Binding.NAMED)),
-    _fn("tan", (FLOAT64,), FLOAT64,
-        since="0.0.116", lowering=Host("_translate_math_unary_host", "math", Binding.NAMED)),
-    _fn("asin", (FLOAT64,), FLOAT64,
-        since="0.0.116", lowering=Host("_translate_math_unary_host", "math", Binding.NAMED)),
-    _fn("acos", (FLOAT64,), FLOAT64,
-        since="0.0.116", lowering=Host("_translate_math_unary_host", "math", Binding.NAMED)),
-    _fn("atan", (FLOAT64,), FLOAT64,
-        since="0.0.116", lowering=Host("_translate_math_unary_host", "math", Binding.NAMED)),
-    _fn("atan2", (FLOAT64, FLOAT64), FLOAT64,
-        since="0.0.116", lowering=Host("_translate_atan2", "math")),
     # --- Constants and numeric utilities (#467), written in WAT.  Both
     # clamps compute `min(max(v, lo), hi)` under their `lo <= hi` domain,
     # which the call checks first (#1978) --------------------------------
@@ -693,6 +670,13 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.72", lowering=Inline("_translate_nan", Binding.NONE)),
     _fn("infinity", (), FLOAT64,
         since="0.0.72", lowering=Inline("_translate_infinity", Binding.NONE)),
+    # --- The library's own (`vera_`): the two exact conversions between a
+    # Float64 and its 64 bits, which `math.vera` reads and writes words
+    # through (spec 9.6.10).  The verifier states nothing about them -----
+    _fn("vera_float64_bits", (FLOAT64,), INT,
+        since="0.2.12", lowering=Inline("_translate_float64_bits")),
+    _fn("vera_float64_from_bits", (INT,), FLOAT64,
+        since="0.2.12", lowering=Inline("_translate_float64_from_bits")),
 )
 
 #: The version that first registered each function the standard library
@@ -739,6 +723,51 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "string_is_upper": "0.2.12",
     "string_is_lower": "0.2.12",
     "string_capitalize": "0.2.12",
+    # --- Logarithms and trigonometry (`math.vera`, #467, #1731): FDLIBM 5.3
+    # ported to Vera, so every host computes the same bits ----------------
+    "log": "0.0.116",
+    "log2": "0.0.116",
+    "log10": "0.0.116",
+    "sin": "0.0.116",
+    "cos": "0.0.116",
+    "tan": "0.0.116",
+    "asin": "0.0.116",
+    "acos": "0.0.116",
+    "atan": "0.0.116",
+    "atan2": "0.0.116",
+    # The library's own (`vera_`), each shared by two or more of the ten.
+    "vera_high_word": "0.2.12",
+    "vera_low_word": "0.2.12",
+    "vera_from_words": "0.2.12",
+    "vera_huge": "0.2.12",
+    "vera_tiny": "0.2.12",
+    "vera_k_sin": "0.2.12",
+    "vera_k_cos": "0.2.12",
+    "vera_k_tan": "0.2.12",
+    "vera_trig_finish": "0.2.12",
+    "vera_rem_pio2": "0.2.12",
+    "vera_floor_small": "0.2.12",
+    "vera_trunc_small": "0.2.12",
+    "vera_int_small": "0.2.12",
+    "vera_scalbn": "0.2.12",
+    "vera_krp": "0.2.12",
+    "vera_krp_round": "0.2.12",
+    "vera_krp_distill": "0.2.12",
+    "vera_krp_q": "0.2.12",
+    "vera_krp_complement": "0.2.12",
+    "vera_krp_zero_above": "0.2.12",
+    "vera_krp_needed": "0.2.12",
+    "vera_krp_chop_zero": "0.2.12",
+    "vera_krp_convert": "0.2.12",
+    "vera_krp_qs": "0.2.12",
+    "vera_krp_fq": "0.2.12",
+    "vera_krp_fq_sum": "0.2.12",
+    "vera_krp_sum_down": "0.2.12",
+    "vera_krp_sum_up": "0.2.12",
+    "vera_krp_set_last": "0.2.12",
+    "vera_krp_iget": "0.2.12",
+    "vera_krp_get": "0.2.12",
+    "vera_asin_ratio": "0.2.12",
 }
 
 
@@ -935,7 +964,6 @@ HOST_FAMILIES: tuple[HostFamily, ...] = (
     HostFamily("inference", Style.GROUPED, Gate.NAMES),
     HostFamily("db", Style.GROUPED, Gate.NAMES),
     HostFamily("random", Style.GROUPED, Gate.NAMES),
-    HostFamily("math", Style.GROUPED, Gate.NAMES),
     HostFamily("hash", Style.GROUPED, Gate.NAMES),
     HostFamily("contract", Style.GROUPED, Gate.FLAG),
     HostFamily("trap", Style.GROUPED, Gate.FLAG),
@@ -1057,17 +1085,6 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
     _scalar("random", "random_int", ("i64", "i64"), ("i64",), "Random.random_int", wasi=_BOTH),
     _scalar("random", "random_float", (), ("f64",), "Random.random_float", wasi=_BOTH),
     _scalar("random", "random_bool", (), ("i32",), "Random.random_bool", wasi=_BOTH),
-    # --- Math (#467) ---------------------------------------------------------
-    _scalar("math", "log", ("f64",), ("f64",)),
-    _scalar("math", "log2", ("f64",), ("f64",)),
-    _scalar("math", "log10", ("f64",), ("f64",)),
-    _scalar("math", "sin", ("f64",), ("f64",)),
-    _scalar("math", "cos", ("f64",), ("f64",)),
-    _scalar("math", "tan", ("f64",), ("f64",)),
-    _scalar("math", "asin", ("f64",), ("f64",)),
-    _scalar("math", "acos", ("f64",), ("f64",)),
-    _scalar("math", "atan", ("f64",), ("f64",)),
-    _scalar("math", "atan2", ("f64", "f64"), ("f64",)),
     # --- The key a `Map`'s or `Set`'s `String` hash draws, one 64-bit word
     # a call, twice per instantiation (#1736) ----------------------------------
     HostImport("hash_key", "hash", (), ("i64",), wasi=_BOTH),

@@ -61,9 +61,10 @@ def _count_examples() -> int:
 @cache
 def _count_builtins() -> int:
     """Count the built-in functions: the registry's records, which
-    `vera builtins` lists."""
+    `vera builtins` lists, less the library's own names in the reserved
+    `vera_` namespace (#1731), which a program cannot call."""
     from vera.builtins import BUILTINS
-    return len(BUILTINS)
+    return sum(1 for name in BUILTINS if not name.startswith("vera_"))
 
 
 @cache

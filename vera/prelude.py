@@ -81,8 +81,8 @@ LIBRARY_DIR = Path(__file__).parent / "library"
 #: The library's files, by name, in the order they are injected: the
 #: order of the source buffer the injected declarations' spans index into.
 LIBRARY_FILES: tuple[str, ...] = (
-    "core", "option", "result", "array", "string", "io", "json", "html",
-    "request", "response",
+    "core", "option", "result", "array", "string", "io", "math", "json",
+    "html", "request", "response",
 )
 
 @functools.lru_cache(maxsize=None)

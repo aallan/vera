@@ -107,7 +107,6 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/builtin_domains.py",
     "vera/runtime/decimal.py",
     "vera/runtime/html.py",
-    "vera/runtime/math.py",
     "vera/runtime/md.py",
     "vera/runtime/regex.py",
     "vera/runtime/async_http.py",
@@ -378,7 +377,8 @@ public fn effects_probe(@String, @Nat -> @Int)
 #: The declarations `every_builtin_source()` makes, line for line and in
 #: order, as the base (313c04db) compiled them, with the row added since
 #: (`hash_key`, #1736: the JSON host builds a `Map<String, Json>`) where the
-#: registry's order puts it.
+#: registry's order puts it, and without the ten maths imports, which the
+#: module defines (#1731).
 _EVERY_BUILTIN_IMPORTS = (
     '(import "vera" "md_extract_code_blocks" (func $vera.md_extract_code_blocks (param i32 i32 i32) (result i32 i32)))',
     '(import "vera" "md_has_code_block" (func $vera.md_has_code_block (param i32 i32 i32) (result i32)))',
@@ -408,16 +408,6 @@ _EVERY_BUILTIN_IMPORTS = (
     '(import "vera" "html_to_string" (func $vera.html_to_string (param i32) (result i32 i32)))',
     '(import "vera" "html_query" (func $vera.html_query (param i32 i32 i32) (result i32 i32)))',
     '(import "vera" "html_text" (func $vera.html_text (param i32) (result i32 i32)))',
-    '(import "vera" "log" (func $vera.log (param f64) (result f64)))',
-    '(import "vera" "log2" (func $vera.log2 (param f64) (result f64)))',
-    '(import "vera" "log10" (func $vera.log10 (param f64) (result f64)))',
-    '(import "vera" "sin" (func $vera.sin (param f64) (result f64)))',
-    '(import "vera" "cos" (func $vera.cos (param f64) (result f64)))',
-    '(import "vera" "tan" (func $vera.tan (param f64) (result f64)))',
-    '(import "vera" "asin" (func $vera.asin (param f64) (result f64)))',
-    '(import "vera" "acos" (func $vera.acos (param f64) (result f64)))',
-    '(import "vera" "atan" (func $vera.atan (param f64) (result f64)))',
-    '(import "vera" "atan2" (func $vera.atan2 (param f64 f64) (result f64)))',
     '(import "vera" "hash_key" (func $vera.hash_key (result i64)))',
     '(import "vera" "contract_fail" (func $vera.contract_fail (param i32 i32)))',
     '(import "vera" "trap" (func $vera.trap (param i32 i32 i32)))',
@@ -545,8 +535,28 @@ def test_call_declares_its_registry_imports(spec: BuiltinSpec) -> None:
 
 _PRELUDE_VALUES = {
     "Int": "0", "Bool": "false", "String": '""', "Option": "None",
-    "Result": 'Err("")', "Array": '[""]',
+    "Result": 'Err("")', "Array": '[""]', "Float64": "0.0",
 }
+
+
+def _prelude_value(ret: str) -> str:
+    """A value of the type *ret* names: a `Tuple` of a value of each of its
+    components (the maths library's huge-path helpers return them, #1731),
+    any other type its head's entry."""
+    head, _, rest = ret.partition("<")
+    if head == "Array" and rest[:-1] in _PRELUDE_VALUES:
+        return "[" + _prelude_value(rest[:-1]) + "]"
+    if head != "Tuple":
+        return _PRELUDE_VALUES[head]
+    parts, depth, start = [], 0, 0
+    inner = rest[:-1]
+    for at, char in enumerate(inner):
+        depth += {"<": 1, ">": -1}.get(char, 0)
+        if char == "," and depth == 0:
+            parts.append(inner[start:at].strip())
+            start = at + 1
+    parts.append(inner[start:].strip())
+    return "Tuple(" + ", ".join(_prelude_value(part) for part in parts) + ")"
 
 
 @pytest.mark.parametrize("spec", _ALL, ids=_IDS)
@@ -557,8 +567,7 @@ def test_a_declaration_of_its_name(spec: BuiltinSpec) -> None:
     decls = "".join(f"type {n} = {d};\n\n" for n, d in aliases.items())
     if isinstance(spec.lowering, Prelude):
         # A value of the return type, so the override is not recursive.
-        head = ret.split("<", 1)[0]
-        body = _PRELUDE_VALUES[head]
+        body = _prelude_value(ret)
     else:
         body = call
     source = decls + _fn_source(
@@ -777,16 +786,30 @@ def test_an_import_no_row_declares_is_refused_naming_it() -> None:
     assert execute(compiled).value == pytest.approx(0.8414709848078965)
 
 
+#: A program whose imports are one host family's (`sin` is the module's own
+#: code since the maths built-ins moved into it, #1731).
+_DECIMAL = """\
+public fn main(-> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  decimal_to_float(decimal_from_int(1))
+}
+"""
+
+
 def test_an_import_no_binder_defines_is_refused_naming_its_row(
         monkeypatch: pytest.MonkeyPatch) -> None:
     from vera.codegen import api
 
     binders = dict(api.HOST_BINDERS)
-    binders["math"] = lambda linker, names, env: None
+    binders["decimal"] = lambda linker, names, env: None
     monkeypatch.setattr(api, "HOST_BINDERS", binders)
-    with pytest.raises(api.HostBindingError, match=r"binds no vera\.sin, an import of the"
-                       r" registry's math row sin, which serves sin"):
-        api.execute(pipeline.compile(_SIN).result)
+    with pytest.raises(api.HostBindingError, match=r"binds no vera\.decimal_from_int, an"
+                       r" import of the registry's decimal row decimal_from_int, which"
+                       r" serves decimal_from_int"):
+        api.execute(pipeline.compile(_DECIMAL).result)
 
 
 def _roster() -> list[tuple[str, str, str]]:
@@ -1076,13 +1099,16 @@ public fn main(-> @Float64)
   ensures(true)
   effects(pure)
 {
-  sin(decimal_to_float(decimal_from_int(1)))
+  match regex_match("a", "a") {
+    Ok(@Bool) -> if @Bool.0 then { decimal_to_float(decimal_from_int(1)) } else { 0.0 },
+    Err(@String) -> 0.0
+  }
 }
 """).result
     with pytest.raises(ValueError) as refused:
         emit_wasi_component(compiled)
-    assert ("following host families: decimal (decimal_from_int, decimal_to_float);"
-            " math (sin)") in str(refused.value)
+    assert ("following host families: regex (regex_match);"
+            " decimal (decimal_from_int, decimal_to_float)") in str(refused.value)
 
 
 # ---------------------------------------------------------------------
