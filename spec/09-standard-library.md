@@ -1373,7 +1373,7 @@ public fn string_is_char_boundary(@String, @Nat -> @Bool)
   requires(true) ensures(true) effects(pure)
 ```
 
-`string_is_char_boundary(s, i)` is this definition, written in Vera in the standard library (`vera/library/string.vera`), and the one place it is written. Every built-in that takes a position declares a `requires` that calls it for that position, and `string_chars` (§9.6.22) cuts a string at its boundaries. So no built-in returns a string that cuts a character in two: a call whose position is not on a boundary stops with a contract violation naming the built-in (Section 11.8.5). The verifier reads `string_is_char_boundary` through its contract alone and states nothing about a string's bytes (Section 6.4.3), so it neither proves nor refutes such a clause, over a literal string either: every call is checked at run time (`E532`, Tier 3).
+`string_is_char_boundary(s, i)` is this definition, written in Vera in the standard library (`vera/library/string.vera`), and the one place it is written. A built-in whose declared `requires` calls it for a position it takes, as `string_slice`'s does (§9.6.14), returns no string that cuts a character in two: a call whose position is not on a boundary stops with a contract violation naming the built-in (Section 11.8.5). `string_chars` (§9.6.22) cuts a string at its boundaries. Not every position a built-in takes must be on a boundary: `string_char_code` (§9.6.14) reads the byte at any position inside the string, a continuation byte's included, and returns a number, not a string. The verifier reads `string_is_char_boundary` through its contract alone and states nothing about a string's bytes (Section 6.4.3), so it neither proves nor refutes such a clause, over a literal string either: every call is checked at run time (`E532`, Tier 3).
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_is_char_boundary calls with their results in comments" -->
 ```vera
@@ -3041,6 +3041,8 @@ ability Show<T> {
 Operation: `show(@T -> @String)`. Returns a human-readable string representation.
 
 Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADTs, `Tuple`, `Option`, `Result`, and `Array`) whose fields/elements are themselves `Show`-satisfying (structural auto-derivation, §9.8.2).
+
+`show(@Byte)` is backed by `byte_to_string` and prints the byte's value in decimal, `"0"` to `"255"`, as `show(@Nat)` prints a number ([#509](https://github.com/aallan/vera/issues/509)).
 
 `show(@Float64)` is backed by `float_to_string` and prints its text: the shortest decimal that reads back as the value, `"0.0"` for either zero, and `"nan"`, `"inf"` and `"-inf"` for the non-finite classes (§9.6.11, [#857](https://github.com/aallan/vera/issues/857), [#1978](https://github.com/aallan/vera/issues/1978)), with the same bytes in both the Python and browser runtimes. It never traps.
 

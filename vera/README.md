@@ -450,7 +450,7 @@ The **standard prelude** automatically provides `Option<T>`, `Result<T, E>`, `Or
 | `int_to_string` | Function | `Int → String`, pure |
 | `bool_to_string` | Function | `Bool → String`, pure |
 | `nat_to_string` | Function | `Nat → String`, pure |
-| `byte_to_string` | Function | `Byte → String`, pure |
+| `byte_to_string` | Function | `Byte → String`, pure; the value in decimal, as `nat_to_string` gives it |
 | `float_to_string` | Function | `Float64 → String`, pure |
 | `string_strip` | Function | `String → String`, pure (zero-copy) |
 | `abs` | Function | `Int → Nat`, pure |

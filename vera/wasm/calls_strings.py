@@ -668,8 +668,8 @@ class CallsStringsMixin:
     ) -> list[str] | None:
         """Translate byte_to_string(b) → String (i32_pair).
 
-        Allocates a 1-byte buffer and stores the byte value as a
-        single character.
+        A `Byte` is a number from 0 to 255, so its text is the number's
+        decimal text, by the one integer printer (#509).
         """
         arg_instrs = self.translate_expr(arg, env)
         if arg_instrs is None:
@@ -677,32 +677,10 @@ class CallsStringsMixin:
         return self._byte_to_string_core(arg_instrs)
 
     def _byte_to_string_core(self, arg_instrs: list[str]) -> list[str]:
-        """Byte (i32) → 1-char String from a value producer (#911)."""
-        self.needs_alloc = True
-
-        bval = self.alloc_local("i32")
-        dst = self.alloc_local("i32")
-
-        instructions: list[str] = []
-        instructions.extend(arg_instrs)
-        # Byte is i32 in WASM (unlike Nat which is i64)
-        instructions.append(f"local.set {bval}")
-
-        # Allocate 1 byte
-        instructions.append("i32.const 1")
-        instructions.append("call $alloc")
-        instructions.append(f"local.set {dst}")
-        instructions.extend(gc_shadow_push(dst))
-
-        # Store the byte value
-        instructions.append(f"local.get {dst}")
-        instructions.append(f"local.get {bval}")
-        instructions.append("i32.store8 offset=0")
-
-        # Return (ptr, 1)
-        instructions.append(f"local.get {dst}")
-        instructions.append("i32.const 1")
-        return instructions
+        """Byte (i32, 0..255) → its decimal String, from a value producer:
+        the byte widened without sign and printed by :meth:`_to_string_core`
+        (#509).  `show` reaches it too (`calls_handlers._show_value`)."""
+        return self._to_string_core([*arg_instrs, "i64.extend_i32_u"])
 
     def _translate_float_to_string(
         self, arg: ast.Expr, env: WasmSlotEnv,

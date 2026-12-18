@@ -234,7 +234,10 @@ CELLS: dict[str, Cell] = {
     "int_to_string": Cell("String", "", "int_to_string(-12345)", 32, _DIGITS),
     "bool_to_string": Cell("String", "", "bool_to_string(true)", 16),
     "nat_to_string": Cell("String", "", "nat_to_string(7)", 24, _DIGITS),
-    "byte_to_string": Cell("String", "", "byte_to_string(65)", 24),
+    # `byte_to_string` prints the byte's number by the integer renderer
+    # (#509), so it drops the digit buffer `nat_to_string` drops; at
+    # 0282b860 it allocated its one byte alone and dropped nothing.
+    "byte_to_string": Cell("String", "", "byte_to_string(65)", 24, _DIGITS),
     "float_to_string": Cell("String", "", "float_to_string(1.5)", 24),
     "string_strip": Cell("String", 'let @String = " a ";', "string_strip(@String.0)", 24),
     "string_index_of": Cell("Option<Nat>", _S, 'string_index_of(@String.0, "b")', 36),

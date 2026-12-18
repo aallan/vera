@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import functools
 import json
+import re
 import subprocess
 import urllib.parse
 from collections.abc import Callable, Iterator
@@ -528,14 +529,6 @@ def _pad_cuts_a_character(values: tuple[object, ...]) -> bool:
     return not _is_utf8(pad)
 
 
-def _byte_is_no_character(values: tuple[object, ...]) -> bool:
-    """Whether `byte_to_string(b)` is the one byte `b` alone, which no
-    character is from 128 on."""
-    b = values[0]
-    assert isinstance(b, int)
-    return b >= 128
-
-
 def _percent_decodes_to_no_text(values: tuple[object, ...]) -> bool:
     """Whether the bytes `url_decode(s)` decodes `s`'s percent escapes to
     are not UTF-8, by Python's own decoder (RFC 3986)."""
@@ -544,9 +537,19 @@ def _percent_decodes_to_no_text(values: tuple[object, ...]) -> bool:
     return not _is_utf8(urllib.parse.unquote_to_bytes(s))
 
 
+class IllFormedResult(Exception):
+    """A chunk whose programs compiled and ran, every call reporting, and
+    some call's result held a `String` that is not UTF-8: the one outcome
+    an `UNDECIDED` expected failure accepts.  A compile failure, a trap, a
+    harness error or unreadable output fails as itself."""
+
+
 #: A member whose result no decided rule makes UTF-8, by the rule it needs
-#: and the calls whose result is not.  Each is a strict xfail: a fix that
-#: lands turns its cells green and reddens the mark.
+#: and the calls whose result is not.  Each is a strict xfail that accepts
+#: `IllFormedResult` alone: a fix that lands turns its cells green and
+#: reddens the mark.  Spec section 2.2 names these members as not yet
+#: covered, and `test_the_spec_names_the_undecided_members` holds the two
+#: to one set.
 UNDECIDED: dict[str, tuple[str, Callable[[tuple[object, ...]], bool]]] = {
     "string_pad_start": (
         "#509: a pad that ends inside a character of the fill; whether the "
@@ -560,10 +563,6 @@ UNDECIDED: dict[str, tuple[str, Callable[[tuple[object, ...]], bool]]] = {
         "#509: percent escapes that decode to bytes that are not UTF-8 give "
         "Ok of those bytes; whether url_decode holds them to bytes_to_string, "
         "as base64_decode does, is not decided", _percent_decodes_to_no_text),
-    "byte_to_string": (
-        "#509: the one-byte string of a byte from 128 on; whether a byte "
-        "renders as its character, its number or is refused is not decided",
-        _byte_is_no_character),
 }
 
 
@@ -581,7 +580,8 @@ def _chunk_cells() -> Iterator[object]:
                 count = chunks(name, part)
             except NoGenerator:
                 break  # `test_every_member_has_generated_arguments` names it
-            marks = ([pytest.mark.xfail(strict=True, reason=UNDECIDED[name][0])]
+            marks = ([pytest.mark.xfail(strict=True, raises=IllFormedResult,
+                                        reason=UNDECIDED[name][0])]
                      if part == "undecided" and name in UNDECIDED else [])
             for chunk in range(count):
                 yield pytest.param(name, part, chunk,
@@ -593,7 +593,9 @@ def _chunk_cells() -> Iterator[object]:
 def test_every_string_in_the_result_is_utf8(
         name: str, part: str, chunk: int, runtime: str, tmp_path: Path) -> None:
     out = _stdout(_compiled(name, part, chunk), runtime, tmp_path)
-    assert ill_formed(name, part, chunk, out) == []
+    bad = ill_formed(name, part, chunk, out)
+    if bad:
+        raise IllFormedResult(bad)
 
 
 def test_every_member_has_generated_arguments() -> None:
@@ -620,6 +622,37 @@ def test_the_members_are_read_from_the_registry() -> None:
     for name in ("string_length", "string_char_code", "array_map",
                  "option_unwrap_or", "decimal_add"):
         assert name not in MEMBERS, name
+
+
+#: The sentence of spec section 2.2 that names the members not yet covered.
+_OPEN_SENTENCE = "These pure built-ins are not yet covered"
+_SPEC_TYPES = Path(__file__).resolve().parent.parent / "spec" / "02-types.md"
+
+
+def spec_open_members(text: str) -> set[str]:
+    """The built-ins spec section 2.2 names as not yet covered: every name
+    in backticks from `_OPEN_SENTENCE` to the end of its paragraph, its
+    issue link aside."""
+    start = text.index(_OPEN_SENTENCE)
+    end = text.find("\n\n", start)
+    paragraph = text[start:] if end < 0 else text[start:end]
+    return set(re.findall(r"`([a-z0-9_]+)`", paragraph))
+
+
+def test_the_spec_names_the_undecided_members() -> None:
+    """Spec section 2.2's list of the built-ins not yet covered is exactly
+    `UNDECIDED`'s keys, so the qualification cannot outlive a fix, nor a
+    new undecided member go unnamed (#509)."""
+    named = spec_open_members(_SPEC_TYPES.read_text(encoding="utf-8"))
+    assert named == set(UNDECIDED)
+
+
+def test_the_open_list_reader_reads_the_paragraph_alone() -> None:
+    """The reader takes the names after the sentence and stops at the
+    paragraph's end."""
+    text = ("`a_b` before.\n\nIntro. " + _OPEN_SENTENCE
+            + " ([#509](u)): `x_y` and `z`.\n\nLater `w`.\n")
+    assert spec_open_members(text) == {"x_y", "z"}
 
 
 def test_offsets_reach_inside_every_character() -> None:
@@ -730,3 +763,44 @@ def test_repro_509_the_ascii_bound_is_128(code: int, status: str) -> None:
     else:
         assert ran.trap is not None
         assert "Precondition violation in built-in string_from_char_code(" in str(ran.trap)
+
+
+#: The bytes the decided rule for `byte_to_string` is read at (#509): the
+#: ends, an ASCII letter, the first byte that is no ASCII character, the
+#: lead byte of `é`, and the largest byte.
+_BYTE_TEXTS = (0, 65, 128, 195, 255)
+
+_BYTE_REPRO = """\
+private fn b(@Int -> @Byte)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match int_to_byte(@Int.0) {
+    Some(@Byte) -> @Byte.0,
+    None -> 0
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+""" + "".join(
+    f"  IO.print(string_concat(byte_to_string(b({v})), \"|\"));\n"
+    f"  IO.print(\"\\(b({v}))|\");\n" for v in _BYTE_TEXTS) + "  ()\n}\n"
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_repro_509_byte_to_string_is_the_decimal_text(
+        runtime: str, tmp_path: Path) -> None:
+    """`byte_to_string(b)` is the decimal text of `b`'s value, as
+    `nat_to_string` gives for the same number, and so is a `Byte`
+    interpolated into a string: ASCII for every byte, where it was the one
+    byte `b` alone, a string that is not UTF-8 from 128 on (#509)."""
+    compiled = pipeline.compile(_BYTE_REPRO, file="byte_text_509.vera")
+    assert compiled.ok, [d.description for d in compiled.diagnostics][:3]
+    out = _stdout(compiled.result, runtime, tmp_path)
+    want = "".join(f"{v}|{v}|" for v in _BYTE_TEXTS)
+    assert out == want
