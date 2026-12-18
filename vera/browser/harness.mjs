@@ -8,7 +8,8 @@
 //   node vera/browser/harness.mjs module.wasm --fn myFunc
 //   node vera/browser/harness.mjs module.wasm --fn myFunc -- 42 3
 //   node vera/browser/harness.mjs module.wasm --stdin "line1\nline2"
-//   node vera/browser/harness.mjs module.wasm --stdin-file input.txt
+//   node vera/browser/harness.mjs module.wasm --stdin-file input.bin
+//   node vera/browser/harness.mjs module.wasm --prompt-file answers.json
 //   node vera/browser/harness.mjs module.wasm --args "a,b,c"
 //   node vera/browser/harness.mjs module.wasm --env "KEY=val,FOO=bar"
 //
@@ -22,7 +23,9 @@ import { initFromBytes, call, getStdout, getStderr, getState, getExitCode, getEx
 
 function parseArgs() {
   const argv = process.argv.slice(2);
-  const result = { wasmPath: null, fn: null, fnArgs: [], stdin: null, args: null, env: null };
+  const result = {
+    wasmPath: null, fn: null, fnArgs: [], stdin: null, prompts: null, args: null, env: null,
+  };
 
   let i = 0;
   if (i < argv.length && !argv[i].startsWith('--')) {
@@ -38,9 +41,15 @@ function parseArgs() {
       result.stdin = argv[i + 1].split('\\n');
       i += 2;
     } else if (argv[i] === '--stdin-file' && i + 1 < argv.length) {
-      // The lines of a UTF-8 file, one per line feed: input too large
-      // for a command line (Windows refuses one over 32,767 characters).
-      result.stdin = readFileSync(argv[i + 1], 'utf8').split('\n');
+      // The file's bytes as they are, the program's standard input: a NUL
+      // and a byte that is not UTF-8 included, and input too large for a
+      // command line (Windows refuses one over 32,767 characters).
+      result.stdin = new Uint8Array(readFileSync(argv[i + 1]));
+      i += 2;
+    } else if (argv[i] === '--prompt-file' && i + 1 < argv.length) {
+      // A JSON array of what a browser's `prompt()` answers, in order: a
+      // string is a line typed, `null` a cancelled prompt.
+      result.prompts = JSON.parse(readFileSync(argv[i + 1], 'utf8'));
       i += 2;
     } else if (argv[i] === '--args' && i + 1 < argv.length) {
       result.args = argv[i + 1].split(',');
@@ -78,6 +87,15 @@ async function main() {
   if (config.stdin) options.stdin = config.stdin;
   if (config.args) options.args = config.args;
   if (config.env) options.env = config.env;
+  if (config.prompts) {
+    // Node has no `prompt()`: stand in for a browser's with the answers
+    // given, and fail the run if the program asks for one more.
+    const answers = [...config.prompts];
+    globalThis.prompt = () => {
+      if (answers.length === 0) throw new Error('prompt() called with no answer left');
+      return answers.shift();
+    };
+  }
 
   await initFromBytes(bytes, options);
 

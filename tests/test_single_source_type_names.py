@@ -789,8 +789,9 @@ class TestGenuinePhantomIsUntouched:
 # rewrite's arm deliberately so, because a `qualifier` cannot be threaded
 # through the bare-name dispatcher — so this is the shape where the REWRITE's
 # fallback is load-bearing rather than the discovery side's.  On the base it
-# names `idg$Bool` and works only because a `String` is an i32 pair, exactly
-# as `Bool` is an i32.
+# named `idg$Bool` and worked only because the argument's representation
+# happened to fit `Bool`'s.  The argument is `IO.read_line`'s
+# `Result<String, String>` (#1731), which `Bool`, the default, cannot be.
 _QUALIFIED_CALL_ARG = """\
 private forall<T> fn idg(@T -> @T)
   requires(true)
@@ -805,14 +806,18 @@ public fn main(@Unit -> @Int)
   ensures(true)
   effects(<IO>)
 {
-  let @String = idg(IO.read_line(()));
-  string_length(@String.0)
+  let @Result<String, String> = idg(IO.read_line(()));
+  match @Result<String, String>.0 {
+    Ok(@String) -> nat_to_int(string_length(@String.0)),
+    Err(@String) -> 0
+  }
 }
 """
 
 
 def test_qualified_call_argument_names_its_result_type() -> None:
-    """`idg(IO.read_line(()))` instantiates at `String`, not the default.
+    """`idg(IO.read_line(()))` instantiates at `Result<String, String>`,
+    not the default.
 
     Asserted on the CALL as well as the clone.  Discovery names the clone
     from its own fallback, so a module can carry `idg$String` while the
@@ -826,8 +831,9 @@ def test_qualified_call_argument_names_its_result_type() -> None:
 
     result = _compile_checked(_QUALIFIED_CALL_ARG)
     assert _errors(result) == [], _errors(result)
-    assert _clone_names(result.wat, "idg") == ["idg$String"], result.wat
-    assert wat_calls(result.wat, "idg$String"), result.wat
+    clone = "idg$Result_LString_CString_R"
+    assert _clone_names(result.wat, "idg") == [clone], result.wat
+    assert wat_calls(result.wat, clone), result.wat
     assert "main" in result.exports, (
         "check-green source lost `main`; notes: "
         + "; ".join(d.description for d in result.diagnostics)

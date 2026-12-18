@@ -185,6 +185,8 @@ class TestEffectsPayload:
         assert io["kind"] == "effect"
         assert "print" in io["ops"]
         assert "read_line" in io["ops"]
+        assert "read_stdin_byte" in io["ops"]
+        assert "read_key_byte" in io["ops"]
         assert "since" in io
 
     def test_state_type_params(self) -> None:

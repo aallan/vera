@@ -1,0 +1,46 @@
+-- Conformance: IO.read_line and the standard-input byte operations
+-- (Chapter 7, Section 7.2; Chapter 9, Section 9.5.1; #1731)
+-- Tests: IO.read_line (Unit -> Result<String, String>), a line without
+-- its \n or Err("EOF") at end of input, read until end of input under a
+-- decreasing measure; IO.read_stdin_byte and IO.read_key_byte
+-- (Unit -> Result<Byte, String>), the one-byte operations the standard
+-- library defines IO.read_line and IO.read_char over.
+-- Verified at the "verify" level, as ch07_io_read_char is: a run reads
+-- the host's standard input.  What each read returns is held by
+-- tests/test_stdin_bytes_1731.py on every host.
+private fn count_lines(@Nat, @Nat -> @Nat)
+  requires(true)
+  ensures(@Nat.result >= @Nat.1)
+  decreases(@Nat.0)
+  effects(<IO>)
+{
+  if @Nat.0 == 0 then {
+    @Nat.1
+  } else {
+    match IO.read_line(()) {
+      Ok(@String) -> count_lines(@Nat.1 + 1, @Nat.0 - 1),
+      Err(@String) -> @Nat.1
+    }
+  }
+}
+
+private fn byte_or_minus_one(@Result<Byte, String> -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Result<Byte, String>.0 {
+    Ok(@Byte) -> byte_to_int(@Byte.0),
+    Err(@String) -> -1
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  let @Int = byte_or_minus_one(IO.read_stdin_byte(()));
+  let @Int = byte_or_minus_one(IO.read_key_byte(()));
+  IO.print(nat_to_string(count_lines(0, 1000)))
+}

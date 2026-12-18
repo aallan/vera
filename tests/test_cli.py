@@ -2494,25 +2494,36 @@ public fn main(-> @Unit)
         assert result.returncode == 42
 
     def test_run_io_read_line(self, tmp_path: Path) -> None:
-        """vera run with stdin passes input to IO.read_line."""
+        """vera run with stdin passes input to IO.read_line: each line an
+        `Ok` without its newline, then `Err("EOF")`."""
         prog = tmp_path / "read_line_test.vera"
         prog.write_text("""\
+private fn shown(@Result<String, String> -> @String)
+  requires(true) ensures(true) effects(pure)
+{
+  match @Result<String, String>.0 {
+    Ok(@String) -> string_concat(string_concat("[", @String.0), "]"),
+    Err(@String) -> string_concat(string_concat("<", @String.0), ">")
+  }
+}
+
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @String = IO.read_line(());
-  IO.print(@String.0)
+  IO.print(shown(IO.read_line(())));
+  IO.print(shown(IO.read_line(())))
 }
 """, encoding="utf-8")
         result = subprocess.run(
             [sys.executable, "-m", "vera.cli", "run", str(prog)],
-            capture_output=True, text=True,
-            encoding="utf-8",
-            input="hello from stdin\n",
+            capture_output=True,
+            input=b"hello from stdin\n",
             check=False,
         )
         assert result.returncode == 0
-        assert "hello from stdin" in result.stdout
+        # `vera run` ends the output of a `Unit` main with a newline, which
+        # its text-mode stdout writes as the platform's line separator.
+        assert pipeline.written_text(result.stdout) == "[hello from stdin]<EOF>\n"
 
     def test_run_io_read_char_piped_input(self, tmp_path: Path) -> None:
         """vera run with piped stdin returns one character on IO.read_char.
@@ -2573,10 +2584,9 @@ public fn main(@Unit -> @Unit)
     def test_run_io_read_char_utf8(self, tmp_path: Path) -> None:
         """Multi-byte UTF-8 sequences read as a single char, not a byte.
 
-        `sys.stdin.read(1)` returns one *Unicode* character (text-mode
-        decoding handles the multi-byte sequence).  This test pins
-        that a piped emoji or accented character returns intact as
-        a one-char Vera String.
+        The module reads the lead byte, which says how many bytes the
+        character takes, and reads those: a piped accented character
+        returns intact as a one-character Vera String.
         """
         prog = tmp_path / "read_char_utf8_test.vera"
         prog.write_text("""\

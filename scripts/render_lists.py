@@ -28,6 +28,9 @@ that shows it:
   ``HANDLE_TAG`` in ``vera/heap_layout.py``, into the browser runtime
   (``vera/browser/runtime.mjs``), which tags a handle it wraps with it as the
   compiled module and the Python host do.
+- ``heap-ceiling``: the address the heap stays below, ``HEAP_CEILING`` in
+  ``vera/heap_layout.py``, into the standard library's ``IO.read_line``
+  (``vera/library/io.vera``), whose read it bounds (#1731).
 - ``element-sizes``: the bytes a (pointer, length) pair element and a
   pointer element take in an array, ``PAIR_BYTES`` and ``POINTER_BYTES``
   in ``vera/heap_layout.py``, into the browser runtime, which lays out the
@@ -46,7 +49,8 @@ that shows it:
 A marker is a whole line in the file's own comment syntax:
 ``<!-- render_lists:begin NAME -->`` and ``<!-- render_lists:end NAME -->``
 in Markdown and XML, ``" render_lists:begin NAME`` in Vim script,
-``// render_lists:begin NAME`` in JavaScript.  JSON has
+``// render_lists:begin NAME`` in JavaScript, ``-- render_lists:begin NAME``
+in Vera.  JSON has
 no comments, so the vscode grammar's marker is its effect rule's TextMate
 ``comment`` key, ``"comment": "render_lists:NAME"``, and the block is the
 rest of that rule.
@@ -92,22 +96,42 @@ class Rendered(NamedTuple):
 # ---------------------------------------------------------------------------
 
 _BLOCK_NAME = r"[a-z][a-z0-9-]*"
-_MARKERS = {
-    "html": re.compile(rf"<!--\s*render_lists:(begin|end)\s+({_BLOCK_NAME})\s*-->"),
-    "vim": re.compile(rf'"\s*render_lists:(begin|end)\s+({_BLOCK_NAME})'),
-    "json": re.compile(rf'"comment":\s*"render_lists:({_BLOCK_NAME})",?'),
-    "js": re.compile(rf"//\s*render_lists:(begin|end)\s+({_BLOCK_NAME})"),
+
+
+class _Syntax(NamedTuple):
+    """A comment syntax the markers are written in: the file suffixes that
+    use it, the pattern a marker line matches, and a block's begin marker
+    as a refusal shows it (``{name}`` the block's)."""
+
+    suffixes: tuple[str, ...]
+    marker: re.Pattern[str]
+    begin: str
+
+
+#: Every syntax, in one table, so each has its pattern and its example; a
+#: file whose suffix no other names is Markdown or XML, ``html``.
+_SYNTAXES = {
+    "json": _Syntax((".json",),
+                    re.compile(rf'"comment":\s*"render_lists:({_BLOCK_NAME})",?'),
+                    '"comment": "render_lists:{name}"'),
+    "vim": _Syntax((".vim",),
+                   re.compile(rf'"\s*render_lists:(begin|end)\s+({_BLOCK_NAME})'),
+                   '" render_lists:begin {name}'),
+    "js": _Syntax((".mjs", ".js"),
+                  re.compile(rf"//\s*render_lists:(begin|end)\s+({_BLOCK_NAME})"),
+                  "// render_lists:begin {name}"),
+    "vera": _Syntax((".vera",),
+                    re.compile(rf"--\s*render_lists:(begin|end)\s+({_BLOCK_NAME})"),
+                    "-- render_lists:begin {name}"),
+    "html": _Syntax((),
+                    re.compile(rf"<!--\s*render_lists:(begin|end)\s+({_BLOCK_NAME})\s*-->"),
+                    "<!-- render_lists:begin {name} -->"),
 }
 
 
 def _syntax(path: str) -> str:
-    if path.endswith(".json"):
-        return "json"
-    if path.endswith(".vim"):
-        return "vim"
-    if path.endswith((".mjs", ".js")):
-        return "js"
-    return "html"
+    return next((name for name, syntax in _SYNTAXES.items()
+                 if syntax.suffixes and path.endswith(syntax.suffixes)), "html")
 
 
 def _times(count: int) -> str:
@@ -125,7 +149,7 @@ def read_blocks(text: str, path: str) -> dict[str, tuple[int, int]] | str:
     line that closes its rule.
     """
     syntax = _syntax(path)
-    marker = _MARKERS[syntax]
+    marker = _SYNTAXES[syntax].marker
     lines = text.splitlines(keepends=True)
     offsets = list(itertools.accumulate((len(line) for line in lines), initial=0))
     begins: dict[str, list[int]] = {}
@@ -171,12 +195,7 @@ def read_blocks(text: str, path: str) -> dict[str, tuple[int, int]] | str:
 
 
 def _begin_example(path: str, name: str) -> str:
-    return {
-        "html": f"<!-- render_lists:begin {name} -->",
-        "vim": f'" render_lists:begin {name}',
-        "json": f'"comment": "render_lists:{name}"',
-        "js": f"// render_lists:begin {name}",
-    }[_syntax(path)]
+    return _SYNTAXES[_syntax(path)].begin.format(name=name)
 
 
 def _read(root: Path, path: str, names: set[str]) -> tuple[str, dict[str, tuple[int, int]]] | str:
@@ -660,6 +679,52 @@ def handle_tag_blocks(root: Path, tag: int) -> tuple[list[Rendered], list[str]]:
 
 
 # ---------------------------------------------------------------------------
+# The heap's ceiling
+# ---------------------------------------------------------------------------
+
+#: The library file whose read the heap's ceiling bounds.
+IO_LIBRARY = "vera/library/io.vera"
+
+
+def heap_ceiling() -> int:
+    """The address the heap stays below, from the module that is its one
+    source.  The caller puts the tree's root first on `sys.path`."""
+    from vera.heap_layout import HEAP_CEILING
+
+    return HEAP_CEILING
+
+
+def render_heap_ceiling(ceiling: int) -> str:
+    """`IO.read_line`'s bound, a `where` helper, as it belongs between its
+    markers: no line is longer than the heap holds."""
+    return (
+        "  -- The read's bound: no line is longer than the heap holds, which stays\n"
+        "  -- below HEAP_CEILING in vera/heap_layout.py.  scripts/render_lists.py\n"
+        "  -- writes this block.\n"
+        "  fn heap_ceiling(@Unit -> @Nat)\n"
+        "    requires(true)\n"
+        "    ensures(true)\n"
+        "    effects(pure)\n"
+        "  {\n"
+        f"    {ceiling}\n"
+        "  }\n"
+        "\n"
+    )
+
+
+def heap_ceiling_blocks(root: Path, ceiling: int) -> tuple[list[Rendered], list[str]]:
+    """`IO.read_line`'s bound as it is and as `ceiling` renders it, and
+    every reason it cannot be rendered."""
+    read = _read(root, IO_LIBRARY, {"heap-ceiling"})
+    if isinstance(read, str):
+        return [], [read]
+    text, spans = read
+    start, end = spans["heap-ceiling"]
+    return [Rendered(IO_LIBRARY, "heap-ceiling", text[start:end],
+                     render_heap_ceiling(ceiling))], []
+
+
+# ---------------------------------------------------------------------------
 # The array element sizes
 # ---------------------------------------------------------------------------
 
@@ -905,6 +970,7 @@ def _targets(root: Path) -> dict[str, set[str]]:
     targets: dict[str, set[str]] = {path: {"effects"} for path in EFFECT_TARGETS}
     targets.setdefault(ROSTER, set()).update(
         {"host-imports", "handle-tag", "element-sizes"})
+    targets.setdefault(IO_LIBRARY, set()).add("heap-ceiling")
     targets.setdefault(SPEC, set()).update(SIGNATURE_BLOCKS)
     for path in RESERVED_TARGETS:
         targets.setdefault(path, set()).add("reserved-names")
@@ -920,6 +986,7 @@ def plan(
     root: Path, *, effects: Sequence[str] | None = None,
     host_rows: Sequence[tuple[str, str, str]] | None = None,
     tag: int | None = None,
+    ceiling: int | None = None,
     sizes: tuple[int, int] | None = None,
     known_signatures: dict[str | None, dict[str, str]] | None = None,
     reserved: tuple[Sequence[str], Sequence[str]] | None = None,
@@ -927,7 +994,7 @@ def plan(
 ) -> tuple[list[Rendered], list[str]]:
     """Every block in the tree, as it is and as its source renders it, and
     every reason a block cannot be rendered.  `effects`, `host_rows`, `tag`,
-    `sizes`, `known_signatures`, `reserved` and `commands` stand in for the
+    `ceiling`, `sizes`, `known_signatures`, `reserved` and `commands` stand in for the
     registries; by default the tree's own are read."""
     names = list(effects) if effects is not None else effect_names()
     blocks, errors = effect_blocks(root, names)
@@ -935,6 +1002,7 @@ def plan(
         limitation_blocks(root),
         roster_blocks(root, host_rows if host_rows is not None else host_import_rows()),
         handle_tag_blocks(root, tag if tag is not None else handle_tag()),
+        heap_ceiling_blocks(root, ceiling if ceiling is not None else heap_ceiling()),
         element_size_blocks(
             root, sizes if sizes is not None else element_sizes()),
         signature_blocks(

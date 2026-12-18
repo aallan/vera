@@ -637,7 +637,17 @@ class TypeEnv:
             type_params=None,
             operations={
                 "print": OpInfo("print", (STRING,), UNIT, "IO"),
-                "read_line": OpInfo("read_line", (UNIT,), STRING, "IO"),
+                # One byte of standard input each, as it is (#1731): the
+                # library defines `IO.read_line` and `IO.read_char` over
+                # them.  `read_key_byte` reads a terminal in cbreak mode.
+                "read_stdin_byte": OpInfo(
+                    "read_stdin_byte", (UNIT,),
+                    AdtType("Result", (BYTE, STRING)), "IO",
+                ),
+                "read_key_byte": OpInfo(
+                    "read_key_byte", (UNIT,),
+                    AdtType("Result", (BYTE, STRING)), "IO",
+                ),
                 # A file's bytes, unchanged in both directions (#1711).
                 "read_bytes": OpInfo(
                     "read_bytes", (STRING,),
@@ -662,16 +672,9 @@ class TypeEnv:
                 "sleep": OpInfo("sleep", (NAT,), UNIT, "IO"),
                 "time": OpInfo("time", (UNIT,), NAT, "IO"),
                 "stderr": OpInfo("stderr", (STRING,), UNIT, "IO"),
-                # Single-character input — for real-time CLI
-                # programs (paced REPLs, terminal games, navigation
-                # tools).  Result-typed because raw-mode entry can
-                # fail (no TTY, EOF, system error).  See #618.
-                "read_char": OpInfo(
-                    "read_char", (UNIT,),
-                    AdtType("Result", (STRING, STRING)), "IO",
-                ),
                 # The operations the standard library defines over the
-                # byte operations above (`IO.read_file`, `IO.write_file`):
+                # byte operations above (`IO.read_file`, `IO.write_file`,
+                # `IO.read_line`, `IO.read_char`):
                 # each signature is its defining function's declaration in
                 # `vera/library/io.vera` (spec 9.1.2, 9.5.1).
                 **{
