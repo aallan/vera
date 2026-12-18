@@ -224,14 +224,16 @@ def execute_wasi_p2(
     config.stdout_custom = _on_stdout
     config.stderr_custom = _on_stderr
     del _on_stdout, _on_stderr
-    # wasmtime reads given input from a file; the file is removed once the
-    # store has let it go.
+    # wasmtime reads given input from a file, made inside the boundary
+    # below, so the file is removed and the store released whatever fails,
+    # the file's own writing included; it is removed once the store has
+    # let it go.
     stdin_path: str | None = None
-    if stdin is not None:
-        handle, stdin_path = tempfile.mkstemp(prefix="vera-stdin-")
-        with os.fdopen(handle, "wb") as raw:
-            raw.write(stdin)
     try:
+        if stdin is not None:
+            handle, stdin_path = tempfile.mkstemp(prefix="vera-stdin-")
+            with os.fdopen(handle, "wb") as raw:
+                raw.write(stdin)
         return _run_component(
             store, config, linker, component,
             out_buf, err_buf, err_writes,

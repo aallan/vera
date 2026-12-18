@@ -96,25 +96,42 @@ class Rendered(NamedTuple):
 # ---------------------------------------------------------------------------
 
 _BLOCK_NAME = r"[a-z][a-z0-9-]*"
-_MARKERS = {
-    "html": re.compile(rf"<!--\s*render_lists:(begin|end)\s+({_BLOCK_NAME})\s*-->"),
-    "vim": re.compile(rf'"\s*render_lists:(begin|end)\s+({_BLOCK_NAME})'),
-    "json": re.compile(rf'"comment":\s*"render_lists:({_BLOCK_NAME})",?'),
-    "js": re.compile(rf"//\s*render_lists:(begin|end)\s+({_BLOCK_NAME})"),
-    "vera": re.compile(rf"--\s*render_lists:(begin|end)\s+({_BLOCK_NAME})"),
+
+
+class _Syntax(NamedTuple):
+    """A comment syntax the markers are written in: the file suffixes that
+    use it, the pattern a marker line matches, and a block's begin marker
+    as a refusal shows it (``{name}`` the block's)."""
+
+    suffixes: tuple[str, ...]
+    marker: re.Pattern[str]
+    begin: str
+
+
+#: Every syntax, in one table, so each has its pattern and its example; a
+#: file whose suffix no other names is Markdown or XML, ``html``.
+_SYNTAXES = {
+    "json": _Syntax((".json",),
+                    re.compile(rf'"comment":\s*"render_lists:({_BLOCK_NAME})",?'),
+                    '"comment": "render_lists:{name}"'),
+    "vim": _Syntax((".vim",),
+                   re.compile(rf'"\s*render_lists:(begin|end)\s+({_BLOCK_NAME})'),
+                   '" render_lists:begin {name}'),
+    "js": _Syntax((".mjs", ".js"),
+                  re.compile(rf"//\s*render_lists:(begin|end)\s+({_BLOCK_NAME})"),
+                  "// render_lists:begin {name}"),
+    "vera": _Syntax((".vera",),
+                    re.compile(rf"--\s*render_lists:(begin|end)\s+({_BLOCK_NAME})"),
+                    "-- render_lists:begin {name}"),
+    "html": _Syntax((),
+                    re.compile(rf"<!--\s*render_lists:(begin|end)\s+({_BLOCK_NAME})\s*-->"),
+                    "<!-- render_lists:begin {name} -->"),
 }
 
 
 def _syntax(path: str) -> str:
-    if path.endswith(".json"):
-        return "json"
-    if path.endswith(".vim"):
-        return "vim"
-    if path.endswith((".mjs", ".js")):
-        return "js"
-    if path.endswith(".vera"):
-        return "vera"
-    return "html"
+    return next((name for name, syntax in _SYNTAXES.items()
+                 if syntax.suffixes and path.endswith(syntax.suffixes)), "html")
 
 
 def _times(count: int) -> str:
@@ -132,7 +149,7 @@ def read_blocks(text: str, path: str) -> dict[str, tuple[int, int]] | str:
     line that closes its rule.
     """
     syntax = _syntax(path)
-    marker = _MARKERS[syntax]
+    marker = _SYNTAXES[syntax].marker
     lines = text.splitlines(keepends=True)
     offsets = list(itertools.accumulate((len(line) for line in lines), initial=0))
     begins: dict[str, list[int]] = {}
@@ -178,12 +195,7 @@ def read_blocks(text: str, path: str) -> dict[str, tuple[int, int]] | str:
 
 
 def _begin_example(path: str, name: str) -> str:
-    return {
-        "html": f"<!-- render_lists:begin {name} -->",
-        "vim": f'" render_lists:begin {name}',
-        "json": f'"comment": "render_lists:{name}"',
-        "js": f"// render_lists:begin {name}",
-    }[_syntax(path)]
+    return _SYNTAXES[_syntax(path)].begin.format(name=name)
 
 
 def _read(root: Path, path: str, names: set[str]) -> tuple[str, dict[str, tuple[int, int]]] | str:

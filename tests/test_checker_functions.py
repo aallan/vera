@@ -945,9 +945,10 @@ public fn main(-> @Unit)
 """)
 
     def test_io_read_line_is_not_a_string(self) -> None:
-        """IO.read_line(()) bound at String is refused: end of input is an
-        Err a program handles, not an empty line."""
-        _check_err("""
+        """IO.read_line(()) bound at String is refused with the code the
+        upgrade note names (E170): end of input is an Err a program
+        handles, not an empty line."""
+        errs = _check_err("""
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
@@ -955,6 +956,7 @@ public fn main(-> @Unit)
   IO.print(@String.0)
 }
 """, "String")
+        assert [e.error_code for e in errs] == ["E170"], errs
 
     def test_io_read_file_returns_result(self) -> None:
         """IO.read_file returns Result<String, String>."""

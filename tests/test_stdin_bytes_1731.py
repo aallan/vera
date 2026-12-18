@@ -42,11 +42,13 @@ from __future__ import annotations
 
 import base64
 import functools
+import io
 import json
 import os
 import subprocess
 import sys
-from collections.abc import Callable
+import types
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -501,3 +503,209 @@ def test_reading_lines_does_work_linear_in_the_bytes(shape: str, data: bytes) ->
     assert total == data.count(b"a"), shape
     assert work["alloc_bytes"] <= ALLOC_PER_BYTE * len(data) + ALLOC_AT_END, (shape, work)
     assert work["copied_bytes"] <= COPIED_PER_BYTE * len(data), (shape, work)
+
+
+# =====================================================================
+# A host's own failure, and a Windows console, through stand-ins
+# =====================================================================
+
+#: What the module puts before a host's sentence for a failed read (spec
+#: §9.5.1), so that no failure reads as the end of input.
+FAILED = "stdin: "
+
+
+class _Raw:
+    """A stand-in for the raw reader beneath `sys.stdin`: one byte a read
+    of the bytes it holds, then *failure* raised as an `OSError` when it
+    has one, or the end of input when it does not.  It records the size
+    of every read asked of it."""
+
+    def __init__(self, data: bytes, failure: str | None = None) -> None:
+        self.data = data
+        self.at = 0
+        self.failure = failure
+        self.sizes: list[int] = []
+
+    def read(self, size: int = -1) -> bytes:
+        self.sizes.append(size)
+        if self.at < len(self.data):
+            self.at += 1
+            return self.data[self.at - 1:self.at]
+        if self.failure is not None:
+            raise OSError(self.failure)
+        return b""
+
+
+class _Console(_Raw):
+    """A stand-in for a Windows console's raw reader, `io._WindowsConsoleIO`.
+    CPython's own tests (`test_winconsoleio.py`, `test_partial_reads`)
+    show what the real one does: a typed line comes back as its UTF-8
+    bytes and `\\r\\n`, whole however few bytes each read asks for."""
+
+
+class _Stdin:
+    """`sys.stdin` as the host finds it: *raw* beneath its buffer, and the
+    descriptor *fd*."""
+
+    def __init__(self, raw: _Raw, fd: int) -> None:
+        self.buffer = types.SimpleNamespace(raw=raw)
+        self._fd = fd
+
+    def fileno(self) -> int:
+        return self._fd
+
+
+@pytest.fixture
+def code_page_fd() -> Iterator[int]:
+    """A descriptor holding what a read of a Windows console's descriptor
+    returns for `é` typed and Enter: the console code page's byte for it
+    (`0x82` in CP437), then `\\r\\n`.  A host that reads it is wrong."""
+    read_end, write_end = os.pipe()
+    os.write(write_end, b"\x82\r\n")
+    os.close(write_end)
+    yield read_end
+    os.close(read_end)
+
+
+def _from(stdin: _Stdin, monkeypatch: pytest.MonkeyPatch,
+          module: CompileResult | None = None) -> str:
+    """What the line reader (or *module*) prints natively with no input
+    given and *stdin* as the process's standard input, `_Console` taken
+    for the console's reader."""
+    monkeypatch.setattr(io, "_WindowsConsoleIO", _Console, raising=False)
+    monkeypatch.setattr(sys, "stdin", stdin)
+    ran = pipeline.run(module or _compiled("line"), budget_s=600)
+    assert ran.trap is None, ran.trap
+    return ran.stdout
+
+
+def test_repro_1731_a_console_line_is_its_utf8(
+    monkeypatch: pytest.MonkeyPatch, code_page_fd: int,
+) -> None:
+    """A Windows console is read through its own reader, which gives a
+    typed `é€` as UTF-8, split here across one-byte reads, so the line is
+    `Ok("é€\\r")`.  Before, the host read the console's descriptor, which
+    gives the code page's bytes, and the line was `Err("invalid UTF-8 at
+    byte 0")` where main gave `é€`."""
+    console = _Console("é€\r\n".encode())
+    assert _from(_Stdin(console, code_page_fd), monkeypatch) == _lines(
+        "é€\r".encode(), END)
+    assert set(console.sizes) == {1}
+
+
+def test_repro_1731_a_console_ends_and_fails_as_a_stream_does(
+    monkeypatch: pytest.MonkeyPatch, code_page_fd: int,
+) -> None:
+    """The console's reader at its end is the end of input, and its
+    failure is the module's failure sentence: a failure whose own text is
+    `EOF` included, which is not the end of input."""
+    assert _from(_Stdin(_Console(b""), code_page_fd), monkeypatch) == _lines(END)
+    assert _from(_Stdin(_Console(b"A", "EOF"), code_page_fd), monkeypatch) == _lines(
+        *[("err", FAILED + "EOF")] * FUEL)
+
+
+def test_repro_1731_a_pipe_is_read_through_its_descriptor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Standard input that is not a console is read through its
+    descriptor, whatever reader `sys.stdin` holds; a failed read of it is
+    the module's failure sentence with the host's own text, `EOF` here,
+    and not the end of input."""
+    read_end, write_end = os.pipe()
+    os.write(write_end, b"A")
+    os.close(write_end)
+    real_read = os.read
+
+    def read(fd: int, size: int) -> bytes:
+        got = real_read(fd, size)
+        if fd == read_end and not got:
+            raise OSError("EOF")
+        return got
+
+    monkeypatch.setattr(os, "read", read)
+    try:
+        assert _from(_Stdin(_Raw(b"unread"), read_end), monkeypatch) == _lines(
+            *[("err", FAILED + "EOF")] * FUEL)
+    finally:
+        os.close(read_end)
+
+
+def test_repro_1731_a_failure_whose_sentence_is_eof_is_not_the_end(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Any host whose failure's sentence is `EOF` (the WASI adapter hands
+    over a stream error's own text, and WASI reserves none) stands in
+    here: the native host's `Err` is built with the sentence `EOF`.  The
+    module still reads it as a failure, never as the end of input, so the
+    `A` before it is not returned as a last line.  Before, this printed
+    `ok A` and then the end of input.  The reader is compiled with
+    `VERA_EAGER_GC=1`, so the allocation of the failure's sentence
+    collects first, and the host's `Err` must be rooted across it."""
+    import vera.codegen.api as api
+
+    with monkeypatch.context() as patch:
+        patch.setenv("VERA_EAGER_GC", "1")
+        eager = pipeline.compile(reader("line"), file="read_line_eager.vera")
+    assert eager.ok and eager.result is not None, eager
+    assert "call $gc_collect" in eager.result.wat.split("(func $alloc_with", 1)[1][:600]
+
+    real_err = api._alloc_result_err_string
+    monkeypatch.setattr(api, "_alloc_result_err_string",
+                        lambda caller, _sentence: real_err(caller, "EOF"))
+    read_end, write_end = os.pipe()
+    os.write(write_end, b"A")
+    os.close(write_end)
+    real_read = os.read
+
+    def read(fd: int, size: int) -> bytes:
+        got = real_read(fd, size)
+        if fd == read_end and not got:
+            raise OSError("the stream failed")
+        return got
+
+    monkeypatch.setattr(os, "read", read)
+    try:
+        assert _from(_Stdin(_Raw(b""), read_end), monkeypatch,
+                     eager.result) == _lines(*[("err", FAILED + "EOF")] * FUEL)
+    finally:
+        os.close(read_end)
+
+
+def test_repro_1731_a_str_that_is_not_text_is_refused_before_the_run() -> None:
+    """`stdin=` given as a `str` is its UTF-8 bytes; a lone surrogate has
+    none, so the call is refused before the program runs, as a wrong
+    argument is, and not with Python's encoder error from inside the
+    host: whether bytes are text is the module's to say, and these are not
+    bytes at all."""
+    with pytest.raises(ValueError, match=r"stdin.*U\+DCFF.*index 6") as refused:
+        pipeline.run(_compiled("line"), stdin="first\n\udcff", budget_s=600)
+    assert not isinstance(refused.value, UnicodeError), refused.value
+
+
+def test_repro_1731_wasi_input_is_prepared_inside_the_cleanup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """The file the WASI host hands given input to wasmtime through is
+    made inside the boundary that cleans up after the run: when writing
+    it fails, the file is removed and the store is still released.
+    Before, the failure left the file and skipped the release."""
+    import tempfile
+
+    import vera.runtime.wasi_host as wasi_host
+
+    real_mkstemp = tempfile.mkstemp
+    monkeypatch.setattr(tempfile, "mkstemp",
+                        lambda **kw: real_mkstemp(dir=tmp_path, **kw))
+    released: list[object] = []
+    real_release = wasi_host._release_store
+
+    def release(store: object, events: object) -> None:
+        released.append(store)
+        real_release(store, events)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(wasi_host, "_release_store", release)
+    with pytest.raises(TypeError):
+        # A `str` is not bytes, so writing it to the file raises.
+        execute_wasi_p2(_compiled("line"), stdin="not bytes")  # type: ignore[arg-type]
+    assert list(tmp_path.iterdir()) == []
+    assert len(released) == 1

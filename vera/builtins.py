@@ -910,6 +910,12 @@ class HostImport:
 #: becomes a ``Result<Byte, String>`` (``vera/codegen/assembly.py``).
 HOST_BYTE_RESULT = "host_byte_result"
 
+#: What :data:`HOST_BYTE_RESULT` puts before the sentence of a failure a
+#: host returns, so that no failure is ever ``Err("EOF")``, the end of
+#: input, whatever its host's own words (spec §9.5.1).  Both byte-result
+#: imports read standard input.
+HOST_BYTE_FAILURE = "stdin: "
+
 
 #: The two worlds of ``--target wasi-p2``: the command and the HTTP server.
 WASI_CLI = "cli"

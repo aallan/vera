@@ -190,12 +190,15 @@ The output is captured in a buffer so the caller can inspect it programmatically
 
 **Import:** `(import "vera" "read_stdin_byte" (func $vera.read_stdin_byte (result i32)))`
 
-**Returns:** `i32`: `0` to `255` for the byte read, `-1` at end of input, or otherwise a heap pointer to a `Result.Err` ADT holding the failure's sentence (tag=1, str\_ptr, str\_len), which the host allocates. The module's `$host_byte_result` makes the operation's `Result<Byte, String>` from it (Chapter 11).
+**Returns:** `i32`: `0` to `255` for the byte read, `-1` at end of input, or otherwise a heap pointer to a `Result.Err` ADT holding the failure's own sentence (tag=1, str\_ptr, str\_len), which the host allocates. The module's `$host_byte_result` makes the operation's `Result<Byte, String>` from it, putting `stdin: ` before that sentence (Chapter 11).
 
 **Behaviour:**
-1. If `execute()` was given `stdin` (a `str`, read as its UTF-8 bytes, or `bytes`), take its next byte.
-2. Otherwise read one byte from the descriptor of the process's standard input, with one `read` of one byte, unbuffered, so the bytes after it stay in the stream. A terminal is read as it is: a cooked line on a Unix terminal, where Ctrl-D at the start of a line is the end of input.
-3. Return the byte, `-1` for an empty read, or an `Err` naming a failure.
+1. If `execute()` was given `stdin` (a `str`, read as its UTF-8 bytes, or `bytes`), take its next byte. A `str` holding a lone surrogate has no UTF-8 bytes, and `execute()` refuses it with `ValueError` before the program runs.
+2. Otherwise, if standard input is a Windows console, read one byte through CPython's console reader, the raw reader beneath `sys.stdin` (`io._WindowsConsoleIO`; Chapter 13, Section 13.6).
+3. Otherwise read one byte from the descriptor of the process's standard input, with one `read` of one byte, unbuffered, so the bytes after it stay in the stream. A terminal is read as it is: a cooked line on a Unix terminal, where Ctrl-D at the start of a line is the end of input.
+4. Return the byte, `-1` for an empty read, or an `Err` holding the failure's own sentence.
+
+Both reads are beneath `sys.stdin`'s own buffers, so bytes an embedding program has already read into `sys.stdin` are not there to read: a caller that has read from `sys.stdin` passes the rest of its input through `execute(stdin=...)`.
 
 One call reads one byte: the host keeps no buffer, so a child process that shares the stream reads from where the program stopped.
 
@@ -295,10 +298,12 @@ No line terminator is added; callers include `\n` if they want one. Mirrors `IO.
 
 **Behaviour:**
 1. If `execute()` was given `stdin`, take its next byte, as `vera.read_stdin_byte` does.
-2. Otherwise, if standard input is not a terminal, read one byte of it, as `vera.read_stdin_byte` does.
-3. Otherwise, on a Unix terminal, enter cbreak mode (no line buffering, no echo, `ISIG` kept, so Ctrl-C still interrupts) with `TCSANOW`, read one byte, and restore the mode in a `finally`. `TCSANOW` matters: entering cbreak with `TCSAFLUSH`, `tty.setcbreak`'s default, discards the input the terminal holds, which is the rest of a key of several bytes, so the next call would wait for a key the user has already pressed. A `\x04` read in cbreak (Ctrl-D) is the end of input, `-1`.
-4. On a Windows console, read one key with `msvcrt.getwch()`, encode it as UTF-8, return its first byte, and hold its other bytes for the next calls (Section 12.9.3 names this the one place a host holds input).
-5. Return the byte, `-1` at end of input, or an `Err` naming a failure.
+2. Otherwise, if standard input is a Windows console, read one key with `msvcrt.getwch()`, encode it as UTF-8, return its first byte, and hold its other bytes for the next calls (Section 12.9.3 names this the one place a host holds input).
+3. Otherwise, if standard input is not a Unix terminal, read one byte of it, as `vera.read_stdin_byte` does.
+4. Otherwise, on a Unix terminal, enter cbreak mode (no line buffering, no echo, `ISIG` kept, so Ctrl-C still interrupts) with `TCSANOW`, read one byte, and restore the mode in a `finally`. `TCSANOW` matters: entering cbreak with `TCSAFLUSH`, `tty.setcbreak`'s default, discards the input the terminal holds, which is the rest of a key of several bytes, so the next call would wait for a key the user has already pressed. A `\x04` read in cbreak (Ctrl-D) is the end of input, `-1`.
+5. Return the byte, `-1` at end of input, or an `Err` holding the failure's own sentence.
+
+A byte held from a console key is returned before the console is read again, by either operation.
 
 #### 12.4.1.12 IO.read\_bytes
 
@@ -799,7 +804,7 @@ The browser runtime provides browser-appropriate implementations of IO operation
 | Operation | Browser Behaviour | Reference (Python) Behaviour |
 |-----------|-------------------|------------------------------|
 | `IO.print` | Appends to internal buffer, flushed via `getStdout()` | Writes to stdout capture buffer |
-| `IO.read_stdin_byte` (and `IO.read_line`, which the module defines over it) | The next byte of the given input (`stdin` lines, each followed by `\n`, or raw bytes); when none was given, `prompt()` reads a line, sent as its UTF-8 bytes and a `\n`, and a cancelled prompt is the end of input | The next byte of the `stdin` parameter or of the process's standard input, one `os.read` of one byte |
+| `IO.read_stdin_byte` (and `IO.read_line`, which the module defines over it) | The next byte of the given input (`stdin` lines, each followed by `\n`, or raw bytes); when none was given, `prompt()` reads a line, sent as its UTF-8 bytes and a `\n`, and a cancelled prompt is the end of input | The next byte of the `stdin` parameter or of the process's standard input, one `os.read` of one byte, or on a Windows console one read of one byte through CPython's console reader |
 | `IO.read_key_byte` (and `IO.read_char`) | The next byte of the given input, `Err("EOF")` once it is spent; with no input given, returns `Result.Err`, since reading a key needs JSPI suspend/resume and the browser runtime does not implement it | Unix TTY: cbreak entered with `TCSANOW`, one `os.read` of one byte, the mode restored in a `finally`. cbreak, not raw, so `ISIG` stays on and Ctrl-C still raises `SIGINT` (exit 130) instead of arriving as a byte; Ctrl-D (`\x04`) reaches the read as a literal in cbreak and is the end of input. Windows console: `msvcrt.getwch()`, the key's UTF-8 bytes returned one per call, its other bytes held until they are. Redirected or piped stdin (either platform): one byte, where a `\x04` in the stream is an ordinary byte and only an empty read is the end of input |
 | `IO.read_bytes`, `IO.write_bytes` | Return `Result.Err("File I/O not available in browser")`, and so do `IO.read_file` and `IO.write_file`, which the module defines over them | Read and write the filesystem |
 | `IO.args` | Returns configurable array (default empty) | Returns CLI arguments |

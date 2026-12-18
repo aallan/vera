@@ -9,6 +9,7 @@ See spec/11-compilation.md for the compilation specification.
 
 from __future__ import annotations
 
+import io
 import os
 import struct
 import sys
@@ -568,8 +569,13 @@ def execute(
         Takes precedence over ``args`` when provided.
     stdin : str | bytes | None
         The standard input ``IO.read_stdin_byte`` and ``IO.read_key_byte``
-        read, a ``str`` as its UTF-8 bytes.  If *None*, they read the
-        process's standard input.
+        read, a ``str`` as its UTF-8 bytes (one holding a lone surrogate,
+        which has none, raises ``ValueError`` before the program runs).
+        If *None*, they read the process's standard input, one byte a read,
+        beneath ``sys.stdin``'s own buffers: through the descriptor, or a
+        Windows console's raw reader.  Bytes the caller has already read
+        into ``sys.stdin`` are not there to read, so a caller that has read
+        from ``sys.stdin`` passes the rest through ``stdin=``.
     cli_args : list[str] | None
         Command-line arguments returned by ``IO.args``.
     env_vars : dict[str, str] | None
@@ -610,11 +616,22 @@ def execute(
     # Captured output from IO.print
     output_buf = StringIO()
 
-    # The standard input given in place of the process's, as bytes.
-    stdin_given = (
-        None if stdin is None
-        else BytesIO(stdin.encode("utf-8") if isinstance(stdin, str) else stdin)
-    )
+    # The standard input given in place of the process's, as bytes.  A str
+    # with no UTF-8 bytes (a lone surrogate) is refused here, before the
+    # program runs, as a wrong argument is: the host moves bytes, and
+    # whether bytes are text is the module's to say.
+    stdin_given: BytesIO | None = None
+    if isinstance(stdin, str):
+        try:
+            stdin_given = BytesIO(stdin.encode("utf-8"))
+        except UnicodeEncodeError as exc:
+            raise ValueError(
+                f"execute(stdin=...): the str holds U+{ord(stdin[exc.start]):04X}"
+                f" at index {exc.start}, a lone surrogate, which has no UTF-8"
+                " bytes; pass bytes, or a str that is text"
+            ) from exc
+    elif stdin is not None:
+        stdin_given = BytesIO(stdin)
 
     # stderr buffer for IO.stderr — only captured when requested
     # (default: fall through to real sys.stderr so CLI-style programs
@@ -823,18 +840,36 @@ def execute(
     # trampoline to `execute()`'s one exit-130 handler (#599), after the
     # terminal mode's `finally` has restored the terminal.
 
+    # A failure is returned as its own sentence, which the module puts
+    # `HOST_BYTE_FAILURE` before (`$host_byte_result`), so no failure reads
+    # as the end of input whatever its words.
+    #
     # A Windows console key's UTF-8 bytes after the first, which the next
     # calls return: the one key `msvcrt.getwch()` delivered whole.
     held_key = bytearray()
 
-    def read_fd_byte(fd: int) -> int | str:
-        """One byte of *fd*, unbuffered, so the bytes after it stay in the
-        stream for the next read or a child process that shares it."""
+    def read_one(read: Callable[[int], bytes | None]) -> int | str:
+        """One byte from *read*, a read of at most the size it is given:
+        the byte, -1 for an empty read, or the failure's own sentence."""
         try:
-            got = os.read(fd, 1)
+            got = read(1)
         except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
-            return f"stdin read failed: {exc}"
+            return str(exc)
         return got[0] if got else -1
+
+    def stdin_console() -> Any:
+        """The one place that decides whether standard input is a Windows
+        console: the raw reader beneath `sys.stdin` when it is CPython's
+        console reader, `io._WindowsConsoleIO`, which reads the console's
+        wide characters (keeping its line editing and echo) and hands back
+        UTF-8, holding a character's other bytes across one-byte reads;
+        otherwise None.  The console's descriptor gives the code page's
+        bytes instead."""
+        console_io = getattr(io, "_WindowsConsoleIO", None)
+        raw = getattr(getattr(sys.stdin, "buffer", None), "raw", None)
+        if console_io is not None and isinstance(raw, console_io):
+            return raw
+        return None
 
     def read_console_key() -> int | str:  # pragma: no cover — Windows-only
         """One key from a Windows console, its first UTF-8 byte returned and
@@ -892,24 +927,27 @@ def execute(
 
     def next_stdin_byte(*, key: bool) -> int | str:
         """The next byte of standard input, -1 at its end, or a failure's
-        sentence: the given input's, a held key's, or the process's, read as
-        a key in cbreak mode when *key* and it is a terminal."""
+        sentence: the given input's, a held key's, or the process's.  A
+        Windows console is read through its own reader, a line as it is
+        and a key with `msvcrt.getwch()`; a Unix terminal is read as it
+        is, or as a key in cbreak mode when *key*; anything else, a pipe
+        or a file, through its descriptor."""
         if stdin_given is not None:
-            got = stdin_given.read(1)
-            return got[0] if got else -1
+            return read_one(stdin_given.read)
         if held_key:  # pragma: no cover — Windows-only
             first = held_key[0]
             del held_key[0]
             return first
+        console = stdin_console()
+        if console is not None:
+            return read_console_key() if key else read_one(console.read)
         try:
             fd = sys.stdin.fileno()
         except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
             return f"stdin.fileno() failed: {exc}"
-        if key and os.isatty(fd):
-            if sys.platform == "win32":  # pragma: no cover — Windows-only
-                return read_console_key()
+        if key and sys.platform != "win32" and os.isatty(fd):
             return read_terminal_key(fd)
-        return read_fd_byte(fd)
+        return read_one(lambda size: os.read(fd, size))
 
     def byte_or_err(caller: wasmtime.Caller, got: int | str) -> int:
         return got if isinstance(got, int) else _alloc_result_err_string(caller, got)

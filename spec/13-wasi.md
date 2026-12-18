@@ -181,7 +181,20 @@ pinned by tests:
   delivers a typed line as `text\r\n`; `IO.read_line` ends the line at
   the `\n` and keeps the `\r`, as it does for a CRLF in a pipe or a
   file on every platform, so a console line reads as `Ok("text\r")`.
-  The reference runtime reads a Windows console key with
+  The reference runtime reads a Windows console line one byte a read
+  through CPython's console reader, the raw reader beneath `sys.stdin`
+  (`io._WindowsConsoleIO`), and never through the console's descriptor,
+  which gives the console code page's bytes (a typed `é` is `0x82` under
+  code page 437, which is not UTF-8).  The reader reads the console's
+  wide characters and gives their UTF-8 bytes, a character's later bytes
+  held by the reader across one-byte reads; the console edits and echoes
+  the line as it does for `input()`, and Ctrl-Z ends the input as the
+  reader reads it.  The reader does not give a character outside the
+  Basic Multilingual Plane whole (CPython's bpo-38325, which CPython's
+  own console tests skip), so such a character typed at a console does
+  not read as itself, through the reader or through `input()`.  A console CPython reads through its descriptor instead
+  (`PYTHONLEGACYWINDOWSSTDIO` set) is read as a stream, in the code
+  page's bytes.  The reference runtime reads a Windows console key with
   `msvcrt.getwch()` and holds the key's other UTF-8 bytes for the next
   `IO.read_key_byte` calls, one key at most: the only standard input a
   host holds (Chapter 12, Section 12.4.1.11).

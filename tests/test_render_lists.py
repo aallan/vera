@@ -357,6 +357,29 @@ class TestMarkers:
         assert isinstance(spans, str)
         assert reason in spans
 
+    @pytest.mark.parametrize("suffix", [
+        suffix for syntax in RL._SYNTAXES.values()
+        for suffix in syntax.suffixes or (".md",)])
+    def test_a_missing_block_names_its_own_begin_marker(
+        self, suffix: str, tmp_path: Path,
+    ) -> None:
+        """A file of every suffix of every syntax the renderer reads,
+        holding none of the block it must: the refusal shows the begin
+        marker in that file's own syntax, a marker its own pattern reads as
+        that block's begin.  When the examples were a second table, a
+        `.vera` file raised `KeyError` here."""
+        path = f"lib/f{suffix}"
+        (tmp_path / "lib").mkdir()
+        (tmp_path / path).write_text("nothing here\n", encoding="utf-8")
+        read = RL._read(tmp_path, path, {"blk"})
+        assert isinstance(read, str), read
+        shown = re.search(r"opens with `(.*)`", read)
+        assert shown is not None, read
+        # Alone in a file, the begin marker opens `blk` and nothing closes it.
+        spans = RL.read_blocks(shown.group(1) + "\n", path)
+        assert spans in ("the `blk` block's end marker is missing",
+                         "the `blk` block's rule never closes"), spans
+
     def test_a_block_the_renderer_does_not_know_is_refused(self, tmp_path: Path) -> None:
         """A misspelt or leftover block in a target file is an error, not a
         block nothing renders."""
