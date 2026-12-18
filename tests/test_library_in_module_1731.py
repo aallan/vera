@@ -225,18 +225,15 @@ _HEAD = "  requires(true)\n  ensures(true)\n  effects(pure)\n"
 _HELPERS = f"""\
 private fn fix_obj(@Unit -> @Json)
 {_HEAD}{{
-  match json_parse("{{\\"n\\": 2.0, \\"s\\": \\"xy\\", \\"b\\": true, \\"f\\": false, \\"arr\\": [1, 2, 3], \\"o\\": {{\\"k\\": 1}}}}") {{
-    Ok(@Json) -> @Json.0,
-    Err(@String) -> JNull
-  }}
+  JObject(map_insert(map_insert(map_insert(map_insert(map_insert(map_insert(
+    map_new(), "n", JNumber(2.0)), "s", JString("xy")), "b", JBool(true)),
+    "f", JBool(false)), "arr", fix_arr(())),
+    "o", JObject(map_insert(map_new(), "k", JNumber(1.0)))))
 }}
 
 private fn fix_arr(@Unit -> @Json)
 {_HEAD}{{
-  match json_parse("[1, 2, 3]") {{
-    Ok(@Json) -> @Json.0,
-    Err(@String) -> JNull
-  }}
+  JArray([JNumber(1.0), JNumber(2.0), JNumber(3.0)])
 }}
 
 private fn fix_html(@Unit -> @HtmlNode)
@@ -315,6 +312,10 @@ USES: dict[str, tuple[str, int]] = {
         ' + bool_code(json_get_bool(fix_obj(()), "n"))', 123),
     "json_get_int": ('int_or_zero(json_get_int(fix_obj(()), "n"))', 2),
     "json_get_array": ('some_flag(json_get_array(fix_obj(()), "arr"))', 1),
+    # `fix_arr` holds `[1, 2, 3]`, which prints in seven bytes.
+    "json_parse": ('match json_parse("[1, 2, 3, 4]") '
+                   "{ Ok(@Json) -> json_array_length(@Json.0), Err(@String) -> 0 }", 4),
+    "json_stringify": ("nat_to_int(string_length(json_stringify(fix_arr(()))))", 7),
     "html_attr": ('some_flag(html_attr(fix_html(()), "href"))', 1),
     "option_unwrap_or": ("option_unwrap_or(Some(5), 0)", 5),
     "option_map": (
@@ -1237,7 +1238,7 @@ public fn twice(@Int -> @Int)
 
 def test_repro_one_accessor_holds_it_and_its_callees_and_nothing_else() -> None:
     """`json_get_string` calls `json_get` and `json_as_string`: the module
-    holds those three, and none of the other fourteen Json functions."""
+    holds those three, and none of the other sixteen Json functions."""
     compiled = pipeline.compile(_ONE_ACCESSOR, file="one.vera")
     assert compiled.ok
     assert held_library(compiled.wasm_bytes) == {
@@ -1273,6 +1274,23 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "json_array_length": {("verified", "requires"): 1, ("tier3", "ensures"): 1},
     "json_as_int": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                     ("tier3", "float_to_int_domain"): 1},
+    # A function's `where` helpers count as the function's.
+    "json_parse": {("verified", "requires"): 34, ("verified", "ensures"): 34,
+                   ("verified", "div_zero"): 19, ("verified", "int_overflow"): 22,
+                   ("tier3", "call_pre"): 5, ("tier3", "decreases"): 6,
+                   ("tier3", "index_bounds"): 6, ("tier3", "int_overflow"): 51,
+                   ("tier3", "nat_sub"): 6,
+                   # JNumber's refined field: proved where a parsed value is
+                   # placed in an array or a map, checked at run time over
+                   # parse_float64's Ok (a built-in states no ensures).
+                   ("verified", "refine_bind"): 2, ("tier3", "refine_bind"): 1},
+    "json_stringify": {("verified", "requires"): 15, ("verified", "ensures"): 15,
+                       ("verified", "div_zero"): 2, ("verified", "index_bounds"): 1,
+                       ("verified", "int_overflow"): 12, ("verified", "nat_bind"): 5,
+                       ("verified", "refine_bind"): 3, ("tier3", "call_pre"): 6,
+                       ("tier3", "decreases"): 5, ("tier3", "index_bounds"): 7,
+                       ("tier3", "int_overflow"): 1, ("tier3", "nat_bind"): 1,
+                       ("tier3", "nat_sub"): 2},
 }
 
 
@@ -1285,15 +1303,32 @@ def _probe() -> str:
         for name, (expr, _digest) in sorted(USES.items()))])
 
 
+def _helper_owners(verified: pipeline.LibraryVerified) -> dict[str, str]:
+    """The library function each of the library's `where` helpers belongs
+    to, by the name its obligations carry (the helper's own)."""
+    owners: dict[str, str] = {}
+
+    def walk(decl: ast.FnDecl, top: str) -> None:
+        for helper in decl.where_fns or ():
+            owners[helper.name.rpartition("$where$")[2]] = top
+            walk(helper, top)
+
+    for tld in verified.typed.prelude:
+        if isinstance(tld.decl, ast.FnDecl):
+            walk(tld.decl, tld.decl.name)
+    return owners
+
+
 @functools.cache
 def _library_verification() -> tuple[
         dict[str, collections.Counter[tuple[str, str]]],
         pipeline.LibraryVerified]:
     """The library's records under the probe, counted by function."""
     verified = pipeline.verify_library(_probe(), file="probe.vera")
+    owner = _helper_owners(verified)
     totals: dict[str, collections.Counter[tuple[str, str]]] = {}
     for record in verified.result.obligations[verified.program_records:]:
-        base = record.fn_name.split("$")[0]
+        base = owner.get(record.fn_name, record.fn_name.split("$")[0])
         totals.setdefault(base, collections.Counter())[
             (str(record.status), str(record.kind))] += 1
     return totals, verified
@@ -1316,8 +1351,9 @@ def test_repro_every_library_runtime_obligation_is_guarded() -> None:
     _totals, verified = _library_verification()
     result, compiled, typed = verified.result, verified.compiled, verified.typed
     library = typed.library
+    owner = _helper_owners(verified)
     records = [r for r in result.obligations
-               if r.fn_name.split("$")[0] in library]
+               if owner.get(r.fn_name, r.fn_name.split("$")[0]) in library]
     assert not [r for r in records if r.status == "tier3_unguarded"]
     joined = join(result, compiled, program=typed.program, file="probe.vera")
     assert joined.mismatches == []

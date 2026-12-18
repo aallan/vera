@@ -24,7 +24,7 @@ matrix over everything that writes or reads the stack: recursion shapes
 (a list built by `Cons`, a string built by concatenation, an `array_fold`
 accumulator with a closure per frame, `show` over a composite, whose
 accumulator lives in a reserved slot, a host built-in that pushes from the
-host, `IO.args` and `json_parse`, a `throw` caught across chunks, and a tail
+host, `IO.args`, the library's `json_parse`, a `throw` caught across chunks, and a tail
 loop at the bottom of a recursion) × every depth from 0 to `N - 1` in one
 run, so every chunk boundary is crossed at every phase, with chunks of 32
 and 64 bytes (the test makes them small; the shipped size is 16 KiB) × the
@@ -247,9 +247,9 @@ private fn depth(@Nat -> @Nat)
   a(@Nat.0)
 }
 """, "Nat", "<IO>", lambda d: d * sum(len(x) for x in ARGS), ("native", "node", "wasi")),
-    # `json_parse` per frame, the tree live across the recursion: the host
-    # walker pushes every node it builds, and an object's members go through
-    # the module's `map_from_arrays`, whose map is held in a reserved slot.
+    # `json_parse` per frame, the tree live across the recursion: the
+    # library's own parser and printer (#1731), compiled into the module,
+    # build it and its text on the heap.
     "json": ("""
 private fn j(@Nat -> @Nat)
   requires(true) ensures(true) decreases(@Nat.0) effects(pure)
@@ -271,7 +271,7 @@ private fn depth(@Nat -> @Nat)
 """, "Nat", "pure",
         lambda d: d * len(json.dumps({"k": ["ab", "cde"], "m": "xyz"},
                                      separators=(",", ":"))),
-        ("native", "node")),
+        ("native", "node", "wasi")),
     # `html_query` per frame over a tree the program builds, its matches
     # live across the recursion: the host writes each match back, pushing
     # the node's name, its attribute map and its children's array, and
@@ -373,9 +373,8 @@ def _run_node(wasm_bytes: bytes, tmp_path: Path, fn: str = "main",
               fn_args: tuple[str, ...] = ()) -> dict[str, object]:
     wasm = tmp_path / "chunks.wasm"
     wasm.write_bytes(wasm_bytes)
-    cmd = harness_command(wasm, "--fn", fn, "--args", ",".join(ARGS))
-    if fn_args:
-        cmd += ["--", *fn_args]
+    cmd = harness_command(wasm, "--fn", fn, "--args", ",".join(ARGS),
+                          *(["--", *fn_args] if fn_args else []))
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                           timeout=300, check=False)
     try:
@@ -582,11 +581,11 @@ def test_repro_a_reserved_slot_is_addressed_after_its_push(
     roots its own arguments (each closure's prologue pushes them, as
     `$hamt_insert` and the concatenation's result do), so this is read off
     the module: no local holding a saved `$gc_sp` is a store's address, and
-    the shapes that reserve a slot (`fold`, `show`, `json`) address one."""
+    the shapes that reserve a slot (`fold`, `show`) address one."""
     wat = _compile(_source(shape), helpers.GC_STACK_CHUNK, False, monkeypatch).result.wat
     after, before = _stores_through_saved_sp(wat)
     assert not before, before
-    if shape in ("fold", "show", "json"):
+    if shape in ("fold", "show"):
         assert after, shape
 
 

@@ -157,8 +157,8 @@ def _require_readable(
     one :func:`_read_wasm_string` grew under #1145 — for the same
     reason.  Its callers are :func:`_read_i32_at` and
     :func:`_read_bytes_at` (the ``decode_response_adt`` path),
-    :func:`_read_i32` and :func:`_read_f64` (reached from ``read_json``
-    on the ``json_stringify`` path), and ``markdown.py``'s own
+    :func:`_read_i32` (reached from the HTML and Markdown readers), and
+    ``markdown.py``'s own
     ``_read_i32`` / ``_read_i64`` / ``_read_string`` (walking a
     guest-built AST; the last reaches the slice through
     :func:`_slice_and_decode`).  Each
@@ -241,7 +241,7 @@ def _read_bytes_at(
 # freed memory.  Same #570/#515/#593 bug class but on the host side.
 #
 # ``_ShadowGuard`` provides exception-safe push/pop discipline.
-# Used by ``write_html`` / ``write_json`` / markdown serde to
+# Used by ``write_html`` / markdown serde to
 # root intermediate ``arr_ptr`` / ``name_ptr`` / ``wrapper_ptr``
 # across sub-tree recursion and the final Result wrapper alloc.
 #
@@ -457,9 +457,8 @@ def _wrap_handle(
 # values array it writes, and reads one back with ``map_keys$ks`` and
 # ``map_values$v<t>``, which return arrays in the map's order (insertion
 # order: a repeated key keeps its first position and takes its last
-# value).  ``<t>`` is ``b`` for a ``Json`` value (a heap pointer) and ``s``
-# for a ``String``.  The module exports the three whenever it declares a
-# JSON or HTML import or holds a ``Request`` or ``Response``
+# value).  ``<t>`` is ``s``, a ``String``.  The module exports the three
+# whenever it declares an HTML import or holds a ``Request`` or ``Response``
 # (``vera.wasm.hamt.HOST_MAPS``).
 
 def _map_export(caller: wasmtime.Caller, name: str) -> wasmtime.Func:
@@ -511,13 +510,12 @@ def _alloc_string_map(
 
 
 def _map_items(
-    caller: wasmtime.Caller, map_ptr: int, value_tag: str,
-) -> "list[tuple[str, object]]":
-    """The entries of the ``Map<String, V>`` at *map_ptr*, in its order: a
-    ``String`` value (*value_tag* ``s``) as a ``str``, a heap value (``b``)
-    as its pointer.  Each export allocates, so the map, and the keys array
-    the first returns, stay rooted across both calls; whatever else reaches
-    the map is its reader's to root (``_rooted_read``)."""
+    caller: wasmtime.Caller, map_ptr: int,
+) -> "list[tuple[str, str]]":
+    """The entries of the ``Map<String, String>`` at *map_ptr*, in its
+    order.  Each export allocates, so the map, and the keys array the first
+    returns, stay rooted across both calls; whatever else reaches the map is
+    its reader's to root (``_rooted_read``)."""
     with _ShadowGuard(caller) as guard:
         guard.push(map_ptr)
         keys_ptr, count = _map_export(caller, "map_keys$ks")(caller, map_ptr)
@@ -528,17 +526,13 @@ def _map_items(
                 _read_i32(caller, keys_ptr + PAIR_BYTES * i + 4))
             for i in range(count)
         ]
-        vals_ptr, _ = _map_export(caller, f"map_values$v{value_tag}")(caller, map_ptr)
-        values: list[object]
-        if value_tag == "s":
-            values = [
-                _read_wasm_string(
-                    caller, _read_i32(caller, vals_ptr + PAIR_BYTES * i),
-                    _read_i32(caller, vals_ptr + PAIR_BYTES * i + 4))
-                for i in range(count)
-            ]
-        else:
-            values = [_read_i32(caller, vals_ptr + POINTER_BYTES * i) for i in range(count)]
+        vals_ptr, _ = _map_export(caller, "map_values$vs")(caller, map_ptr)
+        values = [
+            _read_wasm_string(
+                caller, _read_i32(caller, vals_ptr + PAIR_BYTES * i),
+                _read_i32(caller, vals_ptr + PAIR_BYTES * i + 4))
+            for i in range(count)
+        ]
     return list(zip(keys, values, strict=True))
 
 
@@ -550,7 +544,7 @@ def _rooted_read(
 ) -> "_T":
     """``read()``, with the value at *ptr* rooted for the whole of it.
 
-    The JSON and HTML readers reach each map through the module's
+    The HTML readers reach each map through the module's
     ``map_keys$ks`` and ``map_values$v<t>``, which allocate (#1676), so a
     collection can run inside any one map's read; the value is rooted so
     that it cannot sweep a sibling the walk reaches next, whether or not
@@ -560,31 +554,16 @@ def _rooted_read(
         return read()
 
 
-def _alloc_jobject_map(
-    caller: wasmtime.Caller, keys_ptr: int, vals_ptr: int, count: int,
-) -> int:
-    """A JObject's ``Map<String, Json>`` of the *count* keys (``(ptr, len)``
-    cells) and ``Json`` pointers two arrays hold."""
-    return _alloc_map(caller, "b", keys_ptr, vals_ptr, count)
-
-
 def _alloc_attrs(caller: wasmtime.Caller, attrs: dict[object, object]) -> int:
     """An HtmlElement's ``Map<String, String>`` attributes."""
     return _alloc_string_map(caller, ((str(k), str(v)) for k, v in attrs.items()))
-
-
-def _decode_jobject(
-    caller: wasmtime.Caller, map_ptr: int,
-) -> dict[object, object]:
-    """A JObject's ``Map<String, Json>``, its values the ``Json`` pointers."""
-    return dict(_map_items(caller, map_ptr, "b"))
 
 
 def _decode_attrs(
     caller: wasmtime.Caller, map_ptr: int,
 ) -> dict[object, object]:
     """An HtmlElement's ``Map<String, String>`` attributes."""
-    return dict(_map_items(caller, map_ptr, "s"))
+    return dict(_map_items(caller, map_ptr))
 
 
 def _alloc_string(
@@ -734,7 +713,7 @@ def _alloc_result_ok_i32(
     # GC-rooting (folded into #706): ``value`` is a heap pointer held
     # only in this Python local across the struct alloc below; root it
     # so a GC there can't sweep the payload the caller just built (the
-    # Option / Json / HtmlNode / regex match).  Harmless for the one
+    # Option / HtmlNode / regex match).  Harmless for the one
     # Bool caller — 0 no-ops, 1 is out of heap range.
     with _ShadowGuard(caller) as guard:
         if value != 0:
@@ -750,7 +729,7 @@ def _alloc_result_ok_i32(
 # Shared collection marshalling helpers (#421)
 #
 # i64/f64 read+write plus the Option/Array allocation wrappers shared by the
-# Map / Set / Decimal / JSON / HTML host families.  Relocated from a
+# Map / Set / Decimal / HTML host families.  Relocated from a
 # conditional block inside execute(); all are caller-parameterised, so they
 # move to module scope unchanged.
 # ---------------------------------------------------------------------------
@@ -775,9 +754,8 @@ def _read_i32(caller: wasmtime.Caller, offset: int) -> int:
     """Read a little-endian i32 from WASM memory.
 
     Bounds-checked through :func:`_require_readable` (#1442).  Reached
-    from ``read_json`` on the ``json_stringify`` path
-    (``vera/runtime/json.py``), which walks a guest-built JSON tree by
-    following pointers read out of that tree — so every offset here
+    from the HTML reader, which walks a guest-built tree by following
+    pointers read out of that tree — so every offset here
     derives from guest memory contents rather than from an allocator,
     which is exactly the shape that must not be trusted to a raw slice.
     """
@@ -787,22 +765,6 @@ def _read_i32(caller: wasmtime.Caller, offset: int) -> int:
     buf = memory.data_ptr(caller)
     val: int = struct.unpack_from(
         "<I", bytes(buf[offset:offset + 4]),
-    )[0]
-    return val
-
-def _read_f64(caller: wasmtime.Caller, offset: int) -> float:
-    """Read a little-endian f64 from WASM memory.
-
-    Bounds-checked through :func:`_require_readable` (#1442); the
-    ``read_json`` sibling of :func:`_read_i32` above, and reached the
-    same way.
-    """
-    memory = runtime_item(caller, "memory")
-    assert isinstance(memory, wasmtime.Memory)  # noqa: S101
-    _require_readable(memory, caller, offset, 8, "f64")
-    buf = memory.data_ptr(caller)
-    val: float = struct.unpack_from(
-        "<d", bytes(buf[offset:offset + 8]),
     )[0]
     return val
 

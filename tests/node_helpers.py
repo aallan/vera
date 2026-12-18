@@ -54,11 +54,27 @@ HAS_EXNREF = _node_supports_exnref()
 needs_node = pytest.mark.skipif(not HAS_EXNREF, reason=NEEDS_NODE_REASON)
 
 
+#: The longest command line a test may start Node with, in characters as
+#: Windows joins them (:func:`subprocess.list2cmdline`).  Windows refuses a
+#: command line over 32,767 characters (``WinError 206``); this bound is
+#: well under that, so a test that would fail there fails on every
+#: platform.  Data larger than a few arguments goes in a file:
+#: :func:`run_harness` takes *stdin* that way.
+COMMAND_LINE_LIMIT = 8_000
+
+
 def node_command(script: str | PathLike[str], *args: str,
                  flags: Sequence[str] = ()) -> list[str]:
     """The command line that runs *script* under the ``node`` on ``PATH``,
-    with Node's own *flags* before it and *args* after it."""
-    return [NODE or "node", *flags, str(script), *args]
+    with Node's own *flags* before it and *args* after it, refused when it
+    is longer than :data:`COMMAND_LINE_LIMIT`."""
+    command = [NODE or "node", *flags, str(script), *args]
+    length = len(subprocess.list2cmdline(command))
+    assert length <= COMMAND_LINE_LIMIT, (
+        f"a Node command line of {length} characters: Windows refuses one over "
+        f"32,767 (WinError 206), and tests hold theirs to {COMMAND_LINE_LIMIT}; "
+        "hand the data to Node in a file (run_harness's stdin=)")
+    return command
 
 
 def harness_command(wasm: str | PathLike[str], *args: str,
@@ -68,3 +84,22 @@ def harness_command(wasm: str | PathLike[str], *args: str,
     harness (or a copy of it at *harness*): :data:`EXNREF_FLAG` and any
     further Node *flags*, then the harness's own *args* (``--fn``, ``--``)."""
     return node_command(harness, str(wasm), *args, flags=(EXNREF_FLAG, *flags))
+
+
+def run_harness(wasm: str | PathLike[str], *args: str, stdin: str | None = None,
+                flags: Sequence[str] = (),
+                timeout: float = 300) -> subprocess.CompletedProcess[str]:
+    """Run the compiled module *wasm* in the browser harness, with the
+    harness's own *args* and Node's *flags*, and return the finished process
+    (its stdout is the harness's JSON).  *stdin*, lines separated by ``\\n``,
+    reaches the program through a file beside the module (``--stdin-file``),
+    never on the command line, so its size is bounded by nothing here."""
+    given: list[str] = []
+    if stdin is not None:
+        path = Path(wasm).with_name(Path(wasm).name + ".stdin")
+        path.write_bytes(stdin.encode("utf-8"))  # bytes: no newline translation
+        given = ["--stdin-file", str(path)]
+    return subprocess.run(
+        harness_command(wasm, *given, *args, flags=flags),
+        capture_output=True, text=True, encoding="utf-8", timeout=timeout,
+        check=False)

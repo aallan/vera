@@ -403,8 +403,7 @@ def _classify_host_error(exc: BaseException) -> tuple[str, str, str]:
 
     The companion to :func:`_classify_trap` for the other half of what
     can escape a guest invocation.  A host import that raises an
-    ordinary Python exception — ``json_stringify`` refusing a non-finite
-    ``JNumber``, say — is re-raised through wasmtime's trampoline and
+    ordinary Python exception is re-raised through wasmtime's trampoline and
     arrives at ``execute()``'s handler as that exception, not as a
     ``Trap``.  Before #1302 it fell past the conversion entirely and
     reached the user as a raw interpreter traceback.

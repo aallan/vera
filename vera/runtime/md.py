@@ -50,7 +50,7 @@ def register_md(linker: wasmtime.Linker) -> None:
         # it, and stops the program.
         doc = _md_parse(text)
         # #692: same shadow-stack-rooting concern as
-        # ``host_html_parse`` / ``host_json_parse``.
+        # ``host_html_parse``.
         # write_md_block holds intermediate pointers (string
         # bodies, child-array backings) in Python locals
         # across many sub-allocs; ``guard`` keeps them

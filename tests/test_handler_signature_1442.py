@@ -54,7 +54,6 @@ from tests.codegen_helpers import _compile_ok
 from vera.codegen.wasi import emit_wasi_component
 from vera.runtime.heap import (
     _read_bytes_at,
-    _read_f64,
     _read_i32,
     _read_i32_at,
     _require_readable,
@@ -422,10 +421,10 @@ class TestTheDecodersAreBoundsChecked:
 
         The first fix guarded `_read_i32_at` / `_read_bytes_at` because
         those are what `decode_response_adt` uses.  That was the wrong
-        boundary: `heap._read_i32` / `heap._read_f64` take the same raw
-        slice and are reached from `read_json` on the `json_stringify`
-        path, and `markdown._read_i32` / `_read_i64` are a third and
-        fourth copy walking a guest-built AST by pointers read out of
+        boundary: `heap._read_i32` takes the same raw slice (`heap._read_f64`,
+        its sibling on the host `json_stringify` path, went with that host
+        in #1731), and `markdown._read_i32` / `_read_i64` are a second and
+        third copy walking a guest-built AST by pointers read out of
         that AST (the string reader beside them is the fifth, checked in
         its own cell below because it takes a pair).  In every one of
         them the offset is guest DATA rather
@@ -442,7 +441,6 @@ class TestTheDecodersAreBoundsChecked:
         size, caller = self._memory_and_caller()
         for reader, width, name in [
             (_read_i32, 4, "heap._read_i32"),
-            (_read_f64, 8, "heap._read_f64"),
             (_md_read_i32, 4, "markdown._read_i32"),
             (_md_read_i64, 8, "markdown._read_i64"),
         ]:
