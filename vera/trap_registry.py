@@ -705,10 +705,6 @@ INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
         "a failed blocking write to a standard stream",
     ),
     InternalTrap(
-        "codegen/wasi.py:_read_byte", "wasi_io_failure", 1,
-        "a failed read from stdin",
-    ),
-    InternalTrap(
         "codegen/wasi.py:_serve_handle", "wasi_io_failure", 7,
         "the server world's request / response stream failures",
     ),

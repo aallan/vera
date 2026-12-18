@@ -275,23 +275,25 @@ The memory is exported so the host runtime can read string data for IO operation
 
 ### 11.7.1 IO
 
-The `IO` effect is implemented via host imports. Each IO operation the program uses generates a corresponding import, except `read_file` and `write_file`, which the standard library defines over `read_bytes` and `write_bytes` (Chapter 9, Section 9.5.1): a program that uses one is compiled with its library definition, which imports the byte operation. The WASM import signatures:
+The `IO` effect is implemented via host imports. Each IO operation the program uses generates a corresponding import, except `read_file`, `write_file`, `read_line` and `read_char`, which the standard library defines over `read_bytes`, `write_bytes`, `read_stdin_byte` and `read_key_byte` (Chapter 9, Section 9.5.1): a program that uses one is compiled with its library definition, which imports the byte operation. The WASM import signatures:
 
 | Operation | Import signature |
 |-----------|-----------------|
 | `print` | `(import "vera" "print" (func $vera.print (param i32 i32)))` |
-| `read_line` | `(import "vera" "read_line" (func $vera.read_line (result i32 i32)))` |
+| `read_stdin_byte` | `(import "vera" "read_stdin_byte" (func $vera.read_stdin_byte (result i32)))` |
 | `read_bytes` | `(import "vera" "read_bytes" (func $vera.read_bytes (param i32 i32) (result i32)))` |
 | `write_bytes` | `(import "vera" "write_bytes" (func $vera.write_bytes (param i32 i32 i32 i32) (result i32)))` |
 | `args` | `(import "vera" "args" (func $vera.args (result i32 i32)))` |
 | `exit` | `(import "vera" "exit" (func $vera.exit (param i64)))` |
 | `get_env` | `(import "vera" "get_env" (func $vera.get_env (param i32 i32) (result i32)))` |
-| `read_char` | `(import "vera" "read_char" (func $vera.read_char (result i32)))` |
+| `read_key_byte` | `(import "vera" "read_key_byte" (func $vera.read_key_byte (result i32)))` |
 | `sleep` | `(import "vera" "sleep" (func $vera.sleep (param i64)))` |
 | `time` | `(import "vera" "time" (func $vera.time (result i64)))` |
 | `stderr` | `(import "vera" "stderr" (func $vera.stderr (param i32 i32)))` |
 
-Only the operations the program uses are imported. Operations that return host-allocated data (`read_line`, `read_char`, `read_bytes`, `write_bytes`, `args`, `get_env`) cause the module to export its `$alloc` function, as `"vera.alloc"`, so the host can allocate WASM memory.  A module that exports `"vera.alloc"` also exports `$alloc_n`, the function every built-in sizes its result through, as `"vera.alloc_n"` (Chapter 12, Section 12.2.3).  Every name the module exports its runtime under starts with `vera.`, which no Vera identifier can spell, so a program's public function named `alloc` is exported beside the allocator.
+`read_stdin_byte` and `read_key_byte` return one `i32`, a byte or an error: `0` to `255` is the byte, `-1` is the end of input, and any other value is the address of an `Err` holding the host's sentence, which the host allocates on that path alone (a heap address is never below 256). The module turns the number into the operation's `Result<Byte, String>` in one function, `$host_byte_result`, which every such import's call is followed by. For a failure it replaces the `Err`'s sentence with `stdin: ` followed by the host's sentence, so no host's failure reads as the end of input (Chapter 9, Section 9.5.1).
+
+Only the operations the program uses are imported. Operations that return host-allocated data (`read_stdin_byte`, `read_key_byte`, `read_bytes`, `write_bytes`, `args`, `get_env`) cause the module to export its `$alloc` function, as `"vera.alloc"`, so the host can allocate WASM memory.  A module that exports `"vera.alloc"` also exports `$alloc_n`, the function every built-in sizes its result through, as `"vera.alloc_n"` (Chapter 12, Section 12.2.3).  Every name the module exports its runtime under starts with `vera.`, which no Vera identifier can spell, so a program's public function named `alloc` is exported beside the allocator.
 
 `IO.exit` emits `unreachable` after the call since the process terminates. Operations returning `Result` or `Option` return an `i32` heap pointer to the ADT; operations returning `String` or `Array<String>` return an `(i32, i32)` pair.
 

@@ -917,15 +917,46 @@ public fn main(-> @Unit)
 """, "expects 1 argument")
 
     def test_io_read_line_type_checks(self) -> None:
-        """IO.read_line(()) should type-check cleanly."""
+        """IO.read_line(()) is a Result<String, String> and type-checks
+        cleanly."""
         _check_clean("""
+public fn main(-> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  let @Result<String, String> = IO.read_line(());
+  match @Result<String, String>.0 {
+    Ok(@String) -> IO.print(@String.0),
+    Err(@String) -> IO.stderr(@String.0)
+  }
+}
+""")
+
+    def test_io_byte_operations_type_check(self) -> None:
+        """IO.read_stdin_byte(()) and IO.read_key_byte(()) are each a
+        Result<Byte, String>."""
+        _check_clean("""
+public fn main(-> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  let @Result<Byte, String> = IO.read_stdin_byte(());
+  let @Result<Byte, String> = IO.read_key_byte(());
+  ()
+}
+""")
+
+    def test_io_read_line_is_not_a_string(self) -> None:
+        """IO.read_line(()) bound at String is refused with the code the
+        upgrade note names (E170): end of input is an Err a program
+        handles, not an empty line."""
+        errs = _check_err("""
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   let @String = IO.read_line(());
   IO.print(@String.0)
 }
-""")
+""", "String")
+        assert [e.error_code for e in errs] == ["E170"], errs
 
     def test_io_read_file_returns_result(self) -> None:
         """IO.read_file returns Result<String, String>."""
@@ -1011,7 +1042,7 @@ effect IO {
   op print(String -> Unit);
 }
 
-public fn main(-> @String)
+public fn main(-> @Result<String, String>)
   requires(true) ensures(true) effects(<IO>)
 { IO.read_line(()) }
 """)
@@ -1023,7 +1054,7 @@ public fn main(-> @String)
         _check_clean("""
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
-{ IO.print(IO.read_line(())) }
+{ IO.print(result_unwrap_or(IO.read_line(()), "")) }
 """)
 
 

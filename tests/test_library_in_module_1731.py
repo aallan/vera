@@ -45,7 +45,7 @@ from pathlib import Path
 import pytest
 
 from tests import pipeline
-from tests.node_helpers import harness_command, needs_node
+from tests.node_helpers import needs_node, run_harness
 from vera import ast
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -361,7 +361,19 @@ USES: dict[str, tuple[str, int]] = {
     "io_write_file": (
         'match IO.write_file("no-such-dir/out.txt", "x") '
         "{ Ok(@Unit) -> 1, Err(@String) -> 3 }", 3),
+    # Every cell runs with CELL_STDIN on standard input: the line is its
+    # two characters, and the first character of what is left is "y".
+    "io_read_line": (
+        "match IO.read_line(()) { Ok(@String) -> "
+        'if @String.0 == "xy" then { 5 } else { 0 }, Err(@String) -> 0 }', 5),
+    "io_read_char": (
+        "match IO.read_char(()) { Ok(@String) -> "
+        'if @String.0 == "x" then { 6 } else { 0 }, Err(@String) -> 0 }', 6),
 }
+
+#: The standard input every cell is run with, on both hosts, so a cell that
+#: reads it reads the same bytes wherever it runs (#1731).
+CELL_STDIN = b"xy\n"
 
 _OK_FOUR = f"""\
 private fn ok_four(@Unit -> @Result<Int, String>)
@@ -441,16 +453,14 @@ def _compiled(name: str, way: str) -> tuple[str, int, bytes, str]:
     source, digest = _cell_program(name, way)
     compiled = pipeline.compile(source, file=f"cell_{name}_{way}.vera")
     assert compiled.ok, [d.description for d in compiled.diagnostics]
-    return source, digest, compiled.wasm_bytes, pipeline.run(compiled).stdout
+    return (source, digest, compiled.wasm_bytes,
+            pipeline.run(compiled, stdin=CELL_STDIN).stdout)
 
 
 def _node(wasm: bytes, tmp_path: Path) -> str:
     path = tmp_path / "cell.wasm"
     path.write_bytes(wasm)
-    proc = subprocess.run(
-        harness_command(path),
-        capture_output=True, text=True, encoding="utf-8", timeout=60,
-        check=False)
+    proc = run_harness(path, stdin=CELL_STDIN, timeout=60)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
     return str(out["stdout"])
@@ -1291,6 +1301,14 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                        ("tier3", "decreases"): 5, ("tier3", "index_bounds"): 7,
                        ("tier3", "int_overflow"): 1, ("tier3", "nat_bind"): 1,
                        ("tier3", "nat_sub"): 2},
+    # #1731: the two reads.  A read loop's fuel is a `Nat` the
+    # verifier cannot bound, so its `decreases` is checked where it runs.
+    "io_read_line": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                     ("tier3", "decreases"): 1, ("verified", "int_overflow"): 1,
+                     ("verified", "nat_bind"): 1},
+    "io_read_char": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                     ("tier3", "decreases"): 1, ("verified", "int_overflow"): 2,
+                     ("verified", "nat_bind"): 2},
 }
 
 

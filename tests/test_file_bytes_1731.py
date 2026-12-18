@@ -37,18 +37,14 @@ have a filesystem.  The browser runtime has none: it refuses
 (`test_read_file_is_err_stub_in_browser`,
 `test_write_file_is_err_stub_in_browser`).
 
-`IO.read_line`, `IO.print` and `IO.stderr` are in the same class and are
-not defined in the module yet: which `String` `IO.read_line` makes of a
-line that is not UTF-8, or that ends in `\\r\\n`, has no failure value to
-carry the answer, and the choice is open.  Its two disagreements on main
-are the strict `xfail` repros at the end of this file.
+`IO.read_line` and `IO.read_char` are in the same class, and are defined
+in the module over the standard-input byte operations: their instrument is
+`tests/test_stdin_bytes_1731.py`.
 """
 
 from __future__ import annotations
 
 import base64
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -388,85 +384,3 @@ def test_repro_1731_each_decoder_check_has_a_content(
         content = CONTENTS[name]
         (tmp_path / "in.bin").write_bytes(content)
         assert _stdout(reader, target) == oracle(content), name
-
-
-_READ_LINE = """\
-private fn line(@Unit -> @String)
-  requires(true)
-  ensures(true)
-  effects(<IO>)
-{
-  base64_encode_bytes(string_to_bytes(IO.read_line(())))
-}
-
-public fn main(@Unit -> @Unit)
-  requires(true)
-  ensures(true)
-  effects(<IO>)
-{
-  let @String = line(());
-  let @String = line(());
-  let @String = line(());
-  IO.print(string_join([@String.2, @String.1, @String.0], " "))
-}
-"""
-
-#: A CRLF line and a line holding a lone CR, through a pipe.  The hosts
-#: disagree about it on every platform, for a different reason on each:
-#: on Linux and macOS CPython's stdin translates no line ending, so the
-#: native host keeps the `\\r` of `ab\\r\\n` where the WASI adapter strips
-#: it; on Windows CPython's stdin has universal newlines, so the native
-#: host agrees about `ab\\r\\n` but ends a line at the lone `\\r` of
-#: `c\\rd`, which the WASI adapter keeps as content.
-_CR_LINES = b"ab\r\nc\rd\n"
-
-
-def _read_line_on(target: str, stdin: bytes, directory: Path) -> tuple[int, bytes]:
-    """`vera run` of `_READ_LINE` on *target* with *stdin* through a pipe:
-    its exit status and what it printed, three lines' bytes in Base64."""
-    source = directory / "read_line.vera"
-    source.write_text(_READ_LINE, encoding="utf-8")
-    command = [sys.executable, "-m", "vera.cli", "run"]
-    if target != "native":
-        command += ["--target", target]
-    proc = subprocess.run([*command, str(source)], input=stdin,
-                          capture_output=True, timeout=300, check=False)
-    return proc.returncode, proc.stdout.rstrip(b"\r\n")
-
-
-def _b64(*lines: bytes) -> bytes:
-    return b" ".join(base64.b64encode(each) for each in lines)
-
-
-def test_read_line_under_wasi_ends_a_line_at_lf_alone(tmp_path: Path) -> None:
-    """The WASI adapter reads stdin's bytes and decides the line itself, on
-    every platform: it strips the `\\n` and a `\\r` just before it, and a
-    lone `\\r` is content (spec section 13.6)."""
-    assert _read_line_on("wasi-p2", _CR_LINES, tmp_path) == (
-        0, _b64(b"ab", b"c\rd", b""))
-
-
-@pytest.mark.xfail(strict=True, reason=(
-    "#1731: where IO.read_line ends a line is an open choice; the native "
-    "host takes CPython's stdin newline mode, which differs by platform, "
-    "and the WASI adapter strips CRLF and keeps a lone CR"))
-def test_repro_1731_read_line_cr_is_one_answer(tmp_path: Path) -> None:
-    """`ab\\r\\nc\\rd\\n` on stdin: under WASI `ab`, `c\\rd`; natively
-    `ab\\r`, `c\\rd` on Linux and macOS, and `ab`, `c`, `d` on Windows.
-    The two hosts disagree on every platform, at 54ed9224 and here."""
-    native = _read_line_on("native", _CR_LINES, tmp_path)
-    wasi = _read_line_on("wasi-p2", _CR_LINES, tmp_path)
-    assert native == wasi
-
-
-@pytest.mark.xfail(strict=True, reason=(
-    "#1731: which String IO.read_line makes of a line that is not UTF-8 is "
-    "an open choice; natively the program traps, under WASI the bytes "
-    "become a String that is not well formed"))
-def test_repro_1731_read_line_ill_formed_is_one_answer(tmp_path: Path) -> None:
-    """`a\\xffb\\n` on stdin: natively the run stops with the host's decoder
-    error (E800), under WASI the line is a `String` holding `61 FF 62`
-    (`Yf9i`), at 54ed9224 and here."""
-    native = _read_line_on("native", b"a\xffb\n", tmp_path)
-    wasi = _read_line_on("wasi-p2", b"a\xffb\n", tmp_path)
-    assert native == wasi

@@ -1385,25 +1385,26 @@ class TestScanIoOpsPositions:
             "effects(<IO>)")
 
     def test_arraylit_elements_recursion(self) -> None:
-        assert "read_line" in _declared_imports(
-            "[IO.read_line(())]", "", "Array<String>", "effects(<IO>)")
+        assert "read_stdin_byte" in _declared_imports(
+            "[IO.read_stdin_byte(())]", "", "Array<Result<Byte, String>>",
+            "effects(<IO>)")
 
     def test_interpolated_string_parts_recursion(self) -> None:
         # The literal fragments are bare `str`, the interpolated part an
         # expression.
-        assert "read_line" in _declared_imports(
-            'IO.print("prefix: \\(IO.read_line(())) suffix")', "", "Unit",
+        assert "time" in _declared_imports(
+            'IO.print("prefix: \\(IO.time(())) suffix")', "", "Unit",
             "effects(<IO>)")
 
     def test_anonfn_body_recursion(self) -> None:
         # A lifted closure's body: its own context registers the import,
         # merged into the module's when the closure is lifted.
         decls = (
-            "type Reader = fn(Unit -> String) effects(<IO>);\n\n"
-            "private fn run(@Reader -> @String)\n  requires(true)\n"
+            "type Reader = fn(Unit -> Nat) effects(<IO>);\n\n"
+            "private fn run(@Reader -> @Nat)\n  requires(true)\n"
             "  ensures(true)\n  effects(<IO>)\n{\n  apply_fn(@Reader.0, ())\n}\n\n")
-        assert "read_line" in _declared_imports(
-            "run(fn(@Unit -> @String) effects(<IO>) { IO.read_line(()) })", "", "String",
+        assert "time" in _declared_imports(
+            "run(fn(@Unit -> @Nat) effects(<IO>) { IO.time(()) })", "", "Nat",
             "effects(<IO>)", decls)
 
 

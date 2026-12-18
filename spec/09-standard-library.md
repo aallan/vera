@@ -365,10 +365,12 @@ The `IO` effect has no type parameters. All IO operations are invoked as qualifi
 | Operation | Signature | Description |
 |-----------|-----------|-------------|
 | `print` | `String -> Unit` | Write a UTF-8 string to stdout |
-| `read_line` | `Unit -> String` | Read one line from stdin (trailing newline stripped) |
-| `read_char` | `Unit -> Result<String, String>` | Read one character from stdin — cbreak mode on a Unix TTY, where Ctrl-D gives `Err("EOF")`; redirected input reads one character from the stdin stream and gives `Err("EOF")` at end of input |
+| `read_line` | `Unit -> Result<String, String>` | Read one line from stdin, without the `\n` that ends it; returns `Ok(line)`, `Err("EOF")` at end of input, or `Err(message)` for a line that is not UTF-8 |
+| `read_char` | `Unit -> Result<String, String>` | Read one character from stdin; returns `Ok(character)`, `Err("EOF")` at end of input, or `Err(message)` for bytes that are not one UTF-8 character |
 | `read_file` | `String -> Result<String, String>` | Read file contents; returns `Ok(contents)` or `Err(message)` |
 | `write_file` | `String, String -> Result<Unit, String>` | Write string to file; returns `Ok(())` or `Err(message)` |
+| `read_stdin_byte` | `Unit -> Result<Byte, String>` | Read the next byte of stdin as it is; returns `Ok(byte)`, `Err("EOF")` at end of input, or `Err(message)` |
+| `read_key_byte` | `Unit -> Result<Byte, String>` | Read the next byte of stdin as a key, in cbreak mode on a Unix terminal; returns `Ok(byte)`, `Err("EOF")` at end of input, or `Err(message)` |
 | `read_bytes` | `String -> Result<Array<Byte>, String>` | Read a file's bytes as they are, with no decoding or newline translation; returns `Ok(bytes)` or `Err(message)` |
 | `write_bytes` | `String, Array<Byte> -> Result<Unit, String>` | Write bytes to a file as they are; returns `Ok(())` or `Err(message)` |
 | `args` | `Unit -> Array<String>` | Command-line arguments |
@@ -418,6 +420,15 @@ public fn main(-> @Unit)
 - `IO.write_file(p, s)` is `IO.write_bytes(p, string_to_bytes(s))`: it writes the bytes the string holds.
 
 So neither translates a line ending, on any platform or target: `read_file` gives a `\r\n` or a lone `\r` in the file as it is, and `write_file` writes each `\n`, `\r\n` and `\r` in the string as it is, with no `\r` added on Windows. A byte-order mark is kept: it is the UTF-8 encoding of U+FEFF, so a file that begins with one reads as a string that begins with U+FEFF, and writing that string writes the mark.
+
+`read_stdin_byte` and `read_key_byte` each read the next byte of standard input and no more: `Ok` of the byte, `Err("EOF")` at end of input, or, when the stream fails, an `Err` whose sentence is `stdin: ` followed by the host's own words (`Err("stdin: [Errno 5] Input/output error")`, say). The module puts the `stdin: ` there, whichever host failed, so a failure is never `Err("EOF")`, even when the host's own words are `EOF`. A zero byte is a byte, not the end of input. They are the only standard-input operations a host performs, and they read the same stream, so a program may interleave them. They differ only on a terminal (Chapter 12, Section 12.4.1): `read_stdin_byte` reads the terminal as it is, a cooked line on a Unix terminal, where Ctrl-D at the start of a line is the end of input; `read_key_byte` reads a key, in cbreak mode on a Unix terminal (no Enter, no echo, Ctrl-C still a signal), where Ctrl-D is the end of input. On a pipe or a file both read the next byte.
+
+`read_line` and `read_char` are defined in the standard library over them (Section 9.1.2), so where a line ends, where a character ends, and whether the bytes are text are decided in the compiled module and not by a host:
+
+- `IO.read_line(())` reads bytes with `read_stdin_byte` up to and including the next `\n` (`0x0A`), which it removes. Every other byte is content, a `\r` before the `\n` included, and bytes the input ends after with no `\n` are a line too. The line is `bytes_to_string` of its bytes: `Ok` of the string, or `Err("invalid UTF-8 at byte N")` with `N` counted from the start of the line (Section 9.6.11). At end of input, with no byte read, it is `Err("EOF")`, which a program can tell from an empty line: the input `a\n\n` reads as `Ok("a")`, `Ok("")`, then `Err("EOF")`.
+- `IO.read_char(())` reads one byte with `read_key_byte`, the character's lead byte, which decides its length: a byte below `0x80` is a character of one byte, `C2` to `DF` leads one of two bytes, `E0` to `EF` one of three and `F0` to `F4` one of four, and any other byte leads none and is read alone. It then reads the character's other bytes, and stops early after a byte that is not a continuation byte (`80` to `BF`) or at end of input. The bytes it read are consumed whatever they are, and the result is `bytes_to_string` of them: `Ok` of one character, or `Err("invalid UTF-8 at byte 0")`. End of input before the lead byte is `Err("EOF")`; end of input inside a character is the validator's `Err` for the bytes read, and the next read is `Err("EOF")`.
+
+Each reads only the bytes of its own line or character, so what it leaves is the next read's, or, on the native host, a child process's that shares the stream. Each read loop is bounded by the heap's size, since no line is longer than the heap, so neither needs `Diverge`.
 
 For the runtime implementation of IO operations, see Chapter 12, Section 12.4.1.
 
