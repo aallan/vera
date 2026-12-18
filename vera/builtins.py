@@ -51,7 +51,7 @@ import enum
 from collections.abc import Collection, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass
 
-from vera.heap_layout import ALLOC_REQUEST_LIMIT, ELEMENT_BYTES
+from vera.heap_layout import ALLOC_REQUEST_LIMIT, element_bytes, length_limit
 from vera.trap_registry import (
     CONTRACT_SIGNAL,
     DOMAIN_CHECK_EMITTERS,
@@ -326,12 +326,14 @@ _STRING_REPEAT_DOMAIN = Domain(
 _STRING_PAD_DOMAIN = Domain(
     requires=f"@Nat.0 < {_REQUEST} || string_length(@String.0) == 0",
 )
-# `array_range(start, end)` asks for `ELEMENT_BYTES["Int"]` (8) bytes for
+# `array_range(start, end)` asks for `element_bytes("Int")` (8) bytes for
 # each of its `max(0, end - start)` elements: `8 * (end - start) < 2^31` is
 # `end - start < 2^28`, which an empty range meets.  The difference is
 # formed only where it stays inside `Int` (`start` not negative and `end`
-# past it), and `start + 2^28` where `start` is negative.
-_RANGE_COUNT = _REQUEST // ELEMENT_BYTES["Int"]
+# past it), and `start + 2^28` where `start` is negative.  The count is
+# `length_limit`'s, the length the verifier states no `Array<Int>` reaches,
+# so a range as long as an `Array<Int>` the caller holds is in the domain.
+_RANGE_COUNT = length_limit(element_bytes("Int", pair=False))
 _ARRAY_RANGE_DOMAIN = Domain(
     requires=(
         f"@Int.0 <= @Int.1 || @Int.1 < 0 && @Int.0 < @Int.1 + {_RANGE_COUNT} "

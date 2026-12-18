@@ -8,7 +8,7 @@ array_any, array_all, array_flatten, array_sort_by.
 from __future__ import annotations
 
 from vera import ast
-from vera.heap_layout import ELEMENT_BYTES
+from vera.heap_layout import ELEMENT_BYTES, PAIR_BYTES
 from vera.skip import CodegenSkip
 from vera.wasm.helpers import (
     WasmSlotEnv,
@@ -1901,7 +1901,7 @@ class CallsArraysMixin:
         # inner_slot = arr_ptr + idx * 8
         ins.append(f"    local.get {arr_ptr}")
         ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 8")
+        ins.append(f"    i32.const {PAIR_BYTES}")
         ins.append("    i32.mul")
         ins.append("    i32.add")
         ins.append(f"    local.set {inner_slot}")
@@ -1939,7 +1939,7 @@ class CallsArraysMixin:
         # inner_slot, inner_ptr, inner_len
         ins.append(f"    local.get {arr_ptr}")
         ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 8")
+        ins.append(f"    i32.const {PAIR_BYTES}")
         ins.append("    i32.mul")
         ins.append("    i32.add")
         ins.append(f"    local.set {inner_slot}")

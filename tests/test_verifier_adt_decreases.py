@@ -861,8 +861,11 @@ private fn sum(@List<Int> -> @Int)
         # field, so an `Array<Json>` holds that refinement as a component.
         # `json.vera`'s `sum_hourly` (33) and `average` (51) take one, and
         # its refinement proves at each: +2 T1: 497/103/600 -> 499/103/602.
-        assert t1 == 499, f"Expected 499 T1, got {t1}"
-        assert t3 == 103, f"Expected 103 T3, got {t3}"
+        # #1502: a length is below `heap_layout.length_limit` of its
+        # element's size, so `collections.vera` 83's sum of two lengths
+        # cannot overflow an `Int`: +1 T1, -1 T3: 499/103/602 -> 500/102/602.
+        assert t1 == 500, f"Expected 500 T1, got {t1}"
+        assert t3 == 102, f"Expected 102 T3, got {t3}"
         assert total == 602, f"Expected 602 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance
