@@ -773,6 +773,7 @@ MARKED_FILES = (
     "test_sibling_provenance_1866.py",
     "test_size_preconditions_1502.py",
     "test_solver_history_1785.py",
+    "test_sort_kinds_1502.py",
     "test_source_boundary_chars_1790.py",
     "test_source_encoding_1728_1666.py",
     "test_string_classifiers_509.py",

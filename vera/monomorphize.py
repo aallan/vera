@@ -1035,11 +1035,9 @@ def unmangle_type_name(mangled: str) -> str:
     next character selects the unit, and for ``_U`` the run of hex digits
     ends at the ``_`` that no hex digit can be.  Round-trips every canonical
     type name (``unmangle_type_name(mangle_type_name(t)) == t``) — the LEFT
-    INVERSE that makes the mangler injective, and what lets the verifier's
-    Array-element reverse lookup (``_get_element_sort_for_array`` in
-    ``vera/smt.py``) recover the ``_z3_sorts`` key (``List<Int>``) from a
-    mangled Array-element sort name (``List_LInt_R``) after #884 routed ADT
-    sort names through the mangler.
+    INVERSE that makes the mangler injective.  Nothing recovers a sort from
+    its name with it: the verifier reads an array sort's element from the
+    record it made when it minted the sort (``SmtContext._minted``).
 
     Raises ``ValueError`` on a string that is not valid mangler output (a
     trailing lone ``_``, an unknown ``_X`` code, or an unterminated / empty /

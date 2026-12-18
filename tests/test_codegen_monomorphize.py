@@ -2212,9 +2212,8 @@ class TestMangleInjectivity:
     def test_unmangle_inverts_mangle_over_canonical_names(self) -> None:
         """``unmangle_type_name`` round-trips every canonical type name (#884).
 
-        The verifier's Array-element reverse lookup depends on inverting the
-        mangler to recover a ``_z3_sorts`` key (``Box<Int>``) from a mangled
-        element sort name (``Box_LInt_R``).  The mangler is a prefix code, so
+        The left inverse is what makes the mangler injective, so two types
+        never share a symbol.  The mangler is a prefix code, so
         the inverse is exact over canonical names — including flat ADT names
         that literally spell escape codes (``Box_Int`` → ``Box__Int`` →
         ``Box_Int``) and nested generics with separators.

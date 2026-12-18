@@ -1,7 +1,8 @@
 """#1502: the verifier knows how long an array can be.
 
-Every array is one block the allocator handed out (or none, when it is
-empty), every producer asks for at least ``length * size`` bytes for it,
+An array that is not empty lies in one block the allocator handed out (an
+empty one has length 0), every producer asks for at least
+``length * size`` bytes for it,
 and `$alloc` refuses a request of ``ALLOC_REQUEST_LIMIT`` bytes or more
 (spec §12.5.2), so an array whose elements take ``size`` bytes each holds
 fewer than ``length_limit(size)`` of them (`vera.heap_layout`).  The
@@ -474,7 +475,7 @@ def test_repro_a_bound_stated_for_a_type_it_is_not_true_of_is_caught(
     real = smt.SmtContext._element_bytes_of
 
     def pointer(self, sort):  # type: ignore[no-untyped-def]
-        element = self._array_element_sorts.get(str(sort))
+        element = self._get_element_sort_for_array(sort)
         if element is not None and str(element).startswith("Future"):
             return 4
         return real(self, sort)

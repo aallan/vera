@@ -648,53 +648,36 @@ class TestSmtContextDirect:
         result = _adt_sort_key("List", (TypeVar("T"),))
         assert result == "List<?>"
 
-    def test_element_sort_reverse_lookup_tier3_generic_adt(self) -> None:
-        """#884 follow-up — `_get_element_sort_for_array`'s tier-3 fallback
-        recovers a *generic-ADT* element sort from the mangled Array-element
-        sort name.
+    def test_element_sort_lookup_reads_no_sort_name(self) -> None:
+        """#1502 review — `_get_element_sort_for_array` answers only for a
+        sort this context minted as an array's, from the record made then.
 
-        #884 routed ADT sort names through the injective `mangle_type_name`,
-        so a `Box<Int>` element sort is Z3-named `Box_LInt_R` and its Array
-        carrier is `Array_Box_LInt_R`.  Tier 3 must invert the mangler
-        (`Box_LInt_R` → `Box<Int>`) to hit the `_z3_sorts` key.  The old
-        string round-trip (`elt_key.replace("_", "<", 1) + ">"`) produced the
-        candidate `Box<LInt_R>`, which never matched `Box<Int>` — so tier 3
-        silently returned None for every generic-ADT element after the #884
-        rename.
-
-        This exercises tier 3 in isolation: `_array_element_sorts` (tier 1) is
-        left empty and the sort name is not a primitive (tier 2), so recovery
-        depends entirely on the tier-3 mangler inversion.  Mutation oracle:
-        reverting the tier-3 candidate reconstruction to the old
-        `elt_key.replace("_", "<", 1) + ">"` string surgery flips this test —
-        the lookup returns None instead of the ADT sort.
+        It used to fall back on the sort's NAME: `Array_Int`, `Array_Bool`
+        and the other primitive spellings, then the mangled element name
+        looked up in `_z3_sorts`.  A sort's name is no evidence of its kind,
+        because a program may name a data type `Array_Int`, so a sort the
+        context never minted as an array, however it is spelled, now has no
+        element, and the index or length fact over it is not stated.
         """
         import z3
-        from vera.smt import SmtContext
+        from vera.smt import SmtContext, SortKind, _cache_key
         from vera.monomorphize import mangle_type_name
 
         ctx = SmtContext()
-        # Register a `Box<Int>` ADT sort under its canonical `_z3_sorts` key,
-        # with the Z3-visible name the #884 mangler produces.
         key = "Box<Int>"
-        z3_name = mangle_type_name(key)  # "Box_LInt_R"
-        dt = z3.Datatype(z3_name)
+        dt = z3.Datatype(mangle_type_name(key))  # "Box_LInt_R"
         dt.declare("MkBox", ("MkBox_0", z3.IntSort()))
         elem_sort = dt.create()
-        ctx._z3_sorts[key] = elem_sort
+        ctx._z3_sorts[_cache_key(SortKind.DATA, key)] = elem_sort
 
-        # The Array carrier sort, exactly as `_get_array_sort` names it.
-        array_sort = z3.DeclareSort(f"Array_{elem_sort}")
-        assert str(array_sort) == "Array_Box_LInt_R"
+        for array_sort in (z3.DeclareSort(f"Array_{elem_sort}"),
+                           z3.DeclareSort("Array_Int")):
+            assert ctx.sort_kind(array_sort) is None
+            assert ctx._get_element_sort_for_array(array_sort) is None
 
-        # Tier 1 disabled: no `_array_element_sorts` entry for this carrier.
-        assert str(array_sort) not in ctx._array_element_sorts
-
-        recovered = ctx._get_element_sort_for_array(array_sort)
-        assert recovered is elem_sort, (
-            "tier-3 reverse lookup failed to recover the `Box<Int>` element "
-            f"sort from `{array_sort}`; got {recovered!r}"
-        )
+        minted = ctx._get_array_sort(elem_sort)
+        assert ctx.sort_kind(minted) is SortKind.ARRAY
+        assert ctx._get_element_sort_for_array(minted).eq(elem_sort)
 
     def test_check_valid_unknown(self) -> None:
         """check_valid returns 'unknown' for indeterminate formulas."""
@@ -1257,18 +1240,17 @@ public fn f(@Int -> @Int)
 
     def test_adt_element_array_indexing_verifies_tier1(self) -> None:
         """#667 follow-up — `Array<MyAdt>` indexing in contracts
-        recovers the element sort from `_array_element_sorts`
-        (the direct map populated at sort-creation time).  Pre-
+        recovers the element sort from the record made when the
+        array sort was minted (`SmtContext._minted`).  Pre-
         follow-up `_get_element_sort_for_array` parsed the Z3
         sort name (e.g. `Array_MyAdt`) and looked up in
         `_z3_sorts` under the unqualified key — that worked for
         nullary ADTs by coincidence (no `<...>` to strip), but
         was fragile for generic ADTs like `List<Int>` whose
         canonical key is `List<Int>` but whose Z3 sort name is
-        the mangled `List_LInt_R` (#884).  The direct map
-        sidesteps the round-trip; the tier-3 fallback that does
-        need the round-trip inverts the mangler
-        (`test_element_sort_reverse_lookup_tier3_generic_adt`).
+        the mangled `List_LInt_R` (#884).  The record sidesteps
+        the round-trip, and no name is read at all since the
+        #1502 review (`test_element_sort_lookup_reads_no_sort_name`).
         """
         result = _verify("""
 private data MyAdt { Wrap(Int) }

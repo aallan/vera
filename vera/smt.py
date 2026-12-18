@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, cast
 import z3
 
 from vera import ast, fold, naming, narrowing, patterns
-from vera.monomorphize import mangle_type_name, unmangle_type_name
+from vera.monomorphize import mangle_type_name
 from vera import carriers
 from vera.regularity import RegularityIndex, adt_names_in
 from vera.builtin_domains import builtin_domain_names, domain_contract
@@ -991,6 +991,36 @@ def _adt_sort_key(adt_name: str, type_args: tuple[Type, ...]) -> str:
     return f"{adt_name}<{', '.join(arg_strs)}>"
 
 
+class SortKind(enum.Enum):
+    """What a sort a :class:`SmtContext` mints models."""
+
+    #: A data type's datatype sort: a declared or built-in data type, or a
+    #: ``Tuple``.
+    DATA = "data"
+    #: An ``Array<T>``'s uninterpreted carrier, ``Array_<element>``.
+    ARRAY = "array"
+    #: A ``Map``'s or ``Set``'s uninterpreted carrier (#1430).
+    COLLECTION = "collection"
+
+
+@dataclass(frozen=True)
+class MintedSort:
+    """A sort a context minted: its kind and, for a carrier, the sorts of
+    its elements (an array's one, a map's key and value)."""
+
+    kind: SortKind
+    elements: tuple[z3.SortRef, ...] = ()
+
+
+def _cache_key(kind: SortKind, name: str) -> tuple[SortKind, str]:
+    """The key a context caches a sort of *kind* called *name* under.
+
+    Tagged with the kind, so a data type's key is never a carrier's,
+    whatever the program names its types: a ``data Array_Int`` and an
+    ``Array<Int>`` both spell ``Array_Int`` (#1502 review)."""
+    return (kind, name)
+
+
 def _same_call_site(a: ast.Node, b: ast.Node) -> bool:
     """Whether two call nodes are one call site: by span, and by identity for
     a node with no span (#727's key, shared by every call-outcome list)."""
@@ -1178,24 +1208,22 @@ class SmtContext:
         #: constant the context declares for itself.
         self._inputs: list[tuple[str, z3.ExprRef, Type]] = []
         self._result_var: z3.ExprRef | None = None
-        # Uninterpreted functions for length (constrained >= 0)
-        # Keyed by domain sort — supports both Int and ADT domains
-        self._length_fns: dict[str, z3.FuncDeclRef] = {
-            "Int": z3.Function("length", z3.IntSort(), z3.IntSort()),
+        # Uninterpreted functions for length (constrained >= 0), keyed by
+        # the domain sort itself, never its name (#1502 review): the seeded
+        # one is the `Int` symbol an array with no sort of its own is
+        # modelled at.
+        self._length_fns: dict[z3.SortRef, z3.FuncDeclRef] = {
+            z3.IntSort(): z3.Function("length", z3.IntSort(), z3.IntSort()),
         }
         # Uninterpreted index functions for `arr[i]` translation
-        # (#667).  Keyed by array sort name so each (Array<T>)
-        # gets its own typed signature `Array_<T> × Int → <T>`.
-        self._index_fns: dict[str, z3.FuncDeclRef] = {}
-        # Reverse map from array-sort-name → element sort, populated
-        # whenever an Array_<T> sort is created.  Avoids fragile
-        # string-parsing recovery (#667 follow-up): for ADT element
-        # types, the Z3 sort name has `<`/`>` stripped (via the
-        # transformation in `_get_or_create_adt_sort`) so a naive
-        # `str(elt_sort)` round-trip doesn't recover the canonical
-        # `_adt_sort_key` form used by `_z3_sorts`.  Storing the
-        # element sort at creation time is the durable fix.
-        self._array_element_sorts: dict[str, z3.SortRef] = {}
+        # (#667), keyed by the array sort, so each `Array<T>` gets its own
+        # typed signature `Array_<T> × Int → <T>`.
+        self._index_fns: dict[z3.SortRef, z3.FuncDeclRef] = {}
+        # #1502 review: what each sort this context minted models, and a
+        # carrier's element sorts, keyed by the sort.  The one record of a
+        # sort's kind: no reader recovers it from the sort's name, which a
+        # data type can share with a carrier (`data Array_Int`).
+        self._minted: dict[z3.SortRef, MintedSort] = {}
         # Callee contract verification
         self._fn_lookup = fn_lookup
         # #1468: given a generic callee's info and its call, the info of the
@@ -1513,7 +1541,10 @@ class SmtContext:
         # #1430: length symbols whose `>= 0` axiom is asserted in the CURRENT
         # base context.  Not derivable from `_length_fns` membership, which
         # `reset()` re-seeds rather than clears.
-        self._length_axioms_asserted: set[str] = set()
+        self._length_axioms_asserted: set[z3.SortRef] = set()
+        # The rank functions `get_rank_fn` mints, by datatype sort.  Cleared
+        # on reset, as their axioms are.
+        self._rank_fns: dict[z3.SortRef, z3.FuncDeclRef] = {}
         # #1457: every quantified axiom asserted into the CURRENT base
         # context, keyed by the quantifier's AST id, with the regime the
         # premise screen may handle it under.  Written only by
@@ -1523,20 +1554,19 @@ class SmtContext:
         self._quantified_axioms: dict[int, QuantifiedAxiom] = {}
         # #1430 stage 2: minted `refines_<key>` predicates.  Axiom-free, so
         # no reset discipline: the cache is identity only.
-        self._refines_fns: dict[str, z3.FuncDeclRef] = {}
+        self._refines_fns: dict[tuple[str, z3.SortRef], z3.FuncDeclRef] = {}
         # #1430: minted carrier projections (`map_values_<sort>` and its
-        # siblings), keyed by projection and carrier sort.  Cleared on reset
-        # beside `_index_fns`, whose Array sorts they range over.
-        self._projection_fns: dict[str, z3.FuncDeclRef] = {}
-        #: Carrier sorts this context minted for a `Map` or `Set`.  A
-        #: projection is taken only of a term in one of these: the fallback
-        #: `declare_int` shape is not a carrier, and projecting it would mint
-        #: a symbol with nothing behind it.
-        self._collection_sorts: set[str] = set()
+        # siblings), keyed by projection, carrier sort and element sort.
+        # Cleared on reset beside `_index_fns`, whose Array sorts they range
+        # over.
+        self._projection_fns: dict[
+            tuple[str, z3.SortRef, z3.SortRef], z3.FuncDeclRef] = {}
         # ctor-owner-exempt: declares the SMT ADT registry, which is
         # namespace-flat by design
         self._ctor_to_adt: dict[str, str] = {}  # ctor name → ADT name
-        self._z3_sorts: dict[str, z3.SortRef] = {}  # "List<Int>" → Z3 sort
+        # Every sort minted, by `_cache_key(kind, name)`: `(DATA,
+        # "List<Int>")`, `(ARRAY, "Array_Int")`, `(COLLECTION, "Map<Int,Int>")`.
+        self._z3_sorts: dict[tuple[SortKind, str], z3.SortRef] = {}
 
     # -----------------------------------------------------------------
     # Variable management
@@ -1595,34 +1625,35 @@ class SmtContext:
 
     def _get_array_sort(self, element_sort: z3.SortRef) -> z3.SortRef:
         """Get-or-create an uninterpreted ``Array_<elt>`` sort
-        keyed by the element sort's string name.
-
-        Also populates ``_array_element_sorts`` with the
-        element-sort association, so the reverse lookup in
-        ``_get_element_sort_for_array`` can recover the element
-        sort by direct map lookup rather than by parsing the
-        Z3 sort name string."""
-        key = f"Array_{element_sort}"
+        keyed by the element sort's string name, recorded as an array
+        sort of that element (``_minted``)."""
+        name = f"Array_{element_sort}"
+        key = _cache_key(SortKind.ARRAY, name)
         if key in self._z3_sorts:
             return self._z3_sorts[key]
-        sort = z3.DeclareSort(key)
+        sort = z3.DeclareSort(name)
         self._z3_sorts[key] = sort
-        # Record the (array-sort-name → element-sort) association
-        # for `_get_element_sort_for_array`'s reverse lookup.
-        self._array_element_sorts[str(sort)] = element_sort
+        self._minted[sort] = MintedSort(SortKind.ARRAY, (element_sort,))
         return sort
+
+    def sort_kind(self, sort: z3.SortRef) -> SortKind | None:
+        """What *sort* models, if this context minted it: the one place a
+        sort's kind is read, from the record made when it was minted."""
+        minted = self._minted.get(sort)
+        return None if minted is None else minted.kind
 
     def _get_index_fn(
         self, array_sort: z3.SortRef, element_sort: z3.SortRef,
     ) -> z3.FuncDeclRef:
         """Get-or-create the uninterpreted ``index_<sort>(arr, idx)
         → elt`` function for the given (array, element) pair."""
-        key = f"index_{array_sort}"
-        if key not in self._index_fns:
-            self._index_fns[key] = z3.Function(
-                key, array_sort, z3.IntSort(), element_sort,
+        fn = self._index_fns.get(array_sort)
+        if fn is None:
+            fn = z3.Function(
+                f"index_{array_sort}", array_sort, z3.IntSort(), element_sort,
             )
-        return self._index_fns[key]
+            self._index_fns[array_sort] = fn
+        return fn
 
     def refines_predicate(
         self, type_key: str, sort: z3.SortRef,
@@ -1649,7 +1680,7 @@ class SmtContext:
         """
         digest = hashlib.sha256(type_key.encode("utf-8")).hexdigest()[:16]
         name = f"refines_{digest}"
-        key = f"{name}@{sort}"
+        key = (name, sort)
         fn = self._refines_fns.get(key)
         if fn is None:
             fn = z3.Function(name, sort, z3.BoolSort())
@@ -1738,10 +1769,7 @@ class SmtContext:
             sort = term.sort()
         except (AttributeError, z3.Z3Exception):  # pragma: no cover
             return None
-        is_array_sorted = str(sort).startswith("Array_")
         if projection is None:
-            if not is_array_sorted:
-                return None
             sequence = term
             element_sort = self._get_element_sort_for_array(sort)
             if element_sort is None:
@@ -1755,7 +1783,7 @@ class SmtContext:
             # agree, so a fact about one map's values could meet a goal about
             # another's (CodeRabbit, PR #1447).  Declining leaves the
             # obligation honestly unstated.
-            if str(sort) not in self._collection_sorts:
+            if self.sort_kind(sort) is not SortKind.COLLECTION:
                 return None
             element_sort = self._vera_type_to_z3_sort(element_ty)
             if element_sort is None:
@@ -1785,11 +1813,12 @@ class SmtContext:
         # sorts through an alias or a refinement chain, and a cached symbol
         # of the wrong range is a sort error waiting for the second caller
         # (CodeRabbit, PR #1447).
-        key = f"{projection}_{coll_sort}->{element_sort}"
+        key = (projection, coll_sort, element_sort)
         fn = self._projection_fns.get(key)
         if fn is None:
             fn = z3.Function(
-                key, coll_sort, self._get_array_sort(element_sort))
+                f"{projection}_{coll_sort}->{element_sort}", coll_sort,
+                self._get_array_sort(element_sort))
             self._projection_fns[key] = fn
         return fn
 
@@ -1816,13 +1845,22 @@ class SmtContext:
             return f"{kind}<{element_sorts[0]}>"
         return f"{kind}<{','.join(str(s) for s in element_sorts)}>"
 
-    def _get_collection_sort(self, name: str) -> z3.SortRef:
-        """Get-or-create the uninterpreted carrier sort called *name*."""
-        cached = self._z3_sorts.get(name)
+    def _get_collection_sort(
+        self, kind: str, element_sorts: tuple[z3.SortRef, ...],
+    ) -> z3.SortRef:
+        """Get-or-create the uninterpreted carrier sort of a *kind*
+        (``Map`` or ``Set``) of *element_sorts*, recorded as a collection
+        sort (``_minted``).  A projection is taken only of a term in one of
+        these: the fallback `declare_int` shape is not a carrier, and
+        projecting it would mint a symbol with nothing behind it."""
+        name = self.collection_sort_name(kind, element_sorts)
+        key = _cache_key(SortKind.COLLECTION, name)
+        cached = self._z3_sorts.get(key)
         if cached is not None:
             return cached
         sort = z3.DeclareSort(name)
-        self._z3_sorts[name] = sort
+        self._z3_sorts[key] = sort
+        self._minted[sort] = MintedSort(SortKind.COLLECTION, element_sorts)
         return sort
 
     def declare_collection_var(
@@ -1835,9 +1873,7 @@ class SmtContext:
         with no elements to quantify over, which is why an element refinement
         on one could only ever be disclosed (#1430).
         """
-        sort = self._get_collection_sort(
-            self.collection_sort_name(kind, element_sorts))
-        self._collection_sorts.add(str(sort))
+        sort = self._get_collection_sort(kind, element_sorts)
         var = z3.Const(name, sort)
         self._vars[name] = var
         return var
@@ -2224,7 +2260,8 @@ class SmtContext:
         while worklist:
             name, args = worklist.pop()
             key = _adt_sort_key(name, args)
-            if key in group or key in self._z3_sorts:
+            if (key in group
+                    or _cache_key(SortKind.DATA, key) in self._z3_sorts):
                 continue
             info = self._adt_registry.get(name)
             if info is None:
@@ -2291,8 +2328,9 @@ class SmtContext:
         A self-recursive datatype is the singleton-group case.
         """
         key = _adt_sort_key(adt_name, type_args)
-        if key in self._z3_sorts:
-            return self._z3_sorts[key]
+        cached = self._z3_sorts.get(_cache_key(SortKind.DATA, key))
+        if cached is not None:
+            return cached
 
         adt_info = self._adt_registry.get(adt_name)
         if adt_info is None:
@@ -2341,8 +2379,13 @@ class SmtContext:
         created = z3.CreateDatatypes(*(builders[k] for k in ordered_keys))
         # CreateDatatypes returns one sort per builder, in the same order.
         for member_key, sort in zip(ordered_keys, created):
-            self._z3_sorts[member_key] = sort
-        return self._z3_sorts[key]
+            self._mint_data(member_key, sort)
+        return self._z3_sorts[_cache_key(SortKind.DATA, key)]
+
+    def _mint_data(self, key: str, sort: z3.SortRef) -> None:
+        """Cache *sort* as the data type keyed *key* (``_adt_sort_key``)."""
+        self._z3_sorts[_cache_key(SortKind.DATA, key)] = sort
+        self._minted[sort] = MintedSort(SortKind.DATA)
 
     def _get_or_create_tuple_sort(
         self, key: str, type_args: tuple[Type, ...],
@@ -2364,7 +2407,7 @@ class SmtContext:
             fields.append((f"Tuple_{i}", z3_sort))
         dt.declare("Tuple", *fields)
         sort = dt.create()
-        self._z3_sorts[key] = sort
+        self._mint_data(key, sort)
         return sort
 
     def _get_length_fn(self, sort: z3.SortRef) -> z3.FuncDeclRef:
@@ -2389,15 +2432,12 @@ class SmtContext:
         and cold runs would disagree.  The tracking set is cleared on reset, so
         the first request after one re-asserts.
         """
-        key = str(sort)
-        if key not in self._length_fns:  # pragma: no cover
-            fn_name = f"length_{key}"
-            self._length_fns[key] = z3.Function(
-                fn_name, sort, z3.IntSort(),
-            )
-        fn = self._length_fns[key]
-        if key not in self._length_axioms_asserted:
-            self._length_axioms_asserted.add(key)
+        fn = self._length_fns.get(sort)
+        if fn is None:  # pragma: no cover
+            fn = z3.Function(f"length_{sort}", sort, z3.IntSort())
+            self._length_fns[sort] = fn
+        if sort not in self._length_axioms_asserted:
+            self._length_axioms_asserted.add(sort)
             some = z3.Const(f"_len_arg_{len(self._length_axioms_asserted)}", sort)
             # #1502: and below the length no array of the sort's elements
             # reaches, the allocator's own bound (`length_limit`).
@@ -2424,11 +2464,15 @@ class SmtContext:
         large they are.  So is every sort that is not an ``Array_`` one: the
         seeded ``Int`` symbol, which an array of an element with no sort
         (``Byte``, ``Unit``, a type variable, a function) is modelled at.
+
+        Each kind is read from the record made when the sort was minted
+        (:meth:`sort_kind`), never from its name: a data type may be named
+        ``Array_Int`` (#1502 review).
         """
-        element = self._array_element_sorts.get(str(sort))
+        element = self._get_element_sort_for_array(sort)
         if element is None:
             return MIN_ELEMENT_BYTES
-        if str(element) in self._array_element_sorts:
+        if self.sort_kind(element) is SortKind.ARRAY:
             return element_bytes("Array", pair=is_pair_name("Array"))
         sizes = [
             element_bytes(name, pair=is_pair_name(name))
@@ -2485,11 +2529,11 @@ class SmtContext:
         """
         if not isinstance(sort, z3.DatatypeSortRef):  # pragma: no cover
             return None
-        key = f"_rank_{sort}"
-        if key in self._length_fns:  # pragma: no cover
-            return self._length_fns[key]
-        rank = z3.Function(key, sort, z3.IntSort())
-        self._length_fns[key] = rank
+        cached = self._rank_fns.get(sort)
+        if cached is not None:  # pragma: no cover
+            return cached
+        rank = z3.Function(f"_rank_{sort}", sort, z3.IntSort())
+        self._rank_fns[sort] = rank
         # Add axioms via a universally-quantified variable
         x = z3.Const("_rank_x", sort)
         # RANK, not TOTALITY, although this one axiom IS pointwise: it shares
@@ -2497,7 +2541,7 @@ class SmtContext:
         # `rank` at two points and no finite instantiation captures.  One
         # symbol is handled under one regime, and the weaker one governs.
         self.register_axiom(
-            z3.ForAll([x], rank(x) >= 0), AxiomKind.RANK, key,
+            z3.ForAll([x], rank(x) >= 0), AxiomKind.RANK, rank.name(),
         )
         # For each constructor, add structural decrease axioms
         for i in range(sort.num_constructors()):
@@ -2518,7 +2562,7 @@ class SmtContext:
                                 rank(accessor(x)) < rank(x),
                             ),
                         ),
-                        AxiomKind.RANK, key,
+                        AxiomKind.RANK, rank.name(),
                     )
         return rank
 
@@ -3036,8 +3080,8 @@ class SmtContext:
 
         Returns None when either side fails to translate, when
         the collection's sort isn't a recognised Array sort, or
-        when the element-sort can't be inferred from the
-        collection's sort name.
+        when this context did not mint the collection's sort as an
+        array's.
         """
         coll = self.translate_expr(expr.collection, env)
         idx = self.translate_expr(expr.index, env)
@@ -3048,9 +3092,6 @@ class SmtContext:
         # `_get_array_sort` are recognised here.  Other sorts
         # (e.g. an Int-fallback Array from a path that hasn't
         # been migrated to `_is_array_type`) fail cleanly.
-        sort_name = str(coll_sort)
-        if not sort_name.startswith("Array_"):
-            return None
         element_sort = self._get_element_sort_for_array(coll_sort)
         if element_sort is None:
             return None
@@ -3074,72 +3115,19 @@ class SmtContext:
     def _get_element_sort_for_array(
         self, array_sort: z3.SortRef,
     ) -> z3.SortRef | None:
-        """Reverse-lookup the element sort for an `Array_<elt>`
-        uninterpreted sort.
+        """The element sort of *array_sort*, if this context minted it as
+        an array's (``_get_array_sort``), else None.
 
-        Three-tier lookup, in order of robustness:
-
-        1. **`_array_element_sorts` direct map**: populated whenever
-           `_get_array_sort` creates a new Array_<T> sort.  Works
-           for every element type — primitive, ADT (incl. nested
-           generic), and any future shape — because the
-           association is recorded at creation time rather than
-           reverse-engineered from the sort name string.
-
-        2. **Primitive pattern match**: covers `Array_Int`,
-           `Array_FPSort(11, 53)` (Float64), `Array_Bool`, `Array_String` for callers
-           that obtain an array sort via a path that hasn't
-           populated `_array_element_sorts` (defensive — every
-           code path today populates it, but the fallback shields
-           against future regressions).
-
-        3. **`_z3_sorts` direct key lookup**: tries the raw
-           stripped key (e.g. `MyAdt`) and the mangler-inverted
-           key (e.g. `List_LInt_R` → `List<Int>`, since #884 routed
-           ADT sort names through the injective `mangle_type_name`)
-           as defensive last-ditch ADT-sort recovery.  Mostly
-           redundant given (1) — every `Array_<T>` sort is
-           created via `_get_array_sort` which populates
-           `_array_element_sorts` at creation time — but kept as
-           defence-in-depth against a future code path that
-           bypasses `_get_array_sort`.
+        Read from the record made when the sort was minted, and from
+        nothing else.  A sort's name is no evidence of its kind: a program
+        may name a data type ``Array_Int`` (#1502 review).  A sort no
+        record names declines, as the translation of an index into a
+        collection the verifier does not model as an array does.
         """
-        sort_name = str(array_sort)
-        # 1. Direct map (populated at sort-creation time).
-        mapped = self._array_element_sorts.get(sort_name)
-        if mapped is not None:
-            return mapped
-        # 2. Primitive pattern match.
-        if sort_name == "Array_Int":
-            return z3.IntSort()
-        if sort_name == f"Array_{_FLOAT64_SORT}":  # Array<Float64> (#797)
-            return _FLOAT64_SORT
-        if sort_name == "Array_Bool":
-            return z3.BoolSort()
-        if sort_name == "Array_String":
-            return z3.StringSort()
-        # 3. ADT-element fallback — recover the `_z3_sorts` key from the
-        # mangled Array-element sort name.  `_z3_sorts` uses
-        # `_adt_sort_key(name, type_args)` which produces `"List<Int>"`-style
-        # keys with angle brackets, while the element sort's Z3 name is the
-        # injective mangler output (`List<Int>` → `List_LInt_R`; #884 routed
-        # ADT sort names through `mangle_type_name`).  Invert the mangler to
-        # get the key back; a flat ADT name (no metacharacters) unmangles to
-        # itself.  A stripped name that is not valid mangler output has no
-        # ADT preimage — skip that candidate rather than guess.
-        elt_key = sort_name[len("Array_"):]
-        candidates = [elt_key]
-        try:
-            unmangled = unmangle_type_name(elt_key)
-        except ValueError:
-            unmangled = None
-        if unmangled is not None and unmangled != elt_key:
-            candidates.append(unmangled)
-        for candidate in candidates:
-            sort = self._z3_sorts.get(candidate)
-            if sort is not None:
-                return sort
-        return None
+        minted = self._minted.get(array_sort)
+        if minted is None or minted.kind is not SortKind.ARRAY:
+            return None
+        return minted.elements[0]
 
     def _translate_array_lit(
         self, expr: ast.ArrayLit, env: SlotEnv,
@@ -4891,10 +4879,7 @@ class SmtContext:
                     if arg_sort is None:
                         return None
                     element_sorts.append(arg_sort)
-                sort = self._get_collection_sort(
-                    self.collection_sort_name(kind, tuple(element_sorts)))
-                self._collection_sorts.add(str(sort))
-                return sort
+                return self._get_collection_sort(kind, tuple(element_sorts))
         return self._vera_type_to_z3_sort(ty)
 
     def _type_facts(self, term: z3.ExprRef, ty: Type) -> list[z3.ExprRef]:
@@ -6642,7 +6627,7 @@ class SmtContext:
             text = literals.z3_text(value)
         elif isinstance(base, AdtType) and (
                 isinstance(sort, z3.DatatypeSortRef)
-                or str(sort) in self._array_element_sorts):
+                or self.sort_kind(sort) is SortKind.ARRAY):
             text = literals.z3_text(value, self._array_reader(model))
         else:
             text = None
@@ -6659,11 +6644,11 @@ class SmtContext:
 
         def read(value: z3.ExprRef) -> tuple[int, list[z3.ExprRef]] | None:
             sort = value.sort()
-            element_sort = self._array_element_sorts.get(str(sort))
+            element_sort = self._get_element_sort_for_array(sort)
             if element_sort is None:
                 return None
-            length_fn = self._length_fns.get(str(sort))
-            index_fn = self._index_fns.get(f"index_{sort}")
+            length_fn = self._length_fns.get(sort)
+            index_fn = self._index_fns.get(sort)
             if length_fn is None:
                 if index_fn is not None:
                     return None
@@ -6772,20 +6757,20 @@ class SmtContext:
         self.standing_premises = ()  # #1928: and its parameters' premises
         self.standing_parameters = ()  # and the parameters themselves
         self._length_fns = {
-            "Int": z3.Function("length", z3.IntSort(), z3.IntSort()),
+            z3.IntSort(): z3.Function("length", z3.IntSort(), z3.IntSort()),
         }
         self._index_fns.clear()
+        self._rank_fns.clear()
         # #1430: cleared, so the first `_get_length_fn` after a reset
         # re-asserts the non-negativity axiom the base context just lost.
         self._length_axioms_asserted.clear()
         # ... and the tags go with the assertions they describe.
         self._quantified_axioms.clear()
-        self._array_element_sorts.clear()
         # #1430: the carrier projections range over the Array sorts cleared
-        # below, so they go with them, and so does the record of which sorts
-        # were minted as carriers — `_z3_sorts` is cleared too.
+        # below, so they go with them, and so does the record of what each
+        # sort was minted as — `_z3_sorts` is cleared too.
         self._projection_fns.clear()
-        self._collection_sorts.clear()
+        self._minted.clear()
         # Keep _adt_registry and _ctor_to_adt (they persist across functions)
         # but clear cached Z3 sorts (tied to solver state)
         self._z3_sorts.clear()
