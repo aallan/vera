@@ -425,10 +425,42 @@ def _decode(stdout: str, count: int) -> list[str]:
     return lines
 
 
+#: The most locals times branches one function of a program this file runs
+#: may hold.  An engine compiling a function keeps state for every local at
+#: every branch, so its memory follows this product: a function of 87.8
+#: million took Node 3.3 GB, and the round trip's `tree` when it built all
+#: 293 trees itself, at 508.6 million, took Node past 15 GB and wasmtime to
+#: 3.5 GB before the program ran, which stopped two CI runners.  The largest
+#: function of any program here holds about 0.4 million.
+_MOST_LOCALS_TIMES_BRANCHES = 2_000_000
+
+
+def _function_sizes(wat: str) -> dict[str, tuple[int, int, int]]:
+    """Each function's locals times branches, locals and branches."""
+    sizes: dict[str, tuple[int, int, int]] = {}
+    name, local_count, branch_count = None, 0, 0
+    for line in [*wat.split("\n"), "(func $"]:
+        line = line.strip()
+        if line.startswith("(func $"):
+            if name is not None:
+                sizes[name] = (local_count * branch_count, local_count, branch_count)
+            name, local_count, branch_count = line.split()[1], 0, 0
+        elif line.startswith("(local "):
+            local_count += 1
+        elif line == "if" or line.startswith("if "):
+            branch_count += 1
+    return sizes
+
+
 @functools.cache
 def _compiled(source: str, name: str):
+    """The program compiled, refused before any engine is handed it when a
+    function is too big for an engine to compile."""
     compiled = pipeline.compile(source, file=name)
     assert compiled.ok, compiled
+    sizes = _function_sizes(compiled.result.wat)
+    biggest = max(sizes, key=lambda n: sizes[n][0])
+    assert sizes[biggest][0] <= _MOST_LOCALS_TIMES_BRANCHES, (name, biggest, sizes[biggest])
     return compiled.result
 
 
@@ -729,9 +761,25 @@ def _vera_block(b: oracle.Node) -> str:
 
 def _round_trip_source(trees: list[oracle.Node]) -> str:
     """One program that prints, for tree n, the report of the tree and the
-    text its rendering renders to again."""
-    arms = "\n".join(f"    {i} -> {_vera_block(t)}," for i, t in enumerate(trees))
-    return SHOW + f"""
+    text its rendering renders to again.
+
+    Each tree is built by a function of its own, and `tree` only picks one.
+    Built as the arms of one match, the 293 trees made a function of 35,536
+    locals and 14,313 branches, and an engine's compile of it is quadratic
+    in its size: wasmtime took 3.5 GB and Node over 15 GB before the program
+    ran, which stopped two CI runners
+    (`test_repro_no_round_trip_function_is_too_big_to_compile`)."""
+    builders = "\n".join(f"""
+private fn tree_{i}(@Unit -> @MdBlock)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  {_vera_block(t)}
+}}
+""" for i, t in enumerate(trees))
+    arms = "\n".join(f"    {i} -> tree_{i}(())," for i in range(len(trees)))
+    return SHOW + builders + f"""
 private fn tree(@Nat -> @MdBlock)
   requires(true)
   ensures(true)
@@ -795,6 +843,17 @@ def _round_trips(tmp: str) -> dict[str, dict[str, str]]:
 @pytest.fixture(scope="module")
 def round_trips(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, str]]:
     return _round_trips(str(tmp_path_factory.mktemp("md_round_trip")))
+
+
+def test_repro_no_round_trip_function_is_too_big_to_compile() -> None:
+    """Every function of the round-trip program is small enough for an
+    engine to compile.  `_compiled` reads that from the WebAssembly text, so
+    no engine is handed the module and the check cannot itself exhaust a
+    machine."""
+    trees = _all_trees()
+    source = _round_trip_source([trees[n] for n in sorted(trees)])
+    sizes = _function_sizes(_compiled(source, "md_round_trip.vera").wat)
+    assert len(sizes) > len(trees), "a function of its own builds each tree"
 
 
 def _round_trip_expected(tree: oracle.Node) -> str:
