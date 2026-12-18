@@ -1280,7 +1280,8 @@ class TestHostImportPairLetRooting846:
     gap class).
 
     The hole is only observable for pairs a host import returns
-    (``IO.args`` → Array<String>, ``IO.read_line`` → String): every
+    (``IO.args`` → Array<String>; ``IO.read_line`` returned a String
+    until the module built its line, #1731): every
     Vera-side pair producer (array literal, string builtin) shadow-
     pushes its freshly-allocated ``dst`` during construction, and that
     push survives until the function epilogue, accidentally rooting the
@@ -1346,16 +1347,18 @@ public fn main(-> @Unit)
     def test_eager_gc_read_line_let_survives_intervening_alloc(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """String sibling of the args reproducer: ``IO.read_line``
-        returns a host-allocated (ptr, len) pair let-bound through the
-        same unrooted branch.  ``string_length`` reads only the len
-        local, so the corruption window is purely ``nat_to_string``'s
-        digit-string alloc sweeping the line's payload bytes."""
+        """String sibling of the args reproducer: ``IO.read_line``'s line,
+        which the module builds a byte at a time (#1731), is let-bound out
+        of its ``Ok`` and must survive ``nat_to_string``'s digit-string
+        alloc, which under eager GC collects before it allocates."""
         src = """\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @String = IO.read_line(());
+  let @String = match IO.read_line(()) {
+    Ok(@String) -> @String.0,
+    Err(@String) -> @String.0
+  };
   IO.print(nat_to_string(string_length(@String.0)));
   IO.print(":");
   IO.print(@String.0)

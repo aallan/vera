@@ -1,5 +1,8 @@
 -- IO operations: reading input, environment variables, and exit codes.
 --
+-- IO.read_line returns a Result: Ok of the line without its newline, or
+-- Err("EOF") once the input has ended, which an empty line is not.
+--
 -- Run:  echo "Alice" | vera run examples/io_operations.vera
 -- Or:   vera run examples/io_operations.vera   (type input interactively)
 
@@ -9,8 +12,10 @@ public fn main(-> @Unit)
   effects(<IO>)
 {
   IO.print("What is your name? ");
-  let @String = IO.read_line(());
-  IO.print(@String.0);
+  match IO.read_line(()) {
+    Ok(@String) -> IO.print(@String.0),
+    Err(@String) -> IO.print(string_concat("(no name: ", string_concat(@String.0, ")")))
+  };
   IO.print("\n");
 
   match IO.get_env("HOME") {

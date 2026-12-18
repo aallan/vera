@@ -337,8 +337,13 @@ public fn effects_probe(@String, @Nat -> @Int)
 {
   IO.print(@String.0);
   IO.stderr(@String.0);
-  let @String = IO.read_line(());
+  let @String = match IO.read_line(()) {
+    Ok(@String) -> @String.0,
+    Err(@String) -> @String.0
+  };
   let @Result<String, String> = IO.read_char(());
+  let @Result<Byte, String> = IO.read_stdin_byte(());
+  let @Result<Byte, String> = IO.read_key_byte(());
   let @Result<String, String> = IO.read_file(@String.0);
   let @Result<Unit, String> = IO.write_file(@String.1, @String.1);
   let @Result<Array<Byte>, String> = IO.read_bytes(@String.1);
@@ -414,17 +419,18 @@ _EVERY_BUILTIN_IMPORTS = (
 
 #: The declarations `_EVERY_EFFECT` makes, line for line and in order, as
 #: the base compiled them, with the rows added since (`read_bytes` and
-#: `write_bytes`, #1711) where the registry's order puts them, and without
-#: `read_file` and `write_file`, which the module defines over those two
-#: (#1731).
+#: `write_bytes`, #1711; `read_key_byte` and `read_stdin_byte`, #1731)
+#: where the registry's order puts them, and without `read_file`,
+#: `write_file`, `read_char` and `read_line`, which the module defines over
+#: those four (#1731).
 _EVERY_EFFECT_IMPORTS = (
     '(import "vera" "args" (func $vera.args (result i32 i32)))',
     '(import "vera" "exit" (func $vera.exit (param i64)))',
     '(import "vera" "get_env" (func $vera.get_env (param i32 i32) (result i32)))',
     '(import "vera" "print" (func $vera.print (param i32 i32)))',
     '(import "vera" "read_bytes" (func $vera.read_bytes (param i32 i32) (result i32)))',
-    '(import "vera" "read_char" (func $vera.read_char (result i32)))',
-    '(import "vera" "read_line" (func $vera.read_line (result i32 i32)))',
+    '(import "vera" "read_key_byte" (func $vera.read_key_byte (result i32)))',
+    '(import "vera" "read_stdin_byte" (func $vera.read_stdin_byte (result i32)))',
     '(import "vera" "sleep" (func $vera.sleep (param i64)))',
     '(import "vera" "stderr" (func $vera.stderr (param i32 i32)))',
     '(import "vera" "time" (func $vera.time (result i64)))',

@@ -240,7 +240,7 @@ private fn each(@Nat -> @Unit)
   if @Nat.0 == 0 then {
     ()
   } else {
-    let @String = IO.read_line(());
+    let @String = result_unwrap_or(IO.read_line(()), "");
     IO.print(string_concat(base64_encode(one(@String.0)), "\\n"));
     each(@Nat.0 - 1)
   }
@@ -251,7 +251,7 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<Diverge, IO>)
 {
-  match parse_nat(IO.read_line(())) {
+  match parse_nat(result_unwrap_or(IO.read_line(()), "")) {
     Ok(@Nat) -> each(@Nat.0),
     Err(@String) -> IO.print("bad count\\n")
   }
@@ -936,7 +936,7 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<Diverge, IO>)
 {
-  let @Nat = match parse_nat(IO.read_line(())) { Ok(@Nat) -> @Nat.0, Err(@String) -> 0 };
+  let @Nat = match parse_nat(result_unwrap_or(IO.read_line(()), "")) { Ok(@Nat) -> @Nat.0, Err(@String) -> 0 };
   each(@Nat.0)
 }
 
@@ -948,7 +948,7 @@ private fn each(@Nat -> @Unit)
   if @Nat.0 == 0 then {
     ()
   } else {
-    match base64_decode(IO.read_line(())) {
+    match base64_decode(result_unwrap_or(IO.read_line(()), "")) {
       Ok(@String) -> match md_parse(@String.0) {
         Ok(@MdBlock) -> IO.print(string_join([base64_encode(s2(@MdBlock.0)), base64_encode(md_render(@MdBlock.0))], " ")),
         Err(@String) -> IO.print(@String.0)
@@ -1247,7 +1247,7 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<Diverge, IO>)
 {
-  let @Nat = match parse_nat(IO.read_line(())) {
+  let @Nat = match parse_nat(result_unwrap_or(IO.read_line(()), "")) {
     Ok(@Nat) -> @Nat.0,
     Err(@String) -> 0
   };
@@ -1262,7 +1262,7 @@ private fn each(@Nat -> @Unit)
   if @Nat.0 == 0 then {
     ()
   } else {
-    match base64_decode(IO.read_line(())) {
+    match base64_decode(result_unwrap_or(IO.read_line(()), "")) {
       Ok(@String) -> IO.print(base64_encode(one(@String.0))),
       Err(@String) -> IO.print(@String.0)
     };
@@ -1410,7 +1410,7 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<IO>)
 {
-  match base64_decode(IO.read_line(())) {
+  match base64_decode(result_unwrap_or(IO.read_line(()), "")) {
     Ok(@String) -> match md_parse(@String.0) {
       Ok(@MdBlock) -> IO.print(nat_to_string(string_length(md_render(@MdBlock.0)))),
       Err(@String) -> IO.print(@String.0)

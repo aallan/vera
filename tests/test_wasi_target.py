@@ -72,7 +72,7 @@ public fn main(-> @Int)
 {
   IO.print("out");
   IO.stderr("err");
-  let @String = IO.read_line(());
+  let @Result<String, String> = IO.read_line(());
   let @Option<String> = IO.get_env("HOME");
   let @Array<String> = IO.args(());
   let @Nat = IO.time(());
@@ -609,8 +609,10 @@ public fn main(-> @Unit)
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @String = IO.read_line(());
-  IO.print(@String.0);
+  match IO.read_line(()) {
+    Ok(@String) -> IO.print(@String.0),
+    Err(@String) -> IO.print(string_concat("LERR:", @String.0))
+  };
   IO.print("|");
   match IO.read_char(()) {
     Ok(@String) -> IO.print(@String.0),
@@ -634,22 +636,12 @@ public fn main(-> @Unit)
             os.unlink(handle.name)
         assert out == "first line|s"
 
-    def test_read_line_strips_crlf_like_the_core_host(self) -> None:
-        """Core-path read_line goes through Python's universal-newlines
-        text layer and never returns a trailing \\r, on any platform —
-        the adapter must match for CRLF input (what Windows pipes and
-        text-mode-written files actually contain).  Surfaced by the
-        windows-latest CI matrix on PR #849."""
-        result = _compile_ok("""\
-public fn main(-> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{
-  let @String = IO.read_line(());
-  IO.print(@String.0);
-  IO.print("|");
-  IO.print(nat_to_string(string_length(@String.0)))
-}
-""")
+    def test_read_line_keeps_the_cr_of_crlf(self) -> None:
+        """`IO.read_line` removes the `\\n` that ends a line and nothing
+        else: the `\\r` of a CRLF line is content, on this target as on
+        every host (spec section 9.5.1).  The adapter stripped it until
+        the module defined `IO.read_line` (#1731)."""
+        result = _compile_ok(_LINE_AND_LENGTH)
         handle = tempfile.NamedTemporaryFile(  # noqa: SIM115 — Windows fixture; closed + unlinked below
             mode="wb", suffix=".txt", delete=False,
         )
@@ -659,11 +651,11 @@ public fn main(-> @Unit)
             _, out, _ = _run_component(result, stdin_path=handle.name)
         finally:
             os.unlink(handle.name)
-        assert out == "crlf line|9"
+        assert out == "crlf line\r|10"
 
     def test_read_char_multibyte_then_eof_then_empty_line(self) -> None:
-        """UTF-8 lead-byte decoding, Err("EOF") parity with the host,
-        and read_line returning "" at EOF."""
+        """UTF-8 lead-byte decoding, and Err("EOF") from read_char and
+        from read_line at end of input."""
         result = _compile_ok("""\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -676,8 +668,10 @@ public fn main(-> @Unit)
     Ok(@String) -> IO.print(@String.0),
     Err(@String) -> IO.print(string_concat("|CERR:", @String.0))
   };
-  let @String = IO.read_line(());
-  IO.print(string_concat("|line:", @String.0))
+  match IO.read_line(()) {
+    Ok(@String) -> IO.print(string_concat("|line:", @String.0)),
+    Err(@String) -> IO.print(string_concat("|LERR:", @String.0))
+  }
 }
 """)
         handle = tempfile.NamedTemporaryFile(  # noqa: SIM115 — Windows fixture; closed + unlinked below
@@ -689,7 +683,7 @@ public fn main(-> @Unit)
             _, out, _ = _run_component(result, stdin_path=handle.name)
         finally:
             os.unlink(handle.name)
-        assert out == "é|CERR:EOF|line:"
+        assert out == "é|CERR:EOF|LERR:EOF"
 
     def test_exit_stops_execution(self) -> None:
         result = _compile_ok("""\
@@ -1074,7 +1068,7 @@ _CONF_DIR = Path(__file__).parent / "conformance"
 # clocks) or need external input (stdin, filesystem state) — a
 # byte-equivalence differential over them would be flaky, not wrong.
 _NONDETERMINISTIC_OPS = frozenset({
-    "read_line", "read_char", "read_bytes", "write_bytes",
+    "read_stdin_byte", "read_key_byte", "read_bytes", "write_bytes",
     "random_int", "random_float", "random_bool", "time",
 })
 
@@ -1298,29 +1292,28 @@ public fn main(-> @Unit)
         assert out == "payload"
 
 
-class TestStdinTailSemantics:
-    """Pins for the read_line tail rules (CR review round 2, PR #849),
-    each verified against the core host's universal-newlines behavior:
-
-    - \\r at EOF: Python's text layer treats it as a line break, so the
-      core path returns the line WITHOUT it — the adapter's
-      unconditional trailing-\\r strip is parity, and gating the strip
-      on a \\n terminator would diverge.
-    - lone \\r as a SEPARATOR: the core path splits there; the adapter
-      keeps it as content — the documented spec §13.6 divergence
-      (matching would need cross-call byte pushback in WAT)."""
-
-    def test_cr_at_eof_is_stripped_like_the_core_host(self) -> None:
-        result = _compile_ok("""\
+#: A program that reads one line and prints it and its length in bytes.
+_LINE_AND_LENGTH = """\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @String = IO.read_line(());
-  IO.print(@String.0);
-  IO.print("|");
-  IO.print(nat_to_string(string_length(@String.0)))
+  match IO.read_line(()) {
+    Ok(@String) -> IO.print(string_concat(string_concat(@String.0, "|"),
+      nat_to_string(string_length(@String.0)))),
+    Err(@String) -> IO.print(string_concat("LERR:", @String.0))
+  }
 }
-""")
+"""
+
+
+class TestStdinTailSemantics:
+    """Pins for where `IO.read_line` ends a line, which the module decides
+    (spec section 9.5.1): at a `\\n` alone, which it removes.  A `\\r`
+    is content wherever it is: at the end of input, and as a lone
+    separator."""
+
+    def test_cr_at_eof_is_content(self) -> None:
+        result = _compile_ok(_LINE_AND_LENGTH)
         handle = tempfile.NamedTemporaryFile(  # noqa: SIM115 — Windows fixture; closed + unlinked below
             mode="wb", suffix=".txt", delete=False,
         )
@@ -1330,17 +1323,10 @@ public fn main(-> @Unit)
             _, out, _ = _run_component(result, stdin_path=handle.name)
         finally:
             os.unlink(handle.name)
-        assert out == "abc|3"
+        assert out == "abc\r|4"
 
-    def test_lone_cr_separator_stays_content_as_documented(self) -> None:
-        result = _compile_ok("""\
-public fn main(-> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{
-  let @String = IO.read_line(());
-  IO.print(nat_to_string(string_length(@String.0)))
-}
-""")
+    def test_lone_cr_separator_stays_content(self) -> None:
+        result = _compile_ok(_LINE_AND_LENGTH)
         handle = tempfile.NamedTemporaryFile(  # noqa: SIM115 — Windows fixture; closed + unlinked below
             mode="wb", suffix=".txt", delete=False,
         )
@@ -1350,9 +1336,8 @@ public fn main(-> @Unit)
             _, out, _ = _run_component(result, stdin_path=handle.name)
         finally:
             os.unlink(handle.name)
-        # "a\rb" is 3 bytes of content — the lone \r separator is NOT
-        # a terminator on this target (spec §13.6).
-        assert out == "3"
+        # "a\rb" is 3 bytes of content: a lone \r is not a terminator.
+        assert out == "a\rb|3"
 
 
 # =====================================================================

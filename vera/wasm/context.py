@@ -1579,8 +1579,8 @@ class WasmContext(
                     ptr_idx = binding.slot_local
                     stmt_instrs.extend(val_instrs)
                     stmt_instrs.extend(binding.load)
-                    # #846: a host-import pair (``IO.args`` → Array<String>,
-                    # ``IO.read_line`` → String) is rooted only host-side
+                    # #846: a host-import pair (``IO.args`` → Array<String>)
+                    # is rooted only host-side
                     # during construction, so without a root here the next
                     # alloc sweeps the block while the (ptr, len) locals still
                     # point at it.  The root is now planted by the statement

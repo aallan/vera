@@ -13,6 +13,7 @@ holds every other test file to that.
 """
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from collections.abc import Sequence
@@ -86,19 +87,30 @@ def harness_command(wasm: str | PathLike[str], *args: str,
     return node_command(harness, str(wasm), *args, flags=(EXNREF_FLAG, *flags))
 
 
-def run_harness(wasm: str | PathLike[str], *args: str, stdin: str | None = None,
+def run_harness(wasm: str | PathLike[str], *args: str,
+                stdin: str | bytes | None = None,
+                prompts: Sequence[str | None] | None = None,
                 flags: Sequence[str] = (),
                 timeout: float = 300) -> subprocess.CompletedProcess[str]:
     """Run the compiled module *wasm* in the browser harness, with the
     harness's own *args* and Node's *flags*, and return the finished process
-    (its stdout is the harness's JSON).  *stdin*, lines separated by ``\\n``,
-    reaches the program through a file beside the module (``--stdin-file``),
-    never on the command line, so its size is bounded by nothing here."""
+    (its stdout is the harness's JSON).  *stdin* is the program's standard
+    input, its bytes as they are (a ``str`` as its UTF-8): it reaches the
+    program through a file beside the module (``--stdin-file``), never on
+    the command line, so its size is bounded by nothing here and it may hold
+    any byte.  *prompts* are a browser's ``prompt()`` answers in order, a
+    ``None`` being a cancelled prompt, which the harness stands in for
+    (``--prompt-file``); a run that asks for one more fails."""
     given: list[str] = []
     if stdin is not None:
         path = Path(wasm).with_name(Path(wasm).name + ".stdin")
-        path.write_bytes(stdin.encode("utf-8"))  # bytes: no newline translation
+        path.write_bytes(stdin if isinstance(stdin, bytes)
+                         else stdin.encode("utf-8"))  # no newline translation
         given = ["--stdin-file", str(path)]
+    if prompts is not None:
+        path = Path(wasm).with_name(Path(wasm).name + ".prompts.json")
+        path.write_text(json.dumps(list(prompts)), encoding="utf-8")
+        given += ["--prompt-file", str(path)]
     return subprocess.run(
         harness_command(wasm, *given, *args, flags=flags),
         capture_output=True, text=True, encoding="utf-8", timeout=timeout,

@@ -14,6 +14,7 @@ from vera.wasm.helpers import (
     WasmSlotEnv,
     bind_slot_value_from_field,
     bind_slot_value_from_locals,
+    constructed_size,
     field_layout,
     gc_shadow_push,
 )
@@ -464,7 +465,7 @@ class DataMixin:
         for wt in arg_wasm_types:
             field_offset, offset = field_layout(offset, wt)
             field_offsets.append((field_offset, wt))
-        total_size = ((offset + 7) & ~7) if offset > 0 else 8  # 8-byte aligned
+        total_size = constructed_size(offset)
 
         self.needs_alloc = True
         tmp = self.alloc_local("i32")

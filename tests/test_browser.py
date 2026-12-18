@@ -108,12 +108,15 @@ def _run_node(
     *,
     fn: str | None = None,
     fn_args: list[str] | None = None,
-    stdin: str | None = None,
+    stdin: str | bytes | None = None,
+    prompts: list[str | None] | None = None,
     args: str | None = None,
     env: str | None = None,
 ) -> dict[str, Any]:
     """Execute a .wasm module via the Node.js harness, returning parsed JSON.
-    *stdin*'s lines are separated by ``\n`` and reach the program in a file."""
+    *stdin* reaches the program in a file, as its bytes (a ``str`` as its
+    UTF-8 encoding), through :func:`run_harness`, and *prompts* are the
+    answers its stand-in for ``prompt()`` gives, a ``None`` a cancel."""
     options: list[str] = []
     if fn:
         options += ["--fn", fn]
@@ -125,7 +128,7 @@ def _run_node(
         options += ["--", *fn_args]
 
     proc = run_harness(
-        wasm_path, *options, stdin=stdin,
+        wasm_path, *options, stdin=stdin, prompts=prompts,
         timeout=60,  # Windows runner Node startup variance + cold V8 exnref codegen — see #694
     )
     if proc.returncode != 0:
@@ -232,7 +235,7 @@ def _parity_stdout(src: str, tmp_path: Path, name: str = "parity") -> str:
 
 # Examples that export main and can be run in both runtimes.
 # Excludes:
-#   - io_operations: uses IO.read_line interactively
+#   - io_operations: reads a line from stdin
 #   - file_io: uses IO.read_file/write_file (browser returns Result.Err)
 #   - copy_bytes: uses IO.read_bytes/write_bytes (browser returns Result.Err)
 #   - database: uses DB.query/DB.execute (browser returns Result.Err)
@@ -368,20 +371,92 @@ public fn main(-> @Unit)
         assert node["exitCode"] == 42
 
     def test_read_line_with_stdin(self, tmp_path: Path) -> None:
-        """IO.read_line reads from pre-queued stdin."""
+        """IO.read_line reads from pre-queued stdin: each queued line, then
+        end of input."""
         source = '''\
+private fn shown(@Result<String, String> -> @String)
+  requires(true) ensures(true) effects(pure)
+{
+  match @Result<String, String>.0 {
+    Ok(@String) -> string_concat(@String.0, "\\n"),
+    Err(@String) -> string_concat(string_concat("<", @String.0), ">")
+  }
+}
+
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @String = IO.read_line(());
-  IO.print(@String.0);
-  IO.print("\\n");
-  ()
+  IO.print(shown(IO.read_line(())));
+  IO.print(shown(IO.read_line(())))
 }
 '''
         wasm_path, exports = _compile_vera(source, tmp_path)
         node = _run_node(wasm_path, stdin="hello from stdin")
-        assert node["stdout"] == "hello from stdin\n"
+        assert node["stdout"] == "hello from stdin\n<EOF>"
+
+    _THREE_READS = '''\
+private fn shown(@Result<String, String> -> @String)
+  requires(true) ensures(true) effects(pure)
+{
+  match @Result<String, String>.0 {
+    Ok(@String) -> string_concat(string_concat("[", @String.0), "]"),
+    Err(@String) -> string_concat(string_concat("<", @String.0), ">")
+  }
+}
+
+public fn main(-> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(shown(READ));
+  IO.print(shown(READ));
+  IO.print(shown(READ))
+}
+'''
+
+    def _three_reads(self, read: str, tmp_path: Path, **given: Any) -> dict[str, Any]:
+        source = self._THREE_READS.replace("READ", read)
+        wasm_path, _ = _compile_vera(source, tmp_path)
+        return _run_node(wasm_path, **given)
+
+    def test_read_line_with_no_input_asks_prompt(self, tmp_path: Path) -> None:
+        """With no input given, each line is a `prompt()` answer, read as
+        its UTF-8 bytes and a line feed, and a cancelled prompt is the end
+        of input (spec §12.9.3): an answer, an empty answer, a cancel."""
+        node = self._three_reads("IO.read_line(())", tmp_path,
+                                 prompts=["hé", "", None])
+        assert node["error"] is None, node
+        assert node["stdout"] == "[hé][]<EOF>"
+
+    def test_given_input_is_never_followed_by_a_prompt(self, tmp_path: Path) -> None:
+        """Once given input is spent, a line read is the end of input, not
+        a `prompt()` (spec §12.9.3: the prompt is for no input given): the
+        stand-in has no answer, so a prompt would fail the run."""
+        node = self._three_reads("IO.read_line(())", tmp_path,
+                                 stdin="a", prompts=[])
+        assert node["error"] is None, node
+        assert node["stdout"] == "[a]<EOF><EOF>"
+
+    def test_read_char_reads_given_input_then_ends(self, tmp_path: Path) -> None:
+        """A key read takes given input byte by byte, as a pipe is read,
+        and then is the end of input (spec §12.9.3), never a `prompt()`."""
+        node = self._three_reads("IO.read_char(())", tmp_path,
+                                 stdin="é", prompts=[])
+        assert node["error"] is None, node
+        assert node["stdout"] == "[é]<EOF><EOF>"
+
+    def test_read_char_with_no_input_is_an_err_and_asks_nothing(
+        self, tmp_path: Path,
+    ) -> None:
+        """With no input given, a key read is an `Err` (spec §12.9.3: a
+        key needs JSPI suspend/resume), on every call, and never falls back
+        to a `prompt()` line."""
+        node = self._three_reads("IO.read_char(())", tmp_path, prompts=[])
+        assert node["error"] is None, node
+        out = node["stdout"]
+        assert out.startswith("<") and out.endswith(">"), out
+        shown = out[1:-1].split("><")
+        assert len(shown) == 3 and len(set(shown)) == 1, out
+        assert "IO.read_char not yet supported in browser target" in shown[0]
 
     def test_args(self, tmp_path: Path) -> None:
         """IO.args returns the configured argument list."""
@@ -3767,10 +3842,11 @@ public fn main(@Unit -> @Unit)
         assert target.read_text(encoding="utf-8") == "written by vera"
 
     def test_read_char_is_err_stub_in_browser(self, tmp_path: Path) -> None:
-        """``IO.read_char`` shipped natively in #618; the browser half
-        needs JSPI suspend/resume (#609, still open).  Until that lands
-        ``hostReadChar`` is an ``Err`` stub, so a program using it links
-        and runs rather than failing to instantiate.
+        """``IO.read_char`` with no queued input waits for a key, which
+        needs JSPI suspend/resume (#609, still open).  Until that lands the
+        runtime's ``IO.read_key_byte`` is that ``Err`` when nothing is
+        queued, so a program using it links and runs rather than failing
+        to instantiate.
         """
         src = """
 public fn main(-> @Int)

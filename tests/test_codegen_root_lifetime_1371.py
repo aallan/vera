@@ -964,6 +964,10 @@ _NEEDS_ALLOC_EXEMPT = {
     "vera/wasm/helpers.py:gc_shadow_push_slot",
     "vera/codegen/assembly.py:_emit_shadow_push",
     "vera/codegen/assembly.py:_emit_register_wrapper",
+    # #1731: `$host_byte_result` allocates the Result it builds, and its
+    # emitter raises `CodegenInvariantError` unless the module's flag is
+    # set, the one that declares `$alloc` and `$gc_sp`.
+    "vera/codegen/assembly.py:_emit_host_byte_result",
 }
 
 

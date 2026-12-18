@@ -1,20 +1,22 @@
 -- Single-character input via IO.read_char (#618).
 --
--- Reads one character from stdin and echoes it back.  On TTY input
--- the runtime enters termios cbreak mode for the duration of the
--- read, so the user doesn't have to press Enter — a single key
--- produces one character — but Ctrl-C still raises SIGINT and exits
--- the program cleanly (cbreak preserves ISIG; the alternative `raw`
--- mode would deliver `\x03` as a literal byte instead).  On piped
--- input (e.g. `echo "X" | vera run ...`) cbreak mode is skipped and
--- the first character of the piped stream is returned.
+-- Reads one character from stdin and echoes it back.  IO.read_char
+-- reads the character's first byte, which says how many bytes it takes,
+-- and then the rest, each through IO.read_key_byte.  On a terminal the
+-- runtime reads a key in termios cbreak mode, so the user doesn't have
+-- to press Enter (a single key produces one character), but Ctrl-C
+-- still raises SIGINT and exits the program cleanly (cbreak preserves
+-- ISIG; the alternative `raw` mode would deliver `\x03` as a literal
+-- byte instead).  On piped input (e.g. `echo "X" | vera run ...`) the
+-- first character of the piped stream is returned.
 --
 -- This unblocks real-time CLI programs (paced REPLs, terminal
 -- games like Tetris) that can't be written with line-buffered
 -- IO.read_line.
 --
 -- The Result<String, String> return type covers the failure modes
--- (EOF when stdin closes, termios system error on unusual TTYs)
+-- (Err("EOF") when stdin ends, the validator's Err for bytes that are
+-- not one UTF-8 character, a termios error on an unusual terminal)
 -- without trapping at runtime.
 
 public fn main(@Unit -> @Unit)

@@ -45,6 +45,7 @@ import codecs
 import os
 import re
 import sys
+import tempfile
 import threading
 import time
 import weakref
@@ -151,11 +152,14 @@ def execute_wasi_p2(
     cli_args: list[str] | None = None,
     argv0: str = "vera-program",
     tee_stdout: bool = False,
+    stdin: bytes | None = None,
 ) -> ExecuteResult:
     """Run ``result`` as a wasip2 component; call the ``main`` lift.
 
     ``cli_args`` become ``argv[1:]`` (``IO.args`` skips ``argv0``, the
-    canonical WASI convention).  A String-returning ``main`` has no
+    canonical WASI convention).  ``stdin``, when given, is the component's
+    standard input, its bytes as they are; otherwise it inherits the
+    process's.  A String-returning ``main`` has no
     scalar lift in v1 — the runner drives the ``wasi:cli/run`` world
     entry instead and ``value`` is ``None``.
 
@@ -220,16 +224,28 @@ def execute_wasi_p2(
     config.stdout_custom = _on_stdout
     config.stderr_custom = _on_stderr
     del _on_stdout, _on_stderr
+    # wasmtime reads given input from a file, made inside the boundary
+    # below, so the file is removed and the store released whatever fails,
+    # the file's own writing included; it is removed once the store has
+    # let it go.
+    stdin_path: str | None = None
     try:
+        if stdin is not None:
+            handle, stdin_path = tempfile.mkstemp(prefix="vera-stdin-")
+            with os.fdopen(handle, "wb") as raw:
+                raw.write(stdin)
         return _run_component(
             store, config, linker, component,
             out_buf, err_buf, err_writes,
             argv=[argv0, *(cli_args or [])], binary=binary,
+            stdin_path=stdin_path,
         )
     finally:
         # A config the store never took still owns the callbacks.
         config.close()
         _release_store(store, released)
+        if stdin_path is not None:
+            os.unlink(stdin_path)
 
 
 def _run_component(
@@ -243,6 +259,7 @@ def _run_component(
     *,
     argv: list[str],
     binary: bytes,
+    stdin_path: str | None = None,
 ) -> ExecuteResult:
     """Configure, instantiate and call the component; the body of
     :func:`execute_wasi_p2`, which releases the store around it."""
@@ -250,7 +267,10 @@ def _run_component(
 
     config.argv = argv
     config.env = list(os.environ.items())
-    config.inherit_stdin()
+    if stdin_path is None:
+        config.inherit_stdin()
+    else:
+        config.stdin_file = stdin_path
     config.preopen_dir(".", "/")
     store.set_wasi(config)
 

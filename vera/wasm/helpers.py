@@ -348,6 +348,12 @@ PAIR_LEN_FIELD_OFFSET = 4
 PAIR_LEN_LOCAL_OFFSET = 1
 
 
+def constructed_size(fields_end: int) -> int:
+    """The bytes a constructed object takes whose last field ends at
+    *fields_end*: rounded up to eight, and never less than eight."""
+    return ((fields_end + 7) & ~7) if fields_end > 0 else 8
+
+
 def field_layout(offset: int, wt: str) -> tuple[int, int]:
     """``(this field's offset, the next field's running offset)`` for *wt*.
 

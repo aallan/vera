@@ -24,13 +24,16 @@ class TestIOOperations:
     """Codegen and execution tests for all IO operations."""
 
     def test_io_read_line_echo(self) -> None:
-        """IO.read_line reads from stdin; echo back via IO.print."""
+        """IO.read_line reads a line from stdin, without its newline, as an
+        `Ok`; echo it back via IO.print."""
         source = """\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @String = IO.read_line(());
-  IO.print(@String.0)
+  match IO.read_line(()) {
+    Ok(@String) -> IO.print(@String.0),
+    Err(@String) -> IO.print(string_concat("err: ", @String.0))
+  }
 }
 """
         result = _compile_ok(source)
@@ -39,17 +42,14 @@ public fn main(-> @Unit)
         )
         assert exec_result.stdout == "hello world"
 
-    # IO.read_char — pins the stdin_buf fixture short-circuit in
-    # host_read_char.  Subprocess-based tests in test_cli.py cover
-    # the real-pipe (non-TTY) path; these in-process tests pin
-    # the StringIO fixture path that production code can hit via
-    # `execute(stdin=...)`.  The TTY-raw-mode and Windows-msvcrt
-    # paths are out of reach for automated testing without a
-    # headless PTY harness — documented in the host_read_char
-    # comment block.
+    # IO.read_char through `execute(stdin=...)`: the host hands the
+    # module the given bytes one at a time, and the module's
+    # `io_read_char` decides where each character ends.  Subprocess
+    # tests in test_cli.py cover a real pipe, and
+    # tests/test_stdin_terminal_1731.py a real terminal.
 
     def test_io_read_char_stdin_buf_single(self) -> None:
-        """stdin_buf path returns the first character on read_char."""
+        """Given stdin, read_char returns its first character."""
         source = """\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -66,7 +66,7 @@ public fn main(-> @Unit)
         assert exec_result.stderr == ""
 
     def test_io_read_char_stdin_buf_empty(self) -> None:
-        """Empty stdin_buf returns Err("EOF"), not a crash or hang."""
+        """Empty given stdin returns Err("EOF"), not a crash or hang."""
         source = """\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -83,12 +83,8 @@ public fn main(-> @Unit)
         assert exec_result.stderr == ""
 
     def test_io_read_char_stdin_buf_sequential(self) -> None:
-        """Two reads from the same stdin_buf advance the cursor.
-
-        Pins that `stdin_buf.read(1)` consumes characters in order.
-        Catches regressions that would replace `.read(1)` with
-        `.getvalue()[0]` or similar non-advancing reads.
-        """
+        """Two reads from the same stdin advance through it: each read
+        consumes the bytes of its character, in order."""
         source = """\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -133,13 +129,9 @@ public fn main(-> @Unit)
         assert exec_result.stderr == ""
 
     def test_io_read_char_stdin_buf_utf8(self) -> None:
-        """Multi-byte UTF-8 is read as one Unicode character.
-
-        StringIO's `read(1)` returns one character (not one byte),
-        so `é` (2-byte UTF-8) round-trips intact through the
-        stdin_buf path.  Platform-independent (no reliance on the
-        host's stdin encoding, unlike the subprocess tests).
-        """
+        """Multi-byte UTF-8 is read as one character: the module reads
+        the lead byte, which says how many bytes follow, and `é` (two
+        bytes) round-trips intact."""
         source = """\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -158,13 +150,10 @@ public fn main(-> @Unit)
     def test_io_read_char_stdin_buf_passes_eot_literally(self) -> None:
         """Piped `\\x04` (Ctrl-D / EOT) stays a literal byte.
 
-        The Unix TTY cbreak branch maps `\\x04` to EOF (so a user
-        pressing Ctrl-D in a real-time CLI gets EOF semantics
-        despite ICANON being disabled).  The non-TTY paths must
-        NOT do that mapping — a pipe is a byte stream and the
-        producer chose to include `\\x04`.  This pins the
-        intentional asymmetry: stdin_buf returns `Ok("\\x04")`,
-        not `Err("EOF")`.
+        On a Unix terminal `IO.read_key_byte` reports Ctrl-D as end of
+        input, since cbreak mode has turned off the line discipline that
+        would.  Anywhere else a stdin is a byte stream and the producer
+        chose to include `\\x04`: `Ok("\\x04")`, not `Err("EOF")`.
         """
         source = """\
 public fn main(-> @Unit)
@@ -493,8 +482,10 @@ public fn main(-> @Unit)
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @String = IO.read_line(());
-  IO.print(@String.0)
+  match IO.read_line(()) {
+    Ok(@String) -> IO.print(@String.0),
+    Err(@String) -> IO.print(@String.0)
+  }
 }
 """
         result = _compile_ok(source)

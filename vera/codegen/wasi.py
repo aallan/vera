@@ -164,15 +164,17 @@ _OPS: dict[str, _OpSpec] = {
         ("io/error", "io/streams", "cli/stderr"),
         ("get-stderr", "bwf"), ("error",),
     ),
-    "read_line": _op(
-        2, "", "i32 i32",
+    # #1731: one byte of stdin each; the module defines `IO.read_line` and
+    # `IO.read_char` over them (spec 9.5.1).  Slots 2 and 3 held those two.
+    "read_stdin_byte": _op(
+        2, "", "i32",
         ("io/error", "io/streams", "cli/stdin"),
-        ("get-stdin", "bread"), ("error",), needs_alloc=True,
+        ("get-stdin", "bread", "err-dbg"), ("error",), needs_alloc=True,
     ),
-    "read_char": _op(
+    "read_key_byte": _op(
         3, "", "i32",
         ("io/error", "io/streams", "cli/stdin"),
-        ("get-stdin", "bread"), ("error",), needs_alloc=True,
+        ("get-stdin", "bread", "err-dbg"), ("error",), needs_alloc=True,
     ),
     "args": _op(
         6, "", "i32 i32",
@@ -250,6 +252,11 @@ _STDERR_WRITERS = frozenset({"stderr", "contract_fail", "trap"})
 #: the two of them that write one.
 _FS_OPS = frozenset({"read_bytes", "write_bytes"})
 _FS_WRITERS = frozenset({"write_bytes"})
+
+#: The ops that read one byte of stdin, and so need the cached stdin handle
+#: and ``$read_byte`` (#1731).  wasi:cli 0.2 has no terminal mode, so a key
+#: is read as the next byte of the stream (spec 13.6).
+_STDIN_OPS = frozenset({"read_stdin_byte", "read_key_byte"})
 
 #: Entries the cli world's dispatch table holds — one past the highest slot
 #: in :data:`_OPS`, and the same number the core module imports.  Derived
@@ -754,8 +761,6 @@ def _build_statics(
     """
     fs = bool(used & _FS_OPS)
     msgs: dict[str, str] = {}
-    if "read_char" in used:
-        msgs["eof"] = "EOF"
     if fs:
         msgs["nopre"] = "no preopened directories"
         msgs["unk"] = "unknown filesystem error"
@@ -1081,7 +1086,7 @@ def _adapter_fields(used: set[str], lay: _Layout) -> list[str]:
         fields.append("  (global $stdout_h (mut i32) (i32.const -1))")
     if used & _STDERR_WRITERS:
         fields.append("  (global $stderr_h (mut i32) (i32.const -1))")
-    if used & {"read_line", "read_char"}:
+    if used & _STDIN_OPS:
         fields.append("  (global $stdin_h (mut i32) (i32.const -1))")
     if used & _FS_OPS:
         # -2 = not yet fetched; -1 = fetched, no preopens.  The fetched
@@ -1227,11 +1232,11 @@ def _helper_funcs(used: set[str], lay: _Layout) -> list[str]:
         out.append(_ensure_handle("stdout", "$l_get_stdout"))
     if used & _STDERR_WRITERS:
         out.append(_ensure_handle("stderr", "$l_get_stderr"))
-    if used & {"read_line", "read_char"}:
+    if used & _STDIN_OPS:
         out.append(_ensure_handle("stdin", "$l_get_stdin"))
     if needs_write:
         out.append(_write_or_trap(lay))
-    if used & {"read_line", "read_char"}:
+    if used & _STDIN_OPS:
         out.append(_read_byte(lay))
     if "get_env" in used:
         out.append(_BYTES_EQ_FN)
@@ -1239,6 +1244,7 @@ def _helper_funcs(used: set[str], lay: _Layout) -> list[str]:
         out.append(_get_preopen(lay))
         out.append(_strip_path())
         out.append(_errno_str(lay))
+    if fs or used & _STDIN_OPS:
         out.append(_debug_string(lay))
     return out
 
@@ -1332,17 +1338,21 @@ def _write_or_trap(lay: _Layout) -> str:
 
 
 def _read_byte(lay: _Layout) -> str:
-    """One byte from stdin via blocking-read; -1 = EOF (err(closed)).
+    """One byte from stdin via blocking-read: the byte, -1 at the end
+    (err(closed)), or for a stream error the address of an Err holding
+    the error's debug string, the number `vera.read_stdin_byte` returns
+    (#1731).
 
     Reading one byte at a time means the adapter never over-reads
-    bytes that belong to a later read_line/read_char — correct with
-    zero persistent state (design study §5.6).  Callers reset the
-    arena bump pointer between reads; each 1-byte list is consumed
-    before the next request.
+    bytes that belong to a later read — correct with zero persistent
+    state (design study §5.6).  Callers reset the arena bump pointer
+    between reads; each 1-byte list is consumed before the next request.
     """
     rp = lay.slab("read")
     return (
         "  (func $read_byte (result i32)\n"
+        "    (local $mp i32)\n"
+        "    (local $ml i32)\n"
         "    loop $rd\n"
         "      global.get $stdin_h\n"
         "      i64.const 1\n"
@@ -1362,8 +1372,14 @@ def _read_byte(lay: _Layout) -> str:
         "        end\n"
         f"        i32.const {rp}\n"
         "        i32.load offset=8\n"
-        "        call $drop_err\n"
-        "        unreachable\n"
+        "        call $debug_string\n"
+        "        local.set $ml\n"
+        "        local.set $mp\n"
+        "        i32.const 1\n"
+        "        local.get $mp\n"
+        "        local.get $ml\n"
+        "        call $mk_res_str\n"
+        "        return\n"
         "      end\n"
         f"      i32.const {rp}\n"
         "      i32.load offset=8\n"
@@ -1990,206 +2006,26 @@ def _op_args(lay: _Layout) -> str:
     )
 
 
-def _op_read_line(lay: _Layout) -> str:
-    # Grow-by-doubling GC buffer; the old buffer is rooted across the
-    # doubled alloc.  Strips the trailing newline AND a trailing \r
-    # before it.  A lone \r line *separator* is not treated as a
-    # terminator (that would need cross-call byte pushback).  The core
-    # host reads through CPython's stdin, which strips the \r of CRLF
-    # only on Windows, where it also ends a line at a lone \r: the
-    # divergence spec section 13.6 states and #1731 holds open.  EOF
-    # with no bytes returns the empty string (0,0).
+def _stdin_byte(name: str) -> str:
+    """The adapter's one-byte read of stdin, for `IO.read_stdin_byte` and
+    `IO.read_key_byte` alike (#1731): the stream has no terminal mode under
+    wasi:cli 0.2.  The module turns the number into the Result and defines
+    `IO.read_line` and `IO.read_char` over it (spec 9.5.1)."""
     return (
-        "  (func $op_read_line (result i32 i32)\n"
-        "    (local $buf i32)\n"
-        "    (local $sp i32)\n"
-        "    (local $cap i32)\n"
-        "    (local $n i32)\n"
-        "    (local $b i32)\n"
-        "    (local $new i32)\n"
-        "    call $ensure_stdin\n"
-        "    i32.const 64\n"
-        "    call $alloc\n"
-        "    local.set $buf\n"
-        "    i32.const 64\n"
-        "    local.set $cap\n"
-        "    block $done\n"
-        "    loop $rd\n"
-        "      call $arena_reset\n"
-        "      call $read_byte\n"
-        "      local.tee $b\n"
-        "      i32.const -1\n"
-        "      i32.eq\n"
-        "      br_if $done\n"
-        "      local.get $b\n"
-        "      i32.const 10\n"
-        "      i32.eq\n"
-        "      br_if $done\n"
-        "      local.get $n\n"
-        "      local.get $cap\n"
-        "      i32.eq\n"
-        "      if\n"
-        "        global.get $gc_sp\n"
-        "        local.set $sp\n"
-        "        local.get $buf\n"
-        "        call $shadow_push\n"
-        "        local.get $cap\n"
-        "        i64.extend_i32_u\n"
-        "        i32.const 2\n"
-        "        call $alloc_n\n"
-        "        local.set $new\n"
-        "        local.get $sp\n"
-        "        global.set $gc_sp\n"
-        "        local.get $new\n"
-        "        local.get $buf\n"
-        "        local.get $n\n"
-        "        memory.copy\n"
-        "        local.get $new\n"
-        "        local.set $buf\n"
-        "        local.get $cap\n"
-        "        i32.const 1\n"
-        "        i32.shl\n"
-        "        local.set $cap\n"
-        "      end\n"
-        "      local.get $buf\n"
-        "      local.get $n\n"
-        "      i32.add\n"
-        "      local.get $b\n"
-        "      i32.store8\n"
-        "      local.get $n\n"
-        "      i32.const 1\n"
-        "      i32.add\n"
-        "      local.set $n\n"
-        "      br $rd\n"
-        "    end\n"
-        "    end\n"
-        "    local.get $n\n"
-        "    if\n"
-        "      local.get $buf\n"
-        "      local.get $n\n"
-        "      i32.add\n"
-        "      i32.const 1\n"
-        "      i32.sub\n"
-        "      i32.load8_u\n"
-        "      i32.const 13\n"
-        "      i32.eq\n"
-        "      if\n"
-        "        local.get $n\n"
-        "        i32.const 1\n"
-        "        i32.sub\n"
-        "        local.set $n\n"
-        "      end\n"
-        "    end\n"
-        "    local.get $n\n"
-        "    i32.eqz\n"
-        "    if\n"
-        "      i32.const 0\n"
-        "      i32.const 0\n"
-        "      return\n"
-        "    end\n"
-        "    local.get $buf\n"
-        "    local.get $n\n"
-        "  )"
-    )
-
-
-def _op_read_char(lay: _Layout) -> str:
-    # UTF-8 sequence length from the lead byte; continuation bytes are
-    # stored into the (already-allocated) GC string — no GC allocs
-    # while $sp is unrooted.  EOF before/inside a char -> Err("EOF"),
-    # matching host_read_char.
-    eof_ptr, eof_len = lay.statics["eof"]
-    err_eof = (
-        "      i32.const 1\n"
-        f"      i32.const {eof_ptr}\n"
-        f"      i32.const {eof_len}\n"
-        "      call $mk_res_str\n"
-        "      return\n"
-    )
-    return (
-        "  (func $op_read_char (result i32)\n"
-        "    (local $b i32)\n"
-        "    (local $need i32)\n"
-        "    (local $have i32)\n"
-        "    (local $sp i32)\n"
+        f"  (func $op_{name} (result i32)\n"
         "    call $ensure_stdin\n"
         "    call $arena_reset\n"
         "    call $read_byte\n"
-        "    local.tee $b\n"
-        "    i32.const -1\n"
-        "    i32.eq\n"
-        "    if\n"
-        + err_eof +
-        "    end\n"
-        "    i32.const 1\n"
-        "    local.set $need\n"
-        "    local.get $b\n"
-        "    i32.const 224\n"
-        "    i32.and\n"
-        "    i32.const 192\n"
-        "    i32.eq\n"
-        "    if\n"
-        "      i32.const 2\n"
-        "      local.set $need\n"
-        "    end\n"
-        "    local.get $b\n"
-        "    i32.const 240\n"
-        "    i32.and\n"
-        "    i32.const 224\n"
-        "    i32.eq\n"
-        "    if\n"
-        "      i32.const 3\n"
-        "      local.set $need\n"
-        "    end\n"
-        "    local.get $b\n"
-        "    i32.const 248\n"
-        "    i32.and\n"
-        "    i32.const 240\n"
-        "    i32.eq\n"
-        "    if\n"
-        "      i32.const 4\n"
-        "      local.set $need\n"
-        "    end\n"
-        "    local.get $need\n"
-        "    call $alloc\n"
-        "    local.set $sp\n"
-        "    local.get $sp\n"
-        "    local.get $b\n"
-        "    i32.store8\n"
-        "    i32.const 1\n"
-        "    local.set $have\n"
-        "    block $filled\n"
-        "    loop $fill\n"
-        "      local.get $have\n"
-        "      local.get $need\n"
-        "      i32.ge_u\n"
-        "      br_if $filled\n"
-        "      call $arena_reset\n"
-        "      call $read_byte\n"
-        "      local.tee $b\n"
-        "      i32.const -1\n"
-        "      i32.eq\n"
-        "      if\n"
-        + err_eof +
-        "      end\n"
-        "      local.get $sp\n"
-        "      local.get $have\n"
-        "      i32.add\n"
-        "      local.get $b\n"
-        "      i32.store8\n"
-        "      local.get $have\n"
-        "      i32.const 1\n"
-        "      i32.add\n"
-        "      local.set $have\n"
-        "      br $fill\n"
-        "    end\n"
-        "    end\n"
-        "    i32.const 0\n"
-        "    local.get $sp\n"
-        "    local.get $need\n"
-        "    call $mk_res_str\n"
         "  )"
     )
+
+
+def _op_read_stdin_byte(lay: _Layout) -> str:
+    return _stdin_byte("read_stdin_byte")
+
+
+def _op_read_key_byte(lay: _Layout) -> str:
+    return _stdin_byte("read_key_byte")
 
 
 def _op_read_bytes(lay: _Layout) -> str:
@@ -2548,8 +2384,8 @@ def _op_write_bytes(lay: _Layout) -> str:
 _OP_EMITTERS: dict[str, Callable[[_Layout], str]] = {
     "print": _op_print,
     "stderr": _op_stderr,
-    "read_line": _op_read_line,
-    "read_char": _op_read_char,
+    "read_stdin_byte": _op_read_stdin_byte,
+    "read_key_byte": _op_read_key_byte,
     "args": _op_args,
     "get_env": _op_get_env,
     "time": _op_time,
@@ -2807,10 +2643,12 @@ _SERVER_IO_OPS = frozenset(
 #: in the wasmtime-serve proxy world; stdin links but is a closed
 #: stream — degenerate in a request handler).
 _SERVER_REJECTED_OPS: dict[str, str] = {
-    "read_line": "IO.read_line (stdin is a closed stream under"
-                 " wasmtime serve)",
-    "read_char": "IO.read_char (stdin is a closed stream under"
-                 " wasmtime serve)",
+    # `IO.read_line` and `IO.read_char` are the module's, over these two
+    # (spec 9.5.1), so a handler that calls one is refused here, naming it.
+    "read_stdin_byte": "IO.read_stdin_byte (stdin is a closed stream under"
+                       " wasmtime serve), which IO.read_line reads through",
+    "read_key_byte": "IO.read_key_byte (stdin is a closed stream under"
+                     " wasmtime serve), which IO.read_char reads through",
     # `IO.read_file` and `IO.write_file` are the module's, over these two
     # (spec 9.5.1), so a handler that calls one is refused here, naming it.
     "read_bytes": "IO.read_bytes (wasi:filesystem is not in the"

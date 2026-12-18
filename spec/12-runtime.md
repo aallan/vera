@@ -10,7 +10,7 @@ Vera programs compile to WebAssembly (WASM) modules and execute in a host runtim
 - Capturing output and state for the caller
 - Handling traps and runtime errors
 
-The runtime provides only what is needed to execute the compiled WASM; there is no scheduler. IO operations cover standard output (`print`), standard error (`stderr`), standard input (`read_line`, `read_char`), file access (`read_file`, `write_file`, `read_bytes`, `write_bytes`), command-line arguments (`args`), environment variables (`get_env`), time (`time`, `sleep`), and process exit (`exit`). Networking (`Http`), inference (`Inference`), randomness (`Random`) and SQL (`DB`) are host-backed the same way. Memory is managed automatically by a conservative mark-sweep garbage collector compiled into each WASM module (see Section 12.5.4).
+The runtime provides only what is needed to execute the compiled WASM; there is no scheduler. IO operations cover standard output (`print`), standard error (`stderr`), standard input (`read_stdin_byte`, `read_key_byte`, over which the module defines `read_line` and `read_char`), file access (`read_file`, `write_file`, `read_bytes`, `write_bytes`), command-line arguments (`args`), environment variables (`get_env`), time (`time`, `sleep`), and process exit (`exit`). Networking (`Http`), inference (`Inference`), randomness (`Random`) and SQL (`DB`) are host-backed the same way. Memory is managed automatically by a conservative mark-sweep garbage collector compiled into each WASM module (see Section 12.5.4).
 
 ## 12.2 WASM Module Structure
 
@@ -33,8 +33,8 @@ The module imports host functions from the runtime for two distinct reasons. The
 | Import | Signature | Condition |
 |--------|-----------|-----------|
 | `vera.print` | `(i32, i32) -> ()` | Program uses `IO.print` |
-| `vera.read_line` | `() -> (i32, i32)` | Program uses `IO.read_line` |
-| `vera.read_char` | `() -> (i32)` | Program uses `IO.read_char` |
+| `vera.read_stdin_byte` | `() -> (i32)` | Program uses `IO.read_stdin_byte` or `IO.read_line` |
+| `vera.read_key_byte` | `() -> (i32)` | Program uses `IO.read_key_byte` or `IO.read_char` |
 | `vera.read_bytes` | `(i32, i32) -> (i32)` | Program uses `IO.read_bytes` or `IO.read_file` |
 | `vera.write_bytes` | `(i32, i32, i32, i32) -> (i32)` | Program uses `IO.write_bytes` or `IO.write_file` |
 | `vera.args` | `() -> (i32, i32)` | Program uses `IO.args` |
@@ -99,11 +99,11 @@ Imports are only emitted when the program uses the corresponding host-backed fea
 
 ### 12.2.3 Linear Memory
 
-The module exports its linear memory as `"vera.memory"`. The memory's initial size is the number of 64 KiB pages that holds everything the layout places below the heap (Section 12.5): the string data and, when the program needs the allocator, the GC regions above it; it is at least one page, and the heap grows on demand from there. The host runtime uses this export to read string data for `IO.print` and to write data returned by host functions (e.g., `IO.read_line`, `IO.read_bytes`).
+The module exports its linear memory as `"vera.memory"`. The memory's initial size is the number of 64 KiB pages that holds everything the layout places below the heap (Section 12.5): the string data and, when the program needs the allocator, the GC regions above it; it is at least one page, and the heap grows on demand from there. The host runtime uses this export to read string data for `IO.print` and to write data returned by host functions (e.g., `IO.read_bytes`).
 
-When the program uses IO operations that return strings or ADTs (`IO.read_line`, `IO.read_char`, `IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`, `IO.args`, `IO.get_env`), the module also exports the `$alloc` function, as `"vera.alloc"`, so the host can allocate memory in the WASM linear memory for return values.
+When the program uses IO operations that return strings or ADTs (`IO.read_line`, `IO.read_char`, `IO.read_stdin_byte`, `IO.read_key_byte`, `IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`, `IO.args`, `IO.get_env`), the module also exports the `$alloc` function, as `"vera.alloc"`, so the host can allocate memory in the WASM linear memory for return values.
 
-Wherever the module exports `"vera.alloc"`, it also exports `$alloc_n`, as `"vera.alloc_n"`, with the signature `(i64, i32) -> (i32)`: *count* elements of *size* bytes, the product formed in 64 bits, and a request of 2^31 bytes or more refused as `heap_exhausted` by `$alloc`, as a request that large made to `"vera.alloc"` is (Section 12.5.2). A WASI 0.2 component's adapter (Chapter 13) imports it, as `env.alloc_n`, and sizes every block of several cells it allocates through it (the `args` list, the `read_line` and `read_bytes` buffers, a served request's headers and body); a block of one fixed or host-given size it allocates through `alloc`. The Python host and the browser runtime call `"vera.alloc"` alone. They form any product in arithmetic that does not wrap (Python's integers; JavaScript numbers, exact below 2^53), and each passes a size of 2^32 or more as 2^32 − 1 through one function (`_call_alloc`, and the browser runtime's `alloc`), so `$alloc` refuses it rather than receive its remainder modulo 2^32. The two exports are therefore two entries to one decision: neither the hosts nor `$alloc_n` decide what fits, and `$alloc`'s refusal of a request of 2^31 bytes or more is the one place it is decided.
+Wherever the module exports `"vera.alloc"`, it also exports `$alloc_n`, as `"vera.alloc_n"`, with the signature `(i64, i32) -> (i32)`: *count* elements of *size* bytes, the product formed in 64 bits, and a request of 2^31 bytes or more refused as `heap_exhausted` by `$alloc`, as a request that large made to `"vera.alloc"` is (Section 12.5.2). A WASI 0.2 component's adapter (Chapter 13) imports it, as `env.alloc_n`, and sizes every block of several cells it allocates through it (the `args` list, the `read_bytes` buffer, a served request's headers and body); a block of one fixed or host-given size it allocates through `alloc`. The Python host and the browser runtime call `"vera.alloc"` alone. They form any product in arithmetic that does not wrap (Python's integers; JavaScript numbers, exact below 2^53), and each passes a size of 2^32 or more as 2^32 − 1 through one function (`_call_alloc`, and the browser runtime's `alloc`), so `$alloc` refuses it rather than receive its remainder modulo 2^32. The two exports are therefore two entries to one decision: neither the hosts nor `$alloc_n` decide what fits, and `$alloc`'s refusal of a request of 2^31 bytes or more is the one place it is decided.
 
 The fire-and-forget operations (`IO.print`, `IO.exit`, `IO.sleep`, `IO.time`, `IO.stderr`) do not allocate: `vera.print`, `vera.stderr`, and `vera.sleep` take only primitive parameters and return nothing; `vera.time` returns an `i64` scalar; `vera.exit` traps without returning. Modules that use only these operations do not need `$alloc` exported.
 
@@ -143,7 +143,7 @@ Each execution creates a fresh engine, module, linker, and store. There is no pe
 The linker resolves all imports before instantiation. If the module imports a host function that the linker has not defined, instantiation fails with an error.
 
 The linker registers host functions before instantiation:
-1. IO host functions, registered for each IO operation the module imports (`vera.print`, `vera.read_line`, `vera.read_char`, `vera.read_bytes`, `vera.write_bytes`, `vera.args`, `vera.exit`, `vera.get_env`, `vera.sleep`, `vera.time`, `vera.stderr`).
+1. IO host functions, registered for each IO operation the module imports (`vera.print`, `vera.read_stdin_byte`, `vera.read_key_byte`, `vera.read_bytes`, `vera.write_bytes`, `vera.args`, `vera.exit`, `vera.get_env`, `vera.sleep`, `vera.time`, `vera.stderr`).
 2. `vera.state_get_{T}` / `vera.state_put_{T}` / `vera.state_push_{T}` / `vera.state_pop_{T}`, registered for each concrete `State<T>` type used by the program.
 3. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; the math functions (`vera.log`, `vera.sin`, …); Regex, HTML and `Decimal`; `Http`, the fused `Async` requests, `Inference` and `DB`; the wrapper table's handle imports; and `vera.hash_key`. Each binder defines only the imports of its family the module declares.
 
@@ -179,20 +179,23 @@ The IO effect provides eleven host function bindings. Each is imported only when
 
 The output is captured in a buffer so the caller can inspect it programmatically (e.g., in tests). The `ExecuteResult` returned by `execute()` includes a `stdout` field containing all captured output.
 
-#### 12.4.1.2 IO.read\_line
+#### 12.4.1.2 IO.read\_line and IO.read\_stdin\_byte
 
-**Import:** `(import "vera" "read_line" (func $vera.read_line (result i32 i32)))`
+`IO.read_line(())` has no import of its own. It is the library function `io_read_line`, compiled into the module, which reads with `IO.read_stdin_byte` and decides where the line ends and whether its bytes are text (Chapter 9, Section 9.5.1). No host splits or decodes standard input.
 
-**Returns:** `(ptr, len)`, a String pair (byte offset and length).
+**Import:** `(import "vera" "read_stdin_byte" (func $vera.read_stdin_byte (result i32)))`
+
+**Returns:** `i32`: `0` to `255` for the byte read, `-1` at end of input, or otherwise a heap pointer to a `Result.Err` ADT holding the failure's own sentence (tag=1, str\_ptr, str\_len), which the host allocates. The module's `$host_byte_result` makes the operation's `Result<Byte, String>` from it, putting `stdin: ` before that sentence (Chapter 11).
 
 **Behaviour:**
-1. Read one line from standard input (up to and including the newline character).
-2. Strip the trailing newline.
-3. Call the exported `$alloc` function to allocate memory in the WASM module.
-4. Copy the UTF-8 bytes into linear memory.
-5. Return the `(ptr, len)` pair.
+1. If `execute()` was given `stdin` (a `str`, read as its UTF-8 bytes, or `bytes`), take its next byte. A `str` holding a lone surrogate has no UTF-8 bytes, and `execute()` refuses it with `ValueError` before the program runs.
+2. Otherwise, if standard input is a Windows console, read one byte through CPython's console reader, the raw reader beneath `sys.stdin` (`io._WindowsConsoleIO`; Chapter 13, Section 13.6).
+3. Otherwise read one byte from the descriptor of the process's standard input, with one `read` of one byte, unbuffered, so the bytes after it stay in the stream. A terminal is read as it is: a cooked line on a Unix terminal, where Ctrl-D at the start of a line is the end of input.
+4. Return the byte, `-1` for an empty read, or an `Err` holding the failure's own sentence.
 
-The `execute()` function accepts an optional `stdin` parameter. If provided, `read_line` reads from that string (via a `StringIO` buffer). If not provided, it reads from the process's standard input.
+Both reads are beneath `sys.stdin`'s own buffers, so bytes an embedding program has already read into `sys.stdin` are not there to read: a caller that has read from `sys.stdin` passes the rest of its input through `execute(stdin=...)`.
+
+One call reads one byte: the host keeps no buffer, so a child process that shares the stream reads from where the program stopped.
 
 #### 12.4.1.3 IO.read\_file
 
@@ -280,17 +283,22 @@ Precision is host-dependent. The Python runtime uses `time.sleep(ms / 1000.0)`. 
 
 No line terminator is added; callers include `\n` if they want one. Mirrors `IO.print` but for the stderr stream.
 
-#### 12.4.1.11 IO.read\_char
+#### 12.4.1.11 IO.read\_char and IO.read\_key\_byte
 
-**Import:** `(import "vera" "read_char" (func $vera.read_char (result i32)))`
+`IO.read_char(())` has no import of its own. It is the library function `io_read_char`, compiled into the module, which reads with `IO.read_key_byte` and decides where the character ends and whether its bytes are text (Chapter 9, Section 9.5.1).
 
-**Returns:** `i32`, a pointer to a `Result<String, String>` the host allocates with `$alloc`.
+**Import:** `(import "vera" "read_key_byte" (func $vera.read_key_byte (result i32)))`
+
+**Returns:** `i32`, as `vera.read_stdin_byte` returns it (Section 12.4.1.2).
 
 **Behaviour:**
-1. If `execute()` was given a `stdin` string, read the next character from it.
-2. Otherwise, if standard input is not a terminal, read one character from the stream.
-3. Otherwise, on a Unix terminal, switch to cbreak mode (no line buffering, no echo, Ctrl-C still interrupts), read one character and restore the terminal; on Windows, read one key with `msvcrt.getwch()`.
-4. Return `Ok(ch)`, or `Err("EOF")` at end of input or, on a Unix terminal, for Ctrl-D. A host failure also returns an `Err` naming it.
+1. If `execute()` was given `stdin`, take its next byte, as `vera.read_stdin_byte` does.
+2. Otherwise, if standard input is a Windows console, read one key with `msvcrt.getwch()`, encode it as UTF-8, return its first byte, and hold its other bytes for the next calls (Section 12.9.3 names this the one place a host holds input).
+3. Otherwise, if standard input is not a Unix terminal, read one byte of it, as `vera.read_stdin_byte` does.
+4. Otherwise, on a Unix terminal, enter cbreak mode (no line buffering, no echo, `ISIG` kept, so Ctrl-C still interrupts) with `TCSANOW`, read one byte, and restore the mode in a `finally`. `TCSANOW` matters: entering cbreak with `TCSAFLUSH`, `tty.setcbreak`'s default, discards the input the terminal holds, which is the rest of a key of several bytes, so the next call would wait for a key the user has already pressed. A `\x04` read in cbreak (Ctrl-D) is the end of input, `-1`.
+5. Return the byte, `-1` at end of input, or an `Err` holding the failure's own sentence.
+
+A byte held from a console key is returned before the console is read again, by either operation.
 
 #### 12.4.1.12 IO.read\_bytes
 
@@ -718,8 +726,8 @@ The browser runtime provides browser-appropriate implementations of IO operation
 | Operation | Browser Behaviour | Reference (Python) Behaviour |
 |-----------|-------------------|------------------------------|
 | `IO.print` | Appends to internal buffer, flushed via `getStdout()` | Writes to stdout capture buffer |
-| `IO.read_line` | Reads from pre-queued input array, falls back to `prompt()` | Reads from `stdin` parameter or process stdin |
-| `IO.read_char` | Returns `Result.Err`, since reading a key needs JSPI suspend/resume and the browser runtime does not implement it | Unix TTY: `tty.setcbreak()` then `sys.stdin.read(1)`, terminal restored in a `finally`. cbreak, not raw, so `ISIG` stays on and Ctrl-C still raises `SIGINT` (exit 130) instead of arriving as a byte; Ctrl-D (`\x04`) reaches the read as a literal in cbreak and is mapped to `Err("EOF")`. Windows TTY: `msvcrt.getwch()`. Redirected or piped stdin (either platform): `sys.stdin.read(1)`, where a `\x04` in the stream is an ordinary character and only an empty read is `Err("EOF")` |
+| `IO.read_stdin_byte` (and `IO.read_line`, which the module defines over it) | The next byte of the given input (`stdin` lines, each followed by `\n`, or raw bytes); when none was given, `prompt()` reads a line, sent as its UTF-8 bytes and a `\n`, and a cancelled prompt is the end of input | The next byte of the `stdin` parameter or of the process's standard input, one `os.read` of one byte, or on a Windows console one read of one byte through CPython's console reader |
+| `IO.read_key_byte` (and `IO.read_char`) | The next byte of the given input, `Err("EOF")` once it is spent; with no input given, returns `Result.Err`, since reading a key needs JSPI suspend/resume and the browser runtime does not implement it | Unix TTY: cbreak entered with `TCSANOW`, one `os.read` of one byte, the mode restored in a `finally`. cbreak, not raw, so `ISIG` stays on and Ctrl-C still raises `SIGINT` (exit 130) instead of arriving as a byte; Ctrl-D (`\x04`) reaches the read as a literal in cbreak and is the end of input. Windows console: `msvcrt.getwch()`, the key's UTF-8 bytes returned one per call, its other bytes held until they are. Redirected or piped stdin (either platform): one byte, where a `\x04` in the stream is an ordinary byte and only an empty read is the end of input |
 | `IO.read_bytes`, `IO.write_bytes` | Return `Result.Err("File I/O not available in browser")`, and so do `IO.read_file` and `IO.write_file`, which the module defines over them | Read and write the filesystem |
 | `IO.args` | Returns configurable array (default empty) | Returns CLI arguments |
 | `IO.exit` | Throws `VeraExit` error with exit code | Raises `_VeraExit` exception |
@@ -734,9 +742,9 @@ The browser runtime provides browser-appropriate implementations of IO operation
 
 The rows above fall into three kinds, and the distinction matters when reading a browser `Err`:
 
-- **Adaptations.** `IO.print`, `IO.read_line`, `IO.args`, `IO.exit`, `IO.get_env`, `IO.sleep`, `IO.time` and `IO.stderr` do the same job against a different substrate. The operation succeeds; only the mechanism differs. `async(Http.get/post(...))` is an adaptation of evaluation order rather than of mechanism; the values are identical, as the paragraph below says.
+- **Adaptations.** `IO.print`, `IO.read_stdin_byte`, `IO.args`, `IO.exit`, `IO.get_env`, `IO.sleep`, `IO.time` and `IO.stderr` do the same job against a different substrate. The operation succeeds; only the mechanism differs. `async(Http.get/post(...))` is an adaptation of evaluation order rather than of mechanism; the values are identical, as the paragraph below says.
 - **Deliberate boundaries.** `IO.read_file` / `IO.write_file` (no filesystem), `<HttpServer>` (no accept loop), and `Inference.complete` / `DB.query` / `DB.execute` (the credential would be readable from page source and network traffic) return `Err` on every call **by definition of the browser target**, not pending a fix. Reach a filesystem, a database or a model provider through a server-side endpoint and call it with `Http`, which does run in the browser.
-- **Not implemented.** `IO.read_char` is the only row of this kind: reading a key needs JSPI suspend/resume, which the browser runtime does not implement, so its `Err` is a stub, and unlike a boundary's it is not part of the browser target's definition.
+- **Not implemented.** `IO.read_key_byte` with no input given is the only row of this kind: reading a key needs JSPI suspend/resume, which the browser runtime does not implement, so its `Err` is a stub, and unlike a boundary's it is not part of the browser target's definition.
 
 Across the surface the two runtimes share (State, contracts, JSON, Markdown and the rest of the non-IO operations), results are identical. The boundary rows are outside that claim by construction, having no browser counterpart to agree with, and an `Http` call's outcome is host-specific for a milder reason: the browser issues it through synchronous `XMLHttpRequest`, so a JavaScript host without one returns an explanatory `Err` where the reference runtime performs the request.
 
@@ -771,6 +779,6 @@ The `index.html` file uses an ES module script that imports from `vera-runtime.m
 
 The browser parity test suite (`tests/test_browser.py`) runs the examples the browser target can execute, and per-binding batteries over the Decimal and Regex host imports and the generated `Map` and `Set` operations, through both the Python/wasmtime runtime and the Node.js/JS-runtime. The example corpus is two explicit lists in that file rather than the whole `examples/` directory, and the two carry different oracles: the examples exporting `main` are run and compared on stdout, while the ones reached as exported functions are called with fixed arguments and compared on the returned value. The per-binding batteries compare stdout. An example is excluded from the corpus when it reads stdin interactively, when it uses a host family the browser refuses (file IO, `DB`), or when it does not compile standalone, and each exclusion is recorded beside the list with its reason. This catches drift between the two implementations across the shared surface. The tests cover IO operations, State operations, contract violations, Markdown parsing/rendering, and browser bundle emission.
 
-`json_parse` and `json_stringify`, and the five Markdown functions, being the module's own code, are held to §9.7.1 and §9.7.3 by a class instrument each (`tests/test_json_in_module_1731.py`, `tests/test_markdown_in_module_1731.py`) that runs every document cell natively and as a WASI component, and in Node where Node can run the harness, and compares each output with an oracle written from the specification's text. `md_render`, which carries a canonical form (§12.9.3), is checked against the oracle's rendering and also by parsing what it writes, which is the observable form of §9.7.3's round-trip property, over trees a program *built* as well as trees it parsed, since some rules are reachable only from a built one. The browser stubs are covered on two different shapes: `IO.read_file` and `IO.write_file` get per-host pinning, running both runtimes against a path that is really readable or writable so the native `Ok` and the browser `Err` are each asserted, while `IO.read_char` is checked in the browser alone (that the module links and the stub's `Err` arm is taken), with no native side to compare against.
+`json_parse` and `json_stringify`, and the five Markdown functions, being the module's own code, are held to §9.7.1 and §9.7.3 by a class instrument each (`tests/test_json_in_module_1731.py`, `tests/test_markdown_in_module_1731.py`) that runs every document cell natively and as a WASI component, and in Node where Node can run the harness, and compares each output with an oracle written from the specification's text. `md_render`, which carries a canonical form (§12.9.3), is checked against the oracle's rendering and also by parsing what it writes, which is the observable form of §9.7.3's round-trip property, over trees a program *built* as well as trees it parsed, since some rules are reachable only from a built one. The browser stubs are covered on two different shapes: `IO.read_file` and `IO.write_file` get per-host pinning, running both runtimes against a path that is really readable or writable so the native `Ok` and the browser `Err` are each asserted, while `IO.read_char` with no input given is checked in the browser alone (that the module links and the stub's `Err` arm is taken), with no native side to compare against.  With input given, `IO.read_line` and `IO.read_char` are compared with the reference runtime and the WASI 0.2 host byte for byte, by `tests/test_stdin_bytes_1731.py`.
 
 Pre-commit hooks trigger parity tests on any change to the host binding surface (`vera/browser/`, `vera/codegen/api.py`). CI runs the full parity suite on every PR.

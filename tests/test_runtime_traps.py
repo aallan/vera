@@ -2325,8 +2325,9 @@ class TestHostSleepKeyboardInterrupt:
     raw ``KeyboardInterrupt`` escaped into Rust with an undefined ABI
     return value and aborted with a libmalloc SIGABRT.  Vera bridged
     that with four per-host-import ``except KeyboardInterrupt: raise
-    _VeraExit(130)`` guards (one in ``host_sleep``, three across
-    ``host_read_char``'s platform branches) that laundered the
+    _VeraExit(130)`` guards (one in ``host_sleep``, three across the
+    platform branches of the host that then served ``IO.read_char``,
+    whose blocking read is now ``IO.read_key_byte``'s) that laundered the
     interrupt into an ``Exception`` the buggy trampoline could catch.
 
     #599: ``wasmtime-py >= 45.0.0`` catches ``BaseException`
@@ -2670,22 +2671,25 @@ public fn main(@Unit -> @Unit)
         # the handler has made the interrupt pending.
         assert exec_result.stdout == "before await"
 
-    def test_host_read_char_keyboard_interrupt_end_to_end(
+    def test_read_key_byte_keyboard_interrupt_end_to_end(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Sibling of the IO.sleep e2e test for the second host import
-        that blocks on real input: ``IO.read_char``.  #599 removed three
-        per-platform ``_VeraExit(130)`` guards from ``host_read_char``
-        (Unix non-TTY, Unix TTY cbreak, Windows getwch); this test pins
+        that blocks on real input: ``IO.read_key_byte``, under
+        ``IO.read_char``.  #599 removed three per-platform
+        ``_VeraExit(130)`` guards from the host that then served
+        ``IO.read_char`` (Unix non-TTY, Unix TTY cbreak, Windows getwch);
+        this test pins
         that a Ctrl-C during the blocking read still exits cleanly with
         code 130 via the centralized ``execute()`` handler.
 
-        Exercises the Unix non-TTY branch (``sys.stdin.read(1)``), which
-        is the cross-platform-reachable path: a fake stdin whose
-        ``read`` raises ``KeyboardInterrupt`` plus ``os.isatty`` forced
-        False routes execution through that branch on any OS.  No
-        ``stdin=`` is passed to ``execute()`` so the StringIO test
-        fixture does not short-circuit the real-stdin path.
+        Exercises the pipe branch of ``IO.read_key_byte``'s host (one
+        ``os.read`` of the descriptor), which is the cross-platform
+        reachable path: a fake stdin with a descriptor, ``os.isatty``
+        forced False, and an ``os.read`` of that descriptor that raises
+        ``KeyboardInterrupt`` route execution through it on any OS.  No
+        ``stdin=`` is passed to ``execute()``, so the in-memory input
+        does not short-circuit the real-stdin path.
         """
         import os as _os
         import sys as _sys
@@ -2710,19 +2714,24 @@ public fn main(@Unit -> @Unit)
         )
 
         class _KIStdin:
-            """Minimal stdin stand-in: a real fileno (so the fd resolve
-            succeeds) whose ``read`` raises KeyboardInterrupt — simulates
-            Ctrl-C the instant ``IO.read_char`` blocks on input."""
+            """Minimal stdin stand-in: a descriptor no other stream of
+            this process reads, so only the host's read of it raises."""
 
             def fileno(self) -> int:
-                return 0
+                return _FAKE_FD
 
-            def read(self, _n: int = -1) -> str:
+        _FAKE_FD = 987_654
+        real_read = _os.read
+
+        def interrupted_read(fd: int, n: int) -> bytes:
+            # Ctrl-C the instant `IO.read_char` blocks on input.
+            if fd == _FAKE_FD:
                 raise KeyboardInterrupt
+            return real_read(fd, n)
 
-        # Force the non-TTY branch (`sys.stdin.read(1)`) on every OS and
-        # feed it the interrupt-raising stdin.
+        # Force the pipe branch on every OS and feed it the interrupt.
         monkeypatch.setattr(_os, "isatty", lambda _fd: False)
+        monkeypatch.setattr(_os, "read", interrupted_read)
         monkeypatch.setattr(_sys, "stdin", _KIStdin())
 
         try:

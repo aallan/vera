@@ -170,17 +170,18 @@ def test_a_memory_effect_declares_memory_with_no_instruction() -> None:
 
 
 def test_a_string_the_host_writes_is_held_in_declared_memory() -> None:
-    """`IO.read_line`'s host writes the line into the module's memory
+    """`IO.get_env`'s host writes the value into the module's memory
     through `$alloc`, whose text declares it; the module reads only the
-    pair's length."""
+    string's length."""
     result = _compiled(
         "public fn main(@Unit -> @Int)\n  requires(true)\n  ensures(true)\n"
-        "  effects(<IO>)\n{\n  let @String = IO.read_line(());\n"
-        "  string_length(@String.0)\n}\n")
+        "  effects(<IO>)\n{\n  match IO.get_env(\"VERA_1900\") {\n"
+        "    Some(@String) -> string_length(@String.0),\n    None -> 0\n  }\n}\n")
     # Its size is the layout's, the GC regions included (#2008).
     assert '(memory (export "vera.memory") 2)' in result.wat
     assert pipeline.run(
-        result, "main", [], stdin="hello\n").execution.value == 5
+        result, "main", [], env_vars={"VERA_1900": "hello"}
+    ).execution.value == 5
 
 
 # =====================================================================

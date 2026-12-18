@@ -1093,7 +1093,7 @@ def run(
     modules: Sequence[ResolvedModule] | None = None,
     raw_args: list[str] | None = None,
     initial_state: dict[str, int | float] | None = None,
-    stdin: str | None = None,
+    stdin: str | bytes | None = None,
     cli_args: list[str] | None = None,
     env_vars: dict[str, str] | None = None,
     capture_stderr: bool = True,
@@ -1247,8 +1247,10 @@ def _stream() -> tuple[io.BytesIO, io.TextIOWrapper]:
         raw, encoding="utf-8", newline=None, write_through=True)
 
 
-def _text(written: bytes) -> str:
-    """The text a :func:`_stream` was handed, from the bytes it wrote.  Each
+def written_text(written: bytes) -> str:
+    """The text a text-mode stream was handed, from the bytes it wrote: a
+    :func:`_stream`'s, or a ``vera`` process's stdout or stderr, which a
+    test that crosses the process boundary reads through this.  Each
     newline became the line separator and nothing else changed, so the
     separator back to a newline is the text exactly, a carriage return the
     command wrote included."""
@@ -1288,7 +1290,7 @@ _STD_NEWLINE: str | None = None if os.name == "nt" else "\n"
 
 
 @contextlib.contextmanager
-def _stdin(text: str) -> Iterator[TextIO]:
+def _stdin(text: str | bytes) -> Iterator[TextIO]:
     """A stdin with a descriptor, as a process has, that holds *text*.
 
     The runtime asks stdin for its descriptor before it reads a character,
@@ -1298,8 +1300,9 @@ def _stdin(text: str) -> Iterator[TextIO]:
     end of input at once: the null device would do the same on POSIX, but on
     Windows it is a character device, which ``os.isatty`` reports as a
     terminal.  Otherwise *text* goes into a scratch file as
-    :func:`stdin_bytes` writes it, read back as CPython reads a standard
-    stream.  The stream is closed, and the file removed, on every path.
+    :func:`stdin_bytes` writes it, or, given as ``bytes``, as they are,
+    read back as CPython reads a standard stream.  The stream is closed,
+    and the file removed, on every path.
     """
     if not text:
         read_end, write_end = os.pipe()
@@ -1310,7 +1313,7 @@ def _stdin(text: str) -> Iterator[TextIO]:
     handle, name = tempfile.mkstemp(prefix="vera-stdin-", suffix=".txt")
     try:
         with os.fdopen(handle, "wb") as raw:
-            raw.write(stdin_bytes(text))
+            raw.write(text if isinstance(text, bytes) else stdin_bytes(text))
         with open(name, encoding="utf-8", newline=_STD_NEWLINE) as stream:
             yield stream
     finally:
@@ -1328,7 +1331,7 @@ def _exit_status(code: object) -> int:
 
 def cli(
     *args: str | os.PathLike[str],
-    stdin: str = "",
+    stdin: str | bytes = "",
     env: Mapping[str, str | None] | None = None,
     budget_s: float | None = None,
 ) -> CliResult:
@@ -1338,7 +1341,8 @@ def cli(
     command's for the call and restored after it, and so is each variable
     *env* names (a value of ``None`` unsets it).  The command reads *stdin*,
     which is empty unless given, from a stream with a descriptor, as a
-    process reads a pipe (:func:`_stdin`).  It writes to streams that write
+    process reads a pipe (:func:`_stdin`): a ``str`` as a parent writes text,
+    ``bytes`` as they are.  It writes to streams that write
     as a process's do (:func:`_stream`), so the result holds both the text
     and the bytes.  Its exit status is the code it exits with.  An exception
     ``main`` does not handle propagates, where a process would print its
@@ -1367,7 +1371,7 @@ def cli(
     err.flush()
     stdout, stderr = out_bytes.getvalue(), err_bytes.getvalue()
     return CliResult(
-        tuple(argv[1:]), status, _text(stdout), _text(stderr), stdout, stderr)
+        tuple(argv[1:]), status, written_text(stdout), written_text(stderr), stdout, stderr)
 
 
 # =====================================================================
