@@ -63,11 +63,6 @@ The module imports host functions from the runtime for two distinct reasons. The
 | `vera.contract_fail` | `(i32, i32) -> ()` | Program has runtime contracts |
 | `vera.trap` | `(i32, i32, i32) -> ()` | Program has a named runtime check (Section 12.4.6), or allocates |
 | `vera.hash_key` | `() -> (i64)` | Program hashes a `String` key in a `Map` or `Set` (Section 12.4.7) |
-| `vera.md_parse` | `(i32, i32) -> (i32)` | Program uses `md_parse` |
-| `vera.md_render` | `(i32) -> (i32, i32)` | Program uses `md_render` |
-| `vera.md_has_heading` | `(i32, i64) -> (i32)` | Program uses `md_has_heading` |
-| `vera.md_has_code_block` | `(i32, i32, i32) -> (i32)` | Program uses `md_has_code_block` |
-| `vera.md_extract_code_blocks` | `(i32, i32, i32) -> (i32, i32)` | Program uses `md_extract_code_blocks` |
 | `vera.regex_find` | `(i32, i32, i32, i32) -> (i32)` | Program uses `regex_find` |
 | `vera.regex_find_all` | `(i32, i32, i32, i32) -> (i32)` | Program uses `regex_find_all` |
 | `vera.regex_match` | `(i32, i32, i32, i32) -> (i32)` | Program uses `regex_match` |
@@ -150,7 +145,7 @@ The linker resolves all imports before instantiation. If the module imports a ho
 The linker registers host functions before instantiation:
 1. IO host functions, registered for each IO operation the module imports (`vera.print`, `vera.read_stdin_byte`, `vera.read_key_byte`, `vera.read_bytes`, `vera.write_bytes`, `vera.args`, `vera.exit`, `vera.get_env`, `vera.sleep`, `vera.time`, `vera.stderr`).
 2. `vera.state_get_{T}` / `vera.state_put_{T}` / `vera.state_push_{T}` / `vera.state_pop_{T}`, registered for each concrete `State<T>` type used by the program.
-3. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; the math functions (`vera.log`, `vera.sin`, …); Markdown, Regex, HTML and `Decimal`; `Http`, the fused `Async` requests, `Inference` and `DB`; the wrapper table's handle imports; and `vera.hash_key`. Each binder defines only the imports of its family the module declares.
+3. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; the math functions (`vera.log`, `vera.sin`, …); Regex, HTML and `Decimal`; `Http`, the fused `Async` requests, `Inference` and `DB`; the wrapper table's handle imports; and `vera.hash_key`. Each binder defines only the imports of its family the module declares.
 
 ### 12.3.3 Entry Point Resolution
 
@@ -391,80 +386,7 @@ The import is emitted when the program contains a runtime contract check, and co
 
 ### 12.4.4 Markdown Operations
 
-The Markdown standard library provides the host function bindings below for parsing and querying Markdown documents. Each is imported only when the program uses the corresponding builtin function. All of them are pure: they have no side effects and produce deterministic results.
-
-For the `MdInline` and `MdBlock` ADT definitions, see Section 9.3.5 and Section 9.3.6. For the function specifications, see Section 9.7.3.
-
-#### 12.4.4.1 md\_parse
-
-**Import:** `(import "vera" "md_parse" (func $vera.md_parse (param i32 i32) (result i32)))`
-
-**Parameters:**
-- `ptr` (i32): byte offset of the Markdown source string.
-- `len` (i32): length of the source string in bytes.
-
-**Returns:** `i32`, a heap pointer to a `Result<MdBlock, String>` ADT value.
-
-**Behaviour:**
-1. Decode the Markdown source from linear memory.
-2. Parse it into an `MdDocument` AST.
-3. On success: construct a `Result.Ok` ADT containing the `MdDocument` tree on the WASM heap. Return the heap pointer.
-4. On failure: construct a `Result.Err` ADT containing the error message. Return the heap pointer.
-
-The host allocates all tree nodes (including nested `MdBlock` and `MdInline` values) via the exported `$alloc` function.
-
-#### 12.4.4.2 md\_render
-
-**Import:** `(import "vera" "md_render" (func $vera.md_render (param i32) (result i32 i32)))`
-
-**Parameters:**
-- `block_ptr` (i32): heap pointer to an `MdBlock` ADT value.
-
-**Returns:** `(ptr, len)`, a String pair containing the rendered Markdown text.
-
-**Behaviour:**
-1. Read the `MdBlock` tree from WASM linear memory by tag dispatch.
-2. Render it to canonical Markdown text.
-3. Allocate memory for the result string via `$alloc`.
-4. Return the `(ptr, len)` pair.
-
-#### 12.4.4.3 md\_has\_heading
-
-**Import:** `(import "vera" "md_has_heading" (func $vera.md_has_heading (param i32 i64) (result i32)))`
-
-**Parameters:**
-- `block_ptr` (i32): heap pointer to an `MdBlock` ADT value.
-- `level` (i64): the heading level to search for (1–6).
-
-**Returns:** `i32`: 1 if a heading of the given level exists, 0 otherwise.
-
-#### 12.4.4.4 md\_has\_code\_block
-
-**Import:** `(import "vera" "md_has_code_block" (func $vera.md_has_code_block (param i32 i32 i32) (result i32)))`
-
-**Parameters:**
-- `block_ptr` (i32): heap pointer to an `MdBlock` ADT value.
-- `lang_ptr` (i32): byte offset of the language string.
-- `lang_len` (i32): length of the language string in bytes.
-
-**Returns:** `i32`: 1 if a fenced code block with the given language exists, 0 otherwise.
-
-#### 12.4.4.5 md\_extract\_code\_blocks
-
-**Import:** `(import "vera" "md_extract_code_blocks" (func $vera.md_extract_code_blocks (param i32 i32 i32) (result i32 i32)))`
-
-**Parameters:**
-- `block_ptr` (i32): heap pointer to an `MdBlock` ADT value.
-- `lang_ptr` (i32): byte offset of the language string.
-- `lang_len` (i32): length of the language string in bytes.
-
-**Returns:** `(ptr, count)`, an `Array<String>` pair (pointer to element data and element count).
-
-**Behaviour:**
-1. Read the `MdBlock` tree from WASM linear memory.
-2. Recursively find all fenced code blocks whose language matches the given string.
-3. Allocate backing storage for the result array via `$alloc`.
-4. Return `(backing_ptr, count)`.
+The five Markdown functions (`md_parse`, `md_render`, `md_has_heading`, `md_has_code_block` and `md_extract_code_blocks`, Chapter 9, Section 9.7.3) import nothing from the host: they are Vera source in the standard library's `markdown` file, compiled into a module that calls them (Chapter 9, Section 9.1.2), and the `MdBlock` and `MdInline` values they read and build are the module's own (Sections 9.3.5 and 9.3.6).
 
 ### 12.4.5 Random Operations
 
@@ -747,7 +669,7 @@ For the bounds checking implementation, see Chapter 11, Section 11.12.
 
 ### 12.7.4 Host Import Failures
 
-A host-backed built-in whose result type has a failure value, `Result<T, String>` or `Option<T>` (the four `regex_*` functions, `html_parse`, `md_parse`, `decimal_div` and `decimal_from_string`), returns that failure value for any input its host cannot process ([#1502](https://github.com/aallan/vera/issues/1502)), wherever in the call the host fails on it (the parse, a check of the decoded value, or writing the result into the module's memory): `None`, or `Err` with a message that names the built-in and says what about the input the host could not process, such as `html_parse cannot process this input on this host: it is nested more deeply than this host can follow`. The message is the runtime's own, never a host library's text. Every runtime states this rule once, where it binds the imports, rather than in each binding, and gives the same sentence for the same cause.
+A host-backed built-in whose result type has a failure value, `Result<T, String>` or `Option<T>` (the four `regex_*` functions, `html_parse`, `decimal_div` and `decimal_from_string`), returns that failure value for any input its host cannot process ([#1502](https://github.com/aallan/vera/issues/1502)), wherever in the call the host fails on it (the parse, a check of the decoded value, or writing the result into the module's memory): `None`, or `Err` with a message that names the built-in and says what about the input the host could not process, such as `html_parse cannot process this input on this host: it is nested more deeply than this host can follow`. The message is the runtime's own, never a host library's text. Every runtime states this rule once, where it binds the imports, rather than in each binding, and gives the same sentence for the same cause.
 
 Three things are not failures of the host on its input, and stop the program as they did: a trap of the module itself (an allocation that finds no memory, Section 12.7.1), a refusal the specification names for the built-in (the `Decimal` range and digits refusals, Chapter 9, Section 9.7.2), which is a `host_error` with its own message, and an internal invariant of the runtime: its own state, not the input, such as an export the host reads that the module lacks, a host handle that names nothing in the host's table, or a range of the module's memory the host cannot read. An invariant stops the program with a `host_error` naming it, or, for a range of memory, as `out_of_bounds`, on every runtime. Where a built-in states a more specific `Err` for an input (an invalid pattern, Section 9.6.20), it gives that one.
 
@@ -826,9 +748,9 @@ The rows above fall into three kinds, and the distinction matters when reading a
 
 Across the surface the two runtimes share (State, contracts, JSON, Markdown and the rest of the non-IO operations), results are identical. The boundary rows are outside that claim by construction, having no browser counterpart to agree with, and an `Http` call's outcome is host-specific for a milder reason: the browser issues it through synchronous `XMLHttpRequest`, so a JavaScript host without one returns an explanatory `Err` where the reference runtime performs the request.
 
-`json_parse` and `json_stringify` are identical by construction: they are the standard library's Vera code, compiled into the module (§9.7.1), so no host holds JSON code of its own. `md_render` reaches that identity by carrying a canonical form the specification states rather than by both hosts happening to agree: it emits the canonical Markdown §9.7.3 describes (soft line breaks collapsed, each container's prefix re-applied to every line of every child, children separated, code spans fenced wider than their content), which is what makes the render a fixed point on both hosts; the fixed point has no exceptions. The two code-span shapes §9.7.3 records as unwriteable in the subset are outside the round-trip property, and both hosts lose them identically rather than differently.
+`json_parse` and `json_stringify` are identical by construction: they are the standard library's Vera code, compiled into the module (§9.7.1), so no host holds JSON code of its own, and so are the five Markdown functions (§9.7.3), the library's `markdown` file. `md_render` also carries a canonical form the specification states: it emits the canonical Markdown §9.7.3 describes (soft line breaks collapsed, each container's prefix re-applied to every line of every child, children separated, code spans fenced wider than their content), which is what makes the render a fixed point, but for the five shapes of a built block §9.7.3 names. The two code-span shapes §9.7.3 records as unwriteable in the subset are outside the round-trip property, and every runtime loses them identically, running the same code.
 
-`md_parse` reaches it the same way: §9.7.3 pins the ADT and also the *grammar*: the character classes it is written in, the order the block constructs claim a line, the fixed width a continuation loses, and the maximal-run rule for inline text. Without the grammar the two hand-written parsers would be free to disagree on how a paragraph's plain-text runs are grouped (invisible to `md_render`, since the runs concatenate to the same text), on how a delimiter run is scanned, on how much indentation a list continuation loses, and on the block markers each recognises. Neither implementation is the specification, so both are held to it: a `+` bullet, an `n)` ordered marker, a loose list, a list nested three deep, a thematic break needing no interior space, and a table needing a separator row are grammar decisions, not implementation accidents. A generated corpus is parsed by both hosts on every PR and the resulting ADTs compared byte for byte, so a construct added to one host and not the other is red before it is released.
+§9.7.3 pins `md_parse`'s ADT and also its *grammar*: the character classes it is written in, the order the block constructs claim a line, the fixed width a continuation loses, and the maximal-run rule for inline text. Without the grammar a paragraph's plain-text runs could be grouped any way (invisible to `md_render`, since the runs concatenate to the same text), and so could a delimiter run's scan, the indentation a list continuation loses, and the block markers recognised. The implementation is not the specification, so it is held to it: a `+` bullet, an `n)` ordered marker, a loose list, a list nested three deep, a thematic break needing no interior space, and a table needing a separator row are grammar decisions, not implementation accidents. A generated corpus is parsed on every runtime and each tree compared with one an oracle written from §9.7.3's text builds.
 
 Fused async preserves the underlying value whenever the two hosts' results are comparable. Only the evaluation strategy differs, which is spec-conformant (§9.5.4 says an implementation MAY evaluate `async(e)` concurrently), and any difference that remains comes from the `Http` outcome underneath rather than from `async` itself. Mandatory parity tests enforce identical results across the shared surface.
 
@@ -855,8 +777,8 @@ The `index.html` file uses an ES module script that imports from `vera-runtime.m
 
 ### 12.9.6 Parity Testing
 
-The browser parity test suite (`tests/test_browser.py`) runs the examples the browser target can execute, and per-binding batteries over the Decimal, Regex and Markdown host imports and the generated `Map` and `Set` operations, through both the Python/wasmtime runtime and the Node.js/JS-runtime. The example corpus is two explicit lists in that file rather than the whole `examples/` directory, and the two carry different oracles: the examples exporting `main` are run and compared on stdout, while the ones reached as exported functions are called with fixed arguments and compared on the returned value. The per-binding batteries compare stdout. An example is excluded from the corpus when it reads stdin interactively, when it uses a host family the browser refuses (file IO, `DB`), or when it does not compile standalone, and each exclusion is recorded beside the list with its reason. This catches drift between the two implementations across the shared surface, and is joined for `md_parse` by an ADT-level differential over a generated corpus: the two parsers are run directly and their trees compared byte for byte, because a comparison routed through `md_render` cannot see how a paragraph's plain-text runs are grouped. The tests cover IO operations, State operations, contract violations, Markdown parsing/rendering, and browser bundle emission.
+The browser parity test suite (`tests/test_browser.py`) runs the examples the browser target can execute, and per-binding batteries over the Decimal and Regex host imports and the generated `Map` and `Set` operations, through both the Python/wasmtime runtime and the Node.js/JS-runtime. The example corpus is two explicit lists in that file rather than the whole `examples/` directory, and the two carry different oracles: the examples exporting `main` are run and compared on stdout, while the ones reached as exported functions are called with fixed arguments and compared on the returned value. The per-binding batteries compare stdout. An example is excluded from the corpus when it reads stdin interactively, when it uses a host family the browser refuses (file IO, `DB`), or when it does not compile standalone, and each exclusion is recorded beside the list with its reason. This catches drift between the two implementations across the shared surface. The tests cover IO operations, State operations, contract violations, Markdown parsing/rendering, and browser bundle emission.
 
-`md_render`, which carries a canonical form (§12.9.3), is tested three ways rather than by equality alone, because two hosts agreeing on a wrong answer would satisfy equality: each case asserts cross-host equality, the expected string written out, and stability under re-render, which is the observable form of §9.7.3's round-trip property. Some rules are reachable only from an `MdBlock` a program *built* rather than parsed, so the Markdown battery renders constructed values too. `json_parse` and `json_stringify`, being the module's own code, are held to §9.7.1 by one class instrument (`tests/test_json_in_module_1731.py`) that runs every document cell natively and as a WASI component, and in Node where Node can run the harness, and compares each output with an oracle written from the specification's text. The browser stubs are covered on two different shapes: `IO.read_file` and `IO.write_file` get per-host pinning, running both runtimes against a path that is really readable or writable so the native `Ok` and the browser `Err` are each asserted, while `IO.read_char` with no input given is checked in the browser alone (that the module links and the stub's `Err` arm is taken), with no native side to compare against.  With input given, `IO.read_line` and `IO.read_char` are compared with the reference runtime and the WASI 0.2 host byte for byte, by `tests/test_stdin_bytes_1731.py`.
+`json_parse` and `json_stringify`, and the five Markdown functions, being the module's own code, are held to §9.7.1 and §9.7.3 by a class instrument each (`tests/test_json_in_module_1731.py`, `tests/test_markdown_in_module_1731.py`) that runs each document cell natively and as a WASI component, and in Node where Node can run the harness, and compares each output with an oracle written from the specification's text. `md_render`, which carries a canonical form (§12.9.3), is checked against the oracle's rendering and also by parsing what it writes, which is the observable form of §9.7.3's round-trip property, over trees a program *built* as well as trees it parsed, since some rules are reachable only from a built one. The browser stubs are covered on two different shapes: `IO.read_file` and `IO.write_file` get per-host pinning, running both runtimes against a path that is really readable or writable so the native `Ok` and the browser `Err` are each asserted, while `IO.read_char` with no input given is checked in the browser alone (that the module links and the stub's `Err` arm is taken), with no native side to compare against.  With input given, `IO.read_line` and `IO.read_char` are compared with the reference runtime and the WASI 0.2 host byte for byte, by `tests/test_stdin_bytes_1731.py`.
 
-Pre-commit hooks trigger parity tests on any change to the host binding surface (`vera/browser/`, `vera/codegen/api.py`, `vera/wasm/markdown.py`, `vera/markdown.py`). CI runs the full parity suite on every PR.
+Pre-commit hooks trigger parity tests on any change to the host binding surface (`vera/browser/`, `vera/codegen/api.py`). CI runs the full parity suite on every PR.

@@ -51,7 +51,6 @@ from vera.runtime.http import register_http
 from vera.runtime.db import register_db
 from vera.runtime.inference import register_inference
 from vera.runtime.math import register_math
-from vera.runtime.md import register_md
 from vera.runtime.random import register_random
 from vera.runtime.regex import register_regex
 from vera.envflags import flag_enabled
@@ -415,7 +414,7 @@ class _ExactLinker:
     """Defines on the real linker exactly the module's own imports.
 
     A family's binder may define more of its family than the module
-    imports (``register_md`` defines all five); this keeps only the ones the
+    imports (``register_regex`` defines all four); this keeps only the ones the
     module declares and records them, so the module's imports are bound
     exactly and an unbound one can be named.
     """
@@ -482,7 +481,6 @@ def _bind_hash_key(linker: Any, names: set[str], env: HostEnv) -> None:
 #: each import's row names.
 HOST_BINDERS: Mapping[str, Binder] = {
     "io": _bind_own,
-    "md": lambda linker, names, env: register_md(linker),
     "regex": lambda linker, names, env: register_regex(linker),
     "decimal": lambda linker, names, env: register_decimal(
         linker, names, env.decimal_store, env.host_store_refs),

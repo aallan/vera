@@ -264,7 +264,7 @@ repos:
         entry: .venv/bin/pytest tests/test_browser.py -q
         language: system
         pass_filenames: false
-        files: '(vera/browser/.*|vera/codegen/api\.py$|vera/wasm/markdown\.py$|vera/markdown\.py$)'
+        files: '(vera/browser/.*|vera/codegen/api\.py$)'
 
       # #1529 — every file under changelog.d/ other than its README is a
       # CHANGELOG fragment: a fragment's name, and bullets for content.
