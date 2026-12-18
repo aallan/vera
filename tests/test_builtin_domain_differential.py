@@ -325,12 +325,12 @@ SHAPES: dict[str, Shape] = {
         lambda a: _u8(a[0]) * int(a[1]),  # type: ignore[call-overload]
         lambda a: _u8(a[0]) * int(a[1])),  # type: ignore[call-overload]
     **{
+        # An admitted fill is one byte (#509), so a pad is the target's
+        # length or the text's, whichever is longer.
         f"string_pad_{side}": Shape(
             "string_length({call})", "Nat",
-            lambda a: max(int(a[1]), _u8(a[0])) if _u8(a[2])  # type: ignore[call-overload]
-            else _u8(a[0]),
-            lambda a: max(int(a[1]), _u8(a[0])) if _u8(a[2])  # type: ignore[call-overload]
-            else _u8(a[0]))
+            lambda a: max(int(a[1]), _u8(a[0])),  # type: ignore[call-overload]
+            lambda a: max(int(a[1]), _u8(a[0])))  # type: ignore[call-overload]
         for side in ("start", "end")
     },
     # The slice's length: both positions clamped to the string, the end
@@ -390,8 +390,11 @@ class TestTheOracle:
         assert oracle("string_char_code", ("abc", 2)) == Want("value", 99)
         assert oracle("string_repeat", ("ab", 2 ** 30)).kind == "refused"
         assert oracle("string_repeat", ("", INT_MAX)) == Want("value", 0)
-        assert oracle("string_pad_start", ("abc", INT_MAX, "")) == Want(
-            "value", 3)
+        assert oracle("string_pad_start", ("abc", INT_MAX, "")).kind == "refused"
+        assert oracle("string_pad_start", ("abc", 5, "")).kind == "refused"
+        assert oracle("string_pad_start", ("abc", 5, "ab")).kind == "refused"
+        assert oracle("string_pad_start", ("abc", 5, "\u00e9")).kind == "refused"
+        assert oracle("string_pad_start", ("abc", 5, "a")) == Want("value", 5)
         assert oracle("array_range", (INT_MIN, INT_MAX)).kind == "refused"
         assert oracle("array_range", (INT_MAX, INT_MIN)) == Want("value", 0)
         assert oracle("array_range", (0, 2 ** 28 - 1)).kind == "heap"

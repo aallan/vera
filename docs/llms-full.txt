@@ -1119,8 +1119,8 @@ string_words(@String.0)                            -- returns Array<String> (whi
 string_reverse(@String.0)                          -- returns String (characters reversed)
 string_trim_start(@String.0)                       -- returns String (lstrip whitespace)
 string_trim_end(@String.0)                         -- returns String (rstrip whitespace)
-string_pad_start(@String.0, @Nat.0, @String.1)     -- returns String (left-pad to length, JS padStart)
-string_pad_end(@String.0, @Nat.0, @String.1)       -- returns String (right-pad to length)
+string_pad_start(@String.0, @Nat.0, @String.1)     -- returns String (left-pad to length by one ASCII character)
+string_pad_end(@String.0, @Nat.0, @String.1)       -- returns String (right-pad to length by one ASCII character)
 
 -- Capitalization: the first character upper case, the rest lower case
 string_capitalize(@String.0)                       -- returns String
@@ -1136,9 +1136,9 @@ string_is_lower(@String.0)                         -- returns Bool (a letter, no
 
 `string_chars` is the canonical bridge from `String` to `Array<String>`; combine it with `array_map`, `array_filter`, `array_fold` to thread per-character logic through the array combinators (a character is a code point of one to four bytes; `string_to_bytes` gives the bytes). `string_lines` follows Python's `splitlines()` (trailing `\n` does not add an empty segment). `string_words` follows Python's `split()` with no args (runs collapse, empty segments discarded).
 
-`string_pad_start` and `string_pad_end` cycle the fill left-to-right and truncate to exactly the padding length, matching JavaScript's `padStart` / `padEnd`. If the input is already at least `n` bytes, the input is returned unchanged. An empty `fill` is a no-op.
+The fill of `string_pad_start` and `string_pad_end` is one ASCII character: `string_pad_start("7", 3, "0")` is `"007"`, and a fill of two characters, an empty fill and a fill such as `"é"` are refused (E501 for a literal). If the input is already at least `n` bytes, the input is returned unchanged.
 
-**A result's size is a precondition.** No heap holds 2^31 bytes, so `string_repeat(s, n)` requires `string_length(s) * n < 2147483648`, `string_pad_start` and `string_pad_end` require `n < 2147483648` or an empty `fill`, and `array_range(start, end)` (eight bytes an element) requires `end - start < 268435456`. Each is obligated at the call like `clamp`'s `lo <= hi`: a literal count is decided, a parameter count nothing bounds is E501 (`string_repeat("-", @Nat.0)` needs `requires(@Nat.0 < 2147483648)` on the caller, `array_range(0, @Int.0)` needs `requires(@Int.0 < 268435456)`), and a string the verifier cannot state is E532 and checked at run time. A call outside it stops with a contract violation; no count is ever reduced modulo 2^32.
+**A result's size is a precondition.** No heap holds 2^31 bytes, so `string_repeat(s, n)` requires `string_length(s) * n < 2147483648`, `string_pad_start` and `string_pad_end` require `n < 2147483648` beside their one-character `fill`, and `array_range(start, end)` (eight bytes an element) requires `end - start < 268435456`. Each is obligated at the call like `clamp`'s `lo <= hi`: a literal count is decided, a parameter count nothing bounds is E501 (`string_repeat("-", @Nat.0)` needs `requires(@Nat.0 < 2147483648)` on the caller, `array_range(0, @Int.0)` needs `requires(@Int.0 < 268435456)`), and a string the verifier cannot state is E532 and checked at run time. A call outside it stops with a contract violation; no count is ever reduced modulo 2^32.
 
 `string_capitalize` upper-cases the first character and lower-cases the rest: `string_capitalize("aBC dEF")` is `"Abc def"`. The first four classifiers are true when the string is non-empty and **every** byte is in the class, so `string_is_digit("1abc")` is `false`. `string_is_upper` is true when the string has an upper-case letter and no lower-case one, so `string_is_upper("A1")` is `true`; `string_is_lower` is its mirror. Every classifier returns `false` for the empty string. All are ASCII-only, with no Unicode awareness.
 

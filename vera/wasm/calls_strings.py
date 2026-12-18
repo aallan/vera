@@ -2246,11 +2246,8 @@ class CallsStringsMixin:
     # ==================================================================
     # #470 — string_pad_start / string_pad_end.  Pad the input string
     # to a target length by prepending (start) or appending (end) the
-    # fill string.  Fill cycles if the required padding is longer
-    # than the fill string (JavaScript padStart/padEnd semantics).
-    # Target length less than input length: input returned unchanged.
-    # Empty fill string: input returned unchanged (avoids a division-
-    # by-zero modulo).
+    # fill, one ASCII character (#509, the declared domain).  Target
+    # length no greater than the input's: input returned unchanged.
     # ==================================================================
 
     def _translate_string_pad_start(
@@ -2287,7 +2284,7 @@ class CallsStringsMixin:
         """Shared scaffold for pad_start / pad_end.
 
         Algorithm:
-          1. if target <= slen (in i64) or fill_len == 0: out_len = slen
+          1. if target <= slen (in i64): out_len = slen
           2. otherwise out_len = target, narrowed
           3. pad_len = out_len - slen
           4. allocate out_len bytes
@@ -2295,11 +2292,13 @@ class CallsStringsMixin:
              if pad_end:   copy s into dst[0..slen], then fill dst[slen..]
           6. return (dst, out_len)
 
-        The declared domain (spec §9.6.22, #1502), `target < 2^31 ||
-        fill_len == 0`, is checked over these same values before this runs
-        (`_lower_domain_call`), so the target is narrowed in step 2 only
-        where the fill is not empty and the domain has held it below 2^31:
-        no target is reduced modulo 2^32.
+        The declared domain (spec §9.6.22, #509, #1502),
+        `string_length(fill) == 1 && target < 2^31`, is checked over these
+        same values before this runs (`_lower_domain_call`), so the fill
+        is one byte and the target is narrowed in step 2 only below 2^31:
+        no target is reduced modulo 2^32.  The fill is written by
+        `repeat_bytes`, the module's one repetition (shared with
+        `string_repeat`), which for a pattern of one byte is a fill.
         """
         s_instrs = self.translate_expr(arg_s, env)
         target_instrs = self.translate_expr(arg_target, env)
@@ -2337,19 +2336,16 @@ class CallsStringsMixin:
         ins.append(f"local.set {ptr_f}")
         ins.extend(gc_shadow_push(ptr_f))
 
-        # keep = target <= slen OR flen == 0, compared in i64: no padding,
-        # and the result is `s` whatever the target is.
+        # keep = target <= slen, compared in i64: no padding, and the
+        # result is `s`.
         ins.append(f"local.get {target}")
         ins.append(f"local.get {slen}")
         ins.append("i64.extend_i32_u")
         ins.append("i64.le_u")
-        ins.append(f"local.get {flen}")
-        ins.append("i32.eqz")
-        ins.append("i32.or")
         ins.append(f"local.set {keep}")
 
         # out_len = slen when keeping `s`; otherwise the target, the
-        # result's size, below 2^31 there by the domain (a nonempty fill).
+        # result's size, below 2^31 there by the domain.
         ins.append(f"local.get {keep}")
         ins.append("if (result i32)")
         ins.append(f"  local.get {slen}")
@@ -2372,8 +2368,7 @@ class CallsStringsMixin:
             ins.append(f"local.set {dst}")
             ins.extend(gc_shadow_push(dst))
 
-            # Fill dst[0..pad_len] with the fill repeated (pad_len is 0
-            # when flen is).
+            # Fill dst[0..pad_len] with the fill
             ins.extend(repeat_bytes(dst, ptr_f, flen, pad_len, idx, step))
 
             # Copy s into dst[pad_len..]
@@ -2386,7 +2381,7 @@ class CallsStringsMixin:
             ins.extend(extend_value(ptr_s, slen, pad_len, dst))
             ins.extend(gc_shadow_push(dst))
 
-            # Fill dst[slen..slen+pad_len] with the fill repeated
+            # Fill dst[slen..slen+pad_len] with the fill
             ins.append(f"local.get {dst}")
             ins.append(f"local.get {slen}")
             ins.append("i32.add")

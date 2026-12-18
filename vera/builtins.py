@@ -331,14 +331,16 @@ _STRING_REPEAT_DOMAIN = Domain(
         f"&& string_length(@String.0) * @Nat.0 < {_REQUEST}"
     ),
 )
-# `string_pad_start(s, n, fill)` and `string_pad_end` ask for `n` bytes when
-# they pad, and for `string_length(s)` bytes when they do not.  An empty
-# `fill` returns `s` whatever `n` is, so it is in the domain; an `n` no
-# longer than `s` is below 2^31, since no string is that long, so the text
-# need not be named, and a call whose text the verifier cannot state (a
-# number rendered as text, padded to a literal width) is still decided.
+# `string_pad_start(s, n, fill)` and `string_pad_end` pad by one ASCII
+# character (#509): `string_length` counts bytes, and a `String` of one
+# byte is one ASCII character (spec section 2.2), so no pad ends inside a
+# character.  A pad asks for `n` bytes, and for `string_length(s)` bytes
+# when it does not pad; an `n` no longer than `s` is below 2^31, since no
+# string is that long, so the text need not be named, and a call whose text
+# the verifier cannot state (a number rendered as text, padded to a literal
+# width) is still decided.
 _STRING_PAD_DOMAIN = Domain(
-    requires=f"@Nat.0 < {_REQUEST} || string_length(@String.0) == 0",
+    requires=f"string_length(@String.0) == 1 && @Nat.0 < {_REQUEST}",
 )
 # `array_range(start, end)` asks for `element_bytes("Int")` (8) bytes for
 # each of its `max(0, end - start)` elements: `8 * (end - start) < 2^31` is

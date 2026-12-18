@@ -165,7 +165,7 @@ public fn trim_end_demo(@Unit -> @Bool)
 
 -- ---------------------------------------------------------------
 -- Pad an ID on the left so all IDs line up in a right-aligned
--- column.  Fill cycles, left-to-right, matching JS padStart.
+-- column.  The fill is one ASCII character, repeated to the width.
 -- ---------------------------------------------------------------
 public fn padded_id(@Unit -> @Bool)
   requires(true)
@@ -185,20 +185,6 @@ public fn padded_status(@Unit -> @Bool)
   effects(pure)
 {
   string_pad_end("ok", 8, ".") == "ok......"
-}
-
--- ---------------------------------------------------------------
--- Pad by a multi-byte fill: the fill cycles left-to-right, getting
--- truncated to exactly the padding length.
--- ---------------------------------------------------------------
-public fn padded_cycle(@Unit -> @Bool)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  -- target=7, input="x" (len 1), pad_len=6; fill "ab" cycled:
-  -- "ababab" prefix + "x" → "abababx".
-  string_pad_start("x", 7, "ab") == "abababx"
 }
 
 -- ---------------------------------------------------------------

@@ -221,7 +221,7 @@ public fn rep_ab(@Nat -> @Nat)
   string_length(string_repeat("ab", @Nat.0))
 }
 
-public fn pad_start_keep(@Nat -> @Nat)
+public fn pad_start_empty(@Nat -> @Nat)
   requires(true) ensures(true) effects(pure)
 {
   string_length(string_pad_start("abc", @Nat.0, ""))
@@ -233,7 +233,7 @@ public fn pad_start_x(@Nat -> @Nat)
   string_length(string_pad_start("abc", @Nat.0, "x"))
 }
 
-public fn pad_end_keep(@Nat -> @Nat)
+public fn pad_end_empty(@Nat -> @Nat)
   requires(true) ensures(true) effects(pure)
 {
   string_length(string_pad_end("abc", @Nat.0, ""))
@@ -289,17 +289,18 @@ SHAPES: tuple[Shape, ...] = (
     Shape("repeat_ab", "string_repeat", REPEAT_PRE,
           'string_length(string_repeat("ab", {m}))', "Nat",
           "rep_ab", lambda m: [m], lambda m: _sized(2 * m, 2 * m)),
-    # A pad of an empty fill is the text, whatever the target.
-    Shape("pad_start_keep", "string_pad_start", PAD_PRE,
+    # An empty fill is refused, whatever the target: the fill is one ASCII
+    # character (#509).  At 0282b860 a pad of an empty fill was the text.
+    Shape("pad_start_empty", "string_pad_start", PAD_PRE,
           'string_length(string_pad_start("abc", {m}, ""))', "Nat",
-          "pad_start_keep", lambda m: [m], lambda m: Outcome("value", 3)),
+          "pad_start_empty", lambda m: [m], lambda m: Outcome("refused")),
     Shape("pad_start_x", "string_pad_start", PAD_PRE,
           'string_length(string_pad_start("abc", {m}, "x"))', "Nat",
           "pad_start_x", lambda m: [m],
           lambda m: _sized(max(m, 3), max(m, 3))),
-    Shape("pad_end_keep", "string_pad_end", PAD_PRE,
+    Shape("pad_end_empty", "string_pad_end", PAD_PRE,
           'string_length(string_pad_end("abc", {m}, ""))', "Nat",
-          "pad_end_keep", lambda m: [m], lambda m: Outcome("value", 3)),
+          "pad_end_empty", lambda m: [m], lambda m: Outcome("refused")),
     Shape("pad_end_x", "string_pad_end", PAD_PRE,
           'string_length(string_pad_end("abc", {m}, "x"))', "Nat",
           "pad_end_x", lambda m: [m],
@@ -370,7 +371,7 @@ class TestTheOracle:
         by = {s.name: s for s in SHAPES}
         for m in MAGNITUDES:
             assert by["repeat_empty"].oracle(m) == Outcome("value", 0)
-            assert by["pad_start_keep"].oracle(m) == Outcome("value", 3)
+            assert by["pad_start_empty"].oracle(m) == Outcome("refused")
             assert by["range_three"].oracle(m) == Outcome("value", 3)
         assert by["repeat_a"].oracle(2 ** 31 - 1) == Outcome("heap")
         assert by["range_to"].oracle(2 ** 28 - 1) == Outcome("heap")
@@ -595,10 +596,18 @@ def test_repro_an_empty_string_repeated_any_number_of_times_is_empty() -> None:
     assert ran.trap is None and ran.value == 0
 
 
-def test_repro_a_pad_with_an_empty_fill_is_the_text() -> None:
-    codes, ran = _one(f'string_length(string_pad_end("abc", {INT_MAX}, ""))')
-    assert codes == []
-    assert ran.trap is None and ran.value == 3
+def test_repro_509_a_pad_with_an_empty_fill_is_refused() -> None:
+    """The fill is one ASCII character (#509): an empty fill, which at
+    0282b860 returned the text whatever the target, is refused at verify
+    and stops the run, at a width the size bound admits."""
+    src = ("public fn c(@Unit -> @Nat)\n  requires(true)\n  ensures(true)\n"
+           '  effects(pure)\n{\n  string_length(string_pad_end("abc", 5, ""))\n}\n')
+    verified = pipeline.verify(src, file="size_repro.vera")
+    # Decided before the run: an admitted empty fill would never end its fill.
+    assert [d.error_code for d in verified.diagnostics
+            if d.severity == "error"] == ["E501"]
+    ran = pipeline.run(src, "c", file="size_repro.vera")
+    assert ran.trap is not None and ran.trap.kind == "contract_violation"
 
 
 def test_repro_a_padded_rendering_is_proved() -> None:

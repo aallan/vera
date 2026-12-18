@@ -2209,26 +2209,27 @@ string_trim_end("  hi  ")     -- "  hi"
 <!-- vera:skip-parse category="FRAGMENT" reason="string_pad_start/pad_end signatures with their declared precondition (no body, #470)" -->
 ```vera
 public fn string_pad_start(@String, @Nat, @String -> @String)
-  requires(@Nat.0 < 2147483648 || string_length(@String.0) == 0) ensures(true) effects(pure)
+  requires(string_length(@String.0) == 1 && @Nat.0 < 2147483648) ensures(true) effects(pure)
 
 public fn string_pad_end(@String, @Nat, @String -> @String)
-  requires(@Nat.0 < 2147483648 || string_length(@String.0) == 0) ensures(true) effects(pure)
+  requires(string_length(@String.0) == 1 && @Nat.0 < 2147483648) ensures(true) effects(pure)
 ```
 
-`string_pad_start(s, n, fill)` returns `s` left-padded with `fill` so the result has length at least `n` bytes. `string_pad_end(s, n, fill)` pads on the right. Semantics match JavaScript's `padStart` / `padEnd`:
+`string_pad_start(s, n, fill)` returns `s` left-padded with `fill` so the result has length at least `n` bytes. `string_pad_end(s, n, fill)` pads on the right. The fill is one ASCII character:
 
 - If `string_length(s) >= n` the input is returned unchanged.
-- The fill cycles left-to-right and is truncated to exactly the padding length, not the next multiple of `string_length(fill)`.
-- An empty `fill` is a no-op (returns the input unchanged), so `pad_start` cannot infinitely loop.
+- Otherwise the result is `s` and `n - string_length(s)` copies of `fill`, exactly `n` bytes.
 
-A pad allocates `n` bytes, and an allocation of 2^31 bytes or more is one no heap can hold (Chapter 12, Section 12.5.2), so each function requires `n < 2^31` or an empty `fill`. A call that returns its input unchanged meets it: an empty `fill` for every `n`, and an `n` no longer than `s`, since no string is 2^31 bytes long. The precondition is obligated at each call like a `requires` (§6.4.2, §6.4.3): proved for a literal `n` below the bound, `E501` where it may not hold (`string_pad_start("a", 4294967298, "x")`, or a parameter `n` nothing bounds with a non-empty literal `fill`), and checked at run time (`E532`) where the verifier cannot decide it. The clause is compiled into every call as it is written (§6.4.2), so no `n` is reduced modulo 2^32; a call outside it stops with a contract violation naming the built-in (Section 11.8.5).
+`string_length` counts bytes, and a string of one byte that is UTF-8 (§2.2) is one ASCII character, so `string_length(fill) == 1` admits the ASCII characters and nothing else: a fill of two characters, an empty fill and a fill of one character of two or more bytes are refused. A pad allocates `n` bytes, and an allocation of 2^31 bytes or more is one no heap can hold (Chapter 12, Section 12.5.2), so each function also requires `n < 2^31`. The precondition is obligated at each call like a `requires` (§6.4.2, §6.4.3): proved for a literal one-character `fill` and a literal `n` below the bound, `E501` where it may not hold (a literal `fill` of any other length, as `"ab"`, `""` or `"é"`; `string_pad_start("a", 4294967298, "x")`; a parameter `n` nothing bounds), and checked at run time (`E532`) where the verifier cannot decide it. The verifier does not state the length of a string that is not a literal, so a `fill` that is not a literal is checked when the call runs (`E532`), even where the caller's `requires` or an `if` bounds it. The clause is compiled into every call as it is written (§6.4.2), so no `n` is reduced modulo 2^32; a call outside it stops with a contract violation naming the built-in (Section 11.8.5).
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_pad_start, string_pad_end calls with their results in comments" -->
 ```vera
 string_pad_start("7", 5, "0")     -- "00007"
 string_pad_end("ok", 8, ".")      -- "ok......"
-string_pad_start("x", 7, "ab")    -- "abababx"
 string_pad_start("hello", 3, "*") -- "hello"
+string_pad_start("x", 7, "ab")    -- refused: two characters (E501)
+string_pad_start("x", 7, "")      -- refused: no character (E501)
+string_pad_start("x", 7, "é")     -- refused: a character of two bytes (E501)
 ```
 
 #### Capitalization
@@ -2286,7 +2287,7 @@ string_is_upper("Ab")     -- false
 string_is_whitespace(" \t")  -- true
 ```
 
-**Verification:** all fifteen functions have Tier-1-verifiable signatures. The six utilities compiled to WebAssembly (`string_lines`, `string_words`, the trims and the pads) fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations; the nine library functions (`string_chars`, `string_reverse`, the classifiers and `string_capitalize`) are verified as the library is (Section 9.1.2), and a program reads each through its signature. Thirteen of them declare `requires(true)` and `ensures(true)`: those contracts are total, so Tier 3 reduces to runtime trap-freedom, and every input is accepted. `string_pad_start` and `string_pad_end` declare a precondition, `n < 2^31` or an empty `fill`, which is obligated at each call and checked when the call runs (see Padding above); an input outside it is refused.
+**Verification:** all fifteen functions have Tier-1-verifiable signatures. The six utilities compiled to WebAssembly (`string_lines`, `string_words`, the trims and the pads) fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations; the nine library functions (`string_chars`, `string_reverse`, the classifiers and `string_capitalize`) are verified as the library is (Section 9.1.2), and a program reads each through its signature. Thirteen of them declare `requires(true)` and `ensures(true)`: those contracts are total, so Tier 3 reduces to runtime trap-freedom, and every input is accepted. `string_pad_start` and `string_pad_end` declare a precondition, a `fill` of one ASCII character and `n < 2^31`, which is obligated at each call and checked when the call runs (see Padding above); an input outside it is refused.
 
 ### 9.6.23 JSON Typed Accessors
 

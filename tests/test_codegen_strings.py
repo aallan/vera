@@ -958,31 +958,22 @@ public fn main(-> @Int)
         assert _run(src_end) == 0
 
     def test_string_pad_start(self) -> None:
-        """Left-pad with fill, cycling if needed."""
-        # single-char fill
+        """Left-pad with the one-character fill, repeated to the width."""
         src1 = """\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 { IO.print(string_pad_start("x", 5, "0")) }
 """
         assert _run_io(src1) == "0000x"
-        # multi-char fill cycles
-        src2 = """\
-public fn main(-> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{ IO.print(string_pad_start("xx", 7, "ab")) }
-"""
-        # pad_len = 5, fill pattern a,b,a,b,a
-        assert _run_io(src2) == "ababaxx"
 
     def test_string_pad_end(self) -> None:
-        """Right-pad with fill, cycling."""
+        """Right-pad with the one-character fill, repeated to the width."""
         src = """\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
-{ IO.print(string_pad_end("xx", 7, "ab")) }
+{ IO.print(string_pad_end("xx", 7, "-")) }
 """
-        assert _run_io(src) == "xxababa"
+        assert _run_io(src) == "xx-----"
 
     def test_string_pad_no_change_when_longer(self) -> None:
         """If input is already >= target, no pad."""
@@ -1002,23 +993,20 @@ public fn main(-> @Unit)
 """
         assert _run_io(src) == "hello"
 
-    def test_string_pad_empty_fill(self) -> None:
-        """Empty fill string: no pad, input returned."""
-        src = """\
+    @pytest.mark.parametrize("fill", ["", "ab", "\u00e9"])
+    @pytest.mark.parametrize("side", ["start", "end"])
+    def test_a_fill_that_is_not_one_ascii_character_stops(
+            self, fill: str, side: str) -> None:
+        """An empty fill, a fill of two characters and a fill of one
+        character of two bytes are outside the declared `requires` (#509):
+        the call stops with a contract violation naming the built-in."""
+        src = f"""\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
-{ IO.print(string_pad_start("x", 5, "")) }
+{{ IO.print(string_pad_{side}("x", 5, "{fill}")) }}
 """
-        assert _run_io(src) == "x"
-
-    def test_string_pad_end_empty_fill(self) -> None:
-        """Mirror: pad_end with empty fill is a no-op too."""
-        src = """\
-public fn main(-> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{ IO.print(string_pad_end("x", 5, "")) }
-"""
-        assert _run_io(src) == "x"
+        with pytest.raises(RuntimeError, match=f"built-in string_pad_{side}\\("):
+            _run_io(src)
 
     def test_string_chars_length(self) -> None:
         """chars length == byte length."""

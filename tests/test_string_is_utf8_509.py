@@ -56,6 +56,7 @@ from vera.builtins import BUILTINS
 from vera.codegen import CompileResult
 from vera.environment import TypeEnv
 from vera.runtime.wasi_host import execute_wasi_p2
+from vera.runtime.traps import WasmTrapError
 from vera.types import AdtType, PrimitiveType, PureEffectRow, Type, TypeVar
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -501,32 +502,12 @@ def ill_formed(name: str, part: str, chunk: int, out: str) -> list[str]:
 # The undecided members: each needs a rule nobody has decided (#509)
 # ---------------------------------------------------------------------------
 
-def _bytes_of(values: tuple[object, ...], i: int) -> bytes:
-    v = values[i]
-    assert isinstance(v, str)
-    return v.encode("utf-8")
-
-
 def _is_utf8(data: bytes) -> bool:
     try:
         data.decode("utf-8")
     except UnicodeDecodeError:
         return False
     return True
-
-
-def _pad_cuts_a_character(values: tuple[object, ...]) -> bool:
-    """Whether `string_pad_start(s, n, fill)` or `string_pad_end` ends its
-    padding inside a character of the fill: the fill cycled and cut to
-    `n - string_length(s)` bytes (spec section 9.6.22, JavaScript's
-    `padStart`), read by Python's own UTF-8 decoder."""
-    s, fill = _bytes_of(values, 0), _bytes_of(values, 2)
-    n = values[1]
-    assert isinstance(n, int)
-    if not fill or len(s) >= n:
-        return False
-    pad = (fill * (n // len(fill) + 1))[:n - len(s)]
-    return not _is_utf8(pad)
 
 
 def _percent_decodes_to_no_text(values: tuple[object, ...]) -> bool:
@@ -551,14 +532,6 @@ class IllFormedResult(Exception):
 #: covered, and `test_the_spec_names_the_undecided_members` holds the two
 #: to one set.
 UNDECIDED: dict[str, tuple[str, Callable[[tuple[object, ...]], bool]]] = {
-    "string_pad_start": (
-        "#509: a pad that ends inside a character of the fill; whether the "
-        "pad is cut by character or the width must fall on a boundary is "
-        "not decided", _pad_cuts_a_character),
-    "string_pad_end": (
-        "#509: a pad that ends inside a character of the fill; whether the "
-        "pad is cut by character or the width must fall on a boundary is "
-        "not decided", _pad_cuts_a_character),
     "url_decode": (
         "#509: percent escapes that decode to bytes that are not UTF-8 give "
         "Ok of those bytes; whether url_decode holds them to bytes_to_string, "
@@ -625,7 +598,7 @@ def test_the_members_are_read_from_the_registry() -> None:
 
 
 #: The sentence of spec section 2.2 that names the members not yet covered.
-_OPEN_SENTENCE = "These pure built-ins are not yet covered"
+_OPEN_SENTENCE = "The pure built-ins not yet covered"
 _SPEC_TYPES = Path(__file__).resolve().parent.parent / "spec" / "02-types.md"
 
 
@@ -804,3 +777,100 @@ def test_repro_509_byte_to_string_is_the_decimal_text(
     out = _stdout(compiled.result, runtime, tmp_path)
     want = "".join(f"{v}|{v}|" for v in _BYTE_TEXTS)
     assert out == want
+
+
+# ---------------------------------------------------------------------------
+# The pads' fill is one ASCII character (#509)
+# ---------------------------------------------------------------------------
+
+#: The fills the pads' domain is read at: none, one ASCII character, two,
+#: and one character of two bytes.  Only the second is admitted.
+_PAD_FILLS = ("", "a", "ab", "\u00e9")
+
+
+def _pad_program(name: str, fill: str) -> str:
+    """A pad whose fill reaches it through a parameter, so the verifier's
+    verdict on a literal plays no part in what runs."""
+    return ("private fn pad(@String -> @String)\n"
+            "  requires(true)\n  ensures(true)\n  effects(pure)\n"
+            f"{{\n  {name}(\"x\", 4, @String.0)\n}}\n\n"
+            "public fn main(@Unit -> @Unit)\n"
+            "  requires(true)\n  ensures(true)\n  effects(<IO>)\n"
+            f"{{\n  IO.print(pad({_lit(fill)}))\n}}\n")
+
+
+def _outcome(result: CompileResult, runtime: str,
+             tmp: Path) -> tuple[str | None, str | None]:
+    """What `main` printed, or the message it stopped with."""
+    if runtime == "native":
+        ran = pipeline.run(result)
+        return (None, str(ran.trap)) if ran.trap is not None else (ran.stdout, None)
+    if runtime == "wasi-p2":
+        try:
+            return execute_wasi_p2(result).stdout, None
+        except WasmTrapError as trap:
+            return None, str(trap)
+    wasm = tmp / "pad.wasm"
+    wasm.write_bytes(result.wasm_bytes)
+    proc = subprocess.run(
+        harness_command(wasm), capture_output=True, text=True,
+        encoding="utf-8", timeout=120, check=False)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    envelope = json.loads(proc.stdout)
+    if envelope["error"] is not None:
+        return None, str(envelope["error"])
+    return str(envelope["stdout"]), None
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+@pytest.mark.parametrize("fill", _PAD_FILLS, ids=["empty", "a", "ab", "e-acute"])
+@pytest.mark.parametrize("name", ["string_pad_start", "string_pad_end"])
+def test_a_pad_admits_one_ascii_character_alone(
+        name: str, fill: str, runtime: str, tmp_path: Path) -> None:
+    """A fill of one ASCII character pads; an empty fill, a fill of two
+    characters and a fill of one character of two bytes stop at the
+    declared `requires`, on every runtime."""
+    compiled = pipeline.compile(_pad_program(name, fill), file="pad_509.vera")
+    assert compiled.ok, [d.description for d in compiled.diagnostics][:3]
+    out, stopped = _outcome(compiled.result, runtime, tmp_path)
+    if fill == "a":
+        assert stopped is None
+        assert out == ("aaax" if name == "string_pad_start" else "xaaa")
+    else:
+        assert out is None
+        assert stopped is not None and f"built-in {name}(" in stopped, stopped
+
+
+_PAD_REPRO = """\
+public fn start(@Unit -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(string_pad_start("", 1, "\u00e9"))
+}
+
+public fn end(@Unit -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(string_pad_end("ab", 5, "\u00e9"))
+}
+"""
+
+
+def test_repro_509_a_pad_by_a_character_of_two_bytes_is_refused() -> None:
+    """The two calls whose pad ended inside `\u00e9`, a string that is not
+    UTF-8: the verifier refutes the fill's `requires`, and the run stops at
+    it rather than return the cut byte."""
+    verified = pipeline.verify(_PAD_REPRO, file="pad_repro_509.vera")
+    assert sorted((o.fn_name, o.status, o.error_code)
+                  for o in verified.obligations if o.kind == "call_pre") == [
+        ("end", "violated", "E501"), ("start", "violated", "E501")]
+    compiled = pipeline.compile(_PAD_REPRO, file="pad_repro_509.vera")
+    assert compiled.ok, [d.description for d in compiled.diagnostics][:3]
+    for fn, builtin in (("start", "string_pad_start"), ("end", "string_pad_end")):
+        ran = pipeline.run(compiled, fn=fn)
+        assert ran.trap is not None, fn
+        assert f"Precondition violation in built-in {builtin}(" in str(ran.trap)
