@@ -103,7 +103,7 @@ Host data larger than the arena (for example an argv list over
 | Vera operation | WASI 0.2 backing |
 |---|---|
 | `IO.print` / `IO.stderr` | `wasi:cli/stdout`, `wasi:cli/stderr` + `wasi:io/streams` (chunked at the 4096-byte `blocking-write-and-flush` cap) |
-| `IO.read_line` / `IO.read_char` | `wasi:cli/stdin` + `wasi:io/streams` |
+| `IO.read_stdin_byte` / `IO.read_key_byte` | `wasi:cli/stdin` + `wasi:io/streams` (one `blocking-read` of one byte per call; the module defines `IO.read_line` and `IO.read_char` over them: Chapter 9, Section 9.5.1) |
 | `IO.read_file` / `IO.write_file` / `IO.read_bytes` / `IO.write_bytes` | `wasi:filesystem/types` + `wasi:filesystem/preopens` (paths resolve against the first preopened directory; the adapter implements `IO.read_bytes` and `IO.write_bytes`, which move the bytes as they are, and the module defines `IO.read_file` and `IO.write_file` over them: Chapter 9, Section 9.5.1) |
 | `IO.args` | `wasi:cli/environment.get-arguments` (skips `argv[0]`) |
 | `IO.get_env` | `wasi:cli/environment.get-environment` |
@@ -169,16 +169,21 @@ pinned by tests:
   `os.environ` live.  Observable only if the host environment mutates
   mid-run.
 - **String-returning `main` reports no value** (Section 13.5).
-- **`IO.read_line` ends a line where the core host may not.**  The
-  adapter reads stdin's bytes and strips `\n` and a `\r`
-  immediately before it, and returns a bare `\r` *separator*
-  (classic-Mac line endings) as content, on every platform.  The core
-  host reads through CPython's stdin, whose newline mode depends on
-  the platform: on Linux and macOS it translates nothing, so a CRLF
-  line keeps its `\r` there; on Windows it has universal newlines,
-  so `\r\n` and a bare `\r` each end a line.  `IO.read_char` reads raw UTF-8
-  codepoints, so it sees the `\r` of a CRLF pair that the core host's
-  stdin collapses on Windows.
+- **`IO.read_key_byte` reads no key.**  The component reads stdin as a
+  stream, a terminal included, so `IO.read_key_byte` is
+  `IO.read_stdin_byte` here: wasi:cli 0.2 has no terminal-mode interface
+  to enter cbreak with.  `IO.read_char` on a terminal therefore waits for
+  Enter, as a cooked read does.  What it returns for given bytes is the
+  same on every host: the line and the character are decided in the
+  module (Chapter 9, Section 9.5.1).
+- **A Windows console line keeps its `\r`.**  On Windows a console
+  delivers a typed line as `text\r\n`; `IO.read_line` ends the line at
+  the `\n` and keeps the `\r`, as it does for a CRLF in a pipe or a
+  file on every platform, so a console line reads as `Ok("text\r")`.
+  The reference runtime reads a Windows console key with
+  `msvcrt.getwch()` and holds the key's other UTF-8 bytes for the next
+  `IO.read_key_byte` calls, one key at most: the only standard input a
+  host holds (Chapter 12, Section 12.4.1.11).
 
 ## 13.7 The Server World (`--world server`)
 
@@ -217,8 +222,9 @@ the core target.
 **Server-world surface.**  The handler may use `IO.print` /
 `IO.stderr` (routed to the serve host's console), `IO.time` /
 `IO.sleep`, the `Random` family, `Map` and `Set`, and the pure
-language.  `IO.read_line` / `read_char` /
-`read_file` / `write_file` / `read_bytes` / `write_bytes` / `get_env` /
+language.  `IO.read_line` / `read_char` / `read_stdin_byte` /
+`read_key_byte` / `read_file` / `write_file` / `read_bytes` /
+`write_bytes` / `get_env` /
 `args` / `exit` are rejected
 with a diagnostic: the wasi:http proxy world provides no stdin,
 filesystem, or environment (the imports do not link under stock

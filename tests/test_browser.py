@@ -45,7 +45,7 @@ from vera.wasm.json_serde import (
     format_json_number,
 )
 from tests import pipeline
-from tests.node_helpers import harness_command, needs_node, node_command
+from tests.node_helpers import needs_node, node_command, run_harness
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -128,31 +128,26 @@ def _run_node(
     *,
     fn: str | None = None,
     fn_args: list[str] | None = None,
-    stdin: str | None = None,
+    stdin: str | bytes | None = None,
     args: str | None = None,
     env: str | None = None,
 ) -> dict[str, Any]:
-    """Execute a .wasm module via the Node.js harness, returning parsed JSON."""
-    cmd: list[str] = harness_command(wasm_path)
+    """Execute a .wasm module via the Node.js harness, returning parsed JSON.
+    *stdin* reaches the program in a file, as its bytes (a ``str`` as its
+    UTF-8 encoding), through :func:`run_harness`."""
+    options: list[str] = []
     if fn:
-        cmd.extend(["--fn", fn])
-    if stdin is not None:
-        cmd.extend(["--stdin", stdin])
+        options += ["--fn", fn]
     if args is not None:
-        cmd.extend(["--args", args])
+        options += ["--args", args]
     if env is not None:
-        cmd.extend(["--env", env])
+        options += ["--env", env]
     if fn_args:
-        cmd.append("--")
-        cmd.extend(fn_args)
+        options += ["--", *fn_args]
 
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
+    proc = run_harness(
+        wasm_path, *options, stdin=stdin,
         timeout=60,  # Windows runner Node startup variance + cold V8 exnref codegen — see #694
-        check=False,
     )
     if proc.returncode != 0:
         raise RuntimeError(
@@ -258,7 +253,7 @@ def _parity_stdout(src: str, tmp_path: Path, name: str = "parity") -> str:
 
 # Examples that export main and can be run in both runtimes.
 # Excludes:
-#   - io_operations: uses IO.read_line interactively
+#   - io_operations: reads a line from stdin
 #   - file_io: uses IO.read_file/write_file (browser returns Result.Err)
 #   - copy_bytes: uses IO.read_bytes/write_bytes (browser returns Result.Err)
 #   - database: uses DB.query/DB.execute (browser returns Result.Err)
@@ -394,20 +389,28 @@ public fn main(-> @Unit)
         assert node["exitCode"] == 42
 
     def test_read_line_with_stdin(self, tmp_path: Path) -> None:
-        """IO.read_line reads from pre-queued stdin."""
+        """IO.read_line reads from pre-queued stdin: each queued line, then
+        end of input."""
         source = '''\
+private fn shown(@Result<String, String> -> @String)
+  requires(true) ensures(true) effects(pure)
+{
+  match @Result<String, String>.0 {
+    Ok(@String) -> string_concat(@String.0, "\\n"),
+    Err(@String) -> string_concat(string_concat("<", @String.0), ">")
+  }
+}
+
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @String = IO.read_line(());
-  IO.print(@String.0);
-  IO.print("\\n");
-  ()
+  IO.print(shown(IO.read_line(())));
+  IO.print(shown(IO.read_line(())))
 }
 '''
         wasm_path, exports = _compile_vera(source, tmp_path)
         node = _run_node(wasm_path, stdin="hello from stdin")
-        assert node["stdout"] == "hello from stdin\n"
+        assert node["stdout"] == "hello from stdin\n<EOF>"
 
     def test_args(self, tmp_path: Path) -> None:
         """IO.args returns the configured argument list."""
@@ -4757,10 +4760,11 @@ public fn main(@Unit -> @Unit)
         assert target.read_text(encoding="utf-8") == "written by vera"
 
     def test_read_char_is_err_stub_in_browser(self, tmp_path: Path) -> None:
-        """``IO.read_char`` shipped natively in #618; the browser half
-        needs JSPI suspend/resume (#609, still open).  Until that lands
-        ``hostReadChar`` is an ``Err`` stub, so a program using it links
-        and runs rather than failing to instantiate.
+        """``IO.read_char`` with no queued input waits for a key, which
+        needs JSPI suspend/resume (#609, still open).  Until that lands the
+        runtime's ``IO.read_key_byte`` is that ``Err`` when nothing is
+        queued, so a program using it links and runs rather than failing
+        to instantiate.
         """
         src = """
 public fn main(-> @Int)

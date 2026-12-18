@@ -110,7 +110,7 @@ vera compile --target browser file.vera -o dist/   # Output to dist/
 
 This generates three files: `module.wasm` (the compiled binary), `runtime.mjs` (self-contained JavaScript runtime with all host bindings), and `index.html` (loads and runs the program). Serve the output directory with any HTTP server (`python -m http.server`) and open `index.html`; ES module imports require HTTP, not `file://`.
 
-The JavaScript runtime provides browser-appropriate implementations: `IO.print` writes to the page, `IO.read_line` uses `prompt()`, `IO.stderr` captures into a separate buffer, `IO.time` uses `Date.now()`, `IO.sleep` busy-waits (it blocks the main thread, so keep it short in the browser), file IO returns `Result.Err`, and `IO.read_char` returns `Result.Err`, since the browser runtime has no JSPI suspend/resume support. `Http` runs, backed by `XMLHttpRequest`; `Inference` and `DB` return `Err` from every operation, since their credentials would be readable from page source. State, contracts, JSON and Markdown work identically to the Python runtime.
+The JavaScript runtime provides browser-appropriate implementations: `IO.print` writes to the page, `IO.read_line` reads the input it is given or uses `prompt()`, `IO.stderr` captures into a separate buffer, `IO.time` uses `Date.now()`, `IO.sleep` busy-waits (it blocks the main thread, so keep it short in the browser), file IO returns `Result.Err`, and `IO.read_char` reads the input it is given and otherwise returns `Result.Err`, since the browser runtime has no JSPI suspend/resume support. `Http` runs, backed by `XMLHttpRequest`; `Inference` and `DB` return `Err` from every operation, since their credentials would be readable from page source. State, contracts, JSON and Markdown work identically to the Python runtime.
 
 #### IO model: terminal vs browser
 
@@ -1372,7 +1372,7 @@ infinity()                         -- returns Float64 (positive infinity)
 The reserved names, in full, from `vera.prelude` (the one source):
 
 <!-- render_lists:begin reserved-names -->
-- A function or a `where` helper (`E151`): `html_attr`, `io_read_file`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_type`, `option_and_then`, `option_map`, `option_unwrap_or`, `result_map`, `result_unwrap_or`, `string_capitalize`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`.
+- A function or a `where` helper (`E151`): `html_attr`, `io_read_char`, `io_read_file`, `io_read_line`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_type`, `option_and_then`, `option_map`, `option_unwrap_or`, `result_map`, `result_unwrap_or`, `string_capitalize`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`.
 - A `data` declaration, a `type` alias or a type parameter (`E158`): `Array`, `Decimal`, `Future`, `HtmlNode`, `Json`, `Map`, `MdBlock`, `MdInline`, `Option`, `Ordering`, `Request`, `Response`, `Result`, `Set`, `Tuple`, `UrlParts`.
 <!-- render_lists:end reserved-names -->
 
@@ -1541,8 +1541,10 @@ The IO effect is built-in, so no declaration is needed. It provides these operat
 | Operation | Signature | Description |
 |-----------|-----------|-------------|
 | `IO.print` | `String -> Unit` | Print a string to stdout (no implicit newline; flushes per call) |
-| `IO.read_line` | `Unit -> String` | Read a line from stdin |
-| `IO.read_char` | `Unit -> Result<String, String>` | Read one character from stdin: cbreak mode on a Unix TTY, where Ctrl-D gives `Err("EOF")`; redirected input reads one character from the stdin stream and gives `Err("EOF")` at end of input.  Not supported on the browser target, which would need JSPI for suspend/resume. |
+| `IO.read_line` | `Unit -> Result<String, String>` | Read a line from stdin, defined in the module over `IO.read_stdin_byte`, so the same on every host: `Ok` of the line without its `\n` (a `\r` before it is kept), `Err("EOF")` at end of input (an empty line is `Ok("")`), `Err("invalid UTF-8 at byte N")` for a line that is not UTF-8 |
+| `IO.read_char` | `Unit -> Result<String, String>` | Read one character from stdin, defined in the module over `IO.read_key_byte`: cbreak mode on a Unix TTY, where Ctrl-D gives `Err("EOF")`; redirected input reads one character and gives `Err("EOF")` at end of input, and bytes that are not one UTF-8 character give `Err("invalid UTF-8 at byte 0")`.  On the browser target only given input is read: a key would need JSPI for suspend/resume. |
+| `IO.read_stdin_byte` | `Unit -> Result<Byte, String>` | Read the next byte of stdin as it is; `Err("EOF")` at end of input |
+| `IO.read_key_byte` | `Unit -> Result<Byte, String>` | Read the next byte of stdin as a key (cbreak mode on a Unix TTY); `Err("EOF")` at end of input |
 | `IO.read_file` | `String -> Result<String, String>` | Read file contents: `bytes_to_string` of `IO.read_bytes`, defined in the module, so the same on every host.  No newline translation (a `\r\n` reads as it is), a byte-order mark kept as U+FEFF, and a file that is not UTF-8 is `Err("invalid UTF-8 at byte N")` (use `IO.read_bytes` for it) |
 | `IO.write_file` | `String, String -> Result<Unit, String>` | Write the string's bytes to a file as they are, with no newline translation: `IO.write_bytes` of `string_to_bytes`, defined in the module |
 | `IO.read_bytes` | `String -> Result<Array<Byte>, String>` | Read a file's bytes, unchanged (no UTF-8 decoding, no newline translation) |

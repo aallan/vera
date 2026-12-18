@@ -15,7 +15,7 @@ import sys
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
@@ -35,9 +35,7 @@ from vera.runtime.heap import (
     _alloc_option_some_string,
     _alloc_result_err_string,
     _alloc_result_ok_bytes,
-    _alloc_result_ok_string,
     _alloc_result_ok_unit,
-    _alloc_string,
     _read_bytes_at,
     _read_string_export,
     _read_wasm_string,
@@ -551,7 +549,7 @@ def execute(
     args: list[int | float] | None = None,
     raw_args: list[str] | None = None,
     initial_state: dict[str, int | float] | None = None,
-    stdin: str | None = None,
+    stdin: str | bytes | None = None,
     cli_args: list[str] | None = None,
     env_vars: dict[str, str] | None = None,
     capture_stderr: bool = False,
@@ -570,8 +568,10 @@ def execute(
     raw_args : list[str] | None
         Unparsed CLI string arguments to type-parse using ``result.fn_param_types``.
         Takes precedence over ``args`` when provided.
-    stdin : str | None
-        Input for ``IO.read_line``.  If *None*, reads from ``sys.stdin``.
+    stdin : str | bytes | None
+        The standard input ``IO.read_stdin_byte`` and ``IO.read_key_byte``
+        read, a ``str`` as its UTF-8 bytes.  If *None*, they read the
+        process's standard input.
     cli_args : list[str] | None
         Command-line arguments returned by ``IO.args``.
     env_vars : dict[str, str] | None
@@ -612,8 +612,11 @@ def execute(
     # Captured output from IO.print
     output_buf = StringIO()
 
-    # stdin buffer for IO.read_line
-    stdin_buf = StringIO(stdin) if stdin is not None else None
+    # The standard input given in place of the process's, as bytes.
+    stdin_given = (
+        None if stdin is None
+        else BytesIO(stdin.encode("utf-8") if isinstance(stdin, str) else stdin)
+    )
 
     # stderr buffer for IO.stderr — only captured when requested
     # (default: fall through to real sys.stderr so CLI-style programs
@@ -688,26 +691,6 @@ def execute(
         [],
     )
     own["print"] = (print_type, host_print)
-
-    # Host function: vera.read_line() -> (i32, i32)  [String pair]
-    def host_read_line(caller: wasmtime.Caller) -> tuple[int, int]:
-        if stdin_buf is not None:
-            line = stdin_buf.readline()
-        else:
-            try:
-                line = sys.stdin.readline()
-            except EOFError:
-                line = ""
-        # Strip trailing newline (like getline)
-        if line.endswith("\n"):
-            line = line[:-1]
-        return _alloc_string(caller, line)
-
-    read_line_type = wasmtime.FuncType(
-        [],
-        [wasmtime.ValType.i32(), wasmtime.ValType.i32()],
-    )
-    own["read_line"] = (read_line_type, host_read_line)
 
     # `IO.read_file` and `IO.write_file` are not host functions: the
     # standard library defines them over the two byte operations below, so
@@ -829,208 +812,119 @@ def execute(
     )
     own["stderr"] = (stderr_type, host_stderr)
 
-    # Host function: vera.read_char() -> i32  [Result<String, String>]
-    # #618 — single-character input for real-time CLI programs.
+    # Host functions: vera.read_stdin_byte() and vera.read_key_byte(),
+    # each -> i32 (#1731).  The one source of standard input: each call reads
+    # ONE byte and returns it (0..255), -1 at the end of input, or, for a
+    # failure, the address of a Result.Err holding its sentence.  The module
+    # turns that number into the Result<Byte, String> (`$host_byte_result`),
+    # and the library defines IO.read_line and IO.read_char over the two
+    # (spec 9.5.1), so no host reads ahead, buffers, splits or decodes.
     #
-    # Cross-platform shape:
-    #   - Unix TTY: termios cbreak-mode context, sys.stdin.read(1),
-    #     restore on exit.  Reads at most one Unicode character
-    #     (sys.stdin is text mode; UTF-8 multi-byte sequences are
-    #     decoded by the stream).  cbreak (not raw) keeps ISIG
-    #     enabled so Ctrl-C still raises SIGINT → KeyboardInterrupt
-    #     and the program can exit cleanly.
-    #   - Unix non-TTY (stdin piped/redirected): no raw mode needed,
-    #     just sys.stdin.read(1).  The caller's pipeline already
-    #     delivers data byte-by-byte (or character-by-character for
-    #     text streams).
-    #   - Windows: msvcrt.getwch() (Unicode-aware; no raw-mode setup).
-    #   - Test harness: stdin_buf (StringIO from execute(stdin=...))
-    #     wins over real stdin, no raw mode needed.  Mirrors the
-    #     host_read_line precedent for deterministic test fixtures.
-    #
-    # Failure modes returned as Err:
-    #   - EOF (Ctrl-D on Unix, Ctrl-Z on Windows, end of piped input,
-    #     empty stdin_buf): Err("EOF")
-    #   - termios / msvcrt call fails (no TTY where expected, system
-    #     error, restore failed): Err("<exception text>")
-    #
-    # KeyboardInterrupt handling: a Ctrl-C during any blocking read
-    # (read(1), getwch()) raises `KeyboardInterrupt`, which is allowed
-    # to propagate out of this host import.  wasmtime-py 45.0.0's
-    # trampoline unwinds the wasm call safely and re-raises it at the
-    # `func(store, ...)` call site in `execute()`, where the single
-    # `except KeyboardInterrupt` handler maps it to a clean exit code
-    # 130 (#599).  The Unix-TTY path's terminal restore lives in a
-    # `finally` (below), so the terminal is always returned to its
-    # original mode before the interrupt propagates — independent of
-    # the interrupt handling.  The user still sees Ctrl-C terminate
-    # the program cleanly (exit code 130, the conventional 128 +
-    # SIGINT-2 value).
-    def host_read_char(caller: wasmtime.Caller) -> int:
-        # Test fixture wins first — execute(stdin="x") feeds chars
-        # in order without touching real stdin / raw mode.  Uses
-        # StringIO so KeyboardInterrupt is not possible here.
-        if stdin_buf is not None:
-            ch = stdin_buf.read(1)
-            if not ch:
-                return _alloc_result_err_string(caller, "EOF")
-            return _alloc_result_ok_string(caller, ch)
+    # KeyboardInterrupt is never caught here: `except Exception` excludes
+    # it, so a Ctrl-C during a blocking read propagates through wasmtime's
+    # trampoline to `execute()`'s one exit-130 handler (#599), after the
+    # terminal mode's `finally` has restored the terminal.
 
-        # Resolve the stdin fd up front so the TTY-vs-pipe check
-        # below shares one fileno() call across platforms.  Each
-        # host-side call wraps in `except Exception` so system
-        # errors (closed stdin, monkey-patched stream without a
-        # fileno, termios.error on weird devices) become Result.Err
-        # rather than propagating as wasmtime traps.  `Exception`
-        # deliberately excludes `KeyboardInterrupt` and `SystemExit`
-        # (direct `BaseException` subclasses): a Ctrl-C must NOT be
-        # swallowed into a `Result.Err` here — it has to propagate to
-        # the single `except KeyboardInterrupt` handler in `execute()`
-        # that maps it to exit code 130 (#599).
+    # A Windows console key's UTF-8 bytes after the first, which the next
+    # calls return: the one key `msvcrt.getwch()` delivered whole.
+    held_key = bytearray()
+
+    def read_fd_byte(fd: int) -> int | str:
+        """One byte of *fd*, unbuffered, so the bytes after it stay in the
+        stream for the next read or a child process that shares it."""
         try:
-            fd = sys.stdin.fileno()
+            got = os.read(fd, 1)
         except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
-            return _alloc_result_err_string(
-                caller, f"stdin.fileno() failed: {exc}",
-            )
+            return f"stdin read failed: {exc}"
+        return got[0] if got else -1
 
-        # Non-TTY (redirected / piped) is shared across platforms:
-        # a pipe is a pipe.  Important on Windows — calling
-        # `msvcrt.getwch()` on redirected stdin technically works
-        # via Win32's `_getch` fallback but decodes differently
-        # from `sys.stdin.read(1)` (raw bytes vs Python's stdin
-        # encoding).  Routing redirected stdin through
-        # `sys.stdin.read(1)` on both platforms keeps the
-        # encoding contract identical to the Unix path.
-        if not os.isatty(fd):
-            try:
-                ch = sys.stdin.read(1)
-            except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
-                return _alloc_result_err_string(
-                    caller, f"stdin.read failed: {exc}",
-                )
-            if not ch:
-                return _alloc_result_err_string(caller, "EOF")
-            return _alloc_result_ok_string(caller, ch)
+    def read_console_key() -> int | str:  # pragma: no cover — Windows-only
+        """One key from a Windows console, its first UTF-8 byte returned and
+        the rest held.  A character outside the BMP arrives as two UTF-16
+        halves, which are joined before encoding."""
+        if sys.platform != "win32":
+            return "a console key is read on Windows alone"
+        try:
+            import msvcrt
+            ch = msvcrt.getwch()
+            if "\ud800" <= ch <= "\udbff":
+                ch += msvcrt.getwch()
+            data = ch.encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+            encoded = data.encode("utf-8")
+        except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
+            return f"getwch failed: {exc}"
+        if not encoded:
+            return -1
+        held_key.extend(encoded[1:])
+        return encoded[0]
 
-        # TTY path forks by platform.
-
-        # Windows TTY: msvcrt.getwch() for raw single-key reads.
-        if sys.platform == "win32":
-            try:
-                import msvcrt  # type: ignore[import-not-found]
-            except ImportError as exc:  # pragma: no cover — Windows-only
-                return _alloc_result_err_string(
-                    caller, f"msvcrt unavailable: {exc}",
-                )
-            try:
-                ch = msvcrt.getwch()  # type: ignore[attr-defined]
-            except Exception as exc:  # pragma: no cover — Windows-only  # noqa: BLE001
-                return _alloc_result_err_string(
-                    caller, f"getwch failed: {exc}",
-                )
-            if not ch:  # pragma: no cover — defensive; getwch is not
-                # documented to return empty.
-                return _alloc_result_err_string(caller, "EOF")
-            return _alloc_result_ok_string(caller, ch)
-
-        # Unix TTY: enter raw mode, read one char, restore.
+    def read_terminal_key(fd: int) -> int | str:
+        """One byte of a Unix terminal in cbreak mode: no line buffering
+        and no echo, with ISIG kept so Ctrl-C still raises SIGINT.  cbreak
+        is entered with TCSANOW: `tty.setcbreak`'s default, TCSAFLUSH,
+        discards the input the terminal holds, which is the rest of a key
+        of several bytes.  Ctrl-D, a literal 0x04 in cbreak, is the end of
+        input."""
         try:
             import termios
             import tty
         except ImportError as exc:  # pragma: no cover — unlikely on Unix
-            return _alloc_result_err_string(
-                caller, f"termios/tty unavailable: {exc}",
-            )
-
-        # Acquire current termios state outside the raw-mode block
-        # so its failure has its own distinct error message — a
-        # tcgetattr failure means raw mode never started, so
-        # "raw-mode read failed" would mislead a debugger.
+            return f"termios/tty unavailable: {exc}"
         try:
             old = termios.tcgetattr(fd)
         except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
-            return _alloc_result_err_string(
-                caller, f"tcgetattr failed: {exc}",
-            )
-
-        # Enter cbreak mode (NOT raw): cbreak disables ICANON and
-        # ECHO (so we get one character without waiting for Enter
-        # and without echoing) but PRESERVES ISIG.  With ISIG on,
-        # Ctrl-C still generates SIGINT and Python turns that into
-        # `KeyboardInterrupt`, which propagates (after the `finally`
-        # restores the terminal) to `execute()`'s exit-130 handler.
-        # `tty.setraw()` would clear ISIG, in which case Ctrl-C
-        # arrives in the read buffer as the literal byte `\x03` and
-        # the program never exits — exactly what a Tetris-style game
-        # user would expect to NOT happen.
-        #
-        # The restore_exc dance below preserves both error sources
-        # rather than letting one mask the other.  The inner finally
-        # guarantees the restore is attempted; capturing the
-        # exception (instead of swallowing) lets the post-restore
-        # logic surface it iff the read itself succeeded.  If both
-        # the read and the restore fail, the read error wins
-        # (more actionable for debugging); the terminal may be left
-        # in cbreak mode in that pathological case, but there is
-        # nothing more the host can do here.
+            return f"tcgetattr failed: {exc}"
+        # The read's error wins over the restore's, which is less
+        # actionable; a restore failure after a good read is still an Err.
         restore_exc: Exception | None = None
         try:
             try:
-                tty.setcbreak(fd)
-                ch = sys.stdin.read(1)
+                tty.setcbreak(fd, termios.TCSANOW)
+                got = os.read(fd, 1)
             finally:
-                # Always restore the terminal mode, even on Ctrl-C.
-                # This `finally` runs before a `KeyboardInterrupt`
-                # propagates, so the terminal is returned to its
-                # original (canonical/echo) mode before the interrupt
-                # reaches `execute()`'s exit-130 handler (#599).
                 try:
                     termios.tcsetattr(fd, termios.TCSADRAIN, old)
                 except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
                     restore_exc = exc
         except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
-            # Read (or setcbreak) failed.  Prefer the read error
-            # over any restore_exc — restore failure is less
-            # actionable than the original problem.  `Exception`
-            # excludes `KeyboardInterrupt`, so a Ctrl-C propagates
-            # past here (terminal already restored by the `finally`)
-            # to the centralized exit-130 handler in `execute()`.
-            return _alloc_result_err_string(
-                caller, f"raw-mode read failed: {exc}",
-            )
-
-        # Read succeeded.  If restore failed, surface it now so
-        # the failure is not silently swallowed.
+            return f"raw-mode read failed: {exc}"
         if restore_exc is not None:
-            return _alloc_result_err_string(
-                caller, f"raw-mode restore failed: {restore_exc}",
-            )
+            return f"raw-mode restore failed: {restore_exc}"
+        return got[0] if got and got != b"\x04" else -1
 
-        # Ctrl-D (ASCII EOT, `\x04`) in cbreak mode arrives as a
-        # literal byte rather than triggering an empty-read EOF —
-        # cbreak disables ICANON, which is the line discipline
-        # layer that normally turns Ctrl-D-at-start-of-line into
-        # an empty read.  The user pressing Ctrl-D in a real-time
-        # CLI program still means "I'm done", though, so map it
-        # to EOF here.  This is the conventional Unix-TTY
-        # interpretation and is restricted to this branch only:
-        # piped `\x04` on the non-TTY shared path is left
-        # untouched (a pipe is a byte stream, the producer chose
-        # to include `\x04`), and the Windows TTY branch uses
-        # `msvcrt.getwch()` which has its own end-of-input
-        # semantics (Ctrl-Z `\x1A` is the Windows analog —
-        # similar mapping could be added there if a regression
-        # surfaces; left untouched for now).
-        if not ch or ch == "\x04":
-            return _alloc_result_err_string(caller, "EOF")
-        return _alloc_result_ok_string(caller, ch)
+    def next_stdin_byte(*, key: bool) -> int | str:
+        """The next byte of standard input, -1 at its end, or a failure's
+        sentence: the given input's, a held key's, or the process's, read as
+        a key in cbreak mode when *key* and it is a terminal."""
+        if stdin_given is not None:
+            got = stdin_given.read(1)
+            return got[0] if got else -1
+        if held_key:  # pragma: no cover — Windows-only
+            first = held_key[0]
+            del held_key[0]
+            return first
+        try:
+            fd = sys.stdin.fileno()
+        except Exception as exc:  # noqa: BLE001 — host boundary; any failure becomes Result.Err
+            return f"stdin.fileno() failed: {exc}"
+        if key and os.isatty(fd):
+            if sys.platform == "win32":  # pragma: no cover — Windows-only
+                return read_console_key()
+            return read_terminal_key(fd)
+        return read_fd_byte(fd)
 
-    read_char_type = wasmtime.FuncType(
-        [],
-        [wasmtime.ValType.i32()],
-    )
-    own["read_char"] = (read_char_type, host_read_char)
+    def byte_or_err(caller: wasmtime.Caller, got: int | str) -> int:
+        return got if isinstance(got, int) else _alloc_result_err_string(caller, got)
+
+    def host_read_stdin_byte(caller: wasmtime.Caller) -> int:
+        return byte_or_err(caller, next_stdin_byte(key=False))
+
+    def host_read_key_byte(caller: wasmtime.Caller) -> int:
+        return byte_or_err(caller, next_stdin_byte(key=True))
+
+    byte_type = wasmtime.FuncType([], [wasmtime.ValType.i32()])
+    own["read_stdin_byte"] = (byte_type, host_read_stdin_byte)
+    own["read_key_byte"] = (byte_type, host_read_key_byte)
 
     # Host function: vera.get_env(ptr, len) -> i32  [Option<String>]
     def host_get_env(

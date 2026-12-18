@@ -8,6 +8,7 @@
 //   node vera/browser/harness.mjs module.wasm --fn myFunc
 //   node vera/browser/harness.mjs module.wasm --fn myFunc -- 42 3
 //   node vera/browser/harness.mjs module.wasm --stdin "line1\nline2"
+//   node vera/browser/harness.mjs module.wasm --stdin-file input.bin
 //   node vera/browser/harness.mjs module.wasm --args "a,b,c"
 //   node vera/browser/harness.mjs module.wasm --env "KEY=val,FOO=bar"
 //
@@ -35,6 +36,12 @@ function parseArgs() {
       i += 2;
     } else if (argv[i] === '--stdin' && i + 1 < argv.length) {
       result.stdin = argv[i + 1].split('\\n');
+      i += 2;
+    } else if (argv[i] === '--stdin-file' && i + 1 < argv.length) {
+      // The file's bytes as they are, the program's standard input: a NUL
+      // and a byte that is not UTF-8 included, and input too large for a
+      // command line (Windows refuses one over 32,767 characters).
+      result.stdin = new Uint8Array(readFileSync(argv[i + 1]));
       i += 2;
     } else if (argv[i] === '--args' && i + 1 < argv.length) {
       result.args = argv[i + 1].split(',');

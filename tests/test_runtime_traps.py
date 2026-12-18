@@ -2698,12 +2698,13 @@ public fn main(@Unit -> @Unit)
         that a Ctrl-C during the blocking read still exits cleanly with
         code 130 via the centralized ``execute()`` handler.
 
-        Exercises the Unix non-TTY branch (``sys.stdin.read(1)``), which
-        is the cross-platform-reachable path: a fake stdin whose
-        ``read`` raises ``KeyboardInterrupt`` plus ``os.isatty`` forced
-        False routes execution through that branch on any OS.  No
-        ``stdin=`` is passed to ``execute()`` so the StringIO test
-        fixture does not short-circuit the real-stdin path.
+        Exercises the pipe branch of ``IO.read_key_byte``'s host (one
+        ``os.read`` of the descriptor), which is the cross-platform
+        reachable path: a fake stdin with a descriptor, ``os.isatty``
+        forced False, and an ``os.read`` of that descriptor that raises
+        ``KeyboardInterrupt`` route execution through it on any OS.  No
+        ``stdin=`` is passed to ``execute()``, so the in-memory input
+        does not short-circuit the real-stdin path.
         """
         import os as _os
         import sys as _sys
@@ -2728,19 +2729,24 @@ public fn main(@Unit -> @Unit)
         )
 
         class _KIStdin:
-            """Minimal stdin stand-in: a real fileno (so the fd resolve
-            succeeds) whose ``read`` raises KeyboardInterrupt — simulates
-            Ctrl-C the instant ``IO.read_char`` blocks on input."""
+            """Minimal stdin stand-in: a descriptor no other stream of
+            this process reads, so only the host's read of it raises."""
 
             def fileno(self) -> int:
-                return 0
+                return _FAKE_FD
 
-            def read(self, _n: int = -1) -> str:
+        _FAKE_FD = 987_654
+        real_read = _os.read
+
+        def interrupted_read(fd: int, n: int) -> bytes:
+            # Ctrl-C the instant `IO.read_char` blocks on input.
+            if fd == _FAKE_FD:
                 raise KeyboardInterrupt
+            return real_read(fd, n)
 
-        # Force the non-TTY branch (`sys.stdin.read(1)`) on every OS and
-        # feed it the interrupt-raising stdin.
+        # Force the pipe branch on every OS and feed it the interrupt.
         monkeypatch.setattr(_os, "isatty", lambda _fd: False)
+        monkeypatch.setattr(_os, "read", interrupted_read)
         monkeypatch.setattr(_sys, "stdin", _KIStdin())
 
         try:

@@ -20,6 +20,7 @@ from vera.heap_layout import (
     HEAP_CEILING,
 )
 from vera.builtins import (
+    HOST_BYTE_RESULT,
     HOST_FAMILIES,
     Gate,
     cell_lines,
@@ -777,6 +778,16 @@ class AssemblyMixin:
         # this position (before the data segments that need it).
         memory_at = len(parts)
 
+        # #1731: the decoder a call of a byte-result import is followed by,
+        # held by the module whose code calls it, as `$extend` is.  Its
+        # `"EOF"` is interned here, before the data segments are written.
+        byte_result = (
+            self._emit_host_byte_result()
+            if any(f"call ${HOST_BYTE_RESULT}" in text
+                   for text in (*functions, *self._closure_fns_wat))
+            else None
+        )
+
         # Data section (string constants)
         for value, offset, _length in self.string_pool.entries():
             # Escape special characters for WAT string literals
@@ -1054,6 +1065,9 @@ class AssemblyMixin:
         for name in sorted(self._collection_exports):
             parts.append(f'  (export "{name}" (func ${name}))')
 
+        if byte_result is not None:
+            parts.append(byte_result)
+
         # The runtime's extension and its byte copy, which the built-ins
         # and the runtime functions call (`_emit_extend`, `_copy`): held
         # by the module that calls them, read from the text as the memory
@@ -1086,6 +1100,68 @@ class AssemblyMixin:
     # -----------------------------------------------------------------
     # GC infrastructure helpers
     # -----------------------------------------------------------------
+
+    def _emit_host_byte_result(self) -> str:
+        """``$host_byte_result``: the one place the number a byte-result
+        import returns (:attr:`vera.builtins.HostImport.byte_result`)
+        becomes the operation's ``Result<Byte, String>`` (#1731).
+
+        ``0..255`` is ``Ok`` of that byte and ``-1`` is ``Err("EOF")``; any
+        other value is the address of the ``Err`` the host built, returned
+        as it is.  The two it builds are laid out by the constructor layout
+        a program's own ``Ok(b)`` and ``Err(s)`` take (``field_layout``,
+        ``constructed_size``), with ``Result``'s own tags.  A heap address
+        is never below 256, so the three cannot be confused.
+        """
+        ctors = self._adt_layouts.get("Result", {})
+        ok, err = ctors.get("Ok"), ctors.get("Err")
+        if ok is None or err is None:
+            raise CodegenInvariantError(
+                "a byte-result import is called, and the module holds no "
+                "layout for Result's Ok and Err")
+        byte_at, ok_end = wasm_helpers.field_layout(4, "i32")
+        str_at, err_end = wasm_helpers.field_layout(4, "i32_pair")
+        eof_ptr, eof_len = self.string_pool.intern("EOF")
+        return _wat_lines(
+            "  ",
+            f"(func ${HOST_BYTE_RESULT} (param $v i32) (result i32)",
+            "  (local $p i32)",
+            "  local.get $v",
+            "  i32.const 256",
+            "  i32.lt_u",
+            "  if (result i32)",
+            f"    i32.const {wasm_helpers.constructed_size(ok_end)}",
+            "    call $alloc",
+            "    local.tee $p",
+            f"    i32.const {ok.tag}",
+            "    i32.store",
+            "    local.get $p",
+            "    local.get $v",
+            f"    i32.store offset={byte_at}",
+            "    local.get $p",
+            "  else",
+            "    local.get $v",
+            "    i32.const -1",
+            "    i32.ne",
+            "    if (result i32)",
+            "      local.get $v",
+            "    else",
+            f"      i32.const {wasm_helpers.constructed_size(err_end)}",
+            "      call $alloc",
+            "      local.tee $p",
+            f"      i32.const {err.tag}",
+            "      i32.store",
+            "      local.get $p",
+            f"      i32.const {eof_ptr}",
+            f"      i32.store offset={str_at}",
+            "      local.get $p",
+            f"      i32.const {eof_len}",
+            f"      i32.store offset={str_at + wasm_helpers.PAIR_LEN_FIELD_OFFSET}",
+            "      local.get $p",
+            "    end",
+            "  end",
+            ")",
+        ).rstrip("\n")
 
     def _emit_alloc(self) -> str:
         """Emit the allocator: ``$alloc_with`` and its entry ``$alloc``.

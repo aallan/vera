@@ -624,6 +624,7 @@ The suite skips 186 conformance-stage tests:
 | `test_run[ch07_handler_state_type_mismatch_rejected]` | `ch07_handler_state_type_mismatch_rejected.vera` | `check` | check-only | Handler state diverging from the State<T> cell type is a checker error; negative: `expected_error: E336` |
 | `test_run[ch07_invisible_import_op_name_lib]` | `ch07_invisible_import_op_name_lib.vera` | `verify` | verify-only | Module with a private helper named like an effect op |
 | `test_run[ch07_io_read_char]` | `ch07_io_read_char.vera` | `verify` | verify-only | IO.read_char operation (#618) |
+| `test_run[ch07_io_read_line]` | `ch07_io_read_line.vera` | `verify` | verify-only | IO.read_line and the standard-input byte operations (#1731) |
 | `test_run[ch07_io_sleep]` | `ch07_io_sleep.vera` | `verify` | verify-only | IO.sleep operation (#463) |
 | `test_verify[ch07_old_outside_ensures_rejected]` | `ch07_old_outside_ensures_rejected.vera` | `check` | check-only | old() outside an ensures clause is rejected (#1173); negative: `expected_error: E174` |
 | `test_run[ch07_old_outside_ensures_rejected]` | `ch07_old_outside_ensures_rejected.vera` | `check` | check-only | old() outside an ensures clause is rejected (#1173); negative: `expected_error: E174` |

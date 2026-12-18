@@ -403,7 +403,7 @@ The **standard prelude** automatically provides `Option<T>`, `Result<T, E>`, `Or
 | `MdInline` | ADT | `MdText(String)`, `MdCode(String)`, `MdEmph(Array<MdInline>)`, `MdStrong(Array<MdInline>)`, `MdLink(Array<MdInline>, String)`, `MdImage(String, String)` |
 | `MdBlock` | ADT | `MdParagraph(Array<MdInline>)`, `MdHeading(Nat, Array<MdInline>)`, `MdCodeBlock(String, String)`, `MdBlockQuote(Array<MdBlock>)`, `MdList(Bool, Array<Array<MdBlock>>)`, `MdThematicBreak`, `MdTable(Array<Array<Array<MdInline>>>)`, `MdDocument(Array<MdBlock>)` |
 | `State<T>` | Effect | `get(Unit) → T`, `put(T) → Unit` operations |
-| `IO` | Effect | `print`, `read_line`, `read_char`, `read_file`, `write_file`, `read_bytes`, `write_bytes`, `args`, `exit`, `get_env`, `sleep`, `time`, `stderr` |
+| `IO` | Effect | `print`, `read_line`, `read_char`, `read_stdin_byte`, `read_key_byte`, `read_file`, `write_file`, `read_bytes`, `write_bytes`, `args`, `exit`, `get_env`, `sleep`, `time`, `stderr` |
 | `Async` | Effect | No operations; a marker for async computation |
 | `Diverge` | Effect | No operations; a marker for non-termination |
 | `array_length` | Function | `forall<T> Array<T> → Int`, pure |
@@ -689,7 +689,7 @@ The WASM import interface is the portability contract: the compiled `.wasm` bina
 
 **Dynamic import introspection:** Instead of generating per-program glue code, the runtime uses `WebAssembly.Module.imports(module)` at initialization to discover which host functions the module actually needs, then builds the import object dynamically. State\<T\> types are pattern-matched from `state_get_*`/`state_put_*` import names. Every import is then held to the runtime's roster of the registry's rows, which `scripts/render_lists.py` renders from `HOST_IMPORTS`: an import no row declares, or one the runtime does not bind, is refused naming the row.
 
-**Browser adaptations:** IO operations have browser-appropriate implementations. `IO.print` captures output in a buffer (flushed via `getStdout()`). `IO.read_line` reads from a pre-queued input array or falls back to `prompt()`. File IO returns `Result.Err("File I/O not available in browser")`. `IO.exit` throws a `VeraExit` error. `Inference.complete` returns `Result.Err(...)` with an explanation: embedding API keys in client-side JavaScript exposes them in page source and network requests; the recommended pattern is a server-side proxy called via the `Http` effect.
+**Browser adaptations:** IO operations have browser-appropriate implementations. `IO.print` captures output in a buffer (flushed via `getStdout()`). `IO.read_stdin_byte`, over which the module defines `IO.read_line`, reads the next byte of the input it is given (lines, or raw bytes) or of a line `prompt()` returns. File IO returns `Result.Err("File I/O not available in browser")`. `IO.exit` throws a `VeraExit` error. `Inference.complete` returns `Result.Err(...)` with an explanation: embedding API keys in client-side JavaScript exposes them in page source and network requests; the recommended pattern is a server-side proxy called via the `Http` effect.
 
 **Bundled Markdown parser:** The runtime includes a JavaScript Markdown parser (bundled inline) matching the Python §9.7.3 subset. Zero external dependencies.
 

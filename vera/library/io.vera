@@ -20,3 +20,114 @@ private fn io_write_file(@String, @String -> @Result<Unit, String>)
 {
   IO.write_bytes(@String.1, string_to_bytes(@String.0))
 }
+
+-- IO.read_line: the bytes up to the next \n, which is removed; every other
+-- byte, a \r included, is the line's.  Bytes the input ends after with no
+-- \n are a line too, and end of input with none read is Err("EOF").
+-- bytes_to_string decides whether the line is text.
+private fn io_read_line(@Unit -> @Result<String, String>)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  line_rest([], heap_ceiling(()))
+}
+where {
+  -- render_lists:begin heap-ceiling
+  -- The read's bound: no line is longer than the heap holds, which stays
+  -- below HEAP_CEILING in vera/heap_layout.py.  scripts/render_lists.py
+  -- writes this block.
+  fn heap_ceiling(@Unit -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    2147483648
+  }
+
+  -- render_lists:end heap-ceiling
+
+  fn line_rest(@Array<Byte>, @Nat -> @Result<String, String>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(<IO>)
+  {
+    if @Nat.0 == 0 then {
+      bytes_to_string(@Array<Byte>.0)
+    } else {
+      match IO.read_stdin_byte(()) {
+        Ok(@Byte) -> if byte_to_int(@Byte.0) == 10 then {
+          bytes_to_string(@Array<Byte>.0)
+        } else {
+          line_rest(array_append(@Array<Byte>.0, @Byte.0), @Nat.0 - 1)
+        },
+        Err(@String) -> if @String.0 == "EOF" && array_length(@Array<Byte>.0) > 0 then {
+          bytes_to_string(@Array<Byte>.0)
+        } else {
+          Err(@String.0)
+        }
+      }
+    }
+  }
+}
+
+-- IO.read_char: the lead byte says how many bytes the character takes; the
+-- rest are read until a byte that is not a continuation byte, which is
+-- consumed, or the end of input.  bytes_to_string decides whether the bytes
+-- read are one character.
+private fn io_read_char(@Unit -> @Result<String, String>)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  match IO.read_key_byte(()) {
+    Ok(@Byte) -> char_rest([@Byte.0], char_length(byte_to_int(@Byte.0)) - 1),
+    Err(@String) -> Err(@String.0)
+  }
+}
+where {
+  fn char_length(@Int -> @Nat)
+    requires(true)
+    ensures(@Nat.result >= 1)
+    effects(pure)
+  {
+    if @Int.0 >= 194 && @Int.0 <= 223 then {
+      2
+    } else {
+      if @Int.0 >= 224 && @Int.0 <= 239 then {
+        3
+      } else {
+        if @Int.0 >= 240 && @Int.0 <= 244 then {
+          4
+        } else {
+          1
+        }
+      }
+    }
+  }
+
+  fn char_rest(@Array<Byte>, @Nat -> @Result<String, String>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(<IO>)
+  {
+    if @Nat.0 == 0 then {
+      bytes_to_string(@Array<Byte>.0)
+    } else {
+      match IO.read_key_byte(()) {
+        Ok(@Byte) -> if byte_to_int(@Byte.0) >= 128 && byte_to_int(@Byte.0) <= 191 then {
+          char_rest(array_append(@Array<Byte>.0, @Byte.0), @Nat.0 - 1)
+        } else {
+          bytes_to_string(array_append(@Array<Byte>.0, @Byte.0))
+        },
+        Err(@String) -> if @String.0 == "EOF" then {
+          bytes_to_string(@Array<Byte>.0)
+        } else {
+          Err(@String.0)
+        }
+      }
+    }
+  }
+}

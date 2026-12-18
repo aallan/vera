@@ -706,7 +706,8 @@ def no_run_property_holds(category: str, fn: Any, program: Any) -> bool | None:
     if category == "api-key":
         return "Inference" in effects
     if category == "stdin":
-        return bool({("IO", "read_line"), ("IO", "read_char")} & calls)
+        return bool({("IO", "read_line"), ("IO", "read_char"),
+                     ("IO", "read_stdin_byte"), ("IO", "read_key_byte")} & calls)
     if category == "long-running":
         return ("IO", "sleep") in calls
     if category == "fixture":

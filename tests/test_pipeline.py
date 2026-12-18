@@ -749,8 +749,10 @@ def test_cli_hands_the_command_its_stdin_and_environment(tmp_path: Path) -> None
         "public fn main(@Unit -> @Unit)\n"
         "  requires(true)\n  ensures(true)\n  effects(<IO>)\n"
         "{\n"
-        "  let @String = IO.read_line(());\n"
-        "  IO.print(@String.0);\n"
+        "  match IO.read_line(()) {\n"
+        "    Ok(@String) -> IO.print(@String.0),\n"
+        "    Err(@String) -> IO.print(@String.0)\n"
+        "  };\n"
         "  match IO.get_env(\"VERA_W24_PROBE\") {\n"
         "    Some(@String) -> IO.print(@String.0),\n"
         "    None -> IO.print(\"-\")\n"
@@ -758,7 +760,7 @@ def test_cli_hands_the_command_its_stdin_and_environment(tmp_path: Path) -> None
         "}\n",
         encoding="utf-8",
     )
-    ran = pipeline.cli("run", program, stdin="hello\n",
+    ran = pipeline.cli("run", program, stdin=b"hello\n",
                        env={"VERA_W24_PROBE": "!"})
     assert (ran.returncode, ran.stdout) == (0, "hello!\n"), ran.stderr
 

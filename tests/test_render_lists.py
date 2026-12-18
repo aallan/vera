@@ -234,6 +234,9 @@ _REGISTRY_FILES = {
        for path in RL.RESERVED_TARGETS},
     RL.COMMANDS_TARGET: ("# The toolchain\n\n<!-- render_lists:begin command-options -->\n"
                          "| stale |\n<!-- render_lists:end command-options -->\n"),
+    RL.IO_LIBRARY: ("-- The library.\n\npublic fn f(@Unit -> @Nat)\n"
+                    "  -- render_lists:begin heap-ceiling\n  -- stale\n"
+                    "  -- render_lists:end heap-ceiling\n"),
 }
 
 _ALL_FILES = {**_EFFECT_FILES, **_DOCS, **_REGISTRY_FILES}
@@ -797,9 +800,10 @@ class TestCheckAndWrite:
         assert errors == []
         data = RL.load_limitations(ROOT)
         assert not isinstance(data, list), data
-        # The roster and the handle tag in the browser runtime are two blocks.
+        # The roster and the handle tag in the browser runtime are two
+        # blocks; the command options and the heap's ceiling one each.
         expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 2
-                    + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 1)
+                    + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 2)
         assert len({(b.path, b.name) for b in blocks}) == len(blocks) == expected
 
 

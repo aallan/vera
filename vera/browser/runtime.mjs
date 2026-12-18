@@ -190,7 +190,9 @@ const stateCells = {}; // State<T> stacks: { TypeName: [value, ...] } — top is
 // is the authoritative scalar-vs-pointer distinction the default cell value
 // must respect (see `stateDefaultFor`).
 const stateWasmTypes = {};
-let stdinQueue = [];   // Pre-queued input lines for IO.read_line
+let stdinGiven = false;              // Whether init() was given stdin (#1731)
+let stdinBytes = new Uint8Array(0);  // Standard input not yet read, as bytes
+let stdinAt = 0;                     // The next of them to read
 let cliArgs = [];      // Command-line arguments for IO.args
 let envVars = {};      // Environment variables for IO.get_env
 let exitCode = null;   // Set by IO.exit
@@ -519,33 +521,38 @@ function hostPrint(ptr, len) {
 }
 
 /**
- * vera.read_char() → Result<String, String> heap ptr.  #618
- *
- * Browser stub returning Err — actual implementation requires JSPI
- * for the suspend/resume primitive (a keypress listener pushes
- * characters into a queue, then read_char suspends the WASM call
- * and resumes on the next keypress).  Same primitive #609 needs
- * for IO.sleep; until that lands, terminal-style real-time programs
- * compile cleanly for --target browser but error at runtime.
+ * vera.read_stdin_byte() → i32: the next byte of standard input, -1 at its
+ * end, or a Result.Err heap ptr (#1731).  The module makes the
+ * Result<Byte, String> and defines IO.read_line over it (spec §9.5.1).
+ * With no input given, a line `prompt()` returns is read, as its UTF-8
+ * bytes and a line feed; a cancelled prompt is the end of input.
  */
-function hostReadChar() {
+function hostReadStdinByte() {
+  if (stdinAt < stdinBytes.length) return stdinBytes[stdinAt++];
+  if (!stdinGiven && typeof globalThis.prompt === 'function') {
+    const line = globalThis.prompt('Input:');
+    if (line === null) return -1;
+    stdinBytes = new TextEncoder().encode(`${line}\n`);
+    stdinAt = 0;
+    return stdinBytes[stdinAt++];
+  }
+  return -1;
+}
+
+/**
+ * vera.read_key_byte() → i32, as vera.read_stdin_byte (#1731).  Given
+ * input is read byte by byte, as a pipe is.  A key needs JSPI for the
+ * suspend/resume primitive (a keypress listener, then a suspended WASM
+ * call resumed on the next key), the same primitive IO.sleep needs; until
+ * it lands, a program that reads a key with no input given gets an Err.
+ */
+function hostReadKeyByte() {
+  if (stdinAt < stdinBytes.length) return stdinBytes[stdinAt++];
+  if (stdinGiven) return -1;
   return allocResultErrString(
     'IO.read_char not yet supported in browser target ' +
     '(depends on JSPI suspend/resume; tracking: #603)',
   );
-}
-
-/** vera.read_line() → [ptr, len] string pair. */
-function hostReadLine() {
-  let line;
-  if (stdinQueue.length > 0) {
-    line = stdinQueue.shift();
-  } else if (typeof globalThis.prompt === 'function') {
-    line = globalThis.prompt('Input:') || '';
-  } else {
-    line = '';
-  }
-  return allocString(line);
 }
 
 /** vera.read_bytes(pathPtr, pathLen) → Result<Array<Byte>, String> heap ptr.
@@ -1849,8 +1856,8 @@ function hostRegexReplace(inPtr, inLen, patPtr, patLen, repPtr, repLen) {
 
 const IO_BINDINGS = {
   print: hostPrint,
-  read_line: hostReadLine,
-  read_char: hostReadChar,
+  read_stdin_byte: hostReadStdinByte,
+  read_key_byte: hostReadKeyByte,
   read_bytes: hostReadBytes,
   write_bytes: hostWriteBytes,
   args: hostArgs,
@@ -2032,8 +2039,8 @@ const HOST_IMPORT_ROWS = new Map([
   ["get_env", "io", ""],
   ["print", "io", ""],
   ["read_bytes", "io", ""],
-  ["read_char", "io", ""],
-  ["read_line", "io", ""],
+  ["read_key_byte", "io", ""],
+  ["read_stdin_byte", "io", ""],
   ["sleep", "io", ""],
   ["stderr", "io", ""],
   ["time", "io", ""],
@@ -4017,7 +4024,8 @@ function buildImportObject(module, moduleBytes) {
  * @param {string|URL|Response} [wasmSource] URL to .wasm file, or a Response.
  *   Defaults to './module.wasm' relative to this module.
  * @param {object} [options]
- * @param {string[]} [options.stdin] Pre-queued input lines for IO.read_line.
+ * @param {string[]|Uint8Array} [options.stdin] Standard input: lines, each
+ *   read as its UTF-8 bytes and a line feed, or the bytes themselves.
  * @param {string[]} [options.args] Command-line arguments for IO.args.
  * @param {Object<string,string>} [options.env] Environment variables for IO.get_env.
  */
@@ -4025,7 +4033,13 @@ export async function init(wasmSource, options = {}) {
   if (wasm) return;
 
   // Apply options
-  if (options.stdin) stdinQueue = [...options.stdin];
+  if (options.stdin) {
+    stdinBytes = options.stdin instanceof Uint8Array
+      ? new Uint8Array(options.stdin)
+      : new TextEncoder().encode(options.stdin.map(line => `${line}\n`).join(''));
+    stdinAt = 0;
+    stdinGiven = true;
+  }
   if (options.args) cliArgs = [...options.args];
   if (options.env) envVars = { ...options.env };
 
@@ -4137,7 +4151,9 @@ export function reset() {
   lastTrap = null;
   exitCode = null;
   resetState();
-  stdinQueue = [];
+  stdinGiven = false;
+  stdinBytes = new Uint8Array(0);
+  stdinAt = 0;
 }
 
 /** Return the program's exported function names: the runtime's own

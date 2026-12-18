@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """Write the lists that have one source into the files that show them.
 
-A list has one source and is rendered, never copied.  Seven lists are
+A list has one source and is rendered, never copied.  Eight lists are
 rendered here, each between a pair of `render_lists` markers in the file
 that shows it:
 
@@ -28,6 +28,9 @@ that shows it:
   ``HANDLE_TAG`` in ``vera/heap_layout.py``, into the browser runtime
   (``vera/browser/runtime.mjs``), which tags a handle it wraps with it as the
   compiled module and the Python host do.
+- ``heap-ceiling``: the address the heap stays below, ``HEAP_CEILING`` in
+  ``vera/heap_layout.py``, into the standard library's ``IO.read_line``
+  (``vera/library/io.vera``), whose read it bounds (#1731).
 - ``signatures-*``: the signature tables of spec chapter 9, from the
   registry's records and the effects' operations (``vera effects``).  Within
   a table only each row's Signature cell is written; its name and its
@@ -42,7 +45,8 @@ that shows it:
 A marker is a whole line in the file's own comment syntax:
 ``<!-- render_lists:begin NAME -->`` and ``<!-- render_lists:end NAME -->``
 in Markdown and XML, ``" render_lists:begin NAME`` in Vim script,
-``// render_lists:begin NAME`` in JavaScript.  JSON has
+``// render_lists:begin NAME`` in JavaScript, ``-- render_lists:begin NAME``
+in Vera.  JSON has
 no comments, so the vscode grammar's marker is its effect rule's TextMate
 ``comment`` key, ``"comment": "render_lists:NAME"``, and the block is the
 rest of that rule.
@@ -93,6 +97,7 @@ _MARKERS = {
     "vim": re.compile(rf'"\s*render_lists:(begin|end)\s+({_BLOCK_NAME})'),
     "json": re.compile(rf'"comment":\s*"render_lists:({_BLOCK_NAME})",?'),
     "js": re.compile(rf"//\s*render_lists:(begin|end)\s+({_BLOCK_NAME})"),
+    "vera": re.compile(rf"--\s*render_lists:(begin|end)\s+({_BLOCK_NAME})"),
 }
 
 
@@ -103,6 +108,8 @@ def _syntax(path: str) -> str:
         return "vim"
     if path.endswith((".mjs", ".js")):
         return "js"
+    if path.endswith(".vera"):
+        return "vera"
     return "html"
 
 
@@ -656,6 +663,52 @@ def handle_tag_blocks(root: Path, tag: int) -> tuple[list[Rendered], list[str]]:
 
 
 # ---------------------------------------------------------------------------
+# The heap's ceiling
+# ---------------------------------------------------------------------------
+
+#: The library file whose read the heap's ceiling bounds.
+IO_LIBRARY = "vera/library/io.vera"
+
+
+def heap_ceiling() -> int:
+    """The address the heap stays below, from the module that is its one
+    source.  The caller puts the tree's root first on `sys.path`."""
+    from vera.heap_layout import HEAP_CEILING
+
+    return HEAP_CEILING
+
+
+def render_heap_ceiling(ceiling: int) -> str:
+    """`IO.read_line`'s bound, a `where` helper, as it belongs between its
+    markers: no line is longer than the heap holds."""
+    return (
+        "  -- The read's bound: no line is longer than the heap holds, which stays\n"
+        "  -- below HEAP_CEILING in vera/heap_layout.py.  scripts/render_lists.py\n"
+        "  -- writes this block.\n"
+        "  fn heap_ceiling(@Unit -> @Nat)\n"
+        "    requires(true)\n"
+        "    ensures(true)\n"
+        "    effects(pure)\n"
+        "  {\n"
+        f"    {ceiling}\n"
+        "  }\n"
+        "\n"
+    )
+
+
+def heap_ceiling_blocks(root: Path, ceiling: int) -> tuple[list[Rendered], list[str]]:
+    """`IO.read_line`'s bound as it is and as `ceiling` renders it, and
+    every reason it cannot be rendered."""
+    read = _read(root, IO_LIBRARY, {"heap-ceiling"})
+    if isinstance(read, str):
+        return [], [read]
+    text, spans = read
+    start, end = spans["heap-ceiling"]
+    return [Rendered(IO_LIBRARY, "heap-ceiling", text[start:end],
+                     render_heap_ceiling(ceiling))], []
+
+
+# ---------------------------------------------------------------------------
 # The reserved names
 # ---------------------------------------------------------------------------
 
@@ -859,6 +912,7 @@ def signature_blocks(
 def _targets(root: Path) -> dict[str, set[str]]:
     targets: dict[str, set[str]] = {path: {"effects"} for path in EFFECT_TARGETS}
     targets.setdefault(ROSTER, set()).update({"host-imports", "handle-tag"})
+    targets.setdefault(IO_LIBRARY, set()).add("heap-ceiling")
     targets.setdefault(SPEC, set()).update(SIGNATURE_BLOCKS)
     for path in RESERVED_TARGETS:
         targets.setdefault(path, set()).add("reserved-names")
@@ -874,6 +928,7 @@ def plan(
     root: Path, *, effects: Sequence[str] | None = None,
     host_rows: Sequence[tuple[str, str, str]] | None = None,
     tag: int | None = None,
+    ceiling: int | None = None,
     known_signatures: dict[str | None, dict[str, str]] | None = None,
     reserved: tuple[Sequence[str], Sequence[str]] | None = None,
     commands: str | None = None,
@@ -888,6 +943,7 @@ def plan(
         limitation_blocks(root),
         roster_blocks(root, host_rows if host_rows is not None else host_import_rows()),
         handle_tag_blocks(root, tag if tag is not None else handle_tag()),
+        heap_ceiling_blocks(root, ceiling if ceiling is not None else heap_ceiling()),
         signature_blocks(
             root, known_signatures if known_signatures is not None else signatures()),
         reserved_blocks(

@@ -899,6 +899,18 @@ class HostImport:
     #: (``vera/codegen/wasi.py``): ``WASI_CLI``, ``WASI_SERVER``, both, or
     #: neither, and a module that declares it for another world is refused.
     wasi: tuple[str, ...] = ()
+    #: The import returns a byte or an error as one ``i32`` (``0..255`` the
+    #: byte, ``-1`` the end of input, any other value the address of an
+    #: ``Err`` the host allocated), which the module's
+    #: :data:`HOST_BYTE_RESULT` makes the operation's ``Result<Byte,
+    #: String>`` from (#1731).
+    byte_result: bool = False
+
+
+#: The module function every call of a :attr:`HostImport.byte_result`
+#: import is followed by: the one place the number such an import returns
+#: becomes a ``Result<Byte, String>`` (``vera/codegen/assembly.py``).
+HOST_BYTE_RESULT = "host_byte_result"
 
 
 #: The two worlds of ``--target wasi-p2``: the command and the HTTP server.
@@ -929,12 +941,14 @@ HOST_FAMILIES: tuple[HostFamily, ...] = (
 
 
 def _io(name: str, params: tuple[str, ...], results: tuple[str, ...],
-        *, alloc: bool = False, server: bool = False) -> HostImport:
+        *, alloc: bool = False, server: bool = False,
+        byte_result: bool = False) -> HostImport:
     """An IO operation: the cli world's adapter implements every one, and
     the server world's the four a request handler can use."""
     return HostImport(name, "io", params, results, serves=f"IO.{name}",
                       needs_alloc=alloc,
-                      wasi=_BOTH if server else (WASI_CLI,))
+                      wasi=_BOTH if server else (WASI_CLI,),
+                      byte_result=byte_result)
 
 
 def _md(name: str, params: tuple[str, ...], results: tuple[str, ...]) -> HostImport:
@@ -979,8 +993,10 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
     _io("get_env", _I32_PAIR, ("i32",), alloc=True),
     _io("print", _I32_PAIR, (), server=True),
     _io("read_bytes", _I32_PAIR, ("i32",), alloc=True),
-    _io("read_char", (), ("i32",), alloc=True),
-    _io("read_line", (), _I32_PAIR, alloc=True),
+    # #1731: one byte of standard input each; the library defines
+    # `IO.read_line` and `IO.read_char` over them.
+    _io("read_key_byte", (), ("i32",), alloc=True, byte_result=True),
+    _io("read_stdin_byte", (), ("i32",), alloc=True, byte_result=True),
     _io("sleep", ("i64",), (), server=True),
     _io("stderr", _I32_PAIR, (), server=True),
     _io("time", (), ("i64",), server=True),

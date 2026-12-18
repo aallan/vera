@@ -11,7 +11,14 @@ from vera.builtin_domains import (
     domain_contract,
     violation_message,
 )
-from vera.builtins import BUILTINS, INTRINSICS, Binding, Intrinsic
+from vera.builtins import (
+    BUILTINS,
+    HOST_BYTE_RESULT,
+    INTRINSICS,
+    Binding,
+    Intrinsic,
+    host_import,
+)
 from vera.obligations.table import REASON_NESTED_REFINEMENT, Row
 from vera.prelude import library_operations
 from vera.skip import CodegenInvariantError, CodegenSkip
@@ -622,6 +629,11 @@ class CallsMixin:
         elif call.qualifier == "IO":
             self._host_imports_used.add(call.name)
             instructions.append(f"call $vera.{call.name}")
+            row = host_import(call.name)
+            if row is not None and row.byte_result:
+                # #1731: the host's number becomes the Result<Byte, String>
+                # in the module's one decoder.
+                instructions.append(f"call ${HOST_BYTE_RESULT}")
         else:
             instructions.append(f"call $vera.{call.name}")
         # IO.exit never returns — add unreachable to satisfy WASM validation
