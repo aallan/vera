@@ -1740,9 +1740,9 @@ private fn md_has_heading(@MdBlock, @Nat -> @Bool)
 {
   match @MdBlock.0 {
     MdHeading(@Nat, @Array<MdInline>) -> @Nat.0 == @Nat.1,
-    MdBlockQuote(@Array<MdBlock>) -> mh_go([], [@Array<MdBlock>.0], 0, 0, 0, @Nat.0, 4611686018427387904),
-    MdDocument(@Array<MdBlock>) -> mh_go([], [@Array<MdBlock>.0], 0, 0, 0, @Nat.0, 4611686018427387904),
-    MdList(@Bool, @Array<Array<MdBlock>>) -> mh_go([], @Array<Array<MdBlock>>.0, 0, 0, 0, @Nat.0, 4611686018427387904),
+    MdBlockQuote(@Array<MdBlock>) -> mh_go([], Tuple([[@MdBlock.0]], 0, 0, 0), @Nat.0, 4611686018427387904),
+    MdDocument(@Array<MdBlock>) -> mh_go([], Tuple([[@MdBlock.0]], 0, 0, 0), @Nat.0, 4611686018427387904),
+    MdList(@Bool, @Array<Array<MdBlock>>) -> mh_go([], Tuple([[@MdBlock.0]], 0, 0, 0), @Nat.0, 4611686018427387904),
     _ -> false
   }
 }
@@ -1760,42 +1760,40 @@ where {
     }
   }
 
-  -- Whether a heading of the level @Nat.0 is the block @Nat.2 of the
-  -- group @Nat.3 of @Array<Array<MdBlock>>.0 (a container's blocks, or a
-  -- list's items) or one after it or inside one, then in the containers
-  -- the frames from @Nat.1 hold.  The open container's place is in the
-  -- arguments, so only entering a container writes a frame.  @Int.0
-  -- bounds the steps left, as md_parse's does.
-  fn mh_go(@Array<VeraMdWalk>, @Array<Array<MdBlock>>, @Nat, @Nat, @Nat, @Nat, @Int -> @Bool)
+  -- Whether the open container's next block, or one after it or inside
+  -- one (a document's, a quote's or a list item's), is a heading of the
+  -- level @Nat.0.  @Int.0 bounds the steps left, as md_parse's does.
+  fn mh_go(@Array<VeraMdWalk>, @VeraMdWalk, @Nat, @Int -> @Bool)
     requires(true)
     ensures(true)
     decreases(@Int.0)
     effects(pure)
   {
     if @Int.0 > 0 then {
-      if @Nat.3 < array_length(@Array<Array<MdBlock>>.0) then {
-        let @Array<MdBlock> = @Array<Array<MdBlock>>.0[@Nat.3];
-        if @Nat.2 < array_length(@Array<MdBlock>.0) then {
-          match @Array<MdBlock>.0[@Nat.2] {
-            MdHeading(@Nat, @Array<MdInline>) -> if @Nat.0 == @Nat.1 then {
-              true
-            } else {
-              mh_go(@Array<VeraMdWalk>.0, @Array<Array<MdBlock>>.0, @Nat.4, @Nat.3 + 1, @Nat.2, @Nat.1, @Int.0 - 1)
-            },
-            MdBlockQuote(@Array<MdBlock>) -> mh_go(array_append(@Array<VeraMdWalk>.0, Tuple(@Array<Array<MdBlock>>.0, @Nat.3, @Nat.2 + 1, @Nat.1)), [@Array<MdBlock>.0], 0, 0, array_length(@Array<VeraMdWalk>.0) + 1, @Nat.0, @Int.0 - 1),
-            MdDocument(@Array<MdBlock>) -> mh_go(array_append(@Array<VeraMdWalk>.0, Tuple(@Array<Array<MdBlock>>.0, @Nat.3, @Nat.2 + 1, @Nat.1)), [@Array<MdBlock>.0], 0, 0, array_length(@Array<VeraMdWalk>.0) + 1, @Nat.0, @Int.0 - 1),
-            MdList(@Bool, @Array<Array<MdBlock>>) -> mh_go(array_append(@Array<VeraMdWalk>.0, Tuple(@Array<Array<MdBlock>>.1, @Nat.3, @Nat.2 + 1, @Nat.1)), @Array<Array<MdBlock>>.0, 0, 0, array_length(@Array<VeraMdWalk>.0) + 1, @Nat.0, @Int.0 - 1),
-            _ -> mh_go(@Array<VeraMdWalk>.0, @Array<Array<MdBlock>>.0, @Nat.3, @Nat.2 + 1, @Nat.1, @Nat.0, @Int.0 - 1)
+      match @VeraMdWalk.0 {
+        Tuple(@Array<Array<MdBlock>>, @Nat, @Nat, @Nat) -> if @Nat.2 < array_length(@Array<Array<MdBlock>>.0) then {
+          let @Array<MdBlock> = @Array<Array<MdBlock>>.0[@Nat.2];
+          if @Nat.1 < array_length(@Array<MdBlock>.0) then {
+            let @VeraMdWalk = Tuple(@Array<Array<MdBlock>>.0, @Nat.2, @Nat.1 + 1, @Nat.0);
+            match @Array<MdBlock>.0[@Nat.1] {
+              MdHeading(@Nat, @Array<MdInline>) -> if @Nat.0 == @Nat.4 then {
+                true
+              } else {
+                mh_go(@Array<VeraMdWalk>.0, @VeraMdWalk.0, @Nat.4, @Int.0 - 1)
+              },
+              MdBlockQuote(@Array<MdBlock>) -> mh_go(array_append(@Array<VeraMdWalk>.0, @VeraMdWalk.0), Tuple([@Array<MdBlock>.0], 0, 0, array_length(@Array<VeraMdWalk>.0) + 1), @Nat.3, @Int.0 - 1),
+              MdDocument(@Array<MdBlock>) -> mh_go(array_append(@Array<VeraMdWalk>.0, @VeraMdWalk.0), Tuple([@Array<MdBlock>.0], 0, 0, array_length(@Array<VeraMdWalk>.0) + 1), @Nat.3, @Int.0 - 1),
+              MdList(@Bool, @Array<Array<MdBlock>>) -> mh_go(array_append(@Array<VeraMdWalk>.0, @VeraMdWalk.0), Tuple(@Array<Array<MdBlock>>.0, 0, 0, array_length(@Array<VeraMdWalk>.0) + 1), @Nat.3, @Int.0 - 1),
+              _ -> mh_go(@Array<VeraMdWalk>.0, @VeraMdWalk.0, @Nat.3, @Int.0 - 1)
+            }
+          } else {
+            mh_go(@Array<VeraMdWalk>.0, Tuple(@Array<Array<MdBlock>>.0, @Nat.2 + 1, 0, @Nat.0), @Nat.3, @Int.0 - 1)
           }
         } else {
-          mh_go(@Array<VeraMdWalk>.0, @Array<Array<MdBlock>>.0, @Nat.3 + 1, 0, @Nat.1, @Nat.0, @Int.0 - 1)
-        }
-      } else {
-        if @Nat.1 == 0 then {
-          false
-        } else {
-          match mh_frame(@Array<VeraMdWalk>.0, @Nat.1) {
-            Tuple(@Array<Array<MdBlock>>, @Nat, @Nat, @Nat) -> mh_go(@Array<VeraMdWalk>.0, @Array<Array<MdBlock>>.0, @Nat.2, @Nat.1, @Nat.0, @Nat.3, @Int.0 - 1)
+          if @Nat.0 == 0 then {
+            false
+          } else {
+            mh_go(@Array<VeraMdWalk>.0, mh_frame(@Array<VeraMdWalk>.0, @Nat.0), @Nat.3, @Int.0 - 1)
           }
         }
       }
@@ -1826,9 +1824,9 @@ private fn md_extract_code_blocks(@MdBlock, @String -> @Array<String>)
     } else {
       []
     },
-    MdBlockQuote(@Array<MdBlock>) -> me_go([], [@Array<MdBlock>.0], 0, 0, 0, @String.0, [], 4611686018427387904),
-    MdDocument(@Array<MdBlock>) -> me_go([], [@Array<MdBlock>.0], 0, 0, 0, @String.0, [], 4611686018427387904),
-    MdList(@Bool, @Array<Array<MdBlock>>) -> me_go([], @Array<Array<MdBlock>>.0, 0, 0, 0, @String.0, [], 4611686018427387904),
+    MdBlockQuote(@Array<MdBlock>) -> me_go([], Tuple([[@MdBlock.0]], 0, 0, 0), @String.0, [], 4611686018427387904),
+    MdDocument(@Array<MdBlock>) -> me_go([], Tuple([[@MdBlock.0]], 0, 0, 0), @String.0, [], 4611686018427387904),
+    MdList(@Bool, @Array<Array<MdBlock>>) -> me_go([], Tuple([[@MdBlock.0]], 0, 0, 0), @String.0, [], 4611686018427387904),
     _ -> []
   }
 }
@@ -1846,42 +1844,41 @@ where {
     }
   }
 
-  -- The code of every code block tagged @String.0 from the block @Nat.1
-  -- of the group @Nat.2 of @Array<Array<MdBlock>>.0 on, and inside one,
-  -- then in the containers the frames from @Nat.0 hold, in order, after
-  -- @Array<String>.0.  The open container's place is in the arguments, as
-  -- md_has_heading's walk keeps it.  @Int.0 bounds the steps left, as
-  -- md_parse's does.
-  fn me_go(@Array<VeraMdWalk>, @Array<Array<MdBlock>>, @Nat, @Nat, @Nat, @String, @Array<String>, @Int -> @Array<String>)
+  -- The code of every code block tagged @String.0 from the open
+  -- container's next block on, and inside one (a document's, a quote's or
+  -- a list item's blocks), in order, after @Array<String>.0.  @Int.0
+  -- bounds the steps left, as md_parse's does.
+  fn me_go(@Array<VeraMdWalk>, @VeraMdWalk, @String, @Array<String>, @Int -> @Array<String>)
     requires(true)
     ensures(true)
     decreases(@Int.0)
     effects(pure)
   {
     if @Int.0 > 0 then {
-      if @Nat.2 < array_length(@Array<Array<MdBlock>>.0) then {
-        let @Array<MdBlock> = @Array<Array<MdBlock>>.0[@Nat.2];
-        if @Nat.1 < array_length(@Array<MdBlock>.0) then {
-          match @Array<MdBlock>.0[@Nat.1] {
-            MdCodeBlock(@String, @String) -> if @String.1 == @String.2 then {
-              me_go(@Array<VeraMdWalk>.0, @Array<Array<MdBlock>>.0, @Nat.2, @Nat.1 + 1, @Nat.0, @String.2, array_append(@Array<String>.0, @String.0), @Int.0 - 1)
-            } else {
-              me_go(@Array<VeraMdWalk>.0, @Array<Array<MdBlock>>.0, @Nat.2, @Nat.1 + 1, @Nat.0, @String.2, @Array<String>.0, @Int.0 - 1)
-            },
-            MdBlockQuote(@Array<MdBlock>) -> me_go(array_append(@Array<VeraMdWalk>.0, Tuple(@Array<Array<MdBlock>>.0, @Nat.2, @Nat.1 + 1, @Nat.0)), [@Array<MdBlock>.0], 0, 0, array_length(@Array<VeraMdWalk>.0) + 1, @String.0, @Array<String>.0, @Int.0 - 1),
-            MdDocument(@Array<MdBlock>) -> me_go(array_append(@Array<VeraMdWalk>.0, Tuple(@Array<Array<MdBlock>>.0, @Nat.2, @Nat.1 + 1, @Nat.0)), [@Array<MdBlock>.0], 0, 0, array_length(@Array<VeraMdWalk>.0) + 1, @String.0, @Array<String>.0, @Int.0 - 1),
-            MdList(@Bool, @Array<Array<MdBlock>>) -> me_go(array_append(@Array<VeraMdWalk>.0, Tuple(@Array<Array<MdBlock>>.1, @Nat.2, @Nat.1 + 1, @Nat.0)), @Array<Array<MdBlock>>.0, 0, 0, array_length(@Array<VeraMdWalk>.0) + 1, @String.0, @Array<String>.0, @Int.0 - 1),
-            _ -> me_go(@Array<VeraMdWalk>.0, @Array<Array<MdBlock>>.0, @Nat.2, @Nat.1 + 1, @Nat.0, @String.0, @Array<String>.0, @Int.0 - 1)
+      match @VeraMdWalk.0 {
+        Tuple(@Array<Array<MdBlock>>, @Nat, @Nat, @Nat) -> if @Nat.2 < array_length(@Array<Array<MdBlock>>.0) then {
+          let @Array<MdBlock> = @Array<Array<MdBlock>>.0[@Nat.2];
+          if @Nat.1 < array_length(@Array<MdBlock>.0) then {
+            let @VeraMdWalk = Tuple(@Array<Array<MdBlock>>.0, @Nat.2, @Nat.1 + 1, @Nat.0);
+            match @Array<MdBlock>.0[@Nat.1] {
+              MdCodeBlock(@String, @String) -> if @String.1 == @String.2 then {
+                me_go(@Array<VeraMdWalk>.0, @VeraMdWalk.0, @String.2, array_append(@Array<String>.0, @String.0), @Int.0 - 1)
+              } else {
+                me_go(@Array<VeraMdWalk>.0, @VeraMdWalk.0, @String.2, @Array<String>.0, @Int.0 - 1)
+              },
+              MdBlockQuote(@Array<MdBlock>) -> me_go(array_append(@Array<VeraMdWalk>.0, @VeraMdWalk.0), Tuple([@Array<MdBlock>.0], 0, 0, array_length(@Array<VeraMdWalk>.0) + 1), @String.0, @Array<String>.0, @Int.0 - 1),
+              MdDocument(@Array<MdBlock>) -> me_go(array_append(@Array<VeraMdWalk>.0, @VeraMdWalk.0), Tuple([@Array<MdBlock>.0], 0, 0, array_length(@Array<VeraMdWalk>.0) + 1), @String.0, @Array<String>.0, @Int.0 - 1),
+              MdList(@Bool, @Array<Array<MdBlock>>) -> me_go(array_append(@Array<VeraMdWalk>.0, @VeraMdWalk.0), Tuple(@Array<Array<MdBlock>>.0, 0, 0, array_length(@Array<VeraMdWalk>.0) + 1), @String.0, @Array<String>.0, @Int.0 - 1),
+              _ -> me_go(@Array<VeraMdWalk>.0, @VeraMdWalk.0, @String.0, @Array<String>.0, @Int.0 - 1)
+            }
+          } else {
+            me_go(@Array<VeraMdWalk>.0, Tuple(@Array<Array<MdBlock>>.0, @Nat.2 + 1, 0, @Nat.0), @String.0, @Array<String>.0, @Int.0 - 1)
           }
         } else {
-          me_go(@Array<VeraMdWalk>.0, @Array<Array<MdBlock>>.0, @Nat.2 + 1, 0, @Nat.0, @String.0, @Array<String>.0, @Int.0 - 1)
-        }
-      } else {
-        if @Nat.0 == 0 then {
-          @Array<String>.0
-        } else {
-          match me_frame(@Array<VeraMdWalk>.0, @Nat.0) {
-            Tuple(@Array<Array<MdBlock>>, @Nat, @Nat, @Nat) -> me_go(@Array<VeraMdWalk>.0, @Array<Array<MdBlock>>.0, @Nat.2, @Nat.1, @Nat.0, @String.0, @Array<String>.0, @Int.0 - 1)
+          if @Nat.0 == 0 then {
+            @Array<String>.0
+          } else {
+            me_go(@Array<VeraMdWalk>.0, me_frame(@Array<VeraMdWalk>.0, @Nat.0), @String.0, @Array<String>.0, @Int.0 - 1)
           }
         }
       }
