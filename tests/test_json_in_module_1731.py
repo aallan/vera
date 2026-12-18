@@ -526,7 +526,7 @@ def _wasi(texts: tuple[str, ...], tmp: Path) -> list[str]:
         capture_output=True, timeout=600, check=False, cwd=home,
         env={**os.environ, "PYTHONPATH": home})
     assert proc.returncode == 0, proc.stderr[-2000:].decode("utf-8", "replace")
-    return _decode(proc.stdout.decode("utf-8"), len(texts))
+    return _decode(pipeline.written_text(proc.stdout), len(texts))
 
 
 @functools.cache

@@ -1247,8 +1247,10 @@ def _stream() -> tuple[io.BytesIO, io.TextIOWrapper]:
         raw, encoding="utf-8", newline=None, write_through=True)
 
 
-def _text(written: bytes) -> str:
-    """The text a :func:`_stream` was handed, from the bytes it wrote.  Each
+def written_text(written: bytes) -> str:
+    """The text a text-mode stream was handed, from the bytes it wrote: a
+    :func:`_stream`'s, or a ``vera`` process's stdout or stderr, which a
+    test that crosses the process boundary reads through this.  Each
     newline became the line separator and nothing else changed, so the
     separator back to a newline is the text exactly, a carriage return the
     command wrote included."""
@@ -1369,7 +1371,7 @@ def cli(
     err.flush()
     stdout, stderr = out_bytes.getvalue(), err_bytes.getvalue()
     return CliResult(
-        tuple(argv[1:]), status, _text(stdout), _text(stderr), stdout, stderr)
+        tuple(argv[1:]), status, written_text(stdout), written_text(stderr), stdout, stderr)
 
 
 # =====================================================================

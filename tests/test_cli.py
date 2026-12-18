@@ -2521,8 +2521,9 @@ public fn main(-> @Unit)
             check=False,
         )
         assert result.returncode == 0
-        # `vera run` ends the output of a `Unit` main with a newline.
-        assert result.stdout == b"[hello from stdin]<EOF>\n"
+        # `vera run` ends the output of a `Unit` main with a newline, which
+        # its text-mode stdout writes as the platform's line separator.
+        assert pipeline.written_text(result.stdout) == "[hello from stdin]<EOF>\n"
 
     def test_run_io_read_char_piped_input(self, tmp_path: Path) -> None:
         """vera run with piped stdin returns one character on IO.read_char.

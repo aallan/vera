@@ -328,7 +328,7 @@ def _vera_run(target: str, operation: str, data: bytes,
         command += ["--target", target]
     proc = subprocess.run([*command, str(source)], input=data,
                           capture_output=True, timeout=300, check=False)
-    return proc.returncode, proc.stdout.decode("utf-8").replace("\r\n", "\n")
+    return proc.returncode, pipeline.written_text(proc.stdout)
 
 
 def _lines(*results: tuple[str, str] | bytes) -> str:
@@ -424,11 +424,11 @@ def test_repro_1731_a_read_takes_only_its_bytes(tmp_path: Path) -> None:
             stdin=stdin, capture_output=True, timeout=300, check=False)
         rest = os.read(stdin.fileno(), 64)
     # The line is printed in brackets, so a read that kept its `\n` shows.
-    # `vera run` then ends the output with a newline, written to its
-    # text-mode stdout, which writes `\r\n` for it on Windows; the bytes
-    # left on the descriptor are compared as they are.
-    printed = proc.stdout.decode("utf-8").replace("\r\n", "\n")
-    assert (proc.returncode, printed, rest) == (0, "[one]\n", b"two\nthree\n")
+    # `vera run` then ends the output with a newline, which its text-mode
+    # stdout writes as the platform's line separator; the bytes left on the
+    # descriptor are compared as they are.
+    assert (proc.returncode, pipeline.written_text(proc.stdout), rest) == (
+        0, "[one]\n", b"two\nthree\n")
 
 
 # =====================================================================
