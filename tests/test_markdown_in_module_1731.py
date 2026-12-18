@@ -33,8 +33,9 @@ tags.  The cells:
 
 The round trip is a generator: trees built from the ADT, written as Vera
 literals into one program, each rendered, parsed and rendered again on the
-three runtimes.  Every tree is a fixed point; every tree the subset can
-write back parses to itself; the spec's two exceptions are pinned by name.
+three runtimes.  Every tree is a fixed point but the five shapes spec
+§9.7.3 puts outside it; every tree the subset can write back parses to
+itself; the spec's exceptions to each are pinned by name.
 
 Nesting is bounded only by the heap (spec §9.7.3): the depth cells nest
 each construct 20,000 deep, as a document parsed and as a tree built, and
@@ -54,6 +55,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import wasmtime
 
 import vera
 from tests import md_spec_oracle as oracle
@@ -670,9 +672,9 @@ def _trees() -> dict[str, oracle.Node]:
 
 #: Trees spec §9.7.3 does not place: its rules give each a text that reads
 #: back as another tree, and render again to other bytes, though the round
-#: trip is stated for "every block the subset can write back" and the fixed
-#: point "has no exceptions".  Each holds the text both earlier runtimes
-#: rendered.
+#: trip is stated for "every block the subset can write back".  The spec
+#: names each among the shapes outside the fixed point.  Each holds the
+#: text both earlier runtimes rendered.
 _SPEC_GAPS: dict[str, tuple[oracle.Node, str]] = {
     # An item's second block goes under its first with no separator, and a
     # blank line would end the item.
@@ -870,12 +872,13 @@ def test_round_trip_cell(name: str, round_trips: dict[str, dict[str, str]]) -> N
     assert set(round_trips[name].values()) == {_round_trip_expected(tree)}, name
 
 
-#: Spec §9.7.3 says the fixed point "has no exceptions", but by its own
-#: rules a paragraph opening with a span fenced by three backticks renders
-#: a fence opener, which re-parses as an unclosed code block whose info
-#: text is the rest of the line, and an empty code block renders a blank
-#: body line: `'```a``b```'` re-renders as `'```a``b```\n\n```'`.  Both
-#: earlier runtimes did the same; the spec does not say which rule gives.
+#: The five shapes spec §9.7.3 puts outside the fixed point.  The first: a
+#: paragraph opening with a span fenced by three backticks renders a fence
+#: opener, which re-parses as an unclosed code block whose info text is the
+#: rest of the line, and an empty code block renders a blank body line:
+#: `'```a``b```'` re-renders as `'```a``b```\n\n```'`.  Both earlier
+#: runtimes did the same.  Each fails the comparison below, the
+#: AssertionError the xfail names, and passes it the day a rule places it.
 _NOT_A_FIXED_POINT = {
     "exception-span-opens-a-fence", *_SPEC_GAPS,
     # The same span, from the host tests: MdParagraph([MdCode("a``b")]).
@@ -885,12 +888,14 @@ _NOT_A_FIXED_POINT = {
 
 @pytest.mark.parametrize("name", [
     pytest.param(n, marks=pytest.mark.xfail(
-        strict=True, reason="spec §9.7.3 fixed point vs its own fence rule"))
+        strict=True, raises=AssertionError,
+        reason="spec §9.7.3: a shape outside the fixed point"))
     if n in _NOT_A_FIXED_POINT else n
     for n in sorted(_all_trees())])
 def test_render_is_a_fixed_point(name: str, round_trips: dict[str, dict[str, str]]) -> None:
     """"re-parsing and re-rendering its output returns the same bytes",
-    with no exceptions: compared on the module's own output."""
+    but for the five shapes the spec names: compared on the module's own
+    output."""
     lines = round_trips[name]["native"].split("\n")
     assert lines[1] == lines[-1], name
 
@@ -1356,11 +1361,20 @@ _DEPTH_COST = 500
 
 
 @functools.cache
-def _depth_work(name: str, n: int) -> dict[str, int]:
+def _counted(source: str, name: str):
+    """*source* compiled once with the work counters in: they are a
+    compile-time switch, so the environment holds only for the compile,
+    and every measurement of the program runs the one module."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv("VERA_WORK_COUNTERS", "1")
-        compiled = pipeline.compile(_DEPTH_DRIVER, file="md_depth_cost.vera")
+        compiled = pipeline.compile(source, file=name)
     assert compiled.ok, compiled
+    return compiled
+
+
+@functools.cache
+def _depth_work(name: str, n: int) -> dict[str, int]:
+    compiled = _counted(_DEPTH_DRIVER, "md_depth_cost.vera")
     text, expected = _depth_cases(n)[name]
     ran = pipeline.run(compiled, stdin=_stdin([text]), budget_s=300).execution
     assert _decode(ran.stdout, 1) == [expected], name
@@ -1375,6 +1389,72 @@ def test_depth_costs_grow_linearly(name: str, counter: str) -> None:
     small = _depth_work(name, _DEPTH_COST)
     large = _depth_work(name, _DEPTH_COST * _COST_FACTOR)
     assert large[counter] / max(small[counter], 1) <= 16, (name, counter, small, large)
+
+
+# ---------------------------------------------------------------------------
+# The time gate: instructions run at two depths four times apart
+# ---------------------------------------------------------------------------
+
+#: The time gate's smaller depth; the larger is four times it.  Below a few
+#: thousand a walk's linear part hides a quadratic one: the parser that
+#: checked its whole stack at each append grew `doc-quotes` 7.0 times from
+#: 1,000 and 9.5 times from 4,000.
+_FUEL_DEPTH = 4000
+
+#: How many times four times its cost at depth n a cell may cost at 4n.
+#: The collector's runs fall at different points at the two depths, which
+#: moves a linear cell's growth between 3.8 and 6.9 times from 4,000; a
+#: walk that does work in proportion to the depth at each level grows 9.5
+#: times or more.
+_FUEL_FACTOR = 2
+
+#: The fuel each measured run starts with: more than any cell burns.
+_FUEL_TANK = 1 << 62
+
+
+def _fuel(name: str, n: int) -> int:
+    """The engine's fuel the depth driver burns on cell *name* at depth *n*:
+    one unit for each WebAssembly instruction it runs, the collector's
+    included, so the same count on every run and every machine."""
+    tanks: list[wasmtime.Store] = []
+
+    class Fuelled(wasmtime.Config):  # type: ignore[misc]
+        def __init__(self) -> None:
+            super().__init__()
+            self.consume_fuel = True
+
+    class Metered(wasmtime.Store):  # type: ignore[misc]
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            super().__init__(*args, **kwargs)
+            self.set_fuel(_FUEL_TANK)
+            tanks.append(self)
+
+    text, expected = _depth_cases(n)[name]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(wasmtime, "Config", Fuelled)
+        patch.setattr(wasmtime, "Store", Metered)
+        ran = pipeline.run(_compiled(_DEPTH_DRIVER, "md_depth.vera"),
+                           stdin=_stdin([text]), budget_s=300).execution
+    assert _decode(ran.stdout, 1) == [expected], name
+    return _FUEL_TANK - tanks[0].get_fuel()
+
+
+def test_repro_no_walk_grows_faster_than_its_depth() -> None:
+    """Each depth cell at four times the depth runs at most
+    `_FUEL_FACTOR` times four times the instructions.  The work counters
+    above see bytes allocated, copied and collected; a walk that rereads
+    its frames at each level allocates nothing more, and only its time
+    grows (an append whose frame is written in its argument, with a field
+    computed as an `Int`, has the whole stack checked each time).  The
+    cells reach every walk: each renders its tree, parses the rendering
+    back and asks the three accessors of it, and the `doc-` cells parse a
+    deep document first."""
+    over = {}
+    for name in sorted(_depth_cases(2)):
+        small, large = _fuel(name, _FUEL_DEPTH), _fuel(name, 4 * _FUEL_DEPTH)
+        if large > _FUEL_FACTOR * 4 * small:
+            over[name] = (small, large, round(large / small, 2))
+    assert not over, over
 
 
 # ---------------------------------------------------------------------------
@@ -1423,10 +1503,7 @@ public fn main(@Unit -> @Unit)
 
 @functools.cache
 def _work(n: int) -> dict[str, int]:
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("VERA_WORK_COUNTERS", "1")
-        compiled = pipeline.compile(_COST_PROGRAM, file="cost.vera")
-    assert compiled.ok, compiled
+    compiled = _counted(_COST_PROGRAM, "cost.vera")
     doc = _SECTION * n
     # The run's budget is the suite's one way to stop a run that does not
     # end: past it the worker process ends, naming this test.

@@ -3516,7 +3516,7 @@ The runtime also works in Node.js:
 node --experimental-wasm-exnref vera/browser/harness.mjs module.wasm
 ```
 
-Mandatory parity tests enforce that on every PR. JSON and Markdown are each held to the specification by a class instrument that runs every case natively, as a WASI component and in Node, and compares the output with an oracle written from the specification's text, since every runtime agreeing on a wrong answer would satisfy equality on its own; for `md_parse` it compares the trees, which is the only comparison that can see how a paragraph's plain-text runs are grouped.
+Mandatory parity tests enforce that on every PR. JSON and Markdown are each held to the specification by a class instrument ([TESTING.md § Where an instrument runs](https://github.com/aallan/vera/blob/main/TESTING.md#where-an-instrument-runs) says when it runs in full) that runs each case natively, as a WASI component and in Node, and compares the output with an oracle written from the specification's text, since every runtime agreeing on a wrong answer would satisfy equality on its own; for `md_parse` it compares the trees, which is the only comparison that can see how a paragraph's plain-text runs are grouped.
 
 
 ## How does contract-driven testing work?

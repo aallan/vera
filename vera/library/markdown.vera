@@ -8,7 +8,9 @@
 -- open as frames in a list on the heap, as json_parse does: a frame is a
 -- tuple, and the frames form an array that only grows, each naming the
 -- frame it sits in by its index plus one (0 for none).  Opening a container
--- appends the frame it was opened from and starts a new one; closing it
+-- appends the frame it was opened from, bound to a frame first (a tuple
+-- written in the append's argument, with a field computed as an Int, has
+-- the whole array checked on every append), and starts a new one; closing it
 -- reads that frame back.  Every loop is a tail call, so depth ends only when
 -- the heap does.  The frames' types are aliases in the library's reserved
 -- namespace.
@@ -509,7 +511,8 @@ where {
           } else {
             if @Nat.0 == 1 then {
               let @Array<Nat> = mp_quote_offs(@Array<String>.0, @Nat.5, @Array<Nat>.0, @Nat.4, []);
-              Tuple(array_append(@Array<VeraMdFrame>.0, Tuple(@Nat.6, @Nat.5, @Array<Nat>.1, @Nat.4 + array_length(@Array<Nat>.0), @Array<MdBlock>.0, @Nat.3, @Array<Array<MdBlock>>.0, @Nat.2)), Tuple(1, @Nat.5 + @Nat.4, @Array<Nat>.0, 0, [], 0, [], array_length(@Array<VeraMdFrame>.0) + 1))
+              let @VeraMdFrame = Tuple(@Nat.6, @Nat.5, @Array<Nat>.1, @Nat.4 + array_length(@Array<Nat>.0), @Array<MdBlock>.0, @Nat.3, @Array<Array<MdBlock>>.0, @Nat.2);
+              Tuple(array_append(@Array<VeraMdFrame>.0, @VeraMdFrame.0), Tuple(1, @Nat.5 + @Nat.4, @Array<Nat>.0, 0, [], 0, [], array_length(@Array<VeraMdFrame>.0) + 1))
             } else {
               mp_item_open(@Array<String>.0, @Array<VeraMdFrame>.0, @VeraMdFrame.0, @Nat.0 == 3, [], @Nat.4)
             }
@@ -646,7 +649,8 @@ where {
         } else {
           1
         };
-        Tuple(array_append(@Array<VeraMdFrame>.0, Tuple(@Nat.8, @Nat.7, @Array<Nat>.1, @Nat.9 + array_length(@Array<Nat>.0), @Array<MdBlock>.0, @Nat.0, @Array<Array<MdBlock>>.1, @Nat.4)), Tuple(2, @Nat.7 + @Nat.9, @Array<Nat>.0, 0, [], 0, [], array_length(@Array<VeraMdFrame>.0) + 1))
+        let @VeraMdFrame = Tuple(@Nat.8, @Nat.7, @Array<Nat>.1, @Nat.9 + array_length(@Array<Nat>.0), @Array<MdBlock>.0, @Nat.0, @Array<Array<MdBlock>>.1, @Nat.4);
+        Tuple(array_append(@Array<VeraMdFrame>.0, @VeraMdFrame.0), Tuple(2, @Nat.7 + @Nat.9, @Array<Nat>.0, 0, [], 0, [], array_length(@Array<VeraMdFrame>.0) + 1))
       }
     }
   }
@@ -1100,7 +1104,8 @@ where {
                   if @Nat.3 == 33 then {
                     Tuple(@Array<VeraMdSpan>.0, Tuple(@Nat.8, @Nat.0 + 1, "", @Nat.0 + 1, array_append(@Array<MdInline>.0, MdImage(string_slice(@String.2, @Nat.2 + 1, @Nat.1), string_slice(@String.2, @Nat.1 + 2, @Nat.0))), @Nat.5, @String.0, @Nat.4))
                   } else {
-                    Tuple(array_append(@Array<VeraMdSpan>.0, Tuple(@Nat.8, @Nat.0 + 1, "", @Nat.0 + 1, @Array<MdInline>.0, @Nat.5, @String.0, @Nat.4)), Tuple(@Nat.1, @Nat.2 + 1, "", @Nat.2 + 1, [], 1, string_slice(@String.2, @Nat.1 + 2, @Nat.0), array_length(@Array<VeraMdSpan>.0) + 1))
+                    let @VeraMdSpan = Tuple(@Nat.8, @Nat.0 + 1, "", @Nat.0 + 1, @Array<MdInline>.0, @Nat.5, @String.0, @Nat.4);
+                    Tuple(array_append(@Array<VeraMdSpan>.0, @VeraMdSpan.0), Tuple(@Nat.1, @Nat.2 + 1, "", @Nat.2 + 1, [], 1, string_slice(@String.2, @Nat.1 + 2, @Nat.0), array_length(@Array<VeraMdSpan>.0) + 1))
                   }
                 }
               }
@@ -1114,9 +1119,15 @@ where {
                 None
               };
               match @Option<Nat>.0 {
-                Some(@Nat) -> Tuple(array_append(@Array<VeraMdSpan>.0, Tuple(@Nat.7, @Nat.0 + 2, "", @Nat.0 + 2, mp_flush(@String.2, @String.1, @Nat.5, @Nat.6, @Array<MdInline>.0), @Nat.4, @String.0, @Nat.3)), Tuple(@Nat.0, @Nat.1, "", @Nat.1, [], 3, string_slice(@String.2, @Nat.6 + 2, @Nat.1), array_length(@Array<VeraMdSpan>.0) + 1)),
+                Some(@Nat) -> {
+                  let @VeraMdSpan = Tuple(@Nat.7, @Nat.0 + 2, "", @Nat.0 + 2, mp_flush(@String.2, @String.1, @Nat.5, @Nat.6, @Array<MdInline>.0), @Nat.4, @String.0, @Nat.3);
+                  Tuple(array_append(@Array<VeraMdSpan>.0, @VeraMdSpan.0), Tuple(@Nat.0, @Nat.1, "", @Nat.1, [], 3, string_slice(@String.2, @Nat.6 + 2, @Nat.1), array_length(@Array<VeraMdSpan>.0) + 1))
+                },
                 None -> match mi_find(@String.2, @Nat.6, @Nat.5 + 1, @Nat.1, 1, 0) {
-                  Some(@Nat) -> Tuple(array_append(@Array<VeraMdSpan>.0, Tuple(@Nat.7, @Nat.0 + 1, "", @Nat.0 + 1, mp_flush(@String.2, @String.1, @Nat.5, @Nat.6, @Array<MdInline>.0), @Nat.4, @String.0, @Nat.3)), Tuple(@Nat.0, @Nat.6 + 1, "", @Nat.6 + 1, [], 2, "", array_length(@Array<VeraMdSpan>.0) + 1)),
+                  Some(@Nat) -> {
+                    let @VeraMdSpan = Tuple(@Nat.7, @Nat.0 + 1, "", @Nat.0 + 1, mp_flush(@String.2, @String.1, @Nat.5, @Nat.6, @Array<MdInline>.0), @Nat.4, @String.0, @Nat.3);
+                    Tuple(array_append(@Array<VeraMdSpan>.0, @VeraMdSpan.0), Tuple(@Nat.0, @Nat.6 + 1, "", @Nat.6 + 1, [], 2, "", array_length(@Array<VeraMdSpan>.0) + 1))
+                  },
                   None -> Tuple(@Array<VeraMdSpan>.0, Tuple(@Nat.6, @Nat.5 + 1, @String.1, @Nat.4, @Array<MdInline>.0, @Nat.3, @String.0, @Nat.2))
                 }
               }
@@ -1154,7 +1165,10 @@ where {
         if @Nat.5 == 3 then {
           if string_length(@String.2) == 1 then {
             match mi_find(@String.3, @Nat.4, @Nat.3, mp_at(@String.2, 0), 1, 0) {
-              Some(@Nat) -> Tuple(array_append(@Array<VeraMdSpan>.0, Tuple(@Nat.5, @Nat.0 + 1, "", @Nat.0 + 1, @Array<MdInline>.0, @Nat.2, @String.0, @Nat.1)), Tuple(@Nat.0, @Nat.4, "", @Nat.4, [], 2, "", array_length(@Array<VeraMdSpan>.0) + 1)),
+              Some(@Nat) -> {
+                let @VeraMdSpan = Tuple(@Nat.5, @Nat.0 + 1, "", @Nat.0 + 1, @Array<MdInline>.0, @Nat.2, @String.0, @Nat.1);
+                Tuple(array_append(@Array<VeraMdSpan>.0, @VeraMdSpan.0), Tuple(@Nat.0, @Nat.4, "", @Nat.4, [], 2, "", array_length(@Array<VeraMdSpan>.0) + 1))
+              },
               None -> Tuple(@Array<VeraMdSpan>.0, Tuple(@Nat.4, @Nat.3, @String.2, @Nat.3, @Array<MdInline>.0, @Nat.1, @String.0, @Nat.0))
             }
           } else {

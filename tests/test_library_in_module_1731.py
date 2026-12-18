@@ -1320,11 +1320,16 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # a bound below its index is proved harmless rather than refuted.
     "md_parse": {("verified", "requires"): 60, ("verified", "ensures"): 60,
                  ("verified", "call_pre"): 7, ("verified", "index_bounds"): 8,
-                 ("verified", "int_overflow"): 58, ("verified", "nat_bind"): 21,
+                 ("verified", "int_overflow"): 58,
                  ("verified", "nat_sub"): 6, ("verified", "refine_bind"): 35,
                  ("tier3", "call_pre"): 8, ("tier3", "decreases"): 23,
                  ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 80,
-                 ("tier3", "nat_bind"): 12, ("tier3", "nat_sub"): 9,
+                 # Each frame the two parse walks push is bound before its
+                 # append (21 proved and 12 checked at run time while the
+                 # frame was written inside the append, which checked the
+                 # whole stack): its fields are judged where it is bound.
+                 ("verified", "nat_bind"): 23, ("tier3", "nat_bind"): 2,
+                 ("tier3", "nat_sub"): 9,
                  ("tier3", "refine_bind"): 36},
     "md_render": {("verified", "requires"): 33, ("verified", "ensures"): 33,
                   ("verified", "index_bounds"): 1, ("verified", "int_overflow"): 34,
