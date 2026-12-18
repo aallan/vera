@@ -130,7 +130,7 @@ private fn each(@Nat -> @Unit)
   if @Nat.0 == 0 then {
     ()
   } else {
-    let @String = IO.read_line(());
+    let @String = result_unwrap_or(IO.read_line(()), "");
     IO.print(string_concat(base64_encode(one(@String.0)), "\\n"));
     each(@Nat.0 - 1)
   }
@@ -141,7 +141,7 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<IO>)
 {
-  match parse_nat(IO.read_line(())) {
+  match parse_nat(result_unwrap_or(IO.read_line(()), "")) {
     Ok(@Nat) -> each(@Nat.0),
     Err(@String) -> IO.print("bad count\\n")
   }
@@ -893,7 +893,7 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<IO>)
 {
-  match json_parse(IO.read_line(())) {
+  match json_parse(result_unwrap_or(IO.read_line(()), "")) {
     Ok(@Json) -> IO.print(nat_to_string(string_length(json_stringify(@Json.0)))),
     Err(@String) -> IO.print(@String.0)
   }
