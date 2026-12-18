@@ -63,7 +63,7 @@ from tests.test_builtin_preconditions_1978 import (
     float_clamp_oracle,
 )
 from vera import builtin_domains
-from vera.builtins import BUILTINS, Domain
+from vera.builtins import BUILTINS, Domain, Prelude
 from vera.types import PrimitiveType, Type
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -121,6 +121,15 @@ def _slot_position(types: tuple[str, ...], type_name: str, index: int) -> int:
     return positions[len(positions) - 1 - index]
 
 
+def char_boundary_oracle(s: str, i: int) -> bool:
+    """Spec §9.6.13's character boundary, read from Python's own UTF-8
+    encoder: an offset outside the string's bytes (none before the first,
+    the length or past it), or one whose byte is not a continuation byte
+    (`10xxxxxx`), which begins a character."""
+    data = s.encode("utf-8")
+    return i <= 0 or i >= len(data) or data[i] & 0xC0 != 0x80
+
+
 def _read(name: str) -> tuple[Callable[[tuple[object, ...]], bool], set[int]]:
     """The clause as a Python predicate over the argument tuple, and the
     positions of the parameters it reads.
@@ -142,6 +151,7 @@ def _read(name: str) -> tuple[Callable[[tuple[object, ...]], bool], set[int]]:
     text = re.sub(r"!(?!=)", " not ", text)
     code = compile(text.strip(), f"<domain of {name}>", "eval")
     env = {
+        "string_is_char_boundary": char_boundary_oracle,
         "string_length": lambda s: len(s.encode("utf-8")),
         "float_is_nan": math.isnan,
         "float_is_infinite": math.isinf,
@@ -288,6 +298,14 @@ def _float_clamp(a: tuple[object, ...]) -> float | None:
     return _zero_marked(float_clamp_oracle(v, lo, hi))
 
 
+def _slice_length(a: tuple[object, ...]) -> int:
+    s, start, end = a
+    assert isinstance(s, str) and isinstance(start, int) and isinstance(end, int)
+    n = _u8(s)
+    lo = min(max(start, 0), n)
+    return max(lo, min(max(end, 0), n)) - lo
+
+
 def _clamp(a: tuple[object, ...]) -> int | None:
     v, lo, hi = a
     assert isinstance(v, int) and isinstance(lo, int) and isinstance(hi, int)
@@ -307,14 +325,20 @@ SHAPES: dict[str, Shape] = {
         lambda a: _u8(a[0]) * int(a[1]),  # type: ignore[call-overload]
         lambda a: _u8(a[0]) * int(a[1])),  # type: ignore[call-overload]
     **{
+        # An admitted fill is one byte (#509), so a pad is the target's
+        # length or the text's, whichever is longer.
         f"string_pad_{side}": Shape(
             "string_length({call})", "Nat",
-            lambda a: max(int(a[1]), _u8(a[0])) if _u8(a[2])  # type: ignore[call-overload]
-            else _u8(a[0]),
-            lambda a: max(int(a[1]), _u8(a[0])) if _u8(a[2])  # type: ignore[call-overload]
-            else _u8(a[0]))
+            lambda a: max(int(a[1]), _u8(a[0])),  # type: ignore[call-overload]
+            lambda a: max(int(a[1]), _u8(a[0])))  # type: ignore[call-overload]
         for side in ("start", "end")
     },
+    # The slice's length: both positions clamped to the string, the end
+    # to no less than the start (#475).
+    "string_slice": Shape(
+        "string_length({call})", "Nat", lambda a: 0, _slice_length),
+    "string_from_char_code": Shape(
+        "string_char_code({call}, 0)", "Nat", lambda a: 0, lambda a: a[0]),
     "array_range": Shape(
         "array_length({call})", "Int",
         lambda a: 8 * max(0, int(a[1]) - int(a[0])),  # type: ignore[call-overload]
@@ -366,13 +390,22 @@ class TestTheOracle:
         assert oracle("string_char_code", ("abc", 2)) == Want("value", 99)
         assert oracle("string_repeat", ("ab", 2 ** 30)).kind == "refused"
         assert oracle("string_repeat", ("", INT_MAX)) == Want("value", 0)
-        assert oracle("string_pad_start", ("abc", INT_MAX, "")) == Want(
-            "value", 3)
+        assert oracle("string_pad_start", ("abc", INT_MAX, "")).kind == "refused"
+        assert oracle("string_pad_start", ("abc", 5, "")).kind == "refused"
+        assert oracle("string_pad_start", ("abc", 5, "ab")).kind == "refused"
+        assert oracle("string_pad_start", ("abc", 5, "\u00e9")).kind == "refused"
+        assert oracle("string_pad_start", ("abc", 5, "a")) == Want("value", 5)
         assert oracle("array_range", (INT_MIN, INT_MAX)).kind == "refused"
         assert oracle("array_range", (INT_MAX, INT_MIN)) == Want("value", 0)
         assert oracle("array_range", (0, 2 ** 28 - 1)).kind == "heap"
         assert oracle("array_range", (0, 2 ** 28)).kind == "refused"
         assert oracle("array_range", (-1, 2 ** 28 - 1)).kind == "refused"
+        assert oracle("string_slice", ("\u00e9", 0, 1)).kind == "refused"
+        assert oracle("string_slice", ("\u00e9", 0, 2)) == Want("value", 2)
+        assert oracle("string_slice", ("\u00e9", 1, 5)).kind == "refused"
+        assert oracle("string_slice", ("ab", 3, 9)) == Want("value", 0)
+        assert oracle("string_from_char_code", (127,)) == Want("value", 127)
+        assert oracle("string_from_char_code", (128,)).kind == "refused"
 
     def test_a_zero_result_is_marked_with_its_sign(self) -> None:
         """`float_clamp`'s zeros are told apart by sign (spec §9.6.10), and
@@ -628,12 +661,18 @@ IDS = [_cell_id(n, i) for n, i in CELLS]
 def test_a_literal_cell(name: str, index: int, runtime: str,
                         tmp_path_factory: pytest.TempPathFactory) -> None:
     """Literal arguments: the verifier decides the call exactly as the
-    clause does (proved, or E501), and the run agrees."""
+    clause does (proved, or E501), and the run agrees.  A clause that calls
+    a library function, which the verifier reads only through its
+    `ensures(true)`, is neither proved nor refuted over literals either
+    (E532): the run decides it (#509)."""
     a = tuples(name)[index]
     want = oracle(name, a)
     statuses, compiled = _literal_route(name, index // _CHUNK)
     fn = f"c{index % _CHUNK}"
-    verdict = "violated/E501" if want.kind == "refused" else "verified"
+    if _reads_the_library(name):
+        verdict = "tier3/E532"
+    else:
+        verdict = "violated/E501" if want.kind == "refused" else "verified"
     assert statuses.get(fn) == [verdict], (a, statuses.get(fn))
     if want.kind == "large":
         return
@@ -654,7 +693,15 @@ def _param_verdict(name: str) -> str:
     one it cannot state, so a clause that reads one is left to run time
     (E532)."""
     return ("tier3/E532" if "string_length(" in _clause(name).requires
-            else "violated/E501")
+            or _reads_the_library(name) else "violated/E501")
+
+
+def _reads_the_library(name: str) -> bool:
+    """Whether *name*'s clause calls a function the library declares in
+    Vera (`string_is_char_boundary`, #509), read from the clause."""
+    return any(isinstance(BUILTINS[c].lowering, Prelude)
+               for c in builtin_domains.clause_calls(name)
+               if c in BUILTINS)
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)

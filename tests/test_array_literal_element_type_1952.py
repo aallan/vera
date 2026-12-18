@@ -87,7 +87,7 @@ KINDS: dict[str, tuple[str, str, int | None]] = {
     "byte_lit": ("7", "7", 7),
     "nat_lit": ("300", "300", 300),
     "neg_lit": ("-4", "-4", -4),
-    "byte": ("@Byte.0", "B", None),
+    "byte": ("@Byte.0", "66", None),  # `let @Byte = 66`, shown in decimal (#509)
     "float": ("@Float64.0", "1.5", None),
     "bool": ("@Bool.0", "true", None),
     "refined": ("@PosInt.0", "4", 4),
@@ -305,13 +305,13 @@ def _alone(kind: str, t: str) -> tuple[list[str], list[str], bool]:
 
 
 def _rendered(kinds: tuple[str, ...], element_type: str) -> str:
-    """What `show` prints for the literal: a `Byte` element is the
-    character of its value (§9.8.2)."""
+    """What `show` prints for the literal: a `Byte` element is its
+    value in decimal, as every integer element is (§9.8.1, #509)."""
     parts = []
     for k in kinds:
         shown, value = KINDS[k][1], KINDS[k][2]
         if element_type == "Byte" and value is not None:
-            shown = chr(value)
+            shown = str(value)
         parts.append(shown)
     return "[" + ", ".join(parts) + "]"
 

@@ -205,7 +205,24 @@ _DOMAIN_CALLS: dict[str, str] = {
     "array_range": (
         "public fn f(@Int, @Int -> @Int)\n" + _HEAD
         + "{\n  array_length(array_range(@Int.1, @Int.0))\n}\n"),
+    # #509: a code point below 128, one byte that is a character.
+    "string_from_char_code": (
+        "public fn f(@Nat -> @Nat)\n" + _HEAD
+        + "{\n  string_length(string_from_char_code(@Nat.0))\n}\n"),
 }
+
+
+def _never_refuted() -> set[str]:
+    """The built-ins whose clause calls a function the library declares in
+    Vera, which the verifier reads through its contract: no call of one is
+    refuted, so `_DOMAIN_CALLS` has none (`string_slice`'s character
+    boundaries, #509); `_UNDECIDED` holds each, and
+    `tests/test_string_is_utf8_509.py` runs its refusal."""
+    from vera.builtin_domains import clause_calls
+    from vera.builtins import Prelude
+    return {name for name, spec in BUILTINS.items() if spec.domain is not None
+            and any(isinstance(BUILTINS[c].lowering, Prelude)
+                    for c in clause_calls(name) if c in BUILTINS)}
 
 
 def _domain_emitter(builtin: str) -> str:
@@ -220,7 +237,7 @@ def test_every_contract_domain_has_a_call() -> None:
     assert set(_DOMAIN_CALLS) == {
         name for name, spec in BUILTINS.items()
         if spec.domain is not None
-        and spec.domain.kind == "contract_violation"}
+        and spec.domain.kind == "contract_violation"} - _never_refuted()
 
 
 #: A refused argument tuple for each, NaN and the infinities written as
@@ -243,6 +260,9 @@ _DOMAIN_REFUSALS: list[tuple[str, list[int | float]]] = [
     ("string_pad_end", [2 ** 32 + 2]),
     ("array_range", [0, 2 ** 32 + 1]),
     ("array_range", [-(2 ** 63), 2 ** 63 - 1]),
+    # #509: the first code past ASCII, and one whose low byte is ASCII.
+    ("string_from_char_code", [128]),
+    ("string_from_char_code", [2 ** 32 + 65]),
 ]
 
 
@@ -253,7 +273,8 @@ _DOMAIN_REFUSALS: list[tuple[str, list[int | float]]] = [
          "decimal_from_float-inf", "decimal_from_float-neg-inf",
          "string_repeat-past-2^31", "string_repeat-past-2^32",
          "string_pad_start-past-2^32", "string_pad_end-past-2^32",
-         "array_range-past-2^32", "array_range-whole-int-range"])
+         "array_range-past-2^32", "array_range-whole-int-range",
+         "string_from_char_code-128", "string_from_char_code-past-2^32"])
 def test_a_builtin_domain_fixture_fires_its_check(
     builtin: str, args: list[int | float],
 ) -> None:
@@ -320,6 +341,17 @@ _UNDECIDED: dict[str, str] = {
     "string_char_code": (
         "public fn f(@String -> @Nat)\n" + _HEAD
         + "{\n  string_char_code(@String.0, 0)\n}\n"),
+    # #509: a code from an effect operation, and a string whose bytes the
+    # verifier does not state, which every call of string_slice is.
+    "string_from_char_code": (
+        "public fn f(@Unit -> @Nat)\n"
+        "  requires(true) ensures(true) effects(<Random>)\n"
+        "{\n  let @Nat = option_unwrap_or("
+        "int_to_nat(Random.random_int(0, 200)), 0);\n"
+        "  string_length(string_from_char_code(@Nat.0))\n}\n"),
+    "string_slice": (
+        "public fn f(@String -> @Nat)\n" + _HEAD
+        + "{\n  string_length(string_slice(@String.0, 0, 1))\n}\n"),
 }
 
 

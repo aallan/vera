@@ -285,6 +285,20 @@ _CHAR_CODE_DOMAIN = Domain(
     kind="string_index_out_of_bounds",
 )
 
+# A `String` is UTF-8 (spec §2.2, #509).  A built-in that takes a position
+# requires it to be on a character boundary, as the library's
+# `string_is_char_boundary` defines one (spec §9.6.13): the one definition,
+# which this clause calls and `string_chars` cuts at.  A parameter a clause
+# hands that function as its offset is a position, and the clause is the
+# one place a built-in says so.
+_SLICE_DOMAIN = Domain(
+    requires=("string_is_char_boundary(@String.0, @Nat.1)"
+              " && string_is_char_boundary(@String.0, @Nat.0)"),
+)
+# `string_from_char_code(n)` is the one-byte string of an ASCII code point:
+# no other code is a character of one byte.
+_FROM_CHAR_CODE_DOMAIN = Domain(requires="@Nat.0 < 128")
+
 # The two clamps' interval (#1978): `lo <= hi`, the IEEE `<=` for
 # `float_clamp`, so a NaN bound is outside it.
 _CLAMP_DOMAIN = Domain(requires="@Int.1 <= @Int.0")
@@ -316,14 +330,16 @@ _STRING_REPEAT_DOMAIN = Domain(
         f"&& string_length(@String.0) * @Nat.0 < {_REQUEST}"
     ),
 )
-# `string_pad_start(s, n, fill)` and `string_pad_end` ask for `n` bytes when
-# they pad, and for `string_length(s)` bytes when they do not.  An empty
-# `fill` returns `s` whatever `n` is, so it is in the domain; an `n` no
-# longer than `s` is below 2^31, since no string is that long, so the text
-# need not be named, and a call whose text the verifier cannot state (a
-# number rendered as text, padded to a literal width) is still decided.
+# `string_pad_start(s, n, fill)` and `string_pad_end` pad by one ASCII
+# character (#509): `string_length` counts bytes, and a `String` of one
+# byte is one ASCII character (spec section 2.2), so no pad ends inside a
+# character.  A pad asks for `n` bytes, and for `string_length(s)` bytes
+# when it does not pad; an `n` no longer than `s` is below 2^31, since no
+# string is that long, so the text need not be named, and a call whose text
+# the verifier cannot state (a number rendered as text, padded to a literal
+# width) is still decided.
 _STRING_PAD_DOMAIN = Domain(
-    requires=f"@Nat.0 < {_REQUEST} || string_length(@String.0) == 0",
+    requires=f"string_length(@String.0) == 1 && @Nat.0 < {_REQUEST}",
 )
 # `array_range(start, end)` asks for `element_bytes("Int")` (8) bytes for
 # each of its `max(0, end - start)` elements: `8 * (end - start) < 2^31` is
@@ -480,12 +496,14 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
     _fn("string_concat", (STRING, STRING), STRING,
         since="0.0.50", lowering=Inline("_translate_string_concat")),
     _fn("string_slice", (STRING, NAT, NAT), STRING,
-        since="0.0.50", lowering=Inline("_translate_string_slice")),
+        since="0.0.50", lowering=Inline("_translate_string_slice"),
+        domain=_SLICE_DOMAIN),
     _fn("string_char_code", (STRING, INT), NAT,
         since="0.0.50", lowering=Inline("_translate_char_code"),
         domain=_CHAR_CODE_DOMAIN),
     _fn("string_from_char_code", (NAT,), STRING,
-        since="0.0.74", lowering=Inline("_translate_from_char_code")),
+        since="0.0.74", lowering=Inline("_translate_from_char_code"),
+        domain=_FROM_CHAR_CODE_DOMAIN),
     _fn("string_repeat", (STRING, NAT), STRING,
         since="0.0.75",
         lowering=Inline("_translate_string_repeat"),
@@ -501,11 +519,10 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.77", lowering=Inline("_translate_parse_bool")),
     _fn("base64_encode", (STRING,), STRING,
         since="0.0.79", lowering=Inline("_translate_base64_encode")),
-    _fn("base64_decode", (STRING,), _result(STRING, STRING),
-        since="0.0.79", lowering=Inline("_translate_base64_decode")),
     # A `String` and an `Array<Byte>` are both a (ptr, len) pair over
-    # one-byte cells, so the string pair's emitters encode and decode bytes
-    # (#1711).
+    # one-byte cells, so the string's encoder encodes bytes (#1711);
+    # `base64_decode` is the library's, the bytes held to `bytes_to_string`
+    # (#509).
     _fn("base64_encode_bytes", (_array(BYTE),), STRING,
         since="0.2.4", lowering=Inline("_translate_base64_encode")),
     _fn("base64_decode_bytes", (STRING,), _result(_array(BYTE), STRING),
@@ -583,8 +600,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.73", lowering=Inline("_translate_join")),
     # --- String utilities (#470): `string_chars`, and the structural
     # splits `string_split` cannot express with one delimiter ----------
-    _fn("string_chars", (STRING,), _array(STRING),
-        since="0.0.118", lowering=Inline("_translate_string_chars")),
     _fn("string_lines", (STRING,), _array(STRING),
         since="0.0.118", lowering=Inline("_translate_string_lines")),
     _fn("string_words", (STRING,), _array(STRING),
@@ -597,8 +612,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.118",
         lowering=Inline("_translate_string_pad_end"),
         domain=_STRING_PAD_DOMAIN),
-    _fn("string_reverse", (STRING,), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_reverse")),
     _fn("string_trim_start", (STRING,), STRING,
         since="0.0.118", lowering=Inline("_translate_string_trim_start")),
     _fn("string_trim_end", (STRING,), STRING,
@@ -726,6 +739,12 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "md_has_heading": "0.0.84",
     "md_has_code_block": "0.0.84",
     "md_extract_code_blocks": "0.0.84",
+    # --- The character boundary, the functions by character, base64_decode
+    # (`string.vera`, #509) ---------------------------------------------
+    "string_is_char_boundary": "0.2.12",
+    "string_chars": "0.0.118",
+    "string_reverse": "0.0.118",
+    "base64_decode": "0.0.79",
     # --- String classifiers and capitalization (`string.vera`, #509) -----
     "string_is_digit": "0.2.12",
     "string_is_alpha": "0.2.12",

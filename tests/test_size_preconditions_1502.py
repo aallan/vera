@@ -45,7 +45,8 @@ import pytest
 
 from tests import pipeline
 from tests.node_helpers import harness_command, needs_node as _needs_node
-from vera.builtins import BUILTINS
+from vera.builtin_domains import clause_calls
+from vera.builtins import BUILTINS, Prelude
 from vera.types import PrimitiveType
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -79,6 +80,15 @@ REPEAT_PRE = _pre("string_repeat")
 PAD_PRE = _pre("string_pad_start")
 RANGE_PRE = _pre("array_range")
 CHAR_PRE = _pre("string_char_code")
+SLICE_PRE = _pre("string_slice")
+
+
+def _never_decided(name: str) -> bool:
+    """Whether *name*'s clause calls a function the library declares in
+    Vera, which the verifier reads through its contract: a literal call is
+    then a runtime check (`E532`), never a proof or a refutation."""
+    return any(isinstance(BUILTINS[c].lowering, Prelude)
+               for c in clause_calls(name) if c in BUILTINS)
 
 
 # ---------------------------------------------------------------------------
@@ -94,12 +104,15 @@ ROLES: dict[str, tuple[str, ...]] = {
     "array_slice": ("index", "index"),
     "string_slice": ("index", "index"),
     "string_char_code": ("index",),
+    # A position the library function compares with the text's length in
+    # 64 bits; it reads a byte only at a position inside the text (#509).
+    "string_is_char_boundary": ("position",),
     "string_repeat": ("count",),
     "string_pad_start": ("length",),
     "string_pad_end": ("length",),
     "json_array_get": ("index",),
-    # A code point, stored as one byte: not a size (see the report on
-    # #1502; its domain is a decision of its own).
+    # A code point, stored as one byte: not a size.  Its domain, a code
+    # below 128, is #509's.
     "string_from_char_code": ("code",),
     # A heading level compared with the tree's, as an i64 natively and a
     # Number in the browser: never narrowed to 32 bits.
@@ -208,7 +221,7 @@ public fn rep_ab(@Nat -> @Nat)
   string_length(string_repeat("ab", @Nat.0))
 }
 
-public fn pad_start_keep(@Nat -> @Nat)
+public fn pad_start_empty(@Nat -> @Nat)
   requires(true) ensures(true) effects(pure)
 {
   string_length(string_pad_start("abc", @Nat.0, ""))
@@ -220,7 +233,7 @@ public fn pad_start_x(@Nat -> @Nat)
   string_length(string_pad_start("abc", @Nat.0, "x"))
 }
 
-public fn pad_end_keep(@Nat -> @Nat)
+public fn pad_end_empty(@Nat -> @Nat)
   requires(true) ensures(true) effects(pure)
 {
   string_length(string_pad_end("abc", @Nat.0, ""))
@@ -276,17 +289,18 @@ SHAPES: tuple[Shape, ...] = (
     Shape("repeat_ab", "string_repeat", REPEAT_PRE,
           'string_length(string_repeat("ab", {m}))', "Nat",
           "rep_ab", lambda m: [m], lambda m: _sized(2 * m, 2 * m)),
-    # A pad of an empty fill is the text, whatever the target.
-    Shape("pad_start_keep", "string_pad_start", PAD_PRE,
+    # An empty fill is refused, whatever the target: the fill is one ASCII
+    # character (#509).  At 0282b860 a pad of an empty fill was the text.
+    Shape("pad_start_empty", "string_pad_start", PAD_PRE,
           'string_length(string_pad_start("abc", {m}, ""))', "Nat",
-          "pad_start_keep", lambda m: [m], lambda m: Outcome("value", 3)),
+          "pad_start_empty", lambda m: [m], lambda m: Outcome("refused")),
     Shape("pad_start_x", "string_pad_start", PAD_PRE,
           'string_length(string_pad_start("abc", {m}, "x"))', "Nat",
           "pad_start_x", lambda m: [m],
           lambda m: _sized(max(m, 3), max(m, 3))),
-    Shape("pad_end_keep", "string_pad_end", PAD_PRE,
+    Shape("pad_end_empty", "string_pad_end", PAD_PRE,
           'string_length(string_pad_end("abc", {m}, ""))', "Nat",
-          "pad_end_keep", lambda m: [m], lambda m: Outcome("value", 3)),
+          "pad_end_empty", lambda m: [m], lambda m: Outcome("refused")),
     Shape("pad_end_x", "string_pad_end", PAD_PRE,
           'string_length(string_pad_end("abc", {m}, "x"))', "Nat",
           "pad_end_x", lambda m: [m],
@@ -305,11 +319,13 @@ SHAPES: tuple[Shape, ...] = (
     Shape("range_across", "array_range", RANGE_PRE,
           "array_length(array_range({neg}, {m}))", "Int",
           "range", lambda m: [-m, m], lambda m: _sized(8 * 2 * m, 2 * m)),
-    # Clamped to the text or the array: no domain, and the exact slice.
-    Shape("str_slice", "string_slice", None,
+    # Clamped to the text or the array, and the exact slice.  A string's
+    # positions must fall on a character boundary (#509), a clause the
+    # verifier leaves to the run (`E532`); every one here does.
+    Shape("str_slice", "string_slice", SLICE_PRE,
           'string_length(string_slice("abc", 1, {m}))', "Nat",
           "str_slice", lambda m: [1, m], lambda m: Outcome("value", 2)),
-    Shape("str_slice_past", "string_slice", None,
+    Shape("str_slice_past", "string_slice", SLICE_PRE,
           'string_length(string_slice("abc", {m}, {m}))', "Nat",
           "str_slice", lambda m: [m, m], lambda m: Outcome("value", 0)),
     Shape("arr_slice", "array_slice", None,
@@ -355,7 +371,7 @@ class TestTheOracle:
         by = {s.name: s for s in SHAPES}
         for m in MAGNITUDES:
             assert by["repeat_empty"].oracle(m) == Outcome("value", 0)
-            assert by["pad_start_keep"].oracle(m) == Outcome("value", 3)
+            assert by["pad_start_empty"].oracle(m) == Outcome("refused")
             assert by["range_three"].oracle(m) == Outcome("value", 3)
         assert by["repeat_a"].oracle(2 ** 31 - 1) == Outcome("heap")
         assert by["range_to"].oracle(2 ** 28 - 1) == Outcome("heap")
@@ -429,7 +445,9 @@ def test_a_literal_call_is_decided_and_runs_as_decided(shape: Shape, m: int) -> 
         assert records == [], records
         assert "E501" not in codes
     else:
-        verdict = "violated/E501" if want.kind == "refused" else "verified"
+        verdict = ("tier3/E532" if _never_decided(shape.builtin)
+                   else "violated/E501" if want.kind == "refused"
+                   else "verified")
         assert records == [f"{shape.pre}|{verdict}"], (m, records)
     ran = pipeline.run(compiled, fn)
     _assert_outcome(shape, want, ran.value if ran.trap is None else None,
@@ -578,10 +596,18 @@ def test_repro_an_empty_string_repeated_any_number_of_times_is_empty() -> None:
     assert ran.trap is None and ran.value == 0
 
 
-def test_repro_a_pad_with_an_empty_fill_is_the_text() -> None:
-    codes, ran = _one(f'string_length(string_pad_end("abc", {INT_MAX}, ""))')
-    assert codes == []
-    assert ran.trap is None and ran.value == 3
+def test_repro_509_a_pad_with_an_empty_fill_is_refused() -> None:
+    """The fill is one ASCII character (#509): an empty fill, which at
+    0282b860 returned the text whatever the target, is refused at verify
+    and stops the run, at a width the size bound admits."""
+    src = ("public fn c(@Unit -> @Nat)\n  requires(true)\n  ensures(true)\n"
+           '  effects(pure)\n{\n  string_length(string_pad_end("abc", 5, ""))\n}\n')
+    verified = pipeline.verify(src, file="size_repro.vera")
+    # Decided before the run: an admitted empty fill would never end its fill.
+    assert [d.error_code for d in verified.diagnostics
+            if d.severity == "error"] == ["E501"]
+    ran = pipeline.run(src, "c", file="size_repro.vera")
+    assert ran.trap is not None and ran.trap.kind == "contract_violation"
 
 
 def test_repro_a_padded_rendering_is_proved() -> None:

@@ -1319,8 +1319,8 @@ public fn main(-> @Unit)
         assert node["stdout"] == "hi|"
 
     def test_string_pad(self, tmp_path: Path) -> None:
-        """pad_start/pad_end cycle the fill; pad of longer string is
-        a no-op; empty fill is a no-op (cannot infinitely loop).
+        """pad_start/pad_end repeat the one-character fill to the
+        width; a pad of a longer string is a no-op.
         """
         source = '''\
 public fn main(-> @Unit)
@@ -1330,25 +1330,16 @@ public fn main(-> @Unit)
   IO.print(",");
   IO.print(string_pad_end("x", 5, "0"));
   IO.print(",");
-  IO.print(string_pad_start("x", 7, "ab"));
+  IO.print(string_pad_start("x", 7, "-"));
   IO.print(",");
   IO.print(string_pad_start("hello", 3, "*"));
   IO.print(",");
-  -- empty-fill no-op: both sides should return input unchanged
-  IO.print(string_pad_start("x", 5, ""));
-  IO.print(",");
-  IO.print(string_pad_end("x", 5, ""));
-  IO.print(",");
-  IO.print(string_pad_start("hello", 10, ""))
+  IO.print(string_pad_end("hello", 5, "*"))
 }
 '''
         wasm_path, _ = _compile_vera(source, tmp_path)
         node = _run_node(wasm_path)
-        # pad_start target=7, slen=1, pad_len=6; fill="ab" cycled
-        # for 6 bytes starting at pos 0: a,b,a,b,a,b → "ababab" + "x".
-        assert node["stdout"] == (
-            "0000x,x0000,abababx,hello,x,x,hello"
-        )
+        assert node["stdout"] == "0000x,x0000,------x,hello,hello"
 
     def test_string_chars_count(self, tmp_path: Path) -> None:
         """string_chars("abc") has length 3; empty → 0."""
