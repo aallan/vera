@@ -2005,20 +2005,26 @@ def _op_args(lay: _Layout) -> str:
     )
 
 
-def _op_stdin_byte(name: str) -> Callable[[_Layout], str]:
+def _stdin_byte(name: str) -> str:
     """The adapter's one-byte read of stdin, for `IO.read_stdin_byte` and
     `IO.read_key_byte` alike (#1731): the stream has no terminal mode under
     wasi:cli 0.2.  The module turns the number into the Result and defines
     `IO.read_line` and `IO.read_char` over it (spec 9.5.1)."""
-    def emit(lay: _Layout) -> str:
-        return (
-            f"  (func $op_{name} (result i32)\n"
-            "    call $ensure_stdin\n"
-            "    call $arena_reset\n"
-            "    call $read_byte\n"
-            "  )"
-        )
-    return emit
+    return (
+        f"  (func $op_{name} (result i32)\n"
+        "    call $ensure_stdin\n"
+        "    call $arena_reset\n"
+        "    call $read_byte\n"
+        "  )"
+    )
+
+
+def _op_read_stdin_byte(lay: _Layout) -> str:
+    return _stdin_byte("read_stdin_byte")
+
+
+def _op_read_key_byte(lay: _Layout) -> str:
+    return _stdin_byte("read_key_byte")
 
 
 def _op_read_bytes(lay: _Layout) -> str:
@@ -2377,8 +2383,8 @@ def _op_write_bytes(lay: _Layout) -> str:
 _OP_EMITTERS: dict[str, Callable[[_Layout], str]] = {
     "print": _op_print,
     "stderr": _op_stderr,
-    "read_stdin_byte": _op_stdin_byte("read_stdin_byte"),
-    "read_key_byte": _op_stdin_byte("read_key_byte"),
+    "read_stdin_byte": _op_read_stdin_byte,
+    "read_key_byte": _op_read_key_byte,
     "args": _op_args,
     "get_env": _op_get_env,
     "time": _op_time,
