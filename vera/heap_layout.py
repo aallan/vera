@@ -8,9 +8,10 @@ arguments decide states that limit as its declared ``requires``
 (``vera/builtins.py``), so the clause the verifier proves and the check the
 call compiles are written from this one number.
 
-:data:`ELEMENT_BYTES` is the size of one array element held inline: an
+:func:`element_bytes` is the size of one array element: an
 ``Array<Int>``'s element is the eight bytes of an ``i64``, so a range of
-``n`` elements asks for ``8 n`` bytes.
+``n`` elements asks for ``8 n`` bytes, and :func:`length_limit` is the
+length no array of such elements reaches.
 """
 
 from __future__ import annotations
@@ -95,9 +96,8 @@ HANDLE_MASK = HANDLE_TAG - 1
 HEAP_CEILING = HANDLE_TAG
 
 #: The bytes one element of each inline-held element type takes in an
-#: array's backing store.  A pair (`String`, `Array<T>`) is eight bytes, and
-#: any other type a four-byte pointer; those are code generation's
-#: (``_element_mem_size``).
+#: array's backing store.  Every other element is a pair or a pointer
+#: (:func:`element_bytes`).
 ELEMENT_BYTES: Mapping[str, int] = {
     "Int": 8,
     "Nat": 8,
@@ -105,3 +105,52 @@ ELEMENT_BYTES: Mapping[str, int] = {
     "Bool": 1,
     "Byte": 1,
 }
+
+#: The bytes a (pointer, length) pair element takes: a `String` or an
+#: `Array<T>` held in an array.
+PAIR_BYTES = 8
+
+#: The bytes any other element takes: a four-byte heap pointer.
+POINTER_BYTES = 4
+
+
+def is_pair_name(name: str) -> bool:
+    """Whether the built-in element type *name* (resolved: an alias
+    followed, a ``Future`` stripped) is held as a (pointer, length) pair.
+    Code generation asks it only of a name no data type of the program
+    declares (``InferenceMixin._is_pair_element_type``)."""
+    return name in ("String", "Array") or name.startswith("Array<")
+
+
+def element_bytes(name: str, *, pair: bool) -> int:
+    """The bytes one element of the resolved type *name* takes in an
+    array's backing store, *pair* saying whether it is held as a pair.
+
+    The one table of element sizes: code generation lays an array out
+    with it (``InferenceMixin._element_mem_size``) and the verifier bounds
+    an array's length with it (``SmtContext._get_length_fn``)."""
+    size = ELEMENT_BYTES.get(name)
+    if size is not None:
+        return size
+    return PAIR_BYTES if pair else POINTER_BYTES
+
+
+#: The fewest bytes any element takes, so the weakest length bound: the
+#: one stated of an array whose element's size the verifier cannot tell.
+MIN_ELEMENT_BYTES = min(*ELEMENT_BYTES.values(), PAIR_BYTES, POINTER_BYTES)
+
+
+def length_limit(size: int) -> int:
+    """The fewest elements of *size* bytes each that no array holds: the
+    smallest ``n`` with ``n * size >= ALLOC_REQUEST_LIMIT``.
+
+    An array that is not empty lies in one block `$alloc` handed out, every
+    producer asks for at least ``length * size`` bytes for it through
+    ``$alloc_n``, ``$extend`` or a host's ``alloc`` (spec §12.5.2), and
+    `$alloc` refuses a request of ``ALLOC_REQUEST_LIMIT`` bytes or more, so
+    its length is below this.  An empty array's length, 0, is below it
+    too, whether or not it has a block.  The verifier states it of every
+    array (``SmtContext._get_length_fn``), with the size the array's sort
+    fixes or :data:`MIN_ELEMENT_BYTES`, and `array_range`'s domain bounds
+    its count by it (``vera.builtins``)."""
+    return -(-ALLOC_REQUEST_LIMIT // size)

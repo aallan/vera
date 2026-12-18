@@ -665,6 +665,7 @@ class TestTheWiring:
 # pull requests that each add one do not meet on the same line.
 MARKED_FILES = (
     "test_alloc_split_merge_2016.py",
+    "test_array_length_bound_1502.py",
     "test_array_literal_element_type_1952.py",
     "test_array_literal_elements_1584.py",
     "test_array_literal_open_position_1668.py",
@@ -774,6 +775,7 @@ MARKED_FILES = (
     "test_sibling_provenance_1866.py",
     "test_size_preconditions_1502.py",
     "test_solver_history_1785.py",
+    "test_sort_kinds_1502.py",
     "test_source_boundary_chars_1790.py",
     "test_source_encoding_1728_1666.py",
     "test_string_classifiers_509.py",

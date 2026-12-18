@@ -736,6 +736,8 @@ public forall<T> fn array_length(@Array<T> -> @Int)
 
 Returns the number of elements in an array. The result is always non-negative. `array_length` is generic over the element type.
 
+The result is also below the length no array of its element type reaches. An array that is not empty lies in one block the allocator handed out, of at least its length times the bytes one element takes (Chapter 11, Section 11.12.1), and the allocator refuses a request at its limit or above (Chapter 12, Section 12.5.2), so that product is below the limit. An empty array has length 0, and may have no block at all. The verifier assumes both facts of every array (Chapter 6, Section 6.8), with the element size its model of the array fixes, which is not always the size an element takes. It is the element's own size for an element of type `Int`, `Nat`, `Float64`, `Bool` or `String`, and a pair's for an array of arrays whose elements it models as arrays (the result of an `array_map` to arrays, say). Every other array is bounded with one byte an element, the smallest size any element takes, so its bound is the weakest one: an array of `Byte`, of a data type (a tuple, an `Option` and every other built-in data type among them), of a `Future` of any payload, of a `Map` or a `Set`, of a type variable or of a function, and an array of arrays passed as a parameter. So `array_range(0, array_length(@Array<Int>.0))` meets `array_range`'s precondition (Section 9.6.3) while `array_range(0, array_length(@Array<Int>.0) + 1)` does not, and neither the length of an `Array<Byte>` nor that of an `Array<Future<Int>>`, whose elements take eight bytes each, bounds an `Array<Int>` range.
+
 ```
 let @Array<Int> = [10, 20, 30];
 array_length(@Array<Int>.0)

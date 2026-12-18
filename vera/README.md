@@ -561,7 +561,7 @@ ensures joins the assumptions about the call's result.
 | `&&`, `\|\|`, `==>` | `z3.And`, `z3.Or`, `z3.Implies` |
 | `!`, `-` (unary) | `z3.Not`, negation |
 | `if c then t else e` | `z3.If(c, t, e)` |
-| `array_length(arr)` | Uninterpreted function, constrained `>= 0` |
+| `array_length(arr)` | Uninterpreted function, constrained `>= 0` and below `heap_layout.length_limit` of the element size the array's sort fixes, one byte (`MIN_ELEMENT_BYTES`) where it fixes none (`SmtContext._get_length_fn`, `_element_bytes_of`, #1502) |
 | `abs(x)` | `z3.If(x >= 0, x, -x)` |
 | `min(a, b)` | `z3.If(a <= b, a, b)` |
 | `max(a, b)` | `z3.If(a >= b, a, b)` |

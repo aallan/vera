@@ -207,7 +207,7 @@ _SPAN_LINES += [
 # on every line, and a lone "\r" can appear mid-line.  ECMAScript's "."
 # excludes "\r" where Python's does not, so these are the shapes that
 # tell a grammar naming its own character classes from one leaning on
-# the shorthands (see vera/markdown_grammar.py).
+# the shorthands (spec §9.7.3, "Character classes").
 _CR_LINES: list[str] = [
     "# heading\r",
     "###### six\r",

@@ -183,6 +183,14 @@ const TRAP_TABLE = {
 // HANDLE_TAG in vera/heap_layout.py.  scripts/render_lists.py writes this block.
 const HANDLE_TAG = 0x80000000;
 // render_lists:end handle-tag
+// render_lists:begin element-sizes
+// The bytes an array element takes when it is a (pointer, length) pair
+// (a String or an Array) and when it is a pointer (any other element the
+// runtime builds): PAIR_BYTES and POINTER_BYTES in vera/heap_layout.py.
+// scripts/render_lists.py writes this block.
+const PAIR_BYTES = 8;
+const POINTER_BYTES = 4;
+// render_lists:end element-sizes
 const stateCells = {}; // State<T> stacks: { TypeName: [value, ...] } — top is [-1]
 // #920: the WASM value type (`i32`/`i64`/`f64`) of each State<T> cell, keyed
 // by the mangled type suffix — the SAME key as `stateCells`.  Populated from
@@ -492,14 +500,14 @@ function allocOrdering(tag) {
 function allocArrayOfStrings(strings) {
   const count = strings.length;
   if (count === 0) return [0, 0];
-  const backingPtr = alloc(count * 8);
+  const backingPtr = alloc(count * PAIR_BYTES);
   // GC-rooting (#706): root the backing array across the per-element
   // string allocs.
   return gcRooted(backingPtr, () => {
     for (let i = 0; i < count; i++) {
       const [sPtr, sLen] = allocString(strings[i]);
-      writeI32(backingPtr + i * 8, sPtr);
-      writeI32(backingPtr + i * 8 + 4, sLen);
+      writeI32(backingPtr + i * PAIR_BYTES, sPtr);
+      writeI32(backingPtr + i * PAIR_BYTES + 4, sLen);
     }
     return [backingPtr, count];
   });
@@ -1323,20 +1331,20 @@ function buildImportObject(module, moduleBytes) {
     const build = mapExport('map_from_arrays$ks_v' + vt);
     if (count === 0) return build(0, 0, 0, 0);
     return gcGuard(() => {
-      const keysPtr = alloc(count * 8);
+      const keysPtr = alloc(count * PAIR_BYTES);
       gcShadowPush(keysPtr);
-      const valsPtr = alloc(count * (vt === 's' ? 8 : 4));
+      const valsPtr = alloc(count * (vt === 's' ? PAIR_BYTES : POINTER_BYTES));
       gcShadowPush(valsPtr);
       for (let i = 0; i < count; i++) {
         const [kp, kl] = allocString(String(pairs[i][0]));
-        writeI32(keysPtr + i * 8, kp);
-        writeI32(keysPtr + i * 8 + 4, kl);
+        writeI32(keysPtr + i * PAIR_BYTES, kp);
+        writeI32(keysPtr + i * PAIR_BYTES + 4, kl);
         if (vt === 's') {
           const [vp, vl] = allocString(String(pairs[i][1]));
-          writeI32(valsPtr + i * 8, vp);
-          writeI32(valsPtr + i * 8 + 4, vl);
+          writeI32(valsPtr + i * PAIR_BYTES, vp);
+          writeI32(valsPtr + i * PAIR_BYTES + 4, vl);
         } else {
-          writeI32(valsPtr + i * 4, pairs[i][1]);
+          writeI32(valsPtr + i * POINTER_BYTES, pairs[i][1]);
         }
       }
       return build(keysPtr, count, valsPtr, count);
@@ -1357,14 +1365,14 @@ function buildImportObject(module, moduleBytes) {
       gcShadowPush(kp);
       const keys = [];
       for (let i = 0; i < count; i++) {
-        keys.push(readString(readI32(kp + i * 8), readI32(kp + i * 8 + 4)));
+        keys.push(readString(readI32(kp + i * PAIR_BYTES), readI32(kp + i * PAIR_BYTES + 4)));
       }
       const [vp] = mapExport('map_values$v' + vt)(mapPtr);
       const pairs = [];
       for (let i = 0; i < count; i++) {
         const v = vt === 's'
-          ? readString(readI32(vp + i * 8), readI32(vp + i * 8 + 4))
-          : readI32(vp + i * 4) >>> 0;
+          ? readString(readI32(vp + i * PAIR_BYTES), readI32(vp + i * PAIR_BYTES + 4))
+          : readI32(vp + i * POINTER_BYTES) >>> 0;
         pairs.push([keys[i], v]);
       }
       return pairs;
@@ -2135,13 +2143,13 @@ function buildImportObject(module, moduleBytes) {
     const count = children.length;
     let arrPtr = 0;
     if (count > 0) {
-      arrPtr = alloc(count * 4);
+      arrPtr = alloc(count * POINTER_BYTES);
       gcShadowPush(arrPtr);
       for (let i = 0; i < count; i++) {
         const cp = writeHtml(children[i]);
         // cp needs no root of its own: nothing allocates before it
         // is stored into arrPtr's block, which is rooted.
-        writeI32(arrPtr + i * 4, cp);
+        writeI32(arrPtr + i * POINTER_BYTES, cp);
       }
     }
     const ptr = alloc(24);
@@ -2182,7 +2190,7 @@ function buildImportObject(module, moduleBytes) {
     }
     const children = [];
     for (let i = 0; i < arrLen; i++) {
-      children.push(readHtml(readI32(arrPtr + i * 4)));
+      children.push(readHtml(readI32(arrPtr + i * POINTER_BYTES)));
     }
     return { tag: 'element', name, attrs, children };
   }
@@ -2276,7 +2284,7 @@ function buildImportObject(module, moduleBytes) {
   if (needed.has("html_parse")) {
     imports.vera.html_parse = (ptr, len) => {
       const text = readString(ptr, len);
-      // Same failure-domain split as hostMdParse: only parsing
+      // The failure domain is split: only parsing
       // (DOMParser + domToHtml) failures become Err(String); a
       // failure in the gcGuard walk below traps loudly.
       let root;
@@ -2322,11 +2330,11 @@ function buildImportObject(module, moduleBytes) {
       const count = matches.length;
       let arrPtr = 0;
       if (count > 0) {
-        arrPtr = alloc(count * 4);
+        arrPtr = alloc(count * POINTER_BYTES);
         // GC-rooting (#706): root arrPtr across writeHtml's allocations.
         gcRooted(arrPtr, () => {
           for (let i = 0; i < count; i++) {
-            writeI32(arrPtr + i * 4, writeHtml(matches[i]));
+            writeI32(arrPtr + i * POINTER_BYTES, writeHtml(matches[i]));
           }
         });
       }

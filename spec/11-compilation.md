@@ -587,6 +587,10 @@ Element sizes in linear memory:
 | `Bool` | 1 | `i32.load8_u` | `i32.store8` |
 | `Int` / `Nat` | 8 | `i64.load` | `i64.store` |
 | `Float64` | 8 | `f64.load` | `f64.store` |
+| `String` / `Array<T>` | 8 | two `i32.load` | two `i32.store` |
+| any other type | 4 | `i32.load` | `i32.store` |
+
+A `String` or an array element is its `(ptr, len)` pair, and any other element (a data type, a tuple, a `Map`, a `Set`, a closure) is a pointer to its heap block. A `Future<T>` element is laid out as its `T`. `vera/heap_layout.py` holds these sizes (`element_bytes`), and the compiler and the verifier read them from there.
 
 ### 11.12.2 Array Literal Allocation
 

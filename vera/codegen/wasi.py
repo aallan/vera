@@ -60,6 +60,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from vera.heap_layout import PAIR_BYTES
 from vera.builtins import (
     HOST_FAMILIES,
     HOST_IMPORTS,
@@ -1923,7 +1924,7 @@ def _op_args(lay: _Layout) -> str:
         "    local.set $n\n"
         "    local.get $n\n"
         "    i64.extend_i32_u\n"
-        "    i32.const 8\n"
+        f"    i32.const {PAIR_BYTES}\n"
         "    call $alloc_n\n"
         "    local.set $backing\n"
         "    global.get $gc_sp\n"
@@ -3286,7 +3287,7 @@ def _serve_handle(
     ;; while each header's strings are copied in
     local.get $ecnt
     i64.extend_i32_u
-    i32.const 8
+    i32.const {PAIR_BYTES}
     call $alloc_n
     local.set $hk
     global.get $gc_sp
@@ -3295,7 +3296,7 @@ def _serve_handle(
     call $shadow_push
     local.get $ecnt
     i64.extend_i32_u
-    i32.const 8
+    i32.const {PAIR_BYTES}
     call $alloc_n
     local.set $hv
     local.get $hv
