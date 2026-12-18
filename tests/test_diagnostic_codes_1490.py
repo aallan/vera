@@ -1083,9 +1083,31 @@ def test_e800_s_text_wraps_its_kind_s_fix_at_72_columns(tmp_path: Path) -> None:
 
 #: A host binding's refusal: its exception unwinds through no frame of the
 #: program's own.
-_HOST_ERROR = ("public fn main(@Unit -> @Unit)\n  requires(true) ensures(true) "
-               "effects(<IO>)\n{\n  IO.print(\"before\");\n"
-               "  IO.print(json_stringify(JNumber(nan())))\n}\n")
+#: A host binding's refusal (`decimal_mul`'s range, spec section 9.7.2):
+#: a `host_error` whose backtrace holds no frame of the program's own.
+_HOST_ERROR = """\
+private fn dec(@String -> @Decimal)
+  requires(true) ensures(true) effects(pure)
+{
+  match decimal_from_string(@String.0) {
+    Some(@Decimal) -> @Decimal.0,
+    None -> decimal_from_int(0)
+  }
+}
+
+private fn squared(@Decimal, @Nat -> @Decimal)
+  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
+{
+  if @Nat.0 == 0 then { @Decimal.0 } else { squared(decimal_mul(@Decimal.0, @Decimal.0), @Nat.0 - 1) }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print("before");
+  IO.print(decimal_to_string(decimal_mul(squared(dec("1e999999"), 39), squared(dec("1e999999"), 39))))
+}
+"""
 
 
 def test_e800_with_no_frame_of_the_program_s_is_located_at_the_file(

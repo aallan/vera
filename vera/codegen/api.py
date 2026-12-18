@@ -49,7 +49,6 @@ from vera.runtime.html import register_html
 from vera.runtime.http import register_http
 from vera.runtime.db import register_db
 from vera.runtime.inference import register_inference
-from vera.runtime.json import register_json
 from vera.runtime.math import register_math
 from vera.runtime.md import register_md
 from vera.runtime.random import register_random
@@ -487,7 +486,6 @@ HOST_BINDERS: Mapping[str, Binder] = {
     "decimal": lambda linker, names, env: register_decimal(
         linker, names, env.decimal_store, env.host_store_refs),
     "wrap": _bind_own,
-    "json": lambda linker, names, env: register_json(linker, names),
     "html": lambda linker, names, env: register_html(linker, names),
     "http": lambda linker, names, env: register_http(linker, names),
     "async": _bind_async,
@@ -1367,8 +1365,7 @@ def execute(
         # failure there is a genuine host-side failure during execution
         # and ``host_error`` is the right shape for it.  Keying on the type
         # name instead meant a ``ValueError`` from a host binding — a
-        # deliberate refusal like ``json_stringify``'s on a non-finite
-        # number — skipped the branch entirely and escaped as a raw
+        # deliberate refusal from a host binding — skipped the branch entirely and escaped as a raw
         # Python traceback, dropping the captured streams on the way
         # out.  ``host_print``'s invariant ("a user-level program must
         # never produce a Python traceback regardless of what it does")

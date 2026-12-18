@@ -150,6 +150,12 @@ _RAW_STDIN = (
     "writes stdin as UTF-8 text and opens it with Windows universal newlines"
 )
 
+_INHERITED_STDIN = (
+    "runs a WASI component that reads stdin; the WASI host hands the "
+    "component the process's own descriptor (inherit_stdin), which "
+    "pipeline.cli's in-process stdin never reaches"
+)
+
 #: The drivers that stay, ``"tests/<file>::<helper>"`` (a method as
 #: ``Class.method``) to the reason.
 ALLOWED: Mapping[str, str] = {
@@ -165,6 +171,7 @@ ALLOWED: Mapping[str, str] = {
     "tests/test_effect_op_determinism.py::_run_seeded": _HASH_SEED,
     "tests/test_field_layout_one_source_1466.py::_run": _ANOTHER_TREE,
     "tests/test_html.py::_try_parse": _LARK_TREE,
+    "tests/test_json_in_module_1731.py::_wasi": _INHERITED_STDIN,
     "tests/test_nonregular_data_rejected_1429.py::_cli": _DEADLINE,
     "tests/test_overflow_fails_closed_1417.py::_compiled": _SUBSTITUTED_TABLE,
     "tests/test_readme.py::_try_parse": _LARK_TREE,

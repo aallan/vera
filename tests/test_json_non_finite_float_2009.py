@@ -16,9 +16,9 @@ Neighbouring classes outside this boundary:
   currently return an integer pointer, and once ``#1876`` decodes them into
   Python containers the recursive normalisation tested here handles them
   without further CLI changes.
-- ``json_stringify`` (spec §9.7.1, ``vera/wasm/json_serde.py``): user-level
-  JSON serialisation inside Vera programs, which already refuses non-finite
-  numbers by its own rule.
+- ``json_stringify`` (spec §9.7.1, ``vera/library/json.vera``): user-level
+  JSON serialisation inside Vera programs, which refuses non-finite numbers
+  by its own rule.
 """
 
 from __future__ import annotations
