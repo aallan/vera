@@ -36,6 +36,7 @@ work of two sizes eight times apart.
 from __future__ import annotations
 
 import base64
+import decimal
 import functools
 import json
 import math
@@ -45,7 +46,6 @@ import re
 import struct
 import subprocess
 import sys
-import threading
 from pathlib import Path
 
 import pytest
@@ -56,7 +56,7 @@ import vera
 
 from tests import json_spec_oracle as oracle
 from tests import pipeline
-from tests.node_helpers import NODE, run_harness
+from tests.node_helpers import HAS_EXNREF, needs_node, run_harness
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/library/json.vera",
@@ -70,22 +70,40 @@ def _cli(args: list[str], *, stdin: str = "") -> pipeline.CliResult:
     return pipeline.cli(*args, stdin=stdin, budget_s=600)
 
 #: Reads a count, then that many base64 lines, and prints for each the
-#: base64 of `OK <json_stringify of the value>` (with ` -0` or ` +0` after a
-#: top-level zero, the sign `json_stringify` does not print) or `ERR <the
-#: Err message>`.
+#: base64 of `OK <json_stringify of the value>` (with ` -0` or ` +0` for
+#: each zero in the value, the sign `json_stringify` does not print, in the
+#: order `_zero_signs` visits them) or `ERR <the Err message>`.
 DRIVER = """
-private fn zero_sign(@Json -> @String)
+private fn zero_sign(@Float64 -> @String)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  match @Json.0 {
-    JNumber(@Float64) -> if @Float64.0 == 0.0 then {
-      if 1.0 / @Float64.0 < 0.0 then { " -0" } else { " +0" }
-    } else {
-      ""
-    },
-    _ -> ""
+  if @Float64.0 == 0.0 then {
+    if 1.0 / @Float64.0 < 0.0 then { " -0" } else { " +0" }
+  } else {
+    ""
+  }
+}
+
+-- @String.0 with the sign of every zero in the values @Array<Json>.0
+-- after it, breadth first, each container's elements or members in order.
+private fn zero_signs(@Array<Json>, @String, @Nat -> @String)
+  requires(true)
+  ensures(true)
+  decreases(@Nat.0)
+  effects(pure)
+{
+  if @Nat.0 == 0 || array_length(@Array<Json>.0) == 0 then {
+    @String.0
+  } else {
+    let @Array<Json> = array_slice(@Array<Json>.0, 1, array_length(@Array<Json>.0));
+    match @Array<Json>.1[0] {
+      JNumber(@Float64) -> zero_signs(@Array<Json>.0, string_concat(@String.0, zero_sign(@Float64.0)), @Nat.0 - 1),
+      JArray(@Array<Json>) -> zero_signs(array_concat(@Array<Json>.1, @Array<Json>.0), @String.0, @Nat.0 - 1),
+      JObject(@Map<String, Json>) -> zero_signs(array_concat(@Array<Json>.0, map_values(@Map<String, Json>.0)), @String.0, @Nat.0 - 1),
+      _ -> zero_signs(@Array<Json>.0, @String.0, @Nat.0 - 1)
+    }
   }
 }
 
@@ -97,7 +115,7 @@ private fn one(@String -> @String)
   match base64_decode(@String.0) {
     Err(@String) -> string_concat("BAD ", @String.0),
     Ok(@String) -> match json_parse(@String.0) {
-      Ok(@Json) -> string_join(["OK ", json_stringify(@Json.0), zero_sign(@Json.0)], ""),
+      Ok(@Json) -> zero_signs([@Json.0], string_concat("OK ", json_stringify(@Json.0)), 1000000),
       Err(@String) -> string_concat("ERR ", @String.0)
     }
   }
@@ -260,7 +278,84 @@ def _named_refusals() -> dict[str, str]:
         cells[f"escape-prefix-{esc!r}-closed"] = '"' + esc + '"'
     for code in range(0x20):
         cells[f"raw-control-{code:02x}"] = '"a' + chr(code) + 'b"'
+    # Every sentence after a character of two, three and four bytes: the
+    # offset counts bytes, which a count of characters would not match.
+    for width, char in ((2, "é"), (3, "日"), (4, "😀")):
+        for name, template in _AFTER_MULTIBYTE.items():
+            cells[f"after-{width}-byte-{name}"] = template.replace("C", char)
     return cells
+
+
+#: One refusal of each sentence, with a character `C` before its fault.
+_AFTER_MULTIBYTE = {
+    "expected-value": '["C",]', "string-key": '{"C":1,}', "colon": '{"C" 1}',
+    "comma-bracket": '["C" 2]', "comma-brace": '{"C":1 2}', "text-after": '"C" x',
+    "control": '"C\x01"', "ends-inside": '"C', "invalid-escape": '"C\\x"',
+    "lone": '"C\\ud83d"', "invalid-number": '["C",01]', "invalid-literal": '["C",tru]',
+    "constant": '["C",NaN]', "overflow": '["C",1e999]',
+}
+
+
+#: What may follow a high surrogate escape (`"\uD83D`), each named without a
+#: backslash: every one of the nine escape forms, the `\u` forms that are
+#: and are not a low surrogate, the malformed escapes, a `\u` cut short at
+#: each length, and the characters that are not a backslash.
+_AFTER_HIGH = {
+    "quote-escape": '\\"', "backslash-escape": "\\\\", "solidus-escape": "\\/",
+    "b-escape": "\\b", "f-escape": "\\f", "n-escape": "\\n", "r-escape": "\\r",
+    "t-escape": "\\t",
+    "low-first": "\\uDC00", "low": "\\uDE00", "low-last": "\\uDFFF", "low-lower-case": "\\ude00",
+    "high": "\\uD83D", "below-low": "\\uDBFF", "above-low": "\\uE000",
+    "letter": "\\u0041", "nul": "\\u0000",
+    "x-escape": "\\x", "upper-u-escape": "\\U0041", "digit-escape": "\\0",
+    "space-escape": "\\ ", "apostrophe-escape": "\\'", "non-ascii-escape": "\\é",
+    "raw-control-escape": "\\\n", "bad-hex": "\\u12zz", "bad-last-hex": "\\uDE0g",
+    "backslash-only": "\\", "u-only": "\\u", "one-digit": "\\u1", "two-digits": "\\u12",
+    "three-digits": "\\u123",
+    "nothing": "", "character": "x", "non-ascii": "é", "raw-control": "\x01",
+}
+
+#: The eight escapes of one letter, as spec section 9.7.1 lists them.
+_ONE_LETTER = '"\\/bfnrt'
+
+
+def _after_high_text(follower: str, closed: bool) -> str:
+    return '"\\uD83D' + follower + ('"' if closed else "")
+
+
+def _after_high_expected(text: str) -> str:
+    """The driver's output for *text*, a high surrogate escape at byte 1 and
+    what follows it from byte 7, by spec section 9.7.1's rules: a low
+    surrogate escape after it makes one character with it; a backslash
+    whose escape is malformed (not one of the nine forms, or a `\\u`
+    without its four hexadecimal digits) is `invalid escape` at that
+    backslash; anything else leaves the high surrogate lone, at byte 1."""
+    lone = "ERR " + oracle.lone_message(0xD83D, 1)
+    rest = text[7:]
+    if rest[:1] != "\\":
+        # A quote, a character, a raw control byte or the end of the text:
+        # the high surrogate is not followed by a low one.
+        return lone
+    letter = rest[1:2]
+    if letter == "u":
+        digits = rest[2:6]
+        if len(digits) < 4 or any(c not in "0123456789abcdefABCDEF" for c in digits):
+            return "ERR " + oracle._msg("invalid escape", 7)
+        unit = int(digits, 16)
+        if not 0xDC00 <= unit <= 0xDFFF:
+            return lone
+        if rest[6:] != '"':
+            return "ERR " + oracle._msg("the text ends inside a string", len(text.encode("utf-8")))
+        return "OK " + json.dumps(chr(0x10000 + (0xD83D - 0xD800) * 1024 + unit - 0xDC00),
+                                  ensure_ascii=False)
+    if letter and letter in _ONE_LETTER:
+        return lone
+    return "ERR " + oracle._msg("invalid escape", 7)
+
+
+def _after_high() -> dict[str, str]:
+    return {f"after-high-{name}-{'closed' if closed else 'open'}": _after_high_text(follower, closed)
+            for name, follower in _AFTER_HIGH.items() for closed in (False, True)}
 
 
 #: Accepted documents whose printed text pins one decision each.
@@ -279,6 +374,10 @@ _NAMED_DOCUMENTS = {
     "printer-escapes": '"\\u0000\\u0008\\u0009\\u000a\\u000c\\u000d\\u001f\\u001F\\"\\\\\\/\\u007f\\u2028\\u2029é"',
     "escaped-key": '{"\\n\\u0001":"\\t"}',
     "zero-forms": "[0,-0,0.0,-0.0,0e0,-0E-0]",
+    # The driver prints every zero's sign, so a sign lost where an element
+    # or a member is stored is seen at any depth.
+    "zero-members": '{"a":-0,"b":0,"c":{"d":-0.0,"e":0.0}}',
+    "zero-nested": '[[-0],[[0,-0e0]],{"z":-0E-0},[{"y":[-0.0]}]]',
 }
 
 
@@ -303,6 +402,21 @@ def _numbers() -> dict[str, str]:
         "e21": "1e21", "below-e21": "999999999999999999999", "e-7": "1e-7", "e-6": "0.000001",
         "huge-int": "1" + "0" * 400, "point-one": "0.1",
     }
+    # The subnormal ties, written exactly: `2^-1075` is half the smallest
+    # subnormal and goes to zero (even), `3 * 2^-1075` goes to twice it
+    # (even), and a decimal just above or below either goes to its nearer.
+    with decimal.localcontext() as context:
+        context.prec = 1200
+        half = decimal.Decimal(2) ** -1075
+        step = decimal.Decimal("1e-1100")
+        for name, tie in (("half-subnormal-tie", half), ("three-halves-subnormal-tie", 3 * half)):
+            cells[name] = format(tie, "e")
+            cells[f"neg-{name}"] = "-" + format(tie, "e")
+            cells[f"above-{name}"] = format(tie + step, "e")
+            cells[f"below-{name}"] = format(tie - step, "e")
+    cells.update({"three-e-minus-324": "3e-324", "four-e-minus-324": "4e-324",
+                  "neg-four-e-minus-324": "-4e-324", "seven-e-minus-324": "7e-324",
+                  "eight-e-minus-324": "8e-324"})
     rng = random.Random(9071)
     for digits in (17, 18, 19, 20, 25, 40, 100, 400, 800):
         mantissa = str(rng.randrange(1, 10)) + "".join(str(rng.randrange(10)) for _ in range(digits - 1))
@@ -316,7 +430,7 @@ def _numbers() -> dict[str, str]:
 
 @functools.cache
 def _cells() -> dict[str, str]:
-    cells = {**_generated(), **_mutations(), **_named_refusals(),
+    cells = {**_generated(), **_mutations(), **_named_refusals(), **_after_high(),
              **_NAMED_DOCUMENTS, **_numbers()}
     # The round trips: the text the spec gives each accepted document is a
     # document whose own text is itself.
@@ -334,10 +448,22 @@ def _expected(text: str) -> str:
         value = oracle.parse(text)
     except oracle.Refused as refused:
         return "ERR " + str(refused)
-    out = "OK " + oracle.dumps(value)
-    if isinstance(value, float) and value == 0.0:
-        out += " -0" if math.copysign(1.0, value) < 0 else " +0"
-    return out
+    return "OK " + oracle.dumps(value) + _zero_signs(value)
+
+
+def _zero_signs(value: oracle.JsonValue) -> str:
+    """The sign of every zero in *value*, in the driver's order: breadth
+    first, each container's elements or members in order."""
+    signs, queue = "", [value]
+    while queue:
+        item = queue.pop(0)
+        if isinstance(item, float) and item == 0.0:
+            signs += " -0" if math.copysign(1.0, item) < 0 else " +0"
+        elif isinstance(item, list):
+            queue.extend(item)
+        elif isinstance(item, dict):
+            queue.extend(item.values())
+    return signs
 
 
 # ---------------------------------------------------------------------------
@@ -370,7 +496,8 @@ def _compiled():
 
 def _native(texts: tuple[str, ...]) -> list[str]:
     ran = pipeline.run(_compiled(), stdin="\n".join(_stdin(list(texts))) + "\n")
-    return _decode(ran.stdout, len(texts))
+    # `execution` raises a trap that ended the run, after its last line too.
+    return _decode(ran.execution.stdout, len(texts))
 
 
 def _browser(texts: tuple[str, ...], tmp: Path) -> list[str]:
@@ -408,7 +535,9 @@ def _outputs(tmp: str) -> dict[str, dict[str, str]]:
     texts = tuple(_cells()[n] for n in names)
     native = _native(texts)
     hosts = {"native": native}
-    if NODE is not None:
+    # The browser leg runs where Node can run the harness; the native and
+    # WASI legs run everywhere (`test_the_browser_leg_ran` reports a skip).
+    if HAS_EXNREF:
         hosts["browser"] = _browser(texts, Path(tmp))
     hosts["wasi"] = _wasi(texts, Path(tmp))
     return {name: {host: out[i] for host, out in hosts.items()} for i, name in enumerate(names)}
@@ -425,6 +554,23 @@ def test_cell(cell: str, outputs: dict[str, dict[str, str]]) -> None:
     got = outputs[cell]
     expected = _expected(_cells()[cell])
     assert set(got.values()) == {expected}, (cell, got, expected)
+
+
+@needs_node
+def test_the_browser_leg_ran(outputs: dict[str, dict[str, str]]) -> None:
+    """Every cell has the browser's output beside the other two."""
+    assert all(set(got) == {"native", "browser", "wasi"} for got in outputs.values())
+
+
+@pytest.mark.parametrize("cell", sorted(_after_high()))
+def test_an_escape_after_a_high_surrogate_is_read_by_the_spec_s_rule(
+        cell: str, outputs: dict[str, dict[str, str]]) -> None:
+    """What follows a high surrogate escape, against the expectation the
+    spec's rule gives in this file, not the oracle's: the oracle and the
+    library could share a misreading that a comparison of the two cannot
+    see."""
+    got = outputs[cell]
+    assert set(got.values()) == {_after_high_expected(_cells()[cell])}, (cell, got)
 
 
 @pytest.mark.parametrize("cell", sorted(n for n in _numbers()))
@@ -583,19 +729,16 @@ def test_depth_and_width(op: str, shape: str, n: int, cap: int | None) -> None:
     assert got == len_of(op, shape, n) or got == "heap_exhausted", (op, shape, n, cap, got)
 
 
-def test_eager_collection_sample(tmp_path: Path) -> None:
+def test_eager_collection_sample(monkeypatch: pytest.MonkeyPatch) -> None:
     """A sample of the cells under a collection before every allocation
     (`VERA_EAGER_GC=1`) prints what it prints without one."""
     names = sorted(_cells())[::25]
     texts = tuple(_cells()[n] for n in names)
-    os.environ["VERA_EAGER_GC"] = "1"
-    try:
-        compiled = pipeline.compile(DRIVER, file="json_driver_eager.vera")
-        assert compiled.ok
-        ran = pipeline.run(compiled, stdin="\n".join(_stdin(list(texts))) + "\n")
-    finally:
-        del os.environ["VERA_EAGER_GC"]
-    assert _decode(ran.stdout, len(texts)) == [_expected(t) for t in texts]
+    monkeypatch.setenv("VERA_EAGER_GC", "1")
+    compiled = pipeline.compile(DRIVER, file="json_driver_eager.vera")
+    assert compiled.ok
+    ran = pipeline.run(compiled, stdin="\n".join(_stdin(list(texts))) + "\n")
+    assert _decode(ran.execution.stdout, len(texts)) == [_expected(t) for t in texts]
 
 
 # ---------------------------------------------------------------------------
@@ -606,14 +749,14 @@ def test_repro_negative_zero_keeps_its_sign() -> None:
     """`-0` decodes to negative zero on every runtime; the native host's
     parser returned positive zero (an integer)."""
     ran = pipeline.run(_compiled(), stdin="\n".join(_stdin(["-0"])) + "\n")
-    assert _decode(ran.stdout, 1) == ["OK 0 -0"]
+    assert _decode(ran.execution.stdout, 1) == ["OK 0 -0"]
 
 
 def test_repro_a_malformed_document_has_the_spec_s_sentence() -> None:
     """Each runtime worded a malformed document's `Err` in its host parser's
     words; the spec now gives the sentence and the byte."""
     ran = pipeline.run(_compiled(), stdin="\n".join(_stdin(["[1,]"])) + "\n")
-    assert _decode(ran.stdout, 1) == ["ERR json_parse: expected a value at byte 3"]
+    assert _decode(ran.execution.stdout, 1) == ["ERR json_parse: expected a value at byte 3"]
 
 
 def test_repro_depth_is_bounded_by_memory_not_the_host() -> None:
@@ -712,7 +855,7 @@ def test_repro_a_non_finite_jnumber_stops_the_program_on_every_runtime(
             diag.get("trap_kind"), diag["description"].split("\n")[0],
             envelope.get("stdout"))
     assert set(seen.values()) == {(*_NAN_TRAP, "before\n")}, seen
-    if NODE is not None:
+    if HAS_EXNREF:
         wasm = tmp_path / "nan.wasm"
         compiled = pipeline.compile(_NAN_PROGRAM, file="nan.vera")
         assert compiled.ok
@@ -760,27 +903,14 @@ public fn main(@Unit -> @Unit)
 
 @functools.cache
 def _work(shape: str, n: int) -> dict[str, int]:
-    saved = os.environ.pop("VERA_WORK_COUNTERS", None)
-    os.environ["VERA_WORK_COUNTERS"] = "1"
-    try:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("VERA_WORK_COUNTERS", "1")
         compiled = pipeline.compile(_COST_PROGRAM, file="cost.vera")
-        assert compiled.ok, compiled
-    finally:
-        os.environ.pop("VERA_WORK_COUNTERS", None)
-        if saved is not None:
-            os.environ["VERA_WORK_COUNTERS"] = saved
+    assert compiled.ok, compiled
     doc = _COST_SHAPES[shape](n)
-    result: dict[str, object] = {}
-
-    def run() -> None:
-        result["ran"] = pipeline.run(compiled, stdin=doc + "\n").execution
-
-    worker = threading.Thread(target=run, daemon=True)
-    worker.start()
-    worker.join(120)
-    if worker.is_alive():
-        pytest.fail(f"{shape} at {n} did not finish in 120 s")
-    ran = result["ran"]
+    # The run's budget is the suite's one way to stop a run that does not
+    # end: past it the worker process ends, naming this test.
+    ran = pipeline.run(compiled, stdin=doc + "\n", budget_s=120).execution
     # Each shape is written in json_stringify's canonical form, so the round
     # trip prints the document itself.
     assert ran.stdout == str(len(doc)), ran.stdout[:200]

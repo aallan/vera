@@ -600,6 +600,40 @@ where {
     }
   }
 
+  -- The character the one-letter escape whose letter is @Nat.0 writes,
+  -- or 256 when @Nat.0 is not one of the eight letters.
+  fn jp_short(@Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 == 34 || @Nat.0 == 92 || @Nat.0 == 47 then {
+      @Nat.0
+    } else {
+      if @Nat.0 == 98 then {
+        8
+      } else {
+        if @Nat.0 == 102 then {
+          12
+        } else {
+          if @Nat.0 == 110 then {
+            10
+          } else {
+            if @Nat.0 == 114 then {
+              13
+            } else {
+              if @Nat.0 == 116 then {
+                9
+              } else {
+                256
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   -- The escape whose backslash is at @Nat.0: its text and the index after it.
   fn jp_escape(@String, @Nat -> @Result<Tuple<String, Nat>, String>)
     requires(true)
@@ -607,33 +641,14 @@ where {
     effects(pure)
   {
     let @Nat = jp_at(@String.0, @Nat.0 + 1);
-    if @Nat.0 == 34 || @Nat.0 == 92 || @Nat.0 == 47 then {
-      Ok(Tuple(string_from_char_code(@Nat.0), @Nat.1 + 2))
+    if @Nat.0 == 117 then {
+      jp_unicode(@String.0, @Nat.1)
     } else {
-      if @Nat.0 == 98 then {
-        Ok(Tuple(string_from_char_code(8), @Nat.1 + 2))
+      let @Nat = jp_short(@Nat.0);
+      if @Nat.0 == 256 then {
+        Err(jp_message("invalid escape", @Nat.2))
       } else {
-        if @Nat.0 == 102 then {
-          Ok(Tuple(string_from_char_code(12), @Nat.1 + 2))
-        } else {
-          if @Nat.0 == 110 then {
-            Ok(Tuple(string_from_char_code(10), @Nat.1 + 2))
-          } else {
-            if @Nat.0 == 114 then {
-              Ok(Tuple(string_from_char_code(13), @Nat.1 + 2))
-            } else {
-              if @Nat.0 == 116 then {
-                Ok(Tuple(string_from_char_code(9), @Nat.1 + 2))
-              } else {
-                if @Nat.0 == 117 then {
-                  jp_unicode(@String.0, @Nat.1)
-                } else {
-                  Err(jp_message("invalid escape", @Nat.1))
-                }
-              }
-            }
-          }
-        }
+        Ok(Tuple(string_from_char_code(@Nat.0), @Nat.2 + 2))
       }
     }
   }
@@ -698,7 +713,13 @@ where {
             }
           }
         } else {
-          Err(jp_lone(@Int.0, @Nat.0))
+          -- A backslash after the high surrogate whose escape is malformed
+          -- is that escape's fault, at its own backslash (spec 9.7.1).
+          if jp_at(@String.0, @Nat.0 + 6) == 92 && jp_short(jp_at(@String.0, @Nat.0 + 7)) == 256 then {
+            Err(jp_message("invalid escape", @Nat.0 + 6))
+          } else {
+            Err(jp_lone(@Int.0, @Nat.0))
+          }
         }
       } else {
         if @Int.0 >= 56320 && @Int.0 <= 57343 then {

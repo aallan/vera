@@ -24,7 +24,7 @@ with no adversarial input registered fails it
 (`test_every_registered_host_builtin_has_cells`).  Each cell runs natively
 and on the browser runtime (Node), the same module bytes; its result is a
 value of the declared type, or a refusal the spec names.  The cells whose
-total signature still traps (the recursive JSON, HTML and Markdown tree
+total signature still traps (the recursive HTML and Markdown tree
 walks, and `html_query`'s rooting) are strict xfails naming #1502 and the
 cause: the second part of the fix makes those walks iterative.
 
@@ -626,7 +626,8 @@ def test_repro_the_module_goes_on_after_a_caught_failure(monkeypatch: pytest.Mon
     compiled = pipeline.compile(_REPRO, file="repro_eager.vera")
     assert compiled.ok
     ran = pipeline.run(compiled, "deep_then_go_on")
-    parts = ran.stdout.split("|")
+    # `execution` raises a trap that ended the run, after its last print too.
+    parts = ran.execution.stdout.split("|")
     # `json_parse` is the module's own (spec §9.7.1): its depth is bounded
     # only by memory.
     assert parts[0] == "Ok: array"
@@ -689,12 +690,19 @@ def test_repro_the_wrapper_passes_the_runtime_trap_types() -> None:
 # named, and never takes the failure value.  At the base of #1502's second
 # round each of these returned `Err` or `None` on at least one host.
 
+# Each function calls its one failure-valued import first and no other host
+# import, so the invariant breaks inside that import's wrapper.
 _INVARIANT_SRC = r"""
+public fn mp(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(match md_parse("# a\n\n*b* and [c](d)\n\n- e\n- f") { Ok(@MdBlock) -> "Ok", Err(@String) -> string_concat("Err: ", @String.0) })
+}
+
 public fn hp(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(html_to_string(HtmlElement("a", map_insert(map_new(), "title", "t"), [HtmlText("x")])));
-  IO.print(match html_parse("<a title=\"t\">x</a>") { Ok(@HtmlNode) -> html_to_string(@HtmlNode.0), Err(@String) -> string_concat("Err: ", @String.0) })
+  IO.print(match html_parse("<a title=\"t\">x</a>") { Ok(@HtmlNode) -> "Ok", Err(@String) -> string_concat("Err: ", @String.0) })
 }
 
 public fn dfs(@Unit -> @Unit)
@@ -752,27 +760,33 @@ class Invariant:
     kind: str
     #: Text the message holds on both hosts (empty: the kind's own).
     names: str
+    #: The hosts the import reaches the broken invariant on.
+    hosts: tuple[str, ...] = ("native", "browser")
 
 
 INVARIANTS: dict[str, Invariant] = {
-    "missing $gc_push (html_parse)": Invariant(
-        "hp", _drop('  (export "vera.gc_push" (func $gc_push))\n'), "host_error", "gc_push"),
-    # `html_to_string` reads the attributes through the module's
-    # `map_keys$ks` on both hosts; `html_parse`, which builds a map, needs
-    # a `DOMParser` the Node harness does not have.
-    "missing map export (html_to_string)": Invariant(
-        "hp", _drop('  (export "map_keys$ks" (func $map_keys$ks))\n'),
-        "host_error", "map_keys$ks"),
+    # `md_parse` roots the tree it builds through the module's `$gc_push`
+    # on both hosts.
+    "missing $gc_push (md_parse)": Invariant(
+        "mp", _drop('  (export "vera.gc_push" (func $gc_push))\n'), "host_error", "gc_push"),
+    # `html_parse` is the one failure-valued import that builds a map (an
+    # element's attributes).  Natively only: the Node harness has no
+    # `DOMParser`, so the browser's `html_parse` returns its `Err` before
+    # it builds anything, and no failure-valued import reaches a map
+    # export in Node.
+    "missing map export (html_parse)": Invariant(
+        "hp", _drop('  (export "map_from_arrays$ks_vs" (func $map_from_arrays$ks_vs))\n'),
+        "host_error", "map_from_arrays$ks_vs", hosts=("native",)),
     "missing register_wrapper (decimal_from_string)": Invariant(
         "dfs", _drop('  (export "vera.register_wrapper" (func $register_wrapper))\n'),
         "host_error", "register_wrapper"),
-    "missing allocator (html_parse)": Invariant(
-        "hp", _drop('  (export "vera.alloc" (func $alloc))\n'), "host_error", "vera.alloc"),
+    "missing allocator (md_parse)": Invariant(
+        "mp", _drop('  (export "vera.alloc" (func $alloc))\n'), "host_error", "vera.alloc"),
     # The host pushes through the module's own `$gc_push` (#1719), which
     # stores at `$gc_sp`: a negative one is an address past the end of
     # memory, and the store traps there.
-    "negative shadow-stack pointer (html_parse)": Invariant(
-        "hp", _edit(r'(\(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )\d+', r"\g<1>-8"),
+    "negative shadow-stack pointer (md_parse)": Invariant(
+        "mp", _edit(r'(\(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )\d+', r"\g<1>-8"),
         "out_of_bounds", ""),
     "stale Decimal handle (decimal_div)": Invariant(
         "dd", _forged_args("$vera.decimal_div", 99999, 99998), "host_error",
@@ -801,7 +815,7 @@ def _invariant_module(name: str) -> tuple[object, bytes]:
 
 def _invariant_cells() -> list[object]:
     return [pytest.param(name, host, id=f"{name.split(' (')[0].replace(' ', '_')}-{host}")
-            for name in INVARIANTS for host in ("native", "browser")]
+            for name, invariant in INVARIANTS.items() for host in invariant.hosts]
 
 
 @pytest.mark.parametrize(("name", "host"), _invariant_cells())

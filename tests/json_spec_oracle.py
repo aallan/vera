@@ -156,6 +156,12 @@ class _Reader:
                 if unit is None:
                     raise Refused(_msg("invalid escape", i))
                 if 0xD800 <= unit <= 0xDBFF:
+                    if self.at(i + 6) == ord("\\") and self.at(i + 7) != ord("u") \
+                            and self.at(i + 7) not in _SIMPLE_ESCAPES:
+                        # "A high surrogate escape followed by a backslash
+                        # whose escape is malformed reports `invalid escape`
+                        # at that second backslash."
+                        raise Refused(_msg("invalid escape", i + 6))
                     if self.at(i + 6) != ord("\\") or self.at(i + 7) != ord("u"):
                         raise Refused(lone_message(unit, i))
                     low = self.hex4(i + 8)

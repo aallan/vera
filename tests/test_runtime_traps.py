@@ -37,6 +37,7 @@ import pytest
 
 from vera.cli import cmd_run
 from vera.codegen.api import CompileResult
+from vera.runtime.boundary import HostRefusal
 from vera.runtime.traps import (
     WasmTrapError,
     _classify_host_error,
@@ -3001,8 +3002,9 @@ public fn main(@Unit -> @Unit)
         # dropped.  This is the field the pre-fix path discarded.
         assert exc.stdout == "before"
         # The original exception stays reachable for anyone debugging
-        # the host binding itself.
-        assert isinstance(exc.__cause__, RuntimeError)
+        # the host binding itself: the binding's refusal, by its own type
+        # (a `RuntimeError` would admit a `WasmTrapError` too).
+        assert isinstance(exc.__cause__, HostRefusal)
 
     def test_text_mode_prints_a_vera_error_not_a_traceback(
         self, tmp_path: Path, capsys: CaptureFixture[str],
@@ -3090,7 +3092,7 @@ class TestHostErrorDebugKnob1302:
 
         monkeypatch.setenv("VERA_DEBUG_HOST_ERRORS", "1")
         result = self._compile(tmp_path)
-        with pytest.raises(RuntimeError) as excinfo:
+        with pytest.raises(HostRefusal) as excinfo:
             execute(result)
         assert not isinstance(excinfo.value, WasmTrapError)
         assert "decimal_mul: the result's exponent is outside the range" in str(excinfo.value)
@@ -3140,7 +3142,9 @@ class TestHostErrorDebugKnob1302:
 
         monkeypatch.setenv("VERA_DEBUG_HOST_ERRORS", value)
         result = self._compile(tmp_path)
-        expected: type[BaseException] = RuntimeError if enabled else WasmTrapError
+        # The binding's own type: `WasmTrapError` is a `RuntimeError`, so a
+        # `RuntimeError` here would pass with the knob unread.
+        expected: type[BaseException] = HostRefusal if enabled else WasmTrapError
         with pytest.raises(expected):
             execute(result)
 
@@ -3158,7 +3162,7 @@ class TestHostErrorDebugKnob1302:
         monkeypatch.setenv("VERA_DEBUG_HOST_ERRORS", "1")
         path = tmp_path / "knob_cli.vera"
         path.write_text(self._SRC, encoding="utf-8")
-        with pytest.raises(RuntimeError):
+        with pytest.raises(HostRefusal):
             cmd_run(str(path))
 
 

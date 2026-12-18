@@ -10,6 +10,7 @@ from tests.codegen_helpers import (
     _compile_ok,
     _run,
     _run_io,
+    wat_fn_names,
 )
 
 
@@ -51,8 +52,11 @@ public fn main(-> @Int)
 { json_array_length(JNull) }
 """
         result = _compile_ok(source)
-        assert "$json_parse" not in result.wat
-        assert "$json_stringify" not in result.wat
+        # A defined function's symbol is `$:json_parse`; `wat_fn_names`
+        # reads each definition's name whole.
+        names = wat_fn_names(result.wat)
+        assert "json_parse" not in names, names
+        assert "json_stringify" not in names, names
 
     def test_json_null_array_length(self) -> None:
         """json_array_length(JNull) returns 0."""

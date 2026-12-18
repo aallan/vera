@@ -292,21 +292,30 @@ def _growth(module: CompileResult, fn: str) -> int:
     return peaks[1] - peaks[0]
 
 
+class AllocatorHeld(Exception):
+    """A run that returned and measured exactly the growth the allocator,
+    not the call, is known to hold: the one outcome an expected failure in
+    `_ALLOCATOR_HELD` accepts.  A trap, or any other growth over the bound,
+    fails as itself."""
+
+
 # The cells the allocator, not the call, holds over their bound: each is a
-# strict expected failure whose reason names the mechanism and the measure.
-_ALLOCATOR_HELD: dict[tuple[str, str], str] = {
-    ("json_parse", "eager"): (
+# strict expected failure at the bytes a kept result it measures, whose
+# reason names the mechanism and the measure.
+_ALLOCATOR_HELD: dict[tuple[str, str], tuple[int, str]] = {
+    ("json_parse", "eager"): (60, (
         "first fit places each call's 16-byte boxes in the 24-byte holes its "
         "dropped boxes leave, and the 8-byte rest it cuts lies between live "
         "blocks where only a 1-byte request fits, so one stays stranded per "
         "kept result: 60 bytes a result against a bound of 52 "
-        "(the allocator's, reproduced on main without JSON)"),
+        "(the allocator's, reproduced on main without JSON)")),
 }
 
 
 @pytest.mark.parametrize(("name", "collection"), [
     pytest.param(name, collection, id=f"{name}-{collection}", marks=(
-        [pytest.mark.xfail(strict=True, reason=_ALLOCATOR_HELD[name, collection])]
+        [pytest.mark.xfail(strict=True, raises=AllocatorHeld,
+                           reason=_ALLOCATOR_HELD[name, collection][1])]
         if (name, collection) in _ALLOCATOR_HELD else []))
     for name in _NAMES for collection in ("eager", "ordinary")])
 def test_a_kept_result_holds_its_own_blocks(name: str, collection: str) -> None:
@@ -314,6 +323,9 @@ def test_a_kept_result_holds_its_own_blocks(name: str, collection: str) -> None:
     eager = collection == "eager"
     bound = cell.kept if eager else cell.kept + cell.dropped
     growth = _growth(_module(eager), f"k{_NAMES.index(name)}")
+    held = _ALLOCATOR_HELD.get((name, collection))
+    if held is not None and growth == 300 * held[0]:
+        raise AllocatorHeld(f"{name} under {collection} collection: {growth / 300} bytes a kept result")
     assert growth <= 300 * bound, (name, collection, growth / 300, bound)
 
 

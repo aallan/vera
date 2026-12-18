@@ -1252,10 +1252,10 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "json_as_int": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                     ("tier3", "float_to_int_domain"): 1},
     # A function's `where` helpers count as the function's.
-    "json_parse": {("verified", "requires"): 33, ("verified", "ensures"): 33,
+    "json_parse": {("verified", "requires"): 34, ("verified", "ensures"): 34,
                    ("verified", "div_zero"): 19, ("verified", "int_overflow"): 22,
                    ("tier3", "call_pre"): 5, ("tier3", "decreases"): 6,
-                   ("tier3", "index_bounds"): 6, ("tier3", "int_overflow"): 53,
+                   ("tier3", "index_bounds"): 6, ("tier3", "int_overflow"): 51,
                    ("tier3", "nat_sub"): 6,
                    # JNumber's refined field: proved where a parsed value is
                    # placed in an array or a map, checked at run time over
