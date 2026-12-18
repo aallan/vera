@@ -385,7 +385,7 @@ String operations are provided as built-in functions:
 ```
 string_length(@String.0)                -- returns Nat
 string_concat(@String.0, @String.1)     -- returns String
-string_slice(@String.0, @Nat.0, @Nat.1) -- returns String
+string_slice(@String.0, @Nat.0, @Nat.1) -- returns String (positions on character boundaries, §9.6.13)
 string_char_code(@String.0, @Int.0)     -- returns Nat (ASCII code at index)
 parse_nat(@String.0)                    -- returns Result<Nat, String>
 parse_int(@String.0)                    -- returns Result<Int, String>
@@ -393,7 +393,7 @@ parse_float64(@String.0)                -- returns Result<Float64, String>
 parse_bool(@String.0)                   -- returns Result<Bool, String>
                                         -- strict: only "true" and "false" are valid
 base64_encode(@String.0)                -- returns String (RFC 4648)
-base64_decode(@String.0)                -- returns Result<String, String>
+base64_decode(@String.0)                -- returns Result<String, String> (Err unless the bytes are UTF-8)
 base64_encode_bytes(@Array<Byte>.0)     -- returns String (RFC 4648, over bytes)
 base64_decode_bytes(@String.0)          -- returns Result<Array<Byte>, String>
 string_to_bytes(@String.0)              -- returns Array<Byte> (the string's UTF-8 bytes)
@@ -407,7 +407,7 @@ await(@Future<T>.0)                    -- returns T (effects(<Async>))
 int_to_string(@Int.0)                   -- returns String
 bool_to_string(@Bool.0)                 -- returns String ("true" or "false")
 nat_to_string(@Nat.0)                   -- returns String
-byte_to_string(@Byte.0)                 -- returns String (single character)
+byte_to_string(@Byte.0)                 -- returns String (the value in decimal, "0" to "255")
 float_to_string(@Float64.0)             -- returns String
 string_strip(@String.0)                 -- returns String (trim whitespace)
 ```
@@ -431,7 +431,7 @@ String interpolation provides ergonomic syntax for building strings from mixed t
 **Type rules.** An interpolated string is an expression of type String. Each interpolated expression is type-checked independently:
 
 - If the expression has type String, it is used directly.
-- If the expression has type Int, Nat, Bool, Byte, or Float64, it is automatically converted using the appropriate built-in (`int_to_string`, `nat_to_string`, `bool_to_string`, `byte_to_string`, `float_to_string`).
+- If the expression has type Int, Nat, Bool, Byte, or Float64, it is automatically converted using the appropriate built-in (`int_to_string`, `nat_to_string`, `bool_to_string`, `byte_to_string`, `float_to_string`). A `Byte` prints as its value in decimal, as an `Int` does: `"\(@Byte.0)"` is `"65"` for the byte 65, not `"A"`; `string_from_char_code` makes the one-character string of an ASCII code.
 - All other types produce error E148.
 
 Membership is decided on the expression's **resolved** type, not on how that type is spelled: a type alias and a refinement type both interpolate exactly as the primitive they resolve to (`type Warm = { @Float64 | @Float64.0 > 0.0 };` renders as a `Float64`). A refinement predicate constrains which values exist; it does not change how one of them prints.

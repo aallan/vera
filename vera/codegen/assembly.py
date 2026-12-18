@@ -857,8 +857,8 @@ class AssemblyMixin:
                 f"  (global $heap_ptr (export \"{runtime_export('heap_ptr')}\") "
                 f"(mut i32) (i32.const {gc_heap_start}))"
             )
-            # #692: $gc_sp is exported so host walkers (`write_html`,
-            # markdown serde) can root intermediate WASM heap
+            # #692: $gc_sp is exported so a host walker (`write_html`)
+            # can root intermediate WASM heap
             # pointers across allocations: they push through the module's
             # `$gc_push` export (#1719) and pop by restoring the `$gc_sp`
             # they saved.  Without that, a Python-held `arr_ptr` from

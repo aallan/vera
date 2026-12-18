@@ -1167,6 +1167,8 @@ public fn main(@Unit -> @Unit)
 
 
 class TestByteToString:
+    """`byte_to_string` is the byte's value in decimal (#509)."""
+
     def test_letter_a(self) -> None:
         src = """
 public fn f(@Byte -> @Unit)
@@ -1175,7 +1177,7 @@ public fn f(@Byte -> @Unit)
   IO.print(byte_to_string(@Byte.0))
 }
 """
-        assert _run_io(src, fn="f", args=[65]) == "A"
+        assert _run_io(src, fn="f", args=[65]) == "65"
 
     def test_digit(self) -> None:
         src = """
@@ -1185,7 +1187,7 @@ public fn f(@Byte -> @Unit)
   IO.print(byte_to_string(@Byte.0))
 }
 """
-        assert _run_io(src, fn="f", args=[48]) == "0"
+        assert _run_io(src, fn="f", args=[48]) == "48"
 
 
 class TestIntToStringAlias:

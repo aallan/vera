@@ -434,7 +434,7 @@ where {
   }
 
   fn jp_hex_digit(@Nat -> @String)
-    requires(true)
+    requires(@Nat.0 < 16)
     ensures(true)
     effects(pure)
   {
@@ -604,7 +604,7 @@ where {
   -- or 256 when @Nat.0 is not one of the eight letters.
   fn jp_short(@Nat -> @Nat)
     requires(true)
-    ensures(true)
+    ensures(@Nat.result < 128 || @Nat.result == 256)
     effects(pure)
   {
     if @Nat.0 == 34 || @Nat.0 == 92 || @Nat.0 == 47 then {
@@ -1136,7 +1136,7 @@ where {
   }
 
   fn js_hex_digit(@Nat -> @String)
-    requires(true)
+    requires(@Nat.0 < 16)
     ensures(true)
     effects(pure)
   {
@@ -1148,7 +1148,7 @@ where {
   }
 
   fn js_escape_byte(@Nat -> @String)
-    requires(true)
+    requires(@Nat.0 < 256)
     ensures(true)
     effects(pure)
   {

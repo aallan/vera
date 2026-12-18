@@ -228,6 +228,10 @@ _SHAPES: dict[str, tuple[str, str]] = {
     "nat_to_string": ("@Int", "string_length(nat_to_string(@Int.0))"),
     "string_from_char_code": (
         "@Int", "string_length(string_from_char_code(@Int.0))"),
+    # The library's character boundary (#509), a Vera function: its `@Nat`
+    # parameter is guarded at its entry as a user function's is.
+    "string_is_char_boundary": (
+        "@Int", 'if string_is_char_boundary("ab", @Int.0) then { 1 } else { 0 }'),
     "string_pad_end": ("@Int", 'string_length(string_pad_end("ab", @Int.0, "x"))'),
     "string_pad_start": (
         "@Int", 'string_length(string_pad_start("ab", @Int.0, "x"))'),

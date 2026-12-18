@@ -57,6 +57,7 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/float_print.py",
     "vera/wasm/calls_strings.py",
     "vera/codegen/assembly.py",
+    "vera/library/markdown.vera",
 ])
 
 
@@ -82,7 +83,27 @@ _SORTED = 16  # `hamt$sorted`: two buffers of 4 bytes an entry (input-sized)
 _COPY = 8     # string_lines / string_words copy their input (input-sized)
 _PRELUDE = 16  # a prelude accessor's intermediate `Option<Json>`
 _DIGITS = 24  # the integer renderer's 20-byte digit buffer
-_CAPITALIZE = 32  # string_capitalize's two slices and their case-mapped copies, 8 each
+# `string_chars`, `string_reverse`, `string_capitalize` and `base64_decode`
+# are Vera code in the library (#509), and drop what they build on the way.
+# `string_chars("a-b")` drops the one-element array its first `array_append`
+# made (16), moved once when the array first grows; it keeps an extendable
+# array block of capacity 4 (40) and three 1-byte strings (8 each), so its
+# cell keeps 80, where the emitter it replaced kept a 32-byte block.
+_CHARS = 16
+# `string_reverse("a-b")`: `string_chars`'s array, strings and dropped
+# block (80) and `array_reverse`'s array (32), all dropped once `string_join`
+# has built the 8-byte result.
+_REVERSE = 112
+# `string_capitalize("a-b")`: `string_chars` (80), `array_slice` of the
+# first character (16), `string_join` of it (8) and `string_upper` of that
+# (8), `array_slice` of the rest (24), `string_join` of it (8) and
+# `string_lower` of that (8); `string_concat` builds the 16-byte result.
+# At 0282b860, two `string_slice` calls and their case-mapped copies, 8
+# each (32).
+_CAPITALIZE = 152
+# `base64_decode("YWJj")`: `base64_decode_bytes`'s `Ok` and its byte array
+# (32), dropped once `bytes_to_string` has built the kept result.
+_BASE64_DECODE = 32
 # `json_parse` and `json_stringify` are Vera code in the library (#1731), and
 # drop what their helpers build.  `json_parse("1")`: the initial stack `JNull`
 # and pending `None` (16 each), the number's `string_slice` (8, input-sized),
@@ -95,6 +116,22 @@ _JSON_PARSE = 168
 # loop's `Tuple` (24), `float_to_string`'s text (8, input-sized) and the output
 # `Array<String>` (16, an extendable block: 8 of capacity and its used length).
 _JSON_STRINGIFY = 120
+# The five Markdown built-ins are Vera code in the library too (#1731), and
+# keep their pending work in frames on the heap, so a call drops more than it
+# keeps.  `md_parse("# a")` allocates 420 bytes a call under the work
+# counters and keeps 132: the 288 it drops are its line offsets, its frames
+# and the tuples each step returns.  Those collect as they build up, so the
+# high-water grows 215 bytes a result, within the 96 this cell has held
+# since the host implementation.
+_MD_PARSE = 96
+# `md_render(MdCodeBlock("vera", "a"))` allocates 792 bytes a call and keeps
+# 40, the exact-size copy of its text; the 752 it drops (its frames, its
+# state and the text it extends) collect as they build up, so the high-water
+# does not grow beside the 40.  The 136 is the host implementation's bound.
+_MD_RENDER = 136
+# `md_has_heading`, `md_has_code_block` and `md_extract_code_blocks` answer a
+# lone leaf block without a walk, and so drop nothing of their own.
+_MD_WALK = 0
 
 CELLS: dict[str, Cell] = {
     "array_append": Cell("Array<Int>", _A, "array_append(@Array<Int>.0, 3)", 48),
@@ -163,7 +200,8 @@ CELLS: dict[str, Cell] = {
     "parse_float64": Cell("Result<Float64, String>", "", 'parse_float64("1.5")', 36),
     "parse_bool": Cell("Result<Bool, String>", "", 'parse_bool("true")', 36),
     "base64_encode": Cell("String", _S, "base64_encode(@String.0)", 24),
-    "base64_decode": Cell("Result<String, String>", "", 'base64_decode("YWJj")', 44),
+    "base64_decode": Cell("Result<String, String>", "", 'base64_decode("YWJj")', 44,
+                           _BASE64_DECODE),
     "base64_encode_bytes": Cell("String", 'let @Array<Byte> = string_to_bytes("abc");',
                                 "base64_encode_bytes(@Array<Byte>.0)", 24),
     "base64_decode_bytes": Cell("Result<Array<Byte>, String>", "",
@@ -177,10 +215,18 @@ CELLS: dict[str, Cell] = {
     "url_parse": Cell("Result<UrlParts, String>", "", 'url_parse("https://e.com/p?q=1#f")', 92),
     "url_join": Cell("String", 'let @UrlParts = UrlParts("https", "e.com", "/p", "q=1", "f");',
                      "url_join(@UrlParts.0)", 48),
-    "md_parse": Cell("Result<MdBlock, String>", "", 'md_parse("# a")', 132),
-    "md_render": Cell("String", _MD, "md_render(@MdBlock.0)", 40),
+    "md_parse": Cell("Result<MdBlock, String>", "", 'md_parse("# a")', 132, _MD_PARSE),
+    "md_render": Cell("String", _MD, "md_render(@MdBlock.0)", 40, _MD_RENDER),
     "md_extract_code_blocks": Cell("Array<String>", _MD,
-                                   'md_extract_code_blocks(@MdBlock.0, "vera")', 40),
+                                   'md_extract_code_blocks(@MdBlock.0, "vera")', 40, _MD_WALK),
+    # A `Bool` is not a heap value: these two keep an `Int` cell (8) beside
+    # `array_range`'s, and hold nothing of the call's.  `md_has_code_block`
+    # also drops the array `md_extract_code_blocks` returns it (16).
+    "md_has_heading": Cell("Int", _MD,
+                           "if md_has_heading(@MdBlock.0, 1) then { 1 } else { 0 }", 16, _MD_WALK),
+    "md_has_code_block": Cell("Int", _MD,
+                              'if md_has_code_block(@MdBlock.0, "vera") then { 1 } else { 0 }',
+                              16, _MD_WALK + 16),
     "json_parse": Cell("Result<Json, String>", "", 'json_parse("1")', 52, _JSON_PARSE),
     "json_stringify": Cell("String", "let @Json = JNumber(1.5);", "json_stringify(@Json.0)", 24,
                            _JSON_STRINGIFY),
@@ -213,7 +259,10 @@ CELLS: dict[str, Cell] = {
     "int_to_string": Cell("String", "", "int_to_string(-12345)", 32, _DIGITS),
     "bool_to_string": Cell("String", "", "bool_to_string(true)", 16),
     "nat_to_string": Cell("String", "", "nat_to_string(7)", 24, _DIGITS),
-    "byte_to_string": Cell("String", "", "byte_to_string(65)", 24),
+    # `byte_to_string` prints the byte's number by the integer renderer
+    # (#509), so it drops the digit buffer `nat_to_string` drops; at
+    # 0282b860 it allocated its one byte alone and dropped nothing.
+    "byte_to_string": Cell("String", "", "byte_to_string(65)", 24, _DIGITS),
     "float_to_string": Cell("String", "", "float_to_string(1.5)", 24),
     "string_strip": Cell("String", 'let @String = " a ";', "string_strip(@String.0)", 24),
     "string_index_of": Cell("Option<Nat>", _S, 'string_index_of(@String.0, "b")', 36),
@@ -223,14 +272,14 @@ CELLS: dict[str, Cell] = {
     "string_split": Cell("Array<String>", _S, 'string_split(@String.0, "-")', 56),
     "string_join": Cell("String", 'let @Array<String> = ["a", "b"];',
                         'string_join(@Array<String>.0, "-")', 24),
-    "string_chars": Cell("Array<String>", _S, "string_chars(@String.0)", 72),
+    "string_chars": Cell("Array<String>", _S, "string_chars(@String.0)", 80, _CHARS),
     "string_lines": Cell("Array<String>", 'let @String = "a\\nb";', "string_lines(@String.0)",
                          56, _COPY),
     "string_words": Cell("Array<String>", 'let @String = "a b";', "string_words(@String.0)",
                          56, _COPY),
     "string_pad_start": Cell("String", _S, 'string_pad_start(@String.0, 5, "*")', 32),
     "string_pad_end": Cell("String", _S, 'string_pad_end(@String.0, 5, "*")', 32),
-    "string_reverse": Cell("String", _S, "string_reverse(@String.0)", 24),
+    "string_reverse": Cell("String", _S, "string_reverse(@String.0)", 24, _REVERSE),
     "string_trim_start": Cell("String", 'let @String = " a";', "string_trim_start(@String.0)", 24),
     "string_trim_end": Cell("String", 'let @String = "a ";', "string_trim_end(@String.0)", 24),
     "string_capitalize": Cell("String", _S, "string_capitalize(@String.0)", 32,

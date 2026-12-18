@@ -1493,7 +1493,10 @@ _MATRIX_EXPECTED: dict[tuple[str, str], tuple[bool, list]] = {
         True, [("verified", None), ("verified", None), ("tier3", "E534")]),
     ("disclosed", "store"): (
         True, [("verified", None), ("tier3", None), ("tier3", "E506")]),
-    ("disclosed", "call_pre"): (True, [("verified", None), ("tier3", "E532")]),
+    # The first is `mk`'s own `string_slice` call: its positions must fall
+    # on a character boundary (#509), which every call checks at run time.
+    ("disclosed", "call_pre"): (
+        True, [("tier3", "E532"), ("verified", None), ("tier3", "E532")]),
 }
 
 

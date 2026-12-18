@@ -449,6 +449,7 @@ _A_HANG = '''\
 import time
 
 import vera.cli
+import vera.prelude
 from tests import pipeline
 
 _SOURCE = (
@@ -456,6 +457,9 @@ _SOURCE = (
     "  effects(pure)\\n{\\n  @Int.0\\n}\\n")
 
 
+# Each stage test makes one ordinary call before it lowers the budget: a
+# process's first call also parses the library, and the budget is for the
+# stage that hangs.
 def _spin(*args, **kwargs):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
@@ -473,12 +477,28 @@ def _spin_in_recursion(*args, **kwargs):
 
 
 def test_a_stage_past_its_budget(monkeypatch):
+    pipeline.verify(_SOURCE)
     monkeypatch.setattr(pipeline, "DEFAULT_BUDGET_S", 2.0, raising=False)
     monkeypatch.setattr(pipeline, "_verify_program", _spin)
     pipeline.verify(_SOURCE)
 
 
+def test_a_stage_past_its_budget_after_a_slow_start(monkeypatch):
+    real = vera.prelude._parse_source
+    slept = []
+
+    def slow(*args, **kwargs):
+        if not slept:
+            slept.append(1)
+            time.sleep(3)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(vera.prelude, "_parse_source", slow)
+    test_a_stage_past_its_budget(monkeypatch)
+
+
 def test_a_stage_in_recursion_past_its_budget(monkeypatch):
+    pipeline.verify(_SOURCE)
     monkeypatch.setattr(pipeline, "DEFAULT_BUDGET_S", 2.0, raising=False)
     monkeypatch.setattr(pipeline, "_verify_program", _spin_in_recursion)
     pipeline.verify(_SOURCE)
@@ -514,7 +534,9 @@ os.close(_null)
     ("test_a_command_past_its_budget", ("-n", "1")),
     ("test_a_stage_past_its_budget", ("-p", "no:xdist")),
     ("test_a_stage_past_its_budget", ("-p", "no:xdist", "-p", "_windows_worker")),
-], ids=["stage-xdist", "command-xdist", "stage-plain", "stage-windows-worker"])
+    ("test_a_stage_past_its_budget_after_a_slow_start", ("-p", "no:xdist")),
+], ids=["stage-xdist", "command-xdist", "stage-plain", "stage-windows-worker",
+        "stage-slow-start"])
 def test_a_call_past_its_budget_ends_its_run_naming_the_test(
     hang: str, runner: tuple[str, ...], tmp_path: Path,
 ) -> None:

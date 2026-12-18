@@ -12,7 +12,7 @@ The standard library comprises:
 - **Built-in functions**: `array_length`, `array_append`, `array_range`, and `array_concat` for arrays, numeric operations (`abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `pow`), type conversions (`int_to_float`, `float_to_int`, `nat_to_int`, `int_to_nat`, `byte_to_int`, `int_to_byte`), Float64 predicates (`float_is_nan`, `float_is_infinite`, `nan`, `infinity`), string search (`string_contains`, `string_starts_with`, `string_ends_with`, `string_index_of`), string transformation (`string_strip`, `string_upper`, `string_lower`, `string_replace`, `string_split`, `string_join`, `string_char_code`, `string_from_char_code`), regular expressions (`regex_match`, `regex_find`, `regex_find_all`, `regex_replace`), plus functions for vector similarity, which are specified but not implemented (§9.6.19).
 - **Decimal type**: `Decimal` for exact decimal arithmetic via host imports (see §9.7.2). Exact in both the Python runtime (`decimal.Decimal`) and the browser runtime (scaled-BigInt engine), which mirror each other operation-for-operation over finite decimal values.
 - **Json type**: `Json` ADT for structured data interchange: parse, query, and serialize JSON via the built-in functions §9.7.1 lists.
-- **Markdown type**: `MdBlock` and `MdInline` ADTs for agent-oriented document structure: parse, render, and query Markdown via pure host-import functions (see §9.7.3).
+- **Markdown type**: `MdBlock` and `MdInline` ADTs for agent-oriented document structure: parse, render, and query Markdown with pure functions written in the standard library's Vera source (see §9.7.3).
 - **Html type**: `HtmlNode` ADT for parsing and querying HTML documents: parse, serialize, query, and extract text via the built-in functions §9.7.4 lists.
 - **Built-in abilities**: `Eq`, `Ord`, `Hash` and `Show`, the type constraints for generic programming. The `Ordering` ADT (`Less`, `Equal`, `Greater`) supports `Ord`'s `compare` operation.
 
@@ -57,7 +57,7 @@ Every Vera program implicitly has access to a **standard prelude** that provides
 
 In addition, Option/Result combinators (`option_unwrap_or`, `option_map`, `option_and_then`, `result_unwrap_or`, `result_map`) and array operations (`array_slice`, `array_map`, `array_filter`, `array_fold`) are automatically available.
 
-The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `io`, `json`, `html`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions; the rest are part of every program.
+The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `io`, `json`, `html`, `markdown`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions, and the `markdown` file only when one of them names its functions (`MdBlock` and `MdInline` are built-in types); the rest are part of every program.
 
 An operation of the `IO` effect may be defined in the library rather than by a host: the function `io_op` in `io.vera` is the definition of the operation `IO.op`.  Its declaration is where the operation's signature is written; a qualified call `IO.op(...)` is a call of it, reached as a call of any library function is; and it is not a built-in a program calls by its own name (a call `io_op(...)` is refused as a call of an unknown function, E200, and a declaration of that name as a redefinition, E151).  `IO.read_file` and `IO.write_file` are defined so (Section 9.5.1).
 
@@ -1400,7 +1400,29 @@ public fn test_infinity(@Unit -> @Float64)
 
 ### 9.6.13 String Search
 
-String search functions test for the presence or position of substrings. All are pure, take `String` arguments, and operate on raw bytes (ASCII). The verifier models `string_contains`, `string_starts_with` and `string_ends_with` as the Z3 string operations `Contains`, `PrefixOf` and `SuffixOf`, so a contract that uses them can verify at Tier 1; `string_index_of` is Tier 3.
+String search functions test for the presence or position of substrings. All are pure, take `String` arguments, and compare bytes. The verifier models `string_contains`, `string_starts_with` and `string_ends_with` as the Z3 string operations `Contains`, `PrefixOf` and `SuffixOf`, so a contract that uses them can verify at Tier 1; `string_index_of` is Tier 3.
+
+#### Positions and character boundaries
+
+A **position** in a string is a byte offset: `0` is the first byte, and `string_length(s)` is the end, after the last. Every built-in that returns a position (`string_index_of`) or takes one (`string_slice`, §9.6.14) counts bytes. A `String` is well-formed UTF-8 (Section 2.2), so a position either begins a character or falls inside one.
+
+A position `i` is on a **character boundary** of `s` when it is outside `s`'s bytes (`i` is `0`, or `i` is `string_length(s)` or past it), or when the byte at `i` is not a UTF-8 continuation byte (`0x80`–`0xBF`), so a character begins there. A position past the end is read as the end, so it is on a boundary.
+
+<!-- vera:skip-parse category="FRAGMENT" reason="string_is_char_boundary signature (no body)" -->
+```vera
+public fn string_is_char_boundary(@String, @Nat -> @Bool)
+  requires(true) ensures(true) effects(pure)
+```
+
+`string_is_char_boundary(s, i)` is this definition, written in Vera in the standard library (`vera/library/string.vera`), and the one place it is written. A built-in whose declared `requires` calls it for a position it takes, as `string_slice`'s does (§9.6.14), returns no string that cuts a character in two: a call whose position is not on a boundary stops with a contract violation naming the built-in (Section 11.8.5). `string_chars` (§9.6.22) cuts a string at its boundaries. Not every position a built-in takes must be on a boundary: `string_char_code` (§9.6.14) reads the byte at any position inside the string, a continuation byte's included, and returns a number, not a string. The verifier reads `string_is_char_boundary` through its contract alone and states nothing about a string's bytes (Section 6.4.3), so it neither proves nor refutes such a clause, over a literal string either: every call is checked at run time (`E532`, Tier 3).
+
+<!-- vera:skip-parse category="FRAGMENT" reason="bare string_is_char_boundary calls with their results in comments" -->
+```vera
+string_is_char_boundary("héllo", 1)   -- true: 'é' begins at byte 1
+string_is_char_boundary("héllo", 2)   -- false: byte 2 is inside 'é'
+string_is_char_boundary("héllo", 3)   -- true
+string_is_char_boundary("héllo", 9)   -- true: past the end
+```
 
 #### string_contains
 
@@ -1494,6 +1516,24 @@ string_strip("  hello  ")   -- "hello"
 string_strip("\thello\n")    -- "hello"
 string_strip("hello")        -- "hello" (no change)
 string_strip("  ")           -- "" (empty)
+```
+
+#### string\_slice
+
+<!-- vera:skip-parse category="FRAGMENT" reason="string_slice signature with its declared precondition (no body)" -->
+```vera
+public fn string_slice(@String, @Nat, @Nat -> @String)
+  requires(string_is_char_boundary(@String.0, @Nat.1) && string_is_char_boundary(@String.0, @Nat.0)) ensures(true) effects(pure)
+```
+
+`string_slice(s, start, end)` returns the bytes of `s` from position `start` up to, not including, position `end` (§9.6.13). Each position is clamped to `[0, string_length(s)]`, and an `end` before `start` gives the empty string. Both positions must be on a character boundary (§9.6.13), so the slice is well-formed UTF-8: a call that would cut a character in two stops with a contract violation naming the built-in (Section 11.8.5). The precondition is checked at run time at every call (`E532`), since the verifier states nothing about a string's bytes (§9.6.13).
+
+<!-- vera:skip-parse category="FRAGMENT" reason="bare string_slice calls with their results in comments" -->
+```vera
+string_slice("hello", 1, 3)     -- "el"
+string_slice("hello", 3, 99)    -- "lo"
+string_slice("é x", 0, 2)       -- "é"
+string_slice("é x", 0, 1)       -- stops: byte 1 is inside 'é'
 ```
 
 #### string\_char\_code
@@ -1603,10 +1643,10 @@ string_join(string_split("hello", ","), "-")  -- "hello"
 <!-- vera:skip-parse category="FRAGMENT" reason="string_from_char_code signature (no body)" -->
 ```vera
 public fn string_from_char_code(@Nat -> @String)
-  requires(true) ensures(true) effects(pure)
+  requires(@Nat.0 < 128) ensures(true) effects(pure)
 ```
 
-Creates a single-character (1-byte) string from an ASCII code point. Inverse of `string_char_code`. Allocates 1 byte of heap memory for the result.
+Creates a single-character (1-byte) string from an ASCII code point. Inverse of `string_char_code` on ASCII. Allocates 1 byte of heap memory for the result. A code of 128 or more is no character of one byte, so the call requires `n < 128`. The verifier proves it where it can bound the code below 128, refuses the call (`E501`) where a value it allows breaks it (`string_from_char_code(200)`, or a `@Nat` parameter nothing bounds), and leaves it to run time (`E532`) where the code is a value it cannot state (§6.4.2). The check is compiled into every call, so a code of 128 or more stops with a contract violation naming the built-in (Section 11.8.5) rather than return a string that is not UTF-8.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_from_char_code, string_char_code, string_concat calls with their results in comments" -->
 ```vera
@@ -1794,12 +1834,13 @@ public fn base64_decode(@String -> @Result<String, String>)
   effects(pure)
 ```
 
-Decodes a standard Base64 string (RFC 4648) to its original UTF-8 bytes. Returns `Ok(String)` on success or `Err(String)` with an error message on failure.
+Decodes a standard Base64 string (RFC 4648) to the text its bytes are. Returns `Ok(String)` on success or `Err(String)` with an error message on failure. It is `base64_decode_bytes` (below) followed by `bytes_to_string` (§9.6.11), written so in the standard library, so the one UTF-8 validator decides whether the bytes are text. For bytes that are not text, decode with `base64_decode_bytes`.
 
 **Error conditions:**
 
 - `"invalid base64 length"`: the input length is not a multiple of 4
 - `"invalid base64"`: the input contains characters outside the Base64 alphabet
+- `"invalid UTF-8 at byte N"`: the decoded bytes are not well-formed UTF-8, `N` the offset `bytes_to_string` reports
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare base64_decode calls with their results in comments" -->
 ```vera
@@ -1809,6 +1850,7 @@ base64_decode("QQ==")                  -- Ok("A")
 base64_decode("")                      -- Ok("")
 base64_decode("ABC")                   -- Err("invalid base64 length")
 base64_decode("QQ!!")                  -- Err("invalid base64")
+base64_decode("/w==")                  -- Err("invalid UTF-8 at byte 0")
 ```
 
 #### base64\_encode\_bytes
@@ -1833,7 +1875,7 @@ public fn base64_decode_bytes(@String -> @Result<Array<Byte>, String>)
   effects(pure)
 ```
 
-Decodes a standard Base64 string (RFC 4648) to the bytes it encodes, whether or not they are UTF-8. It fails as `base64_decode` does, with `Err("invalid base64 length")` or `Err("invalid base64")`, and wherever `base64_decode` gives `Ok`, the bytes are the ones its `String` holds. `"//79AA=="` decodes to `Ok` of the bytes `255, 254, 253, 0`.
+Decodes a standard Base64 string (RFC 4648) to the bytes it encodes, whether or not they are UTF-8. It fails on the text `base64_decode` fails on for its encoding, with `Err("invalid base64 length")` or `Err("invalid base64")`, and wherever `base64_decode` gives `Ok`, the bytes are the ones its `String` holds. `"//79AA=="` decodes to `Ok` of the bytes `255, 254, 253, 0`.
 
 The two pairs are two operations over two types. `base64_encode` and `base64_decode` take and give a `String`, text; `base64_encode_bytes` and `base64_decode_bytes` take and give an `Array<Byte>`, which holds any bytes. A payload that encodes bytes, such as an image in a JSON document, decodes to what it is with `base64_decode_bytes`.
 
@@ -2130,9 +2172,9 @@ The callback-based combinators (`array_mapi`, `array_find`, `array_any`, `array_
 
 ### 9.6.22 String Utilities and Character Classification
 
-Vera provides eight additional string utilities, six string classifiers and `string_capitalize`. None is a host function, so each executes identically under the Python (`wasmtime`) and browser (Node.js / web) runtimes: the eight utilities are inline WAT, and the other seven are library functions written in Vera (Section 9.1.2, the file `string`). A call reaches a host import only to report a trap (Chapter 11, Section 11.8.5): an allocation no heap can hold signals `heap_exhausted` through `vera.trap`, and a call of `string_pad_start` or `string_pad_end` outside its declared precondition reports through `vera.contract_fail`.
+Vera provides eight additional string utilities, six string classifiers and `string_capitalize`. None is a host function, so each executes identically under the Python (`wasmtime`) and browser (Node.js / web) runtimes: six of the utilities are inline WAT, and `string_chars`, `string_reverse` and the other seven are library functions written in Vera (Section 9.1.2, the file `string`). A call reaches a host import only to report a trap (Chapter 11, Section 11.8.5): an allocation no heap can hold signals `heap_exhausted` through `vera.trap`, and a call of `string_pad_start` or `string_pad_end` outside its declared precondition reports through `vera.contract_fail`.
 
-All operations use **ASCII byte semantics**: a classifier tests every byte of the input string; `string_capitalize` changes ASCII letters only; structural splits work at the byte level. Unicode-aware variants are not provided.
+`string_chars` and `string_reverse` work by character (a code point), as every `String` is UTF-8 (Section 2.2). The rest use **ASCII byte semantics**: a classifier tests every byte of the input string; `string_capitalize` changes ASCII letters only; structural splits work at the byte level. Unicode-aware classifiers and case mapping are not provided.
 
 #### String splits: bridges to the array combinators
 
@@ -2148,7 +2190,7 @@ public fn string_words(@String -> @Array<String>)
   requires(true) ensures(true) effects(pure)
 ```
 
-`string_chars` returns one 1-byte string per byte of the input, in order. This is the canonical bridge from string to array: combine with `array_map`, `array_filter`, `array_fold`, etc. to thread per-byte logic through the array combinators.
+`string_chars` returns one string per character of the input, in order: the input cut at every character boundary (§9.6.13), so each element is one character: one code point, one to four bytes, not a grapheme cluster. It is written in Vera in the standard library, by `string_is_char_boundary`, and its elements joined give the input back. This is the canonical bridge from string to array: combine with `array_map`, `array_filter`, `array_fold`, etc. to thread per-character logic through the array combinators. For the bytes of a string, use `string_to_bytes` (§9.6.11).
 
 `string_lines` follows Python's `str.splitlines()`: splits on `\n`, `\r\n`, and `\r` line terminators. A trailing line terminator does **not** produce an empty trailing segment.
 
@@ -2157,6 +2199,7 @@ public fn string_words(@String -> @Array<String>)
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_chars, string_lines, string_words calls with their results in comments" -->
 ```vera
 string_chars("abc")           -- ["a", "b", "c"]
+string_chars("hé€")           -- ["h", "é", "€"]
 string_lines("a\nb\r\nc\rd")  -- ["a", "b", "c", "d"]
 string_lines("a\n")           -- ["a"]      -- not ["a", ""]
 string_words("  foo  bar ")   -- ["foo", "bar"]
@@ -2179,13 +2222,14 @@ public fn string_trim_end(@String -> @String)
   requires(true) ensures(true) effects(pure)
 ```
 
-`string_reverse` reverses the byte order of the input. ASCII-safe; for multi-byte UTF-8 sequences the result is not a valid UTF-8 string. The empty string round-trips.
+`string_reverse` reverses the order of the input's characters, each character's bytes kept in their order: `string_join(array_reverse(string_chars(s)), "")`, written so in the standard library. The empty string round-trips.
 
 `string_trim_start` strips leading ASCII whitespace (the set `string_is_whitespace` tests: space, tab, `\n`, `\v`, `\f`, `\r`); `string_trim_end` strips trailing whitespace. Each preserves the opposite end exactly. The all-whitespace input returns the empty string.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_reverse, string_trim_start, string_trim_end calls with their results in comments" -->
 ```vera
 string_reverse("hello")       -- "olleh"
+string_reverse("hé€")         -- "€éh"
 string_trim_start("  hi  ")   -- "hi  "
 string_trim_end("  hi  ")     -- "  hi"
 ```
@@ -2195,26 +2239,27 @@ string_trim_end("  hi  ")     -- "  hi"
 <!-- vera:skip-parse category="FRAGMENT" reason="string_pad_start/pad_end signatures with their declared precondition (no body, #470)" -->
 ```vera
 public fn string_pad_start(@String, @Nat, @String -> @String)
-  requires(@Nat.0 < 2147483648 || string_length(@String.0) == 0) ensures(true) effects(pure)
+  requires(string_length(@String.0) == 1 && @Nat.0 < 2147483648) ensures(true) effects(pure)
 
 public fn string_pad_end(@String, @Nat, @String -> @String)
-  requires(@Nat.0 < 2147483648 || string_length(@String.0) == 0) ensures(true) effects(pure)
+  requires(string_length(@String.0) == 1 && @Nat.0 < 2147483648) ensures(true) effects(pure)
 ```
 
-`string_pad_start(s, n, fill)` returns `s` left-padded with `fill` so the result has length at least `n` bytes. `string_pad_end(s, n, fill)` pads on the right. Semantics match JavaScript's `padStart` / `padEnd`:
+`string_pad_start(s, n, fill)` returns `s` left-padded with `fill` so the result has length at least `n` bytes. `string_pad_end(s, n, fill)` pads on the right. The fill is one ASCII character:
 
 - If `string_length(s) >= n` the input is returned unchanged.
-- The fill cycles left-to-right and is truncated to exactly the padding length, not the next multiple of `string_length(fill)`.
-- An empty `fill` is a no-op (returns the input unchanged), so `pad_start` cannot infinitely loop.
+- Otherwise the result is `s` and `n - string_length(s)` copies of `fill`, exactly `n` bytes.
 
-A pad allocates `n` bytes, and an allocation of 2^31 bytes or more is one no heap can hold (Chapter 12, Section 12.5.2), so each function requires `n < 2^31` or an empty `fill`. A call that returns its input unchanged meets it: an empty `fill` for every `n`, and an `n` no longer than `s`, since no string is 2^31 bytes long. The precondition is obligated at each call like a `requires` (§6.4.2, §6.4.3): proved for a literal `n` below the bound, `E501` where it may not hold (`string_pad_start("a", 4294967298, "x")`, or a parameter `n` nothing bounds with a non-empty literal `fill`), and checked at run time (`E532`) where the verifier cannot decide it. The clause is compiled into every call as it is written (§6.4.2), so no `n` is reduced modulo 2^32; a call outside it stops with a contract violation naming the built-in (Section 11.8.5).
+`string_length` counts bytes, and a string of one byte that is UTF-8 (§2.2) is one ASCII character, so `string_length(fill) == 1` admits the ASCII characters and nothing else: a fill of two characters, an empty fill and a fill of one character of two or more bytes are refused. A pad allocates `n` bytes, and an allocation of 2^31 bytes or more is one no heap can hold (Chapter 12, Section 12.5.2), so each function also requires `n < 2^31`. The precondition is obligated at each call like a `requires` (§6.4.2, §6.4.3): proved for a literal one-character `fill` and a literal `n` below the bound, `E501` where it may not hold (a literal `fill` of any other length, as `"ab"`, `""` or `"é"`; `string_pad_start("a", 4294967298, "x")`; a parameter `n` nothing bounds), and checked at run time (`E532`) where the verifier cannot decide it. The verifier does not state the length of a string that is not a literal, so a `fill` that is not a literal is checked when the call runs (`E532`), even where the caller's `requires` or an `if` bounds it. The clause is compiled into every call as it is written (§6.4.2), so no `n` is reduced modulo 2^32; a call outside it stops with a contract violation naming the built-in (Section 11.8.5).
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_pad_start, string_pad_end calls with their results in comments" -->
 ```vera
 string_pad_start("7", 5, "0")     -- "00007"
 string_pad_end("ok", 8, ".")      -- "ok......"
-string_pad_start("x", 7, "ab")    -- "abababx"
 string_pad_start("hello", 3, "*") -- "hello"
+string_pad_start("x", 7, "ab")    -- refused: two characters (E501)
+string_pad_start("x", 7, "")      -- refused: no character (E501)
+string_pad_start("x", 7, "é")     -- refused: a character of two bytes (E501)
 ```
 
 #### Capitalization
@@ -2272,7 +2317,7 @@ string_is_upper("Ab")     -- false
 string_is_whitespace(" \t")  -- true
 ```
 
-**Verification:** all fifteen functions have Tier-1-verifiable signatures. The eight utilities' bodies fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations; the seven library functions are verified as the library is (Section 9.1.2), and a program reads each through its signature. Thirteen of them declare `requires(true)` and `ensures(true)`: those contracts are total, so Tier 3 reduces to runtime trap-freedom, and every input is accepted. `string_pad_start` and `string_pad_end` declare a precondition, `n < 2^31` or an empty `fill`, which is obligated at each call and checked when the call runs (see Padding above); an input outside it is refused.
+**Verification:** all fifteen functions have Tier-1-verifiable signatures. The six utilities compiled to WebAssembly (`string_lines`, `string_words`, the trims and the pads) fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations; the nine library functions (`string_chars`, `string_reverse`, the classifiers and `string_capitalize`) are verified as the library is (Section 9.1.2), and a program reads each through its signature. Thirteen of them declare `requires(true)` and `ensures(true)`: those contracts are total, so Tier 3 reduces to runtime trap-freedom, and every input is accepted. `string_pad_start` and `string_pad_end` declare a precondition, a `fill` of one ASCII character and `n < 2^31`, which is obligated at each call and checked when the call runs (see Padding above); an input outside it is refused.
 
 ### 9.6.23 JSON Typed Accessors
 
@@ -2672,6 +2717,8 @@ public fn md_parse(@String -> @Result<MdBlock, String>)
 
 Parses a Markdown string into an `MdDocument`. Returns `Err` if parsing fails. This is pure. It transforms one value to another with no side effects.
 
+**Nesting** is bounded only by the heap, in `md_parse`, `md_render` and the three accessors below alike. A document of any depth that fits in memory parses, renders and answers each accessor, and one that does not stops the program with `heap_exhausted` (Chapter 12, Section 12.5.2); each function keeps the containers and spans still open in a list on the heap, so depth costs no call stack.
+
 Every runtime produces the same `MdBlock` (§12.9.3), and the rules below are what makes that a checkable claim rather than a coincidence of two hand-written parsers. They pin the *grammar*, where the constructors above pin only the result: a document that parses to different ADTs on two hosts is a §12.9.3 violation even when the two render to the same text, because a program can `match` on a paragraph's children and count them.
 
 **Character classes.** The grammar names its own, and MUST NOT be written in a host regex language's shorthands, which denote different sets in different hosts: `\s` matches Unicode whitespace in some and a different Unicode set in others, `\d` matches Unicode digits in some and `0`–`9` in others, and `.` excludes a carriage return in some and not others. A grammar written in shorthands is a different grammar on each host: the same pattern can read a CRLF document's heading on one host and refuse it on another.
@@ -2727,9 +2774,15 @@ Four rules carry that property. The first two follow from the ADT having no line
 - **A container separates its children.** A block quote writes a bare `>` between adjacent children, as a document writes a blank line between its own. Without it two quoted paragraphs render as two adjacent quoted lines, which re-parse as one paragraph. An empty child still occupies its line: a `MdBlockQuote` with no children renders `>`, and a list item with no blocks renders its marker followed by a space, which is what the item patterns read back; a bare `-` is a paragraph. Rendering either as nothing deletes it, and in an ordered list renumbers every item after it. A container with nothing to render at all (a list with no items, a table with no rows) contributes no lines **and** no separator, because a separator standing for an absent block is a blank line the next parse cannot attribute to anything.
 - **A code span is fenced longer than its content.** The fence is one backtick more than the longest backtick run inside the span, with a single padding space on each side when the content itself starts or ends with a backtick, or when it both starts and ends with a space; a parser strips one such pair, so the pad is what it removes instead of the content's own spaces. A fixed-width fence terminates on a run inside the content.
 
-Together these MUST make `md_render` a fixed point: re-parsing and re-rendering its output returns the same bytes. Unlike the round-trip property this one has no exceptions. A block with no text renders to no lines, which re-renders to no lines.
+Together these MUST make `md_render` a fixed point: re-parsing and re-rendering its output returns the same bytes. A block with no text renders to no lines, which re-renders to no lines. Five shapes of a block a program builds are outside the fixed point, because these rules give each a rendering that reads back as another block, which renders to other bytes; every runtime renders each the same way:
 
-Two code-span shapes are outside the **round-trip** property, though not the fixed point, which has no exceptions. They are the two that property defers to above, and they are lost identically on every runtime rather than differently, because the subset has no escape syntax to write them another way: a span needing three or more backticks, at the start of a line, where that run is a fenced-code-block opener; and an empty span, whose rendering reads back as literal text.
+- a paragraph that opens with a code span needing three or more backticks, whose line is a fenced-code-block opener: `MdParagraph([MdCode("a``b")])` renders ```` ```a``b``` ````, which reads back as a code block with that line's rest as its language and renders again with a blank body line and a closing fence;
+- a code block whose code holds a line of three or more backticks, which closes the three-backtick fence written around it;
+- a list item holding two paragraphs: the second is written under the first with no separator, and reads back as the first's continuation;
+- an item of an ordered list from the tenth on whose block runs over two lines: its marker and space are four characters wide, and the continuation loses three;
+- a table cell holding `|`, which is written as it is and splits the cell.
+
+Two code-span shapes are outside the **round-trip** property. They are the two that property defers to above, and they are lost identically on every runtime rather than differently, because the subset has no escape syntax to write them another way: a span needing three or more backticks, at the start of a line, where that run is a fenced-code-block opener (the first of the five shapes outside the fixed point, above); and an empty span, whose rendering reads back as literal text and renders again to the same bytes.
 
 The rules are visible from a value a program builds, which is where they
 bite: a parser cannot produce an empty list item or a space-bounded code
@@ -3038,6 +3091,8 @@ ability Show<T> {
 Operation: `show(@T -> @String)`. Returns a human-readable string representation.
 
 Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADTs, `Tuple`, `Option`, `Result`, and `Array`) whose fields/elements are themselves `Show`-satisfying (structural auto-derivation, §9.8.2).
+
+`show(@Byte)` is backed by `byte_to_string` and prints the byte's value in decimal, `"0"` to `"255"`, as `show(@Nat)` prints a number ([#509](https://github.com/aallan/vera/issues/509)).
 
 `show(@Float64)` is backed by `float_to_string` and prints its text: the shortest decimal that reads back as the value, `"0.0"` for either zero, and `"nan"`, `"inf"` and `"-inf"` for the non-finite classes (§9.6.11, [#857](https://github.com/aallan/vera/issues/857), [#1978](https://github.com/aallan/vera/issues/1978)), with the same bytes in both the Python and browser runtimes. It never traps.
 

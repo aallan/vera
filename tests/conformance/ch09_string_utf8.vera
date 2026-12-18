@@ -1,0 +1,100 @@
+-- Conformance: Chapter 9, Sections 9.6.13, 9.6.14, 9.6.16, 9.6.22
+-- Tests: every String a built-in returns is UTF-8 (#509): positions are
+--        byte offsets that must fall on a character boundary,
+--        string_is_char_boundary, string_slice on boundaries,
+--        string_from_char_code below 128, string_chars and
+--        string_reverse by character, base64_decode holding its bytes
+--        to bytes_to_string
+public fn boundaries(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Array<Nat> = [0, 1, 2, 3, 4, 9];
+  string_join(array_map(@Array<Nat>.0, fn(@Nat -> @String) effects(pure) { if string_is_char_boundary("héllo", @Nat.0) then { "1" } else { "0" } }), "")
+}
+
+public fn sliced(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_concat(string_concat(string_slice("é x", 0, 2), "|"), string_slice("é x", 3, 99))
+}
+
+public fn decoded(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match base64_decode(@String.0) {
+    Ok(@String) -> string_concat("ok ", @String.0),
+    Err(@String) -> string_concat("err ", @String.0)
+  }
+}
+
+public fn decoded_text(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  decoded("w6k=")
+}
+
+public fn decoded_raw(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  decoded("/w==")
+}
+
+public fn raw_length(@Unit -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match base64_decode_bytes("/w==") {
+    Ok(@Array<Byte>) -> array_length(@Array<Byte>.0),
+    Err(@String) -> 0
+  }
+}
+
+public fn chars(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_join(string_chars("hé€😀"), "|")
+}
+
+public fn reversed(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_reverse("hé€😀")
+}
+
+public fn ascii(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_from_char_code(65)
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("boundaries \(boundaries(()))\n");
+  IO.print("slice \(sliced(()))\n");
+  IO.print("ascii \(ascii(()))\n");
+  IO.print("chars \(chars(()))\n");
+  IO.print("reverse \(reversed(()))\n");
+  IO.print("\(decoded_text(()))\n");
+  IO.print("\(decoded_raw(()))\n");
+  IO.print("bytes \(raw_length(()))\n")
+}

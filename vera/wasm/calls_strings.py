@@ -6,10 +6,11 @@ string_ends_with, string_strip, string_upper, string_lower, string_index_of,
 string_replace, string_split, string_join, plus to-string conversions
 (int_to_string, bool_to_string, byte_to_string, float_to_string).
 
-Also handles #470 utilities (string_chars, string_lines, string_words,
-string_pad_start, string_pad_end, string_reverse, string_trim_start,
-string_trim_end).  The string classifiers and string_capitalize are
-library functions written in Vera (vera/library/string.vera, #509).
+Also handles #470 utilities (string_lines, string_words, string_pad_start,
+string_pad_end, string_trim_start, string_trim_end).  The character
+boundary, string_chars, string_reverse, the string classifiers and
+string_capitalize are library functions written in Vera
+(vera/library/string.vera, #509).
 """
 
 from __future__ import annotations
@@ -667,8 +668,8 @@ class CallsStringsMixin:
     ) -> list[str] | None:
         """Translate byte_to_string(b) → String (i32_pair).
 
-        Allocates a 1-byte buffer and stores the byte value as a
-        single character.
+        A `Byte` is a number from 0 to 255, so its text is the number's
+        decimal text, by the one integer printer (#509).
         """
         arg_instrs = self.translate_expr(arg, env)
         if arg_instrs is None:
@@ -676,32 +677,10 @@ class CallsStringsMixin:
         return self._byte_to_string_core(arg_instrs)
 
     def _byte_to_string_core(self, arg_instrs: list[str]) -> list[str]:
-        """Byte (i32) → 1-char String from a value producer (#911)."""
-        self.needs_alloc = True
-
-        bval = self.alloc_local("i32")
-        dst = self.alloc_local("i32")
-
-        instructions: list[str] = []
-        instructions.extend(arg_instrs)
-        # Byte is i32 in WASM (unlike Nat which is i64)
-        instructions.append(f"local.set {bval}")
-
-        # Allocate 1 byte
-        instructions.append("i32.const 1")
-        instructions.append("call $alloc")
-        instructions.append(f"local.set {dst}")
-        instructions.extend(gc_shadow_push(dst))
-
-        # Store the byte value
-        instructions.append(f"local.get {dst}")
-        instructions.append(f"local.get {bval}")
-        instructions.append("i32.store8 offset=0")
-
-        # Return (ptr, 1)
-        instructions.append(f"local.get {dst}")
-        instructions.append("i32.const 1")
-        return instructions
+        """Byte (i32, 0..255) → its decimal String, from a value producer:
+        the byte widened without sign and printed by :meth:`_to_string_core`
+        (#509).  `show` reaches it too (`calls_handlers._show_value`)."""
+        return self._to_string_core([*arg_instrs, "i64.extend_i32_u"])
 
     def _translate_float_to_string(
         self, arg: ast.Expr, env: WasmSlotEnv,
@@ -2128,68 +2107,6 @@ class CallsStringsMixin:
         return ins
 
     # ==================================================================
-    # #470 — string_reverse.  Copy bytes in reverse order.  ASCII only
-    # (matches the rest of Vera's byte-oriented string library).
-    # ==================================================================
-
-    def _translate_string_reverse(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """string_reverse(s): new string with bytes in reverse order."""
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-
-        ptr = self.alloc_local("i32")
-        slen = self.alloc_local("i32")
-        dst = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
-
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append(f"local.set {slen}")
-        ins.append(f"local.set {ptr}")
-        ins.extend(gc_shadow_push(ptr))
-
-        ins.append(f"local.get {slen}")
-        ins.append("call $alloc")
-        ins.append(f"local.set {dst}")
-        ins.extend(gc_shadow_push(dst))
-
-        ins.append("i32.const 0")
-        ins.append(f"local.set {idx}")
-        ins.append("block $brk_rev")
-        ins.append("  loop $lp_rev")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    local.get {slen}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_rev")
-        ins.append(f"    local.get {dst}")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {ptr}")
-        ins.append(f"    local.get {slen}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.sub")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.sub")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append("    i32.store8 offset=0")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {idx}")
-        ins.append("    br $lp_rev")
-        ins.append("  end")
-        ins.append("end")
-
-        ins.append(f"local.get {dst}")
-        ins.append(f"local.get {slen}")
-        return ins
-
-    # ==================================================================
     # #470 — string_trim_start / string_trim_end.  One-sided variants
     # of string_strip.  ASCII whitespace only.
     # ==================================================================
@@ -2329,11 +2246,8 @@ class CallsStringsMixin:
     # ==================================================================
     # #470 — string_pad_start / string_pad_end.  Pad the input string
     # to a target length by prepending (start) or appending (end) the
-    # fill string.  Fill cycles if the required padding is longer
-    # than the fill string (JavaScript padStart/padEnd semantics).
-    # Target length less than input length: input returned unchanged.
-    # Empty fill string: input returned unchanged (avoids a division-
-    # by-zero modulo).
+    # fill, one ASCII character (#509, the declared domain).  Target
+    # length no greater than the input's: input returned unchanged.
     # ==================================================================
 
     def _translate_string_pad_start(
@@ -2370,7 +2284,7 @@ class CallsStringsMixin:
         """Shared scaffold for pad_start / pad_end.
 
         Algorithm:
-          1. if target <= slen (in i64) or fill_len == 0: out_len = slen
+          1. if target <= slen (in i64): out_len = slen
           2. otherwise out_len = target, narrowed
           3. pad_len = out_len - slen
           4. allocate out_len bytes
@@ -2378,11 +2292,13 @@ class CallsStringsMixin:
              if pad_end:   copy s into dst[0..slen], then fill dst[slen..]
           6. return (dst, out_len)
 
-        The declared domain (spec §9.6.22, #1502), `target < 2^31 ||
-        fill_len == 0`, is checked over these same values before this runs
-        (`_lower_domain_call`), so the target is narrowed in step 2 only
-        where the fill is not empty and the domain has held it below 2^31:
-        no target is reduced modulo 2^32.
+        The declared domain (spec §9.6.22, #509, #1502),
+        `string_length(fill) == 1 && target < 2^31`, is checked over these
+        same values before this runs (`_lower_domain_call`), so the fill
+        is one byte and the target is narrowed in step 2 only below 2^31:
+        no target is reduced modulo 2^32.  The fill is written by
+        `repeat_bytes`, the module's one repetition (shared with
+        `string_repeat`), which for a pattern of one byte is a fill.
         """
         s_instrs = self.translate_expr(arg_s, env)
         target_instrs = self.translate_expr(arg_target, env)
@@ -2420,19 +2336,16 @@ class CallsStringsMixin:
         ins.append(f"local.set {ptr_f}")
         ins.extend(gc_shadow_push(ptr_f))
 
-        # keep = target <= slen OR flen == 0, compared in i64: no padding,
-        # and the result is `s` whatever the target is.
+        # keep = target <= slen, compared in i64: no padding, and the
+        # result is `s`.
         ins.append(f"local.get {target}")
         ins.append(f"local.get {slen}")
         ins.append("i64.extend_i32_u")
         ins.append("i64.le_u")
-        ins.append(f"local.get {flen}")
-        ins.append("i32.eqz")
-        ins.append("i32.or")
         ins.append(f"local.set {keep}")
 
         # out_len = slen when keeping `s`; otherwise the target, the
-        # result's size, below 2^31 there by the domain (a nonempty fill).
+        # result's size, below 2^31 there by the domain.
         ins.append(f"local.get {keep}")
         ins.append("if (result i32)")
         ins.append(f"  local.get {slen}")
@@ -2455,8 +2368,7 @@ class CallsStringsMixin:
             ins.append(f"local.set {dst}")
             ins.extend(gc_shadow_push(dst))
 
-            # Fill dst[0..pad_len] with the fill repeated (pad_len is 0
-            # when flen is).
+            # Fill dst[0..pad_len] with the fill
             ins.extend(repeat_bytes(dst, ptr_f, flen, pad_len, idx, step))
 
             # Copy s into dst[pad_len..]
@@ -2469,7 +2381,7 @@ class CallsStringsMixin:
             ins.extend(extend_value(ptr_s, slen, pad_len, dst))
             ins.extend(gc_shadow_push(dst))
 
-            # Fill dst[slen..slen+pad_len] with the fill repeated
+            # Fill dst[slen..slen+pad_len] with the fill
             ins.append(f"local.get {dst}")
             ins.append(f"local.get {slen}")
             ins.append("i32.add")
@@ -2481,8 +2393,8 @@ class CallsStringsMixin:
         return ins
 
     # ==================================================================
-    # #470 — Array<String>-returning splits: string_chars, string_lines,
-    # string_words.
+    # #470 — Array<String>-returning splits: string_lines and
+    # string_words (string_chars is the library's, #509).
     #
     # Shared shape: allocate one "outer" buffer of count * 8 bytes,
     # then walk s and for each segment k allocate a fresh slice
@@ -2500,108 +2412,12 @@ class CallsStringsMixin:
     # bytes are copied exactly once total — at the price of one
     # ``$alloc`` per segment instead of one ``$alloc`` overall.
     #
-    # Each function differs only in: (a) how it counts segments in
-    # the first pass, and (b) how it advances through the data in
-    # the second pass.  ``_translate_structural_split`` (used by
-    # string_lines and string_words) factors out the per-slice
-    # alloc+copy+store via a closure ``_emit_slice``;
-    # ``_translate_string_chars`` inlines the same shape because its
-    # 1-byte slices don't need a copy loop.
-    # ==================================================================
-
-    def _translate_string_chars(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """string_chars(s): Array of one-byte strings, one per byte of s.
-
-        ASCII semantics — multi-byte characters are split per byte.
-        Matches Vera's byte-oriented string model (same as
-        string_char_code, string_slice etc.).
-
-        GC note: each 1-byte slice gets its own ``$alloc`` rather
-        than slicing into a shared buffer.  Interior pointers
-        (``shared_buf + offset``) fail the GC mark phase's alignment
-        check (``(val - gc_heap_start) % 8 == 4``) at every offset
-        that isn't on an object boundary, so interior pointers
-        cannot keep the underlying buffer alive across a collection
-        triggered after this function returns.  See
-        ``_emit_gc_collect`` in ``vera/codegen/assembly.py``.
-        Per-slice allocation keeps every element a valid root.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-
-        ptr_s = self.alloc_local("i32")
-        slen = self.alloc_local("i32")
-        outer = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
-        slice_ptr = self.alloc_local("i32")
-
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append(f"local.set {slen}")
-        ins.append(f"local.set {ptr_s}")
-        ins.extend(gc_shadow_push(ptr_s))
-
-        # outer = $alloc(slen * 8)
-        ins.extend(alloc_elements(
-            widen_count([f"local.get {slen}"]), PAIR_BYTES))
-        ins.append(f"local.set {outer}")
-        ins.extend(gc_shadow_push(outer))
-
-        # For each idx in [0, slen):
-        #   slice_ptr = $alloc(1)
-        #   slice_ptr[0] = ptr_s[idx]
-        #   outer[idx*8 + 0] = slice_ptr
-        #   outer[idx*8 + 4] = 1
-        ins.append("i32.const 0")
-        ins.append(f"local.set {idx}")
-        ins.append("block $brk_sc_fill")
-        ins.append("  loop $lp_sc_fill")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    local.get {slen}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_sc_fill")
-        # slice_ptr = $alloc(1)
-        ins.append("    i32.const 1")
-        ins.append("    call $alloc")
-        ins.append(f"    local.set {slice_ptr}")
-        # slice_ptr[0] = ptr_s[idx]
-        ins.extend(f"    {line}" for line in copy_bytes(
-            [f"local.get {slice_ptr}"],
-            [f"local.get {ptr_s}", f"local.get {idx}", "i32.add"],
-            ["i32.const 1"]))
-        # outer[idx*8 + 0] = slice_ptr
-        ins.append(f"    local.get {outer}")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    i32.const {PAIR_BYTES}")
-        ins.append("    i32.mul")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {slice_ptr}")
-        ins.append("    i32.store offset=0")
-        # outer[idx*8 + 4] = 1
-        ins.append(f"    local.get {outer}")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    i32.const {PAIR_BYTES}")
-        ins.append("    i32.mul")
-        ins.append("    i32.add")
-        ins.append("    i32.const 1")
-        ins.append("    i32.store offset=4")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {idx}")
-        ins.append("    br $lp_sc_fill")
-        ins.append("  end")
-        ins.append("end")
-
-        ins.append(f"local.get {outer}")
-        ins.append(f"local.get {slen}")
-        return ins
-
-    # ==================================================================
+    # The two differ only in: (a) how they count segments in the
+    # first pass, and (b) how they advance through the data in the
+    # second pass.  ``_translate_structural_split`` factors out the
+    # per-slice alloc+copy+store via a closure ``_emit_slice``.
+    #
+    # string_lines — split on \n, \r\n, \r.  Python's splitlines()
     # string_lines — split on \n, \r\n, \r.  Python's splitlines()
     # semantics: trailing newline does NOT produce an empty final
     # element; empty input produces an empty array.

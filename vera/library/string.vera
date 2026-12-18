@@ -1,8 +1,94 @@
--- Standard library: the string classifiers and string_capitalize (spec 9.6.22).
+-- Standard library: the character boundary, string_chars, string_reverse
+-- and base64_decode (spec 9.6.13, 9.6.16, 9.6.22), the string classifiers
+-- and string_capitalize (spec 9.6.22).
+--
+-- A character boundary is written once, in string_is_char_boundary: every
+-- built-in that takes a position requires one there (string_slice's
+-- declared requires calls it), and string_chars splits a string at them.
 -- Each class is written once: a digit is a byte 0x30..0x39; a letter is a
--- byte string_upper and string_lower map apart, its case the one string_upper
--- leaves alone or string_lower leaves alone; whitespace is what
+-- character string_upper and string_lower map apart, its case the one
+-- string_upper leaves alone or string_lower leaves alone; whitespace is what
 -- string_trim_start removes.
+
+-- Whether the byte offset @Nat.0 is on a character boundary of @String.0
+-- (spec 9.6.13): outside its bytes (the start, the end or past it, where a
+-- position is read as the end), or at a byte that is not a continuation
+-- byte 0x80..0xBF, which begins a character.
+private fn string_is_char_boundary(@String, @Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 <= 0 || @Nat.0 >= string_length(@String.0) then {
+    true
+  } else {
+    let @Nat = string_char_code(@String.0, @Nat.0);
+    @Nat.0 < 128 || @Nat.0 >= 192
+  }
+}
+
+-- The characters of a string, each a string of its own, in order
+-- (spec 9.6.22): the string cut at every character boundary.
+private fn string_chars(@String -> @Array<String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  sc_from(@String.0, [], 0)
+}
+where {
+  -- The characters of @String.0 from the boundary @Nat.0 on, after the
+  -- characters @Array<String>.0 holds.
+  fn sc_from(@String, @Array<String>, @Nat -> @Array<String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      let @Nat = sc_end(@String.0, @Nat.0 + 1);
+      sc_from(@String.0, array_append(@Array<String>.0, string_slice(@String.0, @Nat.1, @Nat.0)), @Nat.0)
+    } else {
+      @Array<String>.0
+    }
+  }
+
+  -- The first character boundary of @String.0 at or after @Nat.0.
+  fn sc_end(@String, @Nat -> @Nat)
+    requires(true)
+    ensures(@Nat.result >= @Nat.0)
+    decreases(string_length(@String.0) + 1 - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 > string_length(@String.0) || string_is_char_boundary(@String.0, @Nat.0) then {
+      @Nat.0
+    } else {
+      sc_end(@String.0, @Nat.0 + 1)
+    }
+  }
+}
+
+-- A string's characters in the reverse order (spec 9.6.22).
+private fn string_reverse(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_join(array_reverse(string_chars(@String.0)), "")
+}
+
+-- The text base64 encodes (spec 9.6.16): the decoded bytes, held to the
+-- one UTF-8 validator, bytes_to_string's.
+private fn base64_decode(@String -> @Result<String, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match base64_decode_bytes(@String.0) {
+    Ok(@Array<Byte>) -> bytes_to_string(@Array<Byte>.0),
+    Err(@String) -> Err(@String.0)
+  }
+}
 
 private fn string_is_digit(@String -> @Bool)
   requires(true)
@@ -57,9 +143,10 @@ private fn string_capitalize(@String -> @String)
   ensures(true)
   effects(pure)
 {
-  if string_length(@String.0) == 0 then {
+  let @Array<String> = string_chars(@String.0);
+  if array_length(@Array<String>.0) == 0 then {
     @String.0
   } else {
-    string_concat(string_upper(string_slice(@String.0, 0, 1)), string_lower(string_slice(@String.0, 1, string_length(@String.0))))
+    string_concat(string_upper(string_join(array_slice(@Array<String>.0, 0, 1), "")), string_lower(string_join(array_slice(@Array<String>.0, 1, array_length(@Array<String>.0)), "")))
   }
 }

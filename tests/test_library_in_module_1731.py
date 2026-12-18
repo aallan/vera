@@ -47,6 +47,7 @@ import pytest
 from tests import pipeline
 from tests.node_helpers import needs_node, run_harness
 from vera import ast
+from vera.builtins import BUILTINS
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/typed.py",
@@ -88,6 +89,12 @@ def _called(node: object) -> set[str]:
     called |= {_OPERATION_PREFIX[n.qualifier] + n.name for n in _nodes(node)
                if isinstance(n, ast.QualifiedCall)
                and n.qualifier in _OPERATION_PREFIX}
+    # A built-in's declared `requires` is compiled at its call, so what the
+    # clause calls is called there too (#509), read from the record's text.
+    for name in list(called):
+        domain = BUILTINS[name].domain if name in BUILTINS else None
+        if domain is not None:
+            called |= set(re.findall(r"([a-z_][a-z_0-9]*)\(", domain.requires))
     return called
 
 
@@ -316,6 +323,21 @@ USES: dict[str, tuple[str, int]] = {
     "json_parse": ('match json_parse("[1, 2, 3, 4]") '
                    "{ Ok(@Json) -> json_array_length(@Json.0), Err(@String) -> 0 }", 4),
     "json_stringify": ("nat_to_int(string_length(json_stringify(fix_arr(()))))", 7),
+    # Spec §9.7.3: a heading and a paragraph are two blocks; `# a` is a
+    # heading of level 1 rendered in three bytes; the walks look inside a
+    # document.
+    "md_parse": ('match md_parse("# a\\n\\nb") { Ok(@MdBlock) -> match @MdBlock.0 '
+                 "{ MdDocument(@Array<MdBlock>) -> array_length(@Array<MdBlock>.0), "
+                 "_ -> 0 }, Err(@String) -> 0 }", 2),
+    "md_render": ('nat_to_int(string_length(md_render(MdHeading(1, [MdText("a")]))))', 3),
+    "md_has_heading": (
+        "if md_has_heading(MdDocument([MdHeading(2, [])]), 2) then { 5 } else { 0 }", 5),
+    "md_has_code_block": (
+        'if md_has_code_block(MdDocument([MdCodeBlock("py", "x")]), "py") '
+        "then { 6 } else { 0 }", 6),
+    "md_extract_code_blocks": (
+        'array_length(md_extract_code_blocks(MdDocument([MdCodeBlock("py", "x"), '
+        'MdCodeBlock("sh", "y"), MdCodeBlock("py", "z")]), "py"))', 2),
     "html_attr": ('some_flag(html_attr(fix_html(()), "href"))', 1),
     "option_unwrap_or": ("option_unwrap_or(Some(5), 0)", 5),
     "option_map": (
@@ -352,6 +374,17 @@ USES: dict[str, tuple[str, int]] = {
         " else { 8 } } else { 0 }", 8),
     "string_capitalize": (
         'if string_capitalize("aBC") == "Abc" then { 9 } else { 0 }', 9),
+    # The character boundary and the functions by character (#509): a
+    # character of two bytes, so a byte reading prints another number.
+    "string_is_char_boundary": (
+        'if string_is_char_boundary("\u00e9", 1) then { 0 } else {'
+        ' if string_is_char_boundary("\u00e9", 2) then { 2 } else { 0 } }', 2),
+    "string_chars": ('array_length(string_chars("a\u00e9"))', 2),
+    "string_reverse": (
+        'if string_reverse("a\u00e9") == "\u00e9a" then { 3 } else { 0 }', 3),
+    "base64_decode": (
+        'match base64_decode("/w==") { Ok(@String) -> 1, Err(@String) -> 4 }',
+        4),
     # The maths functions (#1731), each at an argument whose FDLIBM result
     # is written out in full, so a result one bit off prints 0.  `sin` is
     # taken past 2^20 pi/2, on `__kernel_rem_pio2`'s path, so a cell that
@@ -1322,10 +1355,18 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "json_as_int": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                     ("tier3", "float_to_int_domain"): 1},
     # A function's `where` helpers count as the function's.
+    # #509: each `string_slice` call's character boundaries are checked at
+    # run time (4 `tier3` `call_pre` in json_parse, 3 in json_stringify);
+    # `string_from_char_code`'s code below 128 is proved at its 5 calls, as
+    # are `jp_hex_digit`'s and `js_hex_digit`'s new `requires(@Nat.0 < 16)`
+    # at their 6, whose bound also proves `55 + @Nat.0` and `87 + @Nat.0`
+    # (one `int_overflow` each from `tier3` to `verified`); `js_escape_byte`'s
+    # `requires(@Nat.0 < 256)` is checked at run time over `string_char_code`.
     "json_parse": {("verified", "requires"): 34, ("verified", "ensures"): 34,
-                   ("verified", "div_zero"): 19, ("verified", "int_overflow"): 22,
-                   ("tier3", "call_pre"): 5, ("tier3", "decreases"): 6,
-                   ("tier3", "index_bounds"): 6, ("tier3", "int_overflow"): 51,
+                   ("verified", "div_zero"): 19, ("verified", "int_overflow"): 23,
+                   ("tier3", "call_pre"): 9, ("verified", "call_pre"): 7,
+                   ("tier3", "decreases"): 6,
+                   ("tier3", "index_bounds"): 6, ("tier3", "int_overflow"): 50,
                    ("tier3", "nat_sub"): 6,
                    # JNumber's refined field: proved where a parsed value is
                    # placed in an array or a map, checked at run time over
@@ -1333,11 +1374,56 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                    ("verified", "refine_bind"): 2, ("tier3", "refine_bind"): 1},
     "json_stringify": {("verified", "requires"): 15, ("verified", "ensures"): 15,
                        ("verified", "div_zero"): 2, ("verified", "index_bounds"): 1,
-                       ("verified", "int_overflow"): 12, ("verified", "nat_bind"): 5,
-                       ("verified", "refine_bind"): 3, ("tier3", "call_pre"): 6,
+                       ("verified", "int_overflow"): 13, ("verified", "nat_bind"): 5,
+                       ("verified", "refine_bind"): 3, ("tier3", "call_pre"): 10,
+                       ("verified", "call_pre"): 4,
                        ("tier3", "decreases"): 5, ("tier3", "index_bounds"): 7,
-                       ("tier3", "int_overflow"): 1, ("tier3", "nat_bind"): 1,
-                       ("tier3", "nat_sub"): 2},
+                       ("tier3", "nat_bind"): 1, ("tier3", "nat_sub"): 2},
+    # Spec §9.7.3.  A loop's measure is guarded by the loop's own test, so
+    # a bound below its index is proved harmless rather than refuted.
+    "md_parse": {("verified", "requires"): 60, ("verified", "ensures"): 60,
+                 ("verified", "call_pre"): 7, ("verified", "index_bounds"): 8,
+                 ("verified", "int_overflow"): 58,
+                 ("verified", "nat_sub"): 6, ("verified", "refine_bind"): 35,
+                 # #509: each `string_slice` call requires its positions on
+                 # character boundaries, a clause checked at run time (E532):
+                 # 8 calls' preconditions checked at run time become 25.
+                 ("tier3", "call_pre"): 25, ("tier3", "decreases"): 23,
+                 ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 80,
+                 # Each frame the two parse walks push is bound before its
+                 # append (21 proved and 12 checked at run time while the
+                 # frame was written inside the append, which checked the
+                 # whole stack): its fields are judged where it is bound.
+                 ("verified", "nat_bind"): 23, ("tier3", "nat_bind"): 2,
+                 ("tier3", "nat_sub"): 9,
+                 ("tier3", "refine_bind"): 36},
+    "md_render": {("verified", "requires"): 33, ("verified", "ensures"): 33,
+                  ("verified", "index_bounds"): 1, ("verified", "int_overflow"): 34,
+                  ("verified", "nat_bind"): 11, ("verified", "nat_sub"): 1,
+                  # #509: one `string_slice` boundary clause, checked at run
+                  # time (E532): 5 -> 6.
+                  ("verified", "refine_bind"): 88, ("tier3", "call_pre"): 6,
+                  ("tier3", "decreases"): 11, ("tier3", "index_bounds"): 10,
+                  ("tier3", "int_overflow"): 15, ("tier3", "nat_bind"): 1,
+                  ("tier3", "nat_sub"): 1, ("tier3", "refine_bind"): 48},
+    # The two walks: each frame's fields read from the log by index.
+    **{name: {("verified", "requires"): 3, ("verified", "ensures"): 3,
+              ("verified", "int_overflow"): overflow, ("verified", "nat_bind"): 3,
+              ("verified", "refine_bind"): 3, ("tier3", "decreases"): 1,
+              ("tier3", "index_bounds"): 3, ("tier3", "int_overflow"): 2,
+              ("tier3", "refine_bind"): 3}
+       for name, overflow in (("md_has_heading", 12),
+                              ("md_extract_code_blocks", 13))},
+    # The string functions #509 wrote in Vera.  `string_is_char_boundary`
+    # reads a byte through `string_char_code`, whose index domain is checked
+    # at run time; `string_chars`' two helpers walk the text by a measure
+    # the verifier leaves to the run, and cut it with `string_slice`.
+    "string_is_char_boundary": {("verified", "requires"): 1,
+                                ("verified", "ensures"): 1, ("tier3", "call_pre"): 1},
+    "string_chars": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                     ("tier3", "call_pre"): 1, ("tier3", "decreases"): 2,
+                     ("tier3", "int_overflow"): 3, ("verified", "int_overflow"): 1,
+                     ("tier3", "nat_sub"): 1},
     # #1731: the two reads.  A read loop's fuel is a `Nat` the
     # verifier cannot bound, so its `decreases` is checked where it runs.
     "io_read_line": {("verified", "requires"): 3, ("verified", "ensures"): 3,
