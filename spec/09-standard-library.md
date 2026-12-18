@@ -1882,20 +1882,28 @@ public fn url_decode(@String -> @Result<String, String>)
   effects(pure)
 ```
 
-Decodes a percent-encoded string (RFC 3986). Each `%XX` sequence is converted to the byte with that hexadecimal value. Both uppercase and lowercase hex digits are accepted. Returns `Ok(String)` on success or `Err(String)` with an error message on failure.
+Decodes a percent-encoded string (RFC 3986) to the text its bytes are. Each `%XX` sequence is converted to the byte with that hexadecimal value, and every other byte, `+` included, is itself. Both uppercase and lowercase hex digits are accepted. The decoded bytes are then held to `bytes_to_string` (§9.6.11), the one UTF-8 validator, written so in the standard library. Returns `Ok(String)` on success or `Err(String)` with an error message on failure.
 
 **Error conditions:**
 
-- `"invalid percent-encoding"`: truncated `%` sequence (fewer than 2 hex digits following `%`) or invalid hex digits
+- `"invalid percent-encoding"`: a `%` that two hexadecimal digits do not follow, because the input ends first or a character after it is not one
+- `"invalid UTF-8 after percent-decoding"`: the escapes are well formed, and the bytes they decode to, with the bytes between them, are not well-formed UTF-8
+
+Every escape in the input is read before any byte is validated, so an input with both faults gives `"invalid percent-encoding"`, wherever the malformed escape stands.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare url_decode calls with their results in comments" -->
 ```vera
 url_decode("Hello%2C%20World%21")  -- Ok("Hello, World!")
 url_decode("%41%42%43")            -- Ok("ABC")
-url_decode("hello")               -- Ok("hello")
+url_decode("%C3%A9")               -- Ok("é")
+url_decode("a+b")                  -- Ok("a+b")
+url_decode("hello")                -- Ok("hello")
 url_decode("")                     -- Ok("")
 url_decode("%ZZ")                  -- Err("invalid percent-encoding")
 url_decode("%4")                   -- Err("invalid percent-encoding")
+url_decode("%FF")                  -- Err("invalid UTF-8 after percent-decoding")
+url_decode("%C3")                  -- Err("invalid UTF-8 after percent-decoding")
+url_decode("%FF%ZZ")               -- Err("invalid percent-encoding")
 ```
 
 ### 9.6.18 URL Parsing
