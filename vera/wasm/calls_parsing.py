@@ -2,7 +2,7 @@
 
 Handles: parse_nat, parse_int, parse_bool, parse_float64, each to the
 grammar spec §9.6.15 states (#1869).  All four strip the whitespace
-`is_whitespace` names from both ends (through
+`string_is_whitespace` tests from both ends (through
 :func:`~vera.wasm.helpers.emit_is_ascii_whitespace`) and return a
 ``Result<T, String>`` ADT, the error messages from ``string_pool``.
 

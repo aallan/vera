@@ -1953,7 +1953,7 @@ public fn test_scat(@Unit -> @Unit)
         assert result.wasm_bytes is not None
 
     def test_fncall_vera_type_to_string(self) -> None:
-        """to_string() in generic context triggers line 416-420."""
+        """int_to_string() in generic context triggers line 416-420."""
         source = """\
 private forall<T> fn id(@T -> @T)
   requires(true) ensures(true) effects(pure)
@@ -1962,7 +1962,7 @@ private forall<T> fn id(@T -> @T)
 public fn test_tostr(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @String = id(to_string(42));
+  let @String = id(int_to_string(42));
   IO.print(@String.0)
 }
 """

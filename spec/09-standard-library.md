@@ -26,16 +26,22 @@ Built-in function names follow a consistent `domain_verb` convention to make nam
 |---------|-------------|----------|
 | `domain_verb` | Most functions; the domain prefix identifies the type or module | `string_length`, `array_append`, `regex_match`, `md_parse` |
 | `source_to_target` | Type conversions; source and target types in the name | `int_to_float`, `float_to_int`, `nat_to_int`, `int_to_byte` |
-| `domain_is_predicate` | Boolean predicates: domain prefix + `is_` + property | `float_is_nan`, `float_is_infinite` |
+| `domain_is_predicate` | Boolean predicates: domain prefix + `is_` + property | `float_is_nan`, `string_is_digit` |
 | Prefix-less | Math universals only, names understood across all languages | `abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `pow` |
+| `parse_type` | The parsers of rule 8: a `String` read as a value of the named type | `parse_int`, `parse_nat` |
+| `async`, `await` | The two functions of the `Async` effect (rule 9) | `async`, `await` |
 
 **Key rules:**
 
-1. **String operations always use `string_` prefix**: `string_contains`, `string_starts_with`, `string_split`, `string_join`, `string_strip`, `string_upper`, `string_lower`, `string_replace`, `string_index_of`, `string_char_code`, `string_from_char_code`.
-2. **Float64 predicates use `float_` prefix**: `float_is_nan`, `float_is_infinite`.
-3. **Type conversions use `source_to_target`**: `int_to_float` (not `to_float`), `float_to_int`, `int_to_nat`.
-4. **Math functions and float constants are the only exceptions** to domain prefixing: `abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `pow`, `nan`, and `infinity` need no prefix because they are universally understood mathematical names.
+1. **String operations always use `string_` prefix**: `string_contains`, `string_starts_with`, `string_split`, `string_join`, `string_strip`, `string_upper`, `string_lower`, `string_capitalize`, `string_replace`, `string_index_of`, `string_char_code`, `string_from_char_code`, and the predicates `string_is_digit`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_whitespace`, `string_is_upper`, `string_is_lower`.
+2. **Predicates use `domain_is_`**: `float_is_nan`, `float_is_infinite`, `string_is_digit`.
+3. **Type conversions use `source_to_target`**: `int_to_float` (not `to_float`), `float_to_int`, `int_to_nat`, `int_to_string` (not `to_string`). Each side of `_to_` is a domain of rule 6.
+4. **Math functions and float constants need no domain prefix**: <!-- builtin-names:prefix-less -->`abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `pow`, `sign`, `clamp`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `log10`, `pi`, `e`, `nan`, and `infinity`<!-- /builtin-names:prefix-less -->, because they are universally understood mathematical names.
 5. **New functions MUST follow these patterns.** When adding a function, choose the pattern that matches its category. If uncertain, use `domain_verb`.
+6. **The domains** a name begins with are <!-- builtin-names:domains -->`array`, `base64`, `bool`, `byte`, `bytes`, `decimal`, `float`, `html`, `int`, `json`, `map`, `md`, `nat`, `option`, `regex`, `result`, `set`, `string` and `url`<!-- /builtin-names:domains -->. `bytes` is an `Array<Byte>` and `float` a `Float64`.
+7. **Names use American spelling** (`string_capitalize`, not `string_capitalise`), as Python and every mainstream standard library do, because a name exists to be predictable to a model.
+8. **The parsers are `parse_type`**: <!-- builtin-names:parsers -->`parse_int`, `parse_nat`, `parse_float64` and `parse_bool`<!-- /builtin-names:parsers --> each read a `String` as a value of the type their name ends with, and return a `Result` of that type and a `String` naming the failure. They are the one family whose name starts with a verb, and there are these four.
+9. **The `Async` effect's functions have no domain**: <!-- builtin-names:async -->`async` and `await`<!-- /builtin-names:async --> are the two functions of the `Async` effect, which has no operations (§9.5.4), so they are generic functions named for what they do to a `Future`.
 
 ### 9.1.2 Standard Prelude
 
@@ -51,7 +57,7 @@ Every Vera program implicitly has access to a **standard prelude** that provides
 
 In addition, Option/Result combinators (`option_unwrap_or`, `option_map`, `option_and_then`, `result_unwrap_or`, `result_map`) and array operations (`array_slice`, `array_map`, `array_filter`, `array_fold`) are automatically available.
 
-The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `io`, `json`, `html`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions; the rest are part of every program.
+The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `io`, `json`, `html`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions; the rest are part of every program.
 
 An operation of the `IO` effect may be defined in the library rather than by a host: the function `io_op` in `io.vera` is the definition of the operation `IO.op`.  Its declaration is where the operation's signature is written; a qualified call `IO.op(...)` is a call of it, reached as a call of any library function is; and it is not a built-in a program calls by its own name (a call `io_op(...)` is refused as a call of an unknown function, E200, and a declaration of that name as a redefinition, E151).  `IO.read_file` and `IO.write_file` are defined so (Section 9.5.1).
 
@@ -1586,7 +1592,7 @@ string_repeat("", 100)                   -- "" (empty)
 
 ### 9.6.15 Parsing Functions
 
-Parsing functions convert strings to typed values, returning `Result<T, String>` to represent success or failure. All strip leading and trailing ASCII whitespace before parsing: the six bytes `is_whitespace` names (§9.6.22), tab (`0x09`), `\n` (`0x0A`), `\v` (`0x0B`), `\f` (`0x0C`), `\r` (`0x0D`) and space (`0x20`), and no other. What remains must match the function's grammar, stated below with `digit` for one ASCII `0`–`9`, `?` for an optional part and `+` for one or more; whitespace inside it is a character outside the grammar. The text is held to the grammar before its value is held to the type, so a numeral with a stray character is the grammar's error whatever its size. All are pure, total and Tier 3 for verification ([#1869](https://github.com/aallan/vera/issues/1869)).
+Parsing functions convert strings to typed values, returning `Result<T, String>` to represent success or failure. All strip leading and trailing ASCII whitespace before parsing: the six bytes `string_is_whitespace` tests (§9.6.22), tab (`0x09`), `\n` (`0x0A`), `\v` (`0x0B`), `\f` (`0x0C`), `\r` (`0x0D`) and space (`0x20`), and no other. What remains must match the function's grammar, stated below with `digit` for one ASCII `0`–`9`, `?` for an optional part and `+` for one or more; whitespace inside it is a character outside the grammar. The text is held to the grammar before its value is held to the type, so a numeral with a stray character is the grammar's error whatever its size. All are pure, total and Tier 3 for verification ([#1869](https://github.com/aallan/vera/issues/1869)).
 
 The `Result` type used by parsing functions is the standard ADT:
 
@@ -2081,9 +2087,9 @@ The callback-based combinators (`array_mapi`, `array_find`, `array_any`, `array_
 
 ### 9.6.22 String Utilities and Character Classification
 
-Vera provides eight additional string utilities and eight character classification primitives. All sixteen are implemented as inline WAT rather than host functions, so they execute identically under the Python (`wasmtime`) and browser (Node.js / web) runtimes. A call reaches a host import only to report a trap (Chapter 11, Section 11.8.5): an allocation no heap can hold signals `heap_exhausted` through `vera.trap`, and a call of `string_pad_start` or `string_pad_end` outside its declared precondition reports through `vera.contract_fail`.
+Vera provides eight additional string utilities, six string classifiers and `string_capitalize`. None is a host function, so each executes identically under the Python (`wasmtime`) and browser (Node.js / web) runtimes: the eight utilities are inline WAT, and the other seven are library functions written in Vera (Section 9.1.2, the file `string`). A call reaches a host import only to report a trap (Chapter 11, Section 11.8.5): an allocation no heap can hold signals `heap_exhausted` through `vera.trap`, and a call of `string_pad_start` or `string_pad_end` outside its declared precondition reports through `vera.contract_fail`.
 
-All operations use **ASCII byte semantics**: classifiers test the first byte of the input string; case-conversion functions transform the first byte and pass remaining bytes through unchanged; structural splits work at the byte level. Unicode-aware variants are not provided.
+All operations use **ASCII byte semantics**: a classifier tests every byte of the input string; `string_capitalize` changes ASCII letters only; structural splits work at the byte level. Unicode-aware variants are not provided.
 
 #### String splits: bridges to the array combinators
 
@@ -2103,7 +2109,7 @@ public fn string_words(@String -> @Array<String>)
 
 `string_lines` follows Python's `str.splitlines()`: splits on `\n`, `\r\n`, and `\r` line terminators. A trailing line terminator does **not** produce an empty trailing segment.
 
-`string_words` follows Python's `str.split()` with no arguments: splits on runs of ASCII whitespace (the same set as `is_whitespace`: space, tab, `\n`, `\v`, `\f`, `\r`), and discards empty segments. `string_words("  ")` returns the empty array.
+`string_words` follows Python's `str.split()` with no arguments: splits on runs of ASCII whitespace (the set `string_is_whitespace` tests: space, tab, `\n`, `\v`, `\f`, `\r`), and discards empty segments. `string_words("  ")` returns the empty array.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_chars, string_lines, string_words calls with their results in comments" -->
 ```vera
@@ -2132,7 +2138,7 @@ public fn string_trim_end(@String -> @String)
 
 `string_reverse` reverses the byte order of the input. ASCII-safe; for multi-byte UTF-8 sequences the result is not a valid UTF-8 string. The empty string round-trips.
 
-`string_trim_start` strips leading ASCII whitespace (the same set as `is_whitespace`: space, tab, `\n`, `\v`, `\f`, `\r`); `string_trim_end` strips trailing whitespace. Each preserves the opposite end exactly. The all-whitespace input returns the empty string.
+`string_trim_start` strips leading ASCII whitespace (the set `string_is_whitespace` tests: space, tab, `\n`, `\v`, `\f`, `\r`); `string_trim_end` strips trailing whitespace. Each preserves the opposite end exactly. The all-whitespace input returns the empty string.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_reverse, string_trim_start, string_trim_end calls with their results in comments" -->
 ```vera
@@ -2168,65 +2174,62 @@ string_pad_start("x", 7, "ab")    -- "abababx"
 string_pad_start("hello", 3, "*") -- "hello"
 ```
 
-#### Case conversion
+#### Capitalization
 
-<!-- vera:skip-parse category="FRAGMENT" reason="char_to_upper/char_to_lower signatures (no body, #471)" -->
+<!-- vera:skip-parse category="FRAGMENT" reason="string_capitalize signature (no body)" -->
 ```vera
-public fn char_to_upper(@String -> @String)
-  requires(true) ensures(true) effects(pure)
-
-public fn char_to_lower(@String -> @String)
+public fn string_capitalize(@String -> @String)
   requires(true) ensures(true) effects(pure)
 ```
 
-`char_to_upper` converts the first byte of the input to uppercase if it is an ASCII lowercase letter (`a..z`); other bytes pass through unchanged. `char_to_lower` is the dual. Only the first byte is transformed: these are first-character operations, useful for title-casing tokens.
+`string_capitalize` returns its input with the first character upper-cased and every other character lower-cased, as `string_upper` and `string_lower` (§9.6.14) map them: only the ASCII letters change. The empty string is returned empty.
 
-<!-- vera:skip-parse category="FRAGMENT" reason="bare char_to_upper, char_to_lower calls with their results in comments" -->
+<!-- vera:skip-parse category="FRAGMENT" reason="bare string_capitalize calls with their results in comments" -->
 ```vera
-char_to_upper("alice")  -- "Alice"
-char_to_upper("5xyz")   -- "5xyz"
-char_to_lower("ALICE")  -- "aLICE"
-char_to_upper("")       -- ""
+string_capitalize("alice")    -- "Alice"
+string_capitalize("aBC dEF")  -- "Abc def"
+string_capitalize("5XYZ")     -- "5xyz"
+string_capitalize("")         -- ""
 ```
 
-For whole-string ASCII case conversion, see `string_upper` / `string_lower` in §9.6.14. Unicode-aware variants of all four operations are not provided.
+For whole-string ASCII case conversion, see `string_upper` / `string_lower` in §9.6.14. Unicode-aware variants are not provided.
 
 #### Character classifiers
 
-<!-- vera:skip-parse category="FRAGMENT" reason="is_digit/alpha/... signatures (no body, #471)" -->
+<!-- vera:skip-parse category="FRAGMENT" reason="string_is_digit/alpha/... signatures (no body)" -->
 ```vera
-public fn is_digit(@String -> @Bool)         requires(true) ensures(true) effects(pure)
-public fn is_alpha(@String -> @Bool)         requires(true) ensures(true) effects(pure)
-public fn is_alphanumeric(@String -> @Bool)  requires(true) ensures(true) effects(pure)
-public fn is_whitespace(@String -> @Bool)    requires(true) ensures(true) effects(pure)
-public fn is_upper(@String -> @Bool)         requires(true) ensures(true) effects(pure)
-public fn is_lower(@String -> @Bool)         requires(true) ensures(true) effects(pure)
+public fn string_is_digit(@String -> @Bool)         requires(true) ensures(true) effects(pure)
+public fn string_is_alpha(@String -> @Bool)         requires(true) ensures(true) effects(pure)
+public fn string_is_alphanumeric(@String -> @Bool)  requires(true) ensures(true) effects(pure)
+public fn string_is_whitespace(@String -> @Bool)    requires(true) ensures(true) effects(pure)
+public fn string_is_upper(@String -> @Bool)         requires(true) ensures(true) effects(pure)
+public fn string_is_lower(@String -> @Bool)         requires(true) ensures(true) effects(pure)
 ```
 
-Each classifier inspects the **first byte** of the input string and returns a `@Bool`. ASCII range definitions:
+Each classifier inspects **every byte** of the input string and returns a `@Bool`. The first four are true when the string is non-empty and every byte is in the class:
 
-| Predicate | Returns true for byte values |
+| Predicate | True when every byte is |
 |---|---|
-| `is_digit` | `0x30..0x39` (`'0'..'9'`) |
-| `is_alpha` | `0x41..0x5A` or `0x61..0x7A` (`'A'..'Z'`, `'a'..'z'`) |
-| `is_alphanumeric` | union of `is_digit` and `is_alpha` |
-| `is_whitespace` | `0x09` (tab), `0x0A` (`\n`), `0x0B` (`\v`), `0x0C` (`\f`), `0x0D` (`\r`), `0x20` (space); Python's `str.isspace()` ASCII set |
-| `is_upper` | `0x41..0x5A` (`'A'..'Z'`) |
-| `is_lower` | `0x61..0x7A` (`'a'..'z'`) |
+| `string_is_digit` | `0x30..0x39` (`'0'..'9'`) |
+| `string_is_alpha` | `0x41..0x5A` or `0x61..0x7A` (`'A'..'Z'`, `'a'..'z'`) |
+| `string_is_alphanumeric` | in the class of `string_is_alpha` or of `string_is_digit` |
+| `string_is_whitespace` | `0x09` (tab), `0x0A` (`\n`), `0x0B` (`\v`), `0x0C` (`\f`), `0x0D` (`\r`) or `0x20` (space) |
 
-Every classifier returns `false` for the empty string. There is no first byte to inspect, so no predicate can hold.
+`string_is_upper` is true when the string holds at least one upper-case letter (`0x41..0x5A`) and no lower-case letter (`0x61..0x7A`); every other byte is ignored, so `string_is_upper("A1")` is true. `string_is_lower` is the same with the cases exchanged. Every classifier returns `false` for the empty string.
 
-<!-- vera:skip-parse category="FRAGMENT" reason="bare is_digit, is_alpha, is_whitespace calls with their results in comments" -->
+<!-- vera:skip-parse category="FRAGMENT" reason="bare string_is_digit, string_is_alpha, string_is_upper and string_is_whitespace calls with their results in comments" -->
 ```vera
-is_digit("5")   -- true
-is_digit("x")   -- false
-is_digit("")    -- false
-is_alpha("A")   -- true
-is_alpha("9")   -- false
-is_whitespace("\t")  -- true
+string_is_digit("2025")   -- true
+string_is_digit("1abc")   -- false
+string_is_digit("")       -- false
+string_is_alpha("Hello")  -- true
+string_is_alpha("A9")     -- false
+string_is_upper("A1")     -- true
+string_is_upper("Ab")     -- false
+string_is_whitespace(" \t")  -- true
 ```
 
-**Verification:** all sixteen functions have Tier-1-verifiable signatures; their bodies fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations. Fourteen of them declare `requires(true)` and `ensures(true)`: those contracts are total, so Tier 3 reduces to runtime trap-freedom, and every input is accepted. `string_pad_start` and `string_pad_end` declare a precondition, `n < 2^31` or an empty `fill`, which is obligated at each call and checked when the call runs (see Padding above); an input outside it is refused.
+**Verification:** all fifteen functions have Tier-1-verifiable signatures. The eight utilities' bodies fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations; the seven library functions are verified as the library is (Section 9.1.2), and a program reads each through its signature. Thirteen of them declare `requires(true)` and `ensures(true)`: those contracts are total, so Tier 3 reduces to runtime trap-freedom, and every input is accepted. `string_pad_start` and `string_pad_end` declare a precondition, `n < 2^31` or an empty `fill`, which is obligated at each call and checked when the call runs (see Padding above); an input outside it is refused.
 
 ### 9.6.23 JSON Typed Accessors
 
@@ -2471,7 +2474,7 @@ Decimal is an opaque built-in type implemented via host imports, following the s
 
 **`decimal_from_float(f)`** requires a finite `f`: its declared `requires` is `!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)`, obligated at each call as a user function's is (§6.4.2): `vera verify` proves it at the call, reports `E501` where a counterexample exists (`decimal_from_float(nan())`, or a parameter nothing bounds), and reports `E532`, a warning, where it cannot decide it. The check is compiled into every call, whether or not the verifier ran or proved it, and a call that reaches run time with a NaN or an infinity stops with a contract violation naming the built-in and the precondition (Section 11.8.5), before the host is called. So no `Decimal` is a NaN or an infinity, which is what `decimal_from_string` holds too, and every `Decimal` operation below is over finite values.
 
-**`decimal_from_string` grammar:** both runtimes accept exactly the language `[+-]? ( digits ( "." digits? )? | "." digits ) ( ("e" | "E") [+-]? digits )?` where `digits` is one or more ASCII `0`–`9`, applied after ignoring surrounding whitespace (the six code points `is_whitespace` names, `0x09`, `0x0A`, `0x0B`, `0x0C`, `0x0D` and `0x20`, and no others; they are stated here because the two host libraries' own trim functions disagree about the rest in both directions), and the exponent token (when present) MUST satisfy `|exp| <= 999999`, the default context's exponent floor, chosen to keep operand magnitudes bounded and the exponent-token check exact. Only finite decimals are accepted: special values (`NaN`, `sNaN`, `Infinity`), digit-group underscores (`1_000`), non-ASCII digits, and out-of-range exponent tokens are all rejected with `None`, even where a host decimal library would accept them. The accepted domain is defined by this grammar rather than inherited from whatever the host library parses (DESIGN.md: explicit over implicit). The Python host pre-validates with this grammar before constructing a `decimal.Decimal`, and the browser runtime's parser recognises the same language, checking the exponent token as a string before any numeric conversion (an unbounded token would otherwise round silently above 2^53). The token's bound is read from its digits, so a token of any length is accepted or refused by its value (`1e` followed by 5,000 zeros is `1`). This `|exp| <= 999999` bound constrains **input literals** only; exact arithmetic on accepted operands can grow the exponent past it, as squaring the largest accepted literal shows, and such results are computed and rendered identically in both runtimes, up to the range of exponents a `Decimal` holds (**Bounds**, below).
+**`decimal_from_string` grammar:** both runtimes accept exactly the language `[+-]? ( digits ( "." digits? )? | "." digits ) ( ("e" | "E") [+-]? digits )?` where `digits` is one or more ASCII `0`–`9`, applied after ignoring surrounding whitespace (the six code points `string_is_whitespace` tests, `0x09`, `0x0A`, `0x0B`, `0x0C`, `0x0D` and `0x20`, and no others; they are stated here because the two host libraries' own trim functions disagree about the rest in both directions), and the exponent token (when present) MUST satisfy `|exp| <= 999999`, the default context's exponent floor, chosen to keep operand magnitudes bounded and the exponent-token check exact. Only finite decimals are accepted: special values (`NaN`, `sNaN`, `Infinity`), digit-group underscores (`1_000`), non-ASCII digits, and out-of-range exponent tokens are all rejected with `None`, even where a host decimal library would accept them. The accepted domain is defined by this grammar rather than inherited from whatever the host library parses (DESIGN.md: explicit over implicit). The Python host pre-validates with this grammar before constructing a `decimal.Decimal`, and the browser runtime's parser recognises the same language, checking the exponent token as a string before any numeric conversion (an unbounded token would otherwise round silently above 2^53). The token's bound is read from its digits, so a token of any length is accepted or refused by its value (`1e` followed by 5,000 zeros is `1`). This `|exp| <= 999999` bound constrains **input literals** only; exact arithmetic on accepted operands can grow the exponent past it, as squaring the largest accepted literal shows, and such results are computed and rendered identically in both runtimes, up to the range of exponents a `Decimal` holds (**Bounds**, below).
 
 <!-- vera:run fn="square_of_the_largest_literal" stdout="1E+1999998" -->
 ```
@@ -3028,7 +3031,7 @@ Ability operations are compiled via two mechanisms:
 
 1. **AST-level rewriting** (Pass 1.6): `eq(a, b)` is rewritten to `a == b`. `compare(a, b)` is a call: `a` is evaluated once, then `b` once, as every call's arguments are (Chapter 4, Section 4.11), and the if-chain `if a < b then Less else if a == b then Equal else Greater` is then read over the two values, or, on `Float64` operands, `if a < b then Less else if a == b then Equal else if b == b then Greater else if a == a then Less else Equal` (a NaN is the one value not equal to itself, §9.8.1). An operand that performs an effect performs it once, whatever the result ([#2004](https://github.com/aallan/vera/issues/2004)). This reuses existing comparison codegen, and the verifier reasons over the same chain (Chapter 6, Section 6.4).
 
-2. **WASM-level dispatch**: `show(x)` and `hash(x)` are dispatched at WASM generation time based on the inferred type of the argument, routing to type-specific implementations (e.g., `to_string` for Int, FNV-1a for String hashing). For a composite argument the dispatch recurses over the value's layout (tag at offset 0, then each field at its concrete offset), rendering / folding each field by its own `show`/`hash`, the same structural traversal `Eq` uses.
+2. **WASM-level dispatch**: `show(x)` and `hash(x)` are dispatched at WASM generation time based on the inferred type of the argument, routing to type-specific implementations (e.g., `int_to_string` for Int, FNV-1a for String hashing). For a composite argument the dispatch recurses over the value's layout (tag at offset 0, then each field at its concrete offset), rendering / folding each field by its own `show`/`hash`, the same structural traversal `Eq` uses.
 
 ## 9.9 Limitations
 

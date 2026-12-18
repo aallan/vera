@@ -36,7 +36,7 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<IO>)
 {
-  IO.print(to_string(test_tuple_construct(())));
-  IO.print(to_string(test_tuple_let_destruct(())));
-  IO.print(to_string(test_tuple_three(())))
+  IO.print(int_to_string(test_tuple_construct(())));
+  IO.print(int_to_string(test_tuple_let_destruct(())));
+  IO.print(int_to_string(test_tuple_three(())))
 }

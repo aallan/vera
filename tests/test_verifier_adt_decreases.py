@@ -550,7 +550,7 @@ private fn sum(@List<Int> -> @Int)
         #   Stage 2b (binding sites): `generics.vera::test_generics`
         #   (`let @Int = identity(42)`, identity<Nat>) +1 T3; `string_ops.vera::main`
         #   (`let @Int = string_length("hello")` — verified, literal length) +1 T1
-        #   and (`to_string(@Nat.0)` call-arg from a parse_nat result) +1 T3:
+        #   and (`int_to_string(@Nat.0)` call-arg from a parse_nat result) +1 T3:
         #   270/86/356 -> 271/88/359.
         #
         # #813 follow-up site 1 (the explicit `nat_to_int` built-in): its declared
@@ -851,13 +851,19 @@ private fn sum(@List<Int> -> @Int)
         # The count `life.vera` 197 reads from a closure's capture is checked
         # at run time (+1 T3).  +13 T1, +1 T3: 486/102/588 -> 499/103/602.
         #
+        # #509: the two first-character case functions are one function,
+        # `string_capitalize`, so `string_utilities.vera`'s
+        # `title_case_demo` and `whisper_demo` are one `capitalize_demo`:
+        # one function fewer, its `requires` and `ensures` (-2 T1):
+        # 499/103/602 -> 497/103/600.
+        #
         # #1731: a `JNumber` is finite by its type, a refinement on its
         # field, so an `Array<Json>` holds that refinement as a component.
         # `json.vera`'s `sum_hourly` (33) and `average` (51) take one, and
-        # its refinement proves at each: +2 T1: 499/103/602 -> 501/103/604.
-        assert t1 == 501, f"Expected 501 T1, got {t1}"
+        # its refinement proves at each: +2 T1: 497/103/600 -> 499/103/602.
+        assert t1 == 499, f"Expected 499 T1, got {t1}"
         assert t3 == 103, f"Expected 103 T3, got {t3}"
-        assert total == 604, f"Expected 604 total, got {total}"
+        assert total == 602, f"Expected 602 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance
         # is a REGRESSION in guard coverage rather than a new example.  The

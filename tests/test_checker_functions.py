@@ -1100,7 +1100,7 @@ private fn f(-> @String)
 """)
 
     def test_interp_unsupported_type(self) -> None:
-        """ADT types without to_string produce E148."""
+        """ADT types with no `*_to_string` conversion produce E148."""
         _check_err("""
 private data Color { Red, Green, Blue }
 

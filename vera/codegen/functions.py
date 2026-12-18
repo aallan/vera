@@ -1204,7 +1204,7 @@ class FunctionCompilationMixin:
             # inferred (see `_translate_interpolated_string` in
             # `vera/wasm/operators.py`), then fall through to the
             # generic [E602] function-skip.  Pre-#630 those segments
-            # silently fell through to `to_string(...)` which reads
+            # silently fell through to `int_to_string(...)` which reads
             # i64; an i32_pair value (String/Array) then tripped
             # `expected i64, found i32` at WASM validation, decoupled
             # from any source location.  Post-#630 the failure is

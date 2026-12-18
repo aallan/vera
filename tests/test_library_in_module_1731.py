@@ -329,6 +329,29 @@ USES: dict[str, tuple[str, int]] = {
     "result_map": (
         "ok_or_zero(result_map(ok_four(()), "
         "fn(@Int -> @Int) effects(pure) { @Int.0 + 1 }))", 5),
+    # The string classifiers (#509): a string that holds of the class and
+    # one whose first character alone does, so a first-byte reading prints 0.
+    "string_is_digit": (
+        'if string_is_digit("12") then { if string_is_digit("1a") then { 0 }'
+        " else { 7 } } else { 0 }", 7),
+    "string_is_alpha": (
+        'if string_is_alpha("aB") then { if string_is_alpha("a1") then { 0 }'
+        " else { 3 } } else { 0 }", 3),
+    "string_is_alphanumeric": (
+        'if string_is_alphanumeric("a1") then {'
+        ' if string_is_alphanumeric("a 1") then { 0 } else { 4 } } else { 0 }',
+        4),
+    "string_is_whitespace": (
+        'if string_is_whitespace(" \\t") then {'
+        ' if string_is_whitespace(" x") then { 0 } else { 5 } } else { 0 }', 5),
+    "string_is_upper": (
+        'if string_is_upper("A1") then { if string_is_upper("Ab") then { 0 }'
+        " else { 6 } } else { 0 }", 6),
+    "string_is_lower": (
+        'if string_is_lower("a1") then { if string_is_lower("aB") then { 0 }'
+        " else { 8 } } else { 0 }", 8),
+    "string_capitalize": (
+        'if string_capitalize("aBC") == "Abc" then { 9 } else { 0 }', 9),
     # The operations the library defines, called as operations.  A path
     # under a directory that does not exist fails on every host, the
     # browser's included, so the cell writes nothing and reads nothing.

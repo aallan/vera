@@ -1361,97 +1361,100 @@ public fn main(-> @Unit)
 
 
 class TestBrowserCharClassification:
-    """Browser parity for character classification built-ins (#471).
+    """Browser parity for the string classifiers and
+    ``string_capitalize`` (#471, #509).
 
-    All eight classifiers are single-byte ASCII range checks with no
-    host imports — inline WAT identical in the Python and browser
-    runtimes.  We pack multiple calls into one program to minimize
-    compile latency while still exercising each predicate against at
-    least one passing and one failing byte.
+    The seven are library functions written in Vera, with no host
+    imports, so the compiled module is the same under the Python and
+    browser runtimes.  We pack multiple calls into one program to
+    minimize compile latency while still exercising each predicate
+    against at least one passing and one failing string.
     """
 
     def test_classifiers(self, tmp_path: Path) -> None:
-        """Every classifier exercised with both a passing and a failing
-        byte, plus the empty-string rejection shared by all six.
+        """Every classifier exercised with a passing and a failing
+        string, a string whose first character qualifies and whose rest
+        does not, and the empty-string rejection shared by all six.
 
-        The `is_whitespace` block also covers the full Python
-        `str.isspace()` ASCII set — tab, LF, VT (0x0B), FF (0x0C), CR,
-        and space — because those two control codes are easy to miss
-        in an ASCII-range check that collapses to a contiguous
-        subrange.
+        The `string_is_whitespace` block also covers each byte of the
+        set: tab, LF, VT (0x0B), FF (0x0C), CR, and space, because those
+        two control codes are easy to miss in an ASCII-range check that
+        collapses to a contiguous subrange.
         """
         source = '''\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  -- is_digit: pass + fail
-  IO.print(bool_to_string(is_digit("5"))); IO.print(",");
-  IO.print(bool_to_string(is_digit("x"))); IO.print(",");
-  -- is_alpha: pass + fail
-  IO.print(bool_to_string(is_alpha("A"))); IO.print(",");
-  IO.print(bool_to_string(is_alpha("9"))); IO.print(",");
-  -- is_alphanumeric: pass (letter), pass (digit), fail
-  IO.print(bool_to_string(is_alphanumeric("a"))); IO.print(",");
-  IO.print(bool_to_string(is_alphanumeric("7"))); IO.print(",");
-  IO.print(bool_to_string(is_alphanumeric(" "))); IO.print(",");
-  -- is_whitespace: full Python isspace() ASCII set + non-ws
-  IO.print(bool_to_string(is_whitespace(" ")));   IO.print(",");
-  IO.print(bool_to_string(is_whitespace("\\t"))); IO.print(",");
-  IO.print(bool_to_string(is_whitespace("\\n"))); IO.print(",");
-  IO.print(bool_to_string(is_whitespace("\\u{0B}"))); IO.print(",");
-  IO.print(bool_to_string(is_whitespace("\\u{0C}"))); IO.print(",");
-  IO.print(bool_to_string(is_whitespace("\\r"))); IO.print(",");
-  IO.print(bool_to_string(is_whitespace("x")));   IO.print(",");
-  -- is_upper / is_lower: pass + fail (not just pass)
-  IO.print(bool_to_string(is_upper("A"))); IO.print(",");
-  IO.print(bool_to_string(is_upper("a"))); IO.print(",");
-  IO.print(bool_to_string(is_lower("a"))); IO.print(",");
-  IO.print(bool_to_string(is_lower("A"))); IO.print(",");
+  -- string_is_digit: pass + fail + first-only
+  IO.print(bool_to_string(string_is_digit("59"))); IO.print(",");
+  IO.print(bool_to_string(string_is_digit("x"))); IO.print(",");
+  IO.print(bool_to_string(string_is_digit("1abc"))); IO.print(",");
+  -- string_is_alpha: pass + fail
+  IO.print(bool_to_string(string_is_alpha("Ab"))); IO.print(",");
+  IO.print(bool_to_string(string_is_alpha("A9"))); IO.print(",");
+  -- string_is_alphanumeric: pass (letter), pass (digit), fail
+  IO.print(bool_to_string(string_is_alphanumeric("a7"))); IO.print(",");
+  IO.print(bool_to_string(string_is_alphanumeric("7"))); IO.print(",");
+  IO.print(bool_to_string(string_is_alphanumeric("a "))); IO.print(",");
+  -- string_is_whitespace: each byte of the set + non-ws
+  IO.print(bool_to_string(string_is_whitespace(" ")));   IO.print(",");
+  IO.print(bool_to_string(string_is_whitespace("\\t"))); IO.print(",");
+  IO.print(bool_to_string(string_is_whitespace("\\n"))); IO.print(",");
+  IO.print(bool_to_string(string_is_whitespace("\\u{0B}"))); IO.print(",");
+  IO.print(bool_to_string(string_is_whitespace("\\u{0C}"))); IO.print(",");
+  IO.print(bool_to_string(string_is_whitespace("\\r"))); IO.print(",");
+  IO.print(bool_to_string(string_is_whitespace(" x")));   IO.print(",");
+  -- string_is_upper / string_is_lower: pass + fail (not just pass)
+  IO.print(bool_to_string(string_is_upper("A1"))); IO.print(",");
+  IO.print(bool_to_string(string_is_upper("Ab"))); IO.print(",");
+  IO.print(bool_to_string(string_is_lower("a1"))); IO.print(",");
+  IO.print(bool_to_string(string_is_lower("aB"))); IO.print(",");
   -- Empty string rejects every predicate
-  IO.print(bool_to_string(is_digit("")));        IO.print(",");
-  IO.print(bool_to_string(is_alpha("")));        IO.print(",");
-  IO.print(bool_to_string(is_alphanumeric("")));  IO.print(",");
-  IO.print(bool_to_string(is_whitespace("")));    IO.print(",");
-  IO.print(bool_to_string(is_upper("")));        IO.print(",");
-  IO.print(bool_to_string(is_lower("")))
+  IO.print(bool_to_string(string_is_digit("")));        IO.print(",");
+  IO.print(bool_to_string(string_is_alpha("")));        IO.print(",");
+  IO.print(bool_to_string(string_is_alphanumeric("")));  IO.print(",");
+  IO.print(bool_to_string(string_is_whitespace("")));    IO.print(",");
+  IO.print(bool_to_string(string_is_upper("")));        IO.print(",");
+  IO.print(bool_to_string(string_is_lower("")))
 }
 '''
         wasm_path, _ = _compile_vera(source, tmp_path)
         node = _run_node(wasm_path)
         assert node["stdout"] == (
-            # is_digit
+            # string_is_digit
+            "true,false,false,"
+            # string_is_alpha
             "true,false,"
-            # is_alpha
-            "true,false,"
-            # is_alphanumeric
+            # string_is_alphanumeric
             "true,true,false,"
-            # is_whitespace: 6 passes + 1 fail
+            # string_is_whitespace: 6 passes + 1 fail
             "true,true,true,true,true,true,false,"
-            # is_upper + is_lower
+            # string_is_upper + string_is_lower
             "true,false,true,false,"
             # 6 empty-string rejections
             "false,false,false,false,false,false"
         )
 
-    def test_char_case(self, tmp_path: Path) -> None:
-        """char_to_upper/lower: only the first byte is transformed."""
+    def test_capitalize(self, tmp_path: Path) -> None:
+        """string_capitalize: the first character upper-cased and the
+        rest lower-cased."""
         source = '''\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(char_to_upper("abc"));
+  IO.print(string_capitalize("abc"));
   IO.print(",");
-  IO.print(char_to_lower("ABC"));
+  IO.print(string_capitalize("ABC"));
   IO.print(",");
-  IO.print(char_to_upper(""));
+  IO.print(string_capitalize(""));
   IO.print("|");
-  IO.print(char_to_upper("5xyz"))
+  IO.print(string_capitalize("5XYZ"))
 }
 '''
         wasm_path, _ = _compile_vera(source, tmp_path)
         node = _run_node(wasm_path)
-        # Empty string round-trips; non-letter first byte passes through.
-        assert node["stdout"] == "Abc,aBC,|5xyz"
+        # Empty string round-trips; a non-letter first byte stays.
+        assert node["stdout"] == "Abc,Abc,|5xyz"
 
 
 class TestBrowserJsonAccessors:
@@ -2711,7 +2714,7 @@ public fn main(@Unit -> @Unit)
 # ``str.strip`` takes U+001C–U+001F and U+0085, JavaScript's ``trim``
 # does not; ``trim`` takes U+FEFF, ``strip`` does not.
 _DECIMAL_WS_CASES = [
-    # The set §9.7.2 states — the same one `is_whitespace` uses.
+    # The set §9.7.2 states — the same one `string_is_whitespace` tests.
     ("tab", 0x09, True), ("lf", 0x0A, True), ("vt", 0x0B, True),
     ("ff", 0x0C, True), ("cr", 0x0D, True), ("space", 0x20, True),
     # Python-only: the four information separators and NEL.
@@ -2741,7 +2744,7 @@ class TestBrowserDecimalWhitespaceSet856:
     browser, and one wrapped in U+FEFF was the other way round.
 
     The set is now the one the language already states for
-    `is_whitespace` (§9.7.x): tab, LF, VT, FF, CR, space.  Nothing else
+    `string_is_whitespace` (§9.6.22): tab, LF, VT, FF, CR, space.  Nothing else
     is trimmed on either runtime, so a decimal padded with a no-break
     space is refused by both rather than accepted by both for reasons
     neither specification names.

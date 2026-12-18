@@ -646,7 +646,7 @@ class TestToString:
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(to_string(42))
+  IO.print(int_to_string(42))
 }
 """
         assert _run_io(src) == "42"
@@ -656,7 +656,7 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(to_string(0))
+  IO.print(int_to_string(0))
 }
 """
         assert _run_io(src) == "0"
@@ -666,7 +666,7 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(to_string(2025))
+  IO.print(int_to_string(2025))
 }
 """
         assert _run_io(src) == "2025"
@@ -676,7 +676,7 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(to_string(-7))
+  IO.print(int_to_string(-7))
 }
 """
         assert _run_io(src) == "-7"
@@ -684,7 +684,7 @@ public fn main(@Unit -> @Unit)
     def test_roundtrip(self) -> None:
         src = """
 public fn f(-> @Int) requires(true) ensures(true) effects(pure) {
-  match parse_nat(to_string(123)) {
+  match parse_nat(int_to_string(123)) {
     Ok(@Nat) -> @Nat.0,
     Err(_) -> 0 - 1
   }

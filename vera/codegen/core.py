@@ -1044,8 +1044,8 @@ class CodeGenerator(
                 "Cannot interpolate value of unknown type — "
                 "the compiler couldn't determine the Vera type of "
                 "this expression, so it can't choose the right "
-                "to_string conversion.",
-                rationale="Interpolation inserts a `to_string`-style "
+                "`*_to_string` conversion.",
+                rationale="Interpolation inserts a `*_to_string` "
                 "wrapper based on the segment's Vera type. When type "
                 "inference returns None or an unrecognised name, the "
                 "wrapper would generate invalid WASM at validation "

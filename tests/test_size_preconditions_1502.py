@@ -107,7 +107,6 @@ ROLES: dict[str, tuple[str, ...]] = {
     # The host reads the places as a whole integer (a Python int, a BigInt).
     "decimal_round": ("value",),
     "decimal_from_int": ("value",),
-    "to_string": ("value",),
     "int_to_string": ("value",),
     "nat_to_string": ("value",),
     "abs": ("value",),

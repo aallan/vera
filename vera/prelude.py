@@ -58,8 +58,8 @@ PRELUDE_NAMESPACE: tuple[str, ...] = (PRELUDE_FILE,)
 # (``vera fmt``): the ONE place a library declaration is written.  This
 # module reads them; nothing else writes a prelude declaration.
 #
-# Every file is a block injected whole.  ``core``, ``option``, ``result``
-# and ``array`` go into every program; ``json``, ``html``, ``request`` and
+# Every file is a block injected whole.  ``core``, ``option``, ``result``,
+# ``array``, ``string`` and ``io`` go into every program; ``json``, ``html``, ``request`` and
 # ``response`` only into a program (or a module it imports) that uses them:
 # a ``Json`` value allocates, and its accessors call ``map_get`` and the
 # like.  Which blocks a program takes is the only part of the prelude
@@ -81,8 +81,8 @@ LIBRARY_DIR = Path(__file__).parent / "library"
 #: The library's files, by name, in the order they are injected: the
 #: order of the source buffer the injected declarations' spans index into.
 LIBRARY_FILES: tuple[str, ...] = (
-    "core", "option", "result", "array", "io", "json", "html", "request",
-    "response",
+    "core", "option", "result", "array", "string", "io", "json", "html",
+    "request", "response",
 )
 
 @functools.lru_cache(maxsize=None)

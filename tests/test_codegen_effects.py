@@ -943,7 +943,7 @@ public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO, Async>)
 {
   let @Future<Int> = async(42);
-  IO.print(to_string(await(@Future<Int>.0)))
+  IO.print(int_to_string(await(@Future<Int>.0)))
 }
 """
         assert _run_io(source, fn="main") == "42"
