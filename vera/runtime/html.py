@@ -14,6 +14,7 @@ from typing import Any
 
 import wasmtime
 
+from vera.heap_layout import POINTER_BYTES
 from vera.runtime.heap import (
     _alloc_attrs,
     _alloc_result_ok_i32,
@@ -321,7 +322,7 @@ def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
                 # but the guard's protection does NOT extend past
                 # the function boundary.
                 with _ShadowGuard(caller) as guard:
-                    arr_ptr = _call_alloc(caller, count * 4)
+                    arr_ptr = _call_alloc(caller, count * POINTER_BYTES)
                     guard.push(arr_ptr)
                     for i, m in enumerate(matches):
                         m_ptr = write_html(
@@ -329,7 +330,7 @@ def register_html(linker: wasmtime.Linker, ops_used: set[str]) -> None:
                             _alloc_string, _alloc_attrs,
                             guard, m,
                         )
-                        _write_i32(caller, arr_ptr + i * 4, m_ptr)
+                        _write_i32(caller, arr_ptr + i * POINTER_BYTES, m_ptr)
             else:
                 arr_ptr = 0
             return (arr_ptr, count)

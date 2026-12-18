@@ -73,6 +73,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 
+from vera.heap_layout import POINTER_BYTES, element_bytes
 from vera.wasm.helpers import (
     alloc_elements,
     gc_shadow_push,
@@ -88,8 +89,15 @@ PARAMS: dict[str, tuple[str, ...]] = {
     "i": ("i64",), "f": ("f64",), "s": ("i32", "i32"), "y": ("i32",), "b": ("i32",),
 }
 
-#: The bytes one value of each tag takes in an array.
-CELL: dict[str, int] = {"i": 8, "f": 8, "s": 8, "y": 1, "b": 4}
+#: The bytes one value of each tag takes in an array: the size
+#: `vera.heap_layout.element_bytes` gives the types the tag stands for.
+CELL: dict[str, int] = {
+    "i": element_bytes("Int", pair=False),
+    "f": element_bytes("Float64", pair=False),
+    "s": element_bytes("String", pair=True),
+    "y": element_bytes("Byte", pair=False),  # a `Bool`'s too
+    "b": POINTER_BYTES,
+}
 
 HEADER_SIZE = 16
 ENTRY_SIZE = 32

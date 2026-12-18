@@ -1100,7 +1100,7 @@ def test_compile_result_carries_no_family_set() -> None:
 
 
 def test_the_rendered_blocks_are_the_registrys() -> None:
-    """The browser runtime's roster and handle tag, and spec §9's signature
+    """The browser runtime's roster, handle tag and element sizes, and spec §9's signature
     tables, are what `scripts/render_lists.py` renders from the registry and
     from `vera.heap_layout`."""
     import importlib.util
@@ -1111,9 +1111,9 @@ def test_the_rendered_blocks_are_the_registrys() -> None:
     spec.loader.exec_module(render_lists)
     blocks, errors = render_lists.plan(ROOT)
     assert errors == []
-    ours = [b for b in blocks if b.name in ("host-imports", "handle-tag")
+    ours = [b for b in blocks if b.name in ("host-imports", "handle-tag", "element-sizes")
             or b.name.startswith("signatures-")]
-    assert len(ours) == 2 + len(render_lists.SIGNATURE_BLOCKS)
+    assert len(ours) == 3 + len(render_lists.SIGNATURE_BLOCKS)
     assert [b.name for b in ours if b.current != b.new] == []
 
 

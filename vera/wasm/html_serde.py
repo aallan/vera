@@ -43,6 +43,8 @@ from typing import TYPE_CHECKING, Any
 
 import wasmtime
 
+from vera.heap_layout import POINTER_BYTES
+
 if TYPE_CHECKING:
     # Forward reference: ``_ShadowGuard`` is defined inside
     # ``compile_to_wasm``'s closure in ``vera/codegen/api.py``.
@@ -123,7 +125,7 @@ def write_html(
         # Allocate children array
         child_count = len(children)
         if child_count > 0:
-            arr_ptr = alloc(caller, child_count * 4)
+            arr_ptr = alloc(caller, child_count * POINTER_BYTES)
             guard.push(arr_ptr)
             for i, child in enumerate(children):
                 # Recursive write_html may run many sub-allocs that
@@ -139,7 +141,7 @@ def write_html(
                     caller, alloc, write_i32, alloc_string,
                     map_alloc, guard, child,
                 )
-                write_i32(caller, arr_ptr + i * 4, child_ptr)
+                write_i32(caller, arr_ptr + i * POINTER_BYTES, child_ptr)
         else:
             arr_ptr = 0
 
@@ -220,7 +222,7 @@ def read_html(
         # Read children
         children: list[dict[str, Any]] = []
         for i in range(arr_len):
-            child_ptr = read_i32(caller, arr_ptr + i * 4)
+            child_ptr = read_i32(caller, arr_ptr + i * POINTER_BYTES)
             children.append(read_html(
                 caller, child_ptr, read_i32, read_string, decode_attrs,
             ))

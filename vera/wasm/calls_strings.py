@@ -15,6 +15,7 @@ library functions written in Vera (vera/library/string.vera, #509).
 from __future__ import annotations
 
 from vera import ast
+from vera.heap_layout import PAIR_BYTES
 from vera.wasm import float_print
 from vera.wasm.helpers import (
     WasmSlotEnv,
@@ -1717,7 +1718,7 @@ class CallsStringsMixin:
         ins.append("i32.eqz")
         ins.append("if")
         # Allocate array of 1 element (8 bytes)
-        ins.append("  i32.const 8")
+        ins.append(f"  i32.const {PAIR_BYTES}")
         ins.append("  call $alloc")
         ins.append(f"  local.set {arr}")
         ins.extend(f"  {x}" for x in gc_shadow_push(arr))
@@ -1819,7 +1820,7 @@ class CallsStringsMixin:
 
         # Allocate array: seg_count * 8 bytes
         ins.extend(alloc_elements(
-            widen_count([f"local.get {seg_count}"]), 8))
+            widen_count([f"local.get {seg_count}"]), PAIR_BYTES))
         ins.append(f"local.set {arr}")
         ins.extend(gc_shadow_push(arr))
 
@@ -1894,14 +1895,14 @@ class CallsStringsMixin:
         # Store (seg_ptr, seg_len) in array
         ins.append(f"      local.get {arr}")
         ins.append(f"      local.get {seg_idx}")
-        ins.append("      i32.const 8")
+        ins.append(f"      i32.const {PAIR_BYTES}")
         ins.append("      i32.mul")
         ins.append("      i32.add")
         ins.append(f"      local.get {seg_ptr}")
         ins.append("      i32.store offset=0")
         ins.append(f"      local.get {arr}")
         ins.append(f"      local.get {seg_idx}")
-        ins.append("      i32.const 8")
+        ins.append(f"      i32.const {PAIR_BYTES}")
         ins.append("      i32.mul")
         ins.append("      i32.add")
         ins.append(f"      local.get {seg_len}")
@@ -1944,14 +1945,14 @@ class CallsStringsMixin:
         # Store last segment in array
         ins.append(f"local.get {arr}")
         ins.append(f"local.get {seg_idx}")
-        ins.append("i32.const 8")
+        ins.append(f"i32.const {PAIR_BYTES}")
         ins.append("i32.mul")
         ins.append("i32.add")
         ins.append(f"local.get {seg_ptr}")
         ins.append("i32.store offset=0")
         ins.append(f"local.get {arr}")
         ins.append(f"local.get {seg_idx}")
-        ins.append("i32.const 8")
+        ins.append(f"i32.const {PAIR_BYTES}")
         ins.append("i32.mul")
         ins.append("i32.add")
         ins.append(f"local.get {seg_len}")
@@ -2023,7 +2024,7 @@ class CallsStringsMixin:
         # Load str_len at arr_ptr + i*8 + 4
         ins.append(f"    local.get {arr_ptr}")
         ins.append(f"    local.get {i}")
-        ins.append("    i32.const 8")
+        ins.append(f"    i32.const {PAIR_BYTES}")
         ins.append("    i32.mul")
         ins.append("    i32.add")
         ins.append("    i32.load offset=4")
@@ -2075,14 +2076,14 @@ class CallsStringsMixin:
         # Load (str_ptr, str_len) from array
         ins.append(f"    local.get {arr_ptr}")
         ins.append(f"    local.get {i}")
-        ins.append("    i32.const 8")
+        ins.append(f"    i32.const {PAIR_BYTES}")
         ins.append("    i32.mul")
         ins.append("    i32.add")
         ins.append("    i32.load offset=0")
         ins.append(f"    local.set {str_ptr}")
         ins.append(f"    local.get {arr_ptr}")
         ins.append(f"    local.get {i}")
-        ins.append("    i32.const 8")
+        ins.append(f"    i32.const {PAIR_BYTES}")
         ins.append("    i32.mul")
         ins.append("    i32.add")
         ins.append("    i32.load offset=4")
@@ -2546,7 +2547,7 @@ class CallsStringsMixin:
 
         # outer = $alloc(slen * 8)
         ins.extend(alloc_elements(
-            widen_count([f"local.get {slen}"]), 8))
+            widen_count([f"local.get {slen}"]), PAIR_BYTES))
         ins.append(f"local.set {outer}")
         ins.extend(gc_shadow_push(outer))
 
@@ -2575,7 +2576,7 @@ class CallsStringsMixin:
         # outer[idx*8 + 0] = slice_ptr
         ins.append(f"    local.get {outer}")
         ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 8")
+        ins.append(f"    i32.const {PAIR_BYTES}")
         ins.append("    i32.mul")
         ins.append("    i32.add")
         ins.append(f"    local.get {slice_ptr}")
@@ -2583,7 +2584,7 @@ class CallsStringsMixin:
         # outer[idx*8 + 4] = 1
         ins.append(f"    local.get {outer}")
         ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 8")
+        ins.append(f"    i32.const {PAIR_BYTES}")
         ins.append("    i32.mul")
         ins.append("    i32.add")
         ins.append("    i32.const 1")
@@ -2884,7 +2885,7 @@ class CallsStringsMixin:
 
         # Allocate outer array buffer (count * 8 bytes)
         ins.extend(alloc_elements(
-            widen_count([f"local.get {count}"]), 8))
+            widen_count([f"local.get {count}"]), PAIR_BYTES))
         ins.append(f"local.set {outer}")
         ins.extend(gc_shadow_push(outer))
 
@@ -2916,7 +2917,7 @@ class CallsStringsMixin:
             # Site 1 (LF): emit slice for [seg_start, i), then advance.
             ins.append(f"      local.get {outer}")
             ins.append(f"      local.get {write_idx}")
-            ins.append("      i32.const 8")
+            ins.append(f"      i32.const {PAIR_BYTES}")
             ins.append("      i32.mul")
             ins.append("      i32.add")
             ins.append(f"      local.set {slot}")
@@ -2946,7 +2947,7 @@ class CallsStringsMixin:
             # Site 2 (CR): emit slice for [seg_start, i).
             ins.append(f"      local.get {outer}")
             ins.append(f"      local.get {write_idx}")
-            ins.append("      i32.const 8")
+            ins.append(f"      i32.const {PAIR_BYTES}")
             ins.append("      i32.mul")
             ins.append("      i32.add")
             ins.append(f"      local.set {slot}")
@@ -3006,7 +3007,7 @@ class CallsStringsMixin:
             ins.append("if")
             ins.append(f"  local.get {outer}")
             ins.append(f"  local.get {write_idx}")
-            ins.append("  i32.const 8")
+            ins.append(f"  i32.const {PAIR_BYTES}")
             ins.append("  i32.mul")
             ins.append("  i32.add")
             ins.append(f"  local.set {slot}")
@@ -3039,7 +3040,7 @@ class CallsStringsMixin:
             # Site 4 (words mid-string): emit slice for [seg_start, i).
             ins.append(f"        local.get {outer}")
             ins.append(f"        local.get {write_idx}")
-            ins.append("        i32.const 8")
+            ins.append(f"        i32.const {PAIR_BYTES}")
             ins.append("        i32.mul")
             ins.append("        i32.add")
             ins.append(f"        local.set {slot}")
@@ -3078,7 +3079,7 @@ class CallsStringsMixin:
             ins.append("if")
             ins.append(f"  local.get {outer}")
             ins.append(f"  local.get {write_idx}")
-            ins.append("  i32.const 8")
+            ins.append(f"  i32.const {PAIR_BYTES}")
             ins.append("  i32.mul")
             ins.append("  i32.add")
             ins.append(f"  local.set {slot}")

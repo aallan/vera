@@ -69,6 +69,7 @@ from vera.smt import (
     SlotEnv,
     SmtContext,
     SmtResult,
+    SortKind,
     evaluation_order,
     resolve_timeout_ms,
 )
@@ -10877,7 +10878,7 @@ class ContractVerifier:
             coll = smt.translate_expr(expr.collection, slot_env)
             idx = smt.translate_expr(expr.index, slot_env)
             if (coll is None or idx is None
-                    or not str(coll.sort()).startswith("Array_")):
+                    or smt.sort_kind(coll.sort()) is not SortKind.ARRAY):
                 # Untranslatable, or an unrecognised array representation — no
                 # Tier-1 length model.  Codegen's `index_out_of_bounds` check
                 # guards it at run time.

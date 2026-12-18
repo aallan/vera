@@ -31,6 +31,10 @@ that shows it:
 - ``heap-ceiling``: the address the heap stays below, ``HEAP_CEILING`` in
   ``vera/heap_layout.py``, into the standard library's ``IO.read_line``
   (``vera/library/io.vera``), whose read it bounds (#1731).
+- ``element-sizes``: the bytes a (pointer, length) pair element and a
+  pointer element take in an array, ``PAIR_BYTES`` and ``POINTER_BYTES``
+  in ``vera/heap_layout.py``, into the browser runtime, which lays out the
+  arrays it builds with them as the compiled module and the Python host do.
 - ``signatures-*``: the signature tables of spec chapter 9, from the
   registry's records and the effects' operations (``vera effects``).  Within
   a table only each row's Signature cell is written; its name and its
@@ -709,6 +713,47 @@ def heap_ceiling_blocks(root: Path, ceiling: int) -> tuple[list[Rendered], list[
 
 
 # ---------------------------------------------------------------------------
+# The array element sizes
+# ---------------------------------------------------------------------------
+
+
+def element_sizes() -> tuple[int, int]:
+    """The bytes a (pointer, length) pair element and a pointer element
+    take in an array, from the module that is their one source.  The
+    caller puts the tree's root first on `sys.path`."""
+    from vera.heap_layout import PAIR_BYTES, POINTER_BYTES
+
+    return PAIR_BYTES, POINTER_BYTES
+
+
+def render_element_sizes(sizes: tuple[int, int]) -> str:
+    """The browser runtime's constants, as they belong between their markers."""
+    pair, pointer = sizes
+    return (
+        "// The bytes an array element takes when it is a (pointer, length) pair\n"
+        "// (a String or an Array) and when it is a pointer (any other element the\n"
+        "// runtime builds): PAIR_BYTES and POINTER_BYTES in vera/heap_layout.py.\n"
+        "// scripts/render_lists.py writes this block.\n"
+        f"const PAIR_BYTES = {pair};\n"
+        f"const POINTER_BYTES = {pointer};\n"
+    )
+
+
+def element_size_blocks(
+    root: Path, sizes: tuple[int, int],
+) -> tuple[list[Rendered], list[str]]:
+    """The browser runtime's element sizes as they are and as `sizes`
+    renders them, and every reason they cannot be rendered."""
+    read = _read(root, ROSTER, {"element-sizes"})
+    if isinstance(read, str):
+        return [], [read]
+    text, spans = read
+    start, end = spans["element-sizes"]
+    return [Rendered(ROSTER, "element-sizes", text[start:end],
+                     render_element_sizes(sizes))], []
+
+
+# ---------------------------------------------------------------------------
 # The reserved names
 # ---------------------------------------------------------------------------
 
@@ -911,7 +956,8 @@ def signature_blocks(
 
 def _targets(root: Path) -> dict[str, set[str]]:
     targets: dict[str, set[str]] = {path: {"effects"} for path in EFFECT_TARGETS}
-    targets.setdefault(ROSTER, set()).update({"host-imports", "handle-tag"})
+    targets.setdefault(ROSTER, set()).update(
+        {"host-imports", "handle-tag", "element-sizes"})
     targets.setdefault(IO_LIBRARY, set()).add("heap-ceiling")
     targets.setdefault(SPEC, set()).update(SIGNATURE_BLOCKS)
     for path in RESERVED_TARGETS:
@@ -929,13 +975,14 @@ def plan(
     host_rows: Sequence[tuple[str, str, str]] | None = None,
     tag: int | None = None,
     ceiling: int | None = None,
+    sizes: tuple[int, int] | None = None,
     known_signatures: dict[str | None, dict[str, str]] | None = None,
     reserved: tuple[Sequence[str], Sequence[str]] | None = None,
     commands: str | None = None,
 ) -> tuple[list[Rendered], list[str]]:
     """Every block in the tree, as it is and as its source renders it, and
     every reason a block cannot be rendered.  `effects`, `host_rows`, `tag`,
-    `known_signatures`, `reserved` and `commands` stand in for the
+    `ceiling`, `sizes`, `known_signatures`, `reserved` and `commands` stand in for the
     registries; by default the tree's own are read."""
     names = list(effects) if effects is not None else effect_names()
     blocks, errors = effect_blocks(root, names)
@@ -944,6 +991,8 @@ def plan(
         roster_blocks(root, host_rows if host_rows is not None else host_import_rows()),
         handle_tag_blocks(root, tag if tag is not None else handle_tag()),
         heap_ceiling_blocks(root, ceiling if ceiling is not None else heap_ceiling()),
+        element_size_blocks(
+            root, sizes if sizes is not None else element_sizes()),
         signature_blocks(
             root, known_signatures if known_signatures is not None else signatures()),
         reserved_blocks(
