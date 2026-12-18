@@ -616,7 +616,9 @@ def test_string_to_bytes_is_the_utf8_encoding(target: str, tmp_path: Path) -> No
 def test_base64_over_bytes(target: str, tmp_path: Path) -> None:
     """`base64_encode_bytes` is RFC 4648's encoding and decodes back to its
     input; `base64_decode_bytes` agrees with `base64_decode` on every input,
-    valid or not, with the two errors spec §9.6.16 names."""
+    valid or not, with the two errors spec §9.6.16 names, except bytes that
+    are not UTF-8, where `base64_decode` is the `Err` `bytes_to_string`
+    gives (#509)."""
     result = _compile(base64_program(), "base64_bytes")
     lines = _stdout(result, target, tmp_path).split("\n")
     assert lines[-1] == ""
@@ -627,6 +629,9 @@ def test_base64_over_bytes(target: str, tmp_path: Path) -> None:
     assert len(decodes) == len(_TO_DECODE)
     for text, line in zip(_TO_DECODE, decodes, strict=True):
         as_bytes, _, as_string = line.removeprefix("dec ").partition(" | ")
+        if text == "+/8=":  # FB FF: no character begins at either byte
+            assert as_string == "err invalid UTF-8 at byte 0", (text, line)
+            continue
         assert as_bytes == as_string, (text, line)
     rendered = dict(zip(_TO_DECODE, (d.removeprefix("dec ").partition(" | ")[0]
                                      for d in decodes), strict=True))

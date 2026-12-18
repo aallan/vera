@@ -490,6 +490,42 @@ def test_repro_a_registry_row_under_the_prefix_is_not_listed() -> None:
     assert REGISTRY_NAME not in {item["name"] for item in items}
 
 
+_DOMAIN_CACHES = ("builtin_domains", "builtin_domain_names", "domain_contract",
+                  "clause_types", "clause_calls")
+
+
+@pytest.mark.parametrize("requires, refused", [
+    ('string_is_char_boundary("ab", @Nat.0)', False),
+    (f"{LIBRARY_NAME}(JNull, JNull, JNull) == JNull", True),
+])
+def test_repro_a_registry_domain_naming_the_prefix_is_refused_loudly(
+        monkeypatch: pytest.MonkeyPatch, requires: str, refused: bool) -> None:
+    """A registry row's `requires` (#509) may call a library function, and
+    is checked as a program's declaration is: one that calls a function
+    under the prefix is refused when the clause is first typed, never
+    compiled.  The verdict is the boundary as built; a family that needs a
+    `vera_` predicate in a domain lifts it by checking the clause in the
+    library's namespace."""
+    from vera import builtin_domains
+    from vera.builtins import Domain
+
+    monkeypatch.setitem(BUILTINS, "probe_row", dataclasses.replace(
+        BUILTINS["string_from_char_code"], name="probe_row",
+        domain=Domain(requires=requires)))
+    for cached in _DOMAIN_CACHES:
+        getattr(builtin_domains, cached).cache_clear()
+    try:
+        if refused:
+            with pytest.raises(ValueError, match=f"'{LIBRARY_NAME}' is reserved"):
+                builtin_domains.clause_types("probe_row")
+        else:
+            builtin_domains.clause_types("probe_row")
+    finally:
+        monkeypatch.undo()
+        for cached in _DOMAIN_CACHES:
+            getattr(builtin_domains, cached).cache_clear()
+
+
 #: The library's function edited to fail: it reads past the cell.
 _FAILING = (
     "private fn vera_json_cell(@Json, @Json, @Json -> @Json)\n"

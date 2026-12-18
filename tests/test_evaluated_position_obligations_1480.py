@@ -1652,6 +1652,13 @@ _OPS: tuple[Op, ...] = (
            trap_text=f"Precondition violation in built-in string_pad_{side}(")
         for side in ("start", "end")
     ),
+    # The code point #509 declared: one byte that is a character.
+    Op("string_from_char_code", "call_pre", "E501", "Nat",
+       'string_length(string_from_char_code({v}))', "{v} < 128",
+       "65", "200", 65, 200, "violated",
+       offset=len("string_length("),
+       pre_text=_pre("string_from_char_code"),
+       trap_text="Precondition violation in built-in string_from_char_code("),
     Op("array_range", "call_pre", "E501", "Int",
        "array_length(array_range(0, {v}))", "{v} < 268435456",
        "3", "300000000", 3, 300000000, "violated",
@@ -3757,6 +3764,20 @@ def test_the_predicate_is_crossed_with_every_guard_position() -> None:
     assert set(binders.GUARD_SITES) <= set(_ALL_ROUTES)
 
 
+def _never_decided() -> set[str]:
+    """The built-ins whose clause calls a function the library declares in
+    Vera, which the verifier reads through its contract, so no premise
+    decides the clause and every call is a Tier 3 check (`string_slice`'s
+    character boundaries, spec section 9.6.13).  The axis crosses a status
+    a premise decides, so these have no row; the domain differential
+    (`tests/test_builtin_domain_differential.py`) holds their verdicts."""
+    from vera.builtin_domains import clause_calls
+    from vera.builtins import Prelude
+    return {d.name for d in builtin_domains()
+            if any(isinstance(BUILTINS[c].lowering, Prelude)
+                   for c in clause_calls(d.name) if c in BUILTINS)}
+
+
 def test_every_declared_domain_is_an_operation() -> None:
     """A built-in given a domain has a row on the operation axis.
 
@@ -3764,7 +3785,7 @@ def test_every_declared_domain_is_an_operation() -> None:
     `vera.builtin_domains` without a matrix row reddens here.
     """
     ops = {op.name for op in _OPS}
-    declared = {d.name for d in builtin_domains()}
+    declared = {d.name for d in builtin_domains()} - _never_decided()
     assert declared <= ops, declared - ops
     from vera.verifier import _FLOAT_CONVERSIONS
     assert set(_FLOAT_CONVERSIONS) <= ops, set(_FLOAT_CONVERSIONS) - ops

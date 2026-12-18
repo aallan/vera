@@ -584,7 +584,9 @@ REPROS: dict[str, Repro] = {
         _verifies(_every_obligation_tier1)),
     "interpolation_converter_from_checker_type": Repro(
         {"main.vera": _INTERPOLATION_CONVERTER},
-        _runs("main", None, stdout="call A\nbound A\n")),
+        # A `Byte` interpolates as its number (#509), where it was the
+        # one byte: the converter is still read from the checker's type.
+        _runs("main", None, stdout="call 65\nbound 65\n")),
     "parameterised_alias_width_parameter": Repro(
         {"main.vera": _ALIAS_WIDTH}, _runs("main", None, 42)),
     "parameterised_alias_width_let": Repro(

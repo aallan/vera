@@ -2457,6 +2457,25 @@
     ]
   },
   {
+    "id": "ch09_string_utf8",
+    "file": "ch09_string_utf8.vera",
+    "chapter": 9,
+    "title": "Every string a built-in returns is UTF-8 (#509)",
+    "level": "run",
+    "spec_ref": "Section 9.6.13",
+    "expected_stdout": "boundaries 110111\nslice \u00e9|x\nascii A\nchars h|\u00e9|\u20ac|\ud83d\ude00\nreverse \ud83d\ude00\u20ac\u00e9h\nok \u00e9\nerr invalid UTF-8 at byte 0\nbytes 1\n",
+    "expected_exit": 0,
+    "features": [
+      "string_is_char_boundary",
+      "string_slice",
+      "string_from_char_code",
+      "string_chars",
+      "string_reverse",
+      "base64_decode",
+      "base64_decode_bytes"
+    ]
+  },
+  {
     "id": "ch09_type_conversions",
     "file": "ch09_type_conversions.vera",
     "chapter": 9,

@@ -17,10 +17,13 @@ with every kind of byte content and with each host:
 - **read**: the test writes the content, and the program reads it with
   `IO.read_file` and prints the `Ok` string's bytes in Base64, or the `Err`;
 - **write**: the program builds a `String` holding the content's bytes
-  (with `base64_decode`, which today makes a `String` of any bytes, ill
-  formed ones included) and writes it with `IO.write_file`, and the test
+  (with `base64_decode`) and writes it with `IO.write_file`, and the test
   reads the file's bytes;
 - **round trip**: the program writes the content and reads it back.
+
+A `String` is well-formed UTF-8 and no pure built-in makes one that is not
+(#509, spec section 2.2), so the write and round-trip cells run the
+contents a `String` can hold; a content that is not UTF-8 is read.
 
 The oracle is not the module's decoder: Python's ``bytes.decode("utf-8",
 "strict")`` states independently whether bytes are well-formed UTF-8 and,
@@ -270,7 +273,30 @@ def _cells() -> list[object]:
                          id=f"{name}-{direction}-{target}")
             for name in CONTENTS
             for direction in DIRECTIONS
+            if direction == "read" or _is_text(CONTENTS[name])
             for target in TARGETS]
+
+
+def _is_text(content: bytes) -> bool:
+    """Whether *content* is well-formed UTF-8, so a `String` can hold it."""
+    return oracle(content).startswith("ok ")
+
+
+def test_a_string_holds_no_content_that_is_not_text() -> None:
+    """The write cells leave out each content that is not UTF-8 because no
+    `String` holds it: `base64_decode` of its encoding is the `Err` that
+    names its first bad byte (#509)."""
+    names = [name for name, content in CONTENTS.items() if not _is_text(content)]
+    assert names
+    calls = "".join(
+        f'  IO.print(string_concat({_string_of(CONTENTS[name])}, "|"));\n'
+        for name in names)
+    source = _HELPERS + (
+        "public fn main(@Unit -> @Unit)\n  requires(true)\n  ensures(true)\n"
+        f"  effects(<IO>)\n{{\n{calls}  IO.print(\"\")\n}}\n")
+    out = _stdout(_compile(source, "no_string_holds"), "native")
+    assert out.split("|")[:-1] == [
+        f"bad base64 {oracle(CONTENTS[name])[4:]}" for name in names]
 
 
 @pytest.mark.parametrize(("name", "direction", "target"), _cells())
@@ -316,11 +342,11 @@ public fn main(@Unit -> @Unit)
 {
   let @Result<Unit, String> = IO.write_file("crlf.txt", "a\\r\\nb\\r\\n");
   IO.print(string_concat("crlf ", length_of(IO.read_file("crlf.txt"))));
-  let @String = match base64_decode("Qf9C") {
-    Ok(@String) -> @String.0,
-    Err(@String) -> @String.0
+  let @Array<Byte> = match base64_decode_bytes("Qf9C") {
+    Ok(@Array<Byte>) -> @Array<Byte>.0,
+    Err(@String) -> []
   };
-  let @Result<Unit, String> = IO.write_file("bin.dat", @String.0);
+  let @Result<Unit, String> = IO.write_bytes("bin.dat", @Array<Byte>.0);
   IO.print(string_concat(" bin ", length_of(IO.read_file("bin.dat"))));
   IO.print("\\n")
 }
@@ -332,7 +358,10 @@ _REPRO_OUT = "crlf 6 bin err invalid UTF-8 at byte 1\n"
 def test_repro_1731_native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The issue's program natively.  At 54ed9224 it printed
     `crlf 4 bin 5`: the read translated `\\r\\n` to `\\n`, and the write
-    put U+FFFD on disk for the byte `FF`, which then read back as `Ok`."""
+    put U+FFFD on disk for the byte `FF`, which then read back as `Ok`.
+    The issue's program made those bytes a `String` with `base64_decode`;
+    no `String` holds them now (#509), so it writes them with
+    `IO.write_bytes`."""
     monkeypatch.chdir(tmp_path)
     assert _stdout(_compile(_REPRO, "repro_1731"), "native") == _REPRO_OUT
     assert (tmp_path / "crlf.txt").read_bytes() == b"a\r\nb\r\n"

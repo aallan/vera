@@ -3571,9 +3571,11 @@ def test_kills_1928_a_call_in_a_clause_is_not_answered_by_its_own_handler(
     """`need`'s call in the inner clause is proved: the `throw` under the
     stand-in is answered by the outer, clean clause alone (a map that
     scopes the clause's calls in its own handler discloses the stand-in,
-    E532)."""
+    E532).  The clause's `string_slice` call is the other `call_pre`: its
+    positions must fall on a character boundary (#509), which every call
+    checks at run time."""
     statuses = _statuses(_CLAUSE_CALL_ANSWERED_OUTSIDE_1928)
     assert [(s, c) for k, s, c in statuses["main"] if k == "call_pre"] == [
-        ("verified", "")], statuses
+        ("tier3", "E532"), ("verified", "")], statuses
     assert [(s, c) for k, s, c in statuses["main"] if k == "nat_bind"] == [
         ("tier3_unguarded", "E504")], statuses
