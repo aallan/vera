@@ -865,6 +865,10 @@ _BY_THE_DOMAIN = (
 #: routed through :data:`NARROWING_EMITTER` or entered here.
 SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
     NarrowingSite(
+        "wasm/calls_strings.py:_translate_from_char_code", 1,
+        _BY_THE_DOMAIN + "the code point, below 128 (spec §9.6.14)",
+    ),
+    NarrowingSite(
         "wasm/calls_strings.py:_translate_char_code", 1,
         _BY_THE_DOMAIN + "the index, in [0, string_length(s))",
     ),
@@ -981,16 +985,7 @@ SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
 #: The raw narrowings that reduce a value modulo 2^32 where the language
 #: says they must not.  Each names the issue that tracks it; an entry here
 #: is a known defect, not a design.
-KNOWN_NARROWING_DEFECTS: tuple[NarrowingSite, ...] = (
-    NarrowingSite(
-        "wasm/calls_strings.py:_translate_from_char_code", 1,
-        "a code point, narrowed and stored as its low byte: "
-        "`string_from_char_code(4294967361)` and `string_from_char_code(321)` "
-        "are both \"A\"; it is not a size, and the fix is a decision "
-        "about the built-in's domain (spec §9.6.14)",
-        issue=1502,
-    ),
-)
+KNOWN_NARROWING_DEFECTS: tuple[NarrowingSite, ...] = ()
 
 
 #: Natively trapping instructions a user program reaches that trap where

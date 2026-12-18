@@ -25,6 +25,8 @@ Every expression in a Vera program has a statically determined type. There is no
 | `Unit` | Unit type | 0 bytes | `()` |
 | `Never` | Bottom type (no values) | None | Uninhabited |
 
+A `String` is well-formed UTF-8, by the Unicode Standard's table of well-formed byte sequences (the one `bytes_to_string` holds bytes to, §9.6.11). No pure built-in returns a `String` that is not, alone or inside a value, bar the ones this paragraph names as not yet covered: the built-ins whose declared `requires` calls `string_is_char_boundary` take a position only on a character boundary (§9.6.13). The pure built-ins not yet covered, which can return a `String` that is not UTF-8 until their rule is decided ([#509](https://github.com/aallan/vera/issues/509)), are: `url_decode`.
+
 `Nat` is a refinement of `Int`: it is equivalent to `{ @Int | @Int.0 >= 0 }`. It is represented as the `Int` it refines, a signed 64-bit integer, holding the non-negative half of that integer's range. The compiler recognises `Nat` as a built-in alias and optimises accordingly.
 
 ### 2.2.1 `Int` and `Nat` compatibility

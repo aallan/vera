@@ -422,16 +422,16 @@ The **standard prelude** automatically provides `Option<T>`, `Result<T, E>`, `Or
 | `array_sort_by` | Function | `forall<T> Array<T>, fn(T, T → Ordering) pure → Array<T>`, pure |
 | `string_length` | Function | `String → Nat`, pure |
 | `string_concat` | Function | `String, String → String`, pure |
-| `string_slice` | Function | `String, Nat, Nat → String`, pure |
+| `string_slice` | Function | `String, Nat, Nat → String`, pure; requires both positions on a character boundary |
 | `string_char_code` | Function | `String, Int → Nat`, pure |
-| `string_from_char_code` | Function | `Nat → String`, pure |
+| `string_from_char_code` | Function | `Nat → String`, pure; requires the code below 128 |
 | `string_repeat` | Function | `String, Nat → String`, pure |
 | `parse_nat` | Function | `String → Result<Nat, String>`, pure |
 | `parse_int` | Function | `String → Result<Int, String>`, pure |
 | `parse_float64` | Function | `String → Result<Float64, String>`, pure |
 | `parse_bool` | Function | `String → Result<Bool, String>`, pure |
 | `base64_encode` | Function | `String → String`, pure (RFC 4648) |
-| `base64_decode` | Function | `String → Result<String, String>`, pure |
+| `base64_decode` | Function | `String → Result<String, String>`, pure (the library's: `base64_decode_bytes` then `bytes_to_string`) |
 | `base64_encode_bytes` | Function | `Array<Byte> → String`, pure (RFC 4648) |
 | `base64_decode_bytes` | Function | `String → Result<Array<Byte>, String>`, pure |
 | `string_to_bytes` | Function | `String → Array<Byte>`, pure (the string's UTF-8 bytes) |
@@ -450,7 +450,7 @@ The **standard prelude** automatically provides `Option<T>`, `Result<T, E>`, `Or
 | `int_to_string` | Function | `Int → String`, pure |
 | `bool_to_string` | Function | `Bool → String`, pure |
 | `nat_to_string` | Function | `Nat → String`, pure |
-| `byte_to_string` | Function | `Byte → String`, pure |
+| `byte_to_string` | Function | `Byte → String`, pure; the value in decimal, as `nat_to_string` gives it |
 | `float_to_string` | Function | `Float64 → String`, pure |
 | `string_strip` | Function | `String → String`, pure (zero-copy) |
 | `abs` | Function | `Int → Nat`, pure |
