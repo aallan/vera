@@ -32,17 +32,17 @@ public fn main(@Unit -> @Unit)
     Ok(@Bool) -> @Bool.0,
     Err(_) -> false
   };
-  -- to_string
-  IO.print(to_string(2025));
+  -- int_to_string
+  IO.print(int_to_string(2025));
   -- string_strip
   IO.print(string_strip("  hello  "));
   -- compose: parse then convert back
-  IO.print(match parse_nat("99") { Ok(@Nat) -> to_string(@Nat.0), Err(_) -> "error" });
+  IO.print(match parse_nat("99") { Ok(@Nat) -> int_to_string(@Nat.0), Err(_) -> "error" });
   -- bool_to_string
   IO.print(bool_to_string(true));
   -- nat_to_string
   IO.print(nat_to_string(42));
-  -- int_to_string (alias for to_string)
+  -- int_to_string, a negative value
   IO.print(int_to_string(-7));
   -- float_to_string
   IO.print(float_to_string(3.14));

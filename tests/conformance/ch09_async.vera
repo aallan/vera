@@ -56,9 +56,9 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<IO, Async>)
 {
-  IO.print(to_string(test_async_int(())));
-  IO.print(to_string(test_async_arithmetic(())));
-  IO.print(to_string(test_async_multiple(())));
-  IO.print(to_string(test_async_composition(())));
+  IO.print(int_to_string(test_async_int(())));
+  IO.print(int_to_string(test_async_arithmetic(())));
+  IO.print(int_to_string(test_async_multiple(())));
+  IO.print(int_to_string(test_async_composition(())));
   ()
 }

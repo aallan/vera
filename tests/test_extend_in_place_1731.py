@@ -163,7 +163,7 @@ _SHOW_DEFS = {
     "show_s": _show_fn("show_s", "String", "@String.0"),
     "show_i": _show_fn("show_i", "Array<Int>",
                        "string_join(array_map(@Array<Int>.0, fn(@Int -> @String) "
-                       "effects(pure) { to_string(@Int.0) }), \",\")"),
+                       "effects(pure) { int_to_string(@Int.0) }), \",\")"),
     "show_f": _show_fn("show_f", "Array<Float64>",
                        "string_join(array_map(@Array<Float64>.0, fn(@Float64 -> @String) "
                        "effects(pure) { float_to_string(@Float64.0) }), \",\")"),
@@ -171,12 +171,12 @@ _SHOW_DEFS = {
                         "string_join(@Array<String>.0, \",\")"),
     "show_o": _show_fn("show_o", "Array<Option<Int>>",
                        "string_join(array_map(@Array<Option<Int>>.0, fn(@Option<Int> -> @String) "
-                       "effects(pure) { match @Option<Int>.0 { Some(@Int) -> to_string(@Int.0), "
+                       "effects(pure) { match @Option<Int>.0 { Some(@Int) -> int_to_string(@Int.0), "
                        "None -> \"N\" } }), \",\")"),
     "show_ii": _show_fn("show_ii", "Array<Array<Int>>",
                         "string_join(array_map(@Array<Array<Int>>.0, fn(@Array<Int> -> @String) "
                         "effects(pure) { string_join(array_map(@Array<Int>.0, fn(@Int -> @String) "
-                        "effects(pure) { to_string(@Int.0) }), \",\") }), \";\")"),
+                        "effects(pure) { int_to_string(@Int.0) }), \",\") }), \";\")"),
 }
 
 KINDS = {k.name: k for k in (

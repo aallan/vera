@@ -410,7 +410,7 @@ private fn boom(@Int -> @Int)
   ensures(true)
   effects(<Exn<Short>>)
 {
-  throw(to_string(@Int.0))
+  throw(int_to_string(@Int.0))
 }
 
 public fn main(@Int -> @Int)

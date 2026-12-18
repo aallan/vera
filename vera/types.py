@@ -222,7 +222,7 @@ ORDERABLE_TYPES: frozenset[Type] = frozenset({INT, NAT, FLOAT64, BYTE, STRING})
 # alias chains).  A predicate constrains which values exist; it says
 # nothing about how one prints.
 TO_STRING_BUILTINS: dict[str, str] = {
-    "Int": "to_string",
+    "Int": "int_to_string",
     "Nat": "nat_to_string",
     "Bool": "bool_to_string",
     "Byte": "byte_to_string",

@@ -1,6 +1,6 @@
 """Markup and regex translation mixin for WasmContext.
 
-Handles: JSON (parse, stringify), HTML (parse, to_string, query, text),
+Handles: JSON (parse, stringify), HTML (parse, html_to_string, query, text),
 Markdown (parse, render, has_heading, has_code_block, extract_code_blocks),
 Regex (match, find, find_all, replace), and async/await (#841: fused
 concurrent lowering for ``async(Http.get/post(...))``, identity

@@ -1,0 +1,65 @@
+-- Standard library: the string classifiers and string_capitalize (spec 9.6.22).
+-- Each class is written once: a digit is a byte 0x30..0x39; a letter is a
+-- byte string_upper and string_lower map apart, its case the one string_upper
+-- leaves alone or string_lower leaves alone; whitespace is what
+-- string_trim_start removes.
+
+private fn string_is_digit(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(@String.0) > 0 && array_all(string_to_bytes(@String.0), fn(@Byte -> @Bool) effects(pure) { byte_to_int(@Byte.0) >= 48 && byte_to_int(@Byte.0) <= 57 })
+}
+
+private fn string_is_alpha(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(@String.0) > 0 && array_all(string_chars(@String.0), fn(@String -> @Bool) effects(pure) { string_upper(@String.0) != string_lower(@String.0) })
+}
+
+private fn string_is_alphanumeric(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(@String.0) > 0 && array_all(string_chars(@String.0), fn(@String -> @Bool) effects(pure) { string_is_alpha(@String.0) || string_is_digit(@String.0) })
+}
+
+private fn string_is_whitespace(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(@String.0) > 0 && string_length(string_trim_start(@String.0)) == 0
+}
+
+private fn string_is_upper(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_upper(@String.0) == @String.0 && string_lower(@String.0) != @String.0
+}
+
+private fn string_is_lower(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_lower(@String.0) == @String.0 && string_upper(@String.0) != @String.0
+}
+
+private fn string_capitalize(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if string_length(@String.0) == 0 then {
+    @String.0
+  } else {
+    string_concat(string_upper(string_slice(@String.0, 0, 1)), string_lower(string_slice(@String.0, 1, string_length(@String.0))))
+  }
+}

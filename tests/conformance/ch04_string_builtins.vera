@@ -1,5 +1,5 @@
 -- Conformance: string built-in functions (Chapter 4)
--- Tests: string_length, string_concat, string_slice, string_char_code, to_string
+-- Tests: string_length, string_concat, string_slice, string_char_code, int_to_string
 -- Also covers #802: string_length counts UTF-8 bytes, and a string-literal
 -- length is modeled at its exact byte count (so a non-ASCII length both
 -- verifies at Tier 1 and runs).
@@ -52,7 +52,7 @@ public fn test_to_string(@Unit -> @String)
   ensures(true)
   effects(pure)
 {
-  to_string(42)
+  int_to_string(42)
 }
 
 -- The run: each built-in above, each test's value on a line of its own.

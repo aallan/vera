@@ -216,7 +216,7 @@ String interpolation embeds expressions inside string literals using `\(expr)` s
 
 The `\(` sequence opens an interpolation hole. The expression inside is parsed and type-checked normally. The matching `)` closes the hole (parentheses nest correctly). Non-String expressions of type Int, Nat, Bool, Byte, or Float64 are automatically converted to String using the appropriate `*_to_string` built-in. Other types produce a type error (E148).
 
-An `InterpolatedString` is a first-class expression that returns String. It is the canonical form for strings with embedded expressions; there is no equivalent `string_concat`/`to_string` desugaring at the source level.
+An `InterpolatedString` is a first-class expression that returns String. It is the canonical form for strings with embedded expressions; there is no equivalent `string_concat`/`*_to_string` desugaring at the source level.
 
 **Limitation.** Expressions inside `\(...)` cannot contain string literals, because the lexer's regex-based string matching would terminate at the inner `"`. Use `let` bindings for expressions requiring string arguments.
 
@@ -251,7 +251,7 @@ identifier = [A-Za-z][A-Za-z0-9_]*
 
 Convention (enforced by the compiler):
 - **Type names** MUST begin with an uppercase letter: `Int`, `MyList`, `Option`
-- **Function names** MUST begin with a lowercase letter: `add`, `map_array`, `to_string`
+- **Function names** MUST begin with a lowercase letter: `add`, `map_array`, `int_to_string`
 - **Effect names** MUST begin with an uppercase letter: `IO`, `State`, `Exn`
 - **Module names** MUST begin with a lowercase letter: `vera.core`, `my_module`
 

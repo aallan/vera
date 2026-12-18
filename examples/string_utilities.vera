@@ -1,5 +1,5 @@
 -- String utility + character classification built-ins
--- (#470 phase 1 + #471): all sixteen new operations exercised in a
+-- (#470 phase 1 + #471 + #509): all fifteen operations exercised in a
 -- coherent scenario.
 --
 -- Scenario: a tiny log-line processor that takes raw user input,
@@ -7,12 +7,13 @@
 --
 --   1. Split the log into lines                   (string_lines)
 --   2. Split a single line into words             (string_words)
---   3. Classify characters (digit/alpha/etc.)     (is_digit, is_alpha,
---                                                  is_alphanumeric,
---                                                  is_whitespace,
---                                                  is_upper, is_lower)
---   4. Normalize the first char of a token        (char_to_upper,
---                                                  char_to_lower)
+--   3. Classify tokens (digits/letters/etc.)      (string_is_digit,
+--                                                  string_is_alpha,
+--                                                  string_is_alphanumeric,
+--                                                  string_is_whitespace,
+--                                                  string_is_upper,
+--                                                  string_is_lower)
+--   4. Capitalize a token                         (string_capitalize)
 --   5. Trim stray whitespace                      (string_trim_start,
 --                                                  string_trim_end)
 --   6. Pad numeric cells for a right-aligned
@@ -59,17 +60,17 @@ public fn char_count(@Unit -> @Int)
 }
 
 -- ---------------------------------------------------------------
--- Is the first character of a token a letter?  The six classifiers
--- only look at the first byte; they're byte-level ASCII predicates,
--- not grapheme-level Unicode ones.
+-- Is a token made of letters only?  Each classifier holds of a
+-- whole string: it is true when the string is non-empty and every
+-- character is in the class.  The classes are ASCII.
 -- ---------------------------------------------------------------
-public fn first_is_letter(@Unit -> @Bool)
+public fn all_letters(@Unit -> @Bool)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  if is_alpha("Hello") then {
-    if is_alpha("42abc") then {
+  if string_is_alpha("Hello") then {
+    if string_is_alpha("Hello42") then {
       false
     } else {
       true
@@ -80,19 +81,16 @@ public fn first_is_letter(@Unit -> @Bool)
 }
 
 -- ---------------------------------------------------------------
--- Does a token look like a non-negative integer literal?
--- All the six classifiers compose naturally via short-circuit
--- boolean combinators.
+-- Does a token look like a non-negative integer literal?  Every
+-- character must be a digit, so "2025" does and "5x" does not.
 -- ---------------------------------------------------------------
 public fn looks_numeric(@Unit -> @Bool)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  -- `is_digit` checks the first byte only, so this is an
-  -- approximation, not a full regex.  Good enough for a demo.
-  if is_digit("5x") then {
-    if is_digit("x5") then {
+  if string_is_digit("2025") then {
+    if string_is_digit("5x") then {
       false
     } else {
       true
@@ -103,16 +101,18 @@ public fn looks_numeric(@Unit -> @Bool)
 }
 
 -- ---------------------------------------------------------------
--- Is the first char uppercase?  Lowercase?
+-- Is a token upper case?  Lower case?  A token is upper case when
+-- it has a letter and every letter in it is upper case, so a digit
+-- beside the letters changes nothing.
 -- ---------------------------------------------------------------
-public fn case_of_first(@Unit -> @Bool)
+public fn case_of_token(@Unit -> @Bool)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  if is_upper("Hello") then {
-    if is_lower("hello") then {
-      if is_upper("hello") then {
+  if string_is_upper("HTTP2") then {
+    if string_is_lower("hello") then {
+      if string_is_upper("Hello") then {
         false
       } else {
         true
@@ -126,26 +126,19 @@ public fn case_of_first(@Unit -> @Bool)
 }
 
 -- ---------------------------------------------------------------
--- Title-case the first letter of a word (leaves the rest alone).
--- Only the first byte is converted; others pass through untouched.
+-- Capitalize a word: the first character upper case and the rest
+-- lower case, so a shouted name comes out the same as a quiet one.
 -- ---------------------------------------------------------------
-public fn title_case_demo(@Unit -> @Bool)
+public fn capitalize_demo(@Unit -> @Bool)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  char_to_upper("alice") == "Alice"
-}
-
--- ---------------------------------------------------------------
--- Shout-to-whisper: lower the first character.
--- ---------------------------------------------------------------
-public fn whisper_demo(@Unit -> @Bool)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  char_to_lower("Alice") == "alice"
+  if string_capitalize("alice") == "Alice" then {
+    string_capitalize("ALICE") == "Alice"
+  } else {
+    false
+  }
 }
 
 -- ---------------------------------------------------------------
@@ -231,11 +224,7 @@ public fn empty_round_trip(@Unit -> @Bool)
   if string_reverse("") == "" then {
     if string_trim_start("") == "" then {
       if string_trim_end("") == "" then {
-        if char_to_upper("") == "" then {
-          char_to_lower("") == ""
-        } else {
-          false
-        }
+        string_capitalize("") == ""
       } else {
         false
       }
@@ -256,22 +245,22 @@ public fn empty_rejects_all(@Unit -> @Bool)
   ensures(true)
   effects(pure)
 {
-  if is_digit("") then {
+  if string_is_digit("") then {
     false
   } else {
-    if is_alpha("") then {
+    if string_is_alpha("") then {
       false
     } else {
-      if is_alphanumeric("") then {
+      if string_is_alphanumeric("") then {
         false
       } else {
-        if is_whitespace("") then {
+        if string_is_whitespace("") then {
           false
         } else {
-          if is_upper("") then {
+          if string_is_upper("") then {
             false
           } else {
-            if is_lower("") then {
+            if string_is_lower("") then {
               false
             } else {
               true

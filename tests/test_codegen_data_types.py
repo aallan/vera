@@ -1339,7 +1339,7 @@ public fn main(@Unit -> @Unit)
 {
   match Mixed(42, "hi") {
     Mixed(@Int, @String) -> {
-      IO.print(to_string(@Int.0));
+      IO.print(int_to_string(@Int.0));
       IO.print(@String.0)
     }
   }

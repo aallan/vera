@@ -773,7 +773,7 @@
       "string_concat",
       "string_slice",
       "string_char_code",
-      "to_string"
+      "int_to_string"
     ]
   },
   {
@@ -2419,10 +2419,10 @@
     "id": "ch09_string_char_utilities",
     "file": "ch09_string_char_utilities.vera",
     "chapter": 9,
-    "title": "String utilities + character classification (#470, #471)",
+    "title": "String utilities + character classification (#470, #471, #509)",
     "level": "run",
     "spec_ref": "Section 9.6.22",
-    "expected_stdout": "is digit 1\nis alpha 1\nis alphanumeric 1\nis whitespace 1\nis upper and lower 1\nempty string 1\nchar to upper and lower 1\nreverse 1\ntrim 1\npad 1\nchars 3 [a, b, c]\nlines 3 [a, b, c]\nwords 2 [foo, bar]\n",
+    "expected_stdout": "is digit true false false false\nis alpha true false true false\nis alphanumeric true false false\nis whitespace true false false\nis upper true true false false false\nis lower true true false false false\ncapitalize [Abc def] [Alice] [5xyz] []\nreverse 1\ntrim 1\npad 1\nchars 3 [a, b, c]\nlines 3 [a, b, c]\nwords 2 [foo, bar]\n",
     "expected_exit": 0,
     "features": [
       "string_chars",
@@ -2433,14 +2433,13 @@
       "string_reverse",
       "string_trim_start",
       "string_trim_end",
-      "is_digit",
-      "is_alpha",
-      "is_alphanumeric",
-      "is_whitespace",
-      "is_upper",
-      "is_lower",
-      "char_to_upper",
-      "char_to_lower"
+      "string_is_digit",
+      "string_is_alpha",
+      "string_is_alphanumeric",
+      "string_is_whitespace",
+      "string_is_upper",
+      "string_is_lower",
+      "string_capitalize"
     ]
   },
   {

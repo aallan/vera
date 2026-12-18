@@ -144,7 +144,7 @@ COMPONENTS = {
         "@Int.0 >= 0", "3"),
     "short": Component(
         "Short", "Int",
-        ("type Short = { @Int | string_length(to_string(@Int.0)) < 3 };",),
+        ("type Short = { @Int | string_length(int_to_string(@Int.0)) < 3 };",),
         "@Int.0", 5000, 5, 5000, 5, "@Int.0", None, None, "5"),
     "notred": Component(
         "NotRed", "Color",

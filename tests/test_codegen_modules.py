@@ -652,7 +652,7 @@ public fn main(@Unit -> @Int)
 
         Pre-fix: `_fn_ret_type_exprs` lookup returned None for
         cross-module `make_str`, the interpolation segment fell through
-        to the `to_string(...)` silent wrapper, the i32_pair value
+        to the `int_to_string(...)` silent wrapper, the i32_pair value
         tripped `expected i64, found i32` at WASM validation, and
         the enclosing function was dropped.
         """

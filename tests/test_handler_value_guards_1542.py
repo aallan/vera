@@ -71,7 +71,7 @@ pytestmark = pytest.mark.matrix(
 )
 
 PRELUDE = (
-    "type Short = { @Int | string_length(to_string(@Int.0)) < 3 };\n"
+    "type Short = { @Int | string_length(int_to_string(@Int.0)) < 3 };\n"
     "type Small = { @Int | @Int.0 < 10 };\n"
 )
 
@@ -496,7 +496,7 @@ def test_repro_a_payload_built_as_a_handles_value_is_checked_1837() -> None:
 
 
 _HANDLE_AT_APPLY = """\
-type Short = {{ @Int | string_length(to_string(@Int.0)) < 3 }};
+type Short = {{ @Int | string_length(int_to_string(@Int.0)) < 3 }};
 type FT = fn(Tuple<{C}, Int> -> Int) effects(pure);
 
 private fn mk(@Int -> @Tuple<Int, Int>)
