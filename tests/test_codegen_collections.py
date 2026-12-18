@@ -796,40 +796,6 @@ public fn main(@Unit -> @Unit)
         # `<p></p>` instead.
         assert _run_io(source, fn="main") == '<p title="hello"></p>'
 
-    def test_json_round_trip_uses_host_side_mask(self) -> None:
-        """Host-side JSON reader applies the 0x7FFFFFFF mask.
-
-        Sibling of `test_html_round_trip_uses_host_side_mask`.
-        `vera/wasm/json_serde.py::read_json` reads
-        `wrapper_ptr + 4` directly (via wasmtime memory access)
-        rather than going through the WAT `_emit_unwrap_handle`
-        helper.  Post-#578 that read sees the TAGGED value and
-        must AND with 0x7FFFFFFF before looking up the host-side
-        `map_store`.  Without the mask the lookup would miss,
-        `read_json` would fall through to the "unknown JObject
-        handle" warning + empty-dict path, and `json_stringify`
-        would emit `{}` instead of the object.
-
-        Pin the EXACT serialized output (not just length) so a
-        hypothetical bug that produced wrong content with the
-        right length (e.g. `{"name": "BB"}` — also 14 chars)
-        would still fail.
-        """
-        source = """\
-public fn main(@Unit -> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{
-  let @Json = JObject(map_insert(map_new(), "name", JString("hi")));
-  IO.print(json_stringify(@Json.0))
-}
-"""
-        # Exact rendered output, in the canonical form spec §9.7.1
-        # pins: `:` with no padding (#1293 — this read `{"name": "hi"}`
-        # while the reference host still went through json.dumps).
-        # Without the host-side mask json_stringify would emit
-        # `{}` instead.
-        assert _run_io(source, fn="main") == '{"name":"hi"}'
-
     # --- Unit tests for the _validate_wrap_handle helper ---
     #
     # The validator is module-scope in `vera/codegen/api.py` so it

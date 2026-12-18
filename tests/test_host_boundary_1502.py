@@ -24,7 +24,7 @@ with no adversarial input registered fails it
 (`test_every_registered_host_builtin_has_cells`).  Each cell runs natively
 and on the browser runtime (Node), the same module bytes; its result is a
 value of the declared type, or a refusal the spec names.  The cells whose
-total signature still traps (the recursive JSON, HTML and Markdown tree
+total signature still traps (the recursive HTML and Markdown tree
 walks, and `html_query`'s rooting) are strict xfails naming #1502 and the
 cause: the second part of the fix makes those walks iterative.
 
@@ -53,7 +53,6 @@ pytestmark = [
     pytest.mark.matrix(decides=[
         "vera/runtime/boundary.py",
         "vera/runtime/regex.py",
-        "vera/runtime/json.py",
         "vera/runtime/md.py",
         "vera/runtime/html.py",
         "vera/runtime/decimal.py",
@@ -288,21 +287,6 @@ CELLS: dict[str, tuple[Cell, ...]] = {
         ("regex_find_all", "regex_find_all", "show_ra", ""),
         ("regex_replace", "regex_replace", "show_rs", ', "x"'),
     )},
-    # --- JSON ----------------------------------------------------------------
-    "json_parse": (
-        Cell("nesting depth", f'show_rj(json_parse(nest("[", "]", {DEEP})))'),
-        Cell("nesting depth (objects)", f'show_rj(json_parse(string_concat(string_repeat("{{\\"k\\": ", {DEEP}), string_concat("1", string_repeat("}}", {DEEP})))))'),
-        Cell("sibling width", f'show_rj(json_parse(string_concat("[", string_concat(string_repeat("{{\\"k\\": 1}},", {WIDE}), "1]"))))'),
-        Cell("long numeral", 'show_rj(json_parse(string_repeat("7", 5000)))'),
-        Cell("long numeral (negative)", 'show_rj(json_parse(string_concat("-", string_repeat("7", 5000))))'),
-        Cell("long exponent", 'show_rj(json_parse(string_concat("1e", string_repeat("0", 5000))))'),
-        Cell("extreme numeral", 'show_rj(json_parse("[1e999, 5e-324]"))'),
-    ),
-    "json_stringify": (
-        Cell("nesting depth", f"nat_to_string(string_length(json_stringify(deep_json({DEEP}))))",
-             part2=("native", "browser")),
-        Cell("extreme numeral", f"json_stringify(JArray([JNumber({TINY}), JNumber({HUGE})]))"),
-    ),
     # --- HTML ----------------------------------------------------------------
     "html_parse": (
         Cell("nesting depth", f"show_rh(html_parse({_deep_html_text()}))"),
@@ -528,7 +512,7 @@ def test_the_failure_valued_builtins_are_the_result_and_option_ones() -> None:
     assert failing == {
         "regex_match": Failure.ERR, "regex_find": Failure.ERR,
         "regex_find_all": Failure.ERR, "regex_replace": Failure.ERR,
-        "json_parse": Failure.ERR, "html_parse": Failure.ERR, "md_parse": Failure.ERR,
+        "html_parse": Failure.ERR, "md_parse": Failure.ERR,
         "decimal_div": Failure.NONE, "decimal_from_string": Failure.NONE,
     }
 
@@ -625,10 +609,13 @@ def test_repro_json_long_integer_has_the_pinned_message() -> None:
     """§9.7.1 pins one message for a number that overflows `Float64`; a
     5,000-digit integer returned Python's integer-string limit, which told
     the reader to call `sys.set_int_max_str_digits()`."""
-    from vera.wasm.json_serde import non_finite_number_message
-
     ran = pipeline.run(_repro(), "long_integer")
-    assert ran.value == "Err: " + non_finite_number_message("Infinity")
+    assert ran.value == (
+        "Err: json_parse: the number at byte 0 overflows to Infinity, which "
+        "JSON cannot represent \u2014 RFC 8259 \u00a76 lets an implementation "
+        "set limits on the range of numbers it accepts, and Vera's accepted "
+        "range is the finite Float64 values.  Keep the magnitude at or below "
+        "1.7976931348623157e308, or carry the value as a string.")
 
 
 def test_repro_the_module_goes_on_after_a_caught_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -639,9 +626,11 @@ def test_repro_the_module_goes_on_after_a_caught_failure(monkeypatch: pytest.Mon
     compiled = pipeline.compile(_REPRO, file="repro_eager.vera")
     assert compiled.ok
     ran = pipeline.run(compiled, "deep_then_go_on")
-    parts = ran.stdout.split("|")
-    assert parts[0] == ("Err: json_parse cannot process this input on this host: "
-                        "it is nested more deeply than this host can follow")
+    # `execution` raises a trap that ended the run, after its last print too.
+    parts = ran.execution.stdout.split("|")
+    # `json_parse` is the module's own (spec §9.7.1): its depth is bounded
+    # only by memory.
+    assert parts[0] == "Ok: array"
     assert parts[1] == ("Err: html_parse cannot process this input on this host: "
                         "it is nested more deeply than this host can follow")
     assert parts[2] == ("Err: md_parse cannot process this input on this host: "
@@ -701,11 +690,19 @@ def test_repro_the_wrapper_passes_the_runtime_trap_types() -> None:
 # named, and never takes the failure value.  At the base of #1502's second
 # round each of these returned `Err` or `None` on at least one host.
 
+# Each function calls its one failure-valued import first and no other host
+# import, so the invariant breaks inside that import's wrapper.
 _INVARIANT_SRC = r"""
-public fn jp(@Unit -> @Unit)
+public fn mp(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(match json_parse("{\"k\": [1, 2]}") { Ok(@Json) -> json_type(@Json.0), Err(@String) -> string_concat("Err: ", @String.0) })
+  IO.print(match md_parse("# a\n\n*b* and [c](d)\n\n- e\n- f") { Ok(@MdBlock) -> "Ok", Err(@String) -> string_concat("Err: ", @String.0) })
+}
+
+public fn hp(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{
+  IO.print(match html_parse("<a title=\"t\">x</a>") { Ok(@HtmlNode) -> "Ok", Err(@String) -> string_concat("Err: ", @String.0) })
 }
 
 public fn dfs(@Unit -> @Unit)
@@ -763,30 +760,39 @@ class Invariant:
     kind: str
     #: Text the message holds on both hosts (empty: the kind's own).
     names: str
+    #: The hosts the import reaches the broken invariant on.
+    hosts: tuple[str, ...] = ("native", "browser")
 
 
 INVARIANTS: dict[str, Invariant] = {
-    "missing $gc_push (json_parse)": Invariant(
-        "jp", _drop('  (export "vera.gc_push" (func $gc_push))\n'), "host_error", "gc_push"),
-    "missing map export (json_parse)": Invariant(
-        "jp", _drop('  (export "map_from_arrays$ks_vb" (func $map_from_arrays$ks_vb))\n'),
-        "host_error", "map_from_arrays$ks_vb"),
+    # `md_parse` roots the tree it builds through the module's `$gc_push`
+    # on both hosts.
+    "missing $gc_push (md_parse)": Invariant(
+        "mp", _drop('  (export "vera.gc_push" (func $gc_push))\n'), "host_error", "gc_push"),
+    # `html_parse` is the one failure-valued import that builds a map (an
+    # element's attributes).  Natively only: the Node harness has no
+    # `DOMParser`, so the browser's `html_parse` returns its `Err` before
+    # it builds anything, and no failure-valued import reaches a map
+    # export in Node.
+    "missing map export (html_parse)": Invariant(
+        "hp", _drop('  (export "map_from_arrays$ks_vs" (func $map_from_arrays$ks_vs))\n'),
+        "host_error", "map_from_arrays$ks_vs", hosts=("native",)),
     "missing register_wrapper (decimal_from_string)": Invariant(
         "dfs", _drop('  (export "vera.register_wrapper" (func $register_wrapper))\n'),
         "host_error", "register_wrapper"),
-    "missing allocator (json_parse)": Invariant(
-        "jp", _drop('  (export "vera.alloc" (func $alloc))\n'), "host_error", "vera.alloc"),
+    "missing allocator (md_parse)": Invariant(
+        "mp", _drop('  (export "vera.alloc" (func $alloc))\n'), "host_error", "vera.alloc"),
     # The host pushes through the module's own `$gc_push` (#1719), which
     # stores at `$gc_sp`: a negative one is an address past the end of
     # memory, and the store traps there.
-    "negative shadow-stack pointer (json_parse)": Invariant(
-        "jp", _edit(r'(\(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )\d+', r"\g<1>-8"),
+    "negative shadow-stack pointer (md_parse)": Invariant(
+        "mp", _edit(r'(\(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )\d+', r"\g<1>-8"),
         "out_of_bounds", ""),
     "stale Decimal handle (decimal_div)": Invariant(
         "dd", _forged_args("$vera.decimal_div", 99999, 99998), "host_error",
         "Decimal handle 99999 names no value"),
-    "string past the end of memory (json_parse)": Invariant(
-        "jp", _forged_args("$vera.json_parse", 2147483000, 100), "out_of_bounds", ""),
+    "string past the end of memory (html_parse)": Invariant(
+        "hp", _forged_args("$vera.html_parse", 2147483000, 100), "out_of_bounds", ""),
     "pattern past the end of memory (regex_match)": Invariant(
         "rm", _forged_args("$vera.regex_match", 0, 0, 2147483000, 100), "out_of_bounds", ""),
 }
@@ -809,7 +815,7 @@ def _invariant_module(name: str) -> tuple[object, bytes]:
 
 def _invariant_cells() -> list[object]:
     return [pytest.param(name, host, id=f"{name.split(' (')[0].replace(' ', '_')}-{host}")
-            for name in INVARIANTS for host in ("native", "browser")]
+            for name, invariant in INVARIANTS.items() for host in invariant.hosts]
 
 
 @pytest.mark.parametrize(("name", "host"), _invariant_cells())
@@ -908,7 +914,7 @@ def test_both_runtimes_give_the_same_sentence_for_a_cause(cause: str, tmp_path: 
     from vera.runtime.boundary import refusal_message
 
     exc_type, js_exc = _CAUSES[cause]
-    expected = refusal_message("json_parse", exc_type("full"))
+    expected = refusal_message("html_parse", exc_type("full"))
     runtime = (ROOT / "vera" / "browser" / "runtime.mjs").read_text(encoding="utf-8")
 
     def lift(start: str, end: str) -> str:
@@ -918,7 +924,7 @@ def test_both_runtimes_give_the_same_sentence_for_a_cause(cause: str, tmp_path: 
     script = "\n".join((
         lift("const ALLOCATION_FAILED =", ";\n"),
         lift("function refusalMessage(builtin, e) {", "\n}\n"),
-        f"process.stdout.write(refusalMessage('json_parse', {js_exc}));",
+        f"process.stdout.write(refusalMessage('html_parse', {js_exc}));",
     ))
     probe = tmp_path / "cause.mjs"
     probe.write_text(script, encoding="utf-8")
@@ -932,7 +938,7 @@ def test_both_runtimes_give_the_same_sentence_for_a_cause(cause: str, tmp_path: 
 # A host that caught an exception and returned its text
 # ---------------------------------------------------------------------------
 #
-# The class of the `json_parse` long-integer row and the `html_parse` long
+# The class of the old `json_parse` long-integer row and the `html_parse` long
 # character reference: a host binding caught a library's exception before the
 # boundary saw it and returned the library's text as its `Err`.  Each cell
 # makes the library raise an exception carrying a sentinel text on an ordinary
@@ -948,7 +954,6 @@ def _raise_sentinel(*_args: object, **_kwargs: object) -> object:
 
 
 _CAUGHT = {
-    "json_parse": ("vera.wasm.json_serde.parse_int_literal", 'show_rj(json_parse("[1]"))'),
     "md_parse": ("vera.markdown.parse_markdown", 'show_rm(md_parse("x"))'),
     "html_parse": ("html.unescape", 'show_rh(html_parse("a &amp; b"))'),
 }
