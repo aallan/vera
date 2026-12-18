@@ -6,7 +6,7 @@ import re
 
 from tests import pipeline
 from vera import ast
-from vera.checker.registration import _RESERVED_TYPE_PREFIX_RE
+from vera.prelude import in_library_namespace
 from vera.prelude import inject_prelude
 
 
@@ -212,7 +212,7 @@ class TestPreludeTypeAliases:
         inject_prelude(prog)
         unreserved = sorted(
             name for name in _alias_names(prog)
-            if not _RESERVED_TYPE_PREFIX_RE.match(name)
+            if not in_library_namespace(name)
         )
         assert not unreserved, (
             f"prelude aliases outside the reserved namespace: {unreserved}"
@@ -230,15 +230,19 @@ def test_the_reserved_regex_actually_discriminates() -> None:
     prevent one level up.  Pinned in the file that depends on it, since the
     regex is imported here rather than restated.
     """
-    assert _RESERVED_TYPE_PREFIX_RE.match("VeraOptionMapFn")
-    assert not _RESERVED_TYPE_PREFIX_RE.match("OptionMapFn")
-    assert not _RESERVED_TYPE_PREFIX_RE.match("Int")
+    assert in_library_namespace("VeraOptionMapFn")
+    assert not in_library_namespace("OptionMapFn")
+    assert not in_library_namespace("Int")
     # The anchoring and the uppercase/digit requirement, which are what
     # keep ordinary words and user spellings out of the namespace.
-    assert not _RESERVED_TYPE_PREFIX_RE.match("Veranda")
-    assert not _RESERVED_TYPE_PREFIX_RE.match("Vera_thing")
-    assert not _RESERVED_TYPE_PREFIX_RE.match("Vera")
-    assert not _RESERVED_TYPE_PREFIX_RE.match("MyVeraThing")
+    assert not in_library_namespace("Veranda")
+    assert not in_library_namespace("Vera_thing")
+    assert not in_library_namespace("Vera")
+    assert not in_library_namespace("MyVeraThing")
+    # The function-name form (#1731): exactly `vera_`.
+    assert in_library_namespace("vera_json_cell")
+    assert not in_library_namespace("vera")
+    assert not in_library_namespace("veranda_count")
 
 
 class TestPreludeInternalAliases:
@@ -268,7 +272,7 @@ class TestPreludeInternalAliases:
         assert declared, "no prelude alias blocks found — guard is inert"
         unreserved = sorted(
             name for name in declared
-            if not _RESERVED_TYPE_PREFIX_RE.match(name)
+            if not in_library_namespace(name)
         )
         assert not unreserved, (
             f"prelude alias declarations a user program may spell: "

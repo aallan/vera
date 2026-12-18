@@ -18,6 +18,7 @@ injects its declarations whatever the program declares.
 from __future__ import annotations
 
 import functools
+import re
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -164,12 +165,36 @@ BUILTIN_TYPE_NAMES: tuple[str, ...] = (
     "Array", "Decimal", "Future", "Map", "Set", "Tuple")
 
 
+#: The library's reserved namespace (spec §8.4.1), in both of its forms: a
+#: type name beginning ``Vera`` followed by an uppercase letter or digit
+#: (``VeraOptionMapFn``, ``VeraA``), and a function name beginning ``vera_``
+#: (``vera_json_cell``).  Anchored, and exact: ``Veranda``, ``vera`` and
+#: ``veranda_count`` are ordinary names.  A type name is an ``UPPER_IDENT``
+#: and a function name a ``LOWER_IDENT``, so one pattern answers for both.
+_LIBRARY_NAMESPACE_RE = re.compile(r"\A(?:Vera[A-Z0-9]|vera_)")
+
+
+def in_library_namespace(name: str) -> bool:
+    """Whether *name* is in the library's reserved namespace (spec §8.4.1).
+
+    The one predicate every reader asks: the checker's E154 refusals of a
+    declaration and of a mention, in every position a type or a function
+    name is written, and :func:`library_builtins`, which leaves a library
+    function under the prefix out of the built-ins.  A program can neither
+    declare nor mention such a name; the library's own sources can.
+    """
+    return _LIBRARY_NAMESPACE_RE.match(name) is not None
+
+
 @functools.lru_cache(maxsize=1)
 def reserved_function_names() -> frozenset[str]:
     """The function names no declaration may take: every function the
     prelude declares (#1469).  A ``fn`` or a ``where`` helper of one of
-    these names is refused at check (E151), as a built-in's is."""
-    return library_function_names()
+    these names is refused at check (E151), as a built-in's is.  A library
+    function in the reserved namespace (:func:`in_library_namespace`) is
+    not here: E154 refuses a declaration of it, as of any name there."""
+    return frozenset(n for n in library_function_names()
+                     if not in_library_namespace(n))
 
 
 @functools.lru_cache(maxsize=1)
@@ -476,11 +501,23 @@ def _library_signatures() -> Mapping[str, Signature]:
     return MappingProxyType(out)
 
 
+def _is_builtin(fn: ast.FnDecl) -> bool:
+    """Whether the library function *fn* is a built-in a program calls by
+    name (spec §9.1.2).  Two kinds of top-level library function are not:
+    the definition of an effect operation (:func:`_defines_operation`),
+    called through its operation, and a function in the library's reserved
+    namespace (:func:`in_library_namespace`), which the library's built-ins
+    share among themselves and a program cannot name.  This is the one
+    place both questions are asked."""
+    return not _defines_operation(fn) and not in_library_namespace(fn.name)
+
+
 @functools.lru_cache(maxsize=1)
 def library_builtins() -> tuple[BuiltinSpec, ...]:
     """The built-in registry's record of every function the library
-    declares that does not define an effect operation
-    (:func:`library_operations`), built from its declaration
+    declares that is a built-in (:func:`_is_builtin`: it neither defines an
+    effect operation, :func:`library_operations`, nor is in the library's
+    reserved namespace), built from its declaration
     (:func:`_library_signatures`), in file order: the records
     :data:`vera.builtins.BUILTINS` holds with a ``Prelude`` lowering.
 
@@ -492,7 +529,7 @@ def library_builtins() -> tuple[BuiltinSpec, ...]:
     """
     from vera.builtins import LIBRARY_SINCE, BuiltinSpec, Prelude
 
-    fns = [fn for fn in _library_fns() if not _defines_operation(fn)]
+    fns = [fn for fn in _library_fns() if _is_builtin(fn)]
     names = {fn.name for fn in fns}
     if names != set(LIBRARY_SINCE):
         raise ValueError(

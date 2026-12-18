@@ -795,6 +795,18 @@ class _Registry(MutableMapping[str, BuiltinSpec]):
 #: ones this module writes, then the library's, in its files' order.
 BUILTINS: Mapping[str, BuiltinSpec] = _Registry(_WRITTEN)
 
+
+def listed_builtins() -> list[str]:
+    """The built-ins a program calls by name, in the registry's order: every
+    record but one in the library's reserved namespace
+    (:func:`vera.prelude.in_library_namespace`, #1731), an inline lowering
+    only the library's bodies call, which a program cannot name.  What
+    ``vera builtins`` lists, the site counts and the rendered tables read.
+    """
+    from vera.prelude import in_library_namespace
+
+    return [name for name in BUILTINS if not in_library_namespace(name)]
+
 #: The ability operations code generation lowers by name (§9.8).
 ABILITY_INTRINSICS: Mapping[str, AbilityIntrinsic] = {
     i.name: i for i in (

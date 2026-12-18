@@ -885,6 +885,14 @@ class CallsMixin:
         if name == "apply_fn":
             return self._check_apply_fn(args, node, expected=expected)
 
+        # #1731: a name in the library's reserved namespace is refused
+        # (E154) before any lookup, so a program learns nothing from the
+        # refusal about which such functions the library declares.
+        if self._refuse_library_name(node, name, "function", declared=False):
+            for arg in args:
+                self._synth_expr(arg)
+            return UnknownType()
+
         # The function the resolver pass bound the call to (#1694): the
         # nearest same-named where-helper in the enclosing functions first
         # (#991), so a diamond of same-named helpers with DIFFERENT
@@ -3729,6 +3737,12 @@ class CallsMixin:
     @_reported_at_the_stage
     def _check_qualified_call(self, expr: ast.QualifiedCall) -> Type | None:
         """Type-check a qualified call: Effect.op(args)."""
+        # #1731: an operation name in the library's reserved namespace.
+        if self._refuse_library_name(expr, expr.name, "operation",
+                                     declared=False):
+            for arg in expr.args:
+                self._synth_expr(arg)
+            return UnknownType()
         # Try as effect operation
         op_info = self.env.lookup_effect_op(expr.name, expr.qualifier)
         if op_info:
@@ -3832,6 +3846,13 @@ class CallsMixin:
         2.5. C7c: function is private → error.
         3. Function not found in module → error with available list.
         """
+        # #1731: a function name in the library's reserved namespace, which
+        # no module can declare.
+        if self._refuse_library_name(expr, expr.name, "function",
+                                     declared=False):
+            for arg in expr.args:
+                self._synth_expr(arg)
+            return UnknownType()
         mod_path = tuple(expr.path)
         fn_name = expr.name
         mod_label = ".".join(expr.path)

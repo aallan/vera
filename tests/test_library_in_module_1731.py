@@ -316,6 +316,10 @@ USES: dict[str, tuple[str, int]] = {
     "json_parse": ('match json_parse("[1, 2, 3, 4]") '
                    "{ Ok(@Json) -> json_array_length(@Json.0), Err(@String) -> 0 }", 4),
     "json_stringify": ("nat_to_int(string_length(json_stringify(fix_arr(()))))", 7),
+    # A function in the library's reserved namespace (#1731) is not a
+    # program's to call: its use is a built-in whose body reaches it.
+    "vera_json_cell": ("nat_to_int(string_length(json_stringify("
+                       "JArray([JNull, JBool(true)]))))", 11),
     "html_attr": ('some_flag(html_attr(fix_html(()), "href"))', 1),
     "option_unwrap_or": ("option_unwrap_or(Some(5), 0)", 5),
     "option_map": (
@@ -750,9 +754,13 @@ def test_repro_every_library_record_came_from_the_library() -> None:
         name: getattr(spec.lowering, "file", None)
         for name, spec in BUILTINS.items()
         if isinstance(spec.lowering, Prelude)}
-    # An operation's definition is not a built-in (spec section 9.1.2).
+    # An operation's definition is not a built-in, and nor is a function
+    # in the library's reserved namespace (spec section 9.1.2, #1731).
+    from vera.prelude import in_library_namespace
+
     assert came_from == {name: file for name, file in declared.items()
-                         if not _defines_operation(name)}
+                         if not _defines_operation(name)
+                         and not in_library_namespace(name)}
 
 
 def test_the_call_graph_is_not_empty() -> None:
@@ -1284,8 +1292,10 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "json_array_length": {("verified", "requires"): 1, ("tier3", "ensures"): 1},
     "json_as_int": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                     ("tier3", "float_to_int_domain"): 1},
-    # A function's `where` helpers count as the function's.
-    "json_parse": {("verified", "requires"): 34, ("verified", "ensures"): 34,
+    # A function's `where` helpers count as the function's.  #1731: one
+    # helper each fewer than before, the three-cell constructor json_parse
+    # and json_stringify each held, now the library's `vera_json_cell`.
+    "json_parse": {("verified", "requires"): 33, ("verified", "ensures"): 33,
                    ("verified", "div_zero"): 19, ("verified", "int_overflow"): 22,
                    ("tier3", "call_pre"): 5, ("tier3", "decreases"): 6,
                    ("tier3", "index_bounds"): 6, ("tier3", "int_overflow"): 51,
@@ -1294,13 +1304,16 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                    # placed in an array or a map, checked at run time over
                    # parse_float64's Ok (a built-in states no ensures).
                    ("verified", "refine_bind"): 2, ("tier3", "refine_bind"): 1},
-    "json_stringify": {("verified", "requires"): 15, ("verified", "ensures"): 15,
+    "json_stringify": {("verified", "requires"): 14, ("verified", "ensures"): 14,
                        ("verified", "div_zero"): 2, ("verified", "index_bounds"): 1,
                        ("verified", "int_overflow"): 12, ("verified", "nat_bind"): 5,
                        ("verified", "refine_bind"): 3, ("tier3", "call_pre"): 6,
                        ("tier3", "decreases"): 5, ("tier3", "index_bounds"): 7,
                        ("tier3", "int_overflow"): 1, ("tier3", "nat_bind"): 1,
                        ("tier3", "nat_sub"): 2},
+    # #1731: the work stack's cell json_parse and json_stringify share, a
+    # function in the library's reserved namespace (spec section 9.1.2).
+    "vera_json_cell": {("verified", "requires"): 1, ("verified", "ensures"): 1},
     # #1731: the two reads.  A read loop's fuel is a `Nat` the
     # verifier cannot bound, so its `decreases` is checked where it runs.
     "io_read_line": {("verified", "requires"): 3, ("verified", "ensures"): 3,
