@@ -316,6 +316,21 @@ USES: dict[str, tuple[str, int]] = {
     "json_parse": ('match json_parse("[1, 2, 3, 4]") '
                    "{ Ok(@Json) -> json_array_length(@Json.0), Err(@String) -> 0 }", 4),
     "json_stringify": ("nat_to_int(string_length(json_stringify(fix_arr(()))))", 7),
+    # Spec §9.7.3: a heading and a paragraph are two blocks; `# a` is a
+    # heading of level 1 rendered in three bytes; the walks look inside a
+    # document.
+    "md_parse": ('match md_parse("# a\\n\\nb") { Ok(@MdBlock) -> match @MdBlock.0 '
+                 "{ MdDocument(@Array<MdBlock>) -> array_length(@Array<MdBlock>.0), "
+                 "_ -> 0 }, Err(@String) -> 0 }", 2),
+    "md_render": ('nat_to_int(string_length(md_render(MdHeading(1, [MdText("a")]))))', 3),
+    "md_has_heading": (
+        "if md_has_heading(MdDocument([MdHeading(2, [])]), 2) then { 5 } else { 0 }", 5),
+    "md_has_code_block": (
+        'if md_has_code_block(MdDocument([MdCodeBlock("py", "x")]), "py") '
+        "then { 6 } else { 0 }", 6),
+    "md_extract_code_blocks": (
+        'array_length(md_extract_code_blocks(MdDocument([MdCodeBlock("py", "x"), '
+        'MdCodeBlock("sh", "y"), MdCodeBlock("py", "z")]), "py"))', 2),
     "html_attr": ('some_flag(html_attr(fix_html(()), "href"))', 1),
     "option_unwrap_or": ("option_unwrap_or(Some(5), 0)", 5),
     "option_map": (
@@ -1291,6 +1306,31 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                        ("tier3", "decreases"): 5, ("tier3", "index_bounds"): 7,
                        ("tier3", "int_overflow"): 1, ("tier3", "nat_bind"): 1,
                        ("tier3", "nat_sub"): 2},
+    # Spec §9.7.3.  A loop's measure is guarded by the loop's own test, so
+    # a bound below its index is proved harmless rather than refuted.
+    "md_parse": {("verified", "requires"): 60, ("verified", "ensures"): 60,
+                 ("verified", "call_pre"): 7, ("verified", "index_bounds"): 8,
+                 ("verified", "int_overflow"): 58, ("verified", "nat_bind"): 21,
+                 ("verified", "nat_sub"): 6, ("verified", "refine_bind"): 35,
+                 ("tier3", "call_pre"): 8, ("tier3", "decreases"): 23,
+                 ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 80,
+                 ("tier3", "nat_bind"): 12, ("tier3", "nat_sub"): 9,
+                 ("tier3", "refine_bind"): 36},
+    "md_render": {("verified", "requires"): 33, ("verified", "ensures"): 33,
+                  ("verified", "index_bounds"): 1, ("verified", "int_overflow"): 34,
+                  ("verified", "nat_bind"): 11, ("verified", "nat_sub"): 1,
+                  ("verified", "refine_bind"): 88, ("tier3", "call_pre"): 5,
+                  ("tier3", "decreases"): 11, ("tier3", "index_bounds"): 10,
+                  ("tier3", "int_overflow"): 15, ("tier3", "nat_bind"): 1,
+                  ("tier3", "nat_sub"): 1, ("tier3", "refine_bind"): 48},
+    # The two walks: each frame's fields read from the log by index.
+    **{name: {("verified", "requires"): 3, ("verified", "ensures"): 3,
+              ("verified", "int_overflow"): overflow, ("verified", "nat_bind"): 3,
+              ("verified", "refine_bind"): 3, ("tier3", "decreases"): 1,
+              ("tier3", "index_bounds"): 3, ("tier3", "int_overflow"): 2,
+              ("tier3", "refine_bind"): 3}
+       for name, overflow in (("md_has_heading", 12),
+                              ("md_extract_code_blocks", 13))},
 }
 
 

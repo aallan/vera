@@ -733,7 +733,7 @@ where {
   fn mp_texts(@Array<String>, @Nat, @Array<Nat>, @Nat, @Nat, @Array<String> -> @Array<String>)
     requires(true)
     ensures(true)
-    decreases(@Nat.0 - @Nat.1)
+    decreases(if @Nat.1 < @Nat.0 then { @Nat.0 - @Nat.1 } else { 0 })
     effects(pure)
   {
     if @Nat.1 < @Nat.0 then {
@@ -781,7 +781,7 @@ where {
   fn mp_rows(@Array<String>, @Nat, @Array<Nat>, @Nat, @Nat, @Array<Array<Array<MdInline>>> -> @Array<Array<Array<MdInline>>>)
     requires(true)
     ensures(true)
-    decreases(@Nat.0 - @Nat.1 - array_length(@Array<Array<Array<MdInline>>>.0))
+    decreases(if @Nat.1 + 1 + array_length(@Array<Array<Array<MdInline>>>.0) < @Nat.0 then { @Nat.0 - @Nat.1 - array_length(@Array<Array<Array<MdInline>>>.0) } else { 0 })
     effects(pure)
   {
     let @Nat = @Nat.1 + 1 + array_length(@Array<Array<Array<MdInline>>>.0);
@@ -918,7 +918,7 @@ where {
   fn mi_run(@String, @Nat, @Nat, @Nat -> @Nat)
     requires(true)
     ensures(true)
-    decreases(@Nat.2 - @Nat.1)
+    decreases(if @Nat.1 < @Nat.2 then { @Nat.2 - @Nat.1 } else { 0 })
     effects(pure)
   {
     if @Nat.1 < @Nat.2 && mp_at(@String.0, @Nat.1) == @Nat.0 then {
@@ -931,9 +931,9 @@ where {
   -- The first index from @Nat.3 where @Nat.1 consecutive bytes @Nat.2
   -- start and end by @Nat.4, @Nat.0 of them already seen.
   fn mi_find(@String, @Nat, @Nat, @Nat, @Nat, @Nat -> @Option<Nat>)
-    requires(true)
+    requires(@Nat.0 <= @Nat.3)
     ensures(true)
-    decreases(@Nat.4 - @Nat.3)
+    decreases(if @Nat.3 < @Nat.4 then { @Nat.4 - @Nat.3 } else { 0 })
     effects(pure)
   {
     if @Nat.3 < @Nat.4 then {
@@ -979,8 +979,11 @@ where {
     ensures(true)
     effects(pure)
   {
-    if string_length(@String.0) >= 2 && mp_at(@String.0, 0) == 32 && mp_at(@String.0, string_length(@String.0) - 1) == 32 then {
-      string_slice(@String.0, 1, string_length(@String.0) - 1)
+    -- The length bound once: the verifier relates a guard on a slot, not
+    -- on a second call of string_length.
+    let @Nat = string_length(@String.0);
+    if @Nat.0 >= 2 && string_starts_with(@String.0, " ") && string_ends_with(@String.0, " ") then {
+      string_slice(@String.0, 1, @Nat.0 - 1)
     } else {
       @String.0
     }
@@ -1612,7 +1615,7 @@ where {
   fn mr_rule(@Nat, @Nat, @Array<String> -> @String)
     requires(true)
     ensures(true)
-    decreases(@Nat.1 - @Nat.0)
+    decreases(if @Nat.0 < @Nat.1 then { @Nat.1 - @Nat.0 } else { 0 })
     effects(pure)
   {
     if @Nat.0 < @Nat.1 then {
