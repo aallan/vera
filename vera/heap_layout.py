@@ -144,11 +144,13 @@ def length_limit(size: int) -> int:
     """The fewest elements of *size* bytes each that no array holds: the
     smallest ``n`` with ``n * size >= ALLOC_REQUEST_LIMIT``.
 
-    An array is one block `$alloc` handed out (an empty one none), every
+    An array that is not empty lies in one block `$alloc` handed out, every
     producer asks for at least ``length * size`` bytes for it through
     ``$alloc_n``, ``$extend`` or a host's ``alloc`` (spec §12.5.2), and
     `$alloc` refuses a request of ``ALLOC_REQUEST_LIMIT`` bytes or more, so
-    an array's length is below this.  The verifier states it of every
-    array (``SmtContext._get_length_fn``) and `array_range`'s domain
-    bounds its count by it (``vera.builtins``)."""
+    its length is below this.  An empty array's length, 0, is below it
+    too, whether or not it has a block.  The verifier states it of every
+    array (``SmtContext._get_length_fn``), with the size the array's sort
+    fixes or :data:`MIN_ELEMENT_BYTES`, and `array_range`'s domain bounds
+    its count by it (``vera.builtins``)."""
     return -(-ALLOC_REQUEST_LIMIT // size)
