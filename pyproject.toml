@@ -336,7 +336,6 @@ pytest_add_cli_args_test_selection = [
     "tests/test_errors.py",
     "tests/test_tester.py",
     "tests/test_tester_coverage.py",
-    "tests/test_markdown.py",
     "tests/test_resolver.py",
     "tests/test_prelude.py",
     "tests/test_expr_fold.py",

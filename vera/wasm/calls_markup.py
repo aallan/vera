@@ -1,14 +1,14 @@
 """Markup and regex translation mixin for WasmContext.
 
-Handles: JSON (parse, stringify), HTML (parse, html_to_string, query, text),
-Markdown (parse, render, has_heading, has_code_block, extract_code_blocks),
-Regex (match, find, find_all, replace), and async/await (#841: fused
-concurrent lowering for ``async(Http.get/post(...))``, identity
-otherwise).
+Handles: HTML (parse, html_to_string, query, text), Regex (match, find,
+find_all, replace), and async/await (#841: fused concurrent lowering for
+``async(Http.get/post(...))``, identity otherwise).
 
 All operations are thin wrappers around host imports — the parsing and
 rendering logic lives in the Python runtime (api.py + runtime/) and JS
-runtime (runtime.mjs).
+runtime (runtime.mjs).  JSON and Markdown are not here: they are the
+standard library's Vera code (``vera/library/``), compiled into the
+module.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from vera.wasm.helpers import WasmSlotEnv
 
 
 class CallsMarkupMixin:
-    """Methods for translating HTML, Markdown, Regex, and async built-ins."""
+    """Methods for translating HTML, Regex, and async built-ins."""
 
     # ---- Html host-import builtins ------------------------------------
 
@@ -105,100 +105,6 @@ class CallsMarkupMixin:
         ins: list[str] = []
         ins.extend(arg_instrs)
         ins.append("call $vera.html_text")
-        return ins
-
-    # ---- Markdown host-import builtins ---------------------------------
-
-    def _translate_md_parse(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """md_parse(s) → Result<MdBlock, String> via host import.
-
-        String arg is (ptr, len) pair on stack → call $vera.md_parse → i32.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("md_parse")
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append("call $vera.md_parse")
-        return ins
-
-    def _translate_md_render(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """md_render(block) → String via host import.
-
-        MdBlock arg is i32 (heap ptr) → call $vera.md_render → (i32, i32).
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("md_render")
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append("call $vera.md_render")
-        return ins
-
-    def _translate_md_has_heading(
-        self, block_arg: ast.Expr, level_arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """md_has_heading(block, level) → Bool via host import.
-
-        (i32 ptr, i64 level) → call $vera.md_has_heading → i32.
-        """
-        b_instrs = self.translate_expr(block_arg, env)
-        l_instrs = self.translate_expr(level_arg, env)
-        if b_instrs is None or l_instrs is None:
-            return None
-        # #757: runtime-guard an @Int -> @Nat narrowing of the heading level
-        # before it is passed to the host import (CR #756).
-        l_instrs = self._guard_nat_narrowing(l_instrs, level_arg)
-        self._host_imports_used.add("md_has_heading")
-        ins: list[str] = []
-        ins.extend(b_instrs)
-        ins.extend(l_instrs)
-        ins.append("call $vera.md_has_heading")
-        return ins
-
-    def _translate_md_has_code_block(
-        self, block_arg: ast.Expr, lang_arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """md_has_code_block(block, lang) → Bool via host import.
-
-        (i32 ptr, i32 lang_ptr, i32 lang_len) → call → i32.
-        """
-        b_instrs = self.translate_expr(block_arg, env)
-        l_instrs = self.translate_expr(lang_arg, env)
-        if b_instrs is None or l_instrs is None:
-            return None
-        self._host_imports_used.add("md_has_code_block")
-        ins: list[str] = []
-        ins.extend(b_instrs)
-        ins.extend(l_instrs)
-        ins.append("call $vera.md_has_code_block")
-        return ins
-
-    def _translate_md_extract_code_blocks(
-        self, block_arg: ast.Expr, lang_arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """md_extract_code_blocks(block, lang) → Array<String> via host import.
-
-        (i32 ptr, i32 lang_ptr, i32 lang_len) → call → (i32, i32).
-        """
-        b_instrs = self.translate_expr(block_arg, env)
-        l_instrs = self.translate_expr(lang_arg, env)
-        if b_instrs is None or l_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("md_extract_code_blocks")
-        ins: list[str] = []
-        ins.extend(b_instrs)
-        ins.extend(l_instrs)
-        ins.append("call $vera.md_extract_code_blocks")
         return ins
 
     # ---- Regex host-import builtins -------------------------------------

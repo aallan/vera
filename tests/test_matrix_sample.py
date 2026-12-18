@@ -739,6 +739,7 @@ MARKED_FILES = (
     "test_lowering_boundary.py",
     "test_lsp_gate_status_1610.py",
     "test_lsp_positions_1788.py",
+    "test_markdown_in_module_1731.py",
     "test_match_unknown_scrutinee_1671.py",
     "test_matrix_rerun.py",
     "test_memory_follows_reads_1900.py",

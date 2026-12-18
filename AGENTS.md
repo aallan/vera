@@ -201,7 +201,6 @@ Each stage is a module with a public entry point (`parse_file`, `transform`, `Mo
 | `vera/codegen/` | Code generation orchestrator (mixin package) |
 | `vera/tester.py` | Contract-driven testing engine |
 | `vera/cli.py` | Command-line interface |
-| `vera/markdown.py` | Markdown parser (host-side implementation) |
 | `vera/browser/` | Browser runtime: JS host bindings, Node.js harness, bundle emission |
 
 ### Testing

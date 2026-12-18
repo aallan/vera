@@ -108,7 +108,6 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/runtime/decimal.py",
     "vera/runtime/html.py",
     "vera/runtime/math.py",
-    "vera/runtime/md.py",
     "vera/runtime/regex.py",
     "vera/runtime/async_http.py",
     "vera/runtime/db.py",
@@ -380,11 +379,6 @@ public fn effects_probe(@String, @Nat -> @Int)
 #: (`hash_key`, #1736: the JSON host builds a `Map<String, Json>`) where the
 #: registry's order puts it.
 _EVERY_BUILTIN_IMPORTS = (
-    '(import "vera" "md_extract_code_blocks" (func $vera.md_extract_code_blocks (param i32 i32 i32) (result i32 i32)))',
-    '(import "vera" "md_has_code_block" (func $vera.md_has_code_block (param i32 i32 i32) (result i32)))',
-    '(import "vera" "md_has_heading" (func $vera.md_has_heading (param i32 i64) (result i32)))',
-    '(import "vera" "md_parse" (func $vera.md_parse (param i32 i32) (result i32)))',
-    '(import "vera" "md_render" (func $vera.md_render (param i32) (result i32 i32)))',
     '(import "vera" "regex_find" (func $vera.regex_find (param i32 i32 i32 i32) (result i32)))',
     '(import "vera" "regex_find_all" (func $vera.regex_find_all (param i32 i32 i32 i32) (result i32)))',
     '(import "vera" "regex_match" (func $vera.regex_match (param i32 i32 i32 i32) (result i32)))',
@@ -1182,12 +1176,12 @@ def test_the_declarations_render_from_the_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A family's style is the line the module declares: written apart,
-    `md_render`'s two results are the same type, in another text."""
-    monkeypatch.setitem(registry._STYLE, "md", registry.Style.SEPARATE)  # type: ignore[index]
-    compiled = pipeline.compile(probe_source(BUILTINS["md_render"]))
+    `html_to_string`'s two results are the same type, in another text."""
+    monkeypatch.setitem(registry._STYLE, "html", registry.Style.SEPARATE)  # type: ignore[index]
+    compiled = pipeline.compile(probe_source(BUILTINS["html_to_string"]))
     assert compiled.ok, [d.description for d in compiled.diagnostics]
-    line = _declared(compiled.wat)["md_render"]
-    assert line.endswith("(func $vera.md_render (param i32) (result i32) (result i32)))")
+    line = _declared(compiled.wat)["html_to_string"]
+    assert line.endswith("(func $vera.html_to_string (param i32) (result i32) (result i32)))")
 
 
 def test_one_set_holds_the_imports_the_emitted_code_calls() -> None:
@@ -1198,12 +1192,12 @@ def test_one_set_holds_the_imports_the_emitted_code_calls() -> None:
     source = (ROOT / "vera" / "codegen" / "compilability.py").read_text(encoding="utf-8")
     assert not re.findall(r"^\s*_[A-Z]+_BUILTINS\s*=", source, re.MULTILINE)
     assert not re.findall(r"_host_imports_used\.(?:add|update)\(", source)
-    generator = pipeline.compile(probe_source(BUILTINS["md_parse"])).generator
+    generator = pipeline.compile(probe_source(BUILTINS["html_parse"])).generator
     assert generator is not None
     per_family = [a for a in vars(generator)
                   if re.fullmatch(r"_[a-z]+_(ops_used|imports)", a)]
     assert per_family == []
-    assert "md_parse" in generator._host_imports_used
+    assert "html_parse" in generator._host_imports_used
 
 
 def test_builtins_json_reads_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:

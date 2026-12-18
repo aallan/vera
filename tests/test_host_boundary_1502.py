@@ -24,8 +24,8 @@ with no adversarial input registered fails it
 (`test_every_registered_host_builtin_has_cells`).  Each cell runs natively
 and on the browser runtime (Node), the same module bytes; its result is a
 value of the declared type, or a refusal the spec names.  The cells whose
-total signature still traps (the recursive HTML and Markdown tree
-walks, and `html_query`'s rooting) are strict xfails naming #1502 and the
+total signature still traps (the recursive HTML tree walks, and
+`html_query`'s rooting) are strict xfails naming #1502 and the
 cause: the second part of the fix makes those walks iterative.
 
 The reported instances are unparametrised `repro` tests.
@@ -53,7 +53,6 @@ pytestmark = [
     pytest.mark.matrix(decides=[
         "vera/runtime/boundary.py",
         "vera/runtime/regex.py",
-        "vera/runtime/md.py",
         "vera/runtime/html.py",
         "vera/runtime/decimal.py",
         "vera/runtime/heap.py",
@@ -150,14 +149,6 @@ private fn show_rh(@Result<HtmlNode, String> -> @String)
   }
 }
 
-private fn show_rm(@Result<MdBlock, String> -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> "Ok",
-    Err(@String) -> string_concat("Err: ", @String.0)
-  }
-}
 
 private fn show_od(@Option<Decimal> -> @String)
   requires(true) ensures(true) effects(pure)
@@ -221,18 +212,6 @@ private fn deep_html(@Nat -> @HtmlNode)
   requires(true) ensures(true) decreases(@Nat.0) effects(pure)
 {
   if @Nat.0 == 0 then { HtmlText("x") } else { HtmlElement("b", map_new(), [deep_html(@Nat.0 - 1)]) }
-}
-
-private fn deep_quote(@Nat -> @MdBlock)
-  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
-{
-  if @Nat.0 == 0 then { MdParagraph([MdText("x")]) } else { MdBlockQuote([deep_quote(@Nat.0 - 1)]) }
-}
-
-private fn deep_emph(@Nat -> @MdInline)
-  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
-{
-  if @Nat.0 == 0 then { MdText("x") } else { MdEmph([deep_emph(@Nat.0 - 1)]) }
 }
 """
 
@@ -308,29 +287,6 @@ CELLS: dict[str, tuple[Cell, ...]] = {
     ),
     "html_query": (
         Cell("nesting depth", f'nat_to_string(array_length(html_query(deep_html({DEEP}), "b")))',
-             part2=("native", "browser")),
-    ),
-    # --- Markdown ------------------------------------------------------------
-    "md_parse": (
-        Cell("nesting depth", f'show_rm(md_parse(string_concat(string_repeat(">", {DEEP}), " x")))'),
-        Cell("nesting depth (lists)", f'show_rm(md_parse(string_concat(string_repeat("- ", {DEEP}), "x")))'),
-        Cell("sibling width", f'show_rm(md_parse(string_repeat("x\\n\\n", {WIDE})))'),
-        Cell("long numeral", 'show_rm(md_parse(string_concat(string_repeat("9", 5000), ". x")))'),
-    ),
-    "md_render": (
-        Cell("nesting depth", f"nat_to_string(string_length(md_render(deep_quote({DEEP}))))",
-             part2=("native", "browser")),
-        Cell("nesting depth (inline)", f"nat_to_string(string_length(md_render(MdParagraph([deep_emph({DEEP})]))))",
-             part2=("native", "browser")),
-    ),
-    "md_has_heading": (
-        Cell("nesting depth", f"yes_no(md_has_heading(deep_quote({DEEP}), 1))", part2=("native", "browser")),
-    ),
-    "md_has_code_block": (
-        Cell("nesting depth", f'yes_no(md_has_code_block(deep_quote({DEEP}), "x"))', part2=("native", "browser")),
-    ),
-    "md_extract_code_blocks": (
-        Cell("nesting depth", f'nat_to_string(array_length(md_extract_code_blocks(deep_quote({DEEP}), "x")))',
              part2=("native", "browser")),
     ),
     # --- Decimal -------------------------------------------------------------
@@ -512,7 +468,7 @@ def test_the_failure_valued_builtins_are_the_result_and_option_ones() -> None:
     assert failing == {
         "regex_match": Failure.ERR, "regex_find": Failure.ERR,
         "regex_find_all": Failure.ERR, "regex_replace": Failure.ERR,
-        "html_parse": Failure.ERR, "md_parse": Failure.ERR,
+        "html_parse": Failure.ERR,
         "decimal_div": Failure.NONE, "decimal_from_string": Failure.NONE,
     }
 
@@ -558,8 +514,6 @@ public fn deep_then_go_on(@Unit -> @Unit)
   IO.print(show_rj(json_parse(nest("[", "]", 5000))));
   IO.print("|");
   IO.print(show_rh(html_parse(nest("<b>", "</b>", 5000))));
-  IO.print("|");
-  IO.print(show_rm(md_parse(string_concat(string_repeat(">", 5000), " x"))));
   IO.print("|");
   let @Json = deep_json(200);
   let @String = json_stringify(@Json.0);
@@ -633,10 +587,8 @@ def test_repro_the_module_goes_on_after_a_caught_failure(monkeypatch: pytest.Mon
     assert parts[0] == "Ok: array"
     assert parts[1] == ("Err: html_parse cannot process this input on this host: "
                         "it is nested more deeply than this host can follow")
-    assert parts[2] == ("Err: md_parse cannot process this input on this host: "
-                        "it is nested more deeply than this host can follow")
-    assert parts[3] == str(len("[" * 200 + "null" + "]" * 200))
-    assert parts[4] == "Ok: array"
+    assert parts[2] == str(len("[" * 200 + "null" + "]" * 200))
+    assert parts[3] == "Ok: array"
 
 
 def test_repro_a_named_refusal_passes_the_boundary() -> None:
@@ -693,10 +645,10 @@ def test_repro_the_wrapper_passes_the_runtime_trap_types() -> None:
 # Each function calls its one failure-valued import first and no other host
 # import, so the invariant breaks inside that import's wrapper.
 _INVARIANT_SRC = r"""
-public fn mp(@Unit -> @Unit)
+public fn rf(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(match md_parse("# a\n\n*b* and [c](d)\n\n- e\n- f") { Ok(@MdBlock) -> "Ok", Err(@String) -> string_concat("Err: ", @String.0) })
+  IO.print(match regex_find_all("a1b22c333", "[0-9]+") { Ok(@Array<String>) -> nat_to_string(array_length(@Array<String>.0)), Err(@String) -> string_concat("Err: ", @String.0) })
 }
 
 public fn hp(@Unit -> @Unit)
@@ -765,10 +717,10 @@ class Invariant:
 
 
 INVARIANTS: dict[str, Invariant] = {
-    # `md_parse` roots the tree it builds through the module's `$gc_push`
-    # on both hosts.
-    "missing $gc_push (md_parse)": Invariant(
-        "mp", _drop('  (export "vera.gc_push" (func $gc_push))\n'), "host_error", "gc_push"),
+    # `regex_find_all` roots the array it builds through the module's
+    # `$gc_push` on both hosts.
+    "missing $gc_push (regex_find_all)": Invariant(
+        "rf", _drop('  (export "vera.gc_push" (func $gc_push))\n'), "host_error", "gc_push"),
     # `html_parse` is the one failure-valued import that builds a map (an
     # element's attributes).  Natively only: the Node harness has no
     # `DOMParser`, so the browser's `html_parse` returns its `Err` before
@@ -780,13 +732,13 @@ INVARIANTS: dict[str, Invariant] = {
     "missing register_wrapper (decimal_from_string)": Invariant(
         "dfs", _drop('  (export "vera.register_wrapper" (func $register_wrapper))\n'),
         "host_error", "register_wrapper"),
-    "missing allocator (md_parse)": Invariant(
-        "mp", _drop('  (export "vera.alloc" (func $alloc))\n'), "host_error", "vera.alloc"),
+    "missing allocator (regex_find_all)": Invariant(
+        "rf", _drop('  (export "vera.alloc" (func $alloc))\n'), "host_error", "vera.alloc"),
     # The host pushes through the module's own `$gc_push` (#1719), which
     # stores at `$gc_sp`: a negative one is an address past the end of
     # memory, and the store traps there.
-    "negative shadow-stack pointer (md_parse)": Invariant(
-        "mp", _edit(r'(\(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )\d+', r"\g<1>-8"),
+    "negative shadow-stack pointer (regex_find_all)": Invariant(
+        "rf", _edit(r'(\(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )\d+', r"\g<1>-8"),
         "out_of_bounds", ""),
     "stale Decimal handle (decimal_div)": Invariant(
         "dd", _forged_args("$vera.decimal_div", 99999, 99998), "host_error",
@@ -954,7 +906,6 @@ def _raise_sentinel(*_args: object, **_kwargs: object) -> object:
 
 
 _CAUGHT = {
-    "md_parse": ("vera.markdown.parse_markdown", 'show_rm(md_parse("x"))'),
     "html_parse": ("html.unescape", 'show_rh(html_parse("a &amp; b"))'),
 }
 
