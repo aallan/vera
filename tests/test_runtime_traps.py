@@ -2344,8 +2344,9 @@ class TestHostSleepKeyboardInterrupt:
     raw ``KeyboardInterrupt`` escaped into Rust with an undefined ABI
     return value and aborted with a libmalloc SIGABRT.  Vera bridged
     that with four per-host-import ``except KeyboardInterrupt: raise
-    _VeraExit(130)`` guards (one in ``host_sleep``, three across
-    ``host_read_char``'s platform branches) that laundered the
+    _VeraExit(130)`` guards (one in ``host_sleep``, three across the
+    platform branches of the host that then served ``IO.read_char``,
+    whose blocking read is now ``IO.read_key_byte``'s) that laundered the
     interrupt into an ``Exception`` the buggy trampoline could catch.
 
     #599: ``wasmtime-py >= 45.0.0`` catches ``BaseException`
@@ -2689,13 +2690,15 @@ public fn main(@Unit -> @Unit)
         # the handler has made the interrupt pending.
         assert exec_result.stdout == "before await"
 
-    def test_host_read_char_keyboard_interrupt_end_to_end(
+    def test_read_key_byte_keyboard_interrupt_end_to_end(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Sibling of the IO.sleep e2e test for the second host import
-        that blocks on real input: ``IO.read_char``.  #599 removed three
-        per-platform ``_VeraExit(130)`` guards from ``host_read_char``
-        (Unix non-TTY, Unix TTY cbreak, Windows getwch); this test pins
+        that blocks on real input: ``IO.read_key_byte``, under
+        ``IO.read_char``.  #599 removed three per-platform
+        ``_VeraExit(130)`` guards from the host that then served
+        ``IO.read_char`` (Unix non-TTY, Unix TTY cbreak, Windows getwch);
+        this test pins
         that a Ctrl-C during the blocking read still exits cleanly with
         code 130 via the centralized ``execute()`` handler.
 

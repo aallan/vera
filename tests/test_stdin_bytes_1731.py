@@ -400,8 +400,8 @@ public fn main(@Unit -> @Unit)
   effects(<IO>)
 {
   match IO.read_line(()) {
-    Ok(@String) -> IO.print(@String.0),
-    Err(@String) -> IO.print(@String.0)
+    Ok(@String) -> IO.print(string_concat(string_concat("[", @String.0), "]")),
+    Err(@String) -> IO.print(string_concat(string_concat("<", @String.0), ">"))
   }
 }
 """
@@ -423,8 +423,12 @@ def test_repro_1731_a_read_takes_only_its_bytes(tmp_path: Path) -> None:
             [sys.executable, "-m", "vera.cli", "run", str(source)],
             stdin=stdin, capture_output=True, timeout=300, check=False)
         rest = os.read(stdin.fileno(), 64)
-    # `vera run` ends the output of a `Unit` main with a newline.
-    assert (proc.returncode, proc.stdout, rest) == (0, b"one\n", b"two\nthree\n")
+    # The line is printed in brackets, so a read that kept its `\n` shows.
+    # `vera run` then ends the output with a newline, written to its
+    # text-mode stdout, which writes `\r\n` for it on Windows; the bytes
+    # left on the descriptor are compared as they are.
+    printed = proc.stdout.decode("utf-8").replace("\r\n", "\n")
+    assert (proc.returncode, printed, rest) == (0, "[one]\n", b"two\nthree\n")
 
 
 # =====================================================================

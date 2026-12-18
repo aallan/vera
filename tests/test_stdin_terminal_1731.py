@@ -7,6 +7,17 @@ Enter, no echo, Ctrl-C still a signal), and `IO.read_line` through
 Each test runs `vera run` on the slave side of a pseudo-terminal and types
 on the master side, as a user at a terminal does.  The standard library's
 `pty` needs POSIX terminals; where it cannot be imported the tests skip.
+
+A test types only once the terminal is in the mode it is about, and never
+after a sleep.  A key is typed once the terminal has left canonical mode,
+which the host does only around a key's read: a key typed earlier passes
+through the cooked line discipline, where Ctrl-D at the start of a line is
+an end-of-file mark that Linux hands back as a NUL byte once canonical
+mode is switched off (macOS hands back the 0x04).  A cooked line is typed
+once the program has printed the marker it prints just before its read,
+with the terminal still canonical: nothing between the two changes the
+terminal's mode, so the line discipline holds the line the same whether
+it arrives before the read or during it.
 """
 
 from __future__ import annotations
@@ -58,8 +69,12 @@ _THREE_KEYS = _SHOW + _IO_MAIN + """\
 }
 """
 
+#: The marker a program prints just before a cooked read.
+_READY = b"|ready"
+
 #: One line.
 _ONE_LINE = _SHOW + _IO_MAIN + """\
+  IO.print("|ready");
   IO.print(shown(IO.read_line(())));
   IO.print("|done")
 }
@@ -110,25 +125,58 @@ class Terminal:
         if self.pid == 0:  # pragma: no cover — the child
             os.execve(argv[0], argv, env)
         self.seen = b""
+        self.closed = False
+        # The mode is read through the master, which reports the slave's
+        # (Linux's TCGETS on a pty master reads its linked slave).  A new
+        # terminal is canonical, so a master that reported its own mode
+        # instead would fail here rather than let a key be typed early.
+        assert self.canonical(), "the master does not report the slave's mode"
 
-    def type(self, data: bytes) -> None:
+    def canonical(self) -> bool:
+        """Whether the terminal is in canonical (cooked) mode now."""
+        return bool(termios.tcgetattr(self.master)[3] & termios.ICANON)
+
+    def _drain(self, wait: float) -> None:
+        """Add what the terminal shows within *wait* seconds to `seen`."""
+        if self.closed:
+            time.sleep(wait)
+            return
+        ready, _, _ = select.select([self.master], [], [], wait)
+        if not ready:
+            return
+        try:
+            chunk = os.read(self.master, 4096)
+        except OSError:  # the child closed the terminal
+            chunk = b""
+        if not chunk:
+            self.closed = True
+        self.seen += chunk
+
+    def type_key(self, data: bytes) -> None:
+        """Type *data* once the program is reading a key: the terminal has
+        left canonical mode, which the host does only around a key's read.
+        A key's bytes after the first arrive while that read holds cbreak."""
+        deadline = time.monotonic() + _PATIENCE
+        while self.canonical():
+            assert not self.closed, ("the run ended before its read", self.seen)
+            assert time.monotonic() < deadline, ("never left canonical mode", self.seen)
+            self._drain(0.01)
+        os.write(self.master, data)
+
+    def type_line(self, data: bytes) -> None:
+        """Type *data* once the program has reached its cooked read: it has
+        printed the marker it prints just before the read, and the terminal
+        is canonical."""
+        self.wait_for(_READY)
+        assert self.canonical(), self.seen
         os.write(self.master, data)
 
     def wait_for(self, needle: bytes) -> bytes:
         """Read the terminal until *needle* appears; what it showed."""
         deadline = time.monotonic() + _PATIENCE
-        while needle not in self.seen:
+        while needle not in self.seen and not self.closed:
             assert time.monotonic() < deadline, (needle, self.seen)
-            ready, _, _ = select.select([self.master], [], [], 0.2)
-            if not ready:
-                continue
-            try:
-                chunk = os.read(self.master, 4096)
-            except OSError:  # the child closed the terminal
-                break
-            if not chunk:
-                break
-            self.seen += chunk
+            self._drain(0.2)
         assert needle in self.seen, (needle, self.seen)
         return self.seen
 
@@ -143,12 +191,7 @@ class Terminal:
                 os.kill(self.pid, 9)
                 os.waitpid(self.pid, 0)
                 raise AssertionError(("the run did not end", self.seen))
-            try:
-                ready, _, _ = select.select([self.master], [], [], 0.2)
-                if ready:
-                    self.seen += os.read(self.master, 4096)
-            except OSError:
-                time.sleep(0.05)
+            self._drain(0.05)
         os.close(self.master)
         return os.waitstatus_to_exitcode(status)
 
@@ -177,8 +220,7 @@ def test_a_key_is_read_with_no_enter_and_whole(terminal) -> None:  # type: ignor
     it again between one byte's read and the next."""
     run = terminal(_THREE_KEYS)
     for key in ("é", "€", "\U0001f600"):
-        time.sleep(0.3)  # into cbreak before the key arrives, as a user types
-        run.type(key.encode())
+        run.type_key(key.encode())
         run.wait_for(f"[{key}]".encode())
     run.wait_for(b"|done")
     assert run.close() == 0
@@ -190,8 +232,7 @@ def test_ctrl_d_at_the_start_of_a_cooked_line_is_end_of_input(terminal) -> None:
     """`IO.read_line` reads the terminal as it is, a cooked line, where
     Ctrl-D at the start of a line ends the input: `Err("EOF")`."""
     run = terminal(_ONE_LINE)
-    time.sleep(1.0)
-    run.type(b"\x04")
+    run.type_line(b"\x04")
     run.wait_for(b"<EOF>|done")
     assert run.close() == 0
 
@@ -200,8 +241,7 @@ def test_a_cooked_line_is_read_up_to_enter(terminal) -> None:  # type: ignore[no
     """A line typed at the terminal is the line, without its newline (the
     terminal hands over `\\n` for Enter)."""
     run = terminal(_ONE_LINE)
-    time.sleep(1.0)
-    run.type(b"h\xc3\xa9llo\r")
+    run.type_line(b"h\xc3\xa9llo\r")
     run.wait_for("[héllo]|done".encode())
     assert run.close() == 0
 
@@ -210,17 +250,19 @@ def test_ctrl_d_as_a_key_is_end_of_input(terminal) -> None:  # type: ignore[no-u
     """In cbreak mode Ctrl-D arrives as a byte, which `IO.read_key_byte` on
     a terminal reports as end of input, as the cooked line would."""
     run = terminal(_THREE_KEYS)
-    time.sleep(1.0)
-    run.type(b"\x04")
-    run.wait_for(b"<EOF>")
+    for key, shown in ((b"\x04", b"<EOF>"), (b"a", b"[a]"), (b"b", b"[b]")):
+        run.type_key(key)
+        run.wait_for(shown)
+    run.wait_for(b"|done")
+    assert run.close() == 0
+    assert b"<EOF>[a][b]|done" in run.seen, run.seen
 
 
 def test_the_terminal_s_mode_is_restored_after_a_trap(terminal) -> None:  # type: ignore[no-untyped-def]
     """A program that reads a key and then traps leaves the terminal in the
     mode it found it in: canonical, with echo."""
     run = terminal(_KEY_THEN_TRAP, wrapped=True)
-    time.sleep(1.0)
-    run.type(b"k")
+    run.type_key(b"k")
     shown = run.wait_for(b"|mode")
     run.wait_for(b"exit=")
     run.close()

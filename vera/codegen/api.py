@@ -1291,8 +1291,9 @@ def execute(
         #
         # #599: this single handler replaces four per-host-import
         # ``except KeyboardInterrupt: raise _VeraExit(130)`` guards
-        # (one in ``host_sleep``, three across ``host_read_char``'s
-        # platform branches).  Those guards existed because the
+        # (one in ``host_sleep``, three across the platform branches of
+        # the host that then served ``IO.read_char``, whose blocking read
+        # is now ``IO.read_key_byte``'s).  Those guards existed because the
         # ``wasmtime<45`` trampoline caught only ``Exception``, so a
         # raw ``KeyboardInterrupt`` (a ``BaseException``) escaped into
         # Rust with an undefined ABI return value and aborted with a
