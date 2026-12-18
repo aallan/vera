@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, fields
 from typing import TYPE_CHECKING, Any
 
 from vera import ast
+from vera.builtin_domains import clause_calls
 from vera.errors import span_bounds, span_text
 from vera.prelude import library_operations
 from vera.types import (
@@ -164,6 +165,13 @@ def _calls_in(node: object, into: _Scope | Template,
                     into.calls.append(item)
                 elif lowered and item.name in library:
                     into.library.append(item.name)
+                if lowered and isinstance(item, ast.FnCall):
+                    # A built-in's declared domain is compiled at its call
+                    # (`vera.builtin_domains`), so a library function the
+                    # clause calls is reached where the built-in is.
+                    into.library.extend(
+                        callee for callee in clause_calls(item.name)
+                        if callee in library)
             elif lowered and isinstance(item, ast.QualifiedCall):
                 # An operation the library defines is a call of the function
                 # that defines it (spec 9.1.2): `IO.read_file` reaches

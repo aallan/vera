@@ -778,6 +778,7 @@ MARKED_FILES = (
     "test_source_boundary_chars_1790.py",
     "test_source_encoding_1728_1666.py",
     "test_string_classifiers_509.py",
+    "test_string_is_utf8_509.py",
     "test_tail_call_guards_1849.py",
     "test_termination_rule.py",
     "test_trial_argument_labels_1757.py",

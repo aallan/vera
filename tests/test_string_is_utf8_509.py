@@ -1,0 +1,732 @@
+"""#509: no pure built-in returns a `String` that is not UTF-8 (spec §2.2).
+
+A `String` is well-formed UTF-8.  The class is every pure built-in that can
+return, or put inside a value it returns, a `String` that is not: a byte
+operation that cuts a character in two, or makes a string of bytes that no
+character is.
+
+The instrument reads the registry (`vera.builtins.BUILTINS`): every pure
+built-in whose result type holds a `String`, alone or at any depth of an
+`Array`, an `Option`, a `Result`, a `Map` or a data type (the data types'
+fields are read from the checker's own declarations).  A result that holds
+a `String` only through a type variable is not a member: a parametric
+built-in returns only values it was handed.
+
+Each member is called with every combination of generated arguments:
+
+- a `String` from texts that put a two-, three- and four-byte character at
+  the start, the middle and the end (and texts a decoder or parser reads,
+  such as base64 that decodes to a byte no character is);
+- a `Nat` or `Int` beside a `String`: every offset of the longest string in
+  the call, both ends and one past the end, so every offset inside every
+  character; without a `String`: the values either side of 128 and 192 and
+  256, the edges of a byte's ranges;
+- the other types from a few values each, the data types built by their
+  parsers or constructors from the same texts.
+
+A type the instrument cannot generate a value of is an error naming the
+built-in, never a skip.  A call its declared `requires` refuses stops
+(`tests/test_builtin_domain_differential.py` holds every such call to the
+stop), so it returns no `String` and is not run here.
+
+Every `String` in every result is held, inside the module, to the round
+trip through the one validator, `bytes_to_string(string_to_bytes(s)) ==
+Ok(s)`, on the native runtime, the browser runtime (Node) and a WASI 0.2
+component.
+
+The reported instances are unparametrised (`test_repro_*`).
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import subprocess
+import urllib.parse
+from collections.abc import Callable, Iterator
+from itertools import product
+from pathlib import Path
+
+import pytest
+
+from tests import pipeline
+from tests.node_helpers import harness_command, needs_node
+from vera.builtins import BUILTINS
+from vera.codegen import CompileResult
+from vera.environment import TypeEnv
+from vera.runtime.wasi_host import execute_wasi_p2
+from vera.types import AdtType, PrimitiveType, PureEffectRow, Type, TypeVar
+
+pytestmark = pytest.mark.matrix(decides=[
+    "vera/builtins.py",
+    "vera/builtin_domains.py",
+    "vera/library/string.vera",
+    "vera/typed.py",
+    "vera/wasm/calls_encoding.py",
+    "vera/wasm/calls_strings.py",
+])
+
+
+# ---------------------------------------------------------------------------
+# The members, from the registry
+# ---------------------------------------------------------------------------
+
+@functools.cache
+def _data_types() -> dict[str, list[tuple[str, tuple[Type, ...]]]]:
+    """Each data type's constructors and their fields, as the checker
+    declares them."""
+    env = TypeEnv()
+    return {name: [(ctor, tuple(info.field_types or ()))
+                   for ctor, info in adt.constructors.items()]
+            for name, adt in env.data_types.items()}
+
+
+def holds_string(t: Type, seen: frozenset[str] = frozenset()) -> bool:
+    """Whether a value of *t* can hold a `String`."""
+    if isinstance(t, PrimitiveType):
+        return t.name == "String"
+    if isinstance(t, TypeVar):
+        return False
+    if isinstance(t, AdtType):
+        if any(holds_string(a, seen) for a in t.type_args):
+            return True
+        if t.type_args or t.name in seen:
+            return False
+        ctors = _data_types().get(t.name, [])
+        return any(holds_string(f, seen | {t.name})
+                   for _ctor, fields in ctors for f in fields)
+    return False
+
+
+MEMBERS: tuple[str, ...] = tuple(sorted(
+    name for name, spec in BUILTINS.items()
+    if isinstance(spec.signature.effect, PureEffectRow)
+    and holds_string(spec.signature.ret)))
+
+
+# ---------------------------------------------------------------------------
+# The arguments
+# ---------------------------------------------------------------------------
+
+#: The texts a call's first `String` is drawn from: one-, two-, three- and
+#: four-byte characters at either end and between, and texts a decoder or
+#: a parser reads.
+TEXTS: tuple[str, ...] = (
+    "", "a", "é", "€", "\U0001F600",
+    "aé€\U0001F600b", "é x", "\U0001F600€é",
+    "a.b", "/w==", "w6k=", "%FF", "%C3%A9",
+    "# hé\n\n`€` *\U0001F600*", "<p title=\"é\">€</p>",
+    "{\"é\": [\"€\", 1]}", "http://é.x/€?q=\U0001F600#f",
+)
+#: The texts any further `String` argument is drawn from.
+OTHERS: tuple[str, ...] = ("", "é", "€\U0001F600", ".", "a")
+#: The values of a `Nat` or `Int` no `String` beside it gives offsets to.
+CODES: tuple[int, ...] = (0, 1, 65, 127, 128, 129, 191, 192, 255, 256)
+BYTES: tuple[int, ...] = (0, 65, 127, 128, 195, 255)
+BYTE_ARRAYS: tuple[tuple[int, ...], ...] = (
+    (), (97,), (195, 169), (255,), (97, 255, 98), (226, 130, 172),
+    (226, 130), (240, 159, 152, 128))
+STRING_ARRAYS: tuple[tuple[str, ...], ...] = (
+    (), ("a",), ("é", "€"), ("\U0001F600", "a", ""))
+
+
+def _lit(s: str) -> str:
+    return json.dumps(s, ensure_ascii=False)
+
+
+def _u8(s: str) -> int:
+    return len(s.encode("utf-8"))
+
+
+#: An argument: the expression, and the value where the type is primitive.
+Arg = tuple[str, object]
+
+
+def _non_string(t: Type) -> list[Arg] | None:
+    """The values of a parameter of type *t* that is neither a `String` nor
+    an offset, or None where the instrument has no generator for *t*."""
+    if isinstance(t, PrimitiveType):
+        if t.name == "Bool":
+            return [("true", True), ("false", False)]
+        if t.name == "Float64":
+            return [("1.5", 1.5), ("0.0 - 2.0", -2.0), ("nan()", None),
+                    ("infinity()", None)]
+        if t.name == "Byte":
+            return [(f"to_byte({b})", b) for b in BYTES]
+        return None
+    if not isinstance(t, AdtType):
+        return None
+    if t.name == "Array" and t.type_args == (PrimitiveType("Byte"),):
+        return [(f"bytes_of([{', '.join(map(str, a))}])", None)
+                for a in BYTE_ARRAYS]
+    if t.name == "Array" and t.type_args == (PrimitiveType("String"),):
+        return [("[" + ", ".join(_lit(s) for s in a) + "]", None)
+                if a else ("string_split(\"\", \".\")", None)
+                for a in STRING_ARRAYS]
+    if t.type_args:
+        return None
+    if t.name == "Decimal":
+        return [("decimal_from_int(12)", None),
+                ("decimal_from_float(0.5)", None)]
+    if t.name == "UrlParts":
+        return [(f"UrlParts({', '.join(_lit(s) for s in parts)})", None)
+                for parts in (("http", "é.x", "/€", "q=\U0001F600", ""),
+                              ("", "", "", "", ""))]
+    if t.name in _PARSED:
+        return [(f"{_PARSED[t.name][0]}({_lit(s)})", None) for s in TEXTS]
+    return None
+
+
+#: A data type a parser builds, by the helper that parses a text into one
+#: (a text it refuses gives the helper's fallback).
+_PARSED: dict[str, tuple[str, str]] = {
+    "MdBlock": ("md_of", "md_parse"),
+    "HtmlNode": ("html_of", "html_parse"),
+    "Json": ("json_of", "json_parse"),
+}
+_FALLBACK = {"MdBlock": "MdParagraph([])", "HtmlNode": "HtmlText(\"\")",
+             "Json": "JString(\"é\")"}
+
+#: A call: the argument expressions, and their values (None where the
+#: type is not primitive).
+Cell = tuple[tuple[str, ...], tuple[object, ...]]
+
+
+class NoGenerator(Exception):
+    """A member has a parameter type the instrument cannot generate."""
+
+
+def _offsets(t: Type, longest: int) -> list[Arg] | None:
+    if not isinstance(t, PrimitiveType) or t.name not in ("Nat", "Int"):
+        return None
+    if longest >= 0:
+        values = list(range(longest + 2))
+    else:
+        values = list(CODES)
+    return [(str(v), v) for v in values]
+
+
+def _string_axes(params: tuple[Type, ...]) -> list[list[Arg]]:
+    axes: list[list[Arg]] = []
+    first = True
+    for t in params:
+        if t == PrimitiveType("String"):
+            pool = TEXTS if first else OTHERS
+            first = False
+            axes.append([(_lit(s), s) for s in pool])
+        else:
+            axes.append([("", None)])
+    return axes
+
+
+@functools.cache
+def cells(name: str) -> tuple[Cell, ...]:
+    """Every call of *name* the instrument makes, in order."""
+    params = BUILTINS[name].signature.params
+    has_string = PrimitiveType("String") in params
+    others: dict[int, list[Arg]] = {}
+    for i, t in enumerate(params):
+        if t == PrimitiveType("String") or _offsets(t, 0) is not None:
+            continue
+        values = _non_string(t)
+        if values is None:
+            raise NoGenerator(f"{name}: no generator for a parameter of {t}")
+        others[i] = values
+    out: list[Cell] = []
+    for strings in product(*_string_axes(params)):
+        longest = max((_u8(v) for (_e, v) in strings if isinstance(v, str)),
+                      default=0) if has_string else -1
+        axes: list[list[Arg]] = []
+        for i, t in enumerate(params):
+            if t == PrimitiveType("String"):
+                axes.append([strings[i]])
+            elif i in others:
+                axes.append(others[i])
+            else:
+                offsets = _offsets(t, longest)
+                assert offsets is not None
+                axes.append(offsets)
+        for combo in product(*axes):
+            out.append((tuple(e for e, _v in combo),
+                        tuple(v for _e, v in combo)))
+    return tuple(out)
+
+
+def _admitted(name: str, values: tuple[object, ...]) -> bool:
+    """Whether the built-in's declared `requires` admits the call: the
+    clause read by the domain differential's oracle."""
+    if BUILTINS[name].domain is None:
+        return True
+    from tests.test_builtin_domain_differential import _read
+
+    holds, _used = _read(name)
+    return holds(values)
+
+
+# ---------------------------------------------------------------------------
+# The check, written as Vera
+# ---------------------------------------------------------------------------
+
+def _text(t: Type) -> str:
+    if isinstance(t, PrimitiveType):
+        return t.name
+    assert isinstance(t, AdtType), t
+    if not t.type_args:
+        return t.name
+    return f"{t.name}<{', '.join(_text(a) for a in t.type_args)}>"
+
+
+def _mangle(t: Type) -> str:
+    if isinstance(t, PrimitiveType):
+        return t.name.lower()
+    assert isinstance(t, AdtType), t
+    if not t.type_args:
+        return t.name.lower()
+    return t.name.lower() + "_" + "_".join(_mangle(a) for a in t.type_args)
+
+
+#: How deep the walkers read a value: a data value nested deeper than this
+#: reads as ill-formed, so a value too deep to read fails rather than pass.
+DEPTH = 12
+
+
+def _walkers(root: Type) -> str:
+    """`ok_<type>_<depth>` for *root* and every type a value of it holds:
+    true when every `String` in the value survives the round trip.  A
+    walker calls only walkers of a smaller depth, so none is recursive (a
+    recursive function needs a measure, spec section 5.6); at depth 0 a
+    type that can hold a `String` reads as false."""
+    done: dict[str, str] = {}
+
+    def walker(t: Type, depth: int) -> str:
+        if t == PrimitiveType("String") or not holds_string(t):
+            depth = DEPTH
+        m = f"{_mangle(t)}_{depth}"
+        if m in done:
+            return f"ok_{m}"
+        done[m] = ""
+        x = _text(t)
+        head = (f"private fn ok_{m}(@{x} -> @Bool)\n"
+                "  requires(true)\n  ensures(true)\n  effects(pure)\n")
+        d = depth - 1
+        if not holds_string(t):
+            body = "true"
+        elif t == PrimitiveType("String"):
+            body = ("match bytes_to_string(string_to_bytes(@String.0)) {\n"
+                    "    Ok(@String) -> @String.0 == @String.1,\n"
+                    "    Err(@String) -> false\n  }")
+        elif depth == 0:
+            body = "false"
+        elif isinstance(t, AdtType) and t.name == "Array":
+            (e,) = t.type_args
+            body = (f"array_all(@{x}.0, fn(@{_text(e)} -> @Bool) "
+                    f"effects(pure) {{ {walker(e, d)}(@{_text(e)}.0) }})")
+        elif isinstance(t, AdtType) and t.name == "Option":
+            (e,) = t.type_args
+            body = (f"match @{x}.0 {{\n    Some(@{_text(e)}) -> "
+                    f"{walker(e, d)}(@{_text(e)}.0),\n    None -> true\n  }}")
+        elif isinstance(t, AdtType) and t.name == "Result":
+            a, b = t.type_args
+            body = (f"match @{x}.0 {{\n"
+                    f"    Ok(@{_text(a)}) -> {walker(a, d)}(@{_text(a)}.0),\n"
+                    f"    Err(@{_text(b)}) -> {walker(b, d)}(@{_text(b)}.0)\n  }}")
+        elif isinstance(t, AdtType) and t.name == "Map":
+            k, v = t.type_args
+            body = (f"array_all(map_keys(@{x}.0), fn(@{_text(k)} -> @Bool) "
+                    f"effects(pure) {{ {walker(k, d)}(@{_text(k)}.0) }}) && "
+                    f"array_all(map_values(@{x}.0), fn(@{_text(v)} -> @Bool) "
+                    f"effects(pure) {{ {walker(v, d)}(@{_text(v)}.0) }})")
+        elif isinstance(t, AdtType) and not t.type_args:
+            arms = []
+            for ctor, fields in _data_types()[t.name]:
+                if not fields:
+                    arms.append(f"    {ctor} -> true")
+                    continue
+                texts = [_text(f) for f in fields]
+                checks = []
+                for j, f in enumerate(fields):
+                    later = sum(1 for u in texts[j + 1:] if u == texts[j])
+                    checks.append(f"{walker(f, d)}(@{texts[j]}.{later})")
+                binds = ", ".join(f"@{s}" for s in texts)
+                arms.append(f"    {ctor}({binds}) -> {' && '.join(checks)}")
+            body = "match @" + x + ".0 {\n" + ",\n".join(arms) + "\n  }"
+        else:  # pragma: no cover — a result type the walker cannot read
+            raise NoGenerator(f"no walker for {x}")
+        done[m] = f"{head}{{\n  {body}\n}}\n"
+        return f"ok_{m}"
+
+    walker(root, DEPTH)
+    return "\n".join(done.values())
+
+
+def _root_walker(t: Type) -> str:
+    return f"ok_{_mangle(t)}_{DEPTH}"
+
+
+_HELPERS = """\
+private fn byte_of(@Byte -> @Byte)
+  requires(true)
+  ensures(@Byte.result == @Byte.0)
+  effects(pure)
+{
+  @Byte.0
+}
+
+private fn to_byte(@Int -> @Byte)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match int_to_byte(@Int.0) {
+    Some(@Byte) -> @Byte.0,
+    None -> byte_of(0)
+  }
+}
+
+private fn bytes_of(@Array<Int> -> @Array<Byte>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  array_map(@Array<Int>.0, fn(@Int -> @Byte) effects(pure) { to_byte(@Int.0) })
+}
+"""
+
+
+def _parsed_helpers(calls: str) -> str:
+    """The parsing helpers *calls* names: a helper no call needs would put
+    its parser's host family in a program that runs where that family is
+    not hosted (`--target wasi-p2` hosts `IO` and `Random`)."""
+    return "".join(
+        f"private fn {helper}(@String -> @{t})\n"
+        "  requires(true)\n  ensures(true)\n  effects(pure)\n"
+        f"{{\n  match {parser}(@String.0) {{\n"
+        f"    Ok(@{t}) -> @{t}.0,\n"
+        f"    Err(@String) -> {_FALLBACK[t]}\n  }}\n}}\n\n"
+        for t, (helper, parser) in _PARSED.items() if f"{helper}(" in calls)
+
+
+#: Calls per program: every call interns its texts, and a module whose
+#: data does not fit its first page does not instantiate.
+CHUNK = 60
+
+
+@functools.cache
+def _run_cells(name: str, part: str) -> tuple[int, ...]:
+    """The indices of *name*'s cells its declared `requires` admits: those
+    no undecided rule touches (*part* ``"decided"``), or those whose result
+    an undecided member's oracle says is not UTF-8 (``"undecided"``)."""
+    undecided = UNDECIDED.get(name)
+    return tuple(
+        i for i, (_e, values) in enumerate(cells(name))
+        if _admitted(name, values)
+        and (undecided is not None and undecided[1](values)) == (part == "undecided"))
+
+
+def chunks(name: str, part: str) -> int:
+    n = len(_run_cells(name, part))
+    return (n + CHUNK - 1) // CHUNK
+
+
+def program(name: str, part: str, chunk: int) -> str:
+    """The program that calls *name* on chunk *chunk* of its admitted cells
+    and prints, for each, `1` where every `String` in the result survives
+    the round trip and `0` where one does not."""
+    ret = BUILTINS[name].signature.ret
+    walker = _root_walker(ret)
+    chosen = _run_cells(name, part)[chunk * CHUNK:(chunk + 1) * CHUNK]
+    fns = []
+    prints = []
+    for k, i in enumerate(chosen):
+        exprs, _values = cells(name)[i]
+        fns.append(
+            f"private fn c{k}(@Unit -> @String)\n"
+            "  requires(true)\n  ensures(true)\n  effects(pure)\n"
+            f"{{\n  if {walker}({name}({', '.join(exprs)})) then {{ \"1\" }} "
+            "else { \"0\" }\n}\n")
+        prints.append(f"c{k}(())")
+    main = ("public fn main(@Unit -> @Unit)\n"
+            "  requires(true)\n  ensures(true)\n  effects(<IO>)\n"
+            f"{{\n  IO.print(string_join([{', '.join(prints)}], \"\"))\n}}\n")
+    return "\n".join([_HELPERS, _parsed_helpers("".join(fns)), _walkers(ret),
+                      *fns, main])
+
+
+@functools.cache
+def _compiled(name: str, part: str, chunk: int) -> CompileResult:
+    compiled = pipeline.compile(program(name, part, chunk),
+                                file=f"utf8_{name}_{part}_{chunk}.vera")
+    assert compiled.ok, [d.description for d in compiled.diagnostics][:3]
+    return compiled.result
+
+
+def _stdout(result: CompileResult, runtime: str, tmp: Path) -> str:
+    if runtime == "native":
+        ran = pipeline.run(result, budget_s=300)
+        assert ran.trap is None, ran.trap
+        return ran.stdout
+    if runtime == "wasi-p2":
+        try:
+            return execute_wasi_p2(result).stdout
+        except ValueError as refused:
+            # A member that is itself a host function of a family the WASI
+            # host does not implement (`md`, `html`, `regex`) runs nowhere
+            # there: no WASI program can call it.
+            if "does not support the following host famil" not in str(refused):
+                raise
+            pytest.skip(str(refused))
+    wasm = tmp / "cell.wasm"
+    wasm.write_bytes(result.wasm_bytes)
+    proc = subprocess.run(
+        harness_command(wasm), capture_output=True, text=True,
+        encoding="utf-8", timeout=300, check=False)
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    envelope = json.loads(proc.stdout)
+    assert envelope["error"] is None, envelope
+    return str(envelope["stdout"])
+
+
+def ill_formed(name: str, part: str, chunk: int, out: str) -> list[str]:
+    """The calls of chunk *chunk* whose result holds a `String` that is not
+    UTF-8, as the call is written."""
+    flags = out.strip()
+    chosen = _run_cells(name, part)[chunk * CHUNK:(chunk + 1) * CHUNK]
+    assert len(flags) == len(chosen) and set(flags) <= {"0", "1"}, out[:200]
+    return [f"{name}({', '.join(cells(name)[i][0])})"
+            for i, flag in zip(chosen, flags, strict=True) if flag == "0"]
+
+
+# ---------------------------------------------------------------------------
+# The undecided members: each needs a rule nobody has decided (#509)
+# ---------------------------------------------------------------------------
+
+def _bytes_of(values: tuple[object, ...], i: int) -> bytes:
+    v = values[i]
+    assert isinstance(v, str)
+    return v.encode("utf-8")
+
+
+def _is_utf8(data: bytes) -> bool:
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _pad_cuts_a_character(values: tuple[object, ...]) -> bool:
+    """Whether `string_pad_start(s, n, fill)` or `string_pad_end` ends its
+    padding inside a character of the fill: the fill cycled and cut to
+    `n - string_length(s)` bytes (spec section 9.6.22, JavaScript's
+    `padStart`), read by Python's own UTF-8 decoder."""
+    s, fill = _bytes_of(values, 0), _bytes_of(values, 2)
+    n = values[1]
+    assert isinstance(n, int)
+    if not fill or len(s) >= n:
+        return False
+    pad = (fill * (n // len(fill) + 1))[:n - len(s)]
+    return not _is_utf8(pad)
+
+
+def _byte_is_no_character(values: tuple[object, ...]) -> bool:
+    """Whether `byte_to_string(b)` is the one byte `b` alone, which no
+    character is from 128 on."""
+    b = values[0]
+    assert isinstance(b, int)
+    return b >= 128
+
+
+def _percent_decodes_to_no_text(values: tuple[object, ...]) -> bool:
+    """Whether the bytes `url_decode(s)` decodes `s`'s percent escapes to
+    are not UTF-8, by Python's own decoder (RFC 3986)."""
+    s = values[0]
+    assert isinstance(s, str)
+    return not _is_utf8(urllib.parse.unquote_to_bytes(s))
+
+
+#: A member whose result no decided rule makes UTF-8, by the rule it needs
+#: and the calls whose result is not.  Each is a strict xfail: a fix that
+#: lands turns its cells green and reddens the mark.
+UNDECIDED: dict[str, tuple[str, Callable[[tuple[object, ...]], bool]]] = {
+    "string_pad_start": (
+        "#509: a pad that ends inside a character of the fill; whether the "
+        "pad is cut by character or the width must fall on a boundary is "
+        "not decided", _pad_cuts_a_character),
+    "string_pad_end": (
+        "#509: a pad that ends inside a character of the fill; whether the "
+        "pad is cut by character or the width must fall on a boundary is "
+        "not decided", _pad_cuts_a_character),
+    "url_decode": (
+        "#509: percent escapes that decode to bytes that are not UTF-8 give "
+        "Ok of those bytes; whether url_decode holds them to bytes_to_string, "
+        "as base64_decode does, is not decided", _percent_decodes_to_no_text),
+    "byte_to_string": (
+        "#509: the one-byte string of a byte from 128 on; whether a byte "
+        "renders as its character, its number or is refused is not decided",
+        _byte_is_no_character),
+}
+
+
+# ---------------------------------------------------------------------------
+# The matrix
+# ---------------------------------------------------------------------------
+
+RUNTIMES = ["native", pytest.param("browser", marks=needs_node), "wasi-p2"]
+
+
+def _chunk_cells() -> Iterator[object]:
+    for name in MEMBERS:
+        for part in ("decided", "undecided"):
+            try:
+                count = chunks(name, part)
+            except NoGenerator:
+                break  # `test_every_member_has_generated_arguments` names it
+            marks = ([pytest.mark.xfail(strict=True, reason=UNDECIDED[name][0])]
+                     if part == "undecided" and name in UNDECIDED else [])
+            for chunk in range(count):
+                yield pytest.param(name, part, chunk,
+                                   id=f"{name}-{part}-{chunk}", marks=marks)
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+@pytest.mark.parametrize(("name", "part", "chunk"), list(_chunk_cells()))
+def test_every_string_in_the_result_is_utf8(
+        name: str, part: str, chunk: int, runtime: str, tmp_path: Path) -> None:
+    out = _stdout(_compiled(name, part, chunk), runtime, tmp_path)
+    assert ill_formed(name, part, chunk, out) == []
+
+
+def test_every_member_has_generated_arguments() -> None:
+    """A member the instrument cannot call is an error naming it."""
+    missing = []
+    for name in MEMBERS:
+        try:
+            if not cells(name):
+                missing.append(f"{name}: no cells")
+        except NoGenerator as exc:
+            missing.append(str(exc))
+    assert missing == []
+
+
+def test_the_members_are_read_from_the_registry() -> None:
+    """The class as the registry states it: the known members and the
+    built-ins that put a `String` inside a data type are in it, and a
+    built-in whose result holds none, or holds one only through a type
+    variable, is not."""
+    for name in ("string_slice", "string_from_char_code", "string_reverse",
+                 "string_chars", "base64_decode", "url_parse", "md_parse",
+                 "html_query", "json_get", "string_pad_start"):
+        assert name in MEMBERS, name
+    for name in ("string_length", "string_char_code", "array_map",
+                 "option_unwrap_or", "decimal_add"):
+        assert name not in MEMBERS, name
+
+
+def test_offsets_reach_inside_every_character() -> None:
+    """A `Nat` beside a `String` takes every offset of the longest string
+    in the call and one past its end."""
+    texts = {v for (_e, vs) in cells("string_slice") for v in vs
+             if isinstance(v, str)}
+    assert "aé€\U0001F600b" in texts
+    offsets = {vs[1] for (_e, vs) in cells("string_slice")
+               if vs[0] == "aé€\U0001F600b"}
+    assert offsets == set(range(13))
+
+
+# ---------------------------------------------------------------------------
+# The reported instances (#509)
+# ---------------------------------------------------------------------------
+
+_REPRO = """\
+public fn from_code(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_from_char_code(200)
+}
+
+public fn cut(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_slice("é x", 0, 1)
+}
+
+public fn whole(@Unit -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(string_slice("é x", 0, 2))
+}
+
+public fn reversed(@Unit -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_reverse("é") == "é" && string_reverse("aé€\U0001F600") == "\U0001F600€éa"
+}
+
+public fn chars(@Unit -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_join(string_chars("é€"), "|") == "é|€"
+}
+
+public fn decoded(@Unit -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match base64_decode("/w==") {
+    Ok(@String) -> false,
+    Err(@String) -> @String.0 == "invalid UTF-8 at byte 0"
+  }
+}
+"""
+
+
+def test_repro_509_the_reported_instances() -> None:
+    """The calls the report names.  The two that made a string of a byte no
+    character is now stop at their declared `requires`, the verifier
+    refusing the code it can show is not ASCII; `string_reverse` and
+    `string_chars` work by character; `base64_decode` holds its bytes to
+    `bytes_to_string`."""
+    verified = pipeline.verify(_REPRO, file="repro_509.vera")
+    statuses = {(o.fn_name, o.error_code, o.status)
+                for o in verified.obligations if o.kind == "call_pre"}
+    assert ("from_code", "E501", "violated") in statuses
+    assert ("cut", "E532", "tier3") in statuses
+    compiled = pipeline.compile(_REPRO, file="repro_509.vera")
+    assert compiled.ok, [d.description for d in compiled.diagnostics][:3]
+    for fn, builtin in (("from_code", "string_from_char_code"),
+                        ("cut", "string_slice")):
+        ran = pipeline.run(compiled, fn=fn)
+        assert ran.trap is not None, fn
+        assert f"Precondition violation in built-in {builtin}(" in str(ran.trap)
+    assert pipeline.run(compiled, fn="whole").value == 2
+    for fn in ("reversed", "chars", "decoded"):
+        assert pipeline.run(compiled, fn=fn).value == 1, fn
+
+
+@pytest.mark.parametrize(("code", "status"), [
+    (127, "verified"), (128, "violated"), (129, "violated")])
+def test_repro_509_the_ascii_bound_is_128(code: int, status: str) -> None:
+    """`string_from_char_code` admits 127, the last ASCII code, and
+    refuses 128 and 129, at the verifier and at run time."""
+    source = ("public fn f(@Unit -> @Nat)\n  requires(true)\n  ensures(true)\n"
+              f"  effects(pure)\n{{\n  string_length(string_from_char_code({code}))\n}}\n")
+    verified = pipeline.verify(source, file=f"ascii_{code}.vera")
+    assert [o.status for o in verified.obligations
+            if o.kind == "call_pre"] == [status]
+    ran = pipeline.run(pipeline.compile(source, file=f"ascii_{code}.vera"), fn="f")
+    if status == "verified":
+        assert ran.trap is None and ran.value == 1
+    else:
+        assert ran.trap is not None
+        assert "Precondition violation in built-in string_from_char_code(" in str(ran.trap)

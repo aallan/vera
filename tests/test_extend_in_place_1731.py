@@ -804,7 +804,12 @@ COPIES = {
     "string_pad_start": ('string_length(string_pad_start("ab", 7, "xyz"))', 7),
     "string_pad_end": ('string_length(string_pad_end("ab", 7, "xyz"))', 7),
     "string_replace": ('string_length(string_replace("a-bc-d", "-", "+"))', 6),
-    "string_chars": ('array_length(string_chars("abc"))', 3),
+    "string_slice": ('string_length(string_slice("abcdef", 1, 4))', 3),
+    # The library's `string_chars` (#509): each `string_slice` copies its
+    # character (3 bytes), and the array it builds by `array_append` moves
+    # its one element (8 bytes) once, when it first grows; 3 at 0282b860,
+    # when an emitter copied the three bytes alone.
+    "string_chars": ('array_length(string_chars("abc"))', 11),
     "array_sort_by": (
         "array_sort_by([3, 1, 2], fn(@Int, @Int -> @Ordering) effects(pure) "
         "{ if @Int.1 < @Int.0 then { Less } else { Greater } })[0]", 24),

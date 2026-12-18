@@ -6,10 +6,11 @@ string_ends_with, string_strip, string_upper, string_lower, string_index_of,
 string_replace, string_split, string_join, plus to-string conversions
 (int_to_string, bool_to_string, byte_to_string, float_to_string).
 
-Also handles #470 utilities (string_chars, string_lines, string_words,
-string_pad_start, string_pad_end, string_reverse, string_trim_start,
-string_trim_end).  The string classifiers and string_capitalize are
-library functions written in Vera (vera/library/string.vera, #509).
+Also handles #470 utilities (string_lines, string_words, string_pad_start,
+string_pad_end, string_trim_start, string_trim_end).  The character
+boundary, string_chars, string_reverse, the string classifiers and
+string_capitalize are library functions written in Vera
+(vera/library/string.vera, #509).
 """
 
 from __future__ import annotations
@@ -2128,68 +2129,6 @@ class CallsStringsMixin:
         return ins
 
     # ==================================================================
-    # #470 — string_reverse.  Copy bytes in reverse order.  ASCII only
-    # (matches the rest of Vera's byte-oriented string library).
-    # ==================================================================
-
-    def _translate_string_reverse(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """string_reverse(s): new string with bytes in reverse order."""
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-
-        ptr = self.alloc_local("i32")
-        slen = self.alloc_local("i32")
-        dst = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
-
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append(f"local.set {slen}")
-        ins.append(f"local.set {ptr}")
-        ins.extend(gc_shadow_push(ptr))
-
-        ins.append(f"local.get {slen}")
-        ins.append("call $alloc")
-        ins.append(f"local.set {dst}")
-        ins.extend(gc_shadow_push(dst))
-
-        ins.append("i32.const 0")
-        ins.append(f"local.set {idx}")
-        ins.append("block $brk_rev")
-        ins.append("  loop $lp_rev")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    local.get {slen}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_rev")
-        ins.append(f"    local.get {dst}")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {ptr}")
-        ins.append(f"    local.get {slen}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.sub")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.sub")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append("    i32.store8 offset=0")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {idx}")
-        ins.append("    br $lp_rev")
-        ins.append("  end")
-        ins.append("end")
-
-        ins.append(f"local.get {dst}")
-        ins.append(f"local.get {slen}")
-        return ins
-
-    # ==================================================================
     # #470 — string_trim_start / string_trim_end.  One-sided variants
     # of string_strip.  ASCII whitespace only.
     # ==================================================================
@@ -2481,8 +2420,8 @@ class CallsStringsMixin:
         return ins
 
     # ==================================================================
-    # #470 — Array<String>-returning splits: string_chars, string_lines,
-    # string_words.
+    # #470 — Array<String>-returning splits: string_lines and
+    # string_words (string_chars is the library's, #509).
     #
     # Shared shape: allocate one "outer" buffer of count * 8 bytes,
     # then walk s and for each segment k allocate a fresh slice
@@ -2500,108 +2439,12 @@ class CallsStringsMixin:
     # bytes are copied exactly once total — at the price of one
     # ``$alloc`` per segment instead of one ``$alloc`` overall.
     #
-    # Each function differs only in: (a) how it counts segments in
-    # the first pass, and (b) how it advances through the data in
-    # the second pass.  ``_translate_structural_split`` (used by
-    # string_lines and string_words) factors out the per-slice
-    # alloc+copy+store via a closure ``_emit_slice``;
-    # ``_translate_string_chars`` inlines the same shape because its
-    # 1-byte slices don't need a copy loop.
-    # ==================================================================
-
-    def _translate_string_chars(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """string_chars(s): Array of one-byte strings, one per byte of s.
-
-        ASCII semantics — multi-byte characters are split per byte.
-        Matches Vera's byte-oriented string model (same as
-        string_char_code, string_slice etc.).
-
-        GC note: each 1-byte slice gets its own ``$alloc`` rather
-        than slicing into a shared buffer.  Interior pointers
-        (``shared_buf + offset``) fail the GC mark phase's alignment
-        check (``(val - gc_heap_start) % 8 == 4``) at every offset
-        that isn't on an object boundary, so interior pointers
-        cannot keep the underlying buffer alive across a collection
-        triggered after this function returns.  See
-        ``_emit_gc_collect`` in ``vera/codegen/assembly.py``.
-        Per-slice allocation keeps every element a valid root.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-
-        ptr_s = self.alloc_local("i32")
-        slen = self.alloc_local("i32")
-        outer = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
-        slice_ptr = self.alloc_local("i32")
-
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append(f"local.set {slen}")
-        ins.append(f"local.set {ptr_s}")
-        ins.extend(gc_shadow_push(ptr_s))
-
-        # outer = $alloc(slen * 8)
-        ins.extend(alloc_elements(
-            widen_count([f"local.get {slen}"]), PAIR_BYTES))
-        ins.append(f"local.set {outer}")
-        ins.extend(gc_shadow_push(outer))
-
-        # For each idx in [0, slen):
-        #   slice_ptr = $alloc(1)
-        #   slice_ptr[0] = ptr_s[idx]
-        #   outer[idx*8 + 0] = slice_ptr
-        #   outer[idx*8 + 4] = 1
-        ins.append("i32.const 0")
-        ins.append(f"local.set {idx}")
-        ins.append("block $brk_sc_fill")
-        ins.append("  loop $lp_sc_fill")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    local.get {slen}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_sc_fill")
-        # slice_ptr = $alloc(1)
-        ins.append("    i32.const 1")
-        ins.append("    call $alloc")
-        ins.append(f"    local.set {slice_ptr}")
-        # slice_ptr[0] = ptr_s[idx]
-        ins.extend(f"    {line}" for line in copy_bytes(
-            [f"local.get {slice_ptr}"],
-            [f"local.get {ptr_s}", f"local.get {idx}", "i32.add"],
-            ["i32.const 1"]))
-        # outer[idx*8 + 0] = slice_ptr
-        ins.append(f"    local.get {outer}")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    i32.const {PAIR_BYTES}")
-        ins.append("    i32.mul")
-        ins.append("    i32.add")
-        ins.append(f"    local.get {slice_ptr}")
-        ins.append("    i32.store offset=0")
-        # outer[idx*8 + 4] = 1
-        ins.append(f"    local.get {outer}")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    i32.const {PAIR_BYTES}")
-        ins.append("    i32.mul")
-        ins.append("    i32.add")
-        ins.append("    i32.const 1")
-        ins.append("    i32.store offset=4")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {idx}")
-        ins.append("    br $lp_sc_fill")
-        ins.append("  end")
-        ins.append("end")
-
-        ins.append(f"local.get {outer}")
-        ins.append(f"local.get {slen}")
-        return ins
-
-    # ==================================================================
+    # The two differ only in: (a) how they count segments in the
+    # first pass, and (b) how they advance through the data in the
+    # second pass.  ``_translate_structural_split`` factors out the
+    # per-slice alloc+copy+store via a closure ``_emit_slice``.
+    #
+    # string_lines — split on \n, \r\n, \r.  Python's splitlines()
     # string_lines — split on \n, \r\n, \r.  Python's splitlines()
     # semantics: trailing newline does NOT produce an empty final
     # element; empty input produces an empty array.

@@ -1030,16 +1030,16 @@ match json_parse("{\"x\":42}") {
 ```vera
 string_length(@String.0)                -- returns Nat
 string_concat(@String.0, @String.1)     -- returns String
-string_slice(@String.0, @Nat.0, @Nat.1) -- returns String (start, end)
+string_slice(@String.0, @Nat.0, @Nat.1) -- returns String (start, end: byte positions on character boundaries)
 string_char_code(@String.0, @Int.0)     -- returns Nat (ASCII code at index)
-string_from_char_code(@Nat.0)           -- returns String (single char from code point)
+string_from_char_code(@Nat.0)           -- returns String (one ASCII character); requires code < 128
 string_repeat(@String.0, @Nat.0)        -- returns String (repeated N times); requires string_length(s) * n < 2147483648
 parse_nat(@String.0)                    -- returns Result<Nat, String>
 parse_int(@String.0)                    -- returns Result<Int, String>
 parse_float64(@String.0)                -- returns Result<Float64, String>
 parse_bool(@String.0)                   -- returns Result<Bool, String>
 base64_encode(@String.0)                -- returns String (RFC 4648)
-base64_decode(@String.0)                -- returns Result<String, String>
+base64_decode(@String.0)                -- returns Result<String, String> (Err unless the bytes are UTF-8)
 base64_encode_bytes(@Array<Byte>.0)     -- returns String (RFC 4648, over bytes)
 base64_decode_bytes(@String.0)          -- returns Result<Array<Byte>, String>
 string_to_bytes(@String.0)              -- returns Array<Byte> (the string's UTF-8 bytes)
@@ -1111,12 +1111,12 @@ string_join(@Array<String>.0, @String.0)        -- returns String (join with sep
 
 ```vera
 -- Splits (bridge to the array combinators)
-string_chars(@String.0)                            -- returns Array<String> (one byte each)
+string_chars(@String.0)                            -- returns Array<String> (one character each)
 string_lines(@String.0)                            -- returns Array<String> (\n, \r\n, \r)
 string_words(@String.0)                            -- returns Array<String> (whitespace runs)
 
 -- Transformations
-string_reverse(@String.0)                          -- returns String (byte reverse)
+string_reverse(@String.0)                          -- returns String (characters reversed)
 string_trim_start(@String.0)                       -- returns String (lstrip whitespace)
 string_trim_end(@String.0)                         -- returns String (rstrip whitespace)
 string_pad_start(@String.0, @Nat.0, @String.1)     -- returns String (left-pad to length, JS padStart)
@@ -1134,13 +1134,13 @@ string_is_upper(@String.0)                         -- returns Bool (a letter, no
 string_is_lower(@String.0)                         -- returns Bool (a letter, none upper case)
 ```
 
-`string_chars` is the canonical bridge from `String` to `Array<String>`; combine it with `array_map`, `array_filter`, `array_fold` to thread per-byte logic through the array combinators. `string_lines` follows Python's `splitlines()` (trailing `\n` does not add an empty segment). `string_words` follows Python's `split()` with no args (runs collapse, empty segments discarded).
+`string_chars` is the canonical bridge from `String` to `Array<String>`; combine it with `array_map`, `array_filter`, `array_fold` to thread per-character logic through the array combinators (a character is a code point of one to four bytes; `string_to_bytes` gives the bytes). `string_lines` follows Python's `splitlines()` (trailing `\n` does not add an empty segment). `string_words` follows Python's `split()` with no args (runs collapse, empty segments discarded).
 
 `string_pad_start` and `string_pad_end` cycle the fill left-to-right and truncate to exactly the padding length, matching JavaScript's `padStart` / `padEnd`. If the input is already at least `n` bytes, the input is returned unchanged. An empty `fill` is a no-op.
 
 **A result's size is a precondition.** No heap holds 2^31 bytes, so `string_repeat(s, n)` requires `string_length(s) * n < 2147483648`, `string_pad_start` and `string_pad_end` require `n < 2147483648` or an empty `fill`, and `array_range(start, end)` (eight bytes an element) requires `end - start < 268435456`. Each is obligated at the call like `clamp`'s `lo <= hi`: a literal count is decided, a parameter count nothing bounds is E501 (`string_repeat("-", @Nat.0)` needs `requires(@Nat.0 < 2147483648)` on the caller, `array_range(0, @Int.0)` needs `requires(@Int.0 < 268435456)`), and a string the verifier cannot state is E532 and checked at run time. A call outside it stops with a contract violation; no count is ever reduced modulo 2^32.
 
-`string_capitalize` upper-cases the first byte and lower-cases the rest: `string_capitalize("aBC dEF")` is `"Abc def"`. The first four classifiers are true when the string is non-empty and **every** byte is in the class, so `string_is_digit("1abc")` is `false`. `string_is_upper` is true when the string has an upper-case letter and no lower-case one, so `string_is_upper("A1")` is `true`; `string_is_lower` is its mirror. Every classifier returns `false` for the empty string. All are ASCII-only, with no Unicode awareness.
+`string_capitalize` upper-cases the first character and lower-cases the rest: `string_capitalize("aBC dEF")` is `"Abc def"`. The first four classifiers are true when the string is non-empty and **every** byte is in the class, so `string_is_digit("1abc")` is `false`. `string_is_upper` is true when the string has an upper-case letter and no lower-case one, so `string_is_upper("A1")` is `true`; `string_is_lower` is its mirror. Every classifier returns `false` for the empty string. All are ASCII-only, with no Unicode awareness.
 
 String functions use the heap allocator (`$alloc`). Memory is managed automatically by a conservative mark-sweep garbage collector; there is no manual allocation or deallocation. All four parse functions return `Result<T, String>`: `parse_nat`, `parse_int`, `parse_float64`, and `parse_bool`. They return `Ok(value)` on valid input and `Err(msg)` on empty or invalid input. Each strips the whitespace `string_is_whitespace` tests (space, tab, `\n`, `\v`, `\f`, `\r`) from both ends, and then reads its grammar exactly (spec §9.6.15): `parse_int` reads `[+-]? digit+`; `parse_nat` reads the same, a `-` only before a zero (`parse_nat("+7")` is `7`, `parse_nat("-0")` is `0`, `parse_nat("-1")` is an `Err`); `parse_float64` reads `-? digit+ ("." digit+)? ([eE] [+-]? digit+)?`, so `"1e-7"` and `"2.5E+3"` parse while `"+1.0"`, `".5"` and `"5."` are errors, and returns the `Float64` nearest the decimal (rounded once, a tie to even), so `parse_float64(float_to_string(x))` is `x` for every finite `x`; a decimal whose nearest `Float64`, by that one rounding, is not finite (from `2^1024 - 2^970` up in magnitude) is `Err("out of range")`, so a decimal a little above the largest `Float64` that still rounds to it parses as it. `parse_bool` is strict: only `"true"` and `"false"` (lowercase) are valid. `base64_encode` encodes a string to standard Base64 (RFC 4648); `base64_decode` returns `Result<String, String>`, failing on invalid length or characters. `url_encode` percent-encodes a string for use in URLs (RFC 3986), leaving unreserved characters (`A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, `~`) unchanged; `url_decode` returns `Result<String, String>`, failing on invalid `%XX` sequences. `url_parse` decomposes a URL into its RFC 3986 components, returning `Result<UrlParts, String>` where `UrlParts(scheme, authority, path, query, fragment)` is a built-in ADT with five String fields; it returns `Err("missing scheme")` if no `:` is found. `url_join` reassembles a `UrlParts` value into a URL string. `UrlParts` is in every program, so match on it directly (`UrlParts(@String, @String, @String, @String, @String) -> ...`) with no local declaration.
 
@@ -1338,7 +1338,7 @@ infinity()                         -- returns Float64 (positive infinity)
 
 The reserved names, in full, from `vera.prelude` (the one source):
 
-- A function or a `where` helper (`E151`): `html_attr`, `io_read_file`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_parse`, `json_stringify`, `json_type`, `option_and_then`, `option_map`, `option_unwrap_or`, `result_map`, `result_unwrap_or`, `string_capitalize`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`.
+- A function or a `where` helper (`E151`): `base64_decode`, `html_attr`, `io_read_file`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_parse`, `json_stringify`, `json_type`, `option_and_then`, `option_map`, `option_unwrap_or`, `result_map`, `result_unwrap_or`, `string_capitalize`, `string_chars`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_char_boundary`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`, `string_reverse`.
 - A `data` declaration, a `type` alias or a type parameter (`E158`): `Array`, `Decimal`, `Future`, `HtmlNode`, `Json`, `Map`, `MdBlock`, `MdInline`, `Option`, `Ordering`, `Request`, `Response`, `Result`, `Set`, `Tuple`, `UrlParts`.
 
 **Two declarations may not share a constructor name (E159)**: within one file, two `data` declarations may not both declare a constructor of the same name: `private data A1 { Pair(Int, Int) }` beside `private data A2 { Pair(Bool, Bool) }` is rejected at `vera check`, located at the second declaration and naming the first. Constructor names are resolved by name alone, so one namespace cannot hold two. It is the single-file sibling of E157 (two imports). Taking a *prelude* constructor's name is a different shape and stays legal (the prelude's type and function names are reserved, its constructor names are not), as is shadowing an *imported* constructor (§8.5.2).

@@ -864,9 +864,13 @@ private fn sum(@List<Int> -> @Int)
         # #1502: a length is below `heap_layout.length_limit` of its
         # element's size, so `collections.vera` 83's sum of two lengths
         # cannot overflow an `Int`: +1 T1, -1 T3: 499/103/602 -> 500/102/602.
+        # #509: `string_slice` requires both positions on a character
+        # boundary, a clause the verifier leaves to the run (E532), so
+        # `string_ops.vera`'s one call gains a runtime check: +1 T3,
+        # +1 total: 500/102/602 -> 500/103/603.
         assert t1 == 500, f"Expected 500 T1, got {t1}"
-        assert t3 == 102, f"Expected 102 T3, got {t3}"
-        assert total == 602, f"Expected 602 total, got {total}"
+        assert t3 == 103, f"Expected 103 T3, got {t3}"
+        assert total == 603, f"Expected 603 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance
         # is a REGRESSION in guard coverage rather than a new example.  The

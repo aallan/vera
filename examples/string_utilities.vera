@@ -20,7 +20,7 @@
 --      table view                                 (string_pad_start,
 --                                                  string_pad_end)
 --   7. Reverse a string (palindrome check)        (string_reverse)
---   8. Iterate through every byte of a string     (string_chars)
+--   8. Iterate through every character            (string_chars)
 -- ---------------------------------------------------------------
 -- ---------------------------------------------------------------
 -- How many lines in a small multi-line log?
@@ -47,9 +47,9 @@ public fn word_count(@Unit -> @Int)
 }
 
 -- ---------------------------------------------------------------
--- Byte length via the chars-array bridge.  `string_chars` turns a
--- string into a ``Array<String>`` of 1-byte strings — useful when
--- you want to thread each byte through the array combinators.
+-- Character count via the chars-array bridge.  `string_chars` turns
+-- a string into an ``Array<String>`` of its characters, one string
+-- each, useful to thread each character through the array combinators.
 -- ---------------------------------------------------------------
 public fn char_count(@Unit -> @Int)
   requires(true)

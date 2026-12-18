@@ -1,7 +1,7 @@
 """Encoding and URL built-in translation mixin for WasmContext.
 
-Handles: base64_encode, base64_decode (and over bytes, base64_encode_bytes
-and base64_decode_bytes, which the same emitters lower), string_to_bytes,
+Handles: base64_encode (and over bytes, base64_encode_bytes, which the
+same emitter lowers), base64_decode_bytes, string_to_bytes,
 bytes_to_string, url_encode, url_decode, url_parse, url_join. All emit
 heap-allocating state machines in WAT.
 """
@@ -325,13 +325,15 @@ class CallsEncodingMixin:
     def _translate_base64_decode(
         self, arg: ast.Expr, env: WasmSlotEnv,
     ) -> list[str] | None:
-        """Translate base64_decode(s) → Result<String, String> (i32 ptr).
+        """Translate base64_decode_bytes(s) → Result<Array<Byte>, String>
+        (i32 ptr).  `base64_decode` is the library's: these bytes, held to
+        `bytes_to_string` (#509).
 
         Decodes a standard Base64 string (RFC 4648).  Returns Err on
         invalid length (not a multiple of 4) or invalid characters.
 
         ADT layout (16 bytes):
-          Ok(String):  [tag=0 : i32] [ptr : i32] [len : i32] [pad 4]
+          Ok(bytes):   [tag=0 : i32] [ptr : i32] [len : i32] [pad 4]
           Err(String): [tag=1 : i32] [ptr : i32] [len : i32] [pad 4]
         """
         arg_instrs = self.translate_expr(arg, env)
@@ -796,7 +798,7 @@ class CallsEncodingMixin:
         the first byte of the first sequence that is not well formed (the
         offset CPython's strict decoder reports as ``start``).
 
-        ADT layout (16 bytes), as ``base64_decode``'s:
+        ADT layout (16 bytes), as ``base64_decode_bytes``'s:
           Ok(String):  [tag=0 : i32] [ptr : i32] [len : i32] [pad 4]
           Err(String): [tag=1 : i32] [ptr : i32] [len : i32] [pad 4]
         """

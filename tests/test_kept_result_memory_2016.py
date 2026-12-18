@@ -82,7 +82,27 @@ _SORTED = 16  # `hamt$sorted`: two buffers of 4 bytes an entry (input-sized)
 _COPY = 8     # string_lines / string_words copy their input (input-sized)
 _PRELUDE = 16  # a prelude accessor's intermediate `Option<Json>`
 _DIGITS = 24  # the integer renderer's 20-byte digit buffer
-_CAPITALIZE = 32  # string_capitalize's two slices and their case-mapped copies, 8 each
+# `string_chars`, `string_reverse`, `string_capitalize` and `base64_decode`
+# are Vera code in the library (#509), and drop what they build on the way.
+# `string_chars("a-b")` drops the one-element array its first `array_append`
+# made (16), moved once when the array first grows; it keeps an extendable
+# array block of capacity 4 (40) and three 1-byte strings (8 each), so its
+# cell keeps 80, where the emitter it replaced kept a 32-byte block.
+_CHARS = 16
+# `string_reverse("a-b")`: `string_chars`'s array, strings and dropped
+# block (80) and `array_reverse`'s array (32), all dropped once `string_join`
+# has built the 8-byte result.
+_REVERSE = 112
+# `string_capitalize("a-b")`: `string_chars` (80), `array_slice` of the
+# first character (16), `string_join` of it (8) and `string_upper` of that
+# (8), `array_slice` of the rest (24), `string_join` of it (8) and
+# `string_lower` of that (8); `string_concat` builds the 16-byte result.
+# At 0282b860, two `string_slice` calls and their case-mapped copies, 8
+# each (32).
+_CAPITALIZE = 152
+# `base64_decode("YWJj")`: `base64_decode_bytes`'s `Ok` and its byte array
+# (32), dropped once `bytes_to_string` has built the kept result.
+_BASE64_DECODE = 32
 # `json_parse` and `json_stringify` are Vera code in the library (#1731), and
 # drop what their helpers build.  `json_parse("1")`: the initial stack `JNull`
 # and pending `None` (16 each), the number's `string_slice` (8, input-sized),
@@ -163,7 +183,8 @@ CELLS: dict[str, Cell] = {
     "parse_float64": Cell("Result<Float64, String>", "", 'parse_float64("1.5")', 36),
     "parse_bool": Cell("Result<Bool, String>", "", 'parse_bool("true")', 36),
     "base64_encode": Cell("String", _S, "base64_encode(@String.0)", 24),
-    "base64_decode": Cell("Result<String, String>", "", 'base64_decode("YWJj")', 44),
+    "base64_decode": Cell("Result<String, String>", "", 'base64_decode("YWJj")', 44,
+                           _BASE64_DECODE),
     "base64_encode_bytes": Cell("String", 'let @Array<Byte> = string_to_bytes("abc");',
                                 "base64_encode_bytes(@Array<Byte>.0)", 24),
     "base64_decode_bytes": Cell("Result<Array<Byte>, String>", "",
@@ -223,14 +244,14 @@ CELLS: dict[str, Cell] = {
     "string_split": Cell("Array<String>", _S, 'string_split(@String.0, "-")', 56),
     "string_join": Cell("String", 'let @Array<String> = ["a", "b"];',
                         'string_join(@Array<String>.0, "-")', 24),
-    "string_chars": Cell("Array<String>", _S, "string_chars(@String.0)", 72),
+    "string_chars": Cell("Array<String>", _S, "string_chars(@String.0)", 80, _CHARS),
     "string_lines": Cell("Array<String>", 'let @String = "a\\nb";', "string_lines(@String.0)",
                          56, _COPY),
     "string_words": Cell("Array<String>", 'let @String = "a b";', "string_words(@String.0)",
                          56, _COPY),
     "string_pad_start": Cell("String", _S, 'string_pad_start(@String.0, 5, "*")', 32),
     "string_pad_end": Cell("String", _S, 'string_pad_end(@String.0, 5, "*")', 32),
-    "string_reverse": Cell("String", _S, "string_reverse(@String.0)", 24),
+    "string_reverse": Cell("String", _S, "string_reverse(@String.0)", 24, _REVERSE),
     "string_trim_start": Cell("String", 'let @String = " a";', "string_trim_start(@String.0)", 24),
     "string_trim_end": Cell("String", 'let @String = "a ";', "string_trim_end(@String.0)", 24),
     "string_capitalize": Cell("String", _S, "string_capitalize(@String.0)", 32,

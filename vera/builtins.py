@@ -286,6 +286,20 @@ _CHAR_CODE_DOMAIN = Domain(
     kind="string_index_out_of_bounds",
 )
 
+# A `String` is UTF-8 (spec §2.2, #509).  A built-in that takes a position
+# requires it to be on a character boundary, as the library's
+# `string_is_char_boundary` defines one (spec §9.6.13): the one definition,
+# which this clause calls and `string_chars` cuts at.  A parameter a clause
+# hands that function as its offset is a position, and the clause is the
+# one place a built-in says so.
+_SLICE_DOMAIN = Domain(
+    requires=("string_is_char_boundary(@String.0, @Nat.1)"
+              " && string_is_char_boundary(@String.0, @Nat.0)"),
+)
+# `string_from_char_code(n)` is the one-byte string of an ASCII code point:
+# no other code is a character of one byte.
+_FROM_CHAR_CODE_DOMAIN = Domain(requires="@Nat.0 < 128")
+
 # The two clamps' interval (#1978): `lo <= hi`, the IEEE `<=` for
 # `float_clamp`, so a NaN bound is outside it.
 _CLAMP_DOMAIN = Domain(requires="@Int.1 <= @Int.0")
@@ -481,12 +495,14 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
     _fn("string_concat", (STRING, STRING), STRING,
         since="0.0.50", lowering=Inline("_translate_string_concat")),
     _fn("string_slice", (STRING, NAT, NAT), STRING,
-        since="0.0.50", lowering=Inline("_translate_string_slice")),
+        since="0.0.50", lowering=Inline("_translate_string_slice"),
+        domain=_SLICE_DOMAIN),
     _fn("string_char_code", (STRING, INT), NAT,
         since="0.0.50", lowering=Inline("_translate_char_code"),
         domain=_CHAR_CODE_DOMAIN),
     _fn("string_from_char_code", (NAT,), STRING,
-        since="0.0.74", lowering=Inline("_translate_from_char_code")),
+        since="0.0.74", lowering=Inline("_translate_from_char_code"),
+        domain=_FROM_CHAR_CODE_DOMAIN),
     _fn("string_repeat", (STRING, NAT), STRING,
         since="0.0.75",
         lowering=Inline("_translate_string_repeat"),
@@ -502,11 +518,10 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.77", lowering=Inline("_translate_parse_bool")),
     _fn("base64_encode", (STRING,), STRING,
         since="0.0.79", lowering=Inline("_translate_base64_encode")),
-    _fn("base64_decode", (STRING,), _result(STRING, STRING),
-        since="0.0.79", lowering=Inline("_translate_base64_decode")),
     # A `String` and an `Array<Byte>` are both a (ptr, len) pair over
-    # one-byte cells, so the string pair's emitters encode and decode bytes
-    # (#1711).
+    # one-byte cells, so the string's encoder encodes bytes (#1711);
+    # `base64_decode` is the library's, the bytes held to `bytes_to_string`
+    # (#509).
     _fn("base64_encode_bytes", (_array(BYTE),), STRING,
         since="0.2.4", lowering=Inline("_translate_base64_encode")),
     _fn("base64_decode_bytes", (STRING,), _result(_array(BYTE), STRING),
@@ -595,8 +610,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.73", lowering=Inline("_translate_join")),
     # --- String utilities (#470): `string_chars`, and the structural
     # splits `string_split` cannot express with one delimiter ----------
-    _fn("string_chars", (STRING,), _array(STRING),
-        since="0.0.118", lowering=Inline("_translate_string_chars")),
     _fn("string_lines", (STRING,), _array(STRING),
         since="0.0.118", lowering=Inline("_translate_string_lines")),
     _fn("string_words", (STRING,), _array(STRING),
@@ -609,8 +622,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.118",
         lowering=Inline("_translate_string_pad_end"),
         domain=_STRING_PAD_DOMAIN),
-    _fn("string_reverse", (STRING,), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_reverse")),
     _fn("string_trim_start", (STRING,), STRING,
         since="0.0.118", lowering=Inline("_translate_string_trim_start")),
     _fn("string_trim_end", (STRING,), STRING,
@@ -731,6 +742,12 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "json_get_array": "0.0.119",
     # --- Html (`html.vera`) ----------------------------------------------
     "html_attr": "0.0.100",
+    # --- The character boundary, the functions by character, base64_decode
+    # (`string.vera`, #509) ---------------------------------------------
+    "string_is_char_boundary": "0.2.12",
+    "string_chars": "0.0.118",
+    "string_reverse": "0.0.118",
+    "base64_decode": "0.0.79",
     # --- String classifiers and capitalization (`string.vera`, #509) -----
     "string_is_digit": "0.2.12",
     "string_is_alpha": "0.2.12",

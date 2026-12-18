@@ -164,6 +164,27 @@ def domain_contract(name: str) -> DomainContract | None:
 
 
 @lru_cache(maxsize=None)
+def clause_calls(name: str) -> tuple[str, ...]:
+    """The functions built-in *name*'s clause calls, by name, in the order
+    the clause writes them; none where *name* declares no domain.
+
+    A clause that calls a library function (`string_is_char_boundary`,
+    #509) compiles to a call of it at every call of the built-in, so a
+    program that calls the built-in reaches the function as it would by
+    calling it (`vera.typed`)."""
+    if name not in builtin_domain_names():
+        return ()
+    contract = domain_contract(name)
+    if contract is None:  # pragma: no cover — the names are the records'
+        return ()
+    from vera.fold import walk
+
+    return tuple(dict.fromkeys(
+        node.name for node in walk(contract.requires.expr)
+        if isinstance(node, ast.FnCall)))
+
+
+@lru_cache(maxsize=None)
 def clause_types(name: str) -> Mapping[int, Type]:
     """The checker's type of every node of built-in *name*'s clause, by
     the node's identity: what code generation reads the clause's operations
