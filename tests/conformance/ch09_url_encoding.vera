@@ -62,11 +62,11 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<IO>)
 {
-  IO.print(to_string(test_encode_empty(())));
-  IO.print(to_string(test_encode_unreserved(())));
-  IO.print(to_string(test_encode_special(())));
-  IO.print(to_string(test_decode_ok(())));
-  IO.print(to_string(test_decode_err(())));
-  IO.print(to_string(test_roundtrip(())));
+  IO.print(int_to_string(test_encode_empty(())));
+  IO.print(int_to_string(test_encode_unreserved(())));
+  IO.print(int_to_string(test_encode_special(())));
+  IO.print(int_to_string(test_decode_ok(())));
+  IO.print(int_to_string(test_decode_err(())));
+  IO.print(int_to_string(test_roundtrip(())));
   ()
 }

@@ -1798,7 +1798,7 @@ public fn main(-> @Int)
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
 {
-  let @Array<String> = array_map([1, 2, 3], fn(@Int -> @String) effects(pure) { to_string(@Int.0) });
+  let @Array<String> = array_map([1, 2, 3], fn(@Int -> @String) effects(pure) { int_to_string(@Int.0) });
   string_length(@Array<String>.0[2])
 }
 """
@@ -4071,7 +4071,7 @@ private forall<T> fn ident(@T -> @T)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(to_string(array_length(ident(string_chars("abc")))))
+  IO.print(int_to_string(array_length(ident(string_chars("abc")))))
 }
 """
 
@@ -4134,7 +4134,7 @@ public fn main(@Unit -> @Unit)
 {
   let @Array<Array<Int>> = [[100, 3]];
   let @Int = head_head(@Array<Array<Int>>.0);
-  IO.print(to_string(@Int.0))
+  IO.print(int_to_string(@Int.0))
 }
 """
 
@@ -4172,7 +4172,7 @@ public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   let @Int = confuse(100, 3);
-  IO.print(to_string(@Int.0))
+  IO.print(int_to_string(@Int.0))
 }
 """
 
@@ -4188,7 +4188,7 @@ public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   let @Int = keep(100);
-  IO.print(to_string(@Int.0))
+  IO.print(int_to_string(@Int.0))
 }
 """
 
@@ -4207,7 +4207,7 @@ public fn main(@Unit -> @Unit)
   let @Array<Option<Int>> = [Some(3)];
   let @Array<Option<Int>> = [Some(100)];
   match confuse2(@Array<Option<Int>>.0, @Array<Option<Int>>.1) {
-    Some(@Int) -> IO.print(to_string(@Int.0)),
+    Some(@Int) -> IO.print(int_to_string(@Int.0)),
     None -> IO.print("NONE")
   }
 }
@@ -4227,7 +4227,7 @@ public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   let @Int = pick(100, 3);
-  IO.print(to_string(@Int.0))
+  IO.print(int_to_string(@Int.0))
 }
 """
 
@@ -4242,7 +4242,7 @@ public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   let @Int = via(100, 3);
-  IO.print(to_string(@Int.0))
+  IO.print(int_to_string(@Int.0))
 }
 """
 
@@ -4260,7 +4260,7 @@ public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   let @Int = guarded(100, 3);
-  IO.print(to_string(@Int.0))
+  IO.print(int_to_string(@Int.0))
 }
 """
 
@@ -4308,7 +4308,7 @@ public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   let @Int = branchy(100, true);
-  IO.print(to_string(@Int.0))
+  IO.print(int_to_string(@Int.0))
 }
 """
         out = _run_io(source, fn="main")
@@ -4354,7 +4354,7 @@ public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   let @Int = ident(apply_fn(fn(@Int -> @Int) effects(pure) { @Int.0 * 2 }, 21));
-  IO.print(to_string(@Int.0))
+  IO.print(int_to_string(@Int.0))
 }
 """
 
@@ -4371,7 +4371,7 @@ public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   match ident(pass(Some(42))) {
-    Some(@Int) -> IO.print(to_string(@Int.0)),
+    Some(@Int) -> IO.print(int_to_string(@Int.0)),
     None -> IO.print("NONE")
   }
 }
@@ -4390,7 +4390,7 @@ public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   let @Nat = ident(passnat(1));
-  IO.print(to_string(@Nat.0))
+  IO.print(int_to_string(@Nat.0))
 }
 """
 
@@ -4407,7 +4407,7 @@ public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO, Async>)
 {
   let @Int = await(ident(async(work(41))));
-  IO.print(to_string(@Int.0))
+  IO.print(int_to_string(@Int.0))
 }
 """
 
@@ -4425,7 +4425,7 @@ public fn main(@Unit -> @Unit)
 {
   let @Future<Int> = async(work(41));
   let @Int = ident(await(@Future<Int>.0));
-  IO.print(to_string(@Int.0))
+  IO.print(int_to_string(@Int.0))
 }
 """
 
@@ -4505,7 +4505,7 @@ private forall<A> fn through_state(@A -> @A)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(to_string(through_state(100)))
+  IO.print(int_to_string(through_state(100)))
 }
 """
 
@@ -4525,7 +4525,7 @@ private forall<A> fn through_state2(@Int, @A -> @A)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(to_string(through_state2(3, 100)))
+  IO.print(int_to_string(through_state2(3, 100)))
 }
 """
 
@@ -4577,7 +4577,7 @@ where {
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(to_string(outer(100)))
+  IO.print(int_to_string(outer(100)))
 }
 """
 

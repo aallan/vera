@@ -90,9 +90,9 @@ class CallsHandlersMixin:
     # Ability operation dispatch: show and hash (§9.8)
     # -----------------------------------------------------------------
 
-    # Dispatch map: Vera type → to_string builtin name
+    # Dispatch map: Vera type → `*_to_string` built-in name
     _SHOW_DISPATCH: ClassVar[dict[str, str]] = {
-        "Int": "to_string",
+        "Int": "int_to_string",
         "Nat": "nat_to_string",
         "Bool": "bool_to_string",
         "Byte": "byte_to_string",
@@ -102,10 +102,10 @@ class CallsHandlersMixin:
     def _translate_show(
         self, arg: ast.Expr, env: WasmSlotEnv, call: ast.Expr,
     ) -> list[str] | None:
-        """Translate show(x) to the appropriate to_string builtin.
+        """Translate show(x) to the appropriate `*_to_string` built-in.
 
         Dispatches based on the inferred Vera type of the argument:
-        - Int/Nat/Bool/Byte/Float64 → corresponding to_string call
+        - Int/Nat/Bool/Byte/Float64 → corresponding `*_to_string` call
         - String → identity (the string IS its own representation)
         - Unit → literal "unit"
 
@@ -156,7 +156,7 @@ class CallsHandlersMixin:
             ), STRING)
             return self._translate_call(desugared, env)
 
-        # Dispatch to existing to_string builtins
+        # Dispatch to the existing `*_to_string` built-ins
         builtin = self._SHOW_DISPATCH.get(vera_type)
         if builtin is not None:
             # Reuse existing translate methods by constructing a FnCall

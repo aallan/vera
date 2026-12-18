@@ -514,7 +514,7 @@ class WasmContext(
         # None.  `CodeGenerator._compile_fn` harvests these and emits a
         # specific [E615] diagnostic before the fall-through [E602].
         # Pre-#630 the same path silently wrapped the segment in
-        # `to_string(...)` which reads `i64` — an `i32_pair` value
+        # `int_to_string(...)` which reads `i64` — an `i32_pair` value
         # (String/Array) would then trip `expected i64, found i32` at
         # WASM validation.  Converting the silent miscompilation into a
         # loud compile-time skip closes the ten triggers of the #602

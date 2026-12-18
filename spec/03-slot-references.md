@@ -137,7 +137,7 @@ fn(@Int, @String, @Int -> @String)
   ensures(string_length(@String.result) > 0)
   effects(pure)
 {
-  string_concat(string_concat(to_string(@Int.1), @String.0), to_string(@Int.0))
+  string_concat(string_concat(int_to_string(@Int.1), @String.0), int_to_string(@Int.0))
 }
 ```
 
@@ -159,7 +159,7 @@ fn(@Int -> @Int)
 {
   let @Int = @Int.0 * 2;
   let @Int = @Int.0 + 1;
-  let @String = to_string(@Int.0);
+  let @String = int_to_string(@Int.0);
   @Int.0
 }
 ```
@@ -168,7 +168,7 @@ Trace:
 1. Function body entered. `@Int.0` = parameter.
 2. `let @Int = @Int.0 * 2;`: on the RHS, `@Int.0` = parameter. Now in scope: `@Int.0` = this let (param * 2), `@Int.1` = parameter.
 3. `let @Int = @Int.0 + 1;`: on the RHS, `@Int.0` = previous let (param * 2). Now in scope: `@Int.0` = this let (param * 2 + 1), `@Int.1` = previous let (param * 2), `@Int.2` = parameter.
-4. `let @String = to_string(@Int.0);`: `@Int.0` = most recent Int let (param * 2 + 1). `@String` binding added.
+4. `let @String = int_to_string(@Int.0);`: `@Int.0` = most recent Int let (param * 2 + 1). `@String` binding added.
 5. `@Int.0` = most recent Int let = param * 2 + 1. This is the return value.
 
 ### Example 4: Pattern Matching

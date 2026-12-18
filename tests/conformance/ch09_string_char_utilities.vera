@@ -1,162 +1,77 @@
 -- Conformance: String utilities + character classification (Chapter 9)
 -- Tests: string_chars, string_lines, string_words, string_pad_start,
 --        string_pad_end, string_reverse, string_trim_start,
---        string_trim_end, is_digit, is_alpha, is_alphanumeric,
---        is_whitespace, is_upper, is_lower, char_to_upper,
---        char_to_lower.
+--        string_trim_end, string_is_digit, string_is_alpha,
+--        string_is_alphanumeric, string_is_whitespace, string_is_upper,
+--        string_is_lower, string_capitalize.
 --
--- Phase 1 of #470 + full scope of #471: 16 new built-ins.  All
--- inline WAT (no host imports); classifiers are ASCII-range checks,
--- transformations copy bytes to fresh buffers.
+-- The classifiers hold of a whole string: true when it is non-empty
+-- and every character is in the class, false for "".  string_is_upper
+-- and string_is_lower ask for at least one cased letter and none of
+-- the other case.  string_capitalize upper-cases the first character
+-- and lower-cases the rest.
 -- ================================================================
--- test_is_digit
+-- The classifiers, each over inputs that tell "every character" from
+-- "the first character", and over the empty string.
 -- ================================================================
-public fn test_is_digit(@Unit -> @Int)
+public fn digits(@Unit -> @String)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  if is_digit("5") then {
-    if is_digit("x") then {
-      0
-    } else {
-      1
-    }
-  } else {
-    0
-  }
+  string_join([bool_to_string(string_is_digit("123")), bool_to_string(string_is_digit("1abc")), bool_to_string(string_is_digit("x")), bool_to_string(string_is_digit(""))], " ")
+}
+
+public fn alphas(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_join([bool_to_string(string_is_alpha("Hello")), bool_to_string(string_is_alpha("Hello1")), bool_to_string(string_is_alpha("z")), bool_to_string(string_is_alpha(""))], " ")
+}
+
+public fn alphanumerics(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_join([bool_to_string(string_is_alphanumeric("abc123")), bool_to_string(string_is_alphanumeric("abc 123")), bool_to_string(string_is_alphanumeric(""))], " ")
+}
+
+public fn whitespaces(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_join([bool_to_string(string_is_whitespace(" \t\n")), bool_to_string(string_is_whitespace("  x")), bool_to_string(string_is_whitespace(""))], " ")
+}
+
+public fn uppers(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_join([bool_to_string(string_is_upper("ABC")), bool_to_string(string_is_upper("A1")), bool_to_string(string_is_upper("Abc")), bool_to_string(string_is_upper("123")), bool_to_string(string_is_upper(""))], " ")
+}
+
+public fn lowers(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_join([bool_to_string(string_is_lower("abc")), bool_to_string(string_is_lower("a1")), bool_to_string(string_is_lower("aBc")), bool_to_string(string_is_lower("123")), bool_to_string(string_is_lower(""))], " ")
 }
 
 -- ================================================================
--- test_is_alpha
+-- string_capitalize: the first character upper-cased, the rest
+-- lower-cased.
 -- ================================================================
-public fn test_is_alpha(@Unit -> @Int)
+public fn capitalized(@Unit -> @String)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  if is_alpha("A") then {
-    if is_alpha("z") then {
-      if is_alpha("1") then {
-        0
-      } else {
-        1
-      }
-    } else {
-      0
-    }
-  } else {
-    0
-  }
-}
-
--- ================================================================
--- test_is_alphanumeric
--- ================================================================
-public fn test_is_alphanumeric(@Unit -> @Int)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  if is_alphanumeric("a") then {
-    if is_alphanumeric("9") then {
-      if is_alphanumeric(" ") then {
-        0
-      } else {
-        1
-      }
-    } else {
-      0
-    }
-  } else {
-    0
-  }
-}
-
--- ================================================================
--- test_is_whitespace
--- ================================================================
-public fn test_is_whitespace(@Unit -> @Int)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  if is_whitespace(" ") then {
-    if is_whitespace("x") then {
-      0
-    } else {
-      1
-    }
-  } else {
-    0
-  }
-}
-
--- ================================================================
--- test_is_upper_lower
--- ================================================================
-public fn test_is_upper_lower(@Unit -> @Int)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  if is_upper("A") then {
-    if is_lower("a") then {
-      if is_upper("a") then {
-        0
-      } else {
-        1
-      }
-    } else {
-      0
-    }
-  } else {
-    0
-  }
-}
-
--- ================================================================
--- test_empty_string_classifier
--- All classifiers return false for empty string.
--- ================================================================
-public fn test_empty_string_classifier(@Unit -> @Int)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  if is_digit("") then {
-    0
-  } else {
-    if is_alpha("") then {
-      0
-    } else {
-      if is_whitespace("") then {
-        0
-      } else {
-        1
-      }
-    }
-  }
-}
-
--- ================================================================
--- test_char_to_upper_lower
--- ================================================================
-public fn test_char_to_upper_lower(@Unit -> @Int)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  -- Only first char is converted.
-  if char_to_upper("abc") == "Abc" then {
-    if char_to_lower("ABC") == "aBC" then {
-      1
-    } else {
-      0
-    }
-  } else {
-    0
-  }
+  string_join([string_concat(string_concat("[", string_capitalize("aBC dEF")), "]"), string_concat(string_concat("[", string_capitalize("alice")), "]"), string_concat(string_concat("[", string_capitalize("5XYZ")), "]"), string_concat(string_concat("[", string_capitalize("")), "]")], " ")
 }
 
 -- ================================================================
@@ -260,21 +175,22 @@ public fn test_string_words(@Unit -> @Int)
 }
 
 -- ================================================================
--- The run: every test above (1 where both directions hold), and the
--- splitters' arrays themselves.
+-- The run: each classifier's answers in the order written above,
+-- the capitalized strings in brackets, every other test (1 where
+-- both directions hold), and the splitters' arrays themselves.
 -- ================================================================
 public fn main(@Unit -> @Unit)
   requires(true)
   ensures(true)
   effects(<IO>)
 {
-  IO.print("is digit \(test_is_digit(()))\n");
-  IO.print("is alpha \(test_is_alpha(()))\n");
-  IO.print("is alphanumeric \(test_is_alphanumeric(()))\n");
-  IO.print("is whitespace \(test_is_whitespace(()))\n");
-  IO.print("is upper and lower \(test_is_upper_lower(()))\n");
-  IO.print("empty string \(test_empty_string_classifier(()))\n");
-  IO.print("char to upper and lower \(test_char_to_upper_lower(()))\n");
+  IO.print("is digit \(digits(()))\n");
+  IO.print("is alpha \(alphas(()))\n");
+  IO.print("is alphanumeric \(alphanumerics(()))\n");
+  IO.print("is whitespace \(whitespaces(()))\n");
+  IO.print("is upper \(uppers(()))\n");
+  IO.print("is lower \(lowers(()))\n");
+  IO.print("capitalize \(capitalized(()))\n");
   IO.print("reverse \(test_string_reverse(()))\n");
   IO.print("trim \(test_string_trim_variants(()))\n");
   IO.print("pad \(test_string_pad(()))\n");

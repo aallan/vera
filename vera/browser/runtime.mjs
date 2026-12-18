@@ -2454,8 +2454,8 @@ function buildImportObject(module, moduleBytes) {
   // strips U+FEFF and every Unicode space separator but NOT
   // U+001C..U+001F or U+0085, while the reference host's ``str.strip``
   // does the opposite on both counts — so the accepted domain diverged
-  // in both directions.  This is the set ``is_whitespace`` already
-  // states: tab, LF, VT, FF, CR, space.  Mirrors _ASCII_WS in
+  // in both directions.  This is the set ``string_is_whitespace``
+  // tests: tab, LF, VT, FF, CR, space.  Mirrors _ASCII_WS in
   // vera/runtime/decimal.py.
   const DEC_WS = /^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g;
   const decStripWs = (str) => str.replace(DEC_WS, "");
@@ -2757,7 +2757,7 @@ function buildImportObject(module, moduleBytes) {
   const decimalStore = new Map();
   let decimalNextHandle = 1;
   // Store the CANONICAL string form so every op parses a lossless
-  // operand and to_string matches Python exactly.
+  // operand and decimal_to_string matches Python exactly.
   function decimalAllocVal(d) {
     const h = decimalNextHandle++;
     decimalStore.set(h, decToString(d));
@@ -2802,7 +2802,7 @@ function buildImportObject(module, moduleBytes) {
         ? decWithRoom("decimal_from_string", () => decParse(s))
         : null;
       if (d !== null) {
-        // Store the canonical form so to_string matches Python exactly.
+        // Store the canonical form so decimal_to_string matches Python exactly.
         const h = decimalAllocVal(d);
         // #573 phase 3: wrap before stuffing into Some.
         // GC-rooting (#706): root the wrapper across the Option alloc —

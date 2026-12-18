@@ -141,7 +141,7 @@ public fn main(-> @Unit)
         Pre-fix: `_infer_fncall_vera_type` had no `i32_pair` branch in
         the WAT-type → Vera-type fallback, so a user fn returning
         `String` mapped to `None` here.  `_translate_interpolated_string`
-        then fell through to the `to_string(...)` Int-conversion
+        then fell through to the `int_to_string(...)` Int-conversion
         wrapper, which reads its arg as `i64` — but the FnCall pushed
         `i32_pair`.  WASM validation rejected the module with
         `expected i64, found i32` at the offending offset.
@@ -260,7 +260,7 @@ public fn main(-> @Unit)
 
         Pre-fix, the apply_fn branch returned None for nested
         refinements, the interpolation fell through to the
-        `to_string(...)` wrapper, and at validation time WASM
+        `int_to_string(...)` wrapper, and at validation time WASM
         rejected the i32→i64 mismatch (`expected i64, found i32`)
         that's been the canonical surface of this bug class since
         #602.
@@ -381,7 +381,7 @@ public fn main(-> @Unit)
         `NamedType("Str")` which returned the alias name "Str" —
         downstream `_translate_interpolated_string` checks
         `vera_type == "String"`, the alias name missed, and the
-        value fell through to the `to_string(...)` wrapper over an
+        value fell through to the `int_to_string(...)` wrapper over an
         `i32_pair`, reproducing the canonical `expected i64, found
         i32` WASM-validation surface of this bug class.
 
@@ -478,7 +478,7 @@ public fn main(-> @Unit)
         `NamedType("String")`.  Downstream `_translate_interpolated_string`
         checks `vera_type == "String"` (and the conversion-map check)
         — both miss for `"Str"` — so the value fell through to the
-        `to_string(...)` fallback wrapper, reproducing the original
+        `int_to_string(...)` fallback wrapper, reproducing the original
         #602 trap (`expected i64, found i32` at WASM validation) for
         a *different* trigger.
 
@@ -508,8 +508,8 @@ public fn main(-> @Unit)
         Pre-fix: `_infer_fncall_vera_type` returned None for a user fn
         whose WAT return type was `i32_pair`, so
         `_translate_interpolated_string` wrapped the FnCall with
-        `to_string(...)`.  That wrapping was the *cause* of the WASM
-        validation trap (`to_string` reads its arg as `i64` but
+        `int_to_string(...)`.  That wrapping was the *cause* of the WASM
+        validation trap (`int_to_string` reads its arg as `i64` but
         `i32_pair` is two `i32`s).
 
         Post-fix the wrap should never occur for a `String`-returning
@@ -539,7 +539,7 @@ public fn main(-> @Unit)
 }
 """
         wat = _compile_ok(source).wat
-        # Pull out main's body so a `to_string` reference elsewhere
+        # Pull out main's body so an `int_to_string` reference elsewhere
         # in the module (e.g. helper fns from the prelude) doesn't
         # produce a false negative.
         main_match = re.search(
@@ -549,14 +549,14 @@ public fn main(-> @Unit)
         )
         assert main_match is not None, "main function not found in WAT"
         main_body = main_match.group(0)
-        # `to_string` was the bug's wrapper — its absence is the
+        # `int_to_string` was the bug's wrapper — its absence is the
         # load-bearing structural property of the fix.  (`string_concat`
         # is inlined as byte-copy loops in the WAT rather than emitted
         # as a separate `call $:string_concat`, so we don't assert on
         # it directly.)
-        assert "call $:to_string" not in main_body, (
+        assert "call $:int_to_string" not in main_body, (
             "Pre-#602 bug shape: `String`-returning FnCall in "
-            "interpolation should NOT be wrapped with `to_string`. "
+            "interpolation should NOT be wrapped with `int_to_string`. "
             "If this assertion fires, `_infer_fncall_vera_type` has "
             "regressed for `i32_pair` returns."
         )
@@ -610,7 +610,7 @@ class TestE615LoudInterpolationFallthrough630:
     instead of silently miscompiling.
 
     Pre-#630: when `_infer_vera_type` returned None or a name not in
-    `_INTERP_TO_STRING`, the segment got wrapped in `to_string(...)`
+    `_INTERP_TO_STRING`, the segment got wrapped in `int_to_string(...)`
     which reads its argument as `i64`.  An `i32_pair` (String/Array)
     or any non-`i64`-shaped value then produced invalid WASM at
     validation (`expected i64, found i32`) — the load-bearing

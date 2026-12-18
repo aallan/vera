@@ -1100,7 +1100,7 @@ def _cannot_construct(*_args: object) -> decimal.Decimal:
     ("decimal_compare", "show_ord(decimal_compare(decimal_from_int(7), decimal_from_int(8)))"),
     ("decimal_eq", "show_bool(decimal_eq(decimal_from_int(7), decimal_from_int(8)))"),
     ("decimal_from_string", 'show_div(decimal_from_string("7"))'),
-], ids=["to_string", "to_float", "compare", "eq", "from_string"])
+], ids=["decimal_to_string", "to_float", "compare", "eq", "from_string"])
 def test_native_memory_error_is_named(
     op: str, line: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -532,7 +532,7 @@ SPEC_EXAMPLES: dict[str, tuple[str, str]] = {
   ensures(string_length(@String.result) > 0)
   effects(pure)
 {
-  string_concat(string_concat(to_string(@Int.1), @String.0), to_string(@Int.0))
+  string_concat(string_concat(int_to_string(@Int.1), @String.0), int_to_string(@Int.0))
 }
 """),
     # §3.5, Example 3.
@@ -543,7 +543,7 @@ SPEC_EXAMPLES: dict[str, tuple[str, str]] = {
 {
   let @Int = @Int.0 * 2;
   let @Int = @Int.0 + 1;
-  let @String = to_string(@Int.0);
+  let @String = int_to_string(@Int.0);
   @Int.0
 }
 """),

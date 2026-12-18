@@ -794,7 +794,7 @@ class TestBuiltinRedefinition:
 
     Per DESIGN.md "one canonical form" + fail-loud: a user/module ``fn``
     named after a verifier-modelled built-in (``abs`` / ``min`` / ``max`` /
-    ``clamp`` / ``to_string`` / ``string_*`` / …) is rejected, because the
+    ``clamp`` / ``int_to_string`` / ``string_*`` / …) is rejected, because the
     verifier reasons with the built-in's model while codegen runs the
     user's body — a silent verifier↔runtime unsoundness.  The Option /
     Result / Json / Html *combinators* the prelude injects are exempt:
@@ -828,10 +828,10 @@ public fn clamp(@Int, @Int, @Int -> @Int)
 """)
         assert "E151" in self._codes(errs), self._codes(errs)
 
-    def test_redefining_to_string_is_E151(self) -> None:
+    def test_redefining_int_to_string_is_E151(self) -> None:
         errs = _errors("""
 public data Color { Red, Green, Blue }
-public fn to_string(@Color -> @String)
+public fn int_to_string(@Color -> @String)
   requires(true) ensures(true) effects(pure)
 { "x" }
 """)

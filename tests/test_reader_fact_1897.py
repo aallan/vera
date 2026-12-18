@@ -84,7 +84,7 @@ VIOLATING = 50
 
 PREDICATES = {
     "solver": "@Int.0 < 10",
-    "outside": "string_length(to_string(@Int.0)) < 2",
+    "outside": "string_length(int_to_string(@Int.0)) < 2",
 }
 
 
@@ -496,7 +496,7 @@ def withheld_readers(monkeypatch: pytest.MonkeyPatch) -> None:
 # =====================================================================
 
 SMALL = "type Small = { @Int | @Int.0 < 10 };\n\n"
-SHORT = "type Short = { @Int | string_length(to_string(@Int.0)) < 3 };\n\n"
+SHORT = "type Short = { @Int | string_length(int_to_string(@Int.0)) < 3 };\n\n"
 
 ISSUE = SMALL + textwrap.dedent("""\
     private fn inner(@Tuple<Int, Int> -> @Int)
