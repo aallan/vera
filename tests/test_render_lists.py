@@ -226,6 +226,9 @@ _REGISTRY_FILES = {
         "// render_lists:begin handle-tag\n"
         "// stale\n"
         "// render_lists:end handle-tag\n"
+        "// render_lists:begin element-sizes\n"
+        "// stale\n"
+        "// render_lists:end element-sizes\n"
         "export function f() {}\n"
     ),
     RL.SPEC: _signature_tables(),
@@ -797,8 +800,9 @@ class TestCheckAndWrite:
         assert errors == []
         data = RL.load_limitations(ROOT)
         assert not isinstance(data, list), data
-        # The roster and the handle tag in the browser runtime are two blocks.
-        expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 2
+        # The roster, the handle tag and the element sizes in the browser
+        # runtime are three blocks.
+        expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 3
                     + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 1)
         assert len({(b.path, b.name) for b in blocks}) == len(blocks) == expected
 
@@ -846,6 +850,30 @@ class TestRegistryBlocks:
         assert "const HANDLE_TAG = 0x40000000;\n" in _rendered(after)[(RL.ROSTER, "handle-tag")]
         moved = [b.name for b, c in zip(before, after) if b.new != c.new]
         assert moved == ["handle-tag"]
+
+    def test_the_element_sizes_render_from_their_source_and_move_alone(
+            self, tmp_path: Path) -> None:
+        """The browser runtime's `PAIR_BYTES` and `POINTER_BYTES` are the
+        values they are given (the tree's own are `vera.heap_layout`'s), and
+        a different value changes that block and no other."""
+        root = _tree(tmp_path)
+        before, errors = RL.plan(root, sizes=(8, 4))
+        assert errors == []
+        block = _rendered(before)[(RL.ROSTER, "element-sizes")]
+        assert "const PAIR_BYTES = 8;\n" in block
+        assert "const POINTER_BYTES = 4;\n" in block
+        after, _ = RL.plan(root, sizes=(16, 8))
+        block = _rendered(after)[(RL.ROSTER, "element-sizes")]
+        assert "const PAIR_BYTES = 16;\n" in block
+        assert "const POINTER_BYTES = 8;\n" in block
+        moved = [b.name for b, c in zip(before, after) if b.new != c.new]
+        assert moved == ["element-sizes"]
+
+    def test_the_tree_element_sizes_are_heap_layouts(self) -> None:
+        """The sizes the tree renders are the ones `vera.heap_layout` holds."""
+        from vera.heap_layout import PAIR_BYTES, POINTER_BYTES
+
+        assert RL.element_sizes() == (PAIR_BYTES, POINTER_BYTES)
 
     def test_a_row_gets_its_signature_and_keeps_its_words(self, tmp_path: Path) -> None:
         root = _tree(tmp_path)

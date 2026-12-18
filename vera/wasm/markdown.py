@@ -37,6 +37,8 @@ from typing import Any, Callable
 
 import wasmtime
 
+from vera.heap_layout import PAIR_BYTES, POINTER_BYTES
+
 from vera.markdown import (
     MdBlock,
     MdBlockQuote,
@@ -345,13 +347,13 @@ def _write_inline_array(
     if count == 0:
         return (0, 0)  # pragma: no cover
     # Each element is an i32 pointer (4 bytes)
-    backing = alloc(caller, count * 4)
+    backing = alloc(caller, count * POINTER_BYTES)
     guard.push(backing)
     for i, inline in enumerate(inlines):
         elem_ptr = write_md_inline(
             caller, alloc, write_i32, alloc_string, guard, inline,
         )
-        write_i32(caller, backing + i * 4, elem_ptr)
+        write_i32(caller, backing + i * POINTER_BYTES, elem_ptr)
     return (backing, count)
 
 
@@ -372,14 +374,14 @@ def _write_block_array(
     count = len(blocks)
     if count == 0:
         return (0, 0)  # pragma: no cover
-    backing = alloc(caller, count * 4)
+    backing = alloc(caller, count * POINTER_BYTES)
     guard.push(backing)
     for i, block in enumerate(blocks):
         elem_ptr = write_md_block(
             caller, alloc, write_i32, write_bytes, alloc_string,
             guard, block,
         )
-        write_i32(caller, backing + i * 4, elem_ptr)
+        write_i32(caller, backing + i * POINTER_BYTES, elem_ptr)
     return (backing, count)
 
 
@@ -401,15 +403,15 @@ def _write_array_of_block_arrays(
     if count == 0:
         return (0, 0)  # pragma: no cover
     # Each element is an i32_pair (ptr, len) = 8 bytes
-    backing = alloc(caller, count * 8)
+    backing = alloc(caller, count * PAIR_BYTES)
     guard.push(backing)
     for i, item in enumerate(items):
         inner_ptr, inner_len = _write_block_array(
             caller, alloc, write_i32, write_bytes, alloc_string,
             guard, item,
         )
-        write_i32(caller, backing + i * 8, inner_ptr)
-        write_i32(caller, backing + i * 8 + 4, inner_len)
+        write_i32(caller, backing + i * PAIR_BYTES, inner_ptr)
+        write_i32(caller, backing + i * PAIR_BYTES + 4, inner_len)
     return (backing, count)
 
 
@@ -431,28 +433,28 @@ def _write_table_data(
     if row_count == 0:
         return (0, 0)  # pragma: no cover
     # Each row is an i32_pair (ptr to Array<Array<MdInline>>, len)
-    backing = alloc(caller, row_count * 8)
+    backing = alloc(caller, row_count * PAIR_BYTES)
     guard.push(backing)
     for i, row in enumerate(rows):
         # Each row is Array<Array<MdInline>> — cells
         cell_count = len(row)
         if cell_count == 0:  # pragma: no cover
-            write_i32(caller, backing + i * 8, 0)
-            write_i32(caller, backing + i * 8 + 4, 0)
+            write_i32(caller, backing + i * PAIR_BYTES, 0)
+            write_i32(caller, backing + i * PAIR_BYTES + 4, 0)
             continue
         # Each cell is an i32_pair (ptr to Array<MdInline>, len).
         # Root cell_backing before iterating — sub-allocations
         # during the inline-array recursion can pressure GC.
-        cell_backing = alloc(caller, cell_count * 8)
+        cell_backing = alloc(caller, cell_count * PAIR_BYTES)
         guard.push(cell_backing)
         for j, cell in enumerate(row):
             inline_ptr, inline_len = _write_inline_array(
                 caller, alloc, write_i32, alloc_string, guard, cell,
             )
-            write_i32(caller, cell_backing + j * 8, inline_ptr)
-            write_i32(caller, cell_backing + j * 8 + 4, inline_len)
-        write_i32(caller, backing + i * 8, cell_backing)
-        write_i32(caller, backing + i * 8 + 4, cell_count)
+            write_i32(caller, cell_backing + j * PAIR_BYTES, inline_ptr)
+            write_i32(caller, cell_backing + j * PAIR_BYTES + 4, inline_len)
+        write_i32(caller, backing + i * PAIR_BYTES, cell_backing)
+        write_i32(caller, backing + i * PAIR_BYTES + 4, cell_count)
     return (backing, row_count)
 
 
@@ -617,7 +619,7 @@ def _read_inline_array(
         return ()  # pragma: no cover
     result: list[MdInline] = []
     for i in range(arr_len):
-        elem_ptr = _read_i32(caller, arr_ptr + i * 4)
+        elem_ptr = _read_i32(caller, arr_ptr + i * POINTER_BYTES)
         result.append(read_md_inline(caller, elem_ptr))
     return tuple(result)
 
@@ -632,7 +634,7 @@ def _read_block_array(
         return ()  # pragma: no cover
     result: list[MdBlock] = []
     for i in range(arr_len):
-        elem_ptr = _read_i32(caller, arr_ptr + i * 4)
+        elem_ptr = _read_i32(caller, arr_ptr + i * POINTER_BYTES)
         result.append(read_md_block(caller, elem_ptr))
     return tuple(result)
 
@@ -647,7 +649,7 @@ def _read_array_of_block_arrays(
         return ()  # pragma: no cover
     result: list[tuple[MdBlock, ...]] = []
     for i in range(arr_len):
-        inner = _read_block_array(caller, arr_ptr + i * 8)
+        inner = _read_block_array(caller, arr_ptr + i * PAIR_BYTES)
         result.append(inner)
     return tuple(result)
 
@@ -662,11 +664,11 @@ def _read_table_data(
         return ()  # pragma: no cover
     rows: list[tuple[tuple[MdInline, ...], ...]] = []
     for i in range(arr_len):
-        cell_ptr = _read_i32(caller, arr_ptr + i * 8)
-        cell_len = _read_i32(caller, arr_ptr + i * 8 + 4)
+        cell_ptr = _read_i32(caller, arr_ptr + i * PAIR_BYTES)
+        cell_len = _read_i32(caller, arr_ptr + i * PAIR_BYTES + 4)
         cells: list[tuple[MdInline, ...]] = []
         for j in range(cell_len):
-            inline_arr = _read_inline_array(caller, cell_ptr + j * 8)
+            inline_arr = _read_inline_array(caller, cell_ptr + j * PAIR_BYTES)
             cells.append(inline_arr)
         rows.append(tuple(cells))
     return tuple(rows)

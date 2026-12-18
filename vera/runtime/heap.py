@@ -16,7 +16,7 @@ from typing import TypeVar
 
 import wasmtime
 
-from vera.heap_layout import HANDLE_TAG
+from vera.heap_layout import HANDLE_TAG, PAIR_BYTES, POINTER_BYTES
 from vera.runtime.text import safe_utf8_decode
 from vera.runtime import RuntimeInvariantError, runtime_item
 
@@ -494,19 +494,19 @@ def _alloc_string_map(
     if count == 0:
         return _alloc_map(caller, "s", 0, 0, 0)
     with _ShadowGuard(caller) as guard:
-        keys_ptr = _call_alloc(caller, count * 8)
+        keys_ptr = _call_alloc(caller, count * PAIR_BYTES)
         guard.push(keys_ptr)
-        vals_ptr = _call_alloc(caller, count * 8)
+        vals_ptr = _call_alloc(caller, count * PAIR_BYTES)
         guard.push(vals_ptr)
         for i, (key, value) in enumerate(pairs):
             # Each string lands in its rooted array before the next
             # allocation can collect it.
             kp, kl = _alloc_string(caller, key)
-            _write_i32(caller, keys_ptr + 8 * i, kp)
-            _write_i32(caller, keys_ptr + 8 * i + 4, kl)
+            _write_i32(caller, keys_ptr + PAIR_BYTES * i, kp)
+            _write_i32(caller, keys_ptr + PAIR_BYTES * i + 4, kl)
             vp, vl = _alloc_string(caller, value)
-            _write_i32(caller, vals_ptr + 8 * i, vp)
-            _write_i32(caller, vals_ptr + 8 * i + 4, vl)
+            _write_i32(caller, vals_ptr + PAIR_BYTES * i, vp)
+            _write_i32(caller, vals_ptr + PAIR_BYTES * i + 4, vl)
         return _alloc_map(caller, "s", keys_ptr, vals_ptr, count)
 
 
@@ -524,8 +524,8 @@ def _map_items(
         guard.push(keys_ptr)
         keys = [
             _read_wasm_string(
-                caller, _read_i32(caller, keys_ptr + 8 * i),
-                _read_i32(caller, keys_ptr + 8 * i + 4))
+                caller, _read_i32(caller, keys_ptr + PAIR_BYTES * i),
+                _read_i32(caller, keys_ptr + PAIR_BYTES * i + 4))
             for i in range(count)
         ]
         vals_ptr, _ = _map_export(caller, f"map_values$v{value_tag}")(caller, map_ptr)
@@ -533,12 +533,12 @@ def _map_items(
         if value_tag == "s":
             values = [
                 _read_wasm_string(
-                    caller, _read_i32(caller, vals_ptr + 8 * i),
-                    _read_i32(caller, vals_ptr + 8 * i + 4))
+                    caller, _read_i32(caller, vals_ptr + PAIR_BYTES * i),
+                    _read_i32(caller, vals_ptr + PAIR_BYTES * i + 4))
                 for i in range(count)
             ]
         else:
-            values = [_read_i32(caller, vals_ptr + 4 * i) for i in range(count)]
+            values = [_read_i32(caller, vals_ptr + POINTER_BYTES * i) for i in range(count)]
     return list(zip(keys, values, strict=True))
 
 
@@ -719,12 +719,12 @@ def _alloc_array_of_strings(
     # str_ptr is written into the (now rooted) backing immediately, so
     # no element pointer is ever held unrooted across an alloc.
     with _ShadowGuard(caller) as guard:
-        backing_ptr = _call_alloc(caller, count * 8)
+        backing_ptr = _call_alloc(caller, count * PAIR_BYTES)
         guard.push(backing_ptr)
         for i, s in enumerate(strings):
             str_ptr, str_len = _alloc_string(caller, s)
-            _write_i32(caller, backing_ptr + i * 8, str_ptr)
-            _write_i32(caller, backing_ptr + i * 8 + 4, str_len)
+            _write_i32(caller, backing_ptr + i * PAIR_BYTES, str_ptr)
+            _write_i32(caller, backing_ptr + i * PAIR_BYTES + 4, str_len)
     return (backing_ptr, count)
 
 def _alloc_result_ok_i32(
@@ -891,10 +891,10 @@ def _read_wasm_array_of_options_of_string(
                 f"{mem_size}"
             )
 
-    _require_in_bounds(ptr, count * 4, f"array of {count} pointer(s)")
+    _require_in_bounds(ptr, count * POINTER_BYTES, f"array of {count} pointer(s)")
     out: list[str | None] = []
     for i in range(count):
-        opt_ptr = _read_i32(caller, ptr + i * 4)
+        opt_ptr = _read_i32(caller, ptr + i * POINTER_BYTES)
         _require_in_bounds(opt_ptr, 4, "Option tag")
         if _read_i32(caller, opt_ptr) == 1:       # Some(String) — tag 1
             _require_in_bounds(opt_ptr, 12, "Some(String) cell")
@@ -922,14 +922,14 @@ def _alloc_array_of_options_of_string(
     # into the now-rooted backing immediately, so no element pointer is ever
     # held unrooted across an alloc.
     with _ShadowGuard(caller) as guard:
-        backing_ptr = _call_alloc(caller, count * 4)
+        backing_ptr = _call_alloc(caller, count * POINTER_BYTES)
         guard.push(backing_ptr)
         for i, cell in enumerate(cells):
             opt_ptr = (
                 _alloc_option_none(caller) if cell is None
                 else _alloc_option_some_string(caller, cell)
             )
-            _write_i32(caller, backing_ptr + i * 4, opt_ptr)
+            _write_i32(caller, backing_ptr + i * POINTER_BYTES, opt_ptr)
     return (backing_ptr, count)
 
 def _alloc_result_ok_rows(
@@ -953,12 +953,12 @@ def _alloc_result_ok_rows(
         n_rows = len(rows)
         outer_ptr = 0
         if n_rows != 0:
-            outer_ptr = _call_alloc(caller, n_rows * 8)
+            outer_ptr = _call_alloc(caller, n_rows * PAIR_BYTES)
             guard.push(outer_ptr)
             for i, row in enumerate(rows):
                 row_ptr, n_cols = _alloc_array_of_options_of_string(caller, row)
-                _write_i32(caller, outer_ptr + i * 8, row_ptr)
-                _write_i32(caller, outer_ptr + i * 8 + 4, n_cols)
+                _write_i32(caller, outer_ptr + i * PAIR_BYTES, row_ptr)
+                _write_i32(caller, outer_ptr + i * PAIR_BYTES + 4, n_cols)
         # Layout: tag(i32)=0 at +0, backing_ptr(i32) at +4, count(i32) at +8
         adt_ptr = _call_alloc(caller, 12)
         _write_i32(caller, adt_ptr, 0)            # tag = Ok
