@@ -1375,8 +1375,8 @@ class TestScanIoOpsPositions:
     def test_indexexpr_collection_recursion(self) -> None:
         # An IO call's array indexed directly is dropped (E602), so the
         # collection is a host built-in's.
-        assert "md_extract_code_blocks" in _declared_imports(
-            'md_extract_code_blocks(@MdBlock.0, "py")[0]', "@MdBlock", "String",
+        assert "html_query" in _declared_imports(
+            'html_query(@HtmlNode.0, "p")[0]', "@HtmlNode", "HtmlNode",
             "effects(pure)")
 
     def test_indexexpr_index_recursion(self) -> None:

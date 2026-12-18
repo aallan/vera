@@ -57,6 +57,7 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/float_print.py",
     "vera/wasm/calls_strings.py",
     "vera/codegen/assembly.py",
+    "vera/library/markdown.vera",
 ])
 
 
@@ -95,6 +96,22 @@ _JSON_PARSE = 168
 # loop's `Tuple` (24), `float_to_string`'s text (8, input-sized) and the output
 # `Array<String>` (16, an extendable block: 8 of capacity and its used length).
 _JSON_STRINGIFY = 120
+# The five Markdown built-ins are Vera code in the library too (#1731), and
+# keep their pending work in frames on the heap, so a call drops more than it
+# keeps.  `md_parse("# a")` allocates 420 bytes a call under the work
+# counters and keeps 132: the 288 it drops are its line offsets, its frames
+# and the tuples each step returns.  Those collect as they build up, so the
+# high-water grows 215 bytes a result, within the 96 this cell has held
+# since the host implementation.
+_MD_PARSE = 96
+# `md_render(MdCodeBlock("vera", "a"))` allocates 792 bytes a call and keeps
+# 40, the exact-size copy of its text; the 752 it drops (its frames, its
+# state and the text it extends) collect as they build up, so the high-water
+# does not grow beside the 40.  The 136 is the host implementation's bound.
+_MD_RENDER = 136
+# `md_has_heading`, `md_has_code_block` and `md_extract_code_blocks` answer a
+# lone leaf block without a walk, and so drop nothing of their own.
+_MD_WALK = 0
 
 CELLS: dict[str, Cell] = {
     "array_append": Cell("Array<Int>", _A, "array_append(@Array<Int>.0, 3)", 48),
@@ -177,10 +194,18 @@ CELLS: dict[str, Cell] = {
     "url_parse": Cell("Result<UrlParts, String>", "", 'url_parse("https://e.com/p?q=1#f")', 92),
     "url_join": Cell("String", 'let @UrlParts = UrlParts("https", "e.com", "/p", "q=1", "f");',
                      "url_join(@UrlParts.0)", 48),
-    "md_parse": Cell("Result<MdBlock, String>", "", 'md_parse("# a")', 132),
-    "md_render": Cell("String", _MD, "md_render(@MdBlock.0)", 40),
+    "md_parse": Cell("Result<MdBlock, String>", "", 'md_parse("# a")', 132, _MD_PARSE),
+    "md_render": Cell("String", _MD, "md_render(@MdBlock.0)", 40, _MD_RENDER),
     "md_extract_code_blocks": Cell("Array<String>", _MD,
-                                   'md_extract_code_blocks(@MdBlock.0, "vera")', 40),
+                                   'md_extract_code_blocks(@MdBlock.0, "vera")', 40, _MD_WALK),
+    # A `Bool` is not a heap value: these two keep an `Int` cell (8) beside
+    # `array_range`'s, and hold nothing of the call's.  `md_has_code_block`
+    # also drops the array `md_extract_code_blocks` returns it (16).
+    "md_has_heading": Cell("Int", _MD,
+                           "if md_has_heading(@MdBlock.0, 1) then { 1 } else { 0 }", 16, _MD_WALK),
+    "md_has_code_block": Cell("Int", _MD,
+                              'if md_has_code_block(@MdBlock.0, "vera") then { 1 } else { 0 }',
+                              16, _MD_WALK + 16),
     "json_parse": Cell("Result<Json, String>", "", 'json_parse("1")', 52, _JSON_PARSE),
     "json_stringify": Cell("String", "let @Json = JNumber(1.5);", "json_stringify(@Json.0)", 24,
                            _JSON_STRINGIFY),

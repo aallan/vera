@@ -27,7 +27,7 @@ declares and what a host binds.
 :data:`HOST_IMPORTS` lists every ``(import "vera" ...)`` declaration code
 generation can emit, in the order a module declares them: the families in
 :data:`HOST_FAMILIES`' order, and the rows of a family in the order they are
-listed here.  That order is load-bearing.  The io, md, regex and decimal
+listed here.  That order is load-bearing.  The io, regex and decimal
 rows are listed by name, while the html, http, async, db, random and
 math rows keep the order the modules have always declared them in, which is
 not sorted.  A per-instance row (a ``State`` cell by its type) is one row,
@@ -227,7 +227,6 @@ class Intrinsic:
 T, U, A, B, K, V = (TypeVar(n) for n in ("T", "U", "A", "B", "K", "V"))
 
 _HTML = AdtType("HtmlNode", ())
-_MD = AdtType("MdBlock", ())
 _DECIMAL = AdtType("Decimal", ())
 _ORDERING = AdtType("Ordering", ())
 _URL_PARTS = AdtType("UrlParts", ())
@@ -522,17 +521,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.81", lowering=Inline("_translate_url_parse")),
     _fn("url_join", (_URL_PARTS,), STRING,
         since="0.0.81", lowering=Inline("_translate_url_join")),
-    # --- Markdown (§9.7.3): host imports -----------------------------------
-    _fn("md_parse", (STRING,), _result(_MD, STRING),
-        since="0.0.84", lowering=Host("_translate_md_parse", "md")),
-    _fn("md_render", (_MD,), STRING,
-        since="0.0.84", lowering=Host("_translate_md_render", "md")),
-    _fn("md_has_heading", (_MD, NAT), BOOL,
-        since="0.0.84", lowering=Host("_translate_md_has_heading", "md")),
-    _fn("md_has_code_block", (_MD, STRING), BOOL,
-        since="0.0.84", lowering=Host("_translate_md_has_code_block", "md")),
-    _fn("md_extract_code_blocks", (_MD, STRING), _array(STRING),
-        since="0.0.84", lowering=Host("_translate_md_extract_code_blocks", "md")),
     # --- Html (§9.7.4): host imports; `html_attr` is the library's ------
     _fn("html_parse", (STRING,), _result(_HTML, STRING),
         since="0.0.100", lowering=Host("_translate_html_parse", "html")),
@@ -729,6 +717,13 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "json_get_array": "0.0.119",
     # --- Html (`html.vera`) ----------------------------------------------
     "html_attr": "0.0.100",
+    # --- Markdown: parse, render and the accessors (`markdown.vera`,
+    # #1731) -------------------------------------------------------------
+    "md_parse": "0.0.84",
+    "md_render": "0.0.84",
+    "md_has_heading": "0.0.84",
+    "md_has_code_block": "0.0.84",
+    "md_extract_code_blocks": "0.0.84",
     # --- String classifiers and capitalization (`string.vera`, #509) -----
     "string_is_digit": "0.2.12",
     "string_is_alpha": "0.2.12",
@@ -905,7 +900,6 @@ _BOTH = (WASI_CLI, WASI_SERVER)
 #: The families, in the order a module declares their imports.
 HOST_FAMILIES: tuple[HostFamily, ...] = (
     HostFamily("io", Style.GROUPED, Gate.NAMES),
-    HostFamily("md", Style.GROUPED, Gate.NAMES),
     HostFamily("regex", Style.GROUPED, Gate.NAMES),
     HostFamily("decimal", Style.SEPARATE, Gate.NAMES),
     HostFamily("wrap", Style.SEPARATE, Gate.FLAG),
@@ -930,10 +924,6 @@ def _io(name: str, params: tuple[str, ...], results: tuple[str, ...],
     return HostImport(name, "io", params, results, serves=f"IO.{name}",
                       needs_alloc=alloc,
                       wasi=_BOTH if server else (WASI_CLI,))
-
-
-def _md(name: str, params: tuple[str, ...], results: tuple[str, ...]) -> HostImport:
-    return HostImport(name, "md", params, results, serves=name, needs_alloc=True)
 
 
 def _regex(name: str, params: tuple[str, ...]) -> HostImport:
@@ -980,12 +970,6 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
     _io("stderr", _I32_PAIR, (), server=True),
     _io("time", (), ("i64",), server=True),
     _io("write_bytes", ("i32", "i32", "i32", "i32"), ("i32",), alloc=True),
-    # --- Markdown (§9.7.3) --------------------------------------------------
-    _md("md_extract_code_blocks", ("i32", "i32", "i32"), _I32_PAIR),
-    _md("md_has_code_block", ("i32", "i32", "i32"), ("i32",)),
-    _md("md_has_heading", ("i32", "i64"), ("i32",)),
-    _md("md_parse", _I32_PAIR, ("i32",)),
-    _md("md_render", ("i32",), _I32_PAIR),
     # --- Regex (§9.6.15) ------------------------------------------------------
     _regex("regex_find", ("i32", "i32", "i32", "i32")),
     _regex("regex_find_all", ("i32", "i32", "i32", "i32")),

@@ -1,107 +1,15 @@
-"""Shared corpus and canonical ADT encoding for the `md_parse` parity gate.
+"""The `md_parse` corpus: Markdown documents, by case id.
 
-Both legs of the #1301 differential read this module: the reference leg
-imports :func:`md_corpus` and :func:`encode_block` directly, and the
-browser leg gets the *same* corpus handed to it as JSON so the two
-parsers are asked the identical bytes.  A corpus written twice would let
-the gate pass on two hosts that were never sent the same input.
-
-The encoding is deliberately positional and ASCII-only, so the two sides
-can be compared as *bytes* rather than as re-parsed structures:
-``json.dumps(..., ensure_ascii=True, separators=(",", ":"))`` and the
-bridge's ``JSON.stringify`` + non-ASCII escaper produce the same text for
-the same tree.  Comparing bytes is what makes the gate see a divergence
-in how a paragraph's plain-text *runs are grouped* — a difference that
-survives every render-level comparison, because the runs concatenate to
-the same string.
+`tests/test_markdown_in_module_1731.py` runs every one on the native
+runtime, in Node and as a WASI component, against the spec oracle
+(`tests/md_spec_oracle.py`).  The inputs were gathered for the #1301
+differential between the two parsers the runtimes once held; the ids keep
+the divergence class each was gathered for.
 """
 
 from __future__ import annotations
 
-import json
 import random
-from typing import Any
-
-from vera.markdown import (
-    MdBlock,
-    MdBlockQuote,
-    MdCode,
-    MdCodeBlock,
-    MdDocument,
-    MdEmph,
-    MdHeading,
-    MdImage,
-    MdInline,
-    MdLink,
-    MdList,
-    MdParagraph,
-    MdStrong,
-    MdTable,
-    MdText,
-    MdThematicBreak,
-)
-
-# ---------------------------------------------------------------------------
-# Canonical encoding
-# ---------------------------------------------------------------------------
-
-
-def encode_inline(node: MdInline) -> Any:
-    """Encode one `MdInline` as a positional JSON value."""
-    if isinstance(node, MdText):
-        return ["text", node.text]
-    if isinstance(node, MdCode):
-        return ["code", node.code]
-    if isinstance(node, MdEmph):
-        return ["emph", [encode_inline(c) for c in node.children]]
-    if isinstance(node, MdStrong):
-        return ["strong", [encode_inline(c) for c in node.children]]
-    if isinstance(node, MdLink):
-        return ["link", [encode_inline(c) for c in node.children], node.url]
-    if isinstance(node, MdImage):
-        return ["image", node.alt, node.src]
-    raise TypeError(f"unknown MdInline node: {node!r}")
-
-
-def encode_block(node: MdBlock) -> Any:
-    """Encode one `MdBlock` as a positional JSON value."""
-    if isinstance(node, MdParagraph):
-        return ["para", [encode_inline(c) for c in node.children]]
-    if isinstance(node, MdHeading):
-        return [
-            "heading", node.level, [encode_inline(c) for c in node.children],
-        ]
-    if isinstance(node, MdCodeBlock):
-        return ["code_block", node.language, node.code]
-    if isinstance(node, MdBlockQuote):
-        return ["quote", [encode_block(c) for c in node.children]]
-    if isinstance(node, MdList):
-        return [
-            "list",
-            node.ordered,
-            [[encode_block(b) for b in item] for item in node.items],
-        ]
-    if isinstance(node, MdThematicBreak):
-        return ["break"]
-    if isinstance(node, MdTable):
-        return [
-            "table",
-            [
-                [[encode_inline(i) for i in cell] for cell in row]
-                for row in node.rows
-            ],
-        ]
-    if isinstance(node, MdDocument):
-        return ["doc", [encode_block(c) for c in node.children]]
-    raise TypeError(f"unknown MdBlock node: {node!r}")
-
-
-def encode_json(node: MdBlock) -> str:
-    """Encode a block as the exact text the browser bridge emits."""
-    return json.dumps(
-        encode_block(node), ensure_ascii=True, separators=(",", ":"),
-    )
-
 
 # ---------------------------------------------------------------------------
 # Corpus
@@ -417,3 +325,258 @@ def md_corpus() -> list[tuple[str, str]]:
 
     cases.extend(_fuzz_documents(600, seed=1301))
     return cases
+
+
+# ---------------------------------------------------------------------------
+# The inputs of the host implementations' own tests
+# ---------------------------------------------------------------------------
+
+#: Texts the host-only Markdown tests (`tests/test_markdown.py` and the
+#: browser parity batteries in `tests/test_browser.py`) parsed, kept as
+#: inputs when those tests went with the host implementations (#1731),
+#: less the ones the corpus above already holds.
+HOST_TEST_TEXTS: list[str] = [
+    '   \n  \n  ',
+    '![alt](img.png)',
+    '# Hello',
+    '# Just a heading',
+    '# Title',
+    '# Title\n\nIntro line\ncontinued here.\n\n> note one\n> note two\n\n- a\n  b\n- c\n\n```rs\nfn one() {}\nfn two() {}\n```\n\n---\n',
+    '# Title\n\nIntro line continued here.\n\n> note one note two\n\n- a b\n- c\n\n```rs\nfn one() {}\nfn two() {}\n```\n\n---',
+    '# Title\n\nSome text.',
+    '# Title\n\nText',
+    '# Title *emph* **strong** `code`\n\nPara [link](https://x.example/) and ![alt](img.png) tail\n\n> quoted *deep* text\n\n- alpha\n- beta\n\n1. one\n2. two\n\n---\n\n| h1 | h2 |\n| --- | --- |\n| *c1* | c2 |\n\n```py\ncode_here()\n```\n',
+    '# Welcome\n\nHello, **world**!\n\n```vera\nlet x = 42\n```',
+    '## Heading',
+    '## Title ##',
+    '### Heading',
+    '#### Heading',
+    '##### Heading',
+    '###### Heading',
+    '* alpha\n* beta',
+    '**bold**',
+    '*em* and **strong** and `code` in one line',
+    '*em* and **strong** and `code` in one line\n',
+    '*emphasis*',
+    '*italic*',
+    '- ',
+    '- \n- b',
+    '- a\n- ',
+    '- first\n  continued\n',
+    '- first\n  continued\n- second\n\n1. one\n   also one\n2. two\n\n> ## Quoted\n>\n> ```py\n> x = 1\n> ```\n',
+    '- first continued',
+    '- item\n  ```py\n  a = 1\n  b = 2\n  ```',
+    '- item\n  ```py\n  a = 1\n  b = 2\n  ```\n',
+    '- item 1\n- item 2',
+    '- item 1\n- item 2\n- item 3',
+    '- one\n- two',
+    '---\n>\n',
+    '1) first\n2) second',
+    '1. a\n2. \n3. c',
+    '1. first\n2. second',
+    '1. one\n   also one\n2. two\n',
+    '1. one also one\n2. two',
+    '> # H\n>\n> para\n>\n> ```py\n> x = 1\n> ```',
+    '> # H\n>\n> para\n>\n> ```py\n> x = 1\n> ```\n',
+    '> ## Quoted\n>\n> ```py\n> x = 1\n> ```',
+    '> ## Quoted\n>\n> ```py\n> x = 1\n> ```\n',
+    '> ## Quoted heading',
+    '> - a\n>   b\n> - c\n',
+    '> - a b\n> - c',
+    '> ```sh\n> one\n> two\n> ```',
+    '> ```sh\n> one\n> two\n> ```\n',
+    '> a\n\n>\n\n> b',
+    '> a\n\n>\n\n> b\n',
+    '> a\n>\n> - b\n> - c',
+    '> a\n>\n> - b\n> - c\n',
+    '> a\n>\n> b',
+    '> a\n>\n> b\n',
+    '> a\n> b\n',
+    '> a\nb\n',
+    '> a b',
+    '> line one\n> line two',
+    '> no space',
+    '> quoted text',
+    '>no space\n',
+    'Hello world',
+    'Some text here.',
+    '[click](https://example.com)',
+    '[text](http://example.com) then ![alt](img.png)',
+    '[text](http://example.com) then ![alt](img.png)\n',
+    '```\ncode\n```',
+    '```\nline1\nline2\nline3\n```',
+    '```\nstuff\n```',
+    '```a``b```',
+    '```python\ncode\n```',
+    '```python\nprint(1)\n```',
+    '```python\nprint(1)\n```\n\n```python\nprint(2)\n```',
+    '```python\nprint(42)\n```',
+    '```python\npy\n```\n\n```rust\nrs\n```',
+    '``double``',
+    'a\n\nb',
+    'above\n\n---\n\nbelow',
+    'after',
+    'before',
+    'hello\nworld\n',
+    'hello *world* `code`',
+    'hello world',
+    'line one\nline two',
+    'para one\n\npara two',
+    'use `code` here',
+    'x `    `',
+    'x `   x   `',
+    'x `  x  `',
+    'x ` `',
+    'x ` a`',
+    'x ``  `  ``',
+    'x ``  `x`  ``',
+    'x `` `x ``',
+    'x `` x` ``',
+    'x ```a``b```',
+    'x ``a`b``',
+    'x `a `',
+    'x `code`',
+    '| A | B |\n| --- | --- |\n| 1 | 2 |',
+    '| A | B |\n|---|---|\n| 1 | 2 |',
+    '| X | Y |\n| --- | --- |\n| a | b |\n| c | d |',
+    '~~~\ncode\n~~~',
+    '\ufeffhi',
+]
+
+#: The large ones, by the expression that builds each.  The two nested
+#: 5,000 deep (`'>' * 5000 + ' x'` and `'- ' * 5000 + 'x'`) are not here:
+#: they are past the call stack on every runtime, which
+#: `tests/test_markdown_in_module_1731.py` pins as a depth test.
+HOST_TEST_LARGE: dict[str, str] = {
+    "headings-200": "# heading\n\nparagraph text\n\n" * 200,
+    "numeral-5000": "9" * 5000 + ". x",
+    "siblings-20000": "x\n\n" * 20000,
+}
+
+#: Trees the same tests rendered or walked, in the oracle's tuple form
+#: (`tests/md_spec_oracle.py`).
+HOST_TEST_TREES: list[tuple] = [
+    ('heading', 2, [('text', 'Title')]),
+    ('para', [('text', 'Hello')]),
+    ('codeblock', 'python', 'print(42)'),
+    ('break',),
+    ('para', [('emph', [('text', 'italic')])]),
+    ('para', [('strong', [('text', 'bold')])]),
+    ('para', [('link', [('text', 'click')], 'https://example.com')]),
+    ('para', [('image', 'alt', 'img.png')]),
+    ('doc', [('heading', 1, [('text', 'Hello')])]),
+    ('doc', [('para', [('text', 'Some text here.')])]),
+    ('doc', [('codeblock', 'python', 'print(42)')]),
+    ('doc', [('list', False, [[('para', [('text', 'item 1')])], [('para', [('text', 'item 2')])]])]),
+    ('doc', [('list', True, [[('para', [('text', 'first')])], [('para', [('text', 'second')])]])]),
+    ('doc', [('quote', [('para', [('text', 'quoted')])])]),
+    ('doc', [('table', [[[('text', 'A')], [('text', 'B')]], [[('text', '1')], [('text', '2')]]])]),
+    ('doc', [('quote', [('para', [('text', 'a')]), ('para', [('text', 'b')])])]),
+    ('doc', [('quote', [('para', [('text', 'a')]), ('list', False, [[('para', [('text', 'b')])], [('para', [('text', 'c')])]])])]),
+    ('doc', [('quote', [('heading', 1, [('text', 'H')]), ('para', [('text', 'para')]), ('codeblock', 'py', 'x = 1')])]),
+    ('doc', [('break',), ('quote', [])]),
+    ('doc', [('quote', [('para', [('text', 'a')])]), ('quote', []), ('quote', [('para', [('text', 'b')])])]),
+    ('para', [('code', 'code')]),
+    ('para', [('text', 'x '), ('code', 'code')]),
+    ('para', [('code', 'a`b')]),
+    ('para', [('text', 'x '), ('code', 'a`b')]),
+    ('para', [('code', 'a``b')]),
+    ('para', [('text', 'x '), ('code', 'a``b')]),
+    ('para', [('code', '`x')]),
+    ('para', [('text', 'x '), ('code', '`x')]),
+    ('para', [('code', 'x`')]),
+    ('para', [('text', 'x '), ('code', 'x`')]),
+    ('para', [('code', ' ')]),
+    ('para', [('text', 'x '), ('code', ' ')]),
+    ('para', [('code', ' x ')]),
+    ('para', [('text', 'x '), ('code', ' x ')]),
+    ('para', [('code', '  ')]),
+    ('para', [('text', 'x '), ('code', '  ')]),
+    ('para', [('code', '  x  ')]),
+    ('para', [('text', 'x '), ('code', '  x  ')]),
+    ('para', [('code', ' `x` ')]),
+    ('para', [('text', 'x '), ('code', ' `x` ')]),
+    ('para', [('code', ' ` ')]),
+    ('para', [('text', 'x '), ('code', ' ` ')]),
+    ('para', [('code', ' a')]),
+    ('para', [('text', 'x '), ('code', ' a')]),
+    ('para', [('code', 'a ')]),
+    ('para', [('text', 'x '), ('code', 'a ')]),
+    ('para', [('code', '`x`')]),
+    ('list', False, [[]]),
+    ('list', False, [[], [('para', [('text', 'b')])]]),
+    ('list', False, [[('para', [('text', 'a')])], []]),
+    ('list', True, [[('para', [('text', 'a')])], [], [('para', [('text', 'c')])]]),
+    ('doc', [('list', False, []), ('para', [('text', 'after')])]),
+    ('doc', [('para', [('text', 'after')])]),
+    ('doc', [('para', [('text', 'before')]), ('list', False, [])]),
+    ('doc', [('para', [('text', 'before')])]),
+    ('doc', [('para', [('text', 'a')]), ('table', []), ('para', [('text', 'b')])]),
+    ('doc', [('para', [('text', 'a')]), ('para', [('text', 'b')])]),
+    ('quote', [('para', [('text', 'first')]), ('para', [('text', 'second')])]),
+    ('doc', [('heading', 1, [('text', 'Title')]), ('para', [('text', 'Text')])]),
+    ('doc', [('quote', [('heading', 2, [('text', 'Quoted heading')])])]),
+    ('doc', [('codeblock', 'python', 'code')]),
+    ('doc', [('codeblock', '', 'code')]),
+    ('doc', [('codeblock', 'python', 'print(1)')]),
+    ('doc', [('codeblock', 'python', 'print(1)'), ('codeblock', 'python', 'print(2)')]),
+    ('doc', [('codeblock', 'python', 'py'), ('codeblock', 'rust', 'rs')]),
+    ('doc', [('heading', 1, [('text', 'Welcome')]), ('para', [('text', 'Hello, '), ('strong', [('text', 'world')]), ('text', '!')]), ('codeblock', 'vera', 'let x = 42')]),
+    ('heading', 1, [('text', 'Welcome')]),
+    ('para', [('text', 'Hello, '), ('strong', [('text', 'world')]), ('text', '!')]),
+    ('codeblock', 'vera', 'let x = 42'),
+    ('doc', [('heading', 1, [('text', 'Title '), ('emph', [('text', 'emph')]), ('text', ' '), ('strong', [('text', 'strong')]), ('text', ' '), ('code', 'code')]), ('para', [('text', 'Para '), ('link', [('text', 'link')], 'https://x.example/'), ('text', ' and '), ('image', 'alt', 'img.png'), ('text', ' tail')]), ('quote', [('para', [('text', 'quoted '), ('emph', [('text', 'deep')]), ('text', ' text')])]), ('list', False, [[('para', [('text', 'alpha')])], [('para', [('text', 'beta')])]]), ('list', True, [[('para', [('text', 'one')])], [('para', [('text', 'two')])]]), ('break',), ('table', [[[('text', 'h1')], [('text', 'h2')]], [[('emph', [('text', 'c1')])], [('text', 'c2')]]]), ('codeblock', 'py', 'code_here()')]),
+    ('doc', [('para', [('text', '\ufeffhi')])]),
+    ('doc', [('list', False, [[('para', [('text', 'first continued')])], [('para', [('text', 'second')])]]), ('list', True, [[('para', [('text', 'one also one')])], [('para', [('text', 'two')])]]), ('quote', [('heading', 2, [('text', 'Quoted')]), ('codeblock', 'py', 'x = 1')])]),
+    ('list', False, [[('para', [('text', 'first continued')])], [('para', [('text', 'second')])]]),
+    ('para', [('text', 'first continued')]),
+    ('para', [('text', 'second')]),
+    ('list', True, [[('para', [('text', 'one also one')])], [('para', [('text', 'two')])]]),
+    ('para', [('text', 'one also one')]),
+    ('para', [('text', 'two')]),
+    ('quote', [('heading', 2, [('text', 'Quoted')]), ('codeblock', 'py', 'x = 1')]),
+    ('heading', 2, [('text', 'Quoted')]),
+    ('codeblock', 'py', 'x = 1'),
+    ('doc', [('list', False, [[('para', [('text', 'first continued')])]])]),
+    ('doc', [('quote', [('para', [('text', 'a b')])])]),
+    ('doc', [('quote', [('heading', 2, [('text', 'Quoted')]), ('codeblock', 'py', 'x = 1')])]),
+    ('doc', [('para', [('text', 'hello world')])]),
+    ('doc', [('list', True, [[('para', [('text', 'one also one')])], [('para', [('text', 'two')])]])]),
+    ('doc', [('quote', [('para', [('text', 'no space')])])]),
+    ('doc', [('para', [('code', 'a`b')])]),
+    ('doc', [('quote', [('list', False, [[('para', [('text', 'a b')])], [('para', [('text', 'c')])]])])]),
+    ('doc', [('quote', [('codeblock', 'sh', 'one\ntwo')])]),
+    ('doc', [('list', False, [[('para', [('text', 'item')]), ('codeblock', 'py', 'a = 1\nb = 2')]])]),
+    ('doc', [('para', [('emph', [('text', 'em')]), ('text', ' and '), ('strong', [('text', 'strong')]), ('text', ' and '), ('code', 'code'), ('text', ' in one line')])]),
+    ('doc', [('para', [('link', [('text', 'text')], 'http://example.com'), ('text', ' then '), ('image', 'alt', 'img.png')])]),
+    ('doc', [('heading', 1, [('text', 'Title')]), ('para', [('text', 'Intro line continued here.')]), ('quote', [('para', [('text', 'note one note two')])]), ('list', False, [[('para', [('text', 'a b')])], [('para', [('text', 'c')])]]), ('codeblock', 'rs', 'fn one() {}\nfn two() {}'), ('break',)]),
+    ('doc', [('para', [('code', 'code')])]),
+    ('doc', [('para', [('code', '`x')])]),
+    ('doc', [('para', [('code', 'x`')])]),
+    ('doc', [('para', [('code', 'double')])]),
+    ('doc', [('codeblock', 'a``b```', '')]),
+    ('doc', [('para', [('code', '  ')])]),
+    ('doc', [('para', [('code', '  x  ')])]),
+    ('doc', [('para', [('code', ' ')])]),
+    ('doc', [('para', [('code', ' `x` ')])]),
+    ('doc', [('para', [('code', ' a')])]),
+    ('doc', [('para', [('code', 'a ')])]),
+    ('doc', [('para', [('code', '`x`')])]),
+    ('doc', [('list', False, [[], [('para', [('text', 'b')])]])]),
+    ('doc', [('list', True, [[('para', [('text', 'a')])], [], [('para', [('text', 'c')])]])]),
+    ('doc', [('quote', [('codeblock', 'sh', 'one\ntwo\nthree')])]),
+    ('doc', [('quote', [('doc', [('para', [('text', 'first')]), ('para', [('text', 'second')])])])]),
+    ('doc', [('quote', [('para', [('text', 'first')]), ('para', [('text', 'second')])])]),
+    ('doc', [('heading', 1, [('text', 'Title')])]),
+    ('heading', 1, [('text', 'Title')]),
+    ('codeblock', 'python', 'code'),
+    ('doc', [('heading', 1, [('text', 'Just a heading')])]),
+    ('doc', [('para', [('emph', [('text', 'emphasis')])])]),
+    ('doc', [('para', [('strong', [('text', 'bold')])])]),
+    ('doc', [('para', [('text', 'use '), ('code', 'code'), ('text', ' here')])]),
+    ('doc', [('para', [('link', [('text', 'click')], 'https://example.com')])]),
+    ('doc', [('para', [('image', 'alt', 'img.png')])]),
+    ('doc', [('quote', [('para', [('text', 'quoted text')])])]),
+    ('doc', [('list', False, [[('para', [('text', 'one')])], [('para', [('text', 'two')])]])]),
+    ('doc', [('para', [('text', 'above')]), ('break',), ('para', [('text', 'below')])]),
+]

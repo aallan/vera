@@ -82,7 +82,7 @@ LIBRARY_DIR = Path(__file__).parent / "library"
 #: order of the source buffer the injected declarations' spans index into.
 LIBRARY_FILES: tuple[str, ...] = (
     "core", "option", "result", "array", "string", "io", "json", "html",
-    "request", "response",
+    "markdown", "request", "response",
 )
 
 @functools.lru_cache(maxsize=None)
@@ -203,6 +203,13 @@ _HTML_NAMES = frozenset({
     "HtmlNode", "HtmlElement", "HtmlText", "HtmlComment",
     "html_parse", "html_to_string", "html_query", "html_text",
     "html_attr",
+})
+#: The Markdown file's functions.  Its data types are the checker's own
+#: (:data:`BUILTIN_ADT_NAMES`), so a program that only builds an ``MdBlock``
+#: demands nothing.
+_MD_NAMES = frozenset({
+    "md_parse", "md_render", "md_has_heading", "md_has_code_block",
+    "md_extract_code_blocks",
 })
 _HTTP_SERVER_NAMES = frozenset({"Request", "Response", "HttpServer"})
 #: Per HttpServer type, the names that use that type: the type (which is
@@ -452,8 +459,9 @@ def _library_signatures() -> Mapping[str, Signature]:
         d for d in decls if isinstance(d, ast.TypeAliasDecl))
     env = AliasEnv(
         aliases=aliases.aliases, alias_params=aliases.alias_params,
-        data_types={d.name: index for index, d in enumerate(decls)
-                    if isinstance(d, ast.DataDecl)})
+        data_types={**{name: -1 for name in BUILTIN_ADT_NAMES},
+                    **{d.name: index for index, d in enumerate(decls)
+                       if isinstance(d, ast.DataDecl)}})
     out: dict[str, Signature] = {}
     for fn in (d for d in decls if isinstance(d, ast.FnDecl)):
         forall = fn.forall_vars or ()
@@ -635,6 +643,8 @@ def prelude_declarations(
                  or _modules_demand(modules, _JSON_NAMES)),
         "html": (_source_mentions_html(program)
                  or _modules_demand(modules, _HTML_NAMES)),
+        "markdown": (_mentions(program, _MD_NAMES)
+                     or _modules_demand(modules, _MD_NAMES)),
         **{
             http_type.lower(): entry_http or _modules_demand(
                 modules, _HTTP_SERVER_TYPE_NAMES[http_type])

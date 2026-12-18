@@ -886,7 +886,7 @@ How Vera language features (by spec chapter) map to test files and example progr
 | Ch 4: Expressions | Nested constructor patterns in match | test_codegen_* | ch04_match_nested | pattern_matching |
 | Ch 8: Modules | Imports, cross-module typing and codegen | test_codegen_modules, test_resolver | none | modules |
 | Ch 11: Compilation | Every declaration under its link name: two modules' same-named declarations compile apart | test_resolver_1694, test_codegen_modules | none | none |
-| Ch 9: Stdlib | Markdown (md_parse, md_render, md_has_heading, md_has_code_block, md_extract_code_blocks) | test_codegen_*, test_markdown | ch09_markdown | markdown |
+| Ch 9: Stdlib | Markdown (md_parse, md_render, md_has_heading, md_has_code_block, md_extract_code_blocks) | test_codegen_*, test_markdown_in_module_1731 | ch09_markdown | markdown |
 | Ch 9: Stdlib | Regex (regex_match, regex_find, regex_find_all, regex_replace) | test_codegen_*, test_checker_* | ch09_regex | regex |
 | Ch 9: Stdlib | Map, Set, Decimal collections | test_codegen_*, test_checker_* | ch09_map, ch09_set, ch09_decimal, ch09_decimal_generics | collections |
 | Ch 9: Stdlib | Json (json_parse, json_stringify, json_get, json_array_get, json_array_length, json_keys, json_has_field, json_type) | test_codegen_*, test_checker_* | ch09_json | json |
@@ -904,18 +904,16 @@ How Vera language features (by spec chapter) map to test files and example progr
 
 A test module's other helpers are its own rather than shared through `conftest.py`.  `conftest.py` holds four autouse fixtures and three hooks of its own.  Three fixtures are session-scoped: the scrub of an inherited `VERA_Z3_TIMEOUT_MS`, so a tier assertion that names no budget of its own measures the default (an explicit `timeout_ms=` still outranks the environment); the scrub of every inherited `GIT_*` variable, so a test's git never reaches the repository being committed ([A test's git must not reach the repository being committed](#a-tests-git-must-not-reach-the-repository-being-committed)); and the opt-in JS coverage directory.  The fourth, `_marked_budget`, runs a test under the budget its `budget` or `stress` marker names.  `pytest_configure` hands the watchdog its stderr and installs `tests/z3_finalizers.py`, which holds a Z3 object's finalizer when the garbage collector runs it on a thread other than the test's, since a Z3 context is not thread-safe (#1673).  `pytest_runtest_teardown`, once a test's fixtures and their patches are undone, runs those held finalizers on the test's thread and empties `vera.disclosure`'s manifest cache, whose key covers a manifest's inputs but not a compiler a test has patched (#1665).  `pytest_terminal_summary` sums the counts `test_distrust_corpus.py` records into a single session line.
 
-Three groups of test files share helpers through a module of their own: the `test_checker_*.py` files import theirs from `tests/checker_helpers.py`; the `test_codegen_*.py` feature files import theirs, with the `_INLINE_BUILTIN_NAMES` fixture constant, from `tests/codegen_helpers.py`; and the `test_verifier_*.py` theme files import theirs, with the `EXAMPLES_DIR` / `ALL_EXAMPLES` corpus constants and the `_MK` source template, from `tests/verifier_helpers.py`.  `tests/json_spec_oracle.py` is not a shared helper but an oracle: spec §9.7.1's rules written in Python from the specification's text, which `tests/test_json_in_module_1731.py` holds the in-module `json_parse` and `json_stringify` to.
+Three groups of test files share helpers through a module of their own: the `test_checker_*.py` files import theirs from `tests/checker_helpers.py`; the `test_codegen_*.py` feature files import theirs, with the `_INLINE_BUILTIN_NAMES` fixture constant, from `tests/codegen_helpers.py`; and the `test_verifier_*.py` theme files import theirs, with the `EXAMPLES_DIR` / `ALL_EXAMPLES` corpus constants and the `_MK` source template, from `tests/verifier_helpers.py`.  `tests/json_spec_oracle.py` is not a shared helper but an oracle: spec §9.7.1's rules written in Python from the specification's text, which `tests/test_json_in_module_1731.py` holds the in-module `json_parse` and `json_stringify` to, and `tests/md_spec_oracle.py` is spec §9.7.3's, which `tests/test_markdown_in_module_1731.py` holds the five in-module Markdown functions to.
 
 A test file that runs a compiled module in the browser harness under Node reads whether it can from `tests/node_helpers.py`: `NODE`, `HARNESS`, and `needs_node`, a skip that holds unless the `node` on `PATH` starts with `--experimental-wasm-exnref`.  A Node that lacks the flag (Node 18, say) exits before it loads the module, so a file that asks only whether `node` exists fails there instead of skipping.
 
-`tests/md_parse_corpus.py` and `tests/md_parse_bridge.mjs` are the two legs of
-the `md_parse` parity gate, and are a pair for the same reason: the
-Python module holds the corpus AND the canonical positional ADT encoding, and
-the `.mjs` bridge (the browser leg, one Node process for the whole corpus)
-reads that corpus as JSON and re-implements only the encoding.  A corpus
-written twice would let the gate pass on two hosts that were never asked the
-same question, and an encoding compared after re-parsing would stop being a
-byte comparison, which is what makes it able to see plain-text run grouping.
+`tests/md_parse_corpus.py` holds the `md_parse` corpus once: the known
+divergence classes, every block-opening line template taken one, two and three
+at a time, every inline shape in the positions that reach the inline parser, a
+carriage-return leg, a seeded fuzz leg, and the inputs and trees the retired
+host implementation's own tests pinned.  `tests/test_markdown_in_module_1731.py`
+parses each case on every runtime and compares the tree with the oracle's.
 
 `tests/program_generator.py` is the program generator ([Program
 Generator](#program-generator)): it writes a program's files and its edits

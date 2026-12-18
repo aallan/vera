@@ -12,7 +12,7 @@ The standard library comprises:
 - **Built-in functions**: `array_length`, `array_append`, `array_range`, and `array_concat` for arrays, numeric operations (`abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `pow`), type conversions (`int_to_float`, `float_to_int`, `nat_to_int`, `int_to_nat`, `byte_to_int`, `int_to_byte`), Float64 predicates (`float_is_nan`, `float_is_infinite`, `nan`, `infinity`), string search (`string_contains`, `string_starts_with`, `string_ends_with`, `string_index_of`), string transformation (`string_strip`, `string_upper`, `string_lower`, `string_replace`, `string_split`, `string_join`, `string_char_code`, `string_from_char_code`), regular expressions (`regex_match`, `regex_find`, `regex_find_all`, `regex_replace`), plus functions for vector similarity, which are specified but not implemented (§9.6.19).
 - **Decimal type**: `Decimal` for exact decimal arithmetic via host imports (see §9.7.2). Exact in both the Python runtime (`decimal.Decimal`) and the browser runtime (scaled-BigInt engine), which mirror each other operation-for-operation over finite decimal values.
 - **Json type**: `Json` ADT for structured data interchange: parse, query, and serialize JSON via the built-in functions §9.7.1 lists.
-- **Markdown type**: `MdBlock` and `MdInline` ADTs for agent-oriented document structure: parse, render, and query Markdown via pure host-import functions (see §9.7.3).
+- **Markdown type**: `MdBlock` and `MdInline` ADTs for agent-oriented document structure: parse, render, and query Markdown with pure functions written in the standard library's Vera source (see §9.7.3).
 - **Html type**: `HtmlNode` ADT for parsing and querying HTML documents: parse, serialize, query, and extract text via the built-in functions §9.7.4 lists.
 - **Built-in abilities**: `Eq`, `Ord`, `Hash` and `Show`, the type constraints for generic programming. The `Ordering` ADT (`Less`, `Equal`, `Greater`) supports `Ord`'s `compare` operation.
 
@@ -57,7 +57,7 @@ Every Vera program implicitly has access to a **standard prelude** that provides
 
 In addition, Option/Result combinators (`option_unwrap_or`, `option_map`, `option_and_then`, `result_unwrap_or`, `result_map`) and array operations (`array_slice`, `array_map`, `array_filter`, `array_fold`) are automatically available.
 
-The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `io`, `json`, `html`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions; the rest are part of every program.
+The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `io`, `json`, `html`, `markdown`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions, and the `markdown` file only when one of them names its functions (`MdBlock` and `MdInline` are built-in types); the rest are part of every program.
 
 An operation of the `IO` effect may be defined in the library rather than by a host: the function `io_op` in `io.vera` is the definition of the operation `IO.op`.  Its declaration is where the operation's signature is written; a qualified call `IO.op(...)` is a call of it, reached as a call of any library function is; and it is not a built-in a program calls by its own name (a call `io_op(...)` is refused as a call of an unknown function, E200, and a declaration of that name as a redefinition, E151).  `IO.read_file` and `IO.write_file` are defined so (Section 9.5.1).
 
@@ -2628,6 +2628,8 @@ public fn md_parse(@String -> @Result<MdBlock, String>)
 ```
 
 Parses a Markdown string into an `MdDocument`. Returns `Err` if parsing fails. This is pure. It transforms one value to another with no side effects.
+
+**Nesting** is bounded only by the heap, in `md_parse`, `md_render` and the three accessors below alike. A document of any depth that fits in memory parses, renders and answers each accessor, and one that does not stops the program with `heap_exhausted` (Chapter 12, Section 12.5.2); each function keeps the containers and spans still open in a list on the heap, so depth costs no call stack.
 
 Every runtime produces the same `MdBlock` (§12.9.3), and the rules below are what makes that a checkable claim rather than a coincidence of two hand-written parsers. They pin the *grammar*, where the constructors above pin only the result: a document that parses to different ADTs on two hosts is a §12.9.3 violation even when the two render to the same text, because a program can `match` on a paragraph's children and count them.
 

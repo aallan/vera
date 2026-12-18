@@ -1873,16 +1873,16 @@ class TestHostPrintInvalidUtf8589:
     The decode invariant now lives in ONE place —
     ``vera.runtime.text.safe_utf8_decode`` (#592) — whose sole direct caller is
     the shared ``_slice_and_decode`` helper (``vera/runtime/heap.py``).  The
-    three WASM-memory string readers — ``_read_wasm_string`` and
-    ``_read_string_export`` there and markdown ``_read_string`` — all delegate to
+    two WASM-memory string readers — ``_read_wasm_string`` and
+    ``_read_string_export`` there — both delegate to
     it, as do the host imports that decode user Strings (``host_print`` /
     ``host_stderr`` / ``host_contract_fail``) plus the String-return extractor
     (which route through the readers), so no ``.decode(...)`` call survives
     outside ``_slice_and_decode``.  The unit
-    test pins the helper; three end-to-end tests wire the *real* readers through
+    test pins the helper; two end-to-end tests wire the *real* readers through
     a synthetic WAT module and assert no Python ``UnicodeDecodeError`` escapes
     the trampoline (a strict decode would) — which transitively covers the host
-    imports / extractor that route through them.  A fourth end-to-end test keeps
+    imports / extractor that route through them.  A third end-to-end test keeps
     a mirrored ``host_print`` closure to pin the wasmtime-trampoline fact itself
     (that a strict host decode escapes as a "python exception" cause); it does
     not exercise production code, since ``host_print`` now delegates to
@@ -1896,9 +1896,9 @@ class TestHostPrintInvalidUtf8589:
         """The SSOT helper (#592) is the single home for the #589
         invariant: invalid bytes become U+FFFD, never a
         ``UnicodeDecodeError``.  This pins the *helper's* behaviour; the
-        three end-to-end tests below confirm each real reader
-        (``_read_wasm_string`` / ``_read_string_export`` / markdown
-        ``_read_string``) actually routes through it, and the host_print
+        two end-to-end tests below confirm each real reader
+        (``_read_wasm_string`` / ``_read_string_export``) actually routes
+        through it, and the host_print
         test pins the wasmtime-trampoline fact itself.
         """
         from vera.runtime.text import safe_utf8_decode
@@ -1990,25 +1990,6 @@ class TestHostPrintInvalidUtf8589:
         from vera.runtime.heap import _read_wasm_string
 
         results = self._run_reader_over_invalid_bytes(_read_wasm_string)
-        assert len(results) == 1
-        assert "hello " in results[0]
-        assert " world" in results[0]
-        assert "�" in results[0], (
-            f"Expected U+FFFD where 0xc1 was; got {results[0]!r}"
-        )
-
-    def test_markdown_read_string_replaces_invalid_bytes_end_to_end(
-        self,
-    ) -> None:
-        """The real ``vera/wasm/markdown.py::_read_string`` — invoked
-        from every Markdown host import (host_md_render /
-        host_md_has_heading / host_md_extract_text /
-        host_md_count_blocks) — has the same contract as
-        _read_wasm_string and is pinned the same way (#589).
-        """
-        from vera.wasm.markdown import _read_string
-
-        results = self._run_reader_over_invalid_bytes(_read_string)
         assert len(results) == 1
         assert "hello " in results[0]
         assert " world" in results[0]
@@ -2782,7 +2763,7 @@ class TestRuntimePackageImportHygiene421:
         import sys
 
         modules = [
-            "heap", "traps", "random", "math", "md",
+            "heap", "traps", "random", "math",
             "regex", "html", "decimal", "http", "inference",
             "state",
         ]

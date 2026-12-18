@@ -15,8 +15,8 @@ The wasmtime host layer, extracted from `vera/codegen/api.py` (#421):
   the runtime's own state, which stops the program.
 - one module per **optional effect family**, each exposing a single
   `register_<family>(linker, ...)` that defines and registers its
-  wasmtime host callbacks: `random`, `math`, `md`, `json`, `regex`,
-  `html`, `decimal`, `http`, `inference`, `state`.
+  wasmtime host callbacks: `random`, `math`, `regex`, `html`,
+  `decimal`, `http`, `inference`, `state`.
 
 The IO host bindings are deliberately NOT here: IO is execute()'s
 observation channel (its buffers become `ExecuteResult` fields), not a

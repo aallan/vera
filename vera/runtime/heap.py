@@ -157,11 +157,7 @@ def _require_readable(
     one :func:`_read_wasm_string` grew under #1145 — for the same
     reason.  Its callers are :func:`_read_i32_at` and
     :func:`_read_bytes_at` (the ``decode_response_adt`` path),
-    :func:`_read_i32` (reached from the HTML and Markdown readers), and
-    ``markdown.py``'s own
-    ``_read_i32`` / ``_read_i64`` / ``_read_string`` (walking a
-    guest-built AST; the last reaches the slice through
-    :func:`_slice_and_decode`).  Each
+    and :func:`_read_i32` (reached from the HTML readers).  Each
     slices a raw ``ctypes`` pointer, which bounds-checks nothing: an
     offset past the end reads into wasmtime's guard page and takes the
     HOST down with ``SIGBUS``, not the guest with a trap.  A negative
@@ -241,7 +237,7 @@ def _read_bytes_at(
 # freed memory.  Same #570/#515/#593 bug class but on the host side.
 #
 # ``_ShadowGuard`` provides exception-safe push/pop discipline.
-# Used by ``write_html`` / markdown serde to
+# Used by ``write_html`` to
 # root intermediate ``arr_ptr`` / ``name_ptr`` / ``wrapper_ptr``
 # across sub-tree recursion and the final Result wrapper alloc.
 #

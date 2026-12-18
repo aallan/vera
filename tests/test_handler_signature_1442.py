@@ -58,9 +58,6 @@ from vera.runtime.heap import (
     _read_i32_at,
     _require_readable,
 )
-from vera.wasm.markdown import _read_i32 as _md_read_i32
-from vera.wasm.markdown import _read_i64 as _md_read_i64
-from vera.wasm.markdown import _read_string as _md_read_string
 from vera.runtime.server import make_server, validate_handler
 
 
@@ -421,15 +418,12 @@ class TestTheDecodersAreBoundsChecked:
 
         The first fix guarded `_read_i32_at` / `_read_bytes_at` because
         those are what `decode_response_adt` uses.  That was the wrong
-        boundary: `heap._read_i32` takes the same raw slice (`heap._read_f64`,
-        its sibling on the host `json_stringify` path, went with that host
-        in #1731), and `markdown._read_i32` / `_read_i64` are a second and
-        third copy walking a guest-built AST by pointers read out of
-        that AST (the string reader beside them is the fifth, checked in
-        its own cell below because it takes a pair).  In every one of
-        them the offset is guest DATA rather
-        than an allocator's answer, which is the property that makes a
-        raw slice unsafe.
+        boundary: `heap._read_i32` takes the same raw slice, and its offset
+        is guest DATA rather than an allocator's answer, which is the
+        property that makes a raw slice unsafe.  (`heap._read_f64`, on the
+        host `json_stringify` path, and Markdown's `_read_i32`, `_read_i64`
+        and `_read_string`, walking a guest-built AST, went with those hosts
+        in #1731.)
 
         Enumerated from the code (`memory.data_ptr` followed by a raw
         slice) rather than from memory, so the claim is checkable.  The
@@ -441,8 +435,6 @@ class TestTheDecodersAreBoundsChecked:
         size, caller = self._memory_and_caller()
         for reader, width, name in [
             (_read_i32, 4, "heap._read_i32"),
-            (_md_read_i32, 4, "markdown._read_i32"),
-            (_md_read_i64, 8, "markdown._read_i64"),
         ]:
             for offset in (size + 4096, size - (width - 2), -8):
                 with pytest.raises(
@@ -452,35 +444,6 @@ class TestTheDecodersAreBoundsChecked:
             # ...and each still reads what is genuinely in range.
             reader(caller, 0)
             reader(caller, size - width)
-
-    def test_the_markdown_string_reader_is_guarded(self) -> None:
-        """The fifth member, which a `data_ptr` grep does not show.
-
-        `markdown._read_string` never touches `data_ptr` itself: it hands
-        the guest's `(ptr, len)` pair to `heap._slice_and_decode`, whose
-        own docstring says the slice bounds-checks nothing and every
-        caller must.  `_read_wasm_string` does; this one did not, and the
-        family enumeration above missed it for exactly that reason — the
-        rule "a raw slice of `data_ptr`" has to include slices reached
-        through a shared helper.  The pair is guest data in both routes
-        in: the Markdown host imports receive it as i32 arguments, and
-        `_read_string_pair` reads it out of a guest-built AST.
-        """
-        size, caller = self._memory_and_caller()
-        for ptr, length, why in [
-            (size + 4096, 4, "past the end"),
-            (size - 2, 4, "straddling the end"),
-            (-8, 4, "negative pointer"),
-            (0, -1, "negative length"),
-            (16, size, "length overflowing the pointer"),
-        ]:
-            with pytest.raises(wasmtime.WasmtimeError, match="out of bounds"):
-                _md_read_string(caller, ptr, length)
-        # The control: an in-range pair still decodes the bytes that are there.
-        memory = caller["vera.memory"]
-        memory.write(caller, b"hello, guest", 0)
-        assert _md_read_string(caller, 0, 12) == "hello, guest"
-        assert _md_read_string(caller, size - 4, 4) is not None  # exactly at the limit
 
     def test_in_bounds_reads_still_work(self) -> None:
         """The control: a guard that refuses everything is not a fix."""

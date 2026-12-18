@@ -50,7 +50,7 @@ class CallsMixin:
     - ``CallsContainersMixin``  (calls_containers.py) — Map/Set/Decimal
     - ``CallsEncodingMixin``    (calls_encoding.py)   — Base64/URL
     - ``CallsHandlersMixin``    (calls_handlers.py)   — Show/Hash/handle
-    - ``CallsMarkupMixin``      (calls_markup.py)     — JSON/HTML/Md/Regex
+    - ``CallsMarkupMixin``      (calls_markup.py)     — HTML/Regex/async
     - ``CallsMathMixin``        (calls_math.py)
     - ``CallsParsingMixin``     (calls_parsing.py)
     - ``CallsStringsMixin``     (calls_strings.py)
