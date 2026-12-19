@@ -434,7 +434,7 @@ The **standard prelude** automatically provides `Option<T>`, `Result<T, E>`, `Or
 | `string_to_bytes` | Function | `String → Array<Byte>`, pure (the string's UTF-8 bytes) |
 | `bytes_to_string` | Function | `Array<Byte> → Result<String, String>`, pure (UTF-8 decode) |
 | `url_encode` | Function | `String → String`, pure (RFC 3986 percent-encoding) |
-| `url_decode` | Function | `String → Result<String, String>`, pure |
+| `url_decode` | Function | `String → Result<String, String>`, pure (the library's: a percent-decoder then `bytes_to_string`) |
 | `url_parse` | Function | `String → Result<UrlParts, String>`, pure (RFC 3986 decomposition) |
 | `url_join` | Function | `UrlParts → String`, pure (reassemble URL) |
 | `md_parse` | Function | `String → Result<MdBlock, String>`, pure (Markdown → typed AST) |

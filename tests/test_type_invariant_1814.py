@@ -2881,7 +2881,7 @@ def _producer_row_checked_1928(source: str) -> bool | None:
 
 def _cell_param_1928(cell: tuple[str, ...]) -> object:
     cid = ".".join(cell)
-    marks = ([pytest.mark.xfail(strict=True, reason=(
+    marks = ([pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
         "#1928: a producer row with no check that the solver proves "
         "discloses; its proof is settled after the stand-in is made"))]
         if cid in _LOST_1928 else [])
