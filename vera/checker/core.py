@@ -868,6 +868,9 @@ class TypeChecker(
         self._forward_data_names: frozenset[str] = frozenset()
         self._forward_effect_names: frozenset[str] = frozenset()
         self._forward_effect_decls: dict[str, ast.EffectDecl] = {}
+        # #1731: every name THIS namespace declares, set by `_register_all`,
+        # which an E154's suggested replacement does not take.
+        self._namespace_names: frozenset[str] = frozenset()
         # #1552: the aliases THIS namespace declares, which a type expression
         # resolved during registration reads through, so one naming an alias
         # further down resolves it rather than meeting an unregistered name.
@@ -1450,6 +1453,10 @@ class TypeChecker(
         """Entry point: register modules, then local declarations, then check."""
         self._names = self._bind(program, frozenset())
         self._take_type_names(self._names.types.get(self._namespace_owner(), {}))
+        # #1731: known before the import rail asks for a suggestion;
+        # `_register_all` sets the same for a module's own checker.
+        from vera.checker.registration import _declared_names
+        self._namespace_names = _declared_names(program)
         self._register_modules(program)  # C7b: cross-module imports
         self._register_all(program)  # local declarations shadow imports
         self._binding = self._bind_calls(program)

@@ -323,6 +323,10 @@ USES: dict[str, tuple[str, int]] = {
     "json_parse": ('match json_parse("[1, 2, 3, 4]") '
                    "{ Ok(@Json) -> json_array_length(@Json.0), Err(@String) -> 0 }", 4),
     "json_stringify": ("nat_to_int(string_length(json_stringify(fix_arr(()))))", 7),
+    # A function in the library's reserved namespace (#1731) is not a
+    # program's to call: its use is a built-in whose body reaches it.
+    "vera_json_cell": ("nat_to_int(string_length(json_stringify("
+                       "JArray([JNull, JBool(true)]))))", 11),
     # Spec §9.7.3: a heading and a paragraph are two blocks; `# a` is a
     # heading of level 1 rendered in three bytes; the walks look inside a
     # document.
@@ -476,10 +480,11 @@ def _callers(name: str) -> list[str]:
 
 
 def library_private(name: str) -> bool:
-    """Whether *name* is in the library's reserved namespace (`vera_`,
-    #1731): a function the library's own functions call and a program does
-    not, so it has no use of its own, and is reached through a public one."""
-    return name.startswith("vera_")
+    """Whether *name* is in the library's reserved namespace (#1731): a
+    function the library's own functions call and a program cannot, reached
+    through a public one where the table gives it no use of its own."""
+    from vera.prelude import in_library_namespace
+    return in_library_namespace(name)
 
 
 def _public_reacher(name: str) -> str:
@@ -539,11 +544,13 @@ def _node(wasm: bytes, tmp_path: Path) -> str:
 
 def test_every_library_function_has_a_use() -> None:
     """A library function the instrument has no use for would escape it:
-    each public one has a use, and each private one is reached through one."""
+    each public one has a use, and each private one has one or is reached
+    through a public one that has."""
     graph = library_graph()
-    assert set(USES) == {name for name in graph if not library_private(name)}
+    assert {name for name in graph if not library_private(name)} <= set(USES)
+    assert set(USES) <= set(graph)
     for name in graph:
-        if library_private(name):
+        if library_private(name) and name not in USES:
             assert _public_reacher(name) in USES, name
 
 
@@ -796,7 +803,7 @@ def test_repro_the_registry_follows_the_library_file(tmp_path: Path) -> None:
 def test_a_library_function_without_a_since_is_refused(tmp_path: Path) -> None:
     """`LIBRARY_SINCE` holds the one fact a declaration cannot state, and
     the registry refuses to build when its keys are not exactly the
-    library's functions."""
+    library's built-ins."""
     site = tmp_path / "site"
     package = _installed_copy(site)
     json_file = package / "library" / "json.vera"
@@ -807,7 +814,7 @@ def test_a_library_function_without_a_since_is_refused(tmp_path: Path) -> None:
         capture_output=True, text=True, encoding="utf-8", timeout=120,
         check=False)
     assert listed.returncode != 0
-    assert "LIBRARY_SINCE must name exactly the library's functions" in listed.stderr
+    assert "LIBRARY_SINCE must name exactly the library's built-ins" in listed.stderr
     assert "missing ['json_is_null']" in listed.stderr
 
 
@@ -827,9 +834,13 @@ def test_repro_every_library_record_came_from_the_library() -> None:
         name: getattr(spec.lowering, "file", None)
         for name, spec in BUILTINS.items()
         if isinstance(spec.lowering, Prelude)}
-    # An operation's definition is not a built-in (spec section 9.1.2).
+    # An operation's definition is not a built-in, and nor is a function
+    # in the library's reserved namespace (spec section 9.1.2, #1731).
+    from vera.prelude import in_library_namespace
+
     assert came_from == {name: file for name, file in declared.items()
-                         if not _defines_operation(name)}
+                         if not _defines_operation(name)
+                         and not in_library_namespace(name)}
 
 
 def test_the_call_graph_is_not_empty() -> None:
@@ -1361,7 +1372,9 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "json_array_length": {("verified", "requires"): 1, ("tier3", "ensures"): 1},
     "json_as_int": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                     ("tier3", "float_to_int_domain"): 1},
-    # A function's `where` helpers count as the function's.
+    # A function's `where` helpers count as the function's.  #1731: one
+    # helper each fewer than before, the three-cell constructor json_parse
+    # and json_stringify each held, now the library's `vera_json_cell`.
     # #509: each `string_slice` call's character boundaries are checked at
     # run time (4 `tier3` `call_pre` in json_parse, 3 in json_stringify);
     # `string_from_char_code`'s code below 128 is proved at its 5 calls, as
@@ -1369,7 +1382,7 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # at their 6, whose bound also proves `55 + @Nat.0` and `87 + @Nat.0`
     # (one `int_overflow` each from `tier3` to `verified`); `js_escape_byte`'s
     # `requires(@Nat.0 < 256)` is checked at run time over `string_char_code`.
-    "json_parse": {("verified", "requires"): 34, ("verified", "ensures"): 34,
+    "json_parse": {("verified", "requires"): 33, ("verified", "ensures"): 33,
                    ("verified", "div_zero"): 19, ("verified", "int_overflow"): 23,
                    ("tier3", "call_pre"): 9, ("verified", "call_pre"): 7,
                    ("tier3", "decreases"): 6,
@@ -1379,7 +1392,7 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                    # placed in an array or a map, checked at run time over
                    # parse_float64's Ok (a built-in states no ensures).
                    ("verified", "refine_bind"): 2, ("tier3", "refine_bind"): 1},
-    "json_stringify": {("verified", "requires"): 15, ("verified", "ensures"): 15,
+    "json_stringify": {("verified", "requires"): 14, ("verified", "ensures"): 14,
                        ("verified", "div_zero"): 2, ("verified", "index_bounds"): 1,
                        ("verified", "int_overflow"): 13, ("verified", "nat_bind"): 5,
                        ("verified", "refine_bind"): 3, ("tier3", "call_pre"): 10,
@@ -1431,6 +1444,9 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                      ("tier3", "call_pre"): 1, ("tier3", "decreases"): 2,
                      ("tier3", "int_overflow"): 3, ("verified", "int_overflow"): 1,
                      ("tier3", "nat_sub"): 1},
+    # #1731: the work stack's cell json_parse and json_stringify share, a
+    # function in the library's reserved namespace (spec section 9.1.2).
+    "vera_json_cell": {("verified", "requires"): 1, ("verified", "ensures"): 1},
     # `url_decode`'s decoder reads its bytes through `string_char_code`,
     # three reads whose index domain is checked at run time; its measure is
     # left to the run here, as every library measure is.

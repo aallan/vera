@@ -132,33 +132,9 @@ ROLES: dict[str, tuple[str, ...]] = {
     "nat_to_int": ("value",),
     "int_to_nat": ("value",),
     "int_to_byte": ("value",),
-    # The maths library's own functions (#1731): each `Int` is an exponent,
-    # a word of a double, a quadrant, or a position in an array of words
-    # the library sized itself, none a size a program hands it.
+    # The maths library's bit conversion (#1731): its `Int` is a double's
+    # 64 bits, no size.
     "vera_float64_from_bits": ("library",),
-    "vera_from_words": ("library", "library"),
-    "vera_k_sin": ("library",),
-    "vera_k_tan": ("library",),
-    "vera_krp": ("library",),
-    "vera_krp_chop_zero": ("library", "library", "library", "library"),
-    "vera_krp_complement": ("library", "library", "library"),
-    "vera_krp_convert": ("library", "library", "library", "library"),
-    "vera_krp_distill": ("library", "library"),
-    "vera_krp_fq": ("library",),
-    "vera_krp_fq_sum": ("library", "library", "library"),
-    "vera_krp_get": ("library",),
-    "vera_krp_iget": ("library",),
-    "vera_krp_needed": ("library", "library"),
-    "vera_krp_q": ("library",),
-    "vera_krp_qs": ("library",),
-    "vera_krp_round": ("library", "library", "library", "library"),
-    "vera_krp_set_last": ("library",),
-    "vera_krp_sum_down": ("library",),
-    "vera_krp_sum_up": ("library", "library"),
-    "vera_krp_zero_above": ("library",),
-    "vera_rem_pio2": ("library",),
-    "vera_scalbn": ("library",),
-    "vera_trig_finish": ("library", "library"),
 }
 SIZING = frozenset({"count", "length", "index", "bound"})
 

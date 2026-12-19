@@ -57,6 +57,7 @@ from tests import pipeline
 from tests.node_helpers import HARNESS, harness_command, needs_node
 from tests.module_fixture_helpers import build_multi_module, module_value
 from vera import builtins as registry
+from vera.prelude import in_library_namespace
 from vera.builtins import (
     ABILITY_INTRINSICS,
     BUILTINS,
@@ -68,6 +69,7 @@ from vera.builtins import (
     Binding,
     BuiltinSpec,
     Host,
+    listed_builtins,
     Inline,
     Prelude,
     host_import,
@@ -255,10 +257,19 @@ def probe_source(spec: BuiltinSpec, *, delta: int = 0) -> str:
     return decls + _fn_source("probe", formals, ret, _effect_clause(spec), call)
 
 
+#: The built-ins a program can call: every record but those in the
+#: library's reserved namespace (the maths library's bit conversions,
+#: #1731), which a program naming is E154 and the library's bodies alone
+#: call; `test_maths_in_module_1731.py` reaches those through the maths
+#: functions.
+_ALL = [BUILTINS[name] for name in listed_builtins()]
+
+
 def every_builtin_source() -> str:
-    """One program calling every built-in once, one function each."""
+    """One program calling every built-in a program can call once, one
+    function each."""
     out: list[str] = []
-    for index, spec in enumerate(BUILTINS.values()):
+    for index, spec in enumerate(_ALL):
         aliases, formals, ret, call = probe_parts(spec, prefix=f"P{index}F")
         out.extend(f"type {n} = {d};\n\n" for n, d in aliases.items())
         out.append(_fn_source(f"probe_{index}", formals, ret,
@@ -271,7 +282,6 @@ def _declared(wat: str) -> dict[str, str]:
     return {m.group(1): m.group(0) for m in _IMPORT_LINE.finditer(wat)}
 
 
-_ALL = list(BUILTINS.values())
 _IDS = [spec.name for spec in _ALL]
 _HOSTED = [spec for spec in _ALL if isinstance(spec.lowering, Host)]
 _WITH_ARGS = [spec for spec in _ALL if spec.arity > 0]
@@ -320,7 +330,7 @@ def test_every_builtin_in_one_program() -> None:
     assert not checked.warnings, [d.description for d in checked.warnings][:5]
     compiled = pipeline.compile(source)
     assert compiled.ok, [d.description for d in compiled.diagnostics][:5]
-    assert set(compiled.exports) >= {f"probe_{i}" for i in range(len(BUILTINS))}
+    assert set(compiled.exports) >= {f"probe_{i}" for i in range(len(_ALL))}
 
 
 # ---------------------------------------------------------------------
@@ -651,12 +661,14 @@ def test_the_call_is_the_site_of_its_checks(spec: BuiltinSpec) -> None:
     assert {(c.line, c.column) for c in found} == {(line, 3)}
 
 
-@pytest.mark.parametrize("name", sorted(INTRINSICS))
+@pytest.mark.parametrize("name", sorted(
+    name for name in INTRINSICS if not in_library_namespace(name)))
 def test_a_call_at_another_arity_is_an_ordinary_call(name: str) -> None:
     """The dispatch lowers a name in place only at its record's arity: one
     argument more is a call to no function of that arity, which the check
     refuses (E201, or E240 for an ability's operation), so code generation
-    never meets it."""
+    never meets it.  A name in the library's reserved namespace is E154 at
+    any arity (`test_maths_in_module_1731.py`)."""
     intrinsic = INTRINSICS[name]
     args = ", ".join(["1"] * (intrinsic.arity + 1))
     source = _fn_source("probe", "@Unit", "Int", "effects(pure)", f"{name}({args})")
@@ -1518,9 +1530,11 @@ def test_the_prelude_records_are_the_prelude_bodies() -> None:
     prelude_specs = [spec for spec in _ALL if isinstance(spec.lowering, Prelude)]
     # A function that defines an effect operation is not a built-in (spec
     # §9.1.2): its signature is the operation's, which the next test holds.
-    assert {s.name for s in prelude_specs} == (
-        prelude.library_function_names()
-        - set(prelude.library_operations().values()))
+    # Nor is a function in the library's reserved namespace (#1731).
+    assert {s.name for s in prelude_specs} == {
+        name for name in (prelude.library_function_names()
+                          - set(prelude.library_operations().values()))
+        if not prelude.in_library_namespace(name)}
     for spec in prelude_specs:
         decl = bodies[spec.name]
         assert len(decl.params) == spec.arity, spec.name

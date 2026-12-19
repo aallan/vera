@@ -19,7 +19,7 @@ abilities, where an unattributed name reports ``None``.
 from __future__ import annotations
 
 from vera._since import SINCE
-from vera.builtins import BUILTINS
+from vera.builtins import BUILTINS, listed_builtins
 from vera.errors import ERROR_CODES
 
 # Map a diagnostic code's two-character prefix to the compiler phase that emits
@@ -68,15 +68,15 @@ def builtins_payload() -> dict[str, object]:
     """Enumerate the built-in function registry as ``{schema, items}``.
 
     Sourced from the registry, ``vera.builtins.BUILTINS``, whose records are
-    the functions ``TypeEnv`` registers, so the count is the live registry's
-    length.  ``module`` is ``"core"`` (the standard prelude) and ``kind`` is
+    the functions ``TypeEnv`` registers, less any in the library's reserved
+    namespace (:func:`vera.builtins.listed_builtins`, #1731).  ``module`` is ``"core"`` (the standard prelude) and ``kind`` is
     ``"function"`` for every entry today; both are carried explicitly for
     forward-compatibility.
     """
     items: list[dict[str, str | None]] = [
         {"name": name, "module": "core", "kind": "function",
          "since": BUILTINS[name].since}
-        for name in sorted(BUILTINS)
+        for name in sorted(listed_builtins())
     ]
     return {"schema": "vera-builtins/1", "items": items}
 

@@ -2432,6 +2432,12 @@ class ControlFlowMixin:
                 # reads none of its calls either (#1492).
                 self._refused_decl_ids.add(id(clause))
                 continue
+            # #1731: a clause naming an operation in the library's reserved
+            # namespace, which no effect a program declares can hold.
+            if self._refuse_library_name(clause, clause.op_name, "operation",
+                                         declared=False):
+                self._refused_decl_ids.add(id(clause))
+                continue
             op_info = eff_info.operations.get(clause.op_name)
             if op_info is None:
                 self._error(

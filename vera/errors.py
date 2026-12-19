@@ -1144,7 +1144,7 @@ ERROR_CODES: dict[str, str] = {
     "E151": "Function redefines a built-in",
     "E152": "Effect redeclares a built-in effect",
     "E153": "Function name is reserved",
-    "E154": "Name is reserved for the prelude",
+    "E154": "Name is in the library's reserved namespace",
     "E155": "Bare function name supplied by two imports",
     "E156": "Bare data type name supplied by two imports",
     "E157": "Bare constructor name supplied by two imports",

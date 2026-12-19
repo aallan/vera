@@ -94,20 +94,8 @@ def refusal(name: str) -> str | None:
 
 _NAMES = sorted(item["name"] for item in builtins_payload()["items"])
 
-#: A name beginning `vera_` is the library's own (the maths library's
-#: helpers and the two bits conversions, #1731), outside the rule for a
-#: user's built-in; the `vera_` namespace, its own pull request, takes it
-#: out of the listing.  Until it merges the listing holds it and the rule
-#: refuses it, which these cells pin.
-_LIBRARY_PRIVATE = pytest.mark.xfail(
-    strict=True, raises=AssertionError,
-    reason="the `vera_` namespace, its own pull request, keeps a library "
-           "name out of `vera builtins`; until it merges the listing holds one")
 
-
-@pytest.mark.parametrize("name", [
-    pytest.param(name, marks=_LIBRARY_PRIVATE) if name.startswith("vera_") else name
-    for name in _NAMES])
+@pytest.mark.parametrize("name", _NAMES)
 def test_every_built_in_name_follows_the_rule(name: str) -> None:
     assert refusal(name) is None, refusal(name)
 

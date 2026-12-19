@@ -18,10 +18,8 @@ from vera.lowering import (
     collection_component_refusal,
     effect_row_entry_refusal,
 )
-from vera.checker.registration import (
-    _RESERVED_TYPE_PREFIX_RE,
-    builtin_effect_names,
-)
+from vera.checker.registration import builtin_effect_names
+from vera.prelude import in_library_namespace
 from vera.types import (
     INT,
     INT_MAX,
@@ -610,9 +608,9 @@ class ResolutionMixin:
         # binding table keeps apart and the export reads the wrong one.  The
         # declaration gate alone cannot close that: it stops a user DEFINING
         # a reserved name, not MENTIONING one the prelude defines.  Anchored
-        # on the same regex the declaration gate uses, so the two halves of
+        # on the same predicate the declaration gate asks, so the two halves of
         # the reservation cannot drift apart.
-        if _RESERVED_TYPE_PREFIX_RE.match(name):
+        if in_library_namespace(name):
             if name not in self._reported_reserved_type_refs:
                 self._reported_reserved_type_refs.add(name)
                 self._error(

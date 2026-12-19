@@ -256,6 +256,21 @@ private fn json_get_array(@Json, @String -> @Option<Array<Json>>)
   }
 }
 
+-- A cell of a work stack, which json_parse and json_stringify share (spec
+-- 9.1.2: a function in the library's reserved namespace, not a built-in): two
+-- values, then the rest of the stack.  json_parse's cell is an open
+-- container: its value so far, the key whose value is being read (JNull in an
+-- array), and the containers it is inside.  json_stringify's is JBool(false)
+-- and a value to write, or JBool(true) and a JString to write as it is, then
+-- the work after it.
+private fn vera_json_cell(@Json, @Json, @Json -> @Json)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  JArray([@Json.2, @Json.1, @Json.0])
+}
+
 -- json_parse (spec 9.7.1): one pass over the text's bytes, the containers
 -- still open held in a list on the heap, so nesting costs no WebAssembly
 -- stack.  The list is made of Json values (a frame is a three-element JArray:
@@ -767,16 +782,6 @@ where {
     }
   }
 
-  -- An open container: its value so far, the key whose value is being
-  -- read (JNull in an array), and the containers it is inside.
-  fn jp_frame(@Json, @Json, @Json -> @Json)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    JArray([@Json.2, @Json.1, @Json.0])
-  }
-
   -- A value is expected at @Nat.0 (past any whitespace); @Json.0 is the
   -- stack of open containers.
   fn jp_value(@String, @Json, @Nat -> @Result<Tuple<Json, Option<Json>, Nat>, String>)
@@ -790,7 +795,7 @@ where {
       if jp_at(@String.0, @Nat.0) == 93 then {
         Ok(Tuple(@Json.0, Some(JArray([])), @Nat.0 + 1))
       } else {
-        Ok(Tuple(jp_frame(JArray([]), JNull, @Json.0), None, @Nat.0))
+        Ok(Tuple(vera_json_cell(JArray([]), JNull, @Json.0), None, @Nat.0))
       }
     } else {
       if @Nat.0 == 123 then {
@@ -876,7 +881,7 @@ where {
             if jp_at(@String.1, @Nat.0) != 58 then {
               Err(jp_message("expected ':'", @Nat.0))
             } else {
-              Ok(Tuple(jp_frame(JObject(@Map<String, Json>.0), JString(@String.0), @Json.0), None, jp_ws(@String.1, @Nat.0 + 1)))
+              Ok(Tuple(vera_json_cell(JObject(@Map<String, Json>.0), JString(@String.0), @Json.0), None, jp_ws(@String.1, @Nat.0 + 1)))
             }
           }
         }
@@ -897,7 +902,7 @@ where {
       JArray(@Array<Json>) -> {
         let @Array<Json> = array_append(@Array<Json>.0, @Json.0);
         if @Nat.0 == 44 then {
-          Ok(Tuple(jp_frame(JArray(@Array<Json>.0), JNull, @Array<Json>.2[2]), None, jp_ws(@String.0, @Nat.1 + 1)))
+          Ok(Tuple(vera_json_cell(JArray(@Array<Json>.0), JNull, @Array<Json>.2[2]), None, jp_ws(@String.0, @Nat.1 + 1)))
         } else {
           if @Nat.0 == 93 then {
             Ok(Tuple(@Array<Json>.2[2], Some(JArray(@Array<Json>.0)), @Nat.1 + 1))
@@ -935,19 +940,9 @@ private fn json_stringify(@Json -> @String)
   ensures(true)
   effects(pure)
 {
-  js_loop(js_cell(false, @Json.0, JNull), [], 4611686018427387904)
+  js_loop(vera_json_cell(JBool(false), @Json.0, JNull), [], 4611686018427387904)
 }
 where {
-  -- A cell of the work stack: a value to write (@Bool.0 false) or a text
-  -- to write as it is (true, the text a JString), then the rest.
-  fn js_cell(@Bool, @Json, @Json -> @Json)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    JArray([JBool(@Bool.0), @Json.1, @Json.0])
-  }
-
   -- The loop: @Json.0 the work left, @Array<String>.0 the text so far in
   -- pieces, and @Nat.0 a bound on the steps left.  Each step takes one cell,
   -- and a value pushes at most two cells for each of its children, so a
@@ -1003,7 +998,7 @@ where {
       JArray(@Array<Json>) -> if array_length(@Array<Json>.0) == 0 then {
         Tuple(@Json.0, array_append(@Array<String>.0, "[]"))
       } else {
-        Tuple(js_items(@Array<Json>.0, array_length(@Array<Json>.0), js_cell(true, JString("]"), @Json.0)), array_append(@Array<String>.0, "["))
+        Tuple(js_items(@Array<Json>.0, array_length(@Array<Json>.0), vera_json_cell(JBool(true), JString("]"), @Json.0)), array_append(@Array<String>.0, "["))
       },
       JObject(@Map<String, Json>) -> if map_size(@Map<String, Json>.0) == 0 then {
         Tuple(@Json.0, array_append(@Array<String>.0, "{}"))
@@ -1020,7 +1015,7 @@ where {
     effects(pure)
   {
     if array_length(@Array<String>.0) == array_length(@Array<Json>.0) then {
-      js_members(@Array<String>.0, @Array<Json>.0, array_length(@Array<Json>.0), js_cell(true, JString("}"), @Json.0))
+      js_members(@Array<String>.0, @Array<Json>.0, array_length(@Array<Json>.0), vera_json_cell(JBool(true), JString("}"), @Json.0))
     } else {
       @Json.0
     }
@@ -1037,11 +1032,11 @@ where {
     if @Nat.0 == 0 then {
       @Json.0
     } else {
-      let @Json = js_cell(false, @Array<Json>.0[@Nat.0 - 1], @Json.0);
+      let @Json = vera_json_cell(JBool(false), @Array<Json>.0[@Nat.0 - 1], @Json.0);
       if @Nat.0 == 1 then {
         @Json.0
       } else {
-        js_items(@Array<Json>.0, @Nat.0 - 1, js_cell(true, JString(","), @Json.0))
+        js_items(@Array<Json>.0, @Nat.0 - 1, vera_json_cell(JBool(true), JString(","), @Json.0))
       }
     }
   }
@@ -1057,9 +1052,9 @@ where {
     if @Nat.0 == 0 then {
       @Json.0
     } else {
-      let @Json = js_cell(false, @Array<Json>.0[@Nat.0 - 1], @Json.0);
+      let @Json = vera_json_cell(JBool(false), @Array<Json>.0[@Nat.0 - 1], @Json.0);
       let @String = string_join([if @Nat.0 == 1 then { "" } else { "," }, "\"", js_escape(@Array<String>.0[@Nat.0 - 1]), "\":"], "");
-      js_members(@Array<String>.0, @Array<Json>.0, @Nat.0 - 1, js_cell(true, JString(@String.0), @Json.0))
+      js_members(@Array<String>.0, @Array<Json>.0, @Nat.0 - 1, vera_json_cell(JBool(true), JString(@String.0), @Json.0))
     }
   }
 

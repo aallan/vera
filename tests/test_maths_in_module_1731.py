@@ -876,36 +876,45 @@ def test_repro_only_a_program_that_names_a_maths_function_compiles_the_file(
 # The library's own names: a program may not reach them
 # ---------------------------------------------------------------------------
 
-_FOUNDATION = ("the `vera_` namespace, which reserves every function name "
-               "beginning `vera_` to the library, is its own pull request; "
-               "until it merges a program can still name one")
+def _refused(checked: object, name: str) -> None:
+    """*checked* is refused with E154 naming *name*, and nothing else."""
+    assert not checked.ok  # type: ignore[attr-defined]
+    found = [(d.error_code, d.description)
+             for d in checked.diagnostics]  # type: ignore[attr-defined]
+    assert found == [
+        ("E154", f"Function name '{name}' is reserved for the library.")], found
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_FOUNDATION)
 @pytest.mark.parametrize("name", ["vera_float64_bits", "vera_k_sin"])
 def test_a_program_cannot_call_a_library_name(name: str) -> None:
+    """The bits conversion (a registry row) and a shared helper (a library
+    function) are the library's: a program calling either is E154."""
+    head = ("public fn f(@Int -> @Int)" if name == "vera_float64_bits"
+            else "public fn f(@Int -> @Float64)")
     arg = "1.0" if name == "vera_float64_bits" else "1.0, 0.0, 0"
-    source = (f"public fn f(@Unit -> @Float64)\n  requires(true)\n  ensures(true)\n"
-              f"  effects(pure)\n{{\n  int_to_float(0) + 0.0 * float_of({name}({arg}))\n}}\n"
-              "private fn float_of(@Int -> @Float64)\n  requires(true)\n  ensures(true)\n"
-              "  effects(pure)\n{\n  int_to_float(@Int.0)\n}\n"
-              if name == "vera_float64_bits" else
-              f"public fn f(@Unit -> @Float64)\n  requires(true)\n  ensures(true)\n"
+    source = (f"{head}\n  requires(true)\n  ensures(true)\n"
               f"  effects(pure)\n{{\n  {name}({arg})\n}}\n")
-    checked = pipeline.check(source, file="reach.vera")
-    assert not checked.ok
+    _refused(pipeline.check(source, file="reach.vera"), name)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=_FOUNDATION)
-@pytest.mark.parametrize("name", ["vera_float64_bits", "vera_k_sin"])
+@pytest.mark.parametrize(
+    "name", ["vera_float64_bits", "vera_k_sin", "vera_not_in_the_library"])
 def test_a_program_cannot_declare_a_library_name(name: str) -> None:
+    """A registry row's name, a library function's, and a `vera_` name
+    nothing holds are each E154 to declare."""
     source = (f"public fn {name}(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
               f"  effects(pure)\n{{\n  @Int.0\n}}\n")
-    # Declaring a built-in's or the library's own name is already E151;
-    # the foundation refuses every `vera_` name, a new one included.
-    fresh = source.replace(name, "vera_not_in_the_library")
-    assert not pipeline.check(source, file="declare.vera").ok
-    assert not pipeline.check(fresh, file="declare.vera").ok
+    _refused(pipeline.check(source, file="declare.vera"), name)
+
+
+def test_the_library_names_are_no_built_ins() -> None:
+    """The two bits conversions are registry rows `vera builtins` does
+    not list, and the shared helpers are not built-ins at all."""
+    from vera.builtins import BUILTINS, listed_builtins
+    rows = sorted(n for n in BUILTINS if n.startswith("vera_"))
+    assert rows == ["vera_float64_bits", "vera_float64_from_bits"]
+    assert not [n for n in listed_builtins() if n.startswith("vera_")]
+    assert "vera_k_sin" in _MATH_FILE_FNS
 
 
 # ---------------------------------------------------------------------------
