@@ -14,6 +14,11 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
 
+#: The licence files both archives carry: Vera's own, and the notices of the
+#: work its files are derived from (FDLIBM's, for `vera/library/math.vera`),
+#: which `pyproject.toml`'s `license-files` names.
+LICENCE_FILES = ("LICENSE", "THIRD_PARTY_LICENSES.md")
+
 
 def _project_identity() -> tuple[str, str]:
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
@@ -95,8 +100,9 @@ def _check_wheel(path: Path, name: str, version: str) -> None:
         _check_library(names, "", path.name)
         if any(item.startswith("tests/") for item in names):
             raise ValueError(f"{path.name}: wheel must not include tests/")
-        if not any(item == f"{dist_info}/licenses/LICENSE" for item in names):
-            raise ValueError(f"{path.name}: packaged LICENSE is missing")
+        for licence in LICENCE_FILES:
+            if f"{dist_info}/licenses/{licence}" not in names:
+                raise ValueError(f"{path.name}: packaged {licence} is missing")
         _check_no_generated_files(names, path.name)
         _check_metadata(
             archive.read(f"{dist_info}/METADATA"), name, version, path.name
@@ -119,7 +125,7 @@ def _check_sdist(path: Path, name: str, version: str) -> None:
     with tarfile.open(path, "r:gz") as archive:
         names = {member.name for member in archive.getmembers()}
         required = {
-            f"{top}/LICENSE",
+            *(f"{top}/{licence}" for licence in LICENCE_FILES),
             f"{top}/PKG-INFO",
             f"{top}/PYPI_README.md",
             f"{top}/pyproject.toml",
