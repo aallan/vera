@@ -15,6 +15,8 @@ edit and provides:
 - **Hover** showing the inferred type of the expression under the cursor.
 - **Go-to-definition on slot references**: jump from `@T.n` to the
   parameter it names under De Bruijn resolution.
+- **Go-to-definition on function calls**: jump from `f(...)` or
+  `path::f(...)` to the `fn` it calls, in this file or an imported one.
 - **Typed-hole completion**: at a `?` hole, completion lists the
   in-scope bindings that fit, with their types.
 

@@ -1246,6 +1246,86 @@ class TestDefinition:
         )
 
 
+CALL_SRC = (
+    "private fn twice(@Int -> @Int)\n"
+    "  requires(true) ensures(true) effects(pure)\n"
+    "{ @Int.0 + @Int.0 }\n"
+    "\n"
+    "public fn main(@Int -> @Int)\n"
+    "  requires(true) ensures(true) effects(pure)\n"
+    "{\n"
+    "  let @Int = twice(@Int.0);\n"
+    "  @Int.0 |> twice() |> helper() |> abs()\n"
+    "}\n"
+    "where {\n"
+    "  fn helper(@Int -> @Int)\n"
+    "    requires(true) ensures(true) effects(pure)\n"
+    "  { twice(@Int.0) }\n"
+    "}\n"
+)
+
+
+class TestCallDefinition:
+    """A function name in a call jumps to the `fn` it calls."""
+
+    def test_bare_call_jumps_to_the_functions_name(self) -> None:
+        a = _analyze(CALL_SRC)
+        loc = definition_at(a, lsp.Position(line=7, character=13))
+        assert loc is not None
+        assert loc.uri == "file:///t.vera"
+        assert (loc.range.start.line, loc.range.start.character) == (0, 11)
+        assert (loc.range.end.line, loc.range.end.character) == (0, 16)
+
+    def test_piped_call_and_where_helper(self) -> None:
+        a = _analyze(CALL_SRC)
+        loc = definition_at(a, lsp.Position(line=8, character=13))
+        assert loc is not None and loc.range.start.line == 0
+        loc = definition_at(a, lsp.Position(line=8, character=25))
+        assert loc is not None
+        assert (loc.range.start.line, loc.range.start.character) == (11, 5)
+
+    def test_call_inside_a_where_helper(self) -> None:
+        a = _analyze(CALL_SRC)
+        loc = definition_at(a, lsp.Position(line=13, character=4))
+        assert loc is not None and loc.range.start.line == 0
+
+    def test_builtin_and_arguments_have_no_call_definition(self) -> None:
+        a = _analyze(CALL_SRC)
+        # `abs` is a built-in; `(` after `twice` is not its name.
+        assert definition_at(a, lsp.Position(line=8, character=36)) is None
+        assert definition_at(a, lsp.Position(line=7, character=18)) is None
+
+    def test_imported_function_bare_and_qualified(
+        self, tmp_path: pathlib.Path,
+    ) -> None:
+        lib_dir = tmp_path / "util"
+        lib_dir.mkdir()
+        lib = lib_dir / "nums.vera"
+        lib.write_text(
+            "public fn inc(@Int -> @Int)\n"
+            "  requires(true) ensures(true) effects(pure)\n"
+            "{ @Int.0 + 1 }\n",
+            encoding="utf-8",
+        )
+        entry = tmp_path / "entry.vera"
+        src = (
+            "import util.nums;\n"
+            "\n"
+            "public fn main(@Int -> @Int)\n"
+            "  requires(true) ensures(true) effects(pure)\n"
+            "{ inc(util.nums::inc(@Int.0)) }\n"
+        )
+        entry.write_text(src, encoding="utf-8")
+        a = analyze(VerificationSession(), entry.as_uri(), src)
+        for character in (3, 17):  # `inc(`, then `util.nums::inc(`
+            loc = definition_at(a, lsp.Position(line=4, character=character))
+            assert loc is not None, character
+            assert loc.uri == lib.as_uri()
+            assert (loc.range.start.line, loc.range.start.character) == (0, 10)
+        # The module path of a qualified call is not the function's name.
+        assert definition_at(a, lsp.Position(line=4, character=8)) is None
+
+
 class TestHoleCompletion:
     def test_completion_inside_hole_lists_bindings(self) -> None:
         a = _analyze(FEATURE_SRC)

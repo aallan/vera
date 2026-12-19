@@ -130,6 +130,12 @@ included) and publishes:
   reachable from its canonical spelling, and a reference inside a
   `where` helper resolves against that helper's own scope, including
   any `forall` variables it inherits from its parent.
+- **Go-to-definition on function calls**: the name in a call, `f(...)`
+  or `path::f(...)`, jumps to the name of the `fn` it calls. A bare name
+  is looked up as the checker scopes it: the `where` helpers of the
+  enclosing functions (innermost first), then the document's own
+  functions, then the functions of the modules it imports, as each
+  import's name list admits. A built-in has no declaration to jump to.
 - **Typed-hole completion**: with the cursor at a `?` hole,
   completion lists the in-scope bindings that fit, innermost first,
   each with its type.
