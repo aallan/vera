@@ -398,8 +398,10 @@ USES: dict[str, tuple[str, int]] = {
         " Err(@String) -> 0 }", 11),
     # The maths functions (#1731), each at an argument whose FDLIBM result
     # is written out in full, so a result one bit off prints 0.  `sin` is
-    # taken past 2^20 pi/2, on `__kernel_rem_pio2`'s path, so a cell that
-    # reaches that path's helpers through `sin` runs them.
+    # taken past 2^20 pi/2, on `__kernel_rem_pio2`'s path.  A cell of a
+    # library-private maths function runs its first public reacher's use
+    # (`cos`'s, for the reduction's helpers) and asserts the module holds
+    # the function, not that the use runs it.
     "log": ("if log(8.0) == 2.0794415416798357 then { 11 } else { 0 }", 11),
     "log2": ("if log2(3.0) == 1.584962500721156 then { 12 } else { 0 }", 12),
     "log10": ("if log10(4.0) == 0.6020599913279624 then { 13 } else { 0 }", 13),
@@ -515,10 +517,14 @@ CELLS = list(_cells())
 
 
 def _cell_program(name: str, way: str) -> tuple[str, int]:
-    """The program of a cell, and what it prints."""
-    if way == "via_library":
-        name = (_public_reacher(name) if library_private(name)
-                else _callers(name)[0])
+    """The program of a cell, and what it prints.  A library-private
+    function's `via_library` cell runs its own use where it has one (a
+    public call that reaches it), and its first public reacher's where it
+    has none."""
+    if way == "via_library" and not library_private(name):
+        name = _callers(name)[0]
+    elif way == "via_library" and name not in USES:
+        name = _public_reacher(name)
     expr, digest = USES[name]
     return program(expr, digest, way if way != "via_library" else "direct",
                    _head_of(name)), digest
@@ -552,6 +558,45 @@ def test_every_library_function_has_a_use() -> None:
     for name in graph:
         if library_private(name) and name not in USES:
             assert _public_reacher(name) in USES, name
+
+
+def test_a_private_function_s_own_use_is_what_its_cell_runs() -> None:
+    """A library-private function with a use of its own (a public call
+    that reaches it on a path the public reacher's use does not take) has
+    that use run, not the reacher's."""
+    for name in USES:
+        if library_private(name):
+            assert USES[name][0] in _cell_program(name, "via_library")[0], name
+
+
+#: Where a document lists the library's files, in a parenthesis after
+#: these words.
+_FILE_LISTS = {
+    "spec/09-standard-library.md": "one file per group in the package's `library/` directory",
+    "vera/README.md": "The standard library's Vera source, one file per group",
+}
+
+
+@pytest.mark.parametrize("path", sorted(_FILE_LISTS))
+def test_each_list_of_the_library_files_is_the_library_s(path: str) -> None:
+    """Each list names every file `vera/library/` holds, in the order the
+    prelude injects them (`prelude.LIBRARY_FILES`)."""
+    from vera.prelude import LIBRARY_FILES
+    text = (ROOT / path).read_text(encoding="utf-8")
+    at = text.index(_FILE_LISTS[path])
+    listed = text[text.index("(", at) + 1:text.index(")", at)]
+    assert tuple(re.findall(r"`(\w+)`", listed)) == LIBRARY_FILES
+    assert sorted(LIBRARY_FILES) == sorted(p.stem for p in LIBRARY.glob("*.vera"))
+
+
+def test_every_import_the_runtime_chapter_names_is_a_host_import() -> None:
+    """A `vera.<name>` spec chapter 12 writes is an import a module can
+    declare: a function the library defines is no host's."""
+    from vera.builtins import host_import
+    text = (ROOT / "spec" / "12-runtime.md").read_text(encoding="utf-8")
+    named = set(re.findall(r"`vera\.(\w+)`", text))
+    assert named
+    assert {n for n in named if host_import(n) is None} == set()
 
 
 @pytest.mark.parametrize("path", sorted(LIBRARY.glob("*.vera")),

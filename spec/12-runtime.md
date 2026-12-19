@@ -28,7 +28,7 @@ Functions the backend cannot compile are dropped with an E6xx warning and do not
 
 ### 12.2.2 Imports
 
-The module imports host functions from the runtime for two distinct reasons. The first is effect operations: `IO.print`, `Http.get`, `State.put`, and so on bind to host-provided implementations. The second is pure host-backed built-ins such as `md_parse`, `regex_match` and `decimal_add`, which are routed through host imports even though the Vera-level functions are pure. The logarithms and the trigonometric functions are not among them: they are the standard library's code, compiled into the module (Chapter 9, Section 9.6.10), and import nothing. Each entry in the table below lists its condition; a module only imports what it uses.
+The module imports host functions from the runtime for two distinct reasons. The first is effect operations: `IO.print`, `Http.get`, `State.put`, and so on bind to host-provided implementations. The second is pure host-backed built-ins such as `html_parse`, `regex_match` and `decimal_add`, which are routed through host imports even though the Vera-level functions are pure. The logarithms and the trigonometric functions are not among them: they are the standard library's code, compiled into the module (Chapter 9, Section 9.6.10), and import nothing. Each entry in the table below lists its condition; a module only imports what it uses.
 
 | Import | Signature | Condition |
 |--------|-----------|-----------|
@@ -85,7 +85,7 @@ The module imports host functions from the runtime for two distinct reasons. The
 | `vera.db_query` | `(i32, i32, i32, i32) -> (i32)` | Program uses `DB.query` |
 | `vera.db_execute` | `(i32, i32, i32, i32) -> (i32)` | Program uses `DB.execute` |
 
-Imports are only emitted when the program uses the corresponding host-backed feature: either an effect operation (`IO.*`, `Http.*`, `State.*`, `Random.*`, …) or a pure host-backed built-in (`vera.md_parse`, `vera.regex_match`, `vera.decimal_add`, …). A pure program that uses only inlined built-ins and the module's own library code (`pi()`, `sign`, `clamp`, `sin`, `log`, arithmetic operators, `Map` and `Set` operations) imports no effect operation and no host-backed built-in; the only imports it can carry are the two trap signals, `vera.contract_fail` and `vera.trap`, each only when a runtime check calls it (an arithmetic operator the verifier cannot prove in range, for instance, has an overflow check that signals through `vera.trap`), and `vera.hash_key`, when it hashes a `String` key in a `Map` or `Set`.
+Imports are only emitted when the program uses the corresponding host-backed feature: either an effect operation (`IO.*`, `Http.*`, `State.*`, `Random.*`, …) or a pure host-backed built-in (`vera.html_parse`, `vera.regex_match`, `vera.decimal_add`, …). A pure program that uses only inlined built-ins and the module's own library code (`pi()`, `sign`, `clamp`, `sin`, `log`, arithmetic operators, `Map` and `Set` operations) imports no effect operation and no host-backed built-in; the only imports it can carry are the two trap signals, `vera.contract_fail` and `vera.trap`, each only when a runtime check calls it (an arithmetic operator the verifier cannot prove in range, for instance, has an overflow check that signals through `vera.trap`), and `vera.hash_key`, when it hashes a `String` key in a `Map` or `Set`.
 
 ### 12.2.3 Linear Memory
 
