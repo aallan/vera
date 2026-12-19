@@ -166,13 +166,22 @@ class TestMainErrors:
         assert "E526" in result.stdout
 
 
+def _nameable_functions() -> set[str]:
+    """The environment's functions a program can call by name: every one
+    but those in the library's reserved namespace (#1731), which
+    ``vera builtins`` does not list."""
+    from vera.prelude import in_library_namespace
+    return {name for name in TypeEnv().functions
+            if not in_library_namespace(name)}
+
+
 class TestCmdBuiltins:
     def test_json_envelope(self, capsys: pytest.CaptureFixture[str]) -> None:
         rc = cmd_builtins(as_json=True)
         assert rc == 0
         data = json.loads(capsys.readouterr().out)
         assert data["schema"] == "vera-builtins/1"
-        assert len(data["items"]) == len(TypeEnv().functions)
+        assert len(data["items"]) == len(_nameable_functions())
 
     def test_text_default(self, capsys: pytest.CaptureFixture[str]) -> None:
         rc = cmd_builtins()
@@ -192,7 +201,7 @@ class TestMainBuiltins:
         assert result.returncode == 0
         data = json.loads(result.stdout)
         assert data["schema"] == "vera-builtins/1"
-        assert len(data["items"]) == len(TypeEnv().functions)
+        assert len(data["items"]) == len(_nameable_functions())
 
 
 class TestCmdEffects:
