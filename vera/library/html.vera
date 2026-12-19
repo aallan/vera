@@ -153,11 +153,15 @@ where {
   }
 }
 
--- Whether every name in the tree is one the grammar of spec 9.7.4 reads: an
--- element's name an ASCII letter followed by ASCII letters, digits and "-",
--- and an attribute's name one or more characters other than whitespace,
--- '"', "'", "<", ">", "/" and "=".  html_to_string writes no other tree.
-private fn vera_html_well_named(@HtmlNode -> @Bool)
+-- Whether html_to_string can write the tree so that a parser's tokenizer
+-- finds the same boundaries in it (spec 9.7.4), the one place that is
+-- decided: every name one the grammar reads, an element's name an ASCII
+-- letter followed by ASCII letters, digits and "-", and an attribute's name
+-- one or more characters other than whitespace, '"', "'", "<", ">", "/" and
+-- "="; a raw-text element (vera_html_raw) holding texts alone, whose text
+-- holds no end tag of its own name, nor "<!--" in a script; and a comment
+-- that does not start with ">" or "->" and holds no "-->" or "--!>".
+private fn vera_html_writable(@HtmlNode -> @Bool)
   requires(true)
   ensures(true)
   effects(pure)
@@ -165,6 +169,122 @@ private fn vera_html_well_named(@HtmlNode -> @Bool)
   hn_go(vera_html_walk(@HtmlNode.0), 0)
 }
 where {
+  -- Whether a comment's text ends where the comment does.
+  fn hn_comment(@String -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    !(string_starts_with(@String.0, ">") || string_starts_with(@String.0, "->") || string_contains(@String.0, "-->") || string_contains(@String.0, "--!>"))
+  }
+
+  -- Whether byte @Nat.0 ends an end tag's name: tab, line feed, form feed,
+  -- carriage return, space, ">" or "/".
+  fn hn_term(@Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    @Nat.0 == 9 || @Nat.0 == 10 || @Nat.0 == 12 || @Nat.0 == 13 || @Nat.0 == 32 || @Nat.0 == 62 || @Nat.0 == 47
+  }
+
+  -- Whether the bytes of the text @String.1 from @Nat.1 spell the
+  -- lower-case name @String.0 from its byte @Nat.0 on, in any ASCII case.
+  fn hn_name(@String, @String, @Nat, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) && @Nat.1 + @Nat.0 < string_length(@String.1) then {
+      let @Nat = string_char_code(@String.1, @Nat.1 + @Nat.0);
+      let @Nat = if @Nat.0 >= 65 && @Nat.0 <= 90 then {
+        @Nat.0 + 32
+      } else {
+        @Nat.0
+      };
+      if @Nat.0 == string_char_code(@String.0, @Nat.2) then {
+        hn_name(@String.1, @String.0, @Nat.3, @Nat.2 + 1)
+      } else {
+        false
+      }
+    } else {
+      @Nat.0 >= string_length(@String.0)
+    }
+  }
+
+  -- Whether the text @String.1 holds, from byte @Nat.0 on, "</", the name
+  -- @String.0 in any ASCII case, and a byte that ends the name.
+  fn hn_end(@String, @String, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.1) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 + 1 < string_length(@String.1) then {
+      let @Nat = @Nat.0 + 2 + string_length(@String.0);
+      if string_char_code(@String.1, @Nat.1) == 60 && string_char_code(@String.1, @Nat.1 + 1) == 47 && @Nat.0 < string_length(@String.1) && hn_name(@String.1, @String.0, @Nat.1 + 2, 0) && hn_term(string_char_code(@String.1, @Nat.0)) then {
+        true
+      } else {
+        hn_end(@String.1, @String.0, @Nat.1 + 1)
+      }
+    } else {
+      false
+    }
+  }
+
+  -- The texts of the children from the @Nat.0th, after @Array<String>.0, or
+  -- None if one of them is not a text.
+  fn hn_texts(@Array<HtmlNode>, @Array<String>, @Nat -> @Option<Array<String>>)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<HtmlNode>.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<HtmlNode>.0) then {
+      match @Array<HtmlNode>.0[@Nat.0] {
+        HtmlText(@String) -> {
+          let @Array<String> = array_append(@Array<String>.0, @String.0);
+          hn_texts(@Array<HtmlNode>.0, @Array<String>.0, @Nat.0 + 1)
+        },
+        _ -> None
+      }
+    } else {
+      Some(@Array<String>.0)
+    }
+  }
+
+  -- Whether the children of the raw-text element named @String.0 are
+  -- written so that its end tag alone ends it.
+  fn hn_raw(@String, @Array<HtmlNode> -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match hn_texts(@Array<HtmlNode>.0, [], 0) {
+      Some(@Array<String>) -> {
+        let @String = string_join(@Array<String>.0, "");
+        !hn_end(@String.0, @String.1, 0) && !(@String.1 == "script" && string_contains(@String.0, "<!--"))
+      },
+      None -> false
+    }
+  }
+
+  -- Whether the element named @String.0 is written with the boundaries it
+  -- has: its names, and its raw text if it holds one.
+  fn hn_element(@String, @Map<String, String>, @Array<HtmlNode> -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = if string_length(@String.0) > 0 then {
+      string_char_code(@String.0, 0)
+    } else {
+      0
+    };
+    (@Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122) && hn_all(@String.0, 0, 1) && hn_attrs(map_keys(@Map<String, String>.0), 0) && (!vera_html_raw(@String.0) || hn_raw(@String.0, @Array<HtmlNode>.0))
+  }
+
   -- Whether the bytes of @String.0 from @Nat.0 are all of the class @Nat.1:
   -- 0 a tag name's bytes after the first, 1 an attribute name's.
   fn hn_all(@String, @Nat, @Nat -> @Bool)
@@ -216,22 +336,17 @@ where {
   {
     if @Nat.0 < array_length(@Array<VeraHtmlStep>.0) then {
       match @Array<VeraHtmlStep>.0[@Nat.0] {
-        Tuple(@HtmlNode, @Nat, @Bool) -> match @HtmlNode.0 {
-          HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> if @Bool.0 then {
+        Tuple(@HtmlNode, @Nat, @Bool) -> {
+          let @Bool = match @HtmlNode.0 {
+            HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> @Bool.0 || hn_element(@String.0, @Map<String, String>.0, @Array<HtmlNode>.0),
+            HtmlComment(@String) -> hn_comment(@String.0),
+            HtmlText(@String) -> true
+          };
+          if @Bool.0 then {
             hn_go(@Array<VeraHtmlStep>.0, @Nat.1 + 1)
           } else {
-            let @Nat = if string_length(@String.0) > 0 then {
-              string_char_code(@String.0, 0)
-            } else {
-              0
-            };
-            if (@Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122) && hn_all(@String.0, 0, 1) && hn_attrs(map_keys(@Map<String, String>.0), 0) then {
-              hn_go(@Array<VeraHtmlStep>.0, @Nat.2 + 1)
-            } else {
-              false
-            }
-          },
-          _ -> hn_go(@Array<VeraHtmlStep>.0, @Nat.1 + 1)
+            false
+          }
         }
       }
     } else {
@@ -243,7 +358,7 @@ where {
 -- html_to_string (spec 9.7.4): the steps in order, an element's start tag
 -- when it is entered and its end tag when it is left.
 private fn html_to_string(@HtmlNode -> @String)
-  requires(vera_html_well_named(@HtmlNode.0))
+  requires(vera_html_writable(@HtmlNode.0))
   ensures(true)
   effects(pure)
 {
@@ -315,7 +430,7 @@ where {
             } else {
               array_append(@Array<String>.0, hs_esc(@String.0))
             },
-            HtmlComment(@String) -> array_append(array_append(array_append(@Array<String>.0, "<!--"), string_replace(@String.0, "-->", "-- >")), "-->")
+            HtmlComment(@String) -> array_append(array_append(array_append(@Array<String>.0, "<!--"), @String.0), "-->")
           };
           hs_go(@Array<VeraHtmlStep>.0, @Array<String>.0, @Nat.1 + 1)
         }

@@ -2907,7 +2907,7 @@ Parses an HTML string into an `HtmlNode` tree. The parser is lenient (like brows
 <!-- vera:skip-parse category="FRAGMENT" reason="html_to_string" -->
 ```
 public fn html_to_string(@HtmlNode -> @String)
-  requires(vera_html_well_named(@HtmlNode.0))
+  requires(vera_html_writable(@HtmlNode.0))
   ensures(true)
   effects(pure)
 ```
@@ -2915,10 +2915,21 @@ public fn html_to_string(@HtmlNode -> @String)
 Writes a tree as HTML:
 
 - `HtmlText(s)` is `s` with `&`, `<` and `>` written as `&amp;`, `&lt;` and `&gt;`, except that the text of a `script` or `style` element is written unchanged.
-- `HtmlComment(s)` is `<!--`, then `s` with every `-->` in it written `-- >`, then `-->`.
+- `HtmlComment(s)` is `<!--`, then `s`, then `-->`.
 - `HtmlElement(name, attrs, children)` is `<`, the name, and for each attribute in the map's order a space, its name, `="`, its value with `&`, `<`, `>` and `"` written as `&amp;`, `&lt;`, `&gt;` and `&quot;`, and `"`; then `>`. An element with a *void* name, `area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `param`, `source`, `track` or `wbr`, and no children ends there. Any other element continues with its children written in order and then `</`, the name and `>`, so a void-named element a program builds with children is written with an end tag rather than losing the children.
 
-Names are written as they are held, and compared byte for byte: `script`, `style` and the void names are those spellings, so an element a program names `BR` is not void. *Whitespace* is the six characters U+0009, U+000A, U+000B, U+000C, U+000D and U+0020. `html_to_string` writes only a tree whose every name is one HTML's tag grammar reads: an element's name is an ASCII letter followed by ASCII letters, digits and `-`, and an attribute's name is one or more characters other than whitespace, `"`, `'`, `<`, `>`, `/` and `=`. That is its `requires`, over `vera_html_well_named`, a function of the library's own (Section 9.1.2): a call on a tree that holds another name, such as `HtmlElement("a", map_insert(map_new(), "x\"y", "1"), [])`, is a precondition violation at the call, checked at run time where the verifier cannot prove it, and no text is written for it.
+Names are written as they are held, and compared byte for byte: `script`, `style` and the void names are those spellings, so an element a program names `BR` is not void. *Whitespace* is the six characters U+0009, U+000A, U+000B, U+000C, U+000D and U+0020.
+
+`html_to_string` writes only a tree it can write so that an HTML parser's tokenizer finds the same boundaries in it: where each element, text and comment starts and ends. That is its `requires`, over `vera_html_writable`, a function of the library's own (Section 9.1.2), and it holds when all of these hold:
+
+- Every element's name is an ASCII letter followed by ASCII letters, digits and `-`. Every attribute's name is one or more characters other than whitespace, `"`, `'`, `<`, `>`, `/` and `=`.
+- Every child of a `script` or `style` element is an `HtmlText`. The element's *raw text*, its texts written one after another, holds no `</` followed by the element's name in any mix of ASCII case and then U+0009, U+000A, U+000C, U+000D, U+0020, `>` or `/` (HTML §13.1.2.6). Such a text would end the element, and a parser would read what follows it as markup.
+- A `script` element's raw text holds no `<!--`. This is the conservative form of HTML §4.12.1.3: after `<!--`, a parser can read a `<script` so that the element's own end tag does not end it.
+- A comment's text does not start with `>` or `->`, and holds no `-->` and no `--!>`. Each would end the comment early.
+
+A call on a tree that fails one of them, such as `HtmlElement("a", map_insert(map_new(), "x\"y", "1"), [])` or `HtmlElement("script", map_new(), [HtmlText("x</script>")])`, is a precondition violation at the call. It is checked at run time where the verifier cannot prove it, and no text is written for it. A near miss is written as it is held: `</scriptx`, `</ script`, `< /script>` and `</style>` do not end a `script`.
+
+The `requires` does not judge what a parser's tree construction does with the boundaries it finds, so these trees are written and read back as different trees. A parser folds names to lower case, so `DIV` reads back as `div` and the text of a `SCRIPT` element keeps its references. It ends a `p` when another starts, and reads a void-named element's children as its siblings. It reads the content of `xmp`, `iframe`, `noembed`, `noframes`, `noscript` and `plaintext` as text, so an element child of one reads back as text. It reads U+000D as U+000A, and drops or replaces U+0000.
 
 **Query and extraction operations:**
 

@@ -361,8 +361,8 @@ USES: dict[str, tuple[str, int]] = {
                        'map_new(), []))))', 4),
     "vera_html_raw": ('nat_to_int(string_length(html_to_string(HtmlElement("style", '
                       'map_new(), [HtmlText("<")]))))', 16),
-    "vera_html_well_named": ('nat_to_int(string_length(html_to_string(HtmlElement("i", '
-                             'map_new(), []))))', 7),
+    "vera_html_writable": ('nat_to_int(string_length(html_to_string(HtmlElement("i", '
+                           'map_new(), []))))', 7),
     "option_unwrap_or": ("option_unwrap_or(Some(5), 0)", 5),
     "option_map": (
         "int_or_zero(option_map(Some(5), "
@@ -1425,7 +1425,7 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # verifier cannot bound, so every `decreases` is checked where it runs;
     # a step or a frame is read from its log by an index the log's length
     # does not bound, so each read is checked too.  `html_to_string`'s own
-    # `requires`, `vera_html_well_named` of its argument, is checked at run
+    # `requires`, `vera_html_writable` of its argument, is checked at run
     # time, where its callers' calls are; each `string_slice` and
     # `string_char_code` call of the selector's reader checks its position.
     "html_to_string": {("verified", "requires"): 4, ("verified", "ensures"): 5,
@@ -1449,10 +1449,11 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                        ("verified", "int_overflow"): 5, ("tier3", "int_overflow"): 1,
                        ("verified", "nat_bind"): 2, ("verified", "refine_bind"): 3,
                        ("tier3", "refine_bind"): 3},
-    "vera_html_well_named": {("verified", "requires"): 4, ("verified", "ensures"): 4,
-                             ("tier3", "call_pre"): 2, ("tier3", "decreases"): 3,
-                             ("verified", "index_bounds"): 2, ("tier3", "index_bounds"): 1,
-                             ("verified", "int_overflow"): 7, ("tier3", "nat_sub"): 1},
+    "vera_html_writable": {("verified", "requires"): 11, ("verified", "ensures"): 11,
+                           ("tier3", "call_pre"): 7, ("tier3", "decreases"): 6,
+                           ("verified", "index_bounds"): 2, ("tier3", "index_bounds"): 2,
+                           ("verified", "int_overflow"): 14, ("tier3", "int_overflow"): 3,
+                           ("tier3", "nat_sub"): 3},
     # #1731: the two reads.  A read loop's fuel is a `Nat` the
     # verifier cannot bound, so its `decreases` is checked where it runs.
     "io_read_line": {("verified", "requires"): 3, ("verified", "ensures"): 3,

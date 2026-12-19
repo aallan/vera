@@ -1,7 +1,7 @@
 """The readers of spec §9.7.4, written in Python from the spec's words.
 
 `html_to_string`, `html_text` and `html_query` (with its selector grammar
-and its `Err` sentences), and the names `html_to_string` writes, each as a
+and its `Err` sentences), and the trees `html_to_string` writes, each as a
 function of its own here and nothing else.  The oracle shares no code with
 the library (`vera/library/html.vera`) or with any runtime: it walks the
 tree recursively where the library walks heap frames, and `query` tries
@@ -52,13 +52,51 @@ def is_attr_name(name: str) -> bool:
     return len(raw) > 0 and all(b not in WHITESPACE and b not in b"\"'<>/=" for b in raw)
 
 
-def well_named(node: Node) -> bool:
-    """Whether `html_to_string` writes the tree: every name in it is one
-    the grammar reads."""
+#: "U+0009, U+000A, U+000C, U+000D, U+0020, `>` or `/`"
+END_TAG_TERMINATORS = frozenset("\t\n\x0c\r >/")
+
+
+def holds_end_tag(raw_text: str, name: str) -> bool:
+    """"`</` followed by the element's name in any mix of ASCII case and
+    then U+0009, U+000A, U+000C, U+000D, U+0020, `>` or `/`"."""
+    data = raw_text.encode("utf-8")
+    want = name.encode("ascii")
+    # Fold ASCII upper case alone: bytes.lower() touches nothing else.
+    folded = data.lower()
+    start = 0
+    while (at := folded.find(b"</" + want, start)) >= 0:
+        after = at + 2 + len(want)
+        if after < len(data) and chr(data[after]) in END_TAG_TERMINATORS:
+            return True
+        start = at + 1
+    return False
+
+
+def raw_text_writable(name: str, children: list[Node]) -> bool:
+    """The `script` and `style` bullets of the `requires`."""
+    if any(c[0] != "text" for c in children):
+        return False
+    raw_text = "".join(c[1] for c in children)
+    if holds_end_tag(raw_text, name):
+        return False
+    return not (name == "script" and "<!--" in raw_text)
+
+
+def comment_writable(s: str) -> bool:
+    """"does not start with `>` or `->`, and holds no `-->` and no `--!>`"."""
+    return not (s.startswith((">", "->")) or "-->" in s or "--!>" in s)
+
+
+def writable(node: Node) -> bool:
+    """Whether `html_to_string` writes the tree: its `requires`."""
+    if node[0] == "comment":
+        return comment_writable(node[1])
     if node[0] != "el":
         return True
-    return (is_name(node[1]) and all(is_attr_name(k) for k, _ in node[2])
-            and all(well_named(c) for c in node[3]))
+    _, name, attrs, children = node
+    return (is_name(name) and all(is_attr_name(k) for k, _ in attrs)
+            and (name not in RAW or raw_text_writable(name, children))
+            and all(writable(c) for c in children))
 
 
 # --------------------------------------------------------- html_to_string
@@ -67,7 +105,7 @@ def _escape(s: str) -> str:
     return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def to_string(node: Node, parent: str | None = None) -> str:
+def written(node: Node, parent: str | None = None) -> str:
     """The bullets of `html_to_string`, one branch each."""
     kind = node[0]
     if kind == "text":
@@ -76,8 +114,8 @@ def to_string(node: Node, parent: str | None = None) -> str:
         # written unchanged."
         return node[1] if parent in RAW else _escape(node[1])
     if kind == "comment":
-        # "`<!--`, then `s` with every `-->` in it written `-- >`, then `-->`"
-        return "<!--" + node[1].replace("-->", "-- >") + "-->"
+        # "`<!--`, then `s`, then `-->`"
+        return "<!--" + node[1] + "-->"
     _, name, attrs, children = node
     out = ["<", name]
     for k, v in attrs:
@@ -86,7 +124,7 @@ def to_string(node: Node, parent: str | None = None) -> str:
     # "An element with a void name and no children ends there."
     if name in VOID and not children:
         return "".join(out)
-    out += [to_string(c, name) for c in children]
+    out += [written(c, name) for c in children]
     out += ["</", name, ">"]
     return "".join(out)
 

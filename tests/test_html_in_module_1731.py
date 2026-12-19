@@ -26,8 +26,18 @@ the spec's words in Python.  The cells:
 * **class splitting** at each of the six whitespace characters and at
   characters a host's shorthand counts as whitespace and the spec does not;
 * **selector refusals**: each `Err` row at three positions;
+* **raw text and comments a parser reads back**: the near misses of a raw
+  text's end tag and of a comment's end, each written as it is held;
 * **the generator**: seeded random trees, each with selectors drawn from
   its own names, classes, ids and attributes, and random selectors.
+
+A tree `html_to_string` cannot write so that a parser finds the same
+boundaries in it is refused by its `requires`, and stops the program, so
+those trees are cells of their own, each run alone on every runtime: every
+raw-text name in every case and each of the seven characters that end an
+end tag's name, an end tag split across two texts, `<!--` in a script, a
+raw-text element with a child that is not a text, and each way a comment
+ends early.
 
 Nesting is bounded only by the heap: the depth cells nest 20,000 elements
 and run each reader on the native runtime and under WASI, and two cost
@@ -270,13 +280,13 @@ def _line(tree: oracle.Node, selectors: list[str]) -> str:
 
 
 def _expected(tree: oracle.Node, selectors: list[str]) -> str:
-    out = [_x(oracle.to_string(tree)), _x(oracle.text(tree))]
+    out = [_x(oracle.written(tree)), _x(oracle.text(tree))]
     for s in selectors:
         kind, got = oracle.query(tree, s)
         if kind == "err":
             out.append("E" + _x(got))  # type: ignore[operator]
         else:
-            out.append("O" + ",".join(_x(oracle.to_string(m)) for m in got))
+            out.append("O" + ",".join(_x(oracle.written(m)) for m in got))
     return " ".join(out)
 
 
@@ -307,6 +317,28 @@ _NOT_WS = {"nbsp": " ", "nel": "\u0085", "fs": "\x1c", "ideographic": "　",
            "bom": "﻿", "ls": " "}
 
 
+#: The characters that end an end tag's name (HTML §13.1.2.6), by name.
+_TERMINATORS = {"tab": "\t", "lf": "\n", "ff": "\x0c", "cr": "\r", "space": " ",
+                "gt": ">", "slash": "/"}
+
+#: Raw text that holds something near the element's end tag and is not it,
+#: as a function of the element's name: a parser reads each as text.
+_NEAR_MISSES = {
+    "name-then-letter": lambda r: f"a</{r}x>b",
+    "name-then-digit": lambda r: f"a</{r}1>b",
+    "name-then-dash": lambda r: f"a</{r}-x>b",
+    "name-then-vt": lambda r: f"a</{r}\x0bb",
+    "name-then-multibyte": lambda r: f"a</{r}é>",
+    "space-after-slash": lambda r: f"a</ {r}>b",
+    "space-after-lt": lambda r: f"a< /{r}>b",
+    "name-at-the-end": lambda r: f"a</{r}",
+    "prefix-then-gt": lambda r: f"a</{r[:3]}>b",
+    "prefix-at-the-end": lambda r: f"a</{r[:3]}",
+    "empty-end-tag": lambda r: "a</>b",
+    "lt-slash-at-the-end": lambda r: "a</",
+}
+
+
 def _serialisation() -> dict[str, Cell]:
     cells: dict[str, Cell] = {}
     sel = ["p"]
@@ -315,8 +347,12 @@ def _serialisation() -> dict[str, Cell]:
         cells[f"text-escape-{name}"] = (el("p", None, tx(f"a{ch}b")), sel)
         cells[f"attr-escape-{name}"] = (el("p", [("title", f"a{ch}b")]), sel)
         cells[f"comment-{name}"] = (el("p", None, cm(f"a{ch}b")), sel)
-    for name, body in {"close": "a-->b", "dashes": "a--b", "three": "a--->b",
-                       "open": "<!--", "twice": "-->-->", "bare": "--"}.items():
+    # The comments a parser reads back whole: none starts with ">" or "->"
+    # or holds "-->" or "--!>".
+    for name, body in {"dashes": "a--b", "open": "<!--", "bare": "--", "dash-end": "a-",
+                       "one-dash": "-", "dash-first": "-a", "bang": "a--!b", "bang-end": "a--!",
+                       "lt-bang-dash-end": "a<!-", "gt-later": "a>", "dash-gt-later": "a->b",
+                       "empty": ""}.items():
         cells[f"comment-{name}"] = (el("p", None, cm(body)), sel)
     for v in sorted(oracle.VOID):
         cells[f"void-{v}"] = (el("div", None, el(v)), [v])
@@ -326,14 +362,22 @@ def _serialisation() -> dict[str, Cell]:
     for raw in ("script", "style"):
         cells[f"raw-{raw}"] = (el(raw, None, tx("a < b && c > d")), [raw])
         cells[f"raw-{raw}-two-texts"] = (el(raw, None, tx("<"), tx("&")), [raw])
-        cells[f"raw-{raw}-nested"] = (el(raw, None, el("b", None, tx("<&>"))), [raw])
         cells[f"raw-{raw}-upper"] = (el(raw.upper(), None, tx("<&>")), [raw])
         cells[f"raw-{raw}-grandparent"] = (el("div", None, el(raw, None, tx("<"))), [raw])
+        # Near misses of the end tag, each written as it is held.
+        for miss, body in _NEAR_MISSES.items():
+            cells[f"raw-{raw}-near-{miss}"] = (el(raw, None, tx(body(raw))), [raw])
+        cells[f"raw-{raw}-empty"] = (el(raw), [raw])
+        cells[f"raw-{raw}-end-tag-in-a-p"] = (el("p", None, tx(f"</{raw}>")), ["p"])
+    cells["raw-script-holds-style-end"] = (el("script", None, tx("a</style>b")), ["script"])
+    cells["raw-style-holds-script-end"] = (el("style", None, tx("a</script>b")), ["style"])
+    cells["raw-style-comment-open"] = (el("style", None, tx("a<!--b-->")), ["style"])
+    cells["raw-text-holds-comment-open"] = (el("p", None, tx("<!--")), ["p"])
     cells["raw-textarea-escaped"] = (el("textarea", None, tx("<&>")), ["textarea"])
     cells["raw-title-escaped"] = (el("title", None, tx("<&>")), ["title"])
     cells["top-text"] = (tx("a<b&c>"), ["p"])
     cells["top-empty-text"] = (tx(""), ["p"])
-    cells["top-comment"] = (cm("x-->y"), ["p"])
+    cells["top-comment"] = (cm("x--y"), ["p"])
     cells["empty-element"] = (el("div"), ["div"])
     cells["empty-text-child"] = (el("p", None, tx("")), ["p"])
     cells["adjacent-texts"] = (el("p", None, tx("a"), tx("b")), ["p"])
@@ -526,8 +570,27 @@ def _generated() -> dict[str, Cell]:
             tree = el(rng.choice(_NAMES), [], *(_tree(rng, 4) for _ in range(rng.randint(1, 4))))
             if rng.random() < 0.1:
                 tree = _tree(rng, 5)
-            cells[f"gen-{seed}-{i:04d}"] = (tree, _selectors(rng, tree))
+            selectors = _selectors(rng, tree)
+            cells[f"gen-{seed}-{i:04d}"] = (_writable(tree), selectors)
     return cells
+
+
+def _writable(node: oracle.Node) -> oracle.Node:
+    """The generated tree made one `html_to_string` writes, after its
+    selectors are drawn so the seeds draw what they drew before: a
+    comment's `-->` written `-- >` and a leading `>` given a space before
+    it, and a raw-text element's children that are not texts dropped.  The
+    alphabet holds no `/` or `!`, so a raw text never holds an end tag or
+    `<!--`."""
+    if node[0] == "comment":
+        s = node[1].replace("-->", "-- >")
+        return cm(" " + s if s.startswith((">", "->")) else s)
+    if node[0] == "text":
+        return node
+    _, name, attrs, children = node
+    kept = [_writable(c) for c in children
+            if name not in oracle.RAW or c[0] == "text"]
+    return ("el", name, attrs, kept)
 
 
 @functools.cache
@@ -536,9 +599,10 @@ def _cells() -> dict[str, Cell]:
             **_generated()}
 
 
-def test_every_cell_is_written_by_the_spec_s_names() -> None:
-    """`html_to_string` writes only well-named trees; every cell is one."""
-    assert all(oracle.well_named(t) for t, _ in _cells().values())
+def test_every_cell_is_a_tree_html_to_string_writes() -> None:
+    """`html_to_string` writes only a tree its `requires` holds of, and
+    every cell the driver runs together is one."""
+    assert [n for n, (t, _) in _cells().items() if not oracle.writable(t)] == []
 
 
 # ---------------------------------------------------------------------------
@@ -731,8 +795,10 @@ def test_repro_raw_text_is_written_unchanged() -> None:
 
 
 def test_repro_attribute_and_comment_escapes() -> None:
-    got = _run_one(el("a", [("t", 'a&<>"\'b')], cm("x-->y")), ["a"])
-    assert got[0] == '<a t="a&amp;&lt;&gt;&quot;\'b"><!--x-- >y--></a>'
+    """An attribute's value escapes `&`, `<`, `>` and `"`; a comment's text
+    is written as it is held."""
+    got = _run_one(el("a", [("t", 'a&<>"\'b')], cm("x<&>--y")), ["a"])
+    assert got[0] == '<a t="a&amp;&lt;&gt;&quot;\'b"><!--x<&>--y--></a>'
 
 
 def test_repro_descendant_combinator_needs_a_proper_ancestor() -> None:
@@ -838,11 +904,120 @@ def test_repro_each_badly_named_tree_stops_the_call(name: str) -> None:
     assert ran.trap is not None
 
 
+#: A script whose text holds its own end tag: written unchanged, the text
+#: would end the element and the rest would be read as markup.
+_BREAKOUT = ('HtmlElement("script", map_new(), '
+             '[HtmlText("x</script><img src=q onerror=alert(1)>")])')
+
+
+def _writes(tree: str) -> str:
+    return ("public fn main(@Unit -> @Unit)\n  requires(true)\n  ensures(true)\n  effects(<IO>)\n{\n"
+            f"  IO.print(html_to_string({tree}))\n}}\n")
+
+
+def test_repro_raw_text_holding_its_end_tag_is_not_written() -> None:
+    """A tree `html_to_string` cannot write so that a parser reads the same
+    tree back is refused by its `requires`: a script whose text holds
+    `</script>` stopped nothing, and wrote markup that runs."""
+    ran = pipeline.run(_compiled(_writes(_BREAKOUT), "html_breakout.vera"), budget_s=120)
+    assert ran.stdout == ""
+    assert ran.trap is not None
+    assert "Precondition violation in html_to_string" in str(ran.trap)
+
+
+def _call_obligations(source: str) -> list[tuple[str, str]]:
+    verified = pipeline.verify(source, budget_s=120)
+    assert verified.ok, verified.errors
+    return sorted((o["kind"], o["status"]) for o in verified.envelope()["obligations"]
+                  if "html_to_string" in o["description"])
+
+
+def test_verify_reports_the_breakout_as_it_reports_a_bad_name() -> None:
+    """`vera verify` reports the call's precondition on a tree whose raw
+    text holds its end tag as it reports it on a tree with a bad name."""
+    breakout = _call_obligations(_writes(_BREAKOUT))
+    assert breakout, "no obligation names html_to_string"
+    assert breakout == _call_obligations(_writes(_BADLY_NAMED["attr-quote"]))
+
+
 def test_the_names_the_grammar_reads_are_written() -> None:
     """The precondition holds for names at the edge of the grammar."""
     tree = el("a-1", [("é", "1"), ("x:y", "2"), ("-", "3"), ("\x01", "4")], el("Z", None, tx("t")))
-    assert oracle.well_named(tree)
-    assert _run_one(tree, ["Z"])[0] == oracle.to_string(tree)
+    assert oracle.writable(tree)
+    assert _run_one(tree, ["Z"])[0] == oracle.written(tree)
+
+
+# ---------------------------------------------------------------------------
+# A tree a parser would read back with other boundaries: refused
+# ---------------------------------------------------------------------------
+
+def _end_tag_spellings(raw: str) -> dict[str, str]:
+    return {"lower": raw, "upper": raw.upper(), "mixed": raw[0].upper() + raw[1:]}
+
+
+def _refused_trees() -> dict[str, oracle.Node]:
+    trees: dict[str, oracle.Node] = {}
+    for raw in sorted(oracle.RAW):
+        for case, spelt in _end_tag_spellings(raw).items():
+            for term, ch in _TERMINATORS.items():
+                trees[f"end-tag-{raw}-{case}-{term}"] = el(raw, None, tx(f"a</{spelt}{ch}b"))
+        # A parser reads the texts written one after another.
+        trees[f"end-tag-{raw}-split"] = el(raw, None, tx(f"a</{raw[:3]}"), tx(f"{raw[3:]}>"))
+        trees[f"end-tag-{raw}-deep"] = el("div", None, el("p", None, el(raw, None, tx(f"</{raw}>"))))
+        trees[f"child-{raw}-element"] = el(raw, None, el("b", None, tx("x")))
+        trees[f"child-{raw}-comment"] = el(raw, None, cm("x"))
+        trees[f"child-{raw}-own-name"] = el(raw, None, el(raw))
+    trees["script-comment-open"] = el("script", None, tx("<!--"))
+    trees["script-comment-open-inside"] = el("script", None, tx("a<!--<script>b"))
+    trees["script-comment-open-split"] = el("script", None, tx("a<!"), tx("--b"))
+    for name, body in {"close": "a-->b", "three": "a--->b", "twice": "-->-->",
+                       "bang-close": "a--!>b", "gt-first": ">a", "dash-gt-first": "->a",
+                       "gt-only": ">", "dash-gt-only": "->"}.items():
+        trees[f"comment-{name}"] = el("p", None, cm(body))
+    trees["comment-top"] = cm("x-->y")
+    return trees
+
+
+_REFUSED_TREES = _refused_trees()
+
+_REFUSAL = "Precondition violation in html_to_string"
+
+
+def test_every_refused_tree_is_one_the_requires_refuses() -> None:
+    """The oracle refuses each, and for each a tree that differs only in
+    the refused piece is written: the cells test the piece."""
+    assert [n for n, t in _REFUSED_TREES.items() if oracle.writable(t)] == []
+    for raw in oracle.RAW:
+        assert oracle.writable(el(raw, None, tx(f"a</{raw}\x0bb")))
+        assert oracle.writable(el(raw, None, tx(f"a</{raw}x>b")))
+
+
+@functools.cache
+def _one() -> tuple[str, object]:
+    source = DRIVER.split("private fn each")[0] + _KILLER_SOURCE
+    return source, _compiled(source, "html_one.vera")
+
+
+@pytest.mark.parametrize("name", sorted(_REFUSED_TREES))
+def test_refused_tree(name: str, tmp_path: Path) -> None:
+    """The program stops at the call with the contract's message, and
+    writes nothing, on the native runtime, in Node and under WASI."""
+    source, compiled = _one()
+    stdin = _line(_REFUSED_TREES[name], ["p"]) + "\n"
+    ran = pipeline.run(compiled, stdin=stdin, budget_s=120)
+    assert ran.stdout == "", ran.stdout
+    assert ran.trap is not None and _REFUSAL in str(ran.trap), ran.trap
+    if HAS_EXNREF:
+        wasm = tmp_path / "html_one.wasm"
+        wasm.write_bytes(compiled.wasm_bytes)  # type: ignore[attr-defined]
+        proc = run_harness(wasm, stdin=stdin)
+        result = json.loads(proc.stdout)
+        assert result["stdout"] == "", result
+        assert _REFUSAL in json.dumps(result), result
+    wasi = _wasi_proc(source, "html_one.vera", stdin, tmp_path)
+    assert wasi.returncode != 0
+    assert wasi.stdout == b""
+    assert _REFUSAL.encode("utf-8") in wasi.stderr, wasi.stderr[-2000:]
 
 
 # ---------------------------------------------------------------------------
@@ -947,7 +1122,7 @@ def _shape_expected(shape: str, reader: str, n: int) -> int:
     oracle's recursion at 20,000 (`test_the_shape_formulas_agree_with_the_oracle`)."""
     if shape == "nest":
         return {"s": 21 * n + 1, "t": 1, "q": max(n - 1, 0), "c": 0}[reader]
-    return {"s": (len(oracle.to_string(_flat(1)).encode("utf-8")) - 13) * n + 13,
+    return {"s": (len(oracle.written(_flat(1)).encode("utf-8")) - 13) * n + 13,
             "t": len("some text & more <here>") * n, "q": 0, "c": n}[reader]
 
 
@@ -956,7 +1131,7 @@ def _shape_expected(shape: str, reader: str, n: int) -> int:
 @pytest.mark.parametrize("shape", ["nest", "flat"])
 def test_the_shape_formulas_agree_with_the_oracle(shape: str, reader: str, n: int) -> None:
     tree = _nest(n) if shape == "nest" else _flat(n)
-    by_oracle = {"s": len(oracle.to_string(tree).encode("utf-8")),
+    by_oracle = {"s": len(oracle.written(tree).encode("utf-8")),
                  "t": len(oracle.text(tree).encode("utf-8")),
                  "q": len(oracle.query(tree, "div div")[1]),
                  "c": len(oracle.query(tree, "body .y")[1])}[reader]
