@@ -605,6 +605,10 @@ class _Spec:
 
 HOST_IMPORTS = [_Row("gamma_op", "gamma")]
 BUILTINS = {"abs": _Spec()}
+
+
+def listed_builtins():
+    return list(BUILTINS)
 """
 _PLANTED_TYPES = """\
 class FunctionType:

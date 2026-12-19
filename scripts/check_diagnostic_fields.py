@@ -1499,13 +1499,16 @@ KNOWN_MULTI_SITE_ERROR_CODES: dict[str, frozenset[tuple[str, str]]] = {
         ("vera/checker/core.py", "TypeChecker._literal_range_error"),
         ("vera/checker/expressions.py", "ExpressionsMixin._check_unary"),
     }),
-    # Reserved `Vera*` prelude namespace: declaration name, type parameter
-    # name, and the reference-side hit — one rule, three trigger points.
+    # The library's reserved namespace: a type declaration name, a type
+    # parameter name, a type reference, and (#1731) a function or operation
+    # name declared or mentioned — one rule, one predicate, four sites.
     "E154": frozenset({
         ("vera/checker/registration.py",
          "RegistrationMixin._check_reserved_decl_name"),
         ("vera/checker/registration.py",
          "RegistrationMixin._check_reserved_type_params"),
+        ("vera/checker/registration.py",
+         "RegistrationMixin._refuse_library_name"),
         ("vera/checker/resolution.py", "ResolutionMixin._resolve_named_type"),
     }),
     # Refinement predicate not discharged at a binding site: the value

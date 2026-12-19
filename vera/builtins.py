@@ -701,7 +701,9 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
 #: declaration has no place for.  Every other part of the record is built
 #: from the declaration (:func:`vera.prelude.library_builtins`), which
 #: refuses to build when these keys are not exactly the library's
-#: functions, so a function added to the library is added here too.
+#: built-ins (:func:`vera.prelude._is_builtin`: neither an effect
+#: operation's definition nor a function in the library's reserved
+#: namespace), so a built-in added to the library is added here too.
 LIBRARY_SINCE: Mapping[str, str] = {
     # --- Option / Result combinators (`option.vera`, `result.vera`) -------
     "option_unwrap_or": "0.0.89",
@@ -809,6 +811,18 @@ class _Registry(MutableMapping[str, BuiltinSpec]):
 #: Every built-in function, in the order ``TypeEnv`` registers them: the
 #: ones this module writes, then the library's, in its files' order.
 BUILTINS: Mapping[str, BuiltinSpec] = _Registry(_WRITTEN)
+
+
+def listed_builtins() -> list[str]:
+    """The built-ins a program calls by name, in the registry's order: every
+    record but one in the library's reserved namespace
+    (:func:`vera.prelude.in_library_namespace`, #1731), an inline lowering
+    only the library's bodies call, which a program cannot name.  What
+    ``vera builtins`` lists, the site counts and the rendered tables read.
+    """
+    from vera.prelude import in_library_namespace
+
+    return [name for name in BUILTINS if not in_library_namespace(name)]
 
 #: The ability operations code generation lowers by name (§9.8).
 ABILITY_INTRINSICS: Mapping[str, AbilityIntrinsic] = {

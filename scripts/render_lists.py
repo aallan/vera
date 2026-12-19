@@ -886,7 +886,7 @@ def signatures() -> dict[str | None, dict[str, str]]:
     """Every signature a table can show: the built-in functions' under
     ``None``, each effect's operations under its name.  The caller puts the
     tree's root first on `sys.path`."""
-    from vera.builtins import BUILTINS
+    from vera.builtins import BUILTINS, listed_builtins
     from vera.environment import TypeEnv
     from vera.types import FunctionType, pretty_type
 
@@ -897,8 +897,8 @@ def signatures() -> dict[str | None, dict[str, str]]:
         return pretty_type(ty)
 
     out: dict[str | None, dict[str, str]] = {None: {}}
-    for name, spec in BUILTINS.items():
-        sig = spec.signature
+    for name in listed_builtins():
+        sig = BUILTINS[name].signature
         out[None][name] = signature_text(
             [written(p) for p in sig.params], written(sig.ret), sig.forall or ())
     env = TypeEnv()

@@ -733,6 +733,7 @@ MARKED_FILES = (
     "test_keyed_string_hash_1736.py",
     "test_let_destruct_link_name.py",
     "test_library_in_module_1731.py",
+    "test_library_namespace_1731.py",
     "test_library_where_helpers_1731.py",
     "test_literal_branch_join_1756.py",
     "test_literal_typing_from_context_1541_1565.py",

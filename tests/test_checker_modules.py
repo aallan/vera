@@ -1066,11 +1066,15 @@ class TestReservedTypePrefix:
     def test_digit_follower_is_E154_with_parseable_hint(self) -> None:
         """The `[0-9]` half of the class (PR #1191 review), and the fix
         hint must suggest a name that can parse — `Vera0Fn` strips to
-        `0Fn`, so the hint falls back to a `My`-prefixed form."""
+        `0Fn`, which cannot begin a name, so the hint puts `My` before
+        it.  The suggested name, put in place of the refused one, must
+        itself check clean."""
         diags = typecheck(parse_to_ast("type Vera0Fn = Int;\n"), source="")
         e154 = [d for d in diags if d.error_code == "E154"]
         assert e154, [d.error_code for d in diags]
-        assert "MyVera0Fn" in e154[0].fix, e154[0].fix
+        assert "'My0Fn'" in e154[0].fix, e154[0].fix
+        renamed = typecheck(parse_to_ast("type My0Fn = Int;\n"), source="")
+        assert not renamed, [d.error_code for d in renamed]
 
     def test_underscore_follower_stays_legal(self) -> None:
         """`Vera_thing` is outside the anchored class (PR #1191 review)."""

@@ -2253,7 +2253,8 @@ class OperatorsMixin:
     def _at_line(self, at: ast.Node | None) -> str:
         """Where a trap message says its check is: `` (line N)`` in a
         program's own code, `` (in library function f)`` in the body of the
-        library's ``f``, or nothing for an unspanned node.  The backtrace
+        library's ``f``, `` (in the library)`` in the body of a function in
+        the library's reserved namespace, or nothing for an unspanned node.  The backtrace
         names the function, and this names the line.
 
         The one place a check's message is placed, so both hosts print the
@@ -2263,6 +2264,15 @@ class OperatorsMixin:
         11.8.5): the message names the library function, and the failure is
         placed at the user's function that called it."""
         if self.library_fn is not None:
+            from vera.prelude import in_library_namespace
+
+            # #1731: a function in the library's reserved namespace is
+            # shared by several built-ins, and its name is not one a
+            # program can write, so the message names neither: the
+            # failure is placed at the program's call as any library
+            # body's is.
+            if in_library_namespace(self.library_fn):
+                return " (in the library)"
             return f" (in library function {self.library_fn})"
         if at is None or at.span is None:
             return ""

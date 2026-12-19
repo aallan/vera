@@ -16,16 +16,12 @@ from vera.environment import (
     OpInfo,
     TypeAliasInfo,
 )
-from vera.prelude import BUILTIN_TYPE_NAMES
+from vera.prelude import BUILTIN_TYPE_NAMES, in_library_namespace
 from vera.types import PRIMITIVES, TypeVar
 
 if TYPE_CHECKING:
     from vera.checker.core import TypeChecker
 
-# #1191: the prelude's generated-declaration namespace — "Vera" + an
-# uppercase letter or digit ("VeraOptionMapFn", "VeraA").  Anchored, so
-# ordinary words like "Veranda" never match.
-_RESERVED_TYPE_PREFIX_RE = re.compile(r"\AVera[A-Z0-9]")
 
 
 @functools.lru_cache(maxsize=1)
@@ -262,6 +258,49 @@ _RESERVED_FN_NAMES = (
 )
 
 
+@functools.lru_cache(maxsize=1)
+def _refused_everywhere() -> frozenset[str]:
+    """Every name a declaration is refused whatever the program declares,
+    in either form, for :func:`vera.prelude.outside_library_namespace`
+    (#1731): a function's (E151, E153, E185, and every grammar keyword,
+    which a call cannot always be written with) and a type's, an effect's
+    or an ability's (E158, E152, E185, and the primitives).  The two forms
+    never share a name, so one set answers for both."""
+    from vera.prelude import reserved_type_names
+
+    return (builtin_reject_names() | grammar_keyword_names()
+            | _RESERVED_FN_NAMES | frozenset(builtin_ability_ops())
+            | reserved_type_names() | frozenset(PRIMITIVES)
+            | builtin_effect_names() | builtin_ability_names())
+
+
+def _declared_names(program: ast.Program) -> frozenset[str]:
+    """Every name *program*'s own declarations take: its functions and
+    their ``where`` helpers at any depth, its data types and their
+    constructors, its aliases, and its effects and abilities and their
+    operations (#1731)."""
+    names: set[str] = set()
+
+    def fn(decl: ast.FnDecl) -> None:
+        names.add(decl.name)
+        for wfn in decl.where_fns or ():
+            fn(wfn)
+
+    for tld in program.declarations:
+        decl = tld.decl
+        if isinstance(decl, ast.FnDecl):
+            fn(decl)
+        elif isinstance(decl, ast.DataDecl):
+            names.add(decl.name)
+            names.update(c.name for c in decl.constructors)
+        elif isinstance(decl, (ast.EffectDecl, ast.AbilityDecl)):
+            names.add(decl.name)
+            names.update(op.name for op in decl.operations)
+        elif isinstance(decl, ast.TypeAliasDecl):
+            names.add(decl.name)
+    return frozenset(names)
+
+
 class RegistrationMixin:
     """Methods that register top-level declarations into the type environment."""
 
@@ -309,6 +348,9 @@ class RegistrationMixin:
             tld.decl.name for tld in program.declarations
             if isinstance(tld.decl, ast.EffectDecl)
         )
+        # #1731: every name this namespace declares, which an E154's
+        # suggested replacement must not take (`_library_name_suggestion`).
+        self._namespace_names = _declared_names(program)
         # #1552: and the aliases it declares, so a type expression this pass
         # resolves (an alias body, a constructor field, an operation's
         # signature) reads an alias declared further down by THE ALIAS RULE
@@ -361,6 +403,12 @@ class RegistrationMixin:
             # control flow, so the two rules stay independent.
             if isinstance(tld.decl, ast.FnDecl):
                 self._check_reserved_fn_name(tld.decl)
+                # #1731: and a name in the library's reserved namespace,
+                # refused before the E151 gate, which leaves it to this one.
+                # A refused function takes no name, as E151's does not.
+                if self._check_library_fn_names(tld.decl):
+                    self._refused_decl_ids.add(id(tld.decl))
+                    continue
                 # #1221 review: and its `forall` binders, which bind into
                 # the same type namespace the two other E154 rails guard.
                 self._check_reserved_type_params(tld.decl)
@@ -433,7 +481,10 @@ class RegistrationMixin:
             return False
         from vera.prelude import reserved_function_names
 
-        rejected = decl.name in builtin_reject_names()
+        # #1731: a name in the library's reserved namespace is E154's,
+        # whether or not a registry row takes it.
+        rejected = (decl.name in builtin_reject_names()
+                    and not in_library_namespace(decl.name))
         if rejected and decl.name in reserved_function_names():
             self._refused_decl_ids.add(id(decl))
             bn = decl.name
@@ -539,7 +590,7 @@ class RegistrationMixin:
         The reservation is one rule, not one rule per namespace (#1260):
         a type, an alias, an effect, an ability and a constructor all
         name something the program declares, and all five run through
-        this single :data:`_RESERVED_TYPE_PREFIX_RE` call so the rails
+        this single :func:`vera.prelude.in_library_namespace` call so the rails
         cannot drift.  What differs per rail is what the diagnostic can
         truthfully SAY, and both variable parts are load-bearing:
 
@@ -574,13 +625,9 @@ class RegistrationMixin:
         if self._prelude_namespace:
             # #1679: the prelude's own names are not reserved in it.
             return
-        if not _RESERVED_TYPE_PREFIX_RE.match(name):
+        if not in_library_namespace(name):
             return
-        suggestion = name.removeprefix("Vera")
-        if not suggestion[:1].isupper():
-            # A digit follower strips to an unparseable name (`Vera0Fn`
-            # -> `0Fn`); UPPER_IDENT needs a leading uppercase letter.
-            suggestion = f"My{name}"
+        suggestion = self._library_name_suggestion(name)
         shared = (
             "Names beginning with 'Vera' followed by an uppercase "
             "letter or digit are the prelude's internal namespace — "
@@ -643,7 +690,7 @@ class RegistrationMixin:
         declarations.  This gate covers BINDERS; the names those same
         declarations introduce — type, alias, effect, ability and
         constructor alike — go through :meth:`_check_reserved_decl_name`
-        (#1260), on the same regex.
+        (#1260), on the same predicate.
         """
         if self._prelude_namespace:
             # #1679: the prelude's own names are not reserved in it.
@@ -657,7 +704,7 @@ class RegistrationMixin:
             # makes every mention of the name in the declaration mean the
             # type variable (#1556), so it is refused where it is bound.
             self._check_special_cased_builtin_adt(decl, name, "type parameter")
-            if not _RESERVED_TYPE_PREFIX_RE.match(name):
+            if not in_library_namespace(name):
                 continue
             self._error(
                 decl,
@@ -820,6 +867,106 @@ class RegistrationMixin:
         for wfn in decl.where_fns or ():
             self._check_reserved_fn_name(wfn)
 
+    def _check_library_fn_names(self, decl: ast.FnDecl) -> bool:
+        """E154 for a function, or a ``where`` helper of one at any depth,
+        named in the library's reserved namespace (#1731).  Returns whether
+        *decl*'s own name was refused."""
+        refused = self._refuse_library_name(
+            decl, decl.name, "function", declared=True)
+        for wfn in decl.where_fns or ():
+            self._check_library_fn_names(wfn)
+        return refused
+
+    def _library_name_suggestion(self, name: str) -> str:
+        """The replacement every E154 that prints one suggests for *name*
+        (#1731): :func:`vera.prelude.outside_library_namespace`, asked with
+        every name refused whatever the program declares and every name
+        this namespace declares (:func:`_declared_names`).  A name only an
+        import or the prelude supplies is not taken: a declaration of the
+        program's own shadows it (spec §8.4.1, §8.5.2)."""
+        from vera.prelude import outside_library_namespace
+
+        refused = _refused_everywhere()
+        own = self._namespace_names
+        return outside_library_namespace(
+            name, lambda n: n in refused or n in own)
+
+    def _refuse_library_name(
+        self, node: ast.Node, name: str, kind: str, *, declared: bool,
+    ) -> bool:
+        """E154 for a function or operation *name* in the library's reserved
+        namespace (#1731, spec §8.4.1), written by a program: declared
+        (*declared*) or mentioned (a call, a qualified or a module call, a
+        handler clause, an import's name list).  Returns whether it refused.
+
+        The library's own sources are exempt: its built-ins share such
+        functions among themselves.  The text does not depend on whether
+        the library declares *name*, so a program cannot probe which exist;
+        a mention is E154 whether or not anything declares it, never E200.
+        """
+        if self._prelude_namespace or not in_library_namespace(name):
+            return False
+        suggestion = self._library_name_suggestion(name)
+        if name[:1].isupper():
+            # The type form, which a mention reaches only in an import's
+            # name list: every other position that writes a type name is
+            # E154's type rails' or draws the unknown-name code.
+            self._error(
+                node,
+                f"{kind.capitalize()} name '{name}' is reserved for the "
+                f"library.",
+                rationale=(
+                    "Names beginning with 'Vera' followed by an uppercase "
+                    "letter or digit are the library's own types, the type "
+                    "form of the namespace that names beginning with 'vera_' "
+                    "hold for its functions. No module can declare one, so "
+                    "none can export one, and the name is refused wherever a "
+                    "program writes it, whether or not the library declares "
+                    "it."
+                ),
+                fix=(
+                    f"Import a {kind} whose name does not begin with 'Vera' "
+                    f"followed by an uppercase letter or digit. If this is "
+                    f"your own {kind}, rename it (for example "
+                    f"'{suggestion}'), here and where it is declared."
+                ),
+                spec_ref='Chapter 8, Section 8.4.1 "Visibility Rules"',
+                error_code="E154",
+            )
+            return True
+        rationale = (
+            "Names beginning with 'vera_' are the library's own functions, "
+            "the function-name form of the namespace that names beginning "
+            "with 'Vera' followed by an uppercase letter or digit hold for "
+            "its types. The library's built-ins share these functions among "
+            "themselves; a program reaches them only through the built-ins, "
+            "so the name is refused wherever a program writes it, whether "
+            "or not the library declares it, and the library can add one "
+            "without breaking a program."
+        )
+        if declared:
+            fix = (
+                f"Rename the {kind} to a name that does not begin with "
+                f"'vera_' (for example '{suggestion}') and update every use "
+                f"of it."
+            )
+        else:
+            fix = (
+                f"Call the built-in that does what you need ('vera builtins' "
+                f"lists them). If this is your own {kind}, rename it to a "
+                f"name that does not begin with 'vera_' (for example "
+                f"'{suggestion}'), here and where it is declared."
+            )
+        self._error(
+            node,
+            f"{kind.capitalize()} name '{name}' is reserved for the library.",
+            rationale=rationale,
+            fix=fix,
+            spec_ref='Chapter 8, Section 8.4.1 "Visibility Rules"',
+            error_code="E154",
+        )
+        return True
+
     # -----------------------------------------------------------------
     # #1433: one declaration per name per namespace (spec §8.5.5)
     # -----------------------------------------------------------------
@@ -975,6 +1122,8 @@ class RegistrationMixin:
                 )
                 self._refused_decl_ids.add(id(op))
                 continue
+            # #1731: an operation in the library's reserved namespace.
+            self._refuse_library_name(op, op.name, "operation", declared=True)
             distinct.append(op)
         return distinct
 

@@ -1492,9 +1492,11 @@ def test_the_prelude_records_are_the_prelude_bodies() -> None:
     prelude_specs = [spec for spec in _ALL if isinstance(spec.lowering, Prelude)]
     # A function that defines an effect operation is not a built-in (spec
     # §9.1.2): its signature is the operation's, which the next test holds.
-    assert {s.name for s in prelude_specs} == (
-        prelude.library_function_names()
-        - set(prelude.library_operations().values()))
+    # Nor is a function in the library's reserved namespace (#1731).
+    assert {s.name for s in prelude_specs} == {
+        name for name in (prelude.library_function_names()
+                          - set(prelude.library_operations().values()))
+        if not prelude.in_library_namespace(name)}
     for spec in prelude_specs:
         decl = bodies[spec.name]
         assert len(decl.params) == spec.arity, spec.name
