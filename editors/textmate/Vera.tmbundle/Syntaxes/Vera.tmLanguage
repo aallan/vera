@@ -95,14 +95,85 @@
 			<key>name</key>
 			<string>variable.other.slot.vera</string>
 			<key>match</key>
-			<string>@[A-Z][A-Za-z0-9_]*(&lt;(?:[^&lt;&gt;]|\g&lt;1&gt;)*&gt;)?\.(?:result|\d+)\b</string>
+			<string>(@)([A-Z][A-Za-z0-9_]*)(&lt;(?:[^&lt;&gt;]|\g&lt;3&gt;)*&gt;)?(\.)(?:(\d+)|(result))\b</string>
+			<key>captures</key>
+			<dict>
+				<key>1</key>
+				<dict>
+					<key>name</key>
+					<string>punctuation.definition.variable.vera</string>
+				</dict>
+				<key>2</key>
+				<dict>
+					<key>patterns</key>
+					<array>
+						<dict>
+							<key>include</key>
+							<string>#type_name</string>
+						</dict>
+					</array>
+				</dict>
+				<key>3</key>
+				<dict>
+					<key>patterns</key>
+					<array>
+						<dict>
+							<key>include</key>
+							<string>#type_arguments</string>
+						</dict>
+					</array>
+				</dict>
+				<key>4</key>
+				<dict>
+					<key>name</key>
+					<string>punctuation.accessor.vera</string>
+				</dict>
+				<key>5</key>
+				<dict>
+					<key>name</key>
+					<string>constant.numeric.integer.slot-index.vera</string>
+				</dict>
+				<key>6</key>
+				<dict>
+					<key>name</key>
+					<string>variable.language.result.vera</string>
+				</dict>
+			</dict>
 		</dict>
 		<!-- Bare @Type without index: a parameter, a let or a match binding -->
 		<dict>
 			<key>name</key>
 			<string>variable.other.slot-binding.vera</string>
 			<key>match</key>
-			<string>@[A-Z][A-Za-z0-9_]*(&lt;(?:[^&lt;&gt;]|\g&lt;1&gt;)*&gt;)?(?=\s*(?:[,)\]};=]|-&gt;))</string>
+			<string>(@)([A-Z][A-Za-z0-9_]*)(&lt;(?:[^&lt;&gt;]|\g&lt;3&gt;)*&gt;)?(?=\s*(?:[,)\]};=]|-&gt;))</string>
+			<key>captures</key>
+			<dict>
+				<key>1</key>
+				<dict>
+					<key>name</key>
+					<string>punctuation.definition.variable.vera</string>
+				</dict>
+				<key>2</key>
+				<dict>
+					<key>patterns</key>
+					<array>
+						<dict>
+							<key>include</key>
+							<string>#type_name</string>
+						</dict>
+					</array>
+				</dict>
+				<key>3</key>
+				<dict>
+					<key>patterns</key>
+					<array>
+						<dict>
+							<key>include</key>
+							<string>#type_arguments</string>
+						</dict>
+					</array>
+				</dict>
+			</dict>
 		</dict>
 		<!-- Float literals (must come before integer) -->
 		<dict>
@@ -183,24 +254,18 @@
 		</dict>
 		<!-- Built-in primitive types -->
 		<dict>
-			<key>name</key>
-			<string>storage.type.primitive.vera</string>
-			<key>match</key>
-			<string>\b(Bool|Int|Nat|Float64|Byte|String|Unit|Never)\b</string>
+			<key>include</key>
+			<string>#primitive_types</string>
 		</dict>
 		<!-- Built-in composite / container types -->
 		<dict>
-			<key>name</key>
-			<string>storage.type.composite.vera</string>
-			<key>match</key>
-			<string>\b(Array|Option|Map|Set|Tuple|Result|Decimal|Json|Future|Fn|Ordering)\b</string>
+			<key>include</key>
+			<string>#composite_types</string>
 		</dict>
 		<!-- Built-in ADT types -->
 		<dict>
-			<key>name</key>
-			<string>storage.type.adt.vera</string>
-			<key>match</key>
-			<string>\b(MdBlock|MdInline|UrlParts|HtmlNode)\b</string>
+			<key>include</key>
+			<string>#adt_types</string>
 		</dict>
 		<!-- Built-in effects -->
 		<!-- render_lists:begin effects -->
@@ -505,6 +570,80 @@
 				<dict>
 					<key>include</key>
 					<string>#block_comment</string>
+				</dict>
+			</array>
+		</dict>
+		<key>primitive_types</key>
+		<dict>
+			<key>name</key>
+			<string>storage.type.primitive.vera</string>
+			<key>match</key>
+			<string>\b(Bool|Int|Nat|Float64|Byte|String|Unit|Never)\b</string>
+		</dict>
+		<key>composite_types</key>
+		<dict>
+			<key>name</key>
+			<string>storage.type.composite.vera</string>
+			<key>match</key>
+			<string>\b(Array|Option|Map|Set|Tuple|Result|Decimal|Json|Future|Fn|Ordering)\b</string>
+		</dict>
+		<key>adt_types</key>
+		<dict>
+			<key>name</key>
+			<string>storage.type.adt.vera</string>
+			<key>match</key>
+			<string>\b(MdBlock|MdInline|UrlParts|HtmlNode)\b</string>
+		</dict>
+		<!-- A type in a slot: its name, and any type arguments -->
+		<key>type_name</key>
+		<dict>
+			<key>patterns</key>
+			<array>
+				<dict>
+					<key>include</key>
+					<string>#primitive_types</string>
+				</dict>
+				<dict>
+					<key>include</key>
+					<string>#composite_types</string>
+				</dict>
+				<dict>
+					<key>include</key>
+					<string>#adt_types</string>
+				</dict>
+				<dict>
+					<key>name</key>
+					<string>entity.name.type.vera</string>
+					<key>match</key>
+					<string>[A-Z][A-Za-z0-9_]*</string>
+				</dict>
+			</array>
+		</dict>
+		<key>type_arguments</key>
+		<dict>
+			<key>patterns</key>
+			<array>
+				<dict>
+					<key>name</key>
+					<string>punctuation.definition.typeparameters.vera</string>
+					<key>match</key>
+					<string>[&lt;&gt;]</string>
+				</dict>
+				<dict>
+					<key>name</key>
+					<string>punctuation.separator.vera</string>
+					<key>match</key>
+					<string>,</string>
+				</dict>
+				<dict>
+					<key>name</key>
+					<string>keyword.operator.arrow.vera</string>
+					<key>match</key>
+					<string>-&gt;</string>
+				</dict>
+				<dict>
+					<key>include</key>
+					<string>#type_name</string>
 				</dict>
 			</array>
 		</dict>
