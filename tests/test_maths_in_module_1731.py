@@ -525,6 +525,65 @@ def test_every_result_is_fdlibm_s(name: str, results_dir: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# A NaN argument as its own bits
+# ---------------------------------------------------------------------------
+#
+# The driver's `decode` builds a NaN with `nan()`, whatever bits it reads,
+# so the functions above only ever see one NaN, whose high word alone says
+# NaN.  FDLIBM tells a NaN from an infinity by the low word too (`s_atan.c`
+# and `e_atan2.c` test `ix==0x7ff00000 && low!=0`), so these probes take the
+# argument as a `Float64` the host passes in with its bits intact: NaNs
+# whose only non-zero payload word is the low one, the high one, or both,
+# of either sign, in each argument of `atan2` beside a number.
+
+PAYLOAD_NANS = [
+    0x7FF0000000000001, 0xFFF0000000000001, 0x7FF00000FFFFFFFF,
+    0x7FF0000100000000, 0xFFF8000000000000, 0x7FF8000000000001,
+    0x7FFFFFFFFFFFFFFF,
+]
+
+
+def _payload_cases(name: str) -> list[tuple[int, ...]]:
+    if ARITY[name] == 1:
+        return [(b,) for b in PAYLOAD_NANS]
+    others = [_b(1.0), _b(-2.0), 0, SIGN, _b(float("inf")), _b(float("-inf"))]
+    return ([(n, o) for n in PAYLOAD_NANS for o in others]
+            + [(o, n) for n in PAYLOAD_NANS for o in others]
+            + [(n, n) for n in PAYLOAD_NANS])
+
+
+@functools.cache
+def _probes():
+    params = {1: "@Float64", 2: "@Float64, @Float64"}
+    args = {1: "@Float64.0", 2: "@Float64.1, @Float64.0"}
+    source = "\n".join(
+        f"public fn probe_{name}({params[n]} -> @Float64)\n"
+        "  requires(true)\n  ensures(true)\n  effects(pure)\n"
+        f"{{\n  {name}({args[n]})\n}}\n"
+        for name, n in sorted(ARITY.items()))
+    compiled = pipeline.compile(source, file="maths_nan_probes.vera")
+    assert compiled.ok, compiled
+    return compiled.result
+
+
+@pytest.mark.parametrize("name", sorted(ARITY))
+def test_a_nan_argument_s_own_bits_reach_the_function(name: str) -> None:
+    """The first oracle on each payload case, the argument's bits as given:
+    a NaN where FDLIBM gives one (any NaN), the same bits elsewhere."""
+    bad = []
+    for case in _payload_cases(name):
+        ran = pipeline.run(_probes(), f"probe_{name}",
+                           [fdlibm.from_bits(b) for b in case])
+        assert ran.execution is not None, (case, ran)
+        value = ran.execution.value
+        assert isinstance(value, float)
+        got = NAN_BITS if value != value else fdlibm.bits(value)
+        if got != oracle(name, case):
+            bad.append((tuple(hex(b) for b in case), hex(got)))
+    assert not bad, bad
+
+
+# ---------------------------------------------------------------------------
 # The second oracle: decimal, to well past 53 bits
 # ---------------------------------------------------------------------------
 
