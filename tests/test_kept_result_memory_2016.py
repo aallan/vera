@@ -392,6 +392,49 @@ def test_a_kept_result_holds_its_own_blocks(name: str, collection: str) -> None:
     assert growth <= 300 * bound, (name, collection, growth / 300, bound)
 
 
+def _ordinary(module: CompileResult, fn: str) -> int:
+    """The ordinary column's measure of one cell, from 100 kept results to 400."""
+    return _growth(module, fn)
+
+
+#: An exported function holding a string literal of *pad* bytes, so the data
+#: segment, and the heap above it, moves while the cell's own code does not.
+def _padding(pad: int) -> str:
+    return (f"public fn pad(-> @Nat)\n  requires(true)\n  ensures(true)\n"
+            f"  effects(pure)\n{{\n  string_length(\"{'x' * pad}\")\n}}\n")
+
+
+def _at_three_heap_starts(name: str) -> dict[int, float]:
+    """The cell alone, its heap moved by one and two 16 KiB steps of the
+    shadow stack's alignment: the ordinary column's figure, a result, at
+    each start."""
+    figures = {}
+    for pad in (0, 16384, 32768):
+        source = _function(0, CELLS[name]) + "\n" + _padding(pad)
+        figures[pad] = _ordinary(_compile(source, f"pad{pad}", False), "k0") / 300
+    return figures
+
+
+_HIGH_WATER = ("the heap high-water stops near the end of memory while "
+               "collections recycle, then moves a 64 KiB page at a time, so its "
+               "growth over a window counts pages, which fall by the heap's "
+               "start modulo 64 KiB")
+
+
+@pytest.mark.xfail(strict=True, reason=_HIGH_WATER)
+def test_repro_url_decode_measures_the_same_wherever_the_heap_starts() -> None:
+    """Under the high-water: 55.4, 111.1 and 156.0 bytes a result."""
+    figures = _at_three_heap_starts("url_decode")
+    assert len(set(figures.values())) == 1, figures
+
+
+@pytest.mark.xfail(strict=True, reason=_HIGH_WATER)
+def test_repro_md_render_measures_the_same_wherever_the_heap_starts() -> None:
+    """Under the high-water: 0, 215.1 and 0 bytes a result."""
+    figures = _at_three_heap_starts("md_render")
+    assert len(set(figures.values())) == 1, figures
+
+
 def _heap_returning() -> set[str]:
     names = set()
     for spec in registry.BUILTINS.values():
