@@ -87,7 +87,7 @@ _HELPER = (
     "where {\n"
     "  fn helper(@Int -> @Int)\n"
     "    requires(true)\n    ensures(true)\n    effects(pure)\n"
-    "  {\n    let @Float64 = cos(1.0);\n    @Int.0 + 1\n  }\n}\n")
+    "  {\n    let @Bool = match regex_find(\"a\", \"a\") { Ok(@Option<String>) -> true, Err(@String) -> false };\n    @Int.0 + 1\n  }\n}\n")
 
 
 #: A `where` block holding `down`, guarded by a `decreases` measure over a
@@ -122,7 +122,7 @@ _DOWN_LIST = (
 #: What `f`'s code declares: its `requires`, the statements ahead of its
 #: result (or its first closure's), and a `where` block.
 _PAYLOADS: dict[str, tuple[str, str, str]] = {
-    "host_import": ("true", "let @Float64 = sin(1.0);", ""),
+    "host_import": ("true", "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };", ""),
     "contract_flag": ("@Int.0 > 0", "", ""),
     "trap_flag": ("true", "let @Nat = @Int.0;", ""),
     "state_cell": ("true", (
@@ -333,7 +333,7 @@ _ISSUE = (
     _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
     + _fn("public fn f(@Decimal, @Int -> @Int)", (
-        "let @Float64 = sin(1.0);\n"
+        "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
         "handle[State<Int>](@Int = @Int.0) {\n"
         "  get(@Unit) -> { resume(@Int.0) },\n"
         "  put(@Int) -> { resume(()) }\n"
@@ -345,26 +345,26 @@ _ISSUE = (
 def test_repro_a_caller_of_a_dropped_function_declares_nothing(
         tmp_path: Path) -> None:
     """The issue's program: `f`, dropped as `g`'s caller (E620), declares
-    neither `sin` nor the `State<Int>` cell, and the WASI target builds the
+    neither `regex_match` nor the `State<Int>` cell, and the WASI target builds the
     module."""
     compiled = pipeline.compile(_ISSUE)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert {"E602", "E620"} <= {d.error_code for d in compiled.warnings}
     assert compiled.exports == ["main"]
-    assert '"sin"' not in compiled.wat
+    assert '"regex_match"' not in compiled.wat
     assert "state_" not in compiled.wat
     assert pipeline.run(compiled, "main").stdout == "ok\n"
     wasi = _wasi(tmp_path, _ISSUE)
     assert wasi.returncode == 0, wasi.stderr
 
 
-#: The first comment's route: `f`'s first closure lifts, calling `sin` and
+#: The first comment's route: `f`'s first closure lifts, calling `regex_match` and
 #: using a `State<Int>` cell, and its second fails (E602).
 _LATER_CLOSURE_FAILS = (
     "type Mk = fn(Int -> Int) effects(pure);\n\n"
     + _fn("public fn f(@Decimal, @Int -> @Int)", (
         "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
-        "  let @Float64 = sin(1.0);\n"
+        "  let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
         "  handle[State<Int>](@Int = @Int.0) {\n"
         "    get(@Unit) -> { resume(@Int.0) },\n"
         "    put(@Int) -> { resume(()) }\n"
@@ -378,13 +378,13 @@ _LATER_CLOSURE_FAILS = (
 
 def test_repro_a_closure_that_lifted_before_one_failed_declares_nothing(
         tmp_path: Path) -> None:
-    """The closure that lifted before its sibling failed takes its `sin`
+    """The closure that lifted before its sibling failed takes its `regex_match`
     and its cell with it when `f` is dropped."""
     compiled = pipeline.compile(_LATER_CLOSURE_FAILS)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert compiled.exports == ["main"]
     assert "f" in compiled.result.dropped_fns
-    assert '"sin"' not in compiled.wat
+    assert '"regex_match"' not in compiled.wat
     assert "state_" not in compiled.wat
     assert "$anon_" not in compiled.wat
     wasi = _wasi(tmp_path, _LATER_CLOSURE_FAILS)
@@ -415,7 +415,7 @@ _AFTER_THE_LIFT = (
     "type Mk = fn(Int -> Option<Int>) effects(pure);\n\n"
     + _fn("public fn f(@Decimal, @Int -> @Int)", (
         "let @Mk = fn(@Int -> @Option<Int>) effects(pure) {\n"
-        "  let @Float64 = sin(1.0);\n"
+        "  let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
         "  Some(@Int.0)\n"
         "};\n"
         "match apply_fn(@Mk.0, @Int.0) {\n"
@@ -428,12 +428,12 @@ _AFTER_THE_LIFT = (
 def test_repro_a_function_dropped_after_its_closures_lifted_keeps_none(
         tmp_path: Path) -> None:
     """The module is `main` alone: no closure, no table, no allocator and
-    no `sin`, and the WASI target builds it."""
+    no `regex_match`, and the WASI target builds it."""
     compiled = pipeline.compile(_AFTER_THE_LIFT)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert [d.error_code for d in compiled.warnings] == ["E602"]
     assert compiled.exports == ["main"]
-    for absent in ("$anon_", "(table", "(elem", "$alloc", '"sin"',
+    for absent in ("$anon_", "(table", "(elem", "$alloc", '"regex_match"',
                    "closure_sig"):
         assert absent not in compiled.wat, absent
     wasi = _wasi(tmp_path, _AFTER_THE_LIFT)
@@ -483,9 +483,9 @@ _CARRIER_ONLY = (
     + _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
     + _fn("public fn f(@Decimal, @Int -> @Int)", (
-        "let @Float64 = sin(1.0);\n"
+        "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
         "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
-        "  let @Float64 = cos(1.0);\n  @Int.0 + 1\n};\n"
+        "  let @Bool = match regex_find(\"a\", \"a\") { Ok(@Option<String>) -> true, Err(@String) -> false };\n  @Int.0 + 1\n};\n"
         "g(@Decimal.0, apply_fn(@Mk.0, @Int.0))"))
     + "\n"
     + _fn("public fn k(@Mk, @Int -> @Int)", "apply_fn(@Mk.0, @Int.0)")
@@ -496,9 +496,9 @@ _CARRIER_ONLY = (
 _CARRIER_BESIDE_A_POSTCONDITION_DROP = (
     "type Mk = fn(Int -> Int) effects(pure);\n\n"
     + _fn("public fn f(@Decimal, @Int -> @Int)", (
-        "let @Float64 = sin(1.0);\n"
+        "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
         "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
-        "  let @Float64 = cos(1.0);\n  @Int.0 + 1\n};\n"
+        "  let @Bool = match regex_find(\"a\", \"a\") { Ok(@Option<String>) -> true, Err(@String) -> false };\n  @Int.0 + 1\n};\n"
         "apply_fn(@Mk.0, @Int.0)"), ensures="hash(@Decimal.0) == 0")
     + "\n"
     + _fn("public fn k(@Mk, @Int -> @Int)", "apply_fn(@Mk.0, @Int.0)")
@@ -512,15 +512,15 @@ def test_repro_a_survivor_s_indirect_call_keeps_the_table_as_stubs(
         source: str) -> None:
     """The drop pass judged `k`'s `call_indirect` with `f`'s closure in the
     table, as it did when the closure stayed, so the table stays, its slot
-    a stub that declares nothing: `k` is kept, and neither `sin` nor `cos`
+    a stub that declares nothing: `k` is kept, and neither `regex_match` nor `regex_find`
     is declared."""
     compiled = pipeline.compile(source)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert compiled.exports == ["k", "main"]
     assert "(table 1 funcref)" in compiled.wat
     assert "(func $anon_0 unreachable)" in compiled.wat
-    assert '"sin"' not in compiled.wat
-    assert '"cos"' not in compiled.wat
+    assert '"regex_match"' not in compiled.wat
+    assert '"regex_find"' not in compiled.wat
     assert pipeline.run(compiled, "main").execution.value == 7
 
 
@@ -540,7 +540,7 @@ def test_repro_a_dropped_function_s_where_helper_leaves_with_it() -> None:
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert compiled.exports == ["main"]
     assert "helper" not in compiled.wat
-    assert '"cos"' not in compiled.wat
+    assert '"regex_find"' not in compiled.wat
 
 
 # ---------------------------------------------------------------------

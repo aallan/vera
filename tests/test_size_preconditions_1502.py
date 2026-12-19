@@ -132,6 +132,9 @@ ROLES: dict[str, tuple[str, ...]] = {
     "nat_to_int": ("value",),
     "int_to_nat": ("value",),
     "int_to_byte": ("value",),
+    # The maths library's bit conversion (#1731): its `Int` is a double's
+    # 64 bits, no size.
+    "vera_float64_from_bits": ("library",),
 }
 SIZING = frozenset({"count", "length", "index", "bound"})
 
