@@ -105,7 +105,7 @@
 			"match": "(?<![\\w?])\\?(?![\\w?])"
 		},
 		{
-			"name": "storage.type.primitive.vera",
+			"name": "support.type.primitive.vera",
 			"match": "\\b(Bool|Int|Nat|Float64|Byte|String|Unit|Never)\\b"
 		},
 		{
@@ -113,7 +113,7 @@
 			"match": "\\b(Array|Option|Map|Set|Tuple|Result|Decimal|Json|Future|Fn|Ordering)\\b"
 		},
 		{
-			"name": "storage.type.adt.vera",
+			"name": "support.type.vera",
 			"match": "\\b(MdBlock|MdInline|UrlParts|HtmlNode)\\b"
 		},
 		{
