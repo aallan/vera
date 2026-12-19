@@ -1,0 +1,1 @@
+- **VS Code: the `>` of `->` is no longer coloured as an unmatched bracket.** The extension declared `<` and `>` a bracket pair, so bracket-pair colourisation took the `>` of every `->` (and of `>=`, `==>`) for a closing bracket without an opening one and showed it in the error colour. `<>` is no longer a bracket pair; `{}`, `[]` and `()` still are.
