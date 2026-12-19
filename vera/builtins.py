@@ -532,10 +532,10 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.2.4", lowering=Inline("_translate_string_to_bytes")),
     _fn("bytes_to_string", (_array(BYTE),), _result(STRING, STRING),
         since="0.2.4", lowering=Inline("_translate_bytes_to_string")),
+    # `url_decode` is the library's, its bytes held to `bytes_to_string`
+    # (#509).
     _fn("url_encode", (STRING,), STRING,
         since="0.0.80", lowering=Inline("_translate_url_encode")),
-    _fn("url_decode", (STRING,), _result(STRING, STRING),
-        since="0.0.80", lowering=Inline("_translate_url_decode")),
     _fn("url_parse", (STRING,), _result(_URL_PARTS, STRING),
         since="0.0.81", lowering=Inline("_translate_url_parse")),
     _fn("url_join", (_URL_PARTS,), STRING,
@@ -724,11 +724,12 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "md_has_code_block": "0.0.84",
     "md_extract_code_blocks": "0.0.84",
     # --- The character boundary, the functions by character, base64_decode
-    # (`string.vera`, #509) ---------------------------------------------
+    # and url_decode (`string.vera`, #509) -------------------------------
     "string_is_char_boundary": "0.2.12",
     "string_chars": "0.0.118",
     "string_reverse": "0.0.118",
     "base64_decode": "0.0.79",
+    "url_decode": "0.0.80",
     # --- String classifiers and capitalization (`string.vera`, #509) -----
     "string_is_digit": "0.2.12",
     "string_is_alpha": "0.2.12",

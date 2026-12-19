@@ -43,7 +43,6 @@ import functools
 import json
 import re
 import subprocess
-import urllib.parse
 from collections.abc import Callable, Iterator
 from itertools import product
 from pathlib import Path
@@ -502,22 +501,6 @@ def ill_formed(name: str, part: str, chunk: int, out: str) -> list[str]:
 # The undecided members: each needs a rule nobody has decided (#509)
 # ---------------------------------------------------------------------------
 
-def _is_utf8(data: bytes) -> bool:
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        return False
-    return True
-
-
-def _percent_decodes_to_no_text(values: tuple[object, ...]) -> bool:
-    """Whether the bytes `url_decode(s)` decodes `s`'s percent escapes to
-    are not UTF-8, by Python's own decoder (RFC 3986)."""
-    s = values[0]
-    assert isinstance(s, str)
-    return not _is_utf8(urllib.parse.unquote_to_bytes(s))
-
-
 class IllFormedResult(Exception):
     """A chunk whose programs compiled and ran, every call reporting, and
     some call's result held a `String` that is not UTF-8: the one outcome
@@ -530,13 +513,9 @@ class IllFormedResult(Exception):
 #: `IllFormedResult` alone: a fix that lands turns its cells green and
 #: reddens the mark.  Spec section 2.2 names these members as not yet
 #: covered, and `test_the_spec_names_the_undecided_members` holds the two
-#: to one set.
-UNDECIDED: dict[str, tuple[str, Callable[[tuple[object, ...]], bool]]] = {
-    "url_decode": (
-        "#509: percent escapes that decode to bytes that are not UTF-8 give "
-        "Ok of those bytes; whether url_decode holds them to bytes_to_string, "
-        "as base64_decode does, is not decided", _percent_decodes_to_no_text),
-}
+#: to one set.  It is empty: `url_decode`, the last member, holds its
+#: bytes to `bytes_to_string` (#509).
+UNDECIDED: dict[str, tuple[str, Callable[[tuple[object, ...]], bool]]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -605,8 +584,10 @@ _SPEC_TYPES = Path(__file__).resolve().parent.parent / "spec" / "02-types.md"
 def spec_open_members(text: str) -> set[str]:
     """The built-ins spec section 2.2 names as not yet covered: every name
     in backticks from `_OPEN_SENTENCE` to the end of its paragraph, its
-    issue link aside."""
-    start = text.index(_OPEN_SENTENCE)
+    issue link aside.  A section with no such sentence names none."""
+    start = text.find(_OPEN_SENTENCE)
+    if start < 0:
+        return set()
     end = text.find("\n\n", start)
     paragraph = text[start:] if end < 0 else text[start:end]
     return set(re.findall(r"`([a-z0-9_]+)`", paragraph))
@@ -626,6 +607,7 @@ def test_the_open_list_reader_reads_the_paragraph_alone() -> None:
     text = ("`a_b` before.\n\nIntro. " + _OPEN_SENTENCE
             + " ([#509](u)): `x_y` and `z`.\n\nLater `w`.\n")
     assert spec_open_members(text) == {"x_y", "z"}
+    assert spec_open_members("`a_b` before.\n\nLater `w`.\n") == set()
 
 
 def test_offsets_reach_inside_every_character() -> None:
@@ -777,6 +759,48 @@ def test_repro_509_byte_to_string_is_the_decimal_text(
     out = _stdout(compiled.result, runtime, tmp_path)
     want = "".join(f"{v}|{v}|" for v in _BYTE_TEXTS)
     assert out == want
+
+
+#: The sentence `url_decode` gives for escapes that decode to bytes that are
+#: not UTF-8, and the one it gives for a malformed escape (spec 9.6.17).
+URL_NOT_UTF8 = "invalid UTF-8 after percent-decoding"
+URL_BAD_ESCAPE = "invalid percent-encoding"
+
+_URL_REPRO = """\
+private fn shown(@Result<String, String> -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Result<String, String>.0 {
+    Ok(@String) -> string_concat("Ok:", @String.0),
+    Err(@String) -> string_concat("Err:", @String.0)
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print(string_concat(shown(url_decode("%FF")), "|"));
+  IO.print(string_concat(shown(url_decode("%FF%ZZ")), "|"));
+  IO.print(string_concat(shown(url_decode("%C3%A9")), "|"))
+}
+"""
+
+
+@pytest.mark.parametrize("runtime", ["native", "wasi-p2"])
+def test_repro_509_url_decode_of_bytes_that_are_not_utf8_is_err(
+        runtime: str, tmp_path: Path) -> None:
+    """`url_decode("%FF")` decoded to `Ok` of the one byte `FF`, a `String`
+    that is not UTF-8.  It is `Err`; a malformed escape is reported before
+    the bytes are validated, so `"%FF%ZZ"` is the escape's `Err`; and an
+    escaped character of two bytes still decodes (#509)."""
+    compiled = pipeline.compile(_URL_REPRO, file="url_repro_509.vera")
+    assert compiled.ok, [d.description for d in compiled.diagnostics][:3]
+    out = _stdout(compiled.result, runtime, tmp_path)
+    assert out == f"Err:{URL_NOT_UTF8}|Err:{URL_BAD_ESCAPE}|Ok:é|"
 
 
 # ---------------------------------------------------------------------------
