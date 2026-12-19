@@ -57,7 +57,7 @@ Every Vera program implicitly has access to a **standard prelude** that provides
 
 In addition, Option/Result combinators (`option_unwrap_or`, `option_map`, `option_and_then`, `result_unwrap_or`, `result_map`) and array operations (`array_slice`, `array_map`, `array_filter`, `array_fold`) are automatically available.
 
-The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `io`, `json`, `html`, `markdown`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions, and the `markdown` file only when one of them names its functions (`MdBlock` and `MdInline` are built-in types); the rest are part of every program.
+The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `io`, `math`, `json`, `html`, `markdown`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions, and the `markdown` and `math` files only when one of them names their functions (`MdBlock` and `MdInline` are built-in types); the rest are part of every program.
 
 An operation of the `IO` effect may be defined in the library rather than by a host: the function `io_op` in `io.vera` is the definition of the operation `IO.op`.  Its declaration is where the operation's signature is written; a qualified call `IO.op(...)` is a call of it, reached as a call of any library function is; and it is not a built-in a program calls by its own name (a call `io_op(...)` is refused as a call of an unknown function, E200, and a declaration of that name as a redefinition, E151).  `IO.read_file` and `IO.write_file` are defined so (Section 9.5.1).
 
@@ -1049,9 +1049,39 @@ This expression evaluates to `1024.0`.
 
 ### 9.6.10 Logarithmic, Trigonometric, and Numeric Utility Functions
 
-Fifteen additional math functions cover common scientific computing needs: three logarithms, seven trigonometric functions, two constants, and three numeric utilities. All are pure, and the `Float64` functions defer to IEEE 754 semantics, returning `NaN` for out-of-domain inputs (`log(-1.0)`, `asin(2.0)`) and `±Infinity` for overflow. The logarithms' zero pole is not a domain error: `log(0.0)`, `log2(0.0)`, and `log10(0.0)` (including `-0.0`) return `-Infinity`, matching IEEE 754 and JS `Math.log` in both runtimes (#790).
+Fifteen additional math functions cover common scientific computing needs: three logarithms, seven trigonometric functions, two constants, and three numeric utilities. All are pure. Thirteen are total: none has a precondition and none traps. `clamp` and `float_clamp` are the two that are not: each requires ordered bounds, and a call with reversed bounds is a contract violation (below).
 
-The log and trig functions are uninterpreted in Z3's real-arithmetic fragment, so contracts that depend on their specific values fall to Tier 3 (runtime check). Call-site type checking and effect inference still apply.
+The three logarithms and the seven trigonometric functions are defined by one algorithm, FDLIBM 5.3 (Sun Microsystems, 1993), and are the standard library's Vera code (`vera/library/math.vera`), compiled into the module where a program reaches them (Section 9.1.2). The port follows each FDLIBM file operation for operation: every floating-point step is one of WebAssembly's `f64` add, subtract, multiply, divide and square root, each rounded once to nearest with ties to even, in FDLIBM's order, with no step reassociated and no multiply fused with an add. FDLIBM reads and writes the two 32-bit words of a `Float64`; the port reads and writes them through the value's 64 bits, exactly. So a call's result is one sequence of bits, the same on every host: the reference runtime, the browser runtime and a WASI 0.2 host compute it from the same code, and no host implements a maths function. The one thing a host may choose is the sign and payload of a `NaN` result, which WebAssembly's rule for a `NaN` an operation produces leaves to the engine; a result is `NaN` on every host or on none.
+
+| Function | Defined by | FDLIBM file and version |
+|---|---|---|
+| `log` | `__ieee754_log` | `e_log.c 1.3 95/01/18` |
+| `log10` | `__ieee754_log10`, over `log` | `e_log10.c 1.3 95/01/18` |
+| `log2` | the formula below, over `log` | not in FDLIBM |
+| `sin` | `sin`, with `__kernel_sin`, `__kernel_cos` and `__ieee754_rem_pio2` | `s_sin.c 1.3 95/01/18`, `k_sin.c 1.3 95/01/18`, `k_cos.c 1.3 95/01/18`, `e_rem_pio2.c 1.4 95/01/18`, `k_rem_pio2.c 1.3 95/01/18`, `s_scalbn.c 1.3 95/01/18` |
+| `cos` | `cos`, with the same three | `s_cos.c 1.3 95/01/18` and the files `sin` names |
+| `tan` | `tan`, with `__kernel_tan` and `__ieee754_rem_pio2` | `s_tan.c 1.3 95/01/18`, `k_tan.c 1.5 04/04/22`, and the reduction files `sin` names |
+| `asin` | `__ieee754_asin` | `e_asin.c 1.3 95/01/18` |
+| `acos` | `__ieee754_acos` | `e_acos.c 1.3 95/01/18` |
+| `atan` | `atan` | `s_atan.c 1.3 95/01/18` |
+| `atan2` | `__ieee754_atan2`, over `atan` | `e_atan2.c 1.3 95/01/18` |
+
+FDLIBM's `__ieee754_` functions are its IEEE 754 results, the ones `_LIB_VERSION = _IEEE_` selects: no wrapper changes a special value. FDLIBM's `floor` and `(int)` conversions in `__kernel_rem_pio2` and `__ieee754_rem_pio2` are exact on the values they meet there, each below `2^51` in magnitude, and the port computes them exactly with no step that can trap: `v + 1.5 · 2^52` lies where every `Float64` is an integer, so that sum rounds `v` to the nearest integer and subtracting `1.5 · 2^52` again recovers it exactly, `floor` then subtracts one where the integer is above `v`, and the integer is read from that sum's low 52 bits.
+
+`log2` is not in FDLIBM 5.3. For a finite `x > 0`, write `x = m · 2^e` with `0.5 <= m < 1`, a split that is exact (a subnormal `x` is first scaled by `2^54`, exactly, as `log` scales it). Then `log2(x)` is `log(2m) / ln2 + (e - 1)` when `x >= 1`, and `log(m) / ln2 + e` when `x < 1`, where `ln2` is `0.6931471805599453`, the `Float64` nearest `ln 2` and the value `log(2.0)` returns, `log` is the function above, and the integer is converted exactly. This is CPython's `log2` for a platform without one, and it is chosen because a power of two is exact: `log(1.0)` is `0.0` and `log(0.5)` is `-ln2`, so `log2(2^k)` is exactly `k` for every `k` from `-1074` to `1023`. For every other `x` (zero, negative, infinite or `NaN`) `log2(x)` is `log(x)`.
+
+The special values are FDLIBM's stated cases:
+
+- A `NaN` argument gives `NaN` from all ten, and `atan2` gives `NaN` when either argument is `NaN`.
+- `log(±0.0)`, `log2(±0.0)` and `log10(±0.0)` are `-Infinity`; the three are `NaN` for an argument below zero, `-Infinity` included, and `+Infinity` at `+Infinity`. `log(1.0)` is `0.0`, and `log10(10^n)` is exactly `n` for `n` from `0` to `22`.
+- `sin`, `cos` and `tan` are `NaN` at `±Infinity`. `sin(x)` is `x` itself, the same bits, for any `x` below `2^-27` in magnitude, and `tan(x)` for any `x` below `2^-28`: so `sin(±0.0)` and `tan(±0.0)` are `±0.0`, and a non-zero `x` that small gives `x`, not a zero. `cos(±0.0)` is `1.0`.
+- `asin` and `acos` are `NaN` outside `[-1, 1]`; `asin(±1.0)` is `±π/2` and `asin(±0.0)` is `±0.0`; `acos(1.0)` is `0.0` and `acos(-1.0)` is `π`.
+- `atan(±0.0)` is `±0.0` and `atan(±Infinity)` is `±π/2`.
+- `atan2(±0.0, x)` is `±0.0` for `x > 0` or `x` = `+0.0`, and `±π` for `x < 0` or `x` = `-0.0`; `atan2(y, ±0.0)` is `±π/2` with the sign of `y` for `y` not zero; `atan2(y, +Infinity)` is `±0.0` and `atan2(y, -Infinity)` is `±π` for a finite `y`; `atan2(±Infinity, +Infinity)` is `±π/4`, `atan2(±Infinity, -Infinity)` is `±3π/4`, and `atan2(±Infinity, x)` is `±π/2` for a finite `x`. Here `π`, `π/2` and `π/4` are the `Float64` values FDLIBM's constants give.
+
+FDLIBM states its error for some of these functions, and the port, being FDLIBM's operations, has FDLIBM's error, no more and no less. `e_log.c` states that `log`'s error is always less than one ulp (unit in the last place); FDLIBM 5.3's release notes give `tan`'s worst case as 0.96 ulp, and aim at below one ulp for its major functions, `sin`, `cos` and `log` among them. FDLIBM states no bound for `log10`, `asin`, `acos`, `atan` or `atan2`. `log10` and `atan2` can be more than one ulp from the exact value: `log10(0.9999990463256836)` is 1.24 ulps from it, and `atan2(-6.8992934741827465, -1.670234951629535)` 1.11 ulps, because each rounds an intermediate (`log10`'s product with `1/ln 10`, `atan2`'s quotient `y/x`) before the last step. `log2`'s two further roundings, the division and the addition, are outside any FDLIBM statement; its error is the one its formula has.
+
+The verifier states nothing about their values: each declares `ensures(true)`, so a contract that depends on a specific value is checked at run time (Tier 3). Call-site type checking and effect inference still apply.
 
 <!-- render_lists:begin signatures-math -->
 | Function | Signature | Description |

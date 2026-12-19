@@ -1,10 +1,12 @@
 """Math and numeric conversion translation mixin for WasmContext.
 
 Handles: abs, min, max, floor, ceil, round, sqrt, pow, float_is_nan,
-float_is_infinite, nan, infinity; log/log2/log10, sin/cos/tan/asin/
-acos/atan/atan2, pi/e constants, sign/clamp/float_clamp (#467);
-and numeric conversions (int_to_float, float_to_int, nat_to_int,
-int_to_nat, byte_to_int, int_to_byte).
+float_is_infinite, nan, infinity; pi/e constants, sign/clamp/float_clamp
+(#467); the library's two bits conversions, vera_float64_bits and
+vera_float64_from_bits (#1731), over which vera/library/math.vera defines
+log/log2/log10 and sin/cos/tan/asin/acos/atan/atan2; and numeric
+conversions (int_to_float, float_to_int, nat_to_int, int_to_nat,
+byte_to_int, int_to_byte).
 """
 
 from __future__ import annotations
@@ -344,6 +346,31 @@ class CallsMathMixin:
         return instructions
 
     # ------------------------------------------------------------------
+    # The library's two exact conversions between a Float64 and its bits
+    # (`vera/library/math.vera`, spec 9.6.10): each is one instruction.
+    # ------------------------------------------------------------------
+
+    def _translate_float64_bits(
+        self, arg: ast.Expr, env: WasmSlotEnv,
+    ) -> list[str] | None:
+        """Translate vera_float64_bits(@Float64) → @Int: the 64 bits of
+        the value, read as a signed integer.  WASM: i64.reinterpret_f64."""
+        arg_instrs = self.translate_expr(arg, env)
+        if arg_instrs is None:
+            return None
+        return [*arg_instrs, "i64.reinterpret_f64"]
+
+    def _translate_float64_from_bits(
+        self, arg: ast.Expr, env: WasmSlotEnv,
+    ) -> list[str] | None:
+        """Translate vera_float64_from_bits(@Int) → @Float64: the value
+        whose 64 bits the integer is.  WASM: f64.reinterpret_i64."""
+        arg_instrs = self.translate_expr(arg, env)
+        if arg_instrs is None:
+            return None
+        return [*arg_instrs, "f64.reinterpret_i64"]
+
+    # ------------------------------------------------------------------
     # Numeric type conversions
     # ------------------------------------------------------------------
 
@@ -571,44 +598,6 @@ class CallsMathMixin:
     # -----------------------------------------------------------------
     # Math built-ins — #467: log, trig, constants, numeric utilities.
     # -----------------------------------------------------------------
-
-    def _translate_math_unary_host(
-        self, op_name: str, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """Translate log/log2/log10/sin/cos/tan/asin/acos/atan → host call.
-
-        These aren't expressible as WASM instructions — there's no
-        ``f64.log`` or ``f64.sin``.  We emit a host import call
-        (``call $vera.{op_name}``) and add the op to
-        ``_host_imports_used`` so ``codegen/assembly.py`` emits the
-        matching ``(import "vera" "{op_name}" ...)`` declaration.
-        IEEE 754 semantics (NaN for out-of-domain, ±inf for
-        overflow) are preserved by the underlying Python ``math``
-        or JS ``Math`` implementations.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self._host_imports_used.add(op_name)
-        return [*arg_instrs, f"call $vera.{op_name}"]
-
-    def _translate_atan2(
-        self, y_arg: ast.Expr, x_arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """Translate ``atan2(y, x) → Float64`` — quadrant-correct angle.
-
-        Host-imported two-arg version.  Unlike ``atan(x)`` which is
-        single-arg and ambiguous about quadrant, ``atan2(y, x)``
-        returns the angle from `+x` to the vector `(x, y)` in
-        ``[-π, π]``.  The argument order mirrors POSIX / IEEE /
-        Python / JS conventions: `atan2(y, x)`, not `atan2(x, y)`.
-        """
-        y_instrs = self.translate_expr(y_arg, env)
-        x_instrs = self.translate_expr(x_arg, env)
-        if y_instrs is None or x_instrs is None:
-            return None
-        self._host_imports_used.add("atan2")
-        return [*y_instrs, *x_instrs, "call $vera.atan2"]
 
     def _translate_pi(self) -> list[str]:
         """Translate ``pi() → Float64`` as ``f64.const 3.14…``.

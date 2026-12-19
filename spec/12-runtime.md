@@ -28,7 +28,7 @@ Functions the backend cannot compile are dropped with an E6xx warning and do not
 
 ### 12.2.2 Imports
 
-The module imports host functions from the runtime for two distinct reasons. The first is effect operations: `IO.print`, `Http.get`, `State.put`, and so on bind to host-provided implementations. The second is pure host-backed built-ins such as `log`, `sin`, `cos` and `atan2`, which have no WASM instruction equivalent and so are routed through host imports (`vera.log`, `vera.sin`, …) even though the Vera-level functions are pure. Each entry in the table below lists its condition; a module only imports what it uses.
+The module imports host functions from the runtime for two distinct reasons. The first is effect operations: `IO.print`, `Http.get`, `State.put`, and so on bind to host-provided implementations. The second is pure host-backed built-ins such as `html_parse`, `regex_match` and `decimal_add`, which are routed through host imports even though the Vera-level functions are pure. The logarithms and the trigonometric functions are not among them: they are the standard library's code, compiled into the module (Chapter 9, Section 9.6.10), and import nothing. Each entry in the table below lists its condition; a module only imports what it uses.
 
 | Import | Signature | Condition |
 |--------|-----------|-----------|
@@ -46,16 +46,6 @@ The module imports host functions from the runtime for two distinct reasons. The
 | `vera.random_int` | `(i64, i64) -> (i64)` | Program uses `Random.random_int` |
 | `vera.random_float` | `() -> (f64)` | Program uses `Random.random_float` |
 | `vera.random_bool` | `() -> (i32)` | Program uses `Random.random_bool` |
-| `vera.log` | `(f64) -> (f64)` | Program uses `log` |
-| `vera.log2` | `(f64) -> (f64)` | Program uses `log2` |
-| `vera.log10` | `(f64) -> (f64)` | Program uses `log10` |
-| `vera.sin` | `(f64) -> (f64)` | Program uses `sin` |
-| `vera.cos` | `(f64) -> (f64)` | Program uses `cos` |
-| `vera.tan` | `(f64) -> (f64)` | Program uses `tan` |
-| `vera.asin` | `(f64) -> (f64)` | Program uses `asin` |
-| `vera.acos` | `(f64) -> (f64)` | Program uses `acos` |
-| `vera.atan` | `(f64) -> (f64)` | Program uses `atan` |
-| `vera.atan2` | `(f64, f64) -> (f64)` | Program uses `atan2` |
 | `vera.state_get_{T}` | `() -> {wasm_t}` | Program uses `State<T>.get` |
 | `vera.state_put_{T}` | `({wasm_t}) -> ()` | Program uses `State<T>.put` |
 | `vera.state_push_{T}` | `() -> ()` | Program uses `State<T>` |
@@ -95,7 +85,7 @@ The module imports host functions from the runtime for two distinct reasons. The
 | `vera.db_query` | `(i32, i32, i32, i32) -> (i32)` | Program uses `DB.query` |
 | `vera.db_execute` | `(i32, i32, i32, i32) -> (i32)` | Program uses `DB.execute` |
 
-Imports are only emitted when the program uses the corresponding host-backed feature: either an effect operation (`IO.*`, `Http.*`, `State.*`, `Random.*`, …) or a pure host-backed built-in (`vera.log`, `vera.sin`, `vera.atan2`, …). A pure program that uses only inlined built-ins (`pi()`, `sign`, `clamp`, arithmetic operators, `Map` and `Set` operations) imports no effect operation and no host-backed built-in; the only imports it can carry are the two trap signals, `vera.contract_fail` and `vera.trap`, each only when a runtime check calls it (an arithmetic operator the verifier cannot prove in range, for instance, has an overflow check that signals through `vera.trap`), and `vera.hash_key`, when it hashes a `String` key in a `Map` or `Set`.
+Imports are only emitted when the program uses the corresponding host-backed feature: either an effect operation (`IO.*`, `Http.*`, `State.*`, `Random.*`, …) or a pure host-backed built-in (`vera.html_parse`, `vera.regex_match`, `vera.decimal_add`, …). A pure program that uses only inlined built-ins and the module's own library code (`pi()`, `sign`, `clamp`, `sin`, `log`, arithmetic operators, `Map` and `Set` operations) imports no effect operation and no host-backed built-in; the only imports it can carry are the two trap signals, `vera.contract_fail` and `vera.trap`, each only when a runtime check calls it (an arithmetic operator the verifier cannot prove in range, for instance, has an overflow check that signals through `vera.trap`), and `vera.hash_key`, when it hashes a `String` key in a `Map` or `Set`.
 
 ### 12.2.3 Linear Memory
 
@@ -145,7 +135,7 @@ The linker resolves all imports before instantiation. If the module imports a ho
 The linker registers host functions before instantiation:
 1. IO host functions, registered for each IO operation the module imports (`vera.print`, `vera.read_stdin_byte`, `vera.read_key_byte`, `vera.read_bytes`, `vera.write_bytes`, `vera.args`, `vera.exit`, `vera.get_env`, `vera.sleep`, `vera.time`, `vera.stderr`).
 2. `vera.state_get_{T}` / `vera.state_put_{T}` / `vera.state_push_{T}` / `vera.state_pop_{T}`, registered for each concrete `State<T>` type used by the program.
-3. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; the math functions (`vera.log`, `vera.sin`, …); Regex, HTML and `Decimal`; `Http`, the fused `Async` requests, `Inference` and `DB`; the wrapper table's handle imports; and `vera.hash_key`. Each binder defines only the imports of its family the module declares.
+3. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; Regex, HTML and `Decimal`; `Http`, the fused `Async` requests, `Inference` and `DB`; the wrapper table's handle imports; and `vera.hash_key`. Each binder defines only the imports of its family the module declares.
 
 ### 12.3.3 Entry Point Resolution
 
@@ -748,7 +738,7 @@ The rows above fall into three kinds, and the distinction matters when reading a
 
 Across the surface the two runtimes share (State, contracts, JSON, Markdown and the rest of the non-IO operations), results are identical. The boundary rows are outside that claim by construction, having no browser counterpart to agree with, and an `Http` call's outcome is host-specific for a milder reason: the browser issues it through synchronous `XMLHttpRequest`, so a JavaScript host without one returns an explanatory `Err` where the reference runtime performs the request.
 
-`json_parse` and `json_stringify` are identical by construction: they are the standard library's Vera code, compiled into the module (§9.7.1), so no host holds JSON code of its own, and so are the five Markdown functions (§9.7.3), the library's `markdown` file. `md_render` also carries a canonical form the specification states: it emits the canonical Markdown §9.7.3 describes (soft line breaks collapsed, each container's prefix re-applied to every line of every child, children separated, code spans fenced wider than their content), which is what makes the render a fixed point, but for the five shapes of a built block §9.7.3 names. The two code-span shapes §9.7.3 records as unwriteable in the subset are outside the round-trip property, and every runtime loses them identically, running the same code.
+`json_parse` and `json_stringify` are identical by construction: they are the standard library's Vera code, compiled into the module (§9.7.1), so no host holds JSON code of its own, and so are the five Markdown functions (§9.7.3), the library's `markdown` file. So are the logarithms and the trigonometric functions (§9.6.10): no host holds maths code, and a result's bits are the same on every host but for the sign and payload of a `NaN`, which WebAssembly leaves to the engine. `md_render` also carries a canonical form the specification states: it emits the canonical Markdown §9.7.3 describes (soft line breaks collapsed, each container's prefix re-applied to every line of every child, children separated, code spans fenced wider than their content), which is what makes the render a fixed point, but for the five shapes of a built block §9.7.3 names. The two code-span shapes §9.7.3 records as unwriteable in the subset are outside the round-trip property, and every runtime loses them identically, running the same code.
 
 §9.7.3 pins `md_parse`'s ADT and also its *grammar*: the character classes it is written in, the order the block constructs claim a line, the fixed width a continuation loses, and the maximal-run rule for inline text. Without the grammar a paragraph's plain-text runs could be grouped any way (invisible to `md_render`, since the runs concatenate to the same text), and so could a delimiter run's scan, the indentation a list continuation loses, and the block markers recognised. The implementation is not the specification, so it is held to it: a `+` bullet, an `n)` ordered marker, a loose list, a list nested three deep, a thematic break needing no interior space, and a table needing a separator row are grammar decisions, not implementation accidents. A generated corpus is parsed on every runtime and each tree compared with one an oracle written from §9.7.3's text builds.
 
