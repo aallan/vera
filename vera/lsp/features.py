@@ -21,13 +21,17 @@ Feature scope (per the #222 plan):
   introduced by ``let`` / ``match`` bindings have no single
   signature-level definition site and return None (documented
   limitation; #181's refactoring engine is the eventual owner of full
-  binding resolution).
+  binding resolution).  A function name in a call (``f(...)`` or
+  ``path::f(...)``) → the ``fn`` it calls: a ``where`` helper of an
+  enclosing function, a function of the document, or a function of a
+  module the document imports.
 - **Completion**: at a typed hole, the in-scope bindings recorded by
   the checker (each with its type), ranked innermost-first.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -541,18 +545,27 @@ def hover_at(
 def definition_at(
     analysis: Analysis, position: lsp.Position,
 ) -> lsp.Location | None:
-    """``@T.n`` under the cursor → the parameter binding it names.
+    """``@T.n`` under the cursor → the parameter binding it names; a
+    function name in a call → the ``fn`` it calls."""
+    if analysis.program is None:
+        return None
+    line1 = position.line + 1
+    col1 = analysis.index.utf16_to_cp(position.line, position.character) + 1
+    program = analysis.program
+    return (_slot_definition(analysis, program, line1, col1)
+            or _call_definition(analysis, program, line1, col1))
+
+
+def _slot_definition(
+    analysis: Analysis, program: ast.Program, line1: int, col1: int,
+) -> lsp.Location | None:
+    """``@T.n`` at (*line1*, *col1*) → the parameter binding it names.
 
     Signature-level resolution only: when the slot index exceeds the
     parameter count for that type (the reference binds to a ``let`` or
     ``match`` binding deeper in the body), there is no single
     definition site to jump to and None is returned.
     """
-    if analysis.program is None:
-        return None
-    line1 = position.line + 1
-    col1 = analysis.index.utf16_to_cp(position.line, position.character) + 1
-
     # Resolve against the INNERMOST function containing the cursor —
     # a slot inside a `where`-block function names that function's
     # parameters, not the enclosing top-level function's.
@@ -566,7 +579,7 @@ def definition_at(
     # `vera check --explain-slots` (#1217): the two surfaces answer the same
     # question about the same helper, so they accumulate in one place.
     in_scope_vars: tuple[str, ...] = ()
-    for tld in analysis.program.declarations:
+    for tld in program.declarations:
         if not isinstance(tld.decl, ast.FnDecl):
             continue
         for fn, fn_vars, _path in fn_scopes(tld.decl):
@@ -613,6 +626,134 @@ def definition_at(
         uri=analysis.uri,
         range=span_to_range(param.span, analysis.index),
     )
+
+
+def _call_definition(
+    analysis: Analysis, program: ast.Program, line1: int, col1: int,
+) -> lsp.Location | None:
+    """The function name of a call at (*line1*, *col1*) → the ``fn`` it
+    calls.
+
+    A bare ``f(...)`` is looked up as the checker scopes it: the ``where``
+    helpers of the enclosing functions, innermost first, then the
+    document's own functions, then the functions of the modules it
+    imports (each import's name list admitting).  ``path::f(...)`` names
+    its module.  A built-in, or a name none of those declare, has no
+    declaration to jump to.
+    """
+    for tld in program.declarations:
+        if not isinstance(tld.decl, ast.FnDecl):
+            continue
+        for node in walk_nodes(tld.decl):
+            if isinstance(node, ast.FnCall):
+                offset = 0
+            elif isinstance(node, ast.ModuleCall):
+                offset = len(".".join(node.path)) + len("::")
+            else:
+                continue
+            start = node.stage_span if node.piped else node.span
+            if start is None:
+                continue
+            column = start.column + offset
+            name = ast.Span(start.line, column,
+                            start.line, column + len(node.name))
+            if not _span_contains(name, line1, col1):
+                continue
+            if isinstance(node, ast.ModuleCall):
+                if node.path == analysis.own_path:
+                    return _fn_location(analysis, program, node.name)
+                for mod in analysis.modules:
+                    if mod.path == node.path:
+                        return _module_fn_location(mod, node.name)
+                return None
+            return _bare_call_location(
+                analysis, program, tld.decl, node.name, line1, col1)
+    return None
+
+
+def _bare_call_location(
+    analysis: Analysis, program: ast.Program, top: ast.FnDecl,
+    name: str, line1: int, col1: int,
+) -> lsp.Location | None:
+    """Where the bare call to *name* at (*line1*, *col1*) inside *top*
+    resolves: :func:`_call_definition`'s lookup order."""
+    enclosing = [
+        fn for fn, _vars, _path in fn_scopes(top)
+        if fn.span is not None and _span_contains(fn.span, line1, col1)
+    ]
+    for fn in reversed(enclosing):  # innermost first
+        for helper in fn.where_fns or ():
+            if helper.name == name:
+                return _decl_location(
+                    helper, analysis.uri, source_text(analysis.text),
+                    analysis.index)
+    found = _fn_location(analysis, program, name)
+    if found is not None:
+        return found
+    imports = accepted_imports(program, analysis.path, analysis.modules)
+    for imp in imports.imports:
+        if imp.names is not None and name not in imp.names:
+            continue
+        for mod in analysis.modules:
+            if mod.path == imp.path:
+                found = _module_fn_location(mod, name)
+                if found is not None:
+                    return found
+    return None
+
+
+def _top_fn(program: ast.Program, name: str) -> ast.FnDecl | None:
+    """*program*'s top-level function called *name*, if it declares one."""
+    for tld in program.declarations:
+        if isinstance(tld.decl, ast.FnDecl) and tld.decl.name == name:
+            return tld.decl
+    return None
+
+
+def _fn_location(
+    analysis: Analysis, program: ast.Program, name: str,
+) -> lsp.Location | None:
+    """The document's own top-level function *name*."""
+    decl = _top_fn(program, name)
+    if decl is None:
+        return None
+    return _decl_location(
+        decl, analysis.uri, source_text(analysis.text), analysis.index)
+
+
+def _module_fn_location(
+    mod: ResolvedModule, name: str,
+) -> lsp.Location | None:
+    """Imported module *mod*'s top-level function *name*."""
+    decl = _top_fn(mod.program, name)
+    uri = _file_uri(str(mod.file_path))
+    if decl is None or uri is None:
+        return None
+    return _decl_location(
+        decl, uri, mod.source,
+        LineIndex(_with_mark(mod.file_path, mod.source)))
+
+
+_FN_NAME = re.compile(r"fn\s+")
+
+
+def _decl_location(
+    decl: ast.FnDecl, uri: str, source: str, index: LineIndex,
+) -> lsp.Location | None:
+    """The name of function *decl*, declared in *source* (the text the
+    compiler read) at *uri*; its whole declaration when the name is not
+    on the ``fn`` line."""
+    span = decl.span
+    if span is None:
+        return None
+    lines = source.split("\n")
+    if span.line <= len(lines):
+        found = _FN_NAME.match(lines[span.line - 1], span.column - 1)
+        if found is not None:
+            column = found.end() + 1
+            span = ast.Span(span.line, column,
+                            span.line, column + len(decl.name))
+    return lsp.Location(uri=uri, range=span_to_range(span, index))
 
 
 def completion_at(

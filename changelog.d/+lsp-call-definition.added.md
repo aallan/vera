@@ -1,0 +1,1 @@
+- **Go-to-definition on function calls** in the language server. The name in a call, `f(...)` or `path::f(...)`, jumps to the `fn` it calls: a `where` helper of an enclosing function, a function of the document, or a function of a module it imports. Before, go-to-definition answered only on slot references.

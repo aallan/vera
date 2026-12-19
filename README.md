@@ -236,7 +236,7 @@ vera errors --json                       # list the diagnostic-code registry (no
 
 ### Editor support
 
-Vera ships a [language server](LSP_SERVER.md) (`vera lsp`, via the optional `[lsp]` extra) that keeps a warm incremental Z3 session between keystrokes. It gives diagnostics, proofs, hover, slot go-to-definition and typed-hole completion at editor latency, and custom proof-delta methods for coding agents. See **[LSP_SERVER.md](LSP_SERVER.md)** for setup and the full protocol surface.
+Vera ships a [language server](LSP_SERVER.md) (`vera lsp`, via the optional `[lsp]` extra) that keeps a warm incremental Z3 session between keystrokes. It gives diagnostics, proofs, hover, go-to-definition on slots and function calls, and typed-hole completion at editor latency, and custom proof-delta methods for coding agents. See **[LSP_SERVER.md](LSP_SERVER.md)** for setup and the full protocol surface.
 
 - **[VS Code extension](https://marketplace.visualstudio.com/items?itemName=veralang.vera-language)**: install from the Marketplace with `code --install-extension veralang.vera-language`; starts the language server automatically, plus syntax highlighting and language configuration ([source](editors/vscode/))
 - **[Vim package](editors/vim-veralang/)**: syntax highlighting for Vim 8+ and Neovim, installed as a native package or through a plugin manager (the filetype is `veralang`, because Vim has used `vera` for an unrelated language since 2005)
