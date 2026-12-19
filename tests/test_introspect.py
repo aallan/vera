@@ -105,13 +105,30 @@ class TestBuiltinsPayload:
         assert p["schema"] == "vera-builtins/1"
         assert isinstance(p["items"], list)
 
+    @staticmethod
+    def _nameable() -> set[str]:
+        """The environment's functions a program can call by name: every
+        one but those in the library's reserved namespace (#1731)."""
+        from vera.prelude import in_library_namespace
+        return {name for name in TypeEnv().functions
+                if not in_library_namespace(name)}
+
     def test_count_matches_registry(self) -> None:
-        """The published built-in count *is* the registry's length (#539)."""
-        assert len(builtins_payload()["items"]) == len(TypeEnv().functions)
+        """The published built-in count *is* the number of functions a
+        program can name (#539)."""
+        assert len(builtins_payload()["items"]) == len(self._nameable())
 
     def test_every_registry_name_present(self) -> None:
         names = {i["name"] for i in builtins_payload()["items"]}
-        assert names == set(TypeEnv().functions)
+        assert names == self._nameable()
+
+    def test_no_reserved_name_is_listed(self) -> None:
+        """A function in the library's namespace is in the environment,
+        for the library's own bodies, and is not listed (#1731)."""
+        names = {i["name"] for i in builtins_payload()["items"]}
+        reserved = set(TypeEnv().functions) - self._nameable()
+        assert reserved, "the environment holds no reserved function"
+        assert not names & reserved, sorted(names & reserved)
 
     def test_known_builtin_shape(self) -> None:
         by_name = {i["name"]: i for i in builtins_payload()["items"]}
