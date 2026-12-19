@@ -14,7 +14,7 @@ Ordering derives from the design principles ([DESIGN.md](DESIGN.md)): verificati
 
 [TESTING.md](TESTING.md#overview) counts the tests, the conformance programs and the examples.  [KNOWN_ISSUES.md](KNOWN_ISSUES.md) tracks the open bugs, plus the *limitations* the stages below retire.
 
-v0.3.0 is the sound base (Stage 29), reached through v0.2.12 and v0.2.13, the rest of Stage 28, whose first four releases, v0.2.8 to v0.2.11, are in [HISTORY.md](HISTORY.md).  v0.3.1, the contract-strength release ([#2062](https://github.com/aallan/vera/issues/2062)), follows it in the same stage.  The feature release comes after that in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
+v0.3.0 is the sound base (Stage 29), reached through v0.2.12 and v0.2.13, the rest of Stage 28, whose first four releases, v0.2.8 to v0.2.11, are in [HISTORY.md](HISTORY.md).  v0.3.1 is the contract-strength release ([#2062](https://github.com/aallan/vera/issues/2062)) and follows it in the same stage.  The feature release comes after that in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
 
 ## The bug queue
 
@@ -102,11 +102,11 @@ The measures that carry on past v0.3.0, each still re-measured in every release 
 
 *A pass means the contract says enough.*
 
-A program can verify against a contract that says too little, and the cheapest way to a pass is to weaken the contract.  This release adds the rule against that, a test for a contract that is too weak, and a check that enforces the rule.  The rule, the test, and the threat model follow [Rattle](https://github.com/anthropics/rattle), Anthropic's verified language: its skill forbids a pass got by weakening a contract, and its threat model says on one page what a verified build guarantees.  Vera's Tier 1 contracts are decidable, so the toolchain can check the rule as well as state it.
+A program can verify against a contract that says too little.  The cheapest way to a pass is to weaken the contract.  This release adds a rule against that to SKILL.md and a test that finds a contract that is too weak.  `vera verify` gains a check that enforces the rule.  The rule, the test, and the threat model come from [Rattle](https://github.com/anthropics/rattle), Anthropic's verified language.  Rattle's skill says an agent must never get a pass by weakening a contract.  Its threat model says on one page what a verified build guarantees.  Vera can check the rule as well as state it because its Tier 1 contracts are decidable.
 
 | Issue | What |
 |---|---|
-| [#2062](https://github.com/aallan/vera/issues/2062) | Ideas from Rattle: SKILL.md gains a rule against weakening a contract to get a pass, and a break-the-body test; a one-page `THREAT_MODEL.md` says what a pass guarantees and what it trusts; E500's fix treats the contract as the specification; and `vera verify --against REF` checks that a changed contract still accepts every input and keeps every guarantee of the old one. |
+| [#2062](https://github.com/aallan/vera/issues/2062) | Ideas from Rattle: SKILL.md gains a rule against weakening a contract to get a pass and a break-the-body test; `THREAT_MODEL.md` says on one page what a pass guarantees and what it trusts; E500's fix text treats the contract as the specification; `vera verify --against REF` checks that a changed contract still accepts every input and keeps every guarantee of the old one. |
 
 ## Stage 30: The effect hardening sprint
 
