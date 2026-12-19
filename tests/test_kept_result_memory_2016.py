@@ -58,6 +58,7 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/calls_strings.py",
     "vera/codegen/assembly.py",
     "vera/library/markdown.vera",
+    "vera/library/string.vera",
 ])
 
 
@@ -104,6 +105,13 @@ _CAPITALIZE = 152
 # `base64_decode("YWJj")`: `base64_decode_bytes`'s `Ok` and its byte array
 # (32), dropped once `bytes_to_string` has built the kept result.
 _BASE64_DECODE = 32
+# `url_decode("a%20b")` (#509): the result `bytes_to_string` builds is kept,
+# as `bytes_to_string`'s own cell keeps it (44, where the inline emitter
+# kept a buffer the length of the input, 52).  The decoder's `Some` and
+# byte array and the validator's `Ok`, which `url_decode` rebuilds as its
+# own, are dropped; under the ordinary collector a kept result measured
+# 55.4 bytes, the dropped blocks partly reused, so 12 bounds them.
+_URL_DECODE = 12
 # `json_parse` and `json_stringify` are Vera code in the library (#1731), and
 # drop what their helpers build.  `json_parse("1")`: the initial stack `JNull`
 # and pending `None` (16 each), the number's `string_slice` (8, input-sized),
@@ -211,7 +219,8 @@ CELLS: dict[str, Cell] = {
                             'let @Array<Byte> = string_to_bytes("abc");',
                             "bytes_to_string(@Array<Byte>.0)", 44),
     "url_encode": Cell("String", 'let @String = "a b";', "url_encode(@String.0)", 32),
-    "url_decode": Cell("Result<String, String>", "", 'url_decode("a%20b")', 52),
+    "url_decode": Cell("Result<String, String>", "", 'url_decode("a%20b")', 44,
+                       _URL_DECODE),
     "url_parse": Cell("Result<UrlParts, String>", "", 'url_parse("https://e.com/p?q=1#f")', 92),
     "url_join": Cell("String", 'let @UrlParts = UrlParts("https", "e.com", "/p", "q=1", "f");',
                      "url_join(@UrlParts.0)", 48),

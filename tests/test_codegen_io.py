@@ -1,4 +1,5 @@
-"""Tests for vera.codegen — io (IO operations and the host-imported Markdown/Regex builtins).
+"""Tests for vera.codegen — io (IO operations, the Markdown built-ins the library defines
+in the module, and the host-imported Regex built-ins).
 
 Split from tests/test_codegen.py (#419). Shared helpers live in tests/codegen_helpers.py.
 """
@@ -503,7 +504,7 @@ public fn main(-> @Unit)
 
 
 # =====================================================================
-# Markdown built-ins (§9.7.3) — host-imported functions
+# Markdown built-ins (§9.7.3) — defined in the module (vera/library/markdown.vera)
 # =====================================================================
 
 
