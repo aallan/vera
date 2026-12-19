@@ -657,7 +657,7 @@ def _wasi_proc(source: str, name: str, stdin: str, tmp: Path) -> subprocess.Comp
 def _wasi(source: str, name: str, stdin: str, count: int, tmp: Path) -> list[str]:
     proc = _wasi_proc(source, name, stdin, tmp)
     assert proc.returncode == 0, proc.stderr[-2000:].decode("utf-8", "replace")
-    return _lines(proc.stdout.decode("utf-8"), count)
+    return _lines(pipeline.written_text(proc.stdout), count)
 
 
 def _hosts(source: str, name: str, stdin: str, count: int, tmp: Path) -> dict[str, list[str]]:
@@ -1150,7 +1150,7 @@ def test_repro_depth_20000_wasi(reader: str, tmp_path: Path) -> None:
     proc = _wasi_proc(_SHAPES, "html_shapes.vera", f"nest {reader} {_DEPTH}\n", tmp_path)
     assert proc.returncode == 0, proc.stderr[-2000:].decode("utf-8", "replace")
     # `vera run` ends the output with a line end when the program did not.
-    assert proc.stdout.decode("utf-8").rstrip("\n") == str(_shape_expected("nest", reader, _DEPTH))
+    assert pipeline.written_text(proc.stdout).rstrip("\n") == str(_shape_expected("nest", reader, _DEPTH))
 
 
 # ---------------------------------------------------------------------------
