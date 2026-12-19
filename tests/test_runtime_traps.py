@@ -2772,7 +2772,7 @@ class TestRuntimePackageImportHygiene421:
         import sys
 
         modules = [
-            "heap", "traps", "random", "math",
+            "heap", "traps", "random",
             "regex", "html", "decimal", "http", "inference",
             "state",
         ]

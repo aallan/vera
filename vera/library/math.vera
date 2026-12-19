@@ -1,0 +1,1597 @@
+-- Standard library: the logarithms and the trigonometric functions (spec 9.6.10).
+-- Each is a port of FDLIBM 5.3 (Sun Microsystems, 1993), operation for
+-- operation, with each function's FDLIBM file and version named above it.
+-- FDLIBM's notices are in THIRD_PARTY_LICENSES.md.  Every file ported here
+-- but k_tan.c carries this one:
+--   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+--   Developed at SunSoft, a Sun Microsystems, Inc. business.
+--   Permission to use, copy, modify, and distribute this
+--   software is freely granted, provided that this notice
+--   is preserved.
+-- and k_tan.c 1.5 04/04/22 this one:
+--   Copyright 2004 Sun Microsystems, Inc.  All Rights Reserved.
+--   Permission to use, copy, modify, and distribute this
+--   software is freely granted, provided that this notice
+--   is preserved.
+--
+-- FDLIBM reads and writes the two 32-bit words of a double.  Here a word is
+-- read from the value's 64 bits and a value is built from two words, each
+-- exactly: `hx & 0x7fffffff` is `hx % 2147483648`, `hx >> 20` is
+-- `hx / 1048576` (division by a positive constant rounds down, as an
+-- arithmetic shift does), and a test written with `|` in C is written as
+-- the comparison it is equivalent to, with the identity beside it.  Every
+-- floating-point step is FDLIBM's, in its order.
+
+-- The high word of a Float64's bits, signed, as FDLIBM's __HI reads it.
+private fn vera_high_word(@Float64 -> @Int)
+  requires(true)
+  ensures(@Int.result >= -2147483648 && @Int.result < 2147483648)
+  effects(pure)
+{
+  vera_float64_bits(@Float64.0) / 4294967296
+}
+
+-- The low word of a Float64's bits, unsigned, as FDLIBM's __LO reads it.
+private fn vera_low_word(@Float64 -> @Int)
+  requires(true)
+  ensures(@Int.result >= 0 && @Int.result < 4294967296)
+  effects(pure)
+{
+  vera_float64_bits(@Float64.0) % 4294967296
+}
+
+-- The Float64 whose high word is the first argument and low word the
+-- second, each taken modulo 2^32, as __HI(x) = hi and __LO(x) = lo set them.
+private fn vera_from_words(@Int, @Int -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = @Int.1 % 4294967296;
+  let @Int = if @Int.0 >= 2147483648 then {
+    @Int.0 - 4294967296
+  } else {
+    @Int.0
+  };
+  vera_float64_from_bits(@Int.0 * 4294967296 + @Int.2 % 4294967296)
+}
+
+-- FDLIBM's huge, 1.0e300.
+private fn vera_huge(-> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0
+}
+
+-- FDLIBM's tiny, 1.0e-300.
+private fn vera_tiny(-> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001
+}
+
+-- e_log.c 1.3 95/01/18: __ieee754_log.
+private fn log(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0);
+  if @Int.0 < 1048576 then {
+    -- ((hx&0x7fffffff)|lx)==0 is both words of |x| zero.
+    if @Int.0 % 2147483648 == 0 && vera_low_word(@Float64.0) == 0 then {
+      -18014398509481984.0 / 0.0
+    } else {
+      if @Int.0 < 0 then {
+        (@Float64.0 - @Float64.0) / 0.0
+      } else {
+        log_reduce(-54, @Float64.0 * 18014398509481984.0)
+      }
+    }
+  } else {
+    log_reduce(0, @Float64.0)
+  }
+}
+where {
+  -- From `if (hx >= 0x7ff00000)` on, with k so far and x.
+  fn log_reduce(@Int, @Float64 -> @Float64)
+    requires(@Int.0 >= -54 && @Int.0 <= 0)
+    ensures(true)
+    effects(pure)
+  {
+    let @Int = vera_high_word(@Float64.0);
+    if @Int.0 >= 2146435072 then {
+      @Float64.0 + @Float64.0
+    } else {
+      -- k += (hx>>20)-1023; hx &= 0x000fffff
+      let @Int = @Int.1 + (@Int.0 / 1048576 - 1023);
+      let @Int = @Int.1 % 1048576;
+      -- i = (hx+0x95f64)&0x100000: hx+0x95f64 is below 0x200000, so i is
+      -- 0x100000 where the sum reaches it and 0 below.
+      let @Int = if @Int.0 + 614244 >= 1048576 then {
+        1048576
+      } else {
+        0
+      };
+      -- __HI(x) = hx|(i^0x3ff00000): i^0x3ff00000 is 0x3ff00000 - i, with
+      -- no bit below 2^20, so the | is a +.  k += (i>>20); f = x-1.0.
+      log_tail(@Int.2 + @Int.0 / 1048576, @Int.1, vera_from_words(@Int.1 + (1072693248 - @Int.0), vera_low_word(@Float64.0)) - 1.0)
+    }
+  }
+
+  -- k, hx and f, from `if((0x000fffff&(2+hx))<3)` on.
+  fn log_tail(@Int, @Int, @Float64 -> @Float64)
+    requires(@Int.0 >= 0 && @Int.0 < 1048576)
+    ensures(true)
+    effects(pure)
+  {
+    if (@Int.0 + 2) % 1048576 < 3 then {
+      if @Float64.0 == 0.0 then {
+        if @Int.1 == 0 then {
+          0.0
+        } else {
+          int_to_float(@Int.1) * 0.6931471803691238 + int_to_float(@Int.1) * 0.00000000019082149292705877
+        }
+      } else {
+        let @Float64 = @Float64.0 * @Float64.0 * (0.5 - 0.3333333333333333 * @Float64.0);
+        if @Int.1 == 0 then {
+          @Float64.1 - @Float64.0
+        } else {
+          int_to_float(@Int.1) * 0.6931471803691238 - (@Float64.0 - int_to_float(@Int.1) * 0.00000000019082149292705877 - @Float64.1)
+        }
+      }
+    } else {
+      log_poly(@Int.1, @Int.0, @Float64.0, @Float64.0 / (2.0 + @Float64.0))
+    }
+  }
+
+  -- k, hx, f and s, from `dk = (double)k` on.
+  fn log_poly(@Int, @Int, @Float64, @Float64 -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Float64 = @Float64.0 * @Float64.0;
+    let @Float64 = @Float64.0 * @Float64.0;
+    let @Float64 = @Float64.0 * (0.3999999999940942 + @Float64.0 * (0.22222198432149784 + @Float64.0 * 0.15313837699209373));
+    let @Float64 = @Float64.2 * (0.6666666666666735 + @Float64.1 * (0.2857142874366239 + @Float64.1 * (0.1818357216161805 + @Float64.1 * 0.14798198605116586)));
+    let @Float64 = @Float64.0 + @Float64.1;
+    -- Here R is @Float64.0, s @Float64.5 and f @Float64.6.  i|j > 0, with
+    -- i = hx-0x6147a and j = 0x6b851-hx, is neither negative: hx in
+    -- [0x6147a, 0x6b851] (they cannot both be zero).
+    if @Int.0 >= 398458 && @Int.0 <= 440401 then {
+      let @Float64 = 0.5 * @Float64.6 * @Float64.6;
+      if @Int.1 == 0 then {
+        @Float64.7 - (@Float64.0 - @Float64.6 * (@Float64.0 + @Float64.1))
+      } else {
+        int_to_float(@Int.1) * 0.6931471803691238 - (@Float64.0 - (@Float64.6 * (@Float64.0 + @Float64.1) + int_to_float(@Int.1) * 0.00000000019082149292705877) - @Float64.7)
+      }
+    } else {
+      if @Int.1 == 0 then {
+        @Float64.6 - @Float64.5 * (@Float64.6 - @Float64.0)
+      } else {
+        int_to_float(@Int.1) * 0.6931471803691238 - (@Float64.5 * (@Float64.6 - @Float64.0) - int_to_float(@Int.1) * 0.00000000019082149292705877 - @Float64.6)
+      }
+    }
+  }
+}
+
+-- e_log10.c 1.3 95/01/18: __ieee754_log10, over log.
+private fn log10(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0);
+  if @Int.0 < 1048576 then {
+    if @Int.0 % 2147483648 == 0 && vera_low_word(@Float64.0) == 0 then {
+      -18014398509481984.0 / 0.0
+    } else {
+      if @Int.0 < 0 then {
+        (@Float64.0 - @Float64.0) / 0.0
+      } else {
+        log10_reduce(-54, @Float64.0 * 18014398509481984.0)
+      }
+    }
+  } else {
+    log10_reduce(0, @Float64.0)
+  }
+}
+where {
+  -- From `if (hx >= 0x7ff00000)` on, with k so far and x.
+  fn log10_reduce(@Int, @Float64 -> @Float64)
+    requires(@Int.0 >= -54 && @Int.0 <= 0)
+    ensures(true)
+    effects(pure)
+  {
+    let @Int = vera_high_word(@Float64.0);
+    if @Int.0 >= 2146435072 then {
+      @Float64.0 + @Float64.0
+    } else {
+      let @Int = @Int.1 + (@Int.0 / 1048576 - 1023);
+      -- i = ((unsigned)k&0x80000000)>>31 is 1 where k < 0.
+      let @Int = if @Int.0 < 0 then {
+        1
+      } else {
+        0
+      };
+      -- hx = (hx&0x000fffff)|((0x3ff-i)<<20), no bit shared; y = (double)(k+i).
+      log10_tail(int_to_float(@Int.1 + @Int.0), vera_from_words(@Int.2 % 1048576 + (1023 - @Int.0) * 1048576, vera_low_word(@Float64.0)))
+    }
+  }
+
+  -- y and the rescaled x.
+  fn log10_tail(@Float64, @Float64 -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Float64 = @Float64.1 * 0.0000000000003694239077158931 + 0.4342944819032518 * log(@Float64.0);
+    @Float64.0 + @Float64.2 * 0.30102999566361177
+  }
+}
+
+-- log2 is not in FDLIBM: spec 9.6.10's formula over log.  For a finite
+-- x > 0, x = m * 2^e with 0.5 <= m < 1 (a subnormal x scaled by 2^54
+-- first, exactly); log(2m) / ln2 + (e - 1) where x >= 1, else
+-- log(m) / ln2 + e.  Any other x is log(x).
+private fn log2(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0);
+  if @Float64.0 > 0.0 && @Int.0 < 2146435072 then {
+    if @Int.0 < 1048576 then {
+      log2_split(-54, @Float64.0 * 18014398509481984.0)
+    } else {
+      log2_split(0, @Float64.0)
+    }
+  } else {
+    log(@Float64.0)
+  }
+}
+where {
+  -- e so far and a normal x: m is x with its exponent set to 0x3fe.
+  fn log2_split(@Int, @Float64 -> @Float64)
+    requires(@Int.0 >= -54 && @Int.0 <= 0)
+    ensures(true)
+    effects(pure)
+  {
+    let @Int = vera_high_word(@Float64.0);
+    let @Int = @Int.1 + (@Int.0 / 1048576 - 1022);
+    let @Float64 = vera_from_words(@Int.1 % 1048576 + 1071644672, vera_low_word(@Float64.0));
+    if @Int.0 >= 1 then {
+      log(2.0 * @Float64.0) / 0.6931471805599453 + int_to_float(@Int.0 - 1)
+    } else {
+      log(@Float64.0) / 0.6931471805599453 + int_to_float(@Int.0)
+    }
+  }
+}
+
+-- k_sin.c 1.3 95/01/18: __kernel_sin(x, y, iy) on [-pi/4, pi/4].
+private fn vera_k_sin(@Float64, @Float64, @Int -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if vera_high_word(@Float64.1) % 2147483648 < 1044381696 then {
+    -- |x| < 2^-27, where (int)x is 0 for every x: FDLIBM converts only to
+    -- raise inexact, which Vera has no flag for.
+    @Float64.1
+  } else {
+    let @Float64 = @Float64.1 * @Float64.1;
+    let @Float64 = @Float64.0 * @Float64.2;
+    let @Float64 = 0.00833333333332249 + @Float64.1 * (-0.0001984126982985795 + @Float64.1 * (0.0000027557313707070068 + @Float64.1 * (-0.000000025050760253406863 + @Float64.1 * 0.000000000158969099521155)));
+    -- x is @Float64.4, y @Float64.3, z @Float64.2, v @Float64.1, r @Float64.0.
+    if @Int.0 == 0 then {
+      @Float64.4 + @Float64.1 * (-0.16666666666666632 + @Float64.2 * @Float64.0)
+    } else {
+      @Float64.4 - (@Float64.2 * (0.5 * @Float64.3 - @Float64.1 * @Float64.0) - @Float64.3 - @Float64.1 * -0.16666666666666632)
+    }
+  }
+}
+
+-- k_cos.c 1.3 95/01/18: __kernel_cos(x, y) on [-pi/4, pi/4].
+private fn vera_k_cos(@Float64, @Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.1) % 2147483648;
+  if @Int.0 < 1044381696 then {
+    -- (int)x is 0 for every x here, as in vera_k_sin.
+    1.0
+  } else {
+    let @Float64 = @Float64.1 * @Float64.1;
+    let @Float64 = @Float64.0 * (0.0416666666666666 + @Float64.0 * (-0.001388888888887411 + @Float64.0 * (0.00002480158728947673 + @Float64.0 * (-0.00000027557314351390663 + @Float64.0 * (0.000000002087572321298175 + @Float64.0 * -0.000000000011359647557788195)))));
+    -- x is @Float64.3, y @Float64.2, z @Float64.1, r @Float64.0.
+    if @Int.0 < 1070805811 then {
+      1.0 - (0.5 * @Float64.1 - (@Float64.1 * @Float64.0 - @Float64.3 * @Float64.2))
+    } else {
+      -- qx is 0.28125 above 0x3fe90000, else x/4: __HI(qx) = ix-0x00200000, __LO(qx) = 0.
+      let @Float64 = if @Int.0 > 1072234496 then {
+        0.28125
+      } else {
+        vera_from_words(@Int.0 - 2097152, 0)
+      };
+      let @Float64 = 0.5 * @Float64.2 - @Float64.0;
+      let @Float64 = 1.0 - @Float64.1;
+      @Float64.0 - (@Float64.1 - (@Float64.4 * @Float64.3 - @Float64.6 * @Float64.5))
+    }
+  }
+}
+
+-- k_tan.c 1.5 04/04/22: __kernel_tan(x, y, iy) on [-pi/4, pi/4], tan(x+y)
+-- where iy is 1 and -1/tan(x+y) where it is -1.
+private fn vera_k_tan(@Float64, @Float64, @Int -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.1);
+  let @Int = @Int.0 % 2147483648;
+  -- iy is @Int.2, hx @Int.1, ix @Int.0.
+  if @Int.0 < 1043333120 then {
+    -- (int)x is 0 for every x below 2^-28.  ((ix|__LO(x))|(iy+1))==0 is
+    -- x a zero and iy -1.
+    if @Int.0 == 0 && vera_low_word(@Float64.1) == 0 && @Int.2 == -1 then {
+      1.0 / if @Int.1 < 0 then { -@Float64.1 } else { @Float64.1 }
+    } else {
+      if @Int.2 == 1 then {
+        @Float64.1
+      } else {
+        k_tan_recip(@Float64.1, @Float64.0, @Float64.1 + @Float64.0)
+      }
+    }
+  } else {
+    if @Int.0 >= 1072010280 then {
+      let @Float64 = if @Int.1 < 0 then {
+        -@Float64.1
+      } else {
+        @Float64.1
+      };
+      let @Float64 = if @Int.1 < 0 then {
+        -@Float64.1
+      } else {
+        @Float64.1
+      };
+      let @Float64 = 0.7853981633974483 - @Float64.1;
+      let @Float64 = 0.00000000000000003061616997868383 - @Float64.1;
+      k_tan_poly(@Int.0, @Int.1, @Int.2, @Float64.1 + @Float64.0, 0.0)
+    } else {
+      k_tan_poly(@Int.0, @Int.1, @Int.2, @Float64.1, @Float64.0)
+    }
+  }
+}
+where {
+  -- -1/(x+y) carefully, given x, y and w = x+y: the C writes it twice, with
+  -- y and with r.
+  fn k_tan_recip(@Float64, @Float64, @Float64 -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Float64 = vera_from_words(vera_high_word(@Float64.0), 0);
+    let @Float64 = @Float64.2 - (@Float64.0 - @Float64.3);
+    let @Float64 = -1.0 / @Float64.2;
+    let @Float64 = vera_from_words(vera_high_word(@Float64.0), 0);
+    let @Float64 = 1.0 + @Float64.0 * @Float64.3;
+    -- s is @Float64.0, t @Float64.1, a @Float64.2, v @Float64.3.
+    @Float64.1 + @Float64.2 * (@Float64.0 + @Float64.1 * @Float64.3)
+  }
+
+  -- ix, hx, iy, x and y, from `z = x * x` on.
+  fn k_tan_poly(@Int, @Int, @Int, @Float64, @Float64 -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Float64 = @Float64.1 * @Float64.1;
+    let @Float64 = @Float64.0 * @Float64.0;
+    let @Float64 = 0.13333333333320124 + @Float64.0 * (0.021869488294859542 + @Float64.0 * (0.0035920791075913124 + @Float64.0 * (0.0005880412408202641 + @Float64.0 * (0.00007817944429395571 + @Float64.0 * -0.000018558637485527546))));
+    let @Float64 = @Float64.2 * (0.05396825397622605 + @Float64.1 * (0.0088632398235993 + @Float64.1 * (0.0014562094543252903 + @Float64.1 * (0.0002464631348184699 + @Float64.1 * (0.00007140724913826082 + @Float64.1 * 0.00002590730518636337)))));
+    let @Float64 = @Float64.3 * @Float64.5;
+    let @Float64 = @Float64.5 + @Float64.4 * (@Float64.0 * (@Float64.2 + @Float64.1) + @Float64.5);
+    let @Float64 = @Float64.0 + 0.3333333333333341 * @Float64.1;
+    let @Float64 = @Float64.8 + @Float64.0;
+    -- w is @Float64.0, r @Float64.1, x @Float64.9; ix is @Int.2, hx @Int.1, iy @Int.0.
+    if @Int.2 >= 1072010280 then {
+      let @Float64 = int_to_float(@Int.0);
+      -- (double)(1-((hx>>30)&2)) is -1.0 where hx < 0, else 1.0.
+      if @Int.1 < 0 then { -1.0 } else { 1.0 } * (@Float64.0 - 2.0 * (@Float64.10 - (@Float64.1 * @Float64.1 / (@Float64.1 + @Float64.0) - @Float64.2)))
+    } else {
+      if @Int.0 == 1 then {
+        @Float64.0
+      } else {
+        k_tan_recip(@Float64.9, @Float64.1, @Float64.0)
+      }
+    }
+  }
+}
+
+-- The end of s_sin.c, s_cos.c and s_tan.c (1.3 95/01/18), after the
+-- reduction: the first argument names the function (0 sin, 1 cos, 2 tan),
+-- the second is n modulo 8, and y[0] and y[1] follow.
+private fn vera_trig_finish(@Int, @Int, @Float64, @Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Int.1 == 2 then {
+    -- __kernel_tan(y[0],y[1],1-((n&1)<<1))
+    vera_k_tan(@Float64.1, @Float64.0, 1 - @Int.0 % 2 * 2)
+  } else {
+    let @Int = @Int.0 % 4;
+    if @Int.2 == 0 then {
+      if @Int.0 == 0 then {
+        vera_k_sin(@Float64.1, @Float64.0, 1)
+      } else {
+        if @Int.0 == 1 then {
+          vera_k_cos(@Float64.1, @Float64.0)
+        } else {
+          if @Int.0 == 2 then {
+            -vera_k_sin(@Float64.1, @Float64.0, 1)
+          } else {
+            -vera_k_cos(@Float64.1, @Float64.0)
+          }
+        }
+      }
+    } else {
+      if @Int.0 == 0 then {
+        vera_k_cos(@Float64.1, @Float64.0)
+      } else {
+        if @Int.0 == 1 then {
+          -vera_k_sin(@Float64.1, @Float64.0, 1)
+        } else {
+          if @Int.0 == 2 then {
+            -vera_k_cos(@Float64.1, @Float64.0)
+          } else {
+            vera_k_sin(@Float64.1, @Float64.0, 1)
+          }
+        }
+      }
+    }
+  }
+}
+
+-- e_rem_pio2.c 1.4 95/01/18: __ieee754_rem_pio2(x, y), for a finite x with
+-- |x| above pi/4 (the only x sin, cos and tan reduce, so its first branch
+-- and its NaN branch are not written).  It returns no pair: it hands n
+-- modulo 8, y[0] and y[1] to vera_trig_finish with the function the second
+-- argument names, so the ordinary path holds every value in a local.  The
+-- huge path is vera_krp, k_rem_pio2.c 1.3 95/01/18.
+private fn vera_rem_pio2(@Float64, @Int -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0);
+  let @Int = @Int.0 % 2147483648;
+  -- which is @Int.2, hx @Int.1, ix @Int.0.
+  if @Int.0 < 1073928572 then {
+    if @Int.1 > 0 then {
+      let @Float64 = @Float64.0 - 1.5707963267341256;
+      if @Int.0 != 1073291771 then {
+        let @Float64 = @Float64.0 - 0.00000000006077100506506192;
+        vera_trig_finish(@Int.2, 1, @Float64.0, @Float64.1 - @Float64.0 - 0.00000000006077100506506192)
+      } else {
+        let @Float64 = @Float64.0 - 0.00000000006077100506303966;
+        let @Float64 = @Float64.0 - 0.0000000000000000000020222662487959506;
+        vera_trig_finish(@Int.2, 1, @Float64.0, @Float64.1 - @Float64.0 - 0.0000000000000000000020222662487959506)
+      }
+    } else {
+      let @Float64 = @Float64.0 + 1.5707963267341256;
+      if @Int.0 != 1073291771 then {
+        let @Float64 = @Float64.0 + 0.00000000006077100506506192;
+        vera_trig_finish(@Int.2, 7, @Float64.0, @Float64.1 - @Float64.0 + 0.00000000006077100506506192)
+      } else {
+        let @Float64 = @Float64.0 + 0.00000000006077100506303966;
+        let @Float64 = @Float64.0 + 0.0000000000000000000020222662487959506;
+        vera_trig_finish(@Int.2, 7, @Float64.0, @Float64.1 - @Float64.0 + 0.0000000000000000000020222662487959506)
+      }
+    }
+  } else {
+    if @Int.0 <= 1094263291 then {
+      rp_medium(@Int.2, @Int.1, @Int.0, if @Int.1 < 0 then { -@Float64.0 } else { @Float64.0 })
+    } else {
+      -- e0 = (ix>>20)-1046; z = scalbn(|x|, e0) with x's low word.
+      let @Int = @Int.0 / 1048576 - 1046;
+      let @Float64 = vera_from_words(@Int.1 - @Int.0 * 1048576, vera_low_word(@Float64.0));
+      let @Float64 = vera_trunc_small(@Float64.0);
+      let @Float64 = (@Float64.1 - @Float64.0) * 16777216.0;
+      let @Float64 = vera_trunc_small(@Float64.0);
+      let @Float64 = (@Float64.1 - @Float64.0) * 16777216.0;
+      -- tx[0..2] are @Float64.3, @Float64.1 and @Float64.0; nx skips the
+      -- zero terms at the end.
+      match vera_krp(if @Float64.0 == 0.0 then { if @Float64.1 == 0.0 then { [@Float64.3] } else { [@Float64.3, @Float64.1] } } else { [@Float64.3, @Float64.1, @Float64.0] }, @Int.0) {
+        Tuple(@Int, @Float64, @Float64) -> if @Int.3 < 0 then {
+          vera_trig_finish(@Int.4, (8 - @Int.0 % 8) % 8, -@Float64.1, -@Float64.0)
+        } else {
+          vera_trig_finish(@Int.4, @Int.0, @Float64.1, @Float64.0)
+        }
+      }
+    }
+  }
+}
+where {
+  -- The medium path, |x| up to 2^19 pi/2: which, hx, ix and t = fabs(x).
+  fn rp_medium(@Int, @Int, @Int, @Float64 -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Int = vera_int_small(@Float64.0 * 0.6366197723675814 + 0.5);
+    let @Float64 = int_to_float(@Int.0);
+    let @Float64 = @Float64.1 - @Float64.0 * 1.5707963267341256;
+    let @Float64 = @Float64.1 * 0.00000000006077100506506192;
+    -- n is @Int.0; fn @Float64.2, r @Float64.1, w @Float64.0.
+    if @Int.0 < 32 && @Int.1 != rp_npio2_hw(@Int.0 - 1) then {
+      rp_medium_end(@Int.3, @Int.2, @Int.0 % 8, @Float64.1, @Float64.1 - @Float64.0, @Float64.0)
+    } else {
+      rp_medium_more(@Int.3, @Int.2, @Int.1, @Int.0 % 8, @Float64.2, @Float64.1, @Float64.1 - @Float64.0, @Float64.0)
+    }
+  }
+
+  -- which, hx, ix, n modulo 8, fn, r, y[0] and w: the second and third
+  -- iterations, where j - ((__HI(y[0])>>20)&0x7ff) asks for them.
+  fn rp_medium_more(@Int, @Int, @Int, @Int, @Float64, @Float64, @Float64, @Float64 -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Int.1 / 1048576 - vera_high_word(@Float64.1) / 1048576 % 2048 > 16 then {
+      let @Float64 = @Float64.2;
+      let @Float64 = @Float64.4 * 0.00000000006077100506303966;
+      let @Float64 = @Float64.1 - @Float64.0;
+      let @Float64 = @Float64.6 * 0.0000000000000000000020222662487959506 - (@Float64.2 - @Float64.0 - @Float64.1);
+      let @Float64 = @Float64.1 - @Float64.0;
+      -- y[0] is @Float64.0, w @Float64.1, r @Float64.2; fn is @Float64.8.
+      if @Int.1 / 1048576 - vera_high_word(@Float64.0) / 1048576 % 2048 > 49 then {
+        let @Float64 = @Float64.2;
+        let @Float64 = @Float64.9 * 0.0000000000000000000020222662487111665;
+        let @Float64 = @Float64.1 - @Float64.0;
+        let @Float64 = @Float64.11 * 0.000000000000000000000000000000084784276603689 - (@Float64.2 - @Float64.0 - @Float64.1);
+        rp_medium_end(@Int.3, @Int.2, @Int.0, @Float64.1, @Float64.1 - @Float64.0, @Float64.0)
+      } else {
+        rp_medium_end(@Int.3, @Int.2, @Int.0, @Float64.2, @Float64.0, @Float64.1)
+      }
+    } else {
+      rp_medium_end(@Int.3, @Int.2, @Int.0, @Float64.2, @Float64.1, @Float64.0)
+    }
+  }
+
+  -- which, hx, n modulo 8, r, y[0] and w: y[1] = (r-y[0])-w, and the sign.
+  fn rp_medium_end(@Int, @Int, @Int, @Float64, @Float64, @Float64 -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Float64 = @Float64.2 - @Float64.1 - @Float64.0;
+    if @Int.1 < 0 then {
+      vera_trig_finish(@Int.2, (8 - @Int.0 % 8) % 8, -@Float64.2, -@Float64.0)
+    } else {
+      vera_trig_finish(@Int.2, @Int.0, @Float64.2, @Float64.0)
+    }
+  }
+
+  -- npio2_hw[i]
+  fn rp_npio2_hw(@Int -> @Int)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @Int.0 {
+      0 -> 1073291771,
+      1 -> 1074340347,
+      2 -> 1074977148,
+      3 -> 1075388923,
+      4 -> 1075800698,
+      5 -> 1076025724,
+      6 -> 1076231611,
+      7 -> 1076437499,
+      8 -> 1076643386,
+      9 -> 1076849274,
+      10 -> 1076971356,
+      11 -> 1077074300,
+      12 -> 1077177244,
+      13 -> 1077280187,
+      14 -> 1077383131,
+      15 -> 1077486075,
+      16 -> 1077589019,
+      17 -> 1077691962,
+      18 -> 1077794906,
+      19 -> 1077897850,
+      20 -> 1077968460,
+      21 -> 1078019932,
+      22 -> 1078071404,
+      23 -> 1078122876,
+      24 -> 1078174348,
+      25 -> 1078225820,
+      26 -> 1078277292,
+      27 -> 1078328763,
+      28 -> 1078380235,
+      29 -> 1078431707,
+      30 -> 1078483179,
+      31 -> 1078534651,
+      _ -> 0
+    }
+  }
+}
+
+-- floor(v) for |v| < 2^51, as s_floor.c gives it: v + 1.5*2^52 lies in
+-- [2^52, 2^53), where a Float64 is an integer, so the sum rounds v to the
+-- nearest integer exactly and the difference recovers it exactly.
+private fn vera_floor_small(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Float64 = @Float64.0 + 6755399441055744.0 - 6755399441055744.0;
+  if @Float64.0 > @Float64.1 then {
+    @Float64.0 - 1.0
+  } else {
+    @Float64.0
+  }
+}
+
+-- (double)((int)v) for |v| < 2^51: truncation toward zero.
+private fn vera_trunc_small(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Float64.0 < 0.0 then {
+    -vera_floor_small(-@Float64.0)
+  } else {
+    vera_floor_small(@Float64.0)
+  }
+}
+
+-- (int)v for |v| < 2^51: the truncation plus 1.5*2^52 holds the integer
+-- plus 2^51 in its 52 fraction bits.
+private fn vera_int_small(@Float64 -> @Int)
+  requires(true)
+  ensures(@Int.result >= -2251799813685248 && @Int.result < 2251799813685248)
+  effects(pure)
+{
+  vera_float64_bits(vera_trunc_small(@Float64.0) + 6755399441055744.0) % 4503599627370496 - 2251799813685248
+}
+
+-- s_scalbn.c 1.3 95/01/18: scalbn(x, n), x times 2^n.
+private fn vera_scalbn(@Float64, @Int -> @Float64)
+  requires(@Int.0 >= -100000 && @Int.0 <= 100000)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0);
+  -- k = (hx&0x7ff00000)>>20
+  let @Int = @Int.0 % 2147483648 / 1048576;
+  if @Int.0 == 0 then {
+    -- (lx|(hx&0x7fffffff))==0 is x a zero.
+    if vera_low_word(@Float64.0) == 0 && @Int.1 % 2147483648 == 0 then {
+      @Float64.0
+    } else {
+      let @Float64 = @Float64.0 * 18014398509481984.0;
+      let @Int = vera_high_word(@Float64.0);
+      if @Int.3 < -50000 then {
+        vera_tiny() * @Float64.0
+      } else {
+        scalbn_k(@Float64.0, @Int.0, @Int.0 % 2147483648 / 1048576 - 54, @Int.3)
+      }
+    }
+  } else {
+    scalbn_k(@Float64.0, @Int.1, @Int.0, @Int.2)
+  }
+}
+where {
+  -- x, hx, k and n: from `if (k==0x7ff)` on.  (hx&0x800fffff)|(k<<20) is
+  -- hx's sign, its low 20 bits and k above them, no bit shared.
+  fn scalbn_k(@Float64, @Int, @Int, @Int -> @Float64)
+    requires(@Int.2 >= -2147483648 && @Int.2 < 2147483648 && @Int.1 >= -54 && @Int.1 <= 2047 && @Int.0 >= -100000 && @Int.0 <= 100000)
+    ensures(true)
+    effects(pure)
+  {
+    if @Int.1 == 2047 then {
+      @Float64.0 + @Float64.0
+    } else {
+      let @Int = @Int.1 + @Int.0;
+      -- k is @Int.0, n @Int.1, hx @Int.3.
+      if @Int.0 > 2046 then {
+        vera_huge() * if @Int.3 < 0 then { -vera_huge() } else { vera_huge() }
+      } else {
+        if @Int.0 > 0 then {
+          vera_from_words(if @Int.3 < 0 then { 2147483648 } else { 0 } + @Int.3 % 1048576 + @Int.0 * 1048576, vera_low_word(@Float64.0))
+        } else {
+          if @Int.0 <= -54 then {
+            if @Int.1 > 50000 then {
+              vera_huge() * if @Int.3 < 0 then { -vera_huge() } else { vera_huge() }
+            } else {
+              vera_tiny() * if @Int.3 < 0 then { -vera_tiny() } else { vera_tiny() }
+            }
+          } else {
+            vera_from_words(if @Int.3 < 0 then { 2147483648 } else { 0 } + @Int.3 % 1048576 + (@Int.0 + 54) * 1048576, vera_low_word(@Float64.0)) * 0.00000000000000005551115123125783
+          }
+        }
+      }
+    }
+  }
+}
+
+-- k_rem_pio2.c 1.3 95/01/18: __kernel_rem_pio2(x, y, e0, nx, 2,
+-- two_over_pi), the C's x[] as an array of its nx terms: n & 7, y[0] and
+-- y[1].  jk is init_jk[2], 4.  FDLIBM's working arrays f[], q[], iq[] and
+-- fq[] are, here, f[] and the first q[] functions of their index
+-- (vera_krp_q), iq[] an array built as the C fills it, the last q[] an
+-- array, and fq[] a function of its index (vera_krp_fq).
+private fn vera_krp(@Array<Float64>, @Int -> @Tuple<Int, Float64, Float64>)
+  requires(@Int.0 >= -1046 && @Int.0 <= 1001)
+  ensures(true)
+  effects(pure)
+{
+  -- jv = (e0-3)/24, 0 if below: C's division truncates toward zero and
+  -- Vera's rounds down, and the two differ only below zero.
+  let @Int = (@Int.0 - 3) / 24;
+  let @Int = if @Int.0 < 0 then {
+    0
+  } else {
+    @Int.0
+  };
+  vera_krp_round(@Array<Float64>.0, @Int.0, @Int.2 - 24 * (@Int.0 + 1), 4, 16)
+}
+
+-- x, jv, q0, jz and the recomputations left: from `recompute:` to the
+-- chop.  jz grows by at most 5 a recomputation and FDLIBM's arrays hold
+-- 20, so 16 recomputations are more than any x needs.
+private fn vera_krp_round(@Array<Float64>, @Int, @Int, @Int, @Int -> @Tuple<Int, Float64, Float64>)
+  requires(@Int.3 >= 0 && @Int.3 <= 50 && @Int.2 >= -2000 && @Int.2 <= 50 && @Int.1 >= 1 && @Int.0 >= 0 && @Int.1 + 5 * @Int.0 <= 100)
+  ensures(true)
+  decreases(@Int.0)
+  effects(pure)
+{
+  match krp_stage(@Array<Float64>.0, @Int.3, @Int.2, @Int.1) {
+    Tuple(@Array<Int>, @Float64, @Int, @Int) -> if @Int.2 > 0 && @Float64.0 == 0.0 && vera_krp_zero_above(@Array<Int>.0, @Int.3 - 1) then {
+      vera_krp_round(@Array<Float64>.0, @Int.5, @Int.4, @Int.3 + vera_krp_needed(@Array<Int>.0, 1, 4), @Int.2 - 1)
+    } else {
+      krp_chop(@Array<Int>.0, @Float64.0, @Int.1, @Int.0, @Int.4, @Int.3)
+    }
+  }
+}
+where {
+  -- x, jv, q0 and jz: distil q[] into iq[], then n, ih, and 1-q where
+  -- ih > 0.  Returns iq, z, n and ih.
+  fn krp_stage(@Array<Float64>, @Int, @Int, @Int -> @Tuple<Array<Int>, Float64, Int, Int>)
+    requires(@Int.2 >= 0 && @Int.2 <= 50 && @Int.1 >= -2000 && @Int.1 <= 50 && @Int.0 >= 1 && @Int.0 <= 100)
+    ensures(true)
+    effects(pure)
+  {
+    match vera_krp_distill(@Array<Float64>.0, [], @Int.2, vera_krp_q(@Array<Float64>.0, @Int.2 + @Int.0), @Int.0) {
+      Tuple(@Array<Int>, @Float64) -> {
+        let @Float64 = vera_scalbn(@Float64.0, @Int.1);
+        let @Float64 = @Float64.0 - 8.0 * vera_floor_small(@Float64.0 * 0.125);
+        let @Int = vera_int_small(@Float64.0);
+        krp_ih(@Array<Int>.0, @Float64.0 - int_to_float(@Int.0), @Int.0, @Int.2, @Int.1)
+      }
+    }
+  }
+
+  -- iq, z, n, q0 and jz: ih, where q0 > 0 after taking iq[jz-1]'s
+  -- integer bits into n.  FDLIBM notes 3 > q0, so a positive q0 is 1 or 2
+  -- and 24-q0 and 23-q0 are the shifts the constants below make.
+  fn krp_ih(@Array<Int>, @Float64, @Int, @Int, @Int -> @Tuple<Array<Int>, Float64, Int, Int>)
+    requires(@Int.2 >= -4503599627370496 && @Int.2 <= 4503599627370496 && @Int.1 >= -2000 && @Int.1 <= 50 && @Int.0 >= 1 && @Int.0 <= 100)
+    ensures(true)
+    effects(pure)
+  {
+    let @Int = vera_krp_iget(@Array<Int>.0, @Int.0 - 1);
+    -- iq[jz-1] is @Int.0, jz @Int.1, q0 @Int.2, n @Int.3.
+    if @Int.2 > 0 then {
+      let @Int = @Int.0 / if @Int.2 == 1 then { 8388608 } else { 4194304 };
+      let @Int = @Int.1 - @Int.0 * if @Int.3 == 1 then { 8388608 } else { 4194304 };
+      krp_carry(vera_krp_set_last(@Array<Int>.0, @Int.0), @Float64.0, @Int.5 + @Int.1, @Int.4, @Int.3, @Int.0 / if @Int.4 == 1 then { 4194304 } else { 2097152 })
+    } else {
+      if @Int.2 == 0 then {
+        krp_carry(@Array<Int>.0, @Float64.0, @Int.3, @Int.2, @Int.1, @Int.0 / 8388608)
+      } else {
+        krp_carry(@Array<Int>.0, @Float64.0, @Int.3, @Int.2, @Int.1, if @Float64.0 >= 0.5 then { 2 } else { 0 })
+      }
+    }
+  }
+
+  -- iq, z, n, q0, jz and ih: where ih > 0, n += 1 and q becomes 1-q.
+  fn krp_carry(@Array<Int>, @Float64, @Int, @Int, @Int, @Int -> @Tuple<Array<Int>, Float64, Int, Int>)
+    requires(@Int.3 >= -4503599627370500 && @Int.3 <= 4503599627370500 && @Int.2 >= -2000 && @Int.2 <= 50 && @Int.1 >= 1 && @Int.1 <= 100)
+    ensures(true)
+    effects(pure)
+  {
+    if @Int.0 > 0 then {
+      match vera_krp_complement(@Array<Int>.0, [], 0, 0, @Int.1) {
+        Tuple(@Array<Int>, @Int) -> {
+          let @Array<Int> = if @Int.3 == 1 then {
+            vera_krp_set_last(@Array<Int>.0, vera_krp_iget(@Array<Int>.0, @Int.2 - 1) % 8388608)
+          } else {
+            if @Int.3 == 2 then {
+              vera_krp_set_last(@Array<Int>.0, vera_krp_iget(@Array<Int>.0, @Int.2 - 1) % 4194304)
+            } else {
+              @Array<Int>.0
+            }
+          };
+          -- carry is @Int.0, ih @Int.1, q0 @Int.3, n @Int.4.
+          Tuple(@Array<Int>.0, if @Int.1 == 2 then { if @Int.0 != 0 then { 1.0 - @Float64.0 - vera_scalbn(1.0, @Int.3) } else { 1.0 - @Float64.0 } } else { @Float64.0 }, @Int.4 + 1, @Int.1)
+        }
+      }
+    } else {
+      Tuple(@Array<Int>.0, @Float64.0, @Int.3, @Int.0)
+    }
+  }
+
+  -- iq, z, n, ih, q0 and jz: chop off the zero terms, or break z into
+  -- 24-bit terms.
+  fn krp_chop(@Array<Int>, @Float64, @Int, @Int, @Int, @Int -> @Tuple<Int, Float64, Float64>)
+    requires(@Int.1 >= -2000 && @Int.1 <= 50 && @Int.0 >= 1 && @Int.0 <= 100)
+    ensures(true)
+    effects(pure)
+  {
+    if @Float64.0 == 0.0 then {
+      vera_krp_chop_zero(@Array<Int>.0, @Int.3, @Int.2, @Int.1 - 24, @Int.0 - 1)
+    } else {
+      let @Float64 = vera_scalbn(@Float64.0, 0 - @Int.1);
+      if @Float64.0 >= 16777216.0 then {
+        let @Float64 = vera_trunc_small(0.00000005960464477539063 * @Float64.0);
+        vera_krp_convert(array_append(array_append(@Array<Int>.0, vera_int_small(@Float64.1 - 16777216.0 * @Float64.0)), vera_int_small(@Float64.0)), @Int.3, @Int.2, @Int.1 + 24, @Int.0 + 1)
+      } else {
+        vera_krp_convert(array_append(@Array<Int>.0, vera_int_small(@Float64.0)), @Int.3, @Int.2, @Int.1, @Int.0)
+      }
+    }
+  }
+}
+
+-- x, iq so far, jv, z and j: `for(i=0,j=jz,z=q[jz];j>0;i++,j--)`.
+private fn vera_krp_distill(@Array<Float64>, @Array<Int>, @Int, @Float64, @Int -> @Tuple<Array<Int>, Float64>)
+  requires(@Int.1 >= 0 && @Int.1 <= 50 && @Int.0 >= 0 && @Int.0 <= 100)
+  ensures(true)
+  decreases(@Int.0)
+  effects(pure)
+{
+  if @Int.0 <= 0 then {
+    Tuple(@Array<Int>.0, @Float64.0)
+  } else {
+    let @Float64 = vera_trunc_small(0.00000005960464477539063 * @Float64.0);
+    vera_krp_distill(@Array<Float64>.0, array_append(@Array<Int>.0, vera_int_small(@Float64.1 - 16777216.0 * @Float64.0)), @Int.1, vera_krp_q(@Array<Float64>.0, @Int.1 + @Int.0 - 1) + @Float64.0, @Int.0 - 1)
+  }
+}
+
+-- q[i] at the two_over_pi index jv + i: fw += x[j]*f[jx+i-j] for j from 0
+-- to jx, where f[jx+i-j] is two_over_pi[jv+i-j], 0 where that index is
+-- below 0.
+private fn vera_krp_q(@Array<Float64>, @Int -> @Float64)
+  requires(@Int.0 >= -10 && @Int.0 <= 200)
+  ensures(true)
+  effects(pure)
+{
+  let @Float64 = 0.0 + vera_krp_get(@Array<Float64>.0, 0) * krp_f(@Int.0);
+  let @Float64 = if array_length(@Array<Float64>.0) >= 2 then {
+    @Float64.0 + vera_krp_get(@Array<Float64>.0, 1) * krp_f(@Int.0 - 1)
+  } else {
+    @Float64.0
+  };
+  if array_length(@Array<Float64>.0) >= 3 then {
+    @Float64.0 + vera_krp_get(@Array<Float64>.0, 2) * krp_f(@Int.0 - 2)
+  } else {
+    @Float64.0
+  }
+}
+where {
+  -- f[] at a two_over_pi index: (double)ipio2[j], zero below 0.
+  fn krp_f(@Int -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Int.0 < 0 then {
+      0.0
+    } else {
+      int_to_float(krp_ipio2(@Int.0))
+    }
+  }
+
+  -- two_over_pi[j]: 2/pi in 24-bit pieces.
+  fn krp_ipio2(@Int -> @Int)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @Int.0 {
+      0 -> 10680707,
+      1 -> 7228996,
+      2 -> 1387004,
+      3 -> 2578385,
+      4 -> 16069853,
+      5 -> 12639074,
+      6 -> 9804092,
+      7 -> 4427841,
+      8 -> 16666979,
+      9 -> 11263675,
+      10 -> 12935607,
+      11 -> 2387514,
+      12 -> 4345298,
+      13 -> 14681673,
+      14 -> 3074569,
+      15 -> 13734428,
+      16 -> 16653803,
+      17 -> 1880361,
+      18 -> 10960616,
+      19 -> 8533493,
+      20 -> 3062596,
+      21 -> 8710556,
+      22 -> 7349940,
+      23 -> 6258241,
+      24 -> 3772886,
+      25 -> 3769171,
+      26 -> 3798172,
+      27 -> 8675211,
+      28 -> 12450088,
+      29 -> 3874808,
+      30 -> 9961438,
+      31 -> 366607,
+      32 -> 15675153,
+      33 -> 9132554,
+      34 -> 7151469,
+      35 -> 3571407,
+      36 -> 2607881,
+      37 -> 12013382,
+      38 -> 4155038,
+      39 -> 6285869,
+      40 -> 7677882,
+      41 -> 13102053,
+      42 -> 15825725,
+      43 -> 473591,
+      44 -> 9065106,
+      45 -> 15363067,
+      46 -> 6271263,
+      47 -> 9264392,
+      48 -> 5636912,
+      49 -> 4652155,
+      50 -> 7056368,
+      51 -> 13614112,
+      52 -> 10155062,
+      53 -> 1944035,
+      54 -> 9527646,
+      55 -> 15080200,
+      56 -> 6658437,
+      57 -> 6231200,
+      58 -> 6832269,
+      59 -> 16767104,
+      60 -> 5075751,
+      61 -> 3212806,
+      62 -> 1398474,
+      63 -> 7579849,
+      64 -> 6349435,
+      65 -> 12618859,
+      _ -> 0
+    }
+  }
+}
+
+-- iq, the result so far, carry, i and the entries left: compute 1-q.
+private fn vera_krp_complement(@Array<Int>, @Array<Int>, @Int, @Int, @Int -> @Tuple<Array<Int>, Int>)
+  requires(@Int.1 >= 0 && @Int.0 >= 0 && @Int.1 + @Int.0 <= 100)
+  ensures(true)
+  decreases(@Int.0)
+  effects(pure)
+{
+  if @Int.0 <= 0 then {
+    Tuple(@Array<Int>.0, @Int.2)
+  } else {
+    let @Int = vera_krp_iget(@Array<Int>.1, @Int.1);
+    -- j is @Int.0, left @Int.1, i @Int.2, carry @Int.3.
+    if @Int.3 == 0 then {
+      if @Int.0 != 0 then {
+        vera_krp_complement(@Array<Int>.1, array_append(@Array<Int>.0, 16777216 - @Int.0), 1, @Int.2 + 1, @Int.1 - 1)
+      } else {
+        vera_krp_complement(@Array<Int>.1, array_append(@Array<Int>.0, @Int.0), 0, @Int.2 + 1, @Int.1 - 1)
+      }
+    } else {
+      vera_krp_complement(@Array<Int>.1, array_append(@Array<Int>.0, 16777215 - @Int.0), @Int.3, @Int.2 + 1, @Int.1 - 1)
+    }
+  }
+}
+
+-- iq and jz-1: `for (i=jz-1;i>=jk;i--) j |= iq[i]` leaves j zero, which
+-- an | of integers is exactly where every one is zero.
+private fn vera_krp_zero_above(@Array<Int>, @Int -> @Bool)
+  requires(@Int.0 >= 0 && @Int.0 <= 200)
+  ensures(true)
+  decreases(@Int.0)
+  effects(pure)
+{
+  if @Int.0 < 4 then {
+    true
+  } else {
+    vera_krp_iget(@Array<Int>.0, @Int.0) == 0 && vera_krp_zero_above(@Array<Int>.0, @Int.0 - 1)
+  }
+}
+
+-- iq, k and the steps left: `for(k=1;iq[jk-k]==0;k++);`.
+private fn vera_krp_needed(@Array<Int>, @Int, @Int -> @Int)
+  requires(@Int.1 >= 1 && @Int.0 >= 0 && @Int.1 + @Int.0 <= 5)
+  ensures(@Int.result >= 1 && @Int.result <= 5)
+  decreases(@Int.0)
+  effects(pure)
+{
+  if @Int.0 <= 0 then {
+    @Int.1
+  } else {
+    if vera_krp_iget(@Array<Int>.0, 4 - @Int.1) == 0 then {
+      vera_krp_needed(@Array<Int>.0, @Int.1 + 1, @Int.0 - 1)
+    } else {
+      @Int.1
+    }
+  }
+}
+
+-- iq, n, ih, q0 and jz: `while(iq[jz]==0) { jz--; q0-=24;}`.
+private fn vera_krp_chop_zero(@Array<Int>, @Int, @Int, @Int, @Int -> @Tuple<Int, Float64, Float64>)
+  requires(@Int.0 >= 0 && @Int.0 <= 100 && @Int.1 - 24 * @Int.0 >= -50000 && @Int.1 - 24 * @Int.0 <= 50000)
+  ensures(true)
+  decreases(@Int.0)
+  effects(pure)
+{
+  if @Int.0 > 0 && vera_krp_iget(@Array<Int>.0, @Int.0) == 0 then {
+    vera_krp_chop_zero(@Array<Int>.0, @Int.3, @Int.2, @Int.1 - 24, @Int.0 - 1)
+  } else {
+    vera_krp_convert(@Array<Int>.0, @Int.3, @Int.2, @Int.1, @Int.0)
+  }
+}
+
+-- iq, n, ih, q0 and jz: q[i] = 2^q0 * 2^(-24(jz-i)) * iq[i], then
+-- fq[] = PIo2[] * q[], then y[0] and y[1] (prec 2).  The q[] here is
+-- held reversed: element t is q[jz-t].
+private fn vera_krp_convert(@Array<Int>, @Int, @Int, @Int, @Int -> @Tuple<Int, Float64, Float64>)
+  requires(@Int.1 >= -100000 && @Int.1 <= 100000 && @Int.0 >= 0 && @Int.0 <= 101)
+  ensures(true)
+  effects(pure)
+{
+  let @Array<Float64> = vera_krp_qs(@Array<Int>.0, [], vera_scalbn(1.0, @Int.1), @Int.0 + 1);
+  let @Float64 = vera_krp_sum_down(@Array<Float64>.0, 0.0, @Int.0 + 1);
+  let @Float64 = if @Int.2 == 0 then {
+    @Float64.0
+  } else {
+    -@Float64.0
+  };
+  let @Float64 = vera_krp_sum_up(@Array<Float64>.0, vera_krp_fq(@Array<Float64>.0, 0) - @Float64.1, 1, @Int.0);
+  Tuple(@Int.3 % 8, @Float64.1, if @Int.2 == 0 then { @Float64.0 } else { -@Float64.0 })
+}
+
+-- iq, q[] so far, fw and i+1: `for(i=jz;i>=0;i--) { q[i] = fw*(double)iq[i]; fw*=twon24; }`.
+private fn vera_krp_qs(@Array<Int>, @Array<Float64>, @Float64, @Int -> @Array<Float64>)
+  requires(@Int.0 >= 0 && @Int.0 <= 200)
+  ensures(true)
+  decreases(@Int.0)
+  effects(pure)
+{
+  if @Int.0 <= 0 then {
+    @Array<Float64>.0
+  } else {
+    vera_krp_qs(@Array<Int>.0, array_append(@Array<Float64>.0, @Float64.0 * int_to_float(vera_krp_iget(@Array<Int>.0, @Int.0 - 1))), @Float64.0 * 0.00000005960464477539063, @Int.0 - 1)
+  }
+}
+
+-- q[] (reversed) and t: fq[t] = sum of PIo2[k]*q[jz-t+k] for k from 0
+-- to min(jp, t), jp being jk, 4.
+private fn vera_krp_fq(@Array<Float64>, @Int -> @Float64)
+  requires(@Int.0 >= 0 && @Int.0 <= 300)
+  ensures(true)
+  effects(pure)
+{
+  vera_krp_fq_sum(@Array<Float64>.0, @Int.0, 0, 0.0, if @Int.0 < 4 then { @Int.0 + 1 } else { 5 })
+}
+
+-- q[] (reversed), t, k, fw and the terms left.
+private fn vera_krp_fq_sum(@Array<Float64>, @Int, @Int, @Float64, @Int -> @Float64)
+  requires(@Int.2 >= 0 && @Int.2 <= 300 && @Int.1 >= 0 && @Int.0 >= 0 && @Int.1 + @Int.0 <= 10)
+  ensures(true)
+  decreases(@Int.0)
+  effects(pure)
+{
+  if @Int.0 <= 0 then {
+    @Float64.0
+  } else {
+    vera_krp_fq_sum(@Array<Float64>.0, @Int.2, @Int.1 + 1, @Float64.0 + krp_pio2(@Int.1) * vera_krp_get(@Array<Float64>.0, @Int.2 - @Int.1), @Int.0 - 1)
+  }
+}
+where {
+  -- PIo2[k]: pi/2 in 24-bit pieces.
+  fn krp_pio2(@Int -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @Int.0 {
+      0 -> 1.570796251296997,
+      1 -> 0.00000007549789415861596,
+      2 -> 0.000000000000005390302529957765,
+      3 -> 0.0000000000000000000003282003415807913,
+      4 -> 0.00000000000000000000000000001270655753080676,
+      5 -> 0.0000000000000000000000000000000000012293330898111133,
+      6 -> 0.000000000000000000000000000000000000000000027337005381646456,
+      7 -> 0.0000000000000000000000000000000000000000000000000021674168387780482,
+      _ -> 0.0
+    }
+  }
+}
+
+-- q[] (reversed), fw and i+1: `for (i=jz;i>=0;i--) fw += fq[i];`.
+private fn vera_krp_sum_down(@Array<Float64>, @Float64, @Int -> @Float64)
+  requires(@Int.0 >= 0 && @Int.0 <= 300)
+  ensures(true)
+  decreases(@Int.0)
+  effects(pure)
+{
+  if @Int.0 <= 0 then {
+    @Float64.0
+  } else {
+    vera_krp_sum_down(@Array<Float64>.0, @Float64.0 + vera_krp_fq(@Array<Float64>.0, @Int.0 - 1), @Int.0 - 1)
+  }
+}
+
+-- q[] (reversed), fw, i and the terms left: `for (i=1;i<=jz;i++) fw += fq[i];`.
+private fn vera_krp_sum_up(@Array<Float64>, @Float64, @Int, @Int -> @Float64)
+  requires(@Int.1 >= 0 && @Int.0 >= 0 && @Int.1 + @Int.0 <= 300)
+  ensures(true)
+  decreases(@Int.0)
+  effects(pure)
+{
+  if @Int.0 <= 0 then {
+    @Float64.0
+  } else {
+    vera_krp_sum_up(@Array<Float64>.0, @Float64.0 + vera_krp_fq(@Array<Float64>.0, @Int.1), @Int.1 + 1, @Int.0 - 1)
+  }
+}
+
+-- The last element of iq replaced: iq[jz-1] = v where iq holds jz terms.
+private fn vera_krp_set_last(@Array<Int>, @Int -> @Array<Int>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  array_append(array_slice(@Array<Int>.0, 0, array_length(@Array<Int>.0) - 1), @Int.0)
+}
+
+-- iq[i].  Every entry is a 24-bit term, so the modulus changes none: it
+-- states the range the arithmetic on the terms relies on.  An index
+-- outside the array, which the C never reads, gives 0.
+private fn vera_krp_iget(@Array<Int>, @Int -> @Int)
+  requires(true)
+  ensures(@Int.result >= 0 && @Int.result < 16777216)
+  effects(pure)
+{
+  if @Int.0 >= 0 && @Int.0 < array_length(@Array<Int>.0) then {
+    @Array<Int>.0[@Int.0] % 16777216
+  } else {
+    0
+  }
+}
+
+-- x[i] or q[i]; an index outside the array, which the C never reads, gives 0.
+private fn vera_krp_get(@Array<Float64>, @Int -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Int.0 >= 0 && @Int.0 < array_length(@Array<Float64>.0) then {
+    @Array<Float64>.0[@Int.0]
+  } else {
+    0.0
+  }
+}
+
+-- s_sin.c 1.3 95/01/18.
+private fn sin(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0) % 2147483648;
+  if @Int.0 <= 1072243195 then {
+    vera_k_sin(@Float64.0, 0.0, 0)
+  } else {
+    if @Int.0 >= 2146435072 then {
+      @Float64.0 - @Float64.0
+    } else {
+      vera_rem_pio2(@Float64.0, 0)
+    }
+  }
+}
+
+-- s_cos.c 1.3 95/01/18.
+private fn cos(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0) % 2147483648;
+  if @Int.0 <= 1072243195 then {
+    vera_k_cos(@Float64.0, 0.0)
+  } else {
+    if @Int.0 >= 2146435072 then {
+      @Float64.0 - @Float64.0
+    } else {
+      vera_rem_pio2(@Float64.0, 1)
+    }
+  }
+}
+
+-- s_tan.c 1.3 95/01/18.
+private fn tan(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0) % 2147483648;
+  if @Int.0 <= 1072243195 then {
+    vera_k_tan(@Float64.0, 0.0, 1)
+  } else {
+    if @Int.0 >= 2146435072 then {
+      @Float64.0 - @Float64.0
+    } else {
+      vera_rem_pio2(@Float64.0, 2)
+    }
+  }
+}
+
+-- p/q of e_asin.c and e_acos.c, the same rational function in both files:
+-- p = t*(pS0+t*(pS1+...)), q = one+t*(qS1+...).
+private fn vera_asin_ratio(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Float64 = @Float64.0 * (0.16666666666666666 + @Float64.0 * (-0.3255658186224009 + @Float64.0 * (0.20121253213486293 + @Float64.0 * (-0.04005553450067941 + @Float64.0 * (0.0007915349942898145 + @Float64.0 * 0.00003479331075960212)))));
+  let @Float64 = 1.0 + @Float64.1 * (-2.403394911734414 + @Float64.1 * (2.0209457602335057 + @Float64.1 * (-0.6882839716054533 + @Float64.1 * 0.07703815055590194)));
+  @Float64.1 / @Float64.0
+}
+
+-- e_asin.c 1.3 95/01/18: __ieee754_asin.
+private fn asin(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0);
+  let @Int = @Int.0 % 2147483648;
+  if @Int.0 >= 1072693248 then {
+    -- ((ix-0x3ff00000)|__LO(x))==0 is |x| == 1.
+    if @Int.0 == 1072693248 && vera_low_word(@Float64.0) == 0 then {
+      @Float64.0 * 1.5707963267948966 + @Float64.0 * 0.00000000000000006123233995736766
+    } else {
+      (@Float64.0 - @Float64.0) / (@Float64.0 - @Float64.0)
+    }
+  } else {
+    if @Int.0 < 1071644672 then {
+      -- Below 2^-27, huge+x>one holds for every x: FDLIBM returns x.
+      if @Int.0 < 1044381696 && vera_huge() + @Float64.0 > 1.0 then {
+        @Float64.0
+      } else {
+        let @Float64 = @Float64.0 * @Float64.0;
+        @Float64.1 + @Float64.1 * vera_asin_ratio(@Float64.0)
+      }
+    } else {
+      let @Float64 = 1.0 - if @Int.1 < 0 then { -@Float64.0 } else { @Float64.0 };
+      let @Float64 = @Float64.0 * 0.5;
+      let @Float64 = sqrt(@Float64.0);
+      let @Float64 = if @Int.0 >= 1072640819 then {
+        1.5707963267948966 - (2.0 * (@Float64.0 + @Float64.0 * vera_asin_ratio(@Float64.1)) - 0.00000000000000006123233995736766)
+      } else {
+        asin_mid(@Float64.1, @Float64.0)
+      };
+      if @Int.1 > 0 then {
+        @Float64.0
+      } else {
+        -@Float64.0
+      }
+    }
+  }
+}
+where {
+  -- t and s = sqrt(t), for 0.5 <= |x| < 0.975.
+  fn asin_mid(@Float64, @Float64 -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Float64 = vera_from_words(vera_high_word(@Float64.0), 0);
+    let @Float64 = (@Float64.2 - @Float64.0 * @Float64.0) / (@Float64.1 + @Float64.0);
+    let @Float64 = vera_asin_ratio(@Float64.3);
+    -- r is @Float64.0, c @Float64.1, w @Float64.2, s @Float64.3.
+    let @Float64 = 2.0 * @Float64.3 * @Float64.0 - (0.00000000000000006123233995736766 - 2.0 * @Float64.1);
+    let @Float64 = 0.7853981633974483 - 2.0 * @Float64.3;
+    0.7853981633974483 - (@Float64.1 - @Float64.0)
+  }
+}
+
+-- e_acos.c 1.3 95/01/18: __ieee754_acos.
+private fn acos(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0);
+  let @Int = @Int.0 % 2147483648;
+  if @Int.0 >= 1072693248 then {
+    if @Int.0 == 1072693248 && vera_low_word(@Float64.0) == 0 then {
+      if @Int.1 > 0 then {
+        0.0
+      } else {
+        3.141592653589793 + 2.0 * 0.00000000000000006123233995736766
+      }
+    } else {
+      (@Float64.0 - @Float64.0) / (@Float64.0 - @Float64.0)
+    }
+  } else {
+    if @Int.0 < 1071644672 then {
+      if @Int.0 <= 1012924416 then {
+        1.5707963267948966 + 0.00000000000000006123233995736766
+      } else {
+        let @Float64 = @Float64.0 * @Float64.0;
+        1.5707963267948966 - (@Float64.1 - (0.00000000000000006123233995736766 - @Float64.1 * vera_asin_ratio(@Float64.0)))
+      }
+    } else {
+      if @Int.1 < 0 then {
+        let @Float64 = (1.0 + @Float64.0) * 0.5;
+        let @Float64 = sqrt(@Float64.0);
+        let @Float64 = vera_asin_ratio(@Float64.1) * @Float64.0 - 0.00000000000000006123233995736766;
+        3.141592653589793 - 2.0 * (@Float64.1 + @Float64.0)
+      } else {
+        let @Float64 = (1.0 - @Float64.0) * 0.5;
+        let @Float64 = sqrt(@Float64.0);
+        let @Float64 = vera_from_words(vera_high_word(@Float64.0), 0);
+        let @Float64 = (@Float64.2 - @Float64.0 * @Float64.0) / (@Float64.1 + @Float64.0);
+        -- c is @Float64.0, df @Float64.1, s @Float64.2, z @Float64.3.
+        let @Float64 = vera_asin_ratio(@Float64.3) * @Float64.2 + @Float64.0;
+        2.0 * (@Float64.2 + @Float64.0)
+      }
+    }
+  }
+}
+
+-- s_atan.c 1.3 95/01/18.
+private fn atan(@Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0);
+  let @Int = @Int.0 % 2147483648;
+  if @Int.0 >= 1141899264 then {
+    if @Int.0 > 2146435072 || @Int.0 == 2146435072 && vera_low_word(@Float64.0) != 0 then {
+      @Float64.0 + @Float64.0
+    } else {
+      if @Int.1 > 0 then {
+        1.5707963267948966 + 0.00000000000000006123233995736766
+      } else {
+        -1.5707963267948966 - 0.00000000000000006123233995736766
+      }
+    }
+  } else {
+    if @Int.0 < 1071382528 then {
+      -- Below 2^-29, huge+x>one holds for every x: FDLIBM returns x.
+      if @Int.0 < 1042284544 && vera_huge() + @Float64.0 > 1.0 then {
+        @Float64.0
+      } else {
+        atan_tail(-1, @Int.1, @Float64.0)
+      }
+    } else {
+      let @Float64 = if @Int.1 < 0 then {
+        -@Float64.0
+      } else {
+        @Float64.0
+      };
+      if @Int.0 < 1072889856 then {
+        if @Int.0 < 1072037888 then {
+          atan_tail(0, @Int.1, (2.0 * @Float64.0 - 1.0) / (2.0 + @Float64.0))
+        } else {
+          atan_tail(1, @Int.1, (@Float64.0 - 1.0) / (@Float64.0 + 1.0))
+        }
+      } else {
+        if @Int.0 < 1073971200 then {
+          atan_tail(2, @Int.1, (@Float64.0 - 1.5) / (1.0 + 1.5 * @Float64.0))
+        } else {
+          atan_tail(3, @Int.1, -1.0 / @Float64.0)
+        }
+      }
+    }
+  }
+}
+where {
+  -- The interval id, the sign word hx and the reduced argument x.
+  fn atan_tail(@Int, @Int, @Float64 -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Int.1 < 0 then {
+      @Float64.0 - atan_sum(@Float64.0)
+    } else {
+      let @Float64 = atan_hi(@Int.1) - (atan_sum(@Float64.0) - atan_lo(@Int.1) - @Float64.0);
+      if @Int.0 < 0 then {
+        -@Float64.0
+      } else {
+        @Float64.0
+      }
+    }
+  }
+
+  -- x*(s1+s2): the reduced argument times its two polynomials.
+  fn atan_sum(@Float64 -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Float64 = @Float64.0 * @Float64.0;
+    let @Float64 = @Float64.0 * @Float64.0;
+    let @Float64 = @Float64.1 * (0.3333333333333293 + @Float64.0 * (0.14285714272503466 + @Float64.0 * (0.09090887133436507 + @Float64.0 * (0.06661073137387531 + @Float64.0 * (0.049768779946159324 + @Float64.0 * 0.016285820115365782)))));
+    let @Float64 = @Float64.1 * (-0.19999999999876483 + @Float64.1 * (-0.11111110405462356 + @Float64.1 * (-0.0769187620504483 + @Float64.1 * (-0.058335701337905735 + @Float64.1 * -0.036531572744216916))));
+    @Float64.4 * (@Float64.1 + @Float64.0)
+  }
+
+  -- atanhi[id]
+  fn atan_hi(@Int -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Int.0 == 0 then {
+      0.4636476090008061
+    } else {
+      if @Int.0 == 1 then {
+        0.7853981633974483
+      } else {
+        if @Int.0 == 2 then {
+          0.982793723247329
+        } else {
+          1.5707963267948966
+        }
+      }
+    }
+  }
+
+  -- atanlo[id]
+  fn atan_lo(@Int -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Int.0 == 0 then {
+      0.000000000000000022698777452961687
+    } else {
+      if @Int.0 == 1 then {
+        0.00000000000000003061616997868383
+      } else {
+        if @Int.0 == 2 then {
+          0.000000000000000013903311031230998
+        } else {
+          0.00000000000000006123233995736766
+        }
+      }
+    }
+  }
+}
+
+-- e_atan2.c 1.3 95/01/18: __ieee754_atan2(y, x), over atan.
+private fn atan2(@Float64, @Float64 -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = vera_high_word(@Float64.0);
+  let @Int = @Int.0 % 2147483648;
+  let @Int = vera_low_word(@Float64.0);
+  let @Int = vera_high_word(@Float64.1);
+  let @Int = @Int.0 % 2147483648;
+  let @Int = vera_low_word(@Float64.1);
+  -- y is @Float64.1, x @Float64.0; ly is @Int.0, iy @Int.1, hy @Int.2,
+  -- lx @Int.3, ix @Int.4, hx @Int.5.  (ix|((lx|-lx)>>31)) > 0x7ff00000 is
+  -- ix above 0x7ff00000, or equal with lx not zero: x a NaN.
+  if @Int.4 > 2146435072 || @Int.4 == 2146435072 && @Int.3 != 0 || @Int.1 > 2146435072 || @Int.1 == 2146435072 && @Int.0 != 0 then {
+    @Float64.0 + @Float64.1
+  } else {
+    -- (hx-0x3ff00000|lx)==0 is x == 1.0.
+    if @Int.5 == 1072693248 && @Int.3 == 0 then {
+      atan(@Float64.1)
+    } else {
+      -- m = ((hy>>31)&1)|((hx>>30)&2): 1 for y's sign, 2 for x's.
+      atan2_m(@Int.5, @Int.4, @Int.3, @Int.2, @Int.1, @Int.0, if @Int.2 < 0 then { 1 } else { 0 } + if @Int.5 < 0 then { 2 } else { 0 }, @Float64.1, @Float64.0)
+    }
+  }
+}
+where {
+  -- hx, ix, lx, hy, iy, ly, m, y and x, from `if((iy|ly)==0)` on.
+  fn atan2_m(@Int, @Int, @Int, @Int, @Int, @Int, @Int, @Float64, @Float64 -> @Float64)
+    requires(@Int.5 >= 0 && @Int.5 < 2147483648 && @Int.2 >= 0 && @Int.2 < 2147483648)
+    ensures(true)
+    effects(pure)
+  {
+    -- m is @Int.0, ly @Int.1, iy @Int.2, hy @Int.3, lx @Int.4, ix @Int.5, hx @Int.6.
+    if @Int.2 == 0 && @Int.1 == 0 then {
+      if @Int.0 <= 1 then {
+        @Float64.1
+      } else {
+        if @Int.0 == 2 then {
+          3.141592653589793 + vera_tiny()
+        } else {
+          -3.141592653589793 - vera_tiny()
+        }
+      }
+    } else {
+      if @Int.5 == 0 && @Int.4 == 0 then {
+        if @Int.3 < 0 then {
+          -1.5707963267948966 - vera_tiny()
+        } else {
+          1.5707963267948966 + vera_tiny()
+        }
+      } else {
+        if @Int.5 == 2146435072 then {
+          if @Int.2 == 2146435072 then {
+            match @Int.0 {
+              0 -> 0.7853981633974483 + vera_tiny(),
+              1 -> -0.7853981633974483 - vera_tiny(),
+              2 -> 3.0 * 0.7853981633974483 + vera_tiny(),
+              _ -> -3.0 * 0.7853981633974483 - vera_tiny()
+            }
+          } else {
+            match @Int.0 {
+              0 -> 0.0,
+              1 -> -0.0,
+              2 -> 3.141592653589793 + vera_tiny(),
+              _ -> -3.141592653589793 - vera_tiny()
+            }
+          }
+        } else {
+          if @Int.2 == 2146435072 then {
+            if @Int.3 < 0 then {
+              -1.5707963267948966 - vera_tiny()
+            } else {
+              1.5707963267948966 + vera_tiny()
+            }
+          } else {
+            -- k = (iy-ix)>>20
+            let @Int = (@Int.2 - @Int.5) / 1048576;
+            let @Float64 = if @Int.0 > 60 then {
+              1.5707963267948966 + 0.5 * 0.00000000000000012246467991473532
+            } else {
+              if @Int.7 < 0 && @Int.0 < -60 then {
+                0.0
+              } else {
+                atan(atan2_fabs(@Float64.1 / @Float64.0))
+              }
+            };
+            match @Int.1 {
+              0 -> @Float64.0,
+              1 -> vera_from_words(vera_high_word(@Float64.0) + 2147483648, vera_low_word(@Float64.0)),
+              2 -> 3.141592653589793 - (@Float64.0 - 0.00000000000000012246467991473532),
+              _ -> @Float64.0 - 0.00000000000000012246467991473532 - 3.141592653589793
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- fabs: the value with its high word's sign bit clear.
+  fn atan2_fabs(@Float64 -> @Float64)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if vera_high_word(@Float64.0) < 0 then {
+      -@Float64.0
+    } else {
+      @Float64.0
+    }
+  }
+}

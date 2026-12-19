@@ -277,20 +277,30 @@ public fn f(-> @Float64) requires(true) ensures(true) effects(pure) {
         assert _run_float(src) == 0.5
 
 
+_MATHS = ("log", "log2", "log10", "sin", "cos", "tan",
+          "asin", "acos", "atan", "atan2")
+
+
+def _maths_imports(wat: str) -> list[str]:
+    """The import lines of *wat* that name one of the ten."""
+    return [line for line in wat.splitlines()
+            if "(import " in line and any(f'"{op}"' in line for op in _MATHS)]
+
+
 class TestMathBuiltins:
     """Tests for math built-ins (#467).
 
     Fifteen functions across four groups:
-    - Logarithmic (host-imported): ``log``, ``log2``, ``log10``
-    - Trigonometric (host-imported): ``sin``, ``cos``, ``tan``,
-      ``asin``, ``acos``, ``atan``, ``atan2``
+    - Logarithmic (the library's FDLIBM port, #1731): ``log``, ``log2``,
+      ``log10``
+    - Trigonometric (the same): ``sin``, ``cos``, ``tan``, ``asin``,
+      ``acos``, ``atan``, ``atan2``
     - Constants (inlined as ``f64.const``): ``pi``, ``e``
     - Utilities (inlined WAT): ``sign``, ``clamp``, ``float_clamp``
 
     Tests focus on exact identities (``log(e()) == 1``, ``sin(0)
-    == 0``), boundary / domain edge cases, and WAT
-    import-gating — the 10 host-imported ops must appear in
-    ``result.wat`` only when used.
+    == 0``), boundary / domain edge cases, and that none of the ten is a
+    host import: each is compiled into the module.
     """
 
     def test_log_identities(self) -> None:
@@ -303,15 +313,11 @@ public fn main(-> @Float64)
 }
 """
         result = _compile_ok(source)
-        # Only the three log imports, no trig imports emitted.
-        # Use regex with a trailing non-digit requirement so the
-        # substring ``$vera.log`` doesn't false-match on
-        # ``$vera.log2`` or ``$vera.log10``.
-        assert re.search(r"\$vera\.log(?!\d)", result.wat)
-        assert "$vera.log2" in result.wat
-        assert "$vera.log10" in result.wat
-        assert "$vera.sin" not in result.wat
-        assert "$vera.atan2" not in result.wat
+        # Compiled into the module (#1731): no maths import at all.
+        assert not _maths_imports(result.wat)
+        # ... and the library's own functions in its place, the form the
+        # check below looks for.
+        assert re.search(r"\(func \$:log10 ", result.wat)
         # Each identity = 1.0; sum = 3.0.
         v = execute(result, fn_name="main").value
         assert abs(v - 3.0) < 1e-10, f"expected ≈3.0, got {v}"
@@ -326,19 +332,16 @@ public fn main(-> @Float64)
 }
 """
         result = _compile_ok(source)
-        assert "$vera.sin" in result.wat
-        assert "$vera.cos" in result.wat
-        assert "$vera.tan" in result.wat
-        assert "$vera.log" not in result.wat
+        assert not _maths_imports(result.wat)
         v = execute(result, fn_name="main").value
-        # 0 + 1 + 0 = 1
-        assert abs(v - 1.0) < 1e-10
+        # 0 + 1 + 0 = 1, exactly: FDLIBM gives x itself for a tiny x, and
+        # 1.0 for cos(0.0).
+        assert v == 1.0
 
     def test_inverse_trig_at_known_points(self) -> None:
         """asin(0)==0, acos(1)==0, atan2(0.5, 1.0) == atan(0.5).
 
-        Each expression exercises a distinct host import.  The final
-        identity uses *asymmetric* arguments — `atan2(0.5, 1.0)`
+        The final identity uses *asymmetric* arguments — `atan2(0.5, 1.0)`
         equals `atan(0.5/1.0) = atan(0.5)` only when the POSIX
         `atan2(y, x)` argument order is respected.  A swapped
         implementation that treated the Vera call as `atan2(x, y)`
@@ -355,19 +358,12 @@ public fn main(-> @Float64)
 }
 """
         result = _compile_ok(source)
-        assert "$vera.asin" in result.wat
-        assert "$vera.acos" in result.wat
-        assert "$vera.atan" in result.wat
-        assert "$vera.atan2" in result.wat
+        assert not _maths_imports(result.wat)
         v = execute(result, fn_name="main").value
-        # asin(0) = 0, acos(1) = 0,
-        # atan2(0.5, 1.0) - atan(0.5) = 0 in exact arithmetic (POSIX
-        # argument order).  The host implementations round
-        # independently, so the final sum is within one ULP of zero
-        # rather than bit-exact — still small enough to catch a
-        # swapped `atan2(x, y)` implementation, which would miss by
-        # roughly 0.6 radians.
-        assert abs(v) < 1e-15, (
+        # asin(0) = 0 and acos(1) = 0, and `e_atan2.c` returns atan(y)
+        # itself when x is 1.0, so atan2(0.5, 1.0) - atan(0.5) is exactly
+        # 0.  A swapped `atan2(x, y)` would miss by roughly 0.6 radians.
+        assert v == 0.0, (
             f"inverse-trig identity broken (possible swapped atan2 args): {v}"
         )
 
@@ -490,16 +486,12 @@ public fn main(-> @Float64)
             )
 
     def test_math_domain_nan(self) -> None:
-        """Out-of-domain inputs return NaN under the Python wasmtime target.
+        """Out-of-domain inputs return NaN, FDLIBM's stated case (spec
+        section 9.6.10), with no trap.
 
-        Mirrors the browser-side ``test_domain_edges_nan`` parity check
-        so the two runtimes can be compared directly.  The Python host
-        wrapper in ``vera/runtime/math.py::_math_unary_host`` catches
-        ``math.log``'s ``ValueError`` and returns ``float("nan")``
-        (except at the log-family zero pole — see
-        ``test_log_pole_neg_infinity``); without that translation this
-        test would trap with a host-callback error and fail loudly
-        rather than producing NaN.
+        Mirrors the browser-side ``test_domain_edges_nan`` check.  The
+        library's port computes the NaN itself, as FDLIBM does
+        (``(x-x)/(x-x)``); no host callback is involved.
         """
         import math as _math
 
@@ -521,13 +513,10 @@ public fn main(-> @Float64)
     def test_log_pole_neg_infinity(self) -> None:
         """log/log2/log10 at the zero pole return -inf, not NaN (#790).
 
-        IEEE 754 and JS ``Math.log`` distinguish the pole
-        (``log(0) = -Infinity``) from genuine domain errors
-        (``log(-1) = NaN``).  Python's ``math.log(0.0)`` raises
-        ``ValueError`` for BOTH, so a wrapper that folds every
-        ``ValueError`` into NaN silently diverges from the browser
-        runtime at the pole — that was bug #790.  ``-0.0`` is also
-        the pole (JS gives -Infinity for it), so it is pinned too.
+        FDLIBM distinguishes the pole (``log(0) = -Infinity``) from
+        genuine domain errors (``log(-1) = NaN``), as IEEE 754 does.  The
+        host wrapper the library replaced once folded both into NaN, bug
+        #790.  ``-0.0`` is also the pole, so it is pinned too.
         """
         import math as _math
 
@@ -557,13 +546,11 @@ public fn main(-> @Float64)
             assert _math.isnan(v), f"{expr}: expected NaN, got {v}"
 
     def test_math_ops_gated_when_unused(self) -> None:
-        """A module that uses no math builtins emits no math imports.
+        """A module that uses no maths built-in holds none of the ten.
 
-        Regression for the gating: if ``_host_imports_used`` was ever
-        populated unconditionally, every compiled module would
-        import all 10 host functions — a 10% size bloat for
-        programs that don't use them.  Compile a trivial pure
-        program and assert none of the 10 math imports appear.
+        The library is compiled in only where a program reaches it (spec
+        section 9.1.2), so a trivial pure program holds neither an import
+        nor a function of the ten.
         """
         source = """\
 public fn main(-> @Int)
@@ -571,13 +558,9 @@ public fn main(-> @Int)
 { 42 }
 """
         result = _compile_ok(source)
-        for op in (
-            "log", "log2", "log10", "sin", "cos", "tan",
-            "asin", "acos", "atan", "atan2",
-        ):
-            assert f"$vera.{op}" not in result.wat, (
-                f"${op} import leaked into unrelated program"
-            )
+        assert not _maths_imports(result.wat)
+        for op in _MATHS:
+            assert not re.search(rf"\(func \$:{op} ", result.wat), op
 
 
 # =====================================================================
