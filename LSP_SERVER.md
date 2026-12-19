@@ -156,6 +156,15 @@ re-prove preconditions at call sites). Timeouts are never cached. After
 the first full pass, re-verification costs time in proportion to what
 the edit could have broken.
 
+Verification never blocks the editor. Each edit is analysed in two
+stages, each on a worker thread of its own: the check (parse, resolve,
+type-check), whose result hover, go-to-definition and completion answer
+from as soon as it is ready, and then the verification, which publishes
+the diagnostics. A verification of a text the buffer has already left
+is skipped. `vera/speculativeEdit` and `vera/proposeEdit` compare
+proofs, so they wait for the open text's verification, running it
+themselves if its worker has not started it yet.
+
 ### Custom methods: the agent surface
 
 Four methods extend LSP 3.17 for coding agents. All take plain JSON

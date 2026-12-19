@@ -28,7 +28,7 @@ Feature scope (per the #222 plan):
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from lsprotocol import types as lsp
@@ -105,12 +105,28 @@ class Analysis:
     #: own record (#1788).
     unread: dict[tuple[str, tuple[str, ...]], str] = field(
         default_factory=dict)
+    #: Whether the pipeline has run to its end on this text: verification
+    #: ran, or a parse, transform or check error ruled it out.  An analysis
+    #: :func:`check_document` stops short of verifying has no
+    #: ``obligations`` yet, which is not the same as having none, so a
+    #: reader that compares proofs waits for :func:`verify_analysis`.
+    verified: bool = False
 
 
 def analyze(
     session: VerificationSession, uri: str, text: str,
 ) -> Analysis:
-    """Run the full pipeline for one document on the warm session.
+    """Run the full pipeline for one document on the warm session:
+    :func:`check_document`, then :func:`verify_analysis`."""
+    return verify_analysis(session, check_document(uri, text))
+
+
+def check_document(uri: str, text: str) -> Analysis:
+    """Parse, resolve and type-check one document, short of verifying it.
+
+    Uses no verification session, so it needs no lock: hover,
+    go-to-definition and completion can answer from its result while a
+    verification holds the session.
 
     Parse/transform failures stop the pipeline and surface as the
     single diagnostic those exceptions carry — matching the CLI, where
@@ -140,6 +156,7 @@ def analyze(
         program = transform(parse(source, file=path))
     except (ParseError, TransformError) as exc:
         analysis.diagnostics = [exc.diagnostic]
+        analysis.verified = True
         return analysis
 
     analysis.program = program
@@ -162,22 +179,35 @@ def analyze(
     analysis.artifacts = artifacts
     analysis.alias_env = artifacts.alias_env
     analysis.diagnostics = resolver_errors + list(check_diags)
+    analysis.verified = any(d.severity == "error" for d in analysis.diagnostics)
+    return analysis
 
-    if not any(d.severity == "error" for d in analysis.diagnostics):
-        result = session.verify_source(source, file=path)
-        # `verify_source` re-checks, and hands its check diagnostics back as
-        # `check_diagnostics` — which were once discarded, so
-        # `glib::takes_int("nope")` published a warning, produced no
-        # obligations, and said nothing about the E202 that had stopped
-        # verification (PR #1282 review).  Appended here, minus anything
-        # the check above already reported: the second pass re-derives
-        # those, and a straight append shows each twice.
-        seen = {_diag_key(d) for d in analysis.diagnostics}
-        analysis.diagnostics += [
-            d for d in result.check_diagnostics if _diag_key(d) not in seen
-        ]
-        analysis.diagnostics += result.verify_diagnostics
-        analysis.obligations = result.obligations
+
+def verify_analysis(session: VerificationSession, checked: Analysis) -> Analysis:
+    """*checked*, a :func:`check_document` result, with its verification:
+    a new :class:`Analysis`, *checked* itself if it is already
+    ``verified``.  Runs on the warm *session*, so the caller serialises it.
+    """
+    if checked.verified:
+        return checked
+    analysis = replace(checked, diagnostics=list(checked.diagnostics))
+    source = source_text(analysis.text)
+    path = analysis.path
+    result = session.verify_source(source, file=path)
+    # `verify_source` re-checks, and hands its check diagnostics back as
+    # `check_diagnostics` — which were once discarded, so
+    # `glib::takes_int("nope")` published a warning, produced no
+    # obligations, and said nothing about the E202 that had stopped
+    # verification (PR #1282 review).  Appended here, minus anything
+    # the check above already reported: the second pass re-derives
+    # those, and a straight append shows each twice.
+    seen = {_diag_key(d) for d in analysis.diagnostics}
+    analysis.diagnostics += [
+        d for d in result.check_diagnostics if _diag_key(d) not in seen
+    ]
+    analysis.diagnostics += result.verify_diagnostics
+    analysis.obligations = result.obligations
+    analysis.verified = True
     return analysis
 
 

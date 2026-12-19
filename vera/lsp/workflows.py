@@ -570,7 +570,7 @@ async def apply_propose_edit(
         # Read together, with no await between them for a notification
         # to land in: the version below is the one the check vouches for.
         doc, baseline_analysis = require_current(
-            uri, server.store.get(uri), server.current_analysis(uri),
+            uri, server.store.get(uri), server.verified_analysis(uri),
             base_text, version,
         )
         should_apply, response = propose_edit(
