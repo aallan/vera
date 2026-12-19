@@ -184,7 +184,7 @@
 		<!-- Built-in primitive types -->
 		<dict>
 			<key>name</key>
-			<string>storage.type.primitive.vera</string>
+			<string>support.type.primitive.vera</string>
 			<key>match</key>
 			<string>\b(Bool|Int|Nat|Float64|Byte|String|Unit|Never)\b</string>
 		</dict>
@@ -198,7 +198,7 @@
 		<!-- Built-in ADT types -->
 		<dict>
 			<key>name</key>
-			<string>storage.type.adt.vera</string>
+			<string>support.type.vera</string>
 			<key>match</key>
 			<string>\b(MdBlock|MdInline|UrlParts|HtmlNode)\b</string>
 		</dict>
