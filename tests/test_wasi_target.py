@@ -236,7 +236,7 @@ public fn main(-> @Float64)
   sin(1.0)
 }
 """)
-        assert emit_wasi_component(result)
+        Component(_engine(), emit_wasi_component(result))
 
     def test_state_program_is_rejected_naming_state(self) -> None:
         result = _compile_ok("""\
@@ -1619,7 +1619,7 @@ public fn handle(@Request -> @Response)
   Response(200, map_new(), float_to_string(sin(1.0)))
 }
 """)
-        assert emit_wasi_component(result, world="server")
+        Component(_engine(), emit_wasi_component(result, world="server"))
 
     def test_http_client_handler_is_rejected_naming_http(self) -> None:
         result = _compile_ok("""\
