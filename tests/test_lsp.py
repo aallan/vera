@@ -1434,6 +1434,7 @@ from pygls.exceptions import (  # noqa: E402
 
 from vera.lsp.server import (  # noqa: E402
     _force_param,
+    create_server,
     _param,
     _require_str,
 )
@@ -1661,6 +1662,10 @@ class _FakeServer:
         from vera.lsp.features import current_analysis
 
         return current_analysis(self.store.get(uri), self.analyses.get(uri))
+
+    def verified_analysis(self, uri: str) -> Any:
+        # `analyze_and_publish` above runs the whole pipeline.
+        return self.current_analysis(uri)
 
     # -- the editor --
 
@@ -3124,16 +3129,14 @@ class TestProposeEditOverTheWire:
         ``InvalidParams`` naming why -- with no edit request sent."""
         import vera.lsp.server as server_module
 
-        analyze_for_real = server_module.analyze
+        analyze_for_real = server_module.check_document
 
-        def analyze_or_fail(
-            session: VerificationSession, uri: str, text: str,
-        ) -> Any:
+        def analyze_or_fail(uri: str, text: str) -> Any:
             if text == TYPED_BASE:
                 raise RuntimeError("an internal error in the pipeline")
-            return analyze_for_real(session, uri, text)
+            return analyze_for_real(uri, text)
 
-        monkeypatch.setattr(server_module, "analyze", analyze_or_fail)
+        monkeypatch.setattr(server_module, "check_document", analyze_or_fail)
 
         async def scenario(client: _WireClient) -> None:
             client.start(WIRE_VERSIONED_EDITS, SPEC_BASE)
@@ -3165,16 +3168,14 @@ class TestProposeEditOverTheWire:
         change the server can analyse brings them back."""
         import vera.lsp.server as server_module
 
-        analyze_for_real = server_module.analyze
+        analyze_for_real = server_module.check_document
 
-        def analyze_or_fail(
-            session: VerificationSession, uri: str, text: str,
-        ) -> Any:
+        def analyze_or_fail(uri: str, text: str) -> Any:
             if text == TYPED_BASE:
                 raise RuntimeError("an internal error in the pipeline")
-            return analyze_for_real(session, uri, text)
+            return analyze_for_real(uri, text)
 
-        monkeypatch.setattr(server_module, "analyze", analyze_or_fail)
+        monkeypatch.setattr(server_module, "check_document", analyze_or_fail)
         at = {"line": 5, "character": 3}  # `@Nat.0` in SPEC_BASE's body
 
         async def ask(client: _WireClient, rid: str, method: str) -> Any:
@@ -3377,13 +3378,11 @@ class TestProposeEditOverTheWire:
             attach_partial_diagnostics,
         )
 
-        analyze_for_real = server_module.analyze
+        analyze_for_real = server_module.check_document
 
-        def record_then_fail(
-            session: VerificationSession, uri: str, text: str,
-        ) -> Any:
+        def record_then_fail(uri: str, text: str) -> Any:
             if text != TYPED_BASE:
-                return analyze_for_real(session, uri, text)
+                return analyze_for_real(uri, text)
             exc = RuntimeError("the checker crashed part-way")
             attach_partial_diagnostics(exc, [Diagnostic(
                 description="a refusal recorded before the crash",
@@ -3392,7 +3391,7 @@ class TestProposeEditOverTheWire:
             )])
             raise exc
 
-        monkeypatch.setattr(server_module, "analyze", record_then_fail)
+        monkeypatch.setattr(server_module, "check_document", record_then_fail)
 
         async def scenario(client: _WireClient) -> None:
             client.start(WIRE_VERSIONED_EDITS, SPEC_BASE)
@@ -3876,6 +3875,87 @@ def _code_scope(fn: Any) -> tuple[str, str, int]:
     return rel.as_posix(), code.co_name, code.co_firstlineno
 
 
+class TestBackgroundAnalysis:
+    """``vera lsp``'s server runs the check and the verification on worker
+    threads: the check's analysis answers hover and definition while the
+    verification still runs, and the verification is published once."""
+
+    def _server(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> tuple[Any, threading.Event, list[Any]]:
+        import vera.lsp.server as server_module
+
+        release = threading.Event()
+        verify_for_real = server_module.verify_analysis
+
+        def held_verify(session: VerificationSession, checked: Any) -> Any:
+            assert release.wait(60)
+            return verify_for_real(session, checked)
+
+        monkeypatch.setattr(server_module, "verify_analysis", held_verify)
+        server = create_server(background=True)
+        published: list[Any] = []
+        monkeypatch.setattr(
+            server, "text_document_publish_diagnostics", published.append)
+        return server, release, published
+
+    @staticmethod
+    def _until(condition: Callable[[], object]) -> None:
+        for _ in range(600):
+            if condition():
+                return
+            threading.Event().wait(0.1)
+        raise AssertionError("timed out")
+
+    def test_definition_answers_while_verification_runs(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        server, release, published = self._server(monkeypatch)
+        server.store.open(URI, SPEC_BASE, 1)
+        server.analyze_and_publish(URI, SPEC_BASE)
+        self._until(lambda: server.current_analysis(URI) is not None)
+        checked = server.current_analysis(URI)
+        assert not checked.verified and published == []
+        # `@Nat.0` in the body -> the parameter, from the check alone.
+        assert definition_at(
+            checked, lsp.Position(line=5, character=3)) is not None
+        release.set()
+        self._until(lambda: published)
+        analysis = server.current_analysis(URI)
+        assert analysis.verified and analysis.obligations
+        assert [p.uri for p in published] == [URI]
+
+    def test_a_verification_the_buffer_has_left_is_not_stored(
+        self, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        server, release, published = self._server(monkeypatch)
+        server.store.open(URI, SPEC_BASE, 1)
+        server.analyze_and_publish(URI, SPEC_BASE)
+        self._until(lambda: server.current_analysis(URI) is not None)
+        typed = SPEC_BASE.replace("@Nat.0 - 1", "@Nat.0 - 1 ")
+        server.store.change(URI, typed, 2)
+        server.analyze_and_publish(URI, typed)
+        self._until(lambda: server.current_analysis(URI) is not None)
+        release.set()
+        self._until(lambda: published)
+        self._until(lambda: server.current_analysis(URI).verified)
+        # One publish, for the text the buffer holds.
+        assert [p.uri for p in published] == [URI]
+        assert server.current_analysis(URI).text == typed
+
+    def test_verified_analysis_verifies_the_open_text_on_demand(self) -> None:
+        from vera.lsp.features import check_document
+
+        server = create_server()
+        server.store.open(URI, SPEC_BASE, 1)
+        server.analyses[URI] = check_document(URI, SPEC_BASE)
+        with server.analysis_lock:
+            analysis = server.verified_analysis(URI)
+        assert analysis is not None and analysis.verified
+        assert analysis.obligations
+        assert server.current_analysis(URI) is analysis
+
+
 class TestDocumentStateWriters:
     """#1444's class, held over the whole compiler source.
 
@@ -3883,7 +3963,7 @@ class TestDocumentStateWriters:
     what is published from it -- describes the client's open buffer.  So
     every write to it happens in the handler of one of the client's own
     three notifications (``didOpen`` / ``didChange`` / ``didClose``), or
-    in ``analyze_and_publish``, whose callers are held to the same rule;
+    in ``_store_analysis``, which writes only for the open text;
     the empty state is built in ``VeraLanguageServer.__init__``.  The
     writers are enumerated from the source by shape and the handlers
     from the live server's registrations, so a new writer anywhere in
@@ -3906,7 +3986,7 @@ class TestDocumentStateWriters:
         }
         return (
             handlers,
-            _code_scope(VeraLanguageServer.analyze_and_publish),
+            _code_scope(VeraLanguageServer._store_analysis),
             _code_scope(VeraLanguageServer.__init__),
         )
 
@@ -3937,9 +4017,9 @@ class TestDocumentStateWriters:
             return False
         if where in handlers:
             return True
-        # `analyze_and_publish` may fill the table and publish -- that is
-        # its job -- but not call itself: every CALL to it is a write the
-        # handler rule has to see.
+        # `_store_analysis` may fill the table and publish -- that is its
+        # job, for the open text only -- but not call `analyze_and_publish`:
+        # every CALL to that is a write the handler rule has to see.
         return (
             where == publisher
             and write.kind in ("analyses", "publish")

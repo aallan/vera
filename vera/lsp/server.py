@@ -16,9 +16,19 @@ Structure note: ``VeraLanguageServer`` subclasses pygls 2.x's typed
 longer exists) and carries the store, the warm
 ``VerificationSession``, and the per-URI analysis cache.
 
-Threading: Z3 contexts are not thread-safe, so every analysis runs
+Threading: Z3 contexts are not thread-safe, so every verification runs
 under ``analysis_lock`` — one session, strictly serialised, no matter
-which transport thread delivers the triggering notification.  The three
+which transport thread delivers the triggering notification.  An
+analysis runs in two stages: the check (parse, resolve, type-check),
+which uses no session and takes no lock, and the verification.  The
+server built for ``vera lsp`` runs each stage on a worker thread of its
+own, so the transport thread is never blocked: the check's result is
+stored as soon as it is ready, so hover, go-to-definition and completion
+answer while a verification of the same text (or of an older one) still
+runs, and a verification whose text the buffer has left is skipped.  A
+reader that compares proofs (``vera/speculativeEdit``,
+``vera/proposeEdit``) reads :meth:`VeraLanguageServer.verified_analysis`,
+which verifies the open text first if its worker has not yet.  The three
 edit-applying methods are coroutines: each waits for the client's
 answer to its ``workspace/applyEdit`` with the lock released, so the
 notifications that arrive meanwhile are read and analysed while it
@@ -41,6 +51,9 @@ import functools
 import logging
 import threading
 
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+
 from typing import Any
 
 from lsprotocol import types as lsp
@@ -54,12 +67,13 @@ from vera.lsp.extensions import speculative_edit
 from vera.lsp.features import (
     Analysis,
     analysis_failure,
-    analyze,
+    check_document,
     completion_at,
     current_analysis,
     definition_at,
     hover_at,
     to_lsp_diagnostics,
+    verify_analysis,
 )
 from vera.lsp.workflows import (
     APPLY_EDIT_TIMEOUT_S,
@@ -167,7 +181,7 @@ class VeraProtocol(LanguageServerProtocol):
 class VeraLanguageServer(LanguageServer):
     """LanguageServer carrying document, session, and analysis state."""
 
-    def __init__(self) -> None:
+    def __init__(self, background: bool = False) -> None:
         super().__init__(
             name="vera-lsp",
             version=__version__,
@@ -180,9 +194,24 @@ class VeraLanguageServer(LanguageServer):
         self.session = VerificationSession()
         self.analysis_lock = threading.Lock()
         self.analyses: dict[str, Analysis] = {}
+        #: Guards a read of the store and the table together with the
+        #: write and the publish that follow it, so a stage that finishes
+        #: late never stores or publishes for a text the buffer has left.
+        self.table_lock = threading.Lock()
+        #: How each stage is run: on a worker thread of its own (one
+        #: each, so a check never queues behind a verification), or, for
+        #: a ``background=False`` server, inline in the handler.
+        self._run_check: Callable[..., object] = _inline
+        self._run_verify: Callable[..., object] = _inline
+        if background:
+            self._run_check = ThreadPoolExecutor(
+                1, thread_name_prefix="vera-check").submit
+            self._run_verify = ThreadPoolExecutor(
+                1, thread_name_prefix="vera-verify").submit
 
     def analyze_and_publish(self, uri: str, text: str) -> None:
-        """Run the pipeline for *uri* and publish its diagnostics.
+        """Analyse *uri*'s text and publish its diagnostics: the check,
+        then the verification (see the module's threading note).
 
         Called with the text the handler has just stored, so the entry
         this writes describes the client's buffer.  If the pipeline
@@ -192,26 +221,95 @@ class VeraLanguageServer(LanguageServer):
         answers as it does for a document with no analysis, and the
         client can see why.
         """
+        self._run_check(self._check_stage, uri, text)
+
+    def _check_stage(self, uri: str, text: str) -> None:
+        doc = self.store.get(uri)
+        if doc is None or doc.text != text:
+            return  # the buffer has moved on; its own check is queued
+        try:
+            analysis = check_document(uri, text)
+            diagnostics = (
+                self._diagnostics(analysis) if analysis.verified else None
+            )
+        except Exception as exc:
+            logger.exception("analysis of %s raised", uri)
+            self._fail(uri, text, exc)
+            return
+        # With nothing left to verify, this is the whole analysis, and it
+        # is published; otherwise its verification publishes.
+        stored = self._store_analysis(uri, text, analysis, diagnostics)
+        if stored and not analysis.verified:
+            self._run_verify(self._verify_stage, uri)
+
+    def _verify_stage(self, uri: str) -> None:
         with self.analysis_lock:
-            try:
-                analysis = analyze(self.session, uri, text)
-                # Inside the `try`: an analysis is kept only once what is
-                # published for it has been built, so a conversion that
-                # raises is reported like any other failure on this text.
-                diagnostics = to_lsp_diagnostics(
-                    analysis, related_information=self.takes_related_information(),
-                )
-            except Exception as exc:
-                # Any exception is a compiler bug on this text; it goes to
-                # the log with its traceback and to the client as E699.
-                logger.exception("analysis of %s raised", uri)
+            self.verified_analysis(uri)
+
+    def verified_analysis(self, uri: str) -> Analysis | None:
+        """The analysis of *uri*'s open text, verified, or ``None``; the
+        caller holds ``analysis_lock``.  An analysis its check stored and
+        no verification has reached yet is verified here, stored and
+        published."""
+        analysis = self.current_analysis(uri)
+        if analysis is None or analysis.verified:
+            return analysis
+        try:
+            # Inside the `try`: an analysis is kept only once what is
+            # published for it has been built, so a conversion that
+            # raises is reported like any other failure on this text.
+            verified = verify_analysis(self.session, analysis)
+            diagnostics = self._diagnostics(verified)
+        except Exception as exc:
+            logger.exception("analysis of %s raised", uri)
+            self._fail(uri, analysis.text, exc)
+            return None
+        self._store_analysis(
+            uri, analysis.text, verified, diagnostics, replacing=analysis)
+        return verified
+
+    def _diagnostics(self, analysis: Analysis) -> list[lsp.Diagnostic]:
+        return to_lsp_diagnostics(
+            analysis, related_information=self.takes_related_information(),
+        )
+
+    def _fail(self, uri: str, text: str, exc: Exception) -> None:
+        """A stage raised on *text*: any exception is a compiler bug on
+        it, so (logged by the caller, with its traceback) it goes to the
+        client as E699, in place of an analysis."""
+        self._store_analysis(
+            uri, text, None, analysis_failure(uri, text, exc))
+
+    def _store_analysis(
+        self, uri: str, text: str, analysis: Analysis | None,
+        diagnostics: list[lsp.Diagnostic] | None,
+        replacing: Analysis | None = None,
+    ) -> bool:
+        """The one writer of the analysis table and of what is published.
+
+        Stores *analysis* as *uri*'s (``None`` removes its entry) and
+        publishes *diagnostics* unless they are ``None`` -- only while
+        *text* is the open buffer's, and, given *replacing*, only over
+        that entry: a stage that finishes after the buffer, or a newer
+        stage, has moved on writes nothing (#1444).  Returns whether it
+        wrote.
+        """
+        with self.table_lock:
+            doc = self.store.get(uri)
+            if doc is None or doc.text != text:
+                return False
+            if replacing is not None and self.current_analysis(uri) is not replacing:
+                return False
+            if analysis is None:
                 self.analyses.pop(uri, None)
-                diagnostics = analysis_failure(uri, text, exc)
             else:
                 self.analyses[uri] = analysis
-        self.text_document_publish_diagnostics(
-            lsp.PublishDiagnosticsParams(uri=uri, diagnostics=diagnostics),
-        )
+            if diagnostics is not None:
+                self.text_document_publish_diagnostics(
+                    lsp.PublishDiagnosticsParams(
+                        uri=uri, diagnostics=diagnostics),
+                )
+            return True
 
     def takes_related_information(self) -> bool:
         """Whether the client advertised
@@ -233,13 +331,21 @@ class VeraLanguageServer(LanguageServer):
         return current_analysis(self.store.get(uri), self.analyses.get(uri))
 
 
-def create_server() -> VeraLanguageServer:
+def _inline(fn: Callable[..., object], *args: object) -> None:
+    """Run a stage in the caller's thread (``background=False``)."""
+    fn(*args)
+
+
+def create_server(background: bool = False) -> VeraLanguageServer:
     """Build a fresh server with all handlers registered.
 
     Factory (rather than a module-level singleton) so each test gets
     an isolated instance with its own store, session, and caches.
+    *background* runs each analysis stage on a worker thread (``vera
+    lsp``); without it a document-sync handler returns once the text is
+    analysed, verified and published, which is what a test steps through.
     """
-    server = VeraLanguageServer()
+    server = VeraLanguageServer(background)
     store = server.store
 
     @server.feature(lsp.TEXT_DOCUMENT_DID_OPEN)
@@ -327,7 +433,7 @@ def create_server() -> VeraLanguageServer:
         with server.analysis_lock:
             try:
                 _, baseline_analysis = require_current(
-                    uri, server.store.get(uri), server.current_analysis(uri),
+                    uri, server.store.get(uri), server.verified_analysis(uri),
                     None, version,
                 )
             except StaleDocumentError as exc:
@@ -417,4 +523,4 @@ def create_server() -> VeraLanguageServer:
 
 def main() -> None:
     """Entry point for ``vera lsp``: serve LSP over stdio."""
-    create_server().start_io()
+    create_server(background=True).start_io()
