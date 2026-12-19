@@ -26,7 +26,7 @@ coding agents.
 
 **Syntax highlighting** for the full Vera language, including constructs that have no equivalent in other languages:
 
-- **Slot references**: `@Int.0`, `@Array<String>.1`, `@Nat.result`, and bare `@Type` bindings in match arms are all highlighted distinctly, since they are the primary way Vera code refers to values.
+- **Slot references**: `@Int.0`, `@Array<String>.1`, `@Nat.result`, and bare `@Type` bindings (parameters, `let`, match arms) are all highlighted distinctly, since they are the primary way Vera code refers to values. Within a slot, its type (type arguments included, nested or not) is coloured as a type and its index as a number.
 - **Contract blocks**: `requires`, `ensures`, `effects`, `decreases`, and `invariant` are scoped separately from control flow keywords, so colour themes can distinguish verification annotations from program logic.
   <!-- render_lists:begin effects -->
 - **Effects**: built-in effects (`Async`, `DB`, `Diverge`, `Exn`, `Http`, `HttpServer`, `IO`, `Inference`, `Random`, `State`) and qualified operation calls (`IO.print`, `Exn.throw`) are highlighted with their components broken out.
@@ -117,7 +117,11 @@ The grammar uses standard TextMate scope conventions, so it works with any colou
 | Vera construct | Scope |
 |---|---|
 | `@Int.0`, `@Array<String>.result` | `variable.other.slot.vera` |
-| `@Int` (in match binding) | `variable.other.slot-binding.vera` |
+| `@Int` (a parameter, `let` or match binding) | `variable.other.slot-binding.vera` |
+| `@` · `.` in a slot | `punctuation.definition.variable.vera` · `punctuation.accessor.vera` |
+| `0` · `result` in a slot | `constant.numeric.integer.slot-index.vera` · `variable.language.result.vera` |
+| a slot's type, e.g. `Packet` in `@Packet.0` | its built-in type's scope, else `entity.name.type.vera` |
+| `<` `>` of a slot's type arguments | `punctuation.definition.typeparameters.vera` |
 | `requires`, `ensures`, `effects` | `keyword.contract.vera` |
 | `if`, `match`, `let`, `handle` | `keyword.control.vera` |
 | `fn`, `data`, `effect`, `import` | `keyword.declaration.vera` |

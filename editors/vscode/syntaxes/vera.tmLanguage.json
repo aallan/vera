@@ -54,11 +54,58 @@
 		},
 		{
 			"name": "variable.other.slot.vera",
-			"match": "@[A-Z][A-Za-z0-9_]*(?:<[^>]*>)*\\.(?:result|\\d+)"
+			"match": "(@)([A-Z][A-Za-z0-9_]*)(<(?:[^<>]|\\g<3>)*>)?(\\.)(?:(\\d+)|(result))\\b",
+			"captures": {
+				"1": {
+					"name": "punctuation.definition.variable.vera"
+				},
+				"2": {
+					"patterns": [
+						{
+							"include": "#type_name"
+						}
+					]
+				},
+				"3": {
+					"patterns": [
+						{
+							"include": "#type_arguments"
+						}
+					]
+				},
+				"4": {
+					"name": "punctuation.accessor.vera"
+				},
+				"5": {
+					"name": "constant.numeric.integer.slot-index.vera"
+				},
+				"6": {
+					"name": "variable.language.result.vera"
+				}
+			}
 		},
 		{
 			"name": "variable.other.slot-binding.vera",
-			"match": "@[A-Z][A-Za-z0-9_]*(?:<[^>]*>)*(?=\\s*[,)\\]}])"
+			"match": "(@)([A-Z][A-Za-z0-9_]*)(<(?:[^<>]|\\g<3>)*>)?(?=\\s*(?:[,)\\]};=]|->))",
+			"captures": {
+				"1": {
+					"name": "punctuation.definition.variable.vera"
+				},
+				"2": {
+					"patterns": [
+						{
+							"include": "#type_name"
+						}
+					]
+				},
+				"3": {
+					"patterns": [
+						{
+							"include": "#type_arguments"
+						}
+					]
+				}
+			}
 		},
 		{
 			"name": "constant.numeric.float.vera",
@@ -105,16 +152,13 @@
 			"match": "(?<![\\w?])\\?(?![\\w?])"
 		},
 		{
-			"name": "storage.type.primitive.vera",
-			"match": "\\b(Bool|Int|Nat|Float64|Byte|String|Unit|Never)\\b"
+			"include": "#primitive_types"
 		},
 		{
-			"name": "storage.type.composite.vera",
-			"match": "\\b(Array|Option|Map|Set|Tuple|Result|Decimal|Json|Future|Fn|Ordering)\\b"
+			"include": "#composite_types"
 		},
 		{
-			"name": "storage.type.adt.vera",
-			"match": "\\b(MdBlock|MdInline|UrlParts|HtmlNode)\\b"
+			"include": "#adt_types"
 		},
 		{
 			"comment": "render_lists:effects",
@@ -295,6 +339,54 @@
 			"patterns": [
 				{
 					"include": "#block_comment"
+				}
+			]
+		},
+		"primitive_types": {
+			"name": "storage.type.primitive.vera",
+			"match": "\\b(Bool|Int|Nat|Float64|Byte|String|Unit|Never)\\b"
+		},
+		"composite_types": {
+			"name": "storage.type.composite.vera",
+			"match": "\\b(Array|Option|Map|Set|Tuple|Result|Decimal|Json|Future|Fn|Ordering)\\b"
+		},
+		"adt_types": {
+			"name": "storage.type.adt.vera",
+			"match": "\\b(MdBlock|MdInline|UrlParts|HtmlNode)\\b"
+		},
+		"type_name": {
+			"patterns": [
+				{
+					"include": "#primitive_types"
+				},
+				{
+					"include": "#composite_types"
+				},
+				{
+					"include": "#adt_types"
+				},
+				{
+					"name": "entity.name.type.vera",
+					"match": "[A-Z][A-Za-z0-9_]*"
+				}
+			]
+		},
+		"type_arguments": {
+			"patterns": [
+				{
+					"name": "punctuation.definition.typeparameters.vera",
+					"match": "[<>]"
+				},
+				{
+					"name": "punctuation.separator.vera",
+					"match": ","
+				},
+				{
+					"name": "keyword.operator.arrow.vera",
+					"match": "->"
+				},
+				{
+					"include": "#type_name"
 				}
 			]
 		}
