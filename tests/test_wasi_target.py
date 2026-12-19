@@ -226,7 +226,9 @@ public fn main(-> @Unit)
         with pytest.raises(ValueError, match="http"):
             emit_wasi_component(result)
 
-    def test_math_program_is_rejected_naming_math(self) -> None:
+    def test_a_math_program_builds_a_component(self) -> None:
+        """The maths functions are the module's own code (#1731), so a
+        program calling one imports no host family and is a component."""
         result = _compile_ok("""\
 public fn main(-> @Float64)
   requires(true) ensures(true) effects(pure)
@@ -234,8 +236,7 @@ public fn main(-> @Float64)
   sin(1.0)
 }
 """)
-        with pytest.raises(ValueError, match="math"):
-            emit_wasi_component(result)
+        assert emit_wasi_component(result)
 
     def test_state_program_is_rejected_naming_state(self) -> None:
         result = _compile_ok("""\
@@ -1608,7 +1609,9 @@ public fn handle(@Request -> @Response)
 """)
         Component(_engine(), emit_wasi_component(result, world="server"))
 
-    def test_math_handler_is_rejected_naming_math(self) -> None:
+    def test_a_math_handler_builds_a_server_component(self) -> None:
+        """A handler calling a maths function is a server component: the
+        function is the module's own code (#1731)."""
         result = _compile_ok("""\
 public fn handle(@Request -> @Response)
   requires(true) ensures(true) effects(<HttpServer>)
@@ -1616,8 +1619,7 @@ public fn handle(@Request -> @Response)
   Response(200, map_new(), float_to_string(sin(1.0)))
 }
 """)
-        with pytest.raises(ValueError, match="math"):
-            emit_wasi_component(result, world="server")
+        assert emit_wasi_component(result, world="server")
 
     def test_http_client_handler_is_rejected_naming_http(self) -> None:
         result = _compile_ok("""\

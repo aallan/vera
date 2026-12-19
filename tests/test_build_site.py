@@ -918,9 +918,13 @@ def test_the_status_line_counts_the_registry_built_ins():
     """The Markdown landing page states as many built-in functions as the
     built-in registry holds (the records `vera builtins` lists), as it
     states the conformance and example counts it computes, rather than a
-    number written into its template."""
+    number written into its template.  The library's own names, in the
+    `vera_` namespace (#1731), are not a program's built-ins and are not
+    counted."""
     from vera.builtins import BUILTINS
 
+    public = [name for name in BUILTINS if not name.startswith("vera_")]
+    assert len(public) < len(BUILTINS)
     status = next(line for line in _mod.build_index_md().splitlines()
                   if line.startswith("Vera is under"))
-    assert f"A complete compiler with {len(BUILTINS)} built-in functions" in status
+    assert f"A complete compiler with {len(public)} built-in functions" in status

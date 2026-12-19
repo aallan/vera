@@ -295,8 +295,21 @@ CELLS: dict[str, Cell] = {
 }
 
 #: Heap-returning registry entries with no cell, and why.
+_MATHS_HELPER = "the maths library's own, reached only through a maths function"
+
 NO_CELL = {
     "async": "needs the Async effect; its Future is the value it is handed",
+    # The maths library's huge-argument helpers (#1731): no program reaches
+    # one but through `sin`, `cos` or `tan` past 2^20 pi/2, whose
+    # allocation `test_maths_in_module_1731.py` pins.
+    "vera_krp": _MATHS_HELPER,
+    "vera_krp_chop_zero": _MATHS_HELPER,
+    "vera_krp_complement": _MATHS_HELPER,
+    "vera_krp_convert": _MATHS_HELPER,
+    "vera_krp_distill": _MATHS_HELPER,
+    "vera_krp_qs": _MATHS_HELPER,
+    "vera_krp_round": _MATHS_HELPER,
+    "vera_krp_set_last": _MATHS_HELPER,
 }
 
 _SCALARS = {"Int", "Nat", "Bool", "Float64", "Byte", "Unit"}
