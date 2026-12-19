@@ -7,6 +7,10 @@
 # (`gh pr checks --watch`) never returns.  A status is posted whole.
 github_checks: false
 
+# No report comment on the pull request: the statuses below are the answer
+# a pull request needs, and they are unchanged.
+comment: false
+
 coverage:
   status:
     project:
