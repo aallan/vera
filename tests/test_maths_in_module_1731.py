@@ -43,6 +43,7 @@ import functools
 import json
 import os
 import random
+import re
 from decimal import Decimal, localcontext
 from pathlib import Path
 
@@ -828,6 +829,47 @@ def test_repro_no_host_binds_a_maths_import() -> None:
     runtime = (ROOT / "vera" / "browser" / "runtime.mjs").read_text(encoding="utf-8")
     assert "Math.sin" not in runtime and "Math.log" not in runtime
     assert not (ROOT / "vera" / "runtime" / "math.py").exists()
+
+
+#: The functions `math.vera` declares at the top level, read off its text.
+_MATH_FILE_FNS = frozenset(re.findall(
+    r"^(?:private|public) fn (\w+)\(",
+    (ROOT / "vera" / "library" / "math.vera").read_text(encoding="utf-8"),
+    re.MULTILINE))
+
+
+def _injected(source: str) -> frozenset[str]:
+    """The names of the library functions a program is compiled with."""
+    from vera import ast as vast
+    from vera.prelude import prelude_declarations
+
+    checked = pipeline.check(source)
+    assert checked.ok, [d.description for d in checked.errors]
+    decls, _buffer = prelude_declarations(checked.program)
+    return frozenset(t.decl.name for t in decls if isinstance(t.decl, vast.FnDecl))
+
+
+@pytest.mark.parametrize(("body", "ret", "demands"), [
+    pytest.param("abs(0 - 3)", "Nat", False, id="no_maths"),
+    pytest.param("sin(1.0)", "Float64", True, id="sin"),
+    pytest.param("atan2(1.0, 2.0)", "Float64", True, id="atan2"),
+    pytest.param("array_length(array_map([1.0], fn(@Float64 -> @Float64) effects(pure)"
+                 " { log10(@Float64.0) }))", "Int", True, id="log10_in_a_closure"),
+])
+def test_repro_only_a_program_that_names_a_maths_function_compiles_the_file(
+        body: str, ret: str, demands: bool) -> None:
+    """At 8c57b773 every program was compiled with the whole of `math.vera`
+    (about 1,500 lines parsed, bound and checked per program, nine times
+    the time of a trivial program's compile), because the file had no
+    demand gate as `json`, `html` and `markdown` do."""
+    source = (f"public fn main(-> @{ret})\n  requires(true)\n  ensures(true)\n"
+              f"  effects(pure)\n{{\n  {body}\n}}\n")
+    injected = _injected(source)
+    assert {"vera_rem_pio2", "vera_k_sin"} <= _MATH_FILE_FNS
+    if demands:
+        assert _MATH_FILE_FNS <= injected
+    else:
+        assert not (_MATH_FILE_FNS & injected), sorted(_MATH_FILE_FNS & injected)
 
 
 # ---------------------------------------------------------------------------
