@@ -258,6 +258,49 @@ _RESERVED_FN_NAMES = (
 )
 
 
+@functools.lru_cache(maxsize=1)
+def _refused_everywhere() -> frozenset[str]:
+    """Every name a declaration is refused whatever the program declares,
+    in either form, for :func:`vera.prelude.outside_library_namespace`
+    (#1731): a function's (E151, E153, E185, and every grammar keyword,
+    which a call cannot always be written with) and a type's, an effect's
+    or an ability's (E158, E152, E185, and the primitives).  The two forms
+    never share a name, so one set answers for both."""
+    from vera.prelude import reserved_type_names
+
+    return (builtin_reject_names() | grammar_keyword_names()
+            | _RESERVED_FN_NAMES | frozenset(builtin_ability_ops())
+            | reserved_type_names() | frozenset(PRIMITIVES)
+            | builtin_effect_names() | builtin_ability_names())
+
+
+def _declared_names(program: ast.Program) -> frozenset[str]:
+    """Every name *program*'s own declarations take: its functions and
+    their ``where`` helpers at any depth, its data types and their
+    constructors, its aliases, and its effects and abilities and their
+    operations (#1731)."""
+    names: set[str] = set()
+
+    def fn(decl: ast.FnDecl) -> None:
+        names.add(decl.name)
+        for wfn in decl.where_fns or ():
+            fn(wfn)
+
+    for tld in program.declarations:
+        decl = tld.decl
+        if isinstance(decl, ast.FnDecl):
+            fn(decl)
+        elif isinstance(decl, ast.DataDecl):
+            names.add(decl.name)
+            names.update(c.name for c in decl.constructors)
+        elif isinstance(decl, (ast.EffectDecl, ast.AbilityDecl)):
+            names.add(decl.name)
+            names.update(op.name for op in decl.operations)
+        elif isinstance(decl, ast.TypeAliasDecl):
+            names.add(decl.name)
+    return frozenset(names)
+
+
 class RegistrationMixin:
     """Methods that register top-level declarations into the type environment."""
 
@@ -305,6 +348,9 @@ class RegistrationMixin:
             tld.decl.name for tld in program.declarations
             if isinstance(tld.decl, ast.EffectDecl)
         )
+        # #1731: every name this namespace declares, which an E154's
+        # suggested replacement must not take (`_library_name_suggestion`).
+        self._namespace_names = _declared_names(program)
         # #1552: and the aliases it declares, so a type expression this pass
         # resolves (an alias body, a constructor field, an operation's
         # signature) reads an alias declared further down by THE ALIAS RULE
@@ -581,11 +627,7 @@ class RegistrationMixin:
             return
         if not in_library_namespace(name):
             return
-        suggestion = name.removeprefix("Vera")
-        if not suggestion[:1].isupper():
-            # A digit follower strips to an unparseable name (`Vera0Fn`
-            # -> `0Fn`); UPPER_IDENT needs a leading uppercase letter.
-            suggestion = f"My{name}"
+        suggestion = self._library_name_suggestion(name)
         shared = (
             "Names beginning with 'Vera' followed by an uppercase "
             "letter or digit are the prelude's internal namespace — "
@@ -835,6 +877,20 @@ class RegistrationMixin:
             self._check_library_fn_names(wfn)
         return refused
 
+    def _library_name_suggestion(self, name: str) -> str:
+        """The replacement every E154 that prints one suggests for *name*
+        (#1731): :func:`vera.prelude.outside_library_namespace`, asked with
+        every name refused whatever the program declares and every name
+        this namespace declares (:func:`_declared_names`).  A name only an
+        import or the prelude supplies is not taken: a declaration of the
+        program's own shadows it (spec §8.4.1, §8.5.2)."""
+        from vera.prelude import outside_library_namespace
+
+        refused = _refused_everywhere()
+        own = self._namespace_names
+        return outside_library_namespace(
+            name, lambda n: n in refused or n in own)
+
     def _refuse_library_name(
         self, node: ast.Node, name: str, kind: str, *, declared: bool,
     ) -> bool:
@@ -850,9 +906,34 @@ class RegistrationMixin:
         """
         if self._prelude_namespace or not in_library_namespace(name):
             return False
-        rest = name.removeprefix("vera_")
-        suggestion = rest if rest[:1].isalpha() and rest[:1].islower() else (
-            f"my_{name}")
+        suggestion = self._library_name_suggestion(name)
+        if name[:1].isupper():
+            # The type form, which a mention reaches only in an import's
+            # name list: every other position that writes a type name is
+            # E154's type rails' or draws the unknown-name code.
+            self._error(
+                node,
+                f"{kind.capitalize()} name '{name}' is reserved for the "
+                f"library.",
+                rationale=(
+                    "Names beginning with 'Vera' followed by an uppercase "
+                    "letter or digit are the library's own types, the type "
+                    "form of the namespace that names beginning with 'vera_' "
+                    "hold for its functions. No module can declare one, so "
+                    "none can export one, and the name is refused wherever a "
+                    "program writes it, whether or not the library declares "
+                    "it."
+                ),
+                fix=(
+                    f"Import a {kind} whose name does not begin with 'Vera' "
+                    f"followed by an uppercase letter or digit. If this is "
+                    f"your own {kind}, rename it (for example "
+                    f"'{suggestion}'), here and where it is declared."
+                ),
+                spec_ref='Chapter 8, Section 8.4.1 "Visibility Rules"',
+                error_code="E154",
+            )
+            return True
         rationale = (
             "Names beginning with 'vera_' are the library's own functions, "
             "the function-name form of the namespace that names beginning "

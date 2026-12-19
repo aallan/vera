@@ -701,7 +701,9 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
 #: declaration has no place for.  Every other part of the record is built
 #: from the declaration (:func:`vera.prelude.library_builtins`), which
 #: refuses to build when these keys are not exactly the library's
-#: functions, so a function added to the library is added here too.
+#: built-ins (:func:`vera.prelude._is_builtin`: neither an effect
+#: operation's definition nor a function in the library's reserved
+#: namespace), so a built-in added to the library is added here too.
 LIBRARY_SINCE: Mapping[str, str] = {
     # --- Option / Result combinators (`option.vera`, `result.vera`) -------
     "option_unwrap_or": "0.0.89",

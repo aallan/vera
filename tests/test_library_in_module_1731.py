@@ -756,7 +756,7 @@ def test_repro_the_registry_follows_the_library_file(tmp_path: Path) -> None:
 def test_a_library_function_without_a_since_is_refused(tmp_path: Path) -> None:
     """`LIBRARY_SINCE` holds the one fact a declaration cannot state, and
     the registry refuses to build when its keys are not exactly the
-    library's functions."""
+    library's built-ins."""
     site = tmp_path / "site"
     package = _installed_copy(site)
     json_file = package / "library" / "json.vera"
@@ -767,7 +767,7 @@ def test_a_library_function_without_a_since_is_refused(tmp_path: Path) -> None:
         capture_output=True, text=True, encoding="utf-8", timeout=120,
         check=False)
     assert listed.returncode != 0
-    assert "LIBRARY_SINCE must name exactly the library's functions" in listed.stderr
+    assert "LIBRARY_SINCE must name exactly the library's built-ins" in listed.stderr
     assert "missing ['json_is_null']" in listed.stderr
 
 
