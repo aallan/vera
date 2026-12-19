@@ -83,9 +83,6 @@ The module imports host functions from the runtime for two distinct reasons. The
 | `vera.decimal_to_string` | `(i32) -> (i32, i32)` | Program uses `decimal_to_string` |
 | `vera.host_decref_handle` | `(i32, i32) -> ()` | Program holds a host handle (a `Decimal` or a `Future`) |
 | `vera.html_parse` | `(i32, i32) -> (i32)` | Program uses `html_parse` |
-| `vera.html_to_string` | `(i32) -> (i32, i32)` | Program uses `html_to_string` |
-| `vera.html_query` | `(i32, i32, i32) -> (i32, i32)` | Program uses `html_query` |
-| `vera.html_text` | `(i32) -> (i32, i32)` | Program uses `html_text` |
 | `vera.http_get` | `(i32, i32) -> (i32)` | Program uses `Http.get` |
 | `vera.http_post` | `(i32, i32, i32, i32) -> (i32)` | Program uses `Http.post` |
 | `vera.async_http_get` | `(i32, i32) -> (i32)` | Program uses `async(Http.get(...))` |

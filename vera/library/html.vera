@@ -1,11 +1,37 @@
--- Standard library: the HtmlNode data type and html_attr (spec 9.7.4), in a program
--- that uses HtmlNode.
+-- Standard library: the HtmlNode data type and its readers, html_to_string,
+-- html_text, html_query and html_attr (spec 9.7.4), in a program that uses
+-- HtmlNode.  No host writes, reads or searches a tree: every runtime runs
+-- these bodies.
+--
+-- Nesting costs no WebAssembly stack.  The three readers share one walk,
+-- vera_html_walk, which writes the tree into an array of steps in document
+-- order, keeping the elements still open as frames in a list on the heap
+-- that only grows, each naming the frame it sits in by its index plus one
+-- (0 for none).  Every loop is a tail call, so depth ends only when the heap
+-- does.  A tuple is bound with let before it is appended (a tuple written in
+-- the append's argument, with a field computed as a Nat, has the whole array
+-- checked on every append).
 
 data HtmlNode {
   HtmlElement(String, Map<String, String>, Array<HtmlNode>),
   HtmlText(String),
   HtmlComment(String)
 }
+
+-- One step of the document-order walk: the node, the number (index plus one)
+-- of the step that entered its parent (0 for none), and whether the step
+-- leaves it.  An element is entered, then its children are walked, then it
+-- is left; a text or a comment is entered only.
+type VeraHtmlStep = Tuple<HtmlNode, Nat, Bool>;
+
+-- An element the walk has open: its children, the index of the next of them,
+-- the number of the step that entered it, and the number of the frame
+-- outside it (0 for none).
+type VeraHtmlWalk = Tuple<Array<HtmlNode>, Nat, Nat, Nat>;
+
+-- One compound of a selector: its kind (0 a name, 1 a class, 2 an id, 3 an
+-- attribute) and its name.
+type VeraHtmlSel = Tuple<Nat, String>;
 
 private fn html_attr(@HtmlNode, @String -> @Option<String>)
   requires(true)
@@ -16,5 +42,701 @@ private fn html_attr(@HtmlNode, @String -> @Option<String>)
     HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> map_get(@Map<String, String>.0, @String.1),
     HtmlText(@String) -> None,
     HtmlComment(@String) -> None
+  }
+}
+
+-- The void names (spec 9.7.4): an element with one of them and no children
+-- is written with no end tag.
+private fn vera_html_void(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  @String.0 == "area" || @String.0 == "base" || @String.0 == "br" || @String.0 == "col" || @String.0 == "embed" || @String.0 == "hr" || @String.0 == "img" || @String.0 == "input" || @String.0 == "link" || @String.0 == "meta" || @String.0 == "param" || @String.0 == "source" || @String.0 == "track" || @String.0 == "wbr"
+}
+
+-- The raw-text names (spec 9.7.4): the text of such an element is written
+-- unchanged.
+private fn vera_html_raw(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  @String.0 == "script" || @String.0 == "style"
+}
+
+-- The step numbered @Nat.0 (its index plus one), or a text step past the end.
+private fn vera_html_step(@Array<VeraHtmlStep>, @Nat -> @VeraHtmlStep)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<VeraHtmlStep>.0) then {
+    @Array<VeraHtmlStep>.0[@Nat.0 - 1]
+  } else {
+    Tuple(HtmlText(""), 0, false)
+  }
+}
+
+-- Document order, the one place it is decided: every node of the tree as a
+-- step, a node before its children, children in order, and an element left
+-- after its children.  html_to_string, html_text and html_query each read
+-- the steps in one pass.
+private fn vera_html_walk(@HtmlNode -> @Array<VeraHtmlStep>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @VeraHtmlStep = Tuple(@HtmlNode.0, 0, false);
+  match @HtmlNode.0 {
+    HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> {
+      let @VeraHtmlWalk = Tuple(@Array<HtmlNode>.0, 0, 1, 0);
+      hw_go([], @VeraHtmlWalk.0, [@VeraHtmlStep.0], 4611686018427387904)
+    },
+    _ -> [@VeraHtmlStep.0]
+  }
+}
+where {
+  -- The frame @Nat.0 names: the frame at its index less one.
+  fn hw_frame(@Array<VeraHtmlWalk>, @Nat -> @VeraHtmlWalk)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<VeraHtmlWalk>.0) then {
+      @Array<VeraHtmlWalk>.0[@Nat.0 - 1]
+    } else {
+      Tuple([], 0, 0, 0)
+    }
+  }
+
+  -- The steps from the open element's next child on.  @Int.0 bounds the
+  -- steps left, as md_parse's does: each call writes one step.
+  fn hw_go(@Array<VeraHtmlWalk>, @VeraHtmlWalk, @Array<VeraHtmlStep>, @Int -> @Array<VeraHtmlStep>)
+    requires(true)
+    ensures(true)
+    decreases(@Int.0)
+    effects(pure)
+  {
+    if @Int.0 <= 0 then {
+      @Array<VeraHtmlStep>.0
+    } else {
+      match @VeraHtmlWalk.0 {
+        Tuple(@Array<HtmlNode>, @Nat, @Nat, @Nat) -> if @Nat.2 < array_length(@Array<HtmlNode>.0) then {
+          let @HtmlNode = @Array<HtmlNode>.0[@Nat.2];
+          let @VeraHtmlStep = Tuple(@HtmlNode.0, @Nat.1, false);
+          let @Array<VeraHtmlStep> = array_append(@Array<VeraHtmlStep>.0, @VeraHtmlStep.0);
+          let @VeraHtmlWalk = Tuple(@Array<HtmlNode>.0, @Nat.2 + 1, @Nat.1, @Nat.0);
+          match @HtmlNode.0 {
+            HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> {
+              let @Array<VeraHtmlWalk> = array_append(@Array<VeraHtmlWalk>.0, @VeraHtmlWalk.0);
+              let @VeraHtmlWalk = Tuple(@Array<HtmlNode>.0, 0, array_length(@Array<VeraHtmlStep>.0), array_length(@Array<VeraHtmlWalk>.0));
+              hw_go(@Array<VeraHtmlWalk>.0, @VeraHtmlWalk.0, @Array<VeraHtmlStep>.0, @Int.0 - 1)
+            },
+            _ -> hw_go(@Array<VeraHtmlWalk>.0, @VeraHtmlWalk.0, @Array<VeraHtmlStep>.0, @Int.0 - 1)
+          }
+        } else {
+          match vera_html_step(@Array<VeraHtmlStep>.0, @Nat.1) {
+            Tuple(@HtmlNode, @Nat, @Bool) -> {
+              let @VeraHtmlStep = Tuple(@HtmlNode.0, @Nat.0, true);
+              let @Array<VeraHtmlStep> = array_append(@Array<VeraHtmlStep>.0, @VeraHtmlStep.0);
+              if @Nat.1 == 0 then {
+                @Array<VeraHtmlStep>.0
+              } else {
+                hw_go(@Array<VeraHtmlWalk>.0, hw_frame(@Array<VeraHtmlWalk>.0, @Nat.1), @Array<VeraHtmlStep>.0, @Int.0 - 1)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+-- Whether html_to_string can write the tree so that a parser's tokenizer
+-- finds the same boundaries in it (spec 9.7.4), the one place that is
+-- decided: every name one the grammar reads, an element's name an ASCII
+-- letter followed by ASCII letters, digits and "-", and an attribute's name
+-- one or more characters other than whitespace, '"', "'", "<", ">", "/" and
+-- "="; a raw-text element (vera_html_raw) holding texts alone, whose text
+-- holds no end tag of its own name, nor "<!--" in a script; and a comment
+-- that does not start with ">" or "->" and holds no "-->" or "--!>".
+private fn vera_html_writable(@HtmlNode -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  hn_go(vera_html_walk(@HtmlNode.0), 0)
+}
+where {
+  -- Whether a comment's text ends where the comment does.
+  fn hn_comment(@String -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    !(string_starts_with(@String.0, ">") || string_starts_with(@String.0, "->") || string_contains(@String.0, "-->") || string_contains(@String.0, "--!>"))
+  }
+
+  -- Whether byte @Nat.0 ends an end tag's name: tab, line feed, form feed,
+  -- carriage return, space, ">" or "/".
+  fn hn_term(@Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    @Nat.0 == 9 || @Nat.0 == 10 || @Nat.0 == 12 || @Nat.0 == 13 || @Nat.0 == 32 || @Nat.0 == 62 || @Nat.0 == 47
+  }
+
+  -- Whether the bytes of the text @String.1 from @Nat.1 spell the
+  -- lower-case name @String.0 from its byte @Nat.0 on, in any ASCII case.
+  fn hn_name(@String, @String, @Nat, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) && @Nat.1 + @Nat.0 < string_length(@String.1) then {
+      let @Nat = string_char_code(@String.1, @Nat.1 + @Nat.0);
+      let @Nat = if @Nat.0 >= 65 && @Nat.0 <= 90 then {
+        @Nat.0 + 32
+      } else {
+        @Nat.0
+      };
+      if @Nat.0 == string_char_code(@String.0, @Nat.2) then {
+        hn_name(@String.1, @String.0, @Nat.3, @Nat.2 + 1)
+      } else {
+        false
+      }
+    } else {
+      @Nat.0 >= string_length(@String.0)
+    }
+  }
+
+  -- Whether the text @String.1 holds, from byte @Nat.0 on, "</", the name
+  -- @String.0 in any ASCII case, and a byte that ends the name.
+  fn hn_end(@String, @String, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.1) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 + 1 < string_length(@String.1) then {
+      let @Nat = @Nat.0 + 2 + string_length(@String.0);
+      if string_char_code(@String.1, @Nat.1) == 60 && string_char_code(@String.1, @Nat.1 + 1) == 47 && @Nat.0 < string_length(@String.1) && hn_name(@String.1, @String.0, @Nat.1 + 2, 0) && hn_term(string_char_code(@String.1, @Nat.0)) then {
+        true
+      } else {
+        hn_end(@String.1, @String.0, @Nat.1 + 1)
+      }
+    } else {
+      false
+    }
+  }
+
+  -- The texts of the children from the @Nat.0th, after @Array<String>.0, or
+  -- None if one of them is not a text.
+  fn hn_texts(@Array<HtmlNode>, @Array<String>, @Nat -> @Option<Array<String>>)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<HtmlNode>.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<HtmlNode>.0) then {
+      match @Array<HtmlNode>.0[@Nat.0] {
+        HtmlText(@String) -> {
+          let @Array<String> = array_append(@Array<String>.0, @String.0);
+          hn_texts(@Array<HtmlNode>.0, @Array<String>.0, @Nat.0 + 1)
+        },
+        _ -> None
+      }
+    } else {
+      Some(@Array<String>.0)
+    }
+  }
+
+  -- Whether the children of the raw-text element named @String.0 are
+  -- written so that its end tag alone ends it.
+  fn hn_raw(@String, @Array<HtmlNode> -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match hn_texts(@Array<HtmlNode>.0, [], 0) {
+      Some(@Array<String>) -> {
+        let @String = string_join(@Array<String>.0, "");
+        !hn_end(@String.0, @String.1, 0) && !(@String.1 == "script" && string_contains(@String.0, "<!--"))
+      },
+      None -> false
+    }
+  }
+
+  -- Whether the element named @String.0 is written with the boundaries it
+  -- has: its names, and its raw text if it holds one.
+  fn hn_element(@String, @Map<String, String>, @Array<HtmlNode> -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = if string_length(@String.0) > 0 then {
+      string_char_code(@String.0, 0)
+    } else {
+      0
+    };
+    (@Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122) && hn_all(@String.0, 0, 1) && hn_attrs(map_keys(@Map<String, String>.0), 0) && (!vera_html_raw(@String.0) || hn_raw(@String.0, @Array<HtmlNode>.0))
+  }
+
+  -- Whether the bytes of @String.0 from @Nat.0 are all of the class @Nat.1:
+  -- 0 a tag name's bytes after the first, 1 an attribute name's.
+  fn hn_all(@String, @Nat, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      let @Nat = string_char_code(@String.0, @Nat.0);
+      let @Bool = if @Nat.2 == 0 then {
+        @Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122 || @Nat.0 >= 48 && @Nat.0 <= 57 || @Nat.0 == 45
+      } else {
+        !(@Nat.0 == 9 || @Nat.0 == 10 || @Nat.0 == 11 || @Nat.0 == 12 || @Nat.0 == 13 || @Nat.0 == 32 || @Nat.0 == 34 || @Nat.0 == 39 || @Nat.0 == 60 || @Nat.0 == 62 || @Nat.0 == 47 || @Nat.0 == 61)
+      };
+      if @Bool.0 then {
+        hn_all(@String.0, @Nat.2, @Nat.1 + 1)
+      } else {
+        false
+      }
+    } else {
+      true
+    }
+  }
+
+  -- Whether the attribute names from the @Nat.0th are each one the grammar reads.
+  fn hn_attrs(@Array<String>, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<String>.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<String>.0) then {
+      if string_length(@Array<String>.0[@Nat.0]) > 0 && hn_all(@Array<String>.0[@Nat.0], 1, 0) then {
+        hn_attrs(@Array<String>.0, @Nat.0 + 1)
+      } else {
+        false
+      }
+    } else {
+      true
+    }
+  }
+
+  fn hn_go(@Array<VeraHtmlStep>, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<VeraHtmlStep>.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<VeraHtmlStep>.0) then {
+      match @Array<VeraHtmlStep>.0[@Nat.0] {
+        Tuple(@HtmlNode, @Nat, @Bool) -> {
+          let @Bool = match @HtmlNode.0 {
+            HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> @Bool.0 || hn_element(@String.0, @Map<String, String>.0, @Array<HtmlNode>.0),
+            HtmlComment(@String) -> hn_comment(@String.0),
+            HtmlText(@String) -> true
+          };
+          if @Bool.0 then {
+            hn_go(@Array<VeraHtmlStep>.0, @Nat.1 + 1)
+          } else {
+            false
+          }
+        }
+      }
+    } else {
+      true
+    }
+  }
+}
+
+-- html_to_string (spec 9.7.4): the steps in order, an element's start tag
+-- when it is entered and its end tag when it is left.
+private fn html_to_string(@HtmlNode -> @String)
+  requires(vera_html_writable(@HtmlNode.0))
+  ensures(true)
+  effects(pure)
+{
+  hs_go(vera_html_walk(@HtmlNode.0), [], 0)
+}
+where {
+  -- A text's "&", "<" and ">" written as references.
+  fn hs_esc(@String -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    string_replace(string_replace(string_replace(@String.0, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+  }
+
+  -- Whether the step numbered @Nat.0 enters a script or style element.
+  fn hs_raw(@Array<VeraHtmlStep>, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match vera_html_step(@Array<VeraHtmlStep>.0, @Nat.0) {
+      Tuple(@HtmlNode, @Nat, @Bool) -> match @HtmlNode.0 {
+        HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> vera_html_raw(@String.0),
+        _ -> false
+      }
+    }
+  }
+
+  -- The attributes from the @Nat.0th, in the map's order, after the pieces
+  -- @Array<String>.0: the names are @Array<String>.2 and the values
+  -- @Array<String>.1.
+  fn hs_attrs(@Array<String>, @Array<String>, @Array<String>, @Nat -> @Array<String>)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<String>.2) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<String>.2) && @Nat.0 < array_length(@Array<String>.1) then {
+      let @String = string_replace(hs_esc(@Array<String>.1[@Nat.0]), "\"", "&quot;");
+      let @Array<String> = array_append(array_append(array_append(array_append(array_append(@Array<String>.0, " "), @Array<String>.2[@Nat.0]), "=\""), @String.0), "\"");
+      hs_attrs(@Array<String>.3, @Array<String>.2, @Array<String>.0, @Nat.0 + 1)
+    } else {
+      @Array<String>.0
+    }
+  }
+
+  fn hs_go(@Array<VeraHtmlStep>, @Array<String>, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<VeraHtmlStep>.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<VeraHtmlStep>.0) then {
+      match @Array<VeraHtmlStep>.0[@Nat.0] {
+        Tuple(@HtmlNode, @Nat, @Bool) -> {
+          let @Array<String> = match @HtmlNode.0 {
+            HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> if @Bool.0 then {
+              if vera_html_void(@String.0) && array_length(@Array<HtmlNode>.0) == 0 then {
+                @Array<String>.0
+              } else {
+                array_append(array_append(array_append(@Array<String>.0, "</"), @String.0), ">")
+              }
+            } else {
+              array_append(hs_attrs(map_keys(@Map<String, String>.0), map_values(@Map<String, String>.0), array_append(array_append(@Array<String>.0, "<"), @String.0), 0), ">")
+            },
+            HtmlText(@String) -> if hs_raw(@Array<VeraHtmlStep>.0, @Nat.0) then {
+              array_append(@Array<String>.0, @String.0)
+            } else {
+              array_append(@Array<String>.0, hs_esc(@String.0))
+            },
+            HtmlComment(@String) -> array_append(array_append(array_append(@Array<String>.0, "<!--"), @String.0), "-->")
+          };
+          hs_go(@Array<VeraHtmlStep>.0, @Array<String>.0, @Nat.1 + 1)
+        }
+      }
+    } else {
+      string_join(@Array<String>.0, "")
+    }
+  }
+}
+
+-- html_text (spec 9.7.4): every text node's text, in document order.
+private fn html_text(@HtmlNode -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  ht_go(vera_html_walk(@HtmlNode.0), [], 0)
+}
+where {
+  fn ht_go(@Array<VeraHtmlStep>, @Array<String>, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<VeraHtmlStep>.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<VeraHtmlStep>.0) then {
+      match @Array<VeraHtmlStep>.0[@Nat.0] {
+        Tuple(@HtmlNode, @Nat, @Bool) -> match @HtmlNode.0 {
+          HtmlText(@String) -> ht_go(@Array<VeraHtmlStep>.0, array_append(@Array<String>.0, @String.0), @Nat.1 + 1),
+          _ -> ht_go(@Array<VeraHtmlStep>.0, @Array<String>.0, @Nat.1 + 1)
+        }
+      }
+    } else {
+      string_join(@Array<String>.0, "")
+    }
+  }
+}
+
+-- html_query (spec 9.7.4): the selector read into its compounds, then one
+-- pass over the steps.  For each step it keeps how many of the first k - 1
+-- compounds the node and its ancestors match in order, each compound taken
+-- at the first ancestor that matches it, which finds a chain whenever there
+-- is one; an element is a result when its parent's count is k - 1 and the
+-- last compound matches it.
+private fn html_query(@HtmlNode, @String -> @Result<Array<HtmlNode>, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match hq_sel(@String.0, [], 0) {
+    Err(@String) -> Err(@String.0),
+    Ok(@Array<VeraHtmlSel>) -> Ok(hq_go(@Array<VeraHtmlSel>.0, vera_html_walk(@HtmlNode.0), [], [], 0))
+  }
+}
+where {
+  -- Whether byte @Nat.0 is of the class @Nat.1: 0 whitespace, 1 a name's
+  -- (an ASCII letter, digit, "-" or "_", or a byte of a character that is
+  -- not ASCII), 2 not whitespace.
+  fn hq_class(@Nat, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Bool = @Nat.0 == 9 || @Nat.0 == 10 || @Nat.0 == 11 || @Nat.0 == 12 || @Nat.0 == 13 || @Nat.0 == 32;
+    if @Nat.1 == 0 then {
+      @Bool.0
+    } else {
+      if @Nat.1 == 1 then {
+        @Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122 || @Nat.0 >= 48 && @Nat.0 <= 57 || @Nat.0 == 45 || @Nat.0 == 95 || @Nat.0 >= 128
+      } else {
+        !@Bool.0
+      }
+    }
+  }
+
+  -- The end of the run of class @Nat.1 in @String.0 that starts at @Nat.0.
+  fn hq_span(@String, @Nat, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      if hq_class(@Nat.1, string_char_code(@String.0, @Nat.0)) then {
+        hq_span(@String.0, @Nat.1, @Nat.0 + 1)
+      } else {
+        @Nat.0
+      }
+    } else {
+      @Nat.0
+    }
+  }
+
+  -- The byte of @String.0 at @Nat.0 as an Err sentence writes it: itself
+  -- when printable ASCII, else its code point in Vera's escape form.
+  fn hq_char(@String, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      let @Nat = string_char_code(@String.0, @Nat.0);
+      if @Nat.0 >= 32 && @Nat.0 <= 126 then {
+        string_slice(@String.0, @Nat.1, @Nat.1 + 1)
+      } else {
+        let @String = if @Nat.0 >= 16 then {
+          string_slice("0123456789ABCDEF", @Nat.0 / 16 % 16, @Nat.0 / 16 % 16 + 1)
+        } else {
+          ""
+        };
+        string_join(["\\u{", @String.0, string_slice("0123456789ABCDEF", @Nat.0 % 16, @Nat.0 % 16 + 1), "}"], "")
+      }
+    } else {
+      ""
+    }
+  }
+
+  fn hq_unexpected(@String, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    string_join(["html_query: unexpected \"", hq_char(@String.0, @Nat.0), "\" at byte ", nat_to_string(@Nat.0), " in the selector"], "")
+  }
+
+  fn hq_no_name(@String, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    string_join(["html_query: \"", hq_char(@String.0, @Nat.0), "\" at byte ", nat_to_string(@Nat.0), " is not followed by a name"], "")
+  }
+
+  -- The compounds of the selector from @Nat.0, after @Array<VeraHtmlSel>.0.
+  fn hq_sel(@String, @Array<VeraHtmlSel>, @Nat -> @Result<Array<VeraHtmlSel>, String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    let @Nat = hq_span(@String.0, 0, @Nat.0);
+    if @Nat.0 >= string_length(@String.0) then {
+      if array_length(@Array<VeraHtmlSel>.0) == 0 then {
+        Err("html_query: the selector is empty")
+      } else {
+        Ok(@Array<VeraHtmlSel>.0)
+      }
+    } else {
+      if @Nat.0 == @Nat.1 && array_length(@Array<VeraHtmlSel>.0) > 0 then {
+        Err(hq_unexpected(@String.0, @Nat.0))
+      } else {
+        let @Nat = string_char_code(@String.0, @Nat.0);
+        let @Nat = if @Nat.0 == 46 then {
+          1
+        } else {
+          if @Nat.0 == 35 then {
+            2
+          } else {
+            if @Nat.0 == 91 then {
+              3
+            } else {
+              0
+            }
+          }
+        };
+        let @Nat = if @Nat.0 == 0 then {
+          @Nat.2
+        } else {
+          @Nat.2 + 1
+        };
+        let @Nat = hq_span(@String.0, 1, @Nat.0);
+        if @Nat.0 == @Nat.1 then {
+          if @Nat.2 == 0 then {
+            Err(hq_unexpected(@String.0, @Nat.4))
+          } else {
+            Err(hq_no_name(@String.0, @Nat.4))
+          }
+        } else {
+          if @Nat.2 == 3 && (@Nat.0 >= string_length(@String.0) || string_char_code(@String.0, @Nat.0) != 93) then {
+            Err(hq_no_name(@String.0, @Nat.4))
+          } else {
+            let @VeraHtmlSel = Tuple(@Nat.2, string_slice(@String.0, @Nat.1, @Nat.0));
+            let @Nat = if @Nat.2 == 3 then {
+              @Nat.0 + 1
+            } else {
+              @Nat.0
+            };
+            hq_sel(@String.0, array_append(@Array<VeraHtmlSel>.0, @VeraHtmlSel.0), @Nat.0)
+          }
+        }
+      }
+    }
+  }
+
+  -- Whether @String.0 is one of the words of @String.1 from @Nat.0, the
+  -- words being split at runs of whitespace.
+  fn hq_word(@String, @String, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.1) - @Nat.0)
+    effects(pure)
+  {
+    let @Nat = hq_span(@String.1, 0, @Nat.0);
+    if @Nat.0 < string_length(@String.1) then {
+      let @Nat = hq_span(@String.1, 2, @Nat.0);
+      if string_slice(@String.1, @Nat.1, @Nat.0) == @String.0 then {
+        true
+      } else {
+        hq_word(@String.1, @String.0, @Nat.0)
+      }
+    } else {
+      false
+    }
+  }
+
+  fn hq_match(@VeraHtmlSel, @HtmlNode -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @HtmlNode.0 {
+      HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> match @VeraHtmlSel.0 {
+        Tuple(@Nat, @String) -> if @Nat.0 == 0 then {
+          @String.1 == @String.0
+        } else {
+          if @Nat.0 == 3 then {
+            map_contains(@Map<String, String>.0, @String.0)
+          } else {
+            let @String = if @Nat.0 == 1 then {
+              "class"
+            } else {
+              "id"
+            };
+            match map_get(@Map<String, String>.0, @String.0) {
+              None -> false,
+              Some(@String) -> if @Nat.0 == 2 then {
+                @String.0 == @String.2
+              } else {
+                hq_word(@String.0, @String.2, 0)
+              }
+            }
+          }
+        }
+      },
+      _ -> false
+    }
+  }
+
+  fn hq_sel_at(@Array<VeraHtmlSel>, @Nat -> @VeraHtmlSel)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<VeraHtmlSel>.0) then {
+      @Array<VeraHtmlSel>.0[@Nat.0]
+    } else {
+      Tuple(0, "")
+    }
+  }
+
+  -- The count kept for the step numbered @Nat.0, or 0 for none.
+  fn hq_count(@Array<Nat>, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<Nat>.0) then {
+      @Array<Nat>.0[@Nat.0 - 1]
+    } else {
+      0
+    }
+  }
+
+  -- The results from step @Nat.0 on: the compounds, the steps, the counts
+  -- kept so far (one for each step before it) and the results so far.
+  fn hq_go(@Array<VeraHtmlSel>, @Array<VeraHtmlStep>, @Array<Nat>, @Array<HtmlNode>, @Nat -> @Array<HtmlNode>)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<VeraHtmlStep>.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<VeraHtmlStep>.0) then {
+      match @Array<VeraHtmlStep>.0[@Nat.0] {
+        Tuple(@HtmlNode, @Nat, @Bool) -> {
+          let @Nat = hq_count(@Array<Nat>.0, @Nat.0);
+          let @Nat = if array_length(@Array<VeraHtmlSel>.0) >= 1 then {
+            array_length(@Array<VeraHtmlSel>.0) - 1
+          } else {
+            0
+          };
+          let @Bool = !@Bool.0 && @Nat.1 >= @Nat.0 && hq_match(hq_sel_at(@Array<VeraHtmlSel>.0, @Nat.0), @HtmlNode.0);
+          let @Nat = if @Nat.1 < @Nat.0 && hq_match(hq_sel_at(@Array<VeraHtmlSel>.0, @Nat.1), @HtmlNode.0) then {
+            @Nat.1 + 1
+          } else {
+            @Nat.1
+          };
+          let @Array<HtmlNode> = if @Bool.0 then {
+            array_append(@Array<HtmlNode>.0, @HtmlNode.0)
+          } else {
+            @Array<HtmlNode>.0
+          };
+          hq_go(@Array<VeraHtmlSel>.0, @Array<VeraHtmlStep>.0, array_append(@Array<Nat>.0, @Nat.0), @Array<HtmlNode>.0, @Nat.4 + 1)
+        }
+      }
+    } else {
+      @Array<HtmlNode>.0
+    }
   }
 }

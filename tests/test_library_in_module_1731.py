@@ -343,6 +343,26 @@ USES: dict[str, tuple[str, int]] = {
         'array_length(md_extract_code_blocks(MdDocument([MdCodeBlock("py", "x"), '
         'MdCodeBlock("sh", "y"), MdCodeBlock("py", "z")]), "py"))', 2),
     "html_attr": ('some_flag(html_attr(fix_html(()), "href"))', 1),
+    # Spec §9.7.4 (#1731): the three readers, and the library's own
+    # functions they share, each reached through a reader.  `fix_html` is
+    # written `<a href="u"></a>`, sixteen bytes.
+    "html_to_string": ("nat_to_int(string_length(html_to_string(fix_html(()))))", 16),
+    "html_text": ('nat_to_int(string_length(html_text(HtmlElement("p", map_new(), '
+                  '[HtmlText("ab"), HtmlComment("c")]))))', 2),
+    "html_query": ('match html_query(HtmlElement("div", map_new(), [fix_html(()), '
+                   'HtmlElement("b", map_new(), [fix_html(())])]), "div a") '
+                   '{ Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0), '
+                   'Err(@String) -> 0 }', 2),
+    "vera_html_walk": ('nat_to_int(string_length(html_text(HtmlElement("p", map_new(), '
+                       '[HtmlElement("b", map_new(), [HtmlText("xyz")])]))))', 3),
+    "vera_html_step": ('nat_to_int(string_length(html_to_string(HtmlElement("p", '
+                       'map_new(), [HtmlText("<")]))))', 11),
+    "vera_html_void": ('nat_to_int(string_length(html_to_string(HtmlElement("br", '
+                       'map_new(), []))))', 4),
+    "vera_html_raw": ('nat_to_int(string_length(html_to_string(HtmlElement("style", '
+                      'map_new(), [HtmlText("<")]))))', 16),
+    "vera_html_writable": ('nat_to_int(string_length(html_to_string(HtmlElement("i", '
+                           'map_new(), []))))', 7),
     "option_unwrap_or": ("option_unwrap_or(Some(5), 0)", 5),
     "option_map": (
         "int_or_zero(option_map(Some(5), "
@@ -1407,6 +1427,40 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # #1731: the work stack's cell json_parse and json_stringify share, a
     # function in the library's reserved namespace (spec section 9.1.2).
     "vera_json_cell": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    # #1731: the three HTML readers (spec §9.7.4) and the library's own
+    # functions they share.  Each walk's measure is a step budget the
+    # verifier cannot bound, so every `decreases` is checked where it runs;
+    # a step or a frame is read from its log by an index the log's length
+    # does not bound, so each read is checked too.  `html_to_string`'s own
+    # `requires`, `vera_html_writable` of its argument, is checked at run
+    # time, where its callers' calls are; each `string_slice` and
+    # `string_char_code` call of the selector's reader checks its position.
+    "html_to_string": {("verified", "requires"): 4, ("verified", "ensures"): 5,
+                       ("tier3", "requires"): 1, ("tier3", "decreases"): 2,
+                       ("verified", "index_bounds"): 2, ("tier3", "index_bounds"): 1,
+                       ("verified", "int_overflow"): 4},
+    "html_text": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                  ("tier3", "decreases"): 1, ("tier3", "index_bounds"): 1,
+                  ("verified", "int_overflow"): 3},
+    "html_query": {("verified", "requires"): 12, ("verified", "ensures"): 12,
+                   ("tier3", "call_pre"): 9, ("tier3", "decreases"): 4,
+                   ("verified", "div_zero"): 6, ("verified", "index_bounds"): 2,
+                   ("tier3", "index_bounds"): 1, ("verified", "int_overflow"): 12,
+                   ("verified", "nat_bind"): 1, ("tier3", "nat_sub"): 3,
+                   ("verified", "refine_bind"): 1, ("tier3", "refine_bind"): 1},
+    "vera_html_step": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                       ("tier3", "index_bounds"): 1, ("verified", "int_overflow"): 2,
+                       ("tier3", "refine_bind"): 1},
+    "vera_html_walk": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                       ("tier3", "decreases"): 1, ("tier3", "index_bounds"): 2,
+                       ("verified", "int_overflow"): 5, ("tier3", "int_overflow"): 1,
+                       ("verified", "nat_bind"): 2, ("verified", "refine_bind"): 3,
+                       ("tier3", "refine_bind"): 3},
+    "vera_html_writable": {("verified", "requires"): 11, ("verified", "ensures"): 11,
+                           ("tier3", "call_pre"): 7, ("tier3", "decreases"): 6,
+                           ("verified", "index_bounds"): 2, ("tier3", "index_bounds"): 2,
+                           ("verified", "int_overflow"): 14, ("tier3", "int_overflow"): 3,
+                           ("tier3", "nat_sub"): 3},
     # `url_decode`'s decoder reads its bytes through `string_char_code`,
     # three reads whose index domain is checked at run time; its measure is
     # left to the run here, as every library measure is.

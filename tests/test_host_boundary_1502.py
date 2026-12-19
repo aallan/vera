@@ -23,10 +23,11 @@ from the registry, so a new host built-in joins it without an edit, and one
 with no adversarial input registered fails it
 (`test_every_registered_host_builtin_has_cells`).  Each cell runs natively
 and on the browser runtime (Node), the same module bytes; its result is a
-value of the declared type, or a refusal the spec names.  The cells whose
-total signature still traps (the recursive HTML tree walks, and
-`html_query`'s rooting) are strict xfails naming #1502 and the
-cause: the second part of the fix makes those walks iterative.
+value of the declared type, or a refusal the spec names.  The HTML
+readers whose total signature trapped on a deep tree, `html_to_string`,
+`html_text` and `html_query`, are the library's now and not host imports
+(#1731), so they are not cells here; `tests/test_html_in_module_1731.py`
+runs them on a tree 20,000 deep.
 
 The reported instances are unparametrised `repro` tests.
 """
@@ -207,12 +208,6 @@ private fn deep_json(@Nat -> @Json)
 {
   if @Nat.0 == 0 then { JNull } else { JArray([deep_json(@Nat.0 - 1)]) }
 }
-
-private fn deep_html(@Nat -> @HtmlNode)
-  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
-{
-  if @Nat.0 == 0 then { HtmlText("x") } else { HtmlElement("b", map_new(), [deep_html(@Nat.0 - 1)]) }
-}
 """
 
 #: How deep and how wide an adversarial input is: far past every limit this
@@ -239,9 +234,6 @@ class Cell:
     #: the start of its message.  The program stops with it, as
     #: `host_error`, on every host.
     refusal: str = ""
-    #: The hosts (``native``, ``browser``) on which the call still traps:
-    #: the second part of #1502, each a strict xfail naming the cause.
-    part2: tuple[str, ...] = ()
     #: A member found by this matrix and not fixed here: the hosts it fails
     #: on, and why (a strict xfail).
     found: tuple[tuple[str, ...], str] = ((), "")
@@ -276,18 +268,6 @@ CELLS: dict[str, tuple[Cell, ...]] = {
         Cell("long numeral (hex)", 'show_rh(html_parse(string_concat("&#x", string_concat(string_repeat("f", 5000), ";"))))'),
         Cell("long numeral (attribute)",
              'show_rh(html_parse(string_concat("<a title=\\"&#", string_concat(string_repeat("9", 5000), ";\\">x</a>"))))'),
-    ),
-    "html_to_string": (
-        Cell("nesting depth", f"nat_to_string(string_length(html_to_string(deep_html({DEEP}))))",
-             part2=("native", "browser")),
-    ),
-    "html_text": (
-        Cell("nesting depth", f"nat_to_string(string_length(html_text(deep_html({DEEP}))))",
-             part2=("native", "browser")),
-    ),
-    "html_query": (
-        Cell("nesting depth", f'nat_to_string(array_length(html_query(deep_html({DEEP}), "b")))',
-             part2=("native", "browser")),
     ),
     # --- Decimal -------------------------------------------------------------
     "decimal_from_string": (
@@ -384,11 +364,6 @@ def _cells() -> list[object]:
         for i, cell in enumerate(CELLS[builtin]):
             for host in ("native", "browser"):
                 marks = []
-                if host in cell.part2:
-                    marks.append(pytest.mark.xfail(
-                        strict=True,
-                        reason=f"#1502 part 2: {builtin} still traps on {cell.cause} "
-                               f"(a recursive tree walk, or html_query's rooting)"))
                 if host in cell.found[0]:
                     marks.append(pytest.mark.xfail(strict=True, reason=cell.found[1]))
                 params.append(pytest.param(
