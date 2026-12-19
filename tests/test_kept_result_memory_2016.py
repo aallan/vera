@@ -25,8 +25,9 @@ The instrument is a matrix over every built-in whose result is a heap value
 `test_every_heap_built_in_has_a_cell` holds the list to the registry), plus
 `show` and interpolation, by collection (every allocation collecting, and
 the ordinary collector).  Each cell keeps `n` results of one call in an
-array (`array_map` over `array_range(0, n)`) and reads the run's heap
-high-water (`peak_heap_bytes`, no clock) at `n` of 100 and 400.  Per item
+array (`array_map` over `array_range(0, n)`).  With every allocation
+collecting, it reads the run's heap high-water (`peak_heap_bytes`, no clock)
+at `n` of 100 and 400: what survives each collection, so per item
 the heap may grow by `kept`: `array_range`'s 8-byte cell, the `array_map`
 cell (8 for a string or an array, 4 for a pointer), and the result's own
 blocks, each `align_up(size + 4, 8)`.  A block `$extend` made (the result of
@@ -34,11 +35,19 @@ blocks, each `align_up(size + 4, 8)`.  A block `$extend` made (the result of
 library function that ends in one, as `string_capitalize` does) holds its
 capacity, the length rounded up to a word, and its 4-byte used length
 (`EXTEND_TRAILER`, spec §12.5.2), so its `size` is the two together: a
-3-byte result is a 16-byte block where a slice's is 8.  Under the ordinary collector, which
-runs no collection at these sizes, every byte allocated is counted, so the
-bound is `kept + dropped`, `dropped` being what the cell's own inputs drop
+3-byte result is a 16-byte block where a slice's is 8.
+
+Under the ordinary collector the cell reads the bytes the run allocates
+(the `alloc_bytes` work counter, `VERA_WORK_COUNTERS`) at `n` of 100, 200,
+400 and 600: one figure a result, the same over every window, which is
+exactly `kept + dropped`, `dropped` being what the cell's own inputs drop
 (a function literal's closure, an `Ordering` box) or a listed member's
-input-sized working memory; a built-in this file fixed drops nothing.
+working memory; a built-in this file fixed drops nothing.  The high-water
+is no measure here: collections do run at these sizes, and between them it
+stops near the end of memory and then moves a 64 KiB page at a time, so its
+growth over a window counted the pages that fall in it, which depends on
+where the module's heap starts modulo 64 KiB, not on the call
+(`test_repro_url_decode_measures_the_same_wherever_the_heap_starts`).
 """
 
 from __future__ import annotations
@@ -110,17 +119,8 @@ _BASE64_DECODE = 32
 # as `bytes_to_string`'s own cell keeps it (44, where the inline emitter
 # kept a buffer the length of the input, 52).  The decoder's `Some` and
 # byte array and the validator's `Ok`, which `url_decode` rebuilds as its
-# own, are dropped; under the ordinary collector a kept result measured
-# 55.4 bytes, the dropped blocks partly reused, so 12 bounds them.
-_URL_DECODE = 12
-# #1731 (the HTML readers, beside #509's url_decode): in this file's whole
-# module, with the readers' library code in it, the ordinary collector's
-# high-water for `url_decode` grows 496 bytes from 100 results to 200, and
-# then 15,744 and 17,088 bytes a hundred: 111.1 bytes a result over the
-# 300 the measure divides by.  The cell compiled alone, with any one HTML
-# cell, with all five, or with the data segment padded by up to 1 KiB,
-# grows 55.4, so the step is the whole module's and not the call's.
-_URL_DECODE_IN_MODULE = 68
+# own, are dropped: the call allocates 156 bytes and keeps 44.
+_URL_DECODE = 112
 # `json_parse` and `json_stringify` are Vera code in the library (#1731), and
 # drop what their helpers build.  `json_parse("1")`: the initial stack `JNull`
 # and pending `None` (16 each), the number's `string_slice` (8, input-sized),
@@ -137,35 +137,23 @@ _JSON_STRINGIFY = 120
 # keep their pending work in frames on the heap, so a call drops more than it
 # keeps.  `md_parse("# a")` allocates 420 bytes a call under the work
 # counters and keeps 132: the 288 it drops are its line offsets, its frames
-# and the tuples each step returns.  Those collect as they build up, so the
-# high-water grows 215 bytes a result, within the 96 this cell has held
-# since the host implementation.
-_MD_PARSE = 96
+# and the tuples each step returns.
+_MD_PARSE = 288
 # `md_render(MdCodeBlock("vera", "a"))` allocates 792 bytes a call and keeps
-# 40, the exact-size copy of its text; the 752 it drops (its frames, its
-# state and the text it extends) collect as they build up, so the high-water
-# does not grow beside the 40.  The 136 is the host implementation's bound.
-_MD_RENDER = 136
-# #1731 (the HTML readers): this file's module holds the readers' library
-# code now, and its heap starts 240 bytes later, so under the ordinary
-# collector `md_render`'s run grows the memory by one 64 KiB page between
-# 200 and 300 results, where it grew none: 215.1 bytes a result over the
-# 300 the measure divides by.  Compiled alone, the cell grows nothing.
-_MD_RENDER_IN_MODULE = 176
+# 40, the exact-size copy of its text; the 752 it drops are its frames, its
+# state and the text it extends.
+_MD_RENDER = 752
 # `md_has_heading`, `md_has_code_block` and `md_extract_code_blocks` answer a
 # lone leaf block without a walk, and so drop nothing of their own.
 _MD_WALK = 0
 # The three HTML readers are Vera code in the library (#1731) and walk the
 # tree over frames on the heap (`vera_html_walk`): the step log, the frame
 # array and the tuples each step pushes are dropped when the call returns.
-# What collects of them depends on where the module's collections fall, so
-# each bound is the larger of two measures on `HtmlText("a")` under the
-# ordinary collector: the cell compiled alone and in this file's module.
-# The high-water grows 88.3 bytes a result for `html_to_string` (24 kept),
-# 98.8 for `html_query` (36 kept) and 80 for `html_text` (24 kept); the
+# On `HtmlText("a")`, `html_to_string` allocates 200 bytes a call and keeps
+# 24, `html_query` 172 and keeps 36, and `html_text` 80 and keeps 24; the
 # host implementations dropped nothing.
-_HTML_TO_STRING = 65
-_HTML_QUERY = 63
+_HTML_TO_STRING = 176
+_HTML_QUERY = 136
 _HTML_TEXT = 56
 
 CELLS: dict[str, Cell] = {
@@ -247,14 +235,16 @@ CELLS: dict[str, Cell] = {
                             "bytes_to_string(@Array<Byte>.0)", 44),
     "url_encode": Cell("String", 'let @String = "a b";', "url_encode(@String.0)", 32),
     "url_decode": Cell("Result<String, String>", "", 'url_decode("a%20b")', 44,
-                       _URL_DECODE_IN_MODULE),
+                       _URL_DECODE),
     "url_parse": Cell("Result<UrlParts, String>", "", 'url_parse("https://e.com/p?q=1#f")', 92),
     "url_join": Cell("String", 'let @UrlParts = UrlParts("https", "e.com", "/p", "q=1", "f");',
                      "url_join(@UrlParts.0)", 48),
     "md_parse": Cell("Result<MdBlock, String>", "", 'md_parse("# a")', 132, _MD_PARSE),
-    "md_render": Cell("String", _MD, "md_render(@MdBlock.0)", 40, _MD_RENDER_IN_MODULE),
+    "md_render": Cell("String", _MD, "md_render(@MdBlock.0)", 40, _MD_RENDER),
+    # The array of one text (16) beside the two cells: the text is the
+    # block's own string, not a copy.
     "md_extract_code_blocks": Cell("Array<String>", _MD,
-                                   'md_extract_code_blocks(@MdBlock.0, "vera")', 40, _MD_WALK),
+                                   'md_extract_code_blocks(@MdBlock.0, "vera")', 32, _MD_WALK),
     # A `Bool` is not a heap value: these two keep an `Int` cell (8) beside
     # `array_range`'s, and hold nothing of the call's.  `md_has_code_block`
     # also drops the array `md_extract_code_blocks` returns it (16).
@@ -285,7 +275,7 @@ CELLS: dict[str, Cell] = {
     "json_get_array": Cell("Option<Array<Json>>", _N, 'json_get_array(@Json.0, "k")', 28, _PRELUDE),
     "html_parse": Cell("Result<HtmlNode, String>", "", 'html_parse("<p>a</p>")', 132),
     "html_to_string": Cell("String", _H, "html_to_string(@HtmlNode.0)", 24,
-                             _HTML_TO_STRING),
+                           _HTML_TO_STRING),
     # #1731: `html_query` returns a `Result`, whose `Ok` box (16) holds the
     # empty array (8) beside the loop's 12; the host's bare array kept 16.
     "html_query": Cell("Result<Array<HtmlNode>, String>", _H,
@@ -359,6 +349,7 @@ _SRC = "\n".join(_function(i, CELLS[name]) for i, name in enumerate(_NAMES))
 
 def _compile(source: str, name: str, eager: bool) -> CompileResult:
     with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("VERA_WORK_COUNTERS", "1")
         if eager:
             patch.setenv("VERA_EAGER_GC", "1")
         else:
@@ -384,6 +375,22 @@ def _growth(module: CompileResult, fn: str) -> int:
         assert ran.trap is None, (fn, ran.trap)
         peaks.append(ran.execution.peak_heap_bytes)
     return peaks[1] - peaks[0]
+
+
+def _allocated(module: CompileResult, fn: str) -> int:
+    """The bytes a run allocates a kept result: the `alloc_bytes` counter at
+    100, 200, 400 and 600 results, the same over every window."""
+    ns = (100, 200, 400, 600)
+    counts = []
+    for n in ns:
+        ran = pipeline.run(module, fn, [n])
+        assert ran.trap is None, (fn, ran.trap)
+        counts.append(ran.execution.work["alloc_bytes"])
+    per = {(counts[i + 1] - counts[i]) / (ns[i + 1] - ns[i]) for i in range(3)}
+    assert len(per) == 1, (fn, counts)
+    figure = per.pop()
+    assert figure == int(figure), (fn, counts)
+    return int(figure)
 
 
 class AllocatorHeld(Exception):
@@ -414,13 +421,47 @@ _ALLOCATOR_HELD: dict[tuple[str, str], tuple[int, str]] = {
     for name in _NAMES for collection in ("eager", "ordinary")])
 def test_a_kept_result_holds_its_own_blocks(name: str, collection: str) -> None:
     cell = CELLS[name]
-    eager = collection == "eager"
-    bound = cell.kept if eager else cell.kept + cell.dropped
-    growth = _growth(_module(eager), f"k{_NAMES.index(name)}")
+    fn = f"k{_NAMES.index(name)}"
+    if collection == "ordinary":
+        assert _allocated(_module(False), fn) == cell.kept + cell.dropped, name
+        return
+    growth = _growth(_module(True), fn)
     held = _ALLOCATOR_HELD.get((name, collection))
     if held is not None and growth == 300 * held[0]:
         raise AllocatorHeld(f"{name} under {collection} collection: {growth / 300} bytes a kept result")
-    assert growth <= 300 * bound, (name, collection, growth / 300, bound)
+    assert growth <= 300 * cell.kept, (name, collection, growth / 300, cell.kept)
+
+
+#: An exported function holding a string literal of *pad* bytes, so the data
+#: segment, and the heap above it, moves while the cell's own code does not.
+def _padding(pad: int) -> str:
+    return (f"public fn pad(-> @Nat)\n  requires(true)\n  ensures(true)\n"
+            f"  effects(pure)\n{{\n  string_length(\"{'x' * pad}\")\n}}\n")
+
+
+def _at_three_heap_starts(name: str) -> dict[int, int]:
+    """The cell alone, its heap moved by one and two 16 KiB steps of the
+    shadow stack's alignment: the ordinary column's figure at each start."""
+    figures = {}
+    for pad in (0, 16384, 32768):
+        source = _function(0, CELLS[name]) + "\n" + _padding(pad)
+        figures[pad] = _allocated(_compile(source, f"pad{pad}", False), "k0")
+    return figures
+
+
+def test_repro_url_decode_measures_the_same_wherever_the_heap_starts() -> None:
+    """The heap high-water's growth read 55.4, 111.1 and 156.0 bytes a
+    result at these three starts: it stops near the end of memory while
+    collections recycle, then moves a 64 KiB page at a time, so it counted
+    the pages that fall in the window, by the heap's start modulo 64 KiB."""
+    cell = CELLS["url_decode"]
+    assert set(_at_three_heap_starts("url_decode").values()) == {cell.kept + cell.dropped}
+
+
+def test_repro_md_render_measures_the_same_wherever_the_heap_starts() -> None:
+    """The heap high-water's growth read 0, 215.1 and 0 bytes a result."""
+    cell = CELLS["md_render"]
+    assert set(_at_three_heap_starts("md_render").values()) == {cell.kept + cell.dropped}
 
 
 def _heap_returning() -> set[str]:
@@ -479,11 +520,13 @@ def test_repro_a_kept_float_text_holds_no_working_memory() -> None:
     high-water as `n` three-byte slices kept the same way do, with every
     allocation collecting and without.  The printer's 800-byte working
     block, once a collection freed it, was given whole to a later text:
-    824 bytes an item under `VERA_EAGER_GC=1` against the slice's 24."""
-    for eager in (False, True):
-        module = _compile(_REPRO_SRC, "repro_eager" if eager else "repro", eager)
-        texts, slices = _growth(module, "texts"), _growth(module, "slices3")
-        assert texts == slices == 300 * 24, (eager, texts, slices)
+    824 bytes an item under `VERA_EAGER_GC=1` against the slice's 24.  Under
+    the ordinary collector the two allocate the same, 24 bytes an item."""
+    module = _compile(_REPRO_SRC, "repro", False)
+    assert _allocated(module, "texts") == _allocated(module, "slices3") == 24
+    module = _compile(_REPRO_SRC, "repro_eager", True)
+    texts, slices = _growth(module, "texts"), _growth(module, "slices3")
+    assert texts == slices == 300 * 24, (texts, slices)
 
 
 #: Texts of two lengths kept in an array, more rendered and dropped after it
