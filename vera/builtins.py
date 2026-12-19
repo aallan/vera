@@ -540,15 +540,10 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.81", lowering=Inline("_translate_url_parse")),
     _fn("url_join", (_URL_PARTS,), STRING,
         since="0.0.81", lowering=Inline("_translate_url_join")),
-    # --- Html (§9.7.4): host imports; `html_attr` is the library's ------
+    # --- Html (§9.7.4): the parser is a host import; the readers and
+    # `html_attr` are the library's (`html.vera`, #1731) ------------------
     _fn("html_parse", (STRING,), _result(_HTML, STRING),
         since="0.0.100", lowering=Host("_translate_html_parse", "html")),
-    _fn("html_to_string", (_HTML,), STRING,
-        since="0.0.100", lowering=Host("_translate_html_to_string", "html")),
-    _fn("html_query", (_HTML, STRING), _array(_HTML),
-        since="0.0.100", lowering=Host("_translate_html_query", "html")),
-    _fn("html_text", (_HTML,), STRING,
-        since="0.0.100", lowering=Host("_translate_html_text", "html")),
     # --- Regex (§9.6.15): host imports ------------------------------------
     _fn("regex_match", (STRING, STRING), _result(BOOL, STRING),
         since="0.0.86", lowering=Host("_translate_regex_match", "regex")),
@@ -730,7 +725,10 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "json_get_bool": "0.0.119",
     "json_get_int": "0.0.119",
     "json_get_array": "0.0.119",
-    # --- Html (`html.vera`) ----------------------------------------------
+    # --- Html: the readers and the accessor (`html.vera`, #1731) ---------
+    "html_to_string": "0.0.100",
+    "html_query": "0.0.100",
+    "html_text": "0.0.100",
     "html_attr": "0.0.100",
     # --- Markdown: parse, render and the accessors (`markdown.vera`,
     # #1731) -------------------------------------------------------------
@@ -1051,9 +1049,6 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
     # --- Html: the parser builds an `HtmlElement`'s `Map` through the
     # module's own functions (#1676) ----------------------------------------
     _heap("html", "html_parse", _I32_PAIR, ("i32",)),
-    _heap("html", "html_to_string", ("i32",), _I32_PAIR),
-    _heap("html", "html_query", ("i32", "i32", "i32"), _I32_PAIR),
-    _heap("html", "html_text", ("i32",), _I32_PAIR),
     # --- Http effect operations --------------------------------------------
     _heap("http", "http_get", _I32_PAIR, ("i32",), "Http.get"),
     _heap("http", "http_post", ("i32", "i32", "i32", "i32"), ("i32",), "Http.post"),

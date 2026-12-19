@@ -57,6 +57,7 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/float_print.py",
     "vera/wasm/calls_strings.py",
     "vera/codegen/assembly.py",
+    "vera/library/html.vera",
     "vera/library/markdown.vera",
 ])
 
@@ -129,9 +130,27 @@ _MD_PARSE = 96
 # state and the text it extends) collect as they build up, so the high-water
 # does not grow beside the 40.  The 136 is the host implementation's bound.
 _MD_RENDER = 136
+# #1731 (the HTML readers): this file's module holds the readers' library
+# code now, and its heap starts 240 bytes later, so under the ordinary
+# collector `md_render`'s run grows the memory by one 64 KiB page between
+# 200 and 300 results, where it grew none: 215.1 bytes a result over the
+# 300 the measure divides by.  Compiled alone, the cell grows nothing.
+_MD_RENDER_IN_MODULE = 176
 # `md_has_heading`, `md_has_code_block` and `md_extract_code_blocks` answer a
 # lone leaf block without a walk, and so drop nothing of their own.
 _MD_WALK = 0
+# The three HTML readers are Vera code in the library (#1731) and walk the
+# tree over frames on the heap (`vera_html_walk`): the step log, the frame
+# array and the tuples each step pushes are dropped when the call returns.
+# What collects of them depends on where the module's collections fall, so
+# each bound is the larger of two measures on `HtmlText("a")` under the
+# ordinary collector: the cell compiled alone and in this file's module.
+# The high-water grows 88.3 bytes a result for `html_to_string` (24 kept),
+# 98.8 for `html_query` (36 kept) and 80 for `html_text` (24 kept); the
+# host implementations dropped nothing.
+_HTML_TO_STRING = 65
+_HTML_QUERY = 63
+_HTML_TEXT = 56
 
 CELLS: dict[str, Cell] = {
     "array_append": Cell("Array<Int>", _A, "array_append(@Array<Int>.0, 3)", 48),
@@ -216,7 +235,7 @@ CELLS: dict[str, Cell] = {
     "url_join": Cell("String", 'let @UrlParts = UrlParts("https", "e.com", "/p", "q=1", "f");',
                      "url_join(@UrlParts.0)", 48),
     "md_parse": Cell("Result<MdBlock, String>", "", 'md_parse("# a")', 132, _MD_PARSE),
-    "md_render": Cell("String", _MD, "md_render(@MdBlock.0)", 40, _MD_RENDER),
+    "md_render": Cell("String", _MD, "md_render(@MdBlock.0)", 40, _MD_RENDER_IN_MODULE),
     "md_extract_code_blocks": Cell("Array<String>", _MD,
                                    'md_extract_code_blocks(@MdBlock.0, "vera")', 40, _MD_WALK),
     # A `Bool` is not a heap value: these two keep an `Int` cell (8) beside
@@ -248,9 +267,13 @@ CELLS: dict[str, Cell] = {
     "json_get_int": Cell("Option<Int>", _N, 'json_get_int(@Json.0, "k")', 28, _PRELUDE),
     "json_get_array": Cell("Option<Array<Json>>", _N, 'json_get_array(@Json.0, "k")', 28, _PRELUDE),
     "html_parse": Cell("Result<HtmlNode, String>", "", 'html_parse("<p>a</p>")', 132),
-    "html_to_string": Cell("String", _H, "html_to_string(@HtmlNode.0)", 24),
-    "html_query": Cell("Array<HtmlNode>", _H, 'html_query(@HtmlNode.0, "p")', 16),
-    "html_text": Cell("String", _H, "html_text(@HtmlNode.0)", 24),
+    "html_to_string": Cell("String", _H, "html_to_string(@HtmlNode.0)", 24,
+                             _HTML_TO_STRING),
+    # #1731: `html_query` returns a `Result`, whose `Ok` box (16) holds the
+    # empty array (8) beside the loop's 12; the host's bare array kept 16.
+    "html_query": Cell("Result<Array<HtmlNode>, String>", _H,
+                       'html_query(@HtmlNode.0, "p")', 36, _HTML_QUERY),
+    "html_text": Cell("String", _H, "html_text(@HtmlNode.0)", 24, _HTML_TEXT),
     "html_attr": Cell("Option<String>", _H, 'html_attr(@HtmlNode.0, "k")', 28),
     "regex_match": Cell("Result<Bool, String>", "", 'regex_match("ab", "a")', 28),
     "regex_find": Cell("Result<Option<String>, String>", "", 'regex_find("ab", "a")', 52),
