@@ -409,6 +409,13 @@ USES: dict[str, tuple[str, int]] = {
     "base64_decode": (
         'match base64_decode("/w==") { Ok(@String) -> 1, Err(@String) -> 4 }',
         4),
+    # An escaped character of two bytes, then an escape that is no
+    # character, so a decoder that drops a byte or keeps `%FF` prints 0
+    # (#509).
+    "url_decode": (
+        'match url_decode("%C3%A9") { Ok(@String) -> if @String.0 == "é" then {'
+        ' match url_decode("%FF") { Ok(@String) -> 0, Err(@String) -> 11 } } else { 0 },'
+        " Err(@String) -> 0 }", 11),
     # The operations the library defines, called as operations.  A path
     # under a directory that does not exist fails on every host, the
     # browser's included, so the cell writes nothing and reads nothing.
@@ -776,7 +783,7 @@ def test_repro_the_registry_follows_the_library_file(tmp_path: Path) -> None:
 def test_a_library_function_without_a_since_is_refused(tmp_path: Path) -> None:
     """`LIBRARY_SINCE` holds the one fact a declaration cannot state, and
     the registry refuses to build when its keys are not exactly the
-    library's functions."""
+    library's built-ins."""
     site = tmp_path / "site"
     package = _installed_copy(site)
     json_file = package / "library" / "json.vera"
@@ -787,7 +794,7 @@ def test_a_library_function_without_a_since_is_refused(tmp_path: Path) -> None:
         capture_output=True, text=True, encoding="utf-8", timeout=120,
         check=False)
     assert listed.returncode != 0
-    assert "LIBRARY_SINCE must name exactly the library's functions" in listed.stderr
+    assert "LIBRARY_SINCE must name exactly the library's built-ins" in listed.stderr
     assert "missing ['json_is_null']" in listed.stderr
 
 
@@ -1454,6 +1461,12 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                            ("verified", "index_bounds"): 2, ("tier3", "index_bounds"): 2,
                            ("verified", "int_overflow"): 14, ("tier3", "int_overflow"): 3,
                            ("tier3", "nat_sub"): 3},
+    # `url_decode`'s decoder reads its bytes through `string_char_code`,
+    # three reads whose index domain is checked at run time; its measure is
+    # left to the run here, as every library measure is.
+    "url_decode": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                   ("tier3", "call_pre"): 3, ("tier3", "decreases"): 1,
+                   ("verified", "int_overflow"): 8, ("verified", "nat_sub"): 2},
     # #1731: the two reads.  A read loop's fuel is a `Nat` the
     # verifier cannot bound, so its `decreases` is checked where it runs.
     "io_read_line": {("verified", "requires"): 3, ("verified", "ensures"): 3,

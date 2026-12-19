@@ -194,13 +194,13 @@ class ModulesMixin:
         # 1. Build import filter, unioned across repeated imports of one
         # path (#1433) — the one derivation the verifier and codegen read too.
         self._import_names.update(merged_import_filters(program.imports))
-        # #1731: a function name in the library's reserved namespace in an
-        # import's name list, which no module can export.
+        # #1731: a name in the library's reserved namespace in an import's
+        # name list, a function's or a type's, which no module can export.
         for imp in program.imports:
             for name in imp.names or ():
-                if name[:1].islower():
-                    self._refuse_library_name(
-                        imp, name, "function", declared=False)
+                self._refuse_library_name(
+                    imp, name, "function" if name[:1].islower() else "type",
+                    declared=False)
         resolved_paths = {m.path for m in self._resolved_modules}
         # #1489: an import whose module did not resolve (E011/E012/E013)
         # supplies nothing; E136 names it when a type it lists is used.

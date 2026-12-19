@@ -27,6 +27,7 @@ fails here until it is decided.
 from __future__ import annotations
 
 import dataclasses
+import re
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -312,12 +313,171 @@ class TestTheMessages:
 
 
 # =====================================================================
+# The name an E154 suggests is one the program can take
+# =====================================================================
+#
+# An E154 that prints a replacement name prints the one
+# ``vera.prelude.outside_library_namespace`` chooses.  The class: the name
+# suggested, put in place of the refused one everywhere the program writes
+# it, must leave a program that checks clean.  Not E154 again (the rest is
+# itself in the namespace), not E151, E152, E153 or E158 (the rest is a
+# built-in, a built-in effect, a keyword or a reserved type), not a parse
+# error (the rest does not begin as the identifier must), and not a second
+# declaration of a name the program already declares.
+
+_SUGGESTED = re.compile(r"for example '([^']*)'")
+
+
+def _function_names() -> list[str]:
+    """Refused function-form names: every name a function cannot take,
+    under the prefix, and the shapes of the rest that are no identifier."""
+    from vera.checker.registration import (
+        _RESERVED_FN_NAMES,
+        builtin_ability_ops,
+        builtin_reject_names,
+        grammar_keyword_names,
+    )
+
+    rests = (set(builtin_reject_names()) | set(grammar_keyword_names())
+             | set(_RESERVED_FN_NAMES) | set(builtin_ability_ops())
+             | {"main", "site_fn"})
+    names = {f"vera_{rest}" for rest in rests}
+    names |= {"vera_" * depth + "x" for depth in (2, 3, 4)}
+    names |= {"vera_", "vera_vera_", "vera_1x", "vera__x", "vera_X",
+              "vera_VeraX", "vera_Vera0"}
+    return sorted(names)
+
+
+def _type_names() -> list[str]:
+    """Refused type-form names: every name a type, an effect or an ability
+    cannot take, under the prefix, and the shapes of the rest that are no
+    type name."""
+    from vera.checker.registration import (
+        builtin_ability_names,
+        builtin_effect_names,
+    )
+    from vera.prelude import reserved_type_names
+    from vera.types import PRIMITIVES
+
+    rests = (set(reserved_type_names()) | set(PRIMITIVES)
+             | set(builtin_effect_names()) | set(builtin_ability_names())
+             | {"Mk", "Zz"})
+    names = {f"Vera{rest}" for rest in rests}
+    names |= {"Vera" * depth + "X" for depth in (2, 3, 4)}
+    names |= {"Vera0", "Vera0Fn", "VeraVera0", "VeraX_"}
+    return sorted(names)
+
+
+def _function_program(name: str) -> str:
+    return (f"private fn {name}(@Nat -> @Nat)\n{C}{{\n  @Nat.0\n}}\n\n"
+            f"public fn main(@Unit -> @Nat)\n{C}{{\n  {name}(1)\n}}\n")
+
+
+def _type_program(name: str, kind: str) -> str:
+    """A ``data`` type or an effect named *name*, beside a constructor
+    ``Mk`` and an effect ``Zz`` the program declares, so a suggestion that
+    takes either collides."""
+    decl = (f"private data {name} {{ Mk(Nat) }}\n\n" if kind == "data"
+            else f"effect {name} {{\n  op zz_op(Nat -> Nat);\n}}\n\n")
+    other = ("effect Zz {\n  op zz_other(Nat -> Nat);\n}\n\n" if kind == "data"
+             else "private data Box { Mk(Nat) }\n\n")
+    return (decl + other
+            + f"public fn main(@Unit -> @Nat)\n{C}{{\n  1\n}}\n")
+
+
+def _suggestion(errors: list[Diagnostic], name: str) -> str:
+    """The one name every E154 about *name* suggests."""
+    suggested = {m.group(1) for d in errors
+                 if d.error_code == "E154" and f"'{name}'" in d.description
+                 for m in [_SUGGESTED.search(d.fix)] if m}
+    assert len(suggested) == 1, _describe(errors)
+    (only,) = suggested
+    return only
+
+
+def _renamed(text: str, name: str, new: str) -> str:
+    return re.sub(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])",
+                  new, text)
+
+
+def _apply(tmp_path: Path, text: str, name: str) -> tuple[str, list[Diagnostic]]:
+    """Check *text*, take the name its E154s suggest for *name*, and check
+    the program with that name in its place."""
+    first = tmp_path / "first"
+    first.mkdir()
+    errors = _check(first, {"main.vera": text})
+    new = _suggestion(errors, name)
+    second = tmp_path / "second"
+    second.mkdir()
+    return new, _check(second, {"main.vera": _renamed(text, name, new)})
+
+
+class TestTheSuggestion:
+    """Every refused name, its suggestion applied, checks clean."""
+
+    @pytest.mark.parametrize("name", _function_names())
+    def test_function_form(self, tmp_path: Path, name: str) -> None:
+        new, errors = _apply(tmp_path, _function_program(name), name)
+        assert errors == [], (new, _describe(errors))
+
+    @pytest.mark.parametrize("kind", ["data", "effect"])
+    @pytest.mark.parametrize("name", _type_names())
+    def test_type_form(self, tmp_path: Path, name: str, kind: str) -> None:
+        new, errors = _apply(tmp_path, _type_program(name, kind), name)
+        assert errors == [], (new, _describe(errors))
+
+
+def test_repro_the_suggestion_for_a_doubled_prefix_is_not_reserved(
+        tmp_path: Path) -> None:
+    """``vera_vera_x`` once suggested ``vera_x``, itself E154."""
+    new, errors = _apply(tmp_path, _function_program("vera_vera_x"),
+                         "vera_vera_x")
+    assert new == "my_vera_x"
+    assert errors == [], _describe(errors)
+
+
+def test_repro_the_suggestion_for_a_built_in_rest_is_not_a_built_in(
+        tmp_path: Path) -> None:
+    """``vera_abs`` once suggested ``abs``, a built-in (E151)."""
+    new, errors = _apply(tmp_path, _function_program("vera_abs"), "vera_abs")
+    assert new == "my_abs"
+    assert errors == [], _describe(errors)
+
+
+def test_repro_the_suggestion_steps_past_a_name_the_program_declares(
+        tmp_path: Path) -> None:
+    """The program declares the rest and the rest under ``my_``: the
+    suggestion is the first name after them, the same at both E154s."""
+    text = (_helper("x") + _helper("my_x") + _function_program("vera_x"))
+    new, errors = _apply(tmp_path, text, "vera_x")
+    assert new == "my_x2"
+    assert errors == [], _describe(errors)
+
+
+def test_repro_the_suggestion_is_a_function_of_the_name_and_the_taken_set(
+        ) -> None:
+    """Deterministic, and it ends: each candidate is tried once, in order."""
+    from vera.prelude import outside_library_namespace
+
+    taken = {"x", "my_x", "my_x2"}
+    assert outside_library_namespace("vera_x", taken.__contains__) == "my_x3"
+    assert outside_library_namespace("vera_", lambda _: False) == "my_vera_"
+    assert outside_library_namespace("Vera0Fn", lambda _: False) == "My0Fn"
+    assert outside_library_namespace("VeraOption", {"Option"}.__contains__) == (
+        "MyOption")
+    with pytest.raises(ValueError):
+        outside_library_namespace("ordinary", lambda _: False)
+
+
+# =====================================================================
 # The boundary, read from the grammar
 # =====================================================================
 
-def _lower_ident_productions() -> set[str]:
-    """Every alternative of the grammar whose expansion writes
-    ``LOWER_IDENT``, by its alias (or its rule, unaliased)."""
+def _identifier_productions() -> set[tuple[str, str]]:
+    """Every alternative of the grammar whose expansion writes a name, by
+    its alias (or its rule, unaliased), with the terminal it writes:
+    ``LOWER_IDENT`` or ``UPPER_IDENT``, the two a program writes a name
+    with."""
     builder = GrammarBuilder()
     builder.load_grammar(GRAMMAR.read_text(encoding="utf-8"), "<vera>")
 
@@ -328,7 +488,7 @@ def _lower_ident_productions() -> set[str]:
         elif isinstance(node, Terminal):
             out.add(node.name)
 
-    found: set[str] = set()
+    found: set[tuple[str, str]] = set()
     for rule, definition in builder._definitions.items():
         if definition.is_term:
             continue
@@ -341,16 +501,154 @@ def _lower_ident_productions() -> set[str]:
             else:
                 terminals(alt, names)
                 label = str(rule)
-            if "LOWER_IDENT" in names:
-                found.add(label)
+            found.update((label, t) for t in names
+                         & {"LOWER_IDENT", "UPPER_IDENT"})
     return found
 
 
+#: A name in the type form of the namespace that nothing declares.
+TYPE_NAME = "VeraThing"
+
+
+def _type_form_program(production: str, name: str) -> dict[str, str]:
+    """A program writing *name* in the uppercase position of
+    *production*, nothing else wrong with it."""
+    def site(sig: str, body: str, contract: str = C,
+             forall: str = "") -> str:
+        return (f"private {forall}fn site_fn{sig}\n{contract}{{\n"
+                f"  {body}\n}}\n\n")
+
+    def ensures(clause: str) -> str:
+        return f"  requires(true)\n  ensures({clause})\n  effects(pure)\n"
+
+    def row(entry: str) -> str:
+        return f"  requires(true)\n  ensures(true)\n  effects(<{entry}>)\n"
+
+    opt = "@Option<Nat>"
+    shapes = {
+        "import_name": site("(@Nat -> @Nat)", "@Nat.0"),
+        "type_var_list": site("(@Nat -> @Nat)", "@Nat.0",
+                              forall=f"forall<{name}> "),
+        "effect_ref": site("(@Nat -> @Nat)", "@Nat.0", row(name)),
+        "qualified_effect_ref": site("(@Nat -> @Nat)", "@Nat.0",
+                                     row(f"{name}.Foo")),
+        "data_decl": f"private data {name} {{ Mk }}\n\n",
+        "fields_constructor": f"private data Box {{ {name}(Nat) }}\n\n",
+        "nullary_constructor": f"private data Box {{ {name} }}\n\n",
+        "type_alias_decl": f"type {name} = Nat;\n\n",
+        "effect_decl": f"effect {name} {{\n  op zz(Nat -> Nat);\n}}\n\n",
+        "ability_decl": f"ability {name}<A> {{\n  op zz(A -> Nat);\n}}\n\n",
+        "ability_constraint": site("(@T -> @Nat)", "1",
+                                   forall=f"forall<T where {name}<T>> "),
+        "named_type": site(f"(@{name} -> @Nat)", "1"),
+        "slot_ref": site("(@Nat -> @Nat)", f"@{name}.0"),
+        "result_ref": site("(@Nat -> @Nat)", "@Nat.0",
+                           ensures(f"@{name}.result == 1")),
+        "constructor_call": site("(@Nat -> @Nat)",
+                                 f"let @Nat = {name}(1);\n  1"),
+        "nullary_constructor_expr": site("(@Nat -> @Nat)",
+                                         f"let @Nat = {name};\n  1"),
+        "qualified_call": site("(@Nat -> @Nat)", f"{name}.get(())"),
+        "constructor_pattern": site(
+            f"({opt} -> @Nat)",
+            f"match {opt}.0 {{\n    {name}(@Nat) -> 1,\n    None -> 0\n  }}"),
+        "nullary_pattern": site(
+            f"({opt} -> @Nat)",
+            f"match {opt}.0 {{\n    {name} -> 1,\n    Some(@Nat) -> 0\n  }}"),
+        "tuple_destruct": site("(@Nat -> @Nat)",
+                               f"let {name}<@Nat, @Nat> = Tuple(1, 2);\n"
+                               f"  @Nat.0"),
+    }
+    imports = f"import sup({name});\n\n" if production == "import_name" else ""
+    main_fn = f"public fn main(@Unit -> @Nat)\n{C}{{\n  1\n}}\n"
+    files = {"main.vera": imports + shapes[production] + main_fn}
+    if imports:
+        files["sup.vera"] = "module sup;\n\n" + _public("sup_id")
+    return files
+
+
+#: Every grammar production that writes an uppercase name, and the code a
+#: program writing a name in the type form of the namespace there draws.
+#: E154 where the program declares, binds, imports or names a type; where
+#: it mentions a constructor, an effect, an ability or a slot of a type,
+#: the code for a name nothing in scope declares, which is every such name:
+#: no module can declare one (the E154 rows above).
+TYPE_FORM_VERDICTS: dict[str, str] = {
+    "import_name": "E154",
+    "type_var_list": "E154",
+    "data_decl": "E154",
+    "fields_constructor": "E154",
+    "nullary_constructor": "E154",
+    "type_alias_decl": "E154",
+    "effect_decl": "E154",
+    "ability_decl": "E154",
+    "named_type": "E154",
+    "effect_ref": "E338",
+    "qualified_effect_ref": "E338",
+    "ability_constraint": "E180",
+    "slot_ref": "E130",
+    "result_ref": "E163",
+    "constructor_call": "E210",
+    "nullary_constructor_expr": "E214",
+    "qualified_call": "E220",
+    "constructor_pattern": "E320",
+    "nullary_pattern": "E322",
+    "tuple_destruct": "E320",
+}
+
+
 class TestTheBoundary:
-    def test_every_production_that_writes_a_lowercase_name_is_decided(
-            self) -> None:
-        decided = set(POSITIONS) | set(NOT_FUNCTION_NAMES)
-        assert _lower_ident_productions() == decided
+    def test_every_production_that_writes_a_name_is_decided(self) -> None:
+        """Every production that writes a name, lowercase or uppercase, has
+        a verdict: a row of the function-form matrix or of
+        :data:`NOT_FUNCTION_NAMES` for a lowercase name, a row of
+        :data:`TYPE_FORM_VERDICTS` for an uppercase one."""
+        decided = ({(p, "LOWER_IDENT") for p in POSITIONS}
+                   | {(p, "LOWER_IDENT") for p in NOT_FUNCTION_NAMES}
+                   | {(p, "UPPER_IDENT") for p in TYPE_FORM_VERDICTS})
+        assert _identifier_productions() == decided
+
+    @pytest.mark.parametrize("production", sorted(TYPE_FORM_VERDICTS))
+    def test_type_form(self, tmp_path: Path, production: str) -> None:
+        """The verdict holds: the program is refused, with that code first
+        and the name in its text."""
+        errors = _check(tmp_path, _type_form_program(production, TYPE_NAME))
+        assert errors, f"{production} accepted {TYPE_NAME}"
+        assert errors[0].error_code == TYPE_FORM_VERDICTS[production], (
+            _describe(errors))
+        assert TYPE_NAME in errors[0].description, _describe(errors)
+
+
+def test_repro_an_uppercase_reserved_name_in_an_import_list_is_refused(
+        tmp_path: Path) -> None:
+    """``import sup(VeraThing);`` was accepted, where ``import
+    sup(vera_x);`` was E154: the rail asked about lowercase names only."""
+    errors = _check(tmp_path, _type_form_program("import_name", TYPE_NAME))
+    assert _describe(errors) == [
+        ("E154", f"Type name '{TYPE_NAME}' is reserved for the library.")]
+    (diag,) = errors
+    assert "'Thing'" in diag.fix
+
+
+@pytest.mark.parametrize("entry", [LIBRARY_NAME, "io_read_file"])
+def test_repro_library_since_holds_the_built_ins_alone(
+        monkeypatch: pytest.MonkeyPatch, entry: str) -> None:
+    """``LIBRARY_SINCE``'s keys are the library's built-ins: an entry for a
+    function in the reserved namespace, or for an operation's definition,
+    makes the registry refuse to build (vera/README.md)."""
+    from vera import builtins as registry
+    from vera.prelude import _library_fns, library_builtins
+
+    assert entry in {fn.name for fn in _library_fns()}
+    monkeypatch.setitem(registry.LIBRARY_SINCE, entry, "0.0.1")  # type: ignore[index]
+    library_builtins.cache_clear()
+    try:
+        with pytest.raises(ValueError, match=re.escape(
+                f"not a built-in ['{entry}']")):
+            library_builtins()
+    finally:
+        monkeypatch.undo()
+        library_builtins.cache_clear()
 
 
 # =====================================================================

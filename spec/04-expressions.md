@@ -399,7 +399,7 @@ base64_decode_bytes(@String.0)          -- returns Result<Array<Byte>, String>
 string_to_bytes(@String.0)              -- returns Array<Byte> (the string's UTF-8 bytes)
 bytes_to_string(@Array<Byte>.0)         -- returns Result<String, String> (UTF-8 decode)
 url_encode(@String.0)                   -- returns String (RFC 3986 percent-encoding)
-url_decode(@String.0)                   -- returns Result<String, String>
+url_decode(@String.0)                   -- returns Result<String, String> (Err unless the bytes are UTF-8)
 url_parse(@String.0)                    -- returns Result<UrlParts, String>
 url_join(@UrlParts.0)                   -- returns String
 async(@T.0)                            -- returns Future<T> (effects(<Async>))

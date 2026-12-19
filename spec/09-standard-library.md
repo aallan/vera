@@ -67,9 +67,9 @@ Each library function is declared `private` in its file: a program calls one fro
 
 A library function may declare `where` helpers (Chapter 5, Sections 5.6.2 and 5.8).  A helper is local to the function that declares it, and it is checked and compiled with that function.  It is verified with the library's bodies, against its own contracts, as the next paragraph says.  A program's module holds a helper exactly when it holds the helper's function.  A helper's name is not reserved: a program may declare a function or a helper of the same name, and a call of it by name from a program is refused as a call of an unknown function (E200).  A check that fails in a helper's body is reported as a check in its function's body is: at the program's call that reached the library, naming the library function.  `json_parse` and `json_stringify` are written so (Section 9.7.1).
 
-A top-level library function whose name begins with `vera_` is in the library's reserved namespace (§8.4.1): it is the library's own, shared by its built-ins where a `where` helper would serve one function only, and it is not a built-in. It is reached, compiled for each generic instance a reached body needs, and verified with the library's bodies against its own contract, as any library function is, and a library body calling one reads it through its signature, so its `requires` is an obligation at each library call. A program can neither declare such a name nor call it (**E154**, whether or not the library declares it); `vera builtins` does not list one. A check that fails in its body is placed as one in any library body is, at the program's call that reached the library, and its message says it is in the library without naming the internal function. `vera_json_cell` in `json.vera`, the three-element cell of the work stack `json_parse` and `json_stringify` each keep on the heap, is one.
+A top-level library function whose name begins with `vera_` is in the library's reserved namespace (§8.4.1): it is the library's own, shared by its built-ins where a `where` helper would serve one function only, and it is not a built-in. It is reached, compiled for each generic instance a reached body needs, and verified with the library's bodies against its own contract, as any library function is, and a library body calling one reads it through its signature, so its `requires` is an obligation at each library call. A program can neither declare such a name nor call it (**E154**, whether or not the library declares it); `vera builtins` does not list one. A check that fails in its body is placed as one in any library body is, at the program's call that reached the library. A contract check names the function whose contract failed by its signature and the clause, as every contract check does (Chapter 11, Section 11.8.5). Any other check says `(in the library)` where a check in a built-in's body names the built-in, and names no function: its message is interned once, in the one compiled function every built-in that reaches it shares, so it cannot name the built-in the program called. `vera_json_cell` in `json.vera`, the three-element cell of the work stack `json_parse` and `json_stringify` each keep on the heap, is one.
 
-The library's bodies are verified once, against their own contracts, as a program of their own; a program's verification covers the program's own declarations and reads a library function only through its signature.  A failure inside a library function is never reported at a line of the library's source: it is reported at the program's call that reached the library, naming the library function and the check that failed (Section 0.5.1).
+The library's bodies are verified once, against their own contracts, as a program of their own; a program's verification covers the program's own declarations and reads a library function only through its signature.  A failure inside a library function is never reported at a line of the library's source: it is reported at the program's call that reached the library, naming the check that failed and the library function it failed in, or, in a function in the library's reserved namespace, what the paragraph above says (Section 0.5.1).
 
 The prelude is a module whose names are **reserved** (§8.4.1): a `data` declaration, a `type` alias or a type parameter named after one of its data types is refused at check (**E158**), and a function or a `where` helper named after one of its functions (**E151**, or **E154** for a name beginning with `vera_`), in the entry file and in every module, so each prelude name means the prelude's declaration everywhere. A program that wants a variant of its own declares it under a name of its own (`data Maybe<T> { Nothing, Just(T) }`). Constructor names are not reserved.
 
@@ -1884,20 +1884,28 @@ public fn url_decode(@String -> @Result<String, String>)
   effects(pure)
 ```
 
-Decodes a percent-encoded string (RFC 3986). Each `%XX` sequence is converted to the byte with that hexadecimal value. Both uppercase and lowercase hex digits are accepted. Returns `Ok(String)` on success or `Err(String)` with an error message on failure.
+Decodes a percent-encoded string (RFC 3986) to the text its bytes are. Each `%XX` sequence is converted to the byte with that hexadecimal value, and every other byte, `+` included, is itself. Both uppercase and lowercase hex digits are accepted. The decoded bytes are then held to `bytes_to_string` (§9.6.11), the one UTF-8 validator, written so in the standard library. Returns `Ok(String)` on success or `Err(String)` with an error message on failure.
 
 **Error conditions:**
 
-- `"invalid percent-encoding"`: truncated `%` sequence (fewer than 2 hex digits following `%`) or invalid hex digits
+- `"invalid percent-encoding"`: a `%` that two hexadecimal digits do not follow, because the input ends first or a character after it is not one
+- `"invalid UTF-8 after percent-decoding"`: the escapes are well formed, and the bytes they decode to, with the bytes between them, are not well-formed UTF-8
+
+Every escape in the input is read before any byte is validated, so an input with both faults gives `"invalid percent-encoding"`, wherever the malformed escape stands.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare url_decode calls with their results in comments" -->
 ```vera
 url_decode("Hello%2C%20World%21")  -- Ok("Hello, World!")
 url_decode("%41%42%43")            -- Ok("ABC")
-url_decode("hello")               -- Ok("hello")
+url_decode("%C3%A9")               -- Ok("é")
+url_decode("a+b")                  -- Ok("a+b")
+url_decode("hello")                -- Ok("hello")
 url_decode("")                     -- Ok("")
 url_decode("%ZZ")                  -- Err("invalid percent-encoding")
 url_decode("%4")                   -- Err("invalid percent-encoding")
+url_decode("%FF")                  -- Err("invalid UTF-8 after percent-decoding")
+url_decode("%C3")                  -- Err("invalid UTF-8 after percent-decoding")
+url_decode("%FF%ZZ")               -- Err("invalid percent-encoding")
 ```
 
 ### 9.6.18 URL Parsing
