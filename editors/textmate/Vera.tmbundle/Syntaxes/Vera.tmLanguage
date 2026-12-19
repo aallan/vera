@@ -95,14 +95,14 @@
 			<key>name</key>
 			<string>variable.other.slot.vera</string>
 			<key>match</key>
-			<string>@[A-Z][A-Za-z0-9_]*(?:&lt;[^&gt;]*&gt;)*\.(?:result|\d+)</string>
+			<string>@[A-Z][A-Za-z0-9_]*(&lt;(?:[^&lt;&gt;]|\g&lt;1&gt;)*&gt;)?\.(?:result|\d+)\b</string>
 		</dict>
-		<!-- Bare @ in pattern match bindings: @Type without index -->
+		<!-- Bare @Type without index: a parameter, a let or a match binding -->
 		<dict>
 			<key>name</key>
 			<string>variable.other.slot-binding.vera</string>
 			<key>match</key>
-			<string>@[A-Z][A-Za-z0-9_]*(?:&lt;[^&gt;]*&gt;)*(?=\s*[,)\]}])</string>
+			<string>@[A-Z][A-Za-z0-9_]*(&lt;(?:[^&lt;&gt;]|\g&lt;1&gt;)*&gt;)?(?=\s*(?:[,)\]};=]|-&gt;))</string>
 		</dict>
 		<!-- Float literals (must come before integer) -->
 		<dict>
