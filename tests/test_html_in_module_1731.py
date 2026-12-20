@@ -31,8 +31,8 @@ the spec's words in Python.  The cells:
 * **the generator**: seeded random trees, each with selectors drawn from
   its own names, classes, ids and attributes, and random selectors.
 
-A tree `html_to_string` cannot write so that a parser finds the same
-boundaries in it is refused by its `requires`, and stops the program, so
+A tree in which `html_to_string` would write a name, a text or a comment
+a parser reads as other markup is refused by its `requires`, and stops the program, so
 those trees are cells of their own, each run alone on every runtime: every
 raw-text name in every case and each of the seven characters that end an
 end tag's name, an end tag split across two texts, `<!--` in a script, a
@@ -40,7 +40,7 @@ raw-text element with a child that is not a text, and each way a comment
 ends early.
 
 Nesting is bounded only by the heap: the depth cells nest 20,000 elements
-and run each reader on the native runtime and under WASI, and two cost
+and run each reader on the native runtime, in Node and under WASI, and two cost
 gates hold the readers linear: the bytes allocated and copied as a tree
 grows, and the engine's fuel as it deepens.
 """
@@ -375,6 +375,12 @@ def _serialisation() -> dict[str, Cell]:
     cells["raw-text-holds-comment-open"] = (el("p", None, tx("<!--")), ["p"])
     cells["raw-textarea-escaped"] = (el("textarea", None, tx("<&>")), ["textarea"])
     cells["raw-title-escaped"] = (el("title", None, tx("<&>")), ["title"])
+    # An element a tokenizer reads as text, holding its own end tag: the
+    # text is escaped, so it cannot close the element.
+    for name in ("textarea", "title", "xmp", "iframe", "noembed", "noframes",
+                 "noscript", "plaintext"):
+        cells[f"text-only-{name}-holds-end-tag"] = (
+            el(name, None, tx(f"a</{name}><b>x</b>")), [name, "b"])
     cells["top-text"] = (tx("a<b&c>"), ["p"])
     cells["top-empty-text"] = (tx(""), ["p"])
     cells["top-comment"] = (cm("x--y"), ["p"])
@@ -916,8 +922,8 @@ def _writes(tree: str) -> str:
 
 
 def test_repro_raw_text_holding_its_end_tag_is_not_written() -> None:
-    """A tree `html_to_string` cannot write so that a parser reads the same
-    tree back is refused by its `requires`: a script whose text holds
+    """A tree whose text would break out of its element is refused by
+    `html_to_string`'s `requires`: a script whose text holds
     `</script>` stopped nothing, and wrote markup that runs."""
     ran = pipeline.run(_compiled(_writes(_BREAKOUT), "html_breakout.vera"), budget_s=120)
     assert ran.stdout == ""
@@ -948,7 +954,7 @@ def test_the_names_the_grammar_reads_are_written() -> None:
 
 
 # ---------------------------------------------------------------------------
-# A tree a parser would read back with other boundaries: refused
+# A tree whose text or comment would break out of its place: refused
 # ---------------------------------------------------------------------------
 
 def _end_tag_spellings(raw: str) -> dict[str, str]:
@@ -1021,7 +1027,7 @@ def test_refused_tree(name: str, tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Depth: 20,000 levels on the native runtime and under WASI
+# Depth: 20,000 levels on the native runtime, in Node and under WASI
 # ---------------------------------------------------------------------------
 
 _DEPTH = 20_000
@@ -1151,6 +1157,13 @@ def test_repro_depth_20000_wasi(reader: str, tmp_path: Path) -> None:
     assert proc.returncode == 0, proc.stderr[-2000:].decode("utf-8", "replace")
     # `vera run` ends the output with a line end when the program did not.
     assert pipeline.written_text(proc.stdout).rstrip("\n") == str(_shape_expected("nest", reader, _DEPTH))
+
+
+@needs_node
+@pytest.mark.parametrize("reader", ["s", "t", "q"])
+def test_repro_depth_20000_node(reader: str, tmp_path: Path) -> None:
+    got = _browser(_SHAPES, "html_shapes.vera", f"nest {reader} {_DEPTH}\n", 1, tmp_path)
+    assert got == [str(_shape_expected("nest", reader, _DEPTH))]
 
 
 # ---------------------------------------------------------------------------

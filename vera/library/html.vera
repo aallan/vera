@@ -153,9 +153,9 @@ where {
   }
 }
 
--- Whether html_to_string can write the tree so that a parser's tokenizer
--- finds the same boundaries in it (spec 9.7.4), the one place that is
--- decided: every name one the grammar reads, an element's name an ASCII
+-- Whether html_to_string can write the tree so that nothing it holds is
+-- read as markup it is not (spec 9.7.4), the one place that is decided:
+-- every name one the grammar reads, an element's name an ASCII
 -- letter followed by ASCII letters, digits and "-", and an attribute's name
 -- one or more characters other than whitespace, '"', "'", "<", ">", "/" and
 -- "="; a raw-text element (vera_html_raw) holding texts alone, whose text
