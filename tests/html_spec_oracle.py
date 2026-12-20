@@ -27,7 +27,7 @@ VOID = frozenset("area base br col embed hr img input link meta param source tra
 #: "The content of `script` and `style` is raw text"
 RAW = frozenset({"script", "style"})
 
-#: "a *text-only* name, `script`, `style`, `textarea`, `title`, `xmp`,
+#: "a *text-reading* name, `script`, `style`, `textarea`, `title`, `xmp`,
 #: `iframe`, `noembed`, `noframes`, `noscript` or `plaintext` in any mix of
 #: ASCII case"
 TEXT_ONLY = RAW | frozenset(
@@ -98,17 +98,27 @@ def comment_writable(s: str) -> bool:
     return not (s.startswith((">", "->")) or "-->" in s or "--!>" in s)
 
 
-def writable(node: Node) -> bool:
-    """Whether `html_to_string` writes the tree: its `requires`."""
+def holds_any_end_tag(s: str) -> bool:
+    """"`</` followed by any text-reading name in any mix of ASCII case"."""
+    return any(holds_end_tag(s, n) for n in TEXT_ONLY)
+
+
+def writable(node: Node, inside: bool = False) -> bool:
+    """Whether `html_to_string` writes the tree: its `requires`.  `inside`
+    is whether a text-reading element is open around the node: then no
+    string written unescaped, a comment's text or a script's or style's,
+    holds the end tag of any text-reading name (the conservative form)."""
     if node[0] == "comment":
-        return comment_writable(node[1])
+        return comment_writable(node[1]) and not (inside and holds_any_end_tag(node[1]))
     if node[0] != "el":
         return True
     _, name, attrs, children = node
+    if name in RAW and inside and all(c[0] == "text" for c in children):
+        if holds_any_end_tag("".join(c[1] for c in children)):
+            return False
     return (is_name(name) and all(is_attr_name(k) for k, _ in attrs)
-            and (not text_only(name) or all(c[0] == "text" for c in children))
             and (name not in RAW or raw_text_writable(name, children))
-            and all(writable(c) for c in children))
+            and all(writable(c, inside or text_only(name)) for c in children))
 
 
 # --------------------------------------------------------- html_to_string

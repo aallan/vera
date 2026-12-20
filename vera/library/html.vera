@@ -65,8 +65,8 @@ private fn vera_html_raw(@String -> @Bool)
   @String.0 == "script" || @String.0 == "style"
 }
 
--- The text-only names (spec 9.7.4), in any mix of ASCII case: a tokenizer
--- reads the content of such an element as its text.  The name is one the
+-- The text-reading names (spec 9.7.4), in any mix of ASCII case: a
+-- tokenizer can read the content of such an element as its text.  The name is one the
 -- grammar reads, ASCII alone, when this is asked.
 private fn vera_html_text_only(@String -> @Bool)
   requires(true)
@@ -170,16 +170,18 @@ where {
 -- every name one the grammar reads, an element's name an ASCII
 -- letter followed by ASCII letters, digits and "-", and an attribute's name
 -- one or more characters other than whitespace, '"', "'", "<", ">", "/" and
--- "="; a text-only element (vera_html_text_only) holding texts alone; a
--- raw-text element's (vera_html_raw) text holding no end tag of its own
--- name, nor "<!--" in a script; and a comment
+-- "="; a raw-text element (vera_html_raw) holding texts alone, whose text
+-- holds no end tag of its own name, nor "<!--" in a script; inside any
+-- text-reading element (vera_html_text_only), no string written unescaped,
+-- a comment's text or a script's or style's, holding the end tag of any
+-- text-reading name; and a comment
 -- that does not start with ">" or "->" and holds no "-->" or "--!>".
 private fn vera_html_writable(@HtmlNode -> @Bool)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  hn_go(vera_html_walk(@HtmlNode.0), 0)
+  hn_go(vera_html_walk(@HtmlNode.0), 0, 0)
 }
 where {
   -- Whether a comment's text ends where the comment does.
@@ -283,21 +285,31 @@ where {
     }
   }
 
-  -- Whether every child is a text: what a text-only element holds.
-  fn hn_only_texts(@Array<HtmlNode> -> @Bool)
+  -- Whether the text @String.0 holds "</" and one of the text-reading names
+  -- (vera_html_text_only) in any ASCII case, and a byte that ends the name.
+  fn hn_any_end(@String -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    hn_end(@String.0, "script", 0) || hn_end(@String.0, "style", 0) || hn_end(@String.0, "textarea", 0) || hn_end(@String.0, "title", 0) || hn_end(@String.0, "xmp", 0) || hn_end(@String.0, "iframe", 0) || hn_end(@String.0, "noembed", 0) || hn_end(@String.0, "noframes", 0) || hn_end(@String.0, "noscript", 0) || hn_end(@String.0, "plaintext", 0)
+  }
+
+  -- Whether the raw text of a script or style inside a text-reading element
+  -- holds none of their end tags.
+  fn hn_inside(@Array<HtmlNode> -> @Bool)
     requires(true)
     ensures(true)
     effects(pure)
   {
     match hn_texts(@Array<HtmlNode>.0, [], 0) {
-      Some(@Array<String>) -> true,
-      None -> false
+      Some(@Array<String>) -> !hn_any_end(string_join(@Array<String>.0, "")),
+      None -> true
     }
   }
 
   -- Whether the element named @String.0 is written with the boundaries it
-  -- has: its names, a text-only element's texts alone, and its raw text if
-  -- it holds one.
+  -- has: its names, and its raw text if it holds one.
   fn hn_element(@String, @Map<String, String>, @Array<HtmlNode> -> @Bool)
     requires(true)
     ensures(true)
@@ -308,7 +320,7 @@ where {
     } else {
       0
     };
-    (@Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122) && hn_all(@String.0, 0, 1) && hn_attrs(map_keys(@Map<String, String>.0), 0) && (!vera_html_text_only(@String.0) || hn_only_texts(@Array<HtmlNode>.0)) && (!vera_html_raw(@String.0) || hn_raw(@String.0, @Array<HtmlNode>.0))
+    (@Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122) && hn_all(@String.0, 0, 1) && hn_attrs(map_keys(@Map<String, String>.0), 0) && (!vera_html_raw(@String.0) || hn_raw(@String.0, @Array<HtmlNode>.0))
   }
 
   -- Whether the bytes of @String.0 from @Nat.0 are all of the class @Nat.1:
@@ -354,22 +366,43 @@ where {
     }
   }
 
-  fn hn_go(@Array<VeraHtmlStep>, @Nat -> @Bool)
+  -- Whether the steps from the @Nat.1th on are written with the boundaries
+  -- they have, @Nat.0 text-reading elements being open around the first: a
+  -- string written unescaped inside one, a comment's text or a script's or
+  -- style's, holds no end tag of any text-reading name.
+  fn hn_go(@Array<VeraHtmlStep>, @Nat, @Nat -> @Bool)
     requires(true)
     ensures(true)
-    decreases(array_length(@Array<VeraHtmlStep>.0) - @Nat.0)
+    decreases(array_length(@Array<VeraHtmlStep>.0) - @Nat.1)
     effects(pure)
   {
-    if @Nat.0 < array_length(@Array<VeraHtmlStep>.0) then {
-      match @Array<VeraHtmlStep>.0[@Nat.0] {
+    if @Nat.1 < array_length(@Array<VeraHtmlStep>.0) then {
+      match @Array<VeraHtmlStep>.0[@Nat.1] {
         Tuple(@HtmlNode, @Nat, @Bool) -> {
           let @Bool = match @HtmlNode.0 {
-            HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> @Bool.0 || hn_element(@String.0, @Map<String, String>.0, @Array<HtmlNode>.0),
-            HtmlComment(@String) -> hn_comment(@String.0),
+            HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> @Bool.0 || hn_element(@String.0, @Map<String, String>.0, @Array<HtmlNode>.0) && (@Nat.1 == 0 || !vera_html_raw(@String.0) || hn_inside(@Array<HtmlNode>.0)),
+            HtmlComment(@String) -> hn_comment(@String.0) && (@Nat.1 == 0 || !hn_any_end(@String.0)),
             HtmlText(@String) -> true
           };
+          let @Nat = match @HtmlNode.0 {
+            HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> if vera_html_text_only(@String.0) then {
+              if @Bool.1 then {
+                if @Nat.1 > 0 then {
+                  @Nat.1 - 1
+                } else {
+                  0
+                }
+              } else {
+                @Nat.1 + 1
+              }
+            } else {
+              @Nat.1
+            },
+            HtmlComment(@String) -> @Nat.1,
+            HtmlText(@String) -> @Nat.1
+          };
           if @Bool.0 then {
-            hn_go(@Array<VeraHtmlStep>.0, @Nat.1 + 1)
+            hn_go(@Array<VeraHtmlStep>.0, @Nat.3 + 1, @Nat.0)
           } else {
             false
           }

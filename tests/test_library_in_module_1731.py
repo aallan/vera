@@ -1544,11 +1544,11 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                        ("verified", "nat_bind"): 2, ("verified", "refine_bind"): 3,
                        ("tier3", "refine_bind"): 3},
     "vera_html_text_only": {("verified", "requires"): 1, ("verified", "ensures"): 1},
-    "vera_html_writable": {("verified", "requires"): 12, ("verified", "ensures"): 12,
+    "vera_html_writable": {("verified", "requires"): 13, ("verified", "ensures"): 13,
                            ("tier3", "call_pre"): 7, ("tier3", "decreases"): 6,
                            ("verified", "index_bounds"): 2, ("tier3", "index_bounds"): 2,
-                           ("verified", "int_overflow"): 14, ("tier3", "int_overflow"): 3,
-                           ("tier3", "nat_sub"): 3},
+                           ("verified", "int_overflow"): 15, ("tier3", "int_overflow"): 4,
+                           ("tier3", "nat_sub"): 3, ("tier3", "nat_bind"): 1},
     # `url_decode`'s decoder reads its bytes through `string_char_code`,
     # three reads whose index domain is checked at run time; its measure is
     # left to the run here, as every library measure is.

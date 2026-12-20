@@ -36,7 +36,8 @@ a parser reads as other markup is refused by its `requires`, and stops the progr
 those trees are cells of their own, each run alone on every runtime: every
 raw-text name in every case and each of the seven characters that end an
 end tag's name, an end tag split across two texts, `<!--` in a script, a
-text-only element of each name with each kind of child that is not a text, at depth one and two, and each way a comment
+string written unescaped (a comment's text, a script's or style's) holding the
+end tag of a text-reading element around it, at depth one and two, and each way a comment
 ends early.
 
 Nesting is bounded only by the heap: the depth cells nest 20,000 elements
@@ -381,6 +382,13 @@ def _serialisation() -> dict[str, Cell]:
                  "noscript", "plaintext"):
         cells[f"text-only-{name}-holds-end-tag"] = (
             el(name, None, tx(f"a</{name}><b>x</b>")), [name, "b"])
+    # Element children of a text-reading element are written as before: a
+    # tokenizer reads them as text, and nothing in them can end it.
+    for name in ("textarea", "title", "xmp", "iframe", "noembed", "noframes",
+                 "noscript", "plaintext"):
+        cells[f"text-reading-{name}-element-children"] = (
+            el(name, None, el("img", [("src", "x")]), el("b", None, tx("y")),
+               cm("c"), el("script", None, tx("if (a < b) {}"))), [name, "b", "img"])
     cells["top-text"] = (tx("a<b&c>"), ["p"])
     cells["top-empty-text"] = (tx(""), ["p"])
     cells["top-comment"] = (cm("x--y"), ["p"])
@@ -585,7 +593,7 @@ def _writable(node: oracle.Node) -> oracle.Node:
     """The generated tree made one `html_to_string` writes, after its
     selectors are drawn so the seeds draw what they drew before: a
     comment's `-->` written `-- >` and a leading `>` given a space before
-    it, and a text-only element's children that are not texts dropped.  The
+    it, and a raw-text element's children that are not texts dropped.  The
     alphabet holds no `/` or `!`, so a raw text never holds an end tag or
     `<!--`."""
     if node[0] == "comment":
@@ -595,7 +603,7 @@ def _writable(node: oracle.Node) -> oracle.Node:
         return node
     _, name, attrs, children = node
     kept = [_writable(c) for c in children
-            if not oracle.text_only(name) or c[0] == "text"]
+            if name not in oracle.RAW or c[0] == "text"]
     return ("el", name, attrs, kept)
 
 
@@ -611,44 +619,60 @@ def test_every_cell_is_a_tree_html_to_string_writes() -> None:
     assert [n for n, (t, _) in _cells().items() if not oracle.writable(t)] == []
 
 
-def _nothing_breaks_out_of_text_only(node: oracle.Node) -> bool:
-    """What the `requires` promises of a text-only element: what is written
-    inside it holds no markup a tokenizer would read there.  Inside one
-    whose text is escaped that is no `<` at all; inside `script` or
-    `style`, written unescaped, no end tag of its own name, and in a
-    script no `<!--`."""
+def _raw_strings(node: oracle.Node, parent: str | None = None) -> list[str]:
+    """The strings `html_to_string` writes unescaped inside the node, in
+    order: each comment's text, and each `script`'s or `style`'s texts
+    joined, as a tokenizer reads them."""
+    if node[0] == "comment":
+        return [node[1]]
+    if node[0] == "text":
+        return []
+    _, name, _, children = node
+    if name in oracle.RAW:
+        return ["".join(c[1] for c in children if c[0] == "text")]
+    return [s for c in children for s in _raw_strings(c, name)]
+
+
+def _nothing_breaks_out_of_text_reading(node: oracle.Node) -> bool:
+    """What the `requires` promises, as a tokenizer reads the written
+    string with all ten text-reading names reading their content as text
+    (`noscript` as with scripting on, the worst case): no string written
+    unescaped inside such an element, at any depth, holds its end tag in
+    any case, so no string the tree holds ends it; and a `script` holds
+    no `<!--`.  Element children are markup the tree holds, written as
+    such: their tags are not strings, and are not judged here."""
     if node[0] != "el":
         return True
     _, name, _, children = node
     if oracle.text_only(name):
-        inside = "".join(oracle.written(c, name) for c in children)
+        inside = [s for c in children for s in _raw_strings(c, name)]
         if name in oracle.RAW:
-            if oracle.holds_end_tag(inside, name) or (name == "script" and "<!--" in inside):
-                return False
-        elif "<" in inside:
+            inside = ["".join(c[1] for c in children if c[0] == "text")]
+        if any(oracle.holds_end_tag(s, name.lower()) for s in inside):
             return False
-    return all(_nothing_breaks_out_of_text_only(c) for c in children)
+        if name == "script" and any("<!--" in s for s in inside):
+            return False
+    return all(_nothing_breaks_out_of_text_reading(c) for c in children)
 
 
 def test_repro_the_property_sees_the_textarea_breakout() -> None:
     tree = el("textarea", None, el("script", None, tx("</textarea><b>x</b>")))
-    assert not _nothing_breaks_out_of_text_only(tree)
+    assert not _nothing_breaks_out_of_text_reading(tree)
     assert not oracle.writable(tree)
 
 
-def test_every_tree_the_requires_accepts_keeps_its_text_only_content_text() -> None:
+def test_every_tree_the_requires_accepts_keeps_its_text_reading_content_text() -> None:
     """For every cell the driver writes, the generated trees among them, the
     string `html_to_string` writes (the oracle's, which `test_cell` holds
-    each runtime to byte for byte) holds no markup inside a text-only
-    element."""
+    each runtime to byte for byte) ends no text-reading element early."""
     cells = _cells()
     assert [n for n, (t, _) in cells.items()
-            if oracle.writable(t) and not _nothing_breaks_out_of_text_only(t)] == []
+            if oracle.writable(t) and not _nothing_breaks_out_of_text_reading(t)] == []
 
 
 _BREAKOUT_NAMES = (*sorted(oracle.TEXT_ONLY), "TEXTAREA", "Script", "div", "b")
 _BREAKOUT_STRINGS = ("x", "<", "</", "</textarea>", "</TITLE ", "</script>", "</style/",
-                     "<!--", "-->", "</xmp>", "</plaintext>", "<b>")
+                     "<!--", "-->", "</xmp>", "</plaintext>", "</NoScript>", "<b>")
 
 
 def _breakout_tree(rng: random.Random, depth: int) -> oracle.Node:
@@ -661,16 +685,18 @@ def _breakout_tree(rng: random.Random, depth: int) -> oracle.Node:
               *(_breakout_tree(rng, depth - 1) for _ in range(rng.randint(0, 3))))
 
 
-def test_every_random_tree_the_requires_accepts_keeps_its_text_only_content_text() -> None:
-    """The same property over random trees built from text-only names and
-    the strings that end them, unfiltered: each the `requires` (as the
-    oracle states it) accepts holds it, and some it refuses would not."""
+def test_every_random_tree_the_requires_accepts_keeps_its_text_reading_content_text() -> None:
+    """The same property over 20,000 random trees built from the
+    text-reading names and the strings that end them, unfiltered: none the
+    `requires` (as the oracle states it) accepts breaks it, and some it
+    refuses would.  The tokenizer the property models reads all ten names'
+    content as text, `noscript` included, as with scripting on."""
     rng = random.Random(4992175267)
     trees = [_breakout_tree(rng, 4) for _ in range(20_000)]
     accepted = [t for t in trees if oracle.writable(t)]
     assert len(accepted) > 1000
-    assert [t for t in accepted if not _nothing_breaks_out_of_text_only(t)] == []
-    assert any(not _nothing_breaks_out_of_text_only(t) for t in trees)
+    assert [t for t in accepted if not _nothing_breaks_out_of_text_reading(t)] == []
+    assert any(not _nothing_breaks_out_of_text_reading(t) for t in trees)
 
 
 # ---------------------------------------------------------------------------
@@ -993,6 +1019,17 @@ def test_repro_raw_text_holding_its_end_tag_is_not_written() -> None:
     assert "Precondition violation in html_to_string" in str(ran.trap)
 
 
+#: The reach that decided the rule: a page `html_parse` reads with an
+#: element inside `noscript` and `iframe` is written.
+_PARSED_PAGE = 'public fn main(@Unit -> @Unit)\n  requires(true)\n  ensures(true)\n  effects(<IO>)\n{\n  match html_parse("<div><noscript><img src=\\"x\\"></noscript><iframe><b>y</b></iframe></div>") {\n    Ok(@HtmlNode) -> IO.print(html_to_string(@HtmlNode.0)),\n    Err(@String) -> IO.print(@String.0)\n  }\n}\n'
+
+
+def test_repro_a_parsed_page_with_elements_in_noscript_is_written() -> None:
+    ran = pipeline.run(_compiled(_PARSED_PAGE, "html_parsed_page.vera"), budget_s=120)
+    assert ran.trap is None, ran.trap
+    assert "<noscript><img src=\"x\">" in ran.stdout, ran.stdout
+
+
 #: A script inside a textarea, whose text closes the textarea: the script's
 #: text is written as it is held, a tokenizer reads `<script>` as the
 #: textarea's text, `</textarea>` ends it, and `<b>` is markup.
@@ -1060,26 +1097,29 @@ def _refused_trees() -> dict[str, oracle.Node]:
                        "gt-only": ">", "dash-gt-only": "->"}.items():
         trees[f"comment-{name}"] = el("p", None, cm(body))
     trees["comment-top"] = cm("x-->y")
-    # A text-only element holds texts alone: whatever else it held would be
-    # written inside it, where a tokenizer reads every byte as its text, and
-    # a script's or style's text or a comment's is written unescaped.
+    # A string written unescaped inside a text-reading element, a comment's
+    # text or a script's or style's, holding that element's end tag: a
+    # tokenizer reads the element's content as text, so the end tag ends it
+    # and what follows is markup.  Attribute values escape `<`, so they are
+    # no carrier.  The script and style carriers are skipped under their own
+    # name, where the end tag is their own and already refused.
     for name in sorted(oracle.TEXT_ONLY):
-        for kind, child in _text_only_children(name).items():
-            trees[f"text-only-{name}-{kind}"] = el(name, None, child)
-            trees[f"text-only-{name}-{kind}-depth-two"] = el(name, None, el("span", None, child))
-        trees[f"text-only-{name}-upper-comment"] = el(name.upper(), None, cm(f"</{name}><b>x</b>"))
+        for case, spelt in {"lower": name, "mixed": name[0].upper() + name[1:]}.items():
+            end = f"</{spelt}><b>x</b>"
+            carriers = {"comment": cm(end), "script": el("script", None, tx(end)),
+                        "style": el("style", None, tx(end))}
+            for kind, child in carriers.items():
+                if kind == name:
+                    continue
+                trees[f"enclosing-{name}-{kind}-{case}"] = el(name, None, child)
+                trees[f"enclosing-{name}-{kind}-{case}-depth-two"] = el(
+                    name, None, el("span", None, child))
+    # The conservative form: inside any text-reading element, an end tag of
+    # any text-reading name is refused, an enclosing element's or not.
+    trees["enclosing-textarea-comment-other-name"] = el("textarea", None, cm("</style>"))
+    trees["enclosing-noscript-script-other-name"] = el(
+        "noscript", None, el("script", None, tx("a</title>b")))
     return trees
-
-
-def _text_only_children(name: str) -> dict[str, oracle.Node]:
-    """Each kind of child that is not a text, each holding the text-only
-    element's end tag, spelt in upper case."""
-    end = f"</{name.upper()}><b>x</b>"
-    return {"element": el("b", None, tx("x")),
-            "comment": cm(end),
-            "script": el("script", None, tx(end)),
-            "style": el("style", None, tx(end)),
-            "attribute": el("b", [("title", end)])}
 
 
 _REFUSED_TREES = _refused_trees()
