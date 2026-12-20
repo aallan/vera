@@ -66,6 +66,7 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/float_print.py",
     "vera/wasm/calls_strings.py",
     "vera/codegen/assembly.py",
+    "vera/library/html.vera",
     "vera/library/markdown.vera",
     "vera/library/string.vera",
 ])
@@ -145,6 +146,15 @@ _MD_RENDER = 752
 # `md_has_heading`, `md_has_code_block` and `md_extract_code_blocks` answer a
 # lone leaf block without a walk, and so drop nothing of their own.
 _MD_WALK = 0
+# The three HTML readers are Vera code in the library (#1731) and walk the
+# tree over frames on the heap (`vera_html_walk`): the step log, the frame
+# array and the tuples each step pushes are dropped when the call returns.
+# On `HtmlText("a")`, `html_to_string` allocates 200 bytes a call and keeps
+# 24, `html_query` 172 and keeps 36, and `html_text` 80 and keeps 24; the
+# host implementations dropped nothing.
+_HTML_TO_STRING = 176
+_HTML_QUERY = 136
+_HTML_TEXT = 56
 
 CELLS: dict[str, Cell] = {
     "array_append": Cell("Array<Int>", _A, "array_append(@Array<Int>.0, 3)", 48),
@@ -264,9 +274,13 @@ CELLS: dict[str, Cell] = {
     "json_get_int": Cell("Option<Int>", _N, 'json_get_int(@Json.0, "k")', 28, _PRELUDE),
     "json_get_array": Cell("Option<Array<Json>>", _N, 'json_get_array(@Json.0, "k")', 28, _PRELUDE),
     "html_parse": Cell("Result<HtmlNode, String>", "", 'html_parse("<p>a</p>")', 132),
-    "html_to_string": Cell("String", _H, "html_to_string(@HtmlNode.0)", 24),
-    "html_query": Cell("Array<HtmlNode>", _H, 'html_query(@HtmlNode.0, "p")', 16),
-    "html_text": Cell("String", _H, "html_text(@HtmlNode.0)", 24),
+    "html_to_string": Cell("String", _H, "html_to_string(@HtmlNode.0)", 24,
+                           _HTML_TO_STRING),
+    # #1731: `html_query` returns a `Result`, whose `Ok` box (16) holds the
+    # empty array (8) beside the loop's 12; the host's bare array kept 16.
+    "html_query": Cell("Result<Array<HtmlNode>, String>", _H,
+                       'html_query(@HtmlNode.0, "p")', 36, _HTML_QUERY),
+    "html_text": Cell("String", _H, "html_text(@HtmlNode.0)", 24, _HTML_TEXT),
     "html_attr": Cell("Option<String>", _H, 'html_attr(@HtmlNode.0, "k")', 28),
     "regex_match": Cell("Result<Bool, String>", "", 'regex_match("ab", "a")', 28),
     "regex_find": Cell("Result<Option<String>, String>", "", 'regex_find("ab", "a")', 52),

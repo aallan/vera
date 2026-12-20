@@ -11,8 +11,7 @@ functions.  Extracted from `execute()` in `vera/codegen/api.py` (#421).
 from __future__ import annotations
 
 import struct
-from collections.abc import Callable, Iterable
-from typing import TypeVar
+from collections.abc import Iterable
 
 import wasmtime
 
@@ -157,7 +156,7 @@ def _require_readable(
     one :func:`_read_wasm_string` grew under #1145 — for the same
     reason.  Its callers are :func:`_read_i32_at` and
     :func:`_read_bytes_at` (the ``decode_response_adt`` path),
-    and :func:`_read_i32` (reached from the HTML readers).  Each
+    and :func:`_read_i32` (reached from :func:`_map_items`).  Each
     slices a raw ``ctypes`` pointer, which bounds-checks nothing: an
     offset past the end reads into wasmtime's guard page and takes the
     HOST down with ``SIGBUS``, not the guest with a trap.  A negative
@@ -511,7 +510,7 @@ def _map_items(
     """The entries of the ``Map<String, String>`` at *map_ptr*, in its
     order.  Each export allocates, so the map, and the keys array the first
     returns, stay rooted across both calls; whatever else reaches the map is
-    its reader's to root (``_rooted_read``)."""
+    its caller's to root."""
     with _ShadowGuard(caller) as guard:
         guard.push(map_ptr)
         keys_ptr, count = _map_export(caller, "map_keys$ks")(caller, map_ptr)
@@ -532,24 +531,6 @@ def _map_items(
     return list(zip(keys, values, strict=True))
 
 
-_T = TypeVar("_T")
-
-
-def _rooted_read(
-    caller: wasmtime.Caller, ptr: int, read: "Callable[[], _T]",
-) -> "_T":
-    """``read()``, with the value at *ptr* rooted for the whole of it.
-
-    The HTML readers reach each map through the module's
-    ``map_keys$ks`` and ``map_values$v<t>``, which allocate (#1676), so a
-    collection can run inside any one map's read; the value is rooted so
-    that it cannot sweep a sibling the walk reaches next, whether or not
-    the call site rooted the argument."""
-    with _ShadowGuard(caller) as guard:
-        guard.push(ptr)
-        return read()
-
-
 def _alloc_attrs(caller: wasmtime.Caller, attrs: dict[object, object]) -> int:
     """An HtmlElement's ``Map<String, String>`` attributes."""
     return _alloc_string_map(caller, ((str(k), str(v)) for k, v in attrs.items()))
@@ -558,7 +539,8 @@ def _alloc_attrs(caller: wasmtime.Caller, attrs: dict[object, object]) -> int:
 def _decode_attrs(
     caller: wasmtime.Caller, map_ptr: int,
 ) -> dict[object, object]:
-    """An HtmlElement's ``Map<String, String>`` attributes."""
+    """The entries of a ``Map<String, String>`` (a request's headers), in
+    its order."""
     return dict(_map_items(caller, map_ptr))
 
 
@@ -750,10 +732,10 @@ def _read_i32(caller: wasmtime.Caller, offset: int) -> int:
     """Read a little-endian i32 from WASM memory.
 
     Bounds-checked through :func:`_require_readable` (#1442).  Reached
-    from the HTML reader, which walks a guest-built tree by following
-    pointers read out of that tree — so every offset here
-    derives from guest memory contents rather than from an allocator,
-    which is exactly the shape that must not be trusted to a raw slice.
+    from :func:`_map_items`, which follows pointers read out of the arrays
+    a module's map exports return — so every offset here derives from
+    guest memory contents rather than from an allocator, which is exactly
+    the shape that must not be trusted to a raw slice.
     """
     memory = runtime_item(caller, "memory")
     assert isinstance(memory, wasmtime.Memory)  # noqa: S101

@@ -38,7 +38,8 @@ import wasmtime
 
 from tests import pipeline
 from tests.node_helpers import (
-    HAS_EXNREF, NEEDS_NODE_REASON, harness_command, needs_node as _needs_node,
+    HAS_EXNREF, NEEDS_NODE_REASON, dom_parser_flags, harness_command,
+    needs_node as _needs_node,
 )
 from vera.builtins import BUILTINS, HOST_IMPORTS
 from vera.codegen import CompileResult
@@ -79,11 +80,11 @@ def _native(result: CompileResult) -> str:
     return ran.execution.stdout
 
 
-def _browser(result: CompileResult, tmp_path: Path) -> str:
+def _browser(result: CompileResult, tmp_path: Path, *, dom: bool = False) -> str:
     wasm = tmp_path / "cell.wasm"
     wasm.write_bytes(result.wasm_bytes)
     proc = subprocess.run(
-        harness_command(wasm),
+        harness_command(wasm, flags=dom_parser_flags(tmp_path) if dom else ()),
         capture_output=True, text=True, encoding="utf-8", timeout=600, check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
@@ -959,10 +960,13 @@ private fn show(@HtmlNode -> @String)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Map<String, String> = map_insert(map_insert(map_insert(map_new(), "z", "1"), "a", "2"), "m", "3");
-  let @Map<String, String> = map_new();
-  let @HtmlNode = HtmlElement("div", @Map<String, String>.0, [HtmlElement("p", @Map<String, String>.1, [HtmlText("x")])]);
-  IO.print(string_join(array_map(html_query(@HtmlNode.0, "p"), fn(@HtmlNode -> @String) effects(pure) { show(@HtmlNode.0) }), ";"));
+  match html_parse("<div><p z=\\"1\\" a=\\"2\\" m=\\"3\\">x</p></div>") {
+    Ok(@HtmlNode) -> match html_query(@HtmlNode.0, "p") {
+      Ok(@Array<HtmlNode>) -> IO.print(string_join(array_map(@Array<HtmlNode>.0, fn(@HtmlNode -> @String) effects(pure) { show(@HtmlNode.0) }), ";")),
+      Err(@String) -> IO.print(@String.0)
+    },
+    Err(@String) -> IO.print(@String.0)
+  };
   IO.print("\\n")
 }
 """
@@ -970,16 +974,19 @@ public fn main(@Unit -> @Unit)
 
 @pytest.mark.parametrize("host", ["native", "browser"])
 def test_html_attributes_keep_their_order(host: str, tmp_path: Path) -> None:
-    """`html_query` reads its node's attributes through `map_keys$ks` and
-    `map_values$vs` and builds each match's with `map_from_arrays$ks_vs`;
-    the match reads back every attribute, in the order it was inserted,
-    and so does `html_to_string`.  The program builds its element rather
-    than parsing one, because the Node harness has no `DOMParser`, and the
-    browser's builder (`allocMapOf`) has no caller but `html_parse` and
-    `html_query`, so no other test reaches it."""
+    """`html_parse` builds each element's attributes with the module's own
+    map functions (`map_from_arrays$ks_vs`), and the element `html_query`
+    finds reads back every attribute, in the order the markup gives it,
+    through `map_keys$ks` and `map_values$vs`, and so does
+    `html_to_string`.  In Node the harness has no `DOMParser`, so the run
+    loads `DOM_PARSER_STAND_IN`: the browser's builder (`allocMapOf`) has
+    no caller but `html_parse` since the readers became the library's
+    (#1731), and no other test reaches it."""
     if host == "browser" and not HAS_EXNREF:
         pytest.skip(NEEDS_NODE_REASON)
-    out = HOSTS[host](_compiled(_HTML_ATTRIBUTES), tmp_path)
+    compiled = _compiled(_HTML_ATTRIBUTES)
+    out = (_browser(compiled, tmp_path, dom=True) if host == "browser"
+           else HOSTS[host](compiled, tmp_path))
     assert out == 'z,a,m 1,2,3 <p z="1" a="2" m="3">x</p>\n'
 
 
@@ -1021,9 +1028,10 @@ def test_a_host_reads_a_map_under_a_collection_at_every_allocation(
 ) -> None:
     """`json_stringify` and `html_to_string` read each map through
     `map_keys$ks` and `map_values$v<t>`, which allocate, so under
-    `VERA_EAGER_GC=1` a collection runs inside every read.  The host roots
-    the value it was given for the whole read, and the map and its keys
-    array around each, so nothing a later read reaches is swept."""
+    `VERA_EAGER_GC=1` a collection runs inside every read.  Both are the
+    library's (#1731), so the module roots the value it was given for the
+    whole read, and the map and its keys array around each, as it roots
+    any value it holds, and nothing a later read reaches is swept."""
     if host == "browser" and not HAS_EXNREF:
         pytest.skip(NEEDS_NODE_REASON)
     expr, expected = _HOST_READS[shape]
