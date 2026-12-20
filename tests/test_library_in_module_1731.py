@@ -361,6 +361,8 @@ USES: dict[str, tuple[str, int]] = {
                        'map_new(), []))))', 4),
     "vera_html_raw": ('nat_to_int(string_length(html_to_string(HtmlElement("style", '
                       'map_new(), [HtmlText("<")]))))', 16),
+    "vera_html_text_only": ('nat_to_int(string_length(html_to_string(HtmlElement("Title", '
+                            'map_new(), [HtmlText("<")]))))', 19),
     "vera_html_writable": ('nat_to_int(string_length(html_to_string(HtmlElement("i", '
                            'map_new(), []))))', 7),
     "option_unwrap_or": ("option_unwrap_or(Some(5), 0)", 5),
@@ -1541,7 +1543,8 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                        ("verified", "int_overflow"): 5, ("tier3", "int_overflow"): 1,
                        ("verified", "nat_bind"): 2, ("verified", "refine_bind"): 3,
                        ("tier3", "refine_bind"): 3},
-    "vera_html_writable": {("verified", "requires"): 11, ("verified", "ensures"): 11,
+    "vera_html_text_only": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_html_writable": {("verified", "requires"): 12, ("verified", "ensures"): 12,
                            ("tier3", "call_pre"): 7, ("tier3", "decreases"): 6,
                            ("verified", "index_bounds"): 2, ("tier3", "index_bounds"): 2,
                            ("verified", "int_overflow"): 14, ("tier3", "int_overflow"): 3,

@@ -65,6 +65,18 @@ private fn vera_html_raw(@String -> @Bool)
   @String.0 == "script" || @String.0 == "style"
 }
 
+-- The text-only names (spec 9.7.4), in any mix of ASCII case: a tokenizer
+-- reads the content of such an element as its text.  The name is one the
+-- grammar reads, ASCII alone, when this is asked.
+private fn vera_html_text_only(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @String = string_lower(@String.0);
+  @String.0 == "script" || @String.0 == "style" || @String.0 == "textarea" || @String.0 == "title" || @String.0 == "xmp" || @String.0 == "iframe" || @String.0 == "noembed" || @String.0 == "noframes" || @String.0 == "noscript" || @String.0 == "plaintext"
+}
+
 -- The step numbered @Nat.0 (its index plus one), or a text step past the end.
 private fn vera_html_step(@Array<VeraHtmlStep>, @Nat -> @VeraHtmlStep)
   requires(true)
@@ -158,8 +170,9 @@ where {
 -- every name one the grammar reads, an element's name an ASCII
 -- letter followed by ASCII letters, digits and "-", and an attribute's name
 -- one or more characters other than whitespace, '"', "'", "<", ">", "/" and
--- "="; a raw-text element (vera_html_raw) holding texts alone, whose text
--- holds no end tag of its own name, nor "<!--" in a script; and a comment
+-- "="; a text-only element (vera_html_text_only) holding texts alone; a
+-- raw-text element's (vera_html_raw) text holding no end tag of its own
+-- name, nor "<!--" in a script; and a comment
 -- that does not start with ">" or "->" and holds no "-->" or "--!>".
 private fn vera_html_writable(@HtmlNode -> @Bool)
   requires(true)
@@ -270,8 +283,21 @@ where {
     }
   }
 
+  -- Whether every child is a text: what a text-only element holds.
+  fn hn_only_texts(@Array<HtmlNode> -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match hn_texts(@Array<HtmlNode>.0, [], 0) {
+      Some(@Array<String>) -> true,
+      None -> false
+    }
+  }
+
   -- Whether the element named @String.0 is written with the boundaries it
-  -- has: its names, and its raw text if it holds one.
+  -- has: its names, a text-only element's texts alone, and its raw text if
+  -- it holds one.
   fn hn_element(@String, @Map<String, String>, @Array<HtmlNode> -> @Bool)
     requires(true)
     ensures(true)
@@ -282,7 +308,7 @@ where {
     } else {
       0
     };
-    (@Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122) && hn_all(@String.0, 0, 1) && hn_attrs(map_keys(@Map<String, String>.0), 0) && (!vera_html_raw(@String.0) || hn_raw(@String.0, @Array<HtmlNode>.0))
+    (@Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122) && hn_all(@String.0, 0, 1) && hn_attrs(map_keys(@Map<String, String>.0), 0) && (!vera_html_text_only(@String.0) || hn_only_texts(@Array<HtmlNode>.0)) && (!vera_html_raw(@String.0) || hn_raw(@String.0, @Array<HtmlNode>.0))
   }
 
   -- Whether the bytes of @String.0 from @Nat.0 are all of the class @Nat.1:

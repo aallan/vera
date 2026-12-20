@@ -27,6 +27,17 @@ VOID = frozenset("area base br col embed hr img input link meta param source tra
 #: "The content of `script` and `style` is raw text"
 RAW = frozenset({"script", "style"})
 
+#: "a *text-only* name, `script`, `style`, `textarea`, `title`, `xmp`,
+#: `iframe`, `noembed`, `noframes`, `noscript` or `plaintext` in any mix of
+#: ASCII case"
+TEXT_ONLY = RAW | frozenset(
+    "textarea title xmp iframe noembed noframes noscript plaintext".split())
+
+
+def text_only(name: str) -> bool:
+    """Whether a tokenizer reads the element's content as text."""
+    return name.lower() in TEXT_ONLY
+
 #: "*Whitespace* is the six characters U+0009, U+000A, U+000B, U+000C,
 #: U+000D and U+0020."
 WHITESPACE = frozenset(b"\t\n\x0b\x0c\r ")
@@ -95,6 +106,7 @@ def writable(node: Node) -> bool:
         return True
     _, name, attrs, children = node
     return (is_name(name) and all(is_attr_name(k) for k, _ in attrs)
+            and (not text_only(name) or all(c[0] == "text" for c in children))
             and (name not in RAW or raw_text_writable(name, children))
             and all(writable(c) for c in children))
 
