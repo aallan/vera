@@ -83,8 +83,8 @@ LIBRARY_DIR = Path(__file__).parent / "library"
 #: The library's files, by name, in the order they are injected: the
 #: order of the source buffer the injected declarations' spans index into.
 LIBRARY_FILES: tuple[str, ...] = (
-    "core", "option", "result", "array", "string", "io", "json", "html",
-    "markdown", "request", "response",
+    "core", "option", "result", "array", "string", "io", "math", "json",
+    "html", "markdown", "request", "response",
 )
 
 @functools.lru_cache(maxsize=None)
@@ -279,6 +279,19 @@ _MD_NAMES = frozenset({
     "md_parse", "md_render", "md_has_heading", "md_has_code_block",
     "md_extract_code_blocks",
 })
+
+
+@functools.lru_cache(maxsize=1)
+def _math_names() -> frozenset[str]:
+    """The maths file's functions: the ten it defines and its `vera_`
+    helpers, read off the file, so a function joins by being written there.
+    No other library file calls one, so a program is compiled with the
+    file only when it, or a module it imports, names one (#1731): the file
+    is about 1,500 lines, and checking it into every program made a
+    trivial program's compile nine times slower."""
+    return frozenset(decl.name for decl in _library_fns() if _file_of(decl) == "math")
+
+
 _HTTP_SERVER_NAMES = frozenset({"Request", "Response", "HttpServer"})
 #: Per HttpServer type, the names that use that type: the type (which is
 #: also its constructor's name) and the effect a handler declares.  The
@@ -725,6 +738,8 @@ def prelude_declarations(
                  or _modules_demand(modules, _HTML_NAMES)),
         "markdown": (_mentions(program, _MD_NAMES)
                      or _modules_demand(modules, _MD_NAMES)),
+        "math": (_mentions(program, _math_names())
+                 or _modules_demand(modules, _math_names())),
         **{
             http_type.lower(): entry_http or _modules_demand(
                 modules, _HTTP_SERVER_TYPE_NAMES[http_type])
