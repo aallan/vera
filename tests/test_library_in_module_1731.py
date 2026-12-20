@@ -1667,10 +1667,11 @@ def broken_library(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     json_file.write_text(text, encoding="utf-8")
 
     def clear() -> None:
-        for name in ("library_source", "_library_program",
+        for name in ("library_source",
                      "library_function_names", "prelude_forall_vars_read",
                      "prelude_data_decls", "prelude_adt_names"):
             getattr(prelude, name).cache_clear()
+        prelude.clear_parsed_library()
 
     clear()
     monkeypatch.setattr(prelude, "LIBRARY_DIR", target)
