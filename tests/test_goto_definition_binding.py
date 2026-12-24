@@ -42,6 +42,7 @@ from vera.parser import parse, read_source
 from vera.transform import transform
 
 pytestmark = pytest.mark.matrix(decides=[
+    "vera/ast.py",
     "vera/binding.py",
     "vera/lsp/features.py",
     "vera/transform.py",
