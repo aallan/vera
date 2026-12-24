@@ -14,7 +14,7 @@ Ordering derives from the design principles ([DESIGN.md](DESIGN.md)): verificati
 
 [TESTING.md](TESTING.md#overview) counts the tests, the conformance programs and the examples.  [KNOWN_ISSUES.md](KNOWN_ISSUES.md) tracks the open bugs, plus the *limitations* the stages below retire.
 
-v0.3.0 is the sound base (Stage 29), reached through v0.2.12 and v0.2.13, the rest of Stage 28, whose first four releases, v0.2.8 to v0.2.11, are in [HISTORY.md](HISTORY.md).  The feature release follows it in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
+v0.3.0 is the sound base (Stage 29), reached through v0.2.12 and v0.2.13, the rest of Stage 28, whose first four releases, v0.2.8 to v0.2.11, are in [HISTORY.md](HISTORY.md).  v0.3.1 is the contract-strength release ([#2062](https://github.com/aallan/vera/issues/2062)) and follows it in the same stage.  The feature release comes after that in Stage 30: the `Decision` effect ([#1467](https://github.com/aallan/vera/issues/1467)) and its blockers, [#351](https://github.com/aallan/vera/issues/351) and [#370](https://github.com/aallan/vera/issues/370).
 
 ## The bug queue
 
@@ -42,7 +42,7 @@ The stage's two remaining releases:
 | Fixes that clear | A gate applies each diagnostic's `Fix` to its reproduction, and the diagnostic must no longer fire ([#1992](https://github.com/aallan/vera/issues/1992)). |
 | Bugs outside a cluster | Each fixed in one of the stage's releases, under that release's milestone. |
 
-## Stage 29: The sound base (v0.3.0)
+## Stage 29: The sound base (v0.3.0 and v0.3.1)
 
 *Declared sound by measurement.*
 
@@ -97,6 +97,16 @@ The measures that carry on past v0.3.0, each still re-measured in every release 
 | Spec words; issue links in the spec | Fewer than v0.2.0's; 0 |
 
 [TESTING.md](TESTING.md#scorecard) holds the measured values: `scripts/render_status.py` writes each measure a command can take there, beside the audit's value at v0.2.0, in every release pull request.
+
+### v0.3.1: contract strength
+
+*A pass means the contract says enough.*
+
+A program can verify against a contract that says too little.  The cheapest way to a pass is to weaken the contract.  This release adds a rule against that to SKILL.md and a test that finds a contract that is too weak.  `vera verify` gains a check that enforces the rule.  The rule, the test, and the threat model come from [Rattle](https://github.com/anthropics/rattle), Anthropic's verified language.  Rattle's skill says an agent must never get a pass by weakening a contract.  Its threat model says on one page what a verified build guarantees.  Vera can check the rule as well as state it because its Tier 1 contracts are decidable.
+
+| Issue | What |
+|---|---|
+| [#2062](https://github.com/aallan/vera/issues/2062) | Ideas from Rattle: SKILL.md gains a rule against weakening a contract to get a pass and a break-the-body test; `THREAT_MODEL.md` says on one page what a pass guarantees and what it trusts; E500's fix text treats the contract as the specification; `vera verify --against REF` checks that a changed contract still accepts every input and keeps every guarantee of the old one. |
 
 ## Stage 30: The effect hardening sprint
 
