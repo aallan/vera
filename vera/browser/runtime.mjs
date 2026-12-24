@@ -1047,9 +1047,6 @@ const HOST_IMPORT_ROWS = new Map([
   ["decimal_to_string", "decimal", ""],
   ["host_decref_handle", "wrap", ""],
   ["html_parse", "html", ""],
-  ["html_to_string", "html", ""],
-  ["html_query", "html", ""],
-  ["html_text", "html", ""],
   ["http_get", "http", ""],
   ["http_post", "http", ""],
   ["async_http_get", "async", ""],
@@ -1302,12 +1299,12 @@ function buildImportObject(module, moduleBytes) {
   // #1676: a Map is the module's own persistent trie (vera/wasm/hamt.py),
   // so the host never reads or writes its blocks.  It builds one with one
   // call of the module's map_from_arrays$ks_v<t> export, from a keys
-  // array and a values array it writes, and reads one back with
-  // map_keys$ks and map_values$v<t>, which return arrays in the map's
-  // order (insertion order: a repeated key keeps its first position and
-  // takes its last value).  <t> is 's', a String.  The module exports
-  // the three whenever it declares an HTML import (vera.wasm.hamt.HOST_MAPS); the twins
-  // of vera/runtime/heap.py's _alloc_map and _map_items.
+  // array and a values array it writes (insertion order: a repeated key
+  // keeps its first position and takes its last value).  <t> is 's', a
+  // String.  The module exports it whenever it declares an HTML import
+  // (vera.wasm.hamt.HOST_MAPS); the twin of vera/runtime/heap.py's
+  // _alloc_map.  No reader of a map is left here: the HTML readers are
+  // the module's own (#1731).
   function mapExport(name) {
     const fn = wasm && wasm[name];
     if (typeof fn !== 'function') {
@@ -1345,34 +1342,6 @@ function buildImportObject(module, moduleBytes) {
         }
       }
       return build(keysPtr, count, valsPtr, count);
-    });
-  }
-
-  // The [key, value] pairs of the Map<String, V> at mapPtr, in its order:
-  // a String value (vt 's') as a JS string, a heap value (vt 'b') as its
-  // pointer.  The caller keeps mapPtr rooted; each array the module
-  // returns is read before the next call can collect it.
-  function mapEntries(mapPtr, vt) {
-    // Each export allocates (#1676): the map, and the keys array the first
-    // returns, stay rooted across both calls; whatever else reaches the
-    // map is its reader's to root (``gcRooted`` at each entry point).
-    return gcGuard(() => {
-      gcShadowPush(mapPtr);
-      const [kp, count] = mapExport('map_keys$ks')(mapPtr);
-      gcShadowPush(kp);
-      const keys = [];
-      for (let i = 0; i < count; i++) {
-        keys.push(readString(readI32(kp + i * PAIR_BYTES), readI32(kp + i * PAIR_BYTES + 4)));
-      }
-      const [vp] = mapExport('map_values$v' + vt)(mapPtr);
-      const pairs = [];
-      for (let i = 0; i < count; i++) {
-        const v = vt === 's'
-          ? readString(readI32(vp + i * PAIR_BYTES), readI32(vp + i * PAIR_BYTES + 4))
-          : readI32(vp + i * POINTER_BYTES) >>> 0;
-        pairs.push([keys[i], v]);
-      }
-      return pairs;
     });
   }
 
@@ -2131,39 +2100,6 @@ function buildImportObject(module, moduleBytes) {
     return ptr;
   }
 
-  // Read an HtmlNode ADT from WASM memory to a JS object.
-  function readHtml(ptr) {
-    const tag = readI32(ptr);
-    if (tag === 1) {
-      const sp = readI32(ptr + 4);
-      const sl = readI32(ptr + 8);
-      return { tag: 'text', content: readString(sp, sl) };
-    }
-    if (tag === 2) {
-      const sp = readI32(ptr + 4);
-      const sl = readI32(ptr + 8);
-      return { tag: 'comment', content: readString(sp, sl) };
-    }
-    // tag === 0: element
-    const np = readI32(ptr + 4);
-    const nl = readI32(ptr + 8);
-    const name = readString(np, nl);
-    // #1676: the i32 at +12 is the module's own attributes
-    // Map<String, String>, read in its order.
-    const wrapperPtr = readI32(ptr + 12);
-    const arrPtr = readI32(ptr + 16);
-    const arrLen = readI32(ptr + 20);
-    const attrs = {};
-    for (const [k, v] of mapEntries(wrapperPtr, 's')) {
-      attrs[k] = v;
-    }
-    const children = [];
-    for (let i = 0; i < arrLen; i++) {
-      children.push(readHtml(readI32(arrPtr + i * POINTER_BYTES)));
-    }
-    return { tag: 'element', name, attrs, children };
-  }
-
   // Convert DOM node tree to HtmlNode JS object
   function domToHtml(domNode) {
     if (domNode.nodeType === 8) {
@@ -2185,69 +2121,6 @@ function buildImportObject(module, moduleBytes) {
     }
     // Other node types: treat as text
     return { tag: 'text', content: domNode.textContent || '' };
-  }
-
-  // Simple HTML to string serializer
-  function escapeHtml(s) {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  }
-  function escapeAttr(s) {
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  }
-
-  function htmlToString(node) {
-    if (node.tag === 'text') return escapeHtml(node.content || '');
-    if (node.tag === 'comment') {
-      const c = (node.content || '').replace(/-->/g, '-- >');
-      return `<!--${c}-->`;
-    }
-    const name = node.name || 'div';
-    let attrStr = '';
-    if (node.attrs) {
-      for (const [k, v] of Object.entries(node.attrs)) {
-        attrStr += ` ${k}="${escapeAttr(v)}"`;
-      }
-    }
-    const voidElems = new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
-    if (voidElems.has(name.toLowerCase())) return `<${name}${attrStr}>`;
-    const inner = (node.children || []).map(htmlToString).join('');
-    return `<${name}${attrStr}>${inner}</${name}>`;
-  }
-
-  // Extract text content recursively
-  function htmlText(node) {
-    if (node.tag === 'text') return node.content || '';
-    if (node.tag === 'comment') return '';
-    return (node.children || []).map(htmlText).join('');
-  }
-
-  // Simple CSS selector matcher
-  function htmlMatchesSelector(node, sel) {
-    if (node.tag !== 'element') return false;
-    if (sel.startsWith('#')) return (node.attrs || {}).id === sel.slice(1);
-    if (sel.startsWith('.')) return ((node.attrs || {}).class || '').split(/\s+/).includes(sel.slice(1));
-    if (sel.startsWith('[') && sel.endsWith(']')) return sel.slice(1, -1) in (node.attrs || {});
-    return node.name === sel;
-  }
-
-  // CSS selector query (descendant combinator)
-  function htmlQuery(node, selector) {
-    const parts = selector.trim().split(/\s+/);
-    if (!parts.length) return [];
-    const results = [];
-    function walk(n, depth) {
-      if (n.tag !== 'element') return;
-      if (htmlMatchesSelector(n, parts[depth])) {
-        if (depth === parts.length - 1) {
-          results.push(n);
-        } else {
-          for (const c of (n.children || [])) walk(c, depth + 1);
-        }
-      }
-      for (const c of (n.children || [])) walk(c, 0);
-    }
-    walk(node, 0);
-    return results;
   }
 
   if (needed.has("html_parse")) {
@@ -2278,44 +2151,6 @@ function buildImportObject(module, moduleBytes) {
         gcShadowPush(nodePtr);
         return allocResultOkI32(nodePtr);
       });
-    };
-  }
-
-  if (needed.has("html_to_string")) {
-    imports.vera.html_to_string = (ptr) => {
-      // #1676: rooted for the whole read, since the map exports allocate.
-      const node = gcRooted(ptr, () => readHtml(ptr));
-      const text = htmlToString(node);
-      return allocString(text);
-    };
-  }
-
-  if (needed.has("html_query")) {
-    imports.vera.html_query = (nodePtr, selPtr, selLen) => {
-      // #1676: rooted for the whole read, since the map exports allocate.
-      const node = gcRooted(nodePtr, () => readHtml(nodePtr));
-      const selector = readString(selPtr, selLen);
-      const matches = htmlQuery(node, selector);
-      const count = matches.length;
-      let arrPtr = 0;
-      if (count > 0) {
-        arrPtr = alloc(count * POINTER_BYTES);
-        // GC-rooting (#706): root arrPtr across writeHtml's allocations.
-        gcRooted(arrPtr, () => {
-          for (let i = 0; i < count; i++) {
-            writeI32(arrPtr + i * POINTER_BYTES, writeHtml(matches[i]));
-          }
-        });
-      }
-      return [arrPtr, count];
-    };
-  }
-
-  if (needed.has("html_text")) {
-    imports.vera.html_text = (ptr) => {
-      // #1676: rooted for the whole read, since the map exports allocate.
-      const node = gcRooted(ptr, () => readHtml(ptr));
-      return allocString(htmlText(node));
     };
   }
 

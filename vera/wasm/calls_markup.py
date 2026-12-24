@@ -1,14 +1,14 @@
 """Markup and regex translation mixin for WasmContext.
 
-Handles: HTML (parse, html_to_string, query, text), Regex (match, find,
+Handles: HTML (parse), Regex (match, find,
 find_all, replace), and async/await (#841: fused concurrent lowering for
 ``async(Http.get/post(...))``, identity otherwise).
 
 All operations are thin wrappers around host imports — the parsing and
 rendering logic lives in the Python runtime (api.py + runtime/) and JS
-runtime (runtime.mjs).  JSON and Markdown are not here: they are the
-standard library's Vera code (``vera/library/``), compiled into the
-module.
+runtime (runtime.mjs).  JSON, Markdown and the HTML readers are not here:
+they are the standard library's Vera code (``vera/library/``), compiled
+into the module.
 """
 
 from __future__ import annotations
@@ -37,74 +37,12 @@ class CallsMarkupMixin:
             return None
         self.needs_alloc = True
         self._host_imports_used.add("html_parse")
-        # #1676: the host builds and reads an HTML element's attributes through the
+        # #1676: the host builds an HTML element's attributes through the
         # module's own map functions, which the module exports.
         self._export_host_maps("s")
         ins: list[str] = []
         ins.extend(arg_instrs)
         ins.append("call $vera.html_parse")
-        return ins
-
-    def _translate_html_to_string(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """html_to_string(node) -> String via host import.
-
-        HtmlNode arg is i32 heap pointer -> call $vera.html_to_string -> (i32, i32).
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("html_to_string")
-        # #1676: the host builds and reads an HTML element's attributes through the
-        # module's own map functions, which the module exports.
-        self._export_host_maps("s")
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append("call $vera.html_to_string")
-        return ins
-
-    def _translate_html_query(
-        self, node_arg: ast.Expr, sel_arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """html_query(node, selector) -> Array<HtmlNode> via host import.
-
-        HtmlNode is i32, selector String is (ptr, len) -> call $vera.html_query -> (i32, i32).
-        """
-        node_instrs = self.translate_expr(node_arg, env)
-        sel_instrs = self.translate_expr(sel_arg, env)
-        if node_instrs is None or sel_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("html_query")
-        # #1676: the host builds and reads an HTML element's attributes through the
-        # module's own map functions, which the module exports.
-        self._export_host_maps("s")
-        ins: list[str] = []
-        ins.extend(node_instrs)
-        ins.extend(sel_instrs)
-        ins.append("call $vera.html_query")
-        return ins
-
-    def _translate_html_text(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """html_text(node) -> String via host import.
-
-        HtmlNode is i32 heap pointer -> call $vera.html_text -> (i32, i32).
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("html_text")
-        # #1676: the host builds and reads an HTML element's attributes through the
-        # module's own map functions, which the module exports.
-        self._export_host_maps("s")
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append("call $vera.html_text")
         return ins
 
     # ---- Regex host-import builtins -------------------------------------

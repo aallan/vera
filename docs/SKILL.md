@@ -128,7 +128,7 @@ Terminal Vera programs (animation via `IO.sleep` + cursor control via ANSI) need
 
 ### WASI Preview 2 compilation
 
-`vera compile --target wasi-p2` emits a binary WebAssembly *component* that runs under any stock wasip2 host with no Vera bindings: `wasmtime run file.wasm` runs it.  The target covers the **IO and Random host families only**; a program using any other host family (Http, Decimal, Html, Md, Regex, Inference, State, Async, DB) is rejected with a diagnostic naming the family.  JSON and the maths functions are not host families: `json_parse`, `json_stringify`, the logarithms and the trigonometric functions are the module's own code, so a program that uses them runs.  `Map` and `Set` are not host families: the module carries their operations, so both worlds run every instance code generation builds; a `Map` or `Set` with an `Array` key, value or element is refused at check (`E135`).  `vera run --target wasi-p2 file.vera` executes the component under the built-in wasip2 host with the usual output/trap reporting.  Divergences inherent to WASI 0.2 (exit codes collapse to 0/1; no structured trap frames) are documented in [spec chapter 13](https://github.com/aallan/vera/blob/main/spec/13-wasi.md).  `--world server` packages a `handle(Request -> Response)` program (the `<HttpServer>` effect) as a `wasi:http/incoming-handler` component that stock `wasmtime serve` runs. Headers work via in-guest String maps; of the IO operations that world implements `IO.print`, `IO.stderr`, `IO.time` and `IO.sleep`, and rejects stdin (`IO.read_line`, `IO.read_char`), the filesystem (`IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`), `IO.args`, `IO.get_env` and `IO.exit` (spec §13.7).
+`vera compile --target wasi-p2` emits a binary WebAssembly *component* that runs under any stock wasip2 host with no Vera bindings: `wasmtime run file.wasm` runs it.  The target covers the **IO and Random host families only**; a program using any other host family (Http, Decimal, Html, Md, Regex, Inference, State, Async, DB) is rejected with a diagnostic naming the family.  JSON and the maths functions are not host families: `json_parse`, `json_stringify`, the logarithms and the trigonometric functions are the module's own code, so a program that uses them runs, and so are the HTML readers (`html_to_string`, `html_text`, `html_query`); the Html family is `html_parse`.  `Map` and `Set` are not host families: the module carries their operations, so both worlds run every instance code generation builds; a `Map` or `Set` with an `Array` key, value or element is refused at check (`E135`).  `vera run --target wasi-p2 file.vera` executes the component under the built-in wasip2 host with the usual output/trap reporting.  Divergences inherent to WASI 0.2 (exit codes collapse to 0/1; no structured trap frames) are documented in [spec chapter 13](https://github.com/aallan/vera/blob/main/spec/13-wasi.md).  `--world server` packages a `handle(Request -> Response)` program (the `<HttpServer>` effect) as a `wasi:http/incoming-handler` component that stock `wasmtime serve` runs. Headers work via in-guest String maps; of the IO operations that world implements `IO.print`, `IO.stderr`, `IO.time` and `IO.sleep`, and rejects stdin (`IO.read_line`, `IO.read_char`), the filesystem (`IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`), `IO.args`, `IO.get_env` and `IO.exit` (spec §13.7).
 
 To run the WASM directly in Node.js:
 
@@ -1049,7 +1049,7 @@ md_has_code_block(@MdBlock.0, @String.0) -- returns Bool (check if code block of
 md_extract_code_blocks(@MdBlock.0, @String.0) -- returns Array<String> (extract code by language)
 html_parse(@String.0)                  -- returns Result<HtmlNode, String> (parse HTML)
 html_to_string(@HtmlNode.0)            -- returns String (serialize to HTML)
-html_query(@HtmlNode.0, @String.0)     -- returns Array<HtmlNode> (CSS selector query)
+html_query(@HtmlNode.0, @String.0)     -- returns Result<Array<HtmlNode>, String> (CSS selector query)
 html_text(@HtmlNode.0)                 -- returns String (extract text content)
 html_attr(@HtmlNode.0, @String.0)      -- returns Option<String> (get attribute value)
 regex_match(@String.0, @String.1)      -- returns Result<Bool, String> (test if pattern matches)
@@ -1210,12 +1210,12 @@ All Markdown functions are pure and available without imports. Pattern match on 
 ```vera
 html_parse(@String.0)                    -- returns Result<HtmlNode, String> (parse HTML)
 html_to_string(@HtmlNode.0)             -- returns String (serialize to HTML)
-html_query(@HtmlNode.0, @String.0)      -- returns Array<HtmlNode> (CSS selector query)
+html_query(@HtmlNode.0, @String.0)      -- returns Result<Array<HtmlNode>, String> (CSS selector query)
 html_text(@HtmlNode.0)                  -- returns String (extract text content)
 html_attr(@HtmlNode.0, @String.0)       -- returns Option<String> (get attribute value)
 ```
 
-`html_parse` is lenient (like browsers): malformed HTML produces a best-effort tree, not an error. `html_query` supports simple CSS selectors: tag name (`div`), class (`.classname`), ID (`#id`), attribute presence (`[href]`), and descendant combinator (`div p`). `html_text` recursively concatenates all text content, excluding comments. `html_attr` returns `None` for non-element nodes or missing attributes.
+`html_parse` is lenient (like browsers): malformed HTML produces a best-effort tree, not an error. `html_query` reads a selector of compounds separated by whitespace, each a tag name (`div`), a class (`.classname`), an ID (`#id`) or an attribute's presence (`[href]`); whitespace is the descendant combinator, so `div p` finds a `p` at any depth inside a `div`. It returns the matching elements in document order, the node itself included, and a selector outside that grammar (`a > b`, `a.b`, `*`, `:hover`, an empty one) is `Err` with a sentence naming the character and its byte offset, never an empty array. `html_text` concatenates all text content in document order, excluding comments. `html_to_string` writes `script` and `style` text unchanged and escapes every other text. It requires a tree in which nothing it holds is read as markup it is not, so no text, attribute value or comment breaks out, by the rule spec §9.7.4 states: a tree with a name outside HTML's grammar, a `script` whose text holds `</script>`, a comment holding `-->`, or a string written unescaped (a comment's text, a `script`'s or `style`'s) holding the end tag of a text-reading element around it (`script`, `style`, `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`, `noscript`, `plaintext`, in any case) stops the program at the call. Element children of those elements are written. That is all it checks: a parser can read the string back as another tree, since a tokenizer reads an element inside `textarea` or `xmp` as text and folds names to lower case, and a parser merges adjacent texts and moves a void-named element's children. `html_attr` returns `None` for non-element nodes or missing attributes. The readers nest to any depth.
 
 **HtmlNode constructors:**
 
@@ -1227,8 +1227,10 @@ html_attr(@HtmlNode.0, @String.0)       -- returns Option<String> (get attribute
 let @Result<HtmlNode, String> = html_parse("<div><a href=\"url\">link</a></div>");
 match @Result<HtmlNode, String>.0 {
   Ok(@HtmlNode) -> {
-    let @Array<HtmlNode> = html_query(@HtmlNode.0, "a");
-    IO.print(int_to_string(array_length(@Array<HtmlNode>.0)))
+    match html_query(@HtmlNode.0, "a") {
+      Ok(@Array<HtmlNode>) -> IO.print(int_to_string(array_length(@Array<HtmlNode>.0))),
+      Err(@String) -> IO.print(@String.0)
+    }
   },
   Err(@String) -> IO.print(@String.0)
 }
@@ -1332,7 +1334,7 @@ infinity()                         -- returns Float64 (positive infinity)
 
 The reserved names, in full, from `vera.prelude` (the one source):
 
-- A function or a `where` helper (`E151`): `acos`, `asin`, `atan`, `atan2`, `base64_decode`, `cos`, `html_attr`, `io_read_char`, `io_read_file`, `io_read_line`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_parse`, `json_stringify`, `json_type`, `log`, `log10`, `log2`, `md_extract_code_blocks`, `md_has_code_block`, `md_has_heading`, `md_parse`, `md_render`, `option_and_then`, `option_map`, `option_unwrap_or`, `result_map`, `result_unwrap_or`, `sin`, `string_capitalize`, `string_chars`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_char_boundary`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`, `string_reverse`, `tan`, `url_decode`.
+- A function or a `where` helper (`E151`): `acos`, `asin`, `atan`, `atan2`, `base64_decode`, `cos`, `html_attr`, `html_query`, `html_text`, `html_to_string`, `io_read_char`, `io_read_file`, `io_read_line`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_parse`, `json_stringify`, `json_type`, `log`, `log10`, `log2`, `md_extract_code_blocks`, `md_has_code_block`, `md_has_heading`, `md_parse`, `md_render`, `option_and_then`, `option_map`, `option_unwrap_or`, `result_map`, `result_unwrap_or`, `sin`, `string_capitalize`, `string_chars`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_char_boundary`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`, `string_reverse`, `tan`, `url_decode`.
 - A `data` declaration, a `type` alias or a type parameter (`E158`): `Array`, `Decimal`, `Future`, `HtmlNode`, `Json`, `Map`, `MdBlock`, `MdInline`, `Option`, `Ordering`, `Request`, `Response`, `Result`, `Set`, `Tuple`, `UrlParts`.
 
 **Names beginning `vera_` belong to the library (E154)**: do not name a function, a `where` helper or an effect or ability operation `vera_...`, and do not call one; the library's internal functions live there, a program cannot reach them by name, and the rule is the function-name form of the reserved `Vera` type prefix (`veranda_count` and `vera` are ordinary names).

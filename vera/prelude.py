@@ -20,7 +20,7 @@ from __future__ import annotations
 import functools
 import itertools
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING
@@ -97,14 +97,45 @@ def library_source(name: str) -> str:
     return read_source(LIBRARY_DIR / f"{name}.vera")
 
 
-@functools.lru_cache(maxsize=1)
+def _library_buffer(names: Iterable[str]) -> str:
+    """The library files *names*, in :data:`LIBRARY_FILES` order, joined
+    into the one buffer their declarations' spans index into."""
+    return "\n".join(map(library_source, names))
+
+
+@functools.lru_cache(maxsize=None)
+def _parsed_library(buffer: str) -> ast.Program:
+    """The library buffer *buffer* (:func:`_library_buffer`), parsed: the
+    one place the library's parse is held.
+
+    Keyed by the buffer's text, the library's content as this process read
+    it, so each choice of files is parsed once per process, whichever
+    program first asks for it.  A choice of files is the unit, not a file,
+    because a declaration's span indexes into the buffer its files were
+    joined into, and code generation writes spans into the module.
+
+    Every caller is handed the same tree.  That is sound because the tree
+    is never changed after it is built: every AST node is a frozen
+    dataclass holding tuples, and the passes that read the prelude build
+    new nodes rather than write onto these (the one write a later pass
+    makes onto a node, a ``node_id``, is made only to a node that has
+    none, and :func:`vera.transform.transform` numbers every node here).
+    :func:`clear_parsed_library` empties the cache."""
+    return _parse_source(buffer)
+
+
+def clear_parsed_library() -> None:
+    """Empty the cache of parsed library buffers (:func:`_parsed_library`),
+    so the next program parses its buffer afresh.  For tests."""
+    _parsed_library.cache_clear()
+
+
 def _library_program() -> ast.Program:
-    """Every library file, parsed as one buffer (one parse costs less than
-    one per file).  Read-only: the cache hands every caller the same
-    object, and only the names, the data types and the type variables
-    are read off it; a program is compiled with declarations of its own
+    """Every library file, parsed as one buffer (:func:`_parsed_library`).
+    Only the names, the data types and the type variables are read off
+    it; a program is compiled with the files it demands
     (:func:`prelude_declarations`)."""
-    return _parse_source("\n".join(map(library_source, LIBRARY_FILES)))
+    return _parsed_library(_library_buffer(LIBRARY_FILES))
 
 
 def _library_fns() -> Iterator[ast.FnDecl]:
@@ -769,11 +800,9 @@ def prelude_declarations(
             for http_type in _HTTP_SERVER_TYPE_NAMES
         },
     }
-    source_parts = [library_source(name) for name in LIBRARY_FILES
-                    if demanded.get(name, True)]
-
-    full_source = "\n".join(source_parts)
-    parsed = _parse_source(full_source)
+    full_source = _library_buffer(
+        name for name in LIBRARY_FILES if demanded.get(name, True))
+    parsed = _parsed_library(full_source)
     new_decls = [
         ast.TopLevelDecl(visibility="private", decl=tld.decl, span=None,
                          node_id=tld.node_id)

@@ -618,44 +618,39 @@ public fn main(@Unit -> @Unit)
 """
         assert _run_io(src) == "ok"
 
-    def test_html_query_30_matches(self) -> None:
-        """``html_query`` over 30 matches — exercises the
-        ``host_html_query`` `_ShadowGuard` path that also gained
-        rooting in #692.  Without the guard, ``arr_ptr`` for the
-        match-array would be reclaimed when recursive
-        ``write_html`` calls grow the heap mid-walk.  Per the
-        pr-review-toolkit pr-test-analyzer review on #693.
-
-        Sized conservatively (30 vs the 500 used by html_parse
-        tests above): ``host_html_query`` re-walks every matched
-        subtree via ``write_html`` within a single guard window,
-        accumulating pushes across all iterations.  The
-        shadow-stack budget per match in practice (including the
-        ``_alloc_map_wrapper`` and ``_register_wrapper`` calls
-        and the WAT-side ``$alloc`` accounting) is materially
-        higher than the four nominal pushes (name, wrapper, arr,
-        s_ptr) of write_html element-branch — 100 matches
-        empirically overflowed the 4096-entry stack.  30 still
-        triggers GC during the walk while staying comfortable
-        under the limit."""
+    def test_html_readers_over_900_parsed_elements(self) -> None:
+        """``html_query`` and ``html_to_string`` over 900 elements the
+        parser wrote.  The host's ``html_query`` wrote every match back
+        under one shadow-stack guard, which 100 matches overflowed in #692's
+        day, and the host's ``html_to_string`` recursed once a level: the
+        native parser nests each sibling ``p`` in the one before, and on
+        8f3f52fe this tree ended the program with ``maximum recursion depth
+        exceeded`` (#1731's Known Issues row).  The readers are the
+        library's now (#1731): they read the tree in the module over heap
+        frames and build their results there, so nothing is written back."""
         src = """
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   let @String = string_concat(
     "<root>",
-    string_concat(string_repeat("<p>x</p>", 30), "</root>")
+    string_concat(string_repeat("<p>x</p>", 900), "</root>")
   );
   match html_parse(@String.0) {
     Ok(@HtmlNode) -> {
-      let @Array<HtmlNode> = html_query(@HtmlNode.0, "p");
-      IO.print("ok")
+      IO.print(int_to_string(nat_to_int(string_length(html_to_string(@HtmlNode.0)))));
+      IO.print(" ");
+      match html_query(@HtmlNode.0, "p") {
+        Ok(@Array<HtmlNode>) -> IO.print(int_to_string(array_length(@Array<HtmlNode>.0))),
+        Err(@String) -> IO.print(@String.0)
+      }
     },
     Err(_) -> IO.print("parse_err")
   }
 }
 """
-        assert _run_io(src) == "ok"
+        # `<root>`, 900 `<p>x` and their end tags, and `</root>`.
+        assert _run_io(src) == f"{6 + 900 * 8 + 7} 900"
 
     def test_json_parse_500_key_object(self) -> None:
         """500-key flat JObject — exercises the JObject branch of
