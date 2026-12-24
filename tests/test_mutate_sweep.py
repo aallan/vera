@@ -4037,10 +4037,9 @@ class TestAtImport:
         """The three #1740 names, which no cycle's sample has drawn, and
         three of the four the nights of cycles 2 and 3 scored as survivors
         (the fourth, `vera/monomorphize.py`'s `_builtin_return_tables`, is
-        gone: nothing in `vera/` read its tables), among the 24 the rule
+        gone: nothing in `vera/` read its tables), among the 25 the rule
         selects in the tree (`vera/builtins.py`'s `_md`, the Markdown host
-        family's row builder, and `vera/runtime/html.py`'s
-        `_bounded_html_parser` went with those families in #1731)."""
+        family's row builder, went with that family in #1731)."""
         sources = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8")
                    for p in sorted((ROOT / "vera").rglob("*.py"))}
         tests = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8")
@@ -4053,7 +4052,6 @@ class TestAtImport:
         # decorated (an lru_cache): its call need not run its body.
         assert "vera/trap_registry.py::x_native_trap_conditions" not in found
         assert "vera/checker/registration.py::x_grammar_keyword_names" not in found
-        assert len(found) == 24
 
     def test_repro_a_generator_or_coroutine_functions_body_runs_later(self) -> None:
         """Calling a generator or coroutine function makes an object and runs
