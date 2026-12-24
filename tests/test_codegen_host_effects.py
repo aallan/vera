@@ -20,7 +20,9 @@ from tests.codegen_helpers import (
 
 class TestHtmlCollection:
     """HtmlNode ADT built-in operations: html_parse, html_to_string,
-    html_query, html_text, html_attr."""
+    html_query, html_text, html_attr.  The parser is a host import; the
+    readers and html_attr are the library's, compiled into the module
+    (#1731), and html_query returns a Result."""
 
     def test_html_parse_valid(self) -> None:
         """html_parse of valid HTML returns Ok."""
@@ -75,7 +77,10 @@ public fn main(-> @Int)
 {
   let @Result<HtmlNode, String> = html_parse("<div><p>a</p><p>b</p></div>");
   match @Result<HtmlNode, String>.0 {
-    Ok(@HtmlNode) -> array_length(html_query(@HtmlNode.0, "p")),
+    Ok(@HtmlNode) -> match html_query(@HtmlNode.0, "p") {
+      Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0),
+      Err(@String) -> 0 - 2
+    },
     Err(@String) -> 0
   }
 }
@@ -134,7 +139,7 @@ public fn main(-> @Int)
         assert _run(source) == 1
 
     def test_html_parse_wat_import(self) -> None:
-        """html_parse generates a WASM host import."""
+        """html_parse generates a WASM host import, and no reader."""
         source = """
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
@@ -144,49 +149,30 @@ public fn main(-> @Int)
 }
 """
         result = _compile_ok(source)
-        assert '"html_parse"' in result.wat
-        assert '"html_to_string"' not in result.wat
-        assert '"html_query"' not in result.wat
-        assert '"html_text"' not in result.wat
+        assert '(import "vera" "html_parse"' in result.wat
+        for reader in ("html_to_string", "html_query", "html_text"):
+            assert f'"{reader}"' not in result.wat
+            assert f"$:{reader} " not in result.wat
 
-    def test_html_to_string_wat_import(self) -> None:
-        """html_to_string generates a WASM host import."""
-        source = """
+    @pytest.mark.parametrize(("reader", "call"), [
+        ("html_to_string", 'string_length(html_to_string(HtmlText("x")))'),
+        ("html_query", 'match html_query(HtmlElement("div", map_new(), [HtmlText("x")]), "div") '
+                       '{ Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0), '
+                       'Err(@String) -> 0 }'),
+        ("html_text", 'string_length(html_text(HtmlText("hello")))'),
+    ])
+    def test_a_reader_is_compiled_in_not_imported(self, reader: str, call: str) -> None:
+        """#1731: each reader is a function of the module, and the module
+        imports no HTML host function for it, html_parse included."""
+        source = f"""
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
-{ string_length(html_to_string(HtmlText("x"))) }
+{{ {call} }}
 """
         result = _compile_ok(source)
-        assert '"html_to_string"' in result.wat
-        assert '"html_parse"' not in result.wat
-        assert '"html_query"' not in result.wat
-        assert '"html_text"' not in result.wat
-
-    def test_html_query_wat_import(self) -> None:
-        """html_query generates a WASM host import without html_parse."""
-        source = """
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{ array_length(html_query(HtmlElement("div", map_new(), [HtmlText("x")]), "div")) }
-"""
-        result = _compile_ok(source)
-        assert '"html_query"' in result.wat
-        assert '"html_parse"' not in result.wat
-        assert '"html_to_string"' not in result.wat
-        assert '"html_text"' not in result.wat
-
-    def test_html_text_wat_import(self) -> None:
-        """html_text generates a WASM host import."""
-        source = """
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{ string_length(html_text(HtmlText("hello"))) }
-"""
-        result = _compile_ok(source)
-        assert '"html_text"' in result.wat
-        assert '"html_parse"' not in result.wat
-        assert '"html_to_string"' not in result.wat
-        assert '"html_query"' not in result.wat
+        assert f"(func $:{reader} " in result.wat
+        assert "$:vera_html_walk " in result.wat
+        assert '(import "vera" "html_' not in result.wat
 
     def test_html_query_by_class(self) -> None:
         """html_query with class selector."""
@@ -196,7 +182,10 @@ public fn main(-> @Int)
 {
   let @Result<HtmlNode, String> = html_parse("<div class=\\"foo\\">a</div><div>b</div>");
   match @Result<HtmlNode, String>.0 {
-    Ok(@HtmlNode) -> array_length(html_query(@HtmlNode.0, ".foo")),
+    Ok(@HtmlNode) -> match html_query(@HtmlNode.0, ".foo") {
+      Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0),
+      Err(@String) -> 0 - 2
+    },
     Err(@String) -> 0
   }
 }
@@ -211,7 +200,10 @@ public fn main(-> @Int)
 {
   let @Result<HtmlNode, String> = html_parse("<p id=\\"main\\">hi</p><p>bye</p>");
   match @Result<HtmlNode, String>.0 {
-    Ok(@HtmlNode) -> array_length(html_query(@HtmlNode.0, "#main")),
+    Ok(@HtmlNode) -> match html_query(@HtmlNode.0, "#main") {
+      Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0),
+      Err(@String) -> 0 - 2
+    },
     Err(@String) -> 0
   }
 }
@@ -219,15 +211,23 @@ public fn main(-> @Int)
         assert _run(source) == 1
 
     def test_html_query_descendant(self) -> None:
-        """html_query with descendant selector."""
+        """html_query with descendant selector: the two `p` inside the
+        `div`, not the one beside it.  The tree is built, not parsed: the
+        native parser nests the trailing `<p>c</p>` of
+        `<div><p>a</p><p>b</p></div><p>c</p>` inside the `div`, where
+        `div p` rightly matches all three (spec §9.7.4)."""
         source = '''
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
 {
-  let @Result<HtmlNode, String> = html_parse("<div><p>a</p><p>b</p></div><p>c</p>");
-  match @Result<HtmlNode, String>.0 {
-    Ok(@HtmlNode) -> array_length(html_query(@HtmlNode.0, "div p")),
-    Err(@String) -> 0
+  let @HtmlNode = HtmlElement("body", map_new(), [
+    HtmlElement("div", map_new(), [
+      HtmlElement("p", map_new(), [HtmlText("a")]),
+      HtmlElement("p", map_new(), [HtmlText("b")])]),
+    HtmlElement("p", map_new(), [HtmlText("c")])]);
+  match html_query(@HtmlNode.0, "div p") {
+    Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0),
+    Err(@String) -> 0 - 2
   }
 }
 '''
@@ -287,7 +287,10 @@ public fn main(-> @Int)
 {
   let @Result<HtmlNode, String> = html_parse("<a href=\\"x\\">link</a><span>no</span>");
   match @Result<HtmlNode, String>.0 {
-    Ok(@HtmlNode) -> array_length(html_query(@HtmlNode.0, "[href]")),
+    Ok(@HtmlNode) -> match html_query(@HtmlNode.0, "[href]") {
+      Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0),
+      Err(@String) -> 0 - 2
+    },
     Err(@String) -> 0
   }
 }
@@ -303,7 +306,10 @@ public fn main(-> @Int)
   let @Result<HtmlNode, String> = html_parse("<div class=\\"main\\">content</div>");
   match @Result<HtmlNode, String>.0 {
     Ok(@HtmlNode) -> {
-      let @Array<HtmlNode> = html_query(@HtmlNode.0, ".main");
+      let @Array<HtmlNode> = match html_query(@HtmlNode.0, ".main") {
+        Ok(@Array<HtmlNode>) -> @Array<HtmlNode>.0,
+        Err(@String) -> []
+      };
       if array_length(@Array<HtmlNode>.0) > 0 then {
         match @Array<HtmlNode>.0[0] {
           HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) ->
@@ -357,7 +363,10 @@ public fn main(-> @Int)
 {
   let @Result<HtmlNode, String> = html_parse("<p>hello</p>");
   match @Result<HtmlNode, String>.0 {
-    Ok(@HtmlNode) -> array_length(html_query(@HtmlNode.0, "div")),
+    Ok(@HtmlNode) -> match html_query(@HtmlNode.0, "div") {
+      Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0),
+      Err(@String) -> 0 - 2
+    },
     Err(@String) -> 0 - 1
   }
 }

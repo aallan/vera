@@ -765,17 +765,14 @@ public fn main(@Unit -> @Int)
         # returns -1 + -1 = -2.
         assert _run(source) == 80235
 
-    def test_html_round_trip_uses_host_side_mask(self) -> None:
-        """Host-side reader applies the 0x7FFFFFFF mask.
+    def test_html_round_trip_writes_the_attribute(self) -> None:
+        """`html_to_string` writes an element's attribute.
 
-        `vera/wasm/html_serde.py::read_html` reads
-        `wrapper_ptr + 4` directly (via wasmtime memory access)
-        rather than going through the WAT `_emit_unwrap_handle`
-        helper.  Post-#578 that read sees the TAGGED value and
-        must AND with 0x7FFFFFFF before looking up the host-side
-        `map_store`.  Without the mask the lookup would miss and
-        `html_to_string` would emit an element with empty
-        attributes.
+        The host's reader (`read_html`) read the map's tagged
+        handle and masked it with 0x7FFFFFFF itself, and without
+        the mask it wrote an element with no attributes.  Since
+        #1731 `html_to_string` is the library's, and reads the map
+        through the module's own functions, as any map is read.
 
         Pin the EXACT serialized output (not just length) so a
         hypothetical bug that produced wrong content with the

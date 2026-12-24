@@ -645,9 +645,9 @@ private fn foo(@HtmlNode -> @String)
 """)
 
     def test_html_query(self) -> None:
-        """html_query returns Array<HtmlNode>."""
+        """html_query returns Result<Array<HtmlNode>, String> (#1731)."""
         _check_ok("""
-private fn foo(@HtmlNode -> @Array<HtmlNode>)
+private fn foo(@HtmlNode -> @Result<Array<HtmlNode>, String>)
   requires(true) ensures(true) effects(pure)
 { html_query(@HtmlNode.0, "p") }
 """)
@@ -687,7 +687,7 @@ private fn foo(@Unit -> @String)
     def test_html_query_wrong_node_type(self) -> None:
         """html_query with Int as node produces error."""
         _check_err("""
-private fn foo(@Unit -> @Array<HtmlNode>)
+private fn foo(@Unit -> @Result<Array<HtmlNode>, String>)
   requires(true) ensures(true) effects(pure)
 { html_query(42, "div") }
 """, "type")
@@ -695,7 +695,7 @@ private fn foo(@Unit -> @Array<HtmlNode>)
     def test_html_query_wrong_selector_type(self) -> None:
         """html_query with Int as selector produces error."""
         _check_err("""
-private fn foo(@HtmlNode -> @Array<HtmlNode>)
+private fn foo(@HtmlNode -> @Result<Array<HtmlNode>, String>)
   requires(true) ensures(true) effects(pure)
 { html_query(@HtmlNode.0, 42) }
 """, "type")

@@ -386,8 +386,9 @@ public fn effects_probe(@String, @Nat -> @Int)
 #: The declarations `every_builtin_source()` makes, line for line and in
 #: order, as the base (313c04db) compiled them, with the row added since
 #: (`hash_key`, #1736: the JSON host builds a `Map<String, Json>`) where the
-#: registry's order puts it, and without the ten maths imports, which the
-#: module defines (#1731).
+#: registry's order puts it, and without the ten maths imports and
+#: `html_to_string`, `html_query` and `html_text`, which the module
+#: defines (#1731).
 _EVERY_BUILTIN_IMPORTS = (
     '(import "vera" "regex_find" (func $vera.regex_find (param i32 i32 i32 i32) (result i32)))',
     '(import "vera" "regex_find_all" (func $vera.regex_find_all (param i32 i32 i32 i32) (result i32)))',
@@ -409,9 +410,6 @@ _EVERY_BUILTIN_IMPORTS = (
     '(import "vera" "decimal_to_string" (func $vera.decimal_to_string (param i32) (result i32) (result i32)))',
     '(import "vera" "host_decref_handle" (func $vera.host_decref_handle (param i32) (param i32)))',
     '(import "vera" "html_parse" (func $vera.html_parse (param i32 i32) (result i32)))',
-    '(import "vera" "html_to_string" (func $vera.html_to_string (param i32) (result i32 i32)))',
-    '(import "vera" "html_query" (func $vera.html_query (param i32 i32 i32) (result i32 i32)))',
-    '(import "vera" "html_text" (func $vera.html_text (param i32) (result i32 i32)))',
     '(import "vera" "hash_key" (func $vera.hash_key (result i64)))',
     '(import "vera" "contract_fail" (func $vera.contract_fail (param i32 i32)))',
     '(import "vera" "trap" (func $vera.trap (param i32 i32 i32)))',
@@ -1213,13 +1211,15 @@ def test_the_dispatch_reads_the_registry(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_the_declarations_render_from_the_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A family's style is the line the module declares: written apart,
-    `html_to_string`'s two results are the same type, in another text."""
-    monkeypatch.setitem(registry._STYLE, "html", registry.Style.SEPARATE)  # type: ignore[index]
-    compiled = pipeline.compile(probe_source(BUILTINS["html_to_string"]))
+    """A family's style is the line the module declares: written grouped,
+    `decimal_to_string`'s two results are the same type, in another text.
+    (#1731: the HTML readers whose two results this read are the
+    library's now; `decimal_to_string` is the pure import with two left.)"""
+    monkeypatch.setitem(registry._STYLE, "decimal", registry.Style.GROUPED)  # type: ignore[index]
+    compiled = pipeline.compile(probe_source(BUILTINS["decimal_to_string"]))
     assert compiled.ok, [d.description for d in compiled.diagnostics]
-    line = _declared(compiled.wat)["html_to_string"]
-    assert line.endswith("(func $vera.html_to_string (param i32) (result i32) (result i32)))")
+    line = _declared(compiled.wat)["decimal_to_string"]
+    assert line.endswith("(func $vera.decimal_to_string (param i32) (result i32 i32)))")
 
 
 def test_one_set_holds_the_imports_the_emitted_code_calls() -> None:

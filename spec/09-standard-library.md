@@ -2953,24 +2953,57 @@ Parses an HTML string into an `HtmlNode` tree. The parser is lenient (like brows
 <!-- vera:skip-parse category="FRAGMENT" reason="html_to_string" -->
 ```
 public fn html_to_string(@HtmlNode -> @String)
-  requires(true)
+  requires(vera_html_writable(@HtmlNode.0))
   ensures(true)
   effects(pure)
 ```
 
-Serializes an `HtmlNode` tree back to an HTML string.
+Writes a tree as HTML:
+
+- `HtmlText(s)` is `s` with `&`, `<` and `>` written as `&amp;`, `&lt;` and `&gt;`, except that the text of a `script` or `style` element is written unchanged.
+- `HtmlComment(s)` is `<!--`, then `s`, then `-->`.
+- `HtmlElement(name, attrs, children)` is `<`, the name, and for each attribute in the map's order a space, its name, `="`, its value with `&`, `<`, `>` and `"` written as `&amp;`, `&lt;`, `&gt;` and `&quot;`, and `"`; then `>`. An element with a *void* name, `area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `param`, `source`, `track` or `wbr`, and no children ends there. Any other element continues with its children written in order and then `</`, the name and `>`, so a void-named element a program builds with children is written with an end tag rather than losing the children.
+
+Names are written as they are held, and compared byte for byte: `script`, `style` and the void names are those spellings, so an element a program names `BR` is not void. *Whitespace* is the six characters U+0009, U+000A, U+000B, U+000C, U+000D and U+0020.
+
+`html_to_string` writes only a tree in which nothing the tree holds is read as markup it is not: every name is read as one whole name, no text ends its element, no attribute value ends its attribute and no comment ends early, so nothing breaks out of the place it is written. That is its `requires`, over `vera_html_writable`, a function of the library's own (Section 9.1.2), and it holds when all of these hold:
+
+- Every element's name is an ASCII letter followed by ASCII letters, digits and `-`. Every attribute's name is one or more characters other than whitespace, `"`, `'`, `<`, `>`, `/` and `=`.
+- Every child of a `script` or `style` element is an `HtmlText`. A `script` or `style` element's *raw text*, its texts written one after another, holds no `</` followed by the element's name in any mix of ASCII case and then U+0009, U+000A, U+000C, U+000D, U+0020, `>` or `/` (HTML §13.1.2.6). Such a text would end the element, and a parser would read what follows it as markup.
+- A `script` element's raw text holds no `<!--`. This is the conservative form of HTML §4.12.1.3: after `<!--`, a parser can read a `<script` so that the element's own end tag does not end it.
+- A comment's text does not start with `>` or `->`, and holds no `-->` and no `--!>`. Each would end the comment early.
+- No string written unescaped holds the end tag of a *text-reading* element around it. The text-reading names are `script`, `style`, `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`, `noscript` and `plaintext`, in any mix of ASCII case: an HTML tokenizer can read the content of such an element as its text (HTML §13.2.5), so a string written unescaped inside it at any depth, a comment's text or a `script`'s or `style`'s raw text, that held its end tag would end it, and what follows would be read as markup. The check is the conservative form: while any text-reading element is open around such a string, the string holds no `</` followed by any of the ten names in any mix of ASCII case and then U+0009, U+000A, U+000C, U+000D, U+0020, `>` or `/`, whether or not that name is one of the elements around it. Every other text is escaped, and so is every attribute value, so neither can end an element. An element child of a text-reading element is written as before.
+
+A call on a tree that fails one of them, such as `HtmlElement("a", map_insert(map_new(), "x\"y", "1"), [])`, `HtmlElement("script", map_new(), [HtmlText("x</script>")])` or `HtmlElement("textarea", map_new(), [HtmlElement("script", map_new(), [HtmlText("</textarea><b>x</b>")])])`, is a precondition violation at the call. It is checked at run time where the verifier cannot prove it, and no text is written for it. A near miss is written as it is held: `</scriptx`, `</ script`, `< /script>` and `</style>` do not end a `script`.
+
+That is all the `requires` checks. It does not promise that an HTML parser reads the string back as the same tree, and markup the tree holds can be read as text. A tokenizer reads the content of `textarea` and `title` as escapable text, and of `xmp`, `iframe`, `noembed`, `noframes`, `noscript` (with scripting on) and `plaintext` as raw text, so an element child of one of them is read as text: `HtmlElement("textarea", map_new(), [HtmlElement("b", map_new(), [])])` is written `<textarea><b></b></textarea>`, and a tokenizer reads `<b></b>` as the textarea's text. In the six raw-text ones it reads a text's `&lt;` as those four characters. A text-reading element inside one of the same name ends the outer one with its own end tag, so the elements after it are read as markup: `<textarea><textarea></textarea><b></b></textarea>` reads back with a `b` element outside the textarea. A tokenizer folds names to lower case, so `DIV` reads back as `div` and the text of a `SCRIPT` element keeps its references, and it reads U+000D as U+000A. A parser also builds its tree its own way: it merges adjacent texts, ends a `p` when another starts, reads a void-named element's children as its siblings, and drops or replaces U+0000.
 
 **Query and extraction operations:**
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_query" -->
 ```
-public fn html_query(@HtmlNode, @String -> @Array<HtmlNode>)
+public fn html_query(@HtmlNode, @String -> @Result<Array<HtmlNode>, String>)
   requires(true)
   ensures(true)
   effects(pure)
 ```
 
-Queries the tree using a simple CSS selector subset. Returns all matching elements. Supported selectors: tag name (`div`), class (`.classname`), ID (`#id`), attribute presence (`[href]`), and descendant combinator (`div p`).
+Returns every element in the tree, the node itself included, that the selector matches, in document order (a node before its children, children in order), each once. The selector's grammar:
+
+```ebnf
+selector  = WS* compound (WS+ compound)* WS*
+compound  = IDENT | "." IDENT | "#" IDENT | "[" IDENT "]"
+```
+
+`WS` is one whitespace character. `IDENT` is one or more characters that are ASCII letters, digits, `-` or `_`, or are not ASCII. `x` matches an element whose name is exactly `x`; `.x` one whose `class` attribute, split at runs of whitespace, holds `x`; `#x` one whose `id` attribute is exactly `x`; `[x]` one that has an attribute named exactly `x`. Names compare byte for byte, so `A` does not match an element named `a`. A selector of several compounds, `c1 c2 ... ck`, matches an element that `ck` matches when it has ancestors within the tree, each a proper ancestor of the next, that `c1`, ..., `c(k-1)` match: whitespace is the descendant combinator. Only an `HtmlElement` is matched. A selector the grammar does not read is an `Err`, never an empty array:
+
+| Selector | `Err` |
+|---|---|
+| empty, or only whitespace | `html_query: the selector is empty` |
+| `.`, `#` or `[` not followed by an `IDENT`, or `[` and an `IDENT` not followed by `]` | `html_query: "<c>" at byte <n> is not followed by a name` |
+| any other character the grammar does not allow where it stands (`>`, `*`, `:`, `,`, a second simple selector in one compound) | `html_query: unexpected "<c>" at byte <n> in the selector` |
+
+`<n>` is the position of `<c>` in the selector, a byte offset in decimal, and `<c>` is that character itself when it is printable ASCII, and otherwise its code point in Vera's string escape form (`\u{1}`, `\u{7F}`). Each sentence is the whole `Err` string, and `html_query` returns no other `Err`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_text" -->
 ```
@@ -2980,7 +3013,7 @@ public fn html_text(@HtmlNode -> @String)
   effects(pure)
 ```
 
-Extracts all text content from the node and its descendants, recursively concatenated. Comments are excluded.
+The concatenation, in document order, of every `HtmlText` in the tree, the node itself included. Comments contribute nothing; the text of `script` and `style` elements is included.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_attr" -->
 ```
@@ -2990,7 +3023,9 @@ private fn html_attr(@HtmlNode, @String -> @Option<String>)
   effects(pure)
 ```
 
-Returns the value of the named attribute if the node is an `HtmlElement` with that attribute present. Returns `None` for `HtmlText`, `HtmlComment`, or missing attributes. This is a pure Vera function in the standard library's source (Section 9.1.2), compiled into a module that reaches it, not a host import.
+Returns the value of the named attribute if the node is an `HtmlElement` with that attribute present. Returns `None` for `HtmlText`, `HtmlComment`, or missing attributes.
+
+`html_to_string`, `html_text`, `html_query` and `html_attr` are pure Vera functions in the standard library's source (Section 9.1.2), compiled into a module that reaches them. Trees nest to any depth while the program has memory for them, and each function's time and memory grow linearly with the size of what it reads: the tree for `html_to_string` and `html_text`, and the tree times the number of compounds for `html_query`.
 
 **Design note.** The `HtmlNode` ADT is intentionally simple compared to a full DOM. It captures the structural essence of HTML documents without modelling CSS, JavaScript, or DOM events. This matches the agent use case: extract structured information from web pages.
 
