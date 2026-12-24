@@ -1392,13 +1392,13 @@ class TestEqConstraintParameterizedAdtName767:
 
     `_check_constraints` infers the constrained type var's concrete name from
     the argument; a `SlotRef` with type args yields the *parameterized* name
-    `Box<Int>`, but `_adt_layouts` (and thus `_adt_satisfies_eq`) is keyed by the
+    `Box<Int>`, but `_adt_layouts` (and thus the gate it had) was keyed by the
     bare ADT name `Box`.  Pre-fix the layout lookup missed and codegen emitted
     `[E613] Type 'Box<Int>' does not satisfy ability 'Eq'`, rejecting a valid
     program — even though the same ADT is accepted when inferred from a
-    constructor (`MkBox(...)`, which yields the bare `Box`).  `_adt_satisfies_eq`
-    now splits the parameterized name into base + type args, looks up the bare
-    layout, and validates each type-parameter field against its concrete type
+    constructor (`MkBox(...)`, which yields the bare `Box`).  The
+    check judges the type (`vera.abilities.satisfies`)
+    and validates each type-parameter field against its concrete type
     argument — so `Box<Int>` derives `Eq` (Int is scalar) while `Box<Array<Int>>`
     does not (`Array` is not `Eq`).  (`String` itself *is* `Eq`, just not as a
     scalar ADT field — the scalar-only auto-derivation basis, and the choice of

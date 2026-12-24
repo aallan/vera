@@ -45,6 +45,7 @@ from vera.types import (
 )
 
 if TYPE_CHECKING:
+    from vera.abilities import Keyed
     from vera.binding import Binding, Linked
     from vera.checker.core import CheckArtifacts
     from vera.environment import TypeEnv
@@ -787,8 +788,10 @@ def derive_checked(program: ast.Program, modules: Sequence[ResolvedModule],
 # the instances they reach are derived: an ability constraint (E613), a
 # `State<T>` cell no cell lowers at (E607), an `Exn<E>` payload no tag
 # lowers at (E612), a handler state declaration its cell diverges from
-# (E533), and a Map or Set operation over an Array or zero-size key, value
-# or element (E135).  Code generation and the verifier made each of these
+# (E533), an ability operation, `==` or `!=` on a value whose type does not
+# satisfy its ability (E613), a Map or Set keyed by a type no collection is
+# keyed by (E135, #1732), and a Map operation over an Array or zero-size
+# value (E135).  Code generation and the verifier made each of these
 # per clone, after `vera check` had accepted the program.  Each is reported
 # at the ROOT call, the call in a body that is not generic whose type
 # arguments reach the failing instance, with the chain from it named,
@@ -834,9 +837,13 @@ class _Refusal:
     #: root's variables (#1910); ``None`` where the judgment names none.
     var: str | None = None
     #: Whether a type built from others (`Option<T>`) can pass the
-    #: judgment: ``Eq``'s, derived structurally, and no other ability's,
-    #: which only primitive types satisfy.
+    #: judgment: an ability's that is derived from a type's parts, and
+    #: neither ``Ord``'s nor a collection's key's.
     composite: bool = True
+    #: What fails, for a judgment several instances one root call reaches
+    #: can fail together: it is reported once at the call, at the instance
+    #: nearest to it.
+    once: tuple[str, str] | None = None
 
 
 _ABILITY_RATIONALE = (
@@ -861,13 +868,19 @@ _STATE_RATIONALE = (
     "instantiation, so a declaration that names another type diverges from "
     "the cell where the instantiation makes them differ: the obligations "
     "and the runtime guards key off the cell.")
-_COLLECTION_RATIONALE = (
-    "A Map or Set operation is lowered through an operation generated for "
-    "the representation of its key, value or element, and none is generated "
-    "for an Array (a (ptr, len) pair) or for a type with no value (Unit, or "
-    "a Future of one).  A component typed by a type parameter is judged at "
-    "each type it is instantiated at, at the call whose arguments choose "
-    "it.")
+_VALUE_RATIONALE = (
+    "A Map operation is lowered through an operation generated for the "
+    "representation of its value, and none is generated for an Array (a "
+    "(ptr, len) pair) or for a type with no value (Unit, or a Future of "
+    "one).  A value typed by a type parameter is judged at each type it is "
+    "instantiated at, at the call whose arguments choose it.")
+_KEY_RATIONALE = (
+    "A Map key and a Set element are compared and hashed by value, which a "
+    "collection does for the primitive types it is keyed by, and for a "
+    "refinement or an alias of one.  A value of any other type would be "
+    "compared by its address, so two equal values would be two entries.  "
+    "The rule holds wherever the type is chosen: where it is written, where "
+    "it is inferred, and at the call whose arguments choose a generic's.")
 
 
 def _bare(link_name: str) -> str:
@@ -883,32 +896,68 @@ def _type_text(ty: Type) -> str:
 def _ability_refusals(template: Template, inst: Instance,
                       env: TypeEnv) -> list[_Refusal]:
     """The ability constraints of *template* its instance *inst* does not
-    satisfy: ``Eq`` derived structurally over *env*'s data types, the
-    others by :data:`vera.lowering.ABILITY_TYPES`."""
-    from vera.checker.eq_ability import is_eq_derivable
-    from vera.lowering import ABILITY_TYPES, EQ_TYPES_PHRASE, ability_lowerable
+    satisfy (:func:`vera.abilities.satisfies`)."""
+    from vera.abilities import ABILITIES, ability_types_text, satisfies
+    from vera.lowering import ability_lowerable
 
     found: list[_Refusal] = []
     for constraint in template.decl.forall_constraints or ():
         ability = constraint.ability_name
         ty = inst.sigma.get(constraint.type_var)
-        if ty is None or not ability_lowerable(ability):
+        if (ty is None or not ability_lowerable(ability)
+                or satisfies(ability, ty, env)):
             continue  # an ability no code lowers is E340 at the constraint
-        if ability == "Eq":
-            if is_eq_derivable(ty, env):
-                continue
-            phrase = EQ_TYPES_PHRASE
-        else:
-            types, phrase = ABILITY_TYPES[ability]
-            if type_arg_name(ty) in types:
-                continue
         found.append(_Refusal(
             "E613",
             f"type '{_type_text(ty)}' does not satisfy ability '{ability}', "
             f"which '{_bare(inst.key)}' requires of {constraint.type_var}: "
-            f"only {phrase} support {ability}", f"supports '{ability}'",
-            var=constraint.type_var, composite=ability == "Eq"))
+            f"{ability} holds for {ability_types_text(ability)}",
+            f"supports '{ability}'",
+            var=constraint.type_var, composite=ABILITIES[ability].derives,
+            once=(ability, _type_text(ty))))
     return found
+
+
+def _operation_refusals(node: ast.Node, types: Mapping[int, Type],
+                        sigma: Mapping[str, Type],
+                        env: TypeEnv) -> list[_Refusal]:
+    """The operand of the ability operation, `==` or `!=` *node* whose type,
+    at the instance *sigma* describes, does not satisfy the operation's
+    ability.  The check judged a type that holds no type parameter where the
+    operation is written (E242, E243, E244), and a generic need not name the
+    ability in a ``where`` clause, so the rest are judged here (#1732)."""
+    from vera.abilities import ABILITIES, ability_types_text, satisfies
+    from vera.types import NEVER
+
+    operands: tuple[ast.Expr, ...]
+    if isinstance(node, ast.FnCall):
+        info = env.lookup_ability_op(node.name)
+        if info is None or info.parent_effect not in ABILITIES:
+            return []
+        ability, op, operands = info.parent_effect, node.name, node.args
+    elif (isinstance(node, ast.BinaryExpr)
+            and node.op in (ast.BinOp.EQ, ast.BinOp.NEQ)):
+        ability, op, operands = "Eq", node.op.value, (node.left, node.right)
+    else:
+        return []
+    for operand in operands:
+        written = types.get(operand.node_id or 0)
+        if written is None:
+            continue
+        ty = substitute(written, dict(sigma))
+        # An operand that never yields a value asks for no operation.
+        if base_type(ty) == NEVER or satisfies(ability, ty, env):
+            continue
+        var = next((v for v in _variables_in(written) if v in sigma
+                    and not satisfies(ability, sigma[v], env)), None)
+        return [_Refusal(
+            "E613",
+            f"its '{op}' takes a value of type '{_type_text(ty)}', which "
+            f"does not satisfy ability '{ability}': {ability} holds for "
+            f"{ability_types_text(ability)}", f"supports '{ability}'",
+            var=var, composite=ABILITIES[ability].derives,
+            once=(ability, _type_text(ty)))]
+    return []
 
 
 def _cell_refusals(node: ast.HandleExpr, record: HandlerCell,
@@ -994,20 +1043,20 @@ def _state_fix(node: ast.HandleExpr, record: HandlerCell,
             f"so every instantiation's state is its cell.")
 
 
-def _component_refusals(
+def _value_refusals(
     node: ast.FnCall, types: Mapping[int, Type],
     sigma: Mapping[str, Type] | None,
-) -> list[tuple[str, Type, str]]:
-    """The components of the Map or Set operation *node* code generation
-    lowers no operation over, as (role, type, reason), read from the check's
-    *types*: under *sigma*, an instance's, the components that hold a type
-    parameter, and where *sigma* is ``None`` the ones that hold none."""
-    from vera.lowering import COLLECTION_COMPONENTS, collection_component_refusal
-    from vera.types import base_type, contains_typevar
+) -> list[tuple[Type, str]]:
+    """The value type of the Map operation *node* code generation lowers no
+    operation over, as (type, reason), read from the check's *types*: under
+    *sigma*, an instance's, the one that holds a type parameter, and where
+    *sigma* is ``None`` the one that holds none."""
+    from vera.lowering import COLLECTION_COMPONENTS, map_value_refusal
+    from vera.types import contains_typevar
 
-    found: list[tuple[str, Type, str]] = []
+    found: list[tuple[Type, str]] = []
     for role, index, arg in COLLECTION_COMPONENTS.get(node.name, ()):
-        if index >= len(node.args):
+        if role != "value" or index >= len(node.args):
             continue
         ident = node.args[index].node_id
         ty = types.get(ident) if ident is not None else None
@@ -1023,17 +1072,184 @@ def _component_refusals(
             continue
         if sigma is not None:
             ty = substitute(ty, dict(sigma))
-        reason = collection_component_refusal(ty)
+        reason = map_value_refusal(ty)
         if reason is not None:
-            found.append((role, ty, reason))
+            found.append((ty, reason))
     return found
 
 
-def _component_what(node: ast.FnCall, role: str, ty: Type,
-                    reason: str) -> str:
-    return (f"the {role} of its '{node.name}' call is '{_type_text(ty)}', "
-            f"{reason}, and code generation lowers no Map or Set operation "
-            f"over {reason}")
+def _value_what(node: ast.FnCall, ty: Type, reason: str) -> str:
+    return (f"the value of its '{node.name}' call is '{_type_text(ty)}', "
+            f"{reason}, and code generation lowers no Map operation over "
+            f"{reason}")
+
+
+def _key_operand(node: ast.Node) -> tuple[str, str, int] | None:
+    """The collection, the role and the argument index of the key or element
+    the Map or Set operation *node* is passed; ``None`` for any other
+    node."""
+    from vera.lowering import COLLECTION_COMPONENTS
+
+    if not isinstance(node, ast.FnCall):
+        return None
+    return next(
+        (("Map" if role == "key" else "Set", role, index)
+         for role, index, arg in COLLECTION_COMPONENTS.get(node.name, ())
+         if role != "value" and arg is None and index < len(node.args)),
+        None)
+
+
+@dataclass(frozen=True)
+class _KeyUse:
+    """A place in a body or a declaration that keys a collection by a type:
+    the node, the collection, and whether *node* is an operation given a
+    key or an element of the type (its own type then says nothing of it)."""
+
+    node: ast.Node
+    keyed: Keyed
+    operand: bool
+
+    @property
+    def pair(self) -> tuple[str, str]:
+        return self.keyed.container.name, _type_text(self.keyed.key)
+
+    @property
+    def rank(self) -> tuple[int, int]:
+        """Which use of one key type a report names: the operation given a
+        key, then the type as written, then the innermost expression."""
+        kind = (0 if self.operand
+                else 1 if isinstance(self.node, ast.TypeExpr) else 2)
+        span = self.node.span
+        lines = 0 if span is None else span.end_line - span.line
+        width = 0 if span is None else span.end_column - span.column
+        return kind, lines * 10_000 + width
+
+
+class _KeyUses:
+    """Every place of a program that keys a collection by a type, read from
+    the check's types: the type of each expression and of each type the
+    program writes, through the fields of a data type at its type arguments
+    (:func:`vera.abilities.keyed_types`)."""
+
+    def __init__(self, types: Mapping[int, Type], env: TypeEnv) -> None:
+        self._types = types
+        self._env = env
+        self._held: dict[Type, tuple[Keyed, ...]] = {}
+
+    def _of(self, node: ast.Node) -> Iterator[_KeyUse]:
+        from vera.abilities import Keyed, keyed_types
+
+        operand = _key_operand(node)
+        if operand is not None and isinstance(node, ast.FnCall):
+            name, _, index = operand
+            key = self._types.get(node.args[index].node_id or 0)
+            if key is not None:
+                yield _KeyUse(node, Keyed(AdtType(name, (key,)), key), True)
+        ty = self._types.get(getattr(node, "node_id", None) or 0)
+        if ty is None or isinstance(ty, PrimitiveType):
+            return
+        held = self._held.get(ty)
+        if held is None:
+            held = self._held[ty] = tuple(keyed_types(ty, self._env))
+        for keyed in held:
+            yield _KeyUse(node, keyed, False)
+
+    def refused(self, decl: ast.Node) -> list[_KeyUse]:
+        """The uses in *decl* of a type no collection is keyed by, one for
+        each type and collection, in the order they are written."""
+        from vera.abilities import key_refused
+
+        best: dict[tuple[str, str], _KeyUse] = {}
+        for node in _walk(decl):
+            for use in self._of(node):
+                if key_refused(use.keyed.key):
+                    seen = best.get(use.pair)
+                    if seen is None or use.rank < seen.rank:
+                        best[use.pair] = use
+        return sorted(best.values(), key=lambda use: (
+            (0, 0) if use.node.span is None
+            else (use.node.span.line, use.node.span.column)))
+
+    def variables(self, template: Template) -> list[tuple[str, _KeyUse]]:
+        """The type parameters *template* keys a collection by, each with
+        its best use."""
+        best: dict[tuple[str, str], _KeyUse] = {}
+        for node in _scope(template.decl):
+            for use in self._of(node):
+                key = base_type(use.keyed.key)
+                if isinstance(key, TypeVar):
+                    pair = use.keyed.container.name, key.name
+                    seen = best.get(pair)
+                    if seen is None or use.rank < seen.rank:
+                        best[pair] = use
+        return [(var, use) for (_, var), use in sorted(
+            best.items(), key=lambda item: item[0])]
+
+    def refusals(self, variables: Sequence[tuple[str, _KeyUse]],
+                 inst: Instance) -> list[_Refusal]:
+        """The collections *inst*'s template keys by a type parameter that
+        *inst* instantiates at a type none is keyed by."""
+        from vera.abilities import key_refused, key_types_text
+
+        found: list[_Refusal] = []
+        for var, use in variables:
+            ty = inst.sigma.get(var)
+            if ty is None or not key_refused(ty):
+                continue
+            name, role = use.keyed.container.name, use.keyed.role
+            where = (f"the {role} of its '{use.node.name}' call"
+                     if use.operand and isinstance(use.node, ast.FnCall)
+                     else f"the {role} of its "
+                          f"'{_inferred_text(use.keyed.container)}'")
+            found.append(_Refusal(
+                "E135",
+                f"{where} is '{_type_text(ty)}', and a {name} {role} is "
+                f"{key_types_text()}",
+                "can key a Map" if role == "key" else "can be a Set's element",
+                var=var, composite=False, once=(name, _type_text(ty))))
+        return found
+
+
+def _inferred_text(ty: Type) -> str:
+    from vera.types import pretty_inferred_type
+    return pretty_inferred_type(ty)
+
+
+def _key_what(use: _KeyUse, types: Mapping[int, Type]) -> str:
+    """What the refused key use *use* reports."""
+    from vera.abilities import key_types_text
+
+    keyed = use.keyed
+    name, role, key = keyed.container.name, keyed.role, _inferred_text(keyed.key)
+    rule = f"and a {name} {role} is {key_types_text()}"
+    if use.operand and isinstance(use.node, ast.FnCall):
+        return f"The '{use.node.name}' call's {role} is '{key}', {rule}."
+    container = _inferred_text(keyed.container)
+    whole = _inferred_text(types[getattr(use.node, "node_id")])
+    if whole == container:
+        return f"'{container}' has the {role} type '{key}', {rule}."
+    return (f"'{whole}' holds a '{container}', whose {role} type is '{key}', "
+            f"{rule}.")
+
+
+def _key_fix(use: _KeyUse, source: str, env: TypeEnv) -> str:
+    """The fix for a collection keyed by a type none is: for the key an
+    operation is given, its ``show`` text, written as the call with the
+    argument replaced, where the type satisfies ``Show``."""
+    from vera.abilities import satisfies
+
+    keyed = use.keyed
+    how = "Key the map" if keyed.role == "key" else "Hold the set"
+    operand = _key_operand(use.node)
+    if (use.operand and operand is not None
+            and isinstance(use.node, ast.FnCall)
+            and satisfies("Show", keyed.key, env)):
+        replaced = _with_argument(use.node, operand[2], "show({})", source)
+        if replaced is not None:
+            return (f"{how} by the value's show text, which it compares by "
+                    f"content: {replaced}")
+    return (f"{how} by a String or a number that identifies the value, and "
+            f"write or infer the collection at that type.")
 
 
 def _example(te: ast.TypeExpr, variables: frozenset[str]) -> str | None:
@@ -1339,8 +1555,9 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
           ) -> list[Diagnostic]:
     """Every judgment the program's instantiations decide (#1679), as the
     diagnostics the check reports: each failing instance at each root call
-    that reaches it, and each Map or Set operation over an Array or
-    zero-size component that holds no type parameter where it is written.
+    that reaches it, and, where it is written, each type no collection is
+    keyed by and each Map operation over an Array or zero-size value that
+    holds no type parameter.
 
     *types* are the check's semantic types by node identity, *cells* the
     handlers' cells, *env* the check's environment, whose data types are
@@ -1351,6 +1568,8 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
         for m in derivation.linked.modules}
     found: list[Diagnostic] = []
     refusals: dict[int, list[_Refusal]] = {}
+    keys = _KeyUses(types, env)
+    key_variables: dict[str, list[tuple[str, _KeyUse]]] = {}
     # The variable flows of the recorded calls, read where a fix traces a
     # failing variable back to its root call's (#1910).
     flows: list[_Flow] | None = None
@@ -1376,18 +1595,22 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
                                                    template, source))
                 elif isinstance(node, ast.FnCall):
                     done.extend(
-                        _Refusal("E135", _component_what(node, *component),
-                                 f"a Map or Set stores as a {component[0]}")
-                        for component in _component_refusals(
+                        _Refusal("E135", _value_what(node, *value),
+                                 "can be a Map's value")
+                        for value in _value_refusals(
                             node, types, inst.sigma))
+                done.extend(_operation_refusals(node, types, inst.sigma, env))
+            variables = key_variables.get(inst.key)
+            if variables is None:
+                variables = key_variables[inst.key] = keys.variables(template)
+            done.extend(keys.refusals(variables, inst))
             refusals[id(inst)] = done
         return done
 
-    bodies: list[tuple[str | None, str, ast.FnDecl,
+    bodies: list[tuple[str | None, str, ast.Decl,
                        tuple[str, ...] | None]] = [
         (entry_file, entry_source, tld.decl, None)
-        for tld in derivation.linked.program.declarations
-        if isinstance(tld.decl, ast.FnDecl)]
+        for tld in derivation.linked.program.declarations]
     # The type names each file declares that no other file sees: its
     # aliases, which are module-local, and its private data types.
     local_names: dict[tuple[str, ...] | None, frozenset[str]] = {
@@ -1396,22 +1619,31 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
     for mod in derivation.linked.modules:
         file, source = files[mod.path]
         bodies.extend((file, source, tld.decl, mod.path)
-                      for tld in mod.program.declarations
-                      if isinstance(tld.decl, ast.FnDecl))
+                      for tld in mod.program.declarations)
         local_names[mod.path] = _local_type_names(mod.program)
 
     for file, source, decl, at in bodies:
-        # A Map or Set operation whose component holds no type parameter,
-        # in any body: the same at every instantiation, so judged as written.
+        # A type no collection is keyed by, in any declaration: the check
+        # refused one where it is written, so what is left is inferred, or
+        # chosen by a data type's type argument (#1732).
+        refused = keys.refused(decl)
+        found.extend(_diagnostic(
+            "E135", file, source, use.node, _key_what(use, types),
+            _key_fix(use, source, env), rationale=_KEY_RATIONALE)
+            for use in refused)
+        if not isinstance(decl, ast.FnDecl):
+            continue
+        # A Map operation whose value holds no type parameter, in any body:
+        # the same at every instantiation, so judged as written.
         for node in _walk(decl):
             if isinstance(node, ast.FnCall):
-                for role, ty, reason in _component_refusals(node, types, None):
+                for ty, reason in _value_refusals(node, types, None):
                     found.append(_diagnostic(
                         "E135", file, source, node,
-                        f"The '{node.name}' call's {role} is "
+                        f"The '{node.name}' call's value is "
                         f"'{_type_text(ty)}', {reason}, and code generation "
-                        f"lowers no Map or Set operation over {reason}.",
-                        _component_fix(node, role, source)))
+                        f"lowers no Map operation over {reason}.",
+                        _value_fix(node, source)))
         if decl.forall_vars:
             continue
         # Each root call, and every instance it reaches.
@@ -1429,9 +1661,14 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
             call_text = span_text(source, node.span) or _bare(root.key)
             paths: dict[int, list[Instance]] = {id(root): [root]}
             queue = [root]
+            reported = {use.pair for use in refused}
             while queue:
                 inst = queue.pop(0)
                 for refusal in of(inst):
+                    if refusal.once is not None:
+                        if refusal.once in reported:
+                            continue
+                        reported.add(refusal.once)
                     failing: (frozenset[str] | _FixedInBody | _Grown
                               | None) = None
                     if refusal.var is not None and recorded is not None:
@@ -1454,7 +1691,9 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
                         refusal.code, file, source, node,
                         f"The call '{call_text}' instantiates "
                         f"{_chain(paths[id(inst)], templates)}, where "
-                        f"{refusal.what}.", fix))
+                        f"{refusal.what}.", fix,
+                        rationale=(_KEY_RATIONALE if refusal.code == "E135"
+                                   and refusal.once is not None else None)))
                 for callee in inst.calls.values():
                     if id(callee) not in paths:
                         paths[id(callee)] = [*paths[id(inst)], callee]
@@ -1462,35 +1701,36 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
     return found
 
 
-def _component_fix(node: ast.FnCall, role: str, source: str) -> str:
-    """The fix for a Map or Set operation over a component no operation is
-    generated for: for an argument the call passes, a value of a type the
-    collection stores, an `Option` of it for a value (stored by reference)
-    and its `show` text for a key or an element (compared by content),
-    written as the call with the argument replaced."""
+def _with_argument(node: ast.FnCall, index: int, form: str,
+                   source: str) -> str | None:
+    """"replace '<the call>' with '<the call>'", the argument at *index*
+    written as *form*; ``None`` where the source holds no text of either."""
+    text = span_text(source, node.span)
+    if text is None or node.span is None:  # pragma: no mutate — a guard no checked call reaches (line coverage: its return never ran)
+        return None
+    lo = _offset(source, node.span, node.args[index].span, start=True)
+    hi = _offset(source, node.span, node.args[index].span, start=False)  # pragma: no mutate — start=None reads as start=False
+    if lo is None or hi is None:  # pragma: no mutate — a guard no checked call reaches (line coverage: its return never ran)
+        return None
+    return (f"replace '{text}' with "
+            f"'{text[:lo] + form.format(text[lo:hi]) + text[hi:]}'.")
+
+
+def _value_fix(node: ast.FnCall, source: str) -> str:
+    """The fix for a Map operation over a value no operation is generated
+    for: where the call passes the value, an `Option` of it, which a map
+    stores by reference, written as the call with the argument replaced."""
     from vera.lowering import COLLECTION_COMPONENTS
 
-    index = next((i for r, i, arg in COLLECTION_COMPONENTS[node.name]  # pragma: no mutate — every role a judgment names has a component in the table
-                  if r == role and arg is None), None)
-    text = span_text(source, node.span)
-    if index is None or index >= len(node.args) or text is None:  # pragma: no mutate — a guard no checked call reaches (line coverage: its return never ran)
-        return (f"Give the collection's {role} a type it stores where the "
-                f"collection is built: a String or a number for a key or an "
-                f"element, an Option of the value for a value.")
-    arg = node.args[index]
-    lo = _offset(source, node.span, arg.span, start=True)  # type: ignore[arg-type]
-    hi = _offset(source, node.span, arg.span, start=False)  # type: ignore[arg-type]  # pragma: no mutate — start=None reads as start=False
-    if lo is None or hi is None:  # pragma: no mutate — a guard no checked call reaches (line coverage: its return never ran)
-        return f"Give the {role} a type the collection stores."
-    value = text[lo:hi]
-    if role == "value":
-        how, wrapped = "Store the value by reference in an Option", f"Some({value})"
-    else:
-        how = (f"{'Key the map' if node.name.startswith('map') else 'Hold the set'}"
-               f" by the value's show text, which it compares by content")
-        wrapped = f"show({value})"
-    return (f"{how}: replace '{text}' with "
-            f"'{text[:lo] + wrapped + text[hi:]}'.")
+    index = next((i for r, i, arg in COLLECTION_COMPONENTS[node.name]
+                  if r == "value" and arg is None and i < len(node.args)),
+                 None)
+    replaced = (None if index is None
+                else _with_argument(node, index, "Some({})", source))
+    if replaced is None:
+        return ("Give the collection's value a type it stores where the "
+                "collection is built, an Option of the value.")
+    return f"Store the value by reference in an Option: {replaced}"
 
 
 _GROWTH_RATIONALE = (
@@ -1622,8 +1862,10 @@ def _chain(path: Sequence[Instance], templates: Mapping[str, Template]) -> str:
 
 
 def _diagnostic(code: str, file: str | None, source: str, node: ast.Node,
-                description: str, fix: str) -> Diagnostic:
-    """The *code* diagnostic a judgment reports at *node* in *file*."""
+                description: str, fix: str,
+                rationale: str | None = None) -> Diagnostic:
+    """The *code* diagnostic a judgment reports at *node* in *file*, with
+    *rationale* where the code has more than one."""
     from vera.binding import display_type_names
     from vera.errors import Diagnostic, locate_at
 
@@ -1662,7 +1904,7 @@ def _diagnostic(code: str, file: str | None, source: str, node: ast.Node,
     assert code == "E135", code  # noqa: S101
     return Diagnostic(
         description=description, **placed,
-        rationale=_COLLECTION_RATIONALE, fix=fix,
+        rationale=rationale or _VALUE_RATIONALE, fix=fix,
         spec_ref='Chapter 9, Section 9.4 "Built-in Collections"',
         error_code="E135")
 

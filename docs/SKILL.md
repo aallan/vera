@@ -891,7 +891,11 @@ array_sort_by(@Array<Int>.0, fn(@Int, @Int -> @Ordering) effects(pure) { ... }) 
 
 ### Map operations
 
-`Map<K, V>` is a key-value collection. Keys must satisfy `Eq` and `Hash` abilities (primitive types: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte`). Values may be any type with a runtime representation but an `Array`: a zero-size key or value type (`Unit`, or a `Future` wrapping one) and an `Array` key or value are rejected at check time with E135. All operations are pure: insert and remove return new maps, sharing what they do not change, so an insert costs the depth of the map's trie, not its size. `map_keys` and `map_values` return the keys and values in insertion order: a key inserted again keeps its first position, and a removed key loses it. `-0.0` and `0.0` are one key, and so are any two NaNs; a key is stored as given, so the one inserted first is the one `map_keys` returns.
+`Map<K, V>` is a key-value collection. A key type is one of these, or a refinement or an alias of one:
+
+- `Int`, `Nat`, `Bool`, `Float64`, `String` or `Byte`.
+
+Any other key type (an ADT, an `Option`, a `Tuple`, `Decimal`, `Json`) is rejected at check time with E135, wherever it is chosen: in a type you write, in one the checker infers (`map_insert(map_new(), Some(1), 1)`), and at the call that gives a generic function's `K` its type. Key by a `String` or a number that identifies the value instead, `show(x)` for example. Values may be any type with a runtime representation but an `Array`: a zero-size value type (`Unit`, or a `Future` wrapping one) and an `Array` value are rejected with E135 too. All operations are pure: insert and remove return new maps, sharing what they do not change, so an insert costs the depth of the map's trie, not its size. `map_keys` and `map_values` return the keys and values in insertion order: a key inserted again keeps its first position, and a removed key loses it. `-0.0` and `0.0` are one key, and so are any two NaNs; a key is stored as given, so the one inserted first is the one `map_keys` returns.
 
 ```vera
 map_insert(map_new(), "hello", 42)                  -- returns Map<String, Nat>
@@ -908,7 +912,7 @@ map_values(@Map<String, Nat>.0)                     -- returns Array<Nat>
 
 ### Set operations
 
-`Set<T>` is a collection of unique elements, which `set_to_array` returns in insertion order. Elements must satisfy `Eq` and `Hash` abilities (primitive types: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte`); a zero-size element type (`Unit`, or a `Future` wrapping one) and an `Array` element are rejected at check time with E135. All operations are pure: add and remove return new sets.
+`Set<T>` is a collection of unique elements, which `set_to_array` returns in insertion order. An element type is one a `Map` key may be, and any other is rejected at check time with E135 (see Map operations). All operations are pure: add and remove return new sets.
 
 ```vera
 set_add(set_add(set_new(), "hello"), "world")       -- returns Set<String>
@@ -1974,12 +1978,19 @@ private forall<T where Eq<T>> fn are_equal(@T, @T -> @Bool)
 }
 ```
 
-Four built-in abilities are available, with no declarations needed:
+Four built-in abilities are available, with no declarations needed. Each holds for these types, for a refinement or an alias of one, and for no other:
 
-- **`Eq<T>`**: `eq(x, y)` returns `@Bool`. Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and ADTs (including `Option` / `Result`, recursive, nested-generic, and mutually-recursive) whose fields are themselves `Eq` (structural derivation). Unlike `Hash`/`Show`, `Tuple`, `Array`, `Map`, and `Set` are **not** Eq-derivable; a non-Eq `==` / `eq` is rejected at check with E243.
-- **`Ord<T>`**: `compare(x, y)` returns `@Ordering` (`Less`, `Equal`, `Greater`), a total order. Satisfied by: Int, Nat, Float64, Byte, String, the orderable types (the `<`/`>`/`<=`/`>=` domain). On `Float64` every NaN is one value after every number: `compare(nan(), 1.0)` is `Greater`, `compare(1.0, nan())` is `Less` and `compare(nan(), nan())` is `Equal`, where `<`, `>` and `==` are all `false` with a NaN operand, so sort floats with `compare`. `-0.0` and `0.0` are `Equal`. A user ADT is **not** Ord-derivable, and neither is `Bool`; `compare` on a non-orderable operand is rejected with E242 (mirroring E143 on a direct `<`).
-- **`Hash<T>`**: `hash(x)` returns `@Int`; values `==` holds equal hash alike, so `hash(-0.0) == hash(0.0)`, and every NaN has one hash. Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADT, Tuple, Option, Result, Array) whose fields/elements are themselves `Hash` (structural derivation).
-- **`Show<T>`**: `show(x)` returns `@String`. Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADT, Tuple, Option, Result, Array) whose fields/elements are themselves `Show`; renders `Ctor(f0, f1, …)` / `(a, b)` / `Some(x)` / `Ok(x)` / `[e0, e1, …]`.
+- `Eq`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte` and `Unit`; a data type each of whose fields has a type that satisfies `Eq`.
+- `Ord`: `Int`, `Nat`, `Float64`, `String` and `Byte`.
+- `Hash`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte` and `Unit`; `Array` or `Tuple` of types that satisfy `Hash`; a data type each of whose fields has a type that satisfies `Hash`.
+- `Show`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte`, `Unit` and `Decimal`; `Array` or `Tuple` of types that satisfy `Show`; a data type each of whose fields has a type that satisfies `Show`.
+
+- **`Eq<T>`**: `eq(x, y)` returns `@Bool`. A data type is compared field by field, `Option`, `Result`, recursive and generic ones included; an `Array`, a `Tuple`, a `Map`, a `Set`, a `Decimal` and a function are not comparable, and `==` or `eq` on one is rejected at check with E243.
+- **`Ord<T>`**: `compare(x, y)` returns `@Ordering` (`Less`, `Equal`, `Greater`), a total order, for the types `<`, `>`, `<=` and `>=` take. On `Float64` every NaN is one value after every number: `compare(nan(), 1.0)` is `Greater`, `compare(1.0, nan())` is `Less` and `compare(nan(), nan())` is `Equal`, where `<`, `>` and `==` are all `false` with a NaN operand, so sort floats with `compare`. `-0.0` and `0.0` are `Equal`. `compare` on any other type, `Bool` and every ADT included, is rejected with E242 (E143 on a direct `<`).
+- **`Hash<T>`**: `hash(x)` returns `@Int`; values `==` holds equal hash alike, so `hash(-0.0) == hash(0.0)`, and every NaN has one hash. `hash` on a type that does not satisfy it (`Decimal`, `Json`, a `Map`, a function) is rejected with E244.
+- **`Show<T>`**: `show(x)` returns `@String`, and renders a composite as `Ctor(f0, f1, …)` / `(a, b)` / `Some(x)` / `Ok(x)` / `[e0, e1, …]`. `show` on a type that does not satisfy it is rejected with E244.
+
+A generic function's `where` clause is checked at each call that chooses its type, and so is each of these operations in a generic with no such clause: a type that does not satisfy the ability is rejected at that call with E613.
 
 The `Ordering` type is a built-in ADT with three constructors: `Less`, `Equal`, `Greater`. Use it with pattern matching:
 

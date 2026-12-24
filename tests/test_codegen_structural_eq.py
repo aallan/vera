@@ -613,7 +613,7 @@ public fn diff_nested(@Unit -> @Bool) requires(true) ensures(true) effects(pure)
 # ---------------------------------------------------------------------------
 # Checker <-> codegen lockstep (differential)
 #
-# The E613 gate (`_adt_satisfies_eq`, on the monomorphizer) and the codegen
+# The check's judgement (`vera.abilities.satisfies`) and the codegen
 # structural-Eq generator (`_generate_adt_eq_fn`) must agree exactly: a program
 # the gate ACCEPTS must compile cleanly (never hit codegen's loud "no Eq
 # comparison" invariant / E699), and one it REJECTS must E613.  A green unit
@@ -988,7 +988,7 @@ def test_898r2_e619_accuracy_structural_noneq_field_is_e613() -> None:
 # argument of its own, which the codegen derivability path treats as a lost-type-
 # arg clone → routed to the scalar (pointer) lowering's sibling rejection →
 # spurious E613, even though `List<List<Int>>` is fully structurally Eq-derivable
-# (the checker's `_adt_satisfies_eq` recurses fully and accepts it).
+# (the checker recurses fully and accepts it).
 #
 # The fix recovers nested type arguments FULLY, so codegen accepts the composite
 # exactly as the checker does — while a genuinely non-Eq nested component
@@ -1141,7 +1141,7 @@ def test_923_nested_generic_non_eq_component_is_refused_at_check() -> None:
 # recovers the constrained-var operand's type name via the shared clone-mangler
 # (`_get_arg_type_info_wasm` / `_get_arg_type_info`), which recovers only ONE
 # level of nested type argument → `List<List>`.  That truncated name feeds the
-# E613 derivability gate (`_check_constraints` → `_adt_satisfies_eq`), whose
+# E613 derivability gate code generation had then (`_check_constraints`), whose
 # inner `List` has no type argument → treated as a lost-type-arg clone →
 # spurious E613, even though `List<List<Int>>` is fully structurally Eq-derivable
 # (the checker accepts it, so `vera check` is green — a check↔codegen divergence).

@@ -1478,12 +1478,22 @@ KNOWN_MULTI_SITE_ERROR_CODES: dict[str, frozenset[tuple[str, str]]] = {
          "ExpressionsMixin._join_element_types"),
         ("vera/checker/expressions.py", "ExpressionsMixin._judge_element"),
     }),
-    # Zero-size element type has no WASM representation: the array-literal
-    # inferred form and the written Array/Map/Set type-expression form.
+    # A type written with a number of type arguments it does not take (spec
+    # §2.10, #1732): an alias's use, which names the alias's parameters, and
+    # a data type's or a built-in's.
+    "E133": frozenset({
+        ("vera/checker/resolution.py", "ResolutionMixin._resolve_named_type"),
+        ("vera/checker/resolution.py", "ResolutionMixin._takes_arguments"),
+    }),
+    # A type argument the type does not take: the array-literal inferred
+    # zero-size form, the written Array, the written Map and Set component
+    # (#1732), one inferred or chosen by an instance, and a data type declared
+    # with no type parameters.
     "E135": frozenset({
         ("vera/checker/expressions.py", "ExpressionsMixin._zero_size_element"),
         ("vera/checker/resolution.py",
-         "ResolutionMixin._refuse_array_component"),
+         "ResolutionMixin._declared_arguments"),
+        ("vera/checker/resolution.py", "ResolutionMixin._refuse_component"),
         ("vera/checker/resolution.py", "ResolutionMixin._resolve_named_type"),
         ("vera/typed.py", "_diagnostic"),
     }),

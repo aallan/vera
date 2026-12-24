@@ -201,7 +201,14 @@ REMOVED_ALIASES: dict[str, str] = {
 
 # Numeric types (for operator checking)
 NUMERIC_TYPES: frozenset[Type] = frozenset({INT, NAT, FLOAT64})
-ORDERABLE_TYPES: frozenset[Type] = frozenset({INT, NAT, FLOAT64, BYTE, STRING})
+
+#: The built-in types with type parameters and no declaration, each with the
+#: number of type arguments it takes; ``None`` is one for each component of a
+#: `Tuple`, at least one (spec §2.10).  Every other type's number is its
+#: declaration's.
+BUILTIN_TYPE_ARGUMENTS: dict[str, int | None] = {
+    "Array": 1, "Map": 2, "Set": 1, "Tuple": None,
+}
 
 # The primitives a string interpolation can render, and the built-in that
 # renders each (#1347).  ONE table, because it is one language rule asked

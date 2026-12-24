@@ -1,0 +1,23 @@
+-- Conformance: a Map key of a type no map is keyed by is a checker error
+--   (Chapter 9, Section 9.4.3)
+-- Tests: E135 — a `Map` key and a `Set` element are an `Int`, `Nat`,
+--        `Bool`, `Float64`, `String` or `Byte`, or a refinement or an alias
+--        of one (#1732).  The rule holds where a key type is chosen, not
+--        only where one is written: `keyed` is generic over its key and
+--        holds for `Int`, and the call in `main` is refused because it
+--        chooses `Option<Int>`.
+private forall<K> fn keyed(@K, @K -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  map_size(map_insert(map_insert(map_new(), @K.0, 1), @K.1, 1))
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  keyed(3, 3) + keyed(Some(3), Some(3))
+}

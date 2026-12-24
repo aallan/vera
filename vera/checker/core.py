@@ -778,7 +778,7 @@ class TypeChecker(
         # #1812: the refusals of an index that a first synthesis could not
         # type, held, one frame a synthesis, until the type its position's
         # context names is known (`ExpressionsMixin._synth_held`).
-        self._held_refusals: list[list[tuple[ast.IndexExpr, bool]]] = []
+        self._held_refusals: list[list[ast.IndexExpr]] = []
         # Every error-severity diagnostic `_error` was asked for, the
         # duplicates it collapses among them (`_synth_held`).
         self._errors_raised = 0
@@ -865,7 +865,7 @@ class TypeChecker(
         # is not registered yet, and it is a forward reference, not an
         # unknown name (E136 / E338).
         self._forward_type_names: frozenset[str] = frozenset()
-        self._forward_data_names: frozenset[str] = frozenset()
+        self._forward_data_names: dict[str, tuple[str, ...]] = {}
         self._forward_effect_names: frozenset[str] = frozenset()
         self._forward_effect_decls: dict[str, ast.EffectDecl] = {}
         # #1731: every name THIS namespace declares, set by `_register_all`,

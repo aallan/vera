@@ -1,0 +1,13 @@
+-- Conformance: hash of a type that does not satisfy Hash is a checker error
+--   (Chapter 9, Section 9.8.1)
+-- Tests: E244 — `Decimal` satisfies `Show` and none of `Eq`, `Ord` and
+--        `Hash`, so `show` of one is accepted and `hash` of one is refused
+--        where it is written (#1732).
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Decimal = decimal_from_int(3);
+  string_length(show(@Decimal.0)) + hash(@Decimal.0)
+}

@@ -1,0 +1,20 @@
+-- Conformance: a type written with the wrong number of type arguments is a
+--   checker error (Chapter 2, Section 2.10)
+-- Tests: E133 — `Result` takes two type arguments, and a type is held to its
+--        count where it is written, a declaration nothing calls included
+--        (#1732).
+private fn unused(@Result<Int> -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  0
+}
+
+public fn main(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  0
+}

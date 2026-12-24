@@ -140,12 +140,10 @@ def type_expr_slot_name(te: ast.TypeExpr) -> str | None:
     environment (#1208), because a name minted one way and looked up
     another misses silently.  What remains here is the alias-OPAQUE
     spelling — no environment, so nothing to resolve against — which is
-    what the two REPRESENTATION walks want: the hop-by-hop alias
+    what the REPRESENTATION walk wants: the hop-by-hop alias
     canonicalization behind the WASM width / erasure deciders
-    (``_canonicalize_alias_slot_name``) and the structural-``Eq``
-    derivability oracle (``_ground_field_type_name``).  Both ask a
-    question about a type's machine representation, one alias hop at a
-    time; neither keys a binding.
+    (``_canonicalize_alias_slot_name``).  It asks a question about a type's
+    machine representation, one alias hop at a time, and keys no binding.
 
     A parameterized type recurses into its type arguments to a
     FULLY-QUALIFIED name, so nested composites stay distinguishable
