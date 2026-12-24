@@ -26,7 +26,7 @@ from dataclasses import fields as ast_fields
 from fractions import Fraction
 from collections.abc import Sequence
 from functools import lru_cache
-from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, NamedTuple, cast
 from typing import TypeVar as _TypeVar
 
 from vera import ast, binders, carriers, fold, narrowing, naming
@@ -1120,7 +1120,9 @@ def disclosed_fn_names(
 
     A plain ``tier3`` does not qualify: it is genuinely runtime-guarded, and a
     guard makes the declared type true at run time, which is exactly what a
-    consumer may lean on.  Missing the second was a KEY MISMATCH — R1 demotes
+    consumer may lean on.  Nor does one carrying ``E544`` (#2074): the fact it
+    rests on was established, only not where the row stands, and the row's own
+    check is what a consumer leans on.  Missing the second was a KEY MISMATCH — R1 demotes
     to ``tier3``, so a function demoted by this very mechanism did not count as
     disclosed and the taint stopped one hop short.
     """
@@ -1192,6 +1194,21 @@ UNESTABLISHED_PHRASE: dict[str, str] = {
     "narrowed": "a fact a narrowing in this function states and does not "
                 "establish",
 }
+
+
+#: Why an obligation proved only from a fact whose last point is past is not
+#: Tier 1 (#2074), as a clause a diagnostic's rationale splices in, and what
+#: to write instead: the one wording of both.
+_ENDED_REASON = (
+    "the only proof available leans on a fact learned inside a handled "
+    "body, a handler's clause or a closure, which the program may have left, "
+    "or never entered, before learning it"
+)
+_ENDED_FIX = (
+    "Establish the fact where it is needed: test it there with an `if`, "
+    "state it in the function's `requires`, or call the function whose "
+    "`ensures` promises it outside the handled body."
+)
 
 
 def unestablished_reasons(
@@ -1462,8 +1479,16 @@ _DISCLOSED_WHAT: dict[str, str] = {
 #: disclosures a guarded row's record replaces.
 _RUNTIME_CLAIM_CODES = frozenset({
     "E504", "E506", "E520", "E521", "E522", "E523", "E524", "E525", "E532",
+    "E544",
 })
 _DISCLOSURE_WARNINGS = frozenset({"E504", "E506"})
+
+#: What a warning says of a narrowing left to its own check.
+_NARROWING_GUARDS = "The narrowing will be checked at runtime."
+
+#: What a warning says of an operation left to its own trap.
+_TRAP_GUARDS = (
+    "The operation's own runtime trap (§6.4.3) is what guards it.")
 
 #: The refusals of a function's premises (#1451): a record withheld from
 #: both tiers because no call can reach the body, or none is known to.  Its
@@ -5591,6 +5616,10 @@ class ContractVerifier:
                     self._report_disclosed_demotion(
                         contract, f"Postcondition in '{decl.name}'",
                     )
+                elif smt_result.status == "ended":
+                    self._record_ended(
+                        decl, "ensures", contract,
+                        f"Postcondition in '{decl.name}'")
                 else:  # pragma: no cover
                     # unknown / timeout
                     self._record_obligation(
@@ -5766,9 +5795,10 @@ class ContractVerifier:
                 # the call is made (the entry evaluation is step 4c).
                 self._obligate_measure_at_tail_calls(
                     decl, contract, smt, slot_env, assumptions)
-                verified = group_decls is not None and self._verify_decreases(
-                    decl, contract, smt, slot_env, group_decls,
-                )
+                verdict = (
+                    "undecided" if group_decls is None
+                    else self._verify_decreases(
+                        decl, contract, smt, slot_env, group_decls))
                 # #1480: the two translations above re-read the measure —
                 # at entry, which step 4c already obligated, and at EVERY
                 # recursive call site without that site's path conditions,
@@ -5782,10 +5812,14 @@ class ContractVerifier:
                 # reported as a second E532, at the measure's own call.
                 smt.drain_call_violations()
                 smt.drain_call_demotions()
-                if verified:
+                if verdict == "verified":
                     self._record_obligation(
                         decl.name, "decreases", contract, "verified",
                     )
+                elif verdict == "ended":
+                    self._record_ended(
+                        decl, "decreases", contract,
+                        f"Termination metric in '{decl.name}'")
                 else:
                     self._record_obligation(
                         decl.name, "decreases", contract, "tier3",
@@ -7712,22 +7746,23 @@ class ContractVerifier:
         smt: SmtContext,
         slot_env: SlotEnv,
         group_decls: dict[str, ast.FnDecl],
-    ) -> bool:
+    ) -> Literal["verified", "ended", "undecided"]:
         """Attempt to verify a decreases clause.
 
-        Returns True if the measure strictly decreases at every recursive
+        ``verified`` if the measure strictly decreases at every recursive
         call site (including mutual recursion via where-block siblings)
-        while remaining non-negative.  Returns False if verification fails
-        or the measure cannot be translated.
+        while remaining non-negative; ``ended`` if it does, but at some site
+        only from a fact whose last point is past (#2074); ``undecided`` if
+        verification fails or the measure cannot be translated.
         """
         if not contract.exprs:  # pragma: no cover
-            return False
+            return "undecided"
 
         # Only support single-expression decreases for now
         measure_expr = contract.exprs[0]
         z3_initial = smt.translate_expr(measure_expr, slot_env)
         if z3_initial is None:  # pragma: no cover
-            return False
+            return "undecided"
 
         # Collect all recursive call sites (self + mutual) with path conds.
         # Which calls stay on the cycle is settled before the walk, and not
@@ -7742,7 +7777,7 @@ class ContractVerifier:
         )
         if not calls:
             # No recursive calls found → can't verify
-            return False
+            return "undecided"
         # #1520: every call on the cycle has to be one the walk compared
         # with the measure.  A call the walk cannot reach would otherwise be
         # missing from the proof while the runtime guard still meets it,
@@ -7751,11 +7786,12 @@ class ContractVerifier:
         # generic's clone had no such check, so a call in a position the
         # walk skipped was proved away).
         if not set(expected) <= {id(c[4]) for c in calls}:
-            return False
+            return "undecided"
 
         import z3 as z3mod
 
         # For each call site, verify the measure decreases
+        ended = False
         for callee_decl, call_args, z3_path_conds, call_site_env, _call in \
                 calls:
 
@@ -7763,11 +7799,11 @@ class ContractVerifier:
             callee_env = SlotEnv()
             param_type_exprs = list(callee_decl.params)
             if len(call_args) != len(param_type_exprs):  # pragma: no cover
-                return False
+                return "undecided"
             for param_te, arg_expr in zip(param_type_exprs, call_args):
                 z3_arg = smt.translate_expr(arg_expr, call_site_env)
                 if z3_arg is None:  # pragma: no cover
-                    return False
+                    return "undecided"
                 # #1208: `smt._alias_env` IS the scope `_verify_fn` built for
                 # this function (its module's env, forall-narrowed) — a
                 # decreases group is same-module and non-generic by
@@ -7783,7 +7819,7 @@ class ContractVerifier:
             else:
                 found = self._find_decreases_expr(callee_decl)
                 if found is None:
-                    return False  # sibling has no decreases clause
+                    return "undecided"  # sibling has no decreases clause
                 callee_measure_expr = found
 
             # Translate the callee's measure in callee's env
@@ -7791,17 +7827,17 @@ class ContractVerifier:
                 callee_measure_expr, callee_env,
             )
             if z3_callee_measure is None:  # pragma: no cover
-                return False
+                return "undecided"
             if z3_callee_measure.sort() != z3_initial.sort():
                 # #1520: two functions on one cycle whose measures have
                 # different types have no common order to decrease in.
-                return False
+                return "undecided"
 
             # Verify: path_conds ⟹ measure strictly decreases
             if isinstance(z3_initial.sort(), z3mod.DatatypeSortRef):
                 rank_fn = smt.get_rank_fn(z3_initial.sort())
                 if rank_fn is None:  # pragma: no cover
-                    return False
+                    return "undecided"
                 decrease_cond = z3mod.And(
                     rank_fn(z3_callee_measure) < rank_fn(z3_initial),
                     rank_fn(z3_callee_measure) >= 0,
@@ -7823,10 +7859,12 @@ class ContractVerifier:
             # with the facts learned before the call, not the call's own.
             with smt.at_row(_call, inclusive=False):
                 result = smt.check_valid(goal, [])
-            if result.status != "verified":
-                return False
+            if result.status == "ended":
+                ended = True
+            elif result.status != "verified":
+                return "undecided"
 
-        return True
+        return "ended" if ended else "verified"
 
     @staticmethod
     def _find_decreases_expr(decl: ast.FnDecl) -> ast.Expr | None:
@@ -10598,8 +10636,8 @@ class ContractVerifier:
         records narrowings in a `requires`, an `ensures` and a measure, where
         a `match` over a value that does not translate reaches one.
         """
-        if result.status == "verified" or not self._contains_opaque_shadow(
-                value):
+        if (result.status in ("verified", "ended")
+                or not self._contains_opaque_shadow(value)):
             return False
         return smt.check_valid(
             violation, list(assumptions),
@@ -10640,7 +10678,7 @@ class ContractVerifier:
             result = smt.check_valid(obligation, list(assumptions), in_range=True)
 
             if (
-                result.status != "verified"
+                result.status not in ("verified", "ended")
                 and (self._contains_opaque_shadow(lhs)
                      or self._contains_opaque_shadow(rhs))
                 and smt.check_valid(
@@ -10732,7 +10770,7 @@ class ContractVerifier:
             result = smt.check_valid(obligation, list(assumptions))
 
             if (
-                result.status != "verified"
+                result.status not in ("verified", "ended")
                 and self._contains_opaque_shadow(divisor)
                 and smt.check_valid(
                     divisor == z3.IntVal(0), list(assumptions),
@@ -10802,6 +10840,14 @@ class ContractVerifier:
             result = smt.check_valid(pred, list(assumptions))
             if result.status == "verified":
                 self._record_obligation(decl.name, "assert", expr, "verified")
+                return
+            if result.status == "ended":
+                # Before the negation is asked, here and at each site that
+                # asks two questions: ended facts may contradict the path,
+                # and a goal they prove is Tier 3, not refuted (#2074).
+                self._record_ended(
+                    decl, "assert", expr, f"Assertion in '{decl.name}'",
+                    closing="Assertion will be checked at runtime.")
                 return
             # Not provable.  Is it provably FALSE (the assert can never hold)?
             if smt.check_valid(
@@ -10895,6 +10941,11 @@ class ContractVerifier:
                 self._record_obligation(
                     decl.name, "index_bounds", expr, "verified",
                 )
+                return
+            if result.status == "ended":
+                self._record_ended(
+                    decl, "index_bounds", expr,
+                    f"Index bound in '{decl.name}'", closing=_TRAP_GUARDS)
                 return
 
             # Not provably in bounds.  Distinguish a real, statically-decidable
@@ -11027,6 +11078,11 @@ class ContractVerifier:
             if safe.status == "verified":
                 self._record_obligation(decl.name, "int_overflow", expr, "verified")
                 return
+            if safe.status == "ended":
+                self._record_ended(
+                    decl, "int_overflow", expr,
+                    f"Arithmetic in '{decl.name}'", closing=_TRAP_GUARDS)
+                return
 
             # Not provably in range.  Distinguish a real, statically-decidable bug
             # (provably OUT of range) from dynamic operands we cannot decide.
@@ -11075,6 +11131,11 @@ class ContractVerifier:
                 z3.Not(overflow), list(assumptions), in_range=True)
             if safe.status == "verified":
                 self._record_obligation(decl.name, "int_overflow", expr, "verified")
+                return
+            if safe.status == "ended":
+                self._record_ended(
+                    decl, "int_overflow", expr,
+                    f"Arithmetic in '{decl.name}'", closing=_TRAP_GUARDS)
                 return
             bad = smt.check_valid(overflow, list(assumptions), in_range=True)
             if bad.status == "verified":
@@ -11575,6 +11636,11 @@ class ContractVerifier:
                         exprs=(ast.BinaryExpr(
                             ast.BinOp.GE, _block_value(value_node),
                             ast.IntLit(0)),)))
+            elif result.status == "ended":
+                self._record_ended(
+                    decl, "nat_bind", value_node,
+                    f"The @Nat narrowing of the {site} in '{decl.name}'",
+                    closing=_NARROWING_GUARDS)
             else:  # pragma: no cover — defensive; see comment
                 # Solver timeout — or #1199's "opaque" (the goal mentions an
                 # effect-op stand-in), which is plain Tier-3, not a timeout.
@@ -11635,6 +11701,11 @@ class ContractVerifier:
                     decl, node, site, result.counterexample,
                     clause=self._discharging_clause(
                         smt, obligation, assumptions, result.counterexample))
+            elif result.status == "ended":
+                self._record_ended(
+                    decl, "nat_bind", node,
+                    f"The @Nat narrowing of the {site} in '{decl.name}'",
+                    closing=_NARROWING_GUARDS)
             else:  # pragma: no cover — defensive; see comment
                 # Solver timeout — or #1199's "opaque" (the term mentions an
                 # effect-op stand-in), which is plain Tier-3, not a timeout.
@@ -11766,7 +11837,8 @@ class ContractVerifier:
                     decl.name, "refine_bind", value_node, "verified")
                 return
 
-            if self._contains_opaque_shadow(val):
+            if (result.status != "ended"
+                    and self._contains_opaque_shadow(val)):
                 # The value TRANSLATED, but into a placeholder standing for a
                 # slot the SMT layer could not read — a destructure component
                 # from a non-literal source, say.  Z3 will happily pick a
@@ -13146,7 +13218,7 @@ class ContractVerifier:
         callers branch on them first — and ``unsupported``, which
         :py:class:`~vera.smt.SmtResult`'s annotation once listed, is produced by
         nothing: ``check_valid`` is the only constructor and it returns exactly
-        the five below.  A future fifth status is a decision about what to tell
+        the ones ``SmtResult`` lists.  A future status is a decision about what to tell
         the reader, so it fails here rather than quietly wearing wrong text.
         """
         if status == "opaque":
@@ -13163,6 +13235,8 @@ class ContractVerifier:
                 "run disclosed as neither proved nor guarded, so it is a "
                 "Tier-3 truth rather than a Tier-1 proof"
             )
+        if status == "ended":
+            return _ENDED_REASON
         raise ValueError(
             f"no demotion reason for solver status {status!r}: "
             "every outcome that can reach a Tier-3 demotion must say what it "
@@ -14404,6 +14478,41 @@ class ContractVerifier:
             tier=3,
         )
 
+    def _record_ended(
+        self, decl: ast.FnDecl, kind: ObligationKind,
+        node: ast.Expr | ast.Contract, subject: str,
+        *,
+        closing: str = "Contract will be checked at runtime.",
+        span_node: ast.Expr | None = None,
+    ) -> None:
+        """Record an obligation proved only from a fact whose last point is
+        past (`SmtResult`'s ``ended``, #2074), and say so: Tier 3 behind the
+        obligation's own check.
+
+        The one place such a record is made, for every kind but a refinement
+        narrowing, whose E506 carries the same reason.  A row with no check
+        is disclosed as any other (`_settle_rows`), and the reason noted
+        here is the one its disclosure gives."""
+        self._record_obligation(
+            decl.name, kind, node, "tier3", error_code="E544",
+            span_node=span_node)
+        self._note_static_reason(self.obligations[-1], _ENDED_REASON)
+        self._warning(
+            span_node or node,
+            f"{subject} holds only from a fact learned where the program "
+            f"may have stopped early. {closing}",
+            rationale=(
+                f"It is not proved, because {_ENDED_REASON}.  Such a fact is "
+                "read only up to the end of the code that learned it, so a "
+                "proof resting on it later is a Tier-3 truth, not a Tier-1 "
+                "proof."
+            ),
+            fix=_ENDED_FIX,
+            spec_ref='Chapter 6, Section 6.4.3 "Primitive Operation Safety"',
+            error_code="E544",
+            tier=3,
+        )
+
     def _record_undecided_safety(
         self,
         decl: ast.FnDecl,
@@ -14438,9 +14547,12 @@ class ContractVerifier:
             )
             self._report_disclosed_demotion(
                 node, subject,
-                closing="The operation's own runtime trap (§6.4.3) is what "
-                        "guards it.",
+                closing=_TRAP_GUARDS,
             )
+            return
+        if result.status == "ended":
+            self._record_ended(
+                decl, kind, node, subject, closing=_TRAP_GUARDS)
             return
         self._record_obligation(decl.name, kind, node, otherwise)
 
@@ -16515,6 +16627,14 @@ class ContractVerifier:
                 # #1836: as a refuted precondition, a demoted one at a call
                 # the table lists no row of this function at (a call in an
                 # `assume` condition) is no obligation: no record, no E532.
+                continue
+            if d.ended:
+                self._record_ended(
+                    decl, "call_pre", d.precondition,
+                    f"The precondition of '{d.callee_name}' at this call "
+                    f"site in '{decl.name}'",
+                    closing="The precondition will be checked at runtime.",
+                    span_node=d.call_node)
                 continue
             self._record_obligation(
                 decl.name, "call_pre", d.precondition, "tier3",

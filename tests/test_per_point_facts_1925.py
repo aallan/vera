@@ -24,7 +24,7 @@ import z3
 
 from tests import pipeline
 from vera import ast
-from vera.smt import AFTER_BODY, ENTRY, Point, SmtContext, Span
+from vera.smt import AFTER_BODY, ENTRY, Offered, Point, SmtContext, Span
 
 FILE = "cell.vera"
 
@@ -409,7 +409,8 @@ def _stamped_context() -> SmtContext:
 def _read_at(smt: SmtContext, fact: z3.ExprRef, stamp: Point) -> list[int]:
     """The points of the body at which *fact*, held with *stamp*, is read."""
     return [at for at in range(1, 6)
-            if smt._held_enabled(fact, stamp, (Point(at, _END), True))]
+            if smt._held_enabled(fact, stamp, (Point(at, _END), True),
+                                 Offered.ESTABLISHED)]
 
 
 def test_a_held_stamp_is_not_read_by_a_fact_that_reuses_its_id() -> None:
@@ -464,7 +465,8 @@ def test_a_fact_held_at_a_point_and_then_at_none_keeps_its_point() -> None:
     unplaced = smt._held_stamp(fact)
     assert _read_at(smt, fact, placed) == [4, 5]
     assert unplaced == AFTER_BODY and _read_at(smt, fact, unplaced) == []
-    assert smt._held_enabled(fact, unplaced, (AFTER_BODY, True))
+    assert smt._held_enabled(
+        fact, unplaced, (AFTER_BODY, True), Offered.ESTABLISHED)
 
 
 def test_a_narrowed_fact_is_held_at_its_point_and_keeps_it_when_scoped(

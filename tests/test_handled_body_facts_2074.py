@@ -25,7 +25,12 @@ reader outside that part.  The first matrix crosses three dimensions:
 Each source states `@Subj.0 <= 7`, which is false at 8.  The expected cell
 is read off a run at 8, never off the verdict: a row the run stops at is
 not `verified`.  Where the body cannot be left early the row must be
-`verified`, so withholding every fact fails here too.
+`verified`, so withholding every fact fails here too, and where it can the
+row is Tier 3, never refused: the fact has ended, and no run was shown to
+break the row.
+
+Every kind of obligation is then asked once after a handled body, with its
+runtime check or the disclosure in its place (`KINDS`).
 
 The second matrix is a stand-in's type facts, met in a handled body and
 again after it: the value exists at both, so its type is stated at both.
@@ -48,7 +53,14 @@ from tests.test_per_point_facts_matrix_1925 import (
     SOURCES as _SOURCES_1925,
 )
 from vera import ast, fold, verifier
-from vera.smt import AFTER_BODY, ENTRY, Point, SmtContext, evaluation_order
+from vera.smt import (
+    AFTER_BODY,
+    ENTRY,
+    Offered,
+    Point,
+    SmtContext,
+    evaluation_order,
+)
 
 pytestmark = pytest.mark.matrix(
     decides=["vera/lowering.py", "vera/smt.py", "vera/verifier.py"])
@@ -68,6 +80,19 @@ private fn chk(@Int -> @Int)
   effects(<Exn<Int>>)
 {
   if @Int.0 < 0 then { throw(0) } else { @Int.0 }
+}
+
+"""
+
+#: `chk`'s promise, of a function that never throws: the verifier cannot
+#: read its body, so the promise is its own runtime check.
+_BOUND = """\
+private fn bound(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == @Int.0 && @Int.result >= 0)
+  effects(pure)
+{
+  apply_fn(fn(@Int -> @Int) effects(pure) { @Int.0 }, @Int.0)
 }
 
 """
@@ -147,15 +172,7 @@ public fn main_f(@Unit -> @Int)
 }
 """
 
-_DECREASES = """\
-private fn bound(@Int -> @Int)
-  requires(true)
-  ensures(@Int.result == @Int.0 && @Int.result >= 0)
-  effects(pure)
-{
-  apply_fn(fn(@Int -> @Int) effects(pure) { @Int.0 }, @Int.0)
-}
-
+_DECREASES = _BOUND + """\
 public fn rec(@Int -> @Int)
   requires(true)
   ensures(bound(@Int.0) == @Int.0)
@@ -185,12 +202,12 @@ def test_repro_a_handled_bodys_fact_does_not_prove_a_binding_after_it() -> None:
     """`chk(-5)` throws, so its promise of a non-negative result is no fact
     after the `handle`, where `@Int.1` is bound to a `@Nat`."""
     assert "nat" in _trap(_AFTER, "f", [-5])
-    assert _statuses(_AFTER, "f", "nat_bind") == ["violated"]
+    assert _statuses(_AFTER, "f", "nat_bind") == ["tier3"]
 
 
 def test_repro_a_handled_bodys_fact_does_not_prove_the_ensures() -> None:
     assert "postcondition" in _trap(_ENSURES, "f", [-5])
-    assert _statuses(_ENSURES, "f", "ensures") == ["violated"]
+    assert _statuses(_ENSURES, "f", "ensures") == ["tier3"]
 
 
 def test_repro_a_handled_access_does_not_prove_the_ensures() -> None:
@@ -217,6 +234,291 @@ def test_repro_an_ensures_callee_does_not_prove_the_decreases() -> None:
     assert "decreases" in _trap(_DECREASES, "rec", [-2])
     status = _statuses(_DECREASES, "rec", "decreases")
     assert status and "verified" not in status
+
+
+def _binds_after(body: str, clause: str = "7", effects: str = "pure") -> str:
+    """`f` binds its parameter to a `@Nat` after a handled *body* that
+    promised it is not negative."""
+    return _CHK + _BOUND + (
+        f"public fn f(@Int -> @Nat)\n  requires(true)\n  ensures(true)\n"
+        f"  effects({effects})\n{{\n  let @Int = handle[Exn<Int>] {{\n"
+        f"    throw(@Int) -> {{ {clause} }}\n  }} in {{\n    {body}\n  }};\n"
+        "  let @Nat = @Int.1;\n  @Nat.0\n}\n")
+
+
+#: Programs no run of which breaks the binding: the body cannot throw before
+#: the promise, or the clause never comes back.  The verifier reads neither
+#: off the program, so the binding is a runtime check, and never refused.
+VALID = {
+    "the_clause_exits": _binds_after(
+        "let @Int = chk(@Int.0); 1", "IO.exit(1)", "<IO>"),
+    "the_clause_throws_on": _binds_after(
+        "let @Int = chk(@Int.0); 1", 'throw("negative")', "<Exn<String>>"),
+    "nothing_throws": _binds_after("let @Int = bound(@Int.0); 1"),
+    "it_throws_after_the_promise": _binds_after(
+        "let @Int = bound(@Int.0); throw(3)"),
+}
+
+
+def test_repro_a_valid_program_is_not_refused() -> None:
+    for name, source in VALID.items():
+        verified = pipeline.verify(source, file=FILE, reconcile=True)
+        assert verified.ok, (name, [d.format() for d in verified.errors])
+        assert [(o.status, o.error_code) for o in verified.obligations
+                if o.fn_name == "f" and o.kind == "nat_bind"] == [
+                    ("tier3", "E544")], name
+
+
+def test_repro_what_the_diagnostic_says_to_write_proves_the_row() -> None:
+    """Each of the fixes E544 names, in the program it is given for."""
+    [told] = [d for d in pipeline.verify(_AFTER, file=FILE).diagnostics
+              if d.error_code == "E544"]
+    fixes = {
+        "`if`": _AFTER.replace(
+            "let @Nat = @Int.1;",
+            "let @Nat = if @Int.1 >= 0 then { @Int.1 } else { 0 };"),
+        "`requires`": _AFTER.replace(
+            "@Nat)\n  requires(true)", "@Nat)\n  requires(@Int.0 >= 0)"),
+        "outside the handled body": _AFTER.replace("effects(pure)", "effects(<Exn<Int>>)")
+        .replace("  let @Nat = @Int.1;",
+                 "  let @Int = chk(@Int.1);\n  let @Nat = @Int.2;"),
+    }
+    for says, source in fixes.items():
+        assert says in told.fix
+        assert source != _AFTER
+        assert _statuses(source, "f", "nat_bind") == ["verified"], says
+
+
+# =====================================================================
+# Every kind of obligation, over a fact that has ended
+# =====================================================================
+
+_KIND_PRELUDE = """\
+type Small = { @Int | @Int.0 <= 5 };
+
+type Tiny = { @Small | @Small.0 >= 1 };
+
+private fn need(@Int -> @Int)
+  requires(@Int.0 >= 1)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0
+}
+
+private fn few(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == @Int.0 && @Int.0 >= 1 && @Int.0 <= 5)
+  effects(<Exn<Int>>)
+{
+  if @Int.0 < 1 || @Int.0 > 5 then { throw(0) } else { @Int.0 }
+}
+
+private fn small(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == @Int.0 && @Int.0 >= 1 && @Int.0 <= 5)
+  effects(pure)
+{
+  apply_fn(fn(@Int -> @Int) effects(pure) { @Int.0 }, @Int.0)
+}
+
+"""
+
+
+def _after_few(
+        tail: str, *, contracts: str = "ensures(true)", effects: str = "pure",
+        returns: str = "@Int", requires: str = "true", of: str = "@Int.0",
+        body: str = "let @Int = few({of}); true") -> str:
+    """`t`, whose handled body learned `1 <= @Int.0 <= 5` before *tail*."""
+    return _KIND_PRELUDE + (
+        f"private fn t(@Int, @Nat, @Nat, @Int -> {returns})\n"
+        f"  requires({requires})\n"
+        f"  {contracts}\n  effects({effects})\n{{\n"
+        "  let @Bool = handle[Exn<Int>] {\n    throw(@Int) -> { false }\n"
+        f"  }} in {{\n    {body.replace('{of}', of)}\n  }};\n  {tail}\n}}\n")
+
+
+#: A call is checked where its body is first translated, and a handled body
+#: is first translated after the statements that follow it, so the row that
+#: reads the ended fact is a call's inside another handled body.
+_NESTED = ("handle[Exn<Int>] { throw(@Int) -> { 0 } } in { "
+           "let @Int = handle[Exn<Int>] { throw(@Int) -> { 0 } } in "
+           "{ few(@Int.0) }; <call> }")
+_COUNT_UP = "if @Int.0 == 5 then { <end> } else { t(@Int.1, @Nat.1, @Nat.0, @Int.0 + 1) }"
+
+#: Each kind of row over the ended fact: its kind, what it is recorded as,
+#: and the program.
+KINDS: dict[str, tuple[str, tuple[str, str], str]] = {
+    "nat_bind": ("nat_bind", ("tier3", "E544"),
+                 _after_few("let @Nat = @Int.0; 1")),
+    "nat_return": ("nat_bind", ("tier3", "E544"),
+                   _after_few("@Int.0", returns="@Nat")),
+    "nat_component": ("nat_bind", ("tier3", "E544"),
+                      _after_few("let @Option<Nat> = Some(@Int.0); 1")),
+    "nat_sub": ("nat_sub", ("tier3", "E544"),
+                _after_few("nat_to_int(@Nat.1 - @Nat.0)",
+                           of="nat_to_int(@Nat.1) - nat_to_int(@Nat.0)")),
+    "div_zero": ("div_zero", ("tier3", "E544"),
+                 _after_few("100 / @Int.0")),
+    "overflow": ("int_overflow", ("tier3", "E544"),
+                 _after_few("@Int.0 + 9223372036854775800")),
+    "quotient": ("int_overflow", ("tier3", "E544"),
+                 _after_few("(0 - 9223372036854775807 - 1) / @Int.0")),
+    "index_bounds": ("index_bounds", ("tier3", "E544"),
+                     _after_few("[1, 2, 3, 4, 5, 6][@Int.0]")),
+    "assert": ("assert", ("tier3", "E544"),
+               _after_few("assert(@Int.0 >= 1); 1")),
+    "call_pre": ("call_pre", ("tier3", "E544"),
+                 _after_few(_NESTED.replace("<call>", "need(@Int.1)"))),
+    "builtin_domain": ("call_pre", ("tier3", "E544"), _after_few(
+        _NESTED.replace("<call>", "clamp(0, 1, @Int.1)"))),
+    "ensures": ("ensures", ("tier3", "E544"),
+                _after_few("1", contracts="ensures(@Int.0 >= 1)")),
+    "decreases": ("decreases", ("tier3", "E544"), _after_few(
+        _COUNT_UP.replace("<end>", "0"),
+        contracts="ensures(true)\n  decreases(5 - @Int.0)")),
+    # A refinement narrowing left to its check has a code of its own, whose
+    # rationale is the reason it was not proved.
+    "refine_bind": ("refine_bind", ("tier3", "E506"),
+                    _after_few("let @Small = @Int.0; 1")),
+    "refine_return": ("refine_bind", ("tier3", "E506"),
+                      _after_few("@Int.0", returns="@Small")),
+    "refine_component": ("refine_bind", ("tier3", "E506"),
+                         _after_few("let @Option<Small> = Some(@Int.0); 1")),
+    # Rows no check can answer: disclosed, and claimed by no tier.
+    # A narrowing with no check withholds, in its function, the promises of
+    # a callee with effects and those about the value it takes (#1897): so
+    # the callee is pure, and its promise bounds another value.
+    "nat_unguarded": ("nat_bind", ("tier3_unguarded", "E504"), _after_few(
+        'string_length(string_slice("abcdefg", @Int.1, 6))',
+        requires="@Int.1 == @Int.0", body="let @Int = small({of}); true")),
+    "refine_unguarded": ("refine_bind", ("tier3_unguarded", "E506"),
+                         _after_few("let @Tiny = @Int.1; 1",
+                                    requires="@Int.1 == @Int.0",
+                                    body="let @Int = small({of}); true")),
+    "ensures_unguarded": ("ensures", ("tier3_unguarded", "E543"), _after_few(
+        '"a"', returns="@String", contracts="ensures(@Int.0 >= 1)")),
+    "decreases_unguarded": (
+        "decreases", ("tier3_unguarded", "E543"), _after_few(
+            _COUNT_UP.replace("<end>", "throw(1)"), effects="<Exn<Int>>",
+            contracts="ensures(true)\n  decreases(5 - @Int.0)")),
+}
+
+
+@pytest.mark.parametrize("name", list(KINDS))
+def test_each_kind_is_a_runtime_check_or_is_disclosed(name: str) -> None:
+    kind, recorded, source = KINDS[name]
+    verified = pipeline.verify(source, file=FILE, reconcile=True)
+    # Accepted, with a check in the module for each one claimed (E541), and
+    # a claim for each check (W004).
+    assert verified.ok, [d.format() for d in verified.errors]
+    assert not [d.format() for d in verified.warnings
+                if d.error_code == "W004"]
+    rows = [o for o in verified.obligations if o.fn_name == "t"
+            and o.kind == kind and o.status != "verified"]
+    assert recorded in {(o.status, o.error_code) for o in rows}
+    [row] = [o for o in rows if (o.status, o.error_code) == recorded]
+    said = [d for d in verified.warnings
+            if (d.location.line, d.location.column) == (row.line, row.column)
+            and d.error_code in {"E504", "E506", "E522", "E525", "E532",
+                                 "E534", "E535", "E543", "E544"}]
+    # Two rows can stand at one place: a quotient's range and its divisor.
+    assert {d.error_code for d in said} == {recorded[1]}
+    # It says why, and nothing untrue of this fact.
+    assert "a handled body, a handler's clause or a closure" in said[0].rationale
+    text = said[0].format()
+    assert "disclosed as neither proved" not in text
+    assert "within timeout" not in text and "translated to Z3" not in text
+    assert ("no runtime check" in text) == (recorded[0] == "tier3_unguarded")
+
+
+def test_the_kinds_cover_every_kind_a_solver_query_decides() -> None:
+    """`requires` is assumed, and a float conversion's domain is decided
+    from a literal: neither asks the solver what a body's facts prove."""
+    assert {kind for kind, _recorded, _source in KINDS.values()} == (
+        verifier._TABLE_KINDS - {"requires", "float_to_int_domain"})
+
+
+# =====================================================================
+# Withheld facts together: disclosed ones, and ones that contradict
+# =====================================================================
+
+_DISCLOSED = """\
+type PosInt = { @Int | @Int.0 > 0 };
+
+private fn mk(@Int -> @Option<PosInt>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  Some(@Int.0)
+}
+
+"""
+
+
+@pytest.mark.parametrize(("divisor", "code"), [
+    pytest.param("@PosInt.0", "E534", id="disclosed"),
+    pytest.param("@Int.0", "E544", id="ended"),
+    # Not zero because one is positive and the other is not negative.
+    pytest.param("(@PosInt.0 + @Int.0)", "E534", id="both"),
+])
+def test_repro_a_row_needing_withheld_facts_is_a_runtime_check(
+        divisor: str, code: str) -> None:
+    """One second attempt, over both kinds of withheld fact: a row that
+    needs a disclosed fact names it, with an ended one or without."""
+    source = _DISCLOSED + _after_few(
+        "match mk(@Int.0) { Some(@PosInt) -> 100 / <by>, None -> 1 }".replace(
+            "<by>", divisor))
+    verified = pipeline.verify(source, file=FILE)
+    assert [(o.status, o.error_code) for o in verified.obligations
+            if o.fn_name == "t" and o.kind == "div_zero"] == [("tier3", code)]
+
+
+#: Two promises no value keeps both of, so the body throws on every run.
+_IMPOSSIBLE = """\
+private fn neg(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == @Int.0 && @Int.0 < 0)
+  effects(<Exn<Int>>)
+{
+  if @Int.0 >= 0 then { throw(0) } else { @Int.0 }
+}
+
+"""
+_CONTRADICTORY = {
+    "the_facts": _IMPOSSIBLE + _after_few(
+        "<row>", body="let @Int = few(@Int.0); let @Int = neg(@Int.1); true"),
+    # ... and a fact the branch it is read in contradicts.
+    "the_path": _after_few("if @Int.0 < 1 then { <row> } else { 0 }"),
+}
+
+
+@pytest.mark.parametrize("contradicts", list(_CONTRADICTORY))
+@pytest.mark.parametrize(("row", "kind", "stops"), [
+    ("assert(false); 0", "assert", "assert"),
+    ("100 / (@Int.0 - @Int.0)", "div_zero", "divi"),
+    ("let @Nat = 0 - 5; 0", "nat_bind", "nat"),
+    ("[1, 2][7]", "index_bounds", "bounds"),
+    ("@Int.0 - 1 - 9223372036854775807 - 1", "int_overflow", "overflow"),
+    ("let @Small = 9; 0", "refine_bind", "refinement"),
+])
+def test_repro_facts_that_contradict_prove_nothing(
+        contradicts: str, row: str, kind: str, stops: str) -> None:
+    """From facts no value meets, every goal follows.  Such a row is a
+    runtime check, whose run stops there, and never `verified`."""
+    source = _CONTRADICTORY[contradicts].replace("<row>", row)
+    assert stops in _trap(source + (
+        "\npublic fn main_t(@Int -> @Int)\n  requires(true)\n"
+        "  ensures(true)\n  effects(pure)\n{\n  t(0, 0, 0, @Int.0)\n}\n"),
+        "main_t", [-5])
+    verified = pipeline.verify(source, file=FILE)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    rows = [str(o.status) for o in verified.obligations
+            if o.fn_name == "t" and o.kind == kind]
+    assert rows.count("tier3") >= 1 and "violated" not in rows, rows
+    if kind != "int_overflow":  # its other subtractions are in range
+        assert "verified" not in rows
 
 
 # =====================================================================
@@ -441,8 +743,8 @@ def test_a_fact_is_read_only_where_it_still_holds(
         assert status != "verified"
     holds = left.completes or (
         read.place == "same" and way != "inner_catches")
-    if holds and reader in PROVES.get(source, ()):
-        assert status == "verified", status
+    if reader in PROVES.get(source, ()):
+        assert status == ("verified" if holds else "tier3")
 
 
 #: The readers a source proves where its fact holds.  The sources that are
@@ -666,5 +968,11 @@ def test_repro_a_query_reads_a_fact_between_its_two_points() -> None:
             if SmtContext._enabled(stamp, (Point(at, 8), inclusive))}
     assert read == {(3, True), (4, True), (4, False), (5, True), (5, False),
                     (6, True), (6, False)}
+    # The attempt offered the ended facts reads them past the last point,
+    # and still none learned later than the query's own.
+    ended = {(at, inclusive) for at in range(1, 9) for inclusive in (True, False)
+             if SmtContext._enabled(
+                 stamp, (Point(at, 8), inclusive), Offered.ENDED)}
+    assert ended == read | {(at, i) for at in (7, 8) for i in (True, False)}
     assert SmtContext._enabled(ENTRY, (Point(1, 8), False))
     assert not SmtContext._enabled(AFTER_BODY, (Point(8, 8), True))

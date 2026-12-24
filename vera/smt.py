@@ -597,18 +597,33 @@ def evaluation_order(root: ast.Node) -> dict[int, Span]:
         for node_id, (enter, leave, scope) in found.items()}
 
 
+class Offered(enum.IntEnum):
+    """Which facts an attempt to prove a goal is offered, each level with
+    those before it (`SmtContext.check_valid`).  Only a proof from
+    ``ESTABLISHED`` facts is Tier 1; the others are withheld from it."""
+
+    #: The facts established at the query's point.
+    ESTABLISHED = 0
+    #: ... and those established before it, whose last point is past (#2074).
+    ENDED = 1
+    #: ... and those no run established (`_tainted_facts`, #1363).
+    DISCLOSED = 2
+
+
 @dataclass
 class SmtResult:
     """Outcome of a Z3 validity check."""
 
-    #: The five outcomes ``check_valid`` produces — its only constructor, so
-    #: this list is exhaustive.  ``disclosed`` (#1363) means the goal is
-    #: provable ONLY by leaning on a fact the same run disclosed as neither
-    #: proved nor guarded: honest as a Tier-3 outcome, never as Tier 1.  Consumers that map a status to user-facing
+    #: The six outcomes ``check_valid`` produces — its only constructor, so
+    #: this list is exhaustive.  ``ended`` (#2074) and ``disclosed`` (#1363)
+    #: mean the goal is provable ONLY by leaning on a withheld fact: one
+    #: whose last point is past, or one the same run disclosed as neither
+    #: proved nor guarded.  Both are honest as a Tier-3 outcome, never as
+    #: Tier 1.  Consumers that map a status to user-facing
     #: text handle each by name and reject the rest (see
-    #: ``ContractVerifier._undecided_reason``); a fifth added here is a
+    #: ``ContractVerifier._undecided_reason``); another added here is a
     #: decision they have to make, not one to inherit.
-    status: str  # "verified" | "violated" | "unknown" | "opaque" | "disclosed"
+    status: str  # "verified" | "violated" | "unknown" | "opaque" | "ended" | "disclosed"
     counterexample: Counterexample | None = None
 
 
@@ -765,6 +780,9 @@ class CallDemotion:
     callee_name: str
     call_node: ast.FnCall | ast.ModuleCall
     precondition: ast.Requires
+    #: The precondition holds, but only from a fact whose last point is past
+    #: (`SmtResult`'s ``ended``, #2074).
+    ended: bool = False
 
 
 @dataclass
@@ -2127,6 +2145,8 @@ class SmtContext:
         callee_name: str,
         call_node: ast.FnCall | ast.ModuleCall,
         contract: ast.Requires,
+        *,
+        ended: bool = False,
     ) -> None:
         """Record one Tier-3 call-pre demotion, deduped by (precondition,
         call-site span) exactly like :class:`CallViolation` (#882).
@@ -2154,6 +2174,7 @@ class SmtContext:
                 callee_name=callee_name,
                 call_node=call_node,
                 precondition=contract,
+                ended=ended,
             ))
 
     # -----------------------------------------------------------------
@@ -2825,22 +2846,37 @@ class SmtContext:
         return (AFTER_BODY, True) if self._row_limit is None else self._row_limit
 
     @staticmethod
-    def _enabled(stamp: Point, limit: tuple[Point, bool]) -> bool:
+    def _enabled(stamp: Point, limit: tuple[Point, bool],
+                 offered: Offered = Offered.ESTABLISHED) -> bool:
         """THE decision whether a query made at *limit* reads a fact
         stamped *stamp* (#1925, #2074), for every fact however it is held:
         it was learned before the query's point (or at it, where the limit
         is inclusive), and the query is not past the last point the fact
-        holds at."""
+        holds at, unless the attempt is *offered* the ended facts."""
         point, inclusive = limit
         learned = (stamp.at <= point.at if inclusive
                    else stamp.at < point.at)
-        return learned and point.at <= stamp.until
+        return learned and (offered >= Offered.ENDED
+                            or point.at <= stamp.until)
 
-    def _enabled_trackers(self) -> list[z3.BoolRef]:
+    def _enabled_trackers(
+        self, offered: Offered = Offered.ESTABLISHED,
+    ) -> list[z3.BoolRef]:
         """The trackers of the facts a query made now may read."""
         limit = self._query_limit()
         return [t for s, t in self._trackers.items()
-                if self._enabled(s, limit)]
+                if self._enabled(s, limit, offered)]
+
+    def _any_ended(self) -> bool:
+        """Whether a fact learned before the point of a query made now has
+        ended by it (#2074): one the first attempt is not offered."""
+        limit = self._query_limit()
+        return any(
+            self._enabled(s, limit, Offered.ENDED)
+            and not self._enabled(s, limit)
+            for s in (*self._trackers,
+                      *(stamp for _f, _o, stamp in self._narrowed_facts),
+                      *(stamp for _v, _f, stamp in self._value_facts)))
 
     def all_trackers(self) -> list[z3.BoolRef]:
         """Every tracker: what a check of the whole premise set enables
@@ -2878,12 +2914,12 @@ class SmtContext:
         return stamp
 
     def _held_enabled(self, fact: z3.ExprRef, stamp: Point,
-                      limit: tuple[Point, bool]) -> bool:
+                      limit: tuple[Point, bool], offered: Offered) -> bool:
         """Whether a query at *limit* reads *fact*, held with *stamp*."""
         found = self._latest_held.get(fact.get_id())
         if found is not None and found[1] > stamp.at:
             stamp = Point(found[1], stamp.until)
-        return self._enabled(stamp, limit)
+        return self._enabled(stamp, limit, offered)
 
     def withhold(self, fact: z3.ExprRef) -> None:
         """Hold *fact*, which this run did not establish, apart
@@ -3905,8 +3941,8 @@ class SmtContext:
                     precondition=contract.requires,
                 ))
             return
-        if result.status in ("disclosed", "opaque"):
-            # Holds only from a disclosed fact (the #1363 rule
+        if result.status in ("disclosed", "ended", "opaque"):
+            # Holds only from a withheld fact (the #1363 rule
             # `_check_call_preconditions` applies to a user callee), or is
             # refuted only over a value the verifier cannot state
             # (`_check_refutation`'s ``opaque``): a demotion, never a proof
@@ -3914,7 +3950,8 @@ class SmtContext:
             # guarantee, and an `assume` about the value still discharges
             # it.
             self._record_call_demotion_for(
-                call.name, call, contract.requires)
+                call.name, call, contract.requires,
+                ended=result.status == "ended")
             return
         if not any(v.precondition is contract.requires
                    and _same_call_site(v.call_node, call)
@@ -4144,10 +4181,11 @@ class SmtContext:
                 return False
             # Check validity: solver state already has caller's assumptions
             result = self.check_valid(z3_pre, [])
-            if result.status == "disclosed":
+            if result.status in ("disclosed", "ended"):
                 # #1363 (PR review): the precondition HOLDS — just only from a
-                # declared-type fact this run disclosed as neither proved nor
-                # guarded.  There is no violating model, so recording a
+                # fact withheld from the first attempt: one this run disclosed
+                # as neither proved nor guarded, or one that ended before the
+                # call (#2074).  There is no violating model, so recording a
                 # CallViolation would emit E501, a definite "precondition
                 # violated", from a run that found no violation: the opposite
                 # misattribution from claiming Tier 1, and equally wrong.  It
@@ -4155,6 +4193,7 @@ class SmtContext:
                 # precondition takes, so the call keeps its runtime guard.
                 self._record_call_demotion_for(
                     callee_name, call_node, recorded,
+                    ended=result.status == "ended",
                 )
                 return False
             if result.status == "opaque":
@@ -5882,13 +5921,18 @@ class SmtContext:
         - sat → counterexample found (violated), unless the query rests on a
           stand-in and the goal holds for some value of it (opaque, #1696)
         - unknown → solver timeout or incomplete (unknown)
+        - provable only with a fact that has ended → ended (#2074)
         - provable only with a disclosed fact → disclosed (#1363)
 
-        TAINTED FACTS ARE WITHHELD FROM THE FIRST ATTEMPT.  A declared-type
+        WITHHELD FACTS ARE KEPT FROM THE FIRST ATTEMPT.  A declared-type
         fact whose own obligation resolved not-proved-not-guarded is not a
-        fact this run established, so a goal that needs it is not proved.  The
-        goal is asked without them; only if that fails are they added, and a
-        goal that then holds is reported ``disclosed`` — Tier 3, never Tier 1.
+        fact this run established, and one learned in a handled body is
+        established only to the body's end; a goal that needs either is not
+        proved.  The goal is asked without them; only if that fails are they
+        added (`Offered`: the ended ones, then the disclosed ones too), and a
+        goal that then holds is reported ``ended`` or ``disclosed`` — Tier 3,
+        never Tier 1.  Withheld facts may contradict one another or the
+        path, which can only turn a goal into Tier 3.
         Asking in that order is what distinguishes "proved" from "proved from
         something we admitted we could not establish", which asserting them
         into the base context makes indistinguishable.
@@ -5915,16 +5959,18 @@ class SmtContext:
         try:
             result = self._check_refutation(
                 goal, assumptions, in_range=in_range,
-                tainted=  # pragma: no mutate — equivalent: *tainted* is read only for truth, so None and False ask the same; measured (full digest SAME)
-                False)
-            if result.status == "verified" or not self._tainted_facts:
+                offered=Offered.ESTABLISHED)
+            if result.status == "verified":
                 return result
-            with_tainted = self._check_refutation(
-                goal, assumptions, in_range=in_range, tainted=True)
+            for offered, present in (
+                    (Offered.ENDED, self._any_ended()),
+                    (Offered.DISCLOSED, bool(self._tainted_facts))):
+                if present and self._check_refutation(
+                        goal, assumptions, in_range=in_range,
+                        offered=offered).status == "verified":
+                    return SmtResult(status=offered.name.lower())
         finally:
             self._own_excluded = saved
-        if with_tainted.status == "verified":
-            return SmtResult(status="disclosed")
         return result
 
     def _made_from(self, own_id: int) -> frozenset[int]:
@@ -6144,6 +6190,7 @@ class SmtContext:
 
     def _facts_of_values_read(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
+        offered: Offered,
     ) -> list[z3.ExprRef]:
         """The recorded facts of every placeholder a refutation reads.
 
@@ -6159,7 +6206,7 @@ class SmtContext:
         """
         limit = self._query_limit()
         held = [(value, fact) for value, fact, stamp in self._value_facts
-                if self._enabled(stamp, limit)]
+                if self._enabled(stamp, limit, offered)]
         if not held:
             return []
         wanted = {value.get_id() for value, _ in held}
@@ -6212,9 +6259,9 @@ class SmtContext:
         assumptions: list[z3.ExprRef],
         *,
         in_range: bool,
-        tainted: bool,
+        offered: Offered,
     ) -> SmtResult:
-        """One refutation attempt, with or without the tainted facts (#1363).
+        """One refutation attempt, over the facts *offered* (#1363, #2074).
 
         A `sat` is a counterexample unless the refutation rests on a
         stand-in (#1696, R4): the goal, an assumption or a path condition
@@ -6252,14 +6299,14 @@ class SmtContext:
         store = self.refutations
         if store is None:
             return self._attempt_refutation(
-                goal, assumptions, in_range=in_range, tainted=tainted)[0]
+                goal, assumptions, in_range=in_range, offered=offered)[0]
         # #2013: a question an earlier pass of the disclosure fixpoint
         # answered with a model is answered the same way, without asking,
         # where that model is still one (`RefutationStore`).
         scope, key = self._refutation_scope(), self._term_key(goal)
         if store.asked_before(scope, key):
             with self._premises(
-                    goal, assumptions, tainted, in_range=in_range):
+                    goal, assumptions, offered, in_range=in_range):
                 asked = self.solver.assertions()
             if not self._rests_on_a_stand_in(goal):
                 found = store.find(
@@ -6269,7 +6316,7 @@ class SmtContext:
                 if found is not None:
                     return found
         result, basis = self._attempt_refutation(
-            goal, assumptions, in_range=in_range, tainted=tainted,
+            goal, assumptions, in_range=in_range, offered=offered,
             keep_premises=True)
         if basis is not None:
             premises, model, shown_free = basis
@@ -6287,7 +6334,7 @@ class SmtContext:
         assumptions: list[z3.ExprRef],
         *,
         in_range: bool,
-        tainted: bool,
+        offered: Offered,
         keep_premises: bool = False,
     ) -> tuple[SmtResult,
                tuple[z3.AstVector, z3.ModelRef, frozenset[str]] | None]:
@@ -6299,7 +6346,7 @@ class SmtContext:
         other answer: one an unsat answer took part in rests on its
         premises, and is asked again."""
         with self._premises(
-                goal, assumptions, tainted, in_range=in_range):
+                goal, assumptions, offered, in_range=in_range):
             premises = self.solver.assertions() if keep_premises else None
             self.solver.add(z3.Not(goal))
             result = self.solver.check()
@@ -6339,7 +6386,7 @@ class SmtContext:
             return SmtResult(status="unknown"), None
         if not self._rests_on_a_stand_in(goal):
             chosen, shown_free = self._chosen_for_a_stand_in(
-                goal, assumptions, tainted, model, in_range=in_range)
+                goal, assumptions, offered, model, in_range=in_range)
             if chosen != "chosen":
                 violated = SmtResult(status="violated", counterexample=ce)
                 if chosen == "free" and premises is not None:
@@ -6353,7 +6400,7 @@ class SmtContext:
                 # which fewer premises may not repeat).
                 return violated, None
         with self._premises(
-                goal, assumptions, tainted, in_range=in_range):
+                goal, assumptions, offered, in_range=in_range):
             self.solver.add(goal)
             never = self.solver.check() == z3.unsat
         if never:
@@ -6494,11 +6541,12 @@ class SmtContext:
 
     @contextlib.contextmanager
     def _premises(
-        self, goal: z3.ExprRef, assumptions: list[z3.ExprRef], tainted: bool,
+        self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
+        offered: Offered,
         *, in_range: bool,
     ) -> Iterator[None]:
         """A solver scope holding one refutation's premises: *assumptions*,
-        the path conditions, the tainted facts when *tainted*, and the
+        the path conditions, the withheld facts *offered*, and the
         recorded facts of every placeholder the query reads, and the call
         bindings' range premise fixed by the query's kind, *in_range*
         (`check_valid`'s, #1928).
@@ -6511,7 +6559,7 @@ class SmtContext:
         try:
             self.solver.add(self._range_premise if in_range
                             else z3.Not(self._range_premise))
-            for t in self._enabled_trackers():
+            for t in self._enabled_trackers(offered):
                 self.solver.add(t)
             for a in assumptions:
                 self.solver.add(a)
@@ -6520,18 +6568,19 @@ class SmtContext:
             for nf, nf_owners, stamp in self._narrowed_facts:
                 if nf_owners & self._own_excluded:
                     continue  # #1897: the narrowing's own goal
-                if not self._held_enabled(nf, stamp, limit):
+                if not self._held_enabled(nf, stamp, limit, offered):
                     continue  # not held at the query's point
                 self.solver.add(nf)
-            if tainted:
+            if offered >= Offered.DISCLOSED:
                 for tf, stamp in self._tainted_facts:
                     owners = self._withheld_owners.get(tf.get_id())
                     if owners and owners & self._own_excluded:
                         continue  # #1897: the narrowing's own goal
-                    if not self._held_enabled(tf, stamp, limit):
+                    if not self._held_enabled(tf, stamp, limit, offered):
                         continue  # not held at the query's point
                     self.solver.add(tf)
-            for vf in self._facts_of_values_read(goal, assumptions):
+            for vf in self._facts_of_values_read(
+                    goal, assumptions, offered):
                 self.solver.add(vf)
             yield
         finally:
@@ -6559,7 +6608,7 @@ class SmtContext:
 
     def _chosen_for_a_stand_in(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
-        tainted: bool, model: z3.ModelRef, *, in_range: bool,
+        offered: Offered, model: z3.ModelRef, *, in_range: bool,
     ) -> tuple[Literal["free", "pinned", "chosen"], frozenset[str]]:
         """Whether the refutation *model* witnesses rests on a value the
         solver CHOSE for a term no refutation may rest on (#1696, R4): a
@@ -6594,7 +6643,7 @@ class SmtContext:
         # The stand-ins a refuting model showed free at another value.
         refuted_free: set[str] = set()
         # #1925: the base context at the query's point, its trackers enabled.
-        enabled = self._enabled_trackers()
+        enabled = self._enabled_trackers(offered)
         for const, value in chosen:
             self.solver.push()
             try:
@@ -6610,7 +6659,7 @@ class SmtContext:
         if not free:
             return shown, frozenset()
         with self._premises(
-                goal, assumptions, tainted, in_range=in_range):
+                goal, assumptions, offered, in_range=in_range):
             for const, value in free:
                 self.solver.push()
                 try:
