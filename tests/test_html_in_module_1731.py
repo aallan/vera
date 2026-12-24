@@ -1,5 +1,6 @@
 """Class instrument: the HTML readers are the module's own (#1731, spec
-§9.7.4).
+§9.7.4).  `tests/test_html_parse_in_module_1731.py` is the parser's, over
+the same driver.
 
 The class is every tree and selector on which `html_to_string`,
 `html_text` or `html_query` could give a result other than the one spec
@@ -27,7 +28,9 @@ the spec's words in Python.  The cells:
   characters a host's shorthand counts as whitespace and the spec does not;
 * **selector refusals**: each `Err` row at three positions;
 * **raw text and comments a parser reads back**: the near misses of a raw
-  text's end tag and of a comment's end, each written as it is held;
+  text's end tag, of a comment's end and of a script's hidden end, each
+  written as it is held;
+* **documents**: the doctype, and each reader over the document node;
 * **the generator**: seeded random trees, each with selectors drawn from
   its own names, classes, ids and attributes, and random selectors.
 
@@ -35,10 +38,13 @@ A tree in which `html_to_string` would write a name, a text or a comment
 a parser reads as other markup is refused by its `requires`, and stops the program, so
 those trees are cells of their own, each run alone on every runtime: every
 raw-text name in every case and each of the seven characters that end an
-end tag's name, an end tag split across two texts, `<!--` in a script, a
-string written unescaped (a comment's text, a script's or style's) holding the
-end tag of a text-reading element around it, at depth one and two, and each way a comment
-ends early.
+end tag's name, an end tag split across two texts, a child of a text element
+that is not a text, a `<script` a `<!--` hides, a `</noscript` in a comment
+or raw text inside a `noscript`, markup in a raw text inside an `svg` or
+`math`, a `plaintext`, each way a comment or a doctype ends early, and a
+document inside another node.  What the `requires` promises is held apart
+from the oracle, by a model of a browser's tokenizer that reads what is
+written and may find no tag and no comment the tree does not hold.
 
 Nesting is bounded only by the heap: the depth cells nest 20,000 elements
 and run each reader on the native runtime, in Node and under WASI, and two cost
@@ -53,6 +59,7 @@ import functools
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -87,10 +94,12 @@ private fn qq(@HtmlNode, @String -> @Result<Array<HtmlNode>, String>)
 }
 """
 
-#: A line is the tree's tokens, " | ", and the selectors' tokens.  A tree is
-#: written in prefix form: `t S` a text, `c S` a comment, `e S n (K V)^n m`
-#: an element with n attributes and m children after it.  Every string token
-#: is "x" and the string's base64, so no token is empty.
+#: A line is the tree's tokens, " | ", and the selectors' tokens, or `p S`,
+#: a document to parse.  A tree is written in prefix form: `t S` a text,
+#: `c S` a comment, `e S n (K V)^n m` an element with n attributes and m
+#: children after it, `d 0 m` a document of m nodes and `d 1 S m` one with a
+#: doctype.  Every string token is "x" and the string's base64, so no token
+#: is empty.
 DRIVER = QUERY + """
 private fn tok(@Array<String>, @Nat -> @String)
   requires(true)
@@ -173,12 +182,99 @@ private fn node(@Array<String>, @Nat -> @Tuple<HtmlNode, Nat>)
     if @String.0 == "c" then {
       Tuple(HtmlComment(unb(tok(@Array<String>.0, @Nat.0 + 1))), @Nat.0 + 2)
     } else {
-      let @String = unb(tok(@Array<String>.0, @Nat.0 + 1));
-      match attrs(@Array<String>.0, map_new(), @Nat.0 + 3, num(tok(@Array<String>.0, @Nat.0 + 2))) {
-        Tuple(@Map<String, String>, @Nat) -> match kids(@Array<String>.0, [], @Nat.0 + 1, num(tok(@Array<String>.0, @Nat.0))) {
-          Tuple(@Array<HtmlNode>, @Nat) -> Tuple(HtmlElement(@String.0, @Map<String, String>.0, @Array<HtmlNode>.0), @Nat.0)
+      if @String.0 == "d" then {
+        document(@Array<String>.0, @Nat.0 + 1)
+      } else {
+        let @String = unb(tok(@Array<String>.0, @Nat.0 + 1));
+        match attrs(@Array<String>.0, map_new(), @Nat.0 + 3, num(tok(@Array<String>.0, @Nat.0 + 2))) {
+          Tuple(@Map<String, String>, @Nat) -> match kids(@Array<String>.0, [], @Nat.0 + 1, num(tok(@Array<String>.0, @Nat.0))) {
+            Tuple(@Array<HtmlNode>, @Nat) -> Tuple(HtmlElement(@String.0, @Map<String, String>.0, @Array<HtmlNode>.0), @Nat.0)
+          }
         }
       }
+    }
+  }
+}
+
+private fn document(@Array<String>, @Nat -> @Tuple<HtmlNode, Nat>)
+  requires(true)
+  ensures(true)
+  effects(<Diverge>)
+{
+  let @Option<String> = if tok(@Array<String>.0, @Nat.0) == "1" then {
+    Some(unb(tok(@Array<String>.0, @Nat.0 + 1)))
+  } else {
+    None
+  };
+  let @Nat = if tok(@Array<String>.0, @Nat.0) == "1" then {
+    @Nat.0 + 2
+  } else {
+    @Nat.0 + 1
+  };
+  match kids(@Array<String>.0, [], @Nat.0 + 1, num(tok(@Array<String>.0, @Nat.0))) {
+    Tuple(@Array<HtmlNode>, @Nat) -> Tuple(HtmlDocument(@Option<String>.0, @Array<HtmlNode>.0), @Nat.0)
+  }
+}
+
+private fn dmp_attrs(@Array<String>, @Array<String>, @Array<String>, @Nat -> @Array<String>)
+  requires(true)
+  ensures(true)
+  effects(<Diverge>)
+{
+  if @Nat.0 < array_length(@Array<String>.2) && @Nat.0 < array_length(@Array<String>.1) then {
+    dmp_attrs(@Array<String>.2, @Array<String>.1, array_append(array_append(@Array<String>.0, enc(@Array<String>.2[@Nat.0])), enc(@Array<String>.1[@Nat.0])), @Nat.0 + 1)
+  } else {
+    @Array<String>.0
+  }
+}
+
+private fn dmp_kids(@Array<HtmlNode>, @Array<String>, @Nat -> @String)
+  requires(true)
+  ensures(true)
+  effects(<Diverge>)
+{
+  if @Nat.0 < array_length(@Array<HtmlNode>.0) then {
+    dmp_kids(@Array<HtmlNode>.0, array_append(@Array<String>.0, dmp(@Array<HtmlNode>.0[@Nat.0])), @Nat.0 + 1)
+  } else {
+    string_join(@Array<String>.0, " ")
+  }
+}
+
+private fn dmp(@HtmlNode -> @String)
+  requires(true)
+  ensures(true)
+  effects(<Diverge>)
+{
+  match @HtmlNode.0 {
+    HtmlText(@String) -> string_concat("t ", enc(@String.0)),
+    HtmlComment(@String) -> string_concat("c ", enc(@String.0)),
+    HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> dmp_kids(@Array<HtmlNode>.0, array_append(dmp_attrs(map_keys(@Map<String, String>.0), map_values(@Map<String, String>.0), ["e", enc(@String.0), nat_to_string(array_length(map_keys(@Map<String, String>.0)))], 0), nat_to_string(array_length(@Array<HtmlNode>.0))), 0),
+    HtmlDocument(@Option<String>, @Array<HtmlNode>) -> dmp_kids(@Array<HtmlNode>.0, array_append(match @Option<String>.0 {
+      Some(@String) -> ["d", "1", enc(@String.0)],
+      None -> ["d", "0"]
+    }, nat_to_string(array_length(@Array<HtmlNode>.0))), 0)
+  }
+}
+
+private fn parsed(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(<Diverge>)
+{
+  match html_parse(@String.0) {
+    Err(@String) -> string_concat("E", enc(@String.0)),
+    Ok(@HtmlNode) -> {
+      let @String = html_to_string(@HtmlNode.0);
+      let @String = dmp(@HtmlNode.0);
+      let @String = match html_parse(@String.1) {
+        Err(@String) -> string_concat("E", enc(@String.0)),
+        Ok(@HtmlNode) -> dmp(@HtmlNode.0)
+      };
+      string_join(["O", @String.1, enc(@String.2), enc(html_text(@HtmlNode.0)), if @String.0 == @String.1 then {
+        "same"
+      } else {
+        @String.0
+      }], " ")
     }
   }
 }
@@ -226,8 +322,12 @@ private fn one(@String -> @String)
   let @Array<String> = string_split(@String.0, " | ");
   let @Array<String> = string_split(tok(@Array<String>.0, 0), " ");
   let @Array<String> = string_split(tok(@Array<String>.1, 1), " ");
-  match node(@Array<String>.1, 0) {
-    Tuple(@HtmlNode, @Nat) -> string_join(sels(@HtmlNode.0, @Array<String>.0, [enc(html_to_string(@HtmlNode.0)), enc(html_text(@HtmlNode.0))], 0), " ")
+  if tok(@Array<String>.1, 0) == "p" then {
+    parsed(unb(tok(@Array<String>.1, 1)))
+  } else {
+    match node(@Array<String>.1, 0) {
+      Tuple(@HtmlNode, @Nat) -> string_join(sels(@HtmlNode.0, @Array<String>.0, [enc(html_to_string(@HtmlNode.0)), enc(html_text(@HtmlNode.0))], 0), " ")
+    }
   }
 }
 
@@ -266,6 +366,12 @@ def _tokens(node: oracle.Node) -> list[str]:
         return ["t", _x(node[1])]
     if node[0] == "comment":
         return ["c", _x(node[1])]
+    if node[0] == "doc":
+        out = ["d", "0"] if node[1] is None else ["d", "1", _x(node[1])]
+        out.append(str(len(node[2])))
+        for c in node[2]:
+            out += _tokens(c)
+        return out
     _, name, attrs, children = node
     out = ["e", _x(name), str(len(attrs))]
     for k, v in attrs:
@@ -308,6 +414,10 @@ def cm(s: str) -> oracle.Node:
     return ("comment", s)
 
 
+def doc(doctype: str | None, *nodes: oracle.Node) -> oracle.Node:
+    return ("doc", doctype, list(nodes))
+
+
 Cell = tuple[oracle.Node, list[str]]
 
 #: The six whitespace characters, and characters a host's whitespace
@@ -333,8 +443,8 @@ _NEAR_MISSES = {
     "space-after-slash": lambda r: f"a</ {r}>b",
     "space-after-lt": lambda r: f"a< /{r}>b",
     "name-at-the-end": lambda r: f"a</{r}",
-    "prefix-then-gt": lambda r: f"a</{r[:3]}>b",
-    "prefix-at-the-end": lambda r: f"a</{r[:3]}",
+    "prefix-then-gt": lambda r: f"a</{r[:2]}>b",
+    "prefix-at-the-end": lambda r: f"a</{r[:2]}",
     "empty-end-tag": lambda r: "a</>b",
     "lt-slash-at-the-end": lambda r: "a</",
 }
@@ -360,7 +470,7 @@ def _serialisation() -> dict[str, Cell]:
         cells[f"void-{v}-children"] = (el("div", None, el(v, None, tx("kid"))), [v])
         cells[f"void-{v}-attr"] = (el(v, [("a", "1")]), [v])
     cells["void-upper-is-not-void"] = (el("div", None, el("BR")), ["BR", "br"])
-    for raw in ("script", "style"):
+    for raw in sorted(oracle.RAW):
         cells[f"raw-{raw}"] = (el(raw, None, tx("a < b && c > d")), [raw])
         cells[f"raw-{raw}-two-texts"] = (el(raw, None, tx("<"), tx("&")), [raw])
         cells[f"raw-{raw}-upper"] = (el(raw.upper(), None, tx("<&>")), [raw])
@@ -370,32 +480,46 @@ def _serialisation() -> dict[str, Cell]:
             cells[f"raw-{raw}-near-{miss}"] = (el(raw, None, tx(body(raw))), [raw])
         cells[f"raw-{raw}-empty"] = (el(raw), [raw])
         cells[f"raw-{raw}-end-tag-in-a-p"] = (el("p", None, tx(f"</{raw}>")), ["p"])
+        # The rule of a script's hidden end is the script's alone.
+        if raw != "script":
+            cells[f"raw-{raw}-hides-nothing"] = (el(raw, None, tx("<!--<script>")), [raw])
+        # In a foreign element, a text with no "<" that begins markup.
+        for around in sorted(oracle.FOREIGN):
+            cells[f"raw-{raw}-in-{around}"] = (el(around, None, el(raw, None, tx("a < b <1 &"))), [raw])
+        cells[f"raw-{raw}-in-noscript"] = (
+            el("noscript", None, el(raw, None, tx("<b></noscripts>"))), [raw])
     cells["raw-script-holds-style-end"] = (el("script", None, tx("a</style>b")), ["script"])
     cells["raw-style-holds-script-end"] = (el("style", None, tx("a</script>b")), ["style"])
-    cells["raw-style-comment-open"] = (el("style", None, tx("a<!--b-->")), ["style"])
+    # Near misses of a script's hidden end: each `<!--` is ended, or no
+    # `<script` follows the one that is not.
+    for name, body in {"open": "a<!--b", "ended": "<!-- <script> -->b", "at-once": "<!--><script>",
+                       "at-once-dash": "<!---><script>", "before": "<script><!--",
+                       "longer": "<!--<scripts>", "at-the-end": "<!--<script",
+                       "twice": "<!--a--><!--b--><script>"}.items():
+        cells[f"script-comment-{name}"] = (el("script", None, tx(body)), ["script"])
     cells["raw-text-holds-comment-open"] = (el("p", None, tx("<!--")), ["p"])
-    cells["raw-textarea-escaped"] = (el("textarea", None, tx("<&>")), ["textarea"])
-    cells["raw-title-escaped"] = (el("title", None, tx("<&>")), ["title"])
-    # An element a tokenizer reads as text, holding its own end tag: the
-    # text is escaped, so it cannot close the element.
-    for name in ("textarea", "title", "xmp", "iframe", "noembed", "noframes",
-                 "noscript", "plaintext"):
-        cells[f"text-only-{name}-holds-end-tag"] = (
-            el(name, None, tx(f"a</{name}><b>x</b>")), [name, "b"])
-    # Element children of a text-reading element are written as before: a
-    # tokenizer reads them as text, and nothing in them can end it.
-    for name in ("textarea", "title", "xmp", "iframe", "noembed", "noframes",
-                 "noscript", "plaintext"):
-        cells[f"text-reading-{name}-element-children"] = (
-            el(name, None, el("img", [("src", "x")]), el("b", None, tx("y")),
-               cm("c"), el("script", None, tx("if (a < b) {}"))), [name, "b", "img"])
-    # One inside another of its own name: the inner end tag ends the outer
-    # element for a tokenizer, so the later children read as markup.  They
-    # are elements the tree holds, no string becomes markup, and spec 9.7.4
-    # says so.
-    cells["text-reading-textarea-same-name"] = (
-        el("textarea", None, el("textarea"), el("b", None, tx("<y>"))),
-        ["textarea", "b"])
+    for name in sorted(oracle.ESCAPABLE):
+        cells[f"escapable-{name}"] = (el(name, None, tx("<&>")), [name])
+        cells[f"escapable-{name}-upper"] = (el(name.upper(), None, tx("<&>")), [name])
+        # Its own end tag is escaped, so it cannot close the element.
+        cells[f"escapable-{name}-holds-end-tag"] = (el(name, None, tx(f"a</{name}><b>x</b>")), [name, "b"])
+    # `noscript` holds markup.
+    cells["noscript-element-children"] = (
+        el("noscript", None, el("img", [("src", "x")]), el("b", None, tx("y</noscript>")),
+           cm("c"), el("script", None, tx("if (a < b) {}"))), ["noscript", "b", "img"])
+    # One inside another: a browser running scripts ends the outer element
+    # at the inner end tag, and reads the later children as the elements the
+    # tree holds.  No string becomes markup.
+    cells["noscript-in-noscript"] = (
+        el("noscript", None, el("noscript"), el("b", None, tx("<y>"))), ["noscript", "b"])
+    cells["svg-comment"] = (el("svg", None, cm("<b>")), ["svg"])
+    cells["document-empty"] = (doc(None), ["p"])
+    cells["document-doctype"] = (doc("html", tx("\n"), el("html", None, el("p", None, tx("a")))),
+                                 ["p", "html p", "html"])
+    cells["document-empty-doctype"] = (doc(""), ["p"])
+    cells["document-doctype-odd"] = (doc('html PUBLIC "-//W3C//DTD" <&é'), ["p"])
+    cells["document-nodes"] = (doc(None, tx("a<"), cm("c"), el("p", [("id", "x")], tx("b")),
+                                   el("p", None, el("p"))), ["p", "#x", "p p", "[id]"])
     cells["top-text"] = (tx("a<b&c>"), ["p"])
     cells["top-empty-text"] = (tx(""), ["p"])
     cells["top-comment"] = (cm("x--y"), ["p"])
@@ -517,7 +641,7 @@ def _refusals() -> dict[str, Cell]:
 # ---------------------------------------------------------------------------
 
 _NAMES = ("div", "p", "span", "a", "ul", "li", "br", "img", "hr", "script", "style",
-          "textarea", "Div", "x-y", "h1")
+          "textarea", "title", "xmp", "iframe", "svg", "noscript", "Div", "x-y", "h1")
 _ATTRS = ("class", "id", "href", "title", "data-x", "1", "lang")
 _ALPHABET = ("a", "b", "q", "&", "<", ">", '"', "'", " ", "\t", "\n", "\x0b", "\x0c", "\r",
              "é", "😀", "-->", "--", " ")
@@ -596,21 +720,24 @@ def _generated() -> dict[str, Cell]:
     return cells
 
 
-def _writable(node: oracle.Node) -> oracle.Node:
+def _writable(node: oracle.Node, foreign: bool = False) -> oracle.Node:
     """The generated tree made one `html_to_string` writes, after its
-    selectors are drawn so the seeds draw what they drew before: a
-    comment's `-->` written `-- >` and a leading `>` given a space before
-    it, and a raw-text element's children that are not texts dropped.  The
-    alphabet holds no `/` or `!`, so a raw text never holds an end tag or
-    `<!--`."""
+    selectors are drawn: a comment's `-->` written `-- >` and a leading `>`
+    given a space before it, a text element's children that are not texts
+    dropped, and a raw text's `<` dropped inside an `svg`.  The alphabet
+    holds no `/` or `!`, so a raw text never holds an end tag or `<!--`."""
     if node[0] == "comment":
         s = node[1].replace("-->", "-- >")
         return cm(" " + s if s.startswith((">", "->")) else s)
     if node[0] == "text":
         return node
     _, name, attrs, children = node
-    kept = [_writable(c) for c in children
-            if name not in oracle.RAW or c[0] == "text"]
+    if oracle.is_text_element(name):
+        kept = [c for c in children if c[0] == "text"]
+        if foreign and oracle.is_raw(name):
+            kept = [tx(c[1].replace("<", "")) for c in kept]
+    else:
+        kept = [_writable(c, foreign or name in oracle.FOREIGN) for c in children]
     return ("el", name, attrs, kept)
 
 
@@ -626,60 +753,162 @@ def test_every_cell_is_a_tree_html_to_string_writes() -> None:
     assert [n for n, (t, _) in _cells().items() if not oracle.writable(t)] == []
 
 
-def _raw_strings(node: oracle.Node, parent: str | None = None) -> list[str]:
-    """The strings `html_to_string` writes unescaped inside the node, in
-    order: each comment's text, and each `script`'s or `style`'s texts
-    joined, as a tokenizer reads them."""
-    if node[0] == "comment":
-        return [node[1]]
-    if node[0] == "text":
-        return []
-    _, name, _, children = node
-    if name in oracle.RAW:
-        return ["".join(c[1] for c in children if c[0] == "text")]
-    return [s for c in children for s in _raw_strings(c, name)]
+def _written_spans(tree: oracle.Node) -> tuple[str, set[tuple[int, int]]]:
+    """The tree written by a writer of this test's own that marks where each
+    tag, comment and doctype it holds stands."""
+    out: list[str] = []
+    spans: set[tuple[int, int]] = set()
+    at = 0
+
+    def put(s: str, markup: bool = False) -> None:
+        nonlocal at
+        out.append(s)
+        if markup:
+            spans.add((at, at + len(s)))
+        at += len(s)
+
+    def escape(s: str) -> str:
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    def visit(n: oracle.Node, raw: bool) -> None:
+        if n[0] == "text":
+            put(n[1] if raw else escape(n[1]))
+        elif n[0] == "comment":
+            put(f"<!--{n[1]}-->", True)
+        elif n[0] == "doc":
+            if n[1] is not None:
+                put(f"<!DOCTYPE {n[1]}>", True)
+            for c in n[2]:
+                visit(c, False)
+        else:
+            _, name, attrs, children = n
+            values = "".join(' {}="{}"'.format(k, escape(v).replace('"', "&quot;")) for k, v in attrs)
+            put(f"<{name}{values}>", True)
+            for c in children:
+                visit(c, name.lower() in ("script", "style", "xmp", "iframe", "noembed", "noframes"))
+            if children or name not in oracle.VOID:
+                put(f"</{name}>", True)
+
+    visit(tree, False)
+    return "".join(out), spans
 
 
-def _nothing_breaks_out_of_text_reading(node: oracle.Node) -> bool:
-    """What the `requires` promises, as a tokenizer reads the written
-    string with all ten text-reading names reading their content as text
-    (`noscript` as with scripting on, the worst case): no string written
-    unescaped inside such an element, at any depth, holds its end tag in
-    any case, so no string the tree holds ends it; and a `script` holds
-    no `<!--`.  Element children are markup the tree holds, written as
-    such: their tags are not strings, and are not judged here."""
-    if node[0] != "el":
-        return True
-    _, name, _, children = node
-    if oracle.text_only(name):
-        inside = [s for c in children for s in _raw_strings(c, name)]
-        if name in oracle.RAW:
-            inside = ["".join(c[1] for c in children if c[0] == "text")]
-        if any(oracle.holds_end_tag(s, name.lower()) for s in inside):
-            return False
-        if name == "script" and any("<!--" in s for s in inside):
-            return False
-    return all(_nothing_breaks_out_of_text_reading(c) for c in children)
+_TAG = re.compile(r"</?([A-Za-z][^\t\n\x0c\r />]*)(?:[^\"'>]|\"[^\"]*\"|'[^']*')*>")
 
 
-def test_repro_the_property_sees_the_textarea_breakout() -> None:
-    tree = el("textarea", None, el("script", None, tx("</textarea><b>x</b>")))
-    assert not _nothing_breaks_out_of_text_reading(tree)
-    assert not oracle.writable(tree)
+def _script_end(s: str, at: int) -> int:
+    """Where a browser ends the script whose text begins at `at`: its end
+    tag, read through the script data escaped and double escaped states
+    (HTML §13.2.5.15 to §13.2.5.31), or the end of the input."""
+    state, i = "data", at
+    while i < len(s):
+        if state == "data" and s.startswith("<!--", i):
+            state, i = "escaped", i + 2     # its dashes can begin "-->"
+        elif state != "data" and s.startswith("-->", i):
+            state, i = "data", i + 3
+        elif state != "double" and re.compile("</script[\t\n\x0c\r />]", re.I).match(s, i):
+            return i
+        elif state == "escaped" and re.compile("<script[\t\n\x0c\r />]", re.I).match(s, i):
+            state, i = "double", i + 7
+        elif state == "double" and re.compile("</script[\t\n\x0c\r />]", re.I).match(s, i):
+            state, i = "escaped", i + 8
+        else:
+            i += 1
+    return len(s)
 
 
-def test_every_tree_the_requires_accepts_keeps_its_text_reading_content_text() -> None:
+def _browser_markup(s: str, scripting: bool, foreign: bool) -> list[tuple[int, int]]:
+    """Every tag, comment and doctype a browser's tokenizer reads in `s`, by
+    HTML §13.2.5: with `scripting`, a `noscript` is raw text; with
+    `foreign`, a raw-text or escapable name inside an open `svg` or `math`
+    is markup, as in foreign content, and without it, raw text, as in an
+    HTML integration point inside one."""
+    found: list[tuple[int, int]] = []
+    i, depth = 0, 0
+    while i < len(s):
+        if s.startswith("<!--", i):
+            if s.startswith((">", "->"), i + 4):
+                end = s.index(">", i) + 1
+            else:
+                ends = [m.end() for m in [re.compile("--!?>").search(s, i + 4)] if m]
+                end = ends[0] if ends else len(s)
+            found.append((i, end))
+            i = end
+        elif s.startswith(("<!", "<?"), i):
+            end = s.find(">", i) + 1 or len(s)
+            found.append((i, end))
+            i = end
+        elif tag := _TAG.match(s, i):
+            found.append(tag.span())
+            name, closes = tag[1].lower(), s[i + 1] == "/"
+            i = tag.end()
+            if name in ("svg", "math"):
+                depth = max(0, depth + (-1 if closes else 1))
+            reads = ("script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title",
+                     "plaintext", *(("noscript",) if scripting else ()))
+            if closes or name not in reads or foreign and depth and name != "noscript":
+                continue
+            if name == "plaintext":
+                return found
+            if name == "script":
+                i = _script_end(s, i)
+            else:
+                end_tag = re.compile(f"</{name}[\t\n\x0c\r />]", re.I).search(s, i)
+                i = end_tag.start() if end_tag else len(s)
+        else:
+            i += 1
+    return found
+
+
+def _strings_read_as_markup(tree: oracle.Node) -> list[tuple[int, int]]:
+    """What a browser reads as a tag, a comment or a doctype in the tree as
+    written, and the tree does not hold there."""
+    s, spans = _written_spans(tree)
+    return [span for scripting in (False, True) for foreign in (False, True)
+            for span in _browser_markup(s, scripting, foreign) if span not in spans]
+
+
+#: A tree for each way a string can become markup, which the model sees.
+_BREAKOUTS = {
+    "raw-end": el("div", None, el("script", None, tx("</script><b>x</b>"))),
+    "textarea-child": el("textarea", None, el("script", None, tx("</textarea><b>x</b>"))),
+    "comment-early": el("p", None, cm("--!><b>")),
+    "comment-in-noscript": el("noscript", None, cm("</noscript><b>")),
+    "raw-in-noscript": el("noscript", None, el("p", None, el("style", None, tx("</noscript ><b>")))),
+    "raw-in-svg": el("svg", None, el("style", None, tx("<b>"))),
+    "raw-in-math": el("math", None, el("p", None, el("xmp", None, tx("<!--")))),
+    "script-hidden-end": el("p", None, el("script", None, tx("<!--<script>")), el("b"),
+                            el("script", None, tx("</b><i>"))),
+    "doctype-early": doc("a><b>"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_BREAKOUTS))
+def test_repro_the_model_sees_each_breakout(name: str) -> None:
+    """Each is refused by the rule and found by the model, apart from the
+    hidden end: what that one hides is the script's own end tag and
+    the markup after it, not a string read as a tag."""
+    assert not oracle.writable(_BREAKOUTS[name])
+    s, spans = _written_spans(_BREAKOUTS[name])
+    if name == "script-hidden-end":
+        assert set(_browser_markup(s, False, False)) != spans
+    else:
+        assert _strings_read_as_markup(_BREAKOUTS[name]) != []
+
+
+def test_no_cell_holds_a_string_a_browser_reads_as_markup() -> None:
     """For every cell the driver writes, the generated trees among them, the
     string `html_to_string` writes (the oracle's, which `test_cell` holds
-    each runtime to byte for byte) ends no text-reading element early."""
-    cells = _cells()
-    assert [n for n, (t, _) in cells.items()
-            if oracle.writable(t) and not _nothing_breaks_out_of_text_reading(t)] == []
+    each runtime to byte for byte) reads as the markup the tree holds."""
+    for name, (tree, _) in _cells().items():
+        assert _written_spans(tree)[0] == oracle.written(tree), name
+        assert _strings_read_as_markup(tree) == [], name
 
 
-_BREAKOUT_NAMES = (*sorted(oracle.TEXT_ONLY), "TEXTAREA", "Script", "div", "b")
-_BREAKOUT_STRINGS = ("x", "<", "</", "</textarea>", "</TITLE ", "</script>", "</style/",
-                     "<!--", "-->", "</xmp>", "</plaintext>", "</NoScript>", "<b>")
+_BREAKOUT_NAMES = (*sorted(oracle.RAW | oracle.ESCAPABLE | oracle.FOREIGN), "noscript", "noscript",
+                   "svg", "plaintext", "TEXTAREA", "Script", "NoScript", "div", "b")
+_BREAKOUT_STRINGS = ("x", "<", "</", "</textarea>", "</TITLE ", "</script>", "</style/", "<script>",
+                     "<!--", "-->", "--!>", ">", "-", "</xmp>", "</plaintext>", "</NoScript>", "<b>")
 
 
 def _breakout_tree(rng: random.Random, depth: int) -> oracle.Node:
@@ -688,22 +917,23 @@ def _breakout_tree(rng: random.Random, depth: int) -> oracle.Node:
         s = "".join(rng.choice(_BREAKOUT_STRINGS) for _ in range(rng.randint(0, 3)))
         return tx(s) if roll < 0.2 else cm(s)
     attrs = [("title", rng.choice(_BREAKOUT_STRINGS))] if rng.random() < 0.3 else []
-    return el(rng.choice(_BREAKOUT_NAMES), attrs,
-              *(_breakout_tree(rng, depth - 1) for _ in range(rng.randint(0, 3))))
+    name = rng.choice(_BREAKOUT_NAMES)
+    if oracle.is_text_element(name) and rng.random() < 0.8:
+        return el(name, attrs, tx("".join(rng.choice(_BREAKOUT_STRINGS) for _ in range(rng.randint(0, 3)))))
+    return el(name, attrs, *(_breakout_tree(rng, depth - 1) for _ in range(rng.randint(0, 3))))
 
 
-def test_every_random_tree_the_requires_accepts_keeps_its_text_reading_content_text() -> None:
-    """The same property over 20,000 random trees built from the
-    text-reading names and the strings that end them, unfiltered: none the
-    `requires` (as the oracle states it) accepts breaks it, and some it
-    refuses would.  The tokenizer the property models reads all ten names'
-    content as text, `noscript` included, as with scripting on."""
+def test_no_random_tree_the_requires_accepts_holds_a_string_read_as_markup() -> None:
+    """The same property over 20,000 random trees built from the names whose
+    content is read as text and the strings that end them, unfiltered: none
+    the `requires` (as the oracle states it) accepts breaks it, and many it
+    refuses would."""
     rng = random.Random(4992175267)
     trees = [_breakout_tree(rng, 4) for _ in range(20_000)]
     accepted = [t for t in trees if oracle.writable(t)]
     assert len(accepted) > 1000
-    assert [t for t in accepted if not _nothing_breaks_out_of_text_reading(t)] == []
-    assert any(not _nothing_breaks_out_of_text_reading(t) for t in trees)
+    assert [t for t in accepted if _strings_read_as_markup(t)] == []
+    assert sum(bool(_strings_read_as_markup(t)) for t in trees) > 1000
 
 
 # ---------------------------------------------------------------------------
@@ -1026,15 +1256,16 @@ def test_repro_raw_text_holding_its_end_tag_is_not_written() -> None:
     assert "Precondition violation in html_to_string" in str(ran.trap)
 
 
-#: The reach that decided the rule: a page `html_parse` reads with an
-#: element inside `noscript` and `iframe` is written.
+#: A page `html_parse` reads with an element inside `noscript` and markup
+#: in the raw text of an `iframe` is written.
 _PARSED_PAGE = 'public fn main(@Unit -> @Unit)\n  requires(true)\n  ensures(true)\n  effects(<IO>)\n{\n  match html_parse("<div><noscript><img src=\\"x\\"></noscript><iframe><b>y</b></iframe></div>") {\n    Ok(@HtmlNode) -> IO.print(html_to_string(@HtmlNode.0)),\n    Err(@String) -> IO.print(@String.0)\n  }\n}\n'
 
 
 def test_repro_a_parsed_page_with_elements_in_noscript_is_written() -> None:
     ran = pipeline.run(_compiled(_PARSED_PAGE, "html_parsed_page.vera"), budget_s=120)
     assert ran.trap is None, ran.trap
-    assert "<noscript><img src=\"x\">" in ran.stdout, ran.stdout
+    assert ran.stdout == ("<div><noscript><img src=\"x\"></noscript>"
+                          "<iframe><b>y</b></iframe></div>")
 
 
 #: A script inside a textarea, whose text closes the textarea: the script's
@@ -1045,8 +1276,8 @@ _TEXTAREA_BREAKOUT = ('HtmlElement("textarea", map_new(), [HtmlElement("script",
 
 
 def test_repro_script_in_textarea_is_not_written() -> None:
-    """A text-only element holds texts alone: a `script` inside a
-    `textarea` was written, and its text closed the textarea."""
+    """A text element holds texts alone: a `script` inside a `textarea` was
+    written, and its text closed the textarea."""
     ran = pipeline.run(_compiled(_writes(_TEXTAREA_BREAKOUT), "html_textarea_breakout.vera"),
                        budget_s=120)
     assert ran.stdout == "", ran.stdout
@@ -1096,36 +1327,39 @@ def _refused_trees() -> dict[str, oracle.Node]:
         trees[f"child-{raw}-element"] = el(raw, None, el("b", None, tx("x")))
         trees[f"child-{raw}-comment"] = el(raw, None, cm("x"))
         trees[f"child-{raw}-own-name"] = el(raw, None, el(raw))
-    trees["script-comment-open"] = el("script", None, tx("<!--"))
-    trees["script-comment-open-inside"] = el("script", None, tx("a<!--<script>b"))
-    trees["script-comment-open-split"] = el("script", None, tx("a<!"), tx("--b"))
+        # Inside a `noscript`, its end tag; inside an `svg` or `math`, a "<"
+        # that begins markup.
+        trees[f"noscript-{raw}"] = el("noscript", None, el(raw, None, tx("a</noscript>")))
+        trees[f"noscript-{raw}-deep"] = el(
+            "NoScript", None, el("p", None, el(raw.upper(), None, tx("</NOSCRIPT "))))
+        for around in sorted(oracle.FOREIGN):
+            trees[f"{around}-{raw}"] = el(around, None, el(raw, None, tx("a<b")))
+        trees[f"svg-{raw}-deep"] = el("SVG", None, el("p", None, el(raw, None, tx("a"), tx("<!"))))
+    for start in ("a", "Z", "/", "!", "?"):
+        trees[f"svg-markup-start-{ord(start)}"] = el("svg", None, el("style", None, tx("<" + start)))
+    trees["svg-end-inside-noscript"] = el("noscript", None, el("svg", None, el("style", None, tx("</p"))))
+    for name in sorted(oracle.ESCAPABLE):
+        trees[f"child-{name}-element"] = el(name, None, el("b", None, tx("x")))
+        trees[f"child-{name}-comment"] = el(name, None, tx("a"), cm("x"))
+        trees[f"child-{name}-upper"] = el(name.upper(), None, el("br"))
+    for term, ch in _TERMINATORS.items():
+        trees[f"script-hidden-{term}"] = el("script", None, tx(f"<!--<script{ch}b"))
+        trees[f"noscript-comment-{term}"] = el("noscript", None, cm(f"</noscript{ch}b"))
+    trees["script-hidden-later"] = el("script", None, tx("<!--a--> <!-- b <SCRIPT>"))
+    trees["script-hidden-split"] = el("SCRIPT", None, tx("a<!"), tx("--b<scr"), tx("ipt>"))
+    trees["script-hidden-after-another"] = el("script", None, tx("<!--<!--<script>"))
+    trees["noscript-comment-deep"] = el("noscript", None, el("p", None, cm("a</NoScript>")))
+    trees["plaintext-empty"] = el("plaintext")
+    trees["plaintext-text"] = el("div", None, el("plaintext", None, tx("x")))
+    trees["plaintext-upper"] = el("PlainText")
+    trees["document-in-element"] = el("div", None, doc(None))
+    trees["document-in-document"] = doc(None, tx("a"), doc("html"))
+    trees["document-doctype-gt"] = doc("html>")
     for name, body in {"close": "a-->b", "three": "a--->b", "twice": "-->-->",
                        "bang-close": "a--!>b", "gt-first": ">a", "dash-gt-first": "->a",
                        "gt-only": ">", "dash-gt-only": "->"}.items():
         trees[f"comment-{name}"] = el("p", None, cm(body))
     trees["comment-top"] = cm("x-->y")
-    # A string written unescaped inside a text-reading element, a comment's
-    # text or a script's or style's, holding that element's end tag: a
-    # tokenizer reads the element's content as text, so the end tag ends it
-    # and what follows is markup.  Attribute values escape `<`, so they are
-    # no carrier.  The script and style carriers are skipped under their own
-    # name, where the end tag is their own and already refused.
-    for name in sorted(oracle.TEXT_ONLY):
-        for case, spelt in {"lower": name, "mixed": name[0].upper() + name[1:]}.items():
-            end = f"</{spelt}><b>x</b>"
-            carriers = {"comment": cm(end), "script": el("script", None, tx(end)),
-                        "style": el("style", None, tx(end))}
-            for kind, child in carriers.items():
-                if kind == name:
-                    continue
-                trees[f"enclosing-{name}-{kind}-{case}"] = el(name, None, child)
-                trees[f"enclosing-{name}-{kind}-{case}-depth-two"] = el(
-                    name, None, el("span", None, child))
-    # The conservative form: inside any text-reading element, an end tag of
-    # any text-reading name is refused, an enclosing element's or not.
-    trees["enclosing-textarea-comment-other-name"] = el("textarea", None, cm("</style>"))
-    trees["enclosing-noscript-script-other-name"] = el(
-        "noscript", None, el("script", None, tx("a</title>b")))
     return trees
 
 
@@ -1331,11 +1565,16 @@ def _counted(source: str, name: str):
 
 
 @functools.cache
-def _work(shape: str, reader: str, n: int) -> dict[str, int]:
-    ran = pipeline.run(_counted(_SHAPES, "html_shapes_cost.vera"), stdin=f"{shape} {reader} {n}\n",
-                       budget_s=300).execution
-    assert ran.stdout == str(_shape_expected(shape, reader, n)), (shape, reader, n, ran.stdout)
+def _work_of(source: str, name: str, stdin: str, expected: str) -> dict[str, int]:
+    """The work counters of a run of *source* that prints *expected*."""
+    ran = pipeline.run(_counted(source, name), stdin=stdin, budget_s=300).execution
+    assert ran.stdout == expected, (stdin, ran.stdout[:500])
     return dict(ran.work)
+
+
+def _work(shape: str, reader: str, n: int) -> dict[str, int]:
+    return _work_of(_SHAPES, "html_shapes_cost.vera", f"{shape} {reader} {n}\n",
+                    str(_shape_expected(shape, reader, n)))
 
 
 @pytest.mark.parametrize("counter", ["alloc_bytes", "copied_bytes"])
@@ -1368,10 +1607,10 @@ _FUEL_FACTOR = 2
 _FUEL_TANK = 1 << 62
 
 
-def _fuel(shape: str, reader: str, n: int) -> int:
-    """The engine's fuel the shapes driver burns: one unit for each
-    WebAssembly instruction it runs, the collector's included, so the same
-    count on every run and every machine."""
+def _fuel_of(source: str, name: str, stdin: str, expected: str) -> int:
+    """The engine's fuel a run of *source* that prints *expected* burns: one
+    unit for each WebAssembly instruction it runs, the collector's included,
+    so the same count on every run and every machine."""
     tanks: list[wasmtime.Store] = []
 
     class Fuelled(wasmtime.Config):  # type: ignore[misc]
@@ -1388,10 +1627,14 @@ def _fuel(shape: str, reader: str, n: int) -> int:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(wasmtime, "Config", Fuelled)
         patch.setattr(wasmtime, "Store", Metered)
-        ran = pipeline.run(_compiled(_SHAPES, "html_shapes.vera"), stdin=f"{shape} {reader} {n}\n",
-                           budget_s=300).execution
-    assert ran.stdout == str(_shape_expected(shape, reader, n)), (shape, reader, n)
+        ran = pipeline.run(_compiled(source, name), stdin=stdin, budget_s=300).execution
+    assert ran.stdout == expected, (stdin, ran.stdout[:500])
     return _FUEL_TANK - tanks[0].get_fuel()
+
+
+def _fuel(shape: str, reader: str, n: int) -> int:
+    return _fuel_of(_SHAPES, "html_shapes.vera", f"{shape} {reader} {n}\n",
+                    str(_shape_expected(shape, reader, n)))
 
 
 def test_repro_no_reader_grows_faster_than_its_depth() -> None:

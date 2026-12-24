@@ -168,8 +168,7 @@ def tags_of(name: str) -> dict[str, str]:
 #: The functions a host builds and reads a ``Map<String, V>`` through, by
 #: the value's tag, which the module exports: one call builds a map from
 #: the keys and values the host wrote in two arrays, and two read one back.
-#: ``s`` is an HTML element's attributes and a ``Request``'s or
-#: ``Response``'s headers.
+#: ``s`` is a ``Request``'s or ``Response``'s headers.
 HOST_MAPS: dict[str, tuple[str, ...]] = {
     "s": ("map_from_arrays$ks_vs", "map_keys$ks", "map_values$vs"),
 }

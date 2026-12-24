@@ -349,9 +349,9 @@ USES: dict[str, tuple[str, int]] = {
         'array_length(md_extract_code_blocks(MdDocument([MdCodeBlock("py", "x"), '
         'MdCodeBlock("sh", "y"), MdCodeBlock("py", "z")]), "py"))', 2),
     "html_attr": ('some_flag(html_attr(fix_html(()), "href"))', 1),
-    # Spec §9.7.4 (#1731): the three readers, and the library's own
-    # functions they share, each reached through a reader.  `fix_html` is
-    # written `<a href="u"></a>`, sixteen bytes.
+    # Spec §9.7.4 (#1731): the parser and the three readers, and the
+    # library's own functions they share, each reached through one of them.
+    # `fix_html` is written `<a href="u"></a>`, sixteen bytes.
     "html_to_string": ("nat_to_int(string_length(html_to_string(fix_html(()))))", 16),
     "html_text": ('nat_to_int(string_length(html_text(HtmlElement("p", map_new(), '
                   '[HtmlText("ab"), HtmlComment("c")]))))', 2),
@@ -365,10 +365,45 @@ USES: dict[str, tuple[str, int]] = {
                        'map_new(), [HtmlText("<")]))))', 11),
     "vera_html_void": ('nat_to_int(string_length(html_to_string(HtmlElement("br", '
                        'map_new(), []))))', 4),
-    "vera_html_raw": ('nat_to_int(string_length(html_to_string(HtmlElement("style", '
-                      'map_new(), [HtmlText("<")]))))', 16),
-    "vera_html_text_only": ('nat_to_int(string_length(html_to_string(HtmlElement("Title", '
-                            'map_new(), [HtmlText("<")]))))', 19),
+    # Each function the parser and the writer share is reached through one of
+    # them, by an answer another reading of it would change.
+    "html_parse": ('match html_parse("<p>a&eacute;</p>") '
+                   '{ Ok(@HtmlNode) -> nat_to_int(string_length(html_to_string(@HtmlNode.0))), '
+                   'Err(@String) -> 0 }', 10),
+    "vera_html_class": ('match html_parse("<p a=1 >x</p>") '
+                        '{ Ok(@HtmlNode) -> nat_to_int(string_length(html_to_string(@HtmlNode.0))), '
+                        'Err(@String) -> 0 }', 14),
+    "vera_html_span": ('match html_parse("<p  a>x</p>") '
+                       '{ Ok(@HtmlNode) -> nat_to_int(string_length(html_to_string(@HtmlNode.0))), '
+                       'Err(@String) -> 0 }', 13),
+    "vera_html_char": ('match html_parse("<p =>") '
+                       '{ Ok(@HtmlNode) -> 0, '
+                       'Err(@String) -> nat_to_int(string_length(@String.0)) }', 45),
+    "vera_html_content": ('nat_to_int(string_length(html_to_string(HtmlElement("style", '
+                          'map_new(), [HtmlText("<")]))))', 16),
+    "vera_html_within": ('match html_parse("<noscript><!--</noscript>--></noscript>") '
+                         '{ Ok(@HtmlNode) -> 1, '
+                         'Err(@String) -> 2 }', 2),
+    "vera_html_spells": ('match html_parse("<!DocType x>") '
+                         '{ Ok(@HtmlNode) -> nat_to_int(string_length(html_to_string(@HtmlNode.0))), '
+                         'Err(@String) -> 0 }', 12),
+    "vera_html_tag_at": ('match html_parse("<style></styles></style>") '
+                         '{ Ok(@HtmlNode) -> nat_to_int(string_length(html_to_string(@HtmlNode.0))), '
+                         'Err(@String) -> 0 }', 24),
+    "vera_html_end": ('match html_parse("<xmp></b></XMP>") '
+                      '{ Ok(@HtmlNode) -> nat_to_int(string_length(html_to_string(@HtmlNode.0))), '
+                      'Err(@String) -> 0 }', 15),
+    "vera_html_opens": ('match html_parse("a < b") '
+                        '{ Ok(@HtmlNode) -> nat_to_int(string_length(html_to_string(@HtmlNode.0))), '
+                        'Err(@String) -> 0 }', 8),
+    "vera_html_comment_end": ('match html_parse("<!--a--!>") '
+                              '{ Ok(@HtmlNode) -> 1, '
+                              'Err(@String) -> 2 }', 2),
+    "vera_html_held": ('match html_parse("<svg><style><b></style></svg>") '
+                       '{ Ok(@HtmlNode) -> 1, '
+                       'Err(@String) -> 2 }', 2),
+    "vera_html_kept": ('match html_query(HtmlElement("i", map_new(), [HtmlElement("b", map_new(), [])]), "i b") '
+                       '{ Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0), Err(@String) -> 0 }', 1),
     "vera_html_writable": ('nat_to_int(string_length(html_to_string(HtmlElement("i", '
                            'map_new(), []))))', 7),
     "option_unwrap_or": ("option_unwrap_or(Some(5), 0)", 5),
@@ -1534,9 +1569,9 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                      ("tier3", "call_pre"): 1},
     "vera_utf8": {("verified", "requires"): 2, ("verified", "ensures"): 2,
                   ("verified", "div_zero"): 12, ("verified", "int_overflow"): 9},
-    # #1731: the three HTML readers (spec §9.7.4) and the library's own
-    # functions they share.  Each walk's measure is a step budget the
-    # verifier cannot bound, so every `decreases` is checked where it runs;
+    # #1731: the HTML parser and the three readers (spec §9.7.4) and the
+    # library's own functions they share.  A walk's measure is a step budget,
+    # and a byte loop's the bytes left, which the verifier cannot bound, so every `decreases` is checked where it runs;
     # a step or a frame is read from its log by an index the log's length
     # does not bound, so each read is checked too.  `html_to_string`'s own
     # `requires`, `vera_html_writable` of its argument, is checked at run
@@ -1549,26 +1584,66 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "html_text": {("verified", "requires"): 2, ("verified", "ensures"): 2,
                   ("tier3", "decreases"): 1, ("tier3", "index_bounds"): 1,
                   ("verified", "int_overflow"): 3},
-    "html_query": {("verified", "requires"): 12, ("verified", "ensures"): 12,
-                   ("tier3", "call_pre"): 9, ("tier3", "decreases"): 4,
-                   ("verified", "div_zero"): 6, ("verified", "index_bounds"): 2,
-                   ("tier3", "index_bounds"): 1, ("verified", "int_overflow"): 12,
-                   ("verified", "nat_bind"): 1, ("tier3", "nat_sub"): 3,
-                   ("verified", "refine_bind"): 1, ("tier3", "refine_bind"): 1},
+    "html_query": {("verified", "requires"): 8, ("verified", "ensures"): 8,
+                   ("verified", "index_bounds"): 1, ("verified", "int_overflow"): 6,
+                   ("verified", "nat_bind"): 1, ("verified", "refine_bind"): 1,
+                   ("tier3", "call_pre"): 4, ("tier3", "decreases"): 3,
+                   ("tier3", "index_bounds"): 1, ("tier3", "nat_sub"): 2,
+                   ("tier3", "refine_bind"): 1},
     "vera_html_step": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                        ("tier3", "index_bounds"): 1, ("verified", "int_overflow"): 2,
                        ("tier3", "refine_bind"): 1},
-    "vera_html_walk": {("verified", "requires"): 3, ("verified", "ensures"): 3,
-                       ("tier3", "decreases"): 1, ("tier3", "index_bounds"): 2,
-                       ("verified", "int_overflow"): 5, ("tier3", "int_overflow"): 1,
-                       ("verified", "nat_bind"): 2, ("verified", "refine_bind"): 3,
+    "vera_html_walk": {("verified", "requires"): 4, ("verified", "ensures"): 4,
+                       ("verified", "int_overflow"): 5, ("verified", "nat_bind"): 2,
+                       ("verified", "refine_bind"): 3, ("tier3", "decreases"): 1,
+                       ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 1,
                        ("tier3", "refine_bind"): 3},
-    "vera_html_text_only": {("verified", "requires"): 1, ("verified", "ensures"): 1},
-    "vera_html_writable": {("verified", "requires"): 13, ("verified", "ensures"): 13,
-                           ("tier3", "call_pre"): 7, ("tier3", "decreases"): 6,
-                           ("verified", "index_bounds"): 2, ("tier3", "index_bounds"): 2,
-                           ("verified", "int_overflow"): 15, ("tier3", "int_overflow"): 4,
-                           ("tier3", "nat_sub"): 3, ("tier3", "nat_bind"): 1},
+    "vera_html_writable": {("verified", "requires"): 8, ("verified", "ensures"): 8,
+                           ("verified", "index_bounds"): 1,
+                           ("verified", "int_overflow"): 6, ("tier3", "decreases"): 3,
+                           ("tier3", "index_bounds"): 2},
+    "html_parse": {("verified", "requires"): 33, ("verified", "ensures"): 33,
+                   ("verified", "call_pre"): 3, ("verified", "div_zero"): 2,
+                   ("verified", "int_overflow"): 26, ("verified", "nat_bind"): 4,
+                   ("verified", "nat_sub"): 2, ("verified", "refine_bind"): 27,
+                   ("tier3", "call_pre"): 9, ("tier3", "decreases"): 8,
+                   ("tier3", "index_bounds"): 3, ("tier3", "int_overflow"): 42,
+                   ("tier3", "nat_bind"): 1, ("tier3", "nat_sub"): 6,
+                   ("tier3", "refine_bind"): 11},
+    "vera_html_char": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                       ("verified", "div_zero"): 8, ("verified", "int_overflow"): 4,
+                       ("verified", "nat_bind"): 1, ("tier3", "call_pre"): 2,
+                       ("tier3", "decreases"): 2, ("tier3", "int_overflow"): 5},
+    "vera_html_class": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_html_comment_end": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                              ("verified", "int_overflow"): 1,
+                              ("tier3", "decreases"): 1, ("tier3", "nat_sub"): 1,
+                              ("tier3", "refine_bind"): 2},
+    "vera_html_content": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_html_end": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                      ("verified", "int_overflow"): 1, ("tier3", "decreases"): 1,
+                      ("tier3", "nat_sub"): 1},
+    "vera_html_held": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                       ("verified", "div_zero"): 1, ("verified", "int_overflow"): 5,
+                       ("verified", "nat_bind"): 1, ("tier3", "decreases"): 2,
+                       ("tier3", "int_overflow"): 3, ("tier3", "nat_sub"): 2,
+                       ("tier3", "refine_bind"): 2},
+    "vera_html_kept": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                       ("verified", "index_bounds"): 1,
+                       ("verified", "int_overflow"): 2},
+    "vera_html_opens": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                        ("tier3", "int_overflow"): 1},
+    "vera_html_span": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                       ("verified", "int_overflow"): 1, ("tier3", "call_pre"): 1,
+                       ("tier3", "decreases"): 1, ("tier3", "nat_sub"): 1},
+    "vera_html_spells": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("verified", "int_overflow"): 2, ("tier3", "call_pre"): 1,
+                         ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 1,
+                         ("tier3", "nat_sub"): 1},
+    "vera_html_tag_at": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("tier3", "int_overflow"): 1},
+    "vera_html_within": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("verified", "div_zero"): 1, ("verified", "int_overflow"): 2},
     # `url_decode`'s decoder reads its bytes through `string_char_code`,
     # three reads whose index domain is checked at run time; its measure is
     # left to the run here, as every library measure is.
@@ -1678,7 +1753,7 @@ def test_repro_the_library_verifies_with_pinned_totals() -> None:
 
 
 def test_repro_every_library_runtime_obligation_is_guarded() -> None:
-    """No library obligation is disclosed unguarded, every Tier 3 one has a
+    """No library obligation is refuted or disclosed unguarded, every Tier 3 one has a
     check in the module that the reconciliation pairs with it, and every
     check in a library body answers a library obligation (E541 and W004
     over the library)."""
@@ -1690,7 +1765,7 @@ def test_repro_every_library_runtime_obligation_is_guarded() -> None:
     owner = _helper_owners(verified)
     records = [r for r in result.obligations
                if owner.get(r.fn_name, r.fn_name.split("$")[0]) in library]
-    assert not [r for r in records if r.status == "tier3_unguarded"]
+    assert not [r for r in records if r.status in ("tier3_unguarded", "violated")]
     joined = join(result, compiled, program=typed.program, file="probe.vera")
     assert joined.mismatches == []
     paired = {id(record) for record, _check in joined.pairs}

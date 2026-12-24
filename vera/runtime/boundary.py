@@ -66,9 +66,7 @@ def refusal_message(builtin: str, exc: BaseException) -> str:
     """The failure message for *exc*, raised by *builtin*'s host on its
     input: the built-in, then what about the input this host could not
     process."""
-    if isinstance(exc, RecursionError):
-        why = "it is nested more deeply than this host can follow"
-    elif isinstance(exc, MemoryError):
+    if isinstance(exc, MemoryError):
         why = "it needs more memory than this host can allocate"
     elif isinstance(exc, OverflowError):
         why = "a number in it is larger than this host can represent"
@@ -96,10 +94,8 @@ def failure_valued(builtin: str, failure: Failure,
     *failure* for any exception it raises bar :data:`_PASSED_ON`.
 
     The shadow stack is restored to where it stood at the call before the
-    failure value is built: an exception raised deep in a marshalling walk
-    (a ``RecursionError`` most of all) can leave a guard's own restore
-    unrun, and a root left pushed would hold its object, and the window,
-    for the rest of the run.
+    failure value is built: a root the host pushed and did not pop before it
+    raised would hold its object, and the window, for the rest of the run.
     """
     def bound(caller: wasmtime.Caller, *args: Any) -> Any:
         entry = _shadow_sp(caller)

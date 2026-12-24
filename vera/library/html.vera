@@ -1,11 +1,16 @@
--- Standard library: the HtmlNode data type and its readers, html_to_string,
--- html_text, html_query and html_attr (spec 9.7.4), in a program that uses
--- HtmlNode.  No host writes, reads or searches a tree: every runtime runs
--- these bodies.
+-- Standard library: the HtmlNode data type and the five HTML functions,
+-- html_parse, html_to_string, html_text, html_query and html_attr (spec
+-- 9.7.4), in a program that uses HtmlNode.  No host parses, writes, reads or
+-- searches a tree: every runtime runs these bodies.
 --
--- Nesting costs no WebAssembly stack.  The three readers share one walk,
--- vera_html_walk, which writes the tree into an array of steps in document
--- order, keeping the elements still open as frames in a list on the heap
+-- What the parser and the writer must agree on is a function of its own that
+-- both call: the character classes (vera_html_class), the void names
+-- (vera_html_void), how an element's content is read (vera_html_content),
+-- what ends a text or a comment, and what a browser would not read whole
+-- (vera_html_held).
+--
+-- Nesting costs no WebAssembly stack.  html_parse keeps its open elements,
+-- and vera_html_walk the ones it is inside, as frames in a list on the heap
 -- that only grows, each naming the frame it sits in by its index plus one
 -- (0 for none).  Every loop is a tail call, so depth ends only when the heap
 -- does.  A tuple is bound with let before it is appended (a tuple written in
@@ -15,23 +20,34 @@
 data HtmlNode {
   HtmlElement(String, Map<String, String>, Array<HtmlNode>),
   HtmlText(String),
-  HtmlComment(String)
+  HtmlComment(String),
+  HtmlDocument(Option<String>, Array<HtmlNode>)
 }
 
 -- One step of the document-order walk: the node, the number (index plus one)
 -- of the step that entered its parent (0 for none), and whether the step
--- leaves it.  An element is entered, then its children are walked, then it
--- is left; a text or a comment is entered only.
+-- leaves it.  An element or a document is entered, then its children are
+-- walked, then it is left; a text or a comment is entered only.
 type VeraHtmlStep = Tuple<HtmlNode, Nat, Bool>;
 
--- An element the walk has open: its children, the index of the next of them,
--- the number of the step that entered it, and the number of the frame
--- outside it (0 for none).
+-- A node with children the walk has open: its children, the index of the
+-- next of them, the number of the step that entered it, and the number of
+-- the frame outside it (0 for none).
 type VeraHtmlWalk = Tuple<Array<HtmlNode>, Nat, Nat, Nat>;
 
 -- One compound of a selector: its kind (0 a name, 1 a class, 2 an id, 3 an
 -- attribute) and its name.
 type VeraHtmlSel = Tuple<Nat, String>;
+
+-- An element html_parse has open: its name, its attributes, its children so
+-- far, the byte its start tag begins at, the number of the frame outside it
+-- and the context its children are in (vera_html_within).  The document's own
+-- frame has no name and no frame outside it.
+type VeraHtmlFrame = Tuple<String, Map<String, String>, Array<HtmlNode>, Nat, Nat, Nat>;
+
+-- What html_parse holds between two tokens: the frames, the open one, the
+-- doctype if it has been read, and the byte the next token begins at.
+type VeraHtmlState = Tuple<Array<VeraHtmlFrame>, VeraHtmlFrame, Option<String>, Nat>;
 
 private fn html_attr(@HtmlNode, @String -> @Option<String>)
   requires(true)
@@ -40,41 +56,385 @@ private fn html_attr(@HtmlNode, @String -> @Option<String>)
 {
   match @HtmlNode.0 {
     HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> map_get(@Map<String, String>.0, @String.1),
-    HtmlText(@String) -> None,
-    HtmlComment(@String) -> None
+    _ -> None
+  }
+}
+
+-- Whether byte @Nat.0 is of the class @Nat.1 (spec 9.7.4): 0 whitespace,
+-- 1 a tag name's, 2 an attribute name's, 3 an unquoted value's, 4 an entity
+-- name's, 5 not whitespace, 6 a selector name's, 7 the first of a tag name,
+-- 8 what ends an end tag's name in a text element.  A byte of a character
+-- that is not ASCII is 128 or more; 256, what vera_byte_at gives past the
+-- end, is of no class.
+private fn vera_html_class(@Nat, @Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Bool = @Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122;
+  let @Bool = @Bool.0 || @Nat.0 >= 48 && @Nat.0 <= 57;
+  let @Bool = @Nat.0 == 9 || @Nat.0 == 10 || @Nat.0 == 11 || @Nat.0 == 12 || @Nat.0 == 13 || @Nat.0 == 32;
+  match @Nat.1 {
+    0 -> @Bool.0,
+    1 -> @Bool.1 || @Nat.0 == 45,
+    2 -> @Nat.0 < 256 && !(@Bool.0 || @Nat.0 == 34 || @Nat.0 == 39 || @Nat.0 == 60 || @Nat.0 == 62 || @Nat.0 == 47 || @Nat.0 == 61),
+    3 -> @Nat.0 < 256 && !(@Bool.0 || @Nat.0 == 34 || @Nat.0 == 39 || @Nat.0 == 60 || @Nat.0 == 62 || @Nat.0 == 61 || @Nat.0 == 96),
+    4 -> @Bool.1,
+    5 -> @Nat.0 < 256 && !@Bool.0,
+    6 -> @Bool.1 || @Nat.0 == 45 || @Nat.0 == 95 || @Nat.0 >= 128 && @Nat.0 < 256,
+    7 -> @Bool.2,
+    _ -> @Bool.0 && @Nat.0 != 11 || @Nat.0 == 47 || @Nat.0 == 62
+  }
+}
+
+-- The end of the run of class @Nat.1 in @String.0 that starts at @Nat.0.
+private fn vera_html_span(@String, @Nat, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  decreases(string_length(@String.0) - @Nat.0)
+  effects(pure)
+{
+  if @Nat.0 < string_length(@String.0) then {
+    if vera_html_class(@Nat.1, string_char_code(@String.0, @Nat.0)) then {
+      vera_html_span(@String.0, @Nat.1, @Nat.0 + 1)
+    } else {
+      @Nat.0
+    }
+  } else {
+    @Nat.0
+  }
+}
+
+-- The character of @String.0 at byte @Nat.0 as an Err sentence writes it:
+-- itself when printable ASCII, else its code point in Vera's escape form.
+private fn vera_html_char(@String, @Nat -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = vera_byte_at(@String.0, @Nat.0);
+  if @Nat.0 >= 32 && @Nat.0 <= 126 then {
+    string_slice(@String.0, @Nat.1, @Nat.1 + 1)
+  } else {
+    let @Nat = if @Nat.0 < 128 then {
+      @Nat.0
+    } else {
+      if @Nat.0 < 224 then {
+        vc_more(@String.0, @Nat.1 + 1, 1, @Nat.0 % 32)
+      } else {
+        if @Nat.0 < 240 then {
+          vc_more(@String.0, @Nat.1 + 1, 2, @Nat.0 % 16)
+        } else {
+          vc_more(@String.0, @Nat.1 + 1, 3, @Nat.0 % 8)
+        }
+      }
+    };
+    string_join(["\\u{", vc_hex(@Nat.0, ""), "}"], "")
+  }
+}
+where {
+  -- The code point @Nat.0 with the six bits of each of the @Nat.1 bytes from
+  -- @Nat.2 after it.
+  fn vc_more(@String, @Nat, @Nat, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.1)
+    effects(pure)
+  {
+    if @Nat.1 == 0 then {
+      @Nat.0
+    } else {
+      vc_more(@String.0, @Nat.2 + 1, @Nat.1 - 1, @Nat.0 % 65536 * 64 + vera_byte_at(@String.0, @Nat.2) % 64)
+    }
+  }
+
+  -- @Nat.0 in hexadecimal, before the digits @String.0.
+  fn vc_hex(@Nat, @String -> @String)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    let @String = string_concat(string_slice("0123456789ABCDEF", @Nat.0 % 16, @Nat.0 % 16 + 1), @String.0);
+    if @Nat.0 < 16 then {
+      @String.0
+    } else {
+      vc_hex(@Nat.0 / 16, @String.0)
+    }
   }
 }
 
 -- The void names (spec 9.7.4): an element with one of them and no children
--- is written with no end tag.
+-- is written with no end tag, and has none to read.
 private fn vera_html_void(@String -> @Bool)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  @String.0 == "area" || @String.0 == "base" || @String.0 == "br" || @String.0 == "col" || @String.0 == "embed" || @String.0 == "hr" || @String.0 == "img" || @String.0 == "input" || @String.0 == "link" || @String.0 == "meta" || @String.0 == "param" || @String.0 == "source" || @String.0 == "track" || @String.0 == "wbr"
+  match @String.0 {
+    "area" -> true,
+    "base" -> true,
+    "br" -> true,
+    "col" -> true,
+    "embed" -> true,
+    "hr" -> true,
+    "img" -> true,
+    "input" -> true,
+    "link" -> true,
+    "meta" -> true,
+    "param" -> true,
+    "source" -> true,
+    "track" -> true,
+    "wbr" -> true,
+    _ -> false
+  }
 }
 
--- The raw-text names (spec 9.7.4): the text of such an element is written
--- unchanged.
-private fn vera_html_raw(@String -> @Bool)
+-- How the content of the element named @String.0, in any mix of ASCII case,
+-- is read (spec 9.7.4), the one list of it: 0 markup; 1 raw text; 2 escapable
+-- raw text; 3 raw text nothing ends; 4 markup that is raw text where scripts
+-- run; 5 markup in which the names of 1 hold markup too.
+private fn vera_html_content(@String -> @Nat)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  @String.0 == "script" || @String.0 == "style"
+  match string_lower(@String.0) {
+    "script" -> 1,
+    "style" -> 1,
+    "xmp" -> 1,
+    "iframe" -> 1,
+    "noembed" -> 1,
+    "noframes" -> 1,
+    "textarea" -> 2,
+    "title" -> 2,
+    "plaintext" -> 3,
+    "noscript" -> 4,
+    "svg" -> 5,
+    "math" -> 5,
+    _ -> 0
+  }
 }
 
--- The text-reading names (spec 9.7.4), in any mix of ASCII case: a
--- tokenizer can read the content of such an element as its text.  The name is one the
--- grammar reads, ASCII alone, when this is asked.
-private fn vera_html_text_only(@String -> @Bool)
+-- The context of the children of an element named @String.0 that is itself
+-- in the context @Nat.0: 1 is added inside a noscript, 2 inside an svg or
+-- math element.  0 is the document's.
+private fn vera_html_within(@Nat, @String -> @Nat)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  let @String = string_lower(@String.0);
-  @String.0 == "script" || @String.0 == "style" || @String.0 == "textarea" || @String.0 == "title" || @String.0 == "xmp" || @String.0 == "iframe" || @String.0 == "noembed" || @String.0 == "noframes" || @String.0 == "noscript" || @String.0 == "plaintext"
+  let @Nat = vera_html_content(@String.0);
+  if @Nat.0 == 4 && @Nat.1 % 2 == 0 then {
+    @Nat.1 + 1
+  } else {
+    if @Nat.0 == 5 && @Nat.1 < 2 then {
+      @Nat.1 + 2
+    } else {
+      @Nat.1
+    }
+  }
+}
+
+-- Whether the bytes of the text @String.1 from @Nat.1 spell the lower-case
+-- @String.0 from its byte @Nat.0 on, in any ASCII case.
+private fn vera_html_spells(@String, @String, @Nat, @Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  decreases(string_length(@String.0) - @Nat.0)
+  effects(pure)
+{
+  if @Nat.0 < string_length(@String.0) then {
+    let @Nat = vera_byte_at(@String.1, @Nat.1 + @Nat.0);
+    let @Nat = if @Nat.0 >= 65 && @Nat.0 <= 90 then {
+      @Nat.0 + 32
+    } else {
+      @Nat.0
+    };
+    if @Nat.0 == string_char_code(@String.0, @Nat.2) then {
+      vera_html_spells(@String.1, @String.0, @Nat.3, @Nat.2 + 1)
+    } else {
+      false
+    }
+  } else {
+    true
+  }
+}
+
+-- Whether the text @String.1 has at byte @Nat.0 what @String.0 spells, "</"
+-- or "<" and a lower-case name, and then a byte that ends the name.
+private fn vera_html_tag_at(@String, @String, @Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  vera_byte_at(@String.1, @Nat.0) == 60 && vera_html_spells(@String.1, @String.0, @Nat.0, 0) && vera_html_class(8, vera_byte_at(@String.1, @Nat.0 + string_length(@String.0)))
+}
+
+-- The first byte of the text @String.1 from @Nat.0 on where the end tag that
+-- @String.0 spells, "</" and a lower-case name, begins, or its length.
+private fn vera_html_end(@String, @String, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  decreases(string_length(@String.1) - @Nat.0)
+  effects(pure)
+{
+  if @Nat.0 < string_length(@String.1) && !vera_html_tag_at(@String.1, @String.0, @Nat.0) then {
+    vera_html_end(@String.1, @String.0, @Nat.0 + 1)
+  } else {
+    @Nat.0
+  }
+}
+
+-- Whether a "<" at byte @Nat.0 begins markup: an ASCII letter, "/", "!" or
+-- "?" follows it.
+private fn vera_html_opens(@String, @Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if vera_byte_at(@String.0, @Nat.0) == 60 then {
+    let @Nat = vera_byte_at(@String.0, @Nat.0 + 1);
+    vera_html_class(7, @Nat.0) || @Nat.0 == 47 || @Nat.0 == 33 || @Nat.0 == 63
+  } else {
+    false
+  }
+}
+
+-- What ends the comment whose text begins at byte @Nat.0, and the byte it
+-- begins at: "-->"; or, where a browser ends it early, ">" or "->" at the
+-- text's start, or "--!>"; or "", with the text's length, when nothing does.
+private fn vera_html_comment_end(@String, @Nat -> @Tuple<String, Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if vera_byte_at(@String.0, @Nat.0) == 62 then {
+    Tuple(">", @Nat.0)
+  } else {
+    if vera_html_spells(@String.0, "->", @Nat.0, 0) then {
+      Tuple("->", @Nat.0)
+    } else {
+      ce_go(@String.0, @Nat.0)
+    }
+  }
+}
+where {
+  fn ce_go(@String, @Nat -> @Tuple<String, Nat>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 >= string_length(@String.0) then {
+      Tuple("", @Nat.0)
+    } else {
+      if vera_html_spells(@String.0, "-->", @Nat.0, 0) then {
+        Tuple("-->", @Nat.0)
+      } else {
+        if vera_html_spells(@String.0, "--!>", @Nat.0, 0) then {
+          Tuple("--!>", @Nat.0)
+        } else {
+          ce_go(@String.0, @Nat.0 + 1)
+        }
+      }
+    }
+  }
+}
+
+-- What keeps a browser from reading whole a string written as it is held,
+-- in the context @Nat.0 (vera_html_within): the raw text @String.1 of the
+-- element whose lower-case name is @String.0, or the comment @String.1 when
+-- that is "".  1, a "<script" that a "<!--" with no "-->" after it hides, in
+-- a script; 2, an end tag of noscript inside one; 3, a "<" that begins
+-- markup in a raw text inside an svg or math element: with the byte it is
+-- at.  0 when nothing does.
+private fn vera_html_held(@String, @String, @Nat -> @Tuple<Nat, Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = string_length(@String.1);
+  let @Nat = if @String.0 == "script" then {
+    vh_hidden(@String.1, 0, 0)
+  } else {
+    @Nat.0
+  };
+  if @Nat.0 < @Nat.1 then {
+    Tuple(1, @Nat.0)
+  } else {
+    let @Nat = if @Nat.2 % 2 == 1 then {
+      vera_html_end(@String.1, "</noscript", 0)
+    } else {
+      @Nat.1
+    };
+    if @Nat.0 < @Nat.2 then {
+      Tuple(2, @Nat.0)
+    } else {
+      let @Nat = if @Nat.3 >= 2 && @String.0 != "" then {
+        vh_opens(@String.1, 0)
+      } else {
+        @Nat.2
+      };
+      if @Nat.0 < @Nat.3 then {
+        Tuple(3, @Nat.0)
+      } else {
+        Tuple(0, 0)
+      }
+    }
+  }
+}
+where {
+  -- The byte of the hidden "<script", or the length, from byte @Nat.1 on.
+  -- @Nat.0 is 0 outside a "<!--", 1 inside one, and inside one after a
+  -- "<script" its byte plus two.
+  fn vh_hidden(@String, @Nat, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.1)
+    effects(pure)
+  {
+    if @Nat.1 >= string_length(@String.0) then {
+      if @Nat.0 >= 2 then {
+        @Nat.0 - 2
+      } else {
+        string_length(@String.0)
+      }
+    } else {
+      if @Nat.0 == 0 then {
+        if vera_html_spells(@String.0, "<!--", @Nat.1, 0) then {
+          -- Its own dashes can begin the "-->".
+          vh_hidden(@String.0, @Nat.1 + 2, 1)
+        } else {
+          vh_hidden(@String.0, @Nat.1 + 1, 0)
+        }
+      } else {
+        if vera_html_spells(@String.0, "-->", @Nat.1, 0) then {
+          vh_hidden(@String.0, @Nat.1 + 3, 0)
+        } else {
+          if @Nat.0 == 1 && vera_html_tag_at(@String.0, "<script", @Nat.1) then {
+            vh_hidden(@String.0, @Nat.1 + 1, @Nat.1 + 2)
+          } else {
+            vh_hidden(@String.0, @Nat.1 + 1, @Nat.0)
+          }
+        }
+      }
+    }
+  }
+
+  -- The first byte from @Nat.0 on where a "<" begins markup, or the length.
+  fn vh_opens(@String, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) && !vera_html_opens(@String.0, @Nat.0) then {
+      vh_opens(@String.0, @Nat.0 + 1)
+    } else {
+      @Nat.0
+    }
+  }
 }
 
 -- The step numbered @Nat.0 (its index plus one), or a text step past the end.
@@ -91,8 +451,8 @@ private fn vera_html_step(@Array<VeraHtmlStep>, @Nat -> @VeraHtmlStep)
 }
 
 -- Document order, the one place it is decided: every node of the tree as a
--- step, a node before its children, children in order, and an element left
--- after its children.  html_to_string, html_text and html_query each read
+-- step, a node before its children, children in order, and an element or a
+-- document left after them.  html_to_string, html_text and html_query each read
 -- the steps in one pass.
 private fn vera_html_walk(@HtmlNode -> @Array<VeraHtmlStep>)
   requires(true)
@@ -100,15 +460,28 @@ private fn vera_html_walk(@HtmlNode -> @Array<VeraHtmlStep>)
   effects(pure)
 {
   let @VeraHtmlStep = Tuple(@HtmlNode.0, 0, false);
-  match @HtmlNode.0 {
-    HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> {
+  match hw_children(@HtmlNode.0) {
+    Some(@Array<HtmlNode>) -> {
       let @VeraHtmlWalk = Tuple(@Array<HtmlNode>.0, 0, 1, 0);
       hw_go([], @VeraHtmlWalk.0, [@VeraHtmlStep.0], 4611686018427387904)
     },
-    _ -> [@VeraHtmlStep.0]
+    None -> [@VeraHtmlStep.0]
   }
 }
 where {
+  -- The children of a node that has them, an element or a document.
+  fn hw_children(@HtmlNode -> @Option<Array<HtmlNode>>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @HtmlNode.0 {
+      HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> Some(@Array<HtmlNode>.0),
+      HtmlDocument(@Option<String>, @Array<HtmlNode>) -> Some(@Array<HtmlNode>.0),
+      _ -> None
+    }
+  }
+
   -- The frame @Nat.0 names: the frame at its index less one.
   fn hw_frame(@Array<VeraHtmlWalk>, @Nat -> @VeraHtmlWalk)
     requires(true)
@@ -122,7 +495,7 @@ where {
     }
   }
 
-  -- The steps from the open element's next child on.  @Int.0 bounds the
+  -- The steps from the open node's next child on.  @Int.0 bounds the
   -- steps left, as md_parse's does: each call writes one step.
   fn hw_go(@Array<VeraHtmlWalk>, @VeraHtmlWalk, @Array<VeraHtmlStep>, @Int -> @Array<VeraHtmlStep>)
     requires(true)
@@ -139,13 +512,13 @@ where {
           let @VeraHtmlStep = Tuple(@HtmlNode.0, @Nat.1, false);
           let @Array<VeraHtmlStep> = array_append(@Array<VeraHtmlStep>.0, @VeraHtmlStep.0);
           let @VeraHtmlWalk = Tuple(@Array<HtmlNode>.0, @Nat.2 + 1, @Nat.1, @Nat.0);
-          match @HtmlNode.0 {
-            HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> {
+          match hw_children(@HtmlNode.0) {
+            Some(@Array<HtmlNode>) -> {
               let @Array<VeraHtmlWalk> = array_append(@Array<VeraHtmlWalk>.0, @VeraHtmlWalk.0);
               let @VeraHtmlWalk = Tuple(@Array<HtmlNode>.0, 0, array_length(@Array<VeraHtmlStep>.0), array_length(@Array<VeraHtmlWalk>.0));
               hw_go(@Array<VeraHtmlWalk>.0, @VeraHtmlWalk.0, @Array<VeraHtmlStep>.0, @Int.0 - 1)
             },
-            _ -> hw_go(@Array<VeraHtmlWalk>.0, @VeraHtmlWalk.0, @Array<VeraHtmlStep>.0, @Int.0 - 1)
+            None -> hw_go(@Array<VeraHtmlWalk>.0, @VeraHtmlWalk.0, @Array<VeraHtmlStep>.0, @Int.0 - 1)
           }
         } else {
           match vera_html_step(@Array<VeraHtmlStep>.0, @Nat.1) {
@@ -165,86 +538,781 @@ where {
   }
 }
 
--- Whether html_to_string can write the tree so that nothing it holds is
--- read as markup it is not (spec 9.7.4), the one place that is decided:
--- every name one the grammar reads, an element's name an ASCII
--- letter followed by ASCII letters, digits and "-", and an attribute's name
--- one or more characters other than whitespace, '"', "'", "<", ">", "/" and
--- "="; a raw-text element (vera_html_raw) holding texts alone, whose text
--- holds no end tag of its own name, nor "<!--" in a script; inside any
--- text-reading element (vera_html_text_only), no string written unescaped,
--- a comment's text or a script's or style's, holding the end tag of any
--- text-reading name; and a comment
--- that does not start with ">" or "->" and holds no "-->" or "--!>".
-private fn vera_html_writable(@HtmlNode -> @Bool)
+-- html_parse (spec 9.7.4): one token after another, each placed in the open
+-- node, until the input ends in the document's own frame.
+private fn html_parse(@String -> @Result<HtmlNode, String>)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  hn_go(vera_html_walk(@HtmlNode.0), 0, 0)
+  hp_go(@String.0, [], Tuple("", map_new(), [], 0, 0, 0), None, 0)
 }
 where {
-  -- Whether a comment's text ends where the comment does.
-  fn hn_comment(@String -> @Bool)
+  -- The Err sentence: what is wrong, the byte it is at, and the rest.
+  fn hp_err(@String, @Nat, @String -> @String)
     requires(true)
     ensures(true)
     effects(pure)
   {
-    !(string_starts_with(@String.0, ">") || string_starts_with(@String.0, "->") || string_contains(@String.0, "-->") || string_contains(@String.0, "--!>"))
+    string_join(["html_parse: ", @String.1, " at byte ", nat_to_string(@Nat.0), @String.0], "")
   }
 
-  -- Whether byte @Nat.0 ends an end tag's name: tab, line feed, form feed,
-  -- carriage return, space, ">" or "/".
-  fn hn_term(@Nat -> @Bool)
+  -- Byte @Nat.0 of the tag that begins at @Nat.1 is one the tag grammar does
+  -- not allow there, or the end of the input.
+  fn hp_unexpected(@String, @Nat, @Nat -> @String)
     requires(true)
     ensures(true)
     effects(pure)
   {
-    @Nat.0 == 9 || @Nat.0 == 10 || @Nat.0 == 12 || @Nat.0 == 13 || @Nat.0 == 32 || @Nat.0 == 62 || @Nat.0 == 47
-  }
-
-  -- Whether the bytes of the text @String.1 from @Nat.1 spell the
-  -- lower-case name @String.0 from its byte @Nat.0 on, in any ASCII case.
-  fn hn_name(@String, @String, @Nat, @Nat -> @Bool)
-    requires(true)
-    ensures(true)
-    decreases(string_length(@String.0) - @Nat.0)
-    effects(pure)
-  {
-    if @Nat.0 < string_length(@String.0) && @Nat.1 + @Nat.0 < string_length(@String.1) then {
-      let @Nat = string_char_code(@String.1, @Nat.1 + @Nat.0);
-      let @Nat = if @Nat.0 >= 65 && @Nat.0 <= 90 then {
-        @Nat.0 + 32
-      } else {
-        @Nat.0
-      };
-      if @Nat.0 == string_char_code(@String.0, @Nat.2) then {
-        hn_name(@String.1, @String.0, @Nat.3, @Nat.2 + 1)
-      } else {
-        false
-      }
+    if @Nat.0 >= string_length(@String.0) then {
+      hp_err("the tag", @Nat.1, " is not closed")
     } else {
-      @Nat.0 >= string_length(@String.0)
+      hp_err(string_join(["unexpected \"", vera_html_char(@String.0, @Nat.0), "\""], ""), @Nat.0, " in a tag")
     }
   }
 
-  -- Whether the text @String.1 holds, from byte @Nat.0 on, "</", the name
-  -- @String.0 in any ASCII case, and a byte that ends the name.
-  fn hn_end(@String, @String, @Nat -> @Bool)
+  -- The element named @String.0, its start tag at @Nat.0, has no end tag.
+  fn hp_open(@String, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    hp_err(string_join(["<", @String.0, ">"], ""), @Nat.0, " is not closed")
+  }
+
+  -- render_lists:begin named-references
+  -- The HTML standard's named character references that end in ";", from
+  -- Python's html.entities.  scripts/render_lists.py writes this block.
+  -- The records: each name with its ";" and then the characters it stands
+  -- for, in the order of the names' bytes.
+  fn named_records(@Unit -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    "AElig;ÆAMP;&Aacute;ÁAbreve;ĂAcirc;ÂAcy;АAfr;𝔄Agrave;ÀAlpha;ΑAmacr;ĀAnd;⩓Aogon;ĄAopf;𝔸ApplyFunction;\u{2061}Aring;ÅAscr;𝒜Assign;≔Atilde;ÃAuml;ÄBackslash;∖Barv;⫧Barwed;⌆Bcy;БBecause;∵Bernoullis;ℬBeta;ΒBfr;𝔅Bopf;𝔹Breve;˘Bscr;ℬBumpeq;≎CHcy;ЧCOPY;©Cacute;ĆCap;⋒CapitalDifferentialD;ⅅCayleys;ℭCcaron;ČCcedil;ÇCcirc;ĈCconint;∰Cdot;ĊCedilla;¸CenterDot;·Cfr;ℭChi;ΧCircleDot;⊙CircleMinus;⊖CirclePlus;⊕CircleTimes;⊗ClockwiseContourIntegral;∲CloseCurlyDoubleQuote;”CloseCurlyQuote;’Colon;∷Colone;⩴Congruent;≡Conint;∯ContourIntegral;∮Copf;ℂCoproduct;∐CounterClockwiseContourIntegral;∳Cross;⨯Cscr;𝒞Cup;⋓CupCap;≍DD;ⅅDDotrahd;⤑DJcy;ЂDScy;ЅDZcy;ЏDagger;‡Darr;↡Dashv;⫤Dcaron;ĎDcy;ДDel;∇Delta;ΔDfr;𝔇DiacriticalAcute;´DiacriticalDot;˙DiacriticalDoubleAcute;˝DiacriticalGrave;`DiacriticalTilde;˜Diamond;⋄DifferentialD;ⅆDopf;𝔻Dot;¨DotDot;⃜DotEqual;≐DoubleContourIntegral;∯DoubleDot;¨DoubleDownArrow;⇓DoubleLeftArrow;⇐DoubleLeftRightArrow;⇔DoubleLeftTee;⫤DoubleLongLeftArrow;⟸DoubleLongLeftRightArrow;⟺DoubleLongRightArrow;⟹DoubleRightArrow;⇒DoubleRightTee;⊨DoubleUpArrow;⇑DoubleUpDownArrow;⇕DoubleVerticalBar;∥DownArrow;↓DownArrowBar;⤓DownArrowUpArrow;⇵DownBreve;̑DownLeftRightVector;⥐DownLeftTeeVector;⥞DownLeftVector;↽DownLeftVectorBar;⥖DownRightTeeVector;⥟DownRightVector;⇁DownRightVectorBar;⥗DownTee;⊤DownTeeArrow;↧Downarrow;⇓Dscr;𝒟Dstrok;ĐENG;ŊETH;ÐEacute;ÉEcaron;ĚEcirc;ÊEcy;ЭEdot;ĖEfr;𝔈Egrave;ÈElement;∈Emacr;ĒEmptySmallSquare;◻EmptyVerySmallSquare;▫Eogon;ĘEopf;𝔼Epsilon;ΕEqual;⩵EqualTilde;≂Equilibrium;⇌Escr;ℰEsim;⩳Eta;ΗEuml;ËExists;∃ExponentialE;ⅇFcy;ФFfr;𝔉FilledSmallSquare;◼FilledVerySmallSquare;▪Fopf;𝔽ForAll;∀Fouriertrf;ℱFscr;ℱGJcy;ЃGT;>Gamma;ΓGammad;ϜGbreve;ĞGcedil;ĢGcirc;ĜGcy;ГGdot;ĠGfr;𝔊Gg;⋙Gopf;𝔾GreaterEqual;≥GreaterEqualLess;⋛GreaterFullEqual;≧GreaterGreater;⪢GreaterLess;≷GreaterSlantEqual;⩾GreaterTilde;≳Gscr;𝒢Gt;≫HARDcy;ЪHacek;ˇHat;^Hcirc;ĤHfr;ℌHilbertSpace;ℋHopf;ℍHorizontalLine;─Hscr;ℋHstrok;ĦHumpDownHump;≎HumpEqual;≏IEcy;ЕIJlig;ĲIOcy;ЁIacute;ÍIcirc;ÎIcy;ИIdot;İIfr;ℑIgrave;ÌIm;ℑImacr;ĪImaginaryI;ⅈImplies;⇒Int;∬Integral;∫Intersection;⋂InvisibleComma;\u{2063}InvisibleTimes;\u{2062}Iogon;ĮIopf;𝕀Iota;ΙIscr;ℐItilde;ĨIukcy;ІIuml;ÏJcirc;ĴJcy;ЙJfr;𝔍Jopf;𝕁Jscr;𝒥Jsercy;ЈJukcy;ЄKHcy;ХKJcy;ЌKappa;ΚKcedil;ĶKcy;КKfr;𝔎Kopf;𝕂Kscr;𝒦LJcy;ЉLT;<Lacute;ĹLambda;ΛLang;⟪Laplacetrf;ℒLarr;↞Lcaron;ĽLcedil;ĻLcy;ЛLeftAngleBracket;⟨LeftArrow;←LeftArrowBar;⇤LeftArrowRightArrow;⇆LeftCeiling;⌈LeftDoubleBracket;⟦LeftDownTeeVector;⥡LeftDownVector;⇃LeftDownVectorBar;⥙LeftFloor;⌊LeftRightArrow;↔LeftRightVector;⥎LeftTee;⊣LeftTeeArrow;↤LeftTeeVector;⥚LeftTriangle;⊲LeftTriangleBar;⧏LeftTriangleEqual;⊴LeftUpDownVector;⥑LeftUpTeeVector;⥠LeftUpVector;↿LeftUpVectorBar;⥘LeftVector;↼LeftVectorBar;⥒Leftarrow;⇐Leftrightarrow;⇔LessEqualGreater;⋚LessFullEqual;≦LessGreater;≶LessLess;⪡LessSlantEqual;⩽LessTilde;≲Lfr;𝔏Ll;⋘Lleftarrow;⇚Lmidot;ĿLongLeftArrow;⟵LongLeftRightArrow;⟷LongRightArrow;⟶Longleftarrow;⟸Longleftrightarrow;⟺Longrightarrow;⟹Lopf;𝕃LowerLeftArrow;↙LowerRightArrow;↘Lscr;ℒLsh;↰Lstrok;ŁLt;≪Map;⤅Mcy;МMediumSpace;\u{205F}Mellintrf;ℳMfr;𝔐MinusPlus;∓Mopf;𝕄Mscr;ℳMu;ΜNJcy;ЊNacute;ŃNcaron;ŇNcedil;ŅNcy;НNegativeMediumSpace;\u{200B}NegativeThickSpace;\u{200B}NegativeThinSpace;\u{200B}NegativeVeryThinSpace;\u{200B}NestedGreaterGreater;≫NestedLessLess;≪NewLine;\nNfr;𝔑NoBreak;\u{2060}NonBreakingSpace;\u{00A0}Nopf;ℕNot;⫬NotCongruent;≢NotCupCap;≭NotDoubleVerticalBar;∦NotElement;∉NotEqual;≠NotEqualTilde;≂̸NotExists;∄NotGreater;≯NotGreaterEqual;≱NotGreaterFullEqual;≧̸NotGreaterGreater;≫̸NotGreaterLess;≹NotGreaterSlantEqual;⩾̸NotGreaterTilde;≵NotHumpDownHump;≎̸NotHumpEqual;≏̸NotLeftTriangle;⋪NotLeftTriangleBar;⧏̸NotLeftTriangleEqual;⋬NotLess;≮NotLessEqual;≰NotLessGreater;≸NotLessLess;≪̸NotLessSlantEqual;⩽̸NotLessTilde;≴NotNestedGreaterGreater;⪢̸NotNestedLessLess;⪡̸NotPrecedes;⊀NotPrecedesEqual;⪯̸NotPrecedesSlantEqual;⋠NotReverseElement;∌NotRightTriangle;⋫NotRightTriangleBar;⧐̸NotRightTriangleEqual;⋭NotSquareSubset;⊏̸NotSquareSubsetEqual;⋢NotSquareSuperset;⊐̸NotSquareSupersetEqual;⋣NotSubset;⊂⃒NotSubsetEqual;⊈NotSucceeds;⊁NotSucceedsEqual;⪰̸NotSucceedsSlantEqual;⋡NotSucceedsTilde;≿̸NotSuperset;⊃⃒NotSupersetEqual;⊉NotTilde;≁NotTildeEqual;≄NotTildeFullEqual;≇NotTildeTilde;≉NotVerticalBar;∤Nscr;𝒩Ntilde;ÑNu;ΝOElig;ŒOacute;ÓOcirc;ÔOcy;ОOdblac;ŐOfr;𝔒Ograve;ÒOmacr;ŌOmega;ΩOmicron;ΟOopf;𝕆OpenCurlyDoubleQuote;“OpenCurlyQuote;‘Or;⩔Oscr;𝒪Oslash;ØOtilde;ÕOtimes;⨷Ouml;ÖOverBar;‾OverBrace;⏞OverBracket;⎴OverParenthesis;⏜PartialD;∂Pcy;ПPfr;𝔓Phi;ΦPi;ΠPlusMinus;±Poincareplane;ℌPopf;ℙPr;⪻Precedes;≺PrecedesEqual;⪯PrecedesSlantEqual;≼PrecedesTilde;≾Prime;″Product;∏Proportion;∷Proportional;∝Pscr;𝒫Psi;ΨQUOT;\"Qfr;𝔔Qopf;ℚQscr;𝒬RBarr;⤐REG;®Racute;ŔRang;⟫Rarr;↠Rarrtl;⤖Rcaron;ŘRcedil;ŖRcy;РRe;ℜReverseElement;∋ReverseEquilibrium;⇋ReverseUpEquilibrium;⥯Rfr;ℜRho;ΡRightAngleBracket;⟩RightArrow;→RightArrowBar;⇥RightArrowLeftArrow;⇄RightCeiling;⌉RightDoubleBracket;⟧RightDownTeeVector;⥝RightDownVector;⇂RightDownVectorBar;⥕RightFloor;⌋RightTee;⊢RightTeeArrow;↦RightTeeVector;⥛RightTriangle;⊳RightTriangleBar;⧐RightTriangleEqual;⊵RightUpDownVector;⥏RightUpTeeVector;⥜RightUpVector;↾RightUpVectorBar;⥔RightVector;⇀RightVectorBar;⥓Rightarrow;⇒Ropf;ℝRoundImplies;⥰Rrightarrow;⇛Rscr;ℛRsh;↱RuleDelayed;⧴SHCHcy;ЩSHcy;ШSOFTcy;ЬSacute;ŚSc;⪼Scaron;ŠScedil;ŞScirc;ŜScy;СSfr;𝔖ShortDownArrow;↓ShortLeftArrow;←ShortRightArrow;→ShortUpArrow;↑Sigma;ΣSmallCircle;∘Sopf;𝕊Sqrt;√Square;□SquareIntersection;⊓SquareSubset;⊏SquareSubsetEqual;⊑SquareSuperset;⊐SquareSupersetEqual;⊒SquareUnion;⊔Sscr;𝒮Star;⋆Sub;⋐Subset;⋐SubsetEqual;⊆Succeeds;≻SucceedsEqual;⪰SucceedsSlantEqual;≽SucceedsTilde;≿SuchThat;∋Sum;∑Sup;⋑Superset;⊃SupersetEqual;⊇Supset;⋑THORN;ÞTRADE;™TSHcy;ЋTScy;ЦTab;\tTau;ΤTcaron;ŤTcedil;ŢTcy;ТTfr;𝔗Therefore;∴Theta;ΘThickSpace;\u{205F}\u{200A}ThinSpace;\u{2009}Tilde;∼TildeEqual;≃TildeFullEqual;≅TildeTilde;≈Topf;𝕋TripleDot;⃛Tscr;𝒯Tstrok;ŦUacute;ÚUarr;↟Uarrocir;⥉Ubrcy;ЎUbreve;ŬUcirc;ÛUcy;УUdblac;ŰUfr;𝔘Ugrave;ÙUmacr;ŪUnderBar;_UnderBrace;⏟UnderBracket;⎵UnderParenthesis;⏝Union;⋃UnionPlus;⊎Uogon;ŲUopf;𝕌UpArrow;↑UpArrowBar;⤒UpArrowDownArrow;⇅UpDownArrow;↕UpEquilibrium;⥮UpTee;⊥UpTeeArrow;↥Uparrow;⇑Updownarrow;⇕UpperLeftArrow;↖UpperRightArrow;↗Upsi;ϒUpsilon;ΥUring;ŮUscr;𝒰Utilde;ŨUuml;ÜVDash;⊫Vbar;⫫Vcy;ВVdash;⊩Vdashl;⫦Vee;⋁Verbar;‖Vert;‖VerticalBar;∣VerticalLine;|VerticalSeparator;❘VerticalTilde;≀VeryThinSpace;\u{200A}Vfr;𝔙Vopf;𝕍Vscr;𝒱Vvdash;⊪Wcirc;ŴWedge;⋀Wfr;𝔚Wopf;𝕎Wscr;𝒲Xfr;𝔛Xi;ΞXopf;𝕏Xscr;𝒳YAcy;ЯYIcy;ЇYUcy;ЮYacute;ÝYcirc;ŶYcy;ЫYfr;𝔜Yopf;𝕐Yscr;𝒴Yuml;ŸZHcy;ЖZacute;ŹZcaron;ŽZcy;ЗZdot;ŻZeroWidthSpace;\u{200B}Zeta;ΖZfr;ℨZopf;ℤZscr;𝒵aacute;áabreve;ăac;∾acE;∾̳acd;∿acirc;âacute;´acy;аaelig;æaf;\u{2061}afr;𝔞agrave;àalefsym;ℵaleph;ℵalpha;αamacr;āamalg;⨿amp;&and;∧andand;⩕andd;⩜andslope;⩘andv;⩚ang;∠ange;⦤angle;∠angmsd;∡angmsdaa;⦨angmsdab;⦩angmsdac;⦪angmsdad;⦫angmsdae;⦬angmsdaf;⦭angmsdag;⦮angmsdah;⦯angrt;∟angrtvb;⊾angrtvbd;⦝angsph;∢angst;Åangzarr;⍼aogon;ąaopf;𝕒ap;≈apE;⩰apacir;⩯ape;≊apid;≋apos;'approx;≈approxeq;≊aring;åascr;𝒶ast;*asymp;≈asympeq;≍atilde;ãauml;äawconint;∳awint;⨑bNot;⫭backcong;≌backepsilon;϶backprime;‵backsim;∽backsimeq;⋍barvee;⊽barwed;⌅barwedge;⌅bbrk;⎵bbrktbrk;⎶bcong;≌bcy;бbdquo;„becaus;∵because;∵bemptyv;⦰bepsi;϶bernou;ℬbeta;βbeth;ℶbetween;≬bfr;𝔟bigcap;⋂bigcirc;◯bigcup;⋃bigodot;⨀bigoplus;⨁bigotimes;⨂bigsqcup;⨆bigstar;★bigtriangledown;▽bigtriangleup;△biguplus;⨄bigvee;⋁bigwedge;⋀bkarow;⤍blacklozenge;⧫blacksquare;▪blacktriangle;▴blacktriangledown;▾blacktriangleleft;◂blacktriangleright;▸blank;␣blk12;▒blk14;░blk34;▓block;█bne;=⃥bnequiv;≡⃥bnot;⌐bopf;𝕓bot;⊥bottom;⊥bowtie;⋈boxDL;╗boxDR;╔boxDl;╖boxDr;╓boxH;═boxHD;╦boxHU;╩boxHd;╤boxHu;╧boxUL;╝boxUR;╚boxUl;╜boxUr;╙boxV;║boxVH;╬boxVL;╣boxVR;╠boxVh;╫boxVl;╢boxVr;╟boxbox;⧉boxdL;╕boxdR;╒boxdl;┐boxdr;┌boxh;─boxhD;╥boxhU;╨boxhd;┬boxhu;┴boxminus;⊟boxplus;⊞boxtimes;⊠boxuL;╛boxuR;╘boxul;┘boxur;└boxv;│boxvH;╪boxvL;╡boxvR;╞boxvh;┼boxvl;┤boxvr;├bprime;‵breve;˘brvbar;¦bscr;𝒷bsemi;⁏bsim;∽bsime;⋍bsol;\\bsolb;⧅bsolhsub;⟈bull;•bullet;•bump;≎bumpE;⪮bumpe;≏bumpeq;≏cacute;ćcap;∩capand;⩄capbrcup;⩉capcap;⩋capcup;⩇capdot;⩀caps;∩︀caret;⁁caron;ˇccaps;⩍ccaron;čccedil;çccirc;ĉccups;⩌ccupssm;⩐cdot;ċcedil;¸cemptyv;⦲cent;¢centerdot;·cfr;𝔠chcy;чcheck;✓checkmark;✓chi;χcir;○cirE;⧃circ;ˆcirceq;≗circlearrowleft;↺circlearrowright;↻circledR;®circledS;Ⓢcircledast;⊛circledcirc;⊚circleddash;⊝cire;≗cirfnint;⨐cirmid;⫯cirscir;⧂clubs;♣clubsuit;♣colon;:colone;≔coloneq;≔comma;,commat;@comp;∁compfn;∘complement;∁complexes;ℂcong;≅congdot;⩭conint;∮copf;𝕔coprod;∐copy;©copysr;℗crarr;↵cross;✗cscr;𝒸csub;⫏csube;⫑csup;⫐csupe;⫒ctdot;⋯cudarrl;⤸cudarrr;⤵cuepr;⋞cuesc;⋟cularr;↶cularrp;⤽cup;∪cupbrcap;⩈cupcap;⩆cupcup;⩊cupdot;⊍cupor;⩅cups;∪︀curarr;↷curarrm;⤼curlyeqprec;⋞curlyeqsucc;⋟curlyvee;⋎curlywedge;⋏curren;¤curvearrowleft;↶curvearrowright;↷cuvee;⋎cuwed;⋏cwconint;∲cwint;∱cylcty;⌭dArr;⇓dHar;⥥dagger;†daleth;ℸdarr;↓dash;‐dashv;⊣dbkarow;⤏dblac;˝dcaron;ďdcy;дdd;ⅆddagger;‡ddarr;⇊ddotseq;⩷deg;°delta;δdemptyv;⦱dfisht;⥿dfr;𝔡dharl;⇃dharr;⇂diam;⋄diamond;⋄diamondsuit;♦diams;♦die;¨digamma;ϝdisin;⋲div;÷divide;÷divideontimes;⋇divonx;⋇djcy;ђdlcorn;⌞dlcrop;⌍dollar;$dopf;𝕕dot;˙doteq;≐doteqdot;≑dotminus;∸dotplus;∔dotsquare;⊡doublebarwedge;⌆downarrow;↓downdownarrows;⇊downharpoonleft;⇃downharpoonright;⇂drbkarow;⤐drcorn;⌟drcrop;⌌dscr;𝒹dscy;ѕdsol;⧶dstrok;đdtdot;⋱dtri;▿dtrif;▾duarr;⇵duhar;⥯dwangle;⦦dzcy;џdzigrarr;⟿eDDot;⩷eDot;≑eacute;éeaster;⩮ecaron;ěecir;≖ecirc;êecolon;≕ecy;эedot;ėee;ⅇefDot;≒efr;𝔢eg;⪚egrave;èegs;⪖egsdot;⪘el;⪙elinters;⏧ell;ℓels;⪕elsdot;⪗emacr;ēempty;∅emptyset;∅emptyv;∅emsp13;\u{2004}emsp14;\u{2005}emsp;\u{2003}eng;ŋensp;\u{2002}eogon;ęeopf;𝕖epar;⋕eparsl;⧣eplus;⩱epsi;εepsilon;εepsiv;ϵeqcirc;≖eqcolon;≕eqsim;≂eqslantgtr;⪖eqslantless;⪕equals;=equest;≟equiv;≡equivDD;⩸eqvparsl;⧥erDot;≓erarr;⥱escr;ℯesdot;≐esim;≂eta;ηeth;ðeuml;ëeuro;€excl;!exist;∃expectation;ℰexponentiale;ⅇfallingdotseq;≒fcy;фfemale;♀ffilig;ﬃfflig;ﬀffllig;ﬄffr;𝔣filig;ﬁfjlig;fjflat;♭fllig;ﬂfltns;▱fnof;ƒfopf;𝕗forall;∀fork;⋔forkv;⫙fpartint;⨍frac12;½frac13;⅓frac14;¼frac15;⅕frac16;⅙frac18;⅛frac23;⅔frac25;⅖frac34;¾frac35;⅗frac38;⅜frac45;⅘frac56;⅚frac58;⅝frac78;⅞frasl;⁄frown;⌢fscr;𝒻gE;≧gEl;⪌gacute;ǵgamma;γgammad;ϝgap;⪆gbreve;ğgcirc;ĝgcy;гgdot;ġge;≥gel;⋛geq;≥geqq;≧geqslant;⩾ges;⩾gescc;⪩gesdot;⪀gesdoto;⪂gesdotol;⪄gesl;⋛︀gesles;⪔gfr;𝔤gg;≫ggg;⋙gimel;ℷgjcy;ѓgl;≷glE;⪒gla;⪥glj;⪤gnE;≩gnap;⪊gnapprox;⪊gne;⪈gneq;⪈gneqq;≩gnsim;⋧gopf;𝕘grave;`gscr;ℊgsim;≳gsime;⪎gsiml;⪐gt;>gtcc;⪧gtcir;⩺gtdot;⋗gtlPar;⦕gtquest;⩼gtrapprox;⪆gtrarr;⥸gtrdot;⋗gtreqless;⋛gtreqqless;⪌gtrless;≷gtrsim;≳gvertneqq;≩︀gvnE;≩︀hArr;⇔hairsp;\u{200A}half;½hamilt;ℋhardcy;ъharr;↔harrcir;⥈harrw;↭hbar;ℏhcirc;ĥhearts;♥heartsuit;♥hellip;…hercon;⊹hfr;𝔥hksearow;⤥hkswarow;⤦hoarr;⇿homtht;∻hookleftarrow;↩hookrightarrow;↪hopf;𝕙horbar;―hscr;𝒽hslash;ℏhstrok;ħhybull;⁃hyphen;‐iacute;íic;\u{2063}icirc;îicy;иiecy;еiexcl;¡iff;⇔ifr;𝔦igrave;ìii;ⅈiiiint;⨌iiint;∭iinfin;⧜iiota;℩ijlig;ĳimacr;īimage;ℑimagline;ℐimagpart;ℑimath;ıimof;⊷imped;Ƶin;∈incare;℅infin;∞infintie;⧝inodot;ıint;∫intcal;⊺integers;ℤintercal;⊺intlarhk;⨗intprod;⨼iocy;ёiogon;įiopf;𝕚iota;ιiprod;⨼iquest;¿iscr;𝒾isin;∈isinE;⋹isindot;⋵isins;⋴isinsv;⋳isinv;∈it;\u{2062}itilde;ĩiukcy;іiuml;ïjcirc;ĵjcy;йjfr;𝔧jmath;ȷjopf;𝕛jscr;𝒿jsercy;јjukcy;єkappa;κkappav;ϰkcedil;ķkcy;кkfr;𝔨kgreen;ĸkhcy;хkjcy;ќkopf;𝕜kscr;𝓀lAarr;⇚lArr;⇐lAtail;⤛lBarr;⤎lE;≦lEg;⪋lHar;⥢lacute;ĺlaemptyv;⦴lagran;ℒlambda;λlang;⟨langd;⦑langle;⟨lap;⪅laquo;«larr;←larrb;⇤larrbfs;⤟larrfs;⤝larrhk;↩larrlp;↫larrpl;⤹larrsim;⥳larrtl;↢lat;⪫latail;⤙late;⪭lates;⪭︀lbarr;⤌lbbrk;❲lbrace;{lbrack;[lbrke;⦋lbrksld;⦏lbrkslu;⦍lcaron;ľlcedil;ļlceil;⌈lcub;{lcy;лldca;⤶ldquo;“ldquor;„ldrdhar;⥧ldrushar;⥋ldsh;↲le;≤leftarrow;←leftarrowtail;↢leftharpoondown;↽leftharpoonup;↼leftleftarrows;⇇leftrightarrow;↔leftrightarrows;⇆leftrightharpoons;⇋leftrightsquigarrow;↭leftthreetimes;⋋leg;⋚leq;≤leqq;≦leqslant;⩽les;⩽lescc;⪨lesdot;⩿lesdoto;⪁lesdotor;⪃lesg;⋚︀lesges;⪓lessapprox;⪅lessdot;⋖lesseqgtr;⋚lesseqqgtr;⪋lessgtr;≶lesssim;≲lfisht;⥼lfloor;⌊lfr;𝔩lg;≶lgE;⪑lhard;↽lharu;↼lharul;⥪lhblk;▄ljcy;љll;≪llarr;⇇llcorner;⌞llhard;⥫lltri;◺lmidot;ŀlmoust;⎰lmoustache;⎰lnE;≨lnap;⪉lnapprox;⪉lne;⪇lneq;⪇lneqq;≨lnsim;⋦loang;⟬loarr;⇽lobrk;⟦longleftarrow;⟵longleftrightarrow;⟷longmapsto;⟼longrightarrow;⟶looparrowleft;↫looparrowright;↬lopar;⦅lopf;𝕝loplus;⨭lotimes;⨴lowast;∗lowbar;_loz;◊lozenge;◊lozf;⧫lpar;(lparlt;⦓lrarr;⇆lrcorner;⌟lrhar;⇋lrhard;⥭lrm;\u{200E}lrtri;⊿lsaquo;‹lscr;𝓁lsh;↰lsim;≲lsime;⪍lsimg;⪏lsqb;[lsquo;‘lsquor;‚lstrok;łlt;<ltcc;⪦ltcir;⩹ltdot;⋖lthree;⋋ltimes;⋉ltlarr;⥶ltquest;⩻ltrPar;⦖ltri;◃ltrie;⊴ltrif;◂lurdshar;⥊luruhar;⥦lvertneqq;≨︀lvnE;≨︀mDDot;∺macr;¯male;♂malt;✠maltese;✠map;↦mapsto;↦mapstodown;↧mapstoleft;↤mapstoup;↥marker;▮mcomma;⨩mcy;мmdash;—measuredangle;∡mfr;𝔪mho;℧micro;µmid;∣midast;*midcir;⫰middot;·minus;−minusb;⊟minusd;∸minusdu;⨪mlcp;⫛mldr;…mnplus;∓models;⊧mopf;𝕞mp;∓mscr;𝓂mstpos;∾mu;μmultimap;⊸mumap;⊸nGg;⋙̸nGt;≫⃒nGtv;≫̸nLeftarrow;⇍nLeftrightarrow;⇎nLl;⋘̸nLt;≪⃒nLtv;≪̸nRightarrow;⇏nVDash;⊯nVdash;⊮nabla;∇nacute;ńnang;∠⃒nap;≉napE;⩰̸napid;≋̸napos;ŉnapprox;≉natur;♮natural;♮naturals;ℕnbsp;\u{00A0}nbump;≎̸nbumpe;≏̸ncap;⩃ncaron;ňncedil;ņncong;≇ncongdot;⩭̸ncup;⩂ncy;нndash;–ne;≠neArr;⇗nearhk;⤤nearr;↗nearrow;↗nedot;≐̸nequiv;≢nesear;⤨nesim;≂̸nexist;∄nexists;∄nfr;𝔫ngE;≧̸nge;≱ngeq;≱ngeqq;≧̸ngeqslant;⩾̸nges;⩾̸ngsim;≵ngt;≯ngtr;≯nhArr;⇎nharr;↮nhpar;⫲ni;∋nis;⋼nisd;⋺niv;∋njcy;њnlArr;⇍nlE;≦̸nlarr;↚nldr;‥nle;≰nleftarrow;↚nleftrightarrow;↮nleq;≰nleqq;≦̸nleqslant;⩽̸nles;⩽̸nless;≮nlsim;≴nlt;≮nltri;⋪nltrie;⋬nmid;∤nopf;𝕟not;¬notin;∉notinE;⋹̸notindot;⋵̸notinva;∉notinvb;⋷notinvc;⋶notni;∌notniva;∌notnivb;⋾notnivc;⋽npar;∦nparallel;∦nparsl;⫽⃥npart;∂̸npolint;⨔npr;⊀nprcue;⋠npre;⪯̸nprec;⊀npreceq;⪯̸nrArr;⇏nrarr;↛nrarrc;⤳̸nrarrw;↝̸nrightarrow;↛nrtri;⋫nrtrie;⋭nsc;⊁nsccue;⋡nsce;⪰̸nscr;𝓃nshortmid;∤nshortparallel;∦nsim;≁nsime;≄nsimeq;≄nsmid;∤nspar;∦nsqsube;⋢nsqsupe;⋣nsub;⊄nsubE;⫅̸nsube;⊈nsubset;⊂⃒nsubseteq;⊈nsubseteqq;⫅̸nsucc;⊁nsucceq;⪰̸nsup;⊅nsupE;⫆̸nsupe;⊉nsupset;⊃⃒nsupseteq;⊉nsupseteqq;⫆̸ntgl;≹ntilde;ñntlg;≸ntriangleleft;⋪ntrianglelefteq;⋬ntriangleright;⋫ntrianglerighteq;⋭nu;νnum;#numero;№numsp;\u{2007}nvDash;⊭nvHarr;⤄nvap;≍⃒nvdash;⊬nvge;≥⃒nvgt;>⃒nvinfin;⧞nvlArr;⤂nvle;≤⃒nvlt;<⃒nvltrie;⊴⃒nvrArr;⤃nvrtrie;⊵⃒nvsim;∼⃒nwArr;⇖nwarhk;⤣nwarr;↖nwarrow;↖nwnear;⤧oS;Ⓢoacute;óoast;⊛ocir;⊚ocirc;ôocy;оodash;⊝odblac;őodiv;⨸odot;⊙odsold;⦼oelig;œofcir;⦿ofr;𝔬ogon;˛ograve;òogt;⧁ohbar;⦵ohm;Ωoint;∮olarr;↺olcir;⦾olcross;⦻oline;‾olt;⧀omacr;ōomega;ωomicron;οomid;⦶ominus;⊖oopf;𝕠opar;⦷operp;⦹oplus;⊕or;∨orarr;↻ord;⩝order;ℴorderof;ℴordf;ªordm;ºorigof;⊶oror;⩖orslope;⩗orv;⩛oscr;ℴoslash;øosol;⊘otilde;õotimes;⊗otimesas;⨶ouml;öovbar;⌽par;∥para;¶parallel;∥parsim;⫳parsl;⫽part;∂pcy;пpercnt;%period;.permil;‰perp;⊥pertenk;‱pfr;𝔭phi;φphiv;ϕphmmat;ℳphone;☎pi;πpitchfork;⋔piv;ϖplanck;ℏplanckh;ℎplankv;ℏplus;+plusacir;⨣plusb;⊞pluscir;⨢plusdo;∔plusdu;⨥pluse;⩲plusmn;±plussim;⨦plustwo;⨧pm;±pointint;⨕popf;𝕡pound;£pr;≺prE;⪳prap;⪷prcue;≼pre;⪯prec;≺precapprox;⪷preccurlyeq;≼preceq;⪯precnapprox;⪹precneqq;⪵precnsim;⋨precsim;≾prime;′primes;ℙprnE;⪵prnap;⪹prnsim;⋨prod;∏profalar;⌮profline;⌒profsurf;⌓prop;∝propto;∝prsim;≾prurel;⊰pscr;𝓅psi;ψpuncsp;\u{2008}qfr;𝔮qint;⨌qopf;𝕢qprime;⁗qscr;𝓆quaternions;ℍquatint;⨖quest;?questeq;≟quot;\"rAarr;⇛rArr;⇒rAtail;⤜rBarr;⤏rHar;⥤race;∽̱racute;ŕradic;√raemptyv;⦳rang;⟩rangd;⦒range;⦥rangle;⟩raquo;»rarr;→rarrap;⥵rarrb;⇥rarrbfs;⤠rarrc;⤳rarrfs;⤞rarrhk;↪rarrlp;↬rarrpl;⥅rarrsim;⥴rarrtl;↣rarrw;↝ratail;⤚ratio;∶rationals;ℚrbarr;⤍rbbrk;❳rbrace;}rbrack;]rbrke;⦌rbrksld;⦎rbrkslu;⦐rcaron;řrcedil;ŗrceil;⌉rcub;}rcy;рrdca;⤷rdldhar;⥩rdquo;”rdquor;”rdsh;↳real;ℜrealine;ℛrealpart;ℜreals;ℝrect;▭reg;®rfisht;⥽rfloor;⌋rfr;𝔯rhard;⇁rharu;⇀rharul;⥬rho;ρrhov;ϱrightarrow;→rightarrowtail;↣rightharpoondown;⇁rightharpoonup;⇀rightleftarrows;⇄rightleftharpoons;⇌rightrightarrows;⇉rightsquigarrow;↝rightthreetimes;⋌ring;˚risingdotseq;≓rlarr;⇄rlhar;⇌rlm;\u{200F}rmoust;⎱rmoustache;⎱rnmid;⫮roang;⟭roarr;⇾robrk;⟧ropar;⦆ropf;𝕣roplus;⨮rotimes;⨵rpar;)rpargt;⦔rppolint;⨒rrarr;⇉rsaquo;›rscr;𝓇rsh;↱rsqb;]rsquo;’rsquor;’rthree;⋌rtimes;⋊rtri;▹rtrie;⊵rtrif;▸rtriltri;⧎ruluhar;⥨rx;℞sacute;śsbquo;‚sc;≻scE;⪴scap;⪸scaron;šsccue;≽sce;⪰scedil;şscirc;ŝscnE;⪶scnap;⪺scnsim;⋩scpolint;⨓scsim;≿scy;сsdot;⋅sdotb;⊡sdote;⩦seArr;⇘searhk;⤥searr;↘searrow;↘sect;§semi;;seswar;⤩setminus;∖setmn;∖sext;✶sfr;𝔰sfrown;⌢sharp;♯shchcy;щshcy;шshortmid;∣shortparallel;∥shy;\u{00AD}sigma;σsigmaf;ςsigmav;ςsim;∼simdot;⩪sime;≃simeq;≃simg;⪞simgE;⪠siml;⪝simlE;⪟simne;≆simplus;⨤simrarr;⥲slarr;←smallsetminus;∖smashp;⨳smeparsl;⧤smid;∣smile;⌣smt;⪪smte;⪬smtes;⪬︀softcy;ьsol;/solb;⧄solbar;⌿sopf;𝕤spades;♠spadesuit;♠spar;∥sqcap;⊓sqcaps;⊓︀sqcup;⊔sqcups;⊔︀sqsub;⊏sqsube;⊑sqsubset;⊏sqsubseteq;⊑sqsup;⊐sqsupe;⊒sqsupset;⊐sqsupseteq;⊒squ;□square;□squarf;▪squf;▪srarr;→sscr;𝓈ssetmn;∖ssmile;⌣sstarf;⋆star;☆starf;★straightepsilon;ϵstraightphi;ϕstrns;¯sub;⊂subE;⫅subdot;⪽sube;⊆subedot;⫃submult;⫁subnE;⫋subne;⊊subplus;⪿subrarr;⥹subset;⊂subseteq;⊆subseteqq;⫅subsetneq;⊊subsetneqq;⫋subsim;⫇subsub;⫕subsup;⫓succ;≻succapprox;⪸succcurlyeq;≽succeq;⪰succnapprox;⪺succneqq;⪶succnsim;⋩succsim;≿sum;∑sung;♪sup1;¹sup2;²sup3;³sup;⊃supE;⫆supdot;⪾supdsub;⫘supe;⊇supedot;⫄suphsol;⟉suphsub;⫗suplarr;⥻supmult;⫂supnE;⫌supne;⊋supplus;⫀supset;⊃supseteq;⊇supseteqq;⫆supsetneq;⊋supsetneqq;⫌supsim;⫈supsub;⫔supsup;⫖swArr;⇙swarhk;⤦swarr;↙swarrow;↙swnwar;⤪szlig;ßtarget;⌖tau;τtbrk;⎴tcaron;ťtcedil;ţtcy;тtdot;⃛telrec;⌕tfr;𝔱there4;∴therefore;∴theta;θthetasym;ϑthetav;ϑthickapprox;≈thicksim;∼thinsp;\u{2009}thkap;≈thksim;∼thorn;þtilde;˜times;×timesb;⊠timesbar;⨱timesd;⨰tint;∭toea;⤨top;⊤topbot;⌶topcir;⫱topf;𝕥topfork;⫚tosa;⤩tprime;‴trade;™triangle;▵triangledown;▿triangleleft;◃trianglelefteq;⊴triangleq;≜triangleright;▹trianglerighteq;⊵tridot;◬trie;≜triminus;⨺triplus;⨹trisb;⧍tritime;⨻trpezium;⏢tscr;𝓉tscy;цtshcy;ћtstrok;ŧtwixt;≬twoheadleftarrow;↞twoheadrightarrow;↠uArr;⇑uHar;⥣uacute;úuarr;↑ubrcy;ўubreve;ŭucirc;ûucy;уudarr;⇅udblac;űudhar;⥮ufisht;⥾ufr;𝔲ugrave;ùuharl;↿uharr;↾uhblk;▀ulcorn;⌜ulcorner;⌜ulcrop;⌏ultri;◸umacr;ūuml;¨uogon;ųuopf;𝕦uparrow;↑updownarrow;↕upharpoonleft;↿upharpoonright;↾uplus;⊎upsi;υupsih;ϒupsilon;υupuparrows;⇈urcorn;⌝urcorner;⌝urcrop;⌎uring;ůurtri;◹uscr;𝓊utdot;⋰utilde;ũutri;▵utrif;▴uuarr;⇈uuml;üuwangle;⦧vArr;⇕vBar;⫨vBarv;⫩vDash;⊨vangrt;⦜varepsilon;ϵvarkappa;ϰvarnothing;∅varphi;ϕvarpi;ϖvarpropto;∝varr;↕varrho;ϱvarsigma;ςvarsubsetneq;⊊︀varsubsetneqq;⫋︀varsupsetneq;⊋︀varsupsetneqq;⫌︀vartheta;ϑvartriangleleft;⊲vartriangleright;⊳vcy;вvdash;⊢vee;∨veebar;⊻veeeq;≚vellip;⋮verbar;|vert;|vfr;𝔳vltri;⊲vnsub;⊂⃒vnsup;⊃⃒vopf;𝕧vprop;∝vrtri;⊳vscr;𝓋vsubnE;⫋︀vsubne;⊊︀vsupnE;⫌︀vsupne;⊋︀vzigzag;⦚wcirc;ŵwedbar;⩟wedge;∧wedgeq;≙weierp;℘wfr;𝔴wopf;𝕨wp;℘wr;≀wreath;≀wscr;𝓌xcap;⋂xcirc;◯xcup;⋃xdtri;▽xfr;𝔵xhArr;⟺xharr;⟷xi;ξxlArr;⟸xlarr;⟵xmap;⟼xnis;⋻xodot;⨀xopf;𝕩xoplus;⨁xotime;⨂xrArr;⟹xrarr;⟶xscr;𝓍xsqcup;⨆xuplus;⨄xutri;△xvee;⋁xwedge;⋀yacute;ýyacy;яycirc;ŷycy;ыyen;¥yfr;𝔶yicy;їyopf;𝕪yscr;𝓎yucy;юyuml;ÿzacute;źzcaron;žzcy;зzdot;żzeetrf;ℨzeta;ζzfr;𝔷zhcy;жzigrarr;⇝zopf;𝕫zscr;𝓏zwj;\u{200D}zwnj;\u{200C}"
+  }
+
+  -- Where each record starts, and where the last ends: three characters
+  -- each, digits in base 64 that count from "0".
+  fn named_starts(@Unit -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    "00000800=00F00O00W00]00e00n01601>01E01M01V01g01o02802B02K02R02_02g03103703B03P03W03_03h04004804B04I04P04Y04`05805C05L05U05]05h05o06906E06L06R06_06n07<07K07g08@08S08\\08f09309=09P09X09e0:H0:Q0:Z0:a0:k0;10;=0;D0;K0;R0;\\0;d0;m0<60<<0<C0<K0<S0<f0=70=P0=b0>50>@0>Q0>Z0>`0>j0?60?O0?[0?n0@A0@Y0@j0AA0A]0B50BI0B[0Bl0CA0CV0Cc0D30DG0DS0Dj0E?0EQ0Ef0F<0FO0Fe0G00G@0GM0GV0G_0Ge0Gk0H40H=0HE0HK0HR0HZ0Hc0Hn0I60IJ0Ib0Ij0J30J=0JF0JT0Jc0Jk0K30K90K@0KJ0KZ0K`0Kh0L=0LV0L_0Li0M70M?0MF0MJ0MR0M[0Md0Mm0N50N;0NB0NJ0NP0NY0Ni0O=0OQ0Oc0P20PG0PW0P`0Pf0Po0Q70Q<0QD0QK0Q[0Qc0R50R=0RF0RV0Rc0Rj0S20S90SB0SJ0SP0SW0S^0Sg0Sm0T50TC0TN0TU0Ta0U10UC0UU0U]0Uf0Um0V50V>0VF0VM0VU0V[0Vc0Vl0W50W>0WF0WM0WT0W\\0We0Wk0X30X<0XE0XL0XP0XY0Xb0Xj0Y80Y@0YI0YR0YX0Yl0Z90ZI0Z`0Zo0[D0[Y0[k0\\@0\\M0\\_0]20]=0]M0]^0]n0^A0^V0^j0_=0_M0_`0_n0`?0`L0`^0a20aC0aR0a^0b00b=0bE0bK0bY0bb0c30cI0c[0cl0dB0dT0d]0do0eB0eJ0eQ0eZ0e`0eg0em0f<0fI0fQ0f^0fg0fo0g40g;0gD0gM0gV0g\\0h30hI0h^0i70iO0ia0ij0j20j=0jP0jX0j_0jo0k<0kT0kb0kn0lA0lN0l\\0lo0mH0m_0n10nK0n^0o30oE0oX10010H10S10c11511F11]11m12J12a13013F13_14414H14a15:15O15g16>16X16h17:17I17_18818N18`19419@19Q19f1:71:I1:R1:[1:`1:h1;11;91;?1;H1;P1;Y1;a1;i1<31<<1<T1<f1<l1=51=>1=G1=Q1=X1=c1>01>?1>R1>^1>d1>l1?21?71?C1?T1?\\1?b1?n1@?1@U1@f1@o1A:1AH1AX1Aa1Ag1Am1B51B=1BF1BO1BU1B^1Bf1Bn1C81CA1CJ1CP1CV1Ch1D>1DV1D]1Dc1E81EF1EW1En1F>1FT1Fj1G=1GS1Ga1Gm1H>1HP1Ha1I51IK1I`1J41JE1JY1Jh1K:1KH1KP1K`1Ko1L71L>1LM1LV1L]1Lf1Lo1M51M>1MG1MO1MU1M]1Mo1NA1NT1Nd1Nl1O;1OD1OL1OV1Ol1P<1PQ1Pc1Q:1QI1QR1QZ1Qa1Qk1R:1RF1RW1Rm1S>1SJ1SQ1SX1Sd1T51T?1TG1TP1TX1T_1Td1Tj1U31U<1UB1UJ1UW1U_1V01V=1VF1VT1Vf1W41W=1WJ1WS1W\\1We1Wm1X91XA1XJ1XR1XX1Xa1Xi1Y21Y:1YD1YR1Yb1Z61Z?1ZL1ZT1Z]1Zh1[61[J1[Y1[j1\\31\\A1\\L1\\[1\\m1]@1]G1]Q1]Y1]b1]k1^21^;1^C1^I1^R1^\\1^c1^m1_51_D1_R1_g1`81`I1`Q1`Z1`c1`m1a51a>1aF1aO1aX1a`1ae1an1b71b>1bE1bL1bU1b]1bc1bk1c41c=1cD1cK1cT1c]1cc1cj1d<1dC1dJ1dR1d[1dd1dm1e31e<1eC1eK1eS1eY1ea1eg1eo1f81fC1fL1fT1f\\1fe1fj1g11g;1gC1gO1gW1g^1gf1go1h91hE1hQ1h]1hi1i51iA1iM1iY1ib1im1j91jC1jK1jV1j^1jg1jm1k41k>1kE1kM1kS1k]1ki1l11l:1l?1lH1lS1l\\1lc1lo1m81m@1mL1mZ1mg1n21n?1nI1nS1n_1ng1o31o<1oB1oK1oU1o`1ok20320=20D20L20W20_20i21421>21I21U21b21n22922L22]22i23323?23I23Y23h24924N24c25925B25K25T25]25f25n26<26D26M26T26^26h27127:27C27L27T27]27f27o28828A28J28S28\\28d28m29629?29H29Q29Z29d29m2:62:?2:H2:P2:Y2:b2:k2;42;@2;K2;W2;`2;i2<22<;2<C2<L2<U2<^2<g2=02=92=C2=K2=T2=]2=f2=n2>72>=2>F2>R2>Z2>d2>l2?52?>2?H2?Q2?X2?b2?n2@82@B2@L2@W2@`2@h2A12A:2AC2AK2AT2A_2Af2An2B92B@2BL2BT2B[2Bd2C12C72C>2CF2CM2CW2Cj2D>2DI2DU2Dc2E22EA2EI2EU2E_2Ej2F32F?2FF2FP2F[2Fb2Fj2G22G<2GJ2GW2G_2Gj2H42H=2HG2HN2HX2Ha2Hj2I32I;2ID2IL2IU2I^2Ii2J42J=2JF2JP2J[2Jb2Jn2K82KB2KL2KU2K`2Kj2L52LD2LS2L_2Lm2M62MH2M[2Md2Mm2N92NB2NL2NT2N\\2Nf2O02O82O@2OI2OT2O\\2Oe2Ok2P12P<2PE2PP2PV2P^2Pi2Q32Q;2QD2QM2QU2Q`2Qo2R82R>2RH2RQ2RW2R`2S12S;2SB2SL2SV2S^2Sg2Sm2T62TB2TN2TY2Tf2U82UE2UW2Uj2V>2VJ2VT2V^2Vg2Vn2W62W?2WH2WP2WY2Wb2Wk2X62X=2XI2XR2XZ2Xc2Xm2Y62Y>2YF2YP2YV2Y]2Yc2Yl2Z42Z:2ZC2ZJ2ZT2ZZ2Zf2Zm2[42[>2[F2[O2[[2[e2[o2\\92\\A2\\G2\\O2\\W2\\`2\\h2]22];2]B2]L2]T2]^2]i2^22^@2^O2^W2^a2^j2_52_A2_J2_S2_[2_d2_l2`22`82`?2`G2`M2`V2`e2a52aF2aL2aV2a`2ai2b32b;2bD2bL2bT2b]2bf2bm2c62c@2cH2cQ2c]2cf2d02d92dC2dM2dW2da2dk2e42e>2eH2eR2e\\2ef2f02f92fB2fK2fQ2fX2fa2fi2g22g92gB2gJ2gP2gW2g]2gd2gk2h32h?2hF2hO2hY2hd2i02i;2iE2iM2iS2iZ2ic2ij2j02j72j>2jE2jL2jT2j`2jg2jo2k82kA2kJ2kQ2kY2ka2kj2l32l72l?2lH2lQ2l[2lf2m32m=2mG2mT2mb2mm2n72nG2nR2nZ2nd2nk2o52o>2oF2oQ2oZ2ob2oj30430A30K30U30]30i31531>31H31Y31k32432>32G32Q32Z32d32n33733=33E33K33R33Z33a33i34234834B34K34U34^34f34n35735C35O35W35_35g35m36736@36L36U36\\36f37237>37J37U37\\37d37m38438=38F38O38W38`38k39439>39G39M39V39^39e39m3:33:;3:C3:L3:U3:^3:f3:n3;73;@3;F3;N3;W3;^3;e3;n3<73<@3<H3<R3<[3<a3<h3=03=93=E3=O3=X3=`3=i3>33>:3>B3>J3>S3>^3>h3?23?<3?F3?Q3?[3?b3?l3@43@@3@I3@R3@Z3@b3@k3A63AA3AJ3AS3A\\3Ab3Ah3B03B93BC3BN3BZ3Bb3Bh3C53CF3CY3Cj3D<3DN3Da3E63EM3E_3Ef3Em3F53FA3FH3FQ3F[3Ff3G23G=3GG3GU3G`3Gm3H;3HF3HQ3H[3He3Hm3I33I:3IC3IL3IV3I_3If3Il3J53JA3JK3JT3J]3Jg3K53K<3KD3KP3KW3K_3Kh3L13L:3LC3LL3L]3M33MA3MS3Md3N63N?3NH3NR3N]3Ng3No3O63OA3OI3OO3OY3Ob3On3P73PA3PH3PQ3P[3Pd3Pk3Q33Q<3QE3QK3QT3Q^3Qg3Qk3R33R<3RE3RO3RY3Rc3Rn3S83S@3SI3SR3S^3Si3T93TD3TM3TT3T\\3Td3To3U63U@3UN3U\\3Uh3V23V<3VB3VK3V\\3Vd3Vk3W33W:3WB3WL3WU3W^3Wh3X23X=3XE3XM3XW3Xa3Xj3Y03Y93YC3YH3YT3Y]3Yf3Z03Z:3ZH3Z[3Zd3Zn3[83[G3[Q3[[3[d3[m3\\83\\?3\\I3\\T3\\\\3\\g3]03];3]G3]N3]Y3]e3]m3^63^?3^H3^V3^^3^d3^m3_33_<3_F3_O3_Z3_e3_o3`93`D3`N3`Y3`a3`j3a13a93aD3aS3a]3af3am3b53b>3bG3bP3bV3b]3be3bl3c33c<3cE3cN3cV3c]3ck3d>3dF3dQ3d`3dj3e33e<3eC3eL3eV3e^3eg3em3f63fB3fP3f[3ff3g13g:3gE3gP3g[3gc3h03h=3hH3hS3hZ3hd3hn3i73iD3iM3iV3ib3in3j=3jF3jP3jW3ja3jk3k43kA3kS3k[3kd3kn3l73l@3lK3lV3l^3li3m23m@3mM3m]3mf3n33n;3nF3nO3n]3nj3o:3oB3oK3oS3od40740I40]40b40g41141:41D41N41Y41c41n42742B42L42W42`42n43843F43R43[43e43n44944C44I44R44Z44b44j45045945B45J45R45\\45d45m46546<46E46L46U46[46c46l47547@47I47P47X47`47j48248<48E48M48V48_48e48n49549>49I49P49W49a49i4:44:;4:C4:L4:T4:]4:g4;34;:4;C4;J4;Q4;]4;g4<04<84<>4<F4<N4<X4<`4<k4=34=94=@4=J4=S4=X4=e4=k4>54>@4>J4>P4>\\4>e4?04?:4?D4?M4?V4?a4?l4@14@=4@F4@N4@T4@[4@c4@l4A34A;4AI4AX4Ab4B14B=4BI4BT4B]4Bg4Bo4C84CB4CJ4CV4Cb4Cn4D64D@4DI4DS4D\\4Db4Dl4E44E<4EE4EO4EX4Eg4F24F94FD4FJ4FS4F[4Fe4Fn4G64G@4GI4GR4G^4Gf4Go4H84HB4HJ4HR4H\\4He4I04I94IC4IM4IW4Ia4Il4J64J?4JI4JR4J_4Jh4K14K94KA4KJ4KU4K`4Ki4L24L;4LA4LG4LO4LZ4Lc4Lm4M54M=4MH4MT4M]4Me4Mk4N54N?4NG4NP4NY4Nc4Ni4O04O>4OP4Od4P64PI4P^4Q24QE4QX4Q_4Qo4R84RA4RH4RR4R`4Ri4S24S;4SD4SM4SV4S`4Sk4T14T;4TG4TP4TZ4Tc4Tj4U04U94UC4UM4UW4U_4Uh4V14V=4VH4VN4VW4V`4Vf4Vm4W54W>4WG4WN4WW4W_4Wg4X04X:4XF4XO4XU4X]4Xf4Xo4Y84YB4YK4YV4Y]4Yc4Ym4Z94ZB4ZJ4ZR4Z\\4Ze4Zn4[54[A4[R4[X4[`4[i4\\24\\94\\C4\\K4\\T4\\\\4\\e4\\m4]64]?4]J4]U4]^4]o4^94^E4^M4^V4^]4^e4_14_:4_?4_G4_Q4_Z4_d4`14`94`B4`O4`X4`e4`n4a84aD4aR4a[4ae4b14b?4bF4bP4bZ4bb4bk4c44c>4cH4cR4cZ4cc4d54dC4dK4dR4dZ4dd4dl4e74eB4eK4eT4e_4ej4f44f@4fM4fZ4fh4g24g<4gF4gN4g\\4gk4h54hD4hP4h\\4hg4hn4i64i=4iD4iK4iR4iZ4id4io4j74jB4jM4jX4jc4jn4k74k@4kK4kU4ka4kn4l;4lI4lS4l]4lg4m04m:4mC4mN4mX4m`4mj4n04n84nA4nJ4nP4nX4nb4nj4o44oA4oI4oT4o]4ol50850B50K50U50]50e50m51751C51M51U51]51d51n52852A52L52T52^52g53353C53S53e54254C54V54`54h55455?55H55S55_55h55o56756@56I56]57257:57B57K57S57[57d57l58258;58D58M58W58_58h59159:59C59M59Y59c59l5:45::5:B5:K5:V5:e5;65;H5;Q5;X5;`5;j5<85<B5<N5<X5<`5<i5=25=;5=D5=L5=U5=^5=e5>05>85>@5>I5>R5>\\5>i5?45?B5?K5?S5?`5?h5@15@<5@O5@c5A65AJ5AU5Ah5B<5BB5BK5BR5B\\5Be5Bo5C75C=5CE5CN5CZ5Cf5Co5D85DA5DJ5DW5Dd5E15E>5EI5EQ5E[5Ed5En5F85F@5FI5FO5FU5F_5Fh5G05G95GA5GJ5GR5G[5Gd5Gi5H25H;5HC5HK5HT5H]5Hg5I15I:5IC5IL5IV5I`5Ii5J15J;5JD5JK5JS5JY5J_5Jg5Jn5K75K@5KG5KN5KW5K`5Kf5Km5L75L>5LF5LM5LX5La5Lj5M15M9"
+  }
+
+  -- How many records there are.
+  fn named_count(@Unit -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    2125
+  }
+
+  -- render_lists:end named-references
+
+  -- Where record @Nat.0 of named_records starts.
+  fn hp_record(@Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @String = named_starts(());
+    if @Nat.0 * 3 + 2 < string_length(@String.0) then {
+      hp_digit(@String.0, @Nat.0 * 3) * 4096 + hp_digit(@String.0, @Nat.0 * 3 + 1) * 64 + hp_digit(@String.0, @Nat.0 * 3 + 2)
+    } else {
+      0
+    }
+  }
+
+  fn hp_digit(@String, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    (vera_byte_at(@String.0, @Nat.0) + 16) % 64
+  }
+
+  -- The name in the document @String.0 from @Nat.1 to its ";" against the
+  -- table's from @Nat.0: below 0, 0 or above 0.  Each ends in the only ";"
+  -- it holds, so two names that differ do so before either ends.
+  fn hp_compare(@String, @Nat, @Nat -> @Int)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.1)
+    effects(pure)
+  {
+    let @Nat = vera_byte_at(named_records(()), @Nat.0);
+    let @Nat = vera_byte_at(@String.0, @Nat.2);
+    if @Nat.0 != @Nat.1 then {
+      if @Nat.0 < @Nat.1 then {
+        0 - 1
+      } else {
+        1
+      }
+    } else {
+      if @Nat.0 == 59 || @Nat.0 == 256 then {
+        0
+      } else {
+        hp_compare(@String.0, @Nat.3 + 1, @Nat.2 + 1)
+      }
+    }
+  }
+
+  -- What the name in the document from @Nat.3 to @Nat.2, the byte after its
+  -- ";", stands for, sought among the records from @Nat.1 up to @Nat.0.
+  fn hp_named(@String, @Nat, @Nat, @Nat, @Nat -> @Option<String>)
+    requires(@Nat.1 <= @Nat.0 && @Nat.3 <= @Nat.2)
+    ensures(true)
+    decreases(@Nat.0 - @Nat.1)
+    effects(pure)
+  {
+    if @Nat.1 >= @Nat.0 then {
+      None
+    } else {
+      let @Nat = (@Nat.1 + @Nat.0) / 2;
+      let @Nat = hp_record(@Nat.0);
+      let @Int = hp_compare(@String.0, @Nat.5, @Nat.0);
+      if @Int.0 == 0 then {
+        Some(string_slice(named_records(()), @Nat.0 + (@Nat.4 - @Nat.5), hp_record(@Nat.1 + 1)))
+      } else {
+        if @Int.0 < 0 then {
+          hp_named(@String.0, @Nat.5, @Nat.4, @Nat.3, @Nat.1)
+        } else {
+          hp_named(@String.0, @Nat.5, @Nat.4, @Nat.1 + 1, @Nat.2)
+        }
+      }
+    }
+  }
+
+  -- The value of the byte @Nat.0 as a digit in base @Nat.1, or the base.
+  fn hp_value(@Nat, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = if @Nat.0 >= 48 && @Nat.0 <= 57 then {
+      @Nat.0 - 48
+    } else {
+      if @Nat.0 >= 97 && @Nat.0 <= 102 then {
+        @Nat.0 - 87
+      } else {
+        if @Nat.0 >= 65 && @Nat.0 <= 70 then {
+          @Nat.0 - 55
+        } else {
+          16
+        }
+      }
+    };
+    min(@Nat.0, @Nat.2)
+  }
+
+  -- The digits in base @Nat.2 from @Nat.1, their value so far @Nat.0, held at
+  -- 1114112 once it is past U+10FFFF: the value, and the byte after them.
+  fn hp_number(@String, @Nat, @Nat, @Nat -> @Tuple<Nat, Nat>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.1)
+    effects(pure)
+  {
+    let @Nat = hp_value(@Nat.2, vera_byte_at(@String.0, @Nat.1));
+    if @Nat.2 < string_length(@String.0) && @Nat.0 < @Nat.3 then {
+      hp_number(@String.0, @Nat.3, @Nat.2 + 1, min(min(@Nat.1, 1114112) * min(@Nat.3, 16) + min(@Nat.0, 16), 1114112))
+    } else {
+      Tuple(@Nat.1, @Nat.2)
+    }
+  }
+
+  -- The code point a numeric reference of the value @Nat.0 stands for.
+  fn hp_scalar(@Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 == 0 || @Nat.0 > 1114111 || @Nat.0 >= 55296 && @Nat.0 <= 57343 then {
+      65533
+    } else {
+      match @Nat.0 {
+        128 -> 8364,
+        130 -> 8218,
+        131 -> 402,
+        132 -> 8222,
+        133 -> 8230,
+        134 -> 8224,
+        135 -> 8225,
+        136 -> 710,
+        137 -> 8240,
+        138 -> 352,
+        139 -> 8249,
+        140 -> 338,
+        142 -> 381,
+        145 -> 8216,
+        146 -> 8217,
+        147 -> 8220,
+        148 -> 8221,
+        149 -> 8226,
+        150 -> 8211,
+        151 -> 8212,
+        152 -> 732,
+        153 -> 8482,
+        154 -> 353,
+        155 -> 8250,
+        156 -> 339,
+        158 -> 382,
+        159 -> 376,
+        _ -> @Nat.0
+      }
+    }
+  }
+
+  -- The "&" at @Nat.0: the characters it begins a reference to and the byte
+  -- after the reference, or None when it begins none.
+  fn hp_reference(@String, @Nat -> @Result<Option<Tuple<String, Nat>>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if vera_byte_at(@String.0, @Nat.0 + 1) == 35 then {
+      let @Nat = vera_byte_at(@String.0, @Nat.0 + 2);
+      let @Tuple<Nat, Nat> = if @Nat.0 == 120 || @Nat.0 == 88 then {
+        Tuple(16, @Nat.1 + 3)
+      } else {
+        Tuple(10, @Nat.1 + 2)
+      };
+      match @Tuple<Nat, Nat>.0 {
+        Tuple(@Nat, @Nat) -> match hp_number(@String.0, @Nat.1, @Nat.0, 0) {
+          Tuple(@Nat, @Nat) -> if @Nat.0 > @Nat.2 && vera_byte_at(@String.0, @Nat.0) == 59 then {
+            Ok(Some(Tuple(vera_utf8(hp_scalar(@Nat.1)), @Nat.0 + 1)))
+          } else {
+            Err(hp_err("\"&#\"", @Nat.5, " does not begin a numeric reference ending in \";\""))
+          }
+        }
+      }
+    } else {
+      let @Nat = vera_html_span(@String.0, 4, @Nat.0 + 1);
+      if @Nat.0 > @Nat.1 + 1 && vera_byte_at(@String.0, @Nat.0) == 59 then {
+        match hp_named(@String.0, @Nat.1 + 1, @Nat.0 + 1, 0, named_count(())) {
+          Some(@String) -> Ok(Some(Tuple(@String.0, @Nat.0 + 1))),
+          None -> Ok(None)
+        }
+      } else {
+        Ok(None)
+      }
+    }
+  }
+
+  -- Whether text of the kind @Nat.1 ends at byte @Nat.0: 0 between tags, at a
+  -- "<" that begins markup; 1 an unquoted value; 2 in a text element, at the
+  -- end tag @String.0 spells; otherwise a quoted value, at its quote, which
+  -- the kind is.
+  fn hp_stops(@String, @String, @Nat, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @Nat.1 {
+      0 -> vera_html_opens(@String.1, @Nat.0),
+      1 -> !vera_html_class(3, vera_byte_at(@String.1, @Nat.0)),
+      2 -> vera_html_tag_at(@String.1, @String.0, @Nat.0),
+      _ -> vera_byte_at(@String.1, @Nat.0) == @Nat.1
+    }
+  }
+
+  -- Text of the kind @Nat.2 (hp_stops) with its references read, and the byte
+  -- it ends at.  @Array<String>.0 is what comes before byte @Nat.1, and
+  -- @Nat.0 is the byte read next: what is between them is as it stands.
+  fn hp_text(@String, @String, @Nat, @Array<String>, @Nat, @Nat -> @Result<Tuple<String, Nat>, String>)
     requires(true)
     ensures(true)
     decreases(string_length(@String.1) - @Nat.0)
     effects(pure)
   {
-    if @Nat.0 + 1 < string_length(@String.1) then {
-      let @Nat = @Nat.0 + 2 + string_length(@String.0);
-      if string_char_code(@String.1, @Nat.1) == 60 && string_char_code(@String.1, @Nat.1 + 1) == 47 && @Nat.0 < string_length(@String.1) && hn_name(@String.1, @String.0, @Nat.1 + 2, 0) && hn_term(string_char_code(@String.1, @Nat.0)) then {
-        true
+    if @Nat.0 >= string_length(@String.1) || hp_stops(@String.1, @String.0, @Nat.2, @Nat.0) then {
+      Ok(Tuple(string_join(array_append(@Array<String>.0, string_slice(@String.1, @Nat.1, @Nat.0)), ""), @Nat.0))
+    } else {
+      if vera_byte_at(@String.1, @Nat.0) == 38 then {
+        match hp_reference(@String.1, @Nat.0) {
+          Err(@String) -> Err(@String.0),
+          Ok(@Option<Tuple<String, Nat>>) -> match @Option<Tuple<String, Nat>>.0 {
+            None -> hp_text(@String.1, @String.0, @Nat.2, @Array<String>.0, @Nat.1, @Nat.0 + 1),
+            Some(@Tuple<String, Nat>) -> match @Tuple<String, Nat>.0 {
+              Tuple(@String, @Nat) -> {
+                let @Array<String> = array_append(array_append(@Array<String>.0, string_slice(@String.2, @Nat.2, @Nat.1)), @String.0);
+                hp_text(@String.2, @String.1, @Nat.3, @Array<String>.0, @Nat.0, @Nat.0)
+              }
+            }
+          }
+        }
       } else {
-        hn_end(@String.1, @String.0, @Nat.1 + 1)
+        hp_text(@String.1, @String.0, @Nat.2, @Array<String>.0, @Nat.1, @Nat.0 + 1)
+      }
+    }
+  }
+
+  -- The attributes from byte @Nat.0 of the tag that begins at @Nat.1, after
+  -- those in the map: the map, whether the tag ends "/>", and the byte after
+  -- the tag.
+  fn hp_attributes(@String, @Nat, @Map<String, String>, @Nat -> @Result<Tuple<Map<String, String>, Bool, Nat>, String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    let @Nat = vera_html_span(@String.0, 0, @Nat.0);
+    let @Nat = vera_byte_at(@String.0, @Nat.0);
+    if @Nat.0 == 62 then {
+      Ok(Tuple(@Map<String, String>.0, false, @Nat.1 + 1))
+    } else {
+      if @Nat.0 == 47 && vera_byte_at(@String.0, @Nat.1 + 1) == 62 then {
+        Ok(Tuple(@Map<String, String>.0, true, @Nat.1 + 2))
+      } else {
+        if @Nat.0 == 47 && @Nat.1 + 1 >= string_length(@String.0) then {
+          Err(hp_unexpected(@String.0, @Nat.3, @Nat.1 + 1))
+        } else {
+          if @Nat.1 > @Nat.2 && vera_html_class(2, @Nat.0) then {
+            match hp_attribute(@String.0, @Nat.3, @Map<String, String>.0, @Nat.1) {
+              Err(@String) -> Err(@String.0),
+              Ok(@Tuple<Map<String, String>, Nat>) -> match @Tuple<Map<String, String>, Nat>.0 {
+                Tuple(@Map<String, String>, @Nat) -> hp_attributes(@String.0, @Nat.4, @Map<String, String>.0, @Nat.0)
+              }
+            }
+          } else {
+            Err(hp_unexpected(@String.0, @Nat.3, @Nat.1))
+          }
+        }
+      }
+    }
+  }
+
+  -- The attribute whose name begins at @Nat.0, in the tag that begins at
+  -- @Nat.1: the map with it, and the byte after it.
+  fn hp_attribute(@String, @Nat, @Map<String, String>, @Nat -> @Result<Tuple<Map<String, String>, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = vera_html_span(@String.0, 2, @Nat.0);
+    let @String = string_lower(string_slice(@String.0, @Nat.1, @Nat.0));
+    if map_contains(@Map<String, String>.0, @String.0) then {
+      Err(hp_err(string_join(["the attribute ", @String.0, " appears twice in the tag"], ""), @Nat.2, ""))
+    } else {
+      let @Nat = vera_html_span(@String.1, 0, @Nat.0);
+      if vera_byte_at(@String.1, @Nat.0) != 61 then {
+        Ok(Tuple(map_insert(@Map<String, String>.0, @String.0, ""), @Nat.1))
+      } else {
+        let @Nat = vera_html_span(@String.1, 0, @Nat.0 + 1);
+        let @Nat = vera_byte_at(@String.1, @Nat.0);
+        let @Bool = @Nat.0 == 34 || @Nat.0 == 39;
+        if !@Bool.0 && !vera_html_class(3, @Nat.0) then {
+          Err(hp_unexpected(@String.1, @Nat.5, @Nat.1))
+        } else {
+          let @Nat = if @Bool.0 then {
+            @Nat.1 + 1
+          } else {
+            @Nat.1
+          };
+          let @Nat = if @Bool.0 then {
+            @Nat.1
+          } else {
+            1
+          };
+          match hp_text(@String.1, "", @Nat.0, [], @Nat.1, @Nat.1) {
+            Err(@String) -> Err(@String.0),
+            Ok(@Tuple<String, Nat>) -> match @Tuple<String, Nat>.0 {
+              Tuple(@String, @Nat) -> {
+                let @Map<String, String> = map_insert(@Map<String, String>.0, @String.1, @String.0);
+                if !@Bool.0 then {
+                  Ok(Tuple(@Map<String, String>.0, @Nat.0))
+                } else {
+                  if @Nat.0 >= string_length(@String.2) then {
+                    Err(hp_unexpected(@String.2, @Nat.8, @Nat.0))
+                  } else {
+                    Ok(Tuple(@Map<String, String>.0, @Nat.0 + 1))
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- The frame @Nat.0 names: the frame at its index less one.
+  fn hp_frame(@Array<VeraHtmlFrame>, @Nat -> @VeraHtmlFrame)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<VeraHtmlFrame>.0) then {
+      @Array<VeraHtmlFrame>.0[@Nat.0 - 1]
+    } else {
+      Tuple("", map_new(), [], 0, 0, 0)
+    }
+  }
+
+  -- The frame with the node after its children.
+  fn hp_add(@VeraHtmlFrame, @HtmlNode -> @VeraHtmlFrame)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @VeraHtmlFrame.0 {
+      Tuple(@String, @Map<String, String>, @Array<HtmlNode>, @Nat, @Nat, @Nat) -> Tuple(@String.0, @Map<String, String>.0, array_append(@Array<HtmlNode>.0, @HtmlNode.0), @Nat.2, @Nat.1, @Nat.0)
+    }
+  }
+
+  -- The frame with the text after its children: one text with the last of
+  -- them when that is one, as it is when only the doctype was between them.
+  fn hp_add_text(@VeraHtmlFrame, @String -> @VeraHtmlFrame)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @VeraHtmlFrame.0 {
+      Tuple(@String, @Map<String, String>, @Array<HtmlNode>, @Nat, @Nat, @Nat) -> {
+        let @Nat = array_length(@Array<HtmlNode>.0);
+        match if @Nat.0 >= 1 then { @Array<HtmlNode>.0[@Nat.0 - 1] } else { HtmlComment("") } {
+          HtmlText(@String) -> Tuple(@String.1, @Map<String, String>.0, array_append(array_slice(@Array<HtmlNode>.0, 0, @Nat.0 - 1), HtmlText(string_concat(@String.0, @String.2))), @Nat.3, @Nat.2, @Nat.1),
+          _ -> hp_add(@VeraHtmlFrame.0, HtmlText(@String.1))
+        }
+      }
+    }
+  }
+
+  -- The sentence for what vera_html_held found, @Nat.1, at byte @Nat.0 of the
+  -- document, in a comment or in the raw text of the element @String.0.
+  fn hp_held(@String, @Nat, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.1 == 1 then {
+      hp_err("\"<script\"", @Nat.0, " follows \"<!--\" in a script, which hides the script's end tag")
+    } else {
+      if @Nat.1 == 2 then {
+        hp_err("\"</noscript\"", @Nat.0, " ends the open <noscript> early")
+      } else {
+        hp_err("\"<\"", @Nat.0, string_join([" begins markup in the text of <", @String.0, "> inside <svg> or <math>"], ""))
+      }
+    }
+  }
+
+  -- The start tag that begins at @Nat.0, and the text of a text element.
+  fn hp_start(@String, @Array<VeraHtmlFrame>, @VeraHtmlFrame, @Option<String>, @Nat -> @Result<VeraHtmlState, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = vera_html_span(@String.0, 1, @Nat.0 + 1);
+    let @String = string_lower(string_slice(@String.0, @Nat.1 + 1, @Nat.0));
+    match hp_attributes(@String.1, @Nat.1, map_new(), @Nat.0) {
+      Err(@String) -> Err(@String.0),
+      Ok(@Tuple<Map<String, String>, Bool, Nat>) -> match @Tuple<Map<String, String>, Bool, Nat>.0 {
+        Tuple(@Map<String, String>, @Bool, @Nat) -> {
+          let @Nat = vera_html_content(@String.0);
+          if @Nat.0 == 3 then {
+            Err(hp_err("<plaintext>", @Nat.3, " can never be closed"))
+          } else {
+            if @Bool.0 || vera_html_void(@String.0) then {
+              Ok(Tuple(@Array<VeraHtmlFrame>.0, hp_add(@VeraHtmlFrame.0, HtmlElement(@String.0, @Map<String, String>.0, [])), @Option<String>.0, @Nat.1))
+            } else {
+              match hp_content(@String.1, @String.0, hp_within(@VeraHtmlFrame.0), @Nat.3, @Nat.1) {
+                Err(@String) -> Err(@String.0),
+                Ok(@Tuple<String, Nat>) -> match @Tuple<String, Nat>.0 {
+                  Tuple(@String, @Nat) -> {
+                    let @Array<VeraHtmlFrame> = array_append(@Array<VeraHtmlFrame>.0, @VeraHtmlFrame.0);
+                    let @Array<HtmlNode> = if string_length(@String.0) == 0 then {
+                      []
+                    } else {
+                      [HtmlText(@String.0)]
+                    };
+                    let @Nat = array_length(@Array<VeraHtmlFrame>.0);
+                    Ok(Tuple(@Array<VeraHtmlFrame>.0, Tuple(@String.1, @Map<String, String>.0, @Array<HtmlNode>.0, @Nat.5, @Nat.0, vera_html_within(hp_within(@VeraHtmlFrame.0), @String.1)), @Option<String>.0, @Nat.1))
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- The context of the frame's children.
+  fn hp_within(@VeraHtmlFrame -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @VeraHtmlFrame.0 {
+      Tuple(@String, @Map<String, String>, @Array<HtmlNode>, @Nat, @Nat, @Nat) -> @Nat.0
+    }
+  }
+
+  -- The text of the element named @String.0 whose start tag begins at @Nat.1
+  -- and whose content begins at @Nat.0, in the context @Nat.2, and the byte
+  -- its end tag begins at: "" and @Nat.0 when the content is markup.
+  fn hp_content(@String, @String, @Nat, @Nat, @Nat -> @Result<Tuple<String, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = vera_html_content(@String.0);
+    let @String = string_concat("</", @String.0);
+    if @Nat.0 == 1 then {
+      let @Nat = vera_html_end(@String.2, @String.0, @Nat.1);
+      if @Nat.0 >= string_length(@String.2) then {
+        Err(hp_open(@String.1, @Nat.3))
+      } else {
+        let @String = string_slice(@String.2, @Nat.2, @Nat.0);
+        match vera_html_held(@String.0, @String.2, @Nat.4) {
+          Tuple(@Nat, @Nat) -> if @Nat.1 == 0 then {
+            Ok(Tuple(@String.0, @Nat.2))
+          } else {
+            Err(hp_held(@String.2, @Nat.1, @Nat.4 + @Nat.0))
+          }
+        }
       }
     } else {
-      false
+      if @Nat.0 == 2 then {
+        match hp_text(@String.2, @String.0, 2, [], @Nat.1, @Nat.1) {
+          Err(@String) -> Err(@String.0),
+          Ok(@Tuple<String, Nat>) -> match @Tuple<String, Nat>.0 {
+            Tuple(@String, @Nat) -> if @Nat.0 >= string_length(@String.3) then {
+              Err(hp_open(@String.2, @Nat.3))
+            } else {
+              Ok(Tuple(@String.0, @Nat.0))
+            }
+          }
+        }
+      } else {
+        Ok(Tuple("", @Nat.1))
+      }
+    }
+  }
+
+  -- The "</" at @Nat.0: the end tag that closes the open element.
+  fn hp_end(@String, @Array<VeraHtmlFrame>, @VeraHtmlFrame, @Option<String>, @Nat -> @Result<VeraHtmlState, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if !vera_html_class(7, vera_byte_at(@String.0, @Nat.0 + 2)) then {
+      Err(hp_err("\"</\"", @Nat.0, " does not begin an end tag"))
+    } else {
+      let @Nat = vera_html_span(@String.0, 1, @Nat.0 + 2);
+      let @String = string_lower(string_slice(@String.0, @Nat.1 + 2, @Nat.0));
+      let @Nat = vera_html_span(@String.1, 0, @Nat.0);
+      if vera_byte_at(@String.1, @Nat.0) != 62 then {
+        Err(hp_unexpected(@String.1, @Nat.2, @Nat.0))
+      } else {
+        let @String = string_join(["</", @String.0, ">"], "");
+        if vera_html_void(@String.1) then {
+          Err(hp_err(@String.0, @Nat.2, " closes a void element, which has no end tag"))
+        } else {
+          match @VeraHtmlFrame.0 {
+            Tuple(@String, @Map<String, String>, @Array<HtmlNode>, @Nat, @Nat, @Nat) -> if @Nat.1 == 0 then {
+              Err(hp_err(@String.1, @Nat.5, " has no open element to close"))
+            } else {
+              if @String.2 != @String.0 then {
+                Err(hp_err(@String.1, @Nat.5, string_join([" does not close <", @String.0, ">, the open element"], "")))
+              } else {
+                Ok(Tuple(@Array<VeraHtmlFrame>.0, hp_add(hp_frame(@Array<VeraHtmlFrame>.0, @Nat.1), HtmlElement(@String.0, @Map<String, String>.0, @Array<HtmlNode>.0)), @Option<String>.0, @Nat.3 + 1))
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- The "<!" at @Nat.0: a comment or the doctype.
+  fn hp_bang(@String, @Array<VeraHtmlFrame>, @VeraHtmlFrame, @Option<String>, @Nat -> @Result<VeraHtmlState, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if vera_html_spells(@String.0, "<!--", @Nat.0, 0) then {
+      match vera_html_comment_end(@String.0, @Nat.0 + 4) {
+        Tuple(@String, @Nat) -> if @String.0 == "" then {
+          Err(hp_err("the comment", @Nat.1, " is not closed"))
+        } else {
+          if @String.0 != "-->" then {
+            Err(hp_err(string_join(["\"", @String.0, "\""], ""), @Nat.0, " ends a comment early"))
+          } else {
+            let @String = string_slice(@String.1, @Nat.1 + 4, @Nat.0);
+            match vera_html_held(@String.0, "", hp_within(@VeraHtmlFrame.0)) {
+              Tuple(@Nat, @Nat) -> if @Nat.1 == 0 then {
+                Ok(Tuple(@Array<VeraHtmlFrame>.0, hp_add(@VeraHtmlFrame.0, HtmlComment(@String.0)), @Option<String>.0, @Nat.2 + 3))
+              } else {
+                Err(hp_held("", @Nat.1, @Nat.3 + 4 + @Nat.0))
+              }
+            }
+          }
+        }
+      }
+    } else {
+      if vera_html_spells(@String.0, "<!doctype", @Nat.0, 0) && vera_html_class(0, vera_byte_at(@String.0, @Nat.0 + 9)) then {
+        if !hp_at_the_start(@VeraHtmlFrame.0, @Option<String>.0) then {
+          Err(hp_err("the doctype", @Nat.0, " is not at the start of the document"))
+        } else {
+          let @Nat = vera_html_span(@String.0, 0, @Nat.0 + 9);
+          let @Nat = hp_gt(@String.0, @Nat.0);
+          if @Nat.0 >= string_length(@String.0) then {
+            Err(hp_err("the doctype", @Nat.2, " is not closed"))
+          } else {
+            Ok(Tuple(@Array<VeraHtmlFrame>.0, @VeraHtmlFrame.0, Some(string_slice(@String.0, @Nat.1, @Nat.0)), @Nat.0 + 1))
+          }
+        }
+      } else {
+        Err(hp_err("\"<!\"", @Nat.0, " begins neither a comment nor a doctype"))
+      }
+    }
+  }
+
+  -- The first ">" from byte @Nat.0 on, or the length.
+  fn hp_gt(@String, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) && vera_byte_at(@String.0, @Nat.0) != 62 then {
+      hp_gt(@String.0, @Nat.0 + 1)
+    } else {
+      @Nat.0
+    }
+  }
+
+  -- Whether a doctype can stand here: in the document itself, which has none
+  -- yet, after whitespace and comments alone.
+  fn hp_at_the_start(@VeraHtmlFrame, @Option<String> -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @Option<String>.0 {
+      Some(@String) -> false,
+      None -> match @VeraHtmlFrame.0 {
+        Tuple(@String, @Map<String, String>, @Array<HtmlNode>, @Nat, @Nat, @Nat) -> @Nat.1 == 0 && hp_blank(@Array<HtmlNode>.0, 0)
+      }
+    }
+  }
+
+  -- Whether the nodes from the @Nat.0th are each a comment or whitespace.
+  fn hp_blank(@Array<HtmlNode>, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<HtmlNode>.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<HtmlNode>.0) then {
+      let @Bool = match @Array<HtmlNode>.0[@Nat.0] {
+        HtmlComment(@String) -> true,
+        HtmlText(@String) -> vera_html_span(@String.0, 0, 0) >= string_length(@String.0),
+        _ -> false
+      };
+      if @Bool.0 then {
+        hp_blank(@Array<HtmlNode>.0, @Nat.0 + 1)
+      } else {
+        false
+      }
+    } else {
+      true
+    }
+  }
+
+  -- The token that begins at @Nat.0.
+  fn hp_token(@String, @Array<VeraHtmlFrame>, @VeraHtmlFrame, @Option<String>, @Nat -> @Result<VeraHtmlState, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if vera_html_opens(@String.0, @Nat.0) then {
+      match vera_byte_at(@String.0, @Nat.0 + 1) {
+        47 -> hp_end(@String.0, @Array<VeraHtmlFrame>.0, @VeraHtmlFrame.0, @Option<String>.0, @Nat.0),
+        33 -> hp_bang(@String.0, @Array<VeraHtmlFrame>.0, @VeraHtmlFrame.0, @Option<String>.0, @Nat.0),
+        63 -> Err(hp_err("\"<?\"", @Nat.0, " begins a processing instruction, which HTML does not have")),
+        _ -> hp_start(@String.0, @Array<VeraHtmlFrame>.0, @VeraHtmlFrame.0, @Option<String>.0, @Nat.0)
+      }
+    } else {
+      match hp_text(@String.0, "", 0, [], @Nat.0, @Nat.0) {
+        Err(@String) -> Err(@String.0),
+        Ok(@Tuple<String, Nat>) -> match @Tuple<String, Nat>.0 {
+          Tuple(@String, @Nat) -> Ok(Tuple(@Array<VeraHtmlFrame>.0, hp_add_text(@VeraHtmlFrame.0, @String.0), @Option<String>.0, @Nat.0))
+        }
+      }
+    }
+  }
+
+  -- The document from byte @Nat.0 on: the frames, the open one and the
+  -- doctype, after the tokens before it.  Every token holds a byte or more.
+  fn hp_go(@String, @Array<VeraHtmlFrame>, @VeraHtmlFrame, @Option<String>, @Nat -> @Result<HtmlNode, String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 >= string_length(@String.0) then {
+      match @VeraHtmlFrame.0 {
+        Tuple(@String, @Map<String, String>, @Array<HtmlNode>, @Nat, @Nat, @Nat) -> if @Nat.1 == 0 then {
+          Ok(HtmlDocument(@Option<String>.0, @Array<HtmlNode>.0))
+        } else {
+          Err(hp_open(@String.0, @Nat.2))
+        }
+      }
+    } else {
+      match hp_token(@String.0, @Array<VeraHtmlFrame>.0, @VeraHtmlFrame.0, @Option<String>.0, @Nat.0) {
+        Err(@String) -> Err(@String.0),
+        Ok(@VeraHtmlState) -> match @VeraHtmlState.0 {
+          Tuple(@Array<VeraHtmlFrame>, @VeraHtmlFrame, @Option<String>, @Nat) -> hp_go(@String.0, @Array<VeraHtmlFrame>.0, @VeraHtmlFrame.0, @Option<String>.0, @Nat.0)
+        }
+      }
+    }
+  }
+}
+
+-- The number kept for the step numbered @Nat.0 (its index plus one), or 0
+-- for none: what a pass over the steps keeps for each step's children.
+private fn vera_html_kept(@Array<Nat>, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<Nat>.0) then {
+    @Array<Nat>.0[@Nat.0 - 1]
+  } else {
+    0
+  }
+}
+
+-- Whether html_to_string can write the tree so that nothing it holds is
+-- read as markup it is not (spec 9.7.4), the one place that is decided: a
+-- document only at the top, its doctype holding no ">"; every name one the
+-- grammar reads, and no plaintext; a text element holding texts alone; no
+-- raw text holding its element's end tag; a comment that ends where it is
+-- ended; and nothing vera_html_held finds in a raw text or a comment.
+private fn vera_html_writable(@HtmlNode -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  hn_go(vera_html_walk(@HtmlNode.0), [], 0)
+}
+where {
+  -- Whether vera_html_held finds nothing in the raw text or comment
+  -- @String.1 of the element @String.0, in the context @Nat.0.
+  fn hn_held(@String, @String, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match vera_html_held(@String.1, @String.0, @Nat.0) {
+      Tuple(@Nat, @Nat) -> @Nat.1 == 0
     }
   }
 
@@ -269,83 +1337,36 @@ where {
     }
   }
 
-  -- Whether the children of the raw-text element named @String.0 are
-  -- written so that its end tag alone ends it.
-  fn hn_raw(@String, @Array<HtmlNode> -> @Bool)
+  -- Whether the children of the element named @String.0, in the context
+  -- @Nat.0, are ones its content can be: any, when that is markup.
+  fn hn_content(@String, @Array<HtmlNode>, @Nat -> @Bool)
     requires(true)
     ensures(true)
     effects(pure)
   {
-    match hn_texts(@Array<HtmlNode>.0, [], 0) {
-      Some(@Array<String>) -> {
-        let @String = string_join(@Array<String>.0, "");
-        !hn_end(@String.0, @String.1, 0) && !(@String.1 == "script" && string_contains(@String.0, "<!--"))
-      },
-      None -> false
-    }
-  }
-
-  -- Whether the text @String.0 holds "</" and one of the text-reading names
-  -- (vera_html_text_only) in any ASCII case, and a byte that ends the name.
-  fn hn_any_end(@String -> @Bool)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    hn_end(@String.0, "script", 0) || hn_end(@String.0, "style", 0) || hn_end(@String.0, "textarea", 0) || hn_end(@String.0, "title", 0) || hn_end(@String.0, "xmp", 0) || hn_end(@String.0, "iframe", 0) || hn_end(@String.0, "noembed", 0) || hn_end(@String.0, "noframes", 0) || hn_end(@String.0, "noscript", 0) || hn_end(@String.0, "plaintext", 0)
-  }
-
-  -- Whether the raw text of a script or style inside a text-reading element
-  -- holds none of their end tags.
-  fn hn_inside(@Array<HtmlNode> -> @Bool)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    match hn_texts(@Array<HtmlNode>.0, [], 0) {
-      Some(@Array<String>) -> !hn_any_end(string_join(@Array<String>.0, "")),
-      None -> true
-    }
-  }
-
-  -- Whether the element named @String.0 is written with the boundaries it
-  -- has: its names, and its raw text if it holds one.
-  fn hn_element(@String, @Map<String, String>, @Array<HtmlNode> -> @Bool)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    let @Nat = if string_length(@String.0) > 0 then {
-      string_char_code(@String.0, 0)
-    } else {
-      0
-    };
-    (@Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122) && hn_all(@String.0, 0, 1) && hn_attrs(map_keys(@Map<String, String>.0), 0) && (!vera_html_raw(@String.0) || hn_raw(@String.0, @Array<HtmlNode>.0))
-  }
-
-  -- Whether the bytes of @String.0 from @Nat.0 are all of the class @Nat.1:
-  -- 0 a tag name's bytes after the first, 1 an attribute name's.
-  fn hn_all(@String, @Nat, @Nat -> @Bool)
-    requires(true)
-    ensures(true)
-    decreases(string_length(@String.0) - @Nat.0)
-    effects(pure)
-  {
-    if @Nat.0 < string_length(@String.0) then {
-      let @Nat = string_char_code(@String.0, @Nat.0);
-      let @Bool = if @Nat.2 == 0 then {
-        @Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122 || @Nat.0 >= 48 && @Nat.0 <= 57 || @Nat.0 == 45
-      } else {
-        !(@Nat.0 == 9 || @Nat.0 == 10 || @Nat.0 == 11 || @Nat.0 == 12 || @Nat.0 == 13 || @Nat.0 == 32 || @Nat.0 == 34 || @Nat.0 == 39 || @Nat.0 == 60 || @Nat.0 == 62 || @Nat.0 == 47 || @Nat.0 == 61)
-      };
-      if @Bool.0 then {
-        hn_all(@String.0, @Nat.2, @Nat.1 + 1)
-      } else {
-        false
+    let @String = string_lower(@String.0);
+    let @Nat = vera_html_content(@String.0);
+    if @Nat.0 == 1 || @Nat.0 == 2 then {
+      match hn_texts(@Array<HtmlNode>.0, [], 0) {
+        Some(@Array<String>) -> {
+          let @String = string_join(@Array<String>.0, "");
+          @Nat.0 == 2 || vera_html_end(@String.0, string_concat("</", @String.1), 0) >= string_length(@String.0) && hn_held(@String.0, @String.1, @Nat.1)
+        },
+        None -> false
       }
     } else {
-      true
+      @Nat.0 != 3
     }
+  }
+
+  -- Whether every byte of the name @String.0 is of the class @Nat.0, and
+  -- there is one.
+  fn hn_all(@String, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    string_length(@String.0) > 0 && vera_html_span(@String.0, @Nat.0, 0) >= string_length(@String.0)
   }
 
   -- Whether the attribute names from the @Nat.0th are each one the grammar reads.
@@ -356,7 +1377,7 @@ where {
     effects(pure)
   {
     if @Nat.0 < array_length(@Array<String>.0) then {
-      if string_length(@Array<String>.0[@Nat.0]) > 0 && hn_all(@Array<String>.0[@Nat.0], 1, 0) then {
+      if hn_all(@Array<String>.0[@Nat.0], 2) then {
         hn_attrs(@Array<String>.0, @Nat.0 + 1)
       } else {
         false
@@ -366,43 +1387,41 @@ where {
     }
   }
 
-  -- Whether the steps from the @Nat.1th on are written with the boundaries
-  -- they have, @Nat.0 text-reading elements being open around the first: a
-  -- string written unescaped inside one, a comment's text or a script's or
-  -- style's, holds no end tag of any text-reading name.
-  fn hn_go(@Array<VeraHtmlStep>, @Nat, @Nat -> @Bool)
+  -- Whether the node, in the context @Nat.0 and entered from the step
+  -- numbered @Nat.1, is written with the boundaries it has.
+  fn hn_node(@HtmlNode, @Nat, @Nat -> @Bool)
     requires(true)
     ensures(true)
-    decreases(array_length(@Array<VeraHtmlStep>.0) - @Nat.1)
     effects(pure)
   {
-    if @Nat.1 < array_length(@Array<VeraHtmlStep>.0) then {
-      match @Array<VeraHtmlStep>.0[@Nat.1] {
+    match @HtmlNode.0 {
+      HtmlText(@String) -> true,
+      HtmlComment(@String) -> match vera_html_comment_end(@String.0, 0) {
+        Tuple(@String, @Nat) -> @String.0 == "" && hn_held(@String.1, "", @Nat.1)
+      },
+      HtmlDocument(@Option<String>, @Array<HtmlNode>) -> @Nat.1 == 0 && match @Option<String>.0 { Some(@String) -> !string_contains(@String.0, ">"), None -> true },
+      HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> vera_html_class(7, vera_byte_at(@String.0, 0)) && hn_all(@String.0, 1) && hn_attrs(map_keys(@Map<String, String>.0), 0) && hn_content(@String.0, @Array<HtmlNode>.0, @Nat.0)
+    }
+  }
+
+  -- Whether the steps from the @Nat.0th on are each written so.
+  -- @Array<Nat>.0 is the context of the children of each step before it.
+  fn hn_go(@Array<VeraHtmlStep>, @Array<Nat>, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<VeraHtmlStep>.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<VeraHtmlStep>.0) then {
+      match @Array<VeraHtmlStep>.0[@Nat.0] {
         Tuple(@HtmlNode, @Nat, @Bool) -> {
-          let @Bool = match @HtmlNode.0 {
-            HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> @Bool.0 || hn_element(@String.0, @Map<String, String>.0, @Array<HtmlNode>.0) && (@Nat.1 == 0 || !vera_html_raw(@String.0) || hn_inside(@Array<HtmlNode>.0)),
-            HtmlComment(@String) -> hn_comment(@String.0) && (@Nat.1 == 0 || !hn_any_end(@String.0)),
-            HtmlText(@String) -> true
-          };
-          let @Nat = match @HtmlNode.0 {
-            HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> if vera_html_text_only(@String.0) then {
-              if @Bool.1 then {
-                if @Nat.1 > 0 then {
-                  @Nat.1 - 1
-                } else {
-                  0
-                }
-              } else {
-                @Nat.1 + 1
-              }
-            } else {
-              @Nat.1
-            },
-            HtmlComment(@String) -> @Nat.1,
-            HtmlText(@String) -> @Nat.1
-          };
-          if @Bool.0 then {
-            hn_go(@Array<VeraHtmlStep>.0, @Nat.3 + 1, @Nat.0)
+          let @Nat = vera_html_kept(@Array<Nat>.0, @Nat.0);
+          if @Bool.0 || hn_node(@HtmlNode.0, @Nat.1, @Nat.0) then {
+            let @Nat = match @HtmlNode.0 {
+              HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> vera_html_within(@Nat.0, @String.0),
+              _ -> @Nat.0
+            };
+            hn_go(@Array<VeraHtmlStep>.0, array_append(@Array<Nat>.0, @Nat.0), @Nat.3 + 1)
           } else {
             false
           }
@@ -433,7 +1452,8 @@ where {
     string_replace(string_replace(string_replace(@String.0, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
   }
 
-  -- Whether the step numbered @Nat.0 enters a script or style element.
+  -- Whether the step numbered @Nat.0 enters an element whose content is raw
+  -- text.
   fn hs_raw(@Array<VeraHtmlStep>, @Nat -> @Bool)
     requires(true)
     ensures(true)
@@ -441,7 +1461,7 @@ where {
   {
     match vera_html_step(@Array<VeraHtmlStep>.0, @Nat.0) {
       Tuple(@HtmlNode, @Nat, @Bool) -> match @HtmlNode.0 {
-        HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> vera_html_raw(@String.0),
+        HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> vera_html_content(@String.0) == 1,
         _ -> false
       }
     }
@@ -489,7 +1509,15 @@ where {
             } else {
               array_append(@Array<String>.0, hs_esc(@String.0))
             },
-            HtmlComment(@String) -> array_append(array_append(array_append(@Array<String>.0, "<!--"), @String.0), "-->")
+            HtmlComment(@String) -> array_append(array_append(array_append(@Array<String>.0, "<!--"), @String.0), "-->"),
+            HtmlDocument(@Option<String>, @Array<HtmlNode>) -> match @Option<String>.0 {
+              Some(@String) -> if @Bool.0 then {
+                @Array<String>.0
+              } else {
+                array_append(array_append(array_append(@Array<String>.0, "<!DOCTYPE "), @String.0), ">")
+              },
+              None -> @Array<String>.0
+            }
           };
           hs_go(@Array<VeraHtmlStep>.0, @Array<String>.0, @Nat.1 + 1)
         }
@@ -545,74 +1573,12 @@ private fn html_query(@HtmlNode, @String -> @Result<Array<HtmlNode>, String>)
   }
 }
 where {
-  -- Whether byte @Nat.0 is of the class @Nat.1: 0 whitespace, 1 a name's
-  -- (an ASCII letter, digit, "-" or "_", or a byte of a character that is
-  -- not ASCII), 2 not whitespace.
-  fn hq_class(@Nat, @Nat -> @Bool)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    let @Bool = @Nat.0 == 9 || @Nat.0 == 10 || @Nat.0 == 11 || @Nat.0 == 12 || @Nat.0 == 13 || @Nat.0 == 32;
-    if @Nat.1 == 0 then {
-      @Bool.0
-    } else {
-      if @Nat.1 == 1 then {
-        @Nat.0 >= 65 && @Nat.0 <= 90 || @Nat.0 >= 97 && @Nat.0 <= 122 || @Nat.0 >= 48 && @Nat.0 <= 57 || @Nat.0 == 45 || @Nat.0 == 95 || @Nat.0 >= 128
-      } else {
-        !@Bool.0
-      }
-    }
-  }
-
-  -- The end of the run of class @Nat.1 in @String.0 that starts at @Nat.0.
-  fn hq_span(@String, @Nat, @Nat -> @Nat)
-    requires(true)
-    ensures(true)
-    decreases(string_length(@String.0) - @Nat.0)
-    effects(pure)
-  {
-    if @Nat.0 < string_length(@String.0) then {
-      if hq_class(@Nat.1, string_char_code(@String.0, @Nat.0)) then {
-        hq_span(@String.0, @Nat.1, @Nat.0 + 1)
-      } else {
-        @Nat.0
-      }
-    } else {
-      @Nat.0
-    }
-  }
-
-  -- The byte of @String.0 at @Nat.0 as an Err sentence writes it: itself
-  -- when printable ASCII, else its code point in Vera's escape form.
-  fn hq_char(@String, @Nat -> @String)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    if @Nat.0 < string_length(@String.0) then {
-      let @Nat = string_char_code(@String.0, @Nat.0);
-      if @Nat.0 >= 32 && @Nat.0 <= 126 then {
-        string_slice(@String.0, @Nat.1, @Nat.1 + 1)
-      } else {
-        let @String = if @Nat.0 >= 16 then {
-          string_slice("0123456789ABCDEF", @Nat.0 / 16 % 16, @Nat.0 / 16 % 16 + 1)
-        } else {
-          ""
-        };
-        string_join(["\\u{", @String.0, string_slice("0123456789ABCDEF", @Nat.0 % 16, @Nat.0 % 16 + 1), "}"], "")
-      }
-    } else {
-      ""
-    }
-  }
-
   fn hq_unexpected(@String, @Nat -> @String)
     requires(true)
     ensures(true)
     effects(pure)
   {
-    string_join(["html_query: unexpected \"", hq_char(@String.0, @Nat.0), "\" at byte ", nat_to_string(@Nat.0), " in the selector"], "")
+    string_join(["html_query: unexpected \"", vera_html_char(@String.0, @Nat.0), "\" at byte ", nat_to_string(@Nat.0), " in the selector"], "")
   }
 
   fn hq_no_name(@String, @Nat -> @String)
@@ -620,7 +1586,7 @@ where {
     ensures(true)
     effects(pure)
   {
-    string_join(["html_query: \"", hq_char(@String.0, @Nat.0), "\" at byte ", nat_to_string(@Nat.0), " is not followed by a name"], "")
+    string_join(["html_query: \"", vera_html_char(@String.0, @Nat.0), "\" at byte ", nat_to_string(@Nat.0), " is not followed by a name"], "")
   }
 
   -- The compounds of the selector from @Nat.0, after @Array<VeraHtmlSel>.0.
@@ -630,7 +1596,7 @@ where {
     decreases(string_length(@String.0) - @Nat.0)
     effects(pure)
   {
-    let @Nat = hq_span(@String.0, 0, @Nat.0);
+    let @Nat = vera_html_span(@String.0, 0, @Nat.0);
     if @Nat.0 >= string_length(@String.0) then {
       if array_length(@Array<VeraHtmlSel>.0) == 0 then {
         Err("html_query: the selector is empty")
@@ -660,7 +1626,7 @@ where {
         } else {
           @Nat.2 + 1
         };
-        let @Nat = hq_span(@String.0, 1, @Nat.0);
+        let @Nat = vera_html_span(@String.0, 6, @Nat.0);
         if @Nat.0 == @Nat.1 then {
           if @Nat.2 == 0 then {
             Err(hq_unexpected(@String.0, @Nat.4))
@@ -692,9 +1658,9 @@ where {
     decreases(string_length(@String.1) - @Nat.0)
     effects(pure)
   {
-    let @Nat = hq_span(@String.1, 0, @Nat.0);
+    let @Nat = vera_html_span(@String.1, 0, @Nat.0);
     if @Nat.0 < string_length(@String.1) then {
-      let @Nat = hq_span(@String.1, 2, @Nat.0);
+      let @Nat = vera_html_span(@String.1, 5, @Nat.0);
       if string_slice(@String.1, @Nat.1, @Nat.0) == @String.0 then {
         true
       } else {
@@ -750,19 +1716,6 @@ where {
     }
   }
 
-  -- The count kept for the step numbered @Nat.0, or 0 for none.
-  fn hq_count(@Array<Nat>, @Nat -> @Nat)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<Nat>.0) then {
-      @Array<Nat>.0[@Nat.0 - 1]
-    } else {
-      0
-    }
-  }
-
   -- The results from step @Nat.0 on: the compounds, the steps, the counts
   -- kept so far (one for each step before it) and the results so far.
   fn hq_go(@Array<VeraHtmlSel>, @Array<VeraHtmlStep>, @Array<Nat>, @Array<HtmlNode>, @Nat -> @Array<HtmlNode>)
@@ -774,7 +1727,7 @@ where {
     if @Nat.0 < array_length(@Array<VeraHtmlStep>.0) then {
       match @Array<VeraHtmlStep>.0[@Nat.0] {
         Tuple(@HtmlNode, @Nat, @Bool) -> {
-          let @Nat = hq_count(@Array<Nat>.0, @Nat.0);
+          let @Nat = vera_html_kept(@Array<Nat>.0, @Nat.0);
           let @Nat = if array_length(@Array<VeraHtmlSel>.0) >= 1 then {
             array_length(@Array<VeraHtmlSel>.0) - 1
           } else {

@@ -28,7 +28,7 @@ declares and what a host binds.
 generation can emit, in the order a module declares them: the families in
 :data:`HOST_FAMILIES`' order, and the rows of a family in the order they are
 listed here.  That order is load-bearing.  The io, regex and decimal
-rows are listed by name, while the html, http, async, db, random and
+rows are listed by name, while the http, async, db, random and
 math rows keep the order the modules have always declared them in, which is
 not sorted.  A per-instance row (a ``State`` cell by its type) is one row,
 declared once for each instance a module uses.
@@ -540,10 +540,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.81", lowering=Inline("_translate_url_parse")),
     _fn("url_join", (_URL_PARTS,), STRING,
         since="0.0.81", lowering=Inline("_translate_url_join")),
-    # --- Html (§9.7.4): the parser is a host import; the readers and
-    # `html_attr` are the library's (`html.vera`, #1731) ------------------
-    _fn("html_parse", (STRING,), _result(_HTML, STRING),
-        since="0.0.100", lowering=Host("_translate_html_parse", "html")),
     # --- Regex (§9.6.15): host imports ------------------------------------
     _fn("regex_match", (STRING, STRING), _result(BOOL, STRING),
         since="0.0.86", lowering=Host("_translate_regex_match", "regex")),
@@ -711,7 +707,9 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "json_get_bool": "0.0.119",
     "json_get_int": "0.0.119",
     "json_get_array": "0.0.119",
-    # --- Html: the readers and the accessor (`html.vera`, #1731) ---------
+    # --- Html: the parser, the readers and the accessor (`html.vera`,
+    # #1731) --------------------------------------------------------------
+    "html_parse": "0.0.100",
     "html_to_string": "0.0.100",
     "html_query": "0.0.100",
     "html_text": "0.0.100",
@@ -951,7 +949,6 @@ HOST_FAMILIES: tuple[HostFamily, ...] = (
     HostFamily("regex", Style.GROUPED, Gate.NAMES),
     HostFamily("decimal", Style.SEPARATE, Gate.NAMES),
     HostFamily("wrap", Style.SEPARATE, Gate.FLAG),
-    HostFamily("html", Style.GROUPED, Gate.NAMES),
     HostFamily("http", Style.GROUPED, Gate.NAMES),
     HostFamily("async", Style.GROUPED, Gate.NAMES),
     HostFamily("inference", Style.GROUPED, Gate.NAMES),
@@ -1044,9 +1041,6 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
     # --- The wrap table's destructor (#573): declared when any wrapper
     # is, and called by `$gc_collect`'s phase 2c ----------------------------
     HostImport("host_decref_handle", "wrap", ("i32", "i32")),
-    # --- Html: the parser builds an `HtmlElement`'s `Map` through the
-    # module's own functions (#1676) ----------------------------------------
-    _heap("html", "html_parse", _I32_PAIR, ("i32",)),
     # --- Http effect operations --------------------------------------------
     _heap("http", "http_get", _I32_PAIR, ("i32",), "Http.get"),
     _heap("http", "http_post", ("i32", "i32", "i32", "i32"), ("i32",), "Http.post"),

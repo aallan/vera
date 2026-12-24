@@ -24,10 +24,9 @@ with no adversarial input registered fails it
 (`test_every_registered_host_builtin_has_cells`).  Each cell runs natively
 and on the browser runtime (Node), the same module bytes; its result is a
 value of the declared type, or a refusal the spec names.  The HTML
-readers whose total signature trapped on a deep tree, `html_to_string`,
-`html_text` and `html_query`, are the library's now and not host imports
-(#1731), so they are not cells here; `tests/test_html_in_module_1731.py`
-runs them on a tree 20,000 deep.
+functions are the library's now and not host imports (#1731), so they are
+not cells here; `tests/test_html_in_module_1731.py` and
+`tests/test_html_parse_in_module_1731.py` run them on a tree 20,000 deep.
 
 The reported instances are unparametrised `repro` tests.
 """
@@ -54,25 +53,12 @@ pytestmark = [
     pytest.mark.matrix(decides=[
         "vera/runtime/boundary.py",
         "vera/runtime/regex.py",
-        "vera/runtime/html.py",
         "vera/runtime/decimal.py",
         "vera/runtime/heap.py",
         "vera/codegen/api.py",
         "vera/browser/runtime.mjs",
     ]),
 ]
-
-
-@pytest.fixture(autouse=True)
-def _finalizers_at_the_recursion_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A `RecursionError` deep in a host walk runs wasmtime's own finalizers
-    (`Managed.__del__`) at the recursion limit, where they fail and Python
-    reports each as an ignored exception, as `main` does on the same inputs
-    (`html_parse` of 1,000 nested elements).  pytest's own hook fails to
-    format them there too, which no warning filter reaches, so this file's
-    tests, which provoke the depth on purpose, take the reports.  Part 2 of
-    #1502 makes the walks iterative, and with it the depth goes."""
-    monkeypatch.setattr("sys.unraisablehook", lambda _report: None)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -140,16 +126,6 @@ private fn show_rj(@Result<Json, String> -> @String)
     Err(@String) -> string_concat("Err: ", @String.0)
   }
 }
-
-private fn show_rh(@Result<HtmlNode, String> -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  match @Result<HtmlNode, String>.0 {
-    Ok(@HtmlNode) -> "Ok",
-    Err(@String) -> string_concat("Err: ", @String.0)
-  }
-}
-
 
 private fn show_od(@Option<Decimal> -> @String)
   requires(true) ensures(true) effects(pure)
@@ -239,10 +215,6 @@ class Cell:
     found: tuple[tuple[str, ...], str] = ((), "")
 
 
-def _deep_html_text() -> str:
-    return f'nest("<b>", "</b>", {DEEP})'
-
-
 #: Every registered pure host import's adversarial inputs, by built-in.
 CELLS: dict[str, tuple[Cell, ...]] = {
     # --- Regex: a Result; every cell returns Ok or Err ---------------------
@@ -258,17 +230,6 @@ CELLS: dict[str, tuple[Cell, ...]] = {
         ("regex_find_all", "regex_find_all", "show_ra", ""),
         ("regex_replace", "regex_replace", "show_rs", ', "x"'),
     )},
-    # --- HTML ----------------------------------------------------------------
-    "html_parse": (
-        Cell("nesting depth", f"show_rh(html_parse({_deep_html_text()}))"),
-        Cell("sibling width", f'show_rh(html_parse(string_repeat("<i>x</i>", {WIDE})))'),
-        Cell("long numeral", 'show_rh(html_parse(string_concat("&#", string_concat(string_repeat("9", 5000), ";"))))'),
-        Cell("long numeral (leading zeros)",
-             'show_rh(html_parse(string_concat("&#", string_concat(string_repeat("0", 5000), "65;"))))'),
-        Cell("long numeral (hex)", 'show_rh(html_parse(string_concat("&#x", string_concat(string_repeat("f", 5000), ";"))))'),
-        Cell("long numeral (attribute)",
-             'show_rh(html_parse(string_concat("<a title=\\"&#", string_concat(string_repeat("9", 5000), ";\\">x</a>"))))'),
-    ),
     # --- Decimal -------------------------------------------------------------
     "decimal_from_string": (
         Cell("long exponent", 'show_od(decimal_from_string(string_concat("1e", string_repeat("0", 5000))))'),
@@ -436,7 +397,6 @@ def test_the_failure_valued_builtins_are_the_result_and_option_ones() -> None:
     assert failing == {
         "regex_match": Failure.ERR, "regex_find": Failure.ERR,
         "regex_find_all": Failure.ERR, "regex_replace": Failure.ERR,
-        "html_parse": Failure.ERR,
         "decimal_div": Failure.NONE, "decimal_from_string": Failure.NONE,
     }
 
@@ -476,12 +436,12 @@ public fn long_integer(@Unit -> @String)
   requires(true) ensures(true) effects(pure)
 { show_rj(json_parse(string_repeat("1", 5000))) }
 
-public fn deep_then_go_on(@Unit -> @Unit)
+public fn fail_then_go_on(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  IO.print(show_rj(json_parse(nest("[", "]", 5000))));
+  IO.print(show_ra(regex_find_all("abab", "a")));
   IO.print("|");
-  IO.print(show_rh(html_parse(nest("<b>", "</b>", 5000))));
+  IO.print(show_ra(regex_find_all("abab", "b")));
   IO.print("|");
   let @Json = deep_json(200);
   let @String = json_stringify(@Json.0);
@@ -541,22 +501,55 @@ def test_repro_json_long_integer_has_the_pinned_message() -> None:
 
 
 def test_repro_the_module_goes_on_after_a_caught_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A `RecursionError` caught mid-marshalling leaves the module usable:
-    the roots the host pushed are released, and a later allocation and a
-    collection (one on every allocation, under eager GC) run correctly."""
+    """A failure in the middle of a binding's work leaves the module usable:
+    the root the host pushed and did not pop is released before the failure
+    value is built, so the next call starts at the same shadow-stack
+    pointer, and a later allocation and a collection (one on every
+    allocation, under eager GC) run correctly.  The binding's array builder
+    is made to push a root and raise, so no Python's recursion limit, and no
+    library's own exception, decides what this reads."""
+    from vera.runtime import heap, regex, runtime_export
+
+    entered: list[object] = []
+
+    def pushes_then_raises(caller: object, strings: list[str]) -> object:
+        entered.append(caller[runtime_export("gc_sp")].value(caller))  # type: ignore[index]
+        pointer, _count = heap._alloc_array_of_strings(caller, strings)  # type: ignore[arg-type]
+        caller[runtime_export("gc_push")](caller, pointer)  # type: ignore[index]
+        raise ValueError(_SENTINEL)
+
     monkeypatch.setenv("VERA_EAGER_GC", "1")
     compiled = pipeline.compile(_REPRO, file="repro_eager.vera")
     assert compiled.ok
-    ran = pipeline.run(compiled, "deep_then_go_on")
+    monkeypatch.setattr(regex, "_alloc_array_of_strings", pushes_then_raises)
+    ran = pipeline.run(compiled, "fail_then_go_on")
     # `execution` raises a trap that ended the run, after its last print too.
-    parts = ran.execution.stdout.split("|")
-    # `json_parse` is the module's own (spec §9.7.1): its depth is bounded
-    # only by memory.
-    assert parts[0] == "Ok: array"
-    assert parts[1] == ("Err: html_parse cannot process this input on this host: "
-                        "it is nested more deeply than this host can follow")
-    assert parts[2] == str(len("[" * 200 + "null" + "]" * 200))
-    assert parts[3] == "Ok: array"
+    refused = ("Err: regex_find_all cannot process this input on this host: "
+               "this host's implementation failed on it")
+    assert ran.execution.stdout.split("|") == [
+        refused, refused, str(len("[" * 200 + "null" + "]" * 200)), "Ok: array"]
+    assert len(entered) == 2 and entered[0] == entered[1], entered
+
+
+@pytest.mark.skipif(NODE is None, reason="Node.js is not on PATH")
+def test_repro_a_regex_that_fills_the_browsers_stack_says_memory(tmp_path: Path) -> None:
+    """V8 throws "Maximum call stack size exceeded" when a repeated group
+    over a long text fills the stack it backtracks on.  The program was told
+    that its text, which holds no nesting, "is nested more deeply than this
+    host can follow"."""
+    compiled = pipeline.compile(_HELPERS + """
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO>)
+{ IO.print(show_rb(regex_match(string_repeat("ab", 8000000), "^(?:a|b)*$"))) }
+""", file="backtrack.vera")
+    assert compiled.ok, compiled.diagnostics
+    wasm = tmp_path / "backtrack.wasm"
+    wasm.write_bytes(compiled.result.wasm_bytes)
+    proc = subprocess.run(harness_command(wasm, "--fn", "main"), capture_output=True,
+                          text=True, encoding="utf-8", timeout=120, check=False)
+    assert json.loads(proc.stdout).get("stdout") == (
+        "Err: regex_match cannot process this input on this host: "
+        "it needs more memory than this host can allocate"), proc.stdout[-500:]
 
 
 def test_repro_a_named_refusal_passes_the_boundary() -> None:
@@ -573,8 +566,11 @@ def test_repro_the_debug_flag_reraises(monkeypatch: pytest.MonkeyPatch) -> None:
     """`VERA_DEBUG_HOST_ERRORS=1` re-raises the host's own exception
     (ENVIRONMENT.md), past the wrapper as past `execute()`'s conversion."""
     monkeypatch.setenv("VERA_DEBUG_HOST_ERRORS", "1")
-    with pytest.raises(RecursionError):
-        pipeline.run(_repro(), "deep_then_go_on")
+    compiled = _repro()
+    with monkeypatch.context() as patch, pytest.raises(ValueError) as raised:
+        patch.setattr("re.search", _raise_sentinel)
+        pipeline.run(compiled, "big_repeat")
+    assert str(raised.value) == _SENTINEL
 
 
 def test_repro_the_wrapper_passes_the_runtime_trap_types() -> None:
@@ -617,12 +613,6 @@ public fn rf(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   IO.print(match regex_find_all("a1b22c333", "[0-9]+") { Ok(@Array<String>) -> nat_to_string(array_length(@Array<String>.0)), Err(@String) -> string_concat("Err: ", @String.0) })
-}
-
-public fn hp(@Unit -> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{
-  IO.print(match html_parse("<a title=\"t\">x</a>") { Ok(@HtmlNode) -> "Ok", Err(@String) -> string_concat("Err: ", @String.0) })
 }
 
 public fn dfs(@Unit -> @Unit)
@@ -680,8 +670,6 @@ class Invariant:
     kind: str
     #: Text the message holds on both hosts (empty: the kind's own).
     names: str
-    #: The hosts the import reaches the broken invariant on.
-    hosts: tuple[str, ...] = ("native", "browser")
 
 
 INVARIANTS: dict[str, Invariant] = {
@@ -689,14 +677,6 @@ INVARIANTS: dict[str, Invariant] = {
     # `$gc_push` on both hosts.
     "missing $gc_push (regex_find_all)": Invariant(
         "rf", _drop('  (export "vera.gc_push" (func $gc_push))\n'), "host_error", "gc_push"),
-    # `html_parse` is the one failure-valued import that builds a map (an
-    # element's attributes).  Natively only: the Node harness has no
-    # `DOMParser`, so the browser's `html_parse` returns its `Err` before
-    # it builds anything, and no failure-valued import reaches a map
-    # export in Node.
-    "missing map export (html_parse)": Invariant(
-        "hp", _drop('  (export "map_from_arrays$ks_vs" (func $map_from_arrays$ks_vs))\n'),
-        "host_error", "map_from_arrays$ks_vs", hosts=("native",)),
     "missing register_wrapper (decimal_from_string)": Invariant(
         "dfs", _drop('  (export "vera.register_wrapper" (func $register_wrapper))\n'),
         "host_error", "register_wrapper"),
@@ -711,8 +691,8 @@ INVARIANTS: dict[str, Invariant] = {
     "stale Decimal handle (decimal_div)": Invariant(
         "dd", _forged_args("$vera.decimal_div", 99999, 99998), "host_error",
         "Decimal handle 99999 names no value"),
-    "string past the end of memory (html_parse)": Invariant(
-        "hp", _forged_args("$vera.html_parse", 2147483000, 100), "out_of_bounds", ""),
+    "string past the end of memory (decimal_from_string)": Invariant(
+        "dfs", _forged_args("$vera.decimal_from_string", 2147483000, 100), "out_of_bounds", ""),
     "pattern past the end of memory (regex_match)": Invariant(
         "rm", _forged_args("$vera.regex_match", 0, 0, 2147483000, 100), "out_of_bounds", ""),
 }
@@ -735,7 +715,7 @@ def _invariant_module(name: str) -> tuple[object, bytes]:
 
 def _invariant_cells() -> list[object]:
     return [pytest.param(name, host, id=f"{name.split(' (')[0].replace(' ', '_')}-{host}")
-            for name, invariant in INVARIANTS.items() for host in invariant.hosts]
+            for name, invariant in INVARIANTS.items() for host in ("native", "browser")]
 
 
 @pytest.mark.parametrize(("name", "host"), _invariant_cells())
@@ -814,7 +794,7 @@ public fn main(@Unit -> @Unit)
 #: Each cause the boundary names, as the Python host raises it and as V8
 #: throws it: the two runtimes must give the same sentence (spec §12.7.4).
 _CAUSES = {
-    "nesting": (RecursionError, "new RangeError('Maximum call stack size exceeded')"),
+    "memory (a regular expression's stack)": (MemoryError, "new RangeError('Maximum call stack size exceeded')"),
     "memory (string)": (MemoryError, "new RangeError('Invalid string length')"),
     "memory (buffer)": (MemoryError, "new RangeError('Array buffer allocation failed')"),
     "memory (array)": (MemoryError, "new RangeError('Invalid array length')"),
@@ -834,7 +814,7 @@ def test_both_runtimes_give_the_same_sentence_for_a_cause(cause: str, tmp_path: 
     from vera.runtime.boundary import refusal_message
 
     exc_type, js_exc = _CAUSES[cause]
-    expected = refusal_message("html_parse", exc_type("full"))
+    expected = refusal_message("regex_match", exc_type("full"))
     runtime = (ROOT / "vera" / "browser" / "runtime.mjs").read_text(encoding="utf-8")
 
     def lift(start: str, end: str) -> str:
@@ -844,7 +824,7 @@ def test_both_runtimes_give_the_same_sentence_for_a_cause(cause: str, tmp_path: 
     script = "\n".join((
         lift("const ALLOCATION_FAILED =", ";\n"),
         lift("function refusalMessage(builtin, e) {", "\n}\n"),
-        f"process.stdout.write(refusalMessage('html_parse', {js_exc}));",
+        f"process.stdout.write(refusalMessage('regex_match', {js_exc}));",
     ))
     probe = tmp_path / "cause.mjs"
     probe.write_text(script, encoding="utf-8")
@@ -858,9 +838,10 @@ def test_both_runtimes_give_the_same_sentence_for_a_cause(cause: str, tmp_path: 
 # A host that caught an exception and returned its text
 # ---------------------------------------------------------------------------
 #
-# The class of the old `json_parse` long-integer row and the `html_parse` long
-# character reference: a host binding caught a library's exception before the
-# boundary saw it and returned the library's text as its `Err`.  Each cell
+# The class of the long-integer row of the host's `json_parse` and the long
+# character reference of its `html_parse`, both the library's now (#1731): a
+# host binding caught a library's exception before the boundary saw it and
+# returned the library's text as its `Err`.  Each cell
 # makes the library raise an exception carrying a sentinel text on an ordinary
 # input, and requires the `Err` to carry the boundary's message, not the
 # sentinel.  A text the spec gives the built-in (an invalid pattern's, a
@@ -874,14 +855,13 @@ def _raise_sentinel(*_args: object, **_kwargs: object) -> object:
 
 
 _CAUGHT = {
-    "html_parse": ("html.unescape", 'show_rh(html_parse("a &amp; b"))'),
+    "regex_match": ("re.search", 'show_rb(regex_match("aaa", "a"))'),
 }
 
 
 @pytest.mark.parametrize("builtin", list(_CAUGHT))
 def test_a_library_exception_reaches_the_boundary(builtin: str, monkeypatch: pytest.MonkeyPatch) -> None:
     target, body = _CAUGHT[builtin]
-    monkeypatch.setattr(target, _raise_sentinel)
     source = _HELPERS + f"""
 public fn main(@Unit -> @String)
   requires(true) ensures(true) effects(pure)
@@ -889,90 +869,12 @@ public fn main(@Unit -> @String)
   {body}
 }}
 """
-    ran = pipeline.run(source, "main", file=f"caught_{builtin}.vera")
+    compiled = pipeline.compile(source, file=f"caught_{builtin}.vera")
+    assert compiled.ok, compiled.diagnostics
+    monkeypatch.setattr(target, _raise_sentinel)
+    ran = pipeline.run(compiled, "main")
     assert ran.value == (f"Err: {builtin} cannot process this input on this host: "
                          "this host's implementation failed on it")
-
-
-_CHARREFS = _HELPERS + r"""
-private fn text_of(@Result<HtmlNode, String> -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  match @Result<HtmlNode, String>.0 {
-    Ok(@HtmlNode) -> html_text(@HtmlNode.0),
-    Err(@String) -> string_concat("Err: ", @String.0)
-  }
-}
-
-public fn long_decimal(@Unit -> @String)
-  requires(true) ensures(true) effects(pure)
-{ text_of(html_parse(string_concat("<p>&#", string_concat(string_repeat("9", 5000), ";</p>")))) }
-
-public fn long_zeros(@Unit -> @String)
-  requires(true) ensures(true) effects(pure)
-{ text_of(html_parse(string_concat("<p>&#", string_concat(string_repeat("0", 5000), "65;</p>")))) }
-
-public fn long_hex(@Unit -> @String)
-  requires(true) ensures(true) effects(pure)
-{ text_of(html_parse(string_concat("<p>&#x", string_concat(string_repeat("F", 5000), "</p>")))) }
-
-public fn long_attribute(@Unit -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  match html_parse(string_concat("<a title=\"&#", string_concat(string_repeat("9", 5000), ";\">x</a>"))) {
-    Ok(@HtmlNode) -> match html_attr(@HtmlNode.0, "title") { Some(@String) -> @String.0, None -> "None" },
-    Err(@String) -> string_concat("Err: ", @String.0)
-  }
-}
-"""
-
-
-@pytest.mark.parametrize(("fn", "expected"), [
-    pytest.param(fn, expected, id=fn) for fn, expected in (
-        ("long_decimal", "\ufffd"), ("long_zeros", "A"), ("long_hex", "\ufffd"), ("long_attribute", "\ufffd"))
-])
-def test_repro_html_long_character_reference_is_read(fn: str, expected: str) -> None:
-    """`html_parse` of a numeric character reference of more than 4,300
-    digits returned Python's integer-string limit as its `Err`, advice to
-    call `sys.set_int_max_str_digits()` and all.  The HTML standard reads a
-    reference past U+10FFFF as U+FFFD, as the parser does for a shorter one,
-    and leading zeros leave its value."""
-    compiled = pipeline.compile(_CHARREFS, file="charrefs.vera")
-    assert compiled.ok, compiled.diagnostics
-    assert pipeline.run(compiled, fn).value == expected
-
-
-def _charref_forms() -> list[str]:
-    values = (0, 9, 10, 0x41, 0x7F, 0x80, 0x9F, 0xA0, 0xD7FF, 0xD800, 0xDFFF, 0xE000, 0xFFFD,
-              0x10FFFF, 0x110000, 99_999_999, 100_000_000, 0xFFFF_FFFF, 0x1_0000_0000)
-    forms = []
-    for v in values:
-        for digits in (str(v), f"x{v:x}", f"X{v:X}"):
-            for zeros in (0, 1, 7):
-                head = digits[0] if digits[0] in "xX" else ""
-                body = digits[len(head):]
-                for tail in (";", "", " t"):
-                    forms.append(f"&#{head}{'0' * zeros}{body}{tail}")
-    return forms
-
-
-def test_bounded_unescape_is_html_unescape_where_that_reads_the_reference() -> None:
-    """Every numeric reference shape `html.unescape` reads (decimal, `x`,
-    `X`, leading zeros, with and without its `;`, values across the
-    replacement boundaries) unescapes as it did; the bounded reading only
-    differs where `int()` would refuse the digits."""
-    import html
-
-    from vera.runtime.html import bounded_unescape
-
-    for form in _charref_forms():
-        assert bounded_unescape(form) == html.unescape(form), form
-        assert bounded_unescape(f"a{form}b&amp;") == html.unescape(f"a{form}b&amp;"), form
-    for long in ("&#" + "0" * 5000 + "65;", "&#x" + "0" * 5000 + "41", "&#" + "9" * 5000 + ";",
-                 "&#x" + "f" * 5000):
-        short = "&#" + ("x" if "x" in long else "") + long[2 + ("x" in long):].lstrip("0")
-        expected = "\ufffd" if len(short.strip("&#x;")) > 8 else html.unescape(short)
-        assert bounded_unescape(long) == expected, long[:20]
 
 
 # ---------------------------------------------------------------------------

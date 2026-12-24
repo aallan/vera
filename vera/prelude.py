@@ -299,7 +299,7 @@ _JSON_NAMES = frozenset({
     "json_get_int", "json_get_array",
 })
 _HTML_NAMES = frozenset({
-    "HtmlNode", "HtmlElement", "HtmlText", "HtmlComment",
+    "HtmlNode", "HtmlElement", "HtmlText", "HtmlComment", "HtmlDocument",
     "html_parse", "html_to_string", "html_query", "html_text",
     "html_attr",
 })

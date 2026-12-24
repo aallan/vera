@@ -16,16 +16,14 @@ vera run --target wasi-p2 program.vera       # execute under the built-in wasip2
 
 **Status: Partially implemented.**  The target covers the **IO and Random host
 families** (Section 13.4).  It is not a blanket "WASI 0.2 compliant"
-mode: a program using any other host family (Http, Decimal, Html,
+mode: a program using any other host family (Http, Decimal,
 Regex, Inference, DB, State, Async) is rejected with a diagnostic
 naming the unsupported family, never silently compiled against the core
 target instead.  `Map` and `Set` are the module's own code (Section 9.4.3)
 and run in both worlds at every instance, and so are `json_parse` and
 `json_stringify` (Section 9.7.1), the five Markdown functions
 (Section 9.7.3), the logarithms and trigonometric functions
-(Section 9.6.10) and the HTML readers, `html_to_string`, `html_text`,
-`html_query` and `html_attr` (Section 9.7.4); the Html family is
-`html_parse`.
+(Section 9.6.10) and the five HTML functions (Section 9.7.4).
 
 The core `wasm` target (Chapters 11–12) is the default and the
 canonical compilation model; the browser runtime (Section 12.9) is
