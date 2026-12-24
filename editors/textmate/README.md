@@ -18,7 +18,7 @@ Then restart TextMate or select **Bundles → Bundle Editor → Reload Bundles**
 
 ## What gets highlighted
 
-The grammar covers the full Vera language. `scripts/render_lists.py` writes its effect names, and the effects line below, from the compiler's own effect registry, so a release cannot ship either one behind the registry.
+The grammar covers the full Vera language. `scripts/render_lists.py` writes its effect, built-in type and built-in constructor names, and the effects line below, from the compiler, so a release cannot ship any of them behind it.
 
 **Slot references** are the most distinctive feature of Vera syntax, and the bundle scopes them on their own. Full references like `@Int.0`, `@Array<String>.1`, and `@Nat.result` are scoped as `variable.other.slot`, while bare bindings in match arms (e.g. `Some(@Int)`) are scoped as `variable.other.slot-binding`. Both are visually distinct from all other tokens.
 
@@ -60,8 +60,8 @@ The grammar uses standard TextMate scope conventions, so it works with any colou
 | `IO`, `State`, `Exn` | `entity.name.type.effect.vera` |
 | `IO.print`, `Exn.throw` | effect + `entity.name.function.effect-op.vera` |
 | `Some`, `None`, `Ok`, `Err` | `entity.name.tag.constructor.vera` |
-| `Int`, `Bool`, `String` | `storage.type.primitive.vera` |
-| `Array`, `Option`, `Result` | `storage.type.composite.vera` |
+| `Int`, `Bool`, `String` | `support.type.primitive.vera` |
+| `Array`, `Option`, `Request` | `support.type.adt.vera` |
 | `true`, `false`, `pure` | `constant.language.vera` |
 | `?` (typed hole) | `constant.language.hole.vera` |
 | `->` | `keyword.operator.arrow.vera` |

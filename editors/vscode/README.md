@@ -125,8 +125,8 @@ The grammar uses standard TextMate scope conventions, so it works with any colou
 | `IO`, `State`, `Exn` | `entity.name.type.effect.vera` |
 | `IO.print`, `Exn.throw` | effect + `entity.name.function.effect-op.vera` |
 | `Some`, `None`, `Ok`, `Err` | `entity.name.tag.constructor.vera` |
-| `Int`, `Bool`, `String` | `storage.type.primitive.vera` |
-| `Array`, `Option`, `Result` | `storage.type.composite.vera` |
+| `Int`, `Bool`, `String` | `support.type.primitive.vera` |
+| `Array`, `Option`, `Request` | `support.type.adt.vera` |
 | `true`, `false`, `pure` | `constant.language.vera` |
 | `?` (typed hole) | `constant.language.hole.vera` |
 | `->` | `keyword.operator.arrow.vera` |
