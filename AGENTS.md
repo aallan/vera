@@ -77,7 +77,7 @@ See [TOOLCHAIN.md](TOOLCHAIN.md) for the CLI cookbook: driving the toolchain to 
 
 ### The language server: proof deltas without re-running the CLI
 
-For long editing sessions, `vera lsp` (install: `pip install -e ".[lsp]"`) keeps a warm incremental Z3 session alive, so verification feedback arrives at editor latency instead of cold-start latency. Any LSP client gets diagnostics (same error codes as `--json`), per-function verification-tier hints, hover types, slot go-to-definition, and typed-hole completion.
+For long editing sessions, `vera lsp` (install: `pip install -e ".[lsp]"`) keeps a warm incremental Z3 session alive, so verification feedback arrives at editor latency instead of cold-start latency. Any LSP client gets diagnostics (same error codes as `--json`), per-function verification-tier hints, hover types, go-to-definition, and typed-hole completion.
 
 Four custom methods are for agents; [LSP_SERVER.md](LSP_SERVER.md) gives their request and response shapes:
 

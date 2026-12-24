@@ -723,6 +723,7 @@ MARKED_FILES = (
     "test_gc_free_blocks_1718.py",
     "test_gc_heap_growth_1731.py",
     "test_gc_mark_width_1510.py",
+    "test_goto_definition_binding.py",
     "test_handler_value_guards_1542.py",
     "test_host_boundary_1502.py",
     "test_html_in_module_1731.py",

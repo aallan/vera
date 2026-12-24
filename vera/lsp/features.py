@@ -21,7 +21,10 @@ Feature scope (per the #222 plan):
   introduced by ``let`` / ``match`` bindings have no single
   signature-level definition site and return None (documented
   limitation; #181's refactoring engine is the eventual owner of full
-  binding resolution).
+  binding resolution).  A function's, a type's or a constructor's name
+  under the cursor → the name in the declaration it denotes, which is
+  the checker's own answer (:class:`vera.binding.Binding`, #1694): the
+  server resolves no name itself.
 - **Completion**: at a typed hole, the in-scope bindings recorded by
   the checker (each with its type), ranked innermost-first.
 """
@@ -34,6 +37,7 @@ from pathlib import Path
 from lsprotocol import types as lsp
 
 from vera import ast, naming
+from vera.binding import ENTRY
 from vera.checker.core import CheckArtifacts
 from vera.errors import (
     Diagnostic,
@@ -541,18 +545,60 @@ def hover_at(
 def definition_at(
     analysis: Analysis, position: lsp.Position,
 ) -> lsp.Location | None:
-    """``@T.n`` under the cursor → the parameter binding it names.
-
-    Signature-level resolution only: when the slot index exceeds the
-    parameter count for that type (the reference binds to a ``let`` or
-    ``match`` binding deeper in the body), there is no single
-    definition site to jump to and None is returned.
-    """
+    """The definition of what is under the cursor: a slot reference's
+    parameter, or the declaration a name denotes."""
     if analysis.program is None:
         return None
     line1 = position.line + 1
     col1 = analysis.index.utf16_to_cp(position.line, position.character) + 1
+    found = _slot_at(analysis.program, line1, col1)
+    if found is not None:
+        return _slot_definition(analysis, *found)
+    return _name_definition(analysis, line1, col1)
 
+
+def _name_definition(
+    analysis: Analysis, line1: int, col1: int,
+) -> lsp.Location | None:
+    """The name at (*line1*, *col1*) → the name in the declaration the
+    checker's binding says it denotes.
+
+    None where the binding names no declaration (an effect operation, a
+    name two imports supply, a name nothing declares) and where the
+    declaration is in no file: a built-in has none, and a prelude
+    function's or type's is in a buffer the compiler composes.  A module's
+    is placed by the text the resolver read, as its diagnostics are.
+    """
+    binding = analysis.artifacts.binding if analysis.artifacts else None
+    if analysis.program is None or binding is None:
+        return None
+    ident = next((
+        ident for node, ident in binding.uses(analysis.program)
+        if (span := getattr(node, "name_span", None)) is not None
+        and _span_contains(span, line1, col1)
+    ), None)
+    if ident is None:
+        return None
+    site = getattr(binding.declaration(ident), "name_span", None)
+    if site is None:
+        return None
+    if ident.owner == ENTRY:
+        return lsp.Location(
+            uri=analysis.uri, range=span_to_range(site, analysis.index))
+    for mod in analysis.modules:
+        if mod.path == ident.owner:
+            uri = _file_uri(str(mod.file_path))
+            index = LineIndex(_with_mark(mod.file_path, mod.source))
+            return None if uri is None else lsp.Location(
+                uri=uri, range=span_to_range(site, index))
+    return None
+
+
+def _slot_at(
+    program: ast.Program, line1: int, col1: int,
+) -> tuple[ast.SlotRef, ast.FnDecl, tuple[str, ...]] | None:
+    """The slot reference at (*line1*, *col1*), with the innermost function
+    containing it and the type parameters in scope over that function."""
     # Resolve against the INNERMOST function containing the cursor —
     # a slot inside a `where`-block function names that function's
     # parameters, not the enclosing top-level function's.
@@ -566,7 +612,7 @@ def definition_at(
     # `vera check --explain-slots` (#1217): the two surfaces answer the same
     # question about the same helper, so they accumulate in one place.
     in_scope_vars: tuple[str, ...] = ()
-    for tld in analysis.program.declarations:
+    for tld in program.declarations:
         if not isinstance(tld.decl, ast.FnDecl):
             continue
         for fn, fn_vars, _path in fn_scopes(tld.decl):
@@ -582,18 +628,27 @@ def definition_at(
     if enclosing is None:
         return None
 
-    slot: ast.SlotRef | None = None
     for node in walk_nodes(enclosing):
         if (
             isinstance(node, ast.SlotRef)
             and node.span is not None
             and _span_contains(node.span, line1, col1)
         ):
-            slot = node
-            break
-    if slot is None:
-        return None
+            return node, enclosing, in_scope_vars
+    return None
 
+
+def _slot_definition(
+    analysis: Analysis, slot: ast.SlotRef, enclosing: ast.FnDecl,
+    in_scope_vars: tuple[str, ...],
+) -> lsp.Location | None:
+    """``@T.n`` → the parameter binding of *enclosing* it names.
+
+    Signature-level resolution only: when the slot index exceeds the
+    parameter count for that type (the reference binds to a ``let`` or
+    ``match`` binding deeper in the body), there is no single
+    definition site to jump to and None is returned.
+    """
     # #1208: BOTH sides render through :mod:`vera.naming`, in ONE scope —
     # this module's env (the document being analysed owns `enclosing`)
     # narrowed by `fn_slot_scope`, the same narrowing `slot_table` applies to

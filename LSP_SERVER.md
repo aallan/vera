@@ -130,6 +130,20 @@ included) and publishes:
   reachable from its canonical spelling, and a reference inside a
   `where` helper resolves against that helper's own scope, including
   any `forall` variables it inherits from its parent.
+- **Go-to-definition on names**: a call goes to the name in the
+  declaration it calls, whether that is a function of the file, a
+  `where` helper, a generic function, or an imported module's function
+  called bare or by its path. A constructor, in an expression, a pattern
+  or a destructuring `let`, goes to its line in the `data` declaration,
+  and a data type's or an alias's name to that declaration. The answer is
+  the compiler's own: the server reads the binding the checker resolved
+  the program by, so it never names a declaration the program does not
+  use. Where that binding names none, there is no answer: a name two
+  imports both supply (`E155`), a name nothing declares, and an effect
+  operation, bare or qualified. A built-in or a standard library function
+  has none either, because its declaration is in no file an editor can
+  open. The cursor has to be on the name, not on the module path before
+  it. An imported declaration is placed by its file as saved on disk.
 - **Typed-hole completion**: with the cursor at a `?` hole,
   completion lists the in-scope bindings that fit, innermost first,
   each with its type.
