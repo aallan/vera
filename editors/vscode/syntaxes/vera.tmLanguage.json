@@ -54,11 +54,11 @@
 		},
 		{
 			"name": "variable.other.slot.vera",
-			"match": "@[A-Z][A-Za-z0-9_]*(?:<[^>]*>)*\\.(?:result|\\d+)"
+			"match": "@[A-Z][A-Za-z0-9_]*(<(?:[^<>-]|->|-(?!>)|\\g<1>)*>)?\\.(?:result|\\d+)\\b"
 		},
 		{
 			"name": "variable.other.slot-binding.vera",
-			"match": "@[A-Z][A-Za-z0-9_]*(?:<[^>]*>)*(?=\\s*[,)\\]}])"
+			"match": "@[A-Z][A-Za-z0-9_]*(<(?:[^<>-]|->|-(?!>)|\\g<1>)*>)?(?![A-Za-z0-9_]|\\s*[.<])"
 		},
 		{
 			"name": "constant.numeric.float.vera",

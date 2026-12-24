@@ -52,7 +52,7 @@ The grammar uses standard TextMate scope conventions, so it works with any colou
 | Vera construct | Scope |
 |---|---|
 | `@Int.0`, `@Array<String>.result` | `variable.other.slot.vera` |
-| `@Int` (in match binding) | `variable.other.slot-binding.vera` |
+| `@Int` (in a parameter, `let`, match arm, or refinement type) | `variable.other.slot-binding.vera` |
 | `requires`, `ensures`, `effects` | `keyword.contract.vera` |
 | `if`, `match`, `let`, `handle` | `keyword.control.vera` |
 | `fn`, `data`, `effect`, `import` | `keyword.declaration.vera` |
@@ -66,10 +66,6 @@ The grammar uses standard TextMate scope conventions, so it works with any colou
 | `?` (typed hole) | `constant.language.hole.vera` |
 | `->` | `keyword.operator.arrow.vera` |
 | `\|>` | `keyword.operator.pipe.vera` |
-
-## Known limitations
-
-Slot reference patterns (`variable.other.slot.vera` and `variable.other.slot-binding.vera`) use `(?:<[^>]*>)*` to match generic type arguments. It cannot match nested generics, so `@Array<Option<Int>>.0` is not highlighted as a slot reference. Single-level generics like `@Map<String, Int>.0` are. The limitation comes from TextMate's regex-only grammar engine.
 
 ## Compatibility
 

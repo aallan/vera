@@ -16,25 +16,24 @@ syntax sync fromstart
 syntax match veraInteger '\<\d\+\>'
 syntax match veraFloat '\<\d\+\.\d\+\%([eE][+-]\=\d\+\)\=\>'
 
-" Type-argument list, nested to three levels: <Int>, <Option<Int>>,
-" <String, Array<Option<Int>>>. Vim patterns do not recurse, so the depth
-" is spelled out, and three covers what Vera writes in practice. Beyond
-" that the slot match simply does not reach the closing brackets and the
-" veraGenericArgs region below picks them up instead — measured on
-" @Map<A, Map<B, Map<C, Option<D>>>>, where every bracket is still
-" highlighted, as a generic bracket rather than as part of the slot.
-let s:angles = '<\%([^<>]\|<\%([^<>]\|<[^<>]*>\)*>\)*>'
+" Type-argument list: <Int>, <Option<Int>>, <String, Array<Option<Int>>>.
+" Vim patterns do not recurse, so the loop writes the nesting out, one level
+" a turn. Beyond that the slot match does not reach the closing brackets and
+" the veraGenericArgs region below picks them up instead, as generic
+" brackets rather than as part of the slot. The ">" of an arrow in a function
+" type closes nothing.
+let s:angles = '<\%([^<>-]\|->\|->\@!\)*>'
+for s:level in range(4)
+	let s:angles = '<\%([^<>-]\|->\|->\@!\|' . s:angles . '\)*>'
+endfor
 
-" Slot references: @Type.index, @Type.result, and @Type bindings. The
-" lookahead also accepts "->", "=", and a bare ">" so a slot type is still
-" recognized before a signature's return arrow ("(@Color -> @Bool)"), a let
-" binding ("let @List<Int> = ..."), and the close of a tuple destructure
-" ("Tuple<@String, @Int>").
+" Slot references: @Type.index and @Type.result. A bare @Type is a binding
+" wherever no index follows, as in the parser.
 execute 'syntax match veraSlotRef ' .
-      \ string('@[A-Z][A-Za-z0-9_]*\%(' . s:angles . '\)*\.\%(result\|\d\+\)')
+      \ string('@[A-Z][A-Za-z0-9_]*\%(' . s:angles . '\)\=\.\%(result\|\d\+\)')
 execute 'syntax match veraSlotBinding ' .
       \ string('@[A-Z][A-Za-z0-9_]*\%(' . s:angles .
-      \        '\)*\ze\s*\%([,)\]}=>]\|->\)')
+      \        '\)\=\%([A-Za-z0-9_]\|\s*[.<]\)\@!')
 
 " Keywords
 syntax keyword veraStorageModifier public private
