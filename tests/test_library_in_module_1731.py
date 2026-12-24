@@ -327,6 +327,12 @@ USES: dict[str, tuple[str, int]] = {
     # program's to call: its use is a built-in whose body reaches it.
     "vera_json_cell": ("nat_to_int(string_length(json_stringify("
                        "JArray([JNull, JBool(true)]))))", 11),
+    # A one-character text read to its end, and an escape for a character of
+    # two bytes.
+    "vera_byte_at": ('match json_parse("7") { Ok(@Json) -> 8, Err(@String) -> 0 }', 8),
+    "vera_utf8": ('match json_parse("\\"\\\\u00e9\\"") { Ok(@Json) -> '
+                  'match @Json.0 { JString(@String) -> nat_to_int(string_length(@String.0)), '
+                  "_ -> 0 }, Err(@String) -> 0 }", 2),
     # Spec §9.7.3: a heading and a paragraph are two blocks; `# a` is a
     # heading of level 1 rendered in three bytes; the walks look inside a
     # document.
@@ -1449,9 +1455,13 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # at their 6, whose bound also proves `55 + @Nat.0` and `87 + @Nat.0`
     # (one `int_overflow` each from `tier3` to `verified`); `js_escape_byte`'s
     # `requires(@Nat.0 < 256)` is checked at run time over `string_char_code`.
-    "json_parse": {("verified", "requires"): 33, ("verified", "ensures"): 33,
-                   ("verified", "div_zero"): 19, ("verified", "int_overflow"): 23,
-                   ("tier3", "call_pre"): 9, ("verified", "call_pre"): 7,
+    # #1731: its reader of a byte and its UTF-8 encoder are the library's
+    # `vera_byte_at` and `vera_utf8`, which took their obligations with them;
+    # the code point it hands the encoder is an `Int` bound to a `Nat` twice.
+    "json_parse": {("verified", "requires"): 30, ("verified", "ensures"): 30,
+                   ("verified", "div_zero"): 7, ("verified", "int_overflow"): 14,
+                   ("tier3", "call_pre"): 8, ("verified", "call_pre"): 7,
+                   ("tier3", "nat_bind"): 2,
                    ("tier3", "decreases"): 6,
                    ("tier3", "index_bounds"): 6, ("tier3", "int_overflow"): 50,
                    ("tier3", "nat_sub"): 6,
@@ -1468,20 +1478,24 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                        ("tier3", "nat_bind"): 1, ("tier3", "nat_sub"): 2},
     # Spec §9.7.3.  A loop's measure is guarded by the loop's own test, so
     # a bound below its index is proved harmless rather than refuted.
-    "md_parse": {("verified", "requires"): 60, ("verified", "ensures"): 60,
+    # #1731: a byte is read by the library's `vera_byte_at`; a condition that
+    # calls it is not one the verifier reads, so three subtractions it guards
+    # moved from proved to checked at run time.
+    "md_parse": {("verified", "requires"): 59, ("verified", "ensures"): 59,
                  ("verified", "call_pre"): 7, ("verified", "index_bounds"): 8,
                  ("verified", "int_overflow"): 58,
                  ("verified", "nat_sub"): 6, ("verified", "refine_bind"): 35,
                  # #509: each `string_slice` call requires its positions on
                  # character boundaries, a clause checked at run time (E532):
-                 # 8 calls' preconditions checked at run time become 25.
-                 ("tier3", "call_pre"): 25, ("tier3", "decreases"): 23,
+                 # 8 calls' preconditions checked at run time become 25, less
+                 # the one in the reader of a byte.
+                 ("tier3", "call_pre"): 24, ("tier3", "decreases"): 23,
                  ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 80,
                  # Each frame the two parse walks push is bound before its
                  # append (21 proved and 12 checked at run time while the
                  # frame was written inside the append, which checked the
                  # whole stack): its fields are judged where it is bound.
-                 ("verified", "nat_bind"): 23, ("tier3", "nat_bind"): 2,
+                 ("verified", "nat_bind"): 20, ("tier3", "nat_bind"): 5,
                  ("tier3", "nat_sub"): 9,
                  ("tier3", "refine_bind"): 36},
     "md_render": {("verified", "requires"): 33, ("verified", "ensures"): 33,
@@ -1514,6 +1528,12 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # #1731: the work stack's cell json_parse and json_stringify share, a
     # function in the library's reserved namespace (spec section 9.1.2).
     "vera_json_cell": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    # #1731: the byte at a position and a code point's UTF-8, which the
+    # library's parsers share.
+    "vera_byte_at": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                     ("tier3", "call_pre"): 1},
+    "vera_utf8": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                  ("verified", "div_zero"): 12, ("verified", "int_overflow"): 9},
     # #1731: the three HTML readers (spec §9.7.4) and the library's own
     # functions they share.  Each walk's measure is a step budget the
     # verifier cannot bound, so every `decreases` is checked where it runs;
