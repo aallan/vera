@@ -10636,8 +10636,8 @@ class ContractVerifier:
         records narrowings in a `requires`, an `ensures` and a measure, where
         a `match` over a value that does not translate reaches one.
         """
-        if (result.status in ("verified", "ended")
-                or not self._contains_opaque_shadow(value)):
+        if result.status == "verified" or not self._contains_opaque_shadow(
+                value):
             return False
         return smt.check_valid(
             violation, list(assumptions),
@@ -10678,7 +10678,7 @@ class ContractVerifier:
             result = smt.check_valid(obligation, list(assumptions), in_range=True)
 
             if (
-                result.status not in ("verified", "ended")
+                result.status != "verified"
                 and (self._contains_opaque_shadow(lhs)
                      or self._contains_opaque_shadow(rhs))
                 and smt.check_valid(
@@ -10770,7 +10770,7 @@ class ContractVerifier:
             result = smt.check_valid(obligation, list(assumptions))
 
             if (
-                result.status not in ("verified", "ended")
+                result.status != "verified"
                 and self._contains_opaque_shadow(divisor)
                 and smt.check_valid(
                     divisor == z3.IntVal(0), list(assumptions),
@@ -11837,8 +11837,7 @@ class ContractVerifier:
                     decl.name, "refine_bind", value_node, "verified")
                 return
 
-            if (result.status != "ended"
-                    and self._contains_opaque_shadow(val)):
+            if self._contains_opaque_shadow(val):
                 # The value TRANSLATED, but into a placeholder standing for a
                 # slot the SMT layer could not read — a destructure component
                 # from a non-literal source, say.  Z3 will happily pick a

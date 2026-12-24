@@ -332,13 +332,14 @@ private fn small(@Int -> @Int)
 def _after_few(
         tail: str, *, contracts: str = "ensures(true)", effects: str = "pure",
         returns: str = "@Int", requires: str = "true", of: str = "@Int.0",
-        body: str = "let @Int = few({of}); true") -> str:
+        body: str = "let @Int = few({of}); true", before: str = "") -> str:
     """`t`, whose handled body learned `1 <= @Int.0 <= 5` before *tail*."""
     return _KIND_PRELUDE + (
         f"private fn t(@Int, @Nat, @Nat, @Int -> {returns})\n"
         f"  requires({requires})\n"
         f"  {contracts}\n  effects({effects})\n{{\n"
-        "  let @Bool = handle[Exn<Int>] {\n    throw(@Int) -> { false }\n"
+        f"  {before}let @Bool = handle[Exn<Int>] {{\n"
+        "    throw(@Int) -> { false }\n"
         f"  }} in {{\n    {body.replace('{of}', of)}\n  }};\n  {tail}\n}}\n")
 
 
@@ -381,6 +382,10 @@ KINDS: dict[str, tuple[str, tuple[str, str], str]] = {
     "decreases": ("decreases", ("tier3", "E544"), _after_few(
         _COUNT_UP.replace("<end>", "0"),
         contracts="ensures(true)\n  decreases(5 - @Int.0)")),
+    # A component taken apart has a term and no expression of its own.
+    "nat_projection": ("nat_bind", ("tier3", "E544"), _after_few(
+        "let Tuple<@Nat, @Int> = @Tuple<Int, Int>.0; 1",
+        before="let @Tuple<Int, Int> = Tuple(@Int.0, 1); ")),
     # A refinement narrowing left to its check has a code of its own, whose
     # rationale is the reason it was not proved.
     "refine_bind": ("refine_bind", ("tier3", "E506"),
@@ -1011,7 +1016,7 @@ def test_repro_a_fact_held_twice_in_a_handled_body_ends_with_it() -> None:
         ] == [4, 5, 6]
 
 
-@pytest.mark.parametrize("held", ["narrowed", "withheld"])
+@pytest.mark.parametrize("held", ["narrowed", "withheld", "of_a_value"])
 def test_a_query_reads_a_held_fact_only_in_its_scope(held: str) -> None:
     """A fact held apart from the base context is a premise of the queries
     its two points admit: none before it was learned, on either attempt,
@@ -1024,6 +1029,8 @@ def test_a_query_reads_a_held_fact_only_in_its_scope(held: str) -> None:
     smt._node_stack.append(id(second))
     if held == "narrowed":
         smt.assume_narrowed([x <= 7], {1})
+    elif held == "of_a_value":
+        smt.assume_of_value(x, x <= 7)
     else:
         smt.withhold(x <= 7)
     smt._node_stack.pop()
@@ -1031,8 +1038,9 @@ def test_a_query_reads_a_held_fact_only_in_its_scope(held: str) -> None:
     for node in (first, second, later):
         with smt.at_row(node, inclusive=True):
             read.append(smt.check_valid(x <= 7, []).status)
-    assert read == (["violated", "verified", "ended"] if held == "narrowed"
-                    else ["violated", "disclosed", "disclosed"])
+    assert read == (["violated", "disclosed", "disclosed"]
+                    if held == "withheld"
+                    else ["violated", "verified", "ended"])
 
 
 def test_a_stand_ins_facts_are_stated_once_in_a_scope(
