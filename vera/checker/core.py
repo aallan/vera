@@ -2152,8 +2152,14 @@ class TypeChecker(
             ]
             entry = ast.Program(
                 module=None, imports=(), declarations=(), span=None)
-        prelude, source = prelude_declarations(
-            entry, {m.path: m.program for m in modules})
+        # The prelude checked as a program of its own (`check_prelude_bodies`)
+        # is the prelude: it is bound with no second copy beside it.  Its
+        # declarations are the ones the prelude's cache hands every check
+        # (`vera.prelude._parsed_library`), so a second copy would be these
+        # same nodes, each call bound twice by its identity.  No call under
+        # it binds to a prelude declaration rather than its own.
+        prelude, source = ((), "") if self._prelude_namespace else (
+            prelude_declarations(entry, {m.path: m.program for m in modules}))
         self._bound_prelude = (prelude, source)
         return bind_program(entry, modules, prelude, refused=refused)
 
