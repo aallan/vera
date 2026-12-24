@@ -13,7 +13,8 @@ sbom.  Plan, lint, security and matrix-gate run on every pull request.
 A path is inert when it is one of the VS Code extension's own files, which
 vscode-extension.yml builds and tests: a file under ``editors/vscode/`` of a
 kind ``INERT_SUFFIXES`` or ``INERT_NAMES`` names, in no ``syntax`` or
-``syntaxes`` directory, and not a grammar by its name.  The two gates that
+``syntaxes`` directory, not a grammar by its name, and not one the suite
+reads (``SUITE_READS``).  The two gates that
 read files there are why: ``scripts/render_lists.py`` renders the effect
 list into the extension's grammar and discovers any other grammar under
 ``editors/`` (``GRAMMAR_DIRS``, ``GRAMMAR_SUFFIXES``), and
@@ -48,6 +49,12 @@ INERT_SUFFIXES: tuple[str, ...] = (".js", ".json", ".png")
 #: The extension's files of no suffix the table above names.
 INERT_NAMES: tuple[str, ...] = (".gitignore", ".vscodeignore", "LICENSE")
 
+#: The extension's files a test in the suite reads.
+SUITE_READS = frozenset({
+    # Its word pattern: tests/test_editor_slot_rules.py.
+    "editors/vscode/language-configuration.json",
+})
+
 #: scripts/render_lists.py's `_GRAMMAR_DIRS` and `_GRAMMAR_SUFFIXES`.
 GRAMMAR_DIRS = frozenset({"syntax", "syntaxes"})
 GRAMMAR_SUFFIXES: tuple[str, ...] = (
@@ -64,7 +71,7 @@ GIT_SELECTORS = (
 def is_inert(path: str) -> bool:
     """Whether *path*, repo-relative and POSIX, is one of the VS Code
     extension's own files that no filtered job reads."""
-    if not path.startswith(EXTENSION):
+    if not path.startswith(EXTENSION) or path in SUITE_READS:
         return False
     parts = PurePosixPath(path).parts
     name = parts[-1]
