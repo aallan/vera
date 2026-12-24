@@ -76,8 +76,10 @@ def _pooling_engine() -> wasmtime.Engine:
     """An engine with the pooling allocator `wasmtime serve` uses, each limit
     on one module or component at wasmtime's default.  The totals, how many
     instances may be alive at once, are lowered: they reserve address space
-    and refuse no component."""
+    and refuse no component.  Exceptions are on, as in `vera run`'s engine
+    (`vera/codegen/api.py`)."""
     config = wasmtime.Config()
+    config.wasm_exceptions = True
     pool = ffi.wasmtime_pooling_allocation_config_new()
     ffi.wasmtime_pooling_allocation_config_total_component_instances_set(pool, 2)
     ffi.wasmtime_pooling_allocation_config_total_core_instances_set(pool, 4)
@@ -203,15 +205,15 @@ SHAPES: dict[str, Shape] = {
 
 
 def _many(count: int) -> Shape:
-    """*count* distinct closures, each called once: closure `k` answers `k`
-    more than it is given, so a call through any other index changes the
-    sum."""
+    """*count* distinct closures, each called once: closure `k` answers
+    `k * k` more than it is given.  The answers are printed in call order,
+    so two closures that change places change the text."""
     if count == 0:
         return SHAPES["no_closure"]
-    calls = " + ".join(
-        f"apply_fn(fn(@Int -> @Int) effects(pure) {{ @Int.0 + {k * k} }}, {k})"
+    calls = ", ".join(
+        f"int_to_string(apply_fn(fn(@Int -> @Int) effects(pure) {{ @Int.0 + {k * k} }}, {k}))"
         for k in range(count))
-    return Shape(f"int_to_string({calls})", str(sum(k * k + k for k in range(count))))
+    return Shape(f"string_join([{calls}], \",\")", ",".join(str(k * k + k) for k in range(count)))
 
 
 #: None, one, and either side of each world's host operations.
