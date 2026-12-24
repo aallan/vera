@@ -402,6 +402,16 @@ USES: dict[str, tuple[str, int]] = {
     "vera_html_held": ('match html_parse("<svg><style><b></style></svg>") '
                        '{ Ok(@HtmlNode) -> 1, '
                        'Err(@String) -> 2 }', 2),
+    # The parts of a context: a `select` inside a `noscript` is both.
+    "vera_html_in": ('match html_parse("<noscript><select><style><b></style></select></noscript>") '
+                     '{ Ok(@HtmlNode) -> 1, '
+                     'Err(@String) -> nat_to_int(string_length(@String.0)) }', 96),
+    "vera_html_lost": ('match html_parse("<template><col></template>") '
+                       '{ Ok(@HtmlNode) -> 1, '
+                       'Err(@String) -> 2 }', 2),
+    "vera_html_refers": ('match html_parse("<svg><style>a&b</style></svg>") '
+                         '{ Ok(@HtmlNode) -> 1, '
+                         'Err(@String) -> 2 }', 2),
     "vera_html_kept": ('match html_query(HtmlElement("i", map_new(), [HtmlElement("b", map_new(), [])]), "i b") '
                        '{ Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0), Err(@String) -> 0 }', 1),
     "vera_html_writable": ('nat_to_int(string_length(html_to_string(HtmlElement("i", '
@@ -1602,12 +1612,12 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                            ("verified", "index_bounds"): 1,
                            ("verified", "int_overflow"): 6, ("tier3", "decreases"): 3,
                            ("tier3", "index_bounds"): 2},
-    "html_parse": {("verified", "requires"): 33, ("verified", "ensures"): 33,
+    "html_parse": {("verified", "requires"): 34, ("verified", "ensures"): 34,
                    ("verified", "call_pre"): 3, ("verified", "div_zero"): 2,
                    ("verified", "int_overflow"): 26, ("verified", "nat_bind"): 4,
                    ("verified", "nat_sub"): 2, ("verified", "refine_bind"): 27,
-                   ("tier3", "call_pre"): 9, ("tier3", "decreases"): 8,
-                   ("tier3", "index_bounds"): 3, ("tier3", "int_overflow"): 42,
+                   ("tier3", "call_pre"): 11, ("tier3", "decreases"): 8,
+                   ("tier3", "index_bounds"): 3, ("tier3", "int_overflow"): 44,
                    ("tier3", "nat_bind"): 1, ("tier3", "nat_sub"): 6,
                    ("tier3", "refine_bind"): 11},
     "vera_html_char": {("verified", "requires"): 3, ("verified", "ensures"): 3,
@@ -1623,8 +1633,8 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "vera_html_end": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                       ("verified", "int_overflow"): 1, ("tier3", "decreases"): 1,
                       ("tier3", "nat_sub"): 1},
-    "vera_html_held": {("verified", "requires"): 3, ("verified", "ensures"): 3,
-                       ("verified", "div_zero"): 1, ("verified", "int_overflow"): 5,
+    "vera_html_held": {("verified", "requires"): 4, ("verified", "ensures"): 4,
+                       ("verified", "int_overflow"): 5,
                        ("verified", "nat_bind"): 1, ("tier3", "decreases"): 2,
                        ("tier3", "int_overflow"): 3, ("tier3", "nat_sub"): 2,
                        ("tier3", "refine_bind"): 2},
@@ -1642,8 +1652,14 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                          ("tier3", "nat_sub"): 1},
     "vera_html_tag_at": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                          ("tier3", "int_overflow"): 1},
-    "vera_html_within": {("verified", "requires"): 1, ("verified", "ensures"): 1,
-                         ("verified", "div_zero"): 1, ("verified", "int_overflow"): 2},
+    "vera_html_in": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                     ("verified", "div_zero"): 7},
+    "vera_html_lost": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_html_refers": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("tier3", "int_overflow"): 1},
+    "vera_html_within": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                         ("verified", "div_zero"): 1, ("verified", "int_overflow"): 1,
+                         ("tier3", "int_overflow"): 1},
     # `url_decode`'s decoder reads its bytes through `string_char_code`,
     # three reads whose index domain is checked at run time; its measure is
     # left to the run here, as every library measure is.

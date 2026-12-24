@@ -39,6 +39,9 @@ ESCAPABLE = frozenset({"textarea", "title"})
 
 #: "Inside an `svg` or `math` element"
 FOREIGN = frozenset({"svg", "math"})
+#: "`base`, `basefont`, `bgsound`, `link` and `meta`", which "leave a
+#: `template` as it is".
+PASSING = frozenset({"base", "basefont", "bgsound", "link", "meta"})
 
 
 def fold(name: str) -> str:
@@ -112,17 +115,42 @@ def hidden_end(s: str) -> int:
 #: "A `<` begins markup when an ASCII letter, `/`, `!` or `?` follows it."
 BEGINS_MARKUP = re.compile("<[A-Za-z/!?]")
 
+#: "An `&` *may begin a reference* when an ASCII letter, a digit or `#`
+#: follows it."
+MAY_REFER = re.compile("&[A-Za-z0-9#]")
 
-def held_fault(s: str, element: str | None, inside: frozenset[str]) -> tuple[int, int] | None:
-    """What is wrong with the comment (`element` None) or raw text `s`
-    inside elements of the folded names `inside`: the number of the first
-    row that applies, in the table's order, and the offset in `s`."""
+#: The names of the elements around a node, folded, outermost first.
+Path = tuple[str, ...]
+
+
+def ignores(name: str, inside: Path) -> bool:
+    """"A `frameset` element, and a `col` *directly in* a `template`"."""
+    around = [n for n in inside if n not in PASSING]
+    return name == "frameset" or name == "col" and around[-1:] == ["template"]
+
+
+def read_as_markup(name: str, inside: Path) -> bool:
+    """Whether a browser "can read the content of" the text element "as
+    markup": in an `svg` or a `math`, and in a `select` but for `script` and
+    `textarea`."""
+    return bool(FOREIGN & set(inside)) or "select" in inside and name not in ("script", "textarea")
+
+
+def held_fault(s: str, element: str | None, inside: Path) -> tuple[int, int] | None:
+    """What is wrong with the string `s`, a comment or a tag (`element`
+    None) or the source of a text element's text, inside elements of the
+    folded names `inside`: the number of the first row that applies, in the
+    table's order, and the offset in `s`."""
     if element == "script" and (at := hidden_end(s)) >= 0:
         return 1, at
     if "noscript" in inside and (at := end_tag_of("noscript", s)) >= 0:
         return 2, at
-    if element is not None and inside & FOREIGN and (found := BEGINS_MARKUP.search(s)):
-        return 3, found.start()
+    if element is not None and read_as_markup(element, inside):
+        if found := BEGINS_MARKUP.search(s):
+            return 3, found.start()
+        # "read alike in both" by `textarea` and `title`.
+        if element in RAW and (found := MAY_REFER.search(s)):
+            return 4, found.start()
     return None
 
 
@@ -131,9 +159,10 @@ def comment_writable(s: str) -> bool:
     return not (s.startswith((">", "->")) or "-->" in s or "--!>" in s)
 
 
-def writable(node: Node, inside: frozenset[str] = frozenset(), top: bool = True) -> bool:
+def writable(node: Node, inside: Path = (), top: bool = True) -> bool:
     """Whether `html_to_string` writes the tree: the bullets of its
-    `requires`.  `inside` is the folded names of the elements around it."""
+    `requires`.  `inside` is the folded names of the elements around it, outermost
+    first."""
     if node[0] == "text":
         return True
     if node[0] == "comment":
@@ -144,13 +173,15 @@ def writable(node: Node, inside: frozenset[str] = frozenset(), top: bool = True)
     _, name, attrs, children = node
     if not is_name(name) or fold(name) == "plaintext" or not all(is_attr_name(k) for k, _ in attrs):
         return False
+    if ignores(fold(name), inside):
+        return False
     if is_text_element(name) and any(c[0] != "text" for c in children):
         return False
     if is_raw(name):
         s = "".join(c[1] for c in children)
         if end_tag_of(name, s) >= 0 or held_fault(s, fold(name), inside) is not None:
             return False
-    return all(writable(c, inside | {fold(name)}, False) for c in children)
+    return all(writable(c, (*inside, fold(name)), False) for c in children)
 
 
 # ------------------------------------------------------------- html_parse
@@ -164,7 +195,8 @@ _NOT_WS = "\t\n\x0b\x0c\r "
 _NAME = "[A-Za-z][A-Za-z0-9-]*"
 _ATTR_NAME = re.compile(f"[^{_NOT_WS}\"'<>/=]+")
 _UNQUOTED = re.compile(f"[^{_NOT_WS}\"'=<>`]+")
-_SPACE = re.compile(_WS + "*")
+#: "`SP` is one whitespace character other than U+000B".
+_SPACE = re.compile("[\t\n\x0c\r ]*")
 _REFERENCE = re.compile("&#([0-9]+);|&#[xX]([0-9A-Fa-f]+);|&([A-Za-z0-9]+;)")
 
 #: "the character the HTML standard's table of numeric character references
@@ -198,6 +230,8 @@ class _Reader:
         #: The open elements, outermost first: name, attributes, children,
         #: where its start tag begins.
         self.stack: list[tuple[str, list[tuple[str, str]], list[Node], int]] = []
+        #: Where each tag, comment and doctype read begins and ends.
+        self.spans: list[tuple[int, int]] = []
 
     def refuse(self, subject: str, at: int, rest: str) -> Refused:
         return Refused(f"html_parse: {subject} at byte {len(self.s[:at].encode('utf-8'))}{rest}")
@@ -205,8 +239,8 @@ class _Reader:
     def children(self) -> list[Node]:
         return self.stack[-1][2] if self.stack else self.doc
 
-    def inside(self) -> frozenset[str]:
-        return frozenset(name for name, _, _, _ in self.stack)
+    def inside(self) -> Path:
+        return tuple(name for name, _, _, _ in self.stack)
 
     # -- references and text
 
@@ -279,22 +313,32 @@ class _Reader:
                               f"{len(self.s[:tag].encode('utf-8'))}")
             self.i = attr.end()
             attrs[key] = self.value(tag)
+        self.spans.append((tag, self.i))
+        around = self.inside()
         if name == "plaintext":
             raise self.refuse("<plaintext>", tag, " can never be closed")
+        if ignores(name, around):
+            raise self.refuse(f"<{name}>", tag, " makes a browser ignore the elements after it")
+        if closed and (is_text_element(name) or name in ("noscript", "select", "template")):
+            raise self.refuse(f"<{name}>", tag, ' is not closed by its "/>"')
+        self.judge(self.s[tag:self.i], None, around, tag)
         if closed or name in VOID:
             self.children().append(("el", name, list(attrs.items()), []))
             return
-        around = self.inside()
         self.stack.append((name, list(attrs.items()), [], tag))
         if name in RAW:
             end = end_tag_of(name, self.s, self.i)
             if end < 0:
                 raise self.refuse(f"<{name}>", tag, " is not closed")
             held = self.s[self.i:end]
-            self.judge(held, name, around)
+            self.judge(held, name, around, self.i)
             content, self.i = held, end
         elif name in ESCAPABLE:
+            begins = self.i
             content = self.characters(re.compile(f"</{name}[\t\n\x0c\r />]", re.I | re.A))
+            if self.i >= len(self.s):
+                raise self.refuse(f"<{name}>", tag, " is not closed")
+            self.judge(self.s[begins:self.i], name, around, begins)
         else:
             return
         if content:
@@ -331,6 +375,7 @@ class _Reader:
         if not self.s.startswith(">", self.i):
             raise self.unexpected(tag)
         self.i += 1
+        self.spans.append((tag, self.i))
         if name in VOID:
             raise self.refuse(f"</{name}>", tag, " closes a void element, which has no end tag")
         if not self.stack:
@@ -343,20 +388,21 @@ class _Reader:
 
     # -- comments, the doctype, and strings written as held
 
-    def judge(self, held: str, element: str | None, around: frozenset[str]) -> None:
-        """Refuse the string that begins here if a browser would not read
-        it whole."""
+    def judge(self, held: str, element: str | None, around: Path, begins: int) -> None:
+        """Refuse the string that begins at `begins` if a browser would not
+        read it whole."""
         fault = held_fault(held, element, around)
         if fault is None:
             return
-        row, at = fault[0], self.i + fault[1]
+        row, at = fault[0], begins + fault[1]
         if row == 1:
             raise self.refuse('"<script"', at,
                               ' follows "<!--" in a script, which hides the script\'s end tag')
         if row == 2:
             raise self.refuse('"</noscript"', at, " ends the open <noscript> early")
-        raise self.refuse('"<"', at,
-                          f" begins markup in the text of <{element}> inside <svg> or <math>")
+        subject, does = ('"<"', "begins markup") if row == 3 else ('"&"', "may begin a reference")
+        raise self.refuse(subject, at,
+                          f" {does} in the text of <{element}> inside <svg>, <math> or <select>")
 
     def comment(self) -> None:
         start = self.i
@@ -370,7 +416,8 @@ class _Reader:
         if by != "-->":
             raise self.refuse(f'"{by}"', at, " ends a comment early")
         held = self.s[self.i:at]
-        self.judge(held, None, self.inside())
+        self.judge(held, None, self.inside(), self.i)
+        self.spans.append((start, at + 3))
         self.children().append(("comment", held))
         self.i = at + 3
 
@@ -380,13 +427,13 @@ class _Reader:
                      for n in self.doc)
         if self.stack or self.doctype is not None or not before:
             raise self.refuse("the doctype", start, " is not at the start of the document")
-        self.i += len("<!DOCTYPE")
-        self.space()
+        self.i = re.compile(_WS + "*").match(self.s, self.i + len("<!DOCTYPE")).end()  # type: ignore[union-attr]
         end = self.s.find(">", self.i)
         if end < 0:
             raise self.refuse("the doctype", start, " is not closed")
         self.doctype = self.s[self.i:end]
         self.i = end + 1
+        self.spans.append((start, self.i))
 
     # -- the document
 
@@ -420,6 +467,14 @@ def parse(document: str) -> Node | str:
         return _Reader(document).document()
     except Refused as refused:
         return str(refused)
+
+
+def markup_of(document: str) -> set[tuple[int, int]]:
+    """Where each tag, comment and doctype of a document `parse` accepts
+    begins and ends, as offsets of characters."""
+    reader = _Reader(document)
+    reader.document()
+    return set(reader.spans)
 
 
 def _char(b: int) -> str:

@@ -158,9 +158,9 @@ _HTML_TEXT = 72
 # `html_parse("<p>a</p>")` is Vera code there too: it keeps the tree, 196
 # bytes with the cell's own 12 (the `Ok` 16, the document 24, its `None` 16
 # and its array of one 16, the element 32, its name 8, its empty map 24 and
-# its array of one 16, the text 24 and its string 8), and drops 728: its
+# its array of one 16, the text 24 and its string 8), and drops 736: its
 # frames, the state each token returns and the pieces of the text it joins.
-_HTML_PARSE = 728
+_HTML_PARSE = 736
 
 CELLS: dict[str, Cell] = {
     "array_append": Cell("Array<Int>", _A, "array_append(@Array<Int>.0, 3)", 48),

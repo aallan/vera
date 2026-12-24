@@ -18,6 +18,9 @@ The outputs are compared byte for byte with each other and with
 * **tags**: names, the four value forms, whitespace, `/>`, the void names;
 * **text elements**: each name whose content is text, in its forms, and the
   near misses of its end tag;
+* **contexts**: the places a browser reads a text element's content, or an
+  end tag in a string, by another rule (`noscript`, `svg`, `math`, `select`,
+  `template`, `frameset`, a `/>`), and the near misses of each;
 * **comments and the doctype**, and what stands before and after it;
 * **references**: numeric at every boundary, each value the standard's
   table changes, and every one of the 2,125 names, in each place a
@@ -28,6 +31,11 @@ The outputs are compared byte for byte with each other and with
 * **the generator**: seeded random trees written with random lexical
   choices, whose tree is known without the oracle, and the same documents
   with one mutation, most of which no longer parse.
+
+What a browser reads in the document itself is held apart from the oracle,
+by the model of one in `tests/test_html_in_module_1731.py`: every tag,
+comment and doctype it finds in a document any cell accepts is one the
+grammar read there.
 
 Nesting and length are bounded only by the heap: 20,000 open elements are
 read on the three runtimes, and two cost gates hold the parser linear in
@@ -50,7 +58,7 @@ from tests.codegen_helpers import wat_fn_names
 from tests.node_helpers import needs_node
 from tests.test_html_in_module_1731 import (
     _FUEL_FACTOR, _KILLER_SOURCE, _TERMINATORS, DRIVER, _browser, _compiled, _fuel_of,
-    _hosts, _lines, _stdin, _tokens, _wasi_proc, _work_of, _x, cm, doc, el, tx,
+    _hosts, _lines, _read_otherwise, _stdin, _tokens, _wasi_proc, _work_of, _x, cm, doc, el, tx,
 )
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -159,10 +167,13 @@ def _text_elements() -> dict[str, str]:
         cells[f"{name}-first-end"] = f"<{name}>a</{name}>b</{name}>"
         for term, ch in _TERMINATORS.items():
             cells[f"{name}-end-{term}"] = f"<{name}>a</{name}{ch}>b"
-        for around in ("noscript", "svg", "math", "div"):
+        for around in ("noscript", "svg", "math", "div", "select", "template", "table"):
             cells[f"{name}-in-{around}"] = f"<{around}><{name}>a < b</{name}></{around}>"
             cells[f"{name}-in-{around}-markup"] = f"<{around}><g><{name}>a<b></{name}></g></{around}>"
             cells[f"{name}-in-{around}-end"] = f"é<{around}><{name}>a</{around} ></{name}></{around}>"
+            cells[f"{name}-in-{around}-reference"] = f"<{around}><g><{name}>a &lt;</{name}></g></{around}>"
+            cells[f"{name}-in-{around}-amps"] = f"<{around}><{name}>a & b &:c &\u00e9 &; && &</{name}></{around}>"
+            cells[f"{name}-in-{around}-slash"] = f"<{around}><{name}/></{around}>"
         cells[f"{name}-after-svg"] = f"<svg></svg><{name}><b></{name}>"
         cells[f"{name}-after-noscript"] = f"<noscript></noscript><{name}></noscript></{name}>"
     for term, ch in _TERMINATORS.items():
@@ -178,12 +189,62 @@ def _text_elements() -> dict[str, str]:
     cells["noscript-markup"] = '<noscript><img src="x"><b>y</b>&amp;</noscript>'
     cells["noscript-comment-other"] = "<noscript><!--</script></noscripts>--></noscript>"
     cells["noscript-in-noscript"] = "<noscript><noscript></noscript><!--x--></noscript>"
+    cells |= _contexts()
     cells["svg-comment"] = "<svg><!--<b>--></svg>"
     cells["svg-in-svg"] = "<svg><svg></svg><style><b></style></svg>"
     cells["svg-both-rules"] = "<noscript><svg><style></noscript></style></svg></noscript>"
     for form in ("<plaintext>", "<PlainText>a", "<plaintext/>", "é<p><plaintext a=1>x</plaintext></p>",
                  "</plaintext>", "<plaintext", "<plaintexts></plaintexts>"):
         cells[f"plaintext-{len(cells)}"] = form
+    return cells
+
+
+def _contexts() -> dict[str, str]:
+    """The places a browser reads a text element's content, or an end tag in
+    a string, by another rule, and the near misses of each."""
+    cells = {
+        "select-after": "<select></select><style><b></style>", "select-longer": "<selects><style><b></style></selects>",
+        "select-option": "<select><option><style><b></style></option></select>",
+        "select-script": "<select><script><b>&lt;</script></select>",
+        "select-textarea": "<select><textarea><b>&lt;</textarea></select>",
+        "select-slash": "<select/><style></select><b></style>", "select-slash-space": "<select a=b />",
+        "select-slash-value": "<select a=b/></select>",
+        "template-slash": "<template/><col><style></template><b></style>", "template-in": "<template><p>a</p></template>",
+        "col-in-template": "<template><col></template>", "col-first": "<template><col><style></template><b></style></template>",
+        "col-after-text": "<template>a<!--b--><col></template>", "col-after-void": "<template><link><meta><col></template>",
+        "col-after-element": "<template><p></p><col></template>",
+        "col-in-basefont": "<template><basefont><bgsound><col></bgsound></basefont></template>",
+        "col-in-div": "<template><div><col></div></template>",
+        "col-in-colgroup": "<template><colgroup><col></colgroup><style></template></style></template>",
+        "col-in-template-in-template": "<template><p><template><COL></template></p></template>",
+        "col-after-template": "<template></template><col>", "col-in-table": "<table><col></table>",
+        "col-alone": "<col>", "col-longer": "<template><cols></cols></template>",
+        "frameset": "<frameset></frameset>", "frameset-style": "<frameset><style><frame></style></frameset>",
+        "frameset-slash": "<frameset/>", "frameset-longer": "<framesets><style><b></style></framesets>",
+        "frameset-end": "</frameset>", "frame": "<frame></frame>",
+        "noscript-slash": '<noscript/><a b="</noscript><i>"></a>', "noscript-slash-upper": "<NoScript a />",
+        "noscript-own-attribute": '<noscript a="</noscript>"></noscript>',
+        "noscript-attribute": '<noscript><p a="</noscript><b>"></p></noscript>',
+        "noscript-attribute-single": "<noscript><i><p b a='x</NOSCRIPT/'></p></i></noscript>",
+        "noscript-attribute-void": '<noscript><img a="</noscript\n"></noscript>',
+        "noscript-attribute-longer": '<noscript><p a="</noscripts></noscript"></p></noscript>',
+        "noscript-attribute-escaped": '<noscript><p a="&lt;/noscript>"></p></noscript>',
+        "noscript-attribute-after": '<noscript></noscript><p a="</noscript>"></p>',
+        "noscript-title": "<noscript><title></noscript><b></title></noscript>",
+        "noscript-title-escaped": "<noscript><title>&lt;/noscript></title></noscript>",
+        # Two of one name are one part of the context, not another part.
+        "svg-in-svg-script": "<svg><math><script><b></script></math></svg>",
+        "noscript-in-noscript-style": "<noscript><noscript><style><b>&lt;</style></noscript></noscript>",
+        "select-in-select-col": "<select><select><col></select><style>a</style></select>",
+        "div-slash": '<div/><a b="</div><i>"></a>', "svg-slash": "<svg/><style><b>&lt;</style>",
+        "svg-slash-value": "<svg a=b/><style><b></style></svg>",
+    }
+    # An HTML integration point is still inside the `svg` or the `math`.
+    for around, point in (("svg", "foreignObject"), ("svg", "desc"), ("svg", "title-x"), ("math", "mi"),
+                          ("math", "mtext"), ("math", 'annotation-xml encoding="text/html"'), ("svg", "p")):
+        name = point.split(" ")[0]
+        for form, body in {"markup": "<b>", "reference": "&lt;b", "text": "a < b & c"}.items():
+            cells[f"point-{name}-{form}"] = f"<{around}><{point}><style>{body}</style></{name}></{around}>"
     return cells
 
 
@@ -284,9 +345,13 @@ _ROWS = {
     "nothing-open": (["</x>", "<x></x></x>", "<br></X>"], "</x>", "has no open element to close"),
     "mismatch": (["<x></y>", "<x><y></x></y>", "<x><br></xy>"], "</", "the open element"),
     "plaintext": (["<plaintext>", "<x><plaintext a=b/>"], "<plaintext>", "can never be closed"),
+    "ignores": (["<frameset></frameset>", "<x><FRAMESET/>", "<template><col></template>",
+                 "<template>a<x></x><link><COL a=b/>", "<template><basefont><col>"], "> at byte", "makes a browser ignore the elements after it"),
+    "slash": (["<style/>", "<title a=b />", "<x><SCRIPT/></x>", "<noscript/>", "<select/>", "<template />", "<svg><style/></svg>"], "> at byte", 'is not closed by its "/>"'),
     "tag-not-closed": (["<x", "<x ", "<x y", "<x y=", "<x y='", '<x y="a>', "<x y=a", "<x /", "</x", "</x "], "the tag", "is not closed"),
     "unexpected": (["<x / y>", '<x y="1"z>', "<x y=>", "<x =1>", "<x y==1>", '<x y=a"b>', "<x y=a`>", "<o:p>",
-                    "<x<y>", "<x y=1<", "</x y>", "</x/>", "<x//>", "<xé>", "</x\x01>", "<x '>"], "unexpected", "in a tag"),
+                    "<x<y>", "<x y=1<", "</x y>", "</x/>", "<x//>", "<xé>", "</x\x01>", "<x '>",
+                    "<x\x0b>", "<x\x0by=1>", "<x y\x0b>", "<x y=1\x0bz>", "<x y=\x0b'1'>", "<x y\x0b=1>", "</x\x0b>"], "unexpected", "in a tag"),
     "twice": (["<x y y>", '<x y=1 z Y="2">', "<x éa éa=1>", "<x y z=1 y"], "the attribute", "appears twice in the tag"),
     "no-end-name": (["</", "</>", "</ x>", "</1>", "</é>"], '"</"', "does not begin an end tag"),
     "bang": (["<!", "<!x>", "<![CDATA[x]]>", "<!DOCTYPE>", "<!-x-->", "<!>"], '"<!"', "begins neither a comment nor a doctype"),
@@ -296,8 +361,12 @@ _ROWS = {
     "comment-early": (["<!-->", "<!--->-->", "<!--a--!>-->", "<!--a--!>"], '"', "ends a comment early"),
     "comment-open": (["<!--", "<!--a--", "<!--a-- >", "<!--a--!"], "the comment", "is not closed"),
     "script-hidden": (["<script><!--<script></script>", "<script>é<!-- <SCRIPT x</script>"], '"<script"', "which hides the script's end tag"),
-    "noscript-end": (["<noscript><!--é</noscript>--></noscript>", "<NOSCRIPT><xmp></NoScript/></xmp></NOSCRIPT>"], '"</noscript"', "ends the open <noscript> early"),
-    "foreign-markup": (["<svg><style>é<b></style></svg>", "<math><x><XMP></b></xmp></x></math>"], '"<"', "inside <svg> or <math>"),
+    "noscript-end": (["<noscript><!--é</noscript>--></noscript>", "<NOSCRIPT><xmp></NoScript/></xmp></NOSCRIPT>",
+                      '<noscript><x a="é</noscript>"></x></noscript>', "<noscript><title></noscript ></title></noscript>"], '"</noscript"', "ends the open <noscript> early"),
+    "foreign-markup": (["<svg><style>é<b></style></svg>", "<math><x><XMP></b></xmp></x></math>", "<svg><title>é<b></title></svg>",
+                        "<select><noframes>é<!</noframes></select>", "<select><title></x></title></select>"], '"<"', "inside <svg>, <math> or <select>"),
+    "foreign-reference": (["<svg><style>é&lt;</style></svg>", "<math><x><script>a&&b</script></x></math>", "<select><XMP>&#</XMP></select>",
+                           "<svg><iframe>é&0</iframe></svg>"], '"&"', "may begin a reference in the text of <"),
     "numeric": (["&#", "&#;", "&#x", "a&#xg;", "<x y=&#>", "<x y='&#1'>", "<title>&#65</title>"], '"&#"', 'does not begin a numeric reference ending in ";"'),
 }
 
@@ -331,7 +400,13 @@ _PAIRS = {
     "plaintext-attr": "<plaintext x x>", "plaintext-reference": "<plaintext x=&#>",
     "mismatch-then-open": "<a><b></a>", "open-innermost": "<a><b><c></c>", "doctype-place-then-open": "a<!DOCTYPE",
     "doctype-place-then-end": "a<!DOCTYPE x", "raw-open-then-hidden": "<script><!--<script>",
-    "raw-open-in-svg": "<svg><style><b>", "text-then-bang": "&#<!x", "bad-value-then-twice": "<a x=&# x>",
+    "raw-open-in-svg": "<svg><style><b>", "title-open-in-svg": "<svg><title><b>",
+    "title-markup-then-reference": "<svg><title><b>&#;</title></svg>",
+    "reference-then-markup": "<svg><style>&lt;<b></style></svg>",
+    "reference-then-noscript": "<svg><noscript><style>&lt;</noscript></style></noscript></svg>",
+    "noscript-value-then-twice": '<noscript><p a="</noscript>" a>', "slash-then-noscript-value": '<noscript><style a="</noscript>"/>',
+    "ignores-then-slash": "<template><frameset/>", "ignores-then-noscript-value": '<noscript><frameset a="</noscript>">',
+    "plaintext-slash": "<noscript><plaintext a='</noscript>'/>", "text-then-bang": "&#<!x", "bad-value-then-twice": "<a x=&# x>",
 }
 
 
@@ -364,18 +439,18 @@ def test_every_refusal_document_fails_by_its_row(row: str) -> None:
 # ---------------------------------------------------------------------------
 
 _GEN_NAMES = ("div", "p", "span", "a", "ul", "br", "img", "hr", "script", "style", "textarea", "title", "xmp",
-              "iframe", "noembed", "noframes", "noscript", "svg", "math", "x-y", "h1")
+              "iframe", "noembed", "noframes", "noscript", "svg", "math", "x-y", "h1", "select", "template", "template", "col", "colgroup")
 _GEN_ATTRS = ("class", "id", "href", "data-x", "1", "é", "@on", "x:y")
 _ALPHABET = ("a", "b", "q", "&", "<", ">", '"', "'", " ", "\t", "\n", "\x0b", "\x0c", "\r", "é", "😀", "--",
              "/", "!", "?", "=", "`", ";", "#", "amp;", "\0", "\x80", "</b>", "<!--", "-->", "<script>",
-             "</noscript>", "\u00a0")
+             "</noscript>", "\u00a0", "&lt", "</select>", "</template>")
 
 
 def _string(rng: random.Random, n: int = 6) -> str:
     return "".join(rng.choice(_ALPHABET) for _ in range(rng.randint(0, n)))
 
 
-def _tree(rng: random.Random, depth: int, inside: frozenset[str]) -> oracle.Node | None:
+def _tree(rng: random.Random, depth: int, inside: oracle.Path) -> oracle.Node | None:
     """A random node `html_parse` could return, or None: the draw is dropped
     when the oracle's writing rule refuses it."""
     roll = rng.random()
@@ -385,16 +460,16 @@ def _tree(rng: random.Random, depth: int, inside: frozenset[str]) -> oracle.Node
         name = rng.choice(_GEN_NAMES)
         attrs = [(k, _string(rng)) for k in rng.sample(_GEN_ATTRS, rng.randint(0, 3))]
         if name in oracle.VOID:
-            return el(name, attrs)
-        if oracle.is_text_element(name):
+            node = el(name, attrs)
+        elif oracle.is_text_element(name):
             body = _string(rng)
             node = el(name, attrs, *([tx(body)] if body else []))
         else:
-            return el(name, attrs, *_nodes(rng, depth - 1, inside | {name}, 4))
+            return el(name, attrs, *_nodes(rng, depth - 1, (*inside, name), 4))
     return node if oracle.writable(node, inside, False) else None
 
 
-def _nodes(rng: random.Random, depth: int, inside: frozenset[str], width: int) -> list[oracle.Node]:
+def _nodes(rng: random.Random, depth: int, inside: oracle.Path, width: int) -> list[oracle.Node]:
     out: list[oracle.Node] = []
     for _ in range(rng.randint(0, width)):
         node = _tree(rng, depth, inside)
@@ -423,12 +498,19 @@ def _characters(rng: random.Random, s: str, must: str) -> str:
     return "".join(out)
 
 
-def _written(rng: random.Random, node: oracle.Node) -> str:
+#: The elements a browser leaves open at a "/>" and reads what follows by
+#: another rule in.
+_NOT_BY_SLASH = oracle.RAW | oracle.ESCAPABLE | {"noscript", "select", "template"}
+
+
+def _written(rng: random.Random, node: oracle.Node, scripts_end: bool = False) -> str:
+    """The node, with `scripts_end` inside a `noscript`."""
     def case(s: str) -> str:
         return "".join(c.upper() if c.isascii() and rng.random() < 0.2 else c for c in s)
 
     def space(least: int = 0) -> str:
-        return "".join(rng.choice(list(_WS.values())) for _ in range(max(least, rng.choice((0, 0, 0, 1, 2)))))
+        # U+000B is no space in a tag.
+        return "".join(rng.choice("\t\n\x0c\r ") for _ in range(max(least, rng.choice((0, 0, 0, 1, 2)))))
 
     if node[0] == "text":
         return _characters(rng, node[1], "<")
@@ -453,9 +535,9 @@ def _written(rng: random.Random, node: oracle.Node) -> str:
             out += [_characters(rng, v, "\"'"), space(1)]
         else:
             quote = '"' if form == "double" else "'"
-            out += [quote, _characters(rng, v, quote), quote]
+            out += [quote, _characters(rng, v, quote + "<" * scripts_end), quote]
     void = name in oracle.VOID
-    if (void or not children) and rng.random() < 0.3:
+    if (void or not children) and name not in _NOT_BY_SLASH and rng.random() < 0.3:
         return "".join([*out, space(1), "/>"])
     out += [space(), ">"]
     if void:
@@ -463,11 +545,8 @@ def _written(rng: random.Random, node: oracle.Node) -> str:
     if name in oracle.RAW:
         out += [c[1] for c in children]
     else:
-        out += [_written(rng, c) for c in children]
-    last = space()
-    if oracle.is_text_element(name):
-        last = last.lstrip("\x0b")     # which does not end the name there
-    return "".join([*out, "</", case(name), last, ">"])
+        out += [_written(rng, c, scripts_end or name == "noscript") for c in children]
+    return "".join([*out, "</", case(name), space(), ">"])
 
 
 _SEEDS = (1731, 2047, 97040)
@@ -480,7 +559,7 @@ def _generated() -> dict[str, tuple[str, oracle.Node]]:
     for seed in _SEEDS:
         rng = random.Random(seed)
         for i in range(_PER_SEED):
-            nodes = _nodes(rng, 4, frozenset(), 5)
+            nodes = _nodes(rng, 4, (), 5)
             doctype = None
             before: list[oracle.Node] = []
             if rng.random() < 0.3:
@@ -501,7 +580,8 @@ def _mutated() -> dict[str, str]:
     or exchanged, or a piece of markup put in."""
     cells = {}
     pieces = ("<", ">", "&", "&#", '"', "'", "/", "=", "</p>", "<!", "<?", "<![CDATA[", "<!DOCTYPE x>", "-->",
-              "--!>", "<plaintext>", "é", "\0", " ", "&#1114112;", "<!--", "</", "<br", "</br>")
+              "--!>", "<plaintext>", "é", "\0", " ", "&#1114112;", "<!--", "</", "<br", "</br>",
+              "<style/>", "<frameset>", "<title></noscript></title>", "&lt;", "</x>", "<script><!--<script></script>")
     rng = random.Random(20)
     for name, (document, _) in _generated().items():
         if not document:
@@ -548,6 +628,20 @@ def test_every_document_the_oracle_reads_is_one_the_rule_writes() -> None:
         accepted += 1
         assert oracle.writable(tree), (name, document)
         assert oracle.parse(oracle.written(tree)) == tree, (name, document)
+    assert accepted > 1500
+
+
+def test_repro_a_browser_reads_no_other_markup_in_a_document_accepted() -> None:
+    """Over every cell: each tag, comment and doctype a browser reads in a
+    document `html_parse` accepts, by any of the model's eight browsers, is
+    one the grammar read there.  So no attribute value, text or comment of
+    the tree is markup to a browser given the document itself."""
+    accepted = 0
+    for name, document in _cells().items():
+        if isinstance(oracle.parse(document), str):
+            continue
+        accepted += 1
+        assert _read_otherwise(document, oracle.markup_of(document)) == [], (name, document)
     assert accepted > 1500
 
 
@@ -669,9 +763,15 @@ _SENTENCES = {
     "nothing-open": ("<p></p></p>", "</p> at byte 7 has no open element to close"),
     "mismatch": ("<p><b></P>", "</p> at byte 6 does not close <b>, the open element"),
     "plaintext": ("<p><PLAINTEXT>", "<plaintext> at byte 3 can never be closed"),
+    "ignores-frameset": ("é<Frameset>", "<frameset> at byte 2 makes a browser ignore the elements after it"),
+    "ignores-col": ("<template><p></p><link><col>", "<col> at byte 23 makes a browser ignore the elements after it"),
+    "slash": ("<p><style/>", '<style> at byte 3 is not closed by its "/>"'),
+    "slash-template": ("<template />", '<template> at byte 0 is not closed by its "/>"'),
     "tag-not-closed": ("é<p a", "the tag at byte 2 is not closed"),
     "unexpected": ("<a / b>", 'unexpected "/" at byte 3 in a tag'),
     "unexpected-code-point": ("<aé>", 'unexpected "\\u{E9}" at byte 2 in a tag'),
+    "unexpected-vertical-tab": ("<style\x0b><b></style>", 'unexpected "\\u{B}" at byte 6 in a tag'),
+    "unexpected-vertical-tab-value": ("<p a=1\x0bb='>'>", 'unexpected "\\u{B}" at byte 6 in a tag'),
     "unexpected-four-bytes": ("<a😀>", 'unexpected "\\u{1F600}" at byte 2 in a tag'),
     "unexpected-control": ("</a\x01>", 'unexpected "\\u{1}" at byte 3 in a tag'),
     "no-end-name": ("a</>", '"</" at byte 1 does not begin an end tag'),
@@ -687,8 +787,19 @@ _SENTENCES = {
                       '"<script" at byte 12 follows "<!--" in a script, which hides the script\'s end tag'),
     "noscript-end": ("<noscript><!--</noscript>--></noscript>",
                      '"</noscript" at byte 14 ends the open <noscript> early'),
+    "noscript-end-attribute": ('<noscript><p a="</noscript>"></p></noscript>',
+                               '"</noscript" at byte 16 ends the open <noscript> early'),
+    "noscript-end-title": ("<noscript><title>é</noscript></title></noscript>",
+                           '"</noscript" at byte 19 ends the open <noscript> early'),
     "foreign-markup": ("<svg><style>a<b></style></svg>",
-                       '"<" at byte 13 begins markup in the text of <style> inside <svg> or <math>'),
+                       '"<" at byte 13 begins markup in the text of <style> inside <svg>, <math> or <select>'),
+    "foreign-markup-title": ("<svg><title>&amp;<b></title></svg>",
+                             '"<" at byte 17 begins markup in the text of <title> inside <svg>, <math> or <select>'),
+    "select-markup": ("<select><xmp></select>", "<xmp> at byte 8 is not closed"),
+    "select-markup-closed": ("<select><xmp></select><img src=x></xmp></select>",
+                             '"<" at byte 13 begins markup in the text of <xmp> inside <svg>, <math> or <select>'),
+    "foreign-reference": ("<svg><style>é&lt;b</style></svg>",
+                          '"&" at byte 14 may begin a reference in the text of <style> inside <svg>, <math> or <select>'),
     "numeric": ("é&#65", '"&#" at byte 2 does not begin a numeric reference ending in ";"'),
 }
 

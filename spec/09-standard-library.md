@@ -2960,17 +2960,17 @@ Parses an HTML document into an `HtmlDocument`, by the rules below. There are no
 **Tokens.** The input is a sequence of the following, read from left to right, each beginning where the last ended, and each run of characters as long as it can be.
 
 ```ebnf
-start_tag   = "<" NAME (WS+ attribute)* WS* "/"? ">"
-attribute   = ATTR_NAME (WS* "=" WS* value)?
+start_tag   = "<" NAME (SP+ attribute)* SP* "/"? ">"
+attribute   = ATTR_NAME (SP* "=" SP* value)?
 value       = '"' DQ_CHAR* '"' | "'" SQ_CHAR* "'" | UNQUOTED_CHAR+
-end_tag     = "</" NAME WS* ">"
+end_tag     = "</" NAME SP* ">"
 comment     = "<!--" COMMENT_TEXT "-->"
 doctype     = "<!" D O C T Y P E WS+ DOCTYPE_CHAR* ">"
 text        = (TEXT_CHAR | reference)+
 reference   = "&#" DIGIT+ ";" | "&#" ("x" | "X") HEXDIGIT+ ";" | "&" ENTITY_NAME ";"
 ```
 
-- `WS` is one whitespace character.
+- `WS` is one whitespace character, and `SP` is one other than U+000B, which in a tag a browser reads as part of a name or a value, so a tag that holds one outside quotes is refused.
 - `NAME` is an ASCII letter followed by ASCII letters, digits and `-`. It is read with its ASCII letters lower-cased, so `<DIV>` and `<div>` are one tag name.
 - `ATTR_NAME` is one or more characters other than whitespace, `"`, `'`, `<`, `>`, `/` and `=`, read with its ASCII letters lower-cased.
 - `DQ_CHAR` is any character but `"`, `SQ_CHAR` any character but `'`; `UNQUOTED_CHAR` is any character but whitespace, `"`, `'`, `=`, `<`, `>` and `` ` ``. A value's text is its characters with its references read as below; an attribute written without a value has the empty string as its value.
@@ -2986,22 +2986,26 @@ A `reference` is read as one or two characters:
 
 **The tree.** The tokens are placed with a stack of open nodes, which starts holding the `HtmlDocument`.
 
-- A `start_tag` appends an `HtmlElement` to the node at the top of the stack. Its attributes are a `Map<String, String>` in the order they are written. It is pushed onto the stack unless its name is a *void* name, `area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `param`, `source`, `track` or `wbr`, or the tag ends with `/>`: each of those is complete as written, with no children. So `<br>` and `<br/>` are both an empty `br`, and `<div/>` is an empty `div`.
+- A `start_tag` appends an `HtmlElement` to the node at the top of the stack. Its attributes are a `Map<String, String>` in the order they are written. It is pushed onto the stack unless its name is a *void* name, `area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `param`, `source`, `track` or `wbr`, or the tag ends with `/>`: each of those is complete as written, with no children. So `<br>` and `<br/>` are both an empty `br`, and `<div/>` is an empty `div`. A browser takes no notice of the `/` in either place, so a text element, a `noscript`, a `select` and a `template` are refused with one: after `<style/>` a browser reads the document as the style's text.
 - An `end_tag` closes the element at the top of the stack, and its name must be that element's name. An `end_tag` with a void name closes nothing, whatever is open.
 - `text` appends an `HtmlText` holding its characters, with every reference read. Text is taken in maximal runs, so two `HtmlText` nodes are never adjacent. Text between the document's elements, whitespace included, is part of the document like any other text.
 - A `comment` appends an `HtmlComment` holding its `COMMENT_TEXT`.
 - A `doctype` is the document's doctype, and appends no node. Before it the document may hold whitespace text and comments alone, and a document has at most one. Those nodes are the document's first, as they are written, so the tree does not record that they stood before the doctype; and a text just before the doctype and one just after it are one `HtmlText`, since no node separates them.
 - At the end of the input the stack must hold only the document, which is the result. So a document may hold any number of top-level elements, and a fragment of siblings, `<p>a</p><p>b</p>`, parses to a document holding two `p` elements. The empty string is a document with no nodes.
 
-**Text elements.** After a text element's start tag (when it is not written with `/>`), its content runs to the first *end tag of its name*: `</`, the name in any mix of ASCII case, and then U+0009, U+000A, U+000C, U+000D, U+0020, `/` or `>` (HTML §13.1.2.6). That `</` must begin the element's `end_tag`. The content is one `HtmlText`, or none when it is empty.
+**Text elements.** After a text element's start tag, its content runs to the first *end tag of its name*: `</`, the name in any mix of ASCII case, and then U+0009, U+000A, U+000C, U+000D, U+0020, `/` or `>` (HTML §13.1.2.6). That `</` must begin the element's `end_tag`. The content is one `HtmlText`, or none when it is empty.
 
-A raw text or a comment is written back as it is held, so the document is refused where a browser would not read one whole:
+**What a browser would read as markup.** A document is refused where a browser would read a string the tree holds (a text element's text, a comment or an attribute's value) as markup, or decode a raw text. How a browser reads one can depend on the elements around it, and on whether scripts run. An element is *inside* another at any depth.
 
 - A `script`'s text holds no `<script` followed by one of those seven characters that comes after a `<!--` with no `-->` ending it. After those two, a browser reads past the script's own end tag (HTML §4.12.1.3). A `-->` ends a `<!--` from its own two dashes on, so `<!-->` is ended at once. The old way of hiding a script, `<script><!-- ... --></script>`, is read.
-- Inside a `noscript`, at any depth, no comment and no raw text holds an end tag of `noscript`. Where scripts run, a browser reads a `noscript` as raw text, and that end tag would end it.
-- Inside an `svg` or `math` element, at any depth, no raw text holds a `<` that begins markup. There a browser reads the content of `style`, `script` and the other raw-text names as markup (HTML §13.2.6.5).
+- Inside a `noscript`, no comment, no text element's text and no attribute's value holds an end tag of `noscript`, as the document spells it. Where scripts run, a browser reads a `noscript` as raw text, and that end tag would end it.
+- Inside an `svg` or a `math`, no text element's text holds a `<` that begins markup, and no raw text holds an `&` that *may begin a reference*: one that an ASCII letter, a digit or `#` follows. A browser reads those elements' content there as it reads any other element's (HTML §13.2.6.5), and reads a named reference without its `;` (HTML §13.2.5.77, §13.2.5.78). It reads text again inside a `foreignObject`, a `desc` and the standard's other integration points; these rules hold there too.
+- Inside a `select`, the same two rules hold of every text element but `script` and `textarea`. HTML 5.2 (§8.2.5.4.16) has a browser ignore the other start tags there, and read what follows them as markup. The HTML standard no longer has that rule, and a browser that follows it reads the text as text; the document can reach one that does not.
+- There is no `frameset`, and no `col` *directly in* a `template`: one whose parent is the `template`, `base`, `basefont`, `bgsound`, `link` and `meta` elements between them aside. After either, a browser ignores the start tags of most elements, text elements among them (HTML §13.2.6.4.12, §13.2.6.4.16, §13.2.6.4.18 to §13.2.6.4.21). A `col` in a `colgroup` is read.
 
-**Failures.** A document that does not follow these rules is an `Err`, and the `Err` names the first place, reading from left to right, where it fails. A comment and a raw text are read to their end before what they hold is judged, by the rows below in their order. `<n>` is the position of the first byte of the construct named, and `<x>` and `<y>` are tag names as read.
+The rules look at the characters and not at what they mean, so `a&&b` in a script inside an `svg` is refused and `a && b` is read.
+
+**Failures.** A document that does not follow these rules is an `Err`, and the `Err` names the first place, reading from left to right, where it fails. A tag, a comment and a text element's text are each read to their end before they are judged, by the rows below in their order. `<n>` is the position of the first byte of the construct named, and `<x>` and `<y>` are tag names as read.
 
 | Document | `Err` |
 |---|---|
@@ -3010,8 +3014,10 @@ A raw text or a comment is written back as it is held, so the document is refuse
 | an `end_tag` with no element open | `html_parse: </x> at byte <n> has no open element to close` |
 | an `end_tag` whose name is not the open element's | `html_parse: </x> at byte <n> does not close <y>, the open element` |
 | the start tag of a `plaintext` element | `html_parse: <plaintext> at byte <n> can never be closed` |
+| the start tag of a `frameset`, or of a `col` directly in a `template` | `html_parse: <x> at byte <n> makes a browser ignore the elements after it` |
+| the start tag of a text element, a `noscript`, a `select` or a `template` that ends with `/>` | `html_parse: <x> at byte <n> is not closed by its "/>"` |
 | a tag with no `>` before the end of the input | `html_parse: the tag at byte <n> is not closed` |
-| a character the tag grammar does not allow where it stands (`<a / b>`, `<a x="1"y>`, `<o:p>`) | `html_parse: unexpected "<c>" at byte <n> in a tag` |
+| a character the tag grammar does not allow where it stands (`<a / b>`, `<a x="1"y>`, `<o:p>`, U+000B) | `html_parse: unexpected "<c>" at byte <n> in a tag` |
 | the same attribute name twice in one tag | `html_parse: the attribute <name> appears twice in the tag at byte <n>` |
 | `</` not followed by an ASCII letter | `html_parse: "</" at byte <n> does not begin an end tag` |
 | `<!` followed by neither `--` nor a doctype (`<![CDATA[`, `<!DOCTYPE>`) | `html_parse: "<!" at byte <n> begins neither a comment nor a doctype` |
@@ -3021,8 +3027,9 @@ A raw text or a comment is written back as it is held, so the document is refuse
 | a comment whose text starts with `>` or `->`, or that holds `--!>` before its `-->` | `html_parse: "<t>" at byte <n> ends a comment early`, `<t>` being the one of those three that stands first |
 | a comment with no `-->` | `html_parse: the comment at byte <n> is not closed` |
 | `<script` after a `<!--` in a script | `html_parse: "<script" at byte <n> follows "<!--" in a script, which hides the script's end tag` |
-| an end tag of `noscript` in a comment or a raw text inside a `noscript` | `html_parse: "</noscript" at byte <n> ends the open <noscript> early` |
-| a `<` that begins markup in a raw text inside an `svg` or `math` element | `html_parse: "<" at byte <n> begins markup in the text of <x> inside <svg> or <math>` |
+| an end tag of `noscript` in an attribute's value, a comment or a text element's text inside a `noscript` | `html_parse: "</noscript" at byte <n> ends the open <noscript> early` |
+| a `<` that begins markup in the text of a text element inside an `svg` or a `math`, or of one but `script` and `textarea` inside a `select` | `html_parse: "<" at byte <n> begins markup in the text of <x> inside <svg>, <math> or <select>` |
+| an `&` that may begin a reference in a raw text in those places | `html_parse: "&" at byte <n> may begin a reference in the text of <x> inside <svg>, <math> or <select>` |
 | `&#` not followed by digits and `;`, or `&#x` not followed by hexadecimal digits and `;` | `html_parse: "&#" at byte <n> does not begin a numeric reference ending in ";"` |
 
 In the unexpected-character sentence `<c>` is the character itself when it is printable ASCII, and otherwise its code point in Vera's string escape form (`\u{E9}`, `\u{1}`). Each sentence is the whole `Err` string, and `html_parse` returns no other `Err`.
@@ -3047,11 +3054,11 @@ Names are written as they are held. The void names are compared byte for byte, s
 `html_to_string` writes only a tree in which nothing the tree holds is read as markup it is not: every name is read as one whole name, no text ends its element, no attribute value ends its attribute and no comment or doctype ends early, so nothing breaks out of the place it is written. That is its `requires`, over `vera_html_writable`, a function of the library's own (Section 9.1.2), and it holds when all of these hold:
 
 - An `HtmlDocument` is the tree itself, never a node inside another, and its doctype holds no `>`.
-- Every element's name is a `NAME`, in either case, and none is `plaintext`. Every attribute's name is an `ATTR_NAME`, in either case.
+- Every element's name is a `NAME`, in either case, and none is `plaintext`, `frameset` or a `col` directly in a `template`. Every attribute's name is an `ATTR_NAME`, in either case.
 - Every child of a text element is an `HtmlText`. A tokenizer would read any other child as the element's text.
 - An element's raw text, its texts written one after another, holds no end tag of the element's name. Such a text would end the element, and a parser would read what follows it as markup. A text of `textarea` or `title` is written escaped, so it cannot.
 - A comment's text does not start with `>` or `->`, and holds no `-->` and no `--!>`. Each would end the comment early.
-- A `script`'s raw text, and a comment or a raw text inside a `noscript`, an `svg` or a `math` element, follow the three rules `html_parse` holds them to (above). Those four names are read in any mix of ASCII case.
+- A comment and an element's raw text follow the rules `html_parse` holds them to inside a `noscript`, an `svg`, a `math` and a `select`, and a `script`'s raw text its own (above). An attribute's value and a text of `textarea` or `title` are written escaped, so they do. Every name in these rules is read in any mix of ASCII case.
 
 A call on a tree that fails one of them, such as `HtmlElement("a", map_insert(map_new(), "x\"y", "1"), [])`, `HtmlElement("script", map_new(), [HtmlText("x</script>")])` or `HtmlElement("textarea", map_new(), [HtmlElement("b", map_new(), [])])`, is a precondition violation at the call. It is checked at run time where the verifier cannot prove it, and no text is written for it. A near miss is written as it is held: `</scriptx`, `</ script`, `< /script>` and `</style>` do not end a `script`.
 
@@ -3059,7 +3066,7 @@ A call on a tree that fails one of them, such as `HtmlElement("a", map_insert(ma
 
 A tree a program builds that `html_to_string` accepts is read back as the same tree when it is an `HtmlDocument` that `html_parse` could return. One is not when a name is not in lower case, two attribute names differ only in case, a void-named element has children, an `HtmlText` is empty or stands next to another, or a doctype starts with whitespace. A tree that is not an `HtmlDocument` is read back inside one.
 
-A browser reads what `html_to_string` writes with no string as markup, and can still build another tree from it. It ends a `p` when another starts, moves misplaced table content, drops a line end just after `<textarea>` or `<pre>`, reads U+000D as U+000A, and drops or replaces U+0000.
+A browser that reads what `html_to_string` writes as a document reads no string in it as markup, and can still build another tree from it. A program that puts the string inside other markup answers for the elements around it. It ends a `p` when another starts, moves misplaced table content, drops a line end just after `<textarea>` or `<pre>`, reads U+000D as U+000A, and drops or replaces U+0000.
 
 **Query and extraction operations:**
 

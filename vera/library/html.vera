@@ -6,6 +6,7 @@
 -- What the parser and the writer must agree on is a function of its own that
 -- both call: the character classes (vera_html_class), the void names
 -- (vera_html_void), how an element's content is read (vera_html_content),
+-- which elements neither reads or writes (vera_html_lost),
 -- what ends a text or a comment, and what a browser would not read whole
 -- (vera_html_held).
 --
@@ -63,7 +64,8 @@ private fn html_attr(@HtmlNode, @String -> @Option<String>)
 -- Whether byte @Nat.0 is of the class @Nat.1 (spec 9.7.4): 0 whitespace,
 -- 1 a tag name's, 2 an attribute name's, 3 an unquoted value's, 4 an entity
 -- name's, 5 not whitespace, 6 a selector name's, 7 the first of a tag name,
--- 8 what ends an end tag's name in a text element.  A byte of a character
+-- 8 what ends an end tag's name in a text element, 9 whitespace in a tag,
+-- where U+000B is none.  A byte of a character
 -- that is not ASCII is 128 or more; 256, what vera_byte_at gives past the
 -- end, is of no class.
 private fn vera_html_class(@Nat, @Nat -> @Bool)
@@ -83,6 +85,7 @@ private fn vera_html_class(@Nat, @Nat -> @Bool)
     5 -> @Nat.0 < 256 && !@Bool.0,
     6 -> @Bool.1 || @Nat.0 == 45 || @Nat.0 == 95 || @Nat.0 >= 128 && @Nat.0 < 256,
     7 -> @Bool.2,
+    9 -> @Bool.0 && @Nat.0 != 11,
     _ -> @Bool.0 && @Nat.0 != 11 || @Nat.0 == 47 || @Nat.0 == 62
   }
 }
@@ -192,8 +195,11 @@ private fn vera_html_void(@String -> @Bool)
 
 -- How the content of the element named @String.0, in any mix of ASCII case,
 -- is read (spec 9.7.4), the one list of it: 0 markup; 1 raw text; 2 escapable
--- raw text; 3 raw text nothing ends; 4 markup that is raw text where scripts
--- run; 5 markup in which the names of 1 hold markup too.
+-- raw text; 3 raw text nothing ends; and markup, 4 that is raw text where
+-- scripts run, 5 in which the names of 1 and 2 hold markup too, 6 in which
+-- most of them do in a browser that follows HTML 5.2, 7 in which a 9 makes a
+-- browser ignore start tags, 8 in which it ignores them, 9 (a col), and 10 of
+-- the elements that leave a 7 around them as it is.
 private fn vera_html_content(@String -> @Nat)
   requires(true)
   ensures(true)
@@ -212,27 +218,85 @@ private fn vera_html_content(@String -> @Nat)
     "noscript" -> 4,
     "svg" -> 5,
     "math" -> 5,
+    "select" -> 6,
+    "template" -> 7,
+    "frameset" -> 8,
+    "col" -> 9,
+    "base" -> 10,
+    "basefont" -> 10,
+    "bgsound" -> 10,
+    "link" -> 10,
+    "meta" -> 10,
     _ -> 0
   }
 }
 
+-- Whether the context @Nat.1 (vera_html_within) holds its part @Nat.0: 1, 2,
+-- 4 or 8.
+private fn vera_html_in(@Nat, @Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Nat.0 {
+    1 -> @Nat.1 % 2 == 1,
+    2 -> @Nat.1 / 2 % 2 == 1,
+    4 -> @Nat.1 / 4 % 2 == 1,
+    _ -> @Nat.1 / 8 % 2 == 1
+  }
+}
+
 -- The context of the children of an element named @String.0 that is itself
--- in the context @Nat.0: 1 is added inside a noscript, 2 inside an svg or
--- math element.  0 is the document's.
+-- in the context @Nat.0, the sum of its parts: 1 inside a noscript, 2 inside
+-- an svg or a math, 4 inside a select, and 8 directly in a template.  0 is
+-- the document's.
 private fn vera_html_within(@Nat, @String -> @Nat)
   requires(true)
   ensures(true)
   effects(pure)
 {
-  let @Nat = vera_html_content(@String.0);
-  if @Nat.0 == 4 && @Nat.1 % 2 == 0 then {
-    @Nat.1 + 1
-  } else {
-    if @Nat.0 == 5 && @Nat.1 < 2 then {
-      @Nat.1 + 2
-    } else {
+  let @Nat = @Nat.0 % 8;
+  match vera_html_content(@String.0) {
+    4 -> hw_with(@Nat.0, 1),
+    5 -> hw_with(@Nat.0, 2),
+    6 -> hw_with(@Nat.0, 4),
+    7 -> @Nat.0 + 8,
+    10 -> @Nat.1,
+    _ -> @Nat.0
+  }
+}
+where {
+  -- The context @Nat.1 with the part @Nat.0.
+  fn hw_with(@Nat, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if vera_html_in(@Nat.1, @Nat.0) then {
       @Nat.1
+    } else {
+      @Nat.1 + @Nat.0
     }
+  }
+}
+
+-- Why no element named @String.0 is read or written in the context @Nat.0:
+-- 1, nothing can close it; 2, it makes a browser ignore the start tags after
+-- it.  0 when one is.
+private fn vera_html_lost(@Nat, @String -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match vera_html_content(@String.0) {
+    3 -> 1,
+    8 -> 2,
+    9 -> if vera_html_in(@Nat.0, 8) then {
+      2
+    } else {
+      0
+    },
+    _ -> 0
   }
 }
 
@@ -301,6 +365,21 @@ private fn vera_html_opens(@String, @Nat -> @Bool)
   }
 }
 
+-- Whether an "&" at byte @Nat.0 may begin a reference: an ASCII letter, a
+-- digit or "#" follows it.
+private fn vera_html_refers(@String, @Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if vera_byte_at(@String.0, @Nat.0) == 38 then {
+    let @Nat = vera_byte_at(@String.0, @Nat.0 + 1);
+    vera_html_class(4, @Nat.0) || @Nat.0 == 35
+  } else {
+    false
+  }
+}
+
 -- What ends the comment whose text begins at byte @Nat.0, and the byte it
 -- begins at: "-->"; or, where a browser ends it early, ">" or "->" at the
 -- text's start, or "--!>"; or "", with the text's length, when nothing does.
@@ -342,13 +421,14 @@ where {
   }
 }
 
--- What keeps a browser from reading whole a string written as it is held,
--- in the context @Nat.0 (vera_html_within): the raw text @String.1 of the
--- element whose lower-case name is @String.0, or the comment @String.1 when
--- that is "".  1, a "<script" that a "<!--" with no "-->" after it hides, in
--- a script; 2, an end tag of noscript inside one; 3, a "<" that begins
--- markup in a raw text inside an svg or math element: with the byte it is
--- at.  0 when nothing does.
+-- What keeps a browser from reading whole a string that stands in a document
+-- as it is, in the context @Nat.0 (vera_html_within): the text @String.1 of
+-- the text element whose lower-case name is @String.0, or the comment or tag
+-- @String.1 when that is "".  1, a "<script" that a "<!--" with no "-->"
+-- after it hides, in a script; 2, an end tag of noscript inside one; and
+-- where the element can hold markup, 3, a "<" that begins some, and 4, in raw
+-- text, an "&" that may begin a reference: with the byte it is at.  0 when
+-- nothing does.
 private fn vera_html_held(@String, @String, @Nat -> @Tuple<Nat, Nat>)
   requires(true)
   ensures(true)
@@ -363,7 +443,7 @@ private fn vera_html_held(@String, @String, @Nat -> @Tuple<Nat, Nat>)
   if @Nat.0 < @Nat.1 then {
     Tuple(1, @Nat.0)
   } else {
-    let @Nat = if @Nat.2 % 2 == 1 then {
+    let @Nat = if vera_html_in(@Nat.2, 1) then {
       vera_html_end(@String.1, "</noscript", 0)
     } else {
       @Nat.1
@@ -371,20 +451,39 @@ private fn vera_html_held(@String, @String, @Nat -> @Tuple<Nat, Nat>)
     if @Nat.0 < @Nat.2 then {
       Tuple(2, @Nat.0)
     } else {
-      let @Nat = if @Nat.3 >= 2 && @String.0 != "" then {
-        vh_opens(@String.1, 0)
-      } else {
-        @Nat.2
-      };
-      if @Nat.0 < @Nat.3 then {
-        Tuple(3, @Nat.0)
-      } else {
+      if !vh_markup(@String.0, @Nat.3) then {
         Tuple(0, 0)
+      } else {
+        let @Nat = vh_first(@String.1, false, 0);
+        if @Nat.0 < @Nat.3 then {
+          Tuple(3, @Nat.0)
+        } else {
+          let @Nat = if vera_html_content(@String.0) == 1 then {
+            vh_first(@String.1, true, 0)
+          } else {
+            @Nat.3
+          };
+          if @Nat.0 < @Nat.4 then {
+            Tuple(4, @Nat.0)
+          } else {
+            Tuple(0, 0)
+          }
+        }
       }
     }
   }
 }
 where {
+  -- Whether a browser can read the content of the text element named
+  -- @String.0 as markup, in the context @Nat.0.
+  fn vh_markup(@String, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    @String.0 != "" && (vera_html_in(@Nat.0, 2) || vera_html_in(@Nat.0, 4) && @String.0 != "script" && @String.0 != "textarea")
+  }
+
   -- The byte of the hidden "<script", or the length, from byte @Nat.1 on.
   -- @Nat.0 is 0 outside a "<!--", 1 inside one, and inside one after a
   -- "<script" its byte plus two.
@@ -422,17 +521,18 @@ where {
     }
   }
 
-  -- The first byte from @Nat.0 on where a "<" begins markup, or the length.
-  fn vh_opens(@String, @Nat -> @Nat)
+  -- The first byte from @Nat.0 on where a "<" begins markup, or with
+  -- @Bool.0 an "&" may begin a reference, or the length.
+  fn vh_first(@String, @Bool, @Nat -> @Nat)
     requires(true)
     ensures(true)
     decreases(string_length(@String.0) - @Nat.0)
     effects(pure)
   {
-    if @Nat.0 < string_length(@String.0) && !vera_html_opens(@String.0, @Nat.0) then {
-      vh_opens(@String.0, @Nat.0 + 1)
-    } else {
+    if @Nat.0 >= string_length(@String.0) || if @Bool.0 then { vera_html_refers(@String.0, @Nat.0) } else { vera_html_opens(@String.0, @Nat.0) } then {
       @Nat.0
+    } else {
+      vh_first(@String.0, @Bool.0, @Nat.0 + 1)
     }
   }
 }
@@ -571,13 +671,13 @@ where {
     }
   }
 
-  -- The element named @String.0, its start tag at @Nat.0, has no end tag.
-  fn hp_open(@String, @Nat -> @String)
+  -- The sentence for the element named @String.1, its start tag at @Nat.0.
+  fn hp_tag_err(@String, @Nat, @String -> @String)
     requires(true)
     ensures(true)
     effects(pure)
   {
-    hp_err(string_join(["<", @String.0, ">"], ""), @Nat.0, " is not closed")
+    hp_err(string_join(["<", @String.1, ">"], ""), @Nat.0, @String.0)
   }
 
   -- render_lists:begin named-references
@@ -834,7 +934,7 @@ where {
     if @Nat.0 >= string_length(@String.1) || hp_stops(@String.1, @String.0, @Nat.2, @Nat.0) then {
       Ok(Tuple(string_join(array_append(@Array<String>.0, string_slice(@String.1, @Nat.1, @Nat.0)), ""), @Nat.0))
     } else {
-      if vera_byte_at(@String.1, @Nat.0) == 38 then {
+      if vera_html_refers(@String.1, @Nat.0) then {
         match hp_reference(@String.1, @Nat.0) {
           Err(@String) -> Err(@String.0),
           Ok(@Option<Tuple<String, Nat>>) -> match @Option<Tuple<String, Nat>>.0 {
@@ -862,7 +962,7 @@ where {
     decreases(string_length(@String.0) - @Nat.0)
     effects(pure)
   {
-    let @Nat = vera_html_span(@String.0, 0, @Nat.0);
+    let @Nat = vera_html_span(@String.0, 9, @Nat.0);
     let @Nat = vera_byte_at(@String.0, @Nat.0);
     if @Nat.0 == 62 then {
       Ok(Tuple(@Map<String, String>.0, false, @Nat.1 + 1))
@@ -900,11 +1000,11 @@ where {
     if map_contains(@Map<String, String>.0, @String.0) then {
       Err(hp_err(string_join(["the attribute ", @String.0, " appears twice in the tag"], ""), @Nat.2, ""))
     } else {
-      let @Nat = vera_html_span(@String.1, 0, @Nat.0);
+      let @Nat = vera_html_span(@String.1, 9, @Nat.0);
       if vera_byte_at(@String.1, @Nat.0) != 61 then {
         Ok(Tuple(map_insert(@Map<String, String>.0, @String.0, ""), @Nat.1))
       } else {
-        let @Nat = vera_html_span(@String.1, 0, @Nat.0 + 1);
+        let @Nat = vera_html_span(@String.1, 9, @Nat.0 + 1);
         let @Nat = vera_byte_at(@String.1, @Nat.0);
         let @Bool = @Nat.0 == 34 || @Nat.0 == 39;
         if !@Bool.0 && !vera_html_class(3, @Nat.0) then {
@@ -985,7 +1085,7 @@ where {
   }
 
   -- The sentence for what vera_html_held found, @Nat.1, at byte @Nat.0 of the
-  -- document, in a comment or in the raw text of the element @String.0.
+  -- document, in a comment, a tag or the text of the element @String.0.
   fn hp_held(@String, @Nat, @Nat -> @String)
     requires(true)
     ensures(true)
@@ -997,7 +1097,51 @@ where {
       if @Nat.1 == 2 then {
         hp_err("\"</noscript\"", @Nat.0, " ends the open <noscript> early")
       } else {
-        hp_err("\"<\"", @Nat.0, string_join([" begins markup in the text of <", @String.0, "> inside <svg> or <math>"], ""))
+        let @Tuple<String, String> = if @Nat.1 == 3 then {
+          Tuple("\"<\"", " begins markup")
+        } else {
+          Tuple("\"&\"", " may begin a reference")
+        };
+        match @Tuple<String, String>.0 {
+          Tuple(@String, @String) -> hp_err(@String.1, @Nat.0, string_join([@String.0, " in the text of <", @String.2, "> inside <svg>, <math> or <select>"], ""))
+        }
+      }
+    }
+  }
+
+  -- Why the start tag from byte @Nat.1 to byte @Nat.0, of an element named
+  -- @String.0 in the context @Nat.2, is not read, or "" when it is.
+  -- @Bool.0 is whether it ends "/>".
+  fn hp_judge(@String, @String, @Bool, @Nat, @Nat, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = vera_html_lost(@Nat.2, @String.0);
+    if @Nat.0 == 1 then {
+      hp_tag_err(@String.0, @Nat.2, " can never be closed")
+    } else {
+      if @Nat.0 == 2 then {
+        hp_tag_err(@String.0, @Nat.2, " makes a browser ignore the elements after it")
+      } else {
+        let @Nat = vera_html_content(@String.0);
+        if @Bool.0 && (@Nat.0 == 1 || @Nat.0 == 2 || @Nat.0 == 4 || @Nat.0 == 6 || @Nat.0 == 7) then {
+          hp_tag_err(@String.0, @Nat.3, " is not closed by its \"/>\"")
+        } else {
+          -- Outside every context nothing is held against a tag, and most
+          -- tags are there: no copy is made of one.
+          if @Nat.4 == 0 then {
+            ""
+          } else {
+            match vera_html_held(string_slice(@String.1, @Nat.3, @Nat.2), "", @Nat.4) {
+              Tuple(@Nat, @Nat) -> if @Nat.1 == 0 then {
+                ""
+              } else {
+                hp_held("", @Nat.1, @Nat.5 + @Nat.0)
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -1014,14 +1158,14 @@ where {
       Err(@String) -> Err(@String.0),
       Ok(@Tuple<Map<String, String>, Bool, Nat>) -> match @Tuple<Map<String, String>, Bool, Nat>.0 {
         Tuple(@Map<String, String>, @Bool, @Nat) -> {
-          let @Nat = vera_html_content(@String.0);
-          if @Nat.0 == 3 then {
-            Err(hp_err("<plaintext>", @Nat.3, " can never be closed"))
+          let @String = hp_judge(@String.1, @String.0, @Bool.0, hp_within(@VeraHtmlFrame.0), @Nat.2, @Nat.0);
+          if @String.0 != "" then {
+            Err(@String.0)
           } else {
-            if @Bool.0 || vera_html_void(@String.0) then {
-              Ok(Tuple(@Array<VeraHtmlFrame>.0, hp_add(@VeraHtmlFrame.0, HtmlElement(@String.0, @Map<String, String>.0, [])), @Option<String>.0, @Nat.1))
+            if @Bool.0 || vera_html_void(@String.1) then {
+              Ok(Tuple(@Array<VeraHtmlFrame>.0, hp_add(@VeraHtmlFrame.0, HtmlElement(@String.1, @Map<String, String>.0, [])), @Option<String>.0, @Nat.0))
             } else {
-              match hp_content(@String.1, @String.0, hp_within(@VeraHtmlFrame.0), @Nat.3, @Nat.1) {
+              match hp_content(@String.2, @String.1, hp_within(@VeraHtmlFrame.0), @Nat.2, @Nat.0) {
                 Err(@String) -> Err(@String.0),
                 Ok(@Tuple<String, Nat>) -> match @Tuple<String, Nat>.0 {
                   Tuple(@String, @Nat) -> {
@@ -1032,7 +1176,7 @@ where {
                       [HtmlText(@String.0)]
                     };
                     let @Nat = array_length(@Array<VeraHtmlFrame>.0);
-                    Ok(Tuple(@Array<VeraHtmlFrame>.0, Tuple(@String.1, @Map<String, String>.0, @Array<HtmlNode>.0, @Nat.5, @Nat.0, vera_html_within(hp_within(@VeraHtmlFrame.0), @String.1)), @Option<String>.0, @Nat.1))
+                    Ok(Tuple(@Array<VeraHtmlFrame>.0, Tuple(@String.2, @Map<String, String>.0, @Array<HtmlNode>.0, @Nat.4, @Nat.0, vera_html_within(hp_within(@VeraHtmlFrame.0), @String.2)), @Option<String>.0, @Nat.1))
                   }
                 }
               }
@@ -1067,7 +1211,7 @@ where {
     if @Nat.0 == 1 then {
       let @Nat = vera_html_end(@String.2, @String.0, @Nat.1);
       if @Nat.0 >= string_length(@String.2) then {
-        Err(hp_open(@String.1, @Nat.3))
+        Err(hp_tag_err(@String.1, @Nat.3, " is not closed"))
       } else {
         let @String = string_slice(@String.2, @Nat.2, @Nat.0);
         match vera_html_held(@String.0, @String.2, @Nat.4) {
@@ -1084,9 +1228,15 @@ where {
           Err(@String) -> Err(@String.0),
           Ok(@Tuple<String, Nat>) -> match @Tuple<String, Nat>.0 {
             Tuple(@String, @Nat) -> if @Nat.0 >= string_length(@String.3) then {
-              Err(hp_open(@String.2, @Nat.3))
+              Err(hp_tag_err(@String.2, @Nat.3, " is not closed"))
             } else {
-              Ok(Tuple(@String.0, @Nat.0))
+              match vera_html_held(string_slice(@String.3, @Nat.2, @Nat.0), @String.2, @Nat.4) {
+                Tuple(@Nat, @Nat) -> if @Nat.1 == 0 then {
+                  Ok(Tuple(@String.0, @Nat.2))
+                } else {
+                  Err(hp_held(@String.2, @Nat.1, @Nat.4 + @Nat.0))
+                }
+              }
             }
           }
         }
@@ -1107,7 +1257,7 @@ where {
     } else {
       let @Nat = vera_html_span(@String.0, 1, @Nat.0 + 2);
       let @String = string_lower(string_slice(@String.0, @Nat.1 + 2, @Nat.0));
-      let @Nat = vera_html_span(@String.1, 0, @Nat.0);
+      let @Nat = vera_html_span(@String.1, 9, @Nat.0);
       if vera_byte_at(@String.1, @Nat.0) != 62 then {
         Err(hp_unexpected(@String.1, @Nat.2, @Nat.0))
       } else {
@@ -1263,7 +1413,7 @@ where {
         Tuple(@String, @Map<String, String>, @Array<HtmlNode>, @Nat, @Nat, @Nat) -> if @Nat.1 == 0 then {
           Ok(HtmlDocument(@Option<String>.0, @Array<HtmlNode>.0))
         } else {
-          Err(hp_open(@String.0, @Nat.2))
+          Err(hp_tag_err(@String.0, @Nat.2, " is not closed"))
         }
       }
     } else {
@@ -1294,7 +1444,7 @@ private fn vera_html_kept(@Array<Nat>, @Nat -> @Nat)
 -- Whether html_to_string can write the tree so that nothing it holds is
 -- read as markup it is not (spec 9.7.4), the one place that is decided: a
 -- document only at the top, its doctype holding no ">"; every name one the
--- grammar reads, and no plaintext; a text element holding texts alone; no
+-- grammar reads, and none vera_html_lost has; a text element holding texts alone; no
 -- raw text holding its element's end tag; a comment that ends where it is
 -- ended; and nothing vera_html_held finds in a raw text or a comment.
 private fn vera_html_writable(@HtmlNode -> @Bool)
@@ -1356,7 +1506,7 @@ where {
         None -> false
       }
     } else {
-      @Nat.0 != 3
+      true
     }
   }
 
@@ -1401,7 +1551,7 @@ where {
         Tuple(@String, @Nat) -> @String.0 == "" && hn_held(@String.1, "", @Nat.1)
       },
       HtmlDocument(@Option<String>, @Array<HtmlNode>) -> @Nat.1 == 0 && match @Option<String>.0 { Some(@String) -> !string_contains(@String.0, ">"), None -> true },
-      HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> vera_html_class(7, vera_byte_at(@String.0, 0)) && hn_all(@String.0, 1) && hn_attrs(map_keys(@Map<String, String>.0), 0) && hn_content(@String.0, @Array<HtmlNode>.0, @Nat.0)
+      HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> vera_html_class(7, vera_byte_at(@String.0, 0)) && hn_all(@String.0, 1) && hn_attrs(map_keys(@Map<String, String>.0), 0) && vera_html_lost(@Nat.0, @String.0) == 0 && hn_content(@String.0, @Array<HtmlNode>.0, @Nat.0)
     }
   }
 

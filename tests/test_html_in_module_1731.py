@@ -40,11 +40,13 @@ those trees are cells of their own, each run alone on every runtime: every
 raw-text name in every case and each of the seven characters that end an
 end tag's name, an end tag split across two texts, a child of a text element
 that is not a text, a `<script` a `<!--` hides, a `</noscript` in a comment
-or raw text inside a `noscript`, markup in a raw text inside an `svg` or
-`math`, a `plaintext`, each way a comment or a doctype ends early, and a
+or raw text inside a `noscript`, markup or a reference in a raw text inside
+an `svg`, a `math` or a `select`, a `plaintext`, a `frameset`, a `col`
+directly in a `template`, each way a comment or a doctype ends early, and a
 document inside another node.  What the `requires` promises is held apart
-from the oracle, by a model of a browser's tokenizer that reads what is
-written and may find no tag and no comment the tree does not hold.
+from the oracle, by a model of a browser's tokenizer, and of the insertion
+modes that make it ignore a start tag, that reads what is written and may
+find no tag and no comment the tree does not hold.
 
 Nesting is bounded only by the heap: the depth cells nest 20,000 elements
 and run each reader on the native runtime, in Node and under WASI, and two cost
@@ -56,6 +58,8 @@ from __future__ import annotations
 
 import base64
 import functools
+import html
+import itertools
 import json
 import os
 import random
@@ -486,6 +490,13 @@ def _serialisation() -> dict[str, Cell]:
         # In a foreign element, a text with no "<" that begins markup.
         for around in sorted(oracle.FOREIGN):
             cells[f"raw-{raw}-in-{around}"] = (el(around, None, el(raw, None, tx("a < b <1 &"))), [raw])
+            # An "&" that begins no reference, whatever its name.
+            cells[f"raw-{raw}-in-{around}-amps"] = (
+                el(around, None, el(raw, None, tx("a & b &:hover &"), tx("; &\u00e9 &&"))), [raw])
+        cells[f"raw-{raw}-in-select"] = (el("select", None, el(raw, None, tx("a < b <1 & &:x"))), [raw])
+        cells[f"raw-{raw}-after-select"] = (
+            el("div", None, el("select"), el(raw, None, tx("<b>&lt;"))), [raw])
+        cells[f"raw-{raw}-in-template"] = (el("template", None, el(raw, None, tx("</template><b>&lt;"))), [raw])
         cells[f"raw-{raw}-in-noscript"] = (
             el("noscript", None, el(raw, None, tx("<b></noscripts>"))), [raw])
     cells["raw-script-holds-style-end"] = (el("script", None, tx("a</style>b")), ["script"])
@@ -503,6 +514,21 @@ def _serialisation() -> dict[str, Cell]:
         cells[f"escapable-{name}-upper"] = (el(name.upper(), None, tx("<&>")), [name])
         # Its own end tag is escaped, so it cannot close the element.
         cells[f"escapable-{name}-holds-end-tag"] = (el(name, None, tx(f"a</{name}><b>x</b>")), [name, "b"])
+        # Written escaped, it holds no markup in any context.
+        for around in ("svg", "math", "select", "noscript"):
+            cells[f"escapable-{name}-in-{around}"] = (
+                el(around, None, el(name, None, tx(f"<b>&lt;</{around}>"))), [name, "b"])
+    # A script keeps its meaning in a `select`, under either rule for one.
+    cells["select-script"] = (el("SELECT", None, el("option", None, el("script", None, tx("<b>&lt;")))), ["script"])
+    # A `col` anywhere but directly in a `template`.
+    cells["col-in-colgroup"] = (
+        el("template", None, el("colgroup", None, el("col")), el("style", None, tx("</template><b>"))), ["col"])
+    cells["col-in-table"] = (el("table", None, el("col"), el("style", None, tx("<b>"))), ["col"])
+    cells["col-under-template"] = (el("template", None, el("link", None, el("p", None, el("col")))), ["col"])
+    cells["col-after-template"] = (el("div", None, el("template"), el("col"), el("link", None, el("col"))), ["col"])
+    cells["col-longer"] = (el("template", None, el("cols"), el("frame")), ["cols"])
+    # An attribute's value is escaped, so it ends no `noscript`.
+    cells["noscript-attribute"] = (el("noscript", None, el("p", [("a", "</noscript><b>")])), ["b"])
     # `noscript` holds markup.
     cells["noscript-element-children"] = (
         el("noscript", None, el("img", [("src", "x")]), el("b", None, tx("y</noscript>")),
@@ -641,7 +667,7 @@ def _refusals() -> dict[str, Cell]:
 # ---------------------------------------------------------------------------
 
 _NAMES = ("div", "p", "span", "a", "ul", "li", "br", "img", "hr", "script", "style",
-          "textarea", "title", "xmp", "iframe", "svg", "noscript", "Div", "x-y", "h1")
+          "textarea", "title", "xmp", "iframe", "svg", "noscript", "Div", "x-y", "h1", "select", "template")
 _ATTRS = ("class", "id", "href", "title", "data-x", "1", "lang")
 _ALPHABET = ("a", "b", "q", "&", "<", ">", '"', "'", " ", "\t", "\n", "\x0b", "\x0c", "\r",
              "é", "😀", "-->", "--", " ")
@@ -720,12 +746,13 @@ def _generated() -> dict[str, Cell]:
     return cells
 
 
-def _writable(node: oracle.Node, foreign: bool = False) -> oracle.Node:
+def _writable(node: oracle.Node, inside: oracle.Path = ()) -> oracle.Node:
     """The generated tree made one `html_to_string` writes, after its
     selectors are drawn: a comment's `-->` written `-- >` and a leading `>`
     given a space before it, a text element's children that are not texts
-    dropped, and a raw text's `<` dropped inside an `svg`.  The alphabet
-    holds no `/` or `!`, so a raw text never holds an end tag or `<!--`."""
+    dropped, and a raw text's `<` and `&` dropped where a browser can read
+    it as markup.  The alphabet holds no `/` or `!`, so a raw text never
+    holds an end tag or `<!--`."""
     if node[0] == "comment":
         s = node[1].replace("-->", "-- >")
         return cm(" " + s if s.startswith((">", "->")) else s)
@@ -734,10 +761,10 @@ def _writable(node: oracle.Node, foreign: bool = False) -> oracle.Node:
     _, name, attrs, children = node
     if oracle.is_text_element(name):
         kept = [c for c in children if c[0] == "text"]
-        if foreign and oracle.is_raw(name):
-            kept = [tx(c[1].replace("<", "")) for c in kept]
+        if oracle.is_raw(name) and oracle.read_as_markup(name, inside):
+            kept = [tx(c[1].replace("<", "").replace("&", "")) for c in kept]
     else:
-        kept = [_writable(c, foreign or name in oracle.FOREIGN) for c in children]
+        kept = [_writable(c, (*inside, oracle.fold(name))) for c in children]
     return ("el", name, attrs, kept)
 
 
@@ -817,14 +844,31 @@ def _script_end(s: str, at: int) -> int:
     return len(s)
 
 
-def _browser_markup(s: str, scripting: bool, foreign: bool) -> list[tuple[int, int]]:
-    """Every tag, comment and doctype a browser's tokenizer reads in `s`, by
-    HTML §13.2.5: with `scripting`, a `noscript` is raw text; with
-    `foreign`, a raw-text or escapable name inside an open `svg` or `math`
-    is markup, as in foreign content, and without it, raw text, as in an
-    HTML integration point inside one."""
+_RAW = ("script", "style", "xmp", "iframe", "noembed", "noframes")
+
+#: The start tags the "in template" insertion mode hands to "in head",
+#: which leave the mode as it is (HTML §13.2.6.4.16).
+_IN_HEAD = ("base", "basefont", "bgsound", "link", "meta", "noframes", "script", "style", "template", "title")
+
+
+def _browser_markup(s: str, scripting: bool, foreign: bool, old_select: bool) -> list[tuple[int, int]]:
+    """Every tag, comment and doctype a browser reads in `s`, by the
+    tokenizer (HTML §13.2.5) and by the insertion modes that keep it from
+    reading a text element's content as text: with `scripting`, a
+    `noscript` is raw text; with `foreign`, a raw-text or escapable name
+    inside an open `svg` or `math` holds markup (§13.2.6.5), and without
+    it, text, as in an HTML integration point inside one.  A `col` directly
+    in a `template` (§13.2.6.4.12, §13.2.6.4.16) and a `frameset`
+    (§13.2.6.4.18 to §13.2.6.4.21) make it ignore start tags, and so, with
+    `old_select`, does a `select`, by the "in select" insertion mode of
+    HTML 5.2 (§8.2.5.4.16), which the standard no longer has.  An ignored
+    start tag's content is read as markup.  Where a raw text is read so and
+    a reference in it is decoded, the text's place is given too."""
     found: list[tuple[int, int]] = []
-    i, depth = 0, 0
+    i, depth, frames = 0, 0, False
+    # For the document and each open `template`: its insertion mode, and
+    # whether a `select` is open in it.
+    modes: list[list[object]] = [["body", False]]
     while i < len(s):
         if s.startswith("<!--", i):
             if s.startswith((">", "->"), i + 4):
@@ -843,29 +887,59 @@ def _browser_markup(s: str, scripting: bool, foreign: bool) -> list[tuple[int, i
             name, closes = tag[1].lower(), s[i + 1] == "/"
             i = tag.end()
             if name in ("svg", "math"):
-                depth = max(0, depth + (-1 if closes else 1))
-            reads = ("script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title",
-                     "plaintext", *(("noscript",) if scripting else ()))
-            if closes or name not in reads or foreign and depth and name != "noscript":
+                # A browser heeds the "/>" of these two, unless the "/" is
+                # the end of a value written without quotes.
+                empty = tag[0].endswith("/>") and not re.search("=\\s*[^\\s\"'=]*/>$", tag[0])
+                depth = max(0, depth + (-1 if closes else 0 if empty else 1))
+            in_foreign = foreign and depth > 0 and name != "noscript"
+            ignored = in_foreign
+            mode = modes[-1]
+            if closes and not in_foreign:
+                if name == "template" and len(modes) > 1:
+                    modes.pop()
+                elif name == "select":
+                    mode[1] = False
+            elif not in_foreign:
+                ignored = (frames and name != "noframes"
+                           or mode[0] == "column" and name not in ("col", "template")
+                           or old_select and bool(mode[1]) and name not in (
+                               "script", "template", "textarea", "input", "select"))
+                if not ignored:
+                    if name in ("select", "input", "textarea"):
+                        mode[1] = name == "select" and not mode[1]
+                    if mode[0] == "template" and name not in _IN_HEAD:
+                        mode[0] = "column" if name == "col" else "body"
+                    if name == "template":
+                        modes.append(["template", False])
+                    frames = frames or name == "frameset"
+            reads = (*_RAW, "textarea", "title", "plaintext", *(("noscript",) if scripting else ()))
+            if closes or name not in reads:
+                continue
+            end_tag = re.compile(f"</{name}[\t\n\x0c\r />]", re.I).search(s, i)
+            end = end_tag.start() if end_tag else len(s)
+            if ignored:
+                if name in _RAW and html.unescape(s[i:end]) != s[i:end]:
+                    found.append((i, end))
                 continue
             if name == "plaintext":
                 return found
-            if name == "script":
-                i = _script_end(s, i)
-            else:
-                end_tag = re.compile(f"</{name}[\t\n\x0c\r />]", re.I).search(s, i)
-                i = end_tag.start() if end_tag else len(s)
+            i = _script_end(s, i) if name == "script" else end
         else:
             i += 1
     return found
 
 
+def _read_otherwise(s: str, spans: set[tuple[int, int]]) -> list[tuple[int, int]]:
+    """What a browser of any kind the model has reads in `s` as a tag, a
+    comment or a doctype, or decodes in a raw text, that is not in `spans`."""
+    return [span for scripting, foreign, old in itertools.product((False, True), repeat=3)
+            for span in _browser_markup(s, scripting, foreign, old) if span not in spans]
+
+
 def _strings_read_as_markup(tree: oracle.Node) -> list[tuple[int, int]]:
-    """What a browser reads as a tag, a comment or a doctype in the tree as
-    written, and the tree does not hold there."""
-    s, spans = _written_spans(tree)
-    return [span for scripting in (False, True) for foreign in (False, True)
-            for span in _browser_markup(s, scripting, foreign) if span not in spans]
+    """What a browser reads so in the tree as written, and the tree does
+    not hold there."""
+    return _read_otherwise(*_written_spans(tree))
 
 
 #: A tree for each way a string can become markup, which the model sees.
@@ -880,6 +954,19 @@ _BREAKOUTS = {
     "script-hidden-end": el("p", None, el("script", None, tx("<!--<script>")), el("b"),
                             el("script", None, tx("</b><i>"))),
     "doctype-early": doc("a><b>"),
+    "reference-in-svg": el("svg", None, el("style", None, tx("&lt;b"))),
+    "reference-in-math": el("math", None, el("script", None, tx("a &#60 b"))),
+    "reference-with-no-semicolon": el("svg", None, el("style", None, tx("&ltb&amp c"))),
+    "col-in-template": el("template", None, el("col"), el("style", None, tx("</template><b>"))),
+    "col-after-others": el("template", None, tx("a"), el("template"), el("title", None, tx("a")), el("COL"),
+                           el("script", None, tx("</template><b>"))),
+    "col-in-a-link": el("template", None, el("link", None, el("col")), el("xmp", None, tx("</template><b>"))),
+    "frameset": el("frameset", None, el("style", None, tx("<frame>"))),
+    "frameset-over": doc(None, el("Frameset"), el("xmp", None, tx("<html>"))),
+    # By the older rule for a `select` alone.
+    "raw-in-select": el("select", None, el("xmp", None, tx("</select><b>"))),
+    "style-in-select": el("select", None, el("option", None, el("style", None, tx("<b>")))),
+    "reference-in-select": el("select", None, el("iframe", None, tx("&lt;"))),
 }
 
 
@@ -891,9 +978,17 @@ def test_repro_the_model_sees_each_breakout(name: str) -> None:
     assert not oracle.writable(_BREAKOUTS[name])
     s, spans = _written_spans(_BREAKOUTS[name])
     if name == "script-hidden-end":
-        assert set(_browser_markup(s, False, False)) != spans
+        assert set(_browser_markup(s, False, False, False)) != spans
     else:
         assert _strings_read_as_markup(_BREAKOUTS[name]) != []
+
+
+def test_the_model_tells_the_select_rules_apart() -> None:
+    """A text element in a `select` holds text in a browser that follows the
+    standard, and markup under the older rule, a `script` aside."""
+    s = "<select><style><b></style><script><i></script></select>"
+    now, old = (_browser_markup(s, False, False, o) for o in (False, True))
+    assert set(old) - set(now) == {(15, 18)}
 
 
 def test_no_cell_holds_a_string_a_browser_reads_as_markup() -> None:
@@ -906,9 +1001,11 @@ def test_no_cell_holds_a_string_a_browser_reads_as_markup() -> None:
 
 
 _BREAKOUT_NAMES = (*sorted(oracle.RAW | oracle.ESCAPABLE | oracle.FOREIGN), "noscript", "noscript",
-                   "svg", "plaintext", "TEXTAREA", "Script", "NoScript", "div", "b")
+                   "svg", "plaintext", "TEXTAREA", "Script", "NoScript", "div", "b", "select", "template", "template",
+                   "col", "col", "colgroup", "link", "frameset")
 _BREAKOUT_STRINGS = ("x", "<", "</", "</textarea>", "</TITLE ", "</script>", "</style/", "<script>",
-                     "<!--", "-->", "--!>", ">", "-", "</xmp>", "</plaintext>", "</NoScript>", "<b>")
+                     "<!--", "-->", "--!>", ">", "-", "</xmp>", "</plaintext>", "</NoScript>", "<b>",
+                     "</select>", "</template>", "&lt;b", "&copy", "& ", "&", "#x3c", "<frame>")
 
 
 def _breakout_tree(rng: random.Random, depth: int) -> oracle.Node:
@@ -1337,6 +1434,26 @@ def _refused_trees() -> dict[str, oracle.Node]:
         trees[f"svg-{raw}-deep"] = el("SVG", None, el("p", None, el(raw, None, tx("a"), tx("<!"))))
     for start in ("a", "Z", "/", "!", "?"):
         trees[f"svg-markup-start-{ord(start)}"] = el("svg", None, el("style", None, tx("<" + start)))
+    for raw in sorted(oracle.RAW):
+        for around in ("svg", "math", "select"):
+            for form, body in {"named": "a&lt;b", "bare": "&copy", "digit": "&0", "number": "&#"}.items():
+                if (around, raw) != ("select", "script"):
+                    trees[f"reference-{around}-{raw}-{form}"] = el(around, None, el(raw, None, tx(body)))
+        if raw != "script":
+            trees[f"select-{raw}"] = el("select", None, el(raw, None, tx("a<b")))
+            trees[f"select-{raw}-deep"] = el(
+                "Select", None, el("optgroup", None, el("option", None, el(raw.upper(), None, tx("</select>")))))
+    trees["reference-split"] = el("svg", None, el("style", None, tx("a&"), tx("lt;")))
+    for name, tree in {
+            "alone": el("template", None, el("col")), "upper": el("TEMPLATE", None, el("COL")),
+            "after-text": el("template", None, tx("a"), el("p"), el("col")),
+            "in-link": el("template", None, el("Link", None, el("meta", None, el("col")))),
+            "in-basefont": el("template", None, el("basefont", None, el("bgsound", None, el("base", None, el("col"))))),
+            "nested": el("template", None, el("p", None, el("template", None, el("col")))),
+            "children": el("template", None, el("col", None, tx("a")))}.items():
+        trees[f"template-col-{name}"] = tree
+    trees["frameset"] = el("frameset")
+    trees["frameset-deep"] = doc(None, el("div", None, el("FrameSet", None, tx("a"))))
     trees["svg-end-inside-noscript"] = el("noscript", None, el("svg", None, el("style", None, tx("</p"))))
     for name in sorted(oracle.ESCAPABLE):
         trees[f"child-{name}-element"] = el(name, None, el("b", None, tx("x")))
