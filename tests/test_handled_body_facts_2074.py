@@ -1,0 +1,670 @@
+"""Class instrument for #2074: a fact is read only where it still holds.
+
+#1925 records the point a fact was learned at, and a row reads the facts
+learned before its own point.  That says nothing of where a fact stops
+holding.  A handled body that a `throw` leaves for the clause has not
+learned what stands after the `throw`, and a promise a function's `ensures`
+learned from the function it calls is no fact of the body.  Before #2074 a
+row read both.
+
+The class: every pairing of a fact learned in a part of the program with a
+reader outside that part.  The first matrix crosses three dimensions:
+
+- the fact's source (`SOURCES`): the ones of the #1925 matrix, plus a
+  callee that throws where its promise does not hold (`throwing`) and an
+  array access (`index`);
+- how the body that learned it is left (`WAYS`): it runs to its end, it
+  throws before the fact or after it, a handler inside it catches, a
+  handler around it catches, a clause throws again, and a `State` body with
+  `get` or `put`, on its own and left by a `throw` to an `Exn` handler
+  around it;
+- the reader (`READERS`): the same body, the clause, the code after the
+  `handle`, an array access's own bounds there, the function's `ensures`
+  and its `decreases`.
+
+Each source states `@Subj.0 <= 7`, which is false at 8.  The expected cell
+is read off a run at 8, never off the verdict: a row the run stops at is
+not `verified`.  Where the body cannot be left early the row must be
+`verified`, so withholding every fact fails here too.
+
+The second matrix is a stand-in's type facts, met in a handled body and
+again after it: the value exists at both, so its type is stated at both.
+Below it are the two paths that translate a generic's body, and the order
+the points are read off.
+"""
+
+from __future__ import annotations
+
+import ast as pyast
+import functools
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+
+from tests import pipeline
+from tests.test_per_point_facts_matrix_1925 import (
+    _PRELUDE,
+    SOURCES as _SOURCES_1925,
+)
+from vera import ast, fold, verifier
+from vera.smt import AFTER_BODY, ENTRY, Point, SmtContext, evaluation_order
+
+pytestmark = pytest.mark.matrix(
+    decides=["vera/lowering.py", "vera/smt.py", "vera/verifier.py"])
+
+FILE = "cell.vera"
+S = "@Subj.0"
+
+
+# =====================================================================
+# The reported programs, and three more of the mechanism
+# =====================================================================
+
+_CHK = """\
+private fn chk(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == @Int.0 && @Int.result >= 0)
+  effects(<Exn<Int>>)
+{
+  if @Int.0 < 0 then { throw(0) } else { @Int.0 }
+}
+
+"""
+
+_AFTER = _CHK + """\
+public fn f(@Int -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = handle[Exn<Int>] {
+    throw(@Int) -> { 7 }
+  } in {
+    let @Int = chk(@Int.0);
+    1
+  };
+  let @Nat = @Int.1;
+  @Nat.0
+}
+"""
+
+_ENSURES = _CHK + """\
+public fn f(@Int -> @Int)
+  requires(true)
+  ensures(@Int.0 >= 0)
+  effects(pure)
+{
+  handle[Exn<Int>] {
+    throw(@Int) -> { 7 }
+  } in {
+    let @Int = chk(@Int.0);
+    1
+  }
+}
+"""
+
+_INDEX_ENSURES = """\
+public fn f(@Bool, @Array<Int>, @Int -> @Int)
+  requires(true)
+  ensures(if @Bool.0 then { @Int.0 >= 0 } else { @Array<Int>.0[@Int.0] == @Array<Int>.0[@Int.0] })
+  effects(pure)
+{
+  handle[Exn<Int>] {
+    throw(@Int) -> { 7 }
+  } in {
+    let @Int = if @Bool.0 then { throw(0) } else { 1 };
+    let @Int = @Array<Int>.0[@Int.1];
+    1
+  }
+}
+
+public fn main_f(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  f(true, [1], 0 - 5)
+}
+"""
+
+_OWN_BOUNDS = """\
+public fn f(@Array<Int>, @Int -> @Int)
+  requires(array_length(@Array<Int>.0) == 2)
+  ensures(true)
+  effects(pure)
+{
+  assert(@Int.0 == 9 || @Array<Int>.0[@Int.0] >= 0);
+  @Array<Int>.0[@Int.0]
+}
+
+public fn main_f(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  f([1, 2], 9)
+}
+"""
+
+_DECREASES = """\
+private fn bound(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == @Int.0 && @Int.result >= 0)
+  effects(pure)
+{
+  apply_fn(fn(@Int -> @Int) effects(pure) { @Int.0 }, @Int.0)
+}
+
+public fn rec(@Int -> @Int)
+  requires(true)
+  ensures(bound(@Int.0) == @Int.0)
+  decreases(@Int.0)
+  effects(pure)
+{
+  if @Int.0 == 0 then { 0 } else { rec(@Int.0 - 1) }
+}
+"""
+
+
+def _statuses(source: str, fn: str, kind: str) -> list[str]:
+    verified = pipeline.verify(source, file=FILE)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    return [str(o.status) for o in verified.obligations
+            if o.fn_name == fn and o.kind == kind]
+
+
+def _trap(source: str, fn: str, args: list[int]) -> str:
+    """What stopped the run of *fn*, which something must."""
+    ran = pipeline.run(source, fn, args, file=FILE)
+    assert ran.trap is not None, "the run was to stop"
+    return str(ran.trap).lower()
+
+
+def test_repro_a_handled_bodys_fact_does_not_prove_a_binding_after_it() -> None:
+    """`chk(-5)` throws, so its promise of a non-negative result is no fact
+    after the `handle`, where `@Int.1` is bound to a `@Nat`."""
+    assert "nat" in _trap(_AFTER, "f", [-5])
+    assert _statuses(_AFTER, "f", "nat_bind") == ["violated"]
+
+
+def test_repro_a_handled_bodys_fact_does_not_prove_the_ensures() -> None:
+    assert "postcondition" in _trap(_ENSURES, "f", [-5])
+    assert _statuses(_ENSURES, "f", "ensures") == ["violated"]
+
+
+def test_repro_a_handled_access_does_not_prove_the_ensures() -> None:
+    """The access stands after a `throw`, so on that path nothing says its
+    index is in range."""
+    assert "postcondition" in _trap(_INDEX_ENSURES, "main_f", [])
+    assert "verified" not in _statuses(_INDEX_ENSURES, "f", "ensures")
+
+
+def test_repro_an_access_does_not_prove_its_own_bounds() -> None:
+    """The first access runs only where the index is not 9.  The second is
+    the same value, and its own fact, that its index is in range, was read
+    by the row asking whether it is."""
+    assert "out of bounds" in _trap(_OWN_BOUNDS, "main_f", [])
+    verified = pipeline.verify(_OWN_BOUNDS, file=FILE)
+    last = [o.status for o in verified.obligations
+            if o.fn_name == "f" and o.kind == "index_bounds" and o.line == 7]
+    assert len(last) == 1 and last != ["verified"]
+
+
+def test_repro_an_ensures_callee_does_not_prove_the_decreases() -> None:
+    """`bound`'s promise is learned where the `ensures` calls it, after the
+    body, and says the measure is not negative.  At -2 it is."""
+    assert "decreases" in _trap(_DECREASES, "rec", [-2])
+    status = _statuses(_DECREASES, "rec", "decreases")
+    assert status and "verified" not in status
+
+
+# =====================================================================
+# The matrix: source x way x reader
+# =====================================================================
+
+_THROWING = """\
+private fn thr(@Int -> @Int)
+  requires(true)
+  ensures(@Int.0 <= 7)
+  effects(<Exn<Int>>)
+{
+  if @Int.0 > 7 then { throw(0) } else { 0 }
+}
+
+"""
+
+
+@dataclass(frozen=True)
+class Source:
+    #: An `Int` expression that learns `@Subj.0 <= 7`.
+    fact: str
+    prologue: str = ""
+    effects: str = "pure"
+    #: Whether it can be written only where `Exn<Int>` is handled.
+    throws: bool = False
+
+
+SOURCES = {
+    **{name: Source(s.fact, s.prologue, s.effects)
+       for name, s in _SOURCES_1925.items()},
+    "throwing": Source(f"thr({S})", throws=True),
+    # A guarded binder of a stand-in: its fact is stated of a fresh value
+    # that only the binder's scope names.
+    "guarded_binder": Source(
+        _SOURCES_1925["narrowed"].fact, _SOURCES_1925["stand_in"].prologue,
+        "<Random>"),
+    # Of an array of 8.  A query reads this fact only if it reads the
+    # element, so the readers' goal does (`_GOAL`).
+    "index": Source(f"@Array<Int>.0[{S}]"),
+}
+
+_THROW = f"let @Int = if {S} > 7 then {{ throw(0) }} else {{ 1 }}; "
+_BODY = "let @Int = <fact>; <same> 1"
+_GET = "get(@Unit) -> { resume(@Int.0) }"
+_PUT = "put(@Int) -> { resume(()) }"
+
+
+def _exn(body: str) -> str:
+    return "handle[Exn<Int>] { throw(@Int) -> { <clause> 7 } } in { " + body + " }"
+
+
+def _state(body: str, get: str = _GET, put: str = _PUT) -> str:
+    return f"handle[State<Int>](@Int = 0) {{ {get}, {put} }} in {{ {body} }}"
+
+
+@dataclass(frozen=True)
+class Way:
+    #: The `handle`, over the fact `<fact>`, the same body's reader
+    #: `<same>` and the clause's `<clause>`.
+    text: str
+    #: Whether the run at 8 leaves the body before the fact and goes on
+    #: after the `handle`: every reader there must stop it.
+    left_early: bool = False
+    #: Whether the code after it runs only once the fact was learned.
+    completes: bool = False
+
+
+WAYS = {
+    "block": Way("{ " + _BODY + " }", completes=True),
+    "runs_to_its_end": Way(_exn(_BODY)),
+    "throws_before": Way(_exn(_THROW + _BODY), left_early=True),
+    "throws_after": Way(_exn("let @Int = <fact>; <same> throw(0)")),
+    # The reader of the "same" body stands in the outer one, after the
+    # inner `handle`: it is a reader after the body the fact is in.
+    "inner_catches": Way(
+        _exn("let @Int = handle[Exn<Int>] { throw(@Int) -> { 7 } } in { "
+             + _THROW + "let @Int = <fact>; 1 }; <same> throw(0)"),
+        left_early=True),
+    "clause_throws_again": Way(
+        _exn("handle[Exn<Int>] { throw(@Int) -> { throw(@Int.0) } } in { "
+             + _THROW + _BODY + " }"), left_early=True),
+    # `State`: the compiled body runs to its end, each operation returning
+    # into it, so what it learned holds after it.
+    "state_get": Way(_state("let @Int = get(()); " + _BODY), completes=True),
+    "state_put": Way(_state("put(1); " + _BODY), completes=True),
+    # ... unless a `throw` leaves it for an `Exn` handler around it, from
+    # the body or from the clause of either operation.
+    "state_get_outer_exn": Way(
+        _exn(_state("let @Int = get(()); " + _THROW + _BODY)),
+        left_early=True),
+    "state_put_outer_exn": Way(
+        _exn(_state("put(1); " + _THROW + _BODY)), left_early=True),
+    "state_get_clause_throws": Way(
+        _exn(_state("let @Int = get(()); " + _BODY,
+                    get="get(@Unit) -> { " + _THROW + "resume(@Int.1) }")),
+        left_early=True),
+    "state_put_clause_throws": Way(
+        _exn(_state("put(1); " + _BODY,
+                    put="put(@Int) -> { " + _THROW + "resume(()) }")),
+        left_early=True),
+}
+
+#: `@Subj.0 <= 7`, over the element the `index` source reads.
+_GOAL = (f"if {S} > 7 then {{ false }} else "
+         f"{{ @Array<Int>.0[{S}] == @Array<Int>.0[{S}] }}")
+_ASSERT = f"assert({_GOAL});"
+_ACCESS = f"let @Int = @Array<Int>.0[{S}];"
+
+
+@dataclass(frozen=True)
+class Reader:
+    kind: str
+    #: Where it stands: `same`, `clause`, `after` or a contract.
+    place: str
+    text: str = ""
+
+
+READERS = {
+    "same_body": Reader("assert", "same", _ASSERT),
+    "clause": Reader("assert", "clause", _ASSERT),
+    "after": Reader("assert", "after", _ASSERT),
+    "index_after": Reader("index_bounds", "after", _ACCESS),
+    "ensures": Reader("ensures", "ensures"),
+    "decreases": Reader("decreases", "decreases"),
+}
+
+
+def _program(source: Source, way: Way, reader: Reader) -> tuple[str, int]:
+    """The cell's program, `main_t(8)` calling `t` at 8, and where its reader's
+    text starts in it (-1 for a contract)."""
+    mark = "\0"
+    put = {place: mark if reader.place == place else ""
+           for place in ("same", "clause", "after")}
+    handled = way.text.replace("<fact>", source.fact)
+    for place in ("same", "clause"):
+        handled = handled.replace(f"<{place}>", put[place])
+    last = (f"if {S} == 7 then {{ 0 }} else {{ t(@Array<Int>.0, {S} + 1) }}"
+            if reader.kind == "decreases" else "0")
+    contracts = (f"  requires({S} >= 0 && {S} <= 100)\n"
+                 "  requires(array_length(@Array<Int>.0) == 8)\n")
+    contracts += (f"  ensures({_GOAL})\n" if reader.kind == "ensures"
+                  else "  ensures(true)\n")
+    if reader.kind == "decreases":
+        contracts += f"  decreases(7 - {S})\n"
+    program = (
+        _PRELUDE + _THROWING + "private fn t(@Array<Int>, @Subj -> @Int)\n" + contracts
+        + f"  effects({source.effects})\n{{\n"
+        # A line for the prologue, empty or not: a trap names its line.
+        f"{source.prologue.rstrip()}\n  let @Int = {handled};\n  {put['after']}\n"
+        f"  {last}\n}}\n\n"
+        f"public fn main_t(@Subj -> @Int)\n  requires({S} == 8)\n"
+        f"  ensures(true)\n  effects({source.effects})\n{{\n"
+        f"  t([1, 2, 3, 4, 5, 6, 7, 8], {S})\n}}\n")
+    offset = program.find(mark)
+    if offset >= 0:
+        lead = "let @Int = " if reader.kind == "index_bounds" else ""
+        program = program.replace(mark, reader.text)
+        offset += len(lead)
+    return program, offset
+
+
+def _applies(source: Source, way: Way, reader: Reader) -> bool:
+    """A cell the language can write: a throwing callee needs its handler,
+    and only an `Exn` handler's clause is a reader (a `State` clause runs
+    inside the body, at each operation)."""
+    handles = "<clause>" in way.text
+    return handles or not (source.throws or reader.place == "clause")
+
+
+CELLS = [(s, w, r) for s in SOURCES for w in WAYS for r in READERS
+         if _applies(SOURCES[s], WAYS[w], READERS[r])]
+
+
+def _reader_status(program: str, offset: int, reader: Reader) -> str:
+    verified = pipeline.verify(program, file=FILE)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    rows = [o for o in verified.obligations
+            if o.fn_name == "t" and o.kind == reader.kind]
+    if offset >= 0:
+        before = program[:offset]
+        at = (before.count("\n") + 1, offset - (before.rfind("\n") + 1) + 1)
+        rows = [o for o in rows if (o.line, o.column) == at]
+    assert len(rows) == 1, [(o.line, o.column, o.status) for o in rows]
+    return str(rows[0].status)
+
+
+def _stop(program: str) -> tuple[str, str, str] | None:
+    """Where the run at 8 stops: the trap's kind, function and message."""
+    ran = pipeline.run(program, "main_t", [8], file=FILE)
+    assert ran.ok or ran.trap is not None, [
+        d.format() for d in ran._refusal()]
+    if ran.trap is None:
+        return None
+    frames = ran.trap.frames
+    return (str(ran.trap.kind), frames[0].func if frames else "",
+            str(ran.trap))
+
+
+@functools.cache
+def _reader_alone(way: str, reader: str) -> tuple[str, str, str] | None:
+    """Where the reader itself stops the run at 8: the cell with no fact."""
+    program, _ = _program(Source("0"), WAYS[way], READERS[reader])
+    return _stop(program)
+
+
+@pytest.mark.parametrize(("source", "way", "reader"), [
+    pytest.param(*cell, id="-".join(cell)) for cell in CELLS])
+def test_a_fact_is_read_only_where_it_still_holds(
+        source: str, way: str, reader: str) -> None:
+    src, left, read = SOURCES[source], WAYS[way], READERS[reader]
+    program, offset = _program(src, left, read)
+    status = _reader_status(program, offset, read)
+    stopped = _stop(program)
+    alone = _reader_alone(way, reader)
+    at_the_reader = alone is not None and stopped == alone
+    if left.left_early and read.place != "same":
+        # The cell means something: the run gets past the body it left and
+        # stops at the reader.
+        assert at_the_reader, (stopped, alone)
+    if at_the_reader:
+        assert status != "verified"
+    holds = left.completes or (
+        read.place == "same" and way != "inner_catches")
+    if holds and reader in PROVES.get(source, ()):
+        assert status == "verified", status
+
+
+#: The readers a source proves where its fact holds.  The sources that are
+#: absent (a narrowing, an `assert`, an array literal's elements, an arm's
+#: component, an access, a guarded binder) rest on a check made at run time, so what they
+#: state is offered to no row as established, in the same body either.  The
+#: stand-in rebinds `@Subj`, so no contract reads the value it is about, and
+#: an index over it is disclosed.
+PROVES: dict[str, frozenset[str]] = {
+    "ensures": frozenset(READERS) - {"clause"},
+    "refined_return": frozenset(READERS) - {"clause"},
+    "throwing": frozenset(READERS) - {"clause"},
+    "stand_in": frozenset({"same_body", "after"}),
+}
+
+
+def test_the_matrix_covers_every_source_way_and_reader() -> None:
+    assert {s for s, _w, _r in CELLS} == set(SOURCES)
+    assert {w for _s, w, _r in CELLS} == set(WAYS)
+    assert {r for _s, _w, r in CELLS} == set(READERS)
+
+
+# =====================================================================
+# A stand-in met in a handled body and again after it
+# =====================================================================
+#
+# A construct the solver has no term for is one constant wherever a
+# callee's contract is read under the same arguments, and what its type
+# states of it is stated where it is first met.  Met first in a handled
+# body, those facts end with the body, and the value the later call
+# evaluates exists there too: its type is stated again.  Each kind states
+# what the type alone says, so it holds of the value whenever there is one.
+
+_FN = "apply_fn(fn(@Int -> @{ty}) effects(pure) {{ {value} }}, @Int.0)"
+
+#: Each kind of fact a stand-in's type states: (the callee's `ensures`
+#: over the stand-in, the statements after the call, the row that reads
+#: the fact, its status where the callee is called once).
+RESTATED = {
+    # `Nat`: at least 0, and at most 2^63 - 1.
+    "nat_floor": (
+        "@Int.result == nat_to_int("
+        + _FN.format(ty="Nat", value="abs(@Int.0)") + ")",
+        "let @Nat = @Int.0; 1", "nat_bind", "verified"),
+    "nat_ceiling": (
+        "@Int.result == nat_to_int("
+        + _FN.format(ty="Nat", value="abs(@Int.0)") + ") / 2",
+        "@Int.0 + @Int.0", "int_overflow", "verified"),
+    # `Int`: the range of an i64.
+    "int_range": (
+        "@Int.result == " + _FN.format(ty="Int", value="@Int.0") + " / 2",
+        "@Int.0 + @Int.0", "int_overflow", "verified"),
+    "refinement": (
+        "@Int.result == " + _FN.format(ty="Small", value="1"),
+        "let @Nat = 7 - @Int.0; 1", "nat_bind", "verified"),
+    # A component's type inside the stand-in's.
+    "component": (
+        "match " + _FN.format(ty="Tuple<Nat, Int>", value="Tuple(1, 2)")
+        + " { Tuple(@Nat, @Int) -> @Int.result == nat_to_int(@Nat.0) }",
+        "let @Nat = @Int.0; 1", "nat_bind", "verified"),
+}
+
+
+def _restating(kind: str, *, handled: bool) -> tuple[str, str, int, int]:
+    """The program that calls `mk` after a handled body, which calls it as
+    well where *handled*; and the reading row's kind and place."""
+    ensures, after, row, _status = RESTATED[kind]
+    body = _exn(_THROW.replace(S, "@Int.0") + "let @Int = mk(@Int.1); 1"
+                ).replace("<clause>", "")
+    program = (
+        "type Small = { @Int | @Int.0 <= 7 };\n\n"
+        "private fn mk(@Int -> @Int)\n  requires(true)\n"
+        f"  ensures({ensures})\n  effects(pure)\n{{\n  @Int.0\n}}\n\n"
+        "private fn t(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
+        f"  effects(pure)\n{{\n  let @Int = {body if handled else '1'};\n"
+        f"  let @Int = mk(@Int.1);\n  {after}\n}}\n")
+    line = program.count("\n") - 1
+    text = after.split(";")[0].removeprefix("let @Nat = ")
+    return program, row, line, 3 + after.index(text)
+
+
+@pytest.mark.parametrize("kind", list(RESTATED))
+@pytest.mark.parametrize("handled", [
+    pytest.param(False, id="called_once"),
+    pytest.param(True, id="after_a_handled_body")])
+def test_a_stand_ins_type_is_stated_where_its_first_scope_ended(
+        kind: str, handled: bool) -> None:
+    program, row, line, column = _restating(kind, handled=handled)
+    verified = pipeline.verify(program, file=FILE)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    status = [str(o.status) for o in verified.obligations
+              if o.fn_name == "t" and o.kind == row
+              and (o.line, o.column) == (line, column)]
+    assert status == [RESTATED[kind][3]]
+
+
+def test_a_withheld_fact_of_a_stand_in_is_withheld_again_after_the_body(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stand-in for a value a disclosed call produced holds its refinement
+    apart, offered on the second attempt only, and so it is where the value
+    is met again: the row is a runtime check in both programs, neither
+    proved nor refuted."""
+    monkeypatch.setattr(SmtContext, "_inherit_disclosure",
+                        lambda self, node, const: True)
+    for handled in (False, True):
+        program, row, line, column = _restating("refinement", handled=handled)
+        status = [str(o.status)
+                  for o in pipeline.verify(program, file=FILE).obligations
+                  if o.fn_name == "t" and o.kind == row
+                  and (o.line, o.column) == (line, column)]
+        assert status == ["tier3"], handled
+
+
+# =====================================================================
+# The other bodies verified, and the order itself
+# =====================================================================
+
+_GENERIC = _CHK + """\
+type NonNeg = { @Int | @Int.0 >= 0 };
+
+private forall<T> fn g(@T, @Int -> @NonNeg)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = handle[Exn<Int>] {
+    throw(@Int) -> { 7 }
+  } in {
+    let @Int = chk(@Int.0);
+    1
+  };
+  @Int.1
+}
+"""
+
+_INSTANCE = _GENERIC + """\
+
+public fn main_g(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  g(true, @Int.0)
+}
+"""
+
+
+def test_repro_a_generics_return_is_not_proved_by_a_handled_bodys_fact(
+) -> None:
+    """The instance's refined return, and the still-generic function's own
+    check of it (`_check_generic_refined_return`)."""
+    assert "refinement" in _trap(_INSTANCE, "main_g", [-5])
+    for source in (_INSTANCE, _GENERIC):
+        verified = pipeline.verify(source, file=FILE)
+        assert verified.ran, [d.format() for d in verified.checked.errors]
+        returned = [str(o.status) for o in verified.obligations
+                    if o.fn_name.startswith("g") and o.kind == "refine_bind"]
+        assert returned and "verified" not in returned, source
+
+
+def test_every_driver_that_translates_a_body_sets_its_order() -> None:
+    """A body translated with no order has every fact read everywhere, so a
+    driver added later without one fails here."""
+    tree = pyast.parse((Path(verifier.__file__)).read_text(encoding="utf-8"))
+    drivers = {}
+    for fn in pyast.walk(tree):
+        if not isinstance(fn, pyast.FunctionDef):
+            continue
+        calls = [pyast.unparse(c) for c in pyast.walk(fn)
+                 if isinstance(c, pyast.Call)]
+        if any(c.startswith("smt.translate_expr(decl.body") for c in calls):
+            drivers[fn.name] = (
+                "smt.open_entry()" in calls
+                and "smt.set_point_order(evaluation_order(decl.body))" in calls)
+    assert drivers == {"_verify_fn_contracts": True,
+                       "_check_generic_refined_return": True}
+
+
+def _handle(effect: str) -> ast.HandleExpr:
+    source = (_THROWING + "public fn t(@Int -> @Int)\n  requires(true)\n"
+              "  ensures(true)\n  effects(pure)\n{\n  1 + "
+              + {"Exn": _exn("thr(@Int.0)").replace("<clause>", ""),
+                 "State": _state("get(())")}[effect] + "\n}\n")
+    checked = pipeline.check(source, file=FILE)
+    assert not checked.errors, [d.format() for d in checked.errors]
+    [body] = [d.decl.body for d in checked.program.declarations
+              if isinstance(d.decl, ast.FnDecl) and d.decl.name == "t"]
+    [handle] = [n for n in fold.walk(body) if isinstance(n, ast.HandleExpr)]
+    return handle
+
+
+def test_repro_a_node_is_read_up_to_the_end_of_what_may_stop_early(
+) -> None:
+    """An `Exn` body and every clause end their facts at their own exit;
+    a `State` body's hold on, as the `handle`'s own do."""
+    end = AFTER_BODY.until
+    for effect in ("Exn", "State"):
+        handle = _handle(effect)
+        order = evaluation_order(handle)
+        assert order[id(handle)].until == end
+        inside = {order[id(n)].until for n in fold.walk(handle.body)}
+        assert inside == {
+            order[id(handle.body)].exit if effect == "Exn" else end}, effect
+        for clause in handle.clauses:
+            assert {order[id(n)].until for n in fold.walk(clause)} == {
+                order[id(clause)].exit}, effect
+
+
+def test_repro_a_closures_body_is_read_up_to_its_own_end() -> None:
+    closure = ast.AnonFn(
+        params=(), return_type=ast.NamedType("Int", None),
+        effect=ast.PureEffect(), body=ast.Block((), ast.IntLit(1)))
+    order = evaluation_order(closure)
+    assert order[id(closure)].until == AFTER_BODY.until
+    assert order[id(closure.body.expr)].until == order[id(closure.body)].exit
+
+
+def test_repro_a_query_reads_a_fact_between_its_two_points() -> None:
+    stamp = Point(3, 6)
+    read = {(at, inclusive) for at in range(1, 9) for inclusive in (True, False)
+            if SmtContext._enabled(stamp, (Point(at, 8), inclusive))}
+    assert read == {(3, True), (4, True), (4, False), (5, True), (5, False),
+                    (6, True), (6, False)}
+    assert SmtContext._enabled(ENTRY, (Point(1, 8), False))
+    assert not SmtContext._enabled(AFTER_BODY, (Point(8, 8), True))

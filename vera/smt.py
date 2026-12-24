@@ -17,10 +17,11 @@ import contextlib
 import math
 import os
 import struct
+import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import TYPE_CHECKING, Any, Callable, Literal, cast
+from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, cast
 
 import z3
 
@@ -29,7 +30,7 @@ from vera.monomorphize import mangle_type_name
 from vera import carriers
 from vera.regularity import RegularityIndex, adt_names_in
 from vera.builtin_domains import builtin_domain_names, domain_contract
-from vera.lowering import compare_desugar
+from vera.lowering import compare_desugar, handled_body_runs_to_its_end
 from vera.slots import substitute_parameters
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera import literals
@@ -500,7 +501,61 @@ def refined_check(
     return z3.unknown, None
 
 
-def evaluation_order(root: ast.Node) -> dict[int, tuple[int, int]]:
+class Point(NamedTuple):
+    """Where a fact is learned, and the last point that may read it (#2074).
+
+    Both are numbers of a body's evaluation order (`evaluation_order`).
+    `SmtContext._enabled` is THE decision whether a query reads a fact, and
+    the one reader of both; of a query's own point it reads `at` alone.
+    """
+
+    at: int
+    #: The exit of the innermost node around the point that the code after
+    #: it can run without its having finished (`_may_stop_early`), else
+    #: :data:`_END`.
+    until: int
+
+
+#: A number past every node of a body.
+_END = sys.maxsize
+#: Before a body, and read at every point: what a driver learns between
+#: `SmtContext.open_entry` and `set_point_order`, and a fact true of every
+#: value, which `assume_everywhere` says of it.
+ENTRY = Point(0, _END)
+#: After a body: what is learned while the contracts that run after it are
+#: read, and what is learned by code that says no point for it.
+AFTER_BODY = Point(_END, _END)
+
+
+class Span(NamedTuple):
+    """A node's place in its body's evaluation order."""
+
+    enter: int
+    exit: int
+    #: `Point.until` of every point of the node.
+    until: int
+
+    def point(self, at: int) -> Point:
+        return Point(at, self.until)
+
+
+def _may_stop_early(node: ast.Node) -> tuple[ast.Node, ...]:
+    """The children of *node* that the code after them can run without
+    their having run to their end, so a fact learned in one is no fact there
+    (#2074): a handled body that a `throw` leaves for the clause
+    (`vera.lowering.handled_body_runs_to_its_end`), a handler's clause, which
+    runs only if its operation is performed, and a closure's body, which runs
+    when it is applied."""
+    if isinstance(node, ast.AnonFn):
+        return (node.body,)
+    if not isinstance(node, ast.HandleExpr):
+        return ()
+    if handled_body_runs_to_its_end(node.effect):
+        return node.clauses
+    return (node.body, *node.clauses)
+
+
+def evaluation_order(root: ast.Node) -> dict[int, Span]:
     """Each node under *root*, by identity, to its (enter, exit) numbers in
     the order the compiled code evaluates the nodes (#1925): one counter
     over a depth-first walk of `vera.fold.children`, so a node's operands,
@@ -509,25 +564,37 @@ def evaluation_order(root: ast.Node) -> dict[int, tuple[int, int]]:
     after its body.  A fact learned at a node holds from its exit; a row
     at a node is asked before it (spec §6.4.3).
 
+    With them, the last point a fact learned at the node may be read at
+    (`Span.until`, #2074): the exit of the innermost node around it that may
+    stop early (`_may_stop_early`), the node itself included, else the end.
+
     The counter steps by three, so the two numbers below a node's exit
     belong to no other node: two below is its measure point, where a
     recursive call's measure is compared after its arguments
     (`at_measure`), and one below its run point, where a call's
     precondition is checked before the callee runs (`at_run_point`)."""
-    order: dict[int, tuple[int, int]] = {}
+    #: Each node's enter and exit, and the innermost node around it that may
+    #: stop early.
+    found: dict[int, tuple[int, int, int | None]] = {}
     enters: dict[int, int] = {}
     counter = 0
-    stack: list[tuple[ast.Node, bool]] = [(root, False)]
+    stack: list[tuple[ast.Node, int | None, bool]] = [(root, None, False)]
     while stack:
-        node, done = stack.pop()
+        node, scope, done = stack.pop()
         counter += 3
         if done:
-            order[id(node)] = (enters[id(node)], counter)
+            found[id(node)] = (enters[id(node)], counter, scope)
             continue
         enters[id(node)] = counter
-        stack.append((node, True))
-        stack.extend((child, False) for child in reversed(fold.children(node)))
-    return order
+        stack.append((node, scope, True))
+        early = {id(child) for child in _may_stop_early(node)}
+        stack.extend(
+            (child, id(child) if id(child) in early else scope, False)
+            for child in reversed(fold.children(node)))
+    return {
+        node_id: Span(enter, leave,
+                      _END if scope is None else found[scope][1])
+        for node_id, (enter, leave, scope) in found.items()}
 
 
 @dataclass
@@ -1266,7 +1333,8 @@ class SmtContext:
         # (`_named`), so a second key at one span takes a suffix rather than
         # the first key's constant; a call's result and a literal's constant
         # are named through the same table.
-        self._stand_ins: dict[tuple[Any, ...], z3.ExprRef] = {}
+        self._stand_ins: dict[
+            tuple[Any, ...], tuple[z3.ExprRef, Point]] = {}
         self._names: dict[str, dict[Any, str]] = {}
         #: The ast ids of the terms a refutation may not rest on (#1696, R4):
         #: every stand-in, a call result or literal built on one, and a
@@ -1325,7 +1393,7 @@ class SmtContext:
         # asserted into it, so a goal is first asked WITHOUT them: anything
         # that needs one is provable only from something this run admitted it
         # could not establish, which is a Tier-3 truth and not a Tier-1 proof.
-        self._tainted_facts: list[z3.ExprRef] = []
+        self._tainted_facts: list[tuple[z3.ExprRef, Point]] = []
         # #1897: the values a narrowing in this function gave a type whose
         # refinements below its head their own type does not state (the
         # verifier's `_narrowing_hook` records them as they translate).  A
@@ -1347,7 +1415,8 @@ class SmtContext:
         self._narrowed_parents: dict[int, set[int]] = {}
         # The facts read off a type only checked narrowings gave the value:
         # established, so every query reads them but the narrowing's own.
-        self._narrowed_facts: list[tuple[z3.ExprRef, frozenset[int]]] = []
+        self._narrowed_facts: list[
+            tuple[z3.ExprRef, frozenset[int], Point]] = []
         # Each walked term's id to the term and the narrowed ids under it
         # (`narrowed_ids_in`).
         self._narrowed_below: dict[int, tuple[Any, frozenset[int]]] = {}
@@ -1360,7 +1429,7 @@ class SmtContext:
         # binder's predicate before anything in its scope runs.  Each entry
         # pairs that value with the predicate over it, and a refutation reads
         # the predicate wherever the value occurs (`_check_refutation`).
-        self._value_facts: list[tuple[z3.ExprRef, z3.ExprRef]] = []
+        self._value_facts: list[tuple[z3.ExprRef, z3.ExprRef, Point]] = []
         # #1480 review: each guarded arm binder's fresh value, paired with the
         # projection it stands for (`record_guarded_value`).  An assumption
         # the solver holds is stated over the projections (`assume`), as it
@@ -1459,17 +1528,21 @@ class SmtContext:
         # withholds does.  Signature: () -> None.  None when no verifier is
         # driving (pure-SMT tests).
         self._narrowed_withheld_hook: Any = None
-        # #1925: each fact learned while a body is translated holds from the
-        # point in evaluation order at which the compiled code learns it, and
-        # a query enables only the facts learned before its own point.
-        # `_point_order` maps each node of the body by identity to its
-        # (enter, exit) numbers (`evaluation_order`); `_node_stack` holds the
+        # #1925, #2074: each fact learned while a body is translated holds
+        # from the point in evaluation order at which the compiled code
+        # learns it to the last point that code can only reach having learned
+        # it, and a query enables only the facts that hold at its own point
+        # (`Point`, `_enabled`).
+        # `_point_order` maps each node of the body by identity to its place
+        # (`evaluation_order`); `_node_stack` holds the
         # ordered nodes under translation, innermost last; `_trackers` holds
         # one tracker literal per stamp, each fact asserted behind its own
-        # (`assume`); `_fact_stamps` holds the stamp of each fact a query
-        # adds from a list rather than the base context (the narrowed and
-        # withheld facts), keyed by the fact's id beside the fact itself, so
-        # the id cannot be freed and reused while its stamp is held;
+        # (`assume`); a fact a query adds from a list rather than the base
+        # context (the narrowed, the withheld and the values' facts) carries
+        # its stamp in its entry, and `_latest_held` holds the latest point
+        # each narrowed or withheld fact was learned at, keyed by the fact's
+        # id beside the fact itself, so the id cannot be freed and reused
+        # while the record stands (`_held_stamp`);
         # `_row_limit` is the point a walked row's queries are made at
         # (`at_row`); `_stamp_override` is the stamp of a fact learned by
         # code that is not translating the node it holds from (`stamped_at`).
@@ -1478,12 +1551,12 @@ class SmtContext:
         # and `_at_run` is set while a call's precondition is checked at its
         # run point (`at_run_point`): a query an expansion makes outside a
         # precondition check is made after its call (`_query_limit`).
-        self._point_order: dict[int, tuple[int, int]] | None = None
+        self._point_order: dict[int, Span] | None = None
         self._node_stack: list[int] = []
-        self._trackers: dict[int, z3.BoolRef] = {}
-        self._fact_stamps: dict[int, tuple[z3.ExprRef, int | None]] = {}
-        self._row_limit: tuple[int, bool] | None = None
-        self._stamp_override: int | None = None
+        self._trackers: dict[Point, z3.BoolRef] = {}
+        self._latest_held: dict[int, tuple[z3.ExprRef, int]] = {}
+        self._row_limit: tuple[Point, bool] | None = None
+        self._stamp_override: Point | None = None
         self._expanding = 0
         self._at_run = False
         # #1814: what a type states of a value at every position the head
@@ -2493,8 +2566,8 @@ class SmtContext:
         the convenient one.
 
         An axiom states what a function is at every point, wherever the
-        translation first meets the function, so it is asserted unstamped
-        (`assume_everywhere`, #1925).
+        translation first meets the function, so it is asserted by
+        `assume_everywhere` (#1925).
         """
         self.assume_everywhere(axiom)
         self._quantified_axioms[axiom.get_id()] = QuantifiedAxiom(
@@ -2625,13 +2698,22 @@ class SmtContext:
     # Per-point facts (#1925)
     # -----------------------------------------------------------------
 
-    def set_point_order(self, order: dict[int, tuple[int, int]]) -> None:
-        """Take *order*, the body's nodes by identity to their (enter,
-        exit) numbers in evaluation order (`evaluation_order`), as the
-        points the facts learned from now on are stamped with."""
+    def set_point_order(self, order: dict[int, Span]) -> None:
+        """Take *order*, the body's nodes by identity to their places in
+        evaluation order (`evaluation_order`), as the points the facts
+        learned from now on are stamped with."""
         self._point_order = order
+        self._stamp_override = None
 
-    def _point_of(self, node: object) -> tuple[int, int] | None:
+    def open_entry(self) -> None:
+        """Say that what is learned from now until `set_point_order` is
+        learned at the function's entry, so it holds at every point of the
+        body: its parameters' types, and what its `requires` and the first
+        evaluation of its measure establish.  A driver that does not say so
+        has it read after the body alone."""
+        self._stamp_override = ENTRY
+
+    def _point_of(self, node: object) -> Span | None:
         if self._point_order is None:
             return None
         return self._point_order.get(id(node))
@@ -2651,7 +2733,7 @@ class SmtContext:
         saved = self._row_limit
         found = self._point_of(node)
         if found is not None:
-            self._row_limit = (found[1], inclusive)
+            self._row_limit = (found.point(found.exit), inclusive)
         try:
             yield
         finally:
@@ -2667,7 +2749,8 @@ class SmtContext:
         saved = self._stamp_override
         found = self._point_of(node)
         if found is not None:
-            self._stamp_override = found[0] if entry else found[1]
+            self._stamp_override = found.point(
+                found.enter if entry else found.exit)
         try:
             yield
         finally:
@@ -2686,7 +2769,7 @@ class SmtContext:
         saved = self._stamp_override, self._at_run
         found = self._point_of(node)
         if found is not None:
-            self._stamp_override = found[1] - 1
+            self._stamp_override = found.point(found.exit - 1)
             self._at_run = True
         try:
             yield
@@ -2704,45 +2787,54 @@ class SmtContext:
         saved = self._stamp_override, self._row_limit
         found = self._point_of(node)
         if found is not None:
-            self._stamp_override = found[1] - 2
-            self._row_limit = (found[1] - 2, True)
+            self._stamp_override = found.point(found.exit - 2)
+            self._row_limit = (found.point(found.exit - 2), True)
         try:
             yield
         finally:
             self._stamp_override, self._row_limit = saved
 
-    def _current_stamp(self) -> int | None:
-        """The stamp of a fact learned now: the one `stamped_at` gives,
-        else the exit of the innermost ordered node under translation, else
-        the point of the walked row whose check learns it (`at_row`), else
-        None (a fact learned outside the body, a parameter's or a
-        `requires`', which holds at every point)."""
+    def _current_stamp(self) -> Point:
+        """The stamp of a fact learned now: the one `open_entry` or
+        `stamped_at` gives, else the exit of the innermost ordered node
+        under translation, else the point of the walked row whose check
+        learns it (`at_row`), else after the body, so no row of the body
+        reads it (#2074): an `ensures`' callee's promise is one, and so is
+        any fact learned by code that says no point for it.  Every fact has
+        a stamp.  One that is true at every point is assumed by
+        `assume_everywhere`, which says so."""
         if self._stamp_override is not None:
             return self._stamp_override
-        if self._point_order is None:
-            return None
-        if self._node_stack:
-            return self._point_order[self._node_stack[-1]][1]
-        return None if self._row_limit is None else self._row_limit[0]
+        if self._node_stack and self._point_order is not None:
+            span = self._point_order[self._node_stack[-1]]
+            return span.point(span.exit)
+        return AFTER_BODY if self._row_limit is None else self._row_limit[0]
 
-    def _query_limit(self) -> tuple[int, bool] | None:
+    def _query_limit(self) -> tuple[Point, bool]:
         """The point a query is made at: inside the translation of an
         ordered node (a call's precondition, checked as its call is
         translated), before that node's own facts; inside a callee's
         contract expanded there outside a precondition check (its `ensures`
         assumed after the call, a call written in it checked), after the
         call, with the facts its exit holds; else the walked row's
-        (`at_row`); else None, every fact."""
+        (`at_row`); else after the body, with every fact still held there."""
         if self._node_stack and self._point_order is not None:
-            exit_point = self._point_order[self._node_stack[-1]][1]
-            return (exit_point, bool(self._expanding) and not self._at_run)
-        return self._row_limit
+            span = self._point_order[self._node_stack[-1]]
+            return (span.point(span.exit),
+                    bool(self._expanding) and not self._at_run)
+        return (AFTER_BODY, True) if self._row_limit is None else self._row_limit
 
     @staticmethod
-    def _enabled(stamp: int | None, limit: tuple[int, bool] | None) -> bool:
-        if limit is None or stamp is None:
-            return True
-        return stamp <= limit[0] if limit[1] else stamp < limit[0]
+    def _enabled(stamp: Point, limit: tuple[Point, bool]) -> bool:
+        """THE decision whether a query made at *limit* reads a fact
+        stamped *stamp* (#1925, #2074), for every fact however it is held:
+        it was learned before the query's point (or at it, where the limit
+        is inclusive), and the query is not past the last point the fact
+        holds at."""
+        point, inclusive = limit
+        learned = (stamp.at <= point.at if inclusive
+                   else stamp.at < point.at)
+        return learned and point.at <= stamp.until
 
     def _enabled_trackers(self) -> list[z3.BoolRef]:
         """The trackers of the facts a query made now may read."""
@@ -2769,36 +2861,34 @@ class SmtContext:
                 out.append(a)
         return out
 
-    def stamp_held(self, fact: z3.ExprRef) -> None:
-        """Record the current stamp of *fact*, held in a list a query reads
-        rather than in the base context."""
-        self._record_stamp(fact, self._current_stamp())
+    def _held_stamp(self, fact: z3.ExprRef) -> Point:
+        """The stamp of *fact*, about to be held in a list a query reads
+        rather than in the base context.
 
-    def _carry_stamp(self, old: z3.ExprRef, new: z3.ExprRef) -> None:
-        """Give *new*, a held fact rewritten from *old*, *old*'s stamp."""
-        self._record_stamp(new, self._stamp_of_held(old))
+        Each entry of such a list has its own, since one fact can be held in
+        a handled body and again after the `handle`, which are two scopes
+        (#2074).  A fact held again at a later point of the body is read
+        from that point alone, in every entry (`_latest_held`, #1925), as
+        `_held_enabled` applies.  The record holds the fact beside its id, so
+        the id is not freed and reused while the record stands."""
+        stamp = self._current_stamp()
+        found = self._latest_held.get(fact.get_id())
+        if stamp != AFTER_BODY and (found is None or found[1] < stamp.at):
+            self._latest_held[fact.get_id()] = (fact, stamp.at)
+        return stamp
 
-    def _record_stamp(self, fact: z3.ExprRef, stamp: int | None) -> None:
-        """Hold *fact* with *stamp*, beside its id, so the id is not freed
-        and reused while the record stands.  A fact held twice (one term,
-        met at two points) keeps the later stamp: one list entry may be the
-        bare fact a site held at the later point and the earlier site's
-        entry a scoped form of it, so the earlier point is not one the
-        bare fact is known to hold from."""
-        found = self._fact_stamps.get(fact.get_id())
-        if found is not None and found[1] is not None:
-            stamp = found[1] if stamp is None else max(stamp, found[1])
-        self._fact_stamps[fact.get_id()] = (fact, stamp)
+    def _held_enabled(self, fact: z3.ExprRef, stamp: Point,
+                      limit: tuple[Point, bool]) -> bool:
+        """Whether a query at *limit* reads *fact*, held with *stamp*."""
+        found = self._latest_held.get(fact.get_id())
+        if found is not None and found[1] > stamp.at:
+            stamp = Point(found[1], stamp.until)
+        return self._enabled(stamp, limit)
 
-    def _stamp_of_held(self, fact: z3.ExprRef) -> int | None:
-        found = self._fact_stamps.get(fact.get_id())
-        if found is None:
-            return None
-        return found[1]
-
-    def _held_enabled(self, fact: z3.ExprRef,
-                      limit: tuple[int, bool] | None) -> bool:
-        return self._enabled(self._stamp_of_held(fact), limit)
+    def withhold(self, fact: z3.ExprRef) -> None:
+        """Hold *fact*, which this run did not establish, apart
+        (`_tainted_facts`, #1363), stamped where it is read."""
+        self._tainted_facts.append((fact, self._held_stamp(fact)))
 
     def _translate_slot_ref(
         self, ref: ast.SlotRef, env: SlotEnv
@@ -4649,11 +4739,17 @@ class SmtContext:
             tag = _STAND_IN_TAGS.get(type(node), "value")
         key = (tag, _identity(node), self._reads_digest(node, env), str(sort),
                base_only)
+        stamp = self._current_stamp()
         found = self._stand_ins.get(key)
-        if found is not None:
-            return found
-        const = z3.Const(self._named(f"_opaque_{tag}", node, key), sort)
-        self._stand_ins[key] = const
+        if found is not None and stamp.at <= found[1].until:
+            return found[0]
+        # Met first, or met again past the last point its facts hold at
+        # (#2074): a contract's node read under the same arguments in a
+        # handled body and after the `handle`.  The value exists there too,
+        # so what its type states of it is stated again, at this point.
+        const = (found[0] if found is not None
+                 else z3.Const(self._named(f"_opaque_{tag}", node, key), sort))
+        self._stand_ins[key] = (const, stamp)
         self._taint(const)
         facts = (self._base_facts(
                      const,
@@ -4676,8 +4772,7 @@ class SmtContext:
             stated_ids = {f.get_id() for f in self._ranges(const, ty)}
             for f in facts:
                 if f.get_id() not in stated_ids:
-                    self._tainted_facts.append(f)
-                    self.stamp_held(f)  # #1925: the stand-in's point
+                    self.withhold(f)  # #1925: at the stand-in's point
             facts = [f for f in facts if f.get_id() in stated_ids]
         for stated in facts:
             self.assume(stated)
@@ -4746,7 +4841,9 @@ class SmtContext:
         self._taint(const)
         for stated in (self._base_facts(const, ty) if binder
                        else self._type_facts(const, ty)):
-            self.assume(stated)
+            # A binder's base fact holds of the value wherever a walk can
+            # name it, and a walk mints one outside any row's point.
+            self.assume(stated, everywhere=binder)
         return const
 
     def bound_stand_in(self, ty: Type) -> z3.ExprRef | None:
@@ -5515,21 +5612,24 @@ class SmtContext:
         behind that point's tracker, so a query made at an earlier point,
         which does not enable the tracker, does not read it (#1925).  A fact
         that holds at every point (*everywhere*: `assume_everywhere`) is
-        asserted bare wherever it is learned."""
+        stamped at the entry wherever it is learned, and every query reads
+        from the entry, so a fact stamped there needs no tracker."""
         fact = self.over_projections(fact)
-        stamp = None if everywhere else self._current_stamp()
-        if stamp is None:
+        stamp = ENTRY if everywhere else self._current_stamp()
+        if stamp == ENTRY:
             self.solver.add(fact)
             return
         tracker = self._trackers.get(stamp)
         if tracker is None:
-            tracker = z3.Bool(f"_at_{stamp}")
+            tracker = z3.Bool(f"_at_{stamp.at}")
             self._trackers[stamp] = tracker
         self.solver.add(z3.Implies(tracker, fact))
 
     def assume_everywhere(self, fact: z3.ExprRef) -> None:
         """Assert *fact*, which holds at every point (an axiom of a
-        function, a size's `>= 0`), unstamped wherever it is learned."""
+        function, a size's `>= 0`, a parameter's type), wherever it is
+        learned.  THE one way to say so: a fact assumed any other way is
+        read only between the points it was learned at and holds to."""
         self.assume(fact, everywhere=True)
 
     def _find_ctor_index(
@@ -5898,8 +5998,7 @@ class SmtContext:
         own (`check_valid`'s *own*)."""
         key = frozenset(owners)
         for fact in facts:
-            self._narrowed_facts.append((fact, key))
-            self.stamp_held(fact)  # #1925
+            self._narrowed_facts.append((fact, key, self._held_stamp(fact)))
 
     def _hold_published(
         self, kept_from: int, withheld_from: int,
@@ -5917,18 +6016,16 @@ class SmtContext:
         lists move here, so no site scopes one and not the other (PR #1933
         review)."""
         for i in range(kept_from, len(self._narrowed_facts)):
-            fact, kept_by = self._narrowed_facts[i]
-            scoped = scope(fact)
-            self._carry_stamp(fact, scoped)  # #1925: scoped, not moved
-            self._narrowed_facts[i] = (scoped, kept_by)
+            fact, kept_by, stamp = self._narrowed_facts[i]
+            # #1925: scoped, not moved.
+            self._narrowed_facts[i] = (scope(fact), kept_by, stamp)
         for i in range(withheld_from, len(self._tainted_facts)):
-            fact = self._tainted_facts[i]
+            fact, stamp = self._tainted_facts[i]
             owners = self._withheld_owners.get(fact.get_id())
             if owners is None:
                 continue  # a disclosed producer's, held as #1363 holds it
             held = scope(fact)
-            self._carry_stamp(fact, held)
-            self._tainted_facts[i] = held
+            self._tainted_facts[i] = (held, stamp)
             self._withheld_owners[held.get_id()] = owners
 
     def note_narrowed(
@@ -5962,8 +6059,7 @@ class SmtContext:
         values *owners* it was read off (#1897)."""
         key = frozenset(owners)
         for fact in facts:
-            self._tainted_facts.append(fact)
-            self.stamp_held(fact)  # #1925
+            self.withhold(fact)
             self._withheld_owners[fact.get_id()] = key
 
     def term_is_disclosed(self, term: object) -> bool:
@@ -6025,14 +6121,26 @@ class SmtContext:
                 out.extend(sites)
         return out
 
-    def assume_of_value(self, value: z3.ExprRef, fact: z3.ExprRef) -> None:
-        """Record *fact* as true of the placeholder *value* (#1480 review).
+    def assume_of_value(
+        self, value: z3.ExprRef, fact: z3.ExprRef, *,
+        everywhere: bool = False,
+    ) -> None:
+        """Record *fact* as true of *value*, for the queries that read
+        *value* (#1480 review).
 
-        For a refined binder whose value does not translate: the verifier
-        binds it to a fresh value, and codegen guards the bind (§2.6.5), so
-        the binder's predicate holds of that value everywhere it can be read.
+        An array element's fact, that its index is in range, is stamped
+        where the element is read (#2074).  The element is one term wherever
+        the program reads it, so a query can read the term at a point the
+        access has not reached: after a handled body a `throw` left before
+        it, or at the access's own bounds.
+
+        *everywhere* is a refined binder's: the verifier binds it to a fresh
+        value, and codegen guards the bind (§2.6.5), so the binder's
+        predicate holds of that value everywhere a query can name it, which
+        is the binder's scope and nowhere else.
         """
-        self._value_facts.append((value, fact))
+        self._value_facts.append((
+            value, fact, ENTRY if everywhere else self._current_stamp()))
 
     def _facts_of_values_read(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
@@ -6049,9 +6157,12 @@ class SmtContext:
         by the condition its bind runs under (`assume_of_value`'s caller
         states it).
         """
-        if not self._value_facts:
+        limit = self._query_limit()
+        held = [(value, fact) for value, fact, stamp in self._value_facts
+                if self._enabled(stamp, limit)]
+        if not held:
             return []
-        wanted = {value.get_id() for value, _ in self._value_facts}
+        wanted = {value.get_id() for value, _ in held}
         read = self._ids_in(
             [goal, *assumptions, *self._path_conditions], wanted)
         # Closed over the facts themselves: a placeholder's fact that reads
@@ -6060,13 +6171,12 @@ class SmtContext:
         # through it, so that one's fact holds there too (#1563).
         while True:
             more = self._ids_in(
-                [fact for value, fact in self._value_facts
+                [fact for value, fact in held
                  if value.get_id() in read], wanted) - read
             if not more:
                 break
             read |= more
-        return [fact for value, fact in self._value_facts
-                if value.get_id() in read]
+        return [fact for value, fact in held if value.get_id() in read]
 
     def _ids_in(
         self, terms: list[Any], wanted: set[int], *, first: bool = False,
@@ -6407,19 +6517,19 @@ class SmtContext:
                 self.solver.add(a)
             for pc in self._path_conditions:
                 self.solver.add(pc)
-            for nf, nf_owners in self._narrowed_facts:
+            for nf, nf_owners, stamp in self._narrowed_facts:
                 if nf_owners & self._own_excluded:
                     continue  # #1897: the narrowing's own goal
-                if not self._held_enabled(nf, limit):
-                    continue  # #1925: learned after the query's point
+                if not self._held_enabled(nf, stamp, limit):
+                    continue  # not held at the query's point
                 self.solver.add(nf)
             if tainted:
-                for tf in self._tainted_facts:
+                for tf, stamp in self._tainted_facts:
                     owners = self._withheld_owners.get(tf.get_id())
                     if owners and owners & self._own_excluded:
                         continue  # #1897: the narrowing's own goal
-                    if not self._held_enabled(tf, limit):
-                        continue  # #1925: learned after the query's point
+                    if not self._held_enabled(tf, stamp, limit):
+                        continue  # not held at the query's point
                     self.solver.add(tf)
             for vf in self._facts_of_values_read(goal, assumptions):
                 self.solver.add(vf)
@@ -6741,7 +6851,7 @@ class SmtContext:
         self._point_order = None
         self._node_stack.clear()
         self._trackers.clear()
-        self._fact_stamps.clear()
+        self._latest_held.clear()
         self._row_limit = None
         self._stamp_override = None
         self._expanding = 0

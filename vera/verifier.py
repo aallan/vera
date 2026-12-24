@@ -3801,7 +3801,7 @@ class ContractVerifier:
         # the predicate has its precondition checked as the SMT layer
         # translates it, against what the solver holds.
         for fact in facts:
-            smt.assume(fact)
+            smt.assume_everywhere(fact)
         slot_env = SlotEnv()
         if base_key is not None:
             slot_env = slot_env.push(base_key, binder)
@@ -5137,6 +5137,7 @@ class ContractVerifier:
         # differently.
         fn_env = self._fn_naming_scope(self._current_alias_env, decl, enclosing)
         smt = self._fresh_smt(CalleeScope(fn_env, fn_lookup))
+        smt.open_entry()
         slot_env = SlotEnv()
 
         # 1. Declare Z3 constants for parameters
@@ -5302,7 +5303,7 @@ class ContractVerifier:
         # 4. Assert caller assumptions into solver so _translate_call
         #    can see them during body translation.
         for a in assumptions:
-            smt.assume(a)
+            smt.assume_everywhere(a)
 
         # 4b. #1451: SNAPSHOT the author's premises.  The solver now holds
         #     exactly what the author wrote — the parameters' type constraints
@@ -5337,8 +5338,9 @@ class ContractVerifier:
         #    verifier cannot state only where the precondition is false for
         #    every value it could take (#1696), as every other position's do.
         #    #1925: each fact learned in the body is stamped with its point
-        #    in evaluation order, and each row's query reads only the facts
-        #    learned before its own point (`SmtContext.at_row`).  Every
+        #    in evaluation order and the last point it holds at (#2074), and
+        #    each row's query reads only the facts learned before its own
+        #    point that still hold there (`SmtContext.at_row`).  Every
         #    fact learned so far (the parameters', the `requires`') holds at
         #    every point of the body.
         if decl.body is not None:
@@ -11213,7 +11215,8 @@ class ContractVerifier:
                 [pred], source=None, term=value, smt=smt):
             # Where the bind runs: under the path to it and the bindings of
             # the calls being modelled, never on a path it is not on.
-            smt.assume_of_value(value, smt._guard_fact(fact))
+            smt.assume_of_value(
+                value, smt._guard_fact(fact), everywhere=True)
         return value
 
     def _guarded_binder_values(
@@ -11289,7 +11292,8 @@ class ContractVerifier:
                 # rewrite over projections.
                 return
             smt.assume_of_value(
-                fresh, z3.Implies(guard, z3.And(fresh == term, *facts)))
+                fresh, z3.Implies(guard, z3.And(fresh == term, *facts)),
+                everywhere=True)
             if smt._mentions_stand_in(term):
                 # The fresh value IS a stand-in's value, so no refutation may
                 # rest on it either (#1696, R4): its guard says its predicate
@@ -13318,6 +13322,7 @@ class ContractVerifier:
         # #1455, second site: the SAME lexical chain the main path binds.
         smt = self._fresh_smt(
             CalleeScope(fn_env, self._scoped_fn_lookup(decl, enclosing)))
+        smt.open_entry()
         slot_env = SlotEnv()
         assumptions: list[object] = []
         slot_refs = self._parameter_slots(decl, fn_env)
@@ -13342,8 +13347,9 @@ class ContractVerifier:
                 if z3_pre is not None:
                     assumptions.append(z3_pre)
         for a in assumptions:
-            smt.assume(a)
+            smt.assume_everywhere(a)
 
+        smt.set_point_order(evaluation_order(decl.body))
         body_expr = smt.translate_expr(decl.body, slot_env)
         goal = (
             self._translate_refined_predicate(smt, ret_type, body_expr)
@@ -13907,8 +13913,7 @@ class ContractVerifier:
         # are harmless: both citation texts dedupe on `site.cite()`.
         self._tainted_sites.extend(smt.disclosed_term_sites(term))
         for fact in facts:
-            smt._tainted_facts.append(fact)
-            smt.stamp_held(fact)  # #1925: where the reader reads it
+            smt.withhold(fact)  # #1925: where the reader reads it
         return []
 
     def _note_narrowing(

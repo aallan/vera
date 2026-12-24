@@ -116,6 +116,29 @@ def handler_lowerable(effect_name: str) -> bool:
     return effect_name in HANDLED_EFFECTS
 
 
+def handled_body_runs_to_its_end(effect: ast.EffectRefNode) -> bool:
+    """Whether the code after a ``handle`` of *effect* runs only once its
+    handled body has run to its end (#2074), so what the body established
+    holds there.
+
+    ``State``'s does.  ``_translate_handle_state``
+    (``vera/wasm/calls_handlers.py``) emits the body's instructions in line,
+    with each ``get`` and ``put`` a host call and its clause's body inlined
+    at the operation, whatever the clause holds, and the cell's
+    ``state_pop`` after the last of them: no block lands past the body, so
+    the one way to the code after the ``handle`` is through the body's end.
+    A ``throw`` in it unwinds past the whole ``handle`` to an outer one.
+
+    ``Exn``'s does not.  ``_translate_handle_exn`` emits the body in a
+    ``try_table`` whose catch lands on the clause, from any ``throw`` in it,
+    and the clause's value is then the ``handle``'s.
+
+    Any other effect answers ``False``, the answer that lets less be
+    assumed; code generation lowers none (:func:`handler_lowerable`).
+    """
+    return isinstance(effect, ast.EffectRef) and effect.name == "State"
+
+
 # =====================================================================
 # Rule 2: the State cell and the Exn payload (#1512)
 # =====================================================================

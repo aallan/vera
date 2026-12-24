@@ -24,7 +24,7 @@ import z3
 
 from tests import pipeline
 from vera import ast
-from vera.smt import SmtContext
+from vera.smt import AFTER_BODY, ENTRY, Point, SmtContext, Span
 
 FILE = "cell.vera"
 
@@ -390,94 +390,113 @@ def test_a_call_in_a_precondition_proves_that_precondition(
 # =====================================================================
 
 
+#: The end of a body: what a fact with no earlier last point is read up to.
+_END = AFTER_BODY.until
+
+
 def _stamped_context() -> SmtContext:
     """A context with a two-node order whose second node is under
     translation, so a fact learned now is stamped with that node's exit."""
     smt = SmtContext()
     first, second = ast.IntLit(1), ast.IntLit(2)
-    smt.set_point_order({id(first): (1, 2), id(second): (3, 4)})
+    smt.set_point_order({id(first): Span(1, 2, _END),
+                         id(second): Span(3, 4, _END)})
     smt._node_stack.append(id(second))
     smt._keep_alive = (first, second)  # type: ignore[attr-defined]
     return smt
 
 
+def _read_at(smt: SmtContext, fact: z3.ExprRef, stamp: Point) -> list[int]:
+    """The points of the body at which *fact*, held with *stamp*, is read."""
+    return [at for at in range(1, 6)
+            if smt._held_enabled(fact, stamp, (Point(at, _END), True))]
+
+
 def test_a_held_stamp_is_not_read_by_a_fact_that_reuses_its_id() -> None:
-    """Z3 hands a freed term's id to the next term it makes, so a stamp
+    """Z3 hands a freed term's id to the next term it makes, so a record
     keyed by the id alone would be read by an unrelated fact made after the
-    stamped one is freed: here, a fact stamped at point 4 and then dropped
-    (`_hold_published` drops a held fact when it rewrites it) would read as
-    learned at point 4.  The record holds the fact, so its id is not
-    freed while the record stands."""
+    held one is freed: here, a fact held at point 4 and then dropped
+    (`_hold_published` drops a held fact when it rewrites it) would have
+    later facts read from point 4.  The record holds the fact, so its id is
+    not freed while the record stands."""
     smt = _stamped_context()
-    stamped = z3.Int("held_x") + 41 > 0
-    smt.stamp_held(stamped)
-    freed = stamped.get_id()
-    del stamped
+    held = z3.Int("held_x") + 41 > 0
+    smt._held_stamp(held)
+    freed = held.get_id()
+    del held
     gc.collect()
     made = [z3.Int(f"later_{i}") * 3 < 7 for i in range(200)]
     reused = [f for f in made if f.get_id() == freed]
-    assert all(smt._stamp_of_held(f) is None for f in reused + made)
+    assert all(_read_at(smt, f, Point(1, _END)) == [1, 2, 3, 4, 5]
+               for f in reused + made)
 
 
-def test_a_fact_held_at_two_points_keeps_the_later_stamp() -> None:
+def test_a_fact_held_at_two_points_is_read_from_the_later() -> None:
     smt = _stamped_context()
     fact = z3.Int("y") > 0
-    smt.stamp_held(fact)
+    late = smt._held_stamp(fact)
     smt._node_stack[-1] = list(smt._point_order or {})[0]
-    smt.stamp_held(fact)
-    assert smt._stamp_of_held(fact) == 4
+    early = smt._held_stamp(fact)
+    assert (late, early) == (Point(4, _END), Point(2, _END))
+    assert _read_at(smt, fact, late) == _read_at(smt, fact, early) == [4, 5]
 
 
-def test_a_fact_held_at_an_earlier_point_then_a_later_keeps_the_later() -> None:
+def test_a_fact_held_at_an_earlier_point_then_a_later_is_read_from_it(
+) -> None:
     smt = _stamped_context()
     smt._node_stack[-1] = list(smt._point_order or {})[0]
     fact = z3.Int("y2") > 0
-    smt.stamp_held(fact)
-    assert smt._stamp_of_held(fact) == 2
+    early = smt._held_stamp(fact)
+    assert _read_at(smt, fact, early) == [2, 3, 4, 5]
     smt._node_stack[-1] = list(smt._point_order or {})[1]
-    smt.stamp_held(fact)
-    assert smt._stamp_of_held(fact) == 4
+    smt._held_stamp(fact)
+    assert _read_at(smt, fact, early) == [4, 5]
 
 
 def test_a_fact_held_at_a_point_and_then_at_none_keeps_its_point() -> None:
-    """A fact held at a point and again outside any point is not read as
-    holding everywhere: the record keeps the point it is known from."""
+    """A fact held at a point and again outside any point is read from its
+    point, by the entry that has one, and the other entry is read after the
+    body alone."""
     smt = _stamped_context()
     fact = z3.Int("y3") > 0
-    smt.stamp_held(fact)
+    placed = smt._held_stamp(fact)
     smt._node_stack.clear()
-    smt.stamp_held(fact)
-    assert smt._stamp_of_held(fact) == 4
+    unplaced = smt._held_stamp(fact)
+    assert _read_at(smt, fact, placed) == [4, 5]
+    assert unplaced == AFTER_BODY and _read_at(smt, fact, unplaced) == []
+    assert smt._held_enabled(fact, unplaced, (AFTER_BODY, True))
 
 
 def test_a_narrowed_fact_is_held_at_its_point_and_keeps_it_when_scoped(
 ) -> None:
     """`assume_narrowed` stamps what it holds, and `_hold_published`'s
-    scoped rewrite of it carries the stamp: an unstamped rewrite would be
-    read by every query, the rows before the narrowing among them."""
+    scoped rewrite of it keeps the stamp, as it does a withheld fact's: a
+    rewrite stamped anew would be read from another point."""
     smt = _stamped_context()
-    fact = z3.Int("n") >= 0
+    fact, withheld = z3.Int("n") >= 0, z3.Int("w") >= 0
     smt.assume_narrowed([fact], {1})
-    assert smt._stamp_of_held(fact) == 4
-    smt._hold_published(0, len(smt._tainted_facts),
-                        lambda f: z3.Implies(z3.Bool("arm"), f))
-    scoped = smt._narrowed_facts[0][0]
-    assert not scoped.eq(fact)
-    assert smt._stamp_of_held(scoped) == 4
+    smt.withhold(withheld)
+    assert [e[2] for e in smt._narrowed_facts] == [Point(4, _END)]
+    smt._node_stack.clear()
+    smt._hold_published(0, 0, lambda f: z3.Implies(z3.Bool("arm"), f))
+    scoped, _owners, stamp = smt._narrowed_facts[0]
+    assert not scoped.eq(fact) and stamp == Point(4, _END)
+    kept, stamp = smt._tainted_facts[0]
+    assert stamp == Point(4, _END), kept
 
 
 def test_reset_clears_every_piece_of_per_point_state() -> None:
     smt = _stamped_context()
     smt.assume(z3.Int("z") > 0)
-    smt.stamp_held(z3.Int("w") > 0)
-    smt._row_limit = (4, True)
-    smt._stamp_override = 3
-    assert smt._trackers and smt._fact_stamps
+    smt._held_stamp(z3.Int("w") > 0)
+    smt._row_limit = (Point(4, _END), True)
+    smt._stamp_override = Point(3, _END)
+    assert smt._trackers and smt._latest_held
     smt.reset()
     assert smt._point_order is None
     assert smt._node_stack == []
     assert smt._trackers == {}
-    assert smt._fact_stamps == {}
+    assert smt._latest_held == {}
     assert smt._row_limit is None
     assert smt._stamp_override is None
 
@@ -490,9 +509,43 @@ def test_a_query_outside_any_point_reads_every_fact() -> None:
     smt._node_stack.clear()
     assert smt._enabled_trackers() == smt.all_trackers() != []
     assert smt.check_valid(z3.Int("v") == 5, []).status == "verified"
-    smt._row_limit = (4, False)
+    smt._row_limit = (Point(4, _END), False)
     assert smt.check_valid(z3.Int("v") == 5, []).status != "verified"
     assert [str(a) for a in smt.base_assertions()] == ["v == 5"]
+
+
+def test_a_fact_that_names_no_point_is_read_after_the_body_alone() -> None:
+    """A route that learns a fact and says no point for it must lose it
+    (#2074), never hand it to every row.  A fact true at every point says
+    so (`assume_everywhere`, or a driver's `open_entry`)."""
+    smt = _stamped_context()
+    smt._node_stack.clear()
+    unplaced, stated = z3.Int("a") == 5, z3.Int("b") == 5
+    smt.assume(unplaced)
+    smt.assume_everywhere(stated)
+    smt.assume_of_value(z3.Int("c"), z3.Int("c") == 5)
+    assert smt._value_facts[-1][2] == AFTER_BODY
+    assert smt._held_stamp(z3.Int("d") == 5) == AFTER_BODY
+    of_value = z3.Int("c") == 5
+    for goal in (unplaced, stated, of_value):
+        assert smt.check_valid(goal, []).status == "verified"
+    smt._row_limit = (Point(4, _END), True)
+    assert smt.check_valid(stated, []).status == "verified"
+    for goal in (unplaced, of_value):
+        assert smt.check_valid(goal, []).status != "verified"
+
+
+def test_the_entry_is_open_until_the_bodys_order_is_set() -> None:
+    """A driver opens the entry to learn its parameters and `requires`;
+    before it does, and once it has set the order, a fact needs a point."""
+    smt = SmtContext()
+    assert smt._current_stamp() == AFTER_BODY
+    smt.open_entry()
+    assert smt._current_stamp() == ENTRY
+    smt.assume(z3.Int("e") == 5)
+    assert smt.all_trackers() == []
+    smt.set_point_order({})
+    assert smt._current_stamp() == AFTER_BODY
 
 
 # =====================================================================
