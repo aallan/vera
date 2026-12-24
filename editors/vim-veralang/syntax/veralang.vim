@@ -55,9 +55,12 @@ syntax match veraUnit '()'
 syntax match veraHole '\%(\w\|?\)\@<!?\%(\w\|?\)\@!'
 
 " Built-in types and effects
-syntax keyword veraPrimitiveType Bool Int Nat Float64 Byte String Unit Never
-syntax keyword veraCompositeType Array Option Map Set Tuple Result Decimal Json Future Fn Ordering
-syntax keyword veraAdtType MdBlock MdInline UrlParts HtmlNode Request Response
+" render_lists:begin primitive-types
+syntax keyword veraPrimitiveType Bool Byte Float64 Int Nat Never String Unit
+" render_lists:end primitive-types
+" render_lists:begin builtin-types
+syntax keyword veraAdtType Array Decimal Future HtmlNode Json Map MdBlock MdInline Option Ordering Request Response Result Set Tuple UrlParts
+" render_lists:end builtin-types
 " Every effect in `vera effects --json`. The four abilities it also
 " lists (Eq, Hash, Ord, Show) are absent from every editor grammar; whether
 " they should highlight distinctly from ordinary types is tracked in #1295.
@@ -78,12 +81,11 @@ syntax match veraEffectOpName '\<[A-Z][A-Za-z0-9_]*\.\zs[a-z_][a-z_0-9]*\>'
 syntax match veraNamespacePath '\<[a-z][a-z0-9_.]*\ze::[a-z_][a-z_0-9]*\>'
 syntax match veraNamespaceFunc '[a-z][a-z0-9_.]*::\zs[a-z_][a-z_0-9]*\>'
 
-" Fixed ADT constructors
-syntax keyword veraConstructor Some None Ok Err Less Equal Greater
-syntax keyword veraConstructor JNull JBool JNumber JString JArray JObject
-syntax keyword veraConstructor HtmlElement HtmlText HtmlComment
-syntax keyword veraConstructor MdParagraph MdHeading MdCodeBlock MdBlockQuote MdList MdThematicBreak MdTable MdDocument
-syntax keyword veraConstructor MdText MdCode MdEmph MdStrong MdLink MdImage
+" Built-in constructors. One named as its type is (UrlParts) is in the types
+" above, since a word in two keyword lists takes the group of the later.
+" render_lists:begin constructors
+syntax keyword veraConstructor Equal Err Greater HtmlComment HtmlElement HtmlText JArray JBool JNull JNumber JObject JString Less MdBlockQuote MdCode MdCodeBlock MdDocument MdEmph MdHeading MdImage MdLink MdList MdParagraph MdStrong MdTable MdText MdThematicBreak None Ok Some
+" render_lists:end constructors
 
 " User-defined constructors: heuristic -- capitalized identifier immediately
 " followed by ( , or ).
@@ -182,7 +184,6 @@ highlight default link veraUnit Constant
 highlight default link veraHole Special
 
 highlight default link veraPrimitiveType Type
-highlight default link veraCompositeType Type
 highlight default link veraAdtType Type
 highlight default link veraEffectType Structure
 highlight default link veraEffectOpType Structure

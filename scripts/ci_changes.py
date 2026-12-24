@@ -14,8 +14,8 @@ A path is inert when it is one of the VS Code extension's own files, which
 vscode-extension.yml builds and tests: a file under ``editors/vscode/`` of a
 kind ``INERT_SUFFIXES`` or ``INERT_NAMES`` names, in no ``syntax`` or
 ``syntaxes`` directory, and not a grammar by its name.  The two gates that
-read files there are why: ``scripts/render_lists.py`` renders the effect
-list into the extension's grammar and discovers any other grammar under
+read files there are why: ``scripts/render_lists.py`` renders lists
+of names into the extension's grammar and discovers any other grammar under
 ``editors/`` (``GRAMMAR_DIRS``, ``GRAMMAR_SUFFIXES``), and
 ``scripts/check_doc_examples.py`` holds every tracked document to its
 registry, so no inert kind is a document's, and the extension's README and
