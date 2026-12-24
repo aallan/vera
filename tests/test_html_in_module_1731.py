@@ -389,6 +389,13 @@ def _serialisation() -> dict[str, Cell]:
         cells[f"text-reading-{name}-element-children"] = (
             el(name, None, el("img", [("src", "x")]), el("b", None, tx("y")),
                cm("c"), el("script", None, tx("if (a < b) {}"))), [name, "b", "img"])
+    # One inside another of its own name: the inner end tag ends the outer
+    # element for a tokenizer, so the later children read as markup.  They
+    # are elements the tree holds, no string becomes markup, and spec 9.7.4
+    # says so.
+    cells["text-reading-textarea-same-name"] = (
+        el("textarea", None, el("textarea"), el("b", None, tx("<y>"))),
+        ["textarea", "b"])
     cells["top-text"] = (tx("a<b&c>"), ["p"])
     cells["top-empty-text"] = (tx(""), ["p"])
     cells["top-comment"] = (cm("x--y"), ["p"])
