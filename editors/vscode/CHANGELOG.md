@@ -11,9 +11,10 @@
 - Grammar: the lists of built-in types and constructors are now written
   from the compiler. `Request` and `Response` were missing and are added.
   `Fn`, which is not a type, and `Cons`, `Nil`, `MkPositive`, `Red`,
-  `Green` and `Blue`, which only example programs declare, are removed: a
-  program's own constructor of one of those names is coloured as its other
-  constructors are.
+  `Green` and `Blue`, which only example programs declare, are removed. A
+  constructor a program declares, whatever its name, is coloured where a
+  `(`, a `,` or a `)` follows it. `Nil` in `Nil -> 0` no longer has a
+  colour.
 
 ## 0.2.3
 
