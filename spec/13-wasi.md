@@ -8,6 +8,14 @@ WASI 0.2 interfaces.  The artefact runs under any stock wasip2 host
 (`wasmtime run`, wasmtime-py's `component.Linker.add_wasip2()`) with no
 Vera-specific host bindings.
 
+A program that handles an exception (`handle[Exn<E>]`, Section 7.7.2)
+compiles to WebAssembly's exception-handling instructions, in both
+worlds.  The `wasmtime` command leaves them off by default (measured on
+46.0.1) and refuses the component at load with `exceptions proposal not
+enabled`.  Turn them on with `wasmtime run -W exceptions=y` or
+`wasmtime serve -W exceptions=y`.  `vera run --target wasi-p2` turns them
+on itself.
+
 ```bash
 vera compile --target wasi-p2 program.vera   # write a binary component
 vera compile --target wasi-p2 --wat program.vera  # print component text
@@ -22,8 +30,10 @@ naming the unsupported family, never silently compiled against the core
 target instead.  `Map` and `Set` are the module's own code (Section 9.4.3)
 and run in both worlds at every instance, and so are `json_parse` and
 `json_stringify` (Section 9.7.1), the five Markdown functions
-(Section 9.7.3) and the logarithms and trigonometric functions
-(Section 9.6.10).
+(Section 9.7.3), the logarithms and trigonometric functions
+(Section 9.6.10) and the HTML readers, `html_to_string`, `html_text`,
+`html_query` and `html_attr` (Section 9.7.4); the Html family is
+`html_parse`.
 
 The core `wasm` target (Chapters 11–12) is the default and the
 canonical compilation model; the browser runtime (Section 12.9) is

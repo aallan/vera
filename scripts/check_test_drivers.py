@@ -171,6 +171,7 @@ ALLOWED: Mapping[str, str] = {
     "tests/test_effect_op_determinism.py::_run_seeded": _HASH_SEED,
     "tests/test_field_layout_one_source_1466.py::_run": _ANOTHER_TREE,
     "tests/test_html.py::_try_parse": _LARK_TREE,
+    "tests/test_html_in_module_1731.py::_wasi_proc": _INHERITED_STDIN,
     "tests/test_json_in_module_1731.py::_wasi": _INHERITED_STDIN,
     "tests/test_markdown_in_module_1731.py::_wasi": _INHERITED_STDIN,
     "tests/test_nonregular_data_rejected_1429.py::_cli": _DEADLINE,
