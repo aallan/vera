@@ -1,16 +1,11 @@
-"""WASM memory marshalling for HtmlNode ADT.
+"""WASM memory marshalling for the HtmlNode ADT, from Python to WASM.
 
-Provides bidirectional conversion between Python HTML node dicts
-and the WASM HtmlNode ADT memory representation.  Used by host
-function bindings in vera.codegen.api.
+Writes the tree ``html_parse``'s host parser builds as the module's
+``HtmlNode`` values.  Nothing reads a tree back: the readers are the
+library's own (``vera/library/html.vera``, #1731).
 
-Write direction (Python -> WASM):
   write_html(caller, alloc, write_i32, alloc_string, map_alloc,
              guard, node) -> int (heap pointer)
-
-Read direction (WASM -> Python):
-  read_html(caller, ptr, read_i32, read_string,
-            decode_attrs) -> dict
 
 HtmlNode ADT layouts (from prelude injection -> registration.py):
   HtmlElement(String, Map<String,String>, Array<HtmlNode>)
@@ -61,8 +56,6 @@ AllocStringFn = Callable[[wasmtime.Caller, str], tuple[int, int]]
 # #1676: map_alloc is ``_alloc_attrs``: an HtmlElement's attributes as a
 # ``Map<String, String>`` the module's own ``map_from_arrays$ks_vs`` builds.
 MapAllocFn = Callable[[wasmtime.Caller, dict[object, object]], int]
-ReadI32Fn = Callable[[wasmtime.Caller, int], int]
-ReadStringFn = Callable[[wasmtime.Caller, int, int], str]
 
 # Tag constants matching ADT declaration order
 _TAG_HTML_ELEMENT = 0
@@ -183,74 +176,3 @@ def write_html(
     write_i32(caller, ptr + 4, s_ptr)
     write_i32(caller, ptr + 8, s_len)
     return ptr
-
-
-def read_html(
-    caller: wasmtime.Caller,
-    ptr: int,
-    read_i32: ReadI32Fn,
-    read_string: ReadStringFn,
-    decode_attrs: "Callable[[wasmtime.Caller, int], dict[Any, Any]]",
-) -> dict[str, Any]:
-    """Read an HtmlNode ADT from WASM memory back to a Python dict.
-
-    Returns a dict with 'tag' key indicating the node type.
-
-    ``decode_attrs(caller, map_ptr)`` reads an HtmlElement's
-    ``Map<String, String>`` attributes, in the map's order, through the
-    module's ``map_keys$ks`` and ``map_values$vs`` exports (#1676).
-    """
-    tag = read_i32(caller, ptr)
-
-    if tag == _TAG_HTML_ELEMENT:
-        # String(name) at +4, Map at +12, Array at +16
-        name_ptr = read_i32(caller, ptr + 4)
-        name_len = read_i32(caller, ptr + 8)
-        name = read_string(caller, name_ptr, name_len)
-        # HtmlElement's i32 field at offset 12 is the attrs map (see
-        # write_html).
-        map_ptr = read_i32(caller, ptr + 12)
-        arr_ptr = read_i32(caller, ptr + 16)
-        arr_len = read_i32(caller, ptr + 20)
-
-        # Decode attributes (Map<String, String>) in the map's order —
-        # values are Python strings.
-        attrs: dict[str, str] = {}
-        for k, v in decode_attrs(caller, map_ptr).items():
-            attrs[str(k)] = str(v)
-
-        # Read children
-        children: list[dict[str, Any]] = []
-        for i in range(arr_len):
-            child_ptr = read_i32(caller, arr_ptr + i * POINTER_BYTES)
-            children.append(read_html(
-                caller, child_ptr, read_i32, read_string, decode_attrs,
-            ))
-
-        return {
-            "tag": "element",
-            "name": name,
-            "attrs": attrs,
-            "children": children,
-        }
-
-    if tag == _TAG_HTML_COMMENT:
-        s_ptr = read_i32(caller, ptr + 4)
-        s_len = read_i32(caller, ptr + 8)
-        content = read_string(caller, s_ptr, s_len)
-        return {"tag": "comment", "content": content}
-
-    if tag == _TAG_HTML_TEXT:
-        s_ptr = read_i32(caller, ptr + 4)
-        s_len = read_i32(caller, ptr + 8)
-        content = read_string(caller, s_ptr, s_len)
-        return {"tag": "text", "content": content}
-
-    import warnings
-    warnings.warn(
-        f"read_html: unknown tag {tag} at pointer {ptr}; "
-        "possible memory corruption or unsupported HtmlNode layout",
-        RuntimeWarning,
-        stacklevel=2,
-    )
-    return {"tag": "text", "content": ""}

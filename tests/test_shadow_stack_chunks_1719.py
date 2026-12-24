@@ -24,7 +24,7 @@ matrix over everything that writes or reads the stack: recursion shapes
 (a list built by `Cons`, a string built by concatenation, an `array_fold`
 accumulator with a closure per frame, `show` over a composite, whose
 accumulator lives in a reserved slot, a host built-in that pushes from the
-host, `IO.args`, the library's `json_parse`, a `throw` caught across chunks, and a tail
+host (`html_parse`), `IO.args`, the library's `json_parse`, a `throw` caught across chunks, and a tail
 loop at the bottom of a recursion) × every depth from 0 to `N - 1` in one
 run, so every chunk boundary is crossed at every phase, with chunks of 32
 and 64 bytes (the test makes them small; the shipped size is 16 KiB) × the
@@ -57,7 +57,8 @@ import pytest
 
 from tests import pipeline
 from tests.node_helpers import (
-    EXNREF_FLAG, HAS_EXNREF, NEEDS_NODE_REASON, harness_command, needs_node, node_command,
+    EXNREF_FLAG, HAS_EXNREF, NEEDS_NODE_REASON, dom_parser_flags, harness_command, needs_node,
+    node_command,
 )
 from vera.wasm import helpers
 
@@ -272,21 +273,27 @@ private fn depth(@Nat -> @Nat)
         lambda d: d * len(json.dumps({"k": ["ab", "cde"], "m": "xyz"},
                                      separators=(",", ":"))),
         ("native", "node", "wasi")),
-    # `html_query` per frame over a tree the program builds, its matches
-    # live across the recursion: the host writes each match back, pushing
-    # the node's name, its attribute map and its children's array, and
-    # storing each child into the array it has rooted.
+    # `html_parse` per frame, its tree live across the recursion: the host
+    # writes the tree into the module, pushing each element's name, its
+    # attribute map and its children's array, and storing each child into
+    # the array it has rooted.  #1731: the readers that wrote their matches
+    # this way are the library's now, and the parser is the one host writer
+    # of a tree left.  In Node the harness has no `DOMParser`, so the Node
+    # cells load `DOM_PARSER_STAND_IN`, which reads this shape's markup.  The value
+    # is the length of the tree's text, which the native parser's nesting of
+    # sibling elements does not change.
     "html": ("""
 private fn hq(@Nat -> @Nat)
   requires(true) ensures(true) decreases(@Nat.0) effects(pure)
 {
   if @Nat.0 == 0 then { 0 } else {
-    let @Array<HtmlNode> = html_query(HtmlElement("div", map_new(), [
-      HtmlElement("p", map_insert(map_new(), "k", "v"), [HtmlText("ab"), HtmlText("c")]),
-      HtmlElement("p", map_new(), [HtmlText(nat_to_string(@Nat.0 % 10))])]), "p");
-    hq(@Nat.0 - 1) + array_length(@Array<HtmlNode>.0)
-      + string_length(html_text(@Array<HtmlNode>.0[0]))
-      + string_length(html_text(@Array<HtmlNode>.0[1]))
+    let @Result<HtmlNode, String> = html_parse(string_concat(
+      "<div><p k=\\"v\\">ab</p><p>c</p><b>",
+      string_concat(nat_to_string(@Nat.0 % 10), "</b></div>")));
+    hq(@Nat.0 - 1) + (match @Result<HtmlNode, String>.0 {
+      Ok(@HtmlNode) -> string_length(html_text(@HtmlNode.0)),
+      Err(@String) -> 0
+    })
   }
 }
 
@@ -295,7 +302,7 @@ private fn depth(@Nat -> @Nat)
 {
   hq(@Nat.0)
 }
-""", "Nat", "pure", lambda d: 6 * d, ("native", "node")),
+""", "Nat", "pure", lambda d: 4 * d, ("native", "node")),
     # A `throw` from the bottom of a recursion whose frames root a list,
     # caught at the top: the handler restores `$gc_sp` across chunks, and
     # the stack is built again over the chunks the throw left linked.
@@ -370,11 +377,13 @@ def _compile(src: str, chunk: int, eager: bool,
 
 
 def _run_node(wasm_bytes: bytes, tmp_path: Path, fn: str = "main",
-              fn_args: tuple[str, ...] = ()) -> dict[str, object]:
+              fn_args: tuple[str, ...] = (), *,
+              dom: bool = False) -> dict[str, object]:
     wasm = tmp_path / "chunks.wasm"
     wasm.write_bytes(wasm_bytes)
+    flags = dom_parser_flags(tmp_path) if dom else ()
     cmd = harness_command(wasm, "--fn", fn, "--args", ",".join(ARGS),
-                          *(["--", *fn_args] if fn_args else []))
+                          *(["--", *fn_args] if fn_args else []), flags=flags)
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                           timeout=300, check=False)
     try:
@@ -392,7 +401,7 @@ def _value(shape: str, host: str, chunk: int, eager: bool,
         assert ran.trap is None, (ran.trap.kind, str(ran.trap)[:300])
         return ran.execution.value
     if host == "node":
-        out = _run_node(result.wasm_bytes, tmp_path)
+        out = _run_node(result.wasm_bytes, tmp_path, dom=shape == "html")
         assert out["error"] is None, out
         return out["value"]
     from vera.runtime.wasi_host import execute_wasi_p2
@@ -426,7 +435,8 @@ def test_repro_the_browser_host_writes_a_trees_children_across_chunks(
         monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The `html` shape's eager cell in Node, unsampled: the browser runtime's
     `writeHtml` stores each child into an array it has rooted, at every
-    phase of a chunk crossing.  The browser-parity job runs this test with
+    phase of a chunk crossing, writing the tree `DOM_PARSER_STAND_IN` reads for
+    `html_parse`.  The browser-parity job runs this test with
     `tests/test_browser.py`, so the JavaScript coverage it reports reaches
     the children's loop, which nothing in `tests/test_browser.py` builds."""
     assert _value("html", "node", 32, True, monkeypatch, tmp_path) == _expected("html")

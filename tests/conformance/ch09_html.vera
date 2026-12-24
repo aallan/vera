@@ -41,7 +41,10 @@ public fn test_html_query_count(@Unit -> @Int)
   effects(pure)
 {
   match html_parse("<div><p>a</p><p>b</p></div>") {
-    Ok(@HtmlNode) -> array_length(html_query(@HtmlNode.0, "p")),
+    Ok(@HtmlNode) -> match html_query(@HtmlNode.0, "p") {
+      Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0),
+      Err(@String) -> 0
+    },
     Err(@String) -> 0
   }
 }

@@ -22,8 +22,10 @@ naming the unsupported family, never silently compiled against the core
 target instead.  `Map` and `Set` are the module's own code (Section 9.4.3)
 and run in both worlds at every instance, and so are `json_parse` and
 `json_stringify` (Section 9.7.1), the five Markdown functions
-(Section 9.7.3) and the logarithms and trigonometric functions
-(Section 9.6.10).
+(Section 9.7.3), the logarithms and trigonometric functions
+(Section 9.6.10) and the HTML readers, `html_to_string`, `html_text`,
+`html_query` and `html_attr` (Section 9.7.4); the Html family is
+`html_parse`.
 
 The core `wasm` target (Chapters 11–12) is the default and the
 canonical compilation model; the browser runtime (Section 12.9) is
