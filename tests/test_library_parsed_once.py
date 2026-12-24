@@ -39,6 +39,7 @@ import pytest
 
 import vera.prelude
 from tests import pipeline
+from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/prelude.py", "vera/checker/core.py"])
@@ -117,6 +118,8 @@ def test_library_parsed_once_per_selection_repro(
         return real(source)
 
     monkeypatch.setattr(vera.prelude, "_parse_source", counting)
+    # An earlier test may have filled the process's cache.
+    vera.prelude.clear_parsed_library()
     for source in _PROGRAMS:
         assert _check(source) == [], source
     # Premise: the programs take different selections, so the count is
@@ -127,7 +130,9 @@ def test_library_parsed_once_per_selection_repro(
         assert vera.prelude.library_source(name) in library
     over = {len(s): n for s, n in parsed.items() if n > 1}
     assert over == {}, f"library buffers parsed more than once: {over}"
+    # Premise: the first round parsed, so the count is of real parses.
     first_round = sum(parsed.values())
+    assert first_round > 0
     for source in _PROGRAMS:
         assert _check(source) == [], source
     assert sum(parsed.values()) == first_round, (
@@ -170,8 +175,8 @@ def test_prelude_bodies_bind_their_own_calls_repro() -> None:
 
 
 def _corpus() -> list[Path]:
-    return sorted([*ROOT.glob("examples/*.vera"),
-                   *ROOT.glob("tests/conformance/*.vera")])
+    return parseable(sorted([*ROOT.glob("examples/*.vera"),
+                             *ROOT.glob("tests/conformance/*.vera")]))
 
 
 def _fingerprint(path: Path) -> tuple[object, ...]:
