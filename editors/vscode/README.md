@@ -26,7 +26,7 @@ coding agents.
 
 **Syntax highlighting** for the full Vera language, including constructs that have no equivalent in other languages:
 
-- **Slot references**: `@Int.0`, `@Array<String>.1`, `@Nat.result`, and bare `@Type` bindings in match arms are all highlighted distinctly, since they are the primary way Vera code refers to values.
+- **Slot references**: `@Int.0`, `@Array<String>.1`, `@Nat.result`, and bare `@Type` bindings are all highlighted distinctly, since they are the primary way Vera code refers to values.
 - **Contract blocks**: `requires`, `ensures`, `effects`, `decreases`, and `invariant` are scoped separately from control flow keywords, so colour themes can distinguish verification annotations from program logic.
   <!-- render_lists:begin effects -->
 - **Effects**: built-in effects (`Async`, `DB`, `Diverge`, `Exn`, `Http`, `HttpServer`, `IO`, `Inference`, `Random`, `State`) and qualified operation calls (`IO.print`, `Exn.throw`) are highlighted with their components broken out.
@@ -117,7 +117,7 @@ The grammar uses standard TextMate scope conventions, so it works with any colou
 | Vera construct | Scope |
 |---|---|
 | `@Int.0`, `@Array<String>.result` | `variable.other.slot.vera` |
-| `@Int` (in match binding) | `variable.other.slot-binding.vera` |
+| `@Int` (in a parameter, `let`, match arm, or refinement type) | `variable.other.slot-binding.vera` |
 | `requires`, `ensures`, `effects` | `keyword.contract.vera` |
 | `if`, `match`, `let`, `handle` | `keyword.control.vera` |
 | `fn`, `data`, `effect`, `import` | `keyword.declaration.vera` |
