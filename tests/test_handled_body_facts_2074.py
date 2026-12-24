@@ -46,6 +46,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import z3
 
 from tests import pipeline
 from tests.test_per_point_facts_matrix_1925 import (
@@ -58,9 +59,12 @@ from vera.smt import (
     ENTRY,
     Offered,
     Point,
+    SlotEnv,
     SmtContext,
+    Span,
     evaluation_order,
 )
+from vera.types import INT, NAT
 
 pytestmark = pytest.mark.matrix(
     decides=["vera/lowering.py", "vera/smt.py", "vera/verifier.py"])
@@ -809,8 +813,11 @@ RESTATED = {
 
 
 def _restating(kind: str, *, handled: bool) -> tuple[str, str, int, int]:
-    """The program that calls `mk` after a handled body, which calls it as
-    well where *handled*; and the reading row's kind and place."""
+    """The program that calls `mk` in a handled body, after another handled
+    body, which calls it as well where *handled*; and the reading row's
+    kind and place.  Both calls are in handled bodies because a call after a
+    `handle[Exn]` is translated before the handled body is, so the first
+    scope a constant is met in would be the one that does not end."""
     ensures, after, row, _status = RESTATED[kind]
     body = _exn(_THROW.replace(S, "@Int.0") + "let @Int = mk(@Int.1); 1"
                 ).replace("<clause>", "")
@@ -820,16 +827,17 @@ def _restating(kind: str, *, handled: bool) -> tuple[str, str, int, int]:
         f"  ensures({ensures})\n  effects(pure)\n{{\n  @Int.0\n}}\n\n"
         "private fn t(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
         f"  effects(pure)\n{{\n  let @Int = {body if handled else '1'};\n"
-        f"  let @Int = mk(@Int.1);\n  {after}\n}}\n")
-    line = program.count("\n") - 1
+        "  handle[Exn<Int>] {\n    throw(@Int) -> { 0 }\n  } in {\n"
+        f"    let @Int = mk(@Int.1);\n    {after}\n  }}\n}}\n")
+    line = program.count("\n") - 2
     text = after.split(";")[0].removeprefix("let @Nat = ")
-    return program, row, line, 3 + after.index(text)
+    return program, row, line, 5 + after.index(text)
 
 
 @pytest.mark.parametrize("kind", list(RESTATED))
 @pytest.mark.parametrize("handled", [
     pytest.param(False, id="called_once"),
-    pytest.param(True, id="after_a_handled_body")])
+    pytest.param(True, id="called_in_an_earlier_body_too")])
 def test_a_stand_ins_type_is_stated_where_its_first_scope_ended(
         kind: str, handled: bool) -> None:
     program, row, line, column = _restating(kind, handled=handled)
@@ -976,3 +984,137 @@ def test_repro_a_query_reads_a_fact_between_its_two_points() -> None:
     assert ended == read | {(at, i) for at in (7, 8) for i in (True, False)}
     assert SmtContext._enabled(ENTRY, (Point(1, 8), False))
     assert not SmtContext._enabled(AFTER_BODY, (Point(8, 8), True))
+
+
+def _two_nodes(until: int) -> tuple[SmtContext, ast.Expr, ast.Expr]:
+    """A context whose order holds two nodes, one after the other, of a
+    region that ends at *until*."""
+    smt = SmtContext()
+    first, second = ast.IntLit(1), ast.IntLit(2)
+    smt.set_point_order({id(first): Span(1, 2, until),
+                         id(second): Span(3, 4, until)})
+    return smt, first, second
+
+
+def test_repro_a_fact_held_twice_in_a_handled_body_ends_with_it() -> None:
+    """A fact held again is read from its later point alone, in every entry,
+    and each entry keeps its own last point."""
+    smt, first, second = _two_nodes(6)
+    fact = z3.Int("held") <= 7
+    for node in (first, second):
+        smt._node_stack.append(id(node))
+        smt.assume_narrowed([fact], {1})
+        smt._node_stack.pop()
+    for held, _owners, stamp in smt._narrowed_facts:
+        assert [at for at in range(1, 9) if smt._held_enabled(
+            held, stamp, (Point(at, 9), True), Offered.ESTABLISHED)
+        ] == [4, 5, 6]
+
+
+@pytest.mark.parametrize("held", ["narrowed", "withheld"])
+def test_a_query_reads_a_held_fact_only_in_its_scope(held: str) -> None:
+    """A fact held apart from the base context is a premise of the queries
+    its two points admit: none before it was learned, on either attempt,
+    and past its last point only on the attempt offered the ended facts."""
+    smt, first, second = _two_nodes(6)
+    later = ast.IntLit(3)
+    assert smt._point_order is not None
+    smt.set_point_order({**smt._point_order, id(later): Span(7, 8, 9)})
+    x = z3.Int("x")
+    smt._node_stack.append(id(second))
+    if held == "narrowed":
+        smt.assume_narrowed([x <= 7], {1})
+    else:
+        smt.withhold(x <= 7)
+    smt._node_stack.pop()
+    read = []
+    for node in (first, second, later):
+        with smt.at_row(node, inclusive=True):
+            read.append(smt.check_valid(x <= 7, []).status)
+    assert read == (["violated", "verified", "ended"] if held == "narrowed"
+                    else ["violated", "disclosed", "disclosed"])
+
+
+def test_a_stand_ins_facts_are_stated_once_in_a_scope(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every pass over a body meets its stand-ins again: the facts are
+    stated the first time, and again only past their last point."""
+    monkeypatch.setattr(SmtContext, "_type_facts",
+                        lambda self, const, ty: [const <= 7])
+    smt, first, second = _two_nodes(4)  # the second node's own exit
+    third = ast.IntLit(3)
+    assert smt._point_order is not None
+    smt.set_point_order({**smt._point_order, id(third): Span(7, 8, 9)})
+    opaque, env = ast.StringLit("value"), SlotEnv()
+    stated = []
+    for node in (first, first, second, third, third):
+        smt._node_stack.append(id(node))
+        assert smt._stand_in(opaque, env, ty=INT) is not None
+        smt._node_stack.pop()
+        stated.append(len(smt.solver.assertions()))
+    assert stated == [1, 1, 1, 2, 2]
+
+
+def test_every_way_to_give_a_point_gives_its_last_one() -> None:
+    """Each block that says where a fact is learned takes the node's last
+    point with it: one that did not would let the fact outlive the body."""
+    smt = SmtContext()
+    node = ast.IntLit(1)
+    smt.set_point_order({id(node): Span(1, 5, 6)})
+    blocks = {
+        "at_row": smt.at_row(node, inclusive=True),
+        "stamped_at_entry": smt.stamped_at(node, entry=True),
+        "stamped_at_exit": smt.stamped_at(node, entry=False),
+        "at_run_point": smt.at_run_point(node),
+        "at_measure": smt.at_measure(node),
+    }
+    given = {}
+    for name, block in blocks.items():
+        with block:
+            given[name] = smt._current_stamp()
+    smt._node_stack.append(id(node))
+    given["under_translation"] = smt._current_stamp()
+    assert given == {
+        "at_row": Point(5, 6),
+        "stamped_at_entry": Point(1, 6),
+        "stamped_at_exit": Point(5, 6),
+        "at_run_point": Point(4, 6),
+        "at_measure": Point(3, 6),
+        "under_translation": Point(5, 6),
+    }
+
+
+def test_a_walks_binder_keeps_its_base_fact_at_every_row() -> None:
+    """A walk binds a stand-in between two rows, at no point of the body.
+    Its base's fact holds wherever the walk can name it; the fact of a
+    value met for a row is read from that row to the end of its scope."""
+    smt, first, second = _two_nodes(6)
+    later = ast.IntLit(3)
+    assert smt._point_order is not None
+    smt.set_point_order({**smt._point_order, id(later): Span(7, 8, 9)})
+    bound = smt.bound_stand_in(NAT)
+    with smt.at_row(second, inclusive=True):
+        value = smt.fresh_stand_in(NAT, "arg")
+    assert bound is not None and value is not None
+    for const, statuses in ((bound, ["verified", "verified", "verified"]),
+                            (value, ["opaque", "verified", "ended"])):
+        read = []
+        for node in (first, second, later):
+            with smt.at_row(node, inclusive=True):
+                read.append(smt.check_valid(const >= 0, []).status)
+        assert read == statuses
+
+
+def test_repro_a_fact_learned_for_a_walked_row_is_read_by_that_row() -> None:
+    """A refinement's predicate is translated for the row that asks it, not
+    at a node of the body: what its value's type states is learned at the
+    row, and proves it."""
+    program = (
+        "type Seen = { @Int | nat_to_int(apply_fn(fn(@Int -> @Nat) "
+        "effects(pure) { 1 }, @Int.0)) >= 0 };\n\n"
+        "private fn f(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
+        "  effects(pure)\n{\n  let @Seen = @Int.0;\n  1\n}\n")
+    verified = pipeline.verify(program, file=FILE)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    assert [(o.kind, str(o.status)) for o in verified.obligations
+            if o.kind == "refine_bind"] == [("refine_bind", "verified")]

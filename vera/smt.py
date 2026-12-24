@@ -4785,9 +4785,9 @@ class SmtContext:
         # Met first, or met again past the last point its facts hold at
         # (#2074): a contract's node read under the same arguments in a
         # handled body and after the `handle`.  The value exists there too,
-        # so what its type states of it is stated again, at this point.
-        const = (found[0] if found is not None
-                 else z3.Const(self._named(f"_opaque_{tag}", node, key), sort))
+        # so what its type states of it is stated again, at this point; one
+        # key is one name (`_named`), so it is the same constant.
+        const = z3.Const(self._named(f"_opaque_{tag}", node, key), sort)
         self._stand_ins[key] = (const, stamp)
         self._taint(const)
         facts = (self._base_facts(

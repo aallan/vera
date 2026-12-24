@@ -478,13 +478,15 @@ def test_a_narrowed_fact_is_held_at_its_point_and_keeps_it_when_scoped(
     fact, withheld = z3.Int("n") >= 0, z3.Int("w") >= 0
     smt.assume_narrowed([fact], {1})
     smt.withhold(withheld)
+    # A narrowing's own withheld fact: the kind a scope rewrites.
+    smt._withheld_owners[withheld.get_id()] = frozenset({1})
     assert [e[2] for e in smt._narrowed_facts] == [Point(4, _END)]
     smt._node_stack.clear()
     smt._hold_published(0, 0, lambda f: z3.Implies(z3.Bool("arm"), f))
     scoped, _owners, stamp = smt._narrowed_facts[0]
     assert not scoped.eq(fact) and stamp == Point(4, _END)
     kept, stamp = smt._tainted_facts[0]
-    assert stamp == Point(4, _END), kept
+    assert not kept.eq(withheld) and stamp == Point(4, _END)
 
 
 def test_reset_clears_every_piece_of_per_point_state() -> None:
