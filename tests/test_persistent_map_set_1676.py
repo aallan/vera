@@ -1045,11 +1045,7 @@ def _serve(result: CompileResult, tmp_path: Path,
     from vera.codegen.wasi import emit_wasi_component
 
     component = emit_wasi_component(result, world="server")
-    # The module's closures need a function table beside the dispatch
-    # table, and `wasmtime serve`'s pooling allocator admits one table
-    # per instance (an out-of-scope limit: the PR body names it).
-    with _WasmtimeServe(component, tmp_path,
-                        flags=("-O", "pooling-allocator=n")) as server:
+    with _WasmtimeServe(component, tmp_path) as server:
         status, _, body = _serve_request(server.port, "GET", "/", headers or [], "")
     return status, body
 

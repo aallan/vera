@@ -721,7 +721,7 @@ def test_the_server_world_writes_the_response_headers_alike_under_any_key(
     for i in range(2):
         served = tmp_path / str(i)
         served.mkdir()
-        with _WasmtimeServe(component, served, flags=("-O", "pooling-allocator=n")) as server:
+        with _WasmtimeServe(component, served) as server:
             status, headers, body = _serve_request(server.port, "GET", "/", [], "")
         assert (status, body) == (200, "ok")
         written.append([(k, v) for k, v in headers.items() if k.startswith("x-")])

@@ -46,14 +46,14 @@ wrapping two core modules:
 component
 ├── core module $Main      — the ordinary Vera core module, with:
 │     · each (import "vera" "op") replaced by a same-named
-│       call_indirect shim through a funcref dispatch table
-│       that $Main defines and exports
+│       call_indirect shim through $Main's one function table,
+│       which it exports
 │     · a GC-exempt scratch arena + cabi_realloc (Section 13.3)
 │     · a __wasi_run entry wrapper
 ├── canon-lowered WASI imports (against $Main's memory + realloc)
 ├── core module $Adapter   — implements every vera.* op with its
 │     exact core signature over the lowered WASI functions, and
-│     plants itself into the dispatch table via active elem
+│     plants itself into that table via active elem
 │     segments at instantiation time
 └── exports: wasi:cli/run@0.2.0 (+ a plain lifted `main` when the
     return type is scalar — Section 13.5)
@@ -62,11 +62,15 @@ component
 </details>
 
 Instantiation order `$Main` → lowers → `$Adapter` is a strict DAG (the
-component model forbids instantiation cycles); dispatch-table slots are
-written by `$Adapter`'s elem segments strictly before any lifted export
-can run, so the shims never call through an unfilled slot.  The
-dispatch table is defined *after* the closure table so existing
-`call_indirect` sites keep table index 0.
+component model forbids instantiation cycles); the table entries of the
+ops are written by `$Adapter`'s elem segments strictly before any lifted
+export can run, so the shims never call through an unfilled entry.
+
+`$Main` defines one function table, and `$Adapter` defines none.  The
+program's lifted closures come first in it, at the indices the core
+module gives them (Section 11.10.2), and the host ops follow.  An index
+stored in a closure is therefore the same in the component as in the core
+module.
 
 Only the WASI interfaces an op-dependency closure needs are
 imported: a print-only program imports exactly
@@ -255,6 +259,24 @@ the `wasmtime serve` host: a print whose content has no trailing
 newline is held until a subsequent newline is written (and is lost on
 shutdown if none ever is), so end each log line with `\n`.  (The
 native `vera serve` driver does not buffer this way.)
+
+**What the component needs of its host.**  `wasmtime serve` allocates
+from fixed pools by default, and refuses at load a component that does
+not fit its limits for one module or component.  A server component needs
+one linear memory and one function table, whatever the program holds,
+which is what wasmtime's defaults allow:
+
+| Limit | wasmtime's default | A server component |
+|-------|--------------------|--------------------|
+| Function tables a module defines | 1 | 1 |
+| Linear memories a module defines | 1 | 1 |
+| Entries in a table | 20,000 | 32, and one for each lifted closure |
+| Bytes a memory may grow to | 4 GiB | at most 2 GiB, where the heap ends |
+| Core instances, tables and memories in a component | unlimited | 2, 1 and 1 |
+| Bytes of a core instance's or component instance's metadata | 1 MiB | a few KiB, growing with the closures and exports |
+
+A program of more than 19,968 closures therefore needs a host with a
+higher limit (`wasmtime serve -O pooling-table-elements=N`).
 
 `vera run` cannot execute a server-world artefact (wasmtime-py's
 built-in host has no wasi:http support); it fails with a message

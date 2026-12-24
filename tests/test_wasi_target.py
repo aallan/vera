@@ -1500,7 +1500,7 @@ public fn handle(@Request -> @Response)
         wat = _emit_server(HTTP_SERVER_EXAMPLE)
         assert '(canon lift (core func $adapter "handle"))' in wat
 
-    def test_dispatch_table_is_32_slots(self) -> None:
+    def test_the_function_table_has_32_host_op_slots(self) -> None:
         """Map family lands at slots 16+; the table must grow from the
         cli world's (design §1.3)."""
         wat = _emit_server(HTTP_SERVER_EXAMPLE)
@@ -1511,7 +1511,7 @@ public fn handle(@Request -> @Response)
         stops a new op from taking another's `elem` index — which does not
         fail to parse, it silently dispatches one to the other.  #754
         nearly did exactly that."""
-        from vera.codegen.wasi import _OPS, _SERVER_TABLE_SIZE
+        from vera.codegen.wasi import _OPS, _SERVER_OP_SLOTS
 
         seen: dict[int, str] = {}
         for name, spec in _OPS.items():
@@ -1519,9 +1519,9 @@ public fn handle(@Request -> @Response)
                 f"{name} and {seen[spec.slot]} share slot {spec.slot}"
             )
             seen[spec.slot] = name
-        assert max(seen) < _SERVER_TABLE_SIZE, (
+        assert max(seen) < _SERVER_OP_SLOTS, (
             f"slot {max(seen)} ({seen[max(seen)]}) is outside the server "
-            f"dispatch table ({_SERVER_TABLE_SIZE} entries)"
+            f"host-op slots ({_SERVER_OP_SLOTS})"
         )
 
     def test_every_wasi_version_is_0_2_0(self) -> None:
@@ -1649,7 +1649,7 @@ class TestCliWorldPin:
         )
 
     def test_cli_emission_carries_no_server_machinery(self) -> None:
-        from vera.codegen.wasi import _CLI_TABLE_SIZE
+        from vera.codegen.wasi import _CLI_OP_SLOTS
 
         wat = emit_wasi_component(_compile_ok(KITCHEN_SINK))
         # Read from the emitter's own constant rather than pinned: the size
@@ -1657,7 +1657,7 @@ class TestCliWorldPin:
         # it, and a literal here would only record when someone last looked.
         assert (
             f'(table $wasi_tbl (export "vera.wasi_tbl") '
-            f'{_CLI_TABLE_SIZE} {_CLI_TABLE_SIZE} funcref)'
+            f'{_CLI_OP_SLOTS} {_CLI_OP_SLOTS} funcref)'
         ) in wat
         assert "wasi:http" not in wat
         assert "serve_handle" not in wat
