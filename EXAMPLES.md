@@ -326,7 +326,7 @@ private fn fetch_title(@String -> @Result<String, String>)
 
 ## HTML: lenient parsing and CSS selector queries
 
-`html_parse` produces a typed `HtmlNode` tree from any HTML string. The parser is lenient (like browsers). Malformed HTML produces a best-effort tree. Query elements with CSS selectors, extract text, and read attributes.
+`html_parse` produces a typed `HtmlNode` tree from any HTML string. The parser is lenient (like browsers). Malformed HTML produces a best-effort tree. Query elements with CSS selectors, extract text, and read attributes. `html_query` returns a `Result`: a selector it does not read is `Err`.
 
 ```vera
 private fn count_links(@HtmlNode -> @Int)
@@ -334,7 +334,10 @@ private fn count_links(@HtmlNode -> @Int)
   ensures(@Int.result >= 0)
   effects(pure)
 {
-  array_length(html_query(@HtmlNode.0, "a"))
+  match html_query(@HtmlNode.0, "a") {
+    Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0),
+    Err(@String) -> 0
+  }
 }
 ```
 

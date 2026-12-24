@@ -639,7 +639,10 @@ public fn main(@Unit -> @Unit)
     Err(@String) -> @String.0
   });
   IO.print(" ");
-  IO.print(string_join(array_map(html_query(@HtmlNode.0, "p"), fn(@HtmlNode -> @String) effects(pure) { html_to_string(@HtmlNode.0) }), ";"));
+  IO.print(match html_query(@HtmlNode.0, "p") {
+    Ok(@Array<HtmlNode>) -> string_join(array_map(@Array<HtmlNode>.0, fn(@HtmlNode -> @String) effects(pure) { html_to_string(@HtmlNode.0) }), ";"),
+    Err(@String) -> @String.0
+  });
   IO.print("\\n")
 }
 """
