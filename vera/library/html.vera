@@ -794,9 +794,13 @@ where {
     } else {
       -- A name with no ";" after it is not in the table, whose names have one.
       let @Nat = vera_html_span(@String.0, 4, @Nat.0 + 1);
-      match hp_named(@String.0, @Nat.1 + 1, @Nat.0 + 1, 0, named_count(())) {
-        Some(@String) -> Ok(Some(Tuple(@String.0, @Nat.0 + 1))),
-        None -> Ok(None)
+      if @Nat.0 > @Nat.1 + 1 then {
+        match hp_named(@String.0, @Nat.1 + 1, @Nat.0 + 1, 0, named_count(())) {
+          Some(@String) -> Ok(Some(Tuple(@String.0, @Nat.0 + 1))),
+          None -> Ok(None)
+        }
+      } else {
+        Ok(None)
       }
     }
   }
