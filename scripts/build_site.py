@@ -138,7 +138,7 @@ variable: provider keys, runtime knobs, and debug flags.
 - [KNOWN_ISSUES.md]({RAW}/KNOWN_ISSUES.md): Known bugs and limitations, \
 each with its tracking issue.
 - [LSP_SERVER.md]({RAW}/LSP_SERVER.md): The language server: live \
-proof-aware diagnostics, hover, slot go-to-definition, hole completion, \
+proof-aware diagnostics, hover, go-to-definition, hole completion, \
 and the custom proof-delta methods for coding agents \
 (vera/speculativeEdit, vera/proposeEdit, vera/strengthenContract, \
 vera/addEffect).
@@ -783,7 +783,7 @@ vera compile --target browser examples/hello_world.vera
 
 Editor support: [Vera Language for VS Code](https://marketplace.visualstudio.com/items?itemName=veralang.vera-language) (`code --install-extension veralang.vera-language`; [source]({REPO}/tree/main/editors/vscode)), a [Vim package]({REPO}/tree/main/editors/vim-veralang) for Vim 8+ and Neovim, and a [TextMate `.tmbundle`]({REPO}/tree/main/editors/textmate) for Sublime Text and other TextMate-grammar editors.
 
-Live proof-aware diagnostics, hover, slot go-to-definition and typed-hole completion come from the [language server]({RAW}/LSP_SERVER.md). The source install above (`.[dev]`) includes it; from PyPI, add it with `python -m pip install "veralang[lsp]"`, or use `pip install -e ".[lsp]"` for a lighter source checkout. Any editor with a generic LSP client can point at `vera lsp` directly.
+Live proof-aware diagnostics, hover, go-to-definition and typed-hole completion come from the [language server]({RAW}/LSP_SERVER.md). The source install above (`.[dev]`) includes it; from PyPI, add it with `python -m pip install "veralang[lsp]"`, or use `pip install -e ".[lsp]"` for a lighter source checkout. Any editor with a generic LSP client can point at `vera lsp` directly.
 
 ## For Agents
 

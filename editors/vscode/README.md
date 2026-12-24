@@ -15,6 +15,8 @@ edit and provides:
 - **Hover** showing the inferred type of the expression under the cursor.
 - **Go-to-definition on slot references**: jump from `@T.n` to the
   parameter it names under De Bruijn resolution.
+- **Go-to-definition on names**: jump from a call, a constructor or a
+  type to its declaration, in the file or in an imported module.
 - **Typed-hole completion**: at a `?` hole, completion lists the
   in-scope bindings that fit, with their types.
 

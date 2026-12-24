@@ -4,7 +4,7 @@ Editor packages for Vera: a VS Code extension with the language server, and synt
 
 ## VS Code
 
-A full VS Code language extension for `.vera` files: starts the [Vera language server](../LSP_SERVER.md) (proof-aware diagnostics, hover, slot go-to-definition, typed-hole completion) and provides syntax highlighting and language configuration.
+A full VS Code language extension for `.vera` files: starts the [Vera language server](../LSP_SERVER.md) (proof-aware diagnostics, hover, go-to-definition, typed-hole completion) and provides syntax highlighting and language configuration.
 
 See [`vscode/`](vscode/) for installation instructions.
 

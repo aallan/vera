@@ -148,6 +148,23 @@ def _stage() -> Any:
                  metadata={"spelling": True, "position": True})
 
 
+def _name_site() -> Any:
+    """Where a node's NAME is written, from the parser's own token.
+
+    A node that declares or uses a name spans more than the name: a
+    function's span begins at its ``forall`` or ``fn``, a qualified call's
+    at its path.  An editor needs the name itself, to tell which one the
+    cursor is on and to put the cursor on a declaration's.
+    :mod:`vera.transform` sets it; a node built without source has none.
+
+    It says where a node is, not what it holds, so it carries the
+    ``identity`` mark ``node_id`` does: no part in equality, hashing,
+    ``repr``, ``pretty`` or ``to_dict``, and a walk that leaves the identity
+    out leaves it out."""
+    return field(default=None, kw_only=True, repr=False, compare=False,
+                 metadata={"position": True, "identity": True})
+
+
 def _serialise(val: Any) -> Any:
     """Recursively convert a value for JSON serialisation."""
     if isinstance(val, Node):
@@ -336,6 +353,8 @@ class FnDecl(Decl):
     where_span: Span | None = field(
         default=None, repr=False, compare=False,
     )
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 @dataclass(frozen=True)
@@ -345,6 +364,8 @@ class DataDecl(Decl):
     type_params: tuple[str, ...] | None
     invariant: Expr | None
     constructors: tuple[Constructor, ...]
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 @dataclass(frozen=True)
@@ -352,6 +373,8 @@ class Constructor(Node):
     """A data type constructor (nullary or with fields)."""
     name: str
     fields: tuple[TypeExpr, ...] | None  # None = nullary
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 @dataclass(frozen=True)
@@ -360,6 +383,8 @@ class TypeAliasDecl(Decl):
     name: str
     type_params: tuple[str, ...] | None
     type_expr: TypeExpr
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 @dataclass(frozen=True)
@@ -402,6 +427,8 @@ class NamedType(TypeExpr):
     """Named type, possibly with type arguments: Int, Option<T>."""
     name: str
     type_args: tuple[TypeExpr, ...] | None
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 @dataclass(frozen=True)
@@ -527,6 +554,8 @@ class FnCall(Expr):
     piped: bool = _spelling()
     #: Where ``name(args[1:])`` is written, when piped (:func:`_stage`).
     stage_span: Span | None = _stage()
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 @dataclass(frozen=True)
@@ -538,6 +567,8 @@ class ConstructorCall(Expr):
     piped: bool = _spelling()
     #: Where ``name(args[1:])`` is written, when piped (:func:`_stage`).
     stage_span: Span | None = _stage()
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 @dataclass(frozen=True)
@@ -557,6 +588,8 @@ class NullaryConstructor(Expr):
     #: whatever the program declares, so they say so structurally rather
     #: than relying on a name lookup that a declaration can move.
     owner: str | None = None
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 @dataclass(frozen=True)
@@ -581,6 +614,8 @@ class ModuleCall(Expr):
     piped: bool = _spelling()
     #: Where ``path::name(args[1:])`` is written, when piped (:func:`_stage`).
     stage_span: Span | None = _stage()
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 # -- Lambda --
@@ -720,12 +755,16 @@ class ConstructorPattern(Pattern):
     """Constructor pattern: Ctor(p1, p2)."""
     name: str
     sub_patterns: tuple[Pattern, ...]
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 @dataclass(frozen=True)
 class NullaryPattern(Pattern):
     """Nullary constructor pattern: None."""
     name: str
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 @dataclass(frozen=True)
@@ -774,6 +813,8 @@ class LetDestruct(Stmt):
     constructor: str
     type_bindings: tuple[TypeExpr, ...]
     value: Expr
+    #: Where the name is written (:func:`_name_site`).
+    name_span: Span | None = _name_site()
 
 
 @dataclass(frozen=True)
@@ -878,6 +919,8 @@ class _TupleDestruct:
     """Sentinel: tuple destructuring pattern."""
     constructor: str
     type_bindings: tuple[TypeExpr, ...]
+    # Carried through to `LetDestruct.name_span`.
+    name_span: Span | None = None
 
 
 # =====================================================================
