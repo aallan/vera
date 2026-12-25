@@ -310,14 +310,15 @@ class CallsContainersMixin:
         arg_instrs = self.translate_expr(call.args[0], env)
         if arg_instrs is None:
             return None
+        return self._decimal_to_string_core(arg_instrs)
+
+    def _decimal_to_string_core(self, value: list[str]) -> list[str]:
+        """The text of the `Decimal` *value* leaves on the stack."""
         wasm_name = self._register_decimal_import("decimal_to_string")
         self.needs_alloc = True
         # Decimal keeps the wrapper/handle scheme: unwrap the wrapper to
         # the raw decimal-store handle before the host call.
-        ins: list[str] = list(arg_instrs)
-        ins.extend(self._emit_unwrap_handle())
-        ins.append(f"call {wasm_name}")
-        return ins
+        return [*value, *self._emit_unwrap_handle(), f"call {wasm_name}"]
 
     def _translate_decimal_div(
         self, call: "ast.FnCall", env: WasmSlotEnv,
@@ -406,16 +407,6 @@ class CallsContainersMixin:
                       self._host_imports_used)
         self.needs_alloc = True
         return f"${name}"
-
-    def _export_host_maps(self, value_tag: str) -> None:
-        """Export the functions a host builds and reads a ``Map<String, V>``
-        of *value_tag* through (``hamt.HOST_MAPS``): the JSON host's object
-        members, the HTML host's attributes."""
-        for name in hamt.HOST_MAPS[value_tag]:
-            op, _, _ = name.partition("$")
-            self._collection_fn(op, **hamt.tags_of(name))
-            self._collection_exports.add(name)
-
 
     def _map_wasm_tag(self, vera_type: str | None) -> str | None:
         """Map a Vera type name to its representation tag (``vera.wasm.hamt``).
@@ -516,6 +507,23 @@ class CallsContainersMixin:
         # argument (#1525), so a real element is never mis-tagged here.
         return "b"
 
+    def _key_tag(self, call: "ast.FnCall", key_type: str | None) -> str:
+        """The tag of the key or element *call* is given or enumerates.
+
+        A collection is keyed by the types :data:`vera.abilities.KEY_TYPES`
+        names, each with a tag of its own, and the check refuses any other
+        wherever it is chosen (E135, #1732).  So ``b`` is the tag of a key
+        nothing fixes, in a collection that holds none, and a named type
+        with it is an invariant: its keys would be compared by address."""
+        tag = self._map_wasm_tag(key_type)
+        if tag is None or (
+                tag == "b" and key_type is not None
+                and self._eq_type_name_fully_concrete(key_type)):
+            raise CodegenInvariantError(
+                f"a {call.name} keyed by {key_type!r}, which the check "
+                f"refuses", call)
+        return tag
+
     def _translate_map_new(
         self, call: "ast.FnCall", env: WasmSlotEnv,
     ) -> list[str] | None:
@@ -534,18 +542,15 @@ class CallsContainersMixin:
         """
         key_type = self._type_name_of(call.args[1])
         val_type = self._type_name_of(call.args[2])
-        kt = self._map_wasm_tag(key_type)
+        kt = self._key_tag(call, key_type)
         vt = self._map_wasm_tag(val_type)
 
-        if kt is None or vt is None:
-            # #475 finding 5 — Map<K, V> / Set<T> with Array-typed
-            # K, V, or element doesn't have a generated operation yet;
-            # #1075 — a zero-size (Unit-erasing) K, V, or element has
-            # no value to pass through one (annotated spellings are
-            # E135 at check; this is the inference-only backstop).
+        if vt is None:
+            # No operation is generated for an Array value (#475 finding 5)
+            # or a zero-size one (#1075); E135 at check refuses both.
             raise CodegenSkip(
                 call,
-                "Map/Set with an Array-typed or zero-size key, value, or element is not supported",
+                "Map with an Array-typed or zero-size value is not supported",
             )
 
         wasm_name = self._collection_fn("map_insert", k=kt, v=vt)
@@ -603,32 +608,18 @@ class CallsContainersMixin:
         """map_get(m, k) → i32, the `Option<V>` the generated operation
         builds: `Some` of the key's value, or `None`."""
         key_type = self._type_name_of(call.args[1])
-        kt = self._map_wasm_tag(key_type)
-
-        if kt is None:
-            # #475 finding 5 — Map<K, V> / Set<T> with Array-typed
-            # K, V, or element doesn't have a generated operation yet;
-            # #1075 — a zero-size (Unit-erasing) K, V, or element has
-            # no value to pass through one (annotated spellings are
-            # E135 at check; this is the inference-only backstop).
-            raise CodegenSkip(
-                call,
-                "Map/Set with an Array-typed or zero-size key, value, or element is not supported",
-            )
+        kt = self._key_tag(call, key_type)
         # The value tag too: it lays out the Option<V> the operation builds.
         # Infer from the map's type — look at the slot ref for arg[0].
         val_type = self._type_arg_name_of(call.args[0], 1)
         vt = self._map_wasm_tag(val_type)
 
         if vt is None:
-            # #475 finding 5 — Map<K, V> / Set<T> with Array-typed
-            # K, V, or element doesn't have a generated operation yet;
-            # #1075 — a zero-size (Unit-erasing) K, V, or element has
-            # no value to pass through one (annotated spellings are
-            # E135 at check; this is the inference-only backstop).
+            # No operation is generated for an Array value (#475 finding 5)
+            # or a zero-size one (#1075); E135 at check refuses both.
             raise CodegenSkip(
                 call,
-                "Map/Set with an Array-typed or zero-size key, value, or element is not supported",
+                "Map with an Array-typed or zero-size value is not supported",
             )
 
         wasm_name = self._collection_fn("map_get", k=kt, v=vt)
@@ -653,18 +644,7 @@ class CallsContainersMixin:
     ) -> list[str] | None:
         """map_contains(m, k) → i32 (Bool)."""
         key_type = self._type_name_of(call.args[1])
-        kt = self._map_wasm_tag(key_type)
-
-        if kt is None:
-            # #475 finding 5 — Map<K, V> / Set<T> with Array-typed
-            # K, V, or element doesn't have a generated operation yet;
-            # #1075 — a zero-size (Unit-erasing) K, V, or element has
-            # no value to pass through one (annotated spellings are
-            # E135 at check; this is the inference-only backstop).
-            raise CodegenSkip(
-                call,
-                "Map/Set with an Array-typed or zero-size key, value, or element is not supported",
-            )
+        kt = self._key_tag(call, key_type)
 
         wasm_name = self._collection_fn("map_contains", k=kt)
         ins: list[str] = []
@@ -687,18 +667,7 @@ class CallsContainersMixin:
         """map_remove(m, k) → i32, a Map header without the key (``m``
         itself when the key is absent)."""
         key_type = self._type_name_of(call.args[1])
-        kt = self._map_wasm_tag(key_type)
-
-        if kt is None:
-            # #475 finding 5 — Map<K, V> / Set<T> with Array-typed
-            # K, V, or element doesn't have a generated operation yet;
-            # #1075 — a zero-size (Unit-erasing) K, V, or element has
-            # no value to pass through one (annotated spellings are
-            # E135 at check; this is the inference-only backstop).
-            raise CodegenSkip(
-                call,
-                "Map/Set with an Array-typed or zero-size key, value, or element is not supported",
-            )
+        kt = self._key_tag(call, key_type)
 
         wasm_name = self._collection_fn("map_remove", k=kt)
         ins: list[str] = []
@@ -733,18 +702,7 @@ class CallsContainersMixin:
         """map_keys(m) → (i32, i32) Array<K>, in insertion order."""
         # Infer key type from the map argument
         key_type = self._type_arg_name_of(call.args[0], 0)
-        kt = self._map_wasm_tag(key_type)
-
-        if kt is None:
-            # #475 finding 5 — Map<K, V> / Set<T> with Array-typed
-            # K, V, or element doesn't have a generated operation yet;
-            # #1075 — a zero-size (Unit-erasing) K, V, or element has
-            # no value to pass through one (annotated spellings are
-            # E135 at check; this is the inference-only backstop).
-            raise CodegenSkip(
-                call,
-                "Map/Set with an Array-typed or zero-size key, value, or element is not supported",
-            )
+        kt = self._key_tag(call, key_type)
 
         wasm_name = self._collection_fn("map_keys", k=kt)
         arg_instrs = self.translate_expr(call.args[0], env)
@@ -762,14 +720,11 @@ class CallsContainersMixin:
         vt = self._map_wasm_tag(val_type)
 
         if vt is None:
-            # #475 finding 5 — Map<K, V> / Set<T> with Array-typed
-            # K, V, or element doesn't have a generated operation yet;
-            # #1075 — a zero-size (Unit-erasing) K, V, or element has
-            # no value to pass through one (annotated spellings are
-            # E135 at check; this is the inference-only backstop).
+            # No operation is generated for an Array value (#475 finding 5)
+            # or a zero-size one (#1075); E135 at check refuses both.
             raise CodegenSkip(
                 call,
-                "Map/Set with an Array-typed or zero-size key, value, or element is not supported",
+                "Map with an Array-typed or zero-size value is not supported",
             )
 
         wasm_name = self._collection_fn("map_values", v=vt)
@@ -818,18 +773,7 @@ class CallsContainersMixin:
         """set_add(s, elem) → i32, a Set header with the element (``s``
         itself when the element is present)."""
         elem_type = self._type_name_of(call.args[1])
-        et = self._map_wasm_tag(elem_type)
-
-        if et is None:
-            # #475 finding 5 — Map<K, V> / Set<T> with Array-typed
-            # K, V, or element doesn't have a generated operation yet;
-            # #1075 — a zero-size (Unit-erasing) K, V, or element has
-            # no value to pass through one (annotated spellings are
-            # E135 at check; this is the inference-only backstop).
-            raise CodegenSkip(
-                call,
-                "Map/Set with an Array-typed or zero-size key, value, or element is not supported",
-            )
+        et = self._key_tag(call, elem_type)
 
         wasm_name = self._collection_fn("set_add", e=et)
         ins: list[str] = []
@@ -896,18 +840,7 @@ class CallsContainersMixin:
     ) -> list[str] | None:
         """set_contains(s, elem) → Bool."""
         elem_type = self._type_name_of(call.args[1])
-        et = self._map_wasm_tag(elem_type)
-
-        if et is None:
-            # #475 finding 5 — Map<K, V> / Set<T> with Array-typed
-            # K, V, or element doesn't have a generated operation yet;
-            # #1075 — a zero-size (Unit-erasing) K, V, or element has
-            # no value to pass through one (annotated spellings are
-            # E135 at check; this is the inference-only backstop).
-            raise CodegenSkip(
-                call,
-                "Map/Set with an Array-typed or zero-size key, value, or element is not supported",
-            )
+        et = self._key_tag(call, elem_type)
 
         wasm_name = self._collection_fn("set_contains", e=et)
         ins: list[str] = []
@@ -930,18 +863,7 @@ class CallsContainersMixin:
         """set_remove(s, elem) → i32, a Set header without the element
         (``s`` itself when the element is absent)."""
         elem_type = self._type_name_of(call.args[1])
-        et = self._map_wasm_tag(elem_type)
-
-        if et is None:
-            # #475 finding 5 — Map<K, V> / Set<T> with Array-typed
-            # K, V, or element doesn't have a generated operation yet;
-            # #1075 — a zero-size (Unit-erasing) K, V, or element has
-            # no value to pass through one (annotated spellings are
-            # E135 at check; this is the inference-only backstop).
-            raise CodegenSkip(
-                call,
-                "Map/Set with an Array-typed or zero-size key, value, or element is not supported",
-            )
+        et = self._key_tag(call, elem_type)
 
         wasm_name = self._collection_fn("set_remove", e=et)
         ins: list[str] = []
@@ -975,18 +897,7 @@ class CallsContainersMixin:
     ) -> list[str] | None:
         """set_to_array(s) → Array<T>, in insertion order."""
         elem_type = self._type_arg_name_of(call.args[0], 0)
-        et = self._map_wasm_tag(elem_type)
-
-        if et is None:
-            # #475 finding 5 — Map<K, V> / Set<T> with Array-typed
-            # K, V, or element doesn't have a generated operation yet;
-            # #1075 — a zero-size (Unit-erasing) K, V, or element has
-            # no value to pass through one (annotated spellings are
-            # E135 at check; this is the inference-only backstop).
-            raise CodegenSkip(
-                call,
-                "Map/Set with an Array-typed or zero-size key, value, or element is not supported",
-            )
+        et = self._key_tag(call, elem_type)
 
         wasm_name = self._collection_fn("set_to_array", e=et)
         arg_instrs = self.translate_expr(call.args[0], env)

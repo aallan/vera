@@ -374,14 +374,6 @@ class WasmContext(
         # Names of eq-helpers already requested (guards recursion during
         # generation before the body is stored in ``_adt_eq_helpers``).
         self._adt_eq_pending: set[str] = set()
-        # #773 / PR #870 review: derivability oracle for the DIRECT `==` path
-        # — the CodeGenerator's `_adt_satisfies_eq` bound method (the
-        # structural-Eq oracle the `$eq` generator reads), injected via
-        # `set_adt_eq_derivable` in functions.py / closures.py so there is
-        # exactly ONE derivability implementation.  When None (a bare
-        # WasmContext in unit tests), the gate is skipped and generation
-        # proceeds as before.
-        self._adt_eq_derivable: Callable[[str], bool] | None = None
         # #924: generated recursive show/hash helper functions, keyed by the
         # mangled `$show_<type>` / `$hash_<type>` function name → its full WAT
         # text.  A directly- (or mutually-) recursive ADT's `show`/`hash`
@@ -410,17 +402,17 @@ class WasmContext(
         # a raw Python ``RecursionError`` on a check-green program — the exact
         # traceback-on-valid-input DESIGN.md principle 1 forbids.  These fields
         # cap the distinct-ptype expansion: on exceeding the cap the generator
-        # returns the same "unsupported" signal an unrenderable field produces,
-        # so the enclosing helper falls back to the clean E602 (show/hash) /
-        # E613 (eq) skip that non-recursive-unsupported types already take.  The
+        # returns None and the operation is a clean E602 skip.  The
         # cap sits far above every legitimate uniform shape (measured max
         # generation depth 1) yet far below Python's recursion limit, so the
         # bound degrades DETERMINISTICALLY regardless of that limit.  The cap
-        # itself is shared with the Eq-derivability gate (see
-        # ``vera.skip.DERIVED_HELPER_DEPTH_CAP``) so all three derived-helper
-        # walks bound at the same depth.
+        # itself is ``vera.skip.DERIVED_HELPER_DEPTH_CAP``, which bounds all
+        # three derived-helper walks at the same depth.
         self._derived_helper_depth: int = 0
         self._derived_helper_depth_cap: int = DERIVED_HELPER_DEPTH_CAP
+        # Whether the `show` or `hash` being rendered met that cap, which
+        # tells its one refusal from an invariant (`_refuse_derived`).
+        self._derived_helper_capped: bool = False
         # Function return WASM types for type inference:
         # fn_name → return_wasm_type (str | None)
         self._fn_ret_types: dict[str, str | None] = {}
@@ -462,7 +454,7 @@ class WasmContext(
         # on the stack — is this context's, while lowering it needs the string
         # pool's trap message, the `$vera.contract_fail` import flag and the
         # E617/E618 diagnostics, all of which are the generator's.  The same
-        # injection shape as `set_adt_eq_derivable`.  `None` until installed:
+        # injection shape as `set_fn_ret_types`.  `None` until installed:
         # a context translating a `throw` without it FAILS CLOSED (a loud
         # skip), never silently unguarded — see
         # `_emit_exn_payload_refine_guard`.  A lifted-closure context is
@@ -649,20 +641,6 @@ class WasmContext(
     ) -> None:
         """Set function return WASM types for FnCall type inference."""
         self._fn_ret_types = ret_types
-
-    def set_adt_eq_derivable(
-        self, oracle: Callable[[str], bool],
-    ) -> None:
-        """Set the structural-Eq derivability oracle for direct `==` (#773).
-
-        ``oracle`` is the CodeGenerator's ``_adt_satisfies_eq`` bound method,
-        whose structural rule the check's ability judgment
-        (``vera.typed._ability_refusals``, E613) holds every instance to, so
-        the direct comparison path lowers exactly the types the check
-        accepts.
-        """
-        self._adt_eq_derivable = oracle
-
 
     def set_fn_ret_type_exprs(
         self, ret_type_exprs: dict[str, ast.TypeExpr],

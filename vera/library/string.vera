@@ -1,6 +1,8 @@
 -- Standard library: the character boundary, string_chars, string_reverse,
 -- base64_decode and url_decode (spec 9.6.13, 9.6.16, 9.6.17, 9.6.22), the
--- string classifiers and string_capitalize (spec 9.6.22).
+-- string classifiers and string_capitalize (spec 9.6.22), and the two
+-- functions of the library's own its parsers share (spec 9.1.2):
+-- vera_byte_at and vera_utf8.
 --
 -- A character boundary is written once, in string_is_char_boundary: every
 -- built-in that takes a position requires one there (string_slice's
@@ -24,6 +26,58 @@ private fn string_is_char_boundary(@String, @Nat -> @Bool)
   } else {
     let @Nat = string_char_code(@String.0, @Nat.0);
     @Nat.0 < 128 || @Nat.0 >= 192
+  }
+}
+
+-- The byte of @String.0 at @Nat.0, or 256, which is no byte, past its end:
+-- how the library's parsers look at a position the text may not have.
+private fn vera_byte_at(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 < string_length(@String.0) then {
+    string_char_code(@String.0, @Nat.0)
+  } else {
+    256
+  }
+}
+
+-- The character whose code point is @Nat.0, as its UTF-8 bytes, which
+-- bytes_to_string holds to UTF-8: "" for a number that is no character's.
+private fn vera_utf8(@Nat -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Array<Byte> = if @Nat.0 < 128 then {
+    [vu_byte(@Nat.0)]
+  } else {
+    if @Nat.0 < 2048 then {
+      [vu_byte(192 + @Nat.0 / 64), vu_byte(128 + @Nat.0 % 64)]
+    } else {
+      if @Nat.0 < 65536 then {
+        [vu_byte(224 + @Nat.0 / 4096), vu_byte(128 + @Nat.0 / 64 % 64), vu_byte(128 + @Nat.0 % 64)]
+      } else {
+        [vu_byte(240 + @Nat.0 / 262144), vu_byte(128 + @Nat.0 / 4096 % 64), vu_byte(128 + @Nat.0 / 64 % 64), vu_byte(128 + @Nat.0 % 64)]
+      }
+    }
+  };
+  match bytes_to_string(@Array<Byte>.0) {
+    Ok(@String) -> @String.0,
+    Err(@String) -> ""
+  }
+}
+where {
+  fn vu_byte(@Nat -> @Byte)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match int_to_byte(@Nat.0) {
+      Some(@Byte) -> @Byte.0,
+      None -> 0
+    }
   }
 }
 

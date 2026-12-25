@@ -105,15 +105,16 @@ def _refused(source: str, line: str, text: str, code: str, *,
 # =====================================================================
 
 NR_NESTED = "let @Tuple<Option<NotRed>, Int> = Tuple(Some({c}), 0);"
-NR_SET = "let @Set<Tuple<NotRed, Int>> = set_add(set_new(), Tuple({c}, 0));"
+NR_MAP = ("let @Map<Int, Tuple<NotRed, Int>> = "
+          "map_insert(map_new(), 1, Tuple({c}, 0));")
 #: The value the position stored, observed: 99 where it is `Red`.  The
 #: reader binds it at `Color`, so no check of the reader's reads it.
 NR_NESTED_OBS = ("match @Tuple<Option<NotRed>, Int>.0 { Tuple(Some(@Color), _)"
                  " -> (match @Color.0 { Red -> 99, Green -> 1, Blue -> 2 }),"
                  " Tuple(None, _) -> 0 }")
-NR_SET_OBS = ("match set_to_array(@Set<Tuple<NotRed, Int>>.0)[0] {"
-              " Tuple(@Color, _) -> (match @Color.0 { Red -> 99, Green -> 1,"
-              " Blue -> 2 }) }")
+NR_MAP_OBS = ("match map_get(@Map<Int, Tuple<NotRed, Int>>.0, 1) {"
+              " Some(Tuple(@Color, _)) -> (match @Color.0 { Red -> 99,"
+              " Green -> 1, Blue -> 2 }), None -> 3 }")
 
 
 def test_repro_notred_two_constructors_deep_is_proved() -> None:
@@ -129,14 +130,14 @@ def test_repro_notred_two_constructors_deep_red_is_refused() -> None:
     assert ran.value == 99
 
 
-def test_repro_notred_in_a_set_element_is_proved() -> None:
-    line = NR_SET.format(c="Green")
-    _proved(_program(COLOR, "@Int", line, NR_SET_OBS), line, "Green")
+def test_repro_notred_in_a_map_value_is_proved() -> None:
+    line = NR_MAP.format(c="Green")
+    _proved(_program(COLOR, "@Int", line, NR_MAP_OBS), line, "Green")
 
 
-def test_repro_notred_in_a_set_element_red_is_refused() -> None:
-    line = NR_SET.format(c="Red")
-    ran = _refused(_program(COLOR, "@Int", line, NR_SET_OBS), line, "Red",
+def test_repro_notred_in_a_map_value_red_is_refused() -> None:
+    line = NR_MAP.format(c="Red")
+    ran = _refused(_program(COLOR, "@Int", line, NR_MAP_OBS), line, "Red",
                    "E505", trap=None)
     assert ran.value == 99
 
@@ -158,16 +159,6 @@ def test_repro_small_two_constructors_deep_breaking_is_refused() -> None:
 # =====================================================================
 # The first comment: a head whose predicate is `true`, and `Nat` stores
 # =====================================================================
-
-
-def test_repro_head_true_at_a_set_element_is_proved() -> None:
-    line = "let @Set<H> = set_add(set_new(), Tuple(@Int.0, 0));"
-    _proved(_program(HEAD_TRUE, "@Int", line), line, "Tuple(@Int.0, 0)")
-
-
-def test_repro_head_true_at_a_map_key_is_proved() -> None:
-    line = "let @Map<H, Int> = map_insert(map_new(), Tuple(@Int.0, 0), 1);"
-    _proved(_program(HEAD_TRUE, "@Int", line), line, "Tuple(@Int.0, 0)")
 
 
 def test_repro_head_true_at_a_map_value_stays_proved() -> None:

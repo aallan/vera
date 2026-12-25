@@ -522,11 +522,13 @@ public fn main(@Unit -> @Int)
 
 
 class TestHostWalkerGCRooting692:
-    """Pin the #692 fix: host-side tree walkers (``write_html`` /
-    ``write_json`` / ``write_md_block``) must root intermediate
-    WASM heap pointers on the shadow stack across recursion, so a
-    ``$gc_collect`` triggered by sub-allocs does not reclaim them
-    and corrupt the free list.
+    """Pin the #692 fix: the host-side tree walkers of HTML, JSON and
+    Markdown (``write_html`` / ``write_json`` / ``write_md_block``) had to
+    root intermediate WASM heap pointers on the shadow stack across
+    recursion, so a ``$gc_collect`` triggered by sub-allocs did not reclaim
+    them and corrupt the free list.  The three parsers are the library's
+    now (#1731) and build their trees in the module, so these programs hold
+    the module's own rooting at the same sizes.
 
     The bug was reported externally with the current `FAQ.md`
     body (~25 KB) as the trigger.  These tests use a checked-in
@@ -538,11 +540,9 @@ class TestHostWalkerGCRooting692:
     """
 
     def test_html_parse_500_element_siblings(self) -> None:
-        """500 ``<a>x</a>`` siblings — exercises ``write_html``'s
-        element branch (arr_ptr, name_ptr, wrapper_ptr) across
-        500 iterations.  Heap grows from 1 page to ~3 pages,
-        firing multiple ``$gc_collect`` cycles during the walk.
-        Pre-#692-fix this trapped with ``Out-of-bounds memory
+        """500 ``<a>x</a>`` siblings, each an element with its map and
+        its children's array, over several ``$gc_collect`` cycles.
+        Pre-#692-fix the host's ``write_html`` trapped with ``Out-of-bounds memory
         access`` at ``0xfffffffd`` from inside ``$alloc``."""
         src = """
 public fn main(@Unit -> @Unit)
@@ -619,15 +619,13 @@ public fn main(@Unit -> @Unit)
         assert _run_io(src) == "ok"
 
     def test_html_readers_over_900_parsed_elements(self) -> None:
-        """``html_query`` and ``html_to_string`` over 900 elements the
-        parser wrote.  The host's ``html_query`` wrote every match back
-        under one shadow-stack guard, which 100 matches overflowed in #692's
-        day, and the host's ``html_to_string`` recursed once a level: the
-        native parser nests each sibling ``p`` in the one before, and on
-        8f3f52fe this tree ended the program with ``maximum recursion depth
-        exceeded`` (#1731's Known Issues row).  The readers are the
-        library's now (#1731): they read the tree in the module over heap
-        frames and build their results there, so nothing is written back."""
+        """``html_query`` and ``html_to_string`` over 900 elements
+        ``html_parse`` read.  The host's ``html_query`` wrote every match
+        back under one shadow-stack guard, which 100 matches overflowed in
+        #692's day, and the host's ``html_to_string`` recursed once a level
+        of the tree the native parser made of these siblings, each nested in
+        the one before.  All three are the library's now (#1731): they read
+        and build the tree in the module over heap frames."""
         src = """
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -710,34 +708,34 @@ class TestMapHostStoreGCReachability695:
     — flips the assertion back to ``0``.
     """
 
-    def test_eager_gc_set_of_json_post_walk_uaf(
+    def test_eager_gc_set_of_json_text_post_walk_uaf(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Regression for the Set sibling bug (#705).
 
-        Builds a ``Set<Json>`` inside a helper function so the
-        original ``@Json`` local goes out of scope when the helper
-        returns.  After that, the JArray's heap pointer is held
-        only via ``_set_store[handle]`` (Python, invisible to GC)
-        — without the bucket-array fix, ``VERA_EAGER_GC=1``
-        reclaims the JArray block during ``set_to_array``'s alloc
-        and ``json_array_length`` reads from freed memory,
-        returning 0.
+        Builds a ``Set<String>`` of a JSON array's text inside a
+        helper function, so the string built at run time is held by
+        nothing but the set once the helper returns.  An element
+        the scan cannot see through the set is reclaimed during
+        ``set_to_array``'s alloc under ``VERA_EAGER_GC=1``, and the
+        text read back no longer parses to the array.  (An element
+        is a type a ``Map`` key may be, so a ``Set<Json>`` is
+        refused, #1732.)
 
         Sister test to ``test_eager_gc_json_object_with_array_
         child_post_walk_uaf``: same bug class (host-store values
         invisible to conservative scan), different container.
         """
         src = """
-private fn build_set(-> @Set<Json>)
+private fn build_set(-> @Set<String>)
   requires(true) ensures(true) effects(pure)
 {
   let @Result<Json, String> = json_parse(
     "[1,2,3,4,5,6,7,8,9,10]"
   );
   match @Result<Json, String>.0 {
-    Ok(@Json) -> set_add(set_new(), @Json.0),
+    Ok(@Json) -> set_add(set_new(), json_stringify(@Json.0)),
     Err(@String) -> set_new()
   }
 }
@@ -745,10 +743,13 @@ private fn build_set(-> @Set<Json>)
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Set<Json> = build_set();
-  let @Array<Json> = set_to_array(@Set<Json>.0);
-  let @Int = array_fold(@Array<Json>.0, 0, fn(@Int, @Json -> @Int) effects(pure) {
-    json_array_length(@Json.0) + @Int.0
+  let @Set<String> = build_set();
+  let @Array<String> = set_to_array(@Set<String>.0);
+  let @Int = array_fold(@Array<String>.0, 0, fn(@Int, @String -> @Int) effects(pure) {
+    match json_parse(@String.0) {
+      Ok(@Json) -> json_array_length(@Json.0) + @Int.0,
+      Err(@String) -> 0 - 1
+    }
   });
   IO.print(int_to_string(@Int.0))
 }
@@ -918,9 +919,9 @@ public fn main(-> @Unit)
         the ``BindingPattern`` branch left no test to catch it.
 
         This test exercises the bare ``@Json`` binding-pattern with
-        an intervening allocation (``set_add(set_new(), @Json.0)``)
+        an intervening allocation (a ``map_insert`` of ``@Json.0``)
         between binding and the final array-length probe.  A
-        regression would reclaim the bound Json buffer mid-set-add
+        regression would reclaim the bound Json buffer mid-insert
         and the assertion would observe ``0``.
         """
         src = """
@@ -931,7 +932,7 @@ public fn main(-> @Unit)
   match @Result<Json, String>.0 {
     Ok(@Json) -> match @Json.0 {
       @Json -> {
-        let @Set<Json> = set_add(set_new(), @Json.0);
+        let @Map<Int, Json> = map_insert(map_new(), 1, @Json.0);
         IO.print(int_to_string(json_array_length(@Json.0)))
       }
     },
@@ -1034,8 +1035,7 @@ public fn main(-> @Int)
         ``Result.Ok``; ``_alloc_result_ok_i32`` roots the payload across
         the struct alloc.  300x under eager GC the matched substring reads
         back intact — pre-fix the Option block was swept during the
-        ``Result.Ok`` alloc.  (Same builder roots the Json / HtmlNode
-        payloads of ``json_parse`` / ``html_parse``.)"""
+        ``Result.Ok`` alloc."""
         src = """
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)

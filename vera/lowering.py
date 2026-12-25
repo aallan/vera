@@ -116,6 +116,29 @@ def handler_lowerable(effect_name: str) -> bool:
     return effect_name in HANDLED_EFFECTS
 
 
+def handled_body_runs_to_its_end(effect: ast.EffectRefNode) -> bool:
+    """Whether the code after a ``handle`` of *effect* runs only once its
+    handled body has run to its end (#2074), so what the body established
+    holds there.
+
+    ``State``'s does.  ``_translate_handle_state``
+    (``vera/wasm/calls_handlers.py``) emits the body's instructions in line,
+    with each ``get`` and ``put`` a host call and its clause's body inlined
+    at the operation, whatever the clause holds, and the cell's
+    ``state_pop`` after the last of them: no block lands past the body, so
+    the one way to the code after the ``handle`` is through the body's end.
+    A ``throw`` in it unwinds past the whole ``handle`` to an outer one.
+
+    ``Exn``'s does not.  ``_translate_handle_exn`` emits the body in a
+    ``try_table`` whose catch lands on the clause, from any ``throw`` in it,
+    and the clause's value is then the ``handle``'s.
+
+    Any other effect answers ``False``, the answer that lets less be
+    assumed; code generation lowers none (:func:`handler_lowerable`).
+    """
+    return isinstance(effect, ast.EffectRef) and effect.name == "State"
+
+
 # =====================================================================
 # Rule 2: the State cell and the Exn payload (#1512)
 # =====================================================================
@@ -197,14 +220,15 @@ COLLECTION_COMPONENTS: dict[str, tuple[tuple[str, int, int | None], ...]] = {
 }
 
 
-def collection_component_refusal(ty: Type) -> str | None:
-    """Why code generation lowers no Map or Set operation over a key, value
-    or element of type *ty* (#1680, #1075), or ``None`` when it does.
+def map_value_refusal(ty: Type) -> str | None:
+    """Why code generation lowers no Map operation over a value of type *ty*
+    (#1680, #1075), or ``None`` when it does.
 
     The operation is generated per representation, and none is generated
     for an ``Array`` (a ``(ptr, len)`` pair) or for a type with no value
     (``Unit``, or a ``Future`` of one), through refinements and ``Future``.
-    A type parameter answers ``None``: the instantiation decides."""
+    A type parameter answers ``None``: the instantiation decides.  A key or
+    an element is judged by :func:`vera.abilities.key_refused`."""
     if erases_to_unit(ty):
         return "a zero-size type"
     ty = base_type(ty)
@@ -431,28 +455,6 @@ def ability_lowerable(ability_name: str) -> bool:
     can be named: an ability's operation is called bare.
     """
     return ability_name in LOWERED_ABILITIES
-
-
-#: The types each lowered ability other than ``Eq`` holds for, by name, as
-#: code generation lowers its operation (spec §9.8.3), and the phrase a
-#: message names them by.  ``Eq`` derives structurally
-#: (:func:`vera.checker.eq_ability.is_eq_derivable`, :data:`EQ_TYPES_PHRASE`).
-#: §4.5 orders no ``Bool``: an ``Ord<T>`` instantiated at it lowered
-#: ``compare`` to a signed ``i32.lt_s`` (#921).  A type argument is judged
-#: against these at the call that fixes it (#1679, :func:`vera.typed.judge`).
-ABILITY_TYPES: dict[str, tuple[frozenset[str], str]] = {
-    "Ord": (frozenset({"Int", "Nat", "Float64", "String", "Byte"}),
-            "the orderable primitive types (Int, Nat, Float64, String, Byte)"),
-    "Hash": (frozenset({"Int", "Nat", "Bool", "Float64", "String", "Byte",
-                        "Unit"}),
-             "primitive types (Int, Nat, Bool, Float64, String, Byte, Unit)"),
-    "Show": (frozenset({"Int", "Nat", "Bool", "Float64", "String", "Byte",
-                        "Unit"}),
-             "primitive types (Int, Nat, Bool, Float64, String, Byte, Unit)"),
-}
-EQ_TYPES_PHRASE = (
-    "primitive types (Int, Bool, Float64, String, Byte, Nat, Unit) and ADTs "
-    "whose fields are themselves Eq (structural derivation)")
 
 
 def compare_desugar(

@@ -2008,7 +2008,7 @@ def test_e013_an_imported_module_that_does_not_parse(tmp_path: Path) -> None:
 
 
 def test_e135_written_map_key(tmp_path: Path) -> None:
-    """_refuse_array_component: written map key."""
+    """_refuse_component: written map key."""
     assert _found(
         pipeline.check(_E135_WRITTEN_MAP_KEY, file="main.vera"),
         "E135", tmp_path) == (
@@ -2017,19 +2017,20 @@ def test_e135_written_map_key(tmp_path: Path) -> None:
                          'supported.',
           'location': {'line': 6, 'column': 8, 'file': 'main.vera'},
           'source_line': '  let @Map<Array<Int>, Int> = map_new();',
-          'rationale': 'A Map key is stored through an operation generated for '
-                       'its representation, and none is generated for an '
-                       'Array, a (ptr, len) pair, so the map operations would '
-                       'not compile.',
-          'fix': 'Key the map by a type it compares by content, such as '
-                 "String, the array's show text: replace 'Map<Array<Int>, "
-                 "Int>' with 'Map<String, Int>'.",
+          'rationale': 'A Map key is compared and hashed by its value, which '
+                       'a collection does for Int, Nat, Bool, Float64, '
+                       'String or Byte, and for a refinement or an alias of '
+                       'one.  A value of any other type would be compared by '
+                       'its address, so two equal values would be two keys.',
+          'fix': 'Key the map by a String or a number that identifies the '
+                 "value: replace 'Map<Array<Int>, Int>' with 'Map<String, "
+                 "Int>'.",
           'spec_ref': 'Chapter 9, Section 9.4 "Built-in Collections"',
           'error_code': 'E135'}])
 
 
 def test_e135_written_map_value(tmp_path: Path) -> None:
-    """_refuse_array_component: written map value."""
+    """_refuse_component: written map value."""
     assert _found(
         pipeline.check(_E135_WRITTEN_MAP_VALUE, file="main.vera"),
         "E135", tmp_path) == (
@@ -2050,28 +2051,29 @@ def test_e135_written_map_value(tmp_path: Path) -> None:
 
 
 def test_e135_written_set_element(tmp_path: Path) -> None:
-    """_refuse_array_component: written set element."""
+    """_refuse_component: written set element."""
     assert _found(
         pipeline.check(_E135_WRITTEN_SET_ELEMENT, file="main.vera"),
         "E135", tmp_path) == (
         [{'severity': 'error',
-          'description': "'Set' with an Array element type 'Array<Int>' is not "
-                         'supported.',
+          'description': "'Set' with an Array element type 'Array<Int>' is "
+                         'not supported.',
           'location': {'line': 6, 'column': 8, 'file': 'main.vera'},
           'source_line': '  let @Set<Array<Int>> = set_new();',
-          'rationale': 'A Set element is stored through an operation generated '
-                       'for its representation, and none is generated for an '
-                       'Array, a (ptr, len) pair, so the set operations would '
-                       'not compile.',
-          'fix': 'Hold the set by a type it compares by content, such as '
-                 "String, the array's show text: replace 'Set<Array<Int>>' "
-                 "with 'Set<String>'.",
+          'rationale': 'A Set element is compared and hashed by its value, '
+                       'which a collection does for Int, Nat, Bool, Float64, '
+                       'String or Byte, and for a refinement or an alias of '
+                       'one.  A value of any other type would be compared by '
+                       'its address, so two equal values would be two '
+                       'elements.',
+          'fix': 'Hold the set by a String or a number that identifies the '
+                 "value: replace 'Set<Array<Int>>' with 'Set<String>'.",
           'spec_ref': 'Chapter 9, Section 9.4 "Built-in Collections"',
           'error_code': 'E135'}])
 
 
 def test_e135_a_map_whose_key_and_value_are_both_arrays(tmp_path: Path) -> None:
-    """_refuse_array_component: each component replaced by its position."""
+    """_refuse_component: each component replaced by its position."""
     assert _found(
         pipeline.check(_E135_A_MAP_WHOSE_KEY_AND_VALUE_ARE_BOTH_ARRAYS, file="main.vera"),
         "E135", tmp_path) == (
@@ -2080,13 +2082,14 @@ def test_e135_a_map_whose_key_and_value_are_both_arrays(tmp_path: Path) -> None:
                          'supported.',
           'location': {'line': 6, 'column': 8, 'file': 'main.vera'},
           'source_line': '  let @Map<Array<Int>, Array<Int>> = map_new();',
-          'rationale': 'A Map key is stored through an operation generated for '
-                       'its representation, and none is generated for an '
-                       'Array, a (ptr, len) pair, so the map operations would '
-                       'not compile.',
-          'fix': 'Key the map by a type it compares by content, such as '
-                 "String, the array's show text: replace 'Map<Array<Int>, "
-                 "Array<Int>>' with 'Map<String, Array<Int>>'.",
+          'rationale': 'A Map key is compared and hashed by its value, which '
+                       'a collection does for Int, Nat, Bool, Float64, '
+                       'String or Byte, and for a refinement or an alias of '
+                       'one.  A value of any other type would be compared by '
+                       'its address, so two equal values would be two keys.',
+          'fix': 'Key the map by a String or a number that identifies the '
+                 "value: replace 'Map<Array<Int>, Array<Int>>' with "
+                 "'Map<String, Array<Int>>'.",
           'spec_ref': 'Chapter 9, Section 9.4 "Built-in Collections"',
           'error_code': 'E135'},
          {'severity': 'error',
@@ -2096,34 +2099,35 @@ def test_e135_a_map_whose_key_and_value_are_both_arrays(tmp_path: Path) -> None:
           'source_line': '  let @Map<Array<Int>, Array<Int>> = map_new();',
           'rationale': 'A Map value is stored through an operation generated '
                        'for its representation, and none is generated for an '
-                       'Array, a (ptr, len) pair, so the map operations would '
-                       'not compile.',
+                       'Array, a (ptr, len) pair, so the map operations '
+                       'would not compile.',
           'fix': 'Store the array by reference, in an Option, which a map '
-                 "holds as a value: replace 'Map<Array<Int>, Array<Int>>' with "
-                 "'Map<Array<Int>, Option<Array<Int>>>'.",
+                 "holds as a value: replace 'Map<Array<Int>, Array<Int>>' "
+                 "with 'Map<Array<Int>, Option<Array<Int>>>'.",
           'spec_ref': 'Chapter 9, Section 9.4 "Built-in Collections"',
           'error_code': 'E135'}])
 
 
 def test_e135_inferred_map_key(tmp_path: Path) -> None:
-    """typed._diagnostic, _component_fix: inferred map key."""
+    """typed._diagnostic, _key_fix: inferred map key."""
     assert _found(
         pipeline.check(_E135_INFERRED_MAP_KEY, file="main.vera"),
         "E135", tmp_path) == (
         [{'severity': 'error',
-          'description': "The 'map_insert' call's key is 'Array<Int>', an "
-                         'Array, and code generation lowers no Map or Set '
-                         'operation over an Array.',
+          'description': "The 'map_insert' call's key is 'Array<Int>', and a "
+                         'Map key is Int, Nat, Bool, Float64, String or '
+                         'Byte.',
           'location': {'line': 6, 'column': 23, 'file': 'main.vera'},
-          'source_line': '  nat_to_int(map_size(map_insert(map_new(), [1, 2], '
-                         '5)))',
-          'rationale': 'A Map or Set operation is lowered through an operation '
-                       'generated for the representation of its key, value or '
-                       'element, and none is generated for an Array (a (ptr, '
-                       'len) pair) or for a type with no value (Unit, or a '
-                       'Future of one).  A component typed by a type parameter '
-                       'is judged at each type it is instantiated at, at the '
-                       'call whose arguments choose it.',
+          'source_line': '  nat_to_int(map_size(map_insert(map_new(), [1, '
+                         '2], 5)))',
+          'rationale': 'A Map key and a Set element are compared and hashed '
+                       'by value, which a collection does for the primitive '
+                       'types it is keyed by, and for a refinement or an '
+                       'alias of one.  A value of any other type would be '
+                       'compared by its address, so two equal values would '
+                       'be two entries.  The rule holds wherever the type is '
+                       'chosen: where it is written, where it is inferred, '
+                       "and at the call whose arguments choose a generic's.",
           'fix': "Key the map by the value's show text, which it compares by "
                  "content: replace 'map_insert(map_new(), [1, 2], 5)' with "
                  "'map_insert(map_new(), show([1, 2]), 5)'.",
@@ -2132,24 +2136,24 @@ def test_e135_inferred_map_key(tmp_path: Path) -> None:
 
 
 def test_e135_inferred_map_value(tmp_path: Path) -> None:
-    """typed._diagnostic, _component_fix: inferred map value."""
+    """typed._diagnostic, _value_fix: inferred map value."""
     assert _found(
         pipeline.check(_E135_INFERRED_MAP_VALUE, file="main.vera"),
         "E135", tmp_path) == (
         [{'severity': 'error',
           'description': "The 'map_insert' call's value is 'Array<Int>', an "
-                         'Array, and code generation lowers no Map or Set '
-                         'operation over an Array.',
+                         'Array, and code generation lowers no Map operation '
+                         'over an Array.',
           'location': {'line': 6, 'column': 23, 'file': 'main.vera'},
-          'source_line': '  nat_to_int(map_size(map_insert(map_new(), "k", [1, '
-                         '2])))',
-          'rationale': 'A Map or Set operation is lowered through an operation '
-                       'generated for the representation of its key, value or '
-                       'element, and none is generated for an Array (a (ptr, '
-                       'len) pair) or for a type with no value (Unit, or a '
-                       'Future of one).  A component typed by a type parameter '
-                       'is judged at each type it is instantiated at, at the '
-                       'call whose arguments choose it.',
+          'source_line': '  nat_to_int(map_size(map_insert(map_new(), "k", '
+                         '[1, 2])))',
+          'rationale': 'A Map operation is lowered through an operation '
+                       'generated for the representation of its value, and '
+                       'none is generated for an Array (a (ptr, len) pair) '
+                       'or for a type with no value (Unit, or a Future of '
+                       'one).  A value typed by a type parameter is judged '
+                       'at each type it is instantiated at, at the call '
+                       'whose arguments choose it.',
           'fix': 'Store the value by reference in an Option: replace '
                  '\'map_insert(map_new(), "k", [1, 2])\' with '
                  '\'map_insert(map_new(), "k", Some([1, 2]))\'.',
@@ -2158,49 +2162,50 @@ def test_e135_inferred_map_value(tmp_path: Path) -> None:
 
 
 def test_e135_inferred_set_element(tmp_path: Path) -> None:
-    """typed._diagnostic, _component_fix: inferred set element."""
+    """typed._diagnostic, _key_fix: inferred set element."""
     assert _found(
         pipeline.check(_E135_INFERRED_SET_ELEMENT, file="main.vera"),
         "E135", tmp_path) == (
         [{'severity': 'error',
-          'description': "The 'set_add' call's element is 'Array<Int>', an "
-                         'Array, and code generation lowers no Map or Set '
-                         'operation over an Array.',
+          'description': "The 'set_add' call's element is 'Array<Int>', and "
+                         'a Set element is Int, Nat, Bool, Float64, String '
+                         'or Byte.',
           'location': {'line': 6, 'column': 23, 'file': 'main.vera'},
           'source_line': '  nat_to_int(set_size(set_add(set_new(), [1, 2])))',
-          'rationale': 'A Map or Set operation is lowered through an operation '
-                       'generated for the representation of its key, value or '
-                       'element, and none is generated for an Array (a (ptr, '
-                       'len) pair) or for a type with no value (Unit, or a '
-                       'Future of one).  A component typed by a type parameter '
-                       'is judged at each type it is instantiated at, at the '
-                       'call whose arguments choose it.',
-          'fix': "Hold the set by the value's show text, which it compares by "
-                 "content: replace 'set_add(set_new(), [1, 2])' with "
+          'rationale': 'A Map key and a Set element are compared and hashed '
+                       'by value, which a collection does for the primitive '
+                       'types it is keyed by, and for a refinement or an '
+                       'alias of one.  A value of any other type would be '
+                       'compared by its address, so two equal values would '
+                       'be two entries.  The rule holds wherever the type is '
+                       'chosen: where it is written, where it is inferred, '
+                       "and at the call whose arguments choose a generic's.",
+          'fix': "Hold the set by the value's show text, which it compares "
+                 "by content: replace 'set_add(set_new(), [1, 2])' with "
                  "'set_add(set_new(), show([1, 2]))'.",
           'spec_ref': 'Chapter 9, Section 9.4 "Built-in Collections"',
           'error_code': 'E135'}])
 
 
 def test_e135_inferred_zero_size_value(tmp_path: Path) -> None:
-    """typed._diagnostic, _component_fix: inferred zero size value."""
+    """typed._diagnostic, _value_fix: inferred zero size value."""
     assert _found(
         pipeline.check(_E135_INFERRED_ZERO_SIZE_VALUE, file="main.vera"),
         "E135", tmp_path) == (
         [{'severity': 'error',
-          'description': "The 'map_insert' call's value is 'Unit', a zero-size "
-                         'type, and code generation lowers no Map or Set '
+          'description': "The 'map_insert' call's value is 'Unit', a "
+                         'zero-size type, and code generation lowers no Map '
                          'operation over a zero-size type.',
           'location': {'line': 6, 'column': 23, 'file': 'main.vera'},
           'source_line': '  nat_to_int(map_size(map_insert(map_new(), "k", '
                          '())))',
-          'rationale': 'A Map or Set operation is lowered through an operation '
-                       'generated for the representation of its key, value or '
-                       'element, and none is generated for an Array (a (ptr, '
-                       'len) pair) or for a type with no value (Unit, or a '
-                       'Future of one).  A component typed by a type parameter '
-                       'is judged at each type it is instantiated at, at the '
-                       'call whose arguments choose it.',
+          'rationale': 'A Map operation is lowered through an operation '
+                       'generated for the representation of its value, and '
+                       'none is generated for an Array (a (ptr, len) pair) '
+                       'or for a type with no value (Unit, or a Future of '
+                       'one).  A value typed by a type parameter is judged '
+                       'at each type it is instantiated at, at the call '
+                       'whose arguments choose it.',
           'fix': 'Store the value by reference in an Option: replace '
                  '\'map_insert(map_new(), "k", ())\' with '
                  '\'map_insert(map_new(), "k", Some(()))\'.',
@@ -2214,16 +2219,15 @@ def test_e613_an_ord_constraint_at_bool(tmp_path: Path) -> None:
         pipeline.check(_E613_AN_ORD_CONSTRAINT_AT_BOOL, file="main.vera"),
         "E613", tmp_path) == (
         [{'severity': 'error',
-          'description': "The call 'lt(true, false)' instantiates 'lt' at T = "
-                         "Bool, where type 'Bool' does not satisfy ability "
-                         "'Ord', which 'lt' requires of T: only the orderable "
-                         'primitive types (Int, Nat, Float64, String, Byte) '
-                         'support Ord.',
+          'description': "The call 'lt(true, false)' instantiates 'lt' at T "
+                         "= Bool, where type 'Bool' does not satisfy ability "
+                         "'Ord', which 'lt' requires of T: Ord holds for "
+                         'Int, Nat, Float64, String and Byte.',
           'location': {'line': 17, 'column': 6, 'file': 'main.vera'},
           'source_line': '  if lt(true, false) then {',
           'rationale': "A generic's ability constraint holds for every type "
-                       'argument it is instantiated at.  The check infers each '
-                       "call's type arguments and holds each constraint "
+                       'argument it is instantiated at.  The check infers '
+                       "each call's type arguments and holds each constraint "
                        'against the type it is instantiated at, at the call '
                        'whose arguments choose it.',
           'fix': "Instantiate 'lt' at a type that supports 'Ord', Int for "
@@ -2238,17 +2242,17 @@ def test_e613_an_eq_constraint_at_an_array(tmp_path: Path) -> None:
         pipeline.check(_E613_AN_EQ_CONSTRAINT_AT_AN_ARRAY, file="main.vera"),
         "E613", tmp_path) == (
         [{'severity': 'error',
-          'description': "The call 'same([1], [1])' instantiates 'same' at T = "
-                         "Array<Int>, where type 'Array<Int>' does not satisfy "
-                         "ability 'Eq', which 'same' requires of T: only "
-                         'primitive types (Int, Bool, Float64, String, Byte, '
-                         'Nat, Unit) and ADTs whose fields are themselves Eq '
-                         '(structural derivation) support Eq.',
+          'description': "The call 'same([1], [1])' instantiates 'same' at T "
+                         "= Array<Int>, where type 'Array<Int>' does not "
+                         "satisfy ability 'Eq', which 'same' requires of T: "
+                         'Eq holds for Int, Nat, Bool, Float64, String, '
+                         'Byte, Unit, and data types whose parts all support '
+                         'Eq.',
           'location': {'line': 14, 'column': 3, 'file': 'main.vera'},
           'source_line': '  same([1], [1])',
           'rationale': "A generic's ability constraint holds for every type "
-                       'argument it is instantiated at.  The check infers each '
-                       "call's type arguments and holds each constraint "
+                       'argument it is instantiated at.  The check infers '
+                       "each call's type arguments and holds each constraint "
                        'against the type it is instantiated at, at the call '
                        'whose arguments choose it.',
           'fix': "Instantiate 'same' at a type that supports 'Eq', Int for "
@@ -2263,25 +2267,24 @@ def test_e613_a_variable_no_argument_fixes(tmp_path: Path) -> None:
         pipeline.check(_E613_A_VARIABLE_NO_ARGUMENT_FIXES, file="main.vera"),
         "E613", tmp_path) == (
         [{'severity': 'error',
-          'description': "The call 'none_ord(())' instantiates 'none_ord' at T "
-                         "= Bool, where type 'Bool' does not satisfy ability "
-                         "'Ord', which 'none_ord' requires of T: only the "
-                         'orderable primitive types (Int, Nat, Float64, '
-                         'String, Byte) support Ord.',
+          'description': "The call 'none_ord(())' instantiates 'none_ord' at "
+                         "T = Bool, where type 'Bool' does not satisfy "
+                         "ability 'Ord', which 'none_ord' requires of T: Ord "
+                         'holds for Int, Nat, Float64, String and Byte.',
           'location': {'line': 14, 'column': 9, 'file': 'main.vera'},
           'source_line': '  match none_ord(()) {',
           'rationale': "A generic's ability constraint holds for every type "
-                       'argument it is instantiated at.  The check infers each '
-                       "call's type arguments and holds each constraint "
+                       'argument it is instantiated at.  The check infers '
+                       "each call's type arguments and holds each constraint "
                        'against the type it is instantiated at, at the call '
                        'whose arguments choose it.',
           'fix': "No argument of 'none_ord(())' fixes T, so the call "
-                 "instantiates 'none_ord' at Bool, nothing giving its result a "
-                 "type: bind its result at a type that supports 'Ord', with "
-                 "the block `{ let @Option<Int> = none_ord(()); "
-                 "@Option<Int>.0 }` in the call's place; or give 'none_ord' a "
-                 "parameter that carries T ('@T' for example) and pass it a "
-                 "value at a type that supports 'Ord', Int for example.",
+                 "instantiates 'none_ord' at Bool, nothing giving its result "
+                 "a type: bind its result at a type that supports 'Ord', "
+                 'with the block `{ let @Option<Int> = none_ord(()); '
+                 "@Option<Int>.0 }` in the call's place; or give 'none_ord' "
+                 "a parameter that carries T ('@T' for example) and pass it "
+                 "a value at a type that supports 'Ord', Int for example.",
           'spec_ref': 'Chapter 9, Section 9.8 "Abilities"',
           'error_code': 'E613'}])
 
@@ -4513,17 +4516,16 @@ def test_e613_a_formal_with_no_example(tmp_path: Path) -> None:
         "E613", tmp_path) == (
         [{'severity': 'error',
           'description': "The call 'same_t(Tuple([1], 2))' instantiates "
-                         "'same_t' at T = Array<Int>, where type 'Array<Int>' "
-                         "does not satisfy ability 'Eq', which 'same_t' "
-                         'requires of T: only primitive types (Int, Bool, '
-                         'Float64, String, Byte, Nat, Unit) and ADTs whose '
-                         'fields are themselves Eq (structural derivation) '
-                         'support Eq.',
+                         "'same_t' at T = Array<Int>, where type "
+                         "'Array<Int>' does not satisfy ability 'Eq', which "
+                         "'same_t' requires of T: Eq holds for Int, Nat, "
+                         'Bool, Float64, String, Byte, Unit, and data types '
+                         'whose parts all support Eq.',
           'location': {'line': 14, 'column': 3, 'file': 'main.vera'},
           'source_line': '  same_t(Tuple([1], 2))',
           'rationale': "A generic's ability constraint holds for every type "
-                       'argument it is instantiated at.  The check infers each '
-                       "call's type arguments and holds each constraint "
+                       'argument it is instantiated at.  The check infers '
+                       "each call's type arguments and holds each constraint "
                        'against the type it is instantiated at, at the call '
                        'whose arguments choose it.',
           'fix': "Instantiate 'same_t' at a type that supports 'Eq', Int for "
@@ -4538,17 +4540,17 @@ def test_e613_a_variable_in_the_second_formal(tmp_path: Path) -> None:
         pipeline.check(_E613_A_VARIABLE_IN_THE_SECOND_FORMAL, file="main.vera"),
         "E613", tmp_path) == (
         [{'severity': 'error',
-          'description': "The call 'same2(1, [1])' instantiates 'same2' at T = "
-                         "Array<Int>, where type 'Array<Int>' does not satisfy "
-                         "ability 'Eq', which 'same2' requires of T: only "
-                         'primitive types (Int, Bool, Float64, String, Byte, '
-                         'Nat, Unit) and ADTs whose fields are themselves Eq '
-                         '(structural derivation) support Eq.',
+          'description': "The call 'same2(1, [1])' instantiates 'same2' at T "
+                         "= Array<Int>, where type 'Array<Int>' does not "
+                         "satisfy ability 'Eq', which 'same2' requires of T: "
+                         'Eq holds for Int, Nat, Bool, Float64, String, '
+                         'Byte, Unit, and data types whose parts all support '
+                         'Eq.',
           'location': {'line': 14, 'column': 3, 'file': 'main.vera'},
           'source_line': '  same2(1, [1])',
           'rationale': "A generic's ability constraint holds for every type "
-                       'argument it is instantiated at.  The check infers each '
-                       "call's type arguments and holds each constraint "
+                       'argument it is instantiated at.  The check infers '
+                       "each call's type arguments and holds each constraint "
                        'against the type it is instantiated at, at the call '
                        'whose arguments choose it.',
           'fix': "Instantiate 'same2' at a type that supports 'Eq', Int for "

@@ -11,7 +11,7 @@ from vera.lowering import quantifier_predicate_shape_lowerable
 from vera.monomorphize import resolve_type_alias
 from vera.obligations.table import Evaluation, Row, return_leaves
 from vera.types import STRING, TO_STRING_BUILTINS
-from vera.skip import AdtEqNotDerivableError, CodegenInvariantError
+from vera.skip import CodegenInvariantError, CodegenSkip
 from vera.wasm.helpers import (
     CellNames,
     WasmSlotEnv,
@@ -473,6 +473,15 @@ class OperatorsMixin:
             # String equality — byte-by-byte comparison
             if (ltype == "i32_pair" and rtype == "i32_pair"
                     and op in (ast.BinOp.EQ, ast.BinOp.NEQ)):
+                pair = self._type_name_of(expr.left)
+                if (pair is not None
+                        and self._canonical_field_type(pair) != "String"
+                        and self._eq_type_name_fully_concrete(pair)):
+                    # An Array is a pair too, and its bytes are its elements'
+                    # representation, addresses included.
+                    raise CodegenInvariantError(
+                        f"no equality for type {pair!r}, which the check's "
+                        f"ability judgment refuses", expr)
                 result = self._translate_string_eq(left, right)
                 if op == ast.BinOp.NEQ:
                     result.append("i32.eqz")
@@ -522,10 +531,18 @@ class OperatorsMixin:
                         and not self._is_lost_type_arg_clone(lv, lv_base)
                         and self._eq_type_name_fully_concrete(lv)):
                     adt_eq = self._translate_adt_eq(left, right, lv, expr)
-                    if adt_eq is not None:
-                        if op == ast.BinOp.NEQ:
-                            adt_eq.append("i32.eqz")
-                        return adt_eq
+                    if op == ast.BinOp.NEQ:
+                        adt_eq.append("i32.eqz")
+                    return adt_eq
+                if (op in (ast.BinOp.EQ, ast.BinOp.NEQ)
+                        and lv is not None and lv_base != "Bool"
+                        and self._value_adt_key(lv) is None
+                        and self._eq_type_name_fully_concrete(lv)):
+                    # One word, and neither a Bool nor a data type: a
+                    # collection or a handle, whose word is its address.
+                    raise CodegenInvariantError(
+                        f"no equality for type {lv!r}, which the check's "
+                        f"ability judgment refuses", expr)
                 # Bool operands — use i32 comparison (signed)
                 i32_op = self._CMP_OPS[op].replace("i64.", "i32.")
                 return left + right + [i32_op]
@@ -663,16 +680,11 @@ class OperatorsMixin:
     # expansion) is what lets a recursive ADT (e.g. `List<T>`) derive equality:
     # the nested-field call is a plain `call`, not an unbounded expansion.
     #
-    # A field type with no `Eq` semantics (Array / Map / host handle / a
-    # closure) is not derivable.  BOTH comparison paths consult the same E613
-    # gate (`_adt_satisfies_eq`, in `vera/codegen/monomorphize.py`): the
-    # GENERIC constraint path checks it before codegen, and the DIRECT `==`
-    # path checks it here in `_translate_adt_eq` (via the injected
-    # `_adt_eq_derivable` oracle) and raises `AdtEqNotDerivableError` —
-    # converted to a clean E613 by the function/closure compile drivers — so a
-    # non-derivable ADT never silently mis-compares by pointer and never trips
-    # the helper generator's E699 field-dispatch invariant (PR #870 review;
-    # closes the #872 hole).
+    # Every operand here satisfies `Eq`: the check holds each comparison to
+    # it, where it is written and at each instance of a generic
+    # (`vera.abilities.satisfies`; E243, E613).  So a field with no comparison
+    # is an invariant, and the one comparison refused here is of a type nested
+    # past the helper depth cap, which says nothing of its abilities (E602).
 
 
     # Non-ADT type-name bases that are nonetheless CONCRETE (primitives +
@@ -746,8 +758,8 @@ class OperatorsMixin:
         """Whether `lv` is a generic-ADT name that lost its type argument (#912).
 
         Two lost-argument shapes route the composite `==` to the scalar
-        (pointer) lowering it used before #912 — rather than raising a spurious
-        E613 (or crashing the derivability gate) on an otherwise-valid program:
+        (pointer) lowering it used before #912, since no structural helper can
+        be generated for it:
 
         1. **Bare** generic-ADT name (round 1): the base ADT declares type
            parameters yet `lv` carries no `<…>` argument — the #772
@@ -775,17 +787,11 @@ class OperatorsMixin:
            correctly (via the structural mono clone), where a reachable scalar
            pointer compare would have trapped.  The scalar fallback here merely
            lets the dead base clone COMPILE (as harmless dead `i32.eq`) instead
-           of E613-erroring and being dropped, which failed the whole compile.
+           of being dropped, which failed the whole compile.
 
-        A genuinely non-derivable operand — a `Map`/`Array`-field ADT (a
-        concrete non-Eq field, and the ADT itself has NO type parameters),
-        `Tuple` (variadic placeholder), an `Md*` builtin, or a generic ADT with
-        a present CONCRETE non-Eq argument (`Box<Array<Int>>`, whose argument is
-        a known concrete type, NOT a free variable) — is NOT a lost-arg clone,
-        so it still routes to `_translate_adt_eq` and raises the correct E613,
-        keeping the checker↔codegen lockstep the #732 differential pins.  Relies
-        on imported generic ADTs' type-parameter metadata being propagated
-        (`modules.py`, #912) so `_adt_tp_param_names` answers for cross-module
+        Relies on imported generic ADTs' type-parameter metadata being
+        propagated (`modules.py`, #912) so `_adt_tp_param_names` answers for
+        cross-module
         `Box<T>` too, not just local ADTs.
         """
         if "<" in naming.mask_refinements(lv):
@@ -838,11 +844,9 @@ class OperatorsMixin:
         * a dead base generic clone's slot operand — ``Option<Option<T>>``, whose
           nested free ``T`` the top-level-only ``_has_free_type_var_arg`` misses.
 
-        A GENUINELY concrete-but-non-Eq name (``Box<Array<Int>>`` — ``Array`` is
-        not Eq, but the argument is a known concrete type; or ``Tuple<Int, Int>``
-        — variadic, never Eq) is fully concrete, so it still routes to
-        ``_translate_adt_eq`` and raises the CORRECT E613, keeping the
-        checker↔codegen lockstep the #732 differential pins.
+        A name that is concrete and has no `Eq` (``Box<Array<Int>>``,
+        ``Tuple<Int, Int>``) is fully concrete, so the invariant for a type
+        the check should have refused sees it.
         """
         base, args = self._split_type_name(name)
         if base in self._CONCRETE_NON_ADT_BASES:
@@ -851,8 +855,7 @@ class OperatorsMixin:
             # bare ``Int`` yes).  Checked BEFORE the ADT branch because a variadic
             # container (``Tuple``) is registered as a 0-type-parameter ADT yet
             # renders WITH arguments, which the exact tp-count check below would
-            # wrongly flag as under-parameterized — silently dropping the loud
-            # E613 that a non-Eq ``Tuple`` comparison must raise.
+            # wrongly flag as under-parameterized.
             return all(self._eq_type_name_fully_concrete(a) for a in args)
         if self._value_adt_key(base) is not None:
             if len(args) != self._adt_tp_counts.get(base, 0):
@@ -879,27 +882,25 @@ class OperatorsMixin:
         left: list[str],
         right: list[str],
         adt_name: str,
-        node: ast.Expr | None = None,
-    ) -> list[str] | None:
+        node: ast.Expr,
+    ) -> list[str]:
         """Emit a structural-equality comparison of two ADT values.
 
         ``adt_name`` is the comparison site's Vera type name — bare
         (``"Outer"``) for a concrete ADT or parameterized (``"Box<String>"``)
-        for a generic instantiation.  Checks structural derivability (the same
-        E613 gate the generic constraint path uses; see the section comment),
-        then requests the matching ``$eq_<type>`` helper (generating it, and
-        any nested-ADT helpers, on demand) and returns
-        ``left ++ right ++ [call $eq_<type>]``.
+        for a generic instantiation.  Requests the matching ``$eq_<type>``
+        helper (generating it, and any nested-ADT helpers, on demand) and
+        returns ``left ++ right ++ [call $eq_<type>]``.
 
-        ``node`` is the comparison's AST node, for the E613 diagnostic span
-        when the operand type is not derivable.
+        ``node`` is the comparison's AST node, which a skip is spanned at.
         """
-        if (self._adt_eq_derivable is not None
-                and not self._adt_eq_derivable(adt_name)):
-            raise AdtEqNotDerivableError(adt_name, node)
-        fn_name = self._request_adt_eq_helper(adt_name)
+        fn_name = (None if self._ptype_nesting_depth(adt_name)
+                   >= self._derived_helper_depth_cap
+                   else self._request_adt_eq_helper(adt_name))
         if fn_name is None:
-            return None
+            raise CodegenSkip(
+                node, f"a comparison of a type nested more than "
+                f"{self._derived_helper_depth_cap} deep")
         return left + right + [f"call {fn_name}"]
 
     def _adt_eq_fn_name(self, type_name: str) -> str:
@@ -926,8 +927,12 @@ class OperatorsMixin:
 
         parsed = Monomorphizer._parse_type_name(type_name)
         base = parsed.name
-        if self._value_adt_key(type_name) is None:
-            return None
+        if self._value_adt_key(type_name) is None or base == "Tuple":
+            # A `Tuple`'s registered layout is a variadic placeholder with no
+            # fields, so its helper would compare a tag and nothing else.
+            raise CodegenInvariantError(
+                f"no equality for type {type_name!r}, which the check's "
+                f"ability judgment refuses")
         fn_name = self._adt_eq_fn_name(type_name)
         if fn_name in self._adt_eq_helpers or fn_name in self._adt_eq_pending:
             return fn_name
@@ -949,14 +954,8 @@ class OperatorsMixin:
         type (see the section comment above).  Nested-ADT fields recurse by
         requesting (and thereby generating) that ADT's own helper first.
 
-        Bounded against POLYMORPHIC recursion (#933): a non-uniform ADT
-        (`Box<T>` field `Box<Box<T>>`) mints a strictly deeper type at each
-        nested-helper request, so the `_adt_eq_pending` guard never routes back
-        to a self-call and this generation recurs unboundedly.  The
-        derivability gate (`_adt_satisfies_eq`) normally rejects such a type as
-        a clean E613 *before* generation begins; this cap is the belt-and-
-        suspenders backstop on the SAME shared depth so a program that reaches
-        the generator still degrades to a skip rather than a traceback.
+        ``None`` past the shared helper depth cap (#933), where a type nests
+        too deep for the generator's own recursion.
         """
         if self._derived_helper_depth >= self._derived_helper_depth_cap:
             return None
@@ -1074,9 +1073,7 @@ class OperatorsMixin:
                     for offset, ftype in comparable:
                         cmp_instrs = self._emit_field_eq(offset, ftype)
                         if cmp_instrs is None:
-                            raise CodegenInvariantError(  # pragma: no cover
-                                f"ADT field type {ftype!r} of {cname!r} has no Eq "
-                                f"comparison; the E613 gate should have rejected it")
+                            return None  # past the helper depth cap
                         body.extend(fpad + ln for ln in cmp_instrs)
                         if not first:
                             body.append(f"{fpad}i32.and")
@@ -1225,8 +1222,9 @@ class OperatorsMixin:
         """Emit the per-field comparison for a helper, leaving i32 on the stack.
 
         ``$l`` / ``$r`` (locals 0 / 1) are the two struct pointers.  Returns
-        None if the field type has no Eq comparison (should be unreachable —
-        the E613 gate rejects such ADTs).
+        None past the helper depth cap.  A field type with no comparison is
+        an invariant: the check refuses the comparison of a type that holds
+        one.
         """
         base = ftype.split("<", 1)[0]
         # Scalar Eq primitive.
@@ -1259,16 +1257,14 @@ class OperatorsMixin:
                 "call $eq_String",
             ]
         # Nested ADT: recurse into its own helper.
-        if self._value_adt_key(ftype) is not None:
-            nested_fn = self._request_adt_eq_helper(ftype)
-            if nested_fn is None:
-                return None
-            return [
-                "local.get 0", f"i32.load offset={offset}",
-                "local.get 1", f"i32.load offset={offset}",
-                f"call {nested_fn}",
-            ]
-        return None
+        nested_fn = self._request_adt_eq_helper(ftype)
+        if nested_fn is None:
+            return None
+        return [
+            "local.get 0", f"i32.load offset={offset}",
+            "local.get 1", f"i32.load offset={offset}",
+            f"call {nested_fn}",
+        ]
 
     def _request_string_eq_helper(self) -> None:
         """Ensure the standalone ``$eq_String`` content-comparison helper."""

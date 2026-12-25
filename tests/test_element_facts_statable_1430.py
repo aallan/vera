@@ -1792,10 +1792,11 @@ def test_the_carrier_sort_name_is_injective() -> None:
     """Two different carriers never share a sort name.
 
     An underscore is a character a Vera identifier may contain, so joining
-    the element sorts on one is not injective: with a user `data A_B` and a
-    user `data B_C` in scope, `Map<A_B, C>` and `Map<A, B_C>` both rendered
-    `Map_A_B_C`, and two different carriers sharing one sort is a fact about
-    either meeting a goal about the other (CodeRabbit, PR #1447).
+    the element sorts on one is not injective: with a user `data
+    Map_Int_Int` in scope, `Map<Int, Map_Int_Int>` and `Map<Int, Map<Int,
+    Int>>` both rendered `Map_Int_Map_Int_Int`, and two different carriers
+    sharing one sort is a fact about either meeting a goal about the other
+    (CodeRabbit, PR #1447).
 
     Asserted over a GENERATED product rather than the one pair that exposed
     it: every arrangement of names that can collide under a separator an
@@ -1830,26 +1831,25 @@ def test_two_colliding_carrier_types_verify_side_by_side(
 ) -> None:
     """And the program the collision is reachable from verifies.
 
-    A user ADT may be called `A_B`, so this is a program someone can write,
+    A user ADT may be called `Map_Int_Int`, so this is a program someone can write,
     not a property of the renderer alone: both maps' element facts stay
     usable and the forwarding one still discharges.
     """
     source = (
         "type Pos = { @Int | @Int.0 > 0 };\n\n"
-        "private data A_B { MkAB(Int) }\n\n"
-        "private data B_C { MkBC(Int) }\n\n"
-        "private fn left(@Map<A_B, Pos> -> @Int)\n"
+        "private data Map_Int_Int { MkMap(Int) }\n\n"
+        "private fn left(@Map<Pos, Map_Int_Int> -> @Int)\n"
         "  requires(true)\n  ensures(true)\n  effects(pure)\n"
-        "{\n  map_size(@Map<A_B, Pos>.0)\n}\n\n"
-        "private fn right(@Map<Pos, B_C> -> @Int)\n"
+        "{\n  map_size(@Map<Pos, Map_Int_Int>.0)\n}\n\n"
+        "private fn right(@Map<Pos, Map<Int, Int>> -> @Int)\n"
         "  requires(true)\n  ensures(true)\n  effects(pure)\n"
-        "{\n  map_size(@Map<Pos, B_C>.0)\n}\n\n"
-        "private fn fwd_left(@Map<A_B, Pos> -> @Int)\n"
+        "{\n  map_size(@Map<Pos, Map<Int, Int>>.0)\n}\n\n"
+        "private fn fwd_left(@Map<Pos, Map_Int_Int> -> @Int)\n"
         "  requires(true)\n  ensures(true)\n  effects(pure)\n"
-        "{\n  left(@Map<A_B, Pos>.0)\n}\n\n"
-        "private fn fwd_right(@Map<Pos, B_C> -> @Int)\n"
+        "{\n  left(@Map<Pos, Map_Int_Int>.0)\n}\n\n"
+        "private fn fwd_right(@Map<Pos, Map<Int, Int>> -> @Int)\n"
         "  requires(true)\n  ensures(true)\n  effects(pure)\n"
-        "{\n  right(@Map<Pos, B_C>.0)\n}\n\n"
+        "{\n  right(@Map<Pos, Map<Int, Int>>.0)\n}\n\n"
         "public fn main(@Unit -> @Int)\n"
         "  requires(true)\n  ensures(true)\n  effects(pure)\n"
         "{\n  0\n}\n"
