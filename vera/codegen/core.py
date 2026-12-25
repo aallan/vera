@@ -1835,8 +1835,8 @@ class CodeGenerator(
           ``_register_builtin_adts`` (``Option``, ``Result``, ``Tuple``, …).
         - :func:`~vera.prelude.prelude_adt_names` — every ADT the PRELUDE
           can provide, which is the half the snapshot cannot hold: ``Json``,
-          ``HtmlNode``, ``Request`` and ``Response`` register in Pass 1.2,
-          after this membership is computed, while the checker's ``TypeEnv``
+          ``HtmlNode``, ``Decimal``, ``Request`` and ``Response`` register in
+          Pass 1.2, after this membership is computed, while the checker's ``TypeEnv``
           carries the name in every namespace unconditionally.
 
         Naming a prelude ADT the program never demanded is inert, so this

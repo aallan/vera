@@ -185,10 +185,10 @@ class TestRegistryCoverage:
             | {"Array", "Map", "Set", "Future"}
         )
         assert set(_builtin_type_names()) == expected
-        # The four the Pass-0.5 snapshot is taken too early to see, named
+        # The five the Pass-0.5 snapshot is taken too early to see, named
         # positively: a union that silently lost them would still satisfy the
         # equality above if the helper and this test drifted together.
-        assert {"Json", "HtmlNode", "Request", "Response"} <= set(
+        assert {"Json", "HtmlNode", "Decimal", "Request", "Response"} <= set(
             _builtin_type_names())
 
 
@@ -422,12 +422,12 @@ def _builtin_type_names() -> list[str]:
     THREE registries, because no one of them is the whole set (PR #1372
     review).  ``_register_builtin_adts`` holds ``Option`` / ``Result`` /
     ``Ordering`` / ``UrlParts`` / ``Tuple`` / ``MdInline`` / ``MdBlock``;
-    :func:`~vera.prelude.prelude_adt_names` holds the four the PRELUDE
-    injects on demand — ``Json``, ``HtmlNode``, ``Request``, ``Response`` —
-    which the Pass-0.5 snapshot is taken too early to see, and which are
+    :func:`~vera.prelude.prelude_adt_names` holds the five the PRELUDE
+    injects on demand — ``Json``, ``HtmlNode``, ``Decimal``, ``Request``,
+    ``Response`` — which the Pass-0.5 snapshot is taken too early to see, and which are
     exactly the names #1316's own repro is about; and the built-in
     CONTAINERS are branched on by name in codegen and are in neither.
-    Reading only the first missed the four the prelude declares.
+    Reading only the first missed the five the prelude declares.
 
     ``Tuple`` is INCLUDED, and was wrongly excluded at first on the grounds
     that codegen's constructor path special-cases the name: that is a

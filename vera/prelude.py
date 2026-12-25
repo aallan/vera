@@ -3,8 +3,8 @@
 The prelude makes ``Option<T>``, ``Result<T, E>``, ``Ordering``, and
 ``UrlParts`` available in every program without explicit ``data``
 declarations, with the Option and Result combinators, and ``Json``,
-``HtmlNode``, ``Request`` and ``Response`` with their functions in a
-program that uses them.  Every declaration is Vera source in the
+``HtmlNode``, ``Decimal``, ``Request`` and ``Response`` with their
+functions in a program that uses them.  Every declaration is Vera source in the
 package's ``library/`` directory (:data:`LIBRARY_DIR`), which this module
 reads.
 
@@ -740,8 +740,8 @@ def prelude_adt_names() -> frozenset[str]:
     per-namespace ADT membership (#1253) has to say the same, or the two
     sides disagree about what a NAME MEANS.  Its Pass-0.5 built-in
     snapshot covers only ``_register_builtin_adts``, which is taken
-    before Pass 1.2 injects ``Json``, ``HtmlNode``, ``Request`` and
-    ``Response``; this set is the floor that completes it.
+    before Pass 1.2 injects ``Json``, ``HtmlNode``, ``Decimal``,
+    ``Request`` and ``Response``; this set is the floor that completes it.
 
     Unconditional, deliberately: whether a given program DEMANDS a block
     is `inject_prelude`'s question, and membership must not condition on

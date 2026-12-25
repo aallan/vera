@@ -215,7 +215,7 @@ def test_prelude_adt_names_are_exactly_what_the_prelude_injects(
     from vera.prelude import prelude_adt_names
 
     demands_everything = """
-public fn everything(@Json, @HtmlNode, @Request -> @Response)
+public fn everything(@Json, @HtmlNode, @Decimal, @Request -> @Response)
   requires(true)
   ensures(true)
   effects(pure)
@@ -232,9 +232,9 @@ public fn everything(@Json, @HtmlNode, @Request -> @Response)
     )
     assert injected == prelude_adt_names(), (
         sorted(injected ^ prelude_adt_names()))
-    # A tripwire on the set itself: the four beyond the Pass-0.5 built-in
+    # A tripwire on the set itself: the five beyond the Pass-0.5 built-in
     # snapshot are the ones the floor exists for.
-    assert {"Json", "HtmlNode", "Request", "Response"} <= prelude_adt_names()
+    assert {"Json", "HtmlNode", "Decimal", "Request", "Response"} <= prelude_adt_names()
 
 
 def _write(tmp_path: Path, name: str, text: str) -> Path:
