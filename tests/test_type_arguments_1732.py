@@ -435,3 +435,131 @@ def test_the_fix_suggests_show_only_where_its_text_identifies_the_value() -> Non
     assert _suggests_show("Flag(On, 2)", (
         "private data Switch { On, Off }\n"
         "private data Flag { Flag(Switch, Int) }\n"))
+
+
+# ---------------------------------------------------------------------
+# Where a judgment about a piped call is placed
+# ---------------------------------------------------------------------
+
+_ID = _fn("private forall<A> fn same(@A -> @A)", "@A.0")
+_COUNT = _fn("private forall<T where Eq<T>> fn count(@Array<T>, @Int -> @Int)",
+             "@Int.0")
+_KEYED = _fn("private forall<K> fn fresh(@K -> @Map<K, Int>)", "map_new()")
+_SIZE = _fn("private forall<K> fn sized(@Map<K, Int> -> @Int)", "1")
+_CELL = _fn("private forall<T> fn cell(@T, @Int -> @Int)",
+            "handle[State<T>](@T = @T.0) {\n"
+            "    get(@Unit) -> { resume(@T.0) },\n"
+            "    put(@T) -> { resume(()) }\n"
+            "  } in {\n    1\n  }")
+_STATE = _fn("private forall<T> fn sneak(@T, @Int -> @Int)",
+             "handle[State<T>](@Nat = 3) {\n"
+             "    put(@T) -> { resume(()) }\n"
+             "  } in {\n    put(@T.0);\n    1\n  }")
+_THROWS = _fn("private forall<T> fn throws(@T, @Int -> @Int)",
+              "handle[Exn<T>] {\n    throw(@T) -> { 0 }\n"
+              "  } in {\n    1\n  }")
+
+
+def _grow(call: str) -> str:
+    return ("private forall<T> fn grow(@T, @Nat -> @Int)\n"
+            "  requires(true)\n  ensures(true)\n  decreases(@Nat.0)\n"
+            "  effects(pure)\n{\n  if @Nat.0 == 0 then {\n    0\n  } else {\n"
+            f"    {call}\n  }}\n}}\n")
+
+
+#: Each report the typed program's judge makes at a call: its code, the
+#: program with a NUL where the report is placed, piped and unpiped, each
+#: over two lines, and the edit its fix ends with, where that is pinned.
+_PLACED: dict[str, tuple[str, str, str, str | None]] = {
+    "key": (
+        "E135",
+        _main("set_size(set_new()\n    |> \x00set_add(Some(1)))"),
+        _main("set_size(\x00set_add(set_new(),\n    Some(1)))"),
+        "with 'set_new()\n    |> set_add(show(Some(1)))'."),
+    "value": (
+        "E135",
+        _main('map_size(map_new()\n    |> \x00map_insert("k", [1]))'),
+        _main('map_size(\x00map_insert(map_new(),\n    "k", [1]))'),
+        "with 'map_new()\n    |> map_insert(\"k\", Some([1]))'."),
+    "key-of-an-instance": (
+        "E135",
+        _KEYED + _fn("private forall<K> fn holds(@K, @Int -> @Int)",
+                     "map_size(fresh(@K.0))")
+        + _main("Some(1)\n    |> \x00holds(2)"),
+        _KEYED + _fn("private forall<K> fn holds(@K, @Int -> @Int)",
+                     "map_size(fresh(@K.0))")
+        + _main("\x00holds(Some(1),\n    2)"),
+        None),
+    "key-of-the-value": (  # About the call's value: at the pipe.
+        "E135",
+        _KEYED + _SIZE + _main("sized(\x00Some(1)\n    |> fresh())"),
+        _KEYED + _SIZE + _main("sized(\x00fresh(\n    Some(1)))"),
+        None),
+    "ability": (
+        "E613",
+        _COUNT + _main("[to_string]\n    |> \x00count(2)").replace(
+            "to_string", "fn(@Int -> @Int) effects(pure) { @Int.0 }"),
+        _COUNT + _main("\x00count([to_string],\n    2)").replace(
+            "to_string", "fn(@Int -> @Int) effects(pure) { @Int.0 }"),
+        None),
+    "cell": (
+        "E607",
+        _CELL + _main('"abc"\n    |> \x00cell(2)'),
+        _CELL + _main('\x00cell("abc",\n    2)'),
+        None),
+    "state": (
+        "E533",
+        _STATE + _main("0.5\n    |> \x00sneak(2)"),
+        _STATE + _main("\x00sneak(0.5,\n    2)"),
+        None),
+    "payload": (
+        "E612",
+        _THROWS + _main("()\n    |> \x00throws(2)"),
+        _THROWS + _main("\x00throws((),\n    2)"),
+        None),
+    "growth": (
+        "E139",
+        _grow("Some(@T.0)\n      |> \x00grow(@Nat.0 - 1)") + _main("1"),
+        _grow("\x00grow(Some(@T.0),\n      @Nat.0 - 1)") + _main("1"),
+        "with '@T.0\n      |> grow(@Nat.0 - 1)'."),
+}
+
+
+def _reported_at_the_mark(code: str, marked: str) -> str:
+    """The fix of *marked*'s one diagnostic, a *code* placed at its NUL and
+    quoting that line."""
+    source = marked.replace("\x00", "")
+    before = marked[:marked.index("\x00")]
+    line = before.count("\n") + 1
+    column = len(before) - before.rfind("\n")
+    (error,) = pipeline.check(source).errors
+    assert (error.error_code, error.location.line, error.location.column,
+            error.source_line) == (
+        code, line, column, source.splitlines()[line - 1]), error
+    return error.fix
+
+
+@pytest.mark.parametrize("kind", list(_PLACED))
+def test_a_judgment_about_a_call_is_placed_where_the_call_is_written(
+        kind: str) -> None:
+    code, piped, direct, edit = _PLACED[kind]
+    fix = _reported_at_the_mark(code, piped)
+    _reported_at_the_mark(code, direct)
+    if edit is not None:
+        assert fix.endswith(edit), fix
+
+
+def test_a_chain_names_the_stage_at_fault_repro() -> None:
+    """Three stages, the middle one at fault, and two at fault in one
+    chain, each at its own."""
+    _reported_at_the_mark("E135", _ID + _main(
+        "set_new()\n    |> same()\n    |> \x00set_add(Some(1))\n"
+        "    |> set_size()"))
+    _reported_at_the_mark("E613", _ID + _COUNT + _main(
+        "[fn(@Int -> @Int) effects(pure) { @Int.0 }]\n    |> same()\n"
+        "    |> \x00count(2)\n    |> same()"))
+    source = _main('map_new()\n    |> map_insert("a", [1])\n'
+                   '    |> map_insert("b", [2])\n    |> map_size()')
+    assert sorted((e.error_code, e.location.line, e.location.column)
+                  for e in pipeline.check(source).errors) == [
+        ("E135", 7, 8), ("E135", 8, 8)]
