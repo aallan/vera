@@ -687,10 +687,6 @@ INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
         "end where control stops, which does not complete (#1870)",
     ),
     InternalTrap(
-        "wasm/calls_handlers.py:_translate_handle_exn", "compiler_bug", 1,
-        "after a `handle[Exn]` whose body and clause both diverge",
-    ),
-    InternalTrap(
         "codegen/core.py:_DROPPED_CLOSURE_BODY", "compiler_bug", 1,
         "the body of a closure whose enclosing function was dropped; its "
         "table slot survives and nothing can construct it",

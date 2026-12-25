@@ -48,7 +48,6 @@ from vera.types import (
     is_literal_hole,
     is_subtype,
     NAT,
-    NEVER,
     literal_context,
     literal_takes_context,
     numeric_join,
@@ -69,6 +68,7 @@ from vera.types import (
     UnknownType,
     written_effect,
     written_effect_instance,
+    yields_no_value,
 )
 
 if TYPE_CHECKING:
@@ -169,9 +169,10 @@ def _literal_beside_declared(softs: Sequence[Type]) -> bool:
     the positions its literals decide a hole, `_literal_soft_type`), one
     element's literal decides the type and another's is declared: an
     integer type or a refinement of one.  An element that does not
-    complete (`Never`) takes no part, as it takes none in the join
-    (`_join_step`)."""
-    softs = [s for s in softs if not types_equal(s, NEVER)]
+    complete (`Never`), or of a type the check does not know, takes no
+    part, as it takes none in the join (`_join_step`)."""
+    softs = [s for s in softs
+             if not isinstance(s, UnknownType) and not yields_no_value(s)]
     holes = [is_literal_hole(s) for s in softs]
     if any(holes):
         return any(not hole and base_type(s) in (INT, NAT, BYTE)
@@ -964,7 +965,7 @@ class ExpressionsMixin:
         # type up to Nat <: Int, and up to a part one of them leaves open
         # (`None == Some(m)`), which the other names.  A right operand
         # that never yields a value (`Never`) reads as the left one does.
-        operands = ((left_ty,) if base_type(right_ty) == NEVER
+        operands = ((left_ty,) if yields_no_value(right_ty)
                     else (left_ty, right_ty))
         refused = next((ty for ty in operands
                         if not satisfies("Eq", ty, self.env)), None)
