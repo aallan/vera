@@ -563,7 +563,7 @@ class OperatorsMixin:
         # effect in it happens only there: `a && b` is `if a then b else 0`,
         # `a || b` is `if a then 1 else b`, and `a ==> b` is `if a then b
         # else 1`.  The verifier takes the left operand as a premise of the
-        # right one for the same reason (`SmtContext.right_operand_premise`).
+        # right one for the same reason (`SmtContext.right_operand_condition`).
         if op in (ast.BinOp.AND, ast.BinOp.OR, ast.BinOp.IMPLIES):
             evaluated = ["  " + i for i in right]
             decided = ["  i32.const 0" if op == ast.BinOp.AND

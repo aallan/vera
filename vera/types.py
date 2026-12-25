@@ -714,6 +714,19 @@ def base_type(ty: Type) -> Type:
     return ty
 
 
+def yields_no_value(ty: Type) -> bool:
+    """Whether an expression of type *ty* yields no value: it is of type
+    `Never`, or of a refinement of it.  A `throw` and an `IO.exit` are, and so
+    is a block, an `if`, a `match` or a `handle` every end of which is one.
+
+    Asked of the type the checker gave the expression, never of its syntax,
+    and by every consumer of that type: the checker's joins, the obligation
+    table, the typed program and code generation.  A type the checker does not
+    know (`UnknownType`) is no answer, and gives False.  That `Never` is every
+    type's subtype is another question, `is_subtype`'s."""
+    return base_type(ty) == NEVER
+
+
 def wasm_representation(t: Type) -> str | None:
     """Map a Vera Type to its WAT value type string.
 
@@ -800,9 +813,11 @@ def value_type_name(t: Type | None) -> str | None:
     so an alias is already its target and a generic call's result already
     its instance's: the name is the checked type's, never one re-derived
     from the value's syntax."""
-    t = base_type(t) if t is not None else None
+    if t is None or yields_no_value(t):
+        return None
+    t = base_type(t)
     if isinstance(t, PrimitiveType):
-        return None if t.name == "Never" else t.name
+        return t.name
     if isinstance(t, AdtType):
         if not t.type_args:
             return t.name
@@ -853,7 +868,7 @@ def has_no_wasm_representation(ty: Type) -> bool:
     base = base_type(ty)
     if isinstance(base, AdtType) and base.name == "Future" and base.type_args:
         return has_no_wasm_representation(base.type_args[0])
-    return base is NEVER
+    return yields_no_value(base)
 
 
 def erases_to_unit(ty: Type) -> bool:
