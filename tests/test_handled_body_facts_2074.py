@@ -294,6 +294,29 @@ def test_repro_what_the_diagnostic_says_to_write_proves_the_row() -> None:
         assert _statuses(source, "f", "nat_bind") == ["verified"], says
 
 
+def test_repro_a_recursive_call_in_the_handled_body_reads_its_facts() -> None:
+    """A `decreases` is discharged where the recursive call is: inside the
+    body the fact still holds, and without the fact nothing proves the row."""
+    def program(learned: str) -> str:
+        return _KIND_PRELUDE + f"""\
+private fn t(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  decreases(5 - @Int.0)
+  effects(pure)
+{{
+  handle[Exn<Int>] {{
+    throw(@Int) -> {{ 0 }}
+  }} in {{
+    let @Int = {learned};
+    if @Int.1 == 5 then {{ 0 }} else {{ t(@Int.1 + 1) }}
+  }}
+}}
+"""
+    assert _statuses(program("few(@Int.0)"), "t", "decreases") == ["verified"]
+    assert _statuses(program("1"), "t", "decreases") == ["tier3"]
+
+
 # =====================================================================
 # Every kind of obligation, over a fact that has ended
 # =====================================================================
