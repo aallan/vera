@@ -197,14 +197,15 @@ COLLECTION_COMPONENTS: dict[str, tuple[tuple[str, int, int | None], ...]] = {
 }
 
 
-def collection_component_refusal(ty: Type) -> str | None:
-    """Why code generation lowers no Map or Set operation over a key, value
-    or element of type *ty* (#1680, #1075), or ``None`` when it does.
+def map_value_refusal(ty: Type) -> str | None:
+    """Why code generation lowers no Map operation over a value of type *ty*
+    (#1680, #1075), or ``None`` when it does.
 
     The operation is generated per representation, and none is generated
     for an ``Array`` (a ``(ptr, len)`` pair) or for a type with no value
     (``Unit``, or a ``Future`` of one), through refinements and ``Future``.
-    A type parameter answers ``None``: the instantiation decides."""
+    A type parameter answers ``None``: the instantiation decides.  A key or
+    an element is judged by :func:`vera.abilities.key_refused`."""
     if erases_to_unit(ty):
         return "a zero-size type"
     ty = base_type(ty)
@@ -431,28 +432,6 @@ def ability_lowerable(ability_name: str) -> bool:
     can be named: an ability's operation is called bare.
     """
     return ability_name in LOWERED_ABILITIES
-
-
-#: The types each lowered ability other than ``Eq`` holds for, by name, as
-#: code generation lowers its operation (spec §9.8.3), and the phrase a
-#: message names them by.  ``Eq`` derives structurally
-#: (:func:`vera.checker.eq_ability.is_eq_derivable`, :data:`EQ_TYPES_PHRASE`).
-#: §4.5 orders no ``Bool``: an ``Ord<T>`` instantiated at it lowered
-#: ``compare`` to a signed ``i32.lt_s`` (#921).  A type argument is judged
-#: against these at the call that fixes it (#1679, :func:`vera.typed.judge`).
-ABILITY_TYPES: dict[str, tuple[frozenset[str], str]] = {
-    "Ord": (frozenset({"Int", "Nat", "Float64", "String", "Byte"}),
-            "the orderable primitive types (Int, Nat, Float64, String, Byte)"),
-    "Hash": (frozenset({"Int", "Nat", "Bool", "Float64", "String", "Byte",
-                        "Unit"}),
-             "primitive types (Int, Nat, Bool, Float64, String, Byte, Unit)"),
-    "Show": (frozenset({"Int", "Nat", "Bool", "Float64", "String", "Byte",
-                        "Unit"}),
-             "primitive types (Int, Nat, Bool, Float64, String, Byte, Unit)"),
-}
-EQ_TYPES_PHRASE = (
-    "primitive types (Int, Bool, Float64, String, Byte, Nat, Unit) and ADTs "
-    "whose fields are themselves Eq (structural derivation)")
 
 
 def compare_desugar(

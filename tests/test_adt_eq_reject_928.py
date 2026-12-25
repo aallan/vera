@@ -21,10 +21,11 @@ the ``Eq`` primitives, simple enums, and ADTs whose fields are (recursively)
 all ``Eq`` — but NOT for function types, ``Array`` / ``Map`` / ``Set`` /
 ``Tuple``, or a composite carrying such a field.  The checker now rejects a
 non-derivable operand at *check* time with **E243**, mirroring #921's E242 for
-``Ord``.  The checker's verdict is kept in exact lockstep with codegen's
-structural-``Eq`` dispatch by ``test_eq_gate_matches_codegen`` — the
-cross-component differential is what proves the soundness invariant (#732); a
-green unit suite alone could hide a checker↔codegen desync.
+``Ord``.  The verdict is ``vera.abilities.satisfies``, the one statement of
+which types have the ability; code generation decides nothing about it, and
+``test_code_generation_compares_exactly_the_types_with_eq`` holds the two to
+the same set of types (#732): with the checker's gate off, it compiles ``==``
+on a type the judgement accepts and stops at an internal error on any other.
 
 Written test-first: each RED case is green (compiles, wrong run value) on the
 pre-fix compiler and now rejects with E243; each POSITIVE control still
@@ -35,10 +36,9 @@ from __future__ import annotations
 
 import pytest
 
+from vera.abilities import satisfies
 from vera.checker.core import TypeChecker
-from vera.checker.eq_ability import is_eq_derivable
-from vera.codegen.core import CodeGenerator
-from vera.types import PrimitiveType, Type, pretty_type
+from vera.checker.expressions import ExpressionsMixin
 from tests.checker_helpers import _error_codes as _errors
 from tests.codegen_helpers import _run
 from tests import pipeline
@@ -257,20 +257,12 @@ class TestEqDerivablePositiveControls928:
 # =====================================================================
 # 3. CROSS-COMPONENT DIFFERENTIAL (#732 soundness core)
 #
-# The checker's Eq-gate must reject EXACTLY what codegen's structural-Eq
-# dispatch cannot derive, and accept exactly what it can.  A green unit suite
-# can hide a checker↔codegen desync (a type one side derives and the other
-# rejects → either a false reject or the silent pointer-compare #928 closes).
-# This runs BOTH real predicates on a shared corpus and asserts equality.
+# Code generation must have a comparison for EXACTLY the types the checker's
+# judgement accepts.  A type it accepts that code generation cannot compare is
+# a dropped function; one it refuses that code generation would lower is the
+# silent pointer compare #928 closes, waiting for a gap in the check.
 # =====================================================================
 
-# Programs declaring the corpus ADTs.  Each corpus entry is (probe_ctor_field,
-# type_string): the checker verdict is read off the RESOLVED field type of a
-# `Probe` constructor; the codegen verdict is `_type_eq_derivable(type_string)`.
-# Covers: Eq primitives, simple enum, one-field record, recursive ADT, nested
-# generic (#923), Option/Result, the non-Eq containers (Array/Map/Set/Tuple),
-# composites carrying a non-Eq field (WithMap/WithArr) vs an all-Eq composite
-# (Rec), and the built-in `Json` (Map + Array fields → non-derivable).
 _DIFF_DECLS = """
 private data Box { MkBox(Int) }
 private data Color { Red, Green, Blue }
@@ -278,134 +270,43 @@ private data List<T> { Nil, Cons(T, List<T>) }
 private data WithMap { MkWM(Map<String, Int>) }
 private data WithArr { MkWA(Array<Int>) }
 private data Rec { MkR(Box, List<Int>) }
-private data Probe {
-  PBox(Box),
-  PColor(Color),
-  PList(List<Int>),
-  PNest(List<List<Int>>),
-  POpt(Option<Int>),
-  PRes(Result<Int, String>),
-  PArr(Array<Int>),
-  PMap(Map<String, Int>),
-  PSet(Set<Int>),
-  PTup(Tuple<Int, Int>),
-  PWM(WithMap),
-  PWA(WithArr),
-  PRec(Rec),
-  PJson(Json)
-}
-public fn main(@Unit -> @Int)
-  requires(true) ensures(true) effects(pure) { 0 }
 """
 
-# probe constructor name -> the codegen type-name string for the SAME field.
-_DIFF_ADT_CORPUS: dict[str, str] = {
-    "PBox": "Box",
-    "PColor": "Color",
-    "PList": "List<Int>",
-    "PNest": "List<List<Int>>",
-    "POpt": "Option<Int>",
-    "PRes": "Result<Int, String>",
-    "PArr": "Array<Int>",
-    "PMap": "Map<String, Int>",
-    "PSet": "Set<Int>",
-    "PTup": "Tuple<Int, Int>",
-    "PWM": "WithMap",
-    "PWA": "WithArr",
-    "PRec": "Rec",
-    "PJson": "Json",
+#: Every type of the corpus, and whether it satisfies `Eq` (spec §9.8.1).
+_DIFF_CORPUS: dict[str, bool] = {
+    "Int": True, "Nat": True, "Bool": True, "Float64": True,
+    "String": True, "Byte": True, "Unit": True,
+    "Box": True, "Color": True, "List<Int>": True, "List<List<Int>>": True,
+    "Option<Int>": True, "Result<Int, String>": True, "Rec": True,
+    "Array<Int>": False, "Map<String, Int>": False, "Set<Int>": False,
+    "Tuple<Int, Int>": False, "Decimal": False, "WithMap": False,
+    "WithArr": False, "Json": False, "Option<Decimal>": False,
 }
 
-# The Eq primitives — checked directly (they never appear as a probe ctor field
-# needing resolution, and both predicates key them the same way).
-_DIFF_PRIMITIVES: tuple[str, ...] = (
-    "Int", "Nat", "Bool", "Float64", "String", "Byte", "Unit",
-)
+
+def _comparing(type_str: str) -> str:
+    # A `Unit` parameter has no slot to read (E182).
+    left, right = (("()", "()") if type_str == "Unit"
+                   else (f"@{type_str}.0", f"@{type_str}.1"))
+    return _DIFF_DECLS + f"""
+public fn same(@{type_str}, @{type_str} -> @Bool)
+  requires(true) ensures(true) effects(pure)
+{{ {left} == {right} }}
+"""
 
 
-def _codegen_gen() -> CodeGenerator:
-    compiled = pipeline.compile(_DIFF_DECLS, file="fixture.vera")
-    _ = compiled.result  # raises the parse or transform error, if any
-    assert compiled.generator is not None
-    return compiled.generator
+@pytest.mark.parametrize("type_str", _DIFF_CORPUS)
+def test_code_generation_compares_exactly_the_types_with_eq(
+    type_str: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source, expected = _comparing(type_str), _DIFF_CORPUS[type_str]
+    checker = TypeChecker(source=source)
+    checker.check_program(pipeline.parse(source).program)
+    operand, _ = checker.env.functions["same"].param_types
+    assert satisfies("Eq", operand, checker.env) is expected
+    assert _errors(source) == ([] if expected else ["E243"])
 
-
-def _checker_env() -> TypeChecker:
-    prog = pipeline.parse(_DIFF_DECLS).program
-    tc = TypeChecker(source=_DIFF_DECLS)
-    tc.check_program(prog)
-    return tc
-
-
-def test_eq_gate_matches_codegen() -> None:
-    """Differential: checker Eq-gate verdict == codegen structural-Eq verdict.
-
-    Runs BOTH real predicates over the corpus and asserts they agree on EVERY
-    type.  Includes a sentinel assertion that the corpus is non-trivial (both
-    True and False verdicts occur) so a bug making one side vacuously constant
-    can't pass by coincidence.
-    """
-    gen = _codegen_gen()
-    tc = _checker_env()
-    env = tc.env
-    probe_fields = {
-        cname: ci.field_types[0]
-        for cname, ci in env.data_types["Probe"].constructors.items()
-        if ci.field_types is not None
-    }
-
-    verdicts: list[bool] = []
-    # Primitives.
-    for name in _DIFF_PRIMITIVES:
-        checker_v = is_eq_derivable(PrimitiveType(name), env)
-        codegen_v = gen._type_eq_derivable(name, frozenset())
-        assert checker_v == codegen_v, (
-            f"Eq-derivability desync on primitive {name!r}: "
-            f"checker={checker_v} codegen={codegen_v}"
-        )
-        verdicts.append(checker_v)
-    # ADTs / containers / composites, read off the resolved probe field type.
-    for ctor, type_str in _DIFF_ADT_CORPUS.items():
-        field_ty: Type = probe_fields[ctor]
-        checker_v = is_eq_derivable(field_ty, env)
-        codegen_v = gen._type_eq_derivable(type_str, frozenset())
-        assert checker_v == codegen_v, (
-            f"Eq-derivability desync on {type_str!r} "
-            f"(checker sees {pretty_type(field_ty)!r}): "
-            f"checker={checker_v} codegen={codegen_v}"
-        )
-        verdicts.append(checker_v)
-
-    # Sentinel: the corpus exercises BOTH answers (guards against a predicate
-    # collapsing to a constant on either side — a vacuous pass).
-    assert any(verdicts) and not all(verdicts), (
-        "corpus must contain both Eq-derivable and non-derivable types"
-    )
-
-
-@pytest.mark.parametrize(
-    "type_str,expected",
-    [
-        ("Box", True),
-        ("Color", True),
-        ("List<Int>", True),
-        ("List<List<Int>>", True),
-        ("Option<Int>", True),
-        ("Result<Int, String>", True),
-        ("Rec", True),
-        ("Array<Int>", False),
-        ("Map<String, Int>", False),
-        ("Set<Int>", False),
-        ("Tuple<Int, Int>", False),
-        ("WithMap", False),
-        ("WithArr", False),
-        ("Json", False),
-    ],
-)
-def test_codegen_derivability_ground_truth(type_str: str, expected: bool) -> None:
-    """Pin codegen's structural-Eq verdict per corpus type (the ground truth
-    the checker gate must match).  If codegen's behaviour ever changes, this
-    fails FIRST and forces the checker gate + the differential to be revisited
-    in lockstep rather than silently drifting apart."""
-    gen = _codegen_gen()
-    assert gen._type_eq_derivable(type_str, frozenset()) is expected
+    monkeypatch.setattr(
+        ExpressionsMixin, "_check_eq_ability", lambda *_args: None)
+    codes = [d.error_code for d in pipeline.compile(source).result.diagnostics]
+    assert codes == ([] if expected else ["E699"])

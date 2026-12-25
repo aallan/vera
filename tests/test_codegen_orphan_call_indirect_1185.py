@@ -364,7 +364,7 @@ def test_exception_path_lift_skip_joins_blame_chain(
 
     `_compile_fn` has three lift-failure routes: the normal path (the
     lift returns ``closure_failed=True``), the degradation path (the lift
-    raises `AdtEqNotDerivableError`/`CodegenSkip` — caught and degraded
+    raises `CodegenSkip` — caught and degraded
     to a clean [E602]), and the compiler-bug path (the lift raises
     `CodegenInvariantError` — caught and surfaced as an [E699] error,
     with the module still assembled).  All three empty `_closure_table`,

@@ -50,6 +50,10 @@ between a pair of `render_lists` markers in the file that shows it:
 - ``reserved-names``: the names no declaration may take (#1469), from
   ``vera.prelude.reserved_function_names()`` and ``reserved_type_names()``,
   into KNOWN_ISSUES.md and SKILL.md.
+- ``ability-types`` and ``key-types``: the types each built-in ability
+  holds for, and the types a ``Map`` key and a ``Set`` element may be
+  (#1732), from ``vera.abilities.ABILITIES`` and ``KEY_TYPES``, which the
+  checker judges a type by, into spec chapter 9 and SKILL.md.
 - ``command-options``: each command, what it reads and the options it
   takes, from ``vera.command_line.COMMANDS`` (#1872), the table the command
   line is read against, into TOOLCHAIN.md.
@@ -81,7 +85,7 @@ import itertools
 import json
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -1045,6 +1049,60 @@ def signature_blocks(
 
 
 # ---------------------------------------------------------------------------
+# The types an ability holds for, and the types a collection is keyed by
+# ---------------------------------------------------------------------------
+
+#: The files that show them (#1732).
+TYPE_RULE_TARGETS = (SPEC, "SKILL.md")
+
+
+def type_rules() -> dict[str, str]:
+    """The `ability-types` and `key-types` blocks, as they belong between
+    their markers, from the module that is their one source.  The caller
+    puts the tree's root first on `sys.path`."""
+    from vera.abilities import ABILITIES, KEY_TYPES
+
+    def names(group: Sequence[str], last: str = "or") -> str:
+        ticked = [f"`{name}`" for name in group]
+        if len(ticked) == 1:
+            return ticked[0]
+        return f"{', '.join(ticked[:-1])} {last} {ticked[-1]}"
+
+    rows: list[str] = []
+    for ability, rule in ABILITIES.items():
+        row = f"- `{ability}`: {names(rule.named, 'and')}"
+        if rule.by_component:
+            row += (f"; {names(rule.by_component)} of types that satisfy"
+                    f" `{ability}`")
+        if rule.derives:
+            row += (f"; a data type each of whose fields has a type that"
+                    f" satisfies `{ability}`")
+        rows.append(row + ".\n")
+    return {
+        "ability-types": "".join(rows),
+        "key-types": f"- {names(KEY_TYPES)}.\n",
+    }
+
+
+def type_rule_blocks(
+    root: Path, rules: Mapping[str, str],
+) -> tuple[list[Rendered], list[str]]:
+    """Each block of `rules` in each file that shows it, as it is and as
+    `rules` give it, and every reason one cannot be rendered."""
+    blocks: list[Rendered] = []
+    errors: list[str] = []
+    for path in TYPE_RULE_TARGETS:
+        read = _read(root, path, set(rules))
+        if isinstance(read, str):
+            errors.append(read)
+            continue
+        text, spans = read
+        blocks += [Rendered(path, name, text[slice(*spans[name])], new)
+                   for name, new in rules.items()]
+    return blocks, errors
+
+
+# ---------------------------------------------------------------------------
 # The whole tree
 # ---------------------------------------------------------------------------
 
@@ -1059,6 +1117,8 @@ def _targets(root: Path) -> dict[str, set[str]]:
     targets.setdefault(SPEC, set()).update(SIGNATURE_BLOCKS)
     for path in RESERVED_TARGETS:
         targets.setdefault(path, set()).add("reserved-names")
+    for path in TYPE_RULE_TARGETS:
+        targets.setdefault(path, set()).update({"ability-types", "key-types"})
     targets.setdefault(COMMANDS_TARGET, set()).add("command-options")
     data = load_limitations(root)
     if not isinstance(data, list):
@@ -1076,13 +1136,14 @@ def plan(
     known_signatures: dict[str | None, dict[str, str]] | None = None,
     reserved: tuple[Sequence[str], Sequence[str]] | None = None,
     commands: str | None = None,
+    rules: Mapping[str, str] | None = None,
     builtins: dict[str, list[str]] | None = None,
 ) -> tuple[list[Rendered], list[str]]:
     """Every block in the tree, as it is and as its source renders it, and
     every reason a block cannot be rendered.  `effects`, `host_rows`, `tag`,
-    `ceiling`, `sizes`, `known_signatures`, `reserved`, `commands` and
-    `builtins` stand in for the registries; by default the tree's own are
-    read."""
+    `ceiling`, `sizes`, `known_signatures`, `reserved`, `commands`, `rules`
+    and `builtins` stand in for the registries; by default the tree's own
+    are read."""
     names = list(effects) if effects is not None else effect_names()
     blocks, errors = effect_blocks(root, names)
     for more, more_errors in (
@@ -1098,6 +1159,7 @@ def plan(
         reserved_blocks(
             root, reserved if reserved is not None else reserved_names()),
         command_blocks(root, commands if commands is not None else command_table()),
+        type_rule_blocks(root, rules if rules is not None else type_rules()),
     ):
         blocks += more
         errors += more_errors

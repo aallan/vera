@@ -7,7 +7,8 @@ and effect handlers (State<T>, Exn<E>).
 
 from __future__ import annotations
 
-from typing import Callable, ClassVar
+import re
+from typing import Callable, ClassVar, NoReturn
 
 from vera import ast, naming, narrowing
 from vera.lowering import (
@@ -173,13 +174,12 @@ class CallsHandlersMixin:
         value_instrs = self.translate_expr(arg, env)
         if value_instrs is None:
             return None
+        self._derived_helper_capped = False
         composite = self._show_value(param_type, value_instrs)
         if composite is not None:
             return composite
 
-        raise CodegenSkip(
-            arg, f"show() not supported for type {vera_type!r}"
-        )
+        self._refuse_derived("show", arg, vera_type)
 
     #: The slot names `compare`'s two operands are bound under while its
     #: chain reads them: no type is spelled with a `$`, so neither can be a
@@ -303,13 +303,34 @@ class CallsHandlersMixin:
         # the constructor tag with each field's own hash, the field types
         # read off the checked type, see show) take `_hash_value`.
         param_type = vera_type
+        self._derived_helper_capped = False
         composite = self._hash_value(param_type, arg_instrs)
         if composite is not None:
             return composite
 
-        raise CodegenSkip(
-            arg, f"hash() not supported for type {vera_type!r}"
-        )
+        self._refuse_derived("hash", arg, vera_type)
+
+    def _refuse_derived(self, op: str, arg: ast.Expr,
+                        vera_type: str) -> NoReturn:
+        """Stop at a ``show`` or ``hash`` no rendering was generated for.
+
+        Which types have the operation is the check's question
+        (:func:`vera.abilities.satisfies`; E244, E613), so a type refused
+        here is an invariant.  Two operands say nothing of an ability and
+        are skipped (E602): a type nested past the helper depth cap, and one
+        nothing fixes (``show(None)``)."""
+        if self._derived_helper_capped:
+            raise CodegenSkip(
+                arg, f"{op}() of a type nested more than "
+                f"{self._derived_helper_depth_cap} deep")
+        # A container whose argument nothing fixes is named without it.
+        if (not self._eq_type_name_fully_concrete(vera_type)
+                or re.search(r"\b(Array|Tuple)\b(?!<)", vera_type)):
+            raise CodegenSkip(
+                arg, f"{op}() of a value whose type nothing fixes")
+        raise CodegenInvariantError(
+            f"no {op}() for type {vera_type!r}, which the check's ability "
+            f"judgment refuses", arg)
 
     def _translate_hash_string(
         self, arg_instrs: list[str],
@@ -634,6 +655,7 @@ class CallsHandlersMixin:
         never reach the cap (measured generation depth 1).
         """
         if self._derived_helper_depth >= self._derived_helper_depth_cap:
+            self._derived_helper_capped = True
             return None
         self._derived_helper_depth += 1
         try:
@@ -776,6 +798,10 @@ class CallsHandlersMixin:
         if base == "Unit":
             # value_instrs leaves nothing useful; drop it and emit "unit".
             return self._const_string("unit")
+        # A handle the host renders, unless this namespace declares its own
+        # `Decimal` (#1321/#1331).
+        if base == "Decimal" and not self._declares_adt(ptype):
+            return self._decimal_to_string_core(value_instrs)
 
         # #1321/#1331: a DECLARED `data Array` is not the container — it is
         # this namespace's own one-word ADT, and falling through to
@@ -828,6 +854,7 @@ class CallsHandlersMixin:
         # gets).  Uniform shapes recur at CONSTANT nesting depth and never
         # approach the cap.
         if self._ptype_nesting_depth(ptype) >= self._derived_helper_depth_cap:
+            self._derived_helper_capped = True
             return None
         seen = seen | {ptype}
 
@@ -1227,6 +1254,7 @@ class CallsHandlersMixin:
         # enclosing `hash` falls back to the clean E602 skip.  Uniform shapes
         # recur at constant nesting depth and never approach the cap.
         if self._ptype_nesting_depth(ptype) >= self._derived_helper_depth_cap:
+            self._derived_helper_capped = True
             return None
         seen = seen | {ptype}
 

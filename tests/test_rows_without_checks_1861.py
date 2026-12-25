@@ -1063,18 +1063,15 @@ WRITTEN_SITES: dict[str, tuple[str, str]] = {
         "  apply_fn(@F.0, Tuple(V, 0))\n}\n", "Tuple(…) construction"),
 }
 
-_STORES = ("set_elem", "map_key", "call_tuple_built")
-
 #: The cells whose rows no check guards, by the table's reason, which each
 #: asserts; every other cell's rows are checked.
 WRITTEN_DISCLOSED: dict[tuple[str, str], str] = {
     **{("nested", s): "a refinement over a refinement has no guard"
        for s in WRITTEN_SITES},
-    **{(b, s): "a construction store guards only a scalar-based refinement"
-       for b in ("data", "alias_data", "fn_alias") for s in _STORES},
     **{(b, "call_tuple_built"): "a construction store guards only a "
                                 "scalar-based refinement"
-       for b in ("alias_array", "param_array", "generic_reads_array")},
+       for b in ("data", "alias_data", "fn_alias", "alias_array",
+                 "param_array", "generic_reads_array")},
     **{(b, s): "the check has no written type to bind: the refinement is "
                "written over a generic declaration's type parameter, or "
                "nowhere"
@@ -1100,9 +1097,11 @@ WRITTEN_REFUTED = frozenset(
     | {(b, s) for b in ("alias_app_f64", "alias_app_bool", "alias_prim_f64")
        for s in ("call_head", "call_join", "set_elem", "map_key")})
 
-#: A `Set` element or a `Map` key over an `Array` value: refused at check.
+#: A `Set` element or a `Map` key of a type no collection is keyed by, a data
+#: type, an `Array` or a function: refused at check (#1732).
 WRITTEN_REFUSED = {(b, s): "E135"
-                   for b in ("alias_array", "param_array", "generic_reads_array")
+                   for b in ("data", "alias_data", "fn_alias", "alias_array",
+                             "param_array", "generic_reads_array")
                    for s in ("set_elem", "map_key")}
 
 #: The tuple built at the call, at a refinement whose written base is not

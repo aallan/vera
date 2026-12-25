@@ -1,8 +1,9 @@
--- Conformance: Map/Set with representation-transparent Future<T> entries (Chapter 9)
+-- Conformance: Map with representation-transparent Future<T> values (Chapter 9)
 -- Tests: Future<Int> / Future<String> map values, map_get round-trip, map_values,
--- array_concat over map_values, Set<Future<Int>> elements (#1097).
+-- array_concat over map_values, a Set of the awaited payload (#1097).  A Future
+-- is a value a Map holds, and neither a key nor an element (section 9.4.3).
 -- Future<T> is representation-transparent (#841): a Future<Int> IS an i64 and a
--- Future<String> IS an i32_pair, so the Map/Set host tag must strip the transparent
+-- Future<String> IS an i32_pair, so the Map's value tag must strip the transparent
 -- Future<...> wrapper to the payload rather than mis-tagging it as a single i32.
 -- Round-trip a Future<Int> map value: insert, map_get, await the payload.
 public fn roundtrip_int(@Unit -> @Int)
@@ -42,13 +43,13 @@ public fn concat_map_values(@Unit -> @Int)
   await(@Array<Future<Int>>.0[0]) + await(@Array<Future<Int>>.0[1]) + await(@Array<Future<Int>>.0[2]) + await(@Array<Future<Int>>.0[3])
 }
 
--- A Set<Future<Int>> element routes through the same host tag classifier.
+-- A Set takes the payload, which await gives, and not the Future.
 public fn set_future(@Unit -> @Int)
   requires(true)
   ensures(true)
   effects(<Async>)
 {
-  set_size(set_add(set_new(), async(7)))
+  set_size(set_add(set_new(), await(async(7))))
 }
 
 public fn main(@Unit -> @Unit)

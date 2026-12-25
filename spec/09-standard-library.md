@@ -281,7 +281,7 @@ For the compilation model of arrays, see Chapter 11, Section 11.12.
 
 ### 9.4.2 Set\<T\>
 
-`Set<T>` is a collection of unique elements. It requires the `Eq` and `Hash` abilities on `T` (see Section 9.8). Element types must be hashable primitives: `Int`, `Nat`, `Bool`, `Float64`, `String`, or `Byte`.
+`Set<T>` is a collection of unique elements. Its element type is one of the types a map's key is, and any other is a checker error (**E135**), by the rule and in the places Section 9.4.3 gives. Its operations use the `Eq` and `Hash` abilities on `T` (Section 9.8), which every one of those types satisfies.
 
 Set is an opaque built-in type, the persistent hash trie Section 9.4.3 describes for a map, whose entries hold elements alone; WASM code holds a set as one `i32` pointer. All operations are pure. `set_add` and `set_remove` return new sets and leave the one they were given unchanged, sharing every block the update does not change. Elements compare and are stored as a map's keys are, and `set_to_array` returns them in insertion order: an element added again keeps its first position and its first value (a `Float64` `-0.0` added first is read back as `-0.0` after `0.0` is added), and a removed element loses its position. Where the element type is a refinement over a scalar base (`Int`, `Nat`, `Float64`, `Bool`, `Byte`), `set_add` checks the element it adds against it, and a violating element traps with `Refinement violation in set element insert`; a refinement over any other base (a `String`), and one a generic alias writes over its own type parameter (`type Wrapped<T> = { @T | … }` at `Wrapped<Int>`), whose binder the check cannot name, is not checked there and is disclosed `E506` (Sections 2.6.5 and 6.4.3).
 
@@ -312,7 +312,15 @@ private fn set_demo(-> @Int)
 
 ### 9.4.3 Map\<K, V\>
 
-`Map<K, V>` is a key-value mapping. It requires the `Eq` and `Hash` abilities on `K` (see Section 9.8). Keys must be hashable primitive types: `Int`, `Nat`, `Bool`, `Float64`, `String`, or `Byte`. Values must be primitives (`Int`, `Nat`, `Bool`, `Byte`, `Float64`, `String`), ADT heap-pointer types (`Option<T>`, `Result<T, E>`), or other `Map` values. `Array<T>` values are not supported as Map values: a `Map` with an `Array` key or value is a checker error (**E135**, Section 2.2).
+`Map<K, V>` is a key-value mapping. The key type `K` is one of these primitive types, or a refinement or an alias of one:
+
+<!-- render_lists:begin key-types -->
+- `Int`, `Nat`, `Bool`, `Float64`, `String` or `Byte`.
+<!-- render_lists:end key-types -->
+
+Any other key type is a checker error (**E135**): a data type, `Decimal`, a collection, a tuple, a function type, a `Future`, `Unit` and `Never` are none of these. The rule holds wherever a key type is chosen: where a type is written, an alias's body, an alias's type argument and a data type's field included; where the checker infers it (`map_insert(map_new(), Some(1), 1)`); and where a type argument chooses it, a data type's at the type that holds the `Map`, and a generic function's at the call that chooses it, through any chain of calls. It is narrower than the `Eq` and `Hash` abilities (Section 9.8), which some data types satisfy: a collection compares a key by its value or a `String`'s content and runs no derived comparison. To key a map by a data type, key it by a `String` or a number that identifies the value, a field for example. The value's `show` text identifies it where every part of it is an `Int`, a `Nat`, a `Bool`, a `Byte` or `Unit`, and not in general: `show` writes a `String` inside a value unquoted (Section 9.8.2), so `Pair("a, b", "c")` and `Pair("a", "b, c")` have one text, and the equal `Decimal` values `1` and `1.00` have two.
+
+Values must be primitives (`Int`, `Nat`, `Bool`, `Byte`, `Float64`, `String`), ADT heap-pointer types (`Option<T>`, `Result<T, E>`), or other `Map` values. `Array<T>` values are not supported as Map values: a `Map` with an `Array` value is a checker error (**E135**, Section 2.2).
 
 Map is an opaque built-in type: a persistent hash trie in the module's own heap, a 32-way branch for each five bits of a key's hash with the entries below them, and its operations are functions the module carries, generated for each key and value representation the program uses. No host implements one. WASM code holds a map as one `i32` pointer. All operations are pure. `map_insert` and `map_remove` return new maps and leave the one they were given unchanged, sharing every block the update does not change: an update copies the branches on its key's path, at most thirteen, so its time and space grow with the trie's depth, not with the map's size. Where the key or value type is a refinement over a scalar base (`Int`, `Nat`, `Float64`, `Bool`, `Byte`), `map_insert` checks the key and the value it inserts against it, and a violating one traps with `Refinement violation in map key insert` or `Refinement violation in map value insert`; a refinement over any other base (a `String`, an `Option`), and a key's refinement a generic alias writes over its own type parameter (`type Wrapped<T> = { @T | … }` at `Wrapped<Int>`), whose binder the check cannot name, is not checked there and is disclosed `E506` (Sections 2.6.5 and 6.4.3).
 
@@ -337,7 +345,7 @@ A `String` key hashes by SipHash-1-3 over its UTF-8 bytes under a 128-bit key dr
 | `map_values(m)` | `forall<K, V> Map<K, V> -> Array<V>` | All values as an array |
 <!-- render_lists:end signatures-map -->
 
-All Map operations require `Eq<K>` and `Hash<K>` ability constraints.
+A generic function over a `Map<K, V>` needs no `where` clause for `K`: the type each call gives `K` is held to the key types above at that call.
 
 **Example:**
 
@@ -3023,7 +3031,7 @@ Returns the value of the named attribute if the node is an `HtmlElement` with th
 
 ## 9.8 Abilities
 
-> **Status: Implemented.** Four built-in abilities (`Eq`, `Ord`, `Hash`, `Show`) are fully compilable. Supported types: Int, Nat, Bool, Float64, String, Byte, Unit. `Eq` derivation is **structural** ([#773](https://github.com/aallan/vera/issues/773)): a simple enum, or an ADT every field of which is itself `Eq` (an `Eq` primitive, `String` included and compared by content, or a nested `Eq` ADT, compared recursively, including recursive types), supports `Eq` automatically. Fields with no `Eq` semantics (`Array`, `Map`, host handles) make the ADT non-derivable. `Show` and `Hash` derive **structurally** for composite types too ([#911](https://github.com/aallan/vera/issues/911)): ADT, `Tuple`, `Option`, `Result`, and `Array`, recursing into each field/element by its own `show`/`hash` (see §9.8.2), including directly-recursive ADTs (`List<T>`, `Tree<T>`), which lower to a generated self-calling helper ([#924](https://github.com/aallan/vera/issues/924)). The built-in `Ordering` ADT (`Less`, `Equal`, `Greater`) is available for `Ord`'s `compare` operation.
+> **Status: Implemented.** Four built-in abilities (`Eq`, `Ord`, `Hash`, `Show`) are fully compilable, each for the types Section 9.8.1 lists. `Eq` derivation is **structural** ([#773](https://github.com/aallan/vera/issues/773)): a simple enum, or an ADT every field of which is itself `Eq` (an `Eq` primitive, `String` included and compared by content, or a nested `Eq` ADT, compared recursively, including recursive types), supports `Eq` automatically. Fields with no `Eq` semantics (`Array`, `Map`, host handles) make the ADT non-derivable. `Show` and `Hash` derive **structurally** for composite types too ([#911](https://github.com/aallan/vera/issues/911)): ADT, `Tuple`, `Option`, `Result`, and `Array`, recursing into each field/element by its own `show`/`hash` (see §9.8.2), including directly-recursive ADTs (`List<T>`, `Tree<T>`), which lower to a generated self-calling helper ([#924](https://github.com/aallan/vera/issues/924)). The built-in `Ordering` ADT (`Less`, `Equal`, `Greater`) is available for `Ord`'s `compare` operation.
 
 Vera supports restricted abilities for constraining type variables in generic functions. To support practical generic programming (sorting, hashing, serialisation), type variables need constraints. Vera adopts restricted abilities rather than full typeclasses:
 
@@ -3058,7 +3066,7 @@ Key design points:
 
 4. **`ability` declarations** look like `effect` declarations (using `op` for operations), keeping the language syntactically consistent.
 
-5. **Constraint syntax** uses `forall<T where Ability<T>>`, consistent with the placeholder noted in Chapter 2, Section 2.7.1. A constraint holds for every type the generic is instantiated at: the checker holds it against the type arguments it infers at each call, and at each call those instances make in turn, and refuses a type that does not satisfy it at the call that chooses it (**E613**), naming the chain of instances from that call.
+5. **Constraint syntax** uses `forall<T where Ability<T>>`, consistent with the placeholder noted in Chapter 2, Section 2.7.1. A constraint holds for every type the generic is instantiated at: the checker holds it against the type arguments it infers at each call, and at each call those instances make in turn, and refuses a type that does not satisfy it at the call that chooses it (**E613**), naming the chain of instances from that call. An ability operation, `==` or `!=` on a value of a type parameter that carries no constraint is held to the same rule in each instance, and refused at the same call.
 
 This design draws on Roc's abilities (no HKTs by design, auto-derivable) and Gleam's validation that useful languages need not have typeclasses.
 
@@ -3069,6 +3077,15 @@ An ability's operation is called bare: at a type that satisfies the ability, or 
 ### 9.8.1 Built-in Abilities
 
 Four abilities are built into the language. Each is auto-satisfied for primitive types and (where noted) for ADTs composed of satisfying types. The declarations below show their interfaces; the abilities are in scope in every program, and a program that declares one of them is refused (**E185**).
+
+<!-- render_lists:begin ability-types -->
+- `Eq`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte` and `Unit`; a data type each of whose fields has a type that satisfies `Eq`.
+- `Ord`: `Int`, `Nat`, `Float64`, `String` and `Byte`.
+- `Hash`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte` and `Unit`; `Array` or `Tuple` of types that satisfy `Hash`; a data type each of whose fields has a type that satisfies `Hash`.
+- `Show`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte`, `Unit` and `Decimal`; `Array` or `Tuple` of types that satisfy `Show`; a data type each of whose fields has a type that satisfies `Show`.
+<!-- render_lists:end ability-types -->
+
+A refinement satisfies what the type it refines does. No other type satisfies an ability: a function type satisfies none, and neither does a `Map` or a `Set`, so a data type with a field of one, `Json` for example, derives none.
 
 **Eq\<T\>**: equality comparison.
 
@@ -3081,7 +3098,7 @@ ability Eq<T> {
 
 Operation: `eq(@T, @T -> @Bool)`. Returns `true` if the two values are structurally equal.
 
-Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and ADTs whose constructors contain only Eq-satisfying field types (auto-derivation). Simple enums (all-nullary constructors) always satisfy Eq.
+An ADT whose constructors contain only Eq-satisfying field types satisfies it by derivation (§9.8.2). Simple enums (all-nullary constructors) always satisfy Eq.
 
 **Ord\<T\>**: ordering comparison.
 
@@ -3105,7 +3122,7 @@ public data Ordering {
 }
 ```
 
-Satisfied by: Int, Nat, Float64, Byte, String, the orderable types on which the ordering operators `<` / `>` / `<=` / `>=` are defined (Chapter 4, Section 4.5), and `compare` shares that domain. On each of them `compare` is a total order: for every `a` and `b` exactly one of `Less`, `Equal` and `Greater` is returned, `compare(a, b)` is `Less` exactly where `compare(b, a)` is `Greater`, and `Less` and `Equal` are each transitive. On `Int`, `Nat`, `Byte` and `String` it is the three-way if-chain `a < b ? Less : (a == b ? Equal : Greater)` (Chapter 6, Section 6.4).
+The types that satisfy it are the orderable types, on which the ordering operators `<` / `>` / `<=` / `>=` are defined (Chapter 4, Section 4.5). On each of them `compare` is a total order: for every `a` and `b` exactly one of `Less`, `Equal` and `Greater` is returned, `compare(a, b)` is `Less` exactly where `compare(b, a)` is `Greater`, and `Less` and `Equal` are each transitive. On `Int`, `Nat`, `Byte` and `String` it is the three-way if-chain `a < b ? Less : (a == b ? Equal : Greater)` (Chapter 6, Section 6.4).
 
 On `Float64` it is the same chain over the numbers, `-0.0` and `0.0` `Equal`, with every NaN one value that sorts after every number: `compare(nan(), x)` is `Greater` and `compare(x, nan())` is `Less` for every `x` that is not a NaN, and `compare(a, b)` is `Equal` for any two NaNs, whatever their bit patterns. This is the order a `Map` or `Set` key is compared in (Section 9.4.3). `compare` and `==` therefore differ on a NaN alone: `compare(nan(), nan())` is `Equal` where `nan() == nan()` is `false`, and `<` and `>` stay IEEE 754's comparisons, `false` with a NaN operand (Section 4.5). Sort `Float64` values with `compare`, not with `<`: `array_sort_by` over `[3.0, nan(), 1.0, 2.0]`, with a comparator that returns `compare` of its two arguments, puts the NaN last, and `show` of the result is `[1.0, 2.0, 3.0, nan]` ([#1978](https://github.com/aallan/vera/issues/1978)).
 
@@ -3122,7 +3139,7 @@ ability Hash<T> {
 
 Operation: `hash(@T -> @Int)`. Returns a deterministic integer hash of the value, the same in every run: a `String`'s is FNV-1a over its UTF-8 bytes. Two values `eq` calls equal hash alike. A `Float64` is hashed in the canonical form a `Map` key is (Section 9.4.3), `-0.0` as `0.0` and every NaN as one NaN, so `hash(-0.0) == hash(0.0)` and every NaN has one hash whatever its bit pattern; a composite's derived hash (Section 9.8.2) hashes each `Float64` field or element the same way, so `hash(Some(-0.0)) == hash(Some(0.0))` ([#1978](https://github.com/aallan/vera/issues/1978)). The keyed hash a `Map` or `Set` gives a `String` key (Section 9.4.3) is the collection's own and does not change it.
 
-Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADTs, `Tuple`, `Option`, `Result`, and `Array`) whose fields/elements are themselves `Hash`-satisfying (structural auto-derivation, §9.8.2).
+A composite type whose fields or elements all satisfy `Hash` satisfies it by derivation (§9.8.2). `hash` of a type that does not satisfy `Hash` is a checker error (**E244**): `Decimal` does not, and neither does a composite that holds one.
 
 **Show\<T\>**: string representation.
 
@@ -3135,7 +3152,7 @@ ability Show<T> {
 
 Operation: `show(@T -> @String)`. Returns a human-readable string representation.
 
-Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADTs, `Tuple`, `Option`, `Result`, and `Array`) whose fields/elements are themselves `Show`-satisfying (structural auto-derivation, §9.8.2).
+A composite type whose fields or elements all satisfy `Show` satisfies it by derivation (§9.8.2). `show` of a type that does not satisfy `Show` is a checker error (**E244**). `show(@Decimal)` is backed by `decimal_to_string` (§9.7.2).
 
 `show(@Byte)` is backed by `byte_to_string` and prints the byte's value in decimal, `"0"` to `"255"`, as `show(@Nat)` prints a number ([#509](https://github.com/aallan/vera/issues/509)).
 

@@ -155,7 +155,7 @@ def test_precondition_invariant_error_surfaces_as_e699(monkeypatch) -> None:
     matching the body and postcondition paths.
 
     Pre-#939 the precondition-compile `try/except` in `_compile_fn` caught only
-    `(AdtEqNotDerivableError, CodegenSkip)` — the two types #922 added — but NOT
+    `CodegenSkip` — the type #922 added — but NOT
     `CodegenInvariantError`.  A `@T.n` read inside a `requires` clause of a
     generic instantiated at Unit hits the dangling-slot invariant in
     `_translate_slot_ref`, and pre-#939 that escaped `_compile_fn` uncaught (a
@@ -187,7 +187,7 @@ def test_postcondition_invariant_error_surfaces_as_e699(monkeypatch) -> None:
     (precondition, postcondition, body, closure).
 
     Pre-fix the postcondition-compile `try/except` in `_compile_fn` caught only
-    `(AdtEqNotDerivableError, CodegenSkip)`, so a `@T.n` read in an `ensures`
+    `CodegenSkip`, so a `@T.n` read in an `ensures`
     clause of a generic instantiated at a zero-size type (`Future<Unit>`)
     escaped `_compile_fn` uncaught — a raw traceback on a `check`-green program
     (the confirmed #939-review crash).  Forces the raise at the

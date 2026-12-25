@@ -239,6 +239,13 @@ def _signature_tables() -> str:
     return "# Chapter nine\n\n" + "".join(parts)
 
 
+#: The two blocks of the types an ability holds for and a collection is
+#: keyed by, each stale.
+_TYPE_RULES = "".join(
+    f"\n<!-- render_lists:begin {block} -->\n- stale\n"
+    f"<!-- render_lists:end {block} -->\n"
+    for block in ("ability-types", "key-types"))
+
 #: The roster and the signature tables, each block stale.
 _REGISTRY_FILES = {
     RL.ROSTER: (
@@ -254,9 +261,10 @@ _REGISTRY_FILES = {
         "// render_lists:end element-sizes\n"
         "export function f() {}\n"
     ),
-    RL.SPEC: _signature_tables(),
+    RL.SPEC: _signature_tables() + _TYPE_RULES,
     **{path: ("# A document\n\n<!-- render_lists:begin reserved-names -->\n"
-              "- stale\n<!-- render_lists:end reserved-names -->\n")
+              "- stale\n<!-- render_lists:end reserved-names -->\n"
+              + (_TYPE_RULES if path in RL.TYPE_RULE_TARGETS else ""))
        for path in RL.RESERVED_TARGETS},
     RL.COMMANDS_TARGET: ("# The toolchain\n\n<!-- render_lists:begin command-options -->\n"
                          "| stale |\n<!-- render_lists:end command-options -->\n"),
@@ -584,6 +592,7 @@ class TestEffects:
         _write(root / "vera" / "types.py", _PLANTED_TYPES)
         _write(root / "vera" / "prelude.py", _PLANTED_PRELUDE)
         _write(root / "vera" / "environment.py", _PLANTED_ENVIRONMENT)
+        _write(root / "vera" / "abilities.py", _PLANTED_ABILITIES)
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
         env["PYTHONIOENCODING"] = "utf-8"
 
@@ -608,6 +617,10 @@ class TestEffects:
         assert '["gamma_op", "gamma", ""],' in roster
         spec = (root / RL.SPEC).read_text(encoding="utf-8")
         assert "| `abs` | `Gamma -> Gamma` |" in spec
+        assert "- `Eq`: `Gamma`.\n" in spec and "- `Delta`.\n" in spec
+        assert ("- `Show`: `Gamma` and `Beta`; `Zeta` or `Eta` of types that"
+                " satisfy `Show`; a data type each of whose fields has a type"
+                " that satisfies `Show`.\n") in spec
         fresh = run("--check")
         assert fresh.returncode == 0, fresh.stdout + fresh.stderr
 
@@ -647,6 +660,18 @@ class FunctionType:
 
 def pretty_type(ty):
     return str(ty)
+"""
+_PLANTED_ABILITIES = """\
+class _Ability:
+    named, by_component, derives = ("Gamma",), (), False
+
+
+class _Derived:
+    named, by_component, derives = ("Gamma", "Beta"), ("Zeta", "Eta"), True
+
+
+ABILITIES = {"Eq": _Ability(), "Show": _Derived()}
+KEY_TYPES = ("Delta",)
 """
 _PLANTED_PRELUDE = """\
 def reserved_function_names():
@@ -1124,10 +1149,12 @@ class TestCheckAndWrite:
         assert not isinstance(data, list), data
         # The roster, the handle tag and the element sizes in the browser
         # runtime are three blocks; the command options and the heap's
-        # ceiling one each; each grammar has the three built-in lists.
+        # ceiling one each; each grammar has the three built-in lists, and
+        # each document of the type rules shows two.
         expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 3
                     + len(RL.GRAMMARS) * len(RL.BUILTIN_BLOCKS)
-                    + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 2)
+                    + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 2
+                    + 2 * len(RL.TYPE_RULE_TARGETS))
         assert len({(b.path, b.name) for b in blocks}) == len(blocks) == expected
 
 
@@ -1198,6 +1225,32 @@ class TestRegistryBlocks:
         from vera.heap_layout import PAIR_BYTES, POINTER_BYTES
 
         assert RL.element_sizes() == (PAIR_BYTES, POINTER_BYTES)
+
+    def test_the_type_rules_render_from_their_source_and_move_alone(
+            self, tmp_path: Path) -> None:
+        """Each document shows the ability and the key lists it is given (the
+        tree's own are `vera.abilities`'s, #1732), and a different list
+        changes that block in each and no other."""
+        root = _tree(tmp_path)
+        rules = {"ability-types": "- `Eq`: `Int`.\n", "key-types": "- `Int`.\n"}
+        before, errors = RL.plan(root, rules=rules)
+        assert errors == []
+        after, _ = RL.plan(root, rules={**rules, "key-types": "- `Nat`.\n"})
+        for path in RL.TYPE_RULE_TARGETS:
+            assert _rendered(before)[(path, "ability-types")] == rules["ability-types"]
+            assert _rendered(after)[(path, "key-types")] == "- `Nat`.\n"
+        moved = [(b.path, b.name) for b, c in zip(before, after) if b.new != c.new]
+        assert moved == [(path, "key-types") for path in RL.TYPE_RULE_TARGETS]
+
+    def test_the_tree_type_rules_name_every_type_the_module_lists(self) -> None:
+        from vera.abilities import ABILITIES, KEY_TYPES
+
+        rules = RL.type_rules()
+        assert re.findall(r"`(\w+)`", rules["key-types"]) == list(KEY_TYPES)
+        for line, (ability, rule) in zip(
+                rules["ability-types"].splitlines(), ABILITIES.items(), strict=True):
+            named = re.findall(r"`(\w+)`", line.split(";")[0])
+            assert named == [ability, *rule.named]
 
     def test_a_row_gets_its_signature_and_keeps_its_words(self, tmp_path: Path) -> None:
         root = _tree(tmp_path)

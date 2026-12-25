@@ -1037,7 +1037,8 @@ STAGES: tuple[Stage, ...] = (
 
 #: The codes `vera/checker/calls.py` reports at one of the call's arguments,
 #: which keeps its own position.
-_AT_AN_ARGUMENT = frozenset({"E202", "E204", "E207", "E213", "E241", "E242"})
+_AT_AN_ARGUMENT = frozenset({"E202", "E204", "E207", "E213", "E241", "E242",
+                             "E244"})
 
 #: And the ones no pipe can draw.
 _NO_PIPE = {

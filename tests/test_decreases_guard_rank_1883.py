@@ -886,13 +886,13 @@ public fn main(@Nat -> @Nat)
 
 _C = "  requires(true)\n  ensures(true)\n"
 _DATA = "private data L { Nil, Cons(Int, L) }\n\n"
-_DROP = "  let @Int = hash(@Decimal.0);\n"
+_DROP = "  let @Int = hash(None);\n"
 
 
 def _walk(name: str, *, decimal: bool = False, ensures: str = "true",
           lead: str = "", nil: str = "nat_to_int(@Nat.0)") -> str:
     """`name` walks a list `L` under `decreases(@L.0)`; with *decimal* it
-    carries a `Decimal` for its dropper."""
+    carries a `Decimal` too, so its signature is not its survivor's."""
     extra = ", @Decimal" if decimal else ""
     again = ", @Decimal.0" if decimal else ""
     return (
@@ -914,7 +914,7 @@ _G = "private fn g(@Decimal -> @Int)\n" + _C + "  effects(pure)\n{\n" + _DROP + 
 _SHARED_DROPS = {
     "body": _walk("gone", decimal=True, lead=_DROP),
     "postcondition": _walk("gone", decimal=True,
-                           ensures="hash(@Decimal.0) == 0"),
+                           ensures="hash(None) == 0"),
     "caller": _G + _walk("gone", decimal=True, nil="g(@Decimal.0)"),
     "owned_where_helper": (
         "private fn f(@Decimal, @L -> @Int)\n" + _C + "  effects(pure)\n{\n"

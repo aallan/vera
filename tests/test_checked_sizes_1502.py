@@ -413,6 +413,9 @@ def _structural_program(name: str, class_name: str) -> str | None:
     if not sig.forall and class_name != next(iter(STRUCTURAL_TYPES)):
         return None
     subst = {v: STRUCTURAL_TYPES[class_name] for v in (sig.forall or ())}
+    if name == "map_values":
+        # The result holds the values, and a key is one of few types (E135).
+        subst["K"] = PrimitiveType("Int")
     value_params: list[str] = []
     for p in sig.params:
         if isinstance(p, FunctionType):
@@ -441,10 +444,12 @@ def _structural_program(name: str, class_name: str) -> str | None:
 
 
 def _refused(name: str, class_name: str) -> bool:
-    """A cell the checker refuses as a program (E135): a `Map` or `Set`
-    holds no `Array` (spec §9.4)."""
-    return (name in ("map_keys", "map_values", "set_to_array")
-            and class_name == "Array<Int>")
+    """A cell the checker refuses as a program (E135): a `Map`'s key and a
+    `Set`'s element are a primitive (spec §9.4.3, #1732), and a `Map`'s
+    value is no `Array`."""
+    if name in ("map_keys", "set_to_array"):
+        return class_name in ("Box", "Array<Int>")
+    return name == "map_values" and class_name == "Array<Int>"
 
 
 @pytest.mark.parametrize("class_name", list(STRUCTURAL_TYPES))

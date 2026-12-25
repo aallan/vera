@@ -33,15 +33,17 @@ entry and nothing else: a remove that leaves one moves the entry up.
 instance's name spells it (``map_insert$ks_vi``): ``i`` an `Int` or `Nat`
 (i64), ``f`` a `Float64` (f64), ``s`` a `String` (``ptr``, ``len``), ``y`` a
 `Bool` or `Byte` (i32, one byte in an array), and ``b`` any other value, a
-heap pointer (i32).  Its word is the value widened to 64 bits; a `String`'s
+heap pointer (i32): a map's value, or the key or element of a collection
+nothing fixes one for, which holds none.  Its word is the value widened to 64 bits; a `String`'s
 is ``ptr | len << 32``, the pair as it lies in an array cell.
 
 **Keys.**  A `String` key's hash is SipHash-1-3 of its bytes under the
 instantiation's key (below).  Any other key's is the 64-bit finalizer of
 MurmurHash3 over its word: an `Int`'s own value, a `Float64`'s canonical
-bit pattern, a `Bool`'s or `Byte`'s value, and a heap key's address, as a
-heap key's equality is (#1732).  The finalizer is a bijection, so two such keys never
-share a hash.  Keys compare by SameValueZero, and a `String` by content
+bit pattern, a `Bool`'s or `Byte`'s value.  The finalizer is a bijection, so
+two such keys never share a hash.  These are the types a collection is keyed
+by (``vera.abilities.KEY_TYPES``); the check refuses any other, whose word is
+an address and says nothing of its value.  Keys compare by SameValueZero, and a `String` by content
 (``$eq_String``).  A `Float64` key is hashed and compared in its canonical
 form (``-0.0`` as ``0.0``, every NaN as one NaN, ``$hamt$canon``) and stored
 as given, so a store never changes the value it is handed (#1898): its hash
