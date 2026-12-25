@@ -149,12 +149,18 @@ _MD_WALK = 0
 # The three HTML readers are Vera code in the library (#1731) and walk the
 # tree over frames on the heap (`vera_html_walk`): the step log, the frame
 # array and the tuples each step pushes are dropped when the call returns.
-# On `HtmlText("a")`, `html_to_string` allocates 200 bytes a call and keeps
-# 24, `html_query` 172 and keeps 36, and `html_text` 80 and keeps 24; the
+# On `HtmlText("a")`, `html_to_string` allocates 248 bytes a call and keeps
+# 24, `html_query` 188 and keeps 36, and `html_text` 96 and keeps 24; the
 # host implementations dropped nothing.
-_HTML_TO_STRING = 176
-_HTML_QUERY = 136
-_HTML_TEXT = 56
+_HTML_TO_STRING = 224
+_HTML_QUERY = 152
+_HTML_TEXT = 72
+# `html_parse("<p>a</p>")` is Vera code there too: it keeps the tree, 196
+# bytes with the cell's own 12 (the `Ok` 16, the document 24, its `None` 16
+# and its array of one 16, the element 32, its name 8, its empty map 24 and
+# its array of one 16, the text 24 and its string 8), and drops 736: its
+# frames, the state each token returns and the pieces of the text it joins.
+_HTML_PARSE = 736
 
 CELLS: dict[str, Cell] = {
     "array_append": Cell("Array<Int>", _A, "array_append(@Array<Int>.0, 3)", 48),
@@ -273,7 +279,8 @@ CELLS: dict[str, Cell] = {
     "json_get_bool": Cell("Option<Bool>", _N, 'json_get_bool(@Json.0, "k")', 28, _PRELUDE),
     "json_get_int": Cell("Option<Int>", _N, 'json_get_int(@Json.0, "k")', 28, _PRELUDE),
     "json_get_array": Cell("Option<Array<Json>>", _N, 'json_get_array(@Json.0, "k")', 28, _PRELUDE),
-    "html_parse": Cell("Result<HtmlNode, String>", "", 'html_parse("<p>a</p>")', 132),
+    "html_parse": Cell("Result<HtmlNode, String>", "", 'html_parse("<p>a</p>")', 196,
+                       _HTML_PARSE),
     "html_to_string": Cell("String", _H, "html_to_string(@HtmlNode.0)", 24,
                            _HTML_TO_STRING),
     # #1731: `html_query` returns a `Result`, whose `Ok` box (16) holds the

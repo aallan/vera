@@ -20,9 +20,8 @@ from tests.codegen_helpers import (
 
 class TestHtmlCollection:
     """HtmlNode ADT built-in operations: html_parse, html_to_string,
-    html_query, html_text, html_attr.  The parser is a host import; the
-    readers and html_attr are the library's, compiled into the module
-    (#1731), and html_query returns a Result."""
+    html_query, html_text, html_attr.  All five are the library's, compiled
+    into the module (#1731), and html_query returns a Result."""
 
     def test_html_parse_valid(self) -> None:
         """html_parse of valid HTML returns Ok."""
@@ -95,9 +94,12 @@ public fn main(-> @Int)
 {
   let @Result<HtmlNode, String> = html_parse("<a href=\\"url\\">link</a>");
   match @Result<HtmlNode, String>.0 {
-    Ok(@HtmlNode) -> match html_attr(@HtmlNode.0, "href") {
-      Some(@String) -> string_length(@String.0),
-      None -> 0
+    Ok(@HtmlNode) -> match html_query(@HtmlNode.0, "a") {
+      Ok(@Array<HtmlNode>) -> match html_attr(@Array<HtmlNode>.0[0], "href") {
+        Some(@String) -> string_length(@String.0),
+        None -> 0
+      },
+      Err(@String) -> 0 - 2
     },
     Err(@String) -> 0 - 1
   }
@@ -113,9 +115,12 @@ public fn main(-> @Int)
 {
   let @Result<HtmlNode, String> = html_parse("<p>text</p>");
   match @Result<HtmlNode, String>.0 {
-    Ok(@HtmlNode) -> match html_attr(@HtmlNode.0, "class") {
-      Some(@String) -> 1,
-      None -> 0
+    Ok(@HtmlNode) -> match html_query(@HtmlNode.0, "p") {
+      Ok(@Array<HtmlNode>) -> match html_attr(@Array<HtmlNode>.0[0], "class") {
+        Some(@String) -> 1,
+        None -> 0
+      },
+      Err(@String) -> 0 - 2
     },
     Err(@String) -> 0 - 1
   }
@@ -124,7 +129,8 @@ public fn main(-> @Int)
         assert _run(source) == 0
 
     def test_html_parse_invalid(self) -> None:
-        """Malformed HTML still parses leniently (best-effort)."""
+        """html_parse is strict (spec 9.7.4): an element with no end tag is
+        an Err, which names it and where it begins."""
         source = """
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
@@ -132,38 +138,23 @@ public fn main(-> @Int)
   let @Result<HtmlNode, String> = html_parse("<p>unclosed");
   match @Result<HtmlNode, String>.0 {
     Ok(@HtmlNode) -> 1,
-    Err(@String) -> 0
+    Err(@String) -> if @String.0 == "html_parse: <p> at byte 0 is not closed" then { 2 } else { 3 }
   }
 }
 """
-        assert _run(source) == 1
-
-    def test_html_parse_wat_import(self) -> None:
-        """html_parse generates a WASM host import, and no reader."""
-        source = """
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{
-  let @Result<HtmlNode, String> = html_parse("<p>x</p>");
-  1
-}
-"""
-        result = _compile_ok(source)
-        assert '(import "vera" "html_parse"' in result.wat
-        for reader in ("html_to_string", "html_query", "html_text"):
-            assert f'"{reader}"' not in result.wat
-            assert f"$:{reader} " not in result.wat
+        assert _run(source) == 2
 
     @pytest.mark.parametrize(("reader", "call"), [
+        ("html_parse", 'match html_parse("<p>x</p>") { Ok(@HtmlNode) -> 1, Err(@String) -> 0 }'),
         ("html_to_string", 'string_length(html_to_string(HtmlText("x")))'),
         ("html_query", 'match html_query(HtmlElement("div", map_new(), [HtmlText("x")]), "div") '
                        '{ Ok(@Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0), '
                        'Err(@String) -> 0 }'),
         ("html_text", 'string_length(html_text(HtmlText("hello")))'),
     ])
-    def test_a_reader_is_compiled_in_not_imported(self, reader: str, call: str) -> None:
-        """#1731: each reader is a function of the module, and the module
-        imports no HTML host function for it, html_parse included."""
+    def test_it_is_compiled_in_not_imported(self, reader: str, call: str) -> None:
+        """#1731: each HTML function is a function of the module, and the
+        module imports no HTML host function."""
         source = f"""
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
@@ -171,7 +162,7 @@ public fn main(-> @Int)
 """
         result = _compile_ok(source)
         assert f"(func $:{reader} " in result.wat
-        assert "$:vera_html_walk " in result.wat
+        assert ("$:vera_html_walk " in result.wat) == (reader != "html_parse")
         assert '(import "vera" "html_' not in result.wat
 
     def test_html_query_by_class(self) -> None:
@@ -318,7 +309,8 @@ public fn main(-> @Int)
               None -> 0
             },
           HtmlText(@String) -> 0,
-          HtmlComment(@String) -> 0
+          HtmlComment(@String) -> 0,
+          HtmlDocument(@Option<String>, @Array<HtmlNode>) -> 0
         }
       } else { 0 }
     },
