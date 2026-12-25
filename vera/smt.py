@@ -1259,6 +1259,21 @@ def _validated_budget(value: int | str, source: str) -> int:
 Z3_MAX_TIMEOUT_MS = 2**32 - 1
 
 
+@dataclass
+class RangedValue:
+    """A data value whose type's ranges are stated of it as one fact, or
+    read at it (#1731, ``ContractVerifier._note_ranges``)."""
+
+    #: The value, held so its id is not reused while the record stands.
+    term: z3.ExprRef
+    #: The index variables of the element quantifiers it stands under.
+    bound: tuple[z3.ExprRef, ...]
+    #: Whether its own level can be read out of the fact.
+    read: bool = False
+    #: The keys of the types the fact is written of it at.
+    written: set[str] = field(default_factory=set)
+
+
 class SmtContext:
     """Z3 solver context with AST-to-Z3 expression translation."""
 
@@ -1338,6 +1353,28 @@ class SmtContext:
         #: a call's guard omits a fact this holds (`A and (A implies F)` is
         #: `A and F`).
         self.standing_premises: tuple[z3.ExprRef, ...] = ()
+        #: The premises `_standing_keys` was built from, and their keys
+        #: (`holds_as_premise`).
+        self._standing_keys: tuple[
+            tuple[z3.ExprRef, ...], frozenset[int]] = ((), frozenset())
+        #: Each term `alpha_key` has read, by id, held beside its key so the
+        #: id is not freed and reused while the key stands; and the number
+        #: of each form that holds a quantifier.
+        self._alpha_keys: dict[int, tuple[z3.ExprRef, int]] = {}
+        self._alpha_forms: dict[tuple[object, ...], int] = {}
+        #: By sort: the data types whose ranges are stated of a value of it,
+        #: and those values by id (#1731, ``ContractVerifier._note_ranges``).
+        self.range_types: dict[int, dict[str, Type]] = {}
+        self.range_values: dict[int, dict[int, RangedValue]] = {}
+        #: The values a call's argument was followed through to the ranges
+        #: it earns, by id, type and whether they were asked of it
+        #: (``ContractVerifier._earn_ranges``), each held beside its id.
+        self.range_earned: dict[tuple[int, str, bool], z3.ExprRef] = {}
+        #: The elements an array literal was written with, by the id of the
+        #: constant that stands for it, held beside its id: the axioms that
+        #: relate the two are not read back out of the solver.
+        self.literal_elements: dict[
+            int, tuple[z3.ExprRef, tuple[z3.ExprRef, ...]]] = {}
         #: The function's parameters, each constant with its declared type
         #: (#1928): a call's guard also omits what the caller's premise
         #: states of a component of one, read off the parameter's type.
@@ -1523,6 +1560,11 @@ class SmtContext:
         # ([z3 fact], [z3 range fact]).  None when no verifier is driving
         # (pure-SMT tests).
         self._call_binding_hook: Any = None
+        # Optional hook (injected by the verifier) told of each construction
+        # the program writes, so that the ranges its type states can be read
+        # of it (#1731, ``ContractVerifier._read_ranges``).  Signature
+        # (smt, type, term).  None when no verifier is driving.
+        self._construction_hook: Any = None
         # Optional hook (injected by the verifier) returning what a call's
         # declared return type says about its result beyond its head
         # refinement (#1706): the refinements written INSIDE it, an
@@ -3297,6 +3339,8 @@ class SmtContext:
             "_lit", expr, tuple(e.get_id() for e in element_z3s))
         lit_const = z3.Const(lit_name, array_sort)
         self._vars[lit_name] = lit_const
+        self.literal_elements[lit_const.get_id()] = (
+            lit_const, tuple(element_z3s))
         if any(self._mentions_stand_in(e) for e in element_z3s):
             # An element the translation had no term for is a stand-in, and
             # the literal is built on it: a refutation over the literal's
@@ -4567,6 +4611,62 @@ class SmtContext:
         if not facts:
             return None
         return facts[0] if len(facts) == 1 else z3.And(*facts)
+
+    def alpha_key(self, term: z3.ExprRef) -> int:
+        """A number two terms share exactly when they are the same formula
+        up to the names of their bound variables (#1928, #1731).
+
+        Z3 holds one term for each formula, so a term with no quantifier in
+        it is numbered by its own id.  A quantifier's bound variables are de
+        Bruijn indices in its body, and the names beside them are what keeps
+        two of the same meaning apart, so a term that holds a quantifier is
+        numbered by its form: the quantifier's kind and its variables'
+        sorts, or the application's symbol, over the numbers of the parts.
+        Those numbers are negative, so none is an id.
+
+        Each subterm is read once until :py:meth:`reset`, so asking whether a
+        fact is one of many costs the fact and not the many."""
+        keys = self._alpha_keys
+        stack = [term]
+        while stack:
+            cur = stack[-1]
+            cur_id = cur.get_id()
+            if cur_id in keys:
+                stack.pop()
+                continue
+            quantified = z3.is_quantifier(cur)
+            parts = [cur.body()] if quantified else cur.children()
+            ids = [part.get_id() for part in parts]
+            missing = [part for part, i in zip(parts, ids) if i not in keys]
+            if missing:
+                stack.extend(missing)
+                continue
+            stack.pop()
+            below = tuple(keys[i][1] for i in ids)
+            form: tuple[object, ...]
+            if quantified:
+                form = (cur.is_forall(), cur.is_lambda(),
+                        tuple(cur.var_sort(i).get_id()
+                              for i in range(cur.num_vars())), below)
+            elif below == tuple(ids):
+                keys[cur_id] = (cur, cur_id)
+                continue
+            else:
+                form = (cur.decl().get_id(), below)
+            keys[cur_id] = (cur, self._alpha_forms.setdefault(
+                form, -1 - len(self._alpha_forms)))
+        return keys[term.get_id()][1]
+
+    def holds_as_premise(self, fact: z3.ExprRef) -> bool:
+        """Whether *fact* is one of :attr:`standing_premises`, up to the
+        names of its bound variables.  The premises are numbered once, not
+        once a question."""
+        premises, keys = self._standing_keys
+        if premises is not self.standing_premises:
+            premises = self.standing_premises
+            keys = frozenset(self.alpha_key(f) for f in premises)
+            self._standing_keys = (premises, keys)
+        return self.alpha_key(fact) in keys
 
     def _statable_part(self, fact: z3.ExprRef) -> z3.ExprRef | None:
         """*fact* without the conjuncts that mention a stand-in, or None when
@@ -5848,7 +5948,13 @@ class SmtContext:
         ctor = sort.constructor(idx)
         if not _ctor_accepts(ctor, z3_args):
             return None
-        return ctor(*z3_args)
+        built = ctor(*z3_args)
+        if (self._construction_hook is not None
+                and self._constructed_type_hook is not None):
+            # A constructor of no fields has no level to read.
+            self._construction_hook(
+                self, self._constructed_type_hook(expr), built)
+        return built
 
     def _type_expr_to_slot_name(self, te: ast.TypeExpr) -> str | None:
         """The slot-binding name of *te*, as the checker binds it (#1208).
@@ -6915,6 +7021,13 @@ class SmtContext:
         self._sort_texts.clear()  # declared again keeps its id
         self.entry_scope = None  # #1858: the previous function's entry
         self.standing_premises = ()  # #1928: and its parameters' premises
+        self._standing_keys = ((), frozenset())  # with their numbers, which
+        self._alpha_keys.clear()  # hold the terms they number
+        self._alpha_forms.clear()
+        self.range_types.clear()  # #1731: and what their facts relate
+        self.range_values.clear()
+        self.range_earned.clear()
+        self.literal_elements.clear()
         self.standing_parameters = ()  # and the parameters themselves
         self._length_fns = {
             z3.IntSort(): z3.Function("length", z3.IntSort(), z3.IntSort()),
