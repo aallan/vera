@@ -46,7 +46,6 @@ from vera.runtime.heap import (
 from typing import cast
 
 from vera.codegen.memory import ConstructorLayout
-from vera.runtime.html import register_html
 from vera.runtime.http import register_http
 from vera.runtime.db import register_db
 from vera.runtime.inference import register_inference
@@ -484,7 +483,6 @@ HOST_BINDERS: Mapping[str, Binder] = {
     "decimal": lambda linker, names, env: register_decimal(
         linker, names, env.decimal_store, env.host_store_refs),
     "wrap": _bind_own,
-    "html": lambda linker, names, env: register_html(linker, names),
     "http": lambda linker, names, env: register_http(linker, names),
     "async": _bind_async,
     "inference": lambda linker, names, env: register_inference(linker, names, env.env_vars),
@@ -652,8 +650,8 @@ def execute(
     # -----------------------------------------------------------------
     #
     # IO stays inline in execute() BY DESIGN (#421).  The twelve optional
-    # effect families (Map/Set/Decimal/Json/Html/Markdown/Regex/Http/
-    # Inference/Random/Math/State) were extracted to vera/runtime/ because
+    # effect families (Decimal/Regex/Http/Inference/Random/State among
+    # them) were extracted to vera/runtime/ because
     # each is a pluggable WASM<->library adapter whose coupling to execute()
     # is minimal: most are stateless and bound for a module that imports their
     # family's rows; the two

@@ -567,6 +567,10 @@ class TypeEnv:
                 "HtmlComment": ConstructorInfo(
                     "HtmlComment", "HtmlNode", (), (STRING,),
                 ),
+                "HtmlDocument": ConstructorInfo(
+                    "HtmlDocument", "HtmlNode", (),
+                    (AdtType("Option", (STRING,)), _ARR_HTML_NODE),
+                ),
             },
         )
         for c in self.data_types["HtmlNode"].constructors.values():

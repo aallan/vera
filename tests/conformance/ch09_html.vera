@@ -1,6 +1,7 @@
 -- Conformance: HtmlNode ADT and html_* built-in functions (Chapter 9)
--- Tests: HtmlNode constructors, html_parse, html_to_string, html_query,
---        html_text, html_attr
+-- Tests: HtmlNode constructors, html_parse and its refusals, the document
+--        node and its doctype, html_to_string, html_query, html_text,
+--        html_attr, and that a parsed tree is written and read back the same
 -- ================================================================
 -- test_html_parse_ok
 -- html_parse of valid HTML returns Ok (length of text > 0).
@@ -66,7 +67,8 @@ public fn test_html_to_string(@Unit -> @Int)
 
 -- ================================================================
 -- test_html_attr_present
--- html_attr returns Some for an attribute that exists.
+-- html_attr returns Some for an attribute that the element html_query
+-- finds has.
 -- "url" has length 3.
 -- ================================================================
 public fn test_html_attr_present(@Unit -> @Int)
@@ -74,18 +76,13 @@ public fn test_html_attr_present(@Unit -> @Int)
   ensures(@Int.result == 3)
   effects(pure)
 {
-  match html_parse("<a href=\"url\">x</a>") {
-    Ok(@HtmlNode) -> match html_attr(@HtmlNode.0, "href") {
-      Some(@String) -> string_length(@String.0),
-      None -> 0
-    },
-    Err(@String) -> 0 - 1
-  }
+  string_length(href_of("<a href=\"url\">x</a>"))
 }
 
 -- ================================================================
 -- test_html_attr_absent
--- html_attr returns None for a missing attribute.
+-- html_attr returns None for a missing attribute, and for a document,
+-- which has none.
 -- ================================================================
 public fn test_html_attr_absent(@Unit -> @Int)
   requires(true)
@@ -114,17 +111,36 @@ public fn test_html_constructor_text(@Unit -> @Int)
 }
 
 -- ================================================================
--- test_html_parse_lenient
--- Malformed HTML parses leniently (returns Ok, not Err).
+-- test_html_document
+-- html_parse returns a document, which holds the nodes outside every
+-- element: here three, one beside another.
 -- ================================================================
-public fn test_html_parse_lenient(@Unit -> @Int)
+public fn test_html_document(@Unit -> @Int)
   requires(true)
-  ensures(@Int.result == 1)
+  ensures(@Int.result == 3)
   effects(pure)
 {
-  match html_parse("<p>unclosed <b>tags") {
-    Ok(@HtmlNode) -> 1,
+  match html_parse("<!DOCTYPE html><p>a</p><p>b</p><hr>") {
+    Ok(@HtmlNode) -> match @HtmlNode.0 {
+      HtmlDocument(@Option<String>, @Array<HtmlNode>) -> array_length(@Array<HtmlNode>.0),
+      _ -> 0
+    },
     Err(@String) -> 0
+  }
+}
+
+-- The doctype html_parse reads, "none", or its refusal.
+private fn doctype_of(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match html_parse(@String.0) {
+    Ok(@HtmlNode) -> match @HtmlNode.0 {
+      HtmlDocument(@Option<String>, @Array<HtmlNode>) -> option_unwrap_or(@Option<String>.0, "none"),
+      _ -> "no document"
+    },
+    Err(@String) -> @String.0
   }
 }
 
@@ -151,15 +167,20 @@ private fn rendered(@String -> @String)
   }
 }
 
+-- The href of the first a element, or "none".
 private fn href_of(@String -> @String)
   requires(true)
   ensures(true)
   effects(pure)
 {
   match html_parse(@String.0) {
-    Ok(@HtmlNode) -> match html_attr(@HtmlNode.0, "href") {
-      Some(@String) -> @String.0,
-      None -> "none"
+    Ok(@HtmlNode) -> match html_query(@HtmlNode.0, "a") {
+      Ok(@Array<HtmlNode>) -> if array_length(@Array<HtmlNode>.0) > 0 then {
+        option_unwrap_or(html_attr(@Array<HtmlNode>.0[0], "href"), "none")
+      } else {
+        "none"
+      },
+      Err(@String) -> @String.0
     },
     Err(@String) -> @String.0
   }
@@ -177,11 +198,25 @@ public fn main(@Unit -> @Unit)
   IO.print("to string length \(test_html_to_string(()))\n");
   IO.print("attr \(test_html_attr_present(())) \(test_html_attr_absent(()))\n");
   IO.print("constructor text \(test_html_constructor_text(()))\n");
-  IO.print("lenient \(test_html_parse_lenient(()))\n");
+  IO.print("document \(test_html_document(()))\n");
   let @String = "<b>bold</b>";
   let @String = "<p>hello</p>";
   let @String = "<a href=\"url\">x</a>";
   IO.print("text \(text_of(@String.1))\n");
   IO.print("rendered \(rendered(@String.2))\n");
-  IO.print("href \(href_of(@String.0))\n")
+  IO.print("href \(href_of(@String.0))\n");
+  let @String = doctype_of("<!DOCTYPE html>\n<p>a</p>");
+  let @String = doctype_of("<p>a</p>");
+  IO.print("doctype \(@String.1) \(@String.0)\n");
+  -- References are read, a script's text is not, and a tree that is parsed,
+  -- written and parsed again is written the same.
+  let @String = rendered("<P Title='a &amp; b'>&eacute;&#x41; &nosuch; <br/></P><script>a < b && c</script>");
+  let @String = rendered(@String.0);
+  IO.print("\(@String.1)\nagain \(@String.0 == @String.1)\n");
+  -- What is not in the grammar is an Err that names it and the byte it is
+  -- at: nothing is repaired.
+  let @String = rendered("<p>unclosed <b>tags");
+  let @String = rendered("<b><i>x</b></i>");
+  let @String = rendered("<p>a</p><!DOCTYPE html>");
+  IO.print("\(@String.2)\n\(@String.1)\n\(@String.0)\n")
 }

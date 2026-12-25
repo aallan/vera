@@ -1,14 +1,13 @@
-"""Markup and regex translation mixin for WasmContext.
+"""Regex and async translation mixin for WasmContext.
 
-Handles: HTML (parse), Regex (match, find,
-find_all, replace), and async/await (#841: fused concurrent lowering for
-``async(Http.get/post(...))``, identity otherwise).
+Handles: Regex (match, find, find_all, replace), and async/await (#841:
+fused concurrent lowering for ``async(Http.get/post(...))``, identity
+otherwise).
 
-All operations are thin wrappers around host imports — the parsing and
-rendering logic lives in the Python runtime (api.py + runtime/) and JS
-runtime (runtime.mjs).  JSON, Markdown and the HTML readers are not here:
-they are the standard library's Vera code (``vera/library/``), compiled
-into the module.
+A regex operation is a thin wrapper around a host import: the matching
+lives in the Python runtime (api.py + runtime/) and the JS runtime
+(runtime.mjs).  JSON, Markdown and HTML are not here: they are the standard
+library's Vera code (``vera/library/``), compiled into the module.
 """
 
 from __future__ import annotations
@@ -21,29 +20,7 @@ from vera.wasm.helpers import WasmSlotEnv
 
 
 class CallsMarkupMixin:
-    """Methods for translating HTML, Regex, and async built-ins."""
-
-    # ---- Html host-import builtins ------------------------------------
-
-    def _translate_html_parse(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """html_parse(s) -> Result<HtmlNode, String> via host import.
-
-        String arg is (ptr, len) pair on stack -> call $vera.html_parse -> i32.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("html_parse")
-        # #1676: the host builds an HTML element's attributes through the
-        # module's own map functions, which the module exports.
-        self._export_host_maps("s")
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append("call $vera.html_parse")
-        return ins
+    """Methods for translating Regex and async built-ins."""
 
     # ---- Regex host-import builtins -------------------------------------
 

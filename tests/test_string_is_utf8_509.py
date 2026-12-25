@@ -471,7 +471,7 @@ def _stdout(result: CompileResult, runtime: str, tmp: Path) -> str:
             return execute_wasi_p2(result).stdout
         except ValueError as refused:
             # A member that is itself a host function of a family the WASI
-            # host does not implement (`md`, `html`, `regex`) runs nowhere
+            # host does not implement (`regex`) runs nowhere
             # there: no WASI program can call it.
             if "does not support the following host famil" not in str(refused):
                 raise

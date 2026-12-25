@@ -150,7 +150,7 @@
 		{
 			"comment": "render_lists:constructors",
 			"name": "entity.name.tag.constructor.vera",
-			"match": "\\b(Equal|Err|Greater|HtmlComment|HtmlElement|HtmlText|JArray|JBool|JNull|JNumber|JObject|JString|Less|MdBlockQuote|MdCodeBlock|MdCode|MdDocument|MdEmph|MdHeading|MdImage|MdLink|MdList|MdParagraph|MdStrong|MdTable|MdText|MdThematicBreak|None|Ok|Some)\\b"
+			"match": "\\b(Equal|Err|Greater|HtmlComment|HtmlDocument|HtmlElement|HtmlText|JArray|JBool|JNull|JNumber|JObject|JString|Less|MdBlockQuote|MdCodeBlock|MdCode|MdDocument|MdEmph|MdHeading|MdImage|MdLink|MdList|MdParagraph|MdStrong|MdTable|MdText|MdThematicBreak|None|Ok|Some)\\b"
 		},
 		{
 			"name": "entity.name.tag.vera",

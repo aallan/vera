@@ -408,16 +408,6 @@ class CallsContainersMixin:
         self.needs_alloc = True
         return f"${name}"
 
-    def _export_host_maps(self, value_tag: str) -> None:
-        """Export the functions a host builds and reads a ``Map<String, V>``
-        of *value_tag* through (``hamt.HOST_MAPS``): the JSON host's object
-        members, the HTML host's attributes."""
-        for name in hamt.HOST_MAPS[value_tag]:
-            op, _, _ = name.partition("$")
-            self._collection_fn(op, **hamt.tags_of(name))
-            self._collection_exports.add(name)
-
-
     def _map_wasm_tag(self, vera_type: str | None) -> str | None:
         """Map a Vera type name to its representation tag (``vera.wasm.hamt``).
 

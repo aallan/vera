@@ -271,6 +271,9 @@ _REGISTRY_FILES = {
     RL.IO_LIBRARY: ("-- The library.\n\npublic fn f(@Unit -> @Nat)\n"
                     "  -- render_lists:begin heap-ceiling\n  -- stale\n"
                     "  -- render_lists:end heap-ceiling\n"),
+    RL.HTML_LIBRARY: ("-- The library.\n\npublic fn f(@Unit -> @Nat)\n"
+                      "  -- render_lists:begin named-references\n  -- stale\n"
+                      "  -- render_lists:end named-references\n"),
 }
 
 _ALL_FILES = {**_EFFECT_FILES, **_DOCS, **_REGISTRY_FILES}
@@ -1147,13 +1150,13 @@ class TestCheckAndWrite:
         assert errors == []
         data = RL.load_limitations(ROOT)
         assert not isinstance(data, list), data
-        # The roster, the handle tag and the element sizes in the browser
-        # runtime are three blocks; the command options and the heap's
-        # ceiling one each; each grammar has the three built-in lists, and
-        # each document of the type rules shows two.
+        # The roster, the handle tag and the element size in the browser
+        # runtime are three blocks; the command options, the heap's ceiling
+        # and the named references one each; each grammar has the three
+        # built-in lists, and each document of the type rules shows two.
         expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 3
                     + len(RL.GRAMMARS) * len(RL.BUILTIN_BLOCKS)
-                    + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 2
+                    + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 3
                     + 2 * len(RL.TYPE_RULE_TARGETS))
         assert len({(b.path, b.name) for b in blocks}) == len(blocks) == expected
 
@@ -1202,29 +1205,52 @@ class TestRegistryBlocks:
         moved = [b.name for b, c in zip(before, after) if b.new != c.new]
         assert moved == ["handle-tag"]
 
-    def test_the_element_sizes_render_from_their_source_and_move_alone(
+    def test_the_element_size_renders_from_its_source_and_moves_alone(
             self, tmp_path: Path) -> None:
-        """The browser runtime's `PAIR_BYTES` and `POINTER_BYTES` are the
-        values they are given (the tree's own are `vera.heap_layout`'s), and
-        a different value changes that block and no other."""
+        """The browser runtime's `PAIR_BYTES` is the value it is given (the
+        tree's own is `vera.heap_layout`'s), and a different value changes
+        that block and no other."""
         root = _tree(tmp_path)
-        before, errors = RL.plan(root, sizes=(8, 4))
+        before, errors = RL.plan(root, pair=8)
         assert errors == []
-        block = _rendered(before)[(RL.ROSTER, "element-sizes")]
-        assert "const PAIR_BYTES = 8;\n" in block
-        assert "const POINTER_BYTES = 4;\n" in block
-        after, _ = RL.plan(root, sizes=(16, 8))
-        block = _rendered(after)[(RL.ROSTER, "element-sizes")]
-        assert "const PAIR_BYTES = 16;\n" in block
-        assert "const POINTER_BYTES = 8;\n" in block
+        assert "const PAIR_BYTES = 8;\n" in _rendered(before)[(RL.ROSTER, "element-sizes")]
+        after, _ = RL.plan(root, pair=16)
+        assert "const PAIR_BYTES = 16;\n" in _rendered(after)[(RL.ROSTER, "element-sizes")]
         moved = [b.name for b, c in zip(before, after) if b.new != c.new]
         assert moved == ["element-sizes"]
 
-    def test_the_tree_element_sizes_are_heap_layouts(self) -> None:
-        """The sizes the tree renders are the ones `vera.heap_layout` holds."""
-        from vera.heap_layout import PAIR_BYTES, POINTER_BYTES
+    def test_the_tree_element_size_is_heap_layouts(self) -> None:
+        """The size the tree renders is the one `vera.heap_layout` holds."""
+        from vera.heap_layout import PAIR_BYTES
 
-        assert RL.element_sizes() == (PAIR_BYTES, POINTER_BYTES)
+        assert RL.pair_bytes() == PAIR_BYTES
+
+    def test_the_named_references_render_from_their_table_and_move_alone(
+            self, tmp_path: Path) -> None:
+        """`html_parse`'s table is the one it is given: the records in the
+        order of their names, where each starts and the last ends (three
+        base-64 digits from "0"), and their count.  A different table changes
+        that block and no other."""
+        root = _tree(tmp_path)
+        before, errors = RL.plan(root, references={"lt;": "<", "eacute;": "\xe9"})
+        assert errors == []
+        block = _rendered(before)[(RL.HTML_LIBRARY, "named-references")]
+        assert '    "eacute;\xe9lt;<"\n' in block
+        # 0, then 9 bytes ("eacute;" and two of UTF-8), then 13.
+        assert '    "00000900="\n' in block
+        assert "    2\n" in block
+        after, _ = RL.plan(root, references={"lt;": "<"})
+        moved = [b.name for b, c in zip(before, after) if b.new != c.new]
+        assert moved == ["named-references"]
+
+    def test_the_tree_named_references_are_the_standards(self) -> None:
+        """The table the tree renders is `html.entities.html5`'s names that
+        end in ";"; a name without one is read as text (spec 9.7.4)."""
+        from html.entities import html5
+
+        table = RL.named_references()
+        assert table == {n: v for n, v in html5.items() if n.endswith(";")}
+        assert table["amp;"] == "&" and "amp" in html5 and "amp" not in table
 
     def test_the_type_rules_render_from_their_source_and_move_alone(
             self, tmp_path: Path) -> None:

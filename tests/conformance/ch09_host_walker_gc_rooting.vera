@@ -16,16 +16,10 @@
 -- across allocations.
 -- ================================================================
 -- test_html_parse_many_elements
--- 500 repetitions of ``<a>x</a>`` produces ~1000 HTML nodes
--- (500 elements + 500 text children); the resulting heap
--- pressure historically triggered the #692 trap during
--- ``write_html``'s recursive walk.  Post-fix returns Ok.
--- Bounded at 500 (rather than 1000+) to stay under Python's
--- default recursion limit during wasmtime-side teardown of
--- the wrap-table — unrelated to the GC-rooting fix this test
--- pins; the 500 case already exercises the GC pressure path
--- (heap grows from 1 page to ~3 pages, fires multiple
--- ``$gc_collect`` cycles during ``write_html``'s walk).
+-- 500 repetitions of ``<a>x</a>`` produces 1000 HTML nodes (500
+-- elements and 500 texts); the heap pressure historically triggered
+-- the #692 trap in the host's tree writer.  html_parse is the
+-- library's own (#1731), so the pressure is on the module's rooting.
 -- ================================================================
 public fn test_html_parse_many_elements(@Unit -> @Int)
   requires(true)

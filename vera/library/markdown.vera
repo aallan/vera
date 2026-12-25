@@ -88,19 +88,6 @@ where {
     @Nat.0 >= 48 && @Nat.0 <= 57
   }
 
-  -- The byte of @String.0 at @Nat.0, or 256 past its end.
-  fn mp_at(@String, @Nat -> @Nat)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    if @Nat.0 < string_length(@String.0) then {
-      string_char_code(@String.0, @Nat.0)
-    } else {
-      256
-    }
-  }
-
   -- The end of the run of the byte @Nat.0 that starts at @Nat.1.
   fn mp_run(@String, @Nat, @Nat -> @Nat)
     requires(true)
@@ -136,7 +123,7 @@ where {
     decreases(@Nat.0)
     effects(pure)
   {
-    if @Nat.0 > @Nat.1 && mp_ws(mp_at(@String.0, @Nat.0 - 1)) then {
+    if @Nat.0 > @Nat.1 && mp_ws(vera_byte_at(@String.0, @Nat.0 - 1)) then {
       mp_ws_back(@String.0, @Nat.1, @Nat.0 - 1)
     } else {
       @Nat.0
@@ -150,7 +137,7 @@ where {
     decreases(@Nat.0)
     effects(pure)
   {
-    if @Nat.0 > @Nat.1 && mp_at(@String.0, @Nat.0 - 1) == 35 then {
+    if @Nat.0 > @Nat.1 && vera_byte_at(@String.0, @Nat.0 - 1) == 35 then {
       mp_hash_back(@String.0, @Nat.1, @Nat.0 - 1)
     } else {
       @Nat.0
@@ -188,7 +175,7 @@ where {
     effects(pure)
   {
     let @Nat = mp_run(@String.0, @Nat.0, 35);
-    if @Nat.0 >= @Nat.1 + 1 && @Nat.0 <= @Nat.1 + 6 && mp_ws(mp_at(@String.0, @Nat.0)) then {
+    if @Nat.0 >= @Nat.1 + 1 && @Nat.0 <= @Nat.1 + 6 && mp_ws(vera_byte_at(@String.0, @Nat.0)) then {
       @Nat.0 - @Nat.1
     } else {
       0
@@ -206,7 +193,7 @@ where {
     let @Nat = mp_ws_run(@String.0, @Nat.0);
     let @Nat = mp_ws_back(@String.0, @Nat.0, string_length(@String.0));
     let @Nat = mp_hash_back(@String.0, @Nat.1, @Nat.0);
-    if @Nat.0 < @Nat.1 && @Nat.0 > @Nat.2 && mp_ws(mp_at(@String.0, @Nat.0 - 1)) then {
+    if @Nat.0 < @Nat.1 && @Nat.0 > @Nat.2 && mp_ws(vera_byte_at(@String.0, @Nat.0 - 1)) then {
       string_slice(@String.0, @Nat.2, mp_ws_back(@String.0, @Nat.2, @Nat.0))
     } else {
       string_slice(@String.0, @Nat.2, @Nat.1)
@@ -219,7 +206,7 @@ where {
     ensures(true)
     effects(pure)
   {
-    let @Nat = mp_at(@String.0, @Nat.0);
+    let @Nat = vera_byte_at(@String.0, @Nat.0);
     if @Nat.0 == 96 || @Nat.0 == 126 then {
       let @Nat = mp_run(@String.0, @Nat.1, @Nat.0);
       if @Nat.0 >= @Nat.2 + 3 then {
@@ -248,7 +235,7 @@ where {
     ensures(true)
     effects(pure)
   {
-    let @Nat = mp_at(@String.0, @Nat.0);
+    let @Nat = vera_byte_at(@String.0, @Nat.0);
     if @Nat.0 == 45 || @Nat.0 == 42 || @Nat.0 == 95 then {
       let @Nat = mp_run(@String.0, @Nat.1, @Nat.0);
       @Nat.0 >= @Nat.2 + 3 && mp_blank(@String.0, @Nat.0)
@@ -263,7 +250,7 @@ where {
     ensures(true)
     effects(pure)
   {
-    mp_at(@String.0, @Nat.0) == 62
+    vera_byte_at(@String.0, @Nat.0) == 62
   }
 
   -- Where a quote line's text starts: after the `>` and at most one
@@ -273,7 +260,7 @@ where {
     ensures(true)
     effects(pure)
   {
-    if mp_ws(mp_at(@String.0, @Nat.0 + 1)) then {
+    if mp_ws(vera_byte_at(@String.0, @Nat.0 + 1)) then {
       @Nat.0 + 2
     } else {
       @Nat.0 + 1
@@ -286,7 +273,7 @@ where {
     ensures(true)
     effects(pure)
   {
-    mp_at(@String.0, @Nat.0) == 124 && string_length(@String.0) >= @Nat.0 + 2
+    vera_byte_at(@String.0, @Nat.0) == 124 && string_length(@String.0) >= @Nat.0 + 2
   }
 
   -- The first index from @Nat.0 whose byte is not whitespace or `:`.
@@ -334,9 +321,9 @@ where {
     ensures(true)
     effects(pure)
   {
-    if mp_at(@String.0, @Nat.0) == 124 then {
+    if vera_byte_at(@String.0, @Nat.0) == 124 then {
       let @Nat = mp_sep_lead(@String.0, @Nat.0 + 1);
-      mp_at(@String.0, @Nat.0) == 45 && mp_sep_rest(@String.0, @Nat.0)
+      vera_byte_at(@String.0, @Nat.0) == 45 && mp_sep_rest(@String.0, @Nat.0)
     } else {
       false
     }
@@ -352,21 +339,21 @@ where {
   {
     let @Nat = if @Bool.0 then {
       let @Nat = mp_digits(@String.0, @Nat.0);
-      let @Nat = mp_at(@String.0, @Nat.0);
+      let @Nat = vera_byte_at(@String.0, @Nat.0);
       if @Nat.1 > @Nat.2 && (@Nat.0 == 46 || @Nat.0 == 41) then {
         @Nat.1 + 1
       } else {
         0
       }
     } else {
-      let @Nat = mp_at(@String.0, @Nat.0);
+      let @Nat = vera_byte_at(@String.0, @Nat.0);
       if @Nat.0 == 45 || @Nat.0 == 42 || @Nat.0 == 43 then {
         @Nat.1 + 1
       } else {
         0
       }
     };
-    if @Nat.0 > 0 && mp_ws(mp_at(@String.0, @Nat.0)) then {
+    if @Nat.0 > 0 && mp_ws(vera_byte_at(@String.0, @Nat.0)) then {
       mp_ws_run(@String.0, @Nat.0)
     } else {
       0
@@ -714,7 +701,7 @@ where {
     } else {
       let @Nat = mp_fence(@String.0, @Nat.1);
       if @Nat.0 > 0 then {
-        let @Nat = mp_fence_end(@Array<String>.0, @Nat.4, @Array<Nat>.0, mp_at(@String.0, @Nat.2), @Nat.0, @Nat.3 + 1);
+        let @Nat = mp_fence_end(@Array<String>.0, @Nat.4, @Array<Nat>.0, vera_byte_at(@String.0, @Nat.2), @Nat.0, @Nat.3 + 1);
         Tuple(MdCodeBlock(mp_trim(string_slice(@String.0, @Nat.3 + @Nat.1, string_length(@String.0))), string_join(mp_texts(@Array<String>.0, @Nat.5, @Array<Nat>.0, @Nat.4 + 1, @Nat.0, []), "\n")), @Nat.0 + 1)
       } else {
         if mp_break(@String.0, @Nat.2) then {
@@ -805,12 +792,12 @@ where {
     effects(pure)
   {
     let @String = mp_trim(@String.0);
-    let @Nat = if mp_at(@String.0, 0) == 124 then {
+    let @Nat = if vera_byte_at(@String.0, 0) == 124 then {
       1
     } else {
       0
     };
-    let @Nat = if string_length(@String.0) > @Nat.0 && mp_at(@String.0, string_length(@String.0) - 1) == 124 then {
+    let @Nat = if string_length(@String.0) > @Nat.0 && vera_byte_at(@String.0, string_length(@String.0) - 1) == 124 then {
       string_length(@String.0) - 1
     } else {
       string_length(@String.0)
@@ -925,7 +912,7 @@ where {
     decreases(if @Nat.1 < @Nat.2 then { @Nat.2 - @Nat.1 } else { 0 })
     effects(pure)
   {
-    if @Nat.1 < @Nat.2 && mp_at(@String.0, @Nat.1) == @Nat.0 then {
+    if @Nat.1 < @Nat.2 && vera_byte_at(@String.0, @Nat.1) == @Nat.0 then {
       mi_run(@String.0, @Nat.2, @Nat.1 + 1, @Nat.0)
     } else {
       @Nat.1
@@ -941,7 +928,7 @@ where {
     effects(pure)
   {
     if @Nat.3 < @Nat.4 then {
-      if mp_at(@String.0, @Nat.3) == @Nat.2 then {
+      if vera_byte_at(@String.0, @Nat.3) == @Nat.2 then {
         if @Nat.0 + 1 >= @Nat.1 then {
           Some(@Nat.3 + 1 - @Nat.1)
         } else {
@@ -965,7 +952,7 @@ where {
   {
     match map_get(@Map<Nat, Nat>.0, @Nat.0) {
       None -> None,
-      Some(@Nat) -> if @Nat.0 + 1 < @Nat.2 && mp_at(@String.0, @Nat.0 + 1) == 40 then {
+      Some(@Nat) -> if @Nat.0 + 1 < @Nat.2 && vera_byte_at(@String.0, @Nat.0 + 1) == 40 then {
         match mi_find(@String.0, @Nat.2, @Nat.0 + 2, 41, 1, 0) {
           None -> None,
           Some(@Nat) -> Some(Tuple(@Nat.1, @Nat.0))
@@ -1079,7 +1066,7 @@ where {
   {
     match @VeraMdSpan.0 {
       Tuple(@Nat, @Nat, @String, @Nat, @Array<MdInline>, @Nat, @String, @Nat) -> {
-        let @Nat = mp_at(@String.2, @Nat.3);
+        let @Nat = vera_byte_at(@String.2, @Nat.3);
         if @Nat.0 == 96 then {
           let @Nat = mi_run(@String.2, @Nat.5, @Nat.4, 96);
           match mi_find(@String.2, @Nat.6, @Nat.0, 96, @Nat.0 - @Nat.5, 0) {
@@ -1090,7 +1077,7 @@ where {
             }
           }
         } else {
-          if @Nat.0 == 91 || @Nat.0 == 33 && @Nat.4 + 1 < @Nat.5 && mp_at(@String.2, @Nat.4 + 1) == 91 then {
+          if @Nat.0 == 91 || @Nat.0 == 33 && @Nat.4 + 1 < @Nat.5 && vera_byte_at(@String.2, @Nat.4 + 1) == 91 then {
             let @Nat = if @Nat.0 == 33 then {
               @Nat.4 + 1
             } else {
@@ -1164,7 +1151,7 @@ where {
         let @Array<MdInline> = array_append(@Array<MdInline>.0, @MdInline.0);
         if @Nat.5 == 3 then {
           if string_length(@String.2) == 1 then {
-            match mi_find(@String.3, @Nat.4, @Nat.3, mp_at(@String.2, 0), 1, 0) {
+            match mi_find(@String.3, @Nat.4, @Nat.3, vera_byte_at(@String.2, 0), 1, 0) {
               Some(@Nat) -> {
                 let @VeraMdSpan = Tuple(@Nat.5, @Nat.0 + 1, "", @Nat.0 + 1, @Array<MdInline>.0, @Nat.2, @String.0, @Nat.1);
                 Tuple(array_append(@Array<VeraMdSpan>.0, @VeraMdSpan.0), Tuple(@Nat.0, @Nat.4, "", @Nat.4, [], 2, "", array_length(@Array<VeraMdSpan>.0) + 1))

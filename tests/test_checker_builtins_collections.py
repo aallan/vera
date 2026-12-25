@@ -628,6 +628,20 @@ private fn foo(@Unit -> @HtmlNode)
 { HtmlComment("a comment") }
 """)
 
+    def test_html_document(self) -> None:
+        """HtmlDocument(Option<String>, Array<HtmlNode>) type-checks, and its
+        first field is an Option, not a String."""
+        _check_ok("""
+private fn foo(@Unit -> @HtmlNode)
+  requires(true) ensures(true) effects(pure)
+{ HtmlDocument(Some("html"), [HtmlText("x")]) }
+""")
+        _check_err("""
+private fn foo(@Unit -> @HtmlNode)
+  requires(true) ensures(true) effects(pure)
+{ HtmlDocument("html", [HtmlText("x")]) }
+""", "HtmlDocument")
+
     def test_html_parse(self) -> None:
         """html_parse returns Result<HtmlNode, String>."""
         _check_ok("""

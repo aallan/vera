@@ -83,7 +83,7 @@ syntax match veraNamespaceFunc '[a-z][a-z0-9_.]*::\zs[a-z_][a-z_0-9]*\>'
 " Built-in constructors. One named as its type is (UrlParts) is in the types
 " above, since a word in two keyword lists takes the group of the later.
 " render_lists:begin constructors
-syntax keyword veraConstructor Equal Err Greater HtmlComment HtmlElement HtmlText JArray JBool JNull JNumber JObject JString Less MdBlockQuote MdCode MdCodeBlock MdDocument MdEmph MdHeading MdImage MdLink MdList MdParagraph MdStrong MdTable MdText MdThematicBreak None Ok Some
+syntax keyword veraConstructor Equal Err Greater HtmlComment HtmlDocument HtmlElement HtmlText JArray JBool JNull JNumber JObject JString Less MdBlockQuote MdCode MdCodeBlock MdDocument MdEmph MdHeading MdImage MdLink MdList MdParagraph MdStrong MdTable MdText MdThematicBreak None Ok Some
 " render_lists:end constructors
 
 " User-defined constructors: heuristic -- capitalized identifier immediately

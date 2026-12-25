@@ -236,9 +236,8 @@ def _read_bytes_at(
 # freed memory.  Same #570/#515/#593 bug class but on the host side.
 #
 # ``_ShadowGuard`` provides exception-safe push/pop discipline.
-# Used by ``write_html`` to
-# root intermediate ``arr_ptr`` / ``name_ptr`` / ``wrapper_ptr``
-# across sub-tree recursion and the final Result wrapper alloc.
+# Used by every host builder of a value in several blocks: an array of
+# strings, a ``Request`` and its headers, a ``Result`` around either.
 #
 # Design: ``__enter__`` snapshots the current ``$gc_sp``;
 # ``__exit__`` resets ``$gc_sp`` to that snapshot, atomically
@@ -453,7 +452,7 @@ def _wrap_handle(
 # ``map_values$v<t>``, which return arrays in the map's order (insertion
 # order: a repeated key keeps its first position and takes its last
 # value).  ``<t>`` is ``s``, a ``String``.  The module exports the three
-# whenever it declares an HTML import or holds a ``Request`` or ``Response``
+# whenever it holds a ``Request`` or ``Response``
 # (``vera.wasm.hamt.HOST_MAPS``).
 
 def _map_export(caller: wasmtime.Caller, name: str) -> wasmtime.Func:
@@ -529,11 +528,6 @@ def _map_items(
             for i in range(count)
         ]
     return list(zip(keys, values, strict=True))
-
-
-def _alloc_attrs(caller: wasmtime.Caller, attrs: dict[object, object]) -> int:
-    """An HtmlElement's ``Map<String, String>`` attributes."""
-    return _alloc_string_map(caller, ((str(k), str(v)) for k, v in attrs.items()))
 
 
 def _decode_attrs(
@@ -691,7 +685,7 @@ def _alloc_result_ok_i32(
     # GC-rooting (folded into #706): ``value`` is a heap pointer held
     # only in this Python local across the struct alloc below; root it
     # so a GC there can't sweep the payload the caller just built (the
-    # Option / HtmlNode / regex match).  Harmless for the one
+    # Option of a regex match).  Harmless for the one
     # Bool caller — 0 no-ops, 1 is out of heap range.
     with _ShadowGuard(caller) as guard:
         if value != 0:
@@ -707,7 +701,7 @@ def _alloc_result_ok_i32(
 # Shared collection marshalling helpers (#421)
 #
 # i64/f64 read+write plus the Option/Array allocation wrappers shared by the
-# Map / Set / Decimal / HTML host families.  Relocated from a
+# Decimal and regex host families.  Relocated from a
 # conditional block inside execute(); all are caller-parameterised, so they
 # move to module scope unchanged.
 # ---------------------------------------------------------------------------

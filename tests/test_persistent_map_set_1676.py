@@ -38,7 +38,7 @@ import wasmtime
 
 from tests import pipeline
 from tests.node_helpers import (
-    HAS_EXNREF, NEEDS_NODE_REASON, dom_parser_flags, harness_command,
+    HAS_EXNREF, NEEDS_NODE_REASON, harness_command,
     needs_node as _needs_node,
 )
 from vera.builtins import BUILTINS, HOST_IMPORTS
@@ -80,11 +80,11 @@ def _native(result: CompileResult) -> str:
     return ran.execution.stdout
 
 
-def _browser(result: CompileResult, tmp_path: Path, *, dom: bool = False) -> str:
+def _browser(result: CompileResult, tmp_path: Path) -> str:
     wasm = tmp_path / "cell.wasm"
     wasm.write_bytes(result.wasm_bytes)
     proc = subprocess.run(
-        harness_command(wasm, flags=dom_parser_flags(tmp_path) if dom else ()),
+        harness_command(wasm),
         capture_output=True, text=True, encoding="utf-8", timeout=600, check=False)
     assert proc.returncode == 0, proc.stderr
     out = json.loads(proc.stdout)
@@ -953,7 +953,8 @@ private fn show(@HtmlNode -> @String)
   match @HtmlNode.0 {
     HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>) -> string_concat(string_join(map_keys(@Map<String, String>.0), ","), string_concat(" ", string_concat(string_join(map_values(@Map<String, String>.0), ","), string_concat(" ", html_to_string(@HtmlNode.0))))),
     HtmlText(@String) -> "text",
-    HtmlComment(@String) -> "comment"
+    HtmlComment(@String) -> "comment",
+    HtmlDocument(@Option<String>, @Array<HtmlNode>) -> "document"
   }
 }
 
@@ -974,19 +975,14 @@ public fn main(@Unit -> @Unit)
 
 @pytest.mark.parametrize("host", ["native", "browser"])
 def test_html_attributes_keep_their_order(host: str, tmp_path: Path) -> None:
-    """`html_parse` builds each element's attributes with the module's own
-    map functions (`map_from_arrays$ks_vs`), and the element `html_query`
-    finds reads back every attribute, in the order the markup gives it,
-    through `map_keys$ks` and `map_values$vs`, and so does
-    `html_to_string`.  In Node the harness has no `DOMParser`, so the run
-    loads `DOM_PARSER_STAND_IN`: the browser's builder (`allocMapOf`) has
-    no caller but `html_parse` since the readers became the library's
-    (#1731), and no other test reaches it."""
+    """`html_parse`, the library's (#1731), inserts each element's attributes
+    into the module's own map, and the element `html_query` finds reads back
+    every attribute, in the order the markup gives it, through `map_keys$ks`
+    and `map_values$vs`, and so does `html_to_string`."""
     if host == "browser" and not HAS_EXNREF:
         pytest.skip(NEEDS_NODE_REASON)
     compiled = _compiled(_HTML_ATTRIBUTES)
-    out = (_browser(compiled, tmp_path, dom=True) if host == "browser"
-           else HOSTS[host](compiled, tmp_path))
+    out = HOSTS[host](compiled, tmp_path)
     assert out == 'z,a,m 1,2,3 <p z="1" a="2" m="3">x</p>\n'
 
 

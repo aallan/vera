@@ -1459,7 +1459,8 @@ public data Json {
 public data HtmlNode {
   HtmlElement(String, Map<String, String>, Array<HtmlNode>),
   HtmlText(String),
-  HtmlComment(String)
+  HtmlComment(String),
+  HtmlDocument(Option<String>, Array<HtmlNode>)
 }
 """,
     "Request": """\

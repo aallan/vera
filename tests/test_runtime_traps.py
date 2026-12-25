@@ -2773,7 +2773,7 @@ class TestRuntimePackageImportHygiene421:
 
         modules = [
             "heap", "traps", "random",
-            "regex", "html", "decimal", "http", "inference",
+            "regex", "decimal", "http", "inference",
             "state",
         ]
         for mod in modules:
