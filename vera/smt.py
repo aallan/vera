@@ -2042,11 +2042,10 @@ class SmtContext:
         For a translation that re-reads code another walk has already
         obligated under the right facts: the recursive-call walk re-reads a
         function's body to find its calls, and the arguments of a tail call
-        it found, without the path conditions the body walk held.  Whatever
-        it finds at a call is a repeat at best and a check under the wrong
-        facts at worst, so every violation, demotion and discharge recorded
-        inside the block is dropped on exit.  Outcomes already pending when
-        the block is entered are kept.
+        it found.  Whatever it finds at a call is a repeat, so every
+        violation, demotion and discharge recorded inside the block is
+        dropped on exit.  Outcomes already pending when the block is entered
+        are kept.
         """
         marks = (len(self._call_violations), len(self._call_demotions),
                  len(self._call_discharges))
