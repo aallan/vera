@@ -158,7 +158,7 @@ def test_the_reader_gives_every_clause_the_library_writes() -> None:
         read = call_contract(fn.name)
         assert (read is not None) is bool(written), fn.name
         if read is not None:
-            assert read.requires is written[0], fn.name
+            assert read.requires == written[0], fn.name
             assert read.params == fn.params, fn.name
             assert read.forall_vars == fn.forall_vars, fn.name
 
