@@ -905,12 +905,11 @@ def test_an_e703_quotes_the_counted_line(line: int, same_file: bool) -> None:
 @pytest.mark.parametrize("line", sorted(_LINES))
 def test_the_typed_program_quotes_the_counted_line(line: int) -> None:
     from vera.typed import _diagnostic
-    diag = _diagnostic("E613", "f.vera", _TEXT,
-                       vast.IntLit(value=0, span=_span(line, column=5)),
+    diag = _diagnostic("E613", "f.vera", _TEXT, _span(line, column=5),
                        "description", "fix")
     assert (diag.location.file, diag.location.line, diag.location.column,
             diag.source_line) == ("f.vera", line, 5, _LINES[line])
-    unspanned = _diagnostic("E613", "f.vera", _TEXT, vast.IntLit(value=0),
+    unspanned = _diagnostic("E613", "f.vera", _TEXT, None,
                             "description", "fix")
     assert (unspanned.location.line, unspanned.source_line) == (0, "")
 
