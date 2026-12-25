@@ -86,7 +86,7 @@ import z3
 from tests import pipeline
 from vera.errors import Diagnostic
 from vera.obligations import ProofObligation, VerificationSession
-from vera.smt import Refutation, RefutationStore, SmtContext, SmtResult
+from vera.smt import Offered, Refutation, RefutationStore, SmtContext, SmtResult
 from vera.verifier import ContractVerifier
 
 pytestmark = pytest.mark.matrix(decides=[
@@ -247,7 +247,7 @@ _REPLACED = {
 #: carries: none may stand beside a refutation that stood.
 LATER_VERDICT_CODES = frozenset({
     "E504", "E506", "E520", "E521", "E522", "E523", "E524", "E525",
-    "E532", "E534", "E535",
+    "E532", "E534", "E535", "E544",
 })
 
 
@@ -317,7 +317,7 @@ def later_passes_answer(
             record.late_queries += 1
             if answer in _REPLACED and (only is None or only(goal)):
                 record.replaced += 1
-                status = _REPLACED[answer][bool(kw["tainted"])]
+                status = _REPLACED[answer][kw["offered"] is Offered.DISCLOSED]
                 return SmtResult(status=status), None
         result, basis = real_attempt(self, goal, assumptions, **kw)
         if late and answer == "other_counterexample" \

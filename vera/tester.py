@@ -1974,6 +1974,9 @@ def _declare_param_vars(
 
     scope = fn_slot_scope(alias_env, decl.forall_vars)
     smt = SmtContext(timeout_ms=5000, alias_env=scope)
+    # The inputs' ranges and the `requires` are what this context is for,
+    # and its solver is queried directly, so they are asserted bare.
+    smt.open_entry()
     if typed is not None:
         from vera.verifier import construction_type
         smt._constructed_type_hook = partial(construction_type, typed)
