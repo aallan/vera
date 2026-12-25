@@ -405,3 +405,33 @@ def test_show_reaches_a_decimal_inside_a_composite() -> None:
     ran = _runs(_main("show(Tuple(Some(decimal_from_int(3)), "
                       "[decimal_from_int(4)]))", "String"))
     assert ran.value == "(Some(3), [4])"
+
+
+def _suggests_show(element: str, decls: str = "") -> bool:
+    """Whether the E135 of a set of *element* suggests its `show` text."""
+    checked = pipeline.check(
+        decls + _main(f"set_size(set_add(set_new(), {element}))"))
+    (error,) = checked.errors
+    assert error.error_code == "E135", error
+    return "show(" in error.fix
+
+
+def test_the_fix_suggests_show_only_where_its_text_identifies_the_value() -> None:
+    """`show` writes a `String` inside a value unquoted, so `Pair("a, b",
+    "c")` and `Pair("a", "b, c")` have one text; and equal values have two
+    where a `Decimal` keeps its scale (`1` and `1.00`) or a `Float64` is
+    `-0.0`.  A key made of such a text would merge different values or part
+    equal ones."""
+    pair = "private data Pair { Pair(String, String) }\n"
+    shown = _main('if show(Pair("a, b", "c")) == show(Pair("a", "b, c")) '
+                  "then { 1 } else { 0 }")
+    assert _runs(pair + shown).value == 1
+    assert not _suggests_show('Pair("a", "b")', pair)
+    assert not _suggests_show('Some("a")')
+    assert not _suggests_show("decimal_from_int(3)")
+    assert not _suggests_show("[Some(0.5)]")
+    assert _suggests_show("Some(1)")
+    assert _suggests_show("Tuple(true, [1, 2])")
+    assert _suggests_show("Flag(On, 2)", (
+        "private data Switch { On, Off }\n"
+        "private data Flag { Flag(Switch, Int) }\n"))

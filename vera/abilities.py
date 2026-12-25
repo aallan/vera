@@ -85,26 +85,43 @@ def key_types_text() -> str:
     return _listed(KEY_TYPES, "or")
 
 
-def satisfies(ability: str, ty: Type, env: TypeEnv,
-              _seen: set[AdtType] | None = None) -> bool:
+def satisfies(ability: str, ty: Type, env: TypeEnv) -> bool:
     """Whether *ability* holds for *ty*, whose data types *env* declares.
 
     A refinement answers as its base does.  An unknown type, a name nothing
     declares (E136) and a type variable answer True: the first two have
     their error already, and a variable is judged at each instance of its
     generic (:func:`vera.typed.judge`, #1679)."""
+    return _holds(ABILITIES[ability], ty, env, set())
+
+
+#: The types whose `show` text identifies the value, and the containers and
+#: data types of them.  `String` is not one: `show` writes its content
+#: unquoted, so `Pair("a, b", "c")` and `Pair("a", "b, c")` have one text.
+#: Nor are `Decimal` and `Float64`, where equal values have two texts (`1`
+#: and `1.00`; `0.0` and `-0.0`).
+_SHOW_IDENTIFIES = Ability(("Int", "Nat", "Bool", "Byte", "Unit"),
+                           ("Array", "Tuple"), derives=True)
+
+
+def show_identifies(ty: Type, env: TypeEnv) -> bool:
+    """Whether two values of *ty* are equal exactly where their `show` texts
+    are, so that the text can key a collection in the value's place."""
+    return _holds(_SHOW_IDENTIFIES, ty, env, set())
+
+
+def _holds(rule: Ability, ty: Type, env: TypeEnv, seen: set[AdtType]) -> bool:
+    """Whether *rule* holds for *ty*; *seen* are the data types walked."""
     ty = base_type(ty)
-    seen = set() if _seen is None else _seen
     if isinstance(ty, (UnknownType, UnresolvedAdtType, TypeVar)):
         return True
-    rule = ABILITIES[ability]
     if isinstance(ty, PrimitiveType):
         return ty.name in rule.named
     if not isinstance(ty, AdtType):
         return False  # a function type: no ability holds for one
     info = env.data_types.get(ty.name)
     if ty.name in rule.by_component:
-        return all(satisfies(ability, a, env, seen) for a in ty.type_args)
+        return all(_holds(rule, a, env, seen) for a in ty.type_args)
     if info is None:
         # A built-in type with no declaration: `Map`, `Set`, `Decimal`, or a
         # container the ability does not reach through.
@@ -124,7 +141,7 @@ def satisfies(ability: str, ty: Type, env: TypeEnv,
     if ty in seen:
         return True
     seen.add(ty)
-    return all(satisfies(ability, field, env, seen)
+    return all(_holds(rule, field, env, seen)
                for field in _field_types(ty, env))
 
 

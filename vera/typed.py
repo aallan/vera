@@ -1235,15 +1235,15 @@ def _key_what(use: _KeyUse, types: Mapping[int, Type]) -> str:
 def _key_fix(use: _KeyUse, source: str, env: TypeEnv) -> str:
     """The fix for a collection keyed by a type none is: for the key an
     operation is given, its ``show`` text, written as the call with the
-    argument replaced, where the type satisfies ``Show``."""
-    from vera.abilities import satisfies
+    argument replaced, where that text identifies the value."""
+    from vera.abilities import show_identifies
 
     keyed = use.keyed
     how = "Key the map" if keyed.role == "key" else "Hold the set"
     operand = _key_operand(use.node)
     if (use.operand and operand is not None
             and isinstance(use.node, ast.FnCall)
-            and satisfies("Show", keyed.key, env)):
+            and show_identifies(keyed.key, env)):
         replaced = _with_argument(use.node, operand[2], "show({})", source)
         if replaced is not None:
             return (f"{how} by the value's show text, which it compares by "
