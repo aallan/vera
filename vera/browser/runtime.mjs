@@ -185,11 +185,9 @@ const HANDLE_TAG = 0x80000000;
 // render_lists:end handle-tag
 // render_lists:begin element-sizes
 // The bytes an array element takes when it is a (pointer, length) pair
-// (a String or an Array) and when it is a pointer (any other element the
-// runtime builds): PAIR_BYTES and POINTER_BYTES in vera/heap_layout.py.
+// (a String or an Array): PAIR_BYTES in vera/heap_layout.py.
 // scripts/render_lists.py writes this block.
 const PAIR_BYTES = 8;
-const POINTER_BYTES = 4;
 // render_lists:end element-sizes
 const stateCells = {}; // State<T> stacks: { TypeName: [value, ...] } — top is [-1]
 // #920: the WASM value type (`i32`/`i64`/`f64`) of each State<T> cell, keyed
@@ -343,8 +341,8 @@ function gcRooted(ptr, fn) {
 // PR #707 review: JS-side shadow-stack push using the module's
 // ``$gc_push`` export, with ``gcGuard`` restoring the exported
 // ``$gc_sp`` to pop (#692 for host-side rooting).  Needed
-// because the JS multi-alloc patterns (``allocMapOf``, the
-// HTML tree builder, and any future caller) have the same
+// because a JS builder of several blocks (a string and the
+// struct that holds it, an array of strings) has the same
 // root-discipline problem as the CLI ``_ShadowGuard``: a
 // freshly-allocated wrapper held only in a JS local is invisible
 // to the conservative GC scan, so a sub-alloc that fires
@@ -353,12 +351,6 @@ function gcRooted(ptr, fn) {
 // ``register_wrapper`` alone isn't enough — explicit shadow-stack
 // rooting is required.
 //
-// #744: hoisted from the ``buildImportObject`` closure to module
-// scope so top-level builders can use the same primitives as
-// ``writeHtml``.  They only touch
-// the module-level ``wasm`` binding, so behavior is unchanged for
-// the closure-scoped callers.
-//
 // ``gcShadowPush`` calls the module's own push (#1719), the one every
 // writer of the shadow stack uses: the stack is a chain of chunks the
 // module links as it grows, so the host neither writes a slot nor knows
@@ -366,8 +358,7 @@ function gcRooted(ptr, fn) {
 // restores $gc_sp wholesale on exit.
 // PR #707 review (silent-failure-hunter C1): symmetric with the
 // CLI-side ``_ShadowGuard`` discipline — raise rather than silently
-// degrade.  A caller reaching this point (allocMapOf, the
-// HTML builders, et al.) requires the value to be rooted across
+// degrade.  A caller reaching this point requires the value to be rooted across
 // an allocation window.  Every module this compiler builds with a
 // host import that allocates exports ``$gc_sp`` and ``$gc_push``, so
 // a module without them was built by another compiler release (one
@@ -378,7 +369,7 @@ function gcShadowPush(value) {
   if (!wasm || !rt('gc_sp') || !rt('gc_push')) {
     throw new RuntimeInvariantError(
       '#707 browser runtime: the module exports no vera.gc_sp / ' +
-      'vera.gc_push, which this runtime\'s host builders (HTML) ' +
+      'vera.gc_push, which this runtime\'s host builders ' +
       'root their intermediates through; it was not built by ' +
       'the compiler release this runtime ships with (the two disagree on ' +
       'the host ABI).  Recompile the program with that release.'
@@ -389,13 +380,10 @@ function gcShadowPush(value) {
 
 // #708 (PR #707): JS-side parallel of the CLI
 // ``_ShadowGuard`` context manager added in v0.0.158 for #692.
-// ``writeHtml`` (#744) is a
-// multi-alloc walker — it builds a tree of heap blocks via
-// repeated ``alloc()`` and JS-local pointer holding.  Without
-// explicit shadow-stack rooting, intermediates (e.g. an element's
-// children ``arrPtr`` between its allocation and the writes into it)
-// are reclaimed by EAGER_GC and the resulting tree has dangling
-// pointers.
+// ``allocArrayOfStrings`` holds its backing array in a JS local
+// across an ``alloc()`` for each string.  Without explicit
+// shadow-stack rooting, EAGER_GC reclaims such an intermediate and
+// the result has dangling pointers.
 //
 // ``gcGuard`` saves ``$gc_sp`` at entry and restores it on exit
 // (success OR exception), atomically popping every push made
@@ -454,7 +442,7 @@ function allocResultOkUnit() {
 function allocResultOkI32(value) {
   // GC-rooting (#706): root the heap-pointer payload across the struct
   // alloc.  Harmless for the one Bool caller (0 no-ops, 1 is out of heap
-  // range); redundant-safe for callers that already root (html parse).
+  // range).
   return gcRooted(value, () => {
     const ptr = alloc(8);
     writeI32(ptr, 0);            // tag = Ok
@@ -1046,7 +1034,6 @@ const HOST_IMPORT_ROWS = new Map([
   ["decimal_to_float", "decimal", ""],
   ["decimal_to_string", "decimal", ""],
   ["host_decref_handle", "wrap", ""],
-  ["html_parse", "html", ""],
   ["http_get", "http", ""],
   ["http_post", "http", ""],
   ["async_http_get", "async", ""],
@@ -1099,17 +1086,18 @@ const FAILURE_VALUED = new Map([
   ["regex_replace", "Err"],
   ["decimal_div", "None"],
   ["decimal_from_string", "None"],
-  ["html_parse", "Err"],
 ]);
 
 /**
- * How V8 words a `RangeError` for an allocation it could not make, the
- * engine's `MemoryError`: a string, an array, a buffer or a BigInt past
- * what it will allocate.  Any other `RangeError` (an argument out of range)
+ * How V8 words a `RangeError` for memory it could not give, the engine's
+ * `MemoryError`: a string, an array, a buffer or a BigInt past what it will
+ * allocate, or the stack a regular expression backtracks on, which a
+ * repeated group over a long text fills ("Maximum call stack size
+ * exceeded": no binding here recurses).  Any other `RangeError` (an argument out of range)
  * is not about memory.
  */
 const ALLOCATION_FAILED =
-  /invalid string length|invalid array length|invalid typed array length|allocation failed|out of memory|maximum bigint size/i;
+  /invalid string length|invalid array length|invalid typed array length|allocation failed|out of memory|maximum bigint size|maximum call stack size/i;
 
 /**
  * The failure message for an error `builtin`'s binding threw on its input:
@@ -1118,9 +1106,7 @@ const ALLOCATION_FAILED =
  */
 function refusalMessage(builtin, e) {
   let why;
-  if (e instanceof RangeError && /call stack/i.test(String(e.message))) {
-    why = 'it is nested more deeply than this host can follow';
-  } else if (e instanceof RangeError && ALLOCATION_FAILED.test(String(e.message))) {
+  if (e instanceof RangeError && ALLOCATION_FAILED.test(String(e.message))) {
     why = 'it needs more memory than this host can allocate';
   } else {
     why = "this host's implementation failed on it";
@@ -1294,55 +1280,6 @@ function buildImportObject(module, moduleBytes) {
     }
     rt('register_wrapper')(ptr, kind, rawHandle);
     return ptr;
-  }
-
-  // #1676: a Map is the module's own persistent trie (vera/wasm/hamt.py),
-  // so the host never reads or writes its blocks.  It builds one with one
-  // call of the module's map_from_arrays$ks_v<t> export, from a keys
-  // array and a values array it writes (insertion order: a repeated key
-  // keeps its first position and takes its last value).  <t> is 's', a
-  // String.  The module exports it whenever it declares an HTML import
-  // (vera.wasm.hamt.HOST_MAPS); the twin of vera/runtime/heap.py's
-  // _alloc_map.  No reader of a map is left here: the HTML readers are
-  // the module's own (#1731).
-  function mapExport(name) {
-    const fn = wasm && wasm[name];
-    if (typeof fn !== 'function') {
-      throw new RuntimeInvariantError(
-        '#1676 browser runtime: the module exports no ' + name +
-        ', the function a host builds or reads a map through'
-      );
-    }
-    return fn;
-  }
-
-  // The Map<String, V> of [key, value] pairs, in order: a value is a heap
-  // pointer (vt 'b') or a JS string (vt 's').  Both arrays are rooted
-  // before the first pair is written, and each string lands in its array
-  // before the next allocation.
-  function allocMapOf(pairs, vt) {
-    const count = pairs.length;
-    const build = mapExport('map_from_arrays$ks_v' + vt);
-    if (count === 0) return build(0, 0, 0, 0);
-    return gcGuard(() => {
-      const keysPtr = alloc(count * PAIR_BYTES);
-      gcShadowPush(keysPtr);
-      const valsPtr = alloc(count * (vt === 's' ? PAIR_BYTES : POINTER_BYTES));
-      gcShadowPush(valsPtr);
-      for (let i = 0; i < count; i++) {
-        const [kp, kl] = allocString(String(pairs[i][0]));
-        writeI32(keysPtr + i * PAIR_BYTES, kp);
-        writeI32(keysPtr + i * PAIR_BYTES + 4, kl);
-        if (vt === 's') {
-          const [vp, vl] = allocString(String(pairs[i][1]));
-          writeI32(valsPtr + i * PAIR_BYTES, vp);
-          writeI32(valsPtr + i * PAIR_BYTES + 4, vl);
-        } else {
-          writeI32(valsPtr + i * POINTER_BYTES, pairs[i][1]);
-        }
-      }
-      return build(keysPtr, count, valsPtr, count);
-    });
   }
 
   // ── Decimal host imports ──────────────────────────────────────
@@ -2029,129 +1966,6 @@ function buildImportObject(module, moduleBytes) {
   if (needed.has("random_bool")) {
     // random_bool() -> i32 (0 or 1)
     imports.vera.random_bool = () => (Math.random() < 0.5 ? 1 : 0);
-  }
-
-  // ── Html host imports ──────────────────────────────────────────
-  // Lenient HTML parser using DOMParser (browser) or returning Err
-  // in non-browser runtimes (Node.js).
-
-  // Write a JS HTML node object to WASM memory as HtmlNode ADT.
-  // HtmlElement: tag=0, String(name)+4, Map handle+12, Array(ptr,len)+16, total=24
-  // HtmlText: tag=1, String(content)+4, total=16
-  // HtmlComment: tag=2, String(content)+4, total=16
-  function writeHtml(node) {
-    // #708 (PR #707): the walk runs under one gcGuard.
-    return gcGuard(() => writeHtmlImpl(node));
-  }
-  function writeHtmlImpl(node) {
-    if (node.tag === 'comment') {
-      // #708: root the comment body's ptr before allocString fires GC.
-      const ptr = alloc(16);
-      writeI32(ptr, 2);
-      gcShadowPush(ptr);
-      const [sp, sl] = allocString(node.content || '');
-      writeI32(ptr + 4, sp);
-      writeI32(ptr + 8, sl);
-      return ptr;
-    }
-    if (node.tag === 'text') {
-      // Same #708 discipline as the comment branch.
-      const ptr = alloc(16);
-      writeI32(ptr, 1);
-      gcShadowPush(ptr);
-      const [sp, sl] = allocString(node.content || '');
-      writeI32(ptr + 4, sp);
-      writeI32(ptr + 8, sl);
-      return ptr;
-    }
-    // element
-    //
-    // #708: root each intermediate before any alloc that could
-    // fire GC.  The CLI ``write_html`` uses ``_ShadowGuard``
-    // pushing for the same set of intermediates (np, wrapperPtr,
-    // arrPtr, and each recursive child result).
-    const [np, nl] = allocString(node.name || '');
-    gcShadowPush(np);
-    // Attributes as Map<String, String>, built by the module's own map
-    // functions (#1676).
-    const wrapperPtr = allocMapOf(node.attrs ? Object.entries(node.attrs) : [], 's');
-    gcShadowPush(wrapperPtr);
-    // Children array
-    const children = node.children || [];
-    const count = children.length;
-    let arrPtr = 0;
-    if (count > 0) {
-      arrPtr = alloc(count * POINTER_BYTES);
-      gcShadowPush(arrPtr);
-      for (let i = 0; i < count; i++) {
-        const cp = writeHtml(children[i]);
-        // cp needs no root of its own: nothing allocates before it
-        // is stored into arrPtr's block, which is rooted.
-        writeI32(arrPtr + i * POINTER_BYTES, cp);
-      }
-    }
-    const ptr = alloc(24);
-    writeI32(ptr, 0);
-    writeI32(ptr + 4, np);
-    writeI32(ptr + 8, nl);
-    writeI32(ptr + 12, wrapperPtr);
-    writeI32(ptr + 16, arrPtr);
-    writeI32(ptr + 20, count);
-    return ptr;
-  }
-
-  // Convert DOM node tree to HtmlNode JS object
-  function domToHtml(domNode) {
-    if (domNode.nodeType === 8) {
-      return { tag: 'comment', content: domNode.textContent || '' };
-    }
-    if (domNode.nodeType === 3) {
-      return { tag: 'text', content: domNode.textContent || '' };
-    }
-    if (domNode.nodeType === 1) {
-      const attrs = {};
-      for (const attr of domNode.attributes) {
-        attrs[attr.name] = attr.value;
-      }
-      const children = [];
-      for (const child of domNode.childNodes) {
-        children.push(domToHtml(child));
-      }
-      return { tag: 'element', name: domNode.tagName.toLowerCase(), attrs, children };
-    }
-    // Other node types: treat as text
-    return { tag: 'text', content: domNode.textContent || '' };
-  }
-
-  if (needed.has("html_parse")) {
-    imports.vera.html_parse = (ptr, len) => {
-      const text = readString(ptr, len);
-      // The failure domain is split: only parsing
-      // (DOMParser + domToHtml) failures become Err(String); a
-      // failure in the gcGuard walk below traps loudly.
-      let root;
-      try {
-        if (typeof DOMParser !== "undefined") {
-          const parser = new DOMParser();
-          const doc = parser.parseFromString(text, 'text/html');
-          root = domToHtml(doc.body);
-        } else {
-          // Node.js fallback: simple regex-based parser for basic HTML
-          // Just wrap content as a single text node
-          return allocResultErrString(
-            "Unsupported runtime: HTML parsing requires DOMParser (browser only)");
-        }
-      } catch (e) {
-        return allocResultErrString(String(e.message || 'HTML parse error'));
-      }
-      // #708 (PR #707): root nodePtr before allocResultOkI32
-      // fires GC.
-      return gcGuard(() => {
-        const nodePtr = writeHtml(root);
-        gcShadowPush(nodePtr);
-        return allocResultOkI32(nodePtr);
-      });
-    };
   }
 
   // #735: every import the module declares is a row of the built-in

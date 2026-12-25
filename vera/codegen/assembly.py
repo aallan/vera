@@ -686,8 +686,8 @@ class AssemblyMixin:
         emitted (the `old()` snapshot reads the cells while it is).
 
         Every flag an import in use sets is set before anything is declared:
-        the wrap table's helpers come before the Html and fused-async
-        imports, whose use declares them too.
+        the wrap table's helpers come before the fused-async imports,
+        whose use declares them too.
         """
         named: dict[str, list[str]] = {}
         for name in self._host_imports_used:
@@ -858,14 +858,14 @@ class AssemblyMixin:
                 f"  (global $heap_ptr (export \"{runtime_export('heap_ptr')}\") "
                 f"(mut i32) (i32.const {gc_heap_start}))"
             )
-            # #692: $gc_sp is exported so a host walker (`write_html`)
-            # can root intermediate WASM heap
-            # pointers across allocations: they push through the module's
-            # `$gc_push` export (#1719) and pop by restoring the `$gc_sp`
-            # they saved.  Without that, a Python-held `arr_ptr` from
-            # `write_html` is invisible to the conservative GC scan; if a
-            # sub-walk triggers `$gc_collect` the block gets reclaimed and
-            # the next write scribbles into freed memory.  It starts past
+            # #692: $gc_sp is exported so a host builder of several blocks
+            # (an array of strings, a request's headers) can root the
+            # intermediate WASM heap pointers across allocations: it pushes
+            # through the module's `$gc_push` export (#1719) and pops by
+            # restoring the `$gc_sp` it saved.  Without that, a pointer held
+            # only in the host is invisible to the conservative GC scan; if a
+            # later allocation triggers `$gc_collect` the block gets reclaimed
+            # and the next write scribbles into freed memory.  It starts past
             # the first chunk's header.
             parts.append(
                 f"  (global $gc_sp (export \"{runtime_export('gc_sp')}\") (mut i32) "
@@ -949,14 +949,9 @@ class AssemblyMixin:
             parts.extend(self._emit_shadow_push())
             if wrap_enabled:
                 parts.append(self._emit_register_wrapper())
-                # #573: export $register_wrapper so host helpers
-                # (the HTML parser in `vera/codegen/api.py`)
-                # can register wrappers for Map allocations they
-                # build internally — otherwise
-                # HtmlElement field Maps wouldn't get reclaimed
-                # and would also break ``map_contains`` / ``map_get``
-                # at the WASM layer (which now expects wrapper
-                # pointers, not raw handles, on the operand stack).
+                # #573: export $register_wrapper so a host that wraps a
+                # handle itself (the `Some` of a `decimal_div`) registers it,
+                # and the sweep reclaims the handle's store entry.
                 parts.append(
                     f'  (export "{runtime_export("register_wrapper")}" '
                     '(func $register_wrapper))'

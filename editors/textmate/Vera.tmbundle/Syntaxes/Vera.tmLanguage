@@ -260,7 +260,7 @@
 			<key>name</key>
 			<string>entity.name.tag.constructor.vera</string>
 			<key>match</key>
-			<string>\b(Equal|Err|Greater|HtmlComment|HtmlElement|HtmlText|JArray|JBool|JNull|JNumber|JObject|JString|Less|MdBlockQuote|MdCodeBlock|MdCode|MdDocument|MdEmph|MdHeading|MdImage|MdLink|MdList|MdParagraph|MdStrong|MdTable|MdText|MdThematicBreak|None|Ok|Some)\b</string>
+			<string>\b(Equal|Err|Greater|HtmlComment|HtmlDocument|HtmlElement|HtmlText|JArray|JBool|JNull|JNumber|JObject|JString|Less|MdBlockQuote|MdCodeBlock|MdCode|MdDocument|MdEmph|MdHeading|MdImage|MdLink|MdList|MdParagraph|MdStrong|MdTable|MdText|MdThematicBreak|None|Ok|Some)\b</string>
 		</dict>
 		<!-- render_lists:end constructors -->
 		<!-- User-defined constructors: other uppercase identifiers followed by ( or , or ) in match context -->

@@ -87,49 +87,6 @@ def harness_command(wasm: str | PathLike[str], *args: str,
     return node_command(harness, str(wasm), *args, flags=(EXNREF_FLAG, *flags))
 
 
-#: A stand-in for the browser's `DOMParser`, for a Node run of the browser
-#: harness, which has none, so the browser runtime's `html_parse` there
-#: returns its `Err` before it builds anything.  It reads markup of elements,
-#: double-quoted attributes and text, and returns the DOM shape `domToHtml`
-#: reads; with it, a Node run reaches the runtime's tree writer
-#: (`writeHtml`) and its attribute builder (`allocMapOf`), whose one caller
-#: is `html_parse` now that the HTML readers are the library's (#1731).
-DOM_PARSER_STAND_IN = r"""
-function parse(text) {
-  const root = { nodeType: 1, tagName: "BODY", attributes: [], childNodes: [] };
-  const stack = [root];
-  const token = /<\/(\w+)>|<(\w+)((?:\s+\w+="[^"]*")*)\s*>|([^<]+)/g;
-  let m;
-  while ((m = token.exec(text)) !== null) {
-    const top = stack[stack.length - 1];
-    if (m[1] !== undefined) {
-      stack.pop();
-    } else if (m[2] !== undefined) {
-      const attributes = [...m[3].matchAll(/(\w+)="([^"]*)"/g)]
-        .map((a) => ({ name: a[1], value: a[2] }));
-      const el = { nodeType: 1, tagName: m[2].toUpperCase(), attributes, childNodes: [] };
-      top.childNodes.push(el);
-      stack.push(el);
-    } else {
-      top.childNodes.push({ nodeType: 3, textContent: m[4] });
-    }
-  }
-  return root;
-}
-globalThis.DOMParser = class {
-  parseFromString(text) { return { body: parse(text) }; }
-};
-"""
-
-
-def dom_parser_flags(directory: str | PathLike[str]) -> tuple[str, ...]:
-    """The Node flags that load :data:`DOM_PARSER_STAND_IN`, written into
-    *directory*, before the harness runs."""
-    stand_in = Path(directory) / "dom_parser.cjs"
-    stand_in.write_text(DOM_PARSER_STAND_IN, encoding="utf-8")
-    return ("--require", str(stand_in))
-
-
 def run_harness(wasm: str | PathLike[str], *args: str,
                 stdin: str | bytes | None = None,
                 prompts: Sequence[str | None] | None = None,

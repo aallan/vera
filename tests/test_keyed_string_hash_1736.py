@@ -623,8 +623,7 @@ def test_the_server_world_answers_alike_under_any_key(tmp_path: Path) -> None:
 #: A JSON text's members and an element's attributes, neither in sorted
 #: order, a member given twice and an attribute inserted again, written
 #: back by `json_stringify` and `html_to_string`, which read the map
-#: through the module's `map_keys$ks` and `map_values$v*`.  The element is
-#: built, not parsed: the Node harness has no `DOMParser`.
+#: through the module's `map_keys$ks` and `map_values$v*`.
 _HOST_READERS = """\
 public fn main(@Unit -> @Unit)
   requires(true)
