@@ -14,7 +14,7 @@ to keep in step.  What is left is checked when a release is cut:
   ``render_status.py`` writes now, save the scorecard's network and junit
   rows, which change between any two moments and must each state the window
   they were measured over, and every block ``render_lists.py``
-  renders (the effect names in the editor grammars and extension READMEs,
+  renders (the built-in names in the editor grammars and extension READMEs,
   the limitation tables) is what it writes now.  CI passes
   ``--release-if-version-raised
   <base>``, which turns release mode on exactly when ``[project].version``

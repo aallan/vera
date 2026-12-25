@@ -159,7 +159,6 @@ _INHERITED_STDIN = (
 #: The drivers that stay, ``"tests/<file>::<helper>"`` (a method as
 #: ``Class.method``) to the reason.
 ALLOWED: Mapping[str, str] = {
-    "tests/test_adt_eq_reject_928.py::_checker_env": _CHECKER_ITSELF,
     "tests/test_ambiguous_import_refusal_1304.py::_run_check_json": _HASH_SEED,
     "tests/test_ambiguous_import_refusal_1304.py::TestTheRefusedDataNamesBindToNothing._env": _CHECKER_ITSELF,
     "tests/test_cli.py::TestTypedArgParsingDirect._compile": _CLI_SUITE,

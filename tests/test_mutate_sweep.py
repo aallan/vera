@@ -4037,9 +4037,9 @@ class TestAtImport:
         """The three #1740 names, which no cycle's sample has drawn, and
         three of the four the nights of cycles 2 and 3 scored as survivors
         (the fourth, `vera/monomorphize.py`'s `_builtin_return_tables`, is
-        gone: nothing in `vera/` read its tables), among the 25 the rule
-        selects in the tree (`vera/builtins.py`'s `_md`, the Markdown host
-        family's row builder, went with that family in #1731)."""
+        gone: nothing in `vera/` read its tables), and two the rule leaves
+        out.  How many it selects is not stated here: it moves with the
+        compiler's own functions."""
         sources = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8")
                    for p in sorted((ROOT / "vera").rglob("*.py"))}
         tests = {p.relative_to(ROOT).as_posix(): p.read_text(encoding="utf-8")
@@ -4052,6 +4052,15 @@ class TestAtImport:
         # decorated (an lru_cache): its call need not run its body.
         assert "vera/trap_registry.py::x_native_trap_conditions" not in found
         assert "vera/checker/registration.py::x_grammar_keyword_names" not in found
+
+    def test_a_function_its_module_stores_can_be_called_later(self) -> None:
+        """A name put in a table, given another name or passed on can be
+        called from anywhere, so a call at import beside it does not make
+        the function one that runs at import alone."""
+        f = "def f():\n    return 1\n\n\nVALUE = f()\n"
+        assert _at_import(f) == {"f"}
+        for stored in ("TABLE = [f]\n", "TABLE = {1: f}\n", "alias = f\n", "PAIR = max(1, 2, key=f)\n"):
+            assert _at_import(f + stored) == set(), stored
 
     def test_repro_a_generator_or_coroutine_functions_body_runs_later(self) -> None:
         """Calling a generator or coroutine function makes an object and runs

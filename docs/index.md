@@ -271,7 +271,7 @@ vera compile --target browser examples/hello_world.vera
 
 Editor support: [Vera Language for VS Code](https://marketplace.visualstudio.com/items?itemName=veralang.vera-language) (`code --install-extension veralang.vera-language`; [source](https://github.com/aallan/vera/tree/main/editors/vscode)), a [Vim package](https://github.com/aallan/vera/tree/main/editors/vim-veralang) for Vim 8+ and Neovim, and a [TextMate `.tmbundle`](https://github.com/aallan/vera/tree/main/editors/textmate) for Sublime Text and other TextMate-grammar editors.
 
-Live proof-aware diagnostics, hover, slot go-to-definition and typed-hole completion come from the [language server](https://raw.githubusercontent.com/aallan/vera/main/LSP_SERVER.md). The source install above (`.[dev]`) includes it; from PyPI, add it with `python -m pip install "veralang[lsp]"`, or use `pip install -e ".[lsp]"` for a lighter source checkout. Any editor with a generic LSP client can point at `vera lsp` directly.
+Live proof-aware diagnostics, hover, go-to-definition and typed-hole completion come from the [language server](https://raw.githubusercontent.com/aallan/vera/main/LSP_SERVER.md). The source install above (`.[dev]`) includes it; from PyPI, add it with `python -m pip install "veralang[lsp]"`, or use `pip install -e ".[lsp]"` for a lighter source checkout. Any editor with a generic LSP client can point at `vera lsp` directly.
 
 ## For Agents
 
@@ -312,7 +312,7 @@ The documents above are how machines *read* Vera. The [language server](https://
 
 ## Status
 
-Vera is under [active development](https://raw.githubusercontent.com/aallan/vera/main/ROADMAP.md). A complete compiler with 167 built-in functions, ten algebraic effects (IO, Http, HttpServer, State, Exn, Async, Inference, DB, Random, Diverge), contract-driven testing with [Z3](https://www.microsoft.com/en-us/research/project/z3-3/), a language server with agent-facing proof deltas, and a 14-chapter specification. A 285-program conformance suite and 44 worked examples are validated against the spec on every pull request. It's all developed in the open on [GitHub](https://github.com/aallan/vera) under the MIT licence.
+Vera is under [active development](https://raw.githubusercontent.com/aallan/vera/main/ROADMAP.md). A complete compiler with 167 built-in functions, ten algebraic effects (IO, Http, HttpServer, State, Exn, Async, Inference, DB, Random, Diverge), contract-driven testing with [Z3](https://www.microsoft.com/en-us/research/project/z3-3/), a language server with agent-facing proof deltas, and a 14-chapter specification. A 288-program conformance suite and 44 worked examples are validated against the spec on every pull request. It's all developed in the open on [GitHub](https://github.com/aallan/vera) under the MIT licence.
 
 ## Links
 

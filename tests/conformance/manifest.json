@@ -344,6 +344,20 @@
     ]
   },
   {
+    "id": "ch02_type_argument_count_rejected",
+    "file": "ch02_type_argument_count_rejected.vera",
+    "chapter": 2,
+    "title": "A type written with the wrong number of type arguments is a checker error (#1732)",
+    "level": "check",
+    "spec_ref": "Section 2.10",
+    "expected_error": "E133",
+    "features": [
+      "type_arguments",
+      "result",
+      "check_error"
+    ]
+  },
+  {
     "id": "ch02_tuple_basic",
     "file": "ch02_tuple_basic.vera",
     "chapter": 2,
@@ -2763,7 +2777,7 @@
     "id": "ch09_map_future_values",
     "file": "ch09_map_future_values.vera",
     "chapter": 9,
-    "title": "Map/Set with representation-transparent Future<T> entries",
+    "title": "Map with representation-transparent Future<T> values",
     "level": "run",
     "spec_ref": "Section 9.5.4",
     "expected_stdout": "119661\n",
@@ -3341,6 +3355,35 @@
       "ord_ability",
       "compare",
       "adt",
+      "check_error"
+    ]
+  },
+  {
+    "id": "ch09_hash_without_ability_rejected",
+    "file": "ch09_hash_without_ability_rejected.vera",
+    "chapter": 9,
+    "title": "hash of a type that does not satisfy Hash is a checker error (#1732)",
+    "level": "check",
+    "spec_ref": "Section 9.8.1",
+    "expected_error": "E244",
+    "features": [
+      "hash_ability",
+      "show_ability",
+      "decimal",
+      "check_error"
+    ]
+  },
+  {
+    "id": "ch09_map_key_type_rejected",
+    "file": "ch09_map_key_type_rejected.vera",
+    "chapter": 9,
+    "title": "A Map key of a type no map is keyed by is a checker error (#1732)",
+    "level": "check",
+    "spec_ref": "Section 9.4.3",
+    "expected_error": "E135",
+    "features": [
+      "map",
+      "generics",
       "check_error"
     ]
   },

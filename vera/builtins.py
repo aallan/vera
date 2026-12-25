@@ -275,6 +275,8 @@ def _fn(
     )
 
 
+#: The abilities a key's operations use.  Which types may be a key is
+#: narrower, and :data:`vera.abilities.KEY_TYPES`'s to say (E135).
 _MAP_K = (("Eq", "K"), ("Hash", "K"))
 _SET_T = (("Eq", "T"), ("Hash", "T"))
 

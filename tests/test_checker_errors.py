@@ -980,20 +980,24 @@ public fn id(@Pair -> @Pair)
 
     # Line 84: Array/Tuple without type_args
     def test_array_without_type_args(self) -> None:
-        """Bare Array (no type args) is accepted as AdtType(Array, ())."""
-        _check_ok("""
-private fn f(@Array -> @Array)
+        """A bare `Array` is refused where it is written (#1732)."""
+        errs = _errors("""
+private fn f(@Array -> @Int)
   requires(true) ensures(true) effects(pure)
-{ @Array.0 }
+{ 0 }
 """)
+        assert [e.error_code for e in errs] == ["E133"], \
+            [e.description for e in errs]
 
     def test_tuple_without_type_args(self) -> None:
-        """Bare Tuple (no type args) is accepted as AdtType(Tuple, ())."""
-        _check_ok("""
-private fn f(@Tuple -> @Tuple)
+        """A bare `Tuple` is refused where it is written (#1732)."""
+        errs = _errors("""
+private fn f(@Tuple -> @Int)
   requires(true) ensures(true) effects(pure)
-{ @Tuple.0 }
+{ 0 }
 """)
+        assert [e.error_code for e in errs] == ["E133"], \
+            [e.description for e in errs]
 
     # Lines 117-118: EffectSet with type variable (effect row variable)
     def test_effect_set_with_type_variable(self) -> None:

@@ -1,9 +1,8 @@
 #!/usr/bin/env python
 """Write the lists that have one source into the files that show them.
 
-A list has one source and is rendered, never copied.  Nine lists are
-rendered here, each between a pair of `render_lists` markers in the file
-that shows it:
+A list has one source and is rendered, never copied.  Each is rendered
+between a pair of `render_lists` markers in the file that shows it:
 
 - ``effects``: the built-in effect names, from the registry ``vera effects
   --json`` publishes, into the editor grammars under ``editors/`` (the
@@ -11,8 +10,17 @@ that shows it:
   keywords) and the two extension READMEs that name them.  They are in the
   registry's order, except that in a regex alternation a name comes before
   any name that is its prefix, so ``Http`` cannot shadow ``HttpServer``.
-  Within an effect block only the list is rewritten; the words around it
-  are the file's own.
+  In a README's block only the list is rewritten; the words around it are
+  the file's own.
+- ``primitive-types``, ``builtin-types`` and ``constructors``: the built-in
+  type names, from ``vera.types.PRIMITIVES`` and
+  ``vera.prelude.reserved_type_names()``, and the built-in constructor
+  names, from ``vera.prelude.builtin_constructor_names()``, into the three
+  editor grammars.  A name that is both a type and its constructor, such as
+  ``Tuple``, is in ``builtin-types`` alone, since a grammar gives one word
+  one scope.
+  In a grammar the scope a list gets (in Vim, its highlight group) is
+  written with the list, the effects' too, from ``NAME_LISTS``.
 - ``limitations``: the limitation tables, from ``limitations.json``, into
   KNOWN_ISSUES.md and the documents that repeat it.  Each record in that
   file is one limitation: the issues it cites, and the cells each table
@@ -46,6 +54,10 @@ that shows it:
 - ``reserved-names``: the names no declaration may take (#1469), from
   ``vera.prelude.reserved_function_names()`` and ``reserved_type_names()``,
   into KNOWN_ISSUES.md and SKILL.md.
+- ``ability-types`` and ``key-types``: the types each built-in ability
+  holds for, and the types a ``Map`` key and a ``Set`` element may be
+  (#1732), from ``vera.abilities.ABILITIES`` and ``KEY_TYPES``, which the
+  checker judges a type by, into spec chapter 9 and SKILL.md.
 - ``command-options``: each command, what it reads and the options it
   takes, from ``vera.command_line.COMMANDS`` (#1872), the table the command
   line is read against, into TOOLCHAIN.md.
@@ -55,7 +67,7 @@ A marker is a whole line in the file's own comment syntax:
 in Markdown and XML, ``" render_lists:begin NAME`` in Vim script,
 ``// render_lists:begin NAME`` in JavaScript, ``-- render_lists:begin NAME``
 in Vera.  JSON has
-no comments, so the vscode grammar's marker is its effect rule's TextMate
+no comments, so a marker in the vscode grammar is its rule's TextMate
 ``comment`` key, ``"comment": "render_lists:NAME"``, and the block is the
 rest of that rule.
 
@@ -77,7 +89,7 @@ import itertools
 import json
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -222,32 +234,60 @@ def _read(root: Path, path: str, names: set[str]) -> tuple[str, dict[str, tuple[
 
 
 # ---------------------------------------------------------------------------
-# The effect list
+# The name lists: the effects, the built-in types and the constructors
 # ---------------------------------------------------------------------------
 
-# Each file that names the effects, and how it spells the list.
-EFFECT_TARGETS = {
+# Each editor grammar, and how it spells a list of names.
+GRAMMARS = {
     "editors/vscode/syntaxes/vera.tmLanguage.json": "json-regex",
     "editors/textmate/Vera.tmbundle/Syntaxes/Vera.tmLanguage": "plist-regex",
     "editors/vim-veralang/syntax/veralang.vim": "vim-keywords",
+}
+# Each file that names the effects, and how it spells the list.
+EFFECT_TARGETS = {
+    **GRAMMARS,
     "editors/vscode/README.md": "prose",
     "editors/textmate/README.md": "prose",
 }
-GRAMMARS = tuple(path for path, style in EFFECT_TARGETS.items() if style != "prose")
+
+
+class NameList(NamedTuple):
+    """A list of names the grammars highlight: what each name is, and how a
+    grammar colours it, by a TextMate scope or a Vim highlight group."""
+
+    what: str
+    scope: str
+    group: str
+
+
+#: Every such list, by its block's name: the one place its scope is chosen.
+NAME_LISTS = {
+    "effects": NameList("effect", "entity.name.type.effect.vera", "veraEffectType"),
+    "primitive-types": NameList(
+        "primitive type", "support.type.primitive.vera", "veraPrimitiveType"),
+    "builtin-types": NameList("built-in type", "support.type.adt.vera", "veraAdtType"),
+    "constructors": NameList(
+        "constructor", "entity.name.tag.constructor.vera", "veraConstructor"),
+}
+#: The blocks :func:`builtin_names` fills.
+BUILTIN_BLOCKS = ("primitive-types", "builtin-types", "constructors")
 
 _NAME = r"[A-Z][A-Za-z0-9_]*"
-# Where the list stands inside a block.  Exactly one match per block.
+# Where the list stands inside a block, and the scope it is given.  Exactly
+# one match per block.
 _LISTS = {
     "json-regex": re.compile(
-        rf'(?<="match": "\\\\b\()({_NAME}(?:\|{_NAME})*)(?=\)\\\\b")'
+        r'"name": "(?P<scope>[a-z.]+)",\s*'
+        rf'"match": "\\\\b\((?P<names>{_NAME}(?:\|{_NAME})*)\)\\\\b"'
     ),
     "plist-regex": re.compile(
-        rf"(?<=<string>\\b\()({_NAME}(?:\|{_NAME})*)(?=\)\\b</string>)"
+        r"<key>name</key>\s*<string>(?P<scope>[a-z.]+)</string>\s*"
+        rf"<key>match</key>\s*<string>\\b\((?P<names>{_NAME}(?:\|{_NAME})*)\)\\b</string>"
     ),
     "vim-keywords": re.compile(
-        rf"(?<=^syntax keyword veraEffectType )({_NAME}(?: {_NAME})*)$", re.M
+        rf"^syntax keyword (?P<scope>\w+) (?P<names>{_NAME}(?: {_NAME})*)$", re.M
     ),
-    "prose": re.compile(rf"(?<=\()(`{_NAME}`(?:, `{_NAME}`)*)(?=\))"),
+    "prose": re.compile(rf"\((?P<names>`{_NAME}`(?:, `{_NAME}`)*)\)"),
 }
 
 # A grammar under `editors/` that is not a target would carry a list
@@ -271,6 +311,22 @@ def effect_names() -> list[str]:
     return [str(item["name"]) for item in items if item["kind"] == "effect"]
 
 
+def builtin_names() -> dict[str, list[str]]:
+    """The names each of ``BUILTIN_BLOCKS`` lists, sorted, from the modules
+    that are their one source.  A constructor with its type's name is
+    listed as the type.  The caller puts the tree's root first on
+    `sys.path`."""
+    from vera.prelude import builtin_constructor_names, reserved_type_names
+    from vera.types import PRIMITIVES
+
+    types = reserved_type_names()
+    return {
+        "primitive-types": sorted(PRIMITIVES),
+        "builtin-types": sorted(types),
+        "constructors": sorted(builtin_constructor_names() - types),
+    }
+
+
 def alternation_order(names: Sequence[str]) -> list[str]:
     """`names` with each name moved before the first name that is its proper
     prefix, and nothing else moved, so that no alternative in a regex
@@ -288,7 +344,7 @@ def alternation_order(names: Sequence[str]) -> list[str]:
     return placed
 
 
-def _effect_list(style: str, names: Sequence[str]) -> str:
+def _name_list(style: str, names: Sequence[str]) -> str:
     if style in ("json-regex", "plist-regex"):
         return "|".join(alternation_order(names))
     if style == "vim-keywords":
@@ -308,45 +364,76 @@ def discovered_grammars(root: Path) -> list[str]:
     return found
 
 
-def effect_blocks(root: Path, names: Sequence[str]) -> tuple[list[Rendered], list[str]]:
-    """Each effect block as it is and as the registry's `names` render it,
-    and every reason a block cannot be rendered."""
+def name_list_blocks(
+    root: Path, block: str, names: Sequence[str], targets: dict[str, str]
+) -> tuple[list[Rendered], list[str]]:
+    """The name list `block` in each of `targets`, as it is and as `names`
+    and its row of ``NAME_LISTS`` render it, and every reason one cannot be
+    rendered."""
+    what, scope, group = NAME_LISTS[block]
     errors: list[str] = []
     if not names:
-        errors.append("the effect registry lists no effect")
+        errors.append(f"the registry lists no {what}")
     errors += [
-        f"the effect registry lists `{name}`, which is not an effect name"
+        f"the registry lists `{name}` as {what}, which is not a name of one"
         for name in names if not re.fullmatch(_NAME, name)
     ]
     errors += [
-        f"the effect registry lists `{name}` twice"
+        f"the registry lists the {what} `{name}` twice"
         for name in sorted({n for n in names if list(names).count(n) > 1})
     ]
     blocks: list[Rendered] = []
-    for path, style in EFFECT_TARGETS.items():
-        read = _read(root, path, {"effects"})
+    for path, style in targets.items():
+        read = _read(root, path, {block})
         if isinstance(read, str):
             errors.append(read)
             continue
         text, spans = read
-        start, end = spans["effects"]
+        start, end = spans[block]
         content = text[start:end]
         found = list(_LISTS[style].finditer(content))
         if len(found) != 1:
             errors.append(
-                f"{path}: the `effects` block holds {len(found)} effect lists where"
+                f"{path}: the `{block}` block holds {len(found)} {what} lists where"
                 " it should hold one"
             )
             continue
-        span = found[0]
-        new = content[: span.start()] + _effect_list(style, names) + content[span.end() :]
-        blocks.append(Rendered(path, "effects", content, new))
+        listed = found[0]
+        new = content[: listed.start("names")] + _name_list(style, names)
+        if style != "prose":
+            new = (new[: listed.start("scope")]
+                   + (group if style == "vim-keywords" else scope)
+                   + new[listed.end("scope") :])
+        blocks.append(Rendered(path, block, content, new + content[listed.end("names") :]))
+    return blocks, errors
+
+
+def effect_blocks(root: Path, names: Sequence[str]) -> tuple[list[Rendered], list[str]]:
+    """Each effect block as it is and as the registry's `names` render it,
+    and every reason a block cannot be rendered, a grammar no list is
+    rendered into among them."""
+    blocks, errors = name_list_blocks(root, "effects", names, EFFECT_TARGETS)
     errors += [
-        f"{rel}: a grammar render_lists.py does not render, so its effect names"
-        " would go stale; add it to EFFECT_TARGETS, or move it out of the syntax"
+        f"{rel}: a grammar render_lists.py does not render, so its lists of names"
+        " would go stale; add it to GRAMMARS, or move it out of the syntax"
         " directory if it is not a grammar"
         for rel in discovered_grammars(root) if rel not in GRAMMARS
     ]
+    return blocks, errors
+
+
+def builtin_name_blocks(
+    root: Path, names: dict[str, list[str]]
+) -> tuple[list[Rendered], list[str]]:
+    """Each grammar's built-in type and constructor blocks as they are and
+    as `names`, by block, render them, and every reason one cannot be
+    rendered."""
+    blocks: list[Rendered] = []
+    errors: list[str] = []
+    for block in BUILTIN_BLOCKS:
+        more, more_errors = name_list_blocks(root, block, names[block], GRAMMARS)
+        blocks += more
+        errors += more_errors
     return blocks, errors
 
 
@@ -1034,12 +1121,68 @@ def signature_blocks(
 
 
 # ---------------------------------------------------------------------------
+# The types an ability holds for, and the types a collection is keyed by
+# ---------------------------------------------------------------------------
+
+#: The files that show them (#1732).
+TYPE_RULE_TARGETS = (SPEC, "SKILL.md")
+
+
+def type_rules() -> dict[str, str]:
+    """The `ability-types` and `key-types` blocks, as they belong between
+    their markers, from the module that is their one source.  The caller
+    puts the tree's root first on `sys.path`."""
+    from vera.abilities import ABILITIES, KEY_TYPES
+
+    def names(group: Sequence[str], last: str = "or") -> str:
+        ticked = [f"`{name}`" for name in group]
+        if len(ticked) == 1:
+            return ticked[0]
+        return f"{', '.join(ticked[:-1])} {last} {ticked[-1]}"
+
+    rows: list[str] = []
+    for ability, rule in ABILITIES.items():
+        row = f"- `{ability}`: {names(rule.named, 'and')}"
+        if rule.by_component:
+            row += (f"; {names(rule.by_component)} of types that satisfy"
+                    f" `{ability}`")
+        if rule.derives:
+            row += (f"; a data type each of whose fields has a type that"
+                    f" satisfies `{ability}`")
+        rows.append(row + ".\n")
+    return {
+        "ability-types": "".join(rows),
+        "key-types": f"- {names(KEY_TYPES)}.\n",
+    }
+
+
+def type_rule_blocks(
+    root: Path, rules: Mapping[str, str],
+) -> tuple[list[Rendered], list[str]]:
+    """Each block of `rules` in each file that shows it, as it is and as
+    `rules` give it, and every reason one cannot be rendered."""
+    blocks: list[Rendered] = []
+    errors: list[str] = []
+    for path in TYPE_RULE_TARGETS:
+        read = _read(root, path, set(rules))
+        if isinstance(read, str):
+            errors.append(read)
+            continue
+        text, spans = read
+        blocks += [Rendered(path, name, text[slice(*spans[name])], new)
+                   for name, new in rules.items()]
+    return blocks, errors
+
+
+# ---------------------------------------------------------------------------
 # The whole tree
 # ---------------------------------------------------------------------------
 
 
 def _targets(root: Path) -> dict[str, set[str]]:
     targets: dict[str, set[str]] = {path: {"effects"} for path in EFFECT_TARGETS}
+    for path in GRAMMARS:
+        targets[path].update(BUILTIN_BLOCKS)
     targets.setdefault(ROSTER, set()).update(
         {"host-imports", "handle-tag", "element-sizes"})
     targets.setdefault(IO_LIBRARY, set()).add("heap-ceiling")
@@ -1047,6 +1190,8 @@ def _targets(root: Path) -> dict[str, set[str]]:
     targets.setdefault(SPEC, set()).update(SIGNATURE_BLOCKS)
     for path in RESERVED_TARGETS:
         targets.setdefault(path, set()).add("reserved-names")
+    for path in TYPE_RULE_TARGETS:
+        targets.setdefault(path, set()).update({"ability-types", "key-types"})
     targets.setdefault(COMMANDS_TARGET, set()).add("command-options")
     data = load_limitations(root)
     if not isinstance(data, list):
@@ -1065,14 +1210,18 @@ def plan(
     known_signatures: dict[str | None, dict[str, str]] | None = None,
     reserved: tuple[Sequence[str], Sequence[str]] | None = None,
     commands: str | None = None,
+    rules: Mapping[str, str] | None = None,
+    builtins: dict[str, list[str]] | None = None,
 ) -> tuple[list[Rendered], list[str]]:
     """Every block in the tree, as it is and as its source renders it, and
     every reason a block cannot be rendered.  `effects`, `host_rows`, `tag`,
-    `ceiling`, `references`, `pair`, `known_signatures`, `reserved` and
-    `commands` stand in for the registries; by default the tree's own are read."""
+    `ceiling`, `references`, `pair`, `known_signatures`, `reserved`, `commands`,
+    `rules` and `builtins` stand in for the registries; by default the tree's
+    own are read."""
     names = list(effects) if effects is not None else effect_names()
     blocks, errors = effect_blocks(root, names)
     for more, more_errors in (
+        builtin_name_blocks(root, builtins if builtins is not None else builtin_names()),
         limitation_blocks(root),
         roster_blocks(root, host_rows if host_rows is not None else host_import_rows()),
         handle_tag_blocks(root, tag if tag is not None else handle_tag()),
@@ -1086,6 +1235,7 @@ def plan(
         reserved_blocks(
             root, reserved if reserved is not None else reserved_names()),
         command_blocks(root, commands if commands is not None else command_table()),
+        type_rule_blocks(root, rules if rules is not None else type_rules()),
     ):
         blocks += more
         errors += more_errors

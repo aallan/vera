@@ -15,6 +15,8 @@ edit and provides:
 - **Hover** showing the inferred type of the expression under the cursor.
 - **Go-to-definition on slot references**: jump from `@T.n` to the
   parameter it names under De Bruijn resolution.
+- **Go-to-definition on names**: jump from a call, a constructor or a
+  type to its declaration, in the file or in an imported module.
 - **Typed-hole completion**: at a `?` hole, completion lists the
   in-scope bindings that fit, with their types.
 
@@ -26,7 +28,7 @@ coding agents.
 
 **Syntax highlighting** for the full Vera language, including constructs that have no equivalent in other languages:
 
-- **Slot references**: `@Int.0`, `@Array<String>.1`, `@Nat.result`, and bare `@Type` bindings in match arms are all highlighted distinctly, since they are the primary way Vera code refers to values.
+- **Slot references**: `@Int.0`, `@Array<String>.1`, `@Nat.result`, and bare `@Type` bindings are all highlighted distinctly, since they are the primary way Vera code refers to values.
 - **Contract blocks**: `requires`, `ensures`, `effects`, `decreases`, and `invariant` are scoped separately from control flow keywords, so colour themes can distinguish verification annotations from program logic.
   <!-- render_lists:begin effects -->
 - **Effects**: built-in effects (`Async`, `DB`, `Diverge`, `Exn`, `Http`, `HttpServer`, `IO`, `Inference`, `Random`, `State`) and qualified operation calls (`IO.print`, `Exn.throw`) are highlighted with their components broken out.
@@ -117,7 +119,7 @@ The grammar uses standard TextMate scope conventions, so it works with any colou
 | Vera construct | Scope |
 |---|---|
 | `@Int.0`, `@Array<String>.result` | `variable.other.slot.vera` |
-| `@Int` (in match binding) | `variable.other.slot-binding.vera` |
+| `@Int` (in a parameter, `let`, match arm, or refinement type) | `variable.other.slot-binding.vera` |
 | `requires`, `ensures`, `effects` | `keyword.contract.vera` |
 | `if`, `match`, `let`, `handle` | `keyword.control.vera` |
 | `fn`, `data`, `effect`, `import` | `keyword.declaration.vera` |
@@ -125,8 +127,8 @@ The grammar uses standard TextMate scope conventions, so it works with any colou
 | `IO`, `State`, `Exn` | `entity.name.type.effect.vera` |
 | `IO.print`, `Exn.throw` | effect + `entity.name.function.effect-op.vera` |
 | `Some`, `None`, `Ok`, `Err` | `entity.name.tag.constructor.vera` |
-| `Int`, `Bool`, `String` | `storage.type.primitive.vera` |
-| `Array`, `Option`, `Result` | `storage.type.composite.vera` |
+| `Int`, `Bool`, `String` | `support.type.primitive.vera` |
+| `Array`, `Option`, `Request` | `support.type.adt.vera` |
 | `true`, `false`, `pure` | `constant.language.vera` |
 | `?` (typed hole) | `constant.language.hole.vera` |
 | `->` | `keyword.operator.arrow.vera` |

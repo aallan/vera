@@ -196,6 +196,10 @@ BUILTIN_ADT_NAMES: tuple[str, ...] = ("MdBlock", "MdInline")
 BUILTIN_TYPE_NAMES: tuple[str, ...] = (
     "Array", "Decimal", "Future", "Map", "Set", "Tuple")
 
+#: The built-in type names that are also the name of the type's constructor.
+#: The checker reserves these in the constructor namespace too (E158).
+BUILTIN_TYPE_CONSTRUCTORS: tuple[str, ...] = ("Future", "Tuple")
+
 
 #: The library's reserved namespace (spec §8.4.1), in both of its forms: a
 #: type name beginning ``Vera`` followed by an uppercase letter or digit
@@ -279,6 +283,25 @@ def reserved_type_names() -> frozenset[str]:
     these names is refused at check (E158)."""
     return (prelude_adt_names() | frozenset(BUILTIN_ADT_NAMES)
             | frozenset(BUILTIN_TYPE_NAMES))
+
+
+@functools.lru_cache(maxsize=1)
+def builtin_constructor_names() -> frozenset[str]:
+    """Every constructor in scope in a program that declares none: those of
+    the prelude's data types, of the built-in data types, and of the
+    built-in types that are their own constructors.  The type of each is
+    one of :func:`reserved_type_names`.  A name here is not reserved by
+    being here: a program's own data type may have a constructor called
+    ``Some``."""
+    from vera.environment import TypeEnv
+
+    registered = TypeEnv().data_types
+    return frozenset(itertools.chain(
+        (ctor.name for decl in prelude_data_decls().values()
+         for ctor in decl.constructors),
+        *(registered[name].constructors for name in BUILTIN_ADT_NAMES),
+        BUILTIN_TYPE_CONSTRUCTORS,
+    ))
 
 
 # =====================================================================

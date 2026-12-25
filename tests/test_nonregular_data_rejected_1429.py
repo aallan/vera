@@ -276,11 +276,11 @@ def test_the_eq_derivation_terminates_without_the_data_pass() -> None:
     directly — by a library caller, or by any entry point that registers data
     types without running the checker's data pass — carries no record of a
     refusal, so the suppression set is empty and only the STRUCTURAL question
-    is left.  Before it, `is_eq_derivable` unfolded `Nest<Int>` ->
+    is left.  Before it, the derivation unfolded `Nest<Int>` ->
     `Nest<Option<Int>>` -> ... for ever: the walk's cycle-break keys on the
     fully-applied name, and for a growing chain every key is new.
     """
-    from vera.checker.eq_ability import is_eq_derivable
+    from vera.abilities import satisfies
     from vera.environment import AdtInfo, TypeEnv
     from vera.types import INT, AdtType, TypeVar
 
@@ -305,7 +305,7 @@ def test_the_eq_derivation_terminates_without_the_data_pass() -> None:
         "this cell is about the structural leg; a populated suppression set "
         "would answer before it is reached"
     )
-    assert is_eq_derivable(AdtType("Nest", (INT,)), env) is False
+    assert satisfies("Eq", AdtType("Nest", (INT,)), env) is False
 
 
 def test_a_crash_does_not_discard_the_diagnostics_already_recorded(

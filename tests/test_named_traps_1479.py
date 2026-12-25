@@ -697,10 +697,11 @@ def test_the_browser_runtime_carries_the_same_kind_table() -> None:
 def test_every_signalled_kind_has_a_wasi_trap_function() -> None:
     """The WASI adapter traps a named kind inside a function named for it —
     the one channel a component has — so every signalled kind needs one."""
+    from vera.codegen.function_table import FunctionTable
     from vera.codegen.wasi import _Layout, _op_trap
     text = _op_trap(_Layout(
         arena_base=0, bump_start=0, arena_end=0, has_alloc=False,
-        statics={}, errtab=0, main_results=()))
+        statics={}, errtab=0, main_results=(), table=FunctionTable(0)))
     for kind in TRAP_KINDS.values():
         if kind.code:
             assert f"(func $trap_kind_{kind.name} unreachable)" in text

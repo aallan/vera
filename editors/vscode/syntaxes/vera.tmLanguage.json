@@ -54,11 +54,11 @@
 		},
 		{
 			"name": "variable.other.slot.vera",
-			"match": "@[A-Z][A-Za-z0-9_]*(?:<[^>]*>)*\\.(?:result|\\d+)"
+			"match": "@[A-Z][A-Za-z0-9_]*(<(?:[^<>-]|->|-(?!>)|\\g<1>)*>)?\\.(?:result|\\d+)\\b"
 		},
 		{
 			"name": "variable.other.slot-binding.vera",
-			"match": "@[A-Z][A-Za-z0-9_]*(?:<[^>]*>)*(?=\\s*[,)\\]}])"
+			"match": "@[A-Z][A-Za-z0-9_]*(<(?:[^<>-]|->|-(?!>)|\\g<1>)*>)?(?![A-Za-z0-9_]|\\s*[.<])"
 		},
 		{
 			"name": "constant.numeric.float.vera",
@@ -105,16 +105,14 @@
 			"match": "(?<![\\w?])\\?(?![\\w?])"
 		},
 		{
-			"name": "storage.type.primitive.vera",
-			"match": "\\b(Bool|Int|Nat|Float64|Byte|String|Unit|Never)\\b"
+			"comment": "render_lists:primitive-types",
+			"name": "support.type.primitive.vera",
+			"match": "\\b(Bool|Byte|Float64|Int|Nat|Never|String|Unit)\\b"
 		},
 		{
-			"name": "storage.type.composite.vera",
-			"match": "\\b(Array|Option|Map|Set|Tuple|Result|Decimal|Json|Future|Fn|Ordering)\\b"
-		},
-		{
-			"name": "storage.type.adt.vera",
-			"match": "\\b(MdBlock|MdInline|UrlParts|HtmlNode)\\b"
+			"comment": "render_lists:builtin-types",
+			"name": "support.type.adt.vera",
+			"match": "\\b(Array|Decimal|Future|HtmlNode|Json|Map|MdBlock|MdInline|Option|Ordering|Request|Response|Result|Set|Tuple|UrlParts)\\b"
 		},
 		{
 			"comment": "render_lists:effects",
@@ -150,8 +148,9 @@
 			}
 		},
 		{
+			"comment": "render_lists:constructors",
 			"name": "entity.name.tag.constructor.vera",
-			"match": "\\b(Some|None|Ok|Err|Cons|Nil|Less|Equal|Greater|MkPositive|Red|Green|Blue|JNull|JBool|JNumber|JString|JArray|JObject|HtmlElement|HtmlText|HtmlComment|MdParagraph|MdHeading|MdCodeBlock|MdBlockQuote|MdList|MdThematicBreak|MdTable|MdDocument|MdText|MdCode|MdEmph|MdStrong|MdLink|MdImage)\\b"
+			"match": "\\b(Equal|Err|Greater|HtmlComment|HtmlDocument|HtmlElement|HtmlText|JArray|JBool|JNull|JNumber|JObject|JString|Less|MdBlockQuote|MdCodeBlock|MdCode|MdDocument|MdEmph|MdHeading|MdImage|MdLink|MdList|MdParagraph|MdStrong|MdTable|MdText|MdThematicBreak|None|Ok|Some)\\b"
 		},
 		{
 			"name": "entity.name.tag.vera",

@@ -29,6 +29,7 @@ from vera.builtins import (
     family_rows,
     host_import,
 )
+from vera.codegen.function_table import FunctionTable
 from vera.envflags import flag_enabled
 from vera.runtime import runtime_export
 from vera.monomorphize import mangle_type_name
@@ -1015,12 +1016,8 @@ class AssemblyMixin:
 
         # Function table (for indirect calls via closures)
         if self._needs_table and self._closure_table:
-            table_size = len(self._closure_table)
-            parts.append(f"  (table {table_size} funcref)")
-            elem_entries = " ".join(self._closure_table)
-            parts.append(
-                f"  (elem (i32.const 0) func {elem_entries})"
-            )
+            parts += FunctionTable(len(self._closure_table)).core_fields(
+                self._closure_table)
 
         # Functions (user-defined)
         for fn_wat in functions:

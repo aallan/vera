@@ -128,7 +128,7 @@ Terminal Vera programs (animation via `IO.sleep` + cursor control via ANSI) need
 
 ### WASI Preview 2 compilation
 
-`vera compile --target wasi-p2` emits a binary WebAssembly *component* that runs under any stock wasip2 host with no Vera bindings: `wasmtime run file.wasm` runs it.  The target covers the **IO and Random host families only**; a program using any other host family (Http, Decimal, Regex, Inference, State, Async, DB) is rejected with a diagnostic naming the family.  JSON, Markdown, HTML and the maths functions are not host families: they are the module's own code, so a program that uses them runs.  `Map` and `Set` are not host families: the module carries their operations, so both worlds run every instance code generation builds; a `Map` or `Set` with an `Array` key, value or element is refused at check (`E135`).  `vera run --target wasi-p2 file.vera` executes the component under the built-in wasip2 host with the usual output/trap reporting.  Divergences inherent to WASI 0.2 (exit codes collapse to 0/1; no structured trap frames) are documented in [spec chapter 13](spec/13-wasi.md).  `--world server` packages a `handle(Request -> Response)` program (the `<HttpServer>` effect) as a `wasi:http/incoming-handler` component that stock `wasmtime serve` runs. Headers work via in-guest String maps; of the IO operations that world implements `IO.print`, `IO.stderr`, `IO.time` and `IO.sleep`, and rejects stdin (`IO.read_line`, `IO.read_char`), the filesystem (`IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`), `IO.args`, `IO.get_env` and `IO.exit` (spec §13.7).
+`vera compile --target wasi-p2` emits a binary WebAssembly *component* that runs under any stock wasip2 host with no Vera bindings: `wasmtime run file.wasm` runs it.  A program with a `handle[Exn<E>]` needs `wasmtime run -W exceptions=y file.wasm`, and the same option on `wasmtime serve`.  The target covers the **IO and Random host families only**; a program using any other host family (Http, Decimal, Regex, Inference, State, Async, DB) is rejected with a diagnostic naming the family.  JSON, Markdown, HTML and the maths functions are not host families: they are the module's own code, so a program that uses them runs.  `Map` and `Set` are not host families: the module carries their operations, so both worlds run every instance code generation builds; a `Map` or `Set` with an `Array` key, value or element is refused at check (`E135`).  `vera run --target wasi-p2 file.vera` executes the component under the built-in wasip2 host with the usual output/trap reporting.  Divergences inherent to WASI 0.2 (exit codes collapse to 0/1; no structured trap frames) are documented in [spec chapter 13](spec/13-wasi.md).  `--world server` packages a `handle(Request -> Response)` program (the `<HttpServer>` effect) as a `wasi:http/incoming-handler` component that stock `wasmtime serve` runs. Headers work via in-guest String maps; of the IO operations that world implements `IO.print`, `IO.stderr`, `IO.time` and `IO.sleep`, and rejects stdin (`IO.read_line`, `IO.read_char`), the filesystem (`IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`), `IO.args`, `IO.get_env` and `IO.exit` (spec §13.7).
 
 To run the WASM directly in Node.js:
 
@@ -912,7 +912,13 @@ array_sort_by(@Array<Int>.0, fn(@Int, @Int -> @Ordering) effects(pure) { ... }) 
 
 ### Map operations
 
-`Map<K, V>` is a key-value collection. Keys must satisfy `Eq` and `Hash` abilities (primitive types: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte`). Values may be any type with a runtime representation but an `Array`: a zero-size key or value type (`Unit`, or a `Future` wrapping one) and an `Array` key or value are rejected at check time with E135. All operations are pure: insert and remove return new maps, sharing what they do not change, so an insert costs the depth of the map's trie, not its size. `map_keys` and `map_values` return the keys and values in insertion order: a key inserted again keeps its first position, and a removed key loses it. `-0.0` and `0.0` are one key, and so are any two NaNs; a key is stored as given, so the one inserted first is the one `map_keys` returns.
+`Map<K, V>` is a key-value collection. A key type is one of these, or a refinement or an alias of one:
+
+<!-- render_lists:begin key-types -->
+- `Int`, `Nat`, `Bool`, `Float64`, `String` or `Byte`.
+<!-- render_lists:end key-types -->
+
+Any other key type (an ADT, an `Option`, a `Tuple`, `Decimal`, `Json`) is rejected at check time with E135, wherever it is chosen: in a type you write, in one the checker infers (`map_insert(map_new(), Some(1), 1)`), and at the call that gives a generic function's `K` its type. Key by a `String` or a number that identifies the value instead, `show(x)` for example. Values may be any type with a runtime representation but an `Array`: a zero-size value type (`Unit`, or a `Future` wrapping one) and an `Array` value are rejected with E135 too. All operations are pure: insert and remove return new maps, sharing what they do not change, so an insert costs the depth of the map's trie, not its size. `map_keys` and `map_values` return the keys and values in insertion order: a key inserted again keeps its first position, and a removed key loses it. `-0.0` and `0.0` are one key, and so are any two NaNs; a key is stored as given, so the one inserted first is the one `map_keys` returns.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="Map built-in examples, bare calls" -->
 ```vera
@@ -930,7 +936,7 @@ map_values(@Map<String, Nat>.0)                     -- returns Array<Nat>
 
 ### Set operations
 
-`Set<T>` is a collection of unique elements, which `set_to_array` returns in insertion order. Elements must satisfy `Eq` and `Hash` abilities (primitive types: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte`); a zero-size element type (`Unit`, or a `Future` wrapping one) and an `Array` element are rejected at check time with E135. All operations are pure: add and remove return new sets.
+`Set<T>` is a collection of unique elements, which `set_to_array` returns in insertion order. An element type is one a `Map` key may be, and any other is rejected at check time with E135 (see Map operations). All operations are pure: add and remove return new sets.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="Set built-in examples, bare calls" -->
 ```vera
@@ -2046,12 +2052,21 @@ private forall<T where Eq<T>> fn are_equal(@T, @T -> @Bool)
 }
 ```
 
-Four built-in abilities are available, with no declarations needed:
+Four built-in abilities are available, with no declarations needed. Each holds for these types, for a refinement or an alias of one, and for no other:
 
-- **`Eq<T>`**: `eq(x, y)` returns `@Bool`. Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and ADTs (including `Option` / `Result`, recursive, nested-generic, and mutually-recursive) whose fields are themselves `Eq` (structural derivation). Unlike `Hash`/`Show`, `Tuple`, `Array`, `Map`, and `Set` are **not** Eq-derivable; a non-Eq `==` / `eq` is rejected at check with E243.
-- **`Ord<T>`**: `compare(x, y)` returns `@Ordering` (`Less`, `Equal`, `Greater`), a total order. Satisfied by: Int, Nat, Float64, Byte, String, the orderable types (the `<`/`>`/`<=`/`>=` domain). On `Float64` every NaN is one value after every number: `compare(nan(), 1.0)` is `Greater`, `compare(1.0, nan())` is `Less` and `compare(nan(), nan())` is `Equal`, where `<`, `>` and `==` are all `false` with a NaN operand, so sort floats with `compare`. `-0.0` and `0.0` are `Equal`. A user ADT is **not** Ord-derivable, and neither is `Bool`; `compare` on a non-orderable operand is rejected with E242 (mirroring E143 on a direct `<`).
-- **`Hash<T>`**: `hash(x)` returns `@Int`; values `==` holds equal hash alike, so `hash(-0.0) == hash(0.0)`, and every NaN has one hash. Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADT, Tuple, Option, Result, Array) whose fields/elements are themselves `Hash` (structural derivation).
-- **`Show<T>`**: `show(x)` returns `@String`. Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADT, Tuple, Option, Result, Array) whose fields/elements are themselves `Show`; renders `Ctor(f0, f1, …)` / `(a, b)` / `Some(x)` / `Ok(x)` / `[e0, e1, …]`.
+<!-- render_lists:begin ability-types -->
+- `Eq`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte` and `Unit`; a data type each of whose fields has a type that satisfies `Eq`.
+- `Ord`: `Int`, `Nat`, `Float64`, `String` and `Byte`.
+- `Hash`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte` and `Unit`; `Array` or `Tuple` of types that satisfy `Hash`; a data type each of whose fields has a type that satisfies `Hash`.
+- `Show`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte`, `Unit` and `Decimal`; `Array` or `Tuple` of types that satisfy `Show`; a data type each of whose fields has a type that satisfies `Show`.
+<!-- render_lists:end ability-types -->
+
+- **`Eq<T>`**: `eq(x, y)` returns `@Bool`. A data type is compared field by field, `Option`, `Result`, recursive and generic ones included; an `Array`, a `Tuple`, a `Map`, a `Set`, a `Decimal` and a function are not comparable, and `==` or `eq` on one is rejected at check with E243.
+- **`Ord<T>`**: `compare(x, y)` returns `@Ordering` (`Less`, `Equal`, `Greater`), a total order, for the types `<`, `>`, `<=` and `>=` take. On `Float64` every NaN is one value after every number: `compare(nan(), 1.0)` is `Greater`, `compare(1.0, nan())` is `Less` and `compare(nan(), nan())` is `Equal`, where `<`, `>` and `==` are all `false` with a NaN operand, so sort floats with `compare`. `-0.0` and `0.0` are `Equal`. `compare` on any other type, `Bool` and every ADT included, is rejected with E242 (E143 on a direct `<`).
+- **`Hash<T>`**: `hash(x)` returns `@Int`; values `==` holds equal hash alike, so `hash(-0.0) == hash(0.0)`, and every NaN has one hash. `hash` on a type that does not satisfy it (`Decimal`, `Json`, a `Map`, a function) is rejected with E244.
+- **`Show<T>`**: `show(x)` returns `@String`, and renders a composite as `Ctor(f0, f1, …)` / `(a, b)` / `Some(x)` / `Ok(x)` / `[e0, e1, …]`. `show` on a type that does not satisfy it is rejected with E244.
+
+A generic function's `where` clause is checked at each call that chooses its type, and so is each of these operations in a generic with no such clause: a type that does not satisfy the ability is rejected at that call with E613.
 
 The `Ordering` type is a built-in ADT with three constructors: `Less`, `Equal`, `Greater`. Use it with pattern matching:
 
@@ -2687,7 +2702,6 @@ These are known limitations in the reference implementation. Most are tracked as
 |-----|-----------|-------|
 | Code generation reads a type off the written type expression in seventeen functions (a signature's and a closure's WASM types, a refinement guard's carrier, a data layout, a clone's key), where the checker, the verifier and every other reader read the typed program; they close in v0.2.9. | None needed for a known shape: the `array_find` row below is the line with a known effect. | [#1525](https://github.com/aallan/vera/issues/1525) |
 | `array_find` over an array of `Bool`, `Byte`, `String` or a record returns a `Some` holding the wrong value; over `Int`, `Nat` and `Float64` it is right. | Use `array_filter` with the same predicate and take element 0 when its `array_length` is positive. | [#1525](https://github.com/aallan/vera/issues/1525) |
-| A `--world server` component whose handler holds a closure (a lambda passed to `array_map`, say) is refused by the default `wasmtime serve`, which exits at load with `defined tables count of 2 exceeds the per-instance limit of 1`. | Serve it with `wasmtime serve -O pooling-allocator=n`. | [#1739](https://github.com/aallan/vera/issues/1739) |
 | `eq` or `compare` written inside an effect operation's argument, a string interpolation, an array literal, an index, an `assert` or a `handle` body passes `vera check`, and its function is dropped at compile (`E907` at `vera run`). | Bind the result first, `let @Bool = eq(@Int.0, @Int.1);`, and use `@Bool.0`. | [#1525](https://github.com/aallan/vera/issues/1525) |
 | A refinement written over an alias (`type Count = Int; type PosCount = { @Count \| @Count.0 > 0 }`), over an alias of an alias, or over a parameterised alias application, stored as an array element, a tuple component, a `map_insert` value or a generic constructor field, passes `vera check` and stops `vera verify`, `vera compile` and `vera run` with an internal error (`E699`); the same refinement at a `let`, a parameter or a return is checked. | Write the refinement over the primitive itself (`{ @Int \| @Int.0 > 0 }`), which is checked at every store. | [#1892](https://github.com/aallan/vera/issues/1892) |
 | A postcondition can be refuted at an input where the body's `Int` arithmetic overflows: `ensures(@Int.result <= 9223372036854775807)` over `@Int.0 + 10` is refused (`E500`) at an input where the run traps with `Integer overflow`, and a rightly refused postcondition can print such an input as its counterexample. | Add a `requires` that keeps the arithmetic in range, `requires(@Int.0 <= 9223372036854775797)`: the postcondition and the overflow are both proved. | [#1961](https://github.com/aallan/vera/issues/1961) |

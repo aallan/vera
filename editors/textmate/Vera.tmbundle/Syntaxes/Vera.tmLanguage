@@ -95,14 +95,14 @@
 			<key>name</key>
 			<string>variable.other.slot.vera</string>
 			<key>match</key>
-			<string>@[A-Z][A-Za-z0-9_]*(?:&lt;[^&gt;]*&gt;)*\.(?:result|\d+)</string>
+			<string>@[A-Z][A-Za-z0-9_]*(&lt;(?:[^&lt;&gt;-]|-&gt;|-(?!&gt;)|\g&lt;1&gt;)*&gt;)?\.(?:result|\d+)\b</string>
 		</dict>
-		<!-- Bare @ in pattern match bindings: @Type without index -->
+		<!-- Bare @Type: a binding wherever no index follows, as in the parser -->
 		<dict>
 			<key>name</key>
 			<string>variable.other.slot-binding.vera</string>
 			<key>match</key>
-			<string>@[A-Z][A-Za-z0-9_]*(?:&lt;[^&gt;]*&gt;)*(?=\s*[,)\]}])</string>
+			<string>@[A-Z][A-Za-z0-9_]*(&lt;(?:[^&lt;&gt;-]|-&gt;|-(?!&gt;)|\g&lt;1&gt;)*&gt;)?(?![A-Za-z0-9_]|\s*[.&lt;])</string>
 		</dict>
 		<!-- Float literals (must come before integer) -->
 		<dict>
@@ -182,26 +182,23 @@
 			<string>(?&lt;![\w?])\?(?![\w?])</string>
 		</dict>
 		<!-- Built-in primitive types -->
+		<!-- render_lists:begin primitive-types -->
 		<dict>
 			<key>name</key>
-			<string>storage.type.primitive.vera</string>
+			<string>support.type.primitive.vera</string>
 			<key>match</key>
-			<string>\b(Bool|Int|Nat|Float64|Byte|String|Unit|Never)\b</string>
+			<string>\b(Bool|Byte|Float64|Int|Nat|Never|String|Unit)\b</string>
 		</dict>
-		<!-- Built-in composite / container types -->
+		<!-- render_lists:end primitive-types -->
+		<!-- The other built-in types -->
+		<!-- render_lists:begin builtin-types -->
 		<dict>
 			<key>name</key>
-			<string>storage.type.composite.vera</string>
+			<string>support.type.adt.vera</string>
 			<key>match</key>
-			<string>\b(Array|Option|Map|Set|Tuple|Result|Decimal|Json|Future|Fn|Ordering)\b</string>
+			<string>\b(Array|Decimal|Future|HtmlNode|Json|Map|MdBlock|MdInline|Option|Ordering|Request|Response|Result|Set|Tuple|UrlParts)\b</string>
 		</dict>
-		<!-- Built-in ADT types -->
-		<dict>
-			<key>name</key>
-			<string>storage.type.adt.vera</string>
-			<key>match</key>
-			<string>\b(MdBlock|MdInline|UrlParts|HtmlNode)\b</string>
-		</dict>
+		<!-- render_lists:end builtin-types -->
 		<!-- Built-in effects -->
 		<!-- render_lists:begin effects -->
 		<dict>
@@ -257,13 +254,15 @@
 				</dict>
 			</dict>
 		</dict>
-		<!-- ADT constructors (uppercase identifiers that aren't types/effects) -->
+		<!-- Built-in constructors -->
+		<!-- render_lists:begin constructors -->
 		<dict>
 			<key>name</key>
 			<string>entity.name.tag.constructor.vera</string>
 			<key>match</key>
-			<string>\b(Some|None|Ok|Err|Cons|Nil|Less|Equal|Greater|MkPositive|Red|Green|Blue|JNull|JBool|JNumber|JString|JArray|JObject|HtmlElement|HtmlText|HtmlComment|MdParagraph|MdHeading|MdCodeBlock|MdBlockQuote|MdList|MdThematicBreak|MdTable|MdDocument|MdText|MdCode|MdEmph|MdStrong|MdLink|MdImage)\b</string>
+			<string>\b(Equal|Err|Greater|HtmlComment|HtmlDocument|HtmlElement|HtmlText|JArray|JBool|JNull|JNumber|JObject|JString|Less|MdBlockQuote|MdCodeBlock|MdCode|MdDocument|MdEmph|MdHeading|MdImage|MdLink|MdList|MdParagraph|MdStrong|MdTable|MdText|MdThematicBreak|None|Ok|Some)\b</string>
 		</dict>
+		<!-- render_lists:end constructors -->
 		<!-- User-defined constructors: other uppercase identifiers followed by ( or , or ) in match context -->
 		<!-- This is a heuristic — catches most constructor uses -->
 		<dict>

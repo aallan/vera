@@ -94,9 +94,8 @@ if TYPE_CHECKING:
     from vera import ast
 
 
-# #933: nesting-depth cap for the structural derived-helper machinery — the
-# Eq-derivability gate (`_adt_satisfies_eq`), the `$eq_<type>` generator, and
-# the `$show_<type>` / `$hash_<type>` generators.  A UNIFORMLY-recursive ADT
+# #933: nesting-depth cap for the structural derived-helper generators,
+# `$eq_<type>`, `$show_<type>` and `$hash_<type>`.  A UNIFORMLY-recursive ADT
 # (`List<T>` whose tail is again `List<T>`) recurs on the SAME parameterized
 # type and is cut off by each site's own same-type `_seen` guard at depth ~1.
 # A POLYMORPHICALLY-recursive (non-uniform) ADT (`Box<T>` with a `Box<Box<T>>`
@@ -104,9 +103,7 @@ if TYPE_CHECKING:
 # (`Box<Box<Int>>`, `Box<Box<Box<Int>>>`, …), so those same-type guards never
 # fire and the walk recurs unboundedly into a raw Python ``RecursionError`` on
 # a check-green program.  Bounding the distinct-type descent by this cap turns
-# that runaway into the clean skip such types already take when a field is
-# structurally unsupported: E613 (eq — the derivability gate reports the type
-# not derivable) or E602 (show/hash — the generator returns None).  Set far
+# that runaway into a clean E602 skip: the generator returns None.  Set far
 # above every legitimate uniform shape (measured descent depth ~1) yet far
 # below the interpreter's recursion limit, so the bound degrades
 # DETERMINISTICALLY regardless of that limit.
@@ -180,38 +177,3 @@ class CodegenInvariantError(Exception):
         self.msg = msg
         self.node = node
         super().__init__(msg)
-
-
-class AdtEqNotDerivableError(CodegenInvariantError):
-    """A direct ``==`` on an ADT whose ``Eq`` is not structurally derivable.
-
-    Raised by ``_translate_adt_eq`` (#773 / PR #870 review): the generic
-    constraint path is guarded by the E613 gate (``_adt_satisfies_eq``)
-    *before* codegen, but a direct comparison has no gate in front of it, so
-    the translator checks derivability itself and raises this instead of
-    generating a helper that would either trip the field-dispatch invariant
-    (E699 on a check-green program) or — for the variadic ``Tuple``
-    placeholder — compare nothing and return always-true.
-
-    Subclasses :class:`CodegenInvariantError` deliberately: the two catch
-    sites that know about it (function bodies in ``functions.py``, lifted
-    closure bodies in ``closures.py``) convert it to a clean **E613** user
-    diagnostic; any translation context that doesn't degrades to the parent's
-    E699 path rather than crashing the compiler.
-
-    Parameters
-    ----------
-    type_name:
-        The Vera type name of the non-derivable comparison operand
-        (e.g. ``"HasMap"``, ``"MdInline"``, ``"Tuple<Int, Int>"``).
-    node:
-        The comparison's AST node, for the diagnostic span.
-    """
-
-    def __init__(
-        self, type_name: str, node: "ast.Node | None" = None
-    ) -> None:
-        self.type_name = type_name
-        super().__init__(
-            f"ADT equality on non-Eq-derivable type {type_name!r}", node,
-        )

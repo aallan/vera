@@ -1192,11 +1192,11 @@ public fn main(-> @Int)
         errors = pipeline.check(source).errors
         assert {d.error_code for d in errors} == {"E243"}, errors
 
-    def test_generic_mutual_non_show_leaf_is_loud_e602(self) -> None:
-        """A generic-mutual ADT with a non-Show leaf still drops loud E602 (#934).
+    def test_generic_mutual_non_show_leaf_is_refused(self) -> None:
+        """`show` of a generic-mutual ADT with a non-Show leaf is E244 (#934).
 
-        A `Map` field has no `show`; the recovered generic-mutual `show`
-        must E602-skip `main` (loud diagnostic) rather than silently mis-render.
+        A `Map` field has no `show`, so neither has a type that holds one at
+        any depth, and the check says so (E602 at compile before #1732).
         """
         source = """\
 private data Forest<T> { Empty, Grove(Rose<T>, Forest<T>) }
@@ -1206,12 +1206,7 @@ public fn main(-> @String)
   requires(true) ensures(true) effects(pure)
 { show(Grove(Bloom(1, Empty, map_new()), Empty)) }
 """
-        result = _compile(source)
-        assert "main" not in result.exports
-        assert any(
-            d.error_code == "E602" and "'main'" in d.description
-            for d in result.diagnostics
-        ), f"Expected E602 dropping main, got: {[(d.error_code, d.description) for d in result.diagnostics]}"
+        assert [d.error_code for d in pipeline.check(source).errors] == ["E244"]
 
     # ---- hash: runs and is deterministic ------------------------------
 
@@ -1369,7 +1364,7 @@ public fn main(-> @Nat)
 
     def test_eq_non_uniform_recursive_is_refused(self) -> None:
         """`eq` on a `Box<Box<T>>`: the Eq-derivability gate
-        (`_adt_satisfies_eq`) recurred unboundedly on the non-uniform shape
+        recurred unboundedly on the non-uniform shape
         and crashed before #933, then gave a loud E613; the declaration is
         refused at check now (E129, #1429)."""
         source = self._BOX_DECL + """

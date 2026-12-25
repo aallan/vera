@@ -378,12 +378,6 @@ class ClosureLiftingMixin:
         # are: in a library body, by the library function's name
         # (`OperatorsMixin._at_line`, spec 11.8.5).
         ctx.library_fn = self._library_fn_name()
-        # #773 / PR #870 review: direct `==` derivability gate inside closure
-        # bodies — same oracle as the per-function ctx in functions.py.
-        ctx.set_adt_eq_derivable(self._adt_satisfies_eq)
-        # #932: share the truncated→full constrained-var name map (see
-        # functions.py) so a generic clone's direct `==` inside a closure body
-        # resolves a truncated slot type on its fully-nested name.
         # #514: share the module-level sig dict and closure-ID counter
         # with the inner ctx so that any new sigs / IDs it registers
         # get module-unique names (avoids ``$closure_sig_0`` /
