@@ -25,6 +25,7 @@ same shard on every run.  Three layers:
 
 from __future__ import annotations
 
+import fnmatch
 import os
 import re
 import shlex
@@ -314,6 +315,44 @@ class TestTheWiring:
                              runs[0].get("env"))
             assert f"--shard={cell['shard']}/{cell['shards']}" in shlex.split(command), (cell, command)
         assert (runs[0].get("env") or {}).get("VERA_MATRIX_CHANGED") == "${{ needs.plan.outputs.changed }}"
+
+    def test_the_coverage_shards_are_the_whole_suite(self) -> None:
+        """The push event's shards run 1 to N of one N, every matrix cell in
+        each, and the job that combines them waits for them all and reads
+        every data file they keep: a shard lost on the way would lower the
+        figure, and a cell lost from the list would drop its tests from
+        main's only run of the suite."""
+        jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+        job, combine = jobs["coverage-shard"], jobs["coverage"]
+        assert combine["needs"] == "coverage-shard" and "if" not in combine
+        assert job["if"] == "github.event_name == 'push'"
+        cells = job["strategy"]["matrix"]["include"]
+        assert sorted(cell["shard"] for cell in cells) == list(range(1, len(cells) + 1)), cells
+        assert {cell["shards"] for cell in cells} == {len(cells)}, cells
+        from tests.test_gate_placement import render
+
+        (run,) = [s for s in job["steps"] if str(s.get("run", "")).startswith("pytest")]
+        (keep,) = [s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@")]
+        kept = []
+        for cell in cells:
+            context = {f"matrix.{k}": v for k, v in cell.items()}
+            args = shlex.split(render(str(run["run"]), context, run["env"]))
+            assert f"--shard={cell['shard']}/{len(cells)}" in args and "--matrix=full" in args, args
+            data = render(str(run["env"]["COVERAGE_FILE"]), context)
+            # A hidden file is left out of an artifact.
+            assert not data.startswith("."), data
+            assert render(str(keep["with"]["path"]), context) == data
+            kept.append((render(str(keep["with"]["name"]), context), data))
+        assert len(set(kept)) == len(cells), kept
+        assert keep["with"]["if-no-files-found"] == "error"
+        (fetch,) = [s for s in combine["steps"] if str(s.get("uses", "")).startswith("actions/download-artifact@")]
+        folder = fetch["with"]["path"]
+        assert fetch["with"]["merge-multiple"] is True
+        (read,) = [line for s in combine["steps"] for line in str(s.get("run", "")).splitlines()
+                   if line.startswith("coverage combine ")]
+        for name, data in kept:
+            assert fnmatch.fnmatchcase(name, fetch["with"]["pattern"]), name
+            assert fnmatch.fnmatchcase(f"{folder}/{data}", read.split()[-1]), data
 
     def test_each_shard_reports_its_slowest_tests(self) -> None:
         """CI keeps no per-test times of its own, so each cell's log ends

@@ -25,7 +25,7 @@ on:
 # run, which a newer arrival replaces, so a push run that shared main's
 # group could be dropped before it ran.  Each commit on main keeps a
 # completed run, which bisection relies on, and whose completion starts
-# release.yml; that run measures coverage (see the coverage job), so
+# release.yml; that run measures coverage (see the coverage-shard job), so
 # no pull request waits on it.  The nightly run has a group of its own too:
 # a called workflow's `github.workflow` is its caller's, Nightly matrix.
 concurrency:
@@ -213,7 +213,7 @@ jobs:
   # release), and on the nightly run (`inputs.nightly`, nightly-matrix.yml's
   # call, scheduled or dispatched).  Every other pull request runs the suite
   # in the shard job above, on Linux and Windows under Python 3.12, and the
-  # push event any other merge produces runs it once, in the coverage job,
+  # push event any other merge produces runs it once, in the coverage shards,
   # so no ordinary run holds the macOS runners that the next pull request's
   # checks would queue behind.  Its cells are not required checks:
   # matrix-gate is, and passes only when the matrix ran and passed wherever
@@ -350,7 +350,7 @@ jobs:
           uv pip install --upgrade -e .
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
-      # Uninstrumented on every cell: the coverage job measures coverage.
+      # Uninstrumented on every cell: the coverage shards measure coverage.
       # -n auto runs tests in parallel across CPU cores via pytest-xdist.
       # A pull request runs a weekly-seeded stratified sample of each
       # class-instrument matrix (the files marked `matrix`,
@@ -637,13 +637,65 @@ jobs:
               core.info(`Filed the tracking issue #${created.number}`);
             }
 
+  # The push event every merged pull request produces on main measures
+  # coverage, with the sysmon core (Python 3.12+), in four shards, and the
+  # coverage job below combines what they measured.  An instrumented run
+  # of every matrix cell took from under three hours to more than four on
+  # one runner, and GitHub stops a job at six, which would leave a release
+  # merge's run unfinished and release.yml unstarted.
+  coverage-shard:
+    name: coverage (shard ${{ matrix.shard }}/${{ matrix.shards }})
+    if: github.event_name == 'push'
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { shard: 1, shards: 4 }
+          - { shard: 2, shards: 4 }
+          - { shard: 3, shards: 4 }
+          - { shard: 4, shards: 4 }
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          pip install "uv==0.13.13"
+          uv sync --locked --extra dev --python "$(python -c 'import sys; print(sys.executable)')"
+          uv pip install --upgrade -e .
+          uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
+
+      - name: Run a shard of the tests with coverage
+        env:
+          COVERAGE_CORE: sysmon
+          COVERAGE_FILE: coverage-shard-${{ matrix.shard }}
+          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
+        run: pytest -v -n auto --durations=50 --cov=vera --cov-report= --matrix=full --shard="$SHARD"
+
+      - name: Keep the shard's coverage data
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-shard-${{ matrix.shard }}
+          path: coverage-shard-${{ matrix.shard }}
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   coverage:
     name: coverage
-    if: github.event_name == 'push'
-    # The push event every merged pull request produces on main measures
-    # coverage here, with the sysmon core (Python 3.12+), and uploads it,
-    # which keeps Codecov tracking main.  An instrumented run costs about
-    # 2.5x an uninstrumented one, so no pull request waits on it.
+    # Runs only when every shard passed, so the floor and Codecov read the
+    # whole suite or nothing.  No pull request waits on it.
+    needs: coverage-shard
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -665,10 +717,18 @@ jobs:
           uv pip install --upgrade -e .
           uv run --no-sync python -c "import sysconfig; print(sysconfig.get_path('scripts'))" >> "$GITHUB_PATH"
 
-      - name: Run tests with coverage
-        env:
-          COVERAGE_CORE: sysmon
-        run: pytest -v -n auto --cov=vera --cov-report=term-missing --cov-report=xml --cov-fail-under=94 --matrix=full
+      - name: Download the shards' coverage data
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-shard-*
+          path: coverage-shards
+          merge-multiple: true
+
+      - name: Combine the shards' coverage
+        run: |
+          coverage combine coverage-shards/coverage-shard-*
+          coverage xml
+          coverage report --show-missing --fail-under=94
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
