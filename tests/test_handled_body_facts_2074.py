@@ -53,7 +53,8 @@ from tests.test_per_point_facts_matrix_1925 import (
     _PRELUDE,
     SOURCES as _SOURCES_1925,
 )
-from vera import ast, fold, verifier
+from vera import ast, fold, tester, verifier
+from vera.naming import EMPTY_ALIAS_ENV
 from vera.smt import (
     AFTER_BODY,
     ENTRY,
@@ -1090,6 +1091,23 @@ def test_every_way_to_give_a_point_gives_its_last_one() -> None:
         "at_measure": Point(3, 6),
         "under_translation": Point(5, 6),
     }
+
+
+def test_vera_tests_input_search_holds_every_fact_it_learns() -> None:
+    """`vera test` asks its solver directly, with no query that enables a
+    tracker, so what the translation of a `requires` learns is asserted
+    bare: behind one, the search would return inputs the clause forbids."""
+    parsed = pipeline.check(
+        "private fn f(@Int -> @Int)\n  requires(true)\n  ensures(true)\n"
+        "  effects(pure)\n{\n  @Int.0\n}\n", file=FILE)
+    [decl] = [top.decl for top in parsed.program.declarations
+              if isinstance(top.decl, ast.FnDecl)]
+    env = tester._declare_param_vars(decl, [INT], EMPTY_ALIAS_ENV)
+    assert env is not None
+    [param] = env.z3_vars
+    env.smt.assume(param > 3)
+    assert env.smt.solver.check(param == 3) == z3.unsat
+    assert env.smt.solver.check(param == 4) == z3.sat
 
 
 def test_a_walks_binder_keeps_its_base_fact_at_every_row() -> None:
