@@ -7,7 +7,7 @@ to read outside the string, `clamp` no interval when `lo > hi`,
 `string_repeat`, `string_pad_start`, `string_pad_end` and `array_range` no
 heap for a result of 2^31 bytes or more (`vera.heap_layout`).
 
-Each entry here is that precondition, written as the Vera `requires` clause
+Each registry entry is that precondition, written as the Vera `requires` clause
 the built-in would carry if it were declared in Vera, over its parameters
 exactly as a user function's is.  It is written once, in the built-in's
 record in `vera.builtins` (#735), and this module derives its table from the
@@ -32,8 +32,15 @@ does (DESIGN principle 5):
   (`vera.smt.CallDischarge`), and a discharged domain is recorded too.
 
 The clause's nodes are typed by the checker, once, from
-`declaration_source` (`DomainContract.types`), so code generation reads the
-types of its operations as it reads a program's.
+`declaration_source` (`clause_types`), so code generation reads the types of
+its operations as it reads a program's.
+
+A built-in the standard library declares in Vera carries its precondition as
+its declaration's own `requires` (spec §9.1.2), and its record declares no
+domain.  `call_contract` is the one answer to "what does a call of this
+built-in owe", for either kind, and the verifier obligates its clause at
+every call.  Only where the check runs differs: a record's clause is
+compiled at the call, a library function's in the function it calls.
 
 A built-in whose trap is a native instruction the verifier already obligates
 under a kind of its own is NOT here: `float_to_int` (and `floor`, `ceil`,
@@ -46,11 +53,12 @@ across the float/integer boundary is not reliable (spec §6.4.3).
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 
 from vera import ast
 from vera.builtins import BUILTINS, BuiltinSpec, Prelude
+from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
 from vera.types import AdtType, PrimitiveType, Type
 
 
@@ -110,15 +118,27 @@ def builtin_domain_names() -> frozenset[str]:
 
 
 @dataclass(frozen=True)
-class DomainContract:
-    """A built-in's domain, parsed: the pieces a call-site check needs."""
+class CallContract:
+    """The clause a call of a built-in owes: the pieces a call-site check
+    needs."""
 
-    domain: BuiltinDomain
     params: tuple[ast.TypeExpr, ...]
     requires: ast.Requires
+    #: The declaration's type variables, and the type aliases its text is
+    #: read in: none of either for a record's clause.
+    forall_vars: tuple[str, ...] | None = None
+    aliases: AliasEnv = EMPTY_ALIAS_ENV
+
+
+@dataclass(frozen=True)
+class DomainContract(CallContract):
+    """A record's domain, parsed: the clause code generation compiles at
+    the call."""
+
+    domain: BuiltinDomain = field(kw_only=True)
     #: The declaration the clause was parsed from, which the checker types
     #: (`clause_types`).
-    program: ast.Program
+    program: ast.Program = field(kw_only=True)
 
 
 def declaration_source(domain: BuiltinDomain) -> str:
@@ -160,7 +180,36 @@ def domain_contract(name: str) -> DomainContract | None:
         raise AssertionError(f"domain of {name} did not parse as a function")
     requires = next(
         c for c in fn.contracts if isinstance(c, ast.Requires))
-    return DomainContract(domain, fn.params, requires, program)
+    return DomainContract(fn.params, requires, domain=domain, program=program)
+
+
+@lru_cache(maxsize=None)
+def call_contract(name: str) -> CallContract | None:
+    """The clause a call of built-in *name* owes: its record's domain, or
+    its library declaration's own `requires`.  None for a built-in that owes
+    nothing (`requires(true)` included) and for a name no built-in has.
+
+    A library built-in writes its precondition as one clause, `&&` joining
+    its parts: a second would be a second obligation at the call, which the
+    records of a call do not tell apart from the first."""
+    spec = BUILTINS.get(name)
+    if spec is None:
+        return None
+    if not isinstance(spec.lowering, Prelude):
+        return domain_contract(name)
+    from vera.prelude import library_declaration
+
+    decl, aliases = library_declaration(name)
+    clauses = [
+        c for c in decl.contracts if isinstance(c, ast.Requires)
+        and not (isinstance(c.expr, ast.BoolLit) and c.expr.value)]
+    if len(clauses) > 1:
+        raise ValueError(
+            f"library function {name!r} writes its precondition in"
+            " more than one `requires`")
+    return CallContract(
+        decl.params, clauses[0], decl.forall_vars, aliases,
+    ) if clauses else None
 
 
 @lru_cache(maxsize=None)
