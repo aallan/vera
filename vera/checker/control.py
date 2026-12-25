@@ -25,6 +25,7 @@ from vera.lowering import (
     state_cell_type_lowerable,
     state_clause_refusal,
 )
+from vera.prelude import is_opaque
 from vera.slots import (
     family_fallback_name,
     type_expr_slot_name,
@@ -228,7 +229,7 @@ class _HeadMisfit:
 # to a lookup that cannot tell the two apart.  A user `data Array { ... }`
 # registers the name, and is then ruled on as the declared ADT it is.
 _CONSTRUCTORLESS_BUILTIN_TYPES = frozenset(
-    {"Array", "Map", "Set", "Tuple", "Decimal"}
+    {"Array", "Map", "Set", "Tuple"}
 )
 
 # #1320: what each literal pattern form can be compared against — the
@@ -914,9 +915,13 @@ class ControlFlowMixin:
             # #1513: a type this file does not import is judged by its own
             # declaration, as its constructors are resolved by it.  A tuple
             # type is its one constructor, `Tuple`, over its components.
-            if (raw_ty.name != "Tuple"
-                    and self._match_data_type(raw_ty.name) is None):
-                return  # unknown ADT, can't check
+            info = self._match_data_type(raw_ty.name)
+            if raw_ty.name != "Tuple" and (
+                    info is None or not self._takes_apart(info)):
+                # An unknown data type, or one no pattern but a catch-all
+                # matches: each arm that names a constructor or a literal
+                # has its own error.
+                return
             # #1697: every pattern is read to its full depth, so a case
             # missing inside a constructor's fields is missing as one at
             # the top is, and the message names it (`W(Green)`).
@@ -994,6 +999,12 @@ class ControlFlowMixin:
         return (self.env.data_types.get(name)
                 or self._stranger_data_type(name))
 
+    def _takes_apart(self, info: AdtInfo) -> bool:
+        """Whether this file can name *info*'s constructors: a library type
+        whose constructors are the library's own (`vera.prelude.is_opaque`)
+        is taken apart in the library alone."""
+        return self._prelude_namespace or not is_opaque(info.constructors)
+
     def _pattern_domain(
         self, ty: Type, *, after_error: bool,
     ) -> patterns.Domain[Type] | None:
@@ -1006,7 +1017,8 @@ class ControlFlowMixin:
         its components; `Bool`'s, `true` and `false`.  Every other type has
         an open domain, which only a catch-all covers, as a scrutinee of it
         needs one (E313): every other primitive, a built-in with no
-        constructors, and a function type.  A position typed `Unknown` is
+        constructors, a library type whose constructors no program names
+        (`_takes_apart`), and a function type.  A position typed `Unknown` is
         not judged (``None``), as a scrutinee typed `Unknown` is not
         (#1671): a diagnostic stands behind every `Unknown` (#1862), so the
         arms draw no E311 beside it.  A type variable is open, unless an
@@ -1027,7 +1039,8 @@ class ControlFlowMixin:
         if isinstance(raw, AdtType):
             info = self._match_data_type(raw.name)
             if info is not None:
-                return self._declared_constructors(info, raw)
+                return (self._declared_constructors(info, raw)
+                        if self._takes_apart(info) else patterns.Open())
             if raw.name == "Tuple":
                 if raw.type_args:
                     return patterns.Constructors(
@@ -1184,7 +1197,7 @@ class ControlFlowMixin:
           distinction between "not registered" (an unresolved import's
           type: stay quiet, as the exhaustiveness pass does) and
           "registered as a constructor-less built-in" (`Array`, `Map`,
-          `Set`, `Tuple`, `Decimal`: rule on it).
+          `Set`, `Tuple`: rule on it).
 
         A refinement wrapper is stripped: `{ @Int | ... }` is matched by
         exactly the patterns `Int` is.
@@ -1366,7 +1379,7 @@ class ControlFlowMixin:
         if isinstance(scrut, AdtType):
             info = (self.env.data_types.get(scrut.name)
                     or self._stranger_data_type(scrut.name))
-            if info is not None and info.constructors:
+            if info is not None and self._takes_apart(info):
                 ctors = ", ".join(sorted(info.constructors))
                 alternatives.insert(0, f"a constructor of its type ({ctors})")
         shown = f"`{written}` scrutinee" if written else "scrutinee of this type"
@@ -1769,7 +1782,8 @@ class ControlFlowMixin:
                     )
                     return
             if named is not None:
-                ctors = list(named.constructors.values())
+                ctors = (list(named.constructors.values())
+                         if self._takes_apart(named) else [])
                 ci = ctors[0] if len(ctors) == 1 else None
         components: tuple[Type, ...] | None = None
         if scrut is not None:
@@ -2152,7 +2166,8 @@ class ControlFlowMixin:
             ctor, fields = "Tuple", base.type_args
         else:
             info = self._match_data_type(base.name)
-            if info is None or len(info.constructors) != 1:
+            if (info is None or len(info.constructors) != 1
+                    or not self._takes_apart(info)):
                 return None
             (ci,) = info.constructors.values()
             ctor, fields = ci.name, self._constructor_fields(ci, ty)

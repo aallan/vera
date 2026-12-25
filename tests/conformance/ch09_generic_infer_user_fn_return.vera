@@ -4,11 +4,11 @@
 --        recovered from a USER-fn call's return type used in an argument
 --        position resolves to the precise concrete type, not the Bool
 --        phantom-var default (#878).  Pre-fix the WASM call-rewrite consultor
---        collapsed a user fn's i32 handle return (Decimal) to Bool and emitted
+--        collapsed a user fn's heap-pointer return (Decimal) to Bool and emitted
 --        a call to a clone Pass 1.5 never produced, skipping the caller on a
 --        check-green program.
 -- ================================================================
--- d — user helper returning @Decimal (an i32 handle), used as the
+-- d — user helper returning @Decimal (a heap pointer), used as the
 -- inference driver in argument position below.
 -- ================================================================
 private fn d(@String -> @Decimal)

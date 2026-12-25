@@ -2,15 +2,14 @@
 its signature accepts.
 
 The rule (spec §12.7.4): a host-backed built-in whose result type has a
-failure value (`Result<T, String>`, `Option<T>`) returns that value, `Err`
-with a message of Vera's own naming the built-in, or `None`, for any
+failure value (`Result<T, String>`) returns that value, `Err` with a
+message of Vera's own naming the built-in, for any
 exception its host raises on its input, around the whole call: the parse,
 the domain walk and the marshalling into the module's memory.  The rule is
 one wrapper where the import is bound (`vera.runtime.boundary`, applied by
 `vera.codegen.api.bind_host_imports` and by the browser runtime's import
 builder), not a catch list in each host function.  It passes on the
-runtime's own trap types and the refusals the spec names (`HostRefusal`:
-`Decimal`'s range and digits), so nothing that stopped the program before
+runtime's own trap types, so nothing that stopped the program before
 now returns a value it did not.
 
 The class is a host import that ends the program, with the library's own
@@ -23,10 +22,10 @@ from the registry, so a new host built-in joins it without an edit, and one
 with no adversarial input registered fails it
 (`test_every_registered_host_builtin_has_cells`).  Each cell runs natively
 and on the browser runtime (Node), the same module bytes; its result is a
-value of the declared type, or a refusal the spec names.  The HTML
-functions are the library's now and not host imports (#1731), so they are
-not cells here; `tests/test_html_in_module_1731.py` and
-`tests/test_html_parse_in_module_1731.py` run them on a tree 20,000 deep.
+value of the declared type.  The HTML and `Decimal` functions are the
+library's now and not host imports (#1731), so they are not cells here;
+`tests/test_html_in_module_1731.py`, `tests/test_html_parse_in_module_1731.py`
+and `tests/test_decimal_in_module_1731.py` run their adversarial inputs.
 
 The reported instances are unparametrised `repro` tests.
 """
@@ -47,13 +46,12 @@ from tests import pipeline
 from tests.node_helpers import (
     HAS_EXNREF, NEEDS_NODE_REASON, NODE, harness_command, needs_node, node_command,
 )
-from vera.builtins import BUILTINS, HOST_IMPORTS, Failure, Host, host_failure
+from vera.builtins import BUILTINS, HOST_IMPORTS, Host, host_failure
 
 pytestmark = [
     pytest.mark.matrix(decides=[
         "vera/runtime/boundary.py",
         "vera/runtime/regex.py",
-        "vera/runtime/decimal.py",
         "vera/runtime/heap.py",
         "vera/codegen/api.py",
         "vera/browser/runtime.mjs",
@@ -127,56 +125,10 @@ private fn show_rj(@Result<Json, String> -> @String)
   }
 }
 
-private fn show_od(@Option<Decimal> -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  match @Option<Decimal>.0 {
-    Some(@Decimal) -> string_concat("Some: ", nat_to_string(string_length(decimal_to_string(@Decimal.0)))),
-    None -> "None"
-  }
-}
-
-private fn show_ord(@Ordering -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  match @Ordering.0 {
-    Less -> "Less",
-    Equal -> "Equal",
-    Greater -> "Greater"
-  }
-}
-
-private fn show_dec(@Decimal -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  nat_to_string(string_length(decimal_to_string(@Decimal.0)))
-}
-
-private fn yes_no(@Bool -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  if @Bool.0 then { "true" } else { "false" }
-}
-
 private fn nest(@String, @String, @Nat -> @String)
   requires(true) ensures(true) effects(pure)
 {
   string_concat(string_repeat(@String.1, @Nat.0), string_repeat(@String.0, @Nat.0))
-}
-
-private fn dec(@String -> @Decimal)
-  requires(true) ensures(true) effects(pure)
-{
-  match decimal_from_string(@String.0) {
-    Some(@Decimal) -> @Decimal.0,
-    None -> decimal_from_int(0)
-  }
-}
-
-private fn squared(@Decimal, @Nat -> @Decimal)
-  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
-{
-  if @Nat.0 == 0 then { @Decimal.0 } else { squared(decimal_mul(@Decimal.0, @Decimal.0), @Nat.0 - 1) }
 }
 
 private fn deep_json(@Nat -> @Json)
@@ -191,12 +143,6 @@ private fn deep_json(@Nat -> @Json)
 DEEP = 5000
 WIDE = 20000
 
-#: The largest finite `Float64` and the smallest positive one, as Vera
-#: literals, which take no exponent.
-HUGE = f"{int(1.7976931348623157e308)}.0"
-TINY = "0." + "0" * 323 + "5"
-
-
 @dataclass(frozen=True)
 class Cell:
     """One adversarial input to one built-in."""
@@ -206,10 +152,6 @@ class Cell:
     #: A Vera expression of type `String` that calls the built-in on the
     #: input and renders the result.
     body: str
-    #: Where the spec names a refusal for this input (`Decimal`'s range):
-    #: the start of its message.  The program stops with it, as
-    #: `host_error`, on every host.
-    refusal: str = ""
     #: A member found by this matrix and not fixed here: the hosts it fails
     #: on, and why (a strict xfail).
     found: tuple[tuple[str, ...], str] = ((), "")
@@ -230,62 +172,6 @@ CELLS: dict[str, tuple[Cell, ...]] = {
         ("regex_find_all", "regex_find_all", "show_ra", ""),
         ("regex_replace", "regex_replace", "show_rs", ', "x"'),
     )},
-    # --- Decimal -------------------------------------------------------------
-    "decimal_from_string": (
-        Cell("long exponent", 'show_od(decimal_from_string(string_concat("1e", string_repeat("0", 5000))))'),
-        Cell("long exponent (out of range)", 'show_od(decimal_from_string(string_concat("1e", string_repeat("9", 5000))))'),
-        Cell("long numeral", 'show_od(decimal_from_string(string_repeat("9", 100000)))'),
-        Cell("extreme numeral", 'show_od(decimal_from_string("-12345e999999"))'),
-    ),
-    "decimal_div": (
-        Cell("extreme numeral", 'show_od(decimal_div(dec("1e999999"), dec("1e-999999")))'),
-        Cell("long numeral", 'show_od(decimal_div(dec(string_repeat("9", 10000)), dec("3")))'),
-        Cell("extreme exponent", 'show_od(decimal_div(squared(dec("1e999999"), 39), squared(dec("1e-999999"), 39)))',
-             refusal="decimal_div: the result's exponent is outside the range"),
-    ),
-    "decimal_add": (
-        Cell("extreme numeral", 'show_dec(decimal_add(dec("12345e999999"), dec("-1e999999")))'),
-        Cell("long numeral", 'show_dec(decimal_add(dec(string_repeat("9", 10000)), dec("1")))'),
-    ),
-    "decimal_sub": (
-        Cell("extreme numeral", 'show_dec(decimal_sub(dec("-12345e999999"), dec("1e999999")))'),
-    ),
-    "decimal_mul": (
-        Cell("extreme numeral", 'show_dec(decimal_mul(dec("12345e999999"), dec("12345e999999")))'),
-        Cell("extreme exponent", 'show_dec(squared(dec("1e999999"), 40))',
-             refusal="decimal_mul: the result's exponent is outside the range"),
-    ),
-    "decimal_neg": (
-        Cell("extreme numeral", 'show_dec(decimal_neg(dec("12345e999999")))'),
-    ),
-    "decimal_abs": (
-        Cell("extreme numeral", 'show_dec(decimal_abs(dec("-12345e999999")))'),
-    ),
-    "decimal_compare": (
-        Cell("extreme numeral", 'show_ord(decimal_compare(dec("12345e999999"), dec("-1e-999999")))'),
-        Cell("long numeral", 'show_ord(decimal_compare(dec(string_repeat("9", 10000)), dec(string_repeat("9", 9999))))'),
-    ),
-    "decimal_eq": (
-        Cell("extreme numeral", 'yes_no(decimal_eq(dec("1e999999"), dec("10e999998")))'),
-    ),
-    "decimal_round": (
-        Cell("extreme numeral", 'show_dec(decimal_round(dec("12345e999999"), 0 - 9223372036854775807))'),
-        Cell("extreme numeral (places)", 'show_dec(decimal_round(dec("1.5"), 9223372036854775807))'),
-    ),
-    "decimal_to_float": (
-        Cell("extreme numeral", 'float_to_string(decimal_to_float(dec("12345e999999")))'),
-        Cell("extreme numeral (small)", 'float_to_string(decimal_to_float(dec("-1e-999999")))'),
-    ),
-    "decimal_to_string": (
-        Cell("long numeral", 'nat_to_string(string_length(decimal_to_string(dec(string_repeat("9", 100000)))))'),
-    ),
-    "decimal_from_int": (
-        Cell("extreme numeral", "show_dec(decimal_from_int(0 - 9223372036854775807 - 1))"),
-    ),
-    "decimal_from_float": (
-        Cell("extreme numeral", f"show_dec(decimal_from_float({HUGE}))"),
-        Cell("extreme numeral (small)", f"show_dec(decimal_from_float({TINY}))"),
-    ),
     # The ten maths functions are no longer host imports (#1731): the module
     # defines them, and tests/test_maths_in_module_1731.py runs their
     # non-finite and extreme arguments on every host.
@@ -372,11 +258,6 @@ def test_a_host_builtin_returns_its_declared_type(
         builtin: str, i: int, host: str, tmp_path: Path) -> None:
     cell = CELLS[builtin][i]
     outcome = _native(builtin, i) if host == "native" else _browser(builtin, i, tmp_path)
-    if cell.refusal:
-        assert outcome.trapped, f"{builtin} returned {outcome.stdout!r} where §9.7.2 refuses"
-        assert outcome.kind == "host_error", outcome
-        assert outcome.message.startswith(cell.refusal), outcome.message
-        return
     assert not outcome.trapped, f"{builtin} on {cell.cause} trapped: {outcome.kind} {outcome.message}"
     assert outcome.stdout, f"{builtin} on {cell.cause} printed nothing"
     for raw in _RAW:
@@ -389,26 +270,21 @@ def test_every_registered_host_builtin_has_cells() -> None:
     assert all(CELLS[name] for name in CELLS)
 
 
-def test_the_failure_valued_builtins_are_the_result_and_option_ones() -> None:
+def test_the_failure_valued_builtins_are_the_result_ones() -> None:
     """The registry derives the wrapper's set from each built-in's signature;
     this pins it, so a signature change that moves a built-in in or out is
     seen."""
-    failing = {row.serves: host_failure(row) for row in HOST_IMPORTS if host_failure(row) is not None}
-    assert failing == {
-        "regex_match": Failure.ERR, "regex_find": Failure.ERR,
-        "regex_find_all": Failure.ERR, "regex_replace": Failure.ERR,
-        "decimal_div": Failure.NONE, "decimal_from_string": Failure.NONE,
-    }
+    assert {row.serves for row in HOST_IMPORTS if host_failure(row)} == {
+        "regex_match", "regex_find", "regex_find_all", "regex_replace"}
 
 
 def test_the_browser_runtime_wraps_the_same_builtins() -> None:
-    """The browser runtime's table of failure-valued imports is the
-    registry's, each with its failure value."""
+    """The browser runtime's list of failure-valued imports is the
+    registry's."""
     text = (ROOT / "vera" / "browser" / "runtime.mjs").read_text(encoding="utf-8")
-    block = text.split("const FAILURE_VALUED = new Map([\n")[1].split("]);\n")[0]
-    rows = dict(re.findall(r'^  \["(\w+)", "(\w+)"\],$', block, re.MULTILINE))
-    expected = {row.name: host_failure(row) for row in HOST_IMPORTS}
-    assert rows == {name: f.value for name, f in expected.items() if f is not None}
+    block = text.split("const FAILURE_VALUED = new Set([\n")[1].split("]);\n")[0]
+    rows = re.findall(r'^  "(\w+)",$', block, re.MULTILINE)
+    assert rows == [row.name for row in HOST_IMPORTS if host_failure(row)]
 
 
 # ---------------------------------------------------------------------------
@@ -449,10 +325,6 @@ public fn fail_then_go_on(@Unit -> @Unit)
   IO.print("|");
   IO.print(show_rj(json_parse(@String.0)))
 }
-
-public fn decimal_range(@Unit -> @String)
-  requires(true) ensures(true) effects(pure)
-{ show_od(decimal_div(squared(dec("1e999999"), 39), squared(dec("1e-999999"), 39))) }
 """
 
 
@@ -552,16 +424,6 @@ public fn main(@Unit -> @Unit)
         "it needs more memory than this host can allocate"), proc.stdout[-500:]
 
 
-def test_repro_a_named_refusal_passes_the_boundary() -> None:
-    """`decimal_div` returns `Option`, but its range refusal (§9.7.2) is a
-    `host_error` the spec states, and the wrapper does not turn it into
-    `None`."""
-    ran = pipeline.run(_repro(), "decimal_range")
-    assert ran.trap is not None
-    assert ran.trap.kind == "host_error"
-    assert str(ran.trap).startswith("decimal_div: the result's exponent is outside the range")
-
-
 def test_repro_the_debug_flag_reraises(monkeypatch: pytest.MonkeyPatch) -> None:
     """`VERA_DEBUG_HOST_ERRORS=1` re-raises the host's own exception
     (ENVIRONMENT.md), past the wrapper as past `execute()`'s conversion."""
@@ -578,18 +440,18 @@ def test_repro_the_wrapper_passes_the_runtime_trap_types() -> None:
     `SystemExit` leave the wrapper as they entered it."""
     import wasmtime
 
-    from vera.runtime.boundary import HostRefusal, failure_valued
+    from vera.runtime.boundary import failure_valued
 
     from vera.runtime import RuntimeInvariantError
 
     for exc in (wasmtime.WasmtimeError("out of bounds memory access"),
-                HostRefusal("decimal_div: refused"), AssertionError("invariant"),
+                AssertionError("invariant"),
                 RuntimeInvariantError("the module exports no vera.gc_sp"),
                 KeyboardInterrupt(), SystemExit(3)):
         def raising(_caller: object, *_args: object, exc: BaseException = exc) -> int:
             raise exc
 
-        bound = failure_valued("regex_match", Failure.ERR, raising)
+        bound = failure_valued("regex_match", raising)
         with pytest.raises(type(exc)):
             bound({})
 
@@ -601,10 +463,10 @@ def test_repro_the_wrapper_passes_the_runtime_trap_types() -> None:
 # The boundary converts what the host raises on its INPUT; the runtime's own
 # state is not the input.  Each cell breaks one invariant inside one wrapped
 # import, by editing the compiled module's text (an export taken away, a
-# handle the host never issued, a range past the end of memory), and runs the
+# range past the end of memory), and runs the
 # edited module on both hosts: the program stops, with the kind and the defect
 # named, and never takes the failure value.  At the base of #1502's second
-# round each of these returned `Err` or `None` on at least one host.
+# round each of these returned `Err` on at least one host.
 
 # Each function calls its one failure-valued import first and no other host
 # import, so the invariant breaks inside that import's wrapper.
@@ -613,18 +475,6 @@ public fn rf(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
   IO.print(match regex_find_all("a1b22c333", "[0-9]+") { Ok(@Array<String>) -> nat_to_string(array_length(@Array<String>.0)), Err(@String) -> string_concat("Err: ", @String.0) })
-}
-
-public fn dfs(@Unit -> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{
-  IO.print(match decimal_from_string("1.5") { Some(@Decimal) -> decimal_to_string(@Decimal.0), None -> "None" })
-}
-
-public fn dd(@Unit -> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{
-  IO.print(match decimal_div(decimal_from_int(1), decimal_from_int(3)) { Some(@Decimal) -> decimal_to_string(@Decimal.0), None -> "None" })
 }
 
 public fn rm(@Unit -> @Unit)
@@ -677,9 +527,6 @@ INVARIANTS: dict[str, Invariant] = {
     # `$gc_push` on both hosts.
     "missing $gc_push (regex_find_all)": Invariant(
         "rf", _drop('  (export "vera.gc_push" (func $gc_push))\n'), "host_error", "gc_push"),
-    "missing register_wrapper (decimal_from_string)": Invariant(
-        "dfs", _drop('  (export "vera.register_wrapper" (func $register_wrapper))\n'),
-        "host_error", "register_wrapper"),
     "missing allocator (regex_find_all)": Invariant(
         "rf", _drop('  (export "vera.alloc" (func $alloc))\n'), "host_error", "vera.alloc"),
     # The host pushes through the module's own `$gc_push` (#1719), which
@@ -688,11 +535,6 @@ INVARIANTS: dict[str, Invariant] = {
     "negative shadow-stack pointer (regex_find_all)": Invariant(
         "rf", _edit(r'(\(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )\d+', r"\g<1>-8"),
         "out_of_bounds", ""),
-    "stale Decimal handle (decimal_div)": Invariant(
-        "dd", _forged_args("$vera.decimal_div", 99999, 99998), "host_error",
-        "Decimal handle 99999 names no value"),
-    "string past the end of memory (decimal_from_string)": Invariant(
-        "dfs", _forged_args("$vera.decimal_from_string", 2147483000, 100), "out_of_bounds", ""),
     "pattern past the end of memory (regex_match)": Invariant(
         "rm", _forged_args("$vera.regex_match", 0, 0, 2147483000, 100), "out_of_bounds", ""),
 }

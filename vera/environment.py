@@ -576,6 +576,12 @@ class TypeEnv:
         for c in self.data_types["HtmlNode"].constructors.values():
             self.constructors[c.name] = c
 
+        # Decimal — decimal numbers (§9.7.2), read off its declaration.  Its
+        # constructor is the library's own (§8.4.1), so it is not among the
+        # constructors a program's name may denote.
+        from vera.prelude import library_adt_info
+        self.data_types["Decimal"] = library_adt_info("Decimal")
+
         # Request / Response — HTTP server handler types (#305, §9.5.6).
         # Single-constructor ADTs so a `vera serve` handler is an
         # ordinary total function `handle(Request -> Response)` with

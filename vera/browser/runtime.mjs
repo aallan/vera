@@ -177,12 +177,6 @@ const TRAP_TABLE = {
 };
 // END GENERATED TRAP TABLE
 
-// render_lists:begin handle-tag
-// The bit a wrapper ADT sets on the host handle it stores (#578), so the
-// collector's conservative scan never reads the handle as a heap address:
-// HANDLE_TAG in vera/heap_layout.py.  scripts/render_lists.py writes this block.
-const HANDLE_TAG = 0x80000000;
-// render_lists:end handle-tag
 // render_lists:begin element-sizes
 // The bytes an array element takes when it is a (pointer, length) pair
 // (a String or an Array): PAIR_BYTES in vera/heap_layout.py.
@@ -208,7 +202,7 @@ let exitCode = null;   // Set by IO.exit
 // that reads a Vera string back unchanged (#1303 review).  The default
 // (false) REMOVES a BOM at the start of the buffer, so every string
 // whose first character was U+FEFF lost it crossing into the host:
-// `IO.print` dropped it, and `decimal_from_string` accepted a BOM-padded decimal.  These bytes are
+// `IO.print` dropped it.  These bytes are
 // a string payload, not a document with an encoding signature — the
 // reference host's ``safe_utf8_decode`` never strips one.
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
@@ -344,12 +338,9 @@ function gcRooted(ptr, fn) {
 // because a JS builder of several blocks (a string and the
 // struct that holds it, an array of strings) has the same
 // root-discipline problem as the CLI ``_ShadowGuard``: a
-// freshly-allocated wrapper held only in a JS local is invisible
+// freshly-allocated block held only in a JS local is invisible
 // to the conservative GC scan, so a sub-alloc that fires
-// ``$gc_collect`` can reclaim it.  The wrap-table region (below
-// ``gc_heap_start``) is NOT walked by the mark phase, so
-// ``register_wrapper`` alone isn't enough — explicit shadow-stack
-// rooting is required.
+// ``$gc_collect`` can reclaim it.
 //
 // ``gcShadowPush`` calls the module's own push (#1719), the one every
 // writer of the shadow stack uses: the stack is a chain of chunks the
@@ -468,21 +459,6 @@ function allocOptionSomeString(str) {
 function allocOptionNone() {
   const ptr = alloc(4);
   writeI32(ptr, 0);            // tag = None
-  return ptr;
-}
-
-/** Allocate Option.Some(i32_value) on the WASM heap. */
-function allocOptionSomeI32(val) {
-  const ptr = alloc(8);
-  writeI32(ptr, 1);              // tag = Some
-  writeI32(ptr + 4, val);        // payload
-  return ptr;
-}
-
-/** Allocate an Ordering value: 0=Less, 1=Equal, 2=Greater. */
-function allocOrdering(tag) {
-  const ptr = alloc(4);
-  writeI32(ptr, tag);
   return ptr;
 }
 
@@ -658,19 +634,6 @@ class VeraTrap extends Error {
     this.name = 'VeraTrap';
     this.kind = kind;
     this.fix = fix;
-  }
-}
-
-/**
- * A refusal the spec names for a host-backed built-in (`Decimal`'s range and
- * digits, spec §9.7.2): it stops the program as `host_error` with its message,
- * and a failure-valued import does not turn it into its failure value.  The
- * Python host's `vera.runtime.boundary.HostRefusal`.
- */
-class HostRefusal extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'HostRefusal';
   }
 }
 
@@ -1019,20 +982,6 @@ const HOST_IMPORT_ROWS = new Map([
   ["regex_find_all", "regex", ""],
   ["regex_match", "regex", ""],
   ["regex_replace", "regex", ""],
-  ["decimal_abs", "decimal", ""],
-  ["decimal_add", "decimal", ""],
-  ["decimal_compare", "decimal", ""],
-  ["decimal_div", "decimal", ""],
-  ["decimal_eq", "decimal", ""],
-  ["decimal_from_float", "decimal", ""],
-  ["decimal_from_int", "decimal", ""],
-  ["decimal_from_string", "decimal", ""],
-  ["decimal_mul", "decimal", ""],
-  ["decimal_neg", "decimal", ""],
-  ["decimal_round", "decimal", ""],
-  ["decimal_sub", "decimal", ""],
-  ["decimal_to_float", "decimal", ""],
-  ["decimal_to_string", "decimal", ""],
   ["host_decref_handle", "wrap", ""],
   ["http_get", "http", ""],
   ["http_post", "http", ""],
@@ -1076,16 +1025,14 @@ function hostImportRow(name) {
 
 /**
  * The imports that serve a built-in whose result type has a failure value,
- * and that value: `vera.builtins.host_failure` of each registry row, which
- * `tests/test_host_boundary_1502.py` holds this table to (#1502).
+ * `Err`: the registry rows `vera.builtins.host_failure` answers for, which
+ * `tests/test_host_boundary_1502.py` holds this list to (#1502).
  */
-const FAILURE_VALUED = new Map([
-  ["regex_find", "Err"],
-  ["regex_find_all", "Err"],
-  ["regex_match", "Err"],
-  ["regex_replace", "Err"],
-  ["decimal_div", "None"],
-  ["decimal_from_string", "None"],
+const FAILURE_VALUED = new Set([
+  "regex_find",
+  "regex_find_all",
+  "regex_match",
+  "regex_replace",
 ]);
 
 /**
@@ -1116,28 +1063,25 @@ function refusalMessage(builtin, e) {
 
 /**
  * The rule at the host boundary (spec §12.7.4, #1502): `fn`, the binding of
- * a failure-valued import, returning the failure value for any error it
+ * a failure-valued import, returning `Err` for any error it
  * throws on its input, around the whole call, with the shadow stack restored
  * to where it stood at the call.  The runtime's own trap types, a nested
- * guest trap or exception, a `HostRefusal` and a `RuntimeInvariantError`
- * leave it as they entered.
- * `vera.runtime.boundary.failure_valued` on the Python host.
+ * guest trap or exception and a `RuntimeInvariantError` leave it as they
+ * entered.  `vera.runtime.boundary.failure_valued` on the Python host.
  */
-function failureValued(builtin, failure, fn) {
+function failureValued(builtin, fn) {
   return (...args) => {
     const sp = wasm && rt('gc_sp') ? rt('gc_sp').value : null;
     try {
       return fn(...args);
     } catch (e) {
-      if (e instanceof VeraTrap || e instanceof VeraExit || e instanceof HostRefusal
+      if (e instanceof VeraTrap || e instanceof VeraExit
           || e instanceof RuntimeInvariantError || e instanceof WebAssembly.RuntimeError
           || (typeof WebAssembly.Exception === 'function' && e instanceof WebAssembly.Exception)) {
         throw e;
       }
       if (sp !== null) rt('gc_sp').value = sp;
-      return failure === 'None'
-        ? allocOptionNone()
-        : allocResultErrString(refusalMessage(builtin, e));
+      return allocResultErrString(refusalMessage(builtin, e));
     }
   };
 }
@@ -1218,539 +1162,16 @@ function buildImportObject(module, moduleBytes) {
   }
 
   // #573: host_decref_handle is called from Phase 2c of $gc_collect for
-  // every wrapper-ADT object that became unmarked: Decimal (kind=3), which
-  // keeps the value-typed JS store, and a fused-async future (kind=4).  A
-  // Map or Set is a plain heap object of the module's own (#1676).
+  // every wrapper-ADT object that became unmarked: a fused-async future
+  // (kind=4).  Every other value is a plain heap object of the module's own.
   imports.vera.host_decref_handle = (kind, handle) => {
-    if (kind === 3) {
-      decimalStore.delete(handle);
-    } else if (kind === 4) {
+    if (kind === 4) {
       // #841: fused-async Future whose wrapper became unreachable
       // without being awaited — evict the buffered outcome.
       futureStore.delete(handle);
     }
     // Unknown kinds: silent no-op.
   };
-
-
-  // #573 wrapper-ADT layout constants (must match
-  // vera/wasm/calls_containers.py).
-  const _DECIMAL_HANDLE_TAG = 0xFEEDC003 | 0;
-  const _KIND_TO_TAG_JS = {
-    3: _DECIMAL_HANDLE_TAG,
-  };
-
-  // wrapHandle(kind, rawHandle) — JS counterpart of `_wrap_handle`
-  // in vera/runtime/heap.py.  Allocates a 12-byte wrapper ADT,
-  // writes tag + handle, calls the exported $register_wrapper.
-  // Used by decimal host helpers that have a raw handle and need to
-  // lift it to a wrapper pointer before stuffing into an
-  // Option<Decimal> Some payload.
-  // Wrapper body layout (must match _WRAPPER_BODY_SIZE in
-  // vera/runtime/heap.py and vera/wasm/calls_containers.py):
-  //   +0  tag (i32)            [#573]
-  //   +4  handle | HANDLE_TAG  [#578 — bit-31 tag keeps it out
-  //                             of the conservative GC scan]
-  //   +8  0                    [Decimal is value-typed]
-  function wrapHandle(kind, rawHandle) {
-    const tag = _KIND_TO_TAG_JS[kind];
-    if (tag === undefined) throw new RuntimeInvariantError(`#573: unknown wrap kind ${kind}`);
-    const ptr = alloc(12);
-    writeI32(ptr, tag);
-    // #578: tag the handle with bit-31 so the conservative scan
-    // never mistakes it for a heap pointer.  Matches the
-    // WAT-emitted ``_emit_wrap_handle`` discipline.
-    writeI32(ptr + 4, (rawHandle | HANDLE_TAG) | 0);
-    writeI32(ptr + 8, 0);
-    // PR #707 review (silent-failure-hunter C2): symmetric with the
-    // CLI-side ``_call_register_wrapper`` discipline.  A caller
-    // reaching wrapHandle is building a Decimal wrapper — so the
-    // wrap-table is required for Phase 2c reclamation.  If
-    // ``register_wrapper`` isn't exported, the wrapper is allocated
-    // and the decimalStore entry created but the wrap-table
-    // registration is skipped → ``host_decref_handle`` never fires →
-    // permanent decimalStore leak per write.  That's a build-config
-    // bug; raise rather than silently leak.
-    if (!wasm || typeof rt('register_wrapper') !== "function") {
-      throw new RuntimeInvariantError(
-        '#707 browser runtime: $register_wrapper not exported; ' +
-        'module was built without wrap-table support but is trying ' +
-        'to wrap a host handle.  Recompile with a Decimal in use.'
-      );
-    }
-    rt('register_wrapper')(ptr, kind, rawHandle);
-    return ptr;
-  }
-
-  // ── Decimal host imports ──────────────────────────────────────
-  // JS lacks a native Decimal, so this is an exact scaled-BigInt
-  // engine giving the results the Python runtime's ``decimal.Decimal``
-  // gives (spec §9.7.2, #1978): addition, subtraction, multiplication,
-  // negation and absolute value exact, division to 28 significant
-  // digits, a tie away from zero.  It matches the
-  // ``vera/runtime/decimal.py`` host op-for-op — arithmetic, division,
-  // rounding, comparison, string form, and the two refusals — so
-  // ``decimal_compare`` / ``decimal_eq`` can never contradict each
-  // other (the #856 self-contradiction: the old engine routed through
-  // JS ``Number`` for compare/arithmetic while ``eq`` string-compared).
-  //
-  // Value model: ``{sign: 0|1, coeff: BigInt >= 0, exp: BigInt}`` with
-  // value = (-1)^sign * coeff * 10^exp — the same digits/sign/exponent
-  // triple as Python's ``Decimal.as_tuple()``.  The exponent is a BigInt
-  // because the range a Decimal holds (DEC_EMIN..DEC_EMAX, about ±10^18)
-  // is past a Number's exact integers (2^53).  The store keeps the
-  // *canonical* string form (``decToString`` output), so every op reads
-  // back a losslessly-parseable operand and every producer stores a
-  // Python-identical rendering.  No Decimal is a NaN or an infinity:
-  // ``decimal_from_string`` rejects them and ``decimal_from_float``
-  // refuses a non-finite argument before this host is called.
-  const DEC_PREC = 28n;
-  // The adjusted-exponent range a Decimal holds (spec §9.7.2): the Python
-  // host's library range, MIN_EMIN..MAX_EMAX.  A result outside it is
-  // refused with decRangeMessage, the message the Python host gives.
-  const DEC_EMAX = 999999999999999999n;
-  const DEC_EMIN = -999999999999999999n;
-  const decRangeMessage = (op) =>
-    `${op}: the result's exponent is outside the range a Decimal holds ` +
-    `(its adjusted exponent must be between ${DEC_EMIN} and ${DEC_EMAX}, ` +
-    "spec §9.7.2)";
-  const decDigitsMessage = (op) =>
-    `${op}: the exact result has more digits than this host can hold ` +
-    "(spec §9.7.2)";
-  const DEC_RE = /^([+-]?)(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/;
-
-  // The whitespace §9.7.2 states, rather than whatever the host's own
-  // trim happens to take (#1303 review).  ``String.prototype.trim``
-  // strips U+FEFF and every Unicode space separator but NOT
-  // U+001C..U+001F or U+0085, while the reference host's ``str.strip``
-  // does the opposite on both counts — so the accepted domain diverged
-  // in both directions.  This is the set ``string_is_whitespace``
-  // tests: tab, LF, VT, FF, CR, space.  Mirrors _ASCII_WS in
-  // vera/runtime/decimal.py.
-  const DEC_WS = /^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g;
-  const decStripWs = (str) => str.replace(DEC_WS, "");
-
-  function decNumDigits(n) {
-    return n === 0n ? 1 : n.toString().length;
-  }
-
-  // Parse a (canonical or user) decimal string to the value model.
-  // Returns null on malformed input.
-  function decParse(str) {
-    const m = decStripWs(str).match(DEC_RE);
-    if (!m) return null;
-    const intPart = m[2] || "";
-    const fracPart = m[3] || "";
-    if (intPart === "" && fracPart === "") return null;
-    const sign = m[1] === "-" ? 1 : 0;
-    let coeffStr = intPart + fracPart;
-    let exp = -BigInt(fracPart.length);
-    if (m[4] !== undefined) exp += BigInt(m[4]);
-    coeffStr = coeffStr.replace(/^0+(?=\d)/, "");
-    return { sign, coeff: BigInt(coeffStr), exp };
-  }
-
-  // Spec §9.7.2 exponent bound for decimal_from_string acceptance: the
-  // literal exponent token must satisfy |exp| <= 999999 (the context's
-  // Emax/Emin floor already cited by the decimal_round Overflow
-  // fallback — a literal outside it could never participate in any
-  // operation without overflowing).  Checked on the token STRING before
-  // any numeric conversion: parseInt silently ROUNDS above
-  // Number.MAX_SAFE_INTEGER ("1e9007199254740993" parsed as ...992
-  // while Python stored it exactly — CR finding 3518083324).  This
-  // bound applies to decimal_from_string ONLY, not decParse: a stored
-  // canonical string can legitimately carry an adjusted-exponent token
-  // of -1000000 (a 999999 token plus a long fraction), and decimalGet
-  // must keep round-tripping those.
-  function decExpTokenInRange(str) {
-    const m = decStripWs(str).match(DEC_RE);
-    if (!m || m[4] === undefined) return true;
-    const digits = m[4].replace(/^[+-]/, "").replace(/^0+(?=\d)/, "");
-    return digits.length <= 6;  // 6 digits: at most 999999
-  }
-
-  // Render to Python's to-sci-string form (plain when exp <= 0 and the
-  // adjusted exponent >= -6, else scientific ``d.ddddE±n``).
-  function decToString(d) {
-    const sgn = d.sign ? "-" : "";
-    // ``decChecked`` leaves the coefficient's text on the value it checked.
-    const digits = d.digits ?? d.coeff.toString();
-    const numDig = digits.length;
-    const adj = d.exp + BigInt(numDig) - 1n;
-    if (d.exp <= 0n && adj >= -6n) {
-      if (d.exp === 0n) return sgn + digits;
-      // Here -numDig - 5 <= exp < 0, so the point's place is a small Number.
-      const pointPos = numDig + Number(d.exp);
-      if (pointPos > 0) {
-        return sgn + digits.slice(0, pointPos) + "." + digits.slice(pointPos);
-      }
-      return sgn + "0." + "0".repeat(-pointPos) + digits;
-    }
-    const mant = numDig === 1 ? digits : digits[0] + "." + digits.slice(1);
-    return sgn + mant + "E" + (adj >= 0n ? "+" : "-") + (adj < 0n ? -adj : adj).toString();
-  }
-
-  // Round a value's coefficient to at most ``prec`` significant digits,
-  // a tie away from zero (ROUND_HALF_UP on the magnitude): division's
-  // rounding, the one operation that rounds, with the tie rule ``round``
-  // and ``decimal_round`` take (spec §9.7.2).
-  function decRoundToPrec(d, prec) {
-    const nd = decNumDigits(d.coeff);
-    if (BigInt(nd) <= prec) return d;
-    const drop = BigInt(nd) - prec;
-    const pow = 10n ** drop;
-    const q = d.coeff / pow;
-    const r = d.coeff % pow;
-    // ``pow`` is a power of ten past 1, so half of it is exact: a
-    // remainder of half or more rounds the magnitude up.
-    let coeff = 2n * r >= pow ? q + 1n : q;
-    let exp = d.exp + drop;
-    if (decNumDigits(coeff) > Number(prec)) { coeff /= 10n; exp += 1n; }
-    return { sign: d.sign, coeff, exp };
-  }
-
-  function decIsZero(d) { return d.coeff === 0n; }
-
-  // The exponent of a value's first digit (a zero's own exponent).
-  function decAdjusted(d) { return d.exp + BigInt(decNumDigits(d.coeff)) - 1n; }
-
-  // ``compute()``'s result, or the digits refusal where the engine has no
-  // room for a BigInt it builds (a RangeError that is not the call stack's).
-  function decWithRoom(op, compute) {
-    try {
-      return compute();
-    } catch (e) {
-      if (e instanceof RangeError && !/call stack/i.test(String(e.message))) {
-        throw new HostRefusal(decDigitsMessage(op));
-      }
-      throw e;
-    }
-  }
-
-  // ``compute()``'s result where a Decimal holds it, else the operation's
-  // named refusal, the Python host's message: an adjusted exponent outside
-  // DEC_EMIN..DEC_EMAX, or a result wider than a BigInt this engine can
-  // build (V8 throws a RangeError past 2^30 bits).  Never the engine's own
-  // error (#1978).
-  // The coefficient's decimal text counts its digits here, and is kept on
-  // the (fresh) result as ``digits`` so ``decToString`` does not convert the
-  // same BigInt again: at a million digits each conversion is most of the
-  // operation's time.
-  function decChecked(op, compute) {
-    const d = decWithRoom(op, compute);
-    const digits = d.coeff.toString();
-    const adj = d.exp + BigInt(digits.length) - 1n;
-    if (adj > DEC_EMAX || adj < DEC_EMIN) throw new HostRefusal(decRangeMessage(op));
-    d.digits = digits;
-    return d;
-  }
-
-  // Exact: the coefficients aligned to the smaller exponent.  A zero is
-  // not scaled, so a zero's exponent never asks for a power of ten.
-  function decAdd(a, b) {
-    const minExp = a.exp < b.exp ? a.exp : b.exp;
-    const ca = a.coeff === 0n ? 0n : a.coeff * 10n ** (a.exp - minExp);
-    const cb = b.coeff === 0n ? 0n : b.coeff * 10n ** (b.exp - minExp);
-    let sum = (a.sign ? -ca : ca) + (b.sign ? -cb : cb);
-    let sign;
-    if (sum < 0n) { sign = 1; sum = -sum; }
-    else if (sum > 0n) { sign = 0; }
-    // Exact-zero sum: negative iff BOTH operands negative (ROUND_HALF_EVEN).
-    else { sign = (a.sign === 1 && b.sign === 1) ? 1 : 0; }
-    return { sign, coeff: sum, exp: minExp };
-  }
-
-  function decSub(a, b) {
-    // subtract = add(a, copy_negate(b)); copy_negate flips the sign bit
-    // even on zero (unlike decNeg, which canonicalises -0 to +0).
-    return decAdd(a, { sign: b.sign ? 0 : 1, coeff: b.coeff, exp: b.exp });
-  }
-
-  function decMul(a, b) {
-    return { sign: a.sign ^ b.sign, coeff: a.coeff * b.coeff, exp: a.exp + b.exp };
-  }
-
-  // Division mirroring Python __truediv__ (prec 28, HALF_UP,
-  // ideal-exponent trailing-zero trimming).  Returns null on x/0.
-  function decDiv(a, b) {
-    if (decIsZero(b)) return null;
-    const sign = a.sign ^ b.sign;
-    if (decIsZero(a)) return { sign, coeff: 0n, exp: a.exp - b.exp };
-    const shiftAmt =
-      decNumDigits(b.coeff) - decNumDigits(a.coeff) + Number(DEC_PREC) + 1;
-    let exp = (a.exp - b.exp) - BigInt(shiftAmt);
-    let coeff, rem;
-    if (shiftAmt >= 0) {
-      const scaled = a.coeff * 10n ** BigInt(shiftAmt);
-      coeff = scaled / b.coeff;
-      rem = scaled % b.coeff;
-    } else {
-      const divisor = b.coeff * 10n ** BigInt(-shiftAmt);
-      coeff = a.coeff / divisor;
-      rem = a.coeff % divisor;
-    }
-    if (rem !== 0n) {
-      // Guard digit so the final round sees no false tie.
-      if (coeff % 5n === 0n) coeff += 1n;
-    } else {
-      // Exact quotient: reduce toward the ideal exponent (expA - expB).
-      const idealExp = a.exp - b.exp;
-      while (exp < idealExp && coeff % 10n === 0n) { coeff /= 10n; exp += 1n; }
-    }
-    return decRoundToPrec({ sign, coeff, exp }, DEC_PREC);
-  }
-
-  function decNegVal(d) {
-    // User-facing negate, exact (#1978): a zero comes back without a sign,
-    // as Python's unary minus gives it.
-    if (decIsZero(d)) return { sign: 0, coeff: 0n, exp: d.exp };
-    return { sign: d.sign ? 0 : 1, coeff: d.coeff, exp: d.exp };
-  }
-
-  function decAbsVal(d) {
-    return { sign: 0, coeff: d.coeff, exp: d.exp };
-  }
-
-  // Exact numeric comparison: -1 / 0 / 1 (never routes through Number).
-  // The first digits' places decide first, so two values far apart are
-  // never aligned (``1E+10^17`` against ``2`` would ask for a BigInt of
-  // 10^17 digits); where they agree, the exponents differ by less than
-  // the coefficients' lengths.
-  function decCompareVal(a, b) {
-    const za = decIsZero(a), zb = decIsZero(b);
-    if (za && zb) return 0;
-    const sa = za ? 0 : (a.sign ? -1 : 1);
-    const sb = zb ? 0 : (b.sign ? -1 : 1);
-    if (sa !== sb) return sa < sb ? -1 : 1;
-    if (sa === 0) return 0;
-    const adjA = decAdjusted(a), adjB = decAdjusted(b);
-    let mag;
-    if (adjA !== adjB) {
-      mag = adjA < adjB ? -1 : 1;
-    } else {
-      const minExp = a.exp < b.exp ? a.exp : b.exp;
-      const ca = a.coeff * 10n ** (a.exp - minExp);
-      const cb = b.coeff * 10n ** (b.exp - minExp);
-      mag = ca < cb ? -1 : (ca > cb ? 1 : 0);
-    }
-    return sa > 0 ? mag : -mag;
-  }
-
-  // decimal_round(d, places) (spec §9.7.2, #1978): the multiple of
-  // 10^-places nearest to d, a tie away from zero, for every places,
-  // negative ones included (15 to -1 places is 20).  Exact BigInt
-  // arithmetic on the coefficient, in no context, the same function as the
-  // Python host's ``round_places`` (vera/runtime/decimal.py): a tie away
-  // from zero rounds the magnitude up exactly where the remainder is at
-  // least half the unit.  The result is written with ``places`` digits
-  // after the point (none for a negative places) where that takes at most
-  // DEC_PREC digits, counted from the first nonzero digit (from the units
-  // digit for a zero), and otherwise keeps the exponent it has, the
-  // operand's or -places where it rounded.  ``places`` is the i64 as a
-  // BigInt and every step is BigInt, so an Int past 2^53 is not rounded
-  // to a Number; the exponent returned is always one within DEC_PREC of
-  // the operand's or of the rounding target, never -places itself where
-  // that is far from both.
-  function decRoundPlaces(d, places) {
-    const target = -places;
-    let coeff = d.coeff;
-    let exp = d.exp;
-    if (exp < target) {
-      const drop = target - exp;
-      if (drop > BigInt(decNumDigits(coeff))) {
-        // Every digit dropped, and the remainder is below half the unit
-        // (coeff < 10^digits <= 10^(drop-1)): the result is zero.  Short-
-        // circuit before building the power.
-        coeff = 0n;
-      } else {
-        const pow = 10n ** drop;
-        const q = coeff / pow;
-        if (2n * (coeff % pow) >= pow) {
-          coeff = q + 1n;
-        } else {
-          coeff = q;
-        }
-      }
-      exp = target;
-    }
-    const scale = places >= 0n ? target : 0n;
-    if (coeff === 0n) {
-      const written = 1n + (places > 0n ? places : 0n);
-      return { sign: d.sign, coeff: 0n, exp: written <= DEC_PREC ? scale : exp };
-    }
-    const pad = exp - scale;
-    if (BigInt(decNumDigits(coeff)) + pad <= DEC_PREC) {
-      return { sign: d.sign, coeff: coeff * 10n ** pad, exp: scale };
-    }
-    return { sign: d.sign, coeff, exp };
-  }
-
-  // Convert an integer (may exceed Number range) to the canonical form.
-  function decFromInt(v) {
-    const bi = BigInt(v);
-    return { sign: bi < 0n ? 1 : 0, coeff: bi < 0n ? -bi : bi, exp: 0n };
-  }
-
-  // Python ``str(float)`` over JS's shortest round-trip digits, so
-  // ``decimal_from_float`` mirrors the Python host's ``Decimal(str(v))``
-  // INCLUDING the exponent the float repr implies (``str(100.0)`` is
-  // "100.0", exponent -1 — which then propagates through arithmetic:
-  // from_float(100.0)*2 renders "200.0", not "200").  Rules (CPython
-  // float_repr): fixed notation when -4 <= x < 16 (x = decimal exponent
-  // of the shortest digits), integral values keep a trailing ".0";
-  // otherwise scientific with the exponent zero-padded to >= 2 digits.
-  // ``toExponential()`` with no argument returns exactly the shortest
-  // uniquely-identifying digits, same as Python's repr digits.  ``v`` is
-  // finite: ``decimal_from_float``'s precondition is checked in the module
-  // before this host is called (spec §9.7.2).
-  function pyFloatRepr(v) {
-    if (v === 0) return Object.is(v, -0) ? "-0.0" : "0.0";
-    const neg = v < 0;
-    const [mant, expPart] = Math.abs(v).toExponential().split("e");
-    const x = parseInt(expPart, 10);
-    const digits = mant.replace(".", "");
-    let s;
-    if (x < -4 || x >= 16) {
-      const m = digits.length === 1 ? digits : digits[0] + "." + digits.slice(1);
-      const ea = Math.abs(x).toString();
-      s = m + "e" + (x < 0 ? "-" : "+") + (ea.length < 2 ? "0" + ea : ea);
-    } else if (x >= 0) {
-      s = x + 1 >= digits.length
-        ? digits + "0".repeat(x + 1 - digits.length) + ".0"
-        : digits.slice(0, x + 1) + "." + digits.slice(x + 1);
-    } else {
-      s = "0." + "0".repeat(-x - 1) + digits;
-    }
-    return (neg ? "-" : "") + s;
-  }
-
-  const decimalStore = new Map();
-  let decimalNextHandle = 1;
-  // Store the CANONICAL string form so every op parses a lossless
-  // operand and decimal_to_string matches Python exactly.
-  function decimalAllocVal(d) {
-    const h = decimalNextHandle++;
-    decimalStore.set(h, decToString(d));
-    return h;
-  }
-  // Read a stored handle back into the value model.  Every stored string
-  // is canonical (decToString's), so it always parses.
-  function decimalGet(h) {
-    return decParse(decimalStored(h));
-  }
-  // The stored text handle `h` names.  A handle the store does not hold is
-  // the runtime's own state, never the input: a `RuntimeInvariantError`,
-  // which stops the program through decimal_div's failure-value boundary
-  // rather than becoming its None, and never the text "undefined" (#1502;
-  // the Python host's `_stored`).
-  function decimalStored(h) {
-    const s = decimalStore.get(h);
-    if (s === undefined) {
-      throw new RuntimeInvariantError(
-        `the Decimal handle ${h} names no value in this host's store `
-        + '(a runtime defect: please report it)');
-    }
-    return s;
-  }
-
-  if (needed.has("decimal_from_int")) {
-    imports.vera.decimal_from_int = (v) => decimalAllocVal(decFromInt(v));
-  }
-  if (needed.has("decimal_from_float")) {
-    // Mirrors the Python host's ``Decimal(str(v))`` byte-for-byte via
-    // the pyFloatRepr port (Python float-repr formatting over the same
-    // shortest digits).
-    imports.vera.decimal_from_float = (v) =>
-      decimalAllocVal(decParse(pyFloatRepr(v)));
-  }
-  if (needed.has("decimal_from_string")) {
-    imports.vera.decimal_from_string = (ptr, len) => {
-      const s = readString(ptr, len);
-      // Exponent-token bound checked BEFORE the parse.  A coefficient past
-      // the engine's largest BigInt is the digits refusal (spec §9.7.2).
-      const d = decExpTokenInRange(s)
-        ? decWithRoom("decimal_from_string", () => decParse(s))
-        : null;
-      if (d !== null) {
-        // Store the canonical form so decimal_to_string matches Python exactly.
-        const h = decimalAllocVal(d);
-        // #573 phase 3: wrap before stuffing into Some.
-        // GC-rooting (#706): root the wrapper across the Option alloc —
-        // register_wrapper is not a mark root.
-        const wrapperPtr = wrapHandle(3, h);
-        return gcRooted(wrapperPtr, () => allocOptionSomeI32(wrapperPtr));
-      }
-      return allocOptionNone();
-    };
-  }
-  if (needed.has("decimal_to_string")) {
-    // A zero prints without a sign, its scale kept (spec §9.7.2, #1978):
-    // the stored text of a negative zero is the zero's own after its "-".
-    // The value keeps its sign (decimal_to_float reads the stored text).
-    // The stored text is canonical (decToString), so a zero's coefficient
-    // is the one digit `0`: the test reads the text, and a render never
-    // converts a long coefficient to a BigInt.
-    const NEGATIVE_ZERO = /^-0(?:\.0*)?(?:E[+-]\d+)?$/;
-    imports.vera.decimal_to_string = (h) => {
-      const s = decimalStored(h);
-      return allocString(NEGATIVE_ZERO.test(s) ? s.slice(1) : s);
-    };
-  }
-  if (needed.has("decimal_to_float")) {
-    imports.vera.decimal_to_float = (h) => Number(decimalStored(h));
-  }
-  if (needed.has("decimal_add")) {
-    imports.vera.decimal_add = (a, b) => decimalAllocVal(decChecked(
-      "decimal_add", () => decAdd(decimalGet(a), decimalGet(b))));
-  }
-  if (needed.has("decimal_sub")) {
-    imports.vera.decimal_sub = (a, b) => decimalAllocVal(decChecked(
-      "decimal_sub", () => decSub(decimalGet(a), decimalGet(b))));
-  }
-  if (needed.has("decimal_mul")) {
-    imports.vera.decimal_mul = (a, b) => decimalAllocVal(decChecked(
-      "decimal_mul", () => decMul(decimalGet(a), decimalGet(b))));
-  }
-  if (needed.has("decimal_div")) {
-    imports.vera.decimal_div = (a, b) => {
-      // #573 phase 3: a, b are raw handles (the WASM-side
-      // translator unwraps wrapper pointers).  Result is wrapped
-      // here before stuffing into Some, matching the Python side.
-      const da = decimalGet(a), db = decimalGet(b);
-      if (decIsZero(db)) return allocOptionNone();  // division by zero
-      const h = decimalAllocVal(decChecked("decimal_div", () => decDiv(da, db)));
-      // GC-rooting (#706): root the wrapper across the Option alloc.
-      const wrapperPtr = wrapHandle(3, h);
-      return gcRooted(wrapperPtr, () => allocOptionSomeI32(wrapperPtr));
-    };
-  }
-  if (needed.has("decimal_neg")) {
-    imports.vera.decimal_neg = (h) => decimalAllocVal(decChecked(
-      "decimal_neg", () => decNegVal(decimalGet(h))));
-  }
-  if (needed.has("decimal_compare")) {
-    imports.vera.decimal_compare = (a, b) => {
-      // Exact numeric comparison (never Number()): keeps compare and
-      // eq consistent — both dispatch on the same value model.
-      const c = decCompareVal(decimalGet(a), decimalGet(b));
-      const tag = c < 0 ? 0 : c === 0 ? 1 : 2;
-      return allocOrdering(tag);
-    };
-  }
-  if (needed.has("decimal_eq")) {
-    // Numeric equality (not string identity): "1.0" == "1".  Shares the
-    // exact comparison with decimal_compare so they can never disagree.
-    imports.vera.decimal_eq = (a, b) =>
-      decCompareVal(decimalGet(a), decimalGet(b)) === 0 ? 1 : 0;
-  }
-  if (needed.has("decimal_round")) {
-    imports.vera.decimal_round = (h, places) => decimalAllocVal(decChecked(
-      "decimal_round", () => decRoundPlaces(decimalGet(h), BigInt(places))));
-  }
-  if (needed.has("decimal_abs")) {
-    imports.vera.decimal_abs = (h) => decimalAllocVal(decChecked(
-      "decimal_abs", () => decAbsVal(decimalGet(h))));
-  }
 
   // ── Http host imports ─────────────────────────────────────────
   // Uses synchronous XMLHttpRequest (browser) with a guard for
@@ -1983,7 +1404,7 @@ function buildImportObject(module, moduleBytes) {
         + ` ${row.family} row ${row.name}`);
     }
     if (FAILURE_VALUED.has(name)) {
-      imports.vera[name] = failureValued(name, FAILURE_VALUED.get(name), imports.vera[name]);
+      imports.vera[name] = failureValued(name, imports.vera[name]);
     }
   }
 
@@ -2134,8 +1555,8 @@ export function reset() {
 }
 
 /** Return the program's exported function names: the runtime's own
- *  (`vera.alloc`, `vera.register_wrapper`) are left out by their prefix,
- *  so a program's public `alloc` is listed (#1694). */
+ *  (`vera.alloc` among them) are left out by their prefix, so a program's
+ *  public `alloc` is listed (#1694). */
 export function getExports() {
   if (!wasm) return [];
   return Object.entries(wasm)

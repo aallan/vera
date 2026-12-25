@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from vera import ast
 from vera.builtin_domains import clause_calls
 from vera.errors import span_bounds, span_text
+from vera.abilities import SHOWN_BY
 from vera.prelude import library_operations
 from vera.types import (
     AdtType,
@@ -173,6 +174,11 @@ def _calls_in(node: object, into: _Scope | Template,
                     into.library.extend(
                         callee for callee in clause_calls(item.name)
                         if callee in library)
+                    if item.name == "show":
+                        # `show` calls the function that writes a type of
+                        # the library's, wherever the value shown holds one.
+                        into.library.extend(
+                            fn for fn in SHOWN_BY.values() if fn in library)
             elif lowered and isinstance(item, ast.QualifiedCall):
                 # An operation the library defines is a call of the function
                 # that defines it (spec 9.1.2): `IO.read_file` reaches

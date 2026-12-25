@@ -37,7 +37,6 @@ import pytest
 
 from vera.cli import cmd_run
 from vera.codegen.api import CompileResult
-from vera.runtime.boundary import HostRefusal
 from vera.runtime.traps import (
     WasmTrapError,
     _classify_host_error,
@@ -2759,11 +2758,10 @@ class TestRuntimePackageImportHygiene421:
     A cold `import vera.runtime.<x>` with no prior `vera.codegen` import must
     not raise -- the decomposition's point is to make the runtime families
     addressable as modules.  Regression for the
-    `heap.py -> codegen.memory -> codegen/__init__ -> api -> runtime.decimal
-    -> heap` cycle that surfaced when `_validate_wrap_handle` (a runtime heap
-    concern) was parked in the compile-time `codegen/memory.py`: cold import
-    re-entered a partially-initialised `heap` for `_WRAP_KIND_DECIMAL` and
-    raised ImportError.  Each module is imported in a FRESH interpreter so a
+    `heap.py -> codegen.memory -> codegen/__init__ -> api -> a host family's
+    module -> heap` cycle that surfaced when a runtime heap concern was
+    parked in the compile-time `codegen/memory.py`: cold import re-entered a
+    partially-initialised `heap` and raised ImportError.  Each module is imported in a FRESH interpreter so a
     warm `sys.modules` cache cannot mask the cycle.
     """
 
@@ -2773,7 +2771,7 @@ class TestRuntimePackageImportHygiene421:
 
         modules = [
             "heap", "traps", "random",
-            "regex", "decimal", "http", "inference",
+            "regex", "http", "inference",
             "state",
         ]
         for mod in modules:
@@ -2905,6 +2903,22 @@ class TestReadWasmStringBoundsCheck1145:
             pytest.fail("expected an out-of-bounds WasmtimeError")
 
 
+class _BindingFault(Exception):
+    """An ordinary Python exception a host binding raises."""
+
+
+#: What the binding says, which is the instruction the user needs.
+_BINDING_SAYS = "random_int: the host's own sentence"
+
+
+def _raise_from_random_int(monkeypatch: pytest.MonkeyPatch, exc: BaseException) -> None:
+    """`Random.random_int`'s binding raises *exc* from the call it makes."""
+    def refuse(_low: int, _high: int) -> int:
+        raise exc
+
+    monkeypatch.setattr("random.randint", refuse)
+
+
 class TestHostCallbackErrorSurface1302:
     """A host callback's exception is a Vera error, not a traceback (#1302).
 
@@ -2932,35 +2946,23 @@ class TestHostCallbackErrorSurface1302:
     both now reach the user in the same shape.
     """
 
-    # A refusal the spec names for a host-backed built-in (`decimal_mul`'s
-    # range, spec §9.7.2) is the route: it is raised by the host callback,
-    # so it escapes the guest invocation as an ordinary Python exception.
-    # The classifier's reach is not limited to this route: it converts
-    # anything escaping the guest invocation, and the unit tests below
-    # drive it directly.
+    # `Random.random_int`'s binding is the route: an exception it raises
+    # escapes the guest invocation as an ordinary Python exception.  The
+    # classifier's reach is not limited to this route: it converts anything
+    # escaping the guest invocation, and the unit tests below drive it
+    # directly.
     _SRC = """
-private fn dec(@String -> @Decimal)
-  requires(true) ensures(true) effects(pure)
-{
-  match decimal_from_string(@String.0) {
-    Some(@Decimal) -> @Decimal.0,
-    None -> decimal_from_int(0)
-  }
-}
-
-private fn squared(@Decimal, @Nat -> @Decimal)
-  requires(true) ensures(true) decreases(@Nat.0) effects(pure)
-{
-  if @Nat.0 == 0 then { @Decimal.0 } else { squared(decimal_mul(@Decimal.0, @Decimal.0), @Nat.0 - 1) }
-}
-
 public fn main(@Unit -> @Unit)
-  requires(true) ensures(true) effects(<IO>)
+  requires(true) ensures(true) effects(<IO, Random>)
 {
   IO.print("before");
-  IO.print(decimal_to_string(decimal_mul(squared(dec("1e999999"), 39), squared(dec("1e999999"), 39))))
+  IO.print(int_to_string(Random.random_int(1, 6)))
 }
 """
+
+    @pytest.fixture(autouse=True)
+    def _faulty_binding(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _raise_from_random_int(monkeypatch, _BindingFault(_BINDING_SAYS))
 
     def _write(self, tmp_path: Path) -> Path:
         path = tmp_path / "hosterr.vera"
@@ -2987,14 +2989,14 @@ public fn main(@Unit -> @Unit)
         assert exc.kind == "host_error"
         # The host's own sentence survives verbatim — it is the
         # instruction the user needs.
-        assert "decimal_mul: the result's exponent is outside the range" in str(exc)
+        assert _BINDING_SAYS in str(exc)
         # #522: output written before the failure is carried, not
         # dropped.  This is the field the pre-fix path discarded.
         assert exc.stdout == "before"
         # The original exception stays reachable for anyone debugging
-        # the host binding itself: the binding's refusal, by its own type
+        # the host binding itself: the binding's fault, by its own type
         # (a `RuntimeError` would admit a `WasmTrapError` too).
-        assert isinstance(exc.__cause__, HostRefusal)
+        assert isinstance(exc.__cause__, _BindingFault)
 
     def test_text_mode_prints_a_vera_error_not_a_traceback(
         self, tmp_path: Path, capsys: CaptureFixture[str],
@@ -3012,7 +3014,7 @@ public fn main(@Unit -> @Unit)
         captured = capsys.readouterr()
         assert "before" in captured.out
         assert "[E800] Error at" in captured.err
-        assert "  decimal_mul: the result's exponent is outside the range" in captured.err
+        assert "  " + _BINDING_SAYS in captured.err
         assert "Traceback (most recent call last)" not in captured.err
         assert 'File "' not in captured.err
         assert "wasmtime" not in captured.err
@@ -3037,7 +3039,7 @@ public fn main(@Unit -> @Unit)
         assert envelope["ok"] is False
         diag = envelope["diagnostics"][0]
         assert diag["trap_kind"] == "host_error"
-        assert "decimal_mul: the result's exponent is outside the range" in diag["description"]
+        assert _BINDING_SAYS in diag["description"]
         # Shape stability: the fields every trap diagnostic carries.
         assert diag["fix"] == ""
         assert isinstance(diag["frames"], list)
@@ -3068,6 +3070,10 @@ class TestHostErrorDebugKnob1302:
 
     _SRC = TestHostCallbackErrorSurface1302._SRC
 
+    @pytest.fixture(autouse=True)
+    def _faulty_binding(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _raise_from_random_int(monkeypatch, _BindingFault(_BINDING_SAYS))
+
     def _compile(self, tmp_path: Path) -> CompileResult:
         path = tmp_path / "knob.vera"
         path.write_text(self._SRC, encoding="utf-8")
@@ -3082,10 +3088,10 @@ class TestHostErrorDebugKnob1302:
 
         monkeypatch.setenv("VERA_DEBUG_HOST_ERRORS", "1")
         result = self._compile(tmp_path)
-        with pytest.raises(HostRefusal) as excinfo:
+        with pytest.raises(_BindingFault) as excinfo:
             execute(result)
         assert not isinstance(excinfo.value, WasmTrapError)
-        assert "decimal_mul: the result's exponent is outside the range" in str(excinfo.value)
+        assert _BINDING_SAYS in str(excinfo.value)
 
     def test_without_the_knob_the_conversion_still_happens(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
@@ -3134,7 +3140,7 @@ class TestHostErrorDebugKnob1302:
         result = self._compile(tmp_path)
         # The binding's own type: `WasmTrapError` is a `RuntimeError`, so a
         # `RuntimeError` here would pass with the knob unread.
-        expected: type[BaseException] = HostRefusal if enabled else WasmTrapError
+        expected: type[BaseException] = _BindingFault if enabled else WasmTrapError
         with pytest.raises(expected):
             execute(result)
 
@@ -3152,7 +3158,7 @@ class TestHostErrorDebugKnob1302:
         monkeypatch.setenv("VERA_DEBUG_HOST_ERRORS", "1")
         path = tmp_path / "knob_cli.vera"
         path.write_text(self._SRC, encoding="utf-8")
-        with pytest.raises(HostRefusal):
+        with pytest.raises(_BindingFault):
             cmd_run(str(path))
 
 
@@ -3179,7 +3185,7 @@ class TestHostCallbackBaseExceptionBoundary1302:
     conversion sits on.
 
     Both raise from inside a real host callback rather than from a
-    synthetic harness, by monkeypatching the function the ``decimal_mul``
+    synthetic harness, by monkeypatching the function the ``random_int``
     binding calls per call, so the exception travels the true path: through
     wasmtime's trampoline and out of ``func(store, *call_args)``.
     """
@@ -3197,13 +3203,9 @@ class TestHostCallbackBaseExceptionBoundary1302:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """It exits per ``SystemExit``, not as ``kind="host_error"``."""
-        import vera.runtime.decimal as host_decimal
         from vera.codegen import execute
 
-        def _exit(_op: str, _compute: object) -> object:
-            raise SystemExit(3)
-
-        monkeypatch.setattr(host_decimal, "checked", _exit)
+        _raise_from_random_int(monkeypatch, SystemExit(3))
         result = self._compile(tmp_path)
 
         with pytest.raises(SystemExit) as excinfo:
@@ -3222,13 +3224,9 @@ class TestHostCallbackBaseExceptionBoundary1302:
         that stole ``KeyboardInterrupt`` would be caught here even if the
         sleep path were left alone.
         """
-        import vera.runtime.decimal as host_decimal
         from vera.codegen import execute
 
-        def _interrupt(_op: str, _compute: object) -> object:
-            raise KeyboardInterrupt
-
-        monkeypatch.setattr(host_decimal, "checked", _interrupt)
+        _raise_from_random_int(monkeypatch, KeyboardInterrupt())
         result = self._compile(tmp_path)
 
         exec_result = execute(result)

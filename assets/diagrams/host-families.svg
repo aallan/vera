@@ -1,5 +1,5 @@
 <svg width="920" height="484" viewBox="0 0 920 484" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title">
-  <title id="title">The wasmtime host layer: execute() binds each family of host imports the module declares into the Linker through one adapter module per family (random, regex, html, decimal, http, db, async_http, inference, state); Decimal, State and the fused Async adapter carry an explicit store that execute() reads back, while IO stays inline in execute() because its callbacks write the state that becomes the return value. Map and Set are the module's own code and need no adapter. The compiled module's import interface is the portability contract the browser runtime implements in parallel.</title>
+  <title id="title">The wasmtime host layer: execute() binds each family of host imports the module declares into the Linker through one adapter module per family (random, regex, http, db, async_http, inference, state); State and the fused Async adapter carry an explicit store that execute() reads back, while IO stays inline in execute() because its callbacks write the state that becomes the return value. Map, Set and Decimal are the module's own code and need no adapter. The compiled module's import interface is the portability contract the browser runtime implements in parallel.</title>
   <!-- Design system: see architecture.svg. Grounded in vera/README.md §Host-binding families. -->
   <defs>
     <marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -73,14 +73,12 @@
     <text class="f t" x="56" y="240">family adapters: one module each</text>
     <rect class="pill" x="56"  y="254" width="82" height="24" rx="12"/><text class="m pt" x="97"  y="270" text-anchor="middle">random</text>
     <rect class="pill" x="146" y="254" width="72" height="24" rx="12"/><text class="m pt" x="182" y="270" text-anchor="middle">regex</text>
-    <rect class="pill" x="226" y="254" width="66" height="24" rx="12"/><text class="m pt" x="259" y="270" text-anchor="middle">html</text>
-    <rect class="pill" x="300" y="254" width="82" height="24" rx="12"/><text class="m pt" x="341" y="270" text-anchor="middle">decimal ◆</text>
-    <rect class="pill" x="390" y="254" width="66" height="24" rx="12"/><text class="m pt" x="423" y="270" text-anchor="middle">http</text>
-    <rect class="pill" x="464" y="254" width="56" height="24" rx="12"/><text class="m pt" x="492" y="270" text-anchor="middle">db</text>
+    <rect class="pill" x="226" y="254" width="66" height="24" rx="12"/><text class="m pt" x="259" y="270" text-anchor="middle">http</text>
+    <rect class="pill" x="300" y="254" width="56" height="24" rx="12"/><text class="m pt" x="328" y="270" text-anchor="middle">db</text>
     <rect class="pill" x="56"  y="286" width="112" height="24" rx="12"/><text class="m pt" x="112" y="302" text-anchor="middle">async_http ◆</text>
     <rect class="pill" x="176" y="286" width="90" height="24" rx="12"/><text class="m pt" x="221" y="302" text-anchor="middle">inference</text>
     <rect class="pill" x="274" y="286" width="72" height="24" rx="12"/><text class="m pt" x="310" y="302" text-anchor="middle">state ◆</text>
-    <text class="f d" x="56" y="332">◆ the three stateful families: execute() creates their store, passes it as one explicit parameter, and reads it back</text>
+    <text class="f d" x="56" y="332">◆ the two stateful families: execute() creates their store, passes it as one explicit parameter, and reads it back</text>
   </g>
 
   <!-- marshalling base -->
@@ -93,6 +91,6 @@
 
   <!-- footer -->
   <text class="f footi" x="36" y="424">Each family adapter is self-contained. IO stays in execute() because its callbacks and the result it returns are one unit;</text>
-  <text class="f footi" x="36" y="440">by the surface model IO is an effect like any other, and this is compiler structure. Map and Set are module code and need no adapter.</text>
+  <text class="f footi" x="36" y="440">by the surface model IO is an effect like any other, and this is compiler structure. Map, Set and Decimal are module code, with no adapter.</text>
   <text class="f footi" x="36" y="462">The registry (HOST_FAMILIES in vera/builtins.py) names each import's family; HOST_BINDERS in codegen/api.py maps a family to its binder.</text>
 </svg>

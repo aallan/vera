@@ -1641,7 +1641,7 @@ _OPS: tuple[Op, ...] = (
        1.5, float("nan"), "violated",
        offset=len("float_to_int(decimal_to_float("),
        pre_text=_pre("decimal_from_float"),
-       trap_text="Precondition violation in built-in decimal_from_float("),
+       trap_text="Precondition violation in decimal_from_float("),
     # The size domains #1502 declared: a result no heap can hold.  Each
     # true result is small or past the bound, so no cell allocates much.
     Op("string_repeat", "call_pre", "E501", "Nat",

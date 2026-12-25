@@ -395,8 +395,8 @@ class CodeGenerator(
         # #1208: the SHARED declaration-index space over aliases AND ADTs, the
         # codegen-side counterpart of ``TypeEnv.next_decl_index``.  An alias
         # body sees only what was declared before it, and "before" has to
-        # order the two registries against EACH OTHER — a `data Decimal`
-        # declared below `type M = Decimal<Int>` is invisible to that body,
+        # order the two registries against EACH OTHER — a `data Box`
+        # declared below `type M = Box<Int>` is invisible to that body,
         # exactly as at check.
         #
         # Three blocks, ordered as the checker sees them: built-ins first
@@ -617,9 +617,8 @@ class CodeGenerator(
         self._collection_exports: set[str] = set()
         # #573: wrap-table flag — see ``WasmContext`` for the long
         # description.  Set in ``_assemble_module`` whenever a
-        # host-handle type that has migrated to heap-wrap-as-ADT is
-        # in use (currently just Map; Set / Decimal extend the
-        # gating in their own follow-ups).  When true, the WAT
+        # host handle is wrapped as an ADT (a fused async request's,
+        # #841).  When true, the WAT
         # module gets a 64 KiB wrap-table region, the
         # ``$register_wrapper`` helper, and Phase 2c of
         # ``$gc_collect``.
@@ -3098,8 +3097,8 @@ class CodeGenerator(
         shadows win over the built-in reading:
 
         * ``type Option = Int;`` must emit the alias target's i64.  Codegen
-          used to test ``_adt_layouts`` (and ``Array`` / ``Map`` / ``Set`` /
-          ``Decimal``, none of which are ``vera.types.PRIMITIVES``) first and
+          used to test ``_adt_layouts`` (and ``Array`` / ``Map`` / ``Set``,
+          none of which are ``vera.types.PRIMITIVES``) first and
           emitted the ADT pointer's i32 instead — loud where the widths
           differ and the target is a scalar (WASM validation: ``expected i64,
           found i32``) and SILENT where the target is a pair, the single i32
@@ -3160,8 +3159,8 @@ class CodeGenerator(
                 return "i32"  # heap pointer
             if name == "Array":
                 return "i32_pair"
-            if name in ("Map", "Set", "Decimal"):
-                return "i32"  # opaque host handle
+            if name in ("Map", "Set"):
+                return "i32"  # a pointer to its header
             # Future<T> is transparent — same representation as T
             # (#841: a fused Future<Result<String, String>> is a
             # wrapper pointer, which is repr-compatible with the
@@ -3876,4 +3875,4 @@ class CodeGenerator(
 #: container, and `CodeGenerator._type_arg_data_types` never reads a clone's
 #: type argument of that name as the user's type.  `Tuple` and `Future` are
 #: reserved in the data namespace (#1404, #1372).
-_CONTAINER_NAMES = frozenset({"Array", "Set", "Map", "Decimal"})
+_CONTAINER_NAMES = frozenset({"Array", "Set", "Map"})

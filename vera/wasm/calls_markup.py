@@ -122,7 +122,7 @@ class CallsMarkupMixin:
           submits the request to a host worker thread and returns the
           Future as a #578-tagged handle wrapper (kind 4), registered
           with the wrap table so an unawaited future is reclaimed via
-          ``host_decref_handle`` like a Decimal handle.
+          ``host_decref_handle``.
         * Eager (identity) — every other shape.  Future<T> is
           WASM-transparent, so the value IS the future.  The checker's
           W002 warns on the non-commutative eager cases.
@@ -144,8 +144,7 @@ class CallsMarkupMixin:
         self._host_imports_used.add(target)
         self.needs_alloc = True
         instructions.append(f"call $vera.{target}")
-        # Wrap the returned raw handle exactly like a Decimal handle
-        # (#573/#578 pattern): tag word, bit-31-tagged handle,
+        # Wrap the returned raw handle (#573/#578): tag word, bit-31-tagged handle,
         # register_wrapper, shadow push.
         handle_tmp = self.alloc_local("i32")
         wrapper_tmp = self.alloc_local("i32")

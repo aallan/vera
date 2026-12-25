@@ -1047,7 +1047,7 @@ class CallsArraysMixin:
         # ``_element_wasm_type`` helper returns ``"i32_pair"`` for
         # pair types and ``"i32"`` for ADT handles.  Primitives
         # (i64/f64/i32 for Bool-Byte) don't need rooting.  Opaque
-        # host handles (Map / Set / Decimal) also lower to i32 but
+        # host handles (`_is_host_handle_type`) also lower to i32 but
         # are indices into Python-side stores, not Vera-heap
         # pointers — exclude them from the ADT root set so a handle
         # value that lands in heap-pointer range with valid
@@ -2002,8 +2002,8 @@ class CallsArraysMixin:
         later slot.  Verified by ``test_array_sort_by_stability``.
 
         **GC rooting.**  For pair-typed ``T`` (String, Array<X>)
-        the ``tmp_a`` pointer, and for ADT / host-handle ``T``
-        (Map, Set, Regex, Decimal, user ADTs) the ``tmp`` handle,
+        the ``tmp_a`` pointer, and for heap ``T``
+        (Map, Set, Decimal, user ADTs) the ``tmp`` handle,
         are live heap references across the comparator's
         ``call_indirect``.  The comparator may allocate (to build
         the Ordering box), triggering GC, so these pointers need a
@@ -2091,7 +2091,7 @@ class CallsArraysMixin:
         #   - Pair types (String, Array<X>): ``tmp_a`` carries the
         #     ptr half, needs rooting.  ``tmp_b`` is a length int,
         #     no rooting.
-        #   - ADT / host-handle types (Map, Set, Regex, Decimal,
+        #   - ADT and container types (Map, Set, Decimal,
         #     user ADTs, Option/Result payloads): ``tmp`` is an i32
         #     heap handle, needs rooting.
         #   - Primitive values (Int=i64, Nat=i64, Float64=f64,

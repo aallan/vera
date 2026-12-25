@@ -1233,15 +1233,14 @@ class TestReservedTypePrefix:
         """A diagnostic must not state a consequence that cannot happen.
 
         The type/alias rail's rationale names a real mechanism: the
-        prelude declares six reserved ALIASES, `inject_prelude` skips
+        prelude declares reserved ALIASES, `inject_prelude` skips
         one whose name the program already spells, and the user
         declaration re-types the combinators' own signatures —
         check-green, then a WebAssembly validation failure at run.  The
-        prelude declares no effect, ability or constructor in the
-        namespace at all, so nothing there can be re-typed: with the
-        gate bypassed, `data Other { VeraZed(Int) }` compiles AND runs.
-        Those three rails state the forward reason instead (the
-        namespace is reserved ahead of use).  `check_diagnostic_fields`
+        prelude declares no effect and no ability in the namespace, so
+        those rails state the forward reason instead (the namespace is
+        reserved ahead of use).  It declares a constructor, `Decimal`'s
+        (#1731), and that rail says why no program may name one there.  `check_diagnostic_fields`
         checks a rationale is present, never that it is true, so this is
         the only rail against the wrong one.
         """
@@ -1258,17 +1257,21 @@ class TestReservedTypePrefix:
             assert "re-types" not in d.rationale, (kind, d.rationale)
             assert "WebAssembly validation" not in d.rationale, (
                 kind, d.rationale)
+            if kind == "constructor":
+                assert "own constructors are declared there" in d.rationale
+                assert "reserved ahead of use" not in d.rationale, d.rationale
+                continue
             assert f"declares no {kind} there today" in d.rationale, (
                 kind, d.rationale)
             assert "reserved ahead of use" in d.rationale, (kind, d.rationale)
         # Both variants keep the shared statement of WHAT the namespace is.
         assert "prelude's internal namespace" in occupied.rationale
 
-    def test_the_prelude_occupies_the_type_namespace_only(self) -> None:
+    def test_what_the_prelude_declares_in_its_namespace(self) -> None:
         """The premise the branch above rests on, measured not assumed.
 
-        If the prelude ever declares an effect, ability or constructor
-        in the reserved namespace, the "declares no X there today"
+        If the prelude ever declares an effect or an ability in the
+        reserved namespace, the "declares no X there today"
         rationale becomes the false one and this fails first.
         """
         from vera import prelude as prelude_mod
@@ -1295,7 +1298,8 @@ class TestReservedTypePrefix:
                     for c in d.constructors:
                         note("Constructor", c.name)
 
-        assert set(found) == {"TypeAliasDecl", "type_param"}, found
+        assert set(found) == {
+            "TypeAliasDecl", "type_param", "Constructor"}, found
         assert found["TypeAliasDecl"], found
 
     def test_ordinary_names_stay_legal_in_all_three_namespaces(self) -> None:

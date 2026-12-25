@@ -182,7 +182,7 @@ class TestRegistryCoverage:
         expected = (
             set(gen._adt_layouts)
             | set(prelude_adt_names())
-            | {"Array", "Map", "Set", "Decimal", "Future"}
+            | {"Array", "Map", "Set", "Future"}
         )
         assert set(_builtin_type_names()) == expected
         # The four the Pass-0.5 snapshot is taken too early to see, named
@@ -233,7 +233,7 @@ class TestClassifyNamedIsTheOrder:
         env = self._env(data_types={"Shp": 0})
         assert classify_named(_nt("Array"), env) is NameSort.BUILTIN
         assert classify_named(_nt("Map"), env) is NameSort.BUILTIN
-        assert classify_named(_nt("Decimal"), env) is NameSort.BUILTIN
+        assert classify_named(_nt("Set"), env) is NameSort.BUILTIN
 
     def test_arity_mismatch_is_its_own_sort(self) -> None:
         env = AliasEnv(
@@ -338,20 +338,14 @@ class TestResolveNamedIsDrivenByTheSpine:
         )
 
     def test_declared_adt_sort_keeps_its_type_arguments(self) -> None:
-        """A user ``Decimal`` keeps its arguments where the built-in branch
-        drops them — the divergence the ADT branch's POSITION protects."""
+        """A declared ``Decimal``, the library's, keeps the arguments a
+        program wrongly gives it, as any declared data type does."""
         env = AliasEnv(aliases={}, alias_params={}, data_types={"Decimal": 0})
         assert (
             classify_named(_nt("Decimal"), env) is NameSort.DECLARED_ADT
         )
         ty = naming.resolve_type_expr(_nt("Decimal", (_nt("Int"),)), env)
         assert getattr(ty, "type_args", ()) != ()
-
-    def test_builtin_decimal_drops_its_type_arguments(self) -> None:
-        env = AliasEnv(aliases={}, alias_params={})
-        assert classify_named(_nt("Decimal"), env) is NameSort.BUILTIN
-        ty = naming.resolve_type_expr(_nt("Decimal", (_nt("Int"),)), env)
-        assert getattr(ty, "type_args", None) == ()
 
     def test_removed_alias_stays_unknown_only_while_undeclared(self) -> None:
         bare = AliasEnv(aliases={}, alias_params={})
@@ -390,15 +384,15 @@ _UNDECLARABLE = tuple(RegistrationMixin._SPECIAL_CASED_BUILTIN_ADTS)
 #: review, finding 6).  `test_the_compiler_reserves_exactly_these` holds the
 #: two against each other, so the pair cannot drift.
 #:
-#: The four built-in containers joined for #1547: the checker gives a
+#: The built-in containers joined for #1547: the checker gives a
 #: built-in value and a same-named declaration's value one type, so a
 #: built-in value ran as the declaration.
-_EXPECTED_RESERVED = ("Array", "Decimal", "Future", "Map", "Set", "Tuple")
+_EXPECTED_RESERVED = ("Array", "Future", "Map", "Set", "Tuple")
 
 #: The names reserved in the CONSTRUCTOR namespace too, from the compiler.
 #: Only the two whose built-in has a constructor of that name: a user's
 #: constructor would take the built-in's layout slot.  No built-in
-#: constructor is called `Array`, `Map`, `Set` or `Decimal`.
+#: constructor is called `Array`, `Map` or `Set`.
 _UNCONSTRUCTIBLE = tuple(RegistrationMixin._SPECIAL_CASED_BUILTIN_CTORS)
 
 #: The constructor reservation, written out, for the reason
@@ -447,7 +441,7 @@ def _builtin_type_names() -> list[str]:
     return sorted(
         set(gen._adt_layouts)
         | set(prelude_adt_names())
-        | {"Array", "Map", "Set", "Decimal", "Future"},
+        | {"Array", "Map", "Set", "Future"},
     )
 
 
@@ -795,12 +789,9 @@ class TestSpecialCasedBuiltinAdtsAreRefused:
     equality against the BUILT-IN's fields, and the same program under
     `data Future` compiled to a module that fails to load.
 
-    The spine tells a declared `Array` / `Map` / `Set` / `Decimal` NAME
-    apart from the container (#1321/#1331), but the checker gives a value of
+    The spine tells a declared `Array` / `Map` / `Set` NAME apart from the container (#1321/#1331), but the checker gives a value of
     the container and a value of a same-arity declaration one type, so the
-    VALUES cannot be told apart (#1547): `show(decimal_from_int(5))` beside
-    a `data Decimal` printed the declaration's constructor.  The class
-    matrix for those four is `tests/test_reserved_container_names_1547.py`.
+    VALUES cannot be told apart (#1547).  The class matrix for those is `tests/test_reserved_container_names_1547.py`.
 
     So the name is refused, on the rule E151 already applies to built-in
     functions and E152 to built-in effects.
@@ -2075,8 +2066,7 @@ class TestCrossDerivationDifferential:
 
         ``_ref_type_name_wasm_type``'s declared-ADT branch changes no
         answer at present: for a pair name the ``_is_pair_type_name``
-        guard above it already declines, and for ``Map`` / ``Set`` /
-        ``Decimal`` the handle branch below it answers ``i32``, which is
+        guard above it already declines, and for ``Map`` / ``Set`` the handle branch below it answers ``i32``, which is
         what the ADT branch answers too.  Measured: withdrawing that one
         branch leaves this file, the #1309 battery and the whole suite
         green — the same width-luck that hid #1309 and #1331, now on the
@@ -2133,7 +2123,7 @@ class TestCrossDerivationDifferential:
     @pytest.mark.parametrize(
         "name,expected",
         [("Array", "i32_pair"), ("Map", "i32"), ("Set", "i32"),
-         ("Decimal", "i32"), ("Option", "i32"), ("Result", "i32"),
+         ("Option", "i32"), ("Result", "i32"),
          ("String", "i32_pair"), ("Int", "i64"), ("Nat", "i64"),
          ("Bool", "i32"), ("Byte", "i32"), ("Float64", "f64")],
     )

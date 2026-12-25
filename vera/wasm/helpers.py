@@ -849,36 +849,12 @@ def _strip_future(name: str) -> str:
     return name
 
 
-# Opaque host-handle types: i32 indices into Python-side host stores
-# (`_map_store`, `_set_store`, `_decimal_store` in
-# `vera/codegen/api.py`).  These look like i32 heap pointers to the
-# default GC heuristic but are NOT pointers into the Vera GC heap, so:
-#
-#   - Pushing them onto the GC shadow stack as roots wastes shadow-
-#     stack space (#347), and a handle index in the heap-pointer
-#     range with valid alignment would cause spurious marks of
-#     unrelated heap objects during the conservative mark phase.
-#
-#   - Treating them as ADT heap pointers in `array_fold` /
-#     `array_map` rooting heuristics (#490) extends the same problem
-#     into the iterative-builder loops.
-#
-# String/Array (pair types) ARE GC-managed and remain rooted.  ADT
-# types (Option, Result, user data, Json, Html, etc.) are
-# GC-managed.  Only the three host-handle types below are excluded.
-#
-# Note: per-execute() handle leaks for these stores are tracked
-# separately as #346 — that's an active-reclamation problem
-# distinct from the rooting decision the classifier informs.
-#
-# #573 phases 1-3: ``Map``, ``Set``, and ``Decimal`` have all
-# migrated to the heap-wrap-as-ADT scheme.  Their values are now
-# pointers to GC-managed wrapper ADTs (8-byte objects holding the
-# real i32 host handle in field 0); they ARE Vera-heap pointers
-# and MUST be rooted, so the set is empty.  Any future host-
-# handle type added without wrapper migration would be added
-# here, but in practice all host-handle types should follow the
-# wrap-as-ADT pattern from the start.
+# The types whose values are raw i32 indices into a host-side store: they
+# look like i32 heap pointers and are not, so rooting one would waste a
+# shadow-stack slot and could mark an unrelated object (#347, #490).  There
+# is none: the one host handle a program can hold, a fused async request's,
+# is held in a heap object that wraps it (#573, #841), and every other value
+# is the module's own.
 _HOST_HANDLE_TYPES: frozenset[str] = frozenset()
 
 
@@ -886,28 +862,9 @@ def _is_host_handle_type(type_name: str | None) -> bool:
     """Return True if `type_name` names an opaque host-handle type
     that should be excluded from GC-rooting decisions.
 
-    Pre-#573 (v0.0.132): used to exclude ``Map`` / ``Set`` /
-    ``Decimal`` handles from shadow-stack rooting because those
-    values lowered to raw i32 host-store indices — not Vera-heap
-    pointers — and the conservative GC's mark phase would either
-    reject them via the heap-range check (the common case) or
-    spuriously mark an unrelated heap object whose address
-    happened to match a handle value.
-
-    Post-#573 (v0.0.134): all three types migrated to the
-    heap-wrap-as-ADT scheme.  Their values are now pointers to
-    GC-managed wrapper ADTs and DO require rooting, so the
-    underlying ``_HOST_HANDLE_TYPES`` set is empty and this
-    helper always returns False.  The function is kept rather
-    than deleted so future host-handle types added without
-    wrapper migration have an obvious place to register their
-    exclusion.
-
-    Parametric forms like `Map<K, V>` strip to the bare head; we
-    match on prefix.  ``Regex`` was historically discussed for
-    inclusion but Vera doesn't expose a `Regex` value type —
-    regex operations take pattern strings and return Result, with
-    no persistent host-side handle.
+    There is none (:data:`_HOST_HANDLE_TYPES`), so the answer is always
+    False; a type added without a wrapper has this place to say so.
+    Parametric forms like `Map<K, V>` strip to the bare head.
     """
     if type_name is None:
         return False

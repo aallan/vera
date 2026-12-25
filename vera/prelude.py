@@ -29,6 +29,7 @@ from vera import ast
 
 if TYPE_CHECKING:  # pragma: no cover — vera.builtins reads this module
     from vera.builtins import BuiltinSpec, Signature
+    from vera.environment import AdtInfo
     from vera.naming import AliasEnv
 
 
@@ -85,7 +86,7 @@ LIBRARY_DIR = Path(__file__).parent / "library"
 #: order of the source buffer the injected declarations' spans index into.
 LIBRARY_FILES: tuple[str, ...] = (
     "core", "option", "result", "array", "string", "io", "math", "json",
-    "html", "markdown", "request", "response",
+    "html", "markdown", "decimal", "request", "response",
 )
 
 @functools.lru_cache(maxsize=None)
@@ -195,7 +196,7 @@ BUILTIN_ADT_NAMES: tuple[str, ...] = ("MdBlock", "MdInline")
 #: The built-in type names code generation recognises by name (spec §9.4):
 #: how a value of one is rendered, compared and laid out.
 BUILTIN_TYPE_NAMES: tuple[str, ...] = (
-    "Array", "Decimal", "Future", "Map", "Set", "Tuple")
+    "Array", "Future", "Map", "Set", "Tuple")
 
 #: The built-in type names that are also the name of the type's constructor.
 #: The checker reserves these in the constructor namespace too (E158).
@@ -290,7 +291,8 @@ def reserved_type_names() -> frozenset[str]:
 def builtin_constructor_names() -> frozenset[str]:
     """Every constructor in scope in a program that declares none: those of
     the prelude's data types, of the built-in data types, and of the
-    built-in types that are their own constructors.  The type of each is
+    built-in types that are their own constructors, bar one in the
+    library's reserved namespace, which no program names.  The type of each is
     one of :func:`reserved_type_names`.  A name here is not reserved by
     being here: a program's own data type may have a constructor called
     ``Some``."""
@@ -299,7 +301,8 @@ def builtin_constructor_names() -> frozenset[str]:
     registered = TypeEnv().data_types
     return frozenset(itertools.chain(
         (ctor.name for decl in prelude_data_decls().values()
-         for ctor in decl.constructors),
+         for ctor in decl.constructors
+         if not in_library_namespace(ctor.name)),
         *(registered[name].constructors for name in BUILTIN_ADT_NAMES),
         BUILTIN_TYPE_CONSTRUCTORS,
     ))
@@ -336,15 +339,19 @@ _MD_NAMES = frozenset({
 })
 
 
-@functools.lru_cache(maxsize=1)
-def _math_names() -> frozenset[str]:
-    """The maths file's functions: the ten it defines and its `vera_`
-    helpers, read off the file, so a function joins by being written there.
-    No other library file calls one, so a program is compiled with the
-    file only when it, or a module it imports, names one (#1731): the file
-    is about 1,500 lines, and checking it into every program made a
-    trivial program's compile nine times slower."""
-    return frozenset(decl.name for decl in _library_fns() if _file_of(decl) == "math")
+@functools.lru_cache(maxsize=None)
+def _file_names(name: str) -> frozenset[str]:
+    """The functions and data types the library file *name* declares, its
+    `vera_` helpers among them, read off the file, so a declaration joins by
+    being written there.  No other library file names one of the maths
+    file's or the `Decimal` file's, so a program is compiled with either
+    only when it, or a module it imports, does (#1731): the maths file is
+    about 1,500 lines, and checking it into every program made a trivial
+    program's compile nine times slower."""
+    return frozenset(
+        tld.decl.name for tld in _library_program().declarations
+        if isinstance(tld.decl, (ast.FnDecl, ast.DataDecl))
+        and _file_of(tld.decl) == name)
 
 
 _HTTP_SERVER_NAMES = frozenset({"Request", "Response", "HttpServer"})
@@ -577,6 +584,30 @@ def _library_type_names() -> AliasEnv:
                        if isinstance(d, ast.DataDecl)}})
 
 
+def library_adt_info(name: str) -> AdtInfo:
+    """The checker's record of the library's data type *name*, which takes
+    no type parameters, read off its declaration: the one place its
+    constructors and their fields are written."""
+    from vera.environment import AdtInfo, ConstructorInfo
+    from vera.naming import resolve_type_expr
+
+    env = _library_type_names()
+    return AdtInfo(name=name, type_params=(), constructors={
+        ctor.name: ConstructorInfo(
+            ctor.name, name, (),
+            tuple(resolve_type_expr(f, env) for f in ctor.fields or ()) or None)
+        for ctor in prelude_data_decls()[name].constructors})
+
+
+def is_opaque(constructors: Iterable[str]) -> bool:
+    """Whether a data type with these *constructors* is one a program holds
+    and cannot take apart: they are in the library's reserved namespace
+    (:func:`in_library_namespace`), so no program names one.  What its
+    representation is, nothing a program observes may say, so an ability
+    never derives from its fields (:mod:`vera.abilities`)."""
+    return any(map(in_library_namespace, constructors))
+
+
 @functools.lru_cache(maxsize=1)
 def _library_signatures() -> Mapping[str, Signature]:
     """The registry's signature of every function the library declares, by
@@ -793,7 +824,7 @@ def prelude_declarations(
     # in for one, and none is skipped: the prelude is a module whose names
     # are its own.
     #
-    # The Json and HtmlNode files, and each HttpServer type's (#305), only
+    # The Json, HtmlNode and Decimal files, and each HttpServer type's (#305), only
     # when the program or a module it imports uses them (a Json value
     # triggers heap allocation; the accessors call map_get and the like).
     # A module's demand is per type (PR #1508 review).
@@ -805,8 +836,11 @@ def prelude_declarations(
                  or _modules_demand(modules, _HTML_NAMES)),
         "markdown": (_mentions(program, _MD_NAMES)
                      or _modules_demand(modules, _MD_NAMES)),
-        "math": (_mentions(program, _math_names())
-                 or _modules_demand(modules, _math_names())),
+        **{
+            name: (_mentions(program, _file_names(name))
+                   or _modules_demand(modules, _file_names(name)))
+            for name in ("math", "decimal")
+        },
         **{
             http_type.lower(): entry_http or _modules_demand(
                 modules, _HTTP_SERVER_TYPE_NAMES[http_type])

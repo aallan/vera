@@ -67,6 +67,9 @@ def _fn(head: str, body: str, *, requires: str = "true",
 
 #: What every program declares beside `f`: what the payloads name, and the
 #: survivors `h` (a closure, lifted after any of `f`'s) and `main`.
+#: `f`'s first parameter is a `Map`, a type naming declares nothing: a data
+#: type the program names is the program's own declaration, whose
+#: registration declares the allocator whether or not `f` is dropped.
 _SHARED = (
     "type Mk = fn(Int -> Int) effects(pure);\n\n"
     "private data Pt { Pt(Int, Int) }\n\n"
@@ -174,8 +177,8 @@ def _program(route: str, payload: str, *, drop: bool) -> str:
         if drop:
             ensures = "hash(None) == 0"
     elif route == "caller":
-        body = lead + "g(@Decimal.0, @Int.0)"
-        g = _fn("private fn g(@Decimal, @Int -> @Int)",
+        body = lead + "g(@Map<Int, Int>.0, @Int.0)"
+        g = _fn("private fn g(@Map<Int, Int>, @Int -> @Int)",
                 (f"{_DROPPER}\n@Int.1" if drop else "@Int.0")) + "\n"
     else:
         first = ("let @Mk = fn(@Int -> @Int) effects(pure) {\n"
@@ -187,7 +190,7 @@ def _program(route: str, payload: str, *, drop: bool) -> str:
                 "apply_fn(@Mk.1, apply_fn(@Mk.0, @Int.0))")
         else:
             body = first + "apply_fn(@Mk.0, @Int.0)"
-    f = _fn("public fn f(@Decimal, @Int -> @Int)", body,
+    f = _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", body,
             requires=requires, ensures=ensures, tail=where)
     return _SHARED + g + f + "\n" + _SURVIVORS
 
@@ -269,7 +272,7 @@ def _owned_program(shape: str, payload: str, *, drop: bool,
     if shape == "helper_instantiates_clone":
         owned = _fn("private forall<T> fn own(@T, @Int -> @Int)",
                     lead + "@Int.0", requires=requires, tail=where)
-        f = _fn("public fn f(@Decimal, @Int -> @Int)",
+        f = _fn("public fn f(@Map<Int, Int>, @Int -> @Int)",
                 dropper + "via(@Int.0)",
                 tail=_where(_fn("fn via(@Int -> @Int)",
                                 "own(true, @Int.0)")))
@@ -278,15 +281,15 @@ def _owned_program(shape: str, payload: str, *, drop: bool,
                     "w(@Int.0)",
                     tail=_where(_fn("fn w(@Int -> @Int)", lead + "@Int.0",
                                     requires=requires, tail=where)))
-        f = _fn("public fn f(@Decimal, @Int -> @Int)",
+        f = _fn("public fn f(@Map<Int, Int>, @Int -> @Int)",
                 dropper + "own(true, @Int.0)")
     else:
         owned = ""
         leaf = _fn("fn leaf(@Int -> @Int)", lead + "@Int.0",
                    requires=requires, tail=where)
-        middle = _fn("fn middle(@Decimal, @Int -> @Int)",
+        middle = _fn("fn middle(@Map<Int, Int>, @Int -> @Int)",
                      dropper + "leaf(@Int.0)", tail=_where(leaf))
-        f = _fn("public fn f(@Decimal, @Int -> @Int)", "@Int.0",
+        f = _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", "@Int.0",
                 tail="" if omit else _where(middle))
         return _SHARED + f + "\n" + _SURVIVORS
     return _SHARED + owned + "\n" + ("" if omit else f + "\n") + _SURVIVORS
@@ -330,14 +333,14 @@ def _wasi(tmp_path: Path, source: str) -> pipeline.CliResult:
 #: The issue's program, its `g` dropped by a `hash` of a `None`: the
 #: array of closures the issue dropped it with compiles since.
 _ISSUE = (
-    _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    _fn("private fn g(@Map<Int, Int>, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
         "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
         "handle[State<Int>](@Int = @Int.0) {\n"
         "  get(@Unit) -> { resume(@Int.0) },\n"
         "  put(@Int) -> { resume(()) }\n"
-        "} in {\n  g(@Decimal.0, get(()))\n}"))
+        "} in {\n  g(@Map<Int, Int>.0, get(()))\n}"))
     + "\npublic fn main(-> @Unit)\n  requires(true)\n  ensures(true)\n"
     "  effects(<IO>)\n{\n  IO.print(\"ok\\n\")\n}\n")
 
@@ -362,7 +365,7 @@ def test_repro_a_caller_of_a_dropped_function_declares_nothing(
 #: using a `State<Int>` cell, and its second fails (E602).
 _LATER_CLOSURE_FAILS = (
     "type Mk = fn(Int -> Int) effects(pure);\n\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
         "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
         "  let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
         "  handle[State<Int>](@Int = @Int.0) {\n"
@@ -395,7 +398,7 @@ def test_repro_a_closure_that_lifted_before_one_failed_declares_nothing(
 #: only function that instantiates `ident`.
 _CLONE = (
     _fn("private forall<T> fn ident(@T -> @T)", "@T.0") + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", "ident(@Int.0)",
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", "ident(@Int.0)",
           ensures="hash(None) == 0")
     + "\n" + _fn("public fn main(-> @Int)", "7"))
 
@@ -413,7 +416,7 @@ def test_repro_a_dropped_function_leaves_no_clone() -> None:
 #: and the postcondition drops `f` after them (E602).
 _AFTER_THE_LIFT = (
     "type Mk = fn(Int -> Option<Int>) effects(pure);\n\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
         "let @Mk = fn(@Int -> @Option<Int>) effects(pure) {\n"
         "  let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
         "  Some(@Int.0)\n"
@@ -449,11 +452,11 @@ def test_repro_a_function_dropped_after_its_closures_lifted_keeps_none(
 #: (E620) after both compiled.
 _BEFORE_A_SURVIVOR = (
     _SHARED
-    + _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    + _fn("private fn g(@Map<Int, Int>, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
         "let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 + 1 };\n"
-        "g(@Decimal.0, apply_fn(@Mk.0, @Int.0))"))
+        "g(@Map<Int, Int>.0, apply_fn(@Mk.0, @Int.0))"))
     + "\n" + _SURVIVORS)
 
 
@@ -480,13 +483,13 @@ def test_repro_a_later_closure_takes_the_dropped_one_s_slot() -> None:
 #: closure is the program's only one.
 _CARRIER_ONLY = (
     "type Mk = fn(Int -> Int) effects(pure);\n\n"
-    + _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    + _fn("private fn g(@Map<Int, Int>, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
         "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
         "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
         "  let @Bool = match regex_find(\"a\", \"a\") { Ok(@Option<String>) -> true, Err(@String) -> false };\n  @Int.0 + 1\n};\n"
-        "g(@Decimal.0, apply_fn(@Mk.0, @Int.0))"))
+        "g(@Map<Int, Int>.0, apply_fn(@Mk.0, @Int.0))"))
     + "\n"
     + _fn("public fn k(@Mk, @Int -> @Int)", "apply_fn(@Mk.0, @Int.0)")
     + "\n" + _fn("public fn main(-> @Int)", "7"))
@@ -495,7 +498,7 @@ _CARRIER_ONLY = (
 #: The same, `f` dropped by its postcondition after its closure lifted.
 _CARRIER_BESIDE_A_POSTCONDITION_DROP = (
     "type Mk = fn(Int -> Int) effects(pure);\n\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
         "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
         "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
         "  let @Bool = match regex_find(\"a\", \"a\") { Ok(@Option<String>) -> true, Err(@String) -> false };\n  @Int.0 + 1\n};\n"
@@ -527,10 +530,10 @@ def test_repro_a_survivor_s_indirect_call_keeps_the_table_as_stubs(
 #: `f`'s `where` helper compiles on its own, after `f`, which is dropped
 #: (E620) once every function has.
 _HELPER_OF_A_CALLER = (
-    _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    _fn("private fn g(@Map<Int, Int>, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)",
-          "g(@Decimal.0, helper(@Int.0))", tail=_HELPER)
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)",
+          "g(@Map<Int, Int>.0, helper(@Int.0))", tail=_HELPER)
     + "\n" + _fn("public fn main(-> @Int)", "7"))
 
 
@@ -569,11 +572,11 @@ _SPELLINGS = {
 _MOVES_UP = (
     "type Mk = fn(Int -> Int) effects(pure);\n\n"
     "type Pr = fn(Int -> Bool) effects(pure);\n\n"
-    + _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    + _fn("private fn g(@Map<Int, Int>, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
         "let @Pr = fn(@Int -> @Bool) effects(pure) { @Int.0 > 1 };\n"
-        "if apply_fn(@Pr.0, @Int.0) then { g(@Decimal.0, 1) } else { 0 }"))
+        "if apply_fn(@Pr.0, @Int.0) then { g(@Map<Int, Int>.0, 1) } else { 0 }"))
     + "\n"
     + _fn("public fn h(@Int -> @Int)",
           "let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 * 2 };\n"

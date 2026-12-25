@@ -318,8 +318,6 @@ SHAPES: dict[str, Shape] = {
         lambda a: str(a[0]).encode("utf-8")[int(a[1])]),  # type: ignore[call-overload]
     "clamp": Shape("{call}", "Int", lambda a: 0, _clamp),
     "float_clamp": Shape(_FLOAT_CLAMP_WRAP, "Float64", lambda a: 0, _float_clamp),
-    "decimal_from_float": Shape(
-        "decimal_to_float({call})", "Float64", lambda a: 0, lambda a: None),
     "string_repeat": Shape(
         "string_length({call})", "Nat",
         lambda a: _u8(a[0]) * int(a[1]),  # type: ignore[call-overload]
@@ -385,7 +383,6 @@ class TestTheOracle:
         assert oracle("clamp", (5, 10, 0)).kind == "refused"
         assert oracle("clamp", (5, 0, 10)) == Want("value", 5)
         assert oracle("float_clamp", (0.5, math.nan, 1.0)).kind == "refused"
-        assert oracle("decimal_from_float", (math.inf,)).kind == "refused"
         assert oracle("string_char_code", ("abc", 3)).kind == "refused"
         assert oracle("string_char_code", ("abc", 2)) == Want("value", 99)
         assert oracle("string_repeat", ("ab", 2 ** 30)).kind == "refused"

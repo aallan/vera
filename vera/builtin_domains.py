@@ -2,8 +2,7 @@
 
 A built-in that cannot return a value for some arguments has a precondition,
 whether or not its signature says so: `string_char_code(s, i)` has no byte
-to read outside the string, `clamp` no interval when `lo > hi`,
-`decimal_from_float` no `Decimal` for a NaN or an infinity, and
+to read outside the string, `clamp` no interval when `lo > hi`, and
 `string_repeat`, `string_pad_start`, `string_pad_end` and `array_range` no
 heap for a result of 2^31 bytes or more (`vera.heap_layout`).
 

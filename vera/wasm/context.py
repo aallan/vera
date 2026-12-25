@@ -322,12 +322,9 @@ class WasmContext(
         # dropped before its merge declares none.
         self._cells_used: dict[str, ast.TypeExpr] = {}
         self._tags_used: dict[str, ast.TypeExpr] = {}
-        # #573: wrap-table flag — set when any host-handle type
-        # migrates to the heap-wrap-as-ADT scheme so the GC
-        # sweep can reclaim host-side store entries.  Currently
-        # set by Map operations (phase 1 of #573).  Set / Decimal
-        # / JSON / HTML migrations track this same flag in
-        # follow-ups.  When true, `assembly.py` allocates a
+        # #573: wrap-table flag — set where a host handle is wrapped
+        # as an ADT, so the GC sweep can reclaim host-side store
+        # entries: a fused async request's (#841).  When true, `assembly.py` allocates a
         # 64 KiB wrap-table region in linear memory, emits the
         # `$register_wrapper` helper, and adds a Phase-2c walk
         # to `$gc_collect` that fires `host_decref_handle` for
@@ -1340,9 +1337,8 @@ class WasmContext(
         Whether the callee already rooted it is not something the call SITE
         can know, and that ignorance was the bug: a Vera function's epilogue
         re-roots its return value into the caller's shadow stack, but a HOST
-        import has no epilogue, so `decimal_from_string("7")` left its
-        `Option<Decimal>` on the stack unrooted while the sibling argument
-        `decimal_from_int(0)` allocated over it — `check`-green,
+        import has no epilogue, so its result stayed on the stack unrooted
+        while a sibling argument allocated over it — `check`-green,
         `verify`-green, and wrong at every one of 200 heap layouts (#1379).
         Rooting at the landing site is the rule that does not have to ask:
         the redundant root a Vera callee's epilogue already planted costs one
@@ -1351,8 +1347,7 @@ class WasmContext(
 
         This replaces the per-site ``_emit_root_result`` calls that six
         migrated Map / Set builtins carried.  Six sites remembering to root
-        is the shape a rule exists to retire — the Decimal siblings beside
-        them never got one.
+        is the shape a rule exists to retire.
 
         Only ``i32`` / ``i32_pair`` results of call-shaped expressions are
         rooted.  A ``SlotRef`` or literal NAMES a value its binder already

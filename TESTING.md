@@ -889,7 +889,7 @@ How Vera language features (by spec chapter) map to test files and example progr
 | Ch 11: Compilation | Every declaration under its link name: two modules' same-named declarations compile apart | test_resolver_1694, test_codegen_modules | none | none |
 | Ch 9: Stdlib | Markdown (md_parse, md_render, md_has_heading, md_has_code_block, md_extract_code_blocks) | test_codegen_*, test_markdown_in_module_1731 | ch09_markdown | markdown |
 | Ch 9: Stdlib | Regex (regex_match, regex_find, regex_find_all, regex_replace) | test_codegen_*, test_checker_* | ch09_regex | regex |
-| Ch 9: Stdlib | Map, Set, Decimal collections | test_codegen_*, test_checker_* | ch09_map, ch09_set, ch09_decimal, ch09_decimal_generics | collections |
+| Ch 9: Stdlib | Map, Set, Decimal collections | test_codegen_*, test_checker_*, test_decimal_in_module_1731 | ch09_map, ch09_set, ch09_decimal, ch09_decimal_generics | collections |
 | Ch 9: Stdlib | Json (json_parse, json_stringify, json_get, json_array_get, json_array_length, json_keys, json_has_field, json_type) | test_codegen_*, test_checker_* | ch09_json | json |
 | Ch 9: Stdlib | Html (html_parse, html_to_string, html_query, html_text, html_attr) | test_codegen_*, test_checker_*, test_html_in_module_1731, test_html_parse_in_module_1731 | ch09_html | html |
 | Ch 9: Stdlib | Http effect (Http.get, Http.post) | test_codegen_*, test_checker_* | ch09_http | http |

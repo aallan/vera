@@ -126,17 +126,17 @@ private fn f(@Int -> @Int)
         diags = _errors(src)
         assert any(d.error_code == "E130" for d in diags)
 
-    def test_decimal_type_args_is_E134_not_E130(self) -> None:
-        """`Decimal<...>` (a non-generic type given type arguments) is E134 —
-        distinct from the E130 slot-resolution error it previously collided
-        with (#826).  The `not E130` assertion is the collision-regression."""
+    def test_decimal_type_args_is_E135_not_E130(self) -> None:
+        """`Decimal<...>` (a non-generic type given type arguments) is E135, as
+        any data type declared with no parameters is, and not the E130
+        slot-resolution error it once collided with (#826)."""
         src = """\
 private fn f(@Decimal<Int> -> @Int)
   requires(true) ensures(true) effects(pure)
 { 0 }
 """
         diags = _errors(src)
-        assert any(d.error_code == "E134" for d in diags)
+        assert any(d.error_code == "E135" for d in diags)
         assert not any(d.error_code == "E130" for d in diags)
 
     def test_empty_tuple_is_E216_not_E210(self) -> None:

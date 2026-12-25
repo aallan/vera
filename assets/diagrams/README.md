@@ -101,4 +101,4 @@ and any paired `<details>` text version in the same commit.
 | `language-comparison.svg` | `FAQ.md` | Dafny / Lean 4 / Koka / F* / Vera feature matrix |
 | `ci-gates.svg` | `CONTRIBUTING.md` | commit-stage, push-stage and CI gate rings, CI's shards and sampled matrices |
 | `slot-evolution.svg` | `DE_BRUIJN.md` | the binding stack statement by statement |
-| `host-families.svg` | `vera/README.md` | one adapter module per host-import family into the Linker; IO inline by design; `Map` and `Set` need none |
+| `host-families.svg` | `vera/README.md` | one adapter module per host-import family into the Linker; IO inline by design; `Map`, `Set` and `Decimal` need none |

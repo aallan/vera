@@ -20,11 +20,11 @@ where the value was made:
   type spelled with a different number of arguments than the declaration
   takes is not an instance of the declaration.
 
-Where the two spellings take the SAME number of arguments (a built-in
-``Decimal`` beside ``data Decimal``, an array beside ``data Array<T>``) the
+Where the two spellings take the SAME number of arguments (an array beside
+``data Array<T>``) the
 checker gives both the one type ``AdtType(name, args)``, so the value's type
 does not say which it is.  So the container names are reserved (#1547): a
-``data`` declaration of ``Array``, ``Map``, ``Set`` or ``Decimal`` is
+``data`` declaration of ``Array``, ``Map`` or ``Set`` is
 refused at check (E158), and #1539's program with it.  A prelude data
 type's name stays declarable, and its same-arity cell (``UrlParts``) is a
 strict xfail on #1496.
@@ -308,9 +308,6 @@ _CONTAINER_VALUES: dict[str, tuple[tuple[str, str], ...]] = {
         ("Int", "set_size(set_add(set_new(), 1))"),
         ("Int", "array_length([set_new(), set_add(set_new(), 1)])"),
     ),
-    "Decimal": (
-        ("String", "show(decimal_from_int(5))"),
-    ),
 }
 
 _SHADOW = "private data {N} {{\n  MkShadow(Int)\n}}\n\n"
@@ -331,8 +328,7 @@ class TestABuiltInValueBesideADeclarationOfItsName:
 
     Before the reservation the variant compiled, and matched the control
     only where the declaration took a different number of type arguments
-    from the container: beside ``data Decimal`` the value rendered as the
-    declaration, and beside ``data Array<T>`` the module failed to load.
+    from the container: beside ``data Array<T>`` the module failed to load.
     """
 
     def test_every_container_has_values(self) -> None:
@@ -378,6 +374,7 @@ class TestABuiltInValueBesideADeclarationOfItsName:
 #: to every built-in data type name the live registries hold that is not a
 #: container (each one reserved, #1469).
 _ADT_VALUES = {
+    "Decimal": "show(decimal_from_int(5))",
     "Option": "show(Some(1))",
     "Ordering": "show(compare(1, 2))",
     "Result": 'show(url_parse("http://a.b/c"))',
