@@ -920,9 +920,10 @@ class FunctionCompilationMixin:
             # A `@T.n` read in a `requires(...)` clause of a generic
             # instantiated at Unit hits the dangling-slot invariant in
             # `_translate_slot_ref`; pre-#939 this precond `try` caught only
-            # `CodegenSkip`, so it escaped `_compile_fn` as a raw traceback on a `check`-green program.  Mirror the body /
-            # closure / postcondition paths: surface ONE loud [E699] (a compiler
-            # bug — E206 should have rejected it at check).
+            # `CodegenSkip`, so it escaped `_compile_fn` as a raw traceback on
+            # a `check`-green program.  Mirror the body / closure /
+            # postcondition paths: surface ONE loud [E699] (a compiler bug —
+            # E206 should have rejected it at check).
             # Covered by tests/test_codegen_invariant_e699.py.
             self._harvest_interp_inference_failures(ctx)
             self._error(
