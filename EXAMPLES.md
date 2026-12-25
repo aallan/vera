@@ -324,9 +324,9 @@ private fn fetch_title(@String -> @Result<String, String>)
 
 > [`examples/http.vera`](examples/http.vera): run with `vera run examples/http.vera` (requires network)
 
-## HTML: lenient parsing and CSS selector queries
+## HTML: strict parsing and CSS selector queries
 
-`html_parse` produces a typed `HtmlNode` tree from any HTML string. The parser is lenient (like browsers). Malformed HTML produces a best-effort tree. Query elements with CSS selectors, extract text, and read attributes. `html_query` returns a `Result`: a selector it does not read is `Err`.
+`html_parse` reads an HTML document into a typed `HtmlNode` tree. The parser is strict: a document with an element left open, or closed out of order, is an `Err` naming the tag and its byte offset, never a guessed tree. Query elements with CSS selectors, extract text, and read attributes. `html_query` returns a `Result`: a selector it does not read is `Err`.
 
 ```vera
 private fn count_links(@HtmlNode -> @Int)

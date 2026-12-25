@@ -52,7 +52,7 @@ Every Vera program implicitly has access to a **standard prelude** that provides
 - **`Ordering`**: `Less`, `Equal`, `Greater` constructors (for `Ord`'s `compare` operation).
 - **`UrlParts`**: `UrlParts(String, String, String, String, String)` constructor (RFC 3986 decomposition).
 - **`Json`**: `JNull`, `JBool(Bool)`, `JNumber(Float64)`, `JString(String)`, `JArray(Array<Json>)`, `JObject(Map<String, Json>)` constructors (Section 9.7.1).
-- **`HtmlNode`**: `HtmlElement(String, Map<String, String>, Array<HtmlNode>)`, `HtmlText(String)`, `HtmlComment(String)` constructors (Section 9.7.4).
+- **`HtmlNode`**: `HtmlElement(String, Map<String, String>, Array<HtmlNode>)`, `HtmlText(String)`, `HtmlComment(String)`, `HtmlDocument(Option<String>, Array<HtmlNode>)` constructors (Section 9.7.4).
 - **`Request`** and **`Response`**: `Request(String, String, Map<String, String>, String)` and `Response(Int, Map<String, String>, String)` constructors, the `HttpServer` handler types (Section 9.5.6).
 
 In addition, Option/Result combinators (`option_unwrap_or`, `option_map`, `option_and_then`, `result_unwrap_or`, `result_map`) and array operations (`array_slice`, `array_map`, `array_filter`, `array_fold`) are automatically available.
@@ -281,7 +281,7 @@ For the compilation model of arrays, see Chapter 11, Section 11.12.
 
 ### 9.4.2 Set\<T\>
 
-`Set<T>` is a collection of unique elements. It requires the `Eq` and `Hash` abilities on `T` (see Section 9.8). Element types must be hashable primitives: `Int`, `Nat`, `Bool`, `Float64`, `String`, or `Byte`.
+`Set<T>` is a collection of unique elements. Its element type is one of the types a map's key is, and any other is a checker error (**E135**), by the rule and in the places Section 9.4.3 gives. Its operations use the `Eq` and `Hash` abilities on `T` (Section 9.8), which every one of those types satisfies.
 
 Set is an opaque built-in type, the persistent hash trie Section 9.4.3 describes for a map, whose entries hold elements alone; WASM code holds a set as one `i32` pointer. All operations are pure. `set_add` and `set_remove` return new sets and leave the one they were given unchanged, sharing every block the update does not change. Elements compare and are stored as a map's keys are, and `set_to_array` returns them in insertion order: an element added again keeps its first position and its first value (a `Float64` `-0.0` added first is read back as `-0.0` after `0.0` is added), and a removed element loses its position. Where the element type is a refinement over a scalar base (`Int`, `Nat`, `Float64`, `Bool`, `Byte`), `set_add` checks the element it adds against it, and a violating element traps with `Refinement violation in set element insert`; a refinement over any other base (a `String`), and one a generic alias writes over its own type parameter (`type Wrapped<T> = { @T | … }` at `Wrapped<Int>`), whose binder the check cannot name, is not checked there and is disclosed `E506` (Sections 2.6.5 and 6.4.3).
 
@@ -312,7 +312,15 @@ private fn set_demo(-> @Int)
 
 ### 9.4.3 Map\<K, V\>
 
-`Map<K, V>` is a key-value mapping. It requires the `Eq` and `Hash` abilities on `K` (see Section 9.8). Keys must be hashable primitive types: `Int`, `Nat`, `Bool`, `Float64`, `String`, or `Byte`. Values must be primitives (`Int`, `Nat`, `Bool`, `Byte`, `Float64`, `String`), ADT heap-pointer types (`Option<T>`, `Result<T, E>`), or other `Map` values. `Array<T>` values are not supported as Map values: a `Map` with an `Array` key or value is a checker error (**E135**, Section 2.2).
+`Map<K, V>` is a key-value mapping. The key type `K` is one of these primitive types, or a refinement or an alias of one:
+
+<!-- render_lists:begin key-types -->
+- `Int`, `Nat`, `Bool`, `Float64`, `String` or `Byte`.
+<!-- render_lists:end key-types -->
+
+Any other key type is a checker error (**E135**): a data type, `Decimal`, a collection, a tuple, a function type, a `Future`, `Unit` and `Never` are none of these. The rule holds wherever a key type is chosen: where a type is written, an alias's body, an alias's type argument and a data type's field included; where the checker infers it (`map_insert(map_new(), Some(1), 1)`); and where a type argument chooses it, a data type's at the type that holds the `Map`, and a generic function's at the call that chooses it, through any chain of calls. It is narrower than the `Eq` and `Hash` abilities (Section 9.8), which some data types satisfy: a collection compares a key by its value or a `String`'s content and runs no derived comparison. To key a map by a data type, key it by a `String` or a number that identifies the value, a field for example. The value's `show` text identifies it where every part of it is an `Int`, a `Nat`, a `Bool`, a `Byte` or `Unit`, and not in general: `show` writes a `String` inside a value unquoted (Section 9.8.2), so `Pair("a, b", "c")` and `Pair("a", "b, c")` have one text, and the equal `Decimal` values `1` and `1.00` have two.
+
+Values must be primitives (`Int`, `Nat`, `Bool`, `Byte`, `Float64`, `String`), ADT heap-pointer types (`Option<T>`, `Result<T, E>`), or other `Map` values. `Array<T>` values are not supported as Map values: a `Map` with an `Array` value is a checker error (**E135**, Section 2.2).
 
 Map is an opaque built-in type: a persistent hash trie in the module's own heap, a 32-way branch for each five bits of a key's hash with the entries below them, and its operations are functions the module carries, generated for each key and value representation the program uses. No host implements one. WASM code holds a map as one `i32` pointer. All operations are pure. `map_insert` and `map_remove` return new maps and leave the one they were given unchanged, sharing every block the update does not change: an update copies the branches on its key's path, at most thirteen, so its time and space grow with the trie's depth, not with the map's size. Where the key or value type is a refinement over a scalar base (`Int`, `Nat`, `Float64`, `Bool`, `Byte`), `map_insert` checks the key and the value it inserts against it, and a violating one traps with `Refinement violation in map key insert` or `Refinement violation in map value insert`; a refinement over any other base (a `String`, an `Option`), and a key's refinement a generic alias writes over its own type parameter (`type Wrapped<T> = { @T | … }` at `Wrapped<Int>`), whose binder the check cannot name, is not checked there and is disclosed `E506` (Sections 2.6.5 and 6.4.3).
 
@@ -337,7 +345,7 @@ A `String` key hashes by SipHash-1-3 over its UTF-8 bytes under a 128-bit key dr
 | `map_values(m)` | `forall<K, V> Map<K, V> -> Array<V>` | All values as an array |
 <!-- render_lists:end signatures-map -->
 
-All Map operations require `Eq<K>` and `Hash<K>` ability constraints.
+A generic function over a `Map<K, V>` needs no `where` clause for `K`: the type each call gives `K` is held to the key types above at that call.
 
 **Example:**
 
@@ -2914,21 +2922,34 @@ This follows the same pattern as JSON: `json_parse(Http.get(url))`, not a dedica
 
 HTML is the primary output format of web applications and the most common document format encountered by agents browsing the web. A typed HTML ADT makes document structure visible to the type system, enabling contracts that verify the structural properties of parsed web pages.
 
-HTML is represented as a single ADT `HtmlNode` with three constructors:
+HTML is represented as a single ADT `HtmlNode` with four constructors:
 
 <!-- vera:skip-check category="ILLUSTRATIVE" code="E158" reason="the prelude's own declaration of a reserved name, shown as the compiler injects it (#1469)" -->
 ```
 public data HtmlNode {
   HtmlElement(String, Map<String, String>, Array<HtmlNode>),
   HtmlText(String),
-  HtmlComment(String)
+  HtmlComment(String),
+  HtmlDocument(Option<String>, Array<HtmlNode>)
 }
 ```
 
 `HtmlNode` constructors:
 - `HtmlElement(@String, @Map<String, String>, @Array<HtmlNode>)`: an HTML element, with tag name, attribute map, and child nodes.
-- `HtmlText(@String)`: text content within an element.
-- `HtmlComment(@String)`: an HTML comment.
+- `HtmlText(@String)`: text content.
+- `HtmlComment(@String)`: an HTML comment, holding the text between `<!--` and `-->`.
+- `HtmlDocument(@Option<String>, @Array<HtmlNode>)`: a whole document, holding its doctype, if it has one, and its top-level nodes in order. `html_parse` returns one: it is the node above the document's elements, as the HTML standard's document is. The doctype is the text after `<!DOCTYPE` and its whitespace, `Some("html")` for `<!DOCTYPE html>`. It is a field of the document and not a node, so no other node can hold one.
+
+**How an element's content is read.** An element's name, in any mix of ASCII case, says how its content is read, and `html_parse` and `html_to_string` follow the one list (HTML §13.2.5, §13.3):
+
+| Names | Content |
+|---|---|
+| `script`, `style`, `xmp`, `iframe`, `noembed`, `noframes` | *raw text*: characters alone, no tag, comment or reference recognised, read and written unchanged |
+| `textarea`, `title` | *escapable raw text*: characters and references, no tag or comment recognised, written escaped |
+| `plaintext` | raw text that no end tag ends, so a document that opens one is refused, and so is a tree that holds one |
+| any other name | *markup*: elements, comments and text |
+
+`noscript` holds markup, because no script runs here. An element whose content is raw text or escapable raw text is a *text element*.
 
 **Parse and serialize operations:**
 
@@ -2940,7 +2961,86 @@ public fn html_parse(@String -> @Result<HtmlNode, String>)
   effects(pure)
 ```
 
-Parses an HTML string into an `HtmlNode` tree. The parser is lenient (like browsers). Malformed HTML produces a best-effort tree rather than an error. Returns `Err` only on catastrophic parse failures, and for an input the host cannot process, with a message naming `html_parse` (Chapter 12, Section 12.7.4). A numeric character reference of any length is read as the HTML standard reads it: one whose value is past U+10FFFF is U+FFFD, however many digits it has, and leading zeros do not change its value.
+Parses an HTML document into an `HtmlDocument`, by the rules below. There are no implied end tags, no inserted elements and no repair of misnested markup. A document the rules cannot read is an `Err` naming the first place they fail, never a tree the document does not spell out.
+
+**Characters and positions.** Every character the rules name is ASCII. A character outside ASCII is ordinary content wherever the rules allow content (text, an attribute's name or value, a comment, a doctype) and is copied unchanged. A *position* is a byte offset, written in decimal. *Whitespace* is the six characters U+0009, U+000A, U+000B, U+000C, U+000D and U+0020. Text keeps every character it is given: there is no line-end normalisation and no removal of whitespace.
+
+**Tokens.** The input is a sequence of the following, read from left to right, each beginning where the last ended, and each run of characters as long as it can be.
+
+```ebnf
+start_tag   = "<" NAME (SP+ attribute)* SP* "/"? ">"
+attribute   = ATTR_NAME (SP* "=" SP* value)?
+value       = '"' DQ_CHAR* '"' | "'" SQ_CHAR* "'" | UNQUOTED_CHAR+
+end_tag     = "</" NAME SP* ">"
+comment     = "<!--" COMMENT_TEXT "-->"
+doctype     = "<!" D O C T Y P E WS+ DOCTYPE_CHAR* ">"
+text        = (TEXT_CHAR | reference)+
+reference   = "&#" DIGIT+ ";" | "&#" ("x" | "X") HEXDIGIT+ ";" | "&" ENTITY_NAME ";"
+```
+
+- `WS` is one whitespace character, and `SP` is one other than U+000B, which in a tag a browser reads as part of a name or a value, so a tag that holds one outside quotes is refused.
+- `NAME` is an ASCII letter followed by ASCII letters, digits and `-`. It is read with its ASCII letters lower-cased, so `<DIV>` and `<div>` are one tag name.
+- `ATTR_NAME` is one or more characters other than whitespace, `"`, `'`, `<`, `>`, `/` and `=`, read with its ASCII letters lower-cased.
+- `DQ_CHAR` is any character but `"`, `SQ_CHAR` any character but `'`; `UNQUOTED_CHAR` is any character but whitespace, `"`, `'`, `=`, `<`, `>` and `` ` ``. A value's text is its characters with its references read as below; an attribute written without a value has the empty string as its value.
+- `D O C T Y P E` is those seven letters in either case. `DOCTYPE_CHAR` is any character but `>`.
+- `COMMENT_TEXT` is the characters up to the first `-->` that begins at or after the character following `<!--`, so `<!---->` is an empty comment. Where a browser would end the comment before that, the document is refused: the text does not start with `>` or `->`, and holds no `--!>`.
+- `TEXT_CHAR` is any character but `<` and `&`, or a `<` that does not *begin markup*, or an `&` that does not begin a `reference`. A `<` begins markup when an ASCII letter, `/`, `!` or `?` follows it. So `a < b`, `a&b` and `<é>` are text.
+- `ENTITY_NAME` is one or more ASCII letters and digits.
+
+A `reference` is read as one or two characters:
+
+- `&#` and decimal digits, or `&#x` or `&#X` and hexadecimal digits, then `;`, is the character of that value, leading zeros and any number of digits included, except that the value 0, a value past U+10FFFF and a surrogate (U+D800 to U+DFFF) are U+FFFD, and a value from 0x80 to 0x9F is the character the HTML standard's table of numeric character references gives it (0x80 is U+20AC, 0x99 is U+2122, and so on for the 27 values that table names; the five it does not name, 0x81, 0x8D, 0x8F, 0x90 and 0x9D, are themselves).
+- `&` and an `ENTITY_NAME` and `;` is the character or characters the HTML standard's table of named character references gives that name followed by `;`. That table is fixed: the standard states that it will not be expanded or changed. Of its 2,231 entries, the 2,125 spelt with `;` are the ones read. A name the table does not have is text, its `&`, name and `;` unchanged, so `&bogus;` is the text `&bogus;`. A name written without its `;` is text too: `&copy` and `&amp` are not references.
+
+**The tree.** The tokens are placed with a stack of open nodes, which starts holding the `HtmlDocument`.
+
+- A `start_tag` appends an `HtmlElement` to the node at the top of the stack. Its attributes are a `Map<String, String>` in the order they are written. It is pushed onto the stack unless its name is a *void* name, `area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `param`, `source`, `track` or `wbr`, or the tag ends with `/>`: each of those is complete as written, with no children. So `<br>` and `<br/>` are both an empty `br`, and `<div/>` is an empty `div`. A browser takes no notice of the `/` in either place, so a text element, a `noscript`, a `select` and a `template` are refused with one: after `<style/>` a browser reads the document as the style's text.
+- An `end_tag` closes the element at the top of the stack, and its name must be that element's name. An `end_tag` with a void name closes nothing, whatever is open.
+- `text` appends an `HtmlText` holding its characters, with every reference read. Text is taken in maximal runs, so two `HtmlText` nodes are never adjacent. Text between the document's elements, whitespace included, is part of the document like any other text.
+- A `comment` appends an `HtmlComment` holding its `COMMENT_TEXT`.
+- A `doctype` is the document's doctype, and appends no node. Before it the document may hold whitespace text and comments alone, and a document has at most one. Those nodes are the document's first, as they are written, so the tree does not record that they stood before the doctype; and a text just before the doctype and one just after it are one `HtmlText`, since no node separates them.
+- At the end of the input the stack must hold only the document, which is the result. So a document may hold any number of top-level elements, and a fragment of siblings, `<p>a</p><p>b</p>`, parses to a document holding two `p` elements. The empty string is a document with no nodes.
+
+**Text elements.** After a text element's start tag, its content runs to the first *end tag of its name*: `</`, the name in any mix of ASCII case, and then U+0009, U+000A, U+000C, U+000D, U+0020, `/` or `>` (HTML §13.1.2.6). That `</` must begin the element's `end_tag`. The content is one `HtmlText`, or none when it is empty.
+
+**What a browser would read as markup.** A document is refused where a browser would read a string the tree holds (a text element's text, a comment or an attribute's value) as markup, or decode a raw text. How a browser reads one can depend on the elements around it, and on whether scripts run. An element is *inside* another at any depth.
+
+- A `script`'s text holds no `<script` followed by one of those seven characters that comes after a `<!--` with no `-->` ending it. After those two, a browser reads past the script's own end tag (HTML §4.12.1.3). A `-->` ends a `<!--` from its own two dashes on, so `<!-->` is ended at once. The old way of hiding a script, `<script><!-- ... --></script>`, is read.
+- Inside a `noscript`, no comment, no text element's text and no attribute's value holds an end tag of `noscript`, as the document spells it. Where scripts run, a browser reads a `noscript` as raw text, and that end tag would end it.
+- Inside an `svg` or a `math`, no text element's text holds a `<` that begins markup, and no raw text holds an `&` that *may begin a reference*: one that an ASCII letter, a digit or `#` follows. A browser reads those elements' content there as it reads any other element's (HTML §13.2.6.5), and reads a named reference without its `;` (HTML §13.2.5.77, §13.2.5.78). It reads text again inside a `foreignObject`, a `desc` and the standard's other integration points; these rules hold there too.
+- Inside a `select`, the same two rules hold of every text element but `script` and `textarea`. HTML 5.2 (§8.2.5.4.16) has a browser ignore the other start tags there, and read what follows them as markup. The HTML standard no longer has that rule, and a browser that follows it reads the text as text; the document can reach one that does not.
+- There is no `frameset`, and no `col` *directly in* a `template`: one whose parent is the `template`, `base`, `basefont`, `bgsound`, `link` and `meta` elements between them aside. After either, a browser ignores the start tags of most elements, text elements among them (HTML §13.2.6.4.12, §13.2.6.4.16, §13.2.6.4.18 to §13.2.6.4.21). A `col` in a `colgroup` is read.
+
+The rules look at the characters and not at what they mean, so `a&&b` in a script inside an `svg` is refused and `a && b` is read.
+
+**Failures.** A document that does not follow these rules is an `Err`, and the `Err` names the first place, reading from left to right, where it fails. A tag, a comment and a text element's text are each read to their end before they are judged, by the rows below in their order. `<n>` is the position of the first byte of the construct named, and `<x>` and `<y>` are tag names as read.
+
+| Document | `Err` |
+|---|---|
+| an element still open at the end of the input | `html_parse: <x> at byte <n> is not closed` (the innermost open element, at its start tag) |
+| an `end_tag` with a void name | `html_parse: </x> at byte <n> closes a void element, which has no end tag` |
+| an `end_tag` with no element open | `html_parse: </x> at byte <n> has no open element to close` |
+| an `end_tag` whose name is not the open element's | `html_parse: </x> at byte <n> does not close <y>, the open element` |
+| the start tag of a `plaintext` element | `html_parse: <plaintext> at byte <n> can never be closed` |
+| the start tag of a `frameset`, or of a `col` directly in a `template` | `html_parse: <x> at byte <n> makes a browser ignore the elements after it` |
+| the start tag of a text element, a `noscript`, a `select` or a `template` that ends with `/>` | `html_parse: <x> at byte <n> is not closed by its "/>"` |
+| a tag with no `>` before the end of the input | `html_parse: the tag at byte <n> is not closed` |
+| a character the tag grammar does not allow where it stands (`<a / b>`, `<a x="1"y>`, `<o:p>`, U+000B) | `html_parse: unexpected "<c>" at byte <n> in a tag` |
+| the same attribute name twice in one tag | `html_parse: the attribute <name> appears twice in the tag at byte <n>` |
+| `</` not followed by an ASCII letter | `html_parse: "</" at byte <n> does not begin an end tag` |
+| `<!` followed by neither `--` nor a doctype (`<![CDATA[`, `<!DOCTYPE>`) | `html_parse: "<!" at byte <n> begins neither a comment nor a doctype` |
+| `<?` | `html_parse: "<?" at byte <n> begins a processing instruction, which HTML does not have` |
+| a doctype inside an element, after an element or text that is not whitespace (a byte order mark is not), or after another doctype | `html_parse: the doctype at byte <n> is not at the start of the document` |
+| a doctype with no `>` before the end of the input | `html_parse: the doctype at byte <n> is not closed` |
+| a comment whose text starts with `>` or `->`, or that holds `--!>` before its `-->` | `html_parse: "<t>" at byte <n> ends a comment early`, `<t>` being the one of those three that stands first |
+| a comment with no `-->` | `html_parse: the comment at byte <n> is not closed` |
+| `<script` after a `<!--` in a script | `html_parse: "<script" at byte <n> follows "<!--" in a script, which hides the script's end tag` |
+| an end tag of `noscript` in an attribute's value, a comment or a text element's text inside a `noscript` | `html_parse: "</noscript" at byte <n> ends the open <noscript> early` |
+| a `<` that begins markup in the text of a text element inside an `svg` or a `math`, or of one but `script` and `textarea` inside a `select` | `html_parse: "<" at byte <n> begins markup in the text of <x> inside <svg>, <math> or <select>` |
+| an `&` that may begin a reference in a raw text in those places | `html_parse: "&" at byte <n> may begin a reference in the text of <x> inside <svg>, <math> or <select>` |
+| `&#` not followed by digits and `;`, or `&#x` not followed by hexadecimal digits and `;` | `html_parse: "&#" at byte <n> does not begin a numeric reference ending in ";"` |
+
+In the unexpected-character sentence `<c>` is the character itself when it is printable ASCII, and otherwise its code point in Vera's string escape form (`\u{E9}`, `\u{1}`). Each sentence is the whole `Err` string, and `html_parse` returns no other `Err`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_to_string" -->
 ```
@@ -2952,23 +3052,29 @@ public fn html_to_string(@HtmlNode -> @String)
 
 Writes a tree as HTML:
 
-- `HtmlText(s)` is `s` with `&`, `<` and `>` written as `&amp;`, `&lt;` and `&gt;`, except that the text of a `script` or `style` element is written unchanged.
+- `HtmlDocument(doctype, nodes)` is `<!DOCTYPE `, the doctype's text and `>` when it has one, then its nodes written in order.
+- `HtmlText(s)` is `s` with `&`, `<` and `>` written as `&amp;`, `&lt;` and `&gt;`, except that the text of an element whose content is raw text is written unchanged.
 - `HtmlComment(s)` is `<!--`, then `s`, then `-->`.
-- `HtmlElement(name, attrs, children)` is `<`, the name, and for each attribute in the map's order a space, its name, `="`, its value with `&`, `<`, `>` and `"` written as `&amp;`, `&lt;`, `&gt;` and `&quot;`, and `"`; then `>`. An element with a *void* name, `area`, `base`, `br`, `col`, `embed`, `hr`, `img`, `input`, `link`, `meta`, `param`, `source`, `track` or `wbr`, and no children ends there. Any other element continues with its children written in order and then `</`, the name and `>`, so a void-named element a program builds with children is written with an end tag rather than losing the children.
+- `HtmlElement(name, attrs, children)` is `<`, the name, and for each attribute in the map's order a space, its name, `="`, its value with `&`, `<`, `>` and `"` written as `&amp;`, `&lt;`, `&gt;` and `&quot;`, and `"`; then `>`. An element with a void name and no children ends there. Any other element continues with its children written in order and then `</`, the name and `>`, so a void-named element a program builds with children is written with an end tag, which `html_parse` refuses, rather than losing the children.
 
-Names are written as they are held, and compared byte for byte: `script`, `style` and the void names are those spellings, so an element a program names `BR` is not void. *Whitespace* is the six characters U+0009, U+000A, U+000B, U+000C, U+000D and U+0020.
+Names are written as they are held. The void names are compared byte for byte, so an element a program names `BR` is not void.
 
-`html_to_string` writes only a tree in which nothing the tree holds is read as markup it is not: every name is read as one whole name, no text ends its element, no attribute value ends its attribute and no comment ends early, so nothing breaks out of the place it is written. That is its `requires`, over `vera_html_writable`, a function of the library's own (Section 9.1.2), and it holds when all of these hold:
+`html_to_string` writes only a tree in which nothing the tree holds is read as markup it is not: every name is read as one whole name, no text ends its element, no attribute value ends its attribute and no comment or doctype ends early, so nothing breaks out of the place it is written. That is its `requires`, over `vera_html_writable`, a function of the library's own (Section 9.1.2), and it holds when all of these hold:
 
-- Every element's name is an ASCII letter followed by ASCII letters, digits and `-`. Every attribute's name is one or more characters other than whitespace, `"`, `'`, `<`, `>`, `/` and `=`.
-- Every child of a `script` or `style` element is an `HtmlText`. A `script` or `style` element's *raw text*, its texts written one after another, holds no `</` followed by the element's name in any mix of ASCII case and then U+0009, U+000A, U+000C, U+000D, U+0020, `>` or `/` (HTML §13.1.2.6). Such a text would end the element, and a parser would read what follows it as markup.
-- A `script` element's raw text holds no `<!--`. This is the conservative form of HTML §4.12.1.3: after `<!--`, a parser can read a `<script` so that the element's own end tag does not end it.
+- An `HtmlDocument` is the tree itself, never a node inside another, and its doctype holds no `>`.
+- Every element's name is a `NAME`, in either case, and none is `plaintext`, `frameset` or a `col` directly in a `template`. Every attribute's name is an `ATTR_NAME`, in either case.
+- Every child of a text element is an `HtmlText`. A tokenizer would read any other child as the element's text.
+- An element's raw text, its texts written one after another, holds no end tag of the element's name. Such a text would end the element, and a parser would read what follows it as markup. A text of `textarea` or `title` is written escaped, so it cannot.
 - A comment's text does not start with `>` or `->`, and holds no `-->` and no `--!>`. Each would end the comment early.
-- No string written unescaped holds the end tag of a *text-reading* element around it. The text-reading names are `script`, `style`, `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`, `noscript` and `plaintext`, in any mix of ASCII case: an HTML tokenizer can read the content of such an element as its text (HTML §13.2.5), so a string written unescaped inside it at any depth, a comment's text or a `script`'s or `style`'s raw text, that held its end tag would end it, and what follows would be read as markup. The check is the conservative form: while any text-reading element is open around such a string, the string holds no `</` followed by any of the ten names in any mix of ASCII case and then U+0009, U+000A, U+000C, U+000D, U+0020, `>` or `/`, whether or not that name is one of the elements around it. Every other text is escaped, and so is every attribute value, so neither can end an element. An element child of a text-reading element is written as before.
+- A comment and an element's raw text follow the rules `html_parse` holds them to inside a `noscript`, an `svg`, a `math` and a `select`, and a `script`'s raw text its own (above). An attribute's value and a text of `textarea` or `title` are written escaped, so they do. Every name in these rules is read in any mix of ASCII case.
 
-A call on a tree that fails one of them, such as `HtmlElement("a", map_insert(map_new(), "x\"y", "1"), [])`, `HtmlElement("script", map_new(), [HtmlText("x</script>")])` or `HtmlElement("textarea", map_new(), [HtmlElement("script", map_new(), [HtmlText("</textarea><b>x</b>")])])`, is a precondition violation at the call. It is checked at run time where the verifier cannot prove it, and no text is written for it. A near miss is written as it is held: `</scriptx`, `</ script`, `< /script>` and `</style>` do not end a `script`.
+A call on a tree that fails one of them, such as `HtmlElement("a", map_insert(map_new(), "x\"y", "1"), [])`, `HtmlElement("script", map_new(), [HtmlText("x</script>")])` or `HtmlElement("textarea", map_new(), [HtmlElement("b", map_new(), [])])`, is a precondition violation at the call. It is checked at run time where the verifier cannot prove it, and no text is written for it. A near miss is written as it is held: `</scriptx`, `</ script`, `< /script>` and `</style>` do not end a `script`.
 
-That is all the `requires` checks. It does not promise that an HTML parser reads the string back as the same tree, and markup the tree holds can be read as text. A tokenizer reads the content of `textarea` and `title` as escapable text, and of `xmp`, `iframe`, `noembed`, `noframes`, `noscript` (with scripting on) and `plaintext` as raw text, so an element child of one of them is read as text: `HtmlElement("textarea", map_new(), [HtmlElement("b", map_new(), [])])` is written `<textarea><b></b></textarea>`, and a tokenizer reads `<b></b>` as the textarea's text. In the six raw-text ones it reads a text's `&lt;` as those four characters. A text-reading element inside one of the same name ends the outer one with its own end tag, so the elements after it are read as markup: `<textarea><textarea></textarea><b></b></textarea>` reads back with a `b` element outside the textarea. A tokenizer folds names to lower case, so `DIV` reads back as `div` and the text of a `SCRIPT` element keeps its references, and it reads U+000D as U+000A. A parser also builds its tree its own way: it merges adjacent texts, ends a `p` when another starts, reads a void-named element's children as its siblings, and drops or replaces U+0000.
+**The round trip.** For every document `html_parse` accepts, with the tree `t`, `html_to_string` accepts `t`, and `html_parse(html_to_string(t))` is `Ok(t)`. The string can differ from the document: names are written in lower case, values in double quotes, references as the characters they stand for, and the doctype first.
+
+A tree a program builds that `html_to_string` accepts is read back as the same tree when it is an `HtmlDocument` that `html_parse` could return. One is not when a name is not in lower case, two attribute names differ only in case, a void-named element has children, an `HtmlText` is empty or stands next to another, or a doctype starts with whitespace. A tree that is not an `HtmlDocument` is read back inside one.
+
+A browser that reads what `html_to_string` writes as a document reads no string in it as markup, and can still build another tree from it. A program that puts the string inside other markup answers for the elements around it. It ends a `p` when another starts, moves misplaced table content, drops a line end just after `<textarea>` or `<pre>`, reads U+000D as U+000A, and drops or replaces U+0000.
 
 **Query and extraction operations:**
 
@@ -2987,7 +3093,7 @@ selector  = WS* compound (WS+ compound)* WS*
 compound  = IDENT | "." IDENT | "#" IDENT | "[" IDENT "]"
 ```
 
-`WS` is one whitespace character. `IDENT` is one or more characters that are ASCII letters, digits, `-` or `_`, or are not ASCII. `x` matches an element whose name is exactly `x`; `.x` one whose `class` attribute, split at runs of whitespace, holds `x`; `#x` one whose `id` attribute is exactly `x`; `[x]` one that has an attribute named exactly `x`. Names compare byte for byte, so `A` does not match an element named `a`. A selector of several compounds, `c1 c2 ... ck`, matches an element that `ck` matches when it has ancestors within the tree, each a proper ancestor of the next, that `c1`, ..., `c(k-1)` match: whitespace is the descendant combinator. Only an `HtmlElement` is matched. A selector the grammar does not read is an `Err`, never an empty array:
+`WS` is one whitespace character. `IDENT` is one or more characters that are ASCII letters, digits, `-` or `_`, or are not ASCII. `x` matches an element whose name is exactly `x`; `.x` one whose `class` attribute, split at runs of whitespace, holds `x`; `#x` one whose `id` attribute is exactly `x`; `[x]` one that has an attribute named exactly `x`. Names compare byte for byte, so `A` does not match an element `html_parse` read as `a`. A selector of several compounds, `c1 c2 ... ck`, matches an element that `ck` matches when it has ancestors within the tree, each a proper ancestor of the next, that `c1`, ..., `c(k-1)` match: whitespace is the descendant combinator. Only an `HtmlElement` is matched: an `HtmlDocument` is never a result, though its elements are searched. A selector the grammar does not read is an `Err`, never an empty array:
 
 | Selector | `Err` |
 |---|---|
@@ -2995,7 +3101,7 @@ compound  = IDENT | "." IDENT | "#" IDENT | "[" IDENT "]"
 | `.`, `#` or `[` not followed by an `IDENT`, or `[` and an `IDENT` not followed by `]` | `html_query: "<c>" at byte <n> is not followed by a name` |
 | any other character the grammar does not allow where it stands (`>`, `*`, `:`, `,`, a second simple selector in one compound) | `html_query: unexpected "<c>" at byte <n> in the selector` |
 
-`<n>` is the position of `<c>` in the selector, a byte offset in decimal, and `<c>` is that character itself when it is printable ASCII, and otherwise its code point in Vera's string escape form (`\u{1}`, `\u{7F}`). Each sentence is the whole `Err` string, and `html_query` returns no other `Err`.
+`<n>` is the position of `<c>` in the selector, and `<c>` is written as in `html_parse`'s sentences (`\u{1}`, `\u{7F}`). Each sentence is the whole `Err` string, and `html_query` returns no other `Err`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_text" -->
 ```
@@ -3005,7 +3111,7 @@ public fn html_text(@HtmlNode -> @String)
   effects(pure)
 ```
 
-The concatenation, in document order, of every `HtmlText` in the tree, the node itself included. Comments contribute nothing; the text of `script` and `style` elements is included.
+The concatenation, in document order, of every `HtmlText` in the tree, the node itself included. Comments and the doctype contribute nothing; the text of `script` and `style` elements is included.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="html_attr" -->
 ```
@@ -3015,15 +3121,15 @@ private fn html_attr(@HtmlNode, @String -> @Option<String>)
   effects(pure)
 ```
 
-Returns the value of the named attribute if the node is an `HtmlElement` with that attribute present. Returns `None` for `HtmlText`, `HtmlComment`, or missing attributes.
+Returns the value of the named attribute if the node is an `HtmlElement` with that attribute present. Returns `None` for any other node, `html_parse`'s `HtmlDocument` included, and for a missing attribute.
 
-`html_to_string`, `html_text`, `html_query` and `html_attr` are pure Vera functions in the standard library's source (Section 9.1.2), compiled into a module that reaches them. Trees nest to any depth while the program has memory for them, and each function's time and memory grow linearly with the size of what it reads: the tree for `html_to_string` and `html_text`, and the tree times the number of compounds for `html_query`.
+The five functions are pure Vera functions in the standard library's source (Section 9.1.2), compiled into a module that reaches them. Trees nest to any depth and a document of any length is read while the program has memory for them. Each function's time and memory grow linearly with the size of what it reads: the document for `html_parse`, the tree for `html_to_string` and `html_text`, and the tree times the number of compounds for `html_query`.
 
-**Design note.** The `HtmlNode` ADT is intentionally simple compared to a full DOM. It captures the structural essence of HTML documents without modelling CSS, JavaScript, or DOM events. This matches the agent use case: extract structured information from web pages.
+**Design note.** The `HtmlNode` ADT is intentionally simple compared to a full DOM. It captures the structural essence of HTML documents without modelling CSS, JavaScript, or DOM events. The parser reads the HTML a program or a careful author writes: every element closed and each attribute written once. A browser also reads markup that omits end tags or misnests them, by repairs that depend on which elements are involved. A document that relies on those repairs is refused, with the place it fails, rather than read into a tree that two readers would draw differently.
 
 ## 9.8 Abilities
 
-> **Status: Implemented.** Four built-in abilities (`Eq`, `Ord`, `Hash`, `Show`) are fully compilable. Supported types: Int, Nat, Bool, Float64, String, Byte, Unit. `Eq` derivation is **structural** ([#773](https://github.com/aallan/vera/issues/773)): a simple enum, or an ADT every field of which is itself `Eq` (an `Eq` primitive, `String` included and compared by content, or a nested `Eq` ADT, compared recursively, including recursive types), supports `Eq` automatically. Fields with no `Eq` semantics (`Array`, `Map`, host handles) make the ADT non-derivable. `Show` and `Hash` derive **structurally** for composite types too ([#911](https://github.com/aallan/vera/issues/911)): ADT, `Tuple`, `Option`, `Result`, and `Array`, recursing into each field/element by its own `show`/`hash` (see §9.8.2), including directly-recursive ADTs (`List<T>`, `Tree<T>`), which lower to a generated self-calling helper ([#924](https://github.com/aallan/vera/issues/924)). The built-in `Ordering` ADT (`Less`, `Equal`, `Greater`) is available for `Ord`'s `compare` operation.
+> **Status: Implemented.** Four built-in abilities (`Eq`, `Ord`, `Hash`, `Show`) are fully compilable, each for the types Section 9.8.1 lists. `Eq` derivation is **structural** ([#773](https://github.com/aallan/vera/issues/773)): a simple enum, or an ADT every field of which is itself `Eq` (an `Eq` primitive, `String` included and compared by content, or a nested `Eq` ADT, compared recursively, including recursive types), supports `Eq` automatically. Fields with no `Eq` semantics (`Array`, `Map`, host handles) make the ADT non-derivable. `Show` and `Hash` derive **structurally** for composite types too ([#911](https://github.com/aallan/vera/issues/911)): ADT, `Tuple`, `Option`, `Result`, and `Array`, recursing into each field/element by its own `show`/`hash` (see §9.8.2), including directly-recursive ADTs (`List<T>`, `Tree<T>`), which lower to a generated self-calling helper ([#924](https://github.com/aallan/vera/issues/924)). The built-in `Ordering` ADT (`Less`, `Equal`, `Greater`) is available for `Ord`'s `compare` operation.
 
 Vera supports restricted abilities for constraining type variables in generic functions. To support practical generic programming (sorting, hashing, serialisation), type variables need constraints. Vera adopts restricted abilities rather than full typeclasses:
 
@@ -3058,7 +3164,7 @@ Key design points:
 
 4. **`ability` declarations** look like `effect` declarations (using `op` for operations), keeping the language syntactically consistent.
 
-5. **Constraint syntax** uses `forall<T where Ability<T>>`, consistent with the placeholder noted in Chapter 2, Section 2.7.1. A constraint holds for every type the generic is instantiated at: the checker holds it against the type arguments it infers at each call, and at each call those instances make in turn, and refuses a type that does not satisfy it at the call that chooses it (**E613**), naming the chain of instances from that call.
+5. **Constraint syntax** uses `forall<T where Ability<T>>`, consistent with the placeholder noted in Chapter 2, Section 2.7.1. A constraint holds for every type the generic is instantiated at: the checker holds it against the type arguments it infers at each call, and at each call those instances make in turn, and refuses a type that does not satisfy it at the call that chooses it (**E613**), naming the chain of instances from that call. An ability operation, `==` or `!=` on a value of a type parameter that carries no constraint is held to the same rule in each instance, and refused at the same call.
 
 This design draws on Roc's abilities (no HKTs by design, auto-derivable) and Gleam's validation that useful languages need not have typeclasses.
 
@@ -3069,6 +3175,15 @@ An ability's operation is called bare: at a type that satisfies the ability, or 
 ### 9.8.1 Built-in Abilities
 
 Four abilities are built into the language. Each is auto-satisfied for primitive types and (where noted) for ADTs composed of satisfying types. The declarations below show their interfaces; the abilities are in scope in every program, and a program that declares one of them is refused (**E185**).
+
+<!-- render_lists:begin ability-types -->
+- `Eq`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte` and `Unit`; a data type each of whose fields has a type that satisfies `Eq`.
+- `Ord`: `Int`, `Nat`, `Float64`, `String` and `Byte`.
+- `Hash`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte` and `Unit`; `Array` or `Tuple` of types that satisfy `Hash`; a data type each of whose fields has a type that satisfies `Hash`.
+- `Show`: `Int`, `Nat`, `Bool`, `Float64`, `String`, `Byte`, `Unit` and `Decimal`; `Array` or `Tuple` of types that satisfy `Show`; a data type each of whose fields has a type that satisfies `Show`.
+<!-- render_lists:end ability-types -->
+
+A refinement satisfies what the type it refines does. No other type satisfies an ability: a function type satisfies none, and neither does a `Map` or a `Set`, so a data type with a field of one, `Json` for example, derives none.
 
 **Eq\<T\>**: equality comparison.
 
@@ -3081,7 +3196,7 @@ ability Eq<T> {
 
 Operation: `eq(@T, @T -> @Bool)`. Returns `true` if the two values are structurally equal.
 
-Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and ADTs whose constructors contain only Eq-satisfying field types (auto-derivation). Simple enums (all-nullary constructors) always satisfy Eq.
+An ADT whose constructors contain only Eq-satisfying field types satisfies it by derivation (§9.8.2). Simple enums (all-nullary constructors) always satisfy Eq.
 
 **Ord\<T\>**: ordering comparison.
 
@@ -3105,7 +3220,7 @@ public data Ordering {
 }
 ```
 
-Satisfied by: Int, Nat, Float64, Byte, String, the orderable types on which the ordering operators `<` / `>` / `<=` / `>=` are defined (Chapter 4, Section 4.5), and `compare` shares that domain. On each of them `compare` is a total order: for every `a` and `b` exactly one of `Less`, `Equal` and `Greater` is returned, `compare(a, b)` is `Less` exactly where `compare(b, a)` is `Greater`, and `Less` and `Equal` are each transitive. On `Int`, `Nat`, `Byte` and `String` it is the three-way if-chain `a < b ? Less : (a == b ? Equal : Greater)` (Chapter 6, Section 6.4).
+The types that satisfy it are the orderable types, on which the ordering operators `<` / `>` / `<=` / `>=` are defined (Chapter 4, Section 4.5). On each of them `compare` is a total order: for every `a` and `b` exactly one of `Less`, `Equal` and `Greater` is returned, `compare(a, b)` is `Less` exactly where `compare(b, a)` is `Greater`, and `Less` and `Equal` are each transitive. On `Int`, `Nat`, `Byte` and `String` it is the three-way if-chain `a < b ? Less : (a == b ? Equal : Greater)` (Chapter 6, Section 6.4).
 
 On `Float64` it is the same chain over the numbers, `-0.0` and `0.0` `Equal`, with every NaN one value that sorts after every number: `compare(nan(), x)` is `Greater` and `compare(x, nan())` is `Less` for every `x` that is not a NaN, and `compare(a, b)` is `Equal` for any two NaNs, whatever their bit patterns. This is the order a `Map` or `Set` key is compared in (Section 9.4.3). `compare` and `==` therefore differ on a NaN alone: `compare(nan(), nan())` is `Equal` where `nan() == nan()` is `false`, and `<` and `>` stay IEEE 754's comparisons, `false` with a NaN operand (Section 4.5). Sort `Float64` values with `compare`, not with `<`: `array_sort_by` over `[3.0, nan(), 1.0, 2.0]`, with a comparator that returns `compare` of its two arguments, puts the NaN last, and `show` of the result is `[1.0, 2.0, 3.0, nan]` ([#1978](https://github.com/aallan/vera/issues/1978)).
 
@@ -3122,7 +3237,7 @@ ability Hash<T> {
 
 Operation: `hash(@T -> @Int)`. Returns a deterministic integer hash of the value, the same in every run: a `String`'s is FNV-1a over its UTF-8 bytes. Two values `eq` calls equal hash alike. A `Float64` is hashed in the canonical form a `Map` key is (Section 9.4.3), `-0.0` as `0.0` and every NaN as one NaN, so `hash(-0.0) == hash(0.0)` and every NaN has one hash whatever its bit pattern; a composite's derived hash (Section 9.8.2) hashes each `Float64` field or element the same way, so `hash(Some(-0.0)) == hash(Some(0.0))` ([#1978](https://github.com/aallan/vera/issues/1978)). The keyed hash a `Map` or `Set` gives a `String` key (Section 9.4.3) is the collection's own and does not change it.
 
-Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADTs, `Tuple`, `Option`, `Result`, and `Array`) whose fields/elements are themselves `Hash`-satisfying (structural auto-derivation, §9.8.2).
+A composite type whose fields or elements all satisfy `Hash` satisfies it by derivation (§9.8.2). `hash` of a type that does not satisfy `Hash` is a checker error (**E244**): `Decimal` does not, and neither does a composite that holds one.
 
 **Show\<T\>**: string representation.
 
@@ -3135,7 +3250,7 @@ ability Show<T> {
 
 Operation: `show(@T -> @String)`. Returns a human-readable string representation.
 
-Satisfied by: Int, Nat, Bool, Float64, String, Byte, Unit, and composite types (ADTs, `Tuple`, `Option`, `Result`, and `Array`) whose fields/elements are themselves `Show`-satisfying (structural auto-derivation, §9.8.2).
+A composite type whose fields or elements all satisfy `Show` satisfies it by derivation (§9.8.2). `show` of a type that does not satisfy `Show` is a checker error (**E244**). `show(@Decimal)` is backed by `decimal_to_string` (§9.7.2).
 
 `show(@Byte)` is backed by `byte_to_string` and prints the byte's value in decimal, `"0"` to `"255"`, as `show(@Nat)` prints a number ([#509](https://github.com/aallan/vera/issues/509)).
 

@@ -883,7 +883,7 @@ def test_a_disclosed_fact_does_not_survive_into_the_next_function() -> None:
     # Before the reset: the goal is provable ONLY from the tainted fact, so
     # `check_valid` reports it disclosed rather than verified.  That is the
     # premise — without it the assertion after the reset proves nothing.
-    smt._tainted_facts.append(x >= 0)
+    smt.withhold(x >= 0)
     assert smt.check_valid(goal, []).status == "disclosed", (
         "the fact is not actually carrying this goal, so the cell cannot "
         "show that clearing it matters"

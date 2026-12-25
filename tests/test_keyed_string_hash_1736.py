@@ -623,8 +623,7 @@ def test_the_server_world_answers_alike_under_any_key(tmp_path: Path) -> None:
 #: A JSON text's members and an element's attributes, neither in sorted
 #: order, a member given twice and an attribute inserted again, written
 #: back by `json_stringify` and `html_to_string`, which read the map
-#: through the module's `map_keys$ks` and `map_values$v*`.  The element is
-#: built, not parsed: the Node harness has no `DOMParser`.
+#: through the module's `map_keys$ks` and `map_values$v*`.
 _HOST_READERS = """\
 public fn main(@Unit -> @Unit)
   requires(true)
@@ -790,7 +789,7 @@ def test_repro_1736_keys_sharing_a_path_under_one_key_spread_under_another() -> 
 
 _KEY_TYPES = {
     "Int": "7", "Nat": "7", "Bool": "true", "Byte": "seven(())",
-    "Float64": "7.5", "String": '"seven"', "Option<Int>": "Some(7)",
+    "Float64": "7.5", "String": '"seven"',
 }
 
 _SEVEN = """\
@@ -870,7 +869,6 @@ public fn main(@Unit -> @Unit)
   let @Map<String, Int> = map_insert(map_remove(map_insert(@Map<String, Int>.0, "apple", 20), "kiwi"), "kiwi", 30);
   let @Set<String> = set_add(set_remove(set_add(set_add(set_add(set_new(), "fig"), "lime"), "fig"), "lime"), "plum");
   let @Map<Int, Int> = map_insert(map_insert(map_insert(map_new(), 99, 1), 3, 2), 42, 3);
-  let @Set<Option<Int>> = set_add(set_add(set_new(), Some(1)), Some(1));
   IO.print(string_join(map_keys(@Map<String, Int>.0), ","));
   IO.print(" ");
   IO.print(string_join(array_map(map_values(@Map<String, Int>.0), fn(@Int -> @String) effects(pure) { int_to_string(@Int.0) }), ","));
@@ -878,8 +876,6 @@ public fn main(@Unit -> @Unit)
   IO.print(string_join(set_to_array(@Set<String>.0), ","));
   IO.print(" ");
   IO.print(string_join(array_map(map_keys(@Map<Int, Int>.0), fn(@Int -> @String) effects(pure) { int_to_string(@Int.0) }), ","));
-  IO.print(" ");
-  IO.print(int_to_string(set_size(@Set<Option<Int>>.0)));
   IO.print("\\n")
 }
 """
@@ -888,8 +884,7 @@ public fn main(@Unit -> @Unit)
 @pytest.mark.parametrize("host", [_probe_param(h) for h in _PROBE_HOSTS])
 def test_every_host_enumerates_as_it_did(host: str, tmp_path: Path) -> None:
     """The base's output on every host (measured at c9235415): insertion
-    order for `String` and `Int` keys, and #1732's two `Some(1)` keys,
-    which compare by address."""
+    order for `String` and `Int` keys."""
     result = pipeline.compile(_ORDER, file="order.vera").result
     assert result.ok, result.diagnostics
-    assert _PROBE_HOSTS[host](result, tmp_path) == "pear,apple,date,kiwi 1,20,4,30 fig,plum 99,3,42 2\n"
+    assert _PROBE_HOSTS[host](result, tmp_path) == "pear,apple,date,kiwi 1,20,4,30 fig,plum 99,3,42\n"

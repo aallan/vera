@@ -1940,11 +1940,10 @@ def test_repro_indexing_a_function_value_is_refused() -> None:
 def test_repro_an_array_with_no_element_type_is_indexed() -> None:
     """`@Array.0[0]` expected at `Int`: an `Array` type written with no type
     argument holds no element type to read, so the index is not read again.
-    c35763d6 accepted the program with no diagnostic; the index has no type
-    and is refused (E164, #1862).  The type written with no argument is
-    issue #1732's."""
+    c35763d6 accepted the program with no diagnostic; the type is refused
+    where it is written (E133), and the index reports nothing beside it."""
     assert _codes(_fn("f", "@Array", "Int", "let @Int = @Array.0[0];\n0")) == [
-        "E164"]
+        "E133"]
 
 
 def test_repro_an_unresolved_binding_type_is_reported_once() -> None:

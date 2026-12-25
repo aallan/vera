@@ -240,15 +240,15 @@ def test_repro_an_untyped_index_as_a_non_generic_constructor_s_argument(
 
 def test_repro_an_index_into_an_array_written_with_no_type_argument() -> None:
     """`@Array.0[0]` over a parameter written `@Array`: checked clean at
-    base and its function dropped.  The index is refused; the type
-    accepted with no argument is issue #1732's."""
+    base and its function dropped.  The type is refused where it is
+    written (E133), so the index says nothing more."""
     assert _codes(_fn("f", "@Array", "Int",
                       "match @Array.0[0] {\n  _ -> 1\n}",
-                      visibility="private")) == ["E164"]
+                      visibility="private")) == ["E133"]
 
 
 def test_e164_reads_as_written() -> None:
-    """The whole diagnostic, for the empty literal and the bare type."""
+    """The whole diagnostic, for the empty literal."""
     error, = _errors(_ISSUE)
     assert error.description == (
         "The element type of [] is not known, so the index [][0] has no "
@@ -273,15 +273,6 @@ def test_e164_reads_as_written() -> None:
         "The element type of [] is not known, so the index [][2] has no "
         "type.")
     assert "`@Array<Int>.0[2]`" in at_two.fix
-    bare, = _errors(_fn("f", "@Array", "Int", "@Array.0[0]",
-                        visibility="private"))
-    assert bare.description == (
-        "The element type of @Array.0 is not known, so the index "
-        "@Array.0[0] has no type.")
-    assert bare.fix == (
-        "Write the array's element type where its type is written: "
-        "`@Array<Int>` in place of `@Array`, with the element type the "
-        "program means in place of `Int`.")
 
 
 def test_repro_the_typed_neighbours_check_and_keep_their_function() -> None:
@@ -810,7 +801,7 @@ def _cell(source: str, position: str, form: str) -> tuple[str, bool]:
 
 
 def _apply_fix(program: str, source: str, position: str) -> str:
-    """The program with E164's fix applied as its text says, the element
+    """The program with the refusal's fix applied as its text says, the element
     type the program means written in place of `Int`."""
     elem = ELEMENT.get(position, "Int")
     if source == "no_type_argument":
@@ -829,7 +820,8 @@ _CELLS = [(s, p, f) for s in SOURCES for p in POSITIONS for f in FORMS]
 @pytest.mark.parametrize(("source", "position", "form"), _CELLS)
 def test_an_index_nothing_types_is_refused_and_its_fix_clears_it(
         source: str, position: str, form: str) -> None:
-    """A refused cell draws E164 first and nothing else of its own (an open
+    """A refused cell draws E164 (E133 for the type written with no argument)
+    first and nothing else of its own (an open
     call at a position that gives it no type draws what it drew at base
     beside any error behind its argument); its fix, applied, leaves no
     E164.  Where the fixed program is well typed it checks clean and keeps
@@ -841,18 +833,21 @@ def test_an_index_nothing_types_is_refused_and_its_fix_clears_it(
         _compiles_clean(program)
         return
     also = OPEN_CALL_ALSO.get(position, []) if form == "open_call" else []
-    assert _codes(program) == ["E164", *also], program
+    # An `@Array` is refused where it is written (E133, #1732), and the index
+    # into it draws nothing more.
+    code = "E133" if source == "no_type_argument" else "E164"
+    assert _codes(program) == [code, *also], program
     # The edit `_apply_fix` makes is the one the fix's text writes.
     fix = _errors(program)[0].fix
     coll, _ = SOURCES[source]
-    written = ("`@Array<Int>` in place of `@Array`"
+    written = ("'Array<Int>' for example"
                if source == "no_type_argument"
                else f"`let @Array<Int> = {coll};`, and index the binding, "
                     f"`@Array<Int>.0[0]`")
     assert written in fix, fix
     fixed = _apply_fix(program, source, position)
     codes = _codes(fixed)
-    assert "E164" not in codes, fixed
+    assert code not in codes, fixed
     if position != "destructure":
         assert codes == [], fixed
         _compiles_clean(fixed)
@@ -924,7 +919,7 @@ def test_the_census_finds_an_unreported_unknown() -> None:
     from vera.checker.expressions import ExpressionsMixin
     refuse = ExpressionsMixin._refuse_untyped_index
     ExpressionsMixin._refuse_untyped_index = (  # type: ignore[method-assign]
-        lambda self, expr, *, bare: None)
+        lambda self, expr: None)
     try:
         found = _unreported_unknowns(_ISSUE, "control.vera")
     finally:

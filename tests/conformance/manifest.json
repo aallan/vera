@@ -344,6 +344,20 @@
     ]
   },
   {
+    "id": "ch02_type_argument_count_rejected",
+    "file": "ch02_type_argument_count_rejected.vera",
+    "chapter": 2,
+    "title": "A type written with the wrong number of type arguments is a checker error (#1732)",
+    "level": "check",
+    "spec_ref": "Section 2.10",
+    "expected_error": "E133",
+    "features": [
+      "type_arguments",
+      "result",
+      "check_error"
+    ]
+  },
+  {
     "id": "ch02_tuple_basic",
     "file": "ch02_tuple_basic.vera",
     "chapter": 2,
@@ -2293,13 +2307,13 @@
     "title": "HtmlNode ADT and html_* built-in functions",
     "level": "run",
     "spec_ref": "Section 9.7.4",
-    "expected_stdout": "parse 5 text length 5\nquery count 2\nto string length 11\nattr 3 0\nconstructor text 5\nlenient 1\ntext hello\nrendered <b>bold</b>\nhref url\n",
+    "expected_stdout": "parse 5 text length 5\nquery count 2\nto string length 11\nattr 3 0\nconstructor text 5\ndocument 3\ntext hello\nrendered <b>bold</b>\nhref url\ndoctype html none\n<p title=\"a &amp; b\">\u00e9A &amp;nosuch; <br></p><script>a < b && c</script>\nagain true\nhtml_parse: <b> at byte 12 is not closed\nhtml_parse: </b> at byte 7 does not close <i>, the open element\nhtml_parse: the doctype at byte 8 is not at the start of the document\n",
     "expected_exit": 0,
     "features": [
       "HtmlNode",
       "HtmlElement",
       "HtmlText",
-      "HtmlComment",
+      "HtmlDocument",
       "html_parse",
       "html_to_string",
       "html_query",
@@ -2763,7 +2777,7 @@
     "id": "ch09_map_future_values",
     "file": "ch09_map_future_values.vera",
     "chapter": 9,
-    "title": "Map/Set with representation-transparent Future<T> entries",
+    "title": "Map with representation-transparent Future<T> values",
     "level": "run",
     "spec_ref": "Section 9.5.4",
     "expected_stdout": "119661\n",
@@ -3341,6 +3355,35 @@
       "ord_ability",
       "compare",
       "adt",
+      "check_error"
+    ]
+  },
+  {
+    "id": "ch09_hash_without_ability_rejected",
+    "file": "ch09_hash_without_ability_rejected.vera",
+    "chapter": 9,
+    "title": "hash of a type that does not satisfy Hash is a checker error (#1732)",
+    "level": "check",
+    "spec_ref": "Section 9.8.1",
+    "expected_error": "E244",
+    "features": [
+      "hash_ability",
+      "show_ability",
+      "decimal",
+      "check_error"
+    ]
+  },
+  {
+    "id": "ch09_map_key_type_rejected",
+    "file": "ch09_map_key_type_rejected.vera",
+    "chapter": 9,
+    "title": "A Map key of a type no map is keyed by is a checker error (#1732)",
+    "level": "check",
+    "spec_ref": "Section 9.4.3",
+    "expected_error": "E135",
+    "features": [
+      "map",
+      "generics",
       "check_error"
     ]
   },

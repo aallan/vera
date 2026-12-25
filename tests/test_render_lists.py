@@ -239,6 +239,13 @@ def _signature_tables() -> str:
     return "# Chapter nine\n\n" + "".join(parts)
 
 
+#: The two blocks of the types an ability holds for and a collection is
+#: keyed by, each stale.
+_TYPE_RULES = "".join(
+    f"\n<!-- render_lists:begin {block} -->\n- stale\n"
+    f"<!-- render_lists:end {block} -->\n"
+    for block in ("ability-types", "key-types"))
+
 #: The roster and the signature tables, each block stale.
 _REGISTRY_FILES = {
     RL.ROSTER: (
@@ -254,15 +261,19 @@ _REGISTRY_FILES = {
         "// render_lists:end element-sizes\n"
         "export function f() {}\n"
     ),
-    RL.SPEC: _signature_tables(),
+    RL.SPEC: _signature_tables() + _TYPE_RULES,
     **{path: ("# A document\n\n<!-- render_lists:begin reserved-names -->\n"
-              "- stale\n<!-- render_lists:end reserved-names -->\n")
+              "- stale\n<!-- render_lists:end reserved-names -->\n"
+              + (_TYPE_RULES if path in RL.TYPE_RULE_TARGETS else ""))
        for path in RL.RESERVED_TARGETS},
     RL.COMMANDS_TARGET: ("# The toolchain\n\n<!-- render_lists:begin command-options -->\n"
                          "| stale |\n<!-- render_lists:end command-options -->\n"),
     RL.IO_LIBRARY: ("-- The library.\n\npublic fn f(@Unit -> @Nat)\n"
                     "  -- render_lists:begin heap-ceiling\n  -- stale\n"
                     "  -- render_lists:end heap-ceiling\n"),
+    RL.HTML_LIBRARY: ("-- The library.\n\npublic fn f(@Unit -> @Nat)\n"
+                      "  -- render_lists:begin named-references\n  -- stale\n"
+                      "  -- render_lists:end named-references\n"),
 }
 
 _ALL_FILES = {**_EFFECT_FILES, **_DOCS, **_REGISTRY_FILES}
@@ -584,6 +595,7 @@ class TestEffects:
         _write(root / "vera" / "types.py", _PLANTED_TYPES)
         _write(root / "vera" / "prelude.py", _PLANTED_PRELUDE)
         _write(root / "vera" / "environment.py", _PLANTED_ENVIRONMENT)
+        _write(root / "vera" / "abilities.py", _PLANTED_ABILITIES)
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
         env["PYTHONIOENCODING"] = "utf-8"
 
@@ -608,6 +620,10 @@ class TestEffects:
         assert '["gamma_op", "gamma", ""],' in roster
         spec = (root / RL.SPEC).read_text(encoding="utf-8")
         assert "| `abs` | `Gamma -> Gamma` |" in spec
+        assert "- `Eq`: `Gamma`.\n" in spec and "- `Delta`.\n" in spec
+        assert ("- `Show`: `Gamma` and `Beta`; `Zeta` or `Eta` of types that"
+                " satisfy `Show`; a data type each of whose fields has a type"
+                " that satisfies `Show`.\n") in spec
         fresh = run("--check")
         assert fresh.returncode == 0, fresh.stdout + fresh.stderr
 
@@ -647,6 +663,18 @@ class FunctionType:
 
 def pretty_type(ty):
     return str(ty)
+"""
+_PLANTED_ABILITIES = """\
+class _Ability:
+    named, by_component, derives = ("Gamma",), (), False
+
+
+class _Derived:
+    named, by_component, derives = ("Gamma", "Beta"), ("Zeta", "Eta"), True
+
+
+ABILITIES = {"Eq": _Ability(), "Show": _Derived()}
+KEY_TYPES = ("Delta",)
 """
 _PLANTED_PRELUDE = """\
 def reserved_function_names():
@@ -1122,12 +1150,14 @@ class TestCheckAndWrite:
         assert errors == []
         data = RL.load_limitations(ROOT)
         assert not isinstance(data, list), data
-        # The roster, the handle tag and the element sizes in the browser
-        # runtime are three blocks; the command options and the heap's
-        # ceiling one each; each grammar has the three built-in lists.
+        # The roster, the handle tag and the element size in the browser
+        # runtime are three blocks; the command options, the heap's ceiling
+        # and the named references one each; each grammar has the three
+        # built-in lists, and each document of the type rules shows two.
         expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 3
                     + len(RL.GRAMMARS) * len(RL.BUILTIN_BLOCKS)
-                    + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 2)
+                    + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 3
+                    + 2 * len(RL.TYPE_RULE_TARGETS))
         assert len({(b.path, b.name) for b in blocks}) == len(blocks) == expected
 
 
@@ -1175,29 +1205,78 @@ class TestRegistryBlocks:
         moved = [b.name for b, c in zip(before, after) if b.new != c.new]
         assert moved == ["handle-tag"]
 
-    def test_the_element_sizes_render_from_their_source_and_move_alone(
+    def test_the_element_size_renders_from_its_source_and_moves_alone(
             self, tmp_path: Path) -> None:
-        """The browser runtime's `PAIR_BYTES` and `POINTER_BYTES` are the
-        values they are given (the tree's own are `vera.heap_layout`'s), and
-        a different value changes that block and no other."""
+        """The browser runtime's `PAIR_BYTES` is the value it is given (the
+        tree's own is `vera.heap_layout`'s), and a different value changes
+        that block and no other."""
         root = _tree(tmp_path)
-        before, errors = RL.plan(root, sizes=(8, 4))
+        before, errors = RL.plan(root, pair=8)
         assert errors == []
-        block = _rendered(before)[(RL.ROSTER, "element-sizes")]
-        assert "const PAIR_BYTES = 8;\n" in block
-        assert "const POINTER_BYTES = 4;\n" in block
-        after, _ = RL.plan(root, sizes=(16, 8))
-        block = _rendered(after)[(RL.ROSTER, "element-sizes")]
-        assert "const PAIR_BYTES = 16;\n" in block
-        assert "const POINTER_BYTES = 8;\n" in block
+        assert "const PAIR_BYTES = 8;\n" in _rendered(before)[(RL.ROSTER, "element-sizes")]
+        after, _ = RL.plan(root, pair=16)
+        assert "const PAIR_BYTES = 16;\n" in _rendered(after)[(RL.ROSTER, "element-sizes")]
         moved = [b.name for b, c in zip(before, after) if b.new != c.new]
         assert moved == ["element-sizes"]
 
-    def test_the_tree_element_sizes_are_heap_layouts(self) -> None:
-        """The sizes the tree renders are the ones `vera.heap_layout` holds."""
-        from vera.heap_layout import PAIR_BYTES, POINTER_BYTES
+    def test_the_tree_element_size_is_heap_layouts(self) -> None:
+        """The size the tree renders is the one `vera.heap_layout` holds."""
+        from vera.heap_layout import PAIR_BYTES
 
-        assert RL.element_sizes() == (PAIR_BYTES, POINTER_BYTES)
+        assert RL.pair_bytes() == PAIR_BYTES
+
+    def test_the_named_references_render_from_their_table_and_move_alone(
+            self, tmp_path: Path) -> None:
+        """`html_parse`'s table is the one it is given: the records in the
+        order of their names, where each starts and the last ends (three
+        base-64 digits from "0"), and their count.  A different table changes
+        that block and no other."""
+        root = _tree(tmp_path)
+        before, errors = RL.plan(root, references={"lt;": "<", "eacute;": "\xe9"})
+        assert errors == []
+        block = _rendered(before)[(RL.HTML_LIBRARY, "named-references")]
+        assert '    "eacute;\xe9lt;<"\n' in block
+        # 0, then 9 bytes ("eacute;" and two of UTF-8), then 13.
+        assert '    "00000900="\n' in block
+        assert "    2\n" in block
+        after, _ = RL.plan(root, references={"lt;": "<"})
+        moved = [b.name for b, c in zip(before, after) if b.new != c.new]
+        assert moved == ["named-references"]
+
+    def test_the_tree_named_references_are_the_standards(self) -> None:
+        """The table the tree renders is `html.entities.html5`'s names that
+        end in ";"; a name without one is read as text (spec 9.7.4)."""
+        from html.entities import html5
+
+        table = RL.named_references()
+        assert table == {n: v for n, v in html5.items() if n.endswith(";")}
+        assert table["amp;"] == "&" and "amp" in html5 and "amp" not in table
+
+    def test_the_type_rules_render_from_their_source_and_move_alone(
+            self, tmp_path: Path) -> None:
+        """Each document shows the ability and the key lists it is given (the
+        tree's own are `vera.abilities`'s, #1732), and a different list
+        changes that block in each and no other."""
+        root = _tree(tmp_path)
+        rules = {"ability-types": "- `Eq`: `Int`.\n", "key-types": "- `Int`.\n"}
+        before, errors = RL.plan(root, rules=rules)
+        assert errors == []
+        after, _ = RL.plan(root, rules={**rules, "key-types": "- `Nat`.\n"})
+        for path in RL.TYPE_RULE_TARGETS:
+            assert _rendered(before)[(path, "ability-types")] == rules["ability-types"]
+            assert _rendered(after)[(path, "key-types")] == "- `Nat`.\n"
+        moved = [(b.path, b.name) for b, c in zip(before, after) if b.new != c.new]
+        assert moved == [(path, "key-types") for path in RL.TYPE_RULE_TARGETS]
+
+    def test_the_tree_type_rules_name_every_type_the_module_lists(self) -> None:
+        from vera.abilities import ABILITIES, KEY_TYPES
+
+        rules = RL.type_rules()
+        assert re.findall(r"`(\w+)`", rules["key-types"]) == list(KEY_TYPES)
+        for line, (ability, rule) in zip(
+                rules["ability-types"].splitlines(), ABILITIES.items(), strict=True):
+            named = re.findall(r"`(\w+)`", line.split(";")[0])
+            assert named == [ability, *rule.named]
 
     def test_a_row_gets_its_signature_and_keeps_its_words(self, tmp_path: Path) -> None:
         root = _tree(tmp_path)

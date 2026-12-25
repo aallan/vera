@@ -740,7 +740,7 @@ def test_repro_a_closure_of_a_dropped_function_leaves_the_module(
     tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """`f`'s closure is lifted, then `f` is dropped before its own merge
-    (its postcondition's `hash` of a `Decimal` skips, E602).  The closure
+    (its postcondition's `hash` of a `None` skips, E602).  The closure
     used to stay in the module, its allocating body declaring `$alloc` and
     `$gc_sp` through the lift's own flag; it now goes with `f`'s record
     (#1795), so the module holds `main` alone, with no allocator, no table
@@ -750,7 +750,7 @@ def test_repro_a_closure_of_a_dropped_function_leaves_the_module(
     source = (
         "type Mk = fn(Int -> Option<Int>) effects(pure);\n\n"
         "public fn f(@Decimal, @Int -> @Int)\n  requires(true)\n"
-        "  ensures(hash(@Decimal.0) == 0)\n  effects(pure)\n{\n"
+        "  ensures(hash(None) == 0)\n  effects(pure)\n{\n"
         "  let @Mk = fn(@Int -> @Option<Int>) effects(pure) { Some(@Int.0) };\n"
         "  match apply_fn(@Mk.0, @Int.0) {\n    None -> 0,\n"
         "    Some(@Int) -> @Int.0\n  }\n}\n\n"

@@ -39,10 +39,14 @@ between a pair of `render_lists` markers in the file that shows it:
 - ``heap-ceiling``: the address the heap stays below, ``HEAP_CEILING`` in
   ``vera/heap_layout.py``, into the standard library's ``IO.read_line``
   (``vera/library/io.vera``), whose read it bounds (#1731).
-- ``element-sizes``: the bytes a (pointer, length) pair element and a
-  pointer element take in an array, ``PAIR_BYTES`` and ``POINTER_BYTES``
-  in ``vera/heap_layout.py``, into the browser runtime, which lays out the
-  arrays it builds with them as the compiled module and the Python host do.
+- ``named-references``: the HTML standard's named character references that
+  end in ";", ``html.entities.html5`` in Python's standard library, into the
+  standard library's ``html_parse`` (``vera/library/html.vera``), which reads
+  them (#1731).
+- ``element-sizes``: the bytes a (pointer, length) pair element takes in an
+  array, ``PAIR_BYTES`` in ``vera/heap_layout.py``, into the browser runtime,
+  which lays out the arrays of strings it builds with them as the compiled
+  module and the Python host do.
 - ``signatures-*``: the signature tables of spec chapter 9, from the
   registry's records and the effects' operations (``vera effects``).  Within
   a table only each row's Signature cell is written; its name and its
@@ -50,6 +54,10 @@ between a pair of `render_lists` markers in the file that shows it:
 - ``reserved-names``: the names no declaration may take (#1469), from
   ``vera.prelude.reserved_function_names()`` and ``reserved_type_names()``,
   into KNOWN_ISSUES.md and SKILL.md.
+- ``ability-types`` and ``key-types``: the types each built-in ability
+  holds for, and the types a ``Map`` key and a ``Set`` element may be
+  (#1732), from ``vera.abilities.ABILITIES`` and ``KEY_TYPES``, which the
+  checker judges a type by, into spec chapter 9 and SKILL.md.
 - ``command-options``: each command, what it reads and the options it
   takes, from ``vera.command_line.COMMANDS`` (#1872), the table the command
   line is read against, into TOOLCHAIN.md.
@@ -81,7 +89,7 @@ import itertools
 import json
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -808,36 +816,104 @@ def heap_ceiling_blocks(root: Path, ceiling: int) -> tuple[list[Rendered], list[
 
 
 # ---------------------------------------------------------------------------
-# The array element sizes
+# HTML's named character references
+# ---------------------------------------------------------------------------
+
+#: The library file that reads the references.
+HTML_LIBRARY = "vera/library/html.vera"
+
+
+def named_references() -> dict[str, str]:
+    """The HTML standard's named character references that end in ";" (spec
+    §9.7.4), each name with its ";" and the characters it stands for."""
+    from html.entities import html5
+
+    return {name: value for name, value in html5.items() if name.endswith(";")}
+
+
+def _vera_string(text: str) -> str:
+    """The text as a Vera string literal, as `vera fmt` writes it."""
+    from vera.formatter import _encode_string_escapes
+
+    return f'"{_encode_string_escapes(text)}"'
+
+
+def render_named_references(table: dict[str, str]) -> str:
+    """`html_parse`'s table, three `where` helpers, as it belongs between its
+    markers: the records one after another in the order of their names, each
+    a name and what it stands for, and where each record starts."""
+    names = sorted(table)
+    records, starts = "", []
+    size = 0
+    for name in names:
+        starts.append(size)
+        records += name + table[name]
+        size += len((name + table[name]).encode("utf-8"))
+    starts.append(size)
+    if size >= 64 ** 3:
+        raise ValueError("the named references are longer than three base-64 digits count")
+    index = "".join(chr(48 + start // 64 ** place % 64) for start in starts for place in (2, 1, 0))
+
+    def helper(name: str, result: str, body: str) -> str:
+        return (f"  fn {name}(@Unit -> @{result})\n    requires(true)\n    ensures(true)\n"
+                f"    effects(pure)\n  {{\n    {body}\n  }}\n\n")
+
+    return (
+        "  -- The HTML standard's named character references that end in \";\", from\n"
+        "  -- Python's html.entities.  scripts/render_lists.py writes this block.\n"
+        "  -- The records: each name with its \";\" and then the characters it stands\n"
+        "  -- for, in the order of the names' bytes.\n"
+        + helper("named_records", "String", _vera_string(records))
+        + "  -- Where each record starts, and where the last ends: three characters\n"
+          "  -- each, digits in base 64 that count from \"0\".\n"
+        + helper("named_starts", "String", _vera_string(index))
+        + "  -- How many records there are.\n"
+        + helper("named_count", "Nat", str(len(names)))
+    )
+
+
+def named_reference_blocks(
+    root: Path, table: dict[str, str],
+) -> tuple[list[Rendered], list[str]]:
+    """`html_parse`'s table as it is and as `table` renders it, and every
+    reason it cannot be rendered."""
+    read = _read(root, HTML_LIBRARY, {"named-references"})
+    if isinstance(read, str):
+        return [], [read]
+    text, spans = read
+    start, end = spans["named-references"]
+    return [Rendered(HTML_LIBRARY, "named-references", text[start:end],
+                     render_named_references(table))], []
+
+
+# ---------------------------------------------------------------------------
+# The array element size
 # ---------------------------------------------------------------------------
 
 
-def element_sizes() -> tuple[int, int]:
-    """The bytes a (pointer, length) pair element and a pointer element
-    take in an array, from the module that is their one source.  The
-    caller puts the tree's root first on `sys.path`."""
-    from vera.heap_layout import PAIR_BYTES, POINTER_BYTES
+def pair_bytes() -> int:
+    """The bytes a (pointer, length) pair element takes in an array, from the
+    module that is their one source.  The caller puts the tree's root first
+    on `sys.path`."""
+    from vera.heap_layout import PAIR_BYTES
 
-    return PAIR_BYTES, POINTER_BYTES
+    return PAIR_BYTES
 
 
-def render_element_sizes(sizes: tuple[int, int]) -> str:
-    """The browser runtime's constants, as they belong between their markers."""
-    pair, pointer = sizes
+def render_element_sizes(pair: int) -> str:
+    """The browser runtime's constant, as it belongs between its markers."""
     return (
         "// The bytes an array element takes when it is a (pointer, length) pair\n"
-        "// (a String or an Array) and when it is a pointer (any other element the\n"
-        "// runtime builds): PAIR_BYTES and POINTER_BYTES in vera/heap_layout.py.\n"
+        "// (a String or an Array): PAIR_BYTES in vera/heap_layout.py.\n"
         "// scripts/render_lists.py writes this block.\n"
         f"const PAIR_BYTES = {pair};\n"
-        f"const POINTER_BYTES = {pointer};\n"
     )
 
 
 def element_size_blocks(
-    root: Path, sizes: tuple[int, int],
+    root: Path, pair: int,
 ) -> tuple[list[Rendered], list[str]]:
-    """The browser runtime's element sizes as they are and as `sizes`
+    """The browser runtime's element size as it is and as `pair`
     renders them, and every reason they cannot be rendered."""
     read = _read(root, ROSTER, {"element-sizes"})
     if isinstance(read, str):
@@ -845,7 +921,7 @@ def element_size_blocks(
     text, spans = read
     start, end = spans["element-sizes"]
     return [Rendered(ROSTER, "element-sizes", text[start:end],
-                     render_element_sizes(sizes))], []
+                     render_element_sizes(pair))], []
 
 
 # ---------------------------------------------------------------------------
@@ -1045,6 +1121,60 @@ def signature_blocks(
 
 
 # ---------------------------------------------------------------------------
+# The types an ability holds for, and the types a collection is keyed by
+# ---------------------------------------------------------------------------
+
+#: The files that show them (#1732).
+TYPE_RULE_TARGETS = (SPEC, "SKILL.md")
+
+
+def type_rules() -> dict[str, str]:
+    """The `ability-types` and `key-types` blocks, as they belong between
+    their markers, from the module that is their one source.  The caller
+    puts the tree's root first on `sys.path`."""
+    from vera.abilities import ABILITIES, KEY_TYPES
+
+    def names(group: Sequence[str], last: str = "or") -> str:
+        ticked = [f"`{name}`" for name in group]
+        if len(ticked) == 1:
+            return ticked[0]
+        return f"{', '.join(ticked[:-1])} {last} {ticked[-1]}"
+
+    rows: list[str] = []
+    for ability, rule in ABILITIES.items():
+        row = f"- `{ability}`: {names(rule.named, 'and')}"
+        if rule.by_component:
+            row += (f"; {names(rule.by_component)} of types that satisfy"
+                    f" `{ability}`")
+        if rule.derives:
+            row += (f"; a data type each of whose fields has a type that"
+                    f" satisfies `{ability}`")
+        rows.append(row + ".\n")
+    return {
+        "ability-types": "".join(rows),
+        "key-types": f"- {names(KEY_TYPES)}.\n",
+    }
+
+
+def type_rule_blocks(
+    root: Path, rules: Mapping[str, str],
+) -> tuple[list[Rendered], list[str]]:
+    """Each block of `rules` in each file that shows it, as it is and as
+    `rules` give it, and every reason one cannot be rendered."""
+    blocks: list[Rendered] = []
+    errors: list[str] = []
+    for path in TYPE_RULE_TARGETS:
+        read = _read(root, path, set(rules))
+        if isinstance(read, str):
+            errors.append(read)
+            continue
+        text, spans = read
+        blocks += [Rendered(path, name, text[slice(*spans[name])], new)
+                   for name, new in rules.items()]
+    return blocks, errors
+
+
+# ---------------------------------------------------------------------------
 # The whole tree
 # ---------------------------------------------------------------------------
 
@@ -1056,9 +1186,12 @@ def _targets(root: Path) -> dict[str, set[str]]:
     targets.setdefault(ROSTER, set()).update(
         {"host-imports", "handle-tag", "element-sizes"})
     targets.setdefault(IO_LIBRARY, set()).add("heap-ceiling")
+    targets.setdefault(HTML_LIBRARY, set()).add("named-references")
     targets.setdefault(SPEC, set()).update(SIGNATURE_BLOCKS)
     for path in RESERVED_TARGETS:
         targets.setdefault(path, set()).add("reserved-names")
+    for path in TYPE_RULE_TARGETS:
+        targets.setdefault(path, set()).update({"ability-types", "key-types"})
     targets.setdefault(COMMANDS_TARGET, set()).add("command-options")
     data = load_limitations(root)
     if not isinstance(data, list):
@@ -1072,17 +1205,19 @@ def plan(
     host_rows: Sequence[tuple[str, str, str]] | None = None,
     tag: int | None = None,
     ceiling: int | None = None,
-    sizes: tuple[int, int] | None = None,
+    references: dict[str, str] | None = None,
+    pair: int | None = None,
     known_signatures: dict[str | None, dict[str, str]] | None = None,
     reserved: tuple[Sequence[str], Sequence[str]] | None = None,
     commands: str | None = None,
+    rules: Mapping[str, str] | None = None,
     builtins: dict[str, list[str]] | None = None,
 ) -> tuple[list[Rendered], list[str]]:
     """Every block in the tree, as it is and as its source renders it, and
     every reason a block cannot be rendered.  `effects`, `host_rows`, `tag`,
-    `ceiling`, `sizes`, `known_signatures`, `reserved`, `commands` and
-    `builtins` stand in for the registries; by default the tree's own are
-    read."""
+    `ceiling`, `references`, `pair`, `known_signatures`, `reserved`, `commands`,
+    `rules` and `builtins` stand in for the registries; by default the tree's
+    own are read."""
     names = list(effects) if effects is not None else effect_names()
     blocks, errors = effect_blocks(root, names)
     for more, more_errors in (
@@ -1091,13 +1226,16 @@ def plan(
         roster_blocks(root, host_rows if host_rows is not None else host_import_rows()),
         handle_tag_blocks(root, tag if tag is not None else handle_tag()),
         heap_ceiling_blocks(root, ceiling if ceiling is not None else heap_ceiling()),
+        named_reference_blocks(
+            root, references if references is not None else named_references()),
         element_size_blocks(
-            root, sizes if sizes is not None else element_sizes()),
+            root, pair if pair is not None else pair_bytes()),
         signature_blocks(
             root, known_signatures if known_signatures is not None else signatures()),
         reserved_blocks(
             root, reserved if reserved is not None else reserved_names()),
         command_blocks(root, commands if commands is not None else command_table()),
+        type_rule_blocks(root, rules if rules is not None else type_rules()),
     ):
         blocks += more
         errors += more_errors

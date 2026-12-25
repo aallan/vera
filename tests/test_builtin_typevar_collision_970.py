@@ -152,9 +152,8 @@ _SHAPES: list[tuple[str, str]] = [
     ("option_unwrap_or",
      _fn("{a}", "@Option<Option<{a}>>, @Option<{a}> -> @Option<{a}>",
          "option_unwrap_or(@Option<Option<{a}>>.0, @Option<{a}>.0)")),
-    ("set_to_array",
-     _fn("{a}", "@Set<Option<{a}>> -> @Array<Option<{a}>>",
-         "set_to_array(@Set<Option<{a}>>.0)")),
+    ("set_to_array",  # an element is no composite (#1732): the bare variable
+     _fn("{a}", "@Set<{a}> -> @Array<{a}>", "set_to_array(@Set<{a}>.0)")),
     ("array_fold",  # built-in vars T, U
      _fn("{a}", "@Array<Option<{a}>> -> @Int",
          "array_fold(@Array<Option<{a}>>.0, 0, "
@@ -232,8 +231,8 @@ _SHAPE_MAP_KV = (
 )
 _SHAPE_MAP_KV2 = (
     "map_size_vk",
-    _fn("{a}, {b}", "@Map<Option<{a}>, {b}> -> @Int",
-        "map_size(@Map<Option<{a}>, {b}>.0)"),
+    _fn("{a}, {b}", "@Map<{b}, Option<{a}>> -> @Int",
+        "map_size(@Map<{b}, Option<{a}>>.0)"),
 )
 
 # result_* collide on E, control on Z.

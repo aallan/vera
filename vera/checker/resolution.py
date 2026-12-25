@@ -10,17 +10,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from vera import ast, naming
+from vera.abilities import key_refused, key_types_text, keyed_types
 from vera.errors import span_bounds, span_text
 from vera.formatter import format_decl_canonical
 from vera.lowering import (
     ROW_TYPE_ARGUMENT,
     ROW_VARIABLE,
-    collection_component_refusal,
+    map_value_refusal,
     effect_row_entry_refusal,
 )
 from vera.checker.registration import builtin_effect_names
 from vera.prelude import in_library_namespace
 from vera.types import (
+    BUILTIN_TYPE_ARGUMENTS,
     INT,
     INT_MAX,
     INT_MIN,
@@ -245,27 +247,58 @@ class ResolutionMixin:
     # Type resolution: AST TypeExpr -> semantic Type
     # -----------------------------------------------------------------
 
-    def _refuse_array_component(self, te: ast.NamedType,
-                                arg_te: ast.TypeExpr, name: str, role: str,
-                                arg: Type) -> None:
-        """E135 for a Map or Set type *te* whose *role* component, written
-        *arg_te*, is an Array (#1680).  The fix replaces the component as
-        written: String for a key or an element, which a map compares by
-        content, and for a value a one-constructor data type holding the
-        array."""
-        written = span_text(self.source, te.span)
-        component = span_text(self.source, arg_te.span)
-        outer = span_bounds(self.source, te.span)
-        inner = span_bounds(self.source, arg_te.span)
-        if role == "value":
+    def _refuse_component(self, te: ast.NamedType, name: str, role: str,
+                          arg: Type, arg_te: ast.TypeExpr | None) -> None:
+        """E135 for a Map or Set type whose *role* component *arg* the
+        collection does not take: a key or an element no collection is keyed
+        by (:func:`vera.abilities.key_refused`), or a value no map operation
+        stores (:func:`vera.lowering.map_value_refusal`).  *te* is
+        the type as written, a use of an alias included, and *arg_te* the
+        part of it that is the component, which the fix replaces.
+
+        A name a refused `data` declaration took (E158) was written against
+        that declaration, whose error is the one it owes (#1563)."""
+        if name in self._refused_type_names:
+            return
+        zero = erases_to_unit(arg)
+        is_array = isinstance(base_type(arg), AdtType) and (
+            pretty_type(base_type(arg)).split("<", 1)[0] == "Array")
+        article = "a zero-size" if zero else "an Array" if is_array else (
+            "an" if role == "element" else "a")
+        stand_in: str | None
+        component = (None if arg_te is None
+                     else span_text(self.source, arg_te.span))
+        if role != "value":
+            what = f"A {name} {role}"
+            rationale = (
+                f"{what} is compared and hashed by its value, which a "
+                f"collection does for {key_types_text()}, and for a "
+                f"refinement or an alias of one.  A value of any other type "
+                f"would be compared by its address, so two equal values "
+                f"would be two {role}s.")
+            advice = (f"{'Key the map' if name == 'Map' else 'Hold the set'} "
+                      f"by a String or a number that identifies the value")
+            stand_in = "String"
+        elif zero:
+            rationale = (
+                "A zero-size type (`Unit`, or a `Future` wrapping one) "
+                "occupies 0 bytes and has no runtime value, so a Map value "
+                "of that type has no WASM representation to store or load.")
+            advice = ("Use a Set of the keys if only membership matters, or "
+                      "give the value a runtime value, in an Option")
+            stand_in = None if component is None else f"Option<{component}>"
+        else:
+            rationale = (
+                "A Map value is stored through an operation generated for "
+                "its representation, and none is generated for an Array, a "
+                "(ptr, len) pair, so the map operations would not compile.")
             advice = ("Store the array by reference, in an Option, which a "
                       "map holds as a value")
             stand_in = None if component is None else f"Option<{component}>"
-        else:
-            advice = (f"{'Key the map' if name == 'Map' else 'Hold the set'} "
-                      f"by a type it compares by content, such as String, "
-                      f"the array's show text")
-            stand_in = "String"
+        written = span_text(self.source, te.span)
+        outer = span_bounds(self.source, te.span)
+        inner = (None if arg_te is None
+                 else span_bounds(self.source, arg_te.span))
         if (written is not None and component is not None
                 and stand_in is not None and outer is not None
                 and inner is not None):
@@ -277,16 +310,103 @@ class ResolutionMixin:
                 advice += f": replace '{written}' with '{fixed}'"
         self._error(
             te,
-            f"'{name}' with an Array {role} type '{pretty_type(arg)}' is not "
+            f"'{name}' with {article} {role} type '{pretty_type(arg)}' is not "
             f"supported.",
-            rationale=(f"A {name} {role} is stored through an operation "
-                       f"generated for its representation, and none is "
-                       f"generated for an Array, a (ptr, len) pair, so the "
-                       f"{name.lower()} operations would not compile."),
+            rationale=rationale,
             fix=advice + ".",
             spec_ref='Chapter 9, Section 9.4 "Built-in Collections"',
             error_code="E135",
         )
+
+    def _refuse_alias_keys(self, te: ast.NamedType, alias: Type,
+                           params: tuple[str, ...],
+                           args: tuple[Type, ...]) -> None:
+        """E135 where the alias application *te* chooses a key type by a type
+        argument (`type Of<K> = Set<K>;` at `Of<Json>`).  A key the alias's
+        body writes is refused there."""
+        chosen = dict(zip(params, args))
+        for keyed in keyed_types(alias):
+            var = base_type(keyed.key)
+            if not (isinstance(var, TypeVar) and var.name in chosen
+                    and key_refused(chosen[var.name])):
+                continue
+            assert te.type_args is not None  # noqa: S101 — it has *args*
+            self._refuse_component(
+                te, keyed.container.name, keyed.role, chosen[var.name],
+                te.type_args[params.index(var.name)])
+
+    def _takes_arguments(self, te: ast.NamedType, expected: int | None,
+                         params: tuple[str, ...] = ()) -> bool:
+        """Whether *te* is written with the *expected* number of type
+        arguments (``None``: any number but none), E133 where it is not
+        (#1732).  *params* are the type parameters of its declaration.
+
+        A name a refused `data` declaration took (E158) was written against
+        that declaration, whose error is the one it owes (#1563)."""
+        supplied = len(te.type_args or ())
+        if supplied == expected or (expected is None and supplied):
+            return True
+        if te.name in self._refused_type_names:
+            return False
+        name = te.name
+        wanted = ("at least one type argument" if expected is None
+                  else "no type arguments" if expected == 0
+                  else f"{expected} type argument"
+                       f"{'' if expected == 1 else 's'}")
+        declared = (f"'{name}' is declared with <{', '.join(params)}>"
+                    if params else f"'{name}' takes {wanted}")
+        example = ("" if expected == 0 else
+                   f", '{name}<{', '.join(['Int'] * (expected or 2))}>' "
+                   f"for example")
+        self._error(
+            te,
+            f"'{name}' takes {wanted}, but {supplied or 'none'} "
+            f"{'is' if supplied == 1 else 'are'} written.",
+            rationale=(
+                f"{declared}, and a type is written with exactly the type "
+                f"arguments it takes: with any other number it names no "
+                f"type, so no value has it."),
+            fix=f"Write '{name}' with {wanted}{example}.",
+            spec_ref='Chapter 2, Section 2.10 "Type Names"',
+            error_code="E133",
+        )
+        return False
+
+    def _declared_arguments(self, te: ast.NamedType,
+                            params: tuple[str, ...]) -> bool:
+        """Whether *te*, which names a data type declared with *params*, is
+        written with an argument for each: E133 where it is not, and E135
+        where the declaration has none and *te* is written with some."""
+        if params or not te.type_args:
+            return self._takes_arguments(te, len(params), params)
+        # #1372 fix round: a declared ADT applied to type arguments it does
+        # not declare.  Refused HERE, at check, because a declaration shadows
+        # every built-in reading of its name (§8.4.1) — so under `private
+        # data Array { MkArr(Int) }` the head of `Array<Array>` is that
+        # declaration, which takes no arguments, and there is no container
+        # left for the arguments to belong to.
+        name = te.name
+        self._error(
+            te,
+            f"'{name}' is declared with no type parameters, so it "
+            f"cannot be applied to type arguments.",
+            rationale=(
+                f"A `data` declaration shadows every built-in "
+                f"reading of its name (Chapter 8, Section 8.4.1), so "
+                f"'{name}' here is this namespace's own declaration "
+                f"and not any built-in container of that name.  It "
+                f"declares no type parameters, so there is nothing "
+                f"for the type arguments to bind to."
+            ),
+            fix=(
+                f"Write '{name}' with no type arguments, or rename "
+                f"the declaration if you meant the built-in type of "
+                f"that name — a declaration in scope always wins."
+            ),
+            spec_ref='Chapter 8, Section 8.4.1 "Visibility Rules"',
+            error_code="E135",
+        )
+        return False
 
     def _resolve_type(self, te: ast.TypeExpr) -> Type:
         """Convert an AST TypeExpr into a resolved semantic Type.
@@ -323,6 +443,7 @@ class ResolutionMixin:
 
         # Type variable?
         if name in self.env.type_params:
+            self._takes_arguments(te, 0)
             return self.env.type_params[name]
 
         # Primitive?
@@ -385,6 +506,8 @@ class ResolutionMixin:
             if te.type_args and alias.type_params:
                 args = tuple(self._resolve_type(a) for a in te.type_args)
                 mapping = dict(zip(alias.type_params, args))
+                self._refuse_alias_keys(te, alias.resolved_type,
+                                        tuple(alias.type_params), args)
                 return substitute(alias.resolved_type, mapping)
             return alias.resolved_type
 
@@ -393,63 +516,10 @@ class ResolutionMixin:
         # and each one an import admits are named by their link names.
         adt = self.env.lookup_type(name)
         if adt is not None:
-            if te.type_args and not (adt.type_params or ()):
-                # #1372 fix round: a declared ADT applied to type arguments it
-                # does not declare.  Refused HERE, at check, because a
-                # declaration shadows every built-in reading of its name
-                # (§8.4.1) — so under `private data Array { MkArr(Int) }` the
-                # head of `Array<Array>` is that declaration, which takes no
-                # arguments, and there is no container left for the arguments
-                # to belong to.  Accepting it built an `AdtType("Array",
-                # (…,))` that no constructor can produce, and every codegen
-                # path that met it went wrong differently: the index emit
-                # refused it, while `array_length` / `array_map` /
-                # `array_fold` passed one word where the built-in pops a
-                # (ptr, len) pair and shipped a `.wasm` that fails to load at
-                # rc 0 with no diagnostic.  One rule at the resolution spine
-                # closes all seven element shapes at once, and no codegen path
-                # can reach any of them.
-                #
-                # Only the ZERO-arity direction is refused.  Under-application
-                # of a parameterised ADT (`@Option` for `Option<T>`) is a
-                # separate question with its own inference story, and widening
-                # this to full arity equality would refuse programs that
-                # compile correctly today.
-                self._error(
-                    te,
-                    f"'{name}' is declared with no type parameters, so it "
-                    f"cannot be applied to type arguments.",
-                    rationale=(
-                        f"A `data` declaration shadows every built-in "
-                        f"reading of its name (Chapter 8, Section 8.4.1), so "
-                        f"'{name}' here is this namespace's own declaration "
-                        f"and not any built-in container of that name.  It "
-                        f"declares no type parameters, so there is nothing "
-                        f"for the type arguments to bind to."
-                    ),
-                    fix=(
-                        f"Write '{name}' with no type arguments, or rename "
-                        f"the declaration if you meant the built-in type of "
-                        f"that name — a declaration in scope always wins."
-                    ),
-                    spec_ref='Chapter 8, Section 8.4.1 "Visibility Rules"',
-                    error_code="E135",
-                )
-                # Report, then resolve EXACTLY as before.  The program is
-                # already refused, so the type only has to stay consistent
-                # with what `vera.naming._resolve_named` produces for the
-                # same expression — and dropping the arguments here made the
-                # checker and the renderer disagree about
-                # `Option<Decimal<Int>>`, which is the very divergence class
-                # this PR exists to close (`test_slot_naming_differential`
-                # caught it).
-                return AdtType(
-                    adt.name,
-                    tuple(self._resolve_type(a) for a in te.type_args))
-            if te.type_args:
-                args = tuple(self._resolve_type(a) for a in te.type_args)
-                return AdtType(adt.name, args)
-            return AdtType(adt.name, ())
+            args = tuple(self._resolve_type(a) for a in te.type_args or ())
+            if not self._declared_arguments(te, adt.type_params or ()):
+                return UnresolvedAdtType(adt.name, args)
+            return AdtType(adt.name, args)
 
         # A data type this namespace declares further down, met during
         # registration: the type its declaration registers under, ahead of
@@ -457,9 +527,12 @@ class ResolutionMixin:
         # (#1552), so `type M = Float;` above `data Float` means the
         # declaration, as it does below it.
         if name in self._forward_data_names:
-            return AdtType(self._type_identity(name), tuple(
-                self._resolve_type(a) for a in te.type_args
-            ) if te.type_args else ())
+            args = tuple(self._resolve_type(a) for a in te.type_args or ())
+            identity = self._type_identity(name)
+            if not self._declared_arguments(
+                    te, self._forward_data_names[name]):
+                return UnresolvedAdtType(identity, args)
+            return AdtType(identity, args)
 
         # Decimal is a non-parameterised built-in opaque type
         if name == "Decimal":
@@ -485,100 +558,46 @@ class ResolutionMixin:
             return AdtType(name, ())
 
         # Array, Tuple, Map, Set (built-in parameterised types)
-        if name in ("Array", "Tuple", "Map", "Set"):
-            if te.type_args:
-                args = tuple(self._resolve_type(a) for a in te.type_args)
-                # #945: an `Array<T>` whose element erases to a zero-size type
-                # (`Unit`, or a `Future` transparently wrapping one) has no
-                # valid WASM element layout — the element store/load would act
-                # on a slot that holds no value, so the array compiles to
-                # INVALID WASM (rejected by wasmtime at load) on a check-green +
-                # verify-green program.  Reject at check: the element is
-                # degenerate (`Array<Unit>` is isomorphic to a `Nat` count).
-                # Same principle as the `@T`-at-zero-size family (#900/#939/#943).
-                if (name == "Array" and len(args) == 1
-                        and erases_to_unit(args[0])):
-                    self._error(
-                        te,
-                        f"'Array' of a zero-size element type "
-                        f"'{pretty_type(args[0])}' is not supported.",
-                        rationale="A zero-size type (`Unit`, or a `Future` "
-                        "wrapping one) occupies 0 bytes and has no runtime "
-                        "value, so an array element of that type has no WASM "
-                        "representation to store or load — the array would "
-                        "compile to invalid WASM.",
-                        fix="Use `Nat` for a count of zero-size items, or give "
-                        "the element type a runtime value (e.g. `Array<Int>`, "
-                        "or a boxed `Array<Option<Unit>>`).",
-                        spec_ref='Chapter 2, Section 2.2 "Primitive Types"',
-                        error_code="E135",
-                    )
-                # #1075: the Map/Set siblings of the Array gate above.  Map
-                # keys/values and Set elements are raw host-serialized values
-                # at a tag-determined width — exactly the Array-element
-                # representation case, not the boxed-ADT-field case
-                # (`Box<Unit>` / `Option<Unit>` fields live inside a heap
-                # layout with a real representation and stay legal).  Without
-                # this gate, `Map<String, Unit>` / `Set<Unit>` checked clean
-                # and compiled exit-0 to INVALID WASM ("expected i32 but
-                # nothing on stack" — the zero-size value pushes nothing where
-                # the host import expects an i32 operand).
-                if name == "Map" and len(args) == 2:
-                    for role, arg in (("key", args[0]), ("value", args[1])):
-                        if erases_to_unit(arg):
-                            fix = (
-                                "Use `Set<K>` if only key membership "
-                                "matters, or give the value type a runtime "
-                                "value (e.g. `Map<String, Int>`, or a boxed "
-                                "`Map<String, Option<Unit>>`)."
-                            ) if role == "value" else (
-                                "Give the key type a runtime value "
-                                "(e.g. `Map<String, ...>`)."
-                            )
-                            self._error(
-                                te,
-                                f"'Map' with a zero-size {role} type "
-                                f"'{pretty_type(arg)}' is not supported.",
-                                rationale="A zero-size type (`Unit`, or a "
-                                "`Future` wrapping one) occupies 0 bytes and "
-                                f"has no runtime value, so a Map {role} of "
-                                "that type has no WASM representation to "
-                                "store or load — the map operations would "
-                                "compile to invalid WASM.",
-                                fix=fix,
-                                spec_ref='Chapter 2, Section 2.2 '
-                                '"Primitive Types"',
-                                error_code="E135",
-                            )
-                if (name == "Set" and len(args) == 1
-                        and erases_to_unit(args[0])):
-                    self._error(
-                        te,
-                        f"'Set' of a zero-size element type "
-                        f"'{pretty_type(args[0])}' is not supported.",
-                        rationale="A zero-size type (`Unit`, or a `Future` "
-                        "wrapping one) occupies 0 bytes and has no runtime "
-                        "value, so a Set element of that type has no WASM "
-                        "representation to store or load — the set "
-                        "operations would compile to invalid WASM.",
-                        fix="Use `Bool` for a present/absent flag, or give "
-                        "the element type a runtime value (e.g. `Set<Int>`).",
-                        spec_ref='Chapter 2, Section 2.2 "Primitive Types"',
-                        error_code="E135",
-                    )
-                # #1680: an Array key, value or element, the pair-represented
-                # sibling of the zero-size case: no Map or Set operation is
-                # generated over a (ptr, len) pair, so code generation
-                # dropped every function that used one.
-                roles = (("key", "value") if name == "Map"
-                         else ("element",) if name == "Set" else ())
-                if len(args) == len(roles):
-                    for role, arg, arg_te in zip(roles, args, te.type_args):
-                        if collection_component_refusal(arg) == "an Array":
-                            self._refuse_array_component(te, arg_te, name,
-                                                         role, arg)
-                return AdtType(name, args)
-            return AdtType(name, ())
+        if name in BUILTIN_TYPE_ARGUMENTS:
+            args = tuple(self._resolve_type(a) for a in te.type_args or ())
+            if not self._takes_arguments(te, BUILTIN_TYPE_ARGUMENTS[name]):
+                return UnresolvedAdtType(name, args)
+            # #945: an `Array<T>` whose element erases to a zero-size type
+            # (`Unit`, or a `Future` transparently wrapping one) has no valid
+            # WASM element layout — the element store/load would act on a slot
+            # that holds no value, so the array compiles to INVALID WASM
+            # (rejected by wasmtime at load) on a check-green + verify-green
+            # program.  Reject at check: the element is degenerate
+            # (`Array<Unit>` is isomorphic to a `Nat` count).  Same principle
+            # as the `@T`-at-zero-size family (#900/#939/#943).
+            if name == "Array" and erases_to_unit(args[0]):
+                self._error(
+                    te,
+                    f"'Array' of a zero-size element type "
+                    f"'{pretty_type(args[0])}' is not supported.",
+                    rationale="A zero-size type (`Unit`, or a `Future` "
+                    "wrapping one) occupies 0 bytes and has no runtime "
+                    "value, so an array element of that type has no WASM "
+                    "representation to store or load — the array would "
+                    "compile to invalid WASM.",
+                    fix="Use `Nat` for a count of zero-size items, or give "
+                    "the element type a runtime value (e.g. `Array<Int>`, "
+                    "or a boxed `Array<Option<Unit>>`).",
+                    spec_ref='Chapter 2, Section 2.2 "Primitive Types"',
+                    error_code="E135",
+                )
+            # A Map's key and a Set's element are one of the types a
+            # collection is keyed by (#1732), and a Map's value is one its
+            # operations store: not a zero-size type (#1075), nor an Array
+            # (#1680).
+            arg_tes = te.type_args or ()
+            if name in ("Map", "Set") and key_refused(args[0]):
+                self._refuse_component(
+                    te, name, "key" if name == "Map" else "element", args[0],
+                    arg_tes[0])
+            if name == "Map" and map_value_refusal(args[1]):
+                self._refuse_component(te, name, "value", args[1], arg_tes[1])
+            return AdtType(name, args)
 
         # Removed alias? — produce a helpful "did you mean" error.
         canonical = REMOVED_ALIASES.get(name)
@@ -643,6 +662,12 @@ class ResolutionMixin:
                     error_code="E154",
                 )
             return UnknownType()
+
+        # A primitive written with type arguments, which none takes.
+        if name in PRIMITIVES:
+            self._takes_arguments(te, 0)
+            return UnresolvedAdtType(name, tuple(
+                self._resolve_type(a) for a in te.type_args or ()))
 
         # Nothing in scope declares the name (#1489).  One arrival here is
         # legitimate: a FORWARD reference met during registration — a
