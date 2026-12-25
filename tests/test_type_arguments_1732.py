@@ -497,10 +497,10 @@ _PLACED: dict[str, tuple[str, str, str, str | None]] = {
         None),
     "ability": (
         "E613",
-        _COUNT + _main("[to_string]\n    |> \x00count(2)").replace(
-            "to_string", "fn(@Int -> @Int) effects(pure) { @Int.0 }"),
-        _COUNT + _main("\x00count([to_string],\n    2)").replace(
-            "to_string", "fn(@Int -> @Int) effects(pure) { @Int.0 }"),
+        _COUNT + _main("[CLOSURE]\n    |> \x00count(2)").replace(
+            "CLOSURE", "fn(@Int -> @Int) effects(pure) { @Int.0 }"),
+        _COUNT + _main("\x00count([CLOSURE],\n    2)").replace(
+            "CLOSURE", "fn(@Int -> @Int) effects(pure) { @Int.0 }"),
         None),
     "cell": (
         "E607",
