@@ -1425,10 +1425,8 @@ class TypeChecker(
         the call's value — a `let` declared at another type, an argument of
         the wrong type — is about the whole expression and stays where the
         value begins, at the pipe."""
-        stage: ast.Span | None = getattr(node, "stage_span", None)
-        if stage is not None and id(node) in self._calls_reported_on:
-            return stage
-        return node.span
+        return ast.report_span(
+            node, about_the_call=id(node) in self._calls_reported_on)
 
     @contextmanager
     def _about_the_call(self, node: ast.Node) -> Iterator[None]:

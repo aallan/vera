@@ -148,6 +148,17 @@ def _stage() -> Any:
                  metadata={"spelling": True, "position": True})
 
 
+def report_span(node: Node, *, about_the_call: bool) -> Span | None:
+    """Where a diagnostic about *node* is placed: its span, or, for one
+    about a piped call itself, the call's stage (:func:`_stage`).
+
+    A piped call's span is the pipe's, so in `a |> f() |> g()` the call `g`
+    begins at `a`: a report about its value stays there, and one about the
+    call names the stage at fault and quotes the line it is written on."""
+    stage: Span | None = getattr(node, "stage_span", None)
+    return stage if about_the_call and stage is not None else node.span
+
+
 def _name_site() -> Any:
     """Where a node's NAME is written, from the parser's own token.
 

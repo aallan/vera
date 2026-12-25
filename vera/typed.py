@@ -1110,6 +1110,12 @@ class _KeyUse:
     operand: bool
 
     @property
+    def span(self) -> ast.Span | None:
+        """Where the use is reported: an operation given a key at the call,
+        any other at the value or the type that holds the collection."""
+        return ast.report_span(self.node, about_the_call=self.operand)
+
+    @property
     def pair(self) -> tuple[str, str]:
         return self.keyed.container.name, _type_text(self.keyed.key)
 
@@ -1167,8 +1173,8 @@ class _KeyUses:
                     if seen is None or use.rank < seen.rank:
                         best[use.pair] = use
         return sorted(best.values(), key=lambda use: (
-            (0, 0) if use.node.span is None
-            else (use.node.span.line, use.node.span.column)))
+            (0, 0) if use.span is None
+            else (use.span.line, use.span.column)))
 
     def variables(self, template: Template) -> list[tuple[str, _KeyUse]]:
         """The type parameters *template* keys a collection by, each with
@@ -1628,7 +1634,7 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
         # chosen by a data type's type argument (#1732).
         refused = keys.refused(decl)
         found.extend(_diagnostic(
-            "E135", file, source, use.node, _key_what(use, types),
+            "E135", file, source, use.span, _key_what(use, types),
             _key_fix(use, source, env), rationale=_KEY_RATIONALE)
             for use in refused)
         if not isinstance(decl, ast.FnDecl):
@@ -1639,7 +1645,8 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
             if isinstance(node, ast.FnCall):
                 for ty, reason in _value_refusals(node, types, None):
                     found.append(_diagnostic(
-                        "E135", file, source, node,
+                        "E135", file, source,
+                        ast.report_span(node, about_the_call=True),
                         f"The '{node.name}' call's value is "
                         f"'{_type_text(ty)}', {reason}, and code generation "
                         f"lowers no Map operation over {reason}.",
@@ -1688,7 +1695,8 @@ def judge(derivation: Derivation, types: Mapping[int, Type],
                                                  local_names),
                                failing=failing))
                     found.append(_diagnostic(
-                        refusal.code, file, source, node,
+                        refusal.code, file, source,
+                        ast.report_span(node, about_the_call=True),
                         f"The call '{call_text}' instantiates "
                         f"{_chain(paths[id(inst)], templates)}, where "
                         f"{refusal.what}.", fix,
@@ -1840,7 +1848,8 @@ def _growth_diagnostic(growth: Growth, templates: Mapping[str, Template],
     at = "?" if ty is None else _type_text(ty)  # pragma: no mutate — the target always has a recorded type (a spy: 0 of 14 without)
     holder = _holder(templates[flow.caller].decl, flow.call)
     return _diagnostic(
-        "E139", file, source, flow.call,
+        "E139", file, source,
+        ast.report_span(flow.call, about_the_call=True),
         f"The call '{text}' in '{_bare(holder.name)}' instantiates "
         f"'{_bare(callee.name)}' at {flow.target[1]} = {at}, and the cycle "
         f"of calls it closes grows that type at every turn: "
@@ -1861,15 +1870,16 @@ def _chain(path: Sequence[Instance], templates: Mapping[str, Template]) -> str:
     return ", which calls ".join(parts)
 
 
-def _diagnostic(code: str, file: str | None, source: str, node: ast.Node,
-                description: str, fix: str,
+def _diagnostic(code: str, file: str | None, source: str,
+                at: ast.Span | None, description: str, fix: str,
                 rationale: str | None = None) -> Diagnostic:
-    """The *code* diagnostic a judgment reports at *node* in *file*, with
-    *rationale* where the code has more than one."""
+    """The *code* diagnostic a judgment reports at *at* in *file*
+    (:func:`vera.ast.report_span`), with *rationale* where the code has more
+    than one."""
     from vera.binding import display_type_names
     from vera.errors import Diagnostic, locate_at
 
-    placed = locate_at(file, source, node.span)
+    placed = locate_at(file, source, at)
     description, fix = display_type_names(description, fix)
     if code == "E613":
         return Diagnostic(
