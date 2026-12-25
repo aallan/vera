@@ -62,6 +62,7 @@ from vera.slots import (
 )
 from vera.tail_position import compute_tail_call_sites
 from vera.smt import (
+    BOOL_OPS,
     AxiomKind,
     CalleeScope,
     Counterexample,
@@ -306,8 +307,7 @@ class ArmContext:
 
     Three things, and they are three because three separate derivations
     answer them: the slot env the arm binds (`SmtContext._bind_pattern`),
-    the fact that this arm was taken (`_pattern_condition`, and the
-    negation of each exact earlier arm's), and the facts the arm's pattern
+    when the arm runs (`SmtContext.arm_condition`), and the facts the arm's pattern
     ESTABLISHES (`_subpattern_source_facts`).  Carrying
     them as one value is what stops a reader taking two of the three, which
     is the #1403 shape: the walk that discharges every body `assert` bound
@@ -317,7 +317,7 @@ class ArmContext:
     """
 
     env: SlotEnv
-    condition: object | None
+    condition: z3.ExprRef
     facts: tuple[object, ...]
 
     def assuming(self, base: Sequence[object]) -> list[object]:
@@ -381,8 +381,8 @@ class _Path(NamedTuple):
 
     The conditions of the branches a position stands in are not here: every
     walk holds them on ``smt._path_conditions`` while it reads the position
-    (`_path_if`, `_path_binary`, `ContractVerifier._under_arm`), which
-    is where `SmtContext._guard_fact` finds what a fact learned there holds
+    (`SmtContext.branch`, through `_path_if`, `_path_binary` and each walk's
+    `match` transition), which is where `SmtContext._guard_fact` finds what a fact learned there holds
     under.  A walk that kept them here learned its facts bare (#2072)."""
 
     facts: list[object]
@@ -6994,44 +6994,29 @@ class ContractVerifier:
         runtime guard.
 
         The condition is the arm's own pattern and that no *earlier* arm
-        matched, because the compiled `match` tries its arms in order.
-        Without the second half, an arm selected by it lost the fact that
-        selects it: `match x { 0 -> 0, _ -> need_pos(x) }` under
-        `requires(x >= 0)` was refused E501, `match @Nat.0 { 0 -> 0, _ ->
-        @Nat.0 - 1 }` E502, and a count-up loop's recursive call E501 and
-        E502, each where `vera run` returns cleanly (#1576, #1480 review).
-        Only an EXACT earlier condition is negated
-        (`PatternCondition.exact`): an inexact one, a pattern with a test
-        the SMT layer cannot state (a `String` literal inside a constructor),
-        holds of values the arm does not take, and its negation would drop
-        runs that reach this arm.  The arm's own condition is a premise of
-        its scope, so an inexact one is as good as any weaker premise.
+        matched (`SmtContext.arm_condition`).  Without the second half, an
+        arm selected by it lost the fact that selects it: `match x { 0 -> 0,
+        _ -> need_pos(x) }` under `requires(x >= 0)` was refused E501, `match
+        @Nat.0 { 0 -> 0, _ -> @Nat.0 - 1 }` E502, and a count-up loop's
+        recursive call E501 and E502, each where `vera run` returns cleanly
+        (#1576, #1480 review).  An arm whose condition has no term, or no
+        exact one, has one that stands for what is unsaid, so a fact learned
+        in it stays in it (#2072).
         """
         if scrutinee_z3 is None:
             return ArmContext(
                 self._fresh_pattern_env(pattern, env, smt, track=True),
-                None, (),
+                smt.stated(None), (),
             )
-        condition = smt._pattern_condition(scrutinee_z3, pattern).condition
-        excluded = [
-            z3.Not(prior_cond) for prior in earlier
-            if (reading := smt._pattern_condition(scrutinee_z3, prior)).exact
-            and (prior_cond := reading.condition) is not None
-        ]
-        if excluded:
-            condition = z3.And(
-                *excluded, *([condition] if condition is not None else []))
-        # A walk reads an arm's binders only inside the arm, where the arm's
-        # own condition and the walk's path are premises of every query, so
-        # the fact's antecedent is the arm's scope.  The translation's twin
-        # (`SmtContext._arm_guarded_binders`) needs more: its binders can
-        # outlive the arm inside the `match`'s own value.
-        reach = smt.reach_conditions()
+        condition = smt.arm_condition(
+            [smt._pattern_condition(scrutinee_z3, p)
+             for p in (*earlier, pattern)], len(earlier))
+        # The binders' fact holds where the arm runs, as the translation's
+        # twin states it (`SmtContext._arm_guarded_binders`).
         bound = smt._bind_pattern(
-            scrutinee_z3, pattern, env,
-            None if reach is None else self._guarded_binder_values(
+            scrutinee_z3, pattern, env, self._guarded_binder_values(
                 scrutinee, scrutinee_z3, pattern, smt,
-                [*reach, *([condition] if condition is not None else [])]))
+                [*smt._path_conditions, condition]))
         if bound is None:
             # The scrutinee translated but the pattern cannot be bound to
             # it: its ADT has no SMT sort (a `Map` field, say), so the value
@@ -7042,7 +7027,7 @@ class ContractVerifier:
             # and `decreases` was proved over it.
             return ArmContext(
                 self._fresh_pattern_env(pattern, env, smt, track=True),
-                None, (),
+                smt.stated(None), (),
             )
         arm_env = bound
         facts: tuple[object, ...] = ()
@@ -7056,44 +7041,12 @@ class ContractVerifier:
             # arm runs, under the path to the `match` and the arm's
             # condition, as the translation holds it: published bare, it
             # was read in the other branch of an `if` and after the
-            # `match`.  Where the path has no condition to state
-            # (`reach_conditions` is None), it is held as nothing.
-            scope = [*(reach or ()),
-                     *([condition] if condition is not None else [])]
+            # `match`.
+            scope = z3.And(*smt._path_conditions, condition)
             smt._hold_published(
                 kept_from, withheld_from,
-                lambda fact: (z3.BoolVal(True) if reach is None
-                              else z3.Implies(z3.And(*scope), fact)
-                              if scope else fact))
+                lambda fact: z3.Implies(scope, fact))
         return ArmContext(arm_env, condition, facts)
-
-    @contextlib.contextmanager
-    def _under_arm(self, smt: SmtContext, arm: ArmContext) -> Iterator[None]:
-        """Hold *arm*'s discriminant on `smt._path_conditions` for a body walk.
-
-        The push and the matching pop live here because an unbalanced pop
-        leaks one arm's discriminant into the next, and two walks wrote the
-        same `try`/`finally` around it while a third kept its own copy in
-        :py:meth:`_descend_construction_arm` and the fourth spent the
-        condition as a list entry instead.  An irrefutable pattern has no
-        discriminant and the block is then a no-op.
-
-        The discriminant is a premise like any other, so dropping it can only
-        make a proof harder — the direction that shows up as a false refusal
-        rather than a false proof.  Measured: with it gone, an assertion that
-        re-matches the scrutinee inside a `Some(_)` arm falls to `tier3`/E535
-        and a division whose divisor does the same is refused E526, because
-        the solver is free to answer `None` in an arm the pattern already
-        settled.
-        """
-        pushed = arm.condition is not None
-        if pushed:
-            smt.branch_premise(arm.condition)
-        try:
-            yield
-        finally:
-            if pushed:
-                smt._path_conditions.pop()
 
     def _literal_component(
         self, smt: SmtContext, arg: ast.Expr, te: ast.TypeExpr, env: SlotEnv,
@@ -7186,38 +7139,6 @@ class ContractVerifier:
             env = env.push(tn, sv)
         return env
 
-    def _descend_construction_arm(
-        self,
-        decl: ast.FnDecl,
-        arm: ast.Expr,
-        expected: Type,
-        smt: SmtContext,
-        slot_env: SlotEnv,
-        assumptions: list[object],
-        path_cond: object | None,
-        *,
-        site: str,
-    ) -> None:
-        """Descend ONE branch arm, under the fact that arm carries.
-
-        `if` and `match` derive that fact differently — a translated
-        condition against its negation, a pattern condition against the
-        scrutinee — but spend it identically, so the push/pop lives here
-        rather than twice at the call sites where one copy could drift.
-        """
-        if path_cond is None:
-            self._descend_construction_container(
-                decl, arm, expected, smt, slot_env, assumptions, site=site,
-            )
-            return
-        smt.branch_premise(path_cond)
-        try:
-            self._descend_construction_container(
-                decl, arm, expected, smt, slot_env, assumptions, site=site,
-            )
-        finally:
-            smt._path_conditions.pop()
-
     def _descend_construction_container(
         self,
         decl: ast.FnDecl,
@@ -7260,28 +7181,14 @@ class ContractVerifier:
             # unreachable in the arm it was reported for — the verifier
             # refusing precisely the program E505's own fix paragraph asks
             # the author to write (R-1412 H1).
-            z3_cond = smt.translate_expr(expr.condition, slot_env)
-            arms: list[tuple[ast.Expr, object | None]] = []
-            if z3_cond is not None:
-                import z3 as z3mod
-                if expr.then_branch is not None:
-                    arms.append((expr.then_branch, z3_cond))
-                if expr.else_branch is not None:
-                    arms.append((expr.else_branch, z3mod.Not(z3_cond)))
-            else:
-                # Untranslatable condition (an effect op, the #779 empty
-                # env).  No path fact exists to spend, so each arm is entered
-                # with only what the branch already carries; declining to
-                # push is the conservative direction, since it can leave an
-                # obligation undischarged but never claim one proved.
-                for bare in (expr.then_branch, expr.else_branch):
-                    if bare is not None:
-                        arms.append((bare, None))
-            for arm_expr, arm_cond in arms:
-                self._descend_construction_arm(
-                    decl, arm_expr, expected, smt, slot_env, assumptions,
-                    arm_cond, site=site,
-                )
+            # A condition with no term (an effect op, the #779 empty env) is
+            # one nothing states: no path fact exists to spend.
+            for branch, path in _path_if(
+                    expr, _Path(assumptions, slot_env), smt):
+                if branch is not expr.condition:
+                    self._descend_construction_container(
+                        decl, cast("ast.Expr", branch), expected, smt,
+                        path.env, path.facts, site=site)
             return
         if isinstance(expr, ast.MatchExpr):
             # The `match` twin reaches the same place by a different route,
@@ -7307,10 +7214,11 @@ class ContractVerifier:
                     earlier=[a.pattern for a in expr.arms[:index]],
                     body=match_arm.body,
                 )
-                self._descend_construction_arm(
-                    decl, match_arm.body, expected, smt, arm.env,
-                    arm.assuming(assumptions), arm.condition, site=site,
-                )
+                with smt.branch(arm.condition):
+                    self._descend_construction_container(
+                        decl, match_arm.body, expected, smt, arm.env,
+                        arm.assuming(assumptions), site=site,
+                    )
             return
         if isinstance(expr, ast.Block) and expr.expr is not None:
             # Container descent only, like this method's own contract: the
@@ -8234,7 +8142,7 @@ class ContractVerifier:
                 earlier=[a.pattern for a in expr.arms[:index]],
                 body=match_arm.body,
             )
-            with self._under_arm(smt, arm):
+            with smt.branch(arm.condition):
                 # The arm's facts are premises of the measure goal, held
                 # beside the discriminant as the translation holds them.
                 pc_depth = len(smt._path_conditions)
@@ -8704,7 +8612,7 @@ class ContractVerifier:
                 earlier=[a.pattern for a in expr.arms[:index]],
                 body=match_arm.body,
             )
-            with self._under_arm(smt, arm):
+            with smt.branch(arm.condition):
                 yield match_arm, _Path(arm.assuming(path.facts), arm.env)
 
     def _operation_index(
@@ -10326,7 +10234,7 @@ class ContractVerifier:
                 body=match_arm.body,
             )
             arm_env = arm.env
-            with self._under_arm(smt, arm):
+            with smt.branch(arm.condition):
                 # Site 4: top-level `match <value> { @Nat / @Refined -> }`.
                 arm_assumptions = list(path.facts)
                 if isinstance(match_arm.pattern, ast.BindingPattern):
@@ -11873,11 +11781,12 @@ class ContractVerifier:
             return ()
         return self._instantiated_field_types(ctor, ty)
 
-    def _all_leaves_construct(
-        self, expr: ast.Expr, smt: SmtContext, slot_env: SlotEnv,
-    ) -> bool:
-        """Whether EVERY value-producing leaf of *expr* builds its value HERE
-        (#1410) — the one exclusion the nested-refinement obligation makes.
+    @staticmethod
+    def _all_leaves_construct(expr: ast.Expr) -> bool:
+        """Whether EVERY value-producing leaf of *expr* is a construction
+        written there (#1410) — the one exclusion the nested-refinement
+        obligation makes, because each field of such a construction is its
+        own row, against the type asked here.
 
         ``all``, not ``any``.  An earlier draft took ``any`` from
         :py:func:`_is_locally_constructed`, where it is right for the opposite
@@ -11889,46 +11798,29 @@ class ContractVerifier:
         `consume`'s postcondition proved, and the run took the other arm and
         refuted it.
 
-        A leaf is a construction syntactically (`ConstructorCall`,
-        `NullaryConstructor`, `ArrayLit` — the last invisible to the term test,
-        since an array term is not a datatype constructor application) or by
-        its TERM, which is the only half that sees a ``let``-bound constructor
-        arriving as a slot reference.  Asking the term per LEAF rather than
-        over the whole expression is what lets the two halves compose: a leaf
-        is never a branch, so :py:func:`_is_locally_constructed`'s ``ite``
-        recursion cannot re-introduce the ``any`` this method exists to avoid.
+        Read from the syntax alone.  A slot bound to a construction is none
+        here, though its term is one: its fields were rows against the type
+        its `let` declares, so `let @Option<Low> = Some(x); @Option<Low>.0`
+        returned as an `@Option<Pos>` was proved from `Low`'s row (#2072).
+        Its obligation is asked, of a term that holds the construction, so
+        nothing is lost.  Nor is any leaf translated: what a call in one arm
+        promises was given to the code after the join.
+
+        A ``handle`` is no construction, whatever its body is.  The
+        construction descent does not enter one, so a construction inside
+        carries no record of its own, and the value the handle translates to
+        — its body's, for a `State` handler whose clauses each resume once
+        (#1696) — must not stand in for one: the obligation stays with this
+        position.
         """
-        if isinstance(expr, ast.Block):
-            return (expr.expr is not None
-                    and self._all_leaves_construct(expr.expr, smt, slot_env))
-        if isinstance(expr, ast.IfExpr):
-            return (expr.else_branch is not None
-                    and self._all_leaves_construct(
-                        expr.then_branch, smt, slot_env)
-                    and self._all_leaves_construct(
-                        expr.else_branch, smt, slot_env))
-        if isinstance(expr, ast.MatchExpr):
-            return bool(expr.arms) and all(
-                self._all_leaves_construct(arm.body, smt, slot_env)
-                for arm in expr.arms)
-        if isinstance(expr, (ast.ConstructorCall, ast.NullaryConstructor,
-                             ast.ArrayLit)):
-            return True
         if isinstance(expr, ast.HandleExpr):
-            # The construction descent does not enter a handler's body, so a
-            # construction inside one carries no record of its own, and the
-            # value the handle translates to — its body's, for a `State`
-            # handler whose clauses each resume once (#1696) — must not
-            # stand in for one: the obligation stays with this position.
             return False
-        val = smt.translate_expr(expr, slot_env)
-        if val is None:
-            return False
-        try:
-            sort = val.sort()
-        except (AttributeError, z3.Z3Exception):  # pragma: no cover
-            return False
-        return _is_locally_constructed(val, sort)
+        arms = narrowing.flow_arms(expr)
+        if arms is not None:
+            return bool(arms) and all(
+                ContractVerifier._all_leaves_construct(arm) for arm in arms)
+        return isinstance(
+            expr, (ast.ConstructorCall, ast.NullaryConstructor, ast.ArrayLit))
 
     def _nested_refinement_formal(
         self, arg: ast.Expr, formal: Type | None,
@@ -12829,7 +12721,7 @@ class ContractVerifier:
         if (not self._has_nested_refinement(formal_ty)
                 or not self._rows_taking(value_node, "refine_bind")):
             return
-        if self._all_leaves_construct(value_node, smt, slot_env):
+        if self._all_leaves_construct(value_node):
             if site == "return type" and value_node is decl.body:
                 # #1695: the return type's component rows, which code
                 # generation checks at the return, hold by the body's
@@ -17166,12 +17058,11 @@ def _path_if(
     branch is asked under it and a fact learned in the branch is held under
     it (`SmtContext._guard_fact`)."""
     yield expr.condition, path
-    z3_cond = smt.translate_expr(expr.condition, path.env)
-    # A condition with no term: hot under the #779 empty env.
-    with smt.premise(z3_cond):
+    condition = smt.stated(smt.translate_expr(expr.condition, path.env))
+    with smt.branch(condition):
         yield expr.then_branch, path
     if expr.else_branch is not None:
-        with smt.premise(None if z3_cond is None else z3.Not(z3_cond)):
+        with smt.branch(z3.Not(condition)):
             yield expr.else_branch, path
 
 
@@ -17180,10 +17071,13 @@ def _path_binary(
 ) -> Iterator[tuple[ast.Node, _Path]]:
     """A binary operation's context transition, for every walk built on
     `_Path`.  #1501: the right operand of `&&`, `||` and `==>` runs only
-    where the left one does not decide the result, so it is walked with that
-    premise held."""
+    where the left one does not decide the result, so it is walked as the
+    branch it is; any other operation evaluates both."""
     yield expr.left, path
-    with smt.premise(smt.short_circuit_premise(expr, path.env)):
+    if expr.op not in BOOL_OPS:
+        yield expr.right, path
+        return
+    with smt.branch(smt.right_operand_condition_in(expr, path.env)):
         yield expr.right, path
 
 
