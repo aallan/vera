@@ -239,6 +239,10 @@ POSITIONS: dict[str, Position] = {
     "quantifier": Position(_fn(
         "forall(@Nat, @Nat.0 + 1, fn(@Nat -> @Bool) effects(pure) { CALL })"),
         reads=False),
+    # Obligated once, at the declaration, under its base type's facts.
+    "refinement predicate": Position(
+        "\ntype Held = { @Nat | PRE && (CALL) };\n"
+        + _fn("let @Held = @Nat.0;\n  true")),
     "where helper": Position(_fn("helper(@Nat.0)", tail=(
         "where {\n  fn helper(@Nat -> @Bool)\n    requires(PRE)\n"
         "    ensures(true)\n    effects(pure)\n  {\n    CALL\n  }\n}\n"))),
