@@ -427,7 +427,7 @@ soon as it happens.
 
 ## Recipe: edit with a language server
 
-For real-time diagnostics, type hover, slot go-to-definition, typed-hole
+For real-time diagnostics, type hover, go-to-definition, typed-hole
 completion, and the agent-facing proof-delta methods (ask "does this edit still
 prove?" without a full re-verify), run the LSP:
 

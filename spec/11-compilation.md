@@ -484,7 +484,7 @@ The WASM module includes a `funcref` table for indirect function calls:
 (elem (i32.const 0) func $anon_0 $anon_1 ...)
 ```
 
-Each closure signature (unique combination of parameter and return types) gets a `$closure_sig_N` type declaration. The table is sized to hold all lifted functions, and the element section maps table indices to function names.
+Each closure signature (unique combination of parameter and return types) gets a `$closure_sig_N` type declaration. The table is sized to hold all lifted functions, and the element section maps table indices to function names. A module defines at most one table. In a `--target wasi-p2` component the table also holds the host operations, after the closures (Section 13.2).
 
 ### 11.10.3 Closure Lifting
 

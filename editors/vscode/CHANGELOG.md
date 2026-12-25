@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Grammar: the built-in types are scoped as types. The primitives are
+  `support.type.primitive.vera` and every other built-in type is
+  `support.type.adt.vera`; they were `storage.type.primitive.vera`,
+  `storage.type.composite.vera` and `storage.type.adt.vera`, which many
+  themes colour as they colour the keyword `fn`. A theme rule written for
+  one of the old scopes needs the new one.
+- Grammar: the lists of built-in types and constructors are now written
+  from the compiler. `Request` and `Response` were missing and are added.
+  `Fn`, which is not a type, and `Cons`, `Nil`, `MkPositive`, `Red`,
+  `Green` and `Blue`, which only example programs declare, are removed. A
+  constructor a program declares, whatever its name, is coloured where a
+  `(`, a `,` or a `)` follows it. `Nil` in `Nil -> 0` no longer has a
+  colour.
+
 ## 0.2.3
 
 Security fix and a language-client bump.

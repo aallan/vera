@@ -3031,6 +3031,54 @@ def _on_the_wire(
         raise failures[0]
 
 
+def test_definition_of_a_call_over_the_wire(tmp_path: pathlib.Path) -> None:
+    """`textDocument/definition` on a call of the document's own function,
+    on one of an imported module's, and on a built-in's."""
+    lib = tmp_path / "liba.vera"
+    lib.write_text(
+        "module liba;\n"
+        "public fn inc(@Int -> @Int)\n"
+        "  requires(true) ensures(true) effects(pure)\n"
+        "{ @Int.0 + 1 }\n",
+        encoding="utf-8")
+    main = tmp_path / "main.vera"
+    text = (
+        "import liba;\n"
+        "private fn dec(@Int -> @Int)\n"
+        "  requires(true) ensures(true) effects(pure)\n"
+        "{ @Int.0 - 1 }\n"
+        "public fn main(@Int -> @Int)\n"
+        "  requires(true) ensures(true) effects(pure)\n"
+        '{ dec(1) + liba::inc(string_length("a")) }\n')
+    main.write_text(text, encoding="utf-8")
+
+    async def scenario(client: _WireClient) -> None:
+        client.start(WIRE_VERSIONED_EDITS, SPEC_BASE)
+        client.send(method="textDocument/didOpen", params={"textDocument": {
+            "uri": main.as_uri(), "languageId": "vera", "version": 1,
+            "text": text,
+        }})
+
+        async def ask(name: str) -> Any:
+            client.send(id=name, method="textDocument/definition", params={
+                "textDocument": {"uri": main.as_uri()},
+                "position": {
+                    "line": 6,
+                    "character": text.split("\n")[6].index(name + "(")},
+            })
+            return (await client.response(name))["result"]
+
+        assert await ask("dec") == {"uri": main.as_uri(), "range": {
+            "start": {"line": 1, "character": 11},
+            "end": {"line": 1, "character": 14}}}
+        assert await ask("inc") == {"uri": lib.as_uri(), "range": {
+            "start": {"line": 1, "character": 10},
+            "end": {"line": 1, "character": 13}}}
+        assert await ask("string_length") is None
+
+    _on_the_wire(scenario)
+
+
 class TestProposeEditOverTheWire:
     """The same questions asked of the REAL server: its handlers, pygls'
     dispatch, and a client that answers ``workspace/applyEdit`` the way
