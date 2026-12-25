@@ -912,11 +912,11 @@ class TestCmdCompile:
     # A CodegenSkip drops a function with an explanatory E602 warning; its
     # CALLER is then dropped too, with an [E620] naming the root cause
     # (#1100 — pre-fix the caller's dangling `call $:f` failed WAT assembly
-    # with an opaque `unknown func` error).  `h` skips (`hash(@Decimal)` is
-    # unsupported in codegen), `main` calls it.  The program is check-green.
+    # with an opaque `unknown func` error).  `h` skips (nothing fixes the type
+    # of `hash(None)`'s operand), `main` calls it.  The program is check-green.
     _SKIP_WITH_CALLER = (
         "private fn h(@Decimal -> @Int) "
-        "requires(true) ensures(hash(@Decimal.0) == 0) effects(pure) { 0 }\n"
+        "requires(true) ensures(hash(None) == 0) effects(pure) { 0 }\n"
         "public fn main(@Unit -> @Int) "
         "requires(true) ensures(true) effects(pure) { h(decimal_from_int(1)) }\n"
     )
@@ -1030,7 +1030,7 @@ class TestCmdCompile:
     # survives into `all_warnings`.
     _WASI_P2_UNSUPPORTED_WITH_WARNING = (
         "private fn unused(@Decimal -> @Int) "
-        "requires(true) ensures(hash(@Decimal.0) == 0) effects(pure) { 0 }\n"
+        "requires(true) ensures(hash(None) == 0) effects(pure) { 0 }\n"
         "public fn main(@Unit -> @Int) "
         "requires(true) ensures(true) effects(<Http>) "
         '{ let @Result<String, String> = Http.get("http://example.com"); 0 }\n'

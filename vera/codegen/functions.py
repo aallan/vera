@@ -11,7 +11,7 @@ import functools
 from vera import ast
 from vera.binding import SYMBOL_PREFIX, body_symbol, source_name, symbol
 from vera.obligations.table import ENTRY
-from vera.skip import AdtEqNotDerivableError, CodegenInvariantError, CodegenSkip
+from vera.skip import CodegenInvariantError, CodegenSkip
 from vera.monomorphize import mangle_type_name
 from vera.slots import type_expr_slot_name
 from vera.trap_registry import CHECK_MARKER_RE, signal_instructions
@@ -340,44 +340,6 @@ class FunctionCompilationMixin:
                       f"i32.const {length}", "local.get $xb_n", "i32.add",
                       "local.set $xb_total"]
 
-    def _emit_adt_eq_not_derivable(
-        self, ctx: WasmContext, nde: AdtEqNotDerivableError,
-        decl: ast.FnDecl,
-    ) -> None:
-        """Emit the E613 diagnostic for a direct `==` on a non-Eq ADT.
-
-        Shared by the function-body and closure-lift catch sites so the
-        user-facing message cannot drift between the two (#773 / PR #870
-        review).
-        """
-        from vera.errors import Diagnostic
-
-        self._harvest_interp_inference_failures(ctx)
-        self.diagnostics.append(Diagnostic(
-            description=(
-                f"Type '{nde.type_name}' does not satisfy ability 'Eq'; "
-                f"`==` requires both operands to be Eq."
-            ),
-            **self._diag_location(
-                nde.node if nde.node is not None else decl),
-            rationale=(
-                "Structural Eq derivation requires every constructor "
-                "field to be itself Eq; this type has a field with no "
-                "Eq semantics (or an unresolved type argument), so no "
-                "equality can be generated."
-            ),
-            fix=(
-                f"Compare Eq-derivable values instead. An ADT derives Eq "
-                f"structurally when every constructor field is itself Eq "
-                f"— restructure '{nde.type_name}' so its fields are Eq "
-                f"primitives or Eq ADTs (Array/Map/handle fields are "
-                f"not Eq)."
-            ),
-            spec_ref='Chapter 9, Section 9.8 "Abilities"',
-            severity="error",
-            error_code="E613",
-        ))
-
     def _emit_contract_predicate_skip(
         self, ctx: WasmContext, skip: CodegenSkip, decl: ast.FnDecl,
     ) -> None:
@@ -400,26 +362,6 @@ class FunctionCompilationMixin:
             "will not appear in the compiled output.",
             error_code="E602",
         )
-
-    def _emit_contract_predicate_degradation(
-        self, ctx: WasmContext,
-        exc: AdtEqNotDerivableError | CodegenSkip,
-        decl: ast.FnDecl,
-    ) -> None:
-        """Dispatch a contract-predicate degradation to its clean diagnostic.
-
-        An ``AdtEqNotDerivableError`` (a non-Eq composite ``==``) becomes the
-        E613 the body / closure / postcondition paths emit; a ``CodegenSkip``
-        (an unsupported ``hash`` / ``show`` / …) becomes the E602 the body path
-        emits.  Shared by every contract-predicate catch site — precondition,
-        refinement-parameter guard, and postcondition — so a user program can
-        NEVER surface a Python traceback from a contract predicate (#922,
-        contract §516 / §522 / §589).
-        """
-        if isinstance(exc, AdtEqNotDerivableError):
-            self._emit_adt_eq_not_derivable(ctx, exc, decl)
-        else:
-            self._emit_contract_predicate_skip(ctx, exc, decl)
 
     def _lift_closures_or_drop(
         self, ctx: WasmContext, decl: ast.FnDecl,
@@ -446,14 +388,9 @@ class FunctionCompilationMixin:
         """
         try:
             closure_failed = self._lift_pending_closures(ctx)
-        except (AdtEqNotDerivableError, CodegenSkip) as exc:
-            # #773 / PR #870 review: a direct `==` on a non-Eq-derivable ADT
-            # inside a CLOSURE body — same clean E613 as the function-body
-            # catch (a user error, not a compiler bug).  MUST precede the
-            # parent CodegenInvariantError catch below (subclass).
-            # #922: also degrade a `CodegenSkip` (an unsupported `hash`/`show`
-            # inside a closure) to a clean E602 rather than an uncaught
-            # traceback, via the shared contract-predicate dispatcher.
+        except CodegenSkip as exc:
+            # #922: a `CodegenSkip` (an unsupported construct inside a closure)
+            # is a clean E602 rather than an uncaught traceback.
             # #1185 (PR #1192 review): record the failed lift here too — an
             # escape from `_lift_pending_closures` leaves `_closure_table`
             # empty exactly as the rolled-back `closure_failed` path below
@@ -468,7 +405,7 @@ class FunctionCompilationMixin:
             # stubbed-lift regression in
             # tests/test_codegen_orphan_call_indirect_1185.py.
             self._closure_lift_skips.append(symbol(decl.name))
-            self._emit_contract_predicate_degradation(ctx, exc, decl)
+            self._emit_contract_predicate_skip(ctx, exc, decl)
             return True
         except CodegenInvariantError as inv:  # #657: a closure-body invariant
             # violation (a codegen bug) propagates out of
@@ -708,12 +645,6 @@ class FunctionCompilationMixin:
         # A check in a library body names the library function, not a line
         # of the library's source (`OperatorsMixin._at_line`, spec 11.8.5).
         ctx.library_fn = self._library_fn_name()
-        # #773 / PR #870 review: the direct `==` path checks structural-Eq
-        # derivability through the SAME gate the generic constraint path uses.
-        ctx.set_adt_eq_derivable(self._adt_satisfies_eq)
-        # #932: share the truncated→full constrained-var name map so the direct
-        # `==` path inside a generic clone body resolves a truncated slot type
-        # (`List<List>`) on its fully-nested name for the derivability decision.
         # The functions' return widths, a `@Unit` return held as None: a
         # call in tail position is lowered to `return_call` only where its
         # callee's return width is the caller's (`CallsMixin._translate_call`).
@@ -925,14 +856,9 @@ class FunctionCompilationMixin:
         # #922: BOTH the precondition (`_compile_preconditions`) and the
         # refinement-guard (`_emit_refinement_check` /
         # `_emit_component_refinement_guards`) lower a contract-position
-        # predicate via `translate_expr`, so a non-Eq composite `==` raises
-        # `AdtEqNotDerivableError` and an unsupported `hash`/`show` raises
-        # `CodegenSkip` — exactly as the body / closure / postcondition paths do.
-        # These sites sat OUTSIDE any degradation try/except, so the exception
-        # escaped uncaught (a Python traceback on a `check`-green program).
-        # Wrap them in the SAME `(AdtEqNotDerivableError, CodegenSkip)`
-        # degradation the postcondition path uses: an `AdtEqNotDerivableError`
-        # becomes a clean E613, a `CodegenSkip` a clean E602, and the function
+        # predicate via `translate_expr`, so an unsupported construct raises
+        # `CodegenSkip` — exactly as the body / closure / postcondition paths
+        # do.  It becomes a clean E602 here as it does there, and the function
         # is dropped.  A `requires(...)` may *assume* the refined parameters'
         # invariants, so it runs after the refinement guards emitted below (the
         # call stays here so its ctx side effects are unchanged; only the
@@ -987,18 +913,17 @@ class FunctionCompilationMixin:
                     at=param_te)
                 if guard is not None:
                     refine_guard_instrs.extend(guard)
-        except (AdtEqNotDerivableError, CodegenSkip) as exc:
-            self._emit_contract_predicate_degradation(ctx, exc, decl)
+        except CodegenSkip as exc:
+            self._emit_contract_predicate_skip(ctx, exc, decl)
             return None
         except CodegenInvariantError as inv:  # #939: complete the #922 net.
             # A `@T.n` read in a `requires(...)` clause of a generic
             # instantiated at Unit hits the dangling-slot invariant in
             # `_translate_slot_ref`; pre-#939 this precond `try` caught only
-            # `(AdtEqNotDerivableError, CodegenSkip)`, so it escaped `_compile_fn`
-            # as a raw traceback on a `check`-green program.  Mirror the body /
-            # closure / postcondition paths: surface ONE loud [E699] (a compiler
-            # bug — E206 should have rejected it at check).  MUST follow the
-            # `(AdtEqNotDerivableError, CodegenSkip)` catch above (subclass).
+            # `CodegenSkip`, so it escaped `_compile_fn` as a raw traceback on
+            # a `check`-green program.  Mirror the body / closure /
+            # postcondition paths: surface ONE loud [E699] (a compiler bug —
+            # E206 should have rejected it at check).
             # Covered by tests/test_codegen_invariant_e699.py.
             self._harvest_interp_inference_failures(ctx)
             self._error(
@@ -1027,11 +952,11 @@ class FunctionCompilationMixin:
         try:
             (dec_head_instrs, dec_entry_instrs, dec_restore_instrs,
              dec_self_tail) = self._compile_decreases_entry(ctx, decl, env)
-        except (AdtEqNotDerivableError, CodegenSkip) as exc:
+        except CodegenSkip as exc:
             # The measure is a contract predicate: degrade through the
             # same net as the pre/postcondition paths — a check-green
             # program must never surface a raw traceback (#922).
-            self._emit_contract_predicate_degradation(ctx, exc, decl)
+            self._emit_contract_predicate_skip(ctx, exc, decl)
             return None
         except CodegenInvariantError as inv:
             # Mirror the precondition net's #939 arm: one loud [E699].
@@ -1163,14 +1088,6 @@ class FunctionCompilationMixin:
                 error_code="E602",
             )
             return None
-        except AdtEqNotDerivableError as nde:
-            # #773 / PR #870 review: a direct `==` on an ADT whose Eq is not
-            # structurally derivable — a USER error, not a compiler bug.
-            # Surface the same E613 the generic constraint path emits, with
-            # the comparison's own span.  MUST precede the parent
-            # CodegenInvariantError catch below (subclass).
-            self._emit_adt_eq_not_derivable(ctx, nde, decl)
-            return None
         except CodegenInvariantError as inv:  # #657: reachable — operators.py / closures.py raise this for type-check-impossible states; covered by tests/test_codegen_invariant_e699.py.
             # #626 Layer 3 — compiler bug, not a user error.  Surface
             # as [E699] at severity="error" so `vera compile` exits
@@ -1250,27 +1167,14 @@ class FunctionCompilationMixin:
             return None
 
         # Compile postcondition checks (wrap around body result).
-        # #912: a composite `==` on a genuinely non-Eq-derivable operand
-        # (a `Tuple`, or an ADT with an `Array`/`Map` field) in an `ensures`
-        # clause raises `AdtEqNotDerivableError` from the structural-Eq dispatch,
-        # exactly as the body path does — but `_compile_postconditions` runs
-        # OUTSIDE the body/closure try blocks above, so the exception escaped
-        # uncaught (a Python traceback on a `check`-green program).  Catch it
-        # here with the SAME clean E613 the body (line 407) and closure (line
-        # 504) paths emit, dropping the function.  The *provable* free-type-var
-        # shape (`@Box<T>.result == @Box<T>.0`) never reaches here — it is routed
-        # to the scalar lowering by `_is_lost_type_arg_clone` before dispatch —
-        # so this backstop only fires on operands the checker's own Eq gate
-        # would reject (it does not yet gate contract position; a distinct gap).
-        # #922: the catch also covers `CodegenSkip` — an unsupported `hash`/`show`
-        # on a composite (e.g. `ensures(hash(recursiveADT) == 0)`) raises
-        # `CodegenSkip`, not `AdtEqNotDerivableError`, and the pre-#922 narrow
-        # catch let it escape uncaught.  It now degrades to a clean E602 via the
-        # shared contract-predicate dispatcher.
+        # #912, #922: an unsupported construct in an `ensures` clause raises
+        # `CodegenSkip`, exactly as the body path does, and
+        # `_compile_postconditions` runs OUTSIDE the body/closure try blocks
+        # above, so it degrades to a clean E602 here.
         try:
             post_instrs = self._compile_postconditions(ctx, decl, env, ret_wt)
-        except (AdtEqNotDerivableError, CodegenSkip) as exc:
-            self._emit_contract_predicate_degradation(ctx, exc, decl)
+        except CodegenSkip as exc:
+            self._emit_contract_predicate_skip(ctx, exc, decl)
             return None
         except CodegenInvariantError as inv:  # #939: complete the net here too.
             # The last of the four contract-lowering paths to gain the
@@ -1283,8 +1187,7 @@ class FunctionCompilationMixin:
             # crash).  E206's `erases_to_unit` broadening now rejects that at
             # check, so this is the defensive backstop — but it MUST exist for
             # symmetry, exactly as the body/closure/precondition catches do.
-            # MUST follow the `(AdtEqNotDerivableError, CodegenSkip)` catch
-            # above (subclass).  Covered by tests/test_codegen_invariant_e699.py.
+            # Covered by tests/test_codegen_invariant_e699.py.
             self._harvest_interp_inference_failures(ctx)
             self._error(
                 inv.node if inv.node is not None else decl,

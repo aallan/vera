@@ -18,10 +18,10 @@ grounds the whole OPERAND (``_canonical_field_type`` at the dispatch site, so
 ``same(mk(), mk())`` where the argument is ``@Box<MyInt>`` (``type MyInt =
 Int;``) was rejected with E613 "Type 'MyInt' does not satisfy ability 'Eq'":
 the monomorphizer's top-level constraint gate (``_check_constraints``) tested
-``concrete in type_set`` (primitive) then ``_adt_satisfies_eq`` (registered ADT
-layout) — an alias name is NEITHER, so the legal program was rejected.  The
-gate now grounds via the shared ``_type_eq_derivable`` oracle (which the ``$eq``
-generator's field resolution mirrors — the #732 differential), so an Eq alias
+``concrete in type_set`` (primitive) then a derivation over the registered ADT
+layout — an alias name is NEITHER, so the legal program was rejected.  The
+constraint is judged by the check now (``vera.abilities.satisfies``, over the
+type and not a spelling of it), so an Eq alias
 is accepted and a genuinely non-Eq alias (``type BadArr = Array<Int>;``) still
 E613s.
 
@@ -354,7 +354,7 @@ public fn f(-> @Bool)
 
 # -- #1086 differential lockstep: the gate must ACCEPT an Eq alias (compiles
 # -- cleanly) and REJECT a genuinely non-Eq alias (E613, and never the codegen
-# -- E699 invariant — the two sides agree).  Keeps `_type_eq_derivable` in
+# -- E699 invariant — the two sides agree).  Keeps the check's judgement in
 # -- lockstep with the `$eq` generator (the #732 invariant) at THIS entry point.
 
 _FORALL_EQ_NON_EQ_ALIAS = """\

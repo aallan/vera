@@ -18,6 +18,7 @@ from vera.formatter import (
     format_expr_canonical,
     format_type_canonical,
 )
+from vera.abilities import ability_types_text, satisfies
 from vera.checker.sql import resolve_array_len, resolve_literal_string
 from vera.lowering import (
     PREDICATE_ARITY,
@@ -52,7 +53,6 @@ from vera.types import (
     literal_takes_context,
     numeric_join,
     NUMERIC_TYPES,
-    ORDERABLE_TYPES,
     pretty_effect,
     pretty_inferred_type,
     pretty_type,
@@ -138,7 +138,7 @@ class Held:
     holes it recorded: a synthesis against the context replaces them."""
 
     ty: Type | None
-    refusals: tuple[tuple[ast.IndexExpr, bool], ...]
+    refusals: tuple[ast.IndexExpr, ...]
     clean: bool
     notes: tuple[Diagnostic, ...] = ()
     keys: tuple[tuple[str, ...], ...] = ()
@@ -789,21 +789,20 @@ class ExpressionsMixin:
                 # #928: `==` / `!=` is the surface spelling of the `Eq` ability
                 # (§9.8.1), so the operand type must be Eq-DERIVABLE — not merely
                 # compatible.  Without this gate a non-Eq `==` (two function
-                # values, or a State<Rec>/composite whose field is a Map) passes
-                # check AND compiles: unlike the direct-ADT path (which routes
-                # through `_translate_adt_eq` and raises a clean E613), it falls
-                # to a raw i32/pointer compare that never reaches the structural-
-                # Eq derivability dispatch — a SILENT pointer-identity comparison
-                # (the equality sibling of #921's ordering hole).  Reject here,
-                # the earliest and loudest gate, mirroring #921's E242 for Ord.
+                # values, or a State<Rec>/composite whose field is a Map) would
+                # compare two addresses.  Reject here, the earliest and loudest
+                # gate, mirroring #921's E242 for Ord.
                 self._check_eq_ability(expr, left_ty, right_ty)
             return BOOL
 
         if op in (ast.BinOp.LT, ast.BinOp.GT, ast.BinOp.LE, ast.BinOp.GE):
             left_base = base_type(left_ty)
             right_base = base_type(right_ty)
-            if (left_base not in ORDERABLE_TYPES
-                    or right_base not in ORDERABLE_TYPES):
+            # The orderable types are `Ord`'s (§4.5, §9.8.1); the operators
+            # take no type parameter, which `compare` does.
+            if any(isinstance(operand, TypeVar)
+                   or not satisfies("Ord", operand, self.env)
+                   for operand in (left_base, right_base)):
                 self._error(
                     expr,
                     f"Operator '{op.value}' requires orderable operands, "
@@ -951,42 +950,34 @@ class ExpressionsMixin:
         (§9.8.2) for the Eq primitives, simple enums, and ADTs whose fields are
         (recursively) all Eq — but NOT for function types, `Array` / `Map` /
         `Set` / `Tuple`, or an ADT/State-composite carrying such a field.  A
-        non-derivable operand that slips past here reaches codegen and silently
-        pointer-compares (identity, not value), so this is the load-bearing
-        soundness gate — its verdict is kept in lockstep with codegen's
-        structural-Eq dispatch by the #928 differential.
+        non-derivable operand is judged by the one rule the abilities have
+        (:func:`vera.abilities.satisfies`); code generation decides nothing
+        about it.
 
-        A TypeVar operand (a `forall<T where Eq<T>>` body) is DEFERRED: the
-        `Eq<T>` constraint promises derivability and the check holds every
-        instance's type argument to it (E613, #1679), so rejecting here would
-        break the legitimate constrained-generic form.  `UnknownType` is
-        likewise deferred (error recovery — no cascading E243).
+        A type variable (a `forall<T where Eq<T>>` body's operand) satisfies
+        `Eq` here: the check holds every instance's type argument to it
+        (E613, #1679), so rejecting here would break the legitimate
+        constrained-generic form.  `UnknownType` does too (error recovery —
+        no cascading E243).
         """
-        from vera.checker.eq_ability import is_eq_derivable
-
-        # Defer any operand still carrying a type variable — a constrained
-        # generic (`Eq<T>`) is decided per-instantiation downstream, exactly as
-        # #921 defers a bare-TypeVar Ord operand.  `contains_typevar` catches
-        # nested forms (`Box<T>`, `Option<T>`) too, so a generic body's `==`
-        # over a partially-generic type is never spuriously rejected here.
-        if (contains_typevar(left_ty) or contains_typevar(right_ty)
-                or isinstance(left_ty, UnknownType)
-                or isinstance(right_ty, UnknownType)):
-            return
-        # The compatibility check (E142) already ran; judge the more specific
-        # (subtype) operand — they share a type up to Nat<:Int, and Eq-ness is
-        # invariant across that pair (both Nat and Int are Eq primitives).
-        if is_eq_derivable(left_ty, self.env):
+        # The compatibility check (E142) already ran, so the operands share a
+        # type up to Nat <: Int, and up to a part one of them leaves open
+        # (`None == Some(m)`), which the other names.  A right operand
+        # that never yields a value (`Never`) reads as the left one does.
+        operands = ((left_ty,) if base_type(right_ty) == NEVER
+                    else (left_ty, right_ty))
+        refused = next((ty for ty in operands
+                        if not satisfies("Eq", ty, self.env)), None)
+        if refused is None:
             return
         self._error(
             node,
-            f"Type {pretty_type(left_ty)} does not satisfy the 'Eq' ability; "
+            f"Type {pretty_type(refused)} does not satisfy the 'Eq' ability; "
             f"'==' / '!=' requires both operands to be Eq-derivable.",
             rationale=(
                 "Equality ('==' / '!=', the surface spelling of the Eq "
-                "ability) is defined only on Eq-derivable types — the Eq "
-                "primitives (Int, Nat, Bool, Float64, String, Byte, Unit) and "
-                "ADTs whose fields are (recursively) all Eq. A function type, "
+                "ability) is defined only on Eq-derivable types — "
+                f"{ability_types_text('Eq')}. A function type, "
                 "an Array / Map / Set / Tuple, or a composite carrying such a "
                 "field has no structural equality, so comparing it would fall "
                 "to a raw pointer comparison — identity, not value equality."
@@ -1144,15 +1135,12 @@ class ExpressionsMixin:
 
         # Must be Array<T>
         if isinstance(coll_base, AdtType) and coll_base.name == "Array":
-            if coll_base.type_args:
-                elem_type = coll_base.type_args[0]
-            else:
-                elem_type = UnknownType()
+            elem_type = coll_base.type_args[0]
             if (isinstance(base_type(elem_type), UnknownType)
                     and not self._error_reported()
                     and not any(isinstance(n, ast.HoleExpr)
                                 for n in fold.walk(expr.collection))):
-                self._refuse_untyped_index(expr, bare=not coll_base.type_args)
+                self._refuse_untyped_index(expr)
 
             # Index must be Int or Nat
             if idx_ty and not is_unknown_like(idx_ty):
@@ -1193,13 +1181,11 @@ class ExpressionsMixin:
         )
         return UnknownType()
 
-    def _refuse_untyped_index(self, expr: ast.IndexExpr, *,
-                              bare: bool) -> None:
+    def _refuse_untyped_index(self, expr: ast.IndexExpr) -> None:
         """E164 (#1862): an index into an array whose element type nothing
         fixes has no type: no element, argument or expected type gives the
-        array one (an empty literal with no type around it, spec §4.12.1),
-        or the array's type is written with no element type (*bare*,
-        `@Array`).  Code generation cannot choose the element's
+        array one (an empty literal with no type around it, spec §4.12.1).
+        Code generation cannot choose the element's
         representation, so the program is refused here, with the type to
         write, and not dropped there.  The collection and the index are
         written in canonical form, which every node has, with or without
@@ -1208,21 +1194,16 @@ class ExpressionsMixin:
         Held while a synthesis whose context is not yet known is under way
         (`_synth_held`, #1812): the context may give the array its type."""
         if self._held_refusals:
-            self._held_refusals[-1].append((expr, bare))
+            self._held_refusals[-1].append(expr)
             return
         coll = format_expr_canonical(expr.collection)
         idx = format_expr_canonical(expr.index)
-        if bare:
-            fix = ("Write the array's element type where its type is "
-                   "written: `@Array<Int>` in place of `@Array`, with the "
-                   "element type the program means in place of `Int`.")
-        else:
-            fix = (f"Give the array its element type: bind it at its type "
-                   f"first, `let @Array<Int> = {coll};`, and index the "
-                   f"binding, `@Array<Int>.0[{idx}]`; or index it where a "
-                   f"type is expected, as in `let @Int = {coll}[{idx}];`.  "
-                   f"Write the element type the program means in place of "
-                   f"`Int`.")
+        fix = (f"Give the array its element type: bind it at its type "
+               f"first, `let @Array<Int> = {coll};`, and index the "
+               f"binding, `@Array<Int>.0[{idx}]`; or index it where a "
+               f"type is expected, as in `let @Int = {coll}[{idx}];`.  "
+               f"Write the element type the program means in place of "
+               f"`Int`.")
         self._error(
             expr,
             f"The element type of {coll} is not known, so the index "
@@ -1298,8 +1279,8 @@ class ExpressionsMixin:
     def _release(self, held: Held) -> None:
         """Make the refusals *held* holds: no context gave the index its
         array's type."""
-        for index, bare in held.refusals:
-            self._refuse_untyped_index(index, bare=bare)
+        for index in held.refusals:
+            self._refuse_untyped_index(index)
 
     def _closes(self, ty: Type, foreign: frozenset[str] = frozenset(),
                 ) -> bool:

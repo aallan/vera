@@ -109,7 +109,7 @@ public fn main(@Unit -> @Int)
 # invalid program the checker *should* reject — a distinct, pre-existing gap
 # (the E613 Eq-derivability gate is not enforced in contract position; a
 # `Tuple` `==` in an `ensures` therefore reaches codegen and raises an uncaught
-# `AdtEqNotDerivableError`, on the base compiler too).  That is out of scope for
+# `CodegenSkip`, on the base compiler too).  That is out of scope for
 # #912, which is about *Eq-derivable* composites (user ADTs, Option, nested)
 # trapping despite being provable.
 
@@ -249,7 +249,7 @@ class TestCompositePostconditionVerifies912:
 # The #912 fix's `ResultRef` arm resolves `@Box<T>.result` to `lv = "Box<T>"`.
 # Round-1 both lost-arg guards bypassed a name containing `<` (`"<" in lv`), so
 # dispatch routed `"Box<T>"` (the BASE generic clone) to `_translate_adt_eq`,
-# whose derivability gate raised an UNCAUGHT `AdtEqNotDerivableError` — a codegen
+# whose derivability gate raised an UNCAUGHT `CodegenSkip` — a codegen
 # crash on a `check`-green/`verify`-green program that ran fine on base (a
 # PR-introduced regression).  The `Box<T>` operand carries an UNRESOLVED type
 # variable `T` (the monomorphizer does not specialize the base clone), which is
@@ -339,7 +339,7 @@ def _mono_clone_postcond_wat(source: str, clone: str) -> str:
 class TestGenericParamAdtPostcondition912:
     def test_generic_param_adt_slot_eq_slot_runs(self) -> None:
         # RED (round 2): `@Box<T>.result == @Box<T>.0` crashed codegen with an
-        # uncaught AdtEqNotDerivableError('Box<T>') — the base generic clone
+        # uncaught error for `Box<T>` — the base generic clone
         # reached the derivability gate.  The free-var scalar fallback lets that
         # dead base clone compile (harmless dead `i32.eq`) instead of erroring;
         # main dispatches to the structural mono clone and returns 7.
@@ -398,7 +398,7 @@ class TestGenericParamAdtPostcondition912:
 # codegen crash.  These operands carry a CONCRETE non-Eq argument (an
 # `Array` field, or `Tuple`), so — unlike the free-type-var `Box<T>` case
 # — they are correctly NOT routed to the scalar fallback and reach the
-# structural-Eq dispatch, which raises `AdtEqNotDerivableError`.  The #912
+# structural-Eq dispatch, which raises `CodegenSkip`.  The #912
 # postcondition backstop (`vera/codegen/functions.py`) catches it and emits
 # the same clean E613 the body / closure paths already emit, instead of the
 # uncaught Python traceback the postcondition path produced before.
@@ -446,7 +446,7 @@ class TestNonEqCompositePostconditionCleanE613912:
         # non-Eq type (`Array`), so the operand is NOT a free-type-var clone —
         # it reached the structural-Eq dispatch, which is non-derivable.
         # Before the #912 postcondition backstop this escaped as an uncaught
-        # `AdtEqNotDerivableError` traceback; then a clean E613; now the check
+        # `CodegenSkip` traceback; then a clean E613; now the check
         # refuses it (E243).
         src = _BOX_GENERIC.format(
             ensures="@Box<Array<Int>>.result == MkBox(@Array<Int>.0)")

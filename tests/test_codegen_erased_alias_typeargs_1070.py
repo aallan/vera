@@ -29,8 +29,8 @@ generator-side mirror) instead of the literal name:
   to "Unit" (mirroring registration), so show/hash/`$eq` field dispatch works;
 * ``_eq_type_name_fully_concrete`` / ``_type_arg_is_free_var`` — an
   erases-to-Unit spelling is concrete, not a free type variable;
-* ``_type_eq_derivable`` — derivable (equal by definition), keeping the E613
-  gate in lockstep with the `$eq` generator (#732 differential);
+* ``vera.abilities.satisfies`` — a zero-size field is equal by definition, so
+  the check accepts what the `$eq` generator renders (#732 differential);
 * ``_later_sub_pattern_reads`` (rider) — a zero-size BINDING after an
   unrecoverable wildcard is not a read, so the trailing-``@Unit`` shape
   compiles instead of over-conservatively loud-skipping.

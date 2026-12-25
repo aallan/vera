@@ -79,9 +79,9 @@ _SURVIVORS = (
         "apply_fn(@Mk.0, @Int.0)")
     + "\n" + _fn("public fn main(-> @Int)", "7"))
 
-#: A statement code generation refuses (E602): no backend lowers `hash` of
-#: a `Decimal`.  It declares nothing itself.
-_DROPPER = "let @Int = hash(@Decimal.0);"
+#: A statement code generation refuses (E602): nothing fixes the type of
+#: its `None`, so there is no `hash` to generate.  It declares nothing itself.
+_DROPPER = "let @Int = hash(None);"
 
 _HELPER = (
     "where {\n"
@@ -172,7 +172,7 @@ def _program(route: str, payload: str, *, drop: bool) -> str:
     elif route == "postcondition":
         body = lead + "@Int.0"
         if drop:
-            ensures = "hash(@Decimal.0) == 0"
+            ensures = "hash(None) == 0"
     elif route == "caller":
         body = lead + "g(@Decimal.0, @Int.0)"
         g = _fn("private fn g(@Decimal, @Int -> @Int)",
@@ -327,7 +327,7 @@ def _wasi(tmp_path: Path, source: str) -> pipeline.CliResult:
                         "-o", tmp_path / "program.wasm")
 
 
-#: The issue's program, its `g` dropped by a `hash` of a `Decimal`: the
+#: The issue's program, its `g` dropped by a `hash` of a `None`: the
 #: array of closures the issue dropped it with compiles since.
 _ISSUE = (
     _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
@@ -396,7 +396,7 @@ def test_repro_a_closure_that_lifted_before_one_failed_declares_nothing(
 _CLONE = (
     _fn("private forall<T> fn ident(@T -> @T)", "@T.0") + "\n"
     + _fn("public fn f(@Decimal, @Int -> @Int)", "ident(@Int.0)",
-          ensures="hash(@Decimal.0) == 0")
+          ensures="hash(None) == 0")
     + "\n" + _fn("public fn main(-> @Int)", "7"))
 
 
@@ -421,7 +421,7 @@ _AFTER_THE_LIFT = (
         "match apply_fn(@Mk.0, @Int.0) {\n"
         "  None -> 0,\n"
         "  Some(@Int) -> @Int.0\n"
-        "}"), ensures="hash(@Decimal.0) == 0")
+        "}"), ensures="hash(None) == 0")
     + "\n" + _fn("public fn main(-> @Int)", "7"))
 
 
@@ -499,7 +499,7 @@ _CARRIER_BESIDE_A_POSTCONDITION_DROP = (
         "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
         "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
         "  let @Bool = match regex_find(\"a\", \"a\") { Ok(@Option<String>) -> true, Err(@String) -> false };\n  @Int.0 + 1\n};\n"
-        "apply_fn(@Mk.0, @Int.0)"), ensures="hash(@Decimal.0) == 0")
+        "apply_fn(@Mk.0, @Int.0)"), ensures="hash(None) == 0")
     + "\n"
     + _fn("public fn k(@Mk, @Int -> @Int)", "apply_fn(@Mk.0, @Int.0)")
     + "\n" + _fn("public fn main(-> @Int)", "7"))

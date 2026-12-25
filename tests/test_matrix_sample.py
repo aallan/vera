@@ -790,6 +790,7 @@ MARKED_FILES = (
     "test_tail_call_guards_1849.py",
     "test_termination_rule.py",
     "test_trial_argument_labels_1757.py",
+    "test_type_arguments_1732.py",
     "test_type_invariant_1814.py",
     "test_type_renderer_1505.py",
     "test_typed_program_1525.py",

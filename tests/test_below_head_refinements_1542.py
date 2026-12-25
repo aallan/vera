@@ -218,10 +218,13 @@ def test_repro_a_map_insert_values_component_is_disclosed() -> None:
         ("value", 5000))
 
 
-def test_repro_a_set_add_elements_component_is_refuted() -> None:
-    """Rule 3: a `set_add` element at `Tuple<Small, Int>`."""
-    src = _go("  let @Set<Tuple<Small, Int>> = set_add(set_new(), mk(@Int.0));\n"
-              "  set_size(@Set<Tuple<Small, Int>>.0)\n")
+def test_repro_a_map_insert_values_component_is_refuted() -> None:
+    """Rule 3: a `map_insert` value at `Tuple<Small, Int>`.  A `Set`'s
+    element and a `Map`'s key have no component: each is a primitive or a
+    refinement of one (E135, #1732)."""
+    src = _go("  let @Map<Int, Tuple<Small, Int>> = "
+              "map_insert(map_new(), 1, mk(@Int.0));\n"
+              "  map_size(@Map<Int, Tuple<Small, Int>>.0)\n")
     assert _outcome(src, 50) == (
         False, ["E505"],
         [("violated", "E505", "mk(@Int.0) [Tuple.0]")],

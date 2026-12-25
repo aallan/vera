@@ -14,6 +14,7 @@ import typing
 from typing import Any, cast
 
 from vera import ast, narrowing
+from vera.abilities import ability_types_text, satisfies
 from vera.binding import bare_name
 from vera.errors import span_text
 from vera.lowering import (
@@ -40,11 +41,11 @@ from vera.types import (
     is_unknown_like,
     BUILTIN_TYPEVAR_MARKER,
     FREE_BUILTIN_TYPEVAR_MARKER,
-    ORDERABLE_TYPES,
     AdtType,
     ConcreteEffectRow,
     EffectInstance,
     FunctionType,
+    NEVER,
     PureEffectRow,
     RefinedType,
     Type,
@@ -2462,24 +2463,13 @@ class CallsMixin:
             for i, arg_ty in enumerate(arg_types):
                 if arg_ty is None or isinstance(arg_ty, UnknownType):
                     continue
-                arg_base = base_type(arg_ty)
-                # A bare type variable is deferred: inside a
-                # `forall<T where Ord<T>>` body the `Ord<T>` constraint
-                # promises orderability, and the check holds each instance's
-                # type argument to the orderable set
-                # (`vera.lowering.ABILITY_TYPES`) at the call that chooses it
-                # (E613, `vera.typed.judge`, #1679).  Any non-Ord
-                # instantiation — a user ADT OR `Bool` (§4.5 orders neither) —
-                # is refused there, so deferring here can never silently
-                # miscompile.  (PR #929 review closed a hole: `Bool` was
-                # wrongly in the orderable set, so `Ord<Bool>` satisfied the
-                # gate and the clone lowered `compare` on two Bool i32s to a
-                # signed `i32.lt_s` — a silent order.)
-                # Rejecting the TypeVar here would break the legitimate
-                # constrained-generic form (ch09_abilities `cmp_sign`).
-                if isinstance(arg_base, TypeVar):
-                    continue
-                if arg_base not in ORDERABLE_TYPES:
+                # A bare type variable satisfies every ability here: inside
+                # a generic's body the check holds each instance's type
+                # argument to `Ord` at the call that chooses it (E613,
+                # `vera.typed.judge`, #1679), so a non-orderable
+                # instantiation (a user ADT, or `Bool`, which §4.5 does not
+                # order) is refused there.
+                if not satisfies("Ord", arg_ty, self.env):
                     self._error(
                         args[i],
                         f"'{op_info.name}' requires an orderable operand, "
@@ -2488,9 +2478,10 @@ class CallsMixin:
                             "The Ord ability's 'compare' operation is the "
                             "three-way spelling of the ordering operators "
                             "(<, >, <=, >=), which are defined only on the "
-                            "orderable types — Int, Nat, Float64, Byte, and "
-                            "String. A user-defined ADT is not Ord-derivable, "
-                            "so it has no total order to compare by."
+                            "orderable types, "
+                            f"{ability_types_text('Ord')}. A user-defined ADT "
+                            "is not Ord-derivable, so it has no total order "
+                            "to compare by."
                         ),
                         fix=(
                             f"Apply '{op_info.name}' to an orderable value "
@@ -2514,13 +2505,49 @@ class CallsMixin:
             for i, arg_ty in enumerate(arg_types):
                 if arg_ty is None or isinstance(arg_ty, UnknownType):
                     continue
-                # A bare/nested type variable is deferred to the caller's
-                # `Eq<T>` constraint, judged at each instance (E613, #1679),
-                # exactly as the Ord arm above and the `==` binop gate do —
-                # `_check_eq_ability` short-circuits on `contains_typevar`.
                 self._check_eq_ability(args[i], arg_ty, arg_ty)
 
+        # #1732: `hash` and `show` derive over a value's parts (§9.8.2), and a
+        # type with a part neither lists (a `Map`, a function, a `Decimal`
+        # for `hash`) has no operation to derive.  An operand that never
+        # yields a value (`Never`) asks for none.
+        if op_info.parent_effect in ("Hash", "Show"):
+            for arg, arg_ty in zip(args, arg_types):
+                if (arg_ty is not None and base_type(arg_ty) != NEVER
+                        and not satisfies(op_info.parent_effect, arg_ty,
+                                          self.env)):
+                    self._refuse_ability_operand(
+                        op_info, node, arg, arg_ty)
+
         return return_type
+
+    def _refuse_ability_operand(self, op_info: OpInfo, node: ast.Node,
+                                arg: ast.Expr, ty: Type) -> None:
+        """E244 for `hash` or `show` of a value whose type does not satisfy
+        its ability.  Where the type satisfies `Show`, the fix hashes the
+        value's text, written as the call with the argument replaced."""
+        op, ability = op_info.name, op_info.parent_effect
+        call = span_text(self.source, node.span)
+        operand = span_text(self.source, arg.span)
+        fix = (f"Apply '{op}' to a String or a number that identifies the "
+               f"value, or to each part of it whose type satisfies "
+               f"{ability}.")
+        if (ability == "Hash" and call is not None and operand is not None
+                and satisfies("Show", ty, self.env)):
+            fix = (f"Hash the value's text: replace '{call}' with "
+                   f"'{op}(show({operand}))'.")
+        self._error(
+            arg,
+            f"'{op}' requires a type that satisfies the {ability} ability, "
+            f"found {pretty_inferred_type(ty)}.",
+            rationale=(
+                f"{ability} holds for {ability_types_text(ability)}, and for "
+                f"no other type, so there is no '{op}' operation for this "
+                f"value."),
+            fix=fix,
+            spec_ref='Chapter 9, Section 9.8.1 "Built-in Abilities"',
+            error_code="E244",
+        )
 
     def _ability_type_mapping(
         self, op_info: OpInfo,

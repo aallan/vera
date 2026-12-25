@@ -12,10 +12,8 @@ silently fell back to the scalar POINTER compare — two structurally equal
 values compared unequal (0) on a check-green program.  This is the non-Unit
 half of the heuristic #1070 patched for erases-to-Unit spellings.  The fix
 GROUNDS the spelling (alias chains resolved, transparent ``Future<...>``
-peeled — ``_canonical_field_type`` / the generator-side
-``_ground_field_type_name``) at the classifier, the concreteness gate, the
-E613 derivability gate (kept in lockstep with the ``$eq`` generator per the
-#732 differential), the field-type resolution (``_resolve_field_type_for_eq``,
+peeled — ``_canonical_field_type``) at the classifier, the concreteness gate,
+the field-type resolution (``_resolve_field_type_for_eq``,
 so ``$eq``/show/hash field dispatch sees ``"Int"``/``"String"`` and compares
 content, not pointer halves), and the width function (``_eq_field_wasm_type``,
 so the #1060 wildcard walks size ``MyInt``/``Future<Int>`` fields as i64, not
