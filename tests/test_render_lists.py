@@ -618,6 +618,9 @@ class TestEffects:
         spec = (root / RL.SPEC).read_text(encoding="utf-8")
         assert "| `abs` | `Gamma -> Gamma` |" in spec
         assert "- `Eq`: `Gamma`.\n" in spec and "- `Delta`.\n" in spec
+        assert ("- `Show`: `Gamma` and `Beta`; `Zeta` or `Eta` of types that"
+                " satisfy `Show`; a data type each of whose fields has a type"
+                " that satisfies `Show`.\n") in spec
         fresh = run("--check")
         assert fresh.returncode == 0, fresh.stdout + fresh.stderr
 
@@ -663,7 +666,11 @@ class _Ability:
     named, by_component, derives = ("Gamma",), (), False
 
 
-ABILITIES = {"Eq": _Ability()}
+class _Derived:
+    named, by_component, derives = ("Gamma", "Beta"), ("Zeta", "Eta"), True
+
+
+ABILITIES = {"Eq": _Ability(), "Show": _Derived()}
 KEY_TYPES = ("Delta",)
 """
 _PLANTED_PRELUDE = """\
