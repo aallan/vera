@@ -294,6 +294,15 @@ _STATUS_PROGRAMS: dict[tuple[str, str | None], str] = {
     ("tier3", "E535"): (
         "public fn f(@Int, @Array<Int> -> @Int)\n" + _PURE
         + "{\n  assert(array_length(@Array<Int>.0) > @Int.0);\n  @Int.0\n}\n"),
+    ("tier3", "E544"): (
+        "private fn chk(@Int -> @Int)\n  requires(true)\n"
+        "  ensures(@Int.result == @Int.0 && @Int.result >= 0)\n"
+        "  effects(<Exn<Int>>)\n"
+        "{\n  if @Int.0 < 0 then { throw(0) } else { @Int.0 }\n}\n\n"
+        "public fn f(@Int -> @Nat)\n" + _PURE
+        + "{\n  let @Int = handle[Exn<Int>] {\n    throw(@Int) -> { 7 }\n"
+        "  } in {\n    let @Int = chk(@Int.0);\n    1\n  };\n"
+        "  let @Nat = @Int.1;\n  @Nat.0\n}\n"),
     ("tier3_unguarded", "E504"): _UNINLINED_CLAUSE,
     ("tier3_unguarded", "E506"): (
         "type PosInt = { @Int | @Int.0 > 0 };\n\n"
