@@ -45,7 +45,7 @@ import pytest
 
 from tests import pipeline
 from tests.node_helpers import (
-    HAS_EXNREF, NEEDS_NODE_REASON, NODE, harness_command, node_command,
+    HAS_EXNREF, NEEDS_NODE_REASON, NODE, harness_command, needs_node, node_command,
 )
 from vera.builtins import BUILTINS, HOST_IMPORTS, Failure, Host, host_failure
 
@@ -531,7 +531,7 @@ def test_repro_the_module_goes_on_after_a_caught_failure(monkeypatch: pytest.Mon
     assert len(entered) == 2 and entered[0] == entered[1], entered
 
 
-@pytest.mark.skipif(NODE is None, reason="Node.js is not on PATH")
+@needs_node
 def test_repro_a_regex_that_fills_the_browsers_stack_says_memory(tmp_path: Path) -> None:
     """V8 throws "Maximum call stack size exceeded" when a repeated group
     over a long text fills the stack it backtracks on.  The program was told
