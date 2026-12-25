@@ -45,7 +45,7 @@ from collections.abc import (
     Collection, Container, Iterable, Iterator, Mapping, Sequence,
 )
 from dataclasses import dataclass, field, fields, replace
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
 from vera import ast
 from vera.module_view import imported_data_types, reachable_paths
@@ -181,6 +181,10 @@ class Binding:
     #: with a warning naming the import it is owed.
     stranger_ctors: dict[tuple[str, ...], frozenset[str]] = field(
         default_factory=dict)
+    #: The declaration of each data type, type alias and constructor a
+    #: namespace declares, as :attr:`decls` holds each function's.  A
+    #: built-in type has none.
+    type_decls: dict[DeclId, ast.Node] = field(default_factory=dict)
     #: The occurrences themselves, so an ``id`` is never reused while the
     #: binding is alive.
     _nodes: list[ast.Node] = field(default_factory=list, repr=False)
@@ -188,6 +192,35 @@ class Binding:
     def of(self, call: ast.Node) -> DeclId | None:
         """The declaration *call* calls, or ``None`` if it binds none."""
         return self.calls.get(id(call))
+
+    def declaration(self, ident: DeclId) -> ast.Node | None:
+        """The node that declares *ident*, or ``None`` for a built-in."""
+        return self.decls.get(ident) or self.type_decls.get(ident)
+
+    def uses(
+        self, program: ast.Program, owner: tuple[str, ...] = ENTRY,
+    ) -> Iterator[tuple[ast.Node, DeclId | None]]:
+        """Every use of a function's, a type's or a constructor's name in
+        *program*, the namespace *owner*'s as it is written, with the
+        declaration it names: a call's as :meth:`of` answers it, a type's
+        or a constructor's by the rule the link step renames it by
+        (:func:`_denoted`).  ``None`` where the binding has none."""
+        types = self.types.get(owner, {})
+        ctors = self.ctors.get(owner, {})
+        stack: list[tuple[object, frozenset[str]]] = [(program, frozenset())]
+        while stack:
+            node, bound = stack.pop()
+            if isinstance(node, ast.Node):
+                bound = _type_params_over(node, bound)
+                if isinstance(node, (ast.FnCall, ast.ModuleCall)):
+                    yield node, self.of(node)
+                elif (_renamed_field(node) is not None
+                        and not isinstance(node, _TYPE_DECL_NODES)):
+                    yield node, _denoted(node, types, ctors, bound)
+                stack.extend((getattr(node, f.name), bound)
+                             for f in fields(node))
+            elif isinstance(node, tuple):
+                stack.extend((item, bound) for item in node)
 
     def _bind(self, call: ast.Node, target: DeclId) -> None:
         self.calls[id(call)] = target
@@ -289,15 +322,20 @@ class _Binder:
         for tld in ns.program.declarations:
             decl = tld.decl
             if isinstance(decl, ast.TypeAliasDecl):
-                types.setdefault(
-                    decl.name, DeclId(ns.owner, decl.name, kind="alias"))
+                alias = DeclId(ns.owner, decl.name, kind="alias")
+                if types.setdefault(decl.name, alias) is alias:
+                    self.out.type_decls[alias] = decl
             elif isinstance(decl, ast.DataDecl):
                 if decl.name in types:
                     continue
-                types[decl.name] = DeclId(ns.owner, decl.name, kind="data")
+                data = DeclId(ns.owner, decl.name, kind="data")
+                types[decl.name] = data
+                self.out.type_decls[data] = decl
                 for ctor in decl.constructors:
-                    ctors.setdefault(ctor.name, DeclId(
-                        ns.owner, ctor.name, (decl.name,), kind="ctor"))
+                    ident = DeclId(
+                        ns.owner, ctor.name, (decl.name,), kind="ctor")
+                    ctors.setdefault(ctor.name, ident)
+                    self.out.type_decls.setdefault(ident, ctor)
         for name, suppliers in imported_data_types(
                 ns.program, self.programs).items():
             if (name not in types and name not in self.builtin_types
@@ -515,8 +553,8 @@ def _relinked_call(
                                or target.scope):
         return ast.FnCall(
             name=target.link_name, args=args, piped=node.piped,
-            stage_span=node.stage_span, span=node.span,
-            node_id=node.node_id)
+            stage_span=node.stage_span, name_span=node.name_span,
+            span=node.span, node_id=node.node_id)
     if args is node.args:
         return node
     return replace(node, args=args)
@@ -614,6 +652,39 @@ _CTOR_NODES = (
     ast.NullaryPattern, ast.Constructor, ast.LetDestruct,
 )
 
+#: The nodes that declare a type's or a constructor's name.
+_TYPE_DECL_NODES = (ast.DataDecl, ast.TypeAliasDecl, ast.Constructor)
+
+_Named = TypeVar("_Named")
+
+
+def _type_params_over(
+    node: ast.Node, bound: frozenset[str],
+) -> frozenset[str]:
+    """The type parameters in scope inside *node*, *bound* being those in
+    scope over it."""
+    scope = _TYPE_PARAM_SCOPES.get(type(node))
+    return (bound if scope is None
+            else bound | frozenset(getattr(node, scope) or ()))
+
+
+def _denoted(
+    node: ast.Node, types: Mapping[str, _Named], ctors: Mapping[str, _Named],
+    bound: frozenset[str],
+) -> _Named | None:
+    """What the type's or constructor's name *node* writes denotes, of a
+    namespace's *types* and *ctors*; ``None`` where they have no entry, and
+    for a name a type parameter in scope binds (*bound*), which is the
+    parameter's.  The one reading of a written name: the link step renames
+    by it, and :meth:`Binding.uses` answers by it."""
+    name_field = _renamed_field(node)
+    if name_field is None:
+        return None
+    name = getattr(node, name_field)
+    if isinstance(node, _CTOR_NODES):
+        return ctors.get(name)
+    return None if name in bound else types.get(name)
+
 
 def _renamed(
     node: object, types: Mapping[str, str], ctors: Mapping[str, str],
@@ -625,24 +696,17 @@ def _renamed(
     (*bound*) is the parameter's, so it keeps its spelling.  Nodes are
     rebuilt only where something changed, and keep their spans."""
     if isinstance(node, ast.Node):
-        scope = _TYPE_PARAM_SCOPES.get(type(node))
-        if scope is not None:
-            bound = bound | frozenset(getattr(node, scope) or ())
+        bound = _type_params_over(node, bound)
         changed: dict[str, Any] = {}
         for f in fields(node):
             old = getattr(node, f.name)
             new = _renamed(old, types, ctors, bound)
             if new is not old:
                 changed[f.name] = new
+        renamed = _denoted(node, types, ctors, bound)
         name_field = _renamed_field(node)
-        if name_field is not None:
-            current = getattr(node, name_field)
-            table = ctors if isinstance(node, _CTOR_NODES) else types
-            renamed = (
-                current if current in bound and table is types
-                else table.get(current, current))
-            if renamed != current:
-                changed[name_field] = renamed
+        if renamed is not None and name_field is not None:
+            changed[name_field] = renamed
         return replace(node, **changed) if changed else node
     if isinstance(node, tuple):
         walked = tuple(_renamed(x, types, ctors, bound) for x in node)

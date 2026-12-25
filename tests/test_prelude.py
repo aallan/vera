@@ -10,6 +10,24 @@ from vera.prelude import in_library_namespace
 from vera.prelude import inject_prelude
 
 
+def test_builtin_constructor_names_are_the_ones_two_stages_register() -> None:
+    """`builtin_constructor_names` composes the prelude's declarations with
+    the built-in types'.  The checker's environment and code generation's
+    layouts each register constructors of their own, and between them hold
+    every one: the environment lacks `Tuple`, which the checker types by
+    name, and the layouts lack the types injected on demand."""
+    from vera.codegen.core import CodeGenerator
+    from vera.environment import TypeEnv
+    from vera.prelude import builtin_constructor_names, reserved_type_names
+
+    env = TypeEnv()
+    generator = CodeGenerator(pipeline.typed())
+    generator._register_builtin_adts()
+    laid_out = {name for ctors in generator._adt_layouts.values() for name in ctors}
+    assert builtin_constructor_names() == set(env.constructors) | laid_out
+    assert {c.parent_type for c in env.constructors.values()} <= reserved_type_names()
+
+
 def _make_program(src: str) -> ast.Program:
     return pipeline.parse(src).program
 

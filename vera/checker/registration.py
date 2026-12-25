@@ -16,7 +16,11 @@ from vera.environment import (
     OpInfo,
     TypeAliasInfo,
 )
-from vera.prelude import BUILTIN_TYPE_NAMES, in_library_namespace
+from vera.prelude import (
+    BUILTIN_TYPE_CONSTRUCTORS,
+    BUILTIN_TYPE_NAMES,
+    in_library_namespace,
+)
 from vera.types import PRIMITIVES, TypeVar
 
 if TYPE_CHECKING:
@@ -1537,7 +1541,7 @@ class RegistrationMixin:
     #: constructor would take (PR #1404 review).  No built-in constructor is
     #: called ``Array``, ``Map``, ``Set`` or ``Decimal``, so a constructor of
     #: one of those names collides with nothing and stays legal.
-    _SPECIAL_CASED_BUILTIN_CTORS = ("Future", "Tuple")
+    _SPECIAL_CASED_BUILTIN_CTORS = BUILTIN_TYPE_CONSTRUCTORS
 
     def _check_special_cased_builtin_adt(
         self, node: ast.Node, name: str, kind: str,

@@ -1,10 +1,11 @@
 """scripts/render_lists.py, which writes the lists that have one source.
 
-Two lists are rendered between `render_lists` markers: the built-in effect
-names, from the registry `vera effects --json` publishes, into the editor
-grammars and the two extension READMEs; and the limitation tables, from
-`limitations.json`, into KNOWN_ISSUES.md and the documents that repeat
-them.  Each renderer is checked on a synthetic tree whose names and orders
+Rendered between `render_lists` markers are the built-in effect names, from
+the registry `vera effects --json` publishes, into the editor grammars and
+the two extension READMEs; the built-in type and constructor names, from
+`vera.types` and `vera.prelude`, into the grammars; and the limitation
+tables, from `limitations.json`, into KNOWN_ISSUES.md and the documents that
+repeat them.  Each renderer is checked on a synthetic tree whose names and orders
 cannot coincide with the shipped ones: a fixture renders to the expected
 block, `--check` is red on a stale block and green after `--write`, a
 second `--write` changes nothing, and one more entry in a source changes
@@ -75,7 +76,14 @@ _EFFECT_FILES = {
         '\t\t\t"name": "entity.name.type.effect.vera",\n'
         '\t\t\t"match": "\\\\b(Stale|Old)\\\\b"\n'
         "\t\t},\n"
-        "\t\t{\n"
+        + "".join(
+            "\t\t{\n"
+            f'\t\t\t"comment": "render_lists:{block}",\n'
+            '\t\t\t"name": "stale.vera",\n'
+            '\t\t\t"match": "\\\\b(Stale)\\\\b"\n'
+            "\t\t},\n"
+            for block in RL.BUILTIN_BLOCKS)
+        + "\t\t{\n"
         '\t\t\t"name": "keyword.other.vera",\n'
         '\t\t\t"match": "\\\\b(fn)\\\\b"\n'
         "\t\t}\n"
@@ -96,7 +104,17 @@ _EFFECT_FILES = {
         "\t\t\t<string>\\b(Stale|Old)\\b</string>\n"
         "\t\t</dict>\n"
         "\t\t<!-- render_lists:end effects -->\n"
-        "\t</array>\n"
+        + "".join(
+            f"\t\t<!-- render_lists:begin {block} -->\n"
+            "\t\t<dict>\n"
+            "\t\t\t<key>name</key>\n"
+            "\t\t\t<string>stale.vera</string>\n"
+            "\t\t\t<key>match</key>\n"
+            "\t\t\t<string>\\b(Stale)\\b</string>\n"
+            "\t\t</dict>\n"
+            f"\t\t<!-- render_lists:end {block} -->\n"
+            for block in RL.BUILTIN_BLOCKS)
+        + "\t</array>\n"
         "</dict>\n"
         "</plist>\n"
     ),
@@ -105,7 +123,12 @@ _EFFECT_FILES = {
         '" render_lists:begin effects\n'
         "syntax keyword veraEffectType Stale Old\n"
         '" render_lists:end effects\n'
-        "syntax match veraTypeRef '\\<[A-Z][A-Za-z0-9_]*\\>'\n"
+        + "".join(
+            f'" render_lists:begin {block}\n'
+            "syntax keyword veraStale Stale\n"
+            f'" render_lists:end {block}\n'
+            for block in RL.BUILTIN_BLOCKS)
+        + "syntax match veraTypeRef '\\<[A-Z][A-Za-z0-9_]*\\>'\n"
     ),
     VSCODE_README: (
         "**Syntax highlighting**:\n\n"
@@ -486,7 +509,7 @@ class TestEffects:
         [
             (VSCODE_README, "(`Stale`, `Old`)", "Stale and Old"),
             (TEXTMATE_README, "(`Stale`, `Old`)", "(`Stale`, `Old`) or (`Stale`)"),
-            (VIM, "syntax keyword veraEffectType Stale Old", "syntax keyword veraOther Stale"),
+            (VIM, "syntax keyword veraEffectType Stale Old", "syntax match veraEffectType 'Stale'"),
             (TEXTMATE, "<string>\\b(Stale|Old)\\b</string>", "<string>Stale</string>"),
             (VSCODE, '"match": "\\\\b(Stale|Old)\\\\b"', '"match": "Stale"'),
         ],
@@ -567,6 +590,7 @@ class TestEffects:
         )
         _write(root / "vera" / "builtins.py", _PLANTED_BUILTINS)
         _write(root / "vera" / "types.py", _PLANTED_TYPES)
+        _write(root / "vera" / "prelude.py", _PLANTED_PRELUDE)
         _write(root / "vera" / "environment.py", _PLANTED_ENVIRONMENT)
         _write(root / "vera" / "abilities.py", _PLANTED_ABILITIES)
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
@@ -586,6 +610,9 @@ class TestEffects:
         assert written.returncode == 0, written.stdout + written.stderr
         vim = (root / VIM).read_text(encoding="utf-8")
         assert "Gamma" in vim and "Eq" not in vim
+        assert "syntax keyword veraPrimitiveType GammaPrimitive\n" in vim
+        assert "syntax keyword veraAdtType GammaType\n" in vim
+        assert "syntax keyword veraConstructor MkGamma\n" in vim
         roster = (root / RL.ROSTER).read_text(encoding="utf-8")
         assert '["gamma_op", "gamma", ""],' in roster
         spec = (root / RL.SPEC).read_text(encoding="utf-8")
@@ -621,6 +648,9 @@ def listed_builtins():
     return list(BUILTINS)
 """
 _PLANTED_TYPES = """\
+PRIMITIVES = {"GammaPrimitive": None}
+
+
 class FunctionType:
     pass
 
@@ -635,6 +665,18 @@ class _Ability:
 
 ABILITIES = {"Eq": _Ability()}
 KEY_TYPES = ("Delta",)
+"""
+_PLANTED_PRELUDE = """\
+def reserved_function_names():
+    return frozenset({"gamma_map"})
+
+
+def reserved_type_names():
+    return frozenset({"GammaType"})
+
+
+def builtin_constructor_names():
+    return frozenset({"MkGamma", "GammaType"})
 """
 _PLANTED_ENVIRONMENT = """\
 class _Op:
@@ -651,6 +693,256 @@ class TypeEnv:
     effects = {"IO": _Effect("print"), "State": _Effect("get"),
                "Http": _Effect("get"), "Inference": _Effect("complete")}
 """
+
+
+# ---------------------------------------------------------------------------
+# The built-in type and constructor names
+# ---------------------------------------------------------------------------
+
+_CAPITALISED = r"[A-Z][A-Za-z0-9_]*"
+
+#: What each grammar scopes a name of each kind as (a highlight group, in
+#: Vim), written out: the renderer's own table is what these hold.
+_PRIMITIVE, _TYPE, _CONSTRUCTOR = "primitive", "type", "constructor"
+_TEXTMATE_SCOPES = {
+    "support.type.primitive.vera": _PRIMITIVE,
+    "support.type.adt.vera": _TYPE,
+    "entity.name.tag.constructor.vera": _CONSTRUCTOR,
+}
+_SCOPES = {
+    VSCODE: _TEXTMATE_SCOPES,
+    TEXTMATE: _TEXTMATE_SCOPES,
+    VIM: {"veraPrimitiveType": _PRIMITIVE, "veraAdtType": _TYPE,
+          "veraConstructor": _CONSTRUCTOR},
+}
+_EFFECT_SCOPES = {"entity.name.type.effect.vera", "veraEffectType"}
+
+
+def _grammar(path: str, text: str) -> dict[str, Any]:
+    """A TextMate grammar, read the way the editor reads the file."""
+    tree = json.loads(text) if path.endswith(".json") else plistlib.loads(text.encode("utf-8"))
+    assert isinstance(tree, dict)
+    return tree
+
+
+def _name_lists(path: str, text: str) -> list[tuple[str, list[str]]]:
+    """Every list of capitalised names in a grammar, the effects' apart,
+    with the scope (in Vim, the group) it is given."""
+    found: list[tuple[str, list[str]]] = []
+    if path == VIM:
+        for line in re.findall(rf"^syntax keyword \w+(?: {_CAPITALISED})+$", text, re.M):
+            _syntax, _keyword, group, *names = line.split()
+            found.append((group, names))
+    else:
+        def walk(node: Any) -> None:
+            if isinstance(node, dict):
+                listed = re.fullmatch(
+                    rf"\\b\(({_CAPITALISED}(?:\|{_CAPITALISED})*)\)\\b", str(node.get("match")))
+                if listed:
+                    found.append((str(node["name"]), listed.group(1).split("|")))
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+        walk(_grammar(path, text))
+    return [(scope, names) for scope, names in found if scope not in _EFFECT_SCOPES]
+
+
+def _scope_at(path: str, text: str) -> Callable[[str, int], str | None]:
+    """How the shipped grammar scopes the capitalised name at a column of a
+    line: the first top-level rule that matches there, as a TextMate engine
+    picks it, or Vim's last keyword list to hold the name (a keyword wins
+    over every match and region)."""
+    if path == VIM:
+        groups = {name: group for group, names in _name_lists(path, text) for name in names}
+
+        def vim_scope(line: str, column: int) -> str | None:
+            word = re.compile(_CAPITALISED).match(line, column)
+            return groups.get(word.group(0)) if word else None
+        return vim_scope
+    grammar = _grammar(path, text)
+    repository = grammar.get("repository", {})
+    rules: list[tuple[str | None, re.Pattern[str]]] = []
+
+    def collect(patterns: list[dict[str, Any]]) -> None:
+        for rule in patterns:
+            if "include" in rule:
+                included = repository[rule["include"].removeprefix("#")]
+                collect(included.get("patterns", [included]))
+            elif "match" in rule and not re.match(r"\(?@", rule["match"]):
+                # A slot rule begins at its `@`, so it matches at no name.
+                rules.append((rule.get("name"), re.compile(rule["match"])))
+    collect(grammar["patterns"])
+
+    def textmate_scope(line: str, column: int) -> str | None:
+        return next((name for name, rule in rules if rule.match(line, column)), None)
+    return textmate_scope
+
+
+def _compiler_names() -> dict[str, set[str]]:
+    """The names the compiler has built in, by kind, each constructor read
+    off the type checker's environment.  A name that is a type and its own
+    constructor (`UrlParts`) is a type: one word has one scope."""
+    from vera.environment import TypeEnv
+    from vera.prelude import reserved_type_names
+    from vera.types import PRIMITIVES
+
+    types = set(reserved_type_names())
+    return {_PRIMITIVE: set(PRIMITIVES), _TYPE: types,
+            _CONSTRUCTOR: set(TypeEnv().constructors) - types}
+
+
+def _type_names_written(program: Any) -> list[tuple[str, int, int]]:
+    """Every type name a program writes as a named type, with the line and
+    column (from 1) it is written at."""
+    from vera import ast
+
+    found: list[tuple[str, int, int]] = []
+
+    def walk(node: Any) -> None:
+        if isinstance(node, ast.NamedType) and node.span is not None:
+            found.append((node.name, node.span.line, node.span.column))
+        if isinstance(node, (list, tuple)):
+            for item in node:
+                walk(item)
+        elif hasattr(node, "__dataclass_fields__"):
+            for field in node.__dataclass_fields__:
+                walk(getattr(node, field))
+    walk(program)
+    return found
+
+
+class TestBuiltinNames:
+    """Each grammar's lists of built-in types and constructors are the
+    compiler's: the class is a grammar restating a compiler fact."""
+
+    def test_each_grammar_renders_the_names_and_their_scope(self, tmp_path: Path) -> None:
+        """A stale list under a stale scope is written over, both of them."""
+        root = _tree(tmp_path)
+        names = {"primitive-types": ["Bit"], "builtin-types": ["Bag", "BagOf"],
+                 "constructors": ["Mk", "MkBag"]}
+        blocks, errors = RL.builtin_name_blocks(root, names)
+        assert errors == []
+        rendered = _rendered(blocks)
+        assert set(rendered) == {(p, b) for p in RL.GRAMMARS for b in names}
+        assert rendered[(VSCODE, "builtin-types")] == (
+            '\t\t\t"name": "support.type.adt.vera",\n'
+            '\t\t\t"match": "\\\\b(BagOf|Bag)\\\\b"\n'
+        )
+        assert rendered[(TEXTMATE, "primitive-types")] == (
+            "\t\t<dict>\n"
+            "\t\t\t<key>name</key>\n"
+            "\t\t\t<string>support.type.primitive.vera</string>\n"
+            "\t\t\t<key>match</key>\n"
+            "\t\t\t<string>\\b(Bit)\\b</string>\n"
+            "\t\t</dict>\n"
+        )
+        assert rendered[(VIM, "constructors")] == "syntax keyword veraConstructor Mk MkBag\n"
+
+    @pytest.mark.parametrize("path", [VSCODE, TEXTMATE, VIM])
+    def test_a_grammar_lists_the_compilers_names_and_no_other(self, path: str) -> None:
+        """Every name once, whatever scope it is under: a word in two lists
+        has two answers, and Vim takes the later."""
+        lists = _name_lists(path, (ROOT / path).read_text(encoding="utf-8"))
+        listed = [name for _scope, names in lists for name in names]
+        compilers = set().union(*_compiler_names().values())
+        assert (sorted(compilers - set(listed)), sorted(set(listed) - compilers)) == ([], [])
+        assert len(listed) == len(set(listed))
+
+    @pytest.mark.parametrize("path", [VSCODE, TEXTMATE, VIM])
+    def test_each_kind_of_name_has_its_scope(self, path: str) -> None:
+        """The primitives are `vera.types.PRIMITIVES`, and no built-in type
+        is under `storage.type`, which many themes colour as a keyword."""
+        text = (ROOT / path).read_text(encoding="utf-8")
+        by_kind: dict[str, set[str]] = {}
+        for scope, names in _name_lists(path, text):
+            by_kind.setdefault(_SCOPES[path].get(scope, scope), set()).update(names)
+        assert by_kind == _compiler_names()
+        if path == VIM:
+            for group in _SCOPES[VIM]:
+                assert re.search(rf"^highlight default link {group} \w+$", text, re.M), group
+
+    @pytest.mark.parametrize("path", [VSCODE, TEXTMATE, VIM])
+    def test_check_fails_when_a_grammar_drops_a_name(
+        self, path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        """`--check` over a copy of the shipped tree, rendered: green, and
+        red naming the grammar for one name gone from any of its lists."""
+        for rel in (*RL._targets(ROOT), RL.DATA):
+            _write(tmp_path / rel, (ROOT / rel).read_text(encoding="utf-8"))
+        assert RL.write(tmp_path)[1] == []
+        monkeypatch.setattr(RL, "ROOT", tmp_path)
+        monkeypatch.setattr(sys, "path", list(sys.path))
+        assert RL.main(["--check"]) == 0, capsys.readouterr().err
+        target = tmp_path / path
+        text = target.read_text(encoding="utf-8")
+        lists = _name_lists(path, text)
+        assert len(lists) >= 3
+        between = " " if path == VIM else "|"
+        for _scope, names in lists:
+            whole = between.join(names)
+            assert text.count(whole) == 1
+            target.write_text(
+                text.replace(whole, between.join(names[1:])), encoding="utf-8")
+            capsys.readouterr()
+            assert RL.main(["--check"]) == 1, f"--check passed without {names[0]}"
+            assert path in capsys.readouterr().err
+
+    @pytest.mark.parametrize("path", [VSCODE, TEXTMATE, VIM])
+    def test_the_corpus_built_in_types_get_their_scope(self, path: str) -> None:
+        """Over every example and conformance program that parses: each
+        built-in type name, where the program writes it, is matched by the
+        rule for its kind and by no rule before it."""
+        from tests.corpus_helpers import parseable
+        from vera.parser import parse_to_ast
+
+        compilers = _compiler_names()
+        kinds = {name: kind for kind in (_PRIMITIVE, _TYPE) for name in compilers[kind]}
+        scope_at = _scope_at(path, (ROOT / path).read_text(encoding="utf-8"))
+        wrong: dict[tuple[str, str | None], str] = {}
+        seen: set[str] = set()
+        for program in parseable(sorted(
+                [*(ROOT / "examples").rglob("*.vera"),
+                 *(ROOT / "tests" / "conformance").rglob("*.vera")])):
+            source = program.read_text(encoding="utf-8")
+            lines = source.split("\n")
+            for name, line, column in _type_names_written(parse_to_ast(source)):
+                if name not in kinds:
+                    continue
+                assert lines[line - 1].startswith(name, column - 1), (program, line, name)
+                seen.add(name)
+                scope = scope_at(lines[line - 1], column - 1)
+                if scope is None or _SCOPES[path].get(scope) != kinds[name]:
+                    wrong.setdefault((name, scope), f"{program.name}:{line}")
+        assert wrong == {}
+        # The corpus reaches the two kinds, and the types the grammars lacked.
+        assert {"Int", "Byte", "Array", "Request", "Response"} <= seen
+
+    @pytest.mark.parametrize("path", [VSCODE, TEXTMATE])
+    def test_a_name_the_compiler_lacks_is_scoped_as_any_other(self, path: str) -> None:
+        """An example program's `Cons` is a user's constructor, and has the
+        scope a user's constructor has."""
+        scope_at = _scope_at(path, (ROOT / path).read_text(encoding="utf-8"))
+        for name in ("Cons", "MkPositive", "Red", "Fn"):
+            assert scope_at(f"{name}(", 0) == scope_at("Whatever(", 0) == "entity.name.tag.vera"
+
+    @pytest.mark.parametrize("path", [VSCODE_README, TEXTMATE_README])
+    def test_a_readme_names_the_scopes_the_grammar_has(self, path: str) -> None:
+        """The README's scope table is hand-kept (a marker line would end
+        the table), so its built-in rows are held to the grammar: each names
+        built-ins of one kind, under that kind's scope."""
+        rows = dict(re.findall(
+            r"^\| (`[^|]*`) \| `([a-z.-]+)` \|$", (ROOT / path).read_text(encoding="utf-8"), re.M))
+        kinds = {name: kind for kind, names in _compiler_names().items() for name in names}
+        shown = {}
+        for names, scope in rows.items():
+            words = re.findall(rf"`({_CAPITALISED})`", names)
+            if any(word in kinds for word in words):
+                assert {_TEXTMATE_SCOPES.get(scope)} == {kinds.get(word) for word in words}, names
+                shown[scope] = names
+        assert set(shown) == set(_TEXTMATE_SCOPES)
 
 
 # ---------------------------------------------------------------------------
@@ -850,8 +1142,10 @@ class TestCheckAndWrite:
         assert not isinstance(data, list), data
         # The roster, the handle tag and the element sizes in the browser
         # runtime are three blocks; the command options and the heap's
-        # ceiling one each; and each document of the type rules shows two.
+        # ceiling one each; each grammar has the three built-in lists, and
+        # each document of the type rules shows two.
         expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 3
+                    + len(RL.GRAMMARS) * len(RL.BUILTIN_BLOCKS)
                     + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 2
                     + 2 * len(RL.TYPE_RULE_TARGETS))
         assert len({(b.path, b.name) for b in blocks}) == len(blocks) == expected
