@@ -22,7 +22,7 @@ The reference compiler is written in Python; its releases are listed on [GitHub]
 - [DE_BRUIJN.md](https://raw.githubusercontent.com/aallan/vera/main/DE_BRUIJN.md): Typed slot references in depth: worked examples and the commutative-operations trap.
 - [ENVIRONMENT.md](https://raw.githubusercontent.com/aallan/vera/main/ENVIRONMENT.md): Every `VERA_*` environment variable: provider keys, runtime knobs, and debug flags.
 - [KNOWN_ISSUES.md](https://raw.githubusercontent.com/aallan/vera/main/KNOWN_ISSUES.md): Known bugs and limitations, each with its tracking issue.
-- [LSP_SERVER.md](https://raw.githubusercontent.com/aallan/vera/main/LSP_SERVER.md): The language server: live proof-aware diagnostics, hover, slot go-to-definition, hole completion, and the custom proof-delta methods for coding agents (vera/speculativeEdit, vera/proposeEdit, vera/strengthenContract, vera/addEffect).
+- [LSP_SERVER.md](https://raw.githubusercontent.com/aallan/vera/main/LSP_SERVER.md): The language server: live proof-aware diagnostics, hover, go-to-definition, hole completion, and the custom proof-delta methods for coding agents (vera/speculativeEdit, vera/proposeEdit, vera/strengthenContract, vera/addEffect).
 
 ## Specification
 
@@ -60,4 +60,4 @@ The reference compiler is written in Python; its releases are listed on [GitHub]
 
 - [TESTING.md](https://raw.githubusercontent.com/aallan/vera/main/TESTING.md): Test suite architecture, coverage data, and test conventions.
 - [CONTRIBUTING.md](https://raw.githubusercontent.com/aallan/vera/main/CONTRIBUTING.md): Contribution guidelines.
-- [Conformance Suite](https://github.com/aallan/vera/tree/main/tests/conformance): 285 programs validating every language feature against the spec.
+- [Conformance Suite](https://github.com/aallan/vera/tree/main/tests/conformance): 288 programs validating every language feature against the spec.

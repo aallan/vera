@@ -2296,27 +2296,27 @@ class TestBrowserMapHostStoreGCReachability695:
         )
         return result.get("stdout", "").strip()
 
-    def test_eager_gc_set_of_json_browser(
+    def test_eager_gc_set_of_json_text_browser(
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
         """Browser parallel of
-        ``test_codegen_gc_rooting.py::test_eager_gc_set_of_json_post_walk_uaf``.
+        ``test_codegen_gc_rooting.py::test_eager_gc_set_of_json_text_post_walk_uaf``.
         The set is the module's own trie (#1676), so this exercises the
         generated ``set_add`` and ``set_to_array`` under eager collection,
         where it once drove ``attach_bucket_to_wrapper``'s Set branch and
         ``allocMapWrapper``'s rooting (#707 round 2 fix).
         """
         src = """
-private fn build_set(-> @Set<Json>)
+private fn build_set(-> @Set<String>)
   requires(true) ensures(true) effects(pure)
 {
   let @Result<Json, String> = json_parse(
     "[1,2,3,4,5,6,7,8,9,10]"
   );
   match @Result<Json, String>.0 {
-    Ok(@Json) -> set_add(set_new(), @Json.0),
+    Ok(@Json) -> set_add(set_new(), json_stringify(@Json.0)),
     Err(@String) -> set_new()
   }
 }
@@ -2324,10 +2324,13 @@ private fn build_set(-> @Set<Json>)
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Set<Json> = build_set();
-  let @Array<Json> = set_to_array(@Set<Json>.0);
-  let @Int = array_fold(@Array<Json>.0, 0, fn(@Int, @Json -> @Int) effects(pure) {
-    json_array_length(@Json.0) + @Int.0
+  let @Set<String> = build_set();
+  let @Array<String> = set_to_array(@Set<String>.0);
+  let @Int = array_fold(@Array<String>.0, 0, fn(@Int, @String -> @Int) effects(pure) {
+    match json_parse(@String.0) {
+      Ok(@Json) -> json_array_length(@Json.0) + @Int.0,
+      Err(@String) -> 0 - 1
+    }
   });
   IO.print(int_to_string(@Int.0))
 }

@@ -56,7 +56,7 @@ When adding or modifying built-in functions (one record each in `vera/builtins.p
 
 ### Effects and limitations
 
-The built-in effect names, the limitation tables, the browser runtime's roster of host imports and spec §9's signature tables each have one source, and `scripts/render_lists.py` renders them into every file that shows them, between `render_lists` markers.  A rendered block is never edited by hand: edit the source, then run `python scripts/render_lists.py --write`.
+The built-in effect, type and constructor names in the editor grammars, the limitation tables, the browser runtime's roster of host imports and spec §9's signature tables each have one source, and `scripts/render_lists.py` renders them into every file that shows them, between `render_lists` markers.  A rendered block is never edited by hand: edit the source, then run `python scripts/render_lists.py --write`.
 
 - **A built-in effect** is added to the registry in `vera/environment.py`, which `vera effects --json` publishes.  The renderer writes it into the editor grammars under `editors/` and the two extension READMEs.
 - **A host import or a built-in's signature** is a row or a record in `vera/builtins.py` (an effect operation's signature, its `EffectInfo` in `vera/environment.py`).  The renderer writes each row into the roster in `vera/browser/runtime.mjs`, and each signature into the Signature cell of its row in spec §9; a table's names and descriptions are the spec's own.

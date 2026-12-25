@@ -110,10 +110,11 @@ class TestTheClassifier:
         ("editors/vscode/esbuild.js", True),
         ("editors/vscode/test/check-package-contents.test.js", True),
         ("editors/vscode/images/vera-icon.png", True),
-        ("editors/vscode/language-configuration.json", True),
         ("editors/vscode/.vscodeignore", True),
         ("editors/vscode/.gitignore", True),
         ("editors/vscode/LICENSE", True),
+        # A file the suite reads: tests/test_editor_slot_rules.py.
+        ("editors/vscode/language-configuration.json", False),
         # A document: the doc-example gate's coverage rule reads every tracked
         # document, so one could gain a Vera block.
         ("editors/vscode/README.md", False),
@@ -162,6 +163,7 @@ class TestTheClassifier:
         assert {p for p in tracked if not cc.is_inert(p)} == {
             "editors/vscode/CHANGELOG.md",
             "editors/vscode/README.md",
+            "editors/vscode/language-configuration.json",
             "editors/vscode/syntaxes/vera.tmLanguage.json",
         }
 

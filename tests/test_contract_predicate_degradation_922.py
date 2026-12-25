@@ -1,42 +1,19 @@
-"""Regression tests for #922 — a non-Eq composite ``==`` / ``hash`` / ``show``
-in a CONTRACT-PREDICATE position must degrade to a clean diagnostic (E613 for a
-non-derivable ``==``, E602 for an unsupported ``hash`` / ``show``), NEVER escape
-as an uncaught Python traceback at compile.
+"""Regression tests for #922 — a construct code generation does not lower, in a
+CONTRACT-PREDICATE position, is a clean E602 and never an uncaught Python
+traceback at compile.
 
-The bug (a `check`-green program crashes `vera compile` / `run` / `test`):
+The body, lifted-closure and postcondition sites turned ``CodegenSkip`` into a
+diagnostic and dropped the function; ``requires``, a refinement's parameter
+guard and (for ``CodegenSkip``) ``ensures`` did not, so a `check`-green program
+crashed `vera compile` / `run` / `test`.  Every contract-predicate
+``translate_expr`` call site is guarded the same way.
 
-The #912 fix wired the ``AdtEqNotDerivableError`` / ``CodegenSkip`` graceful
-degradation (emit a clean E613 / E602, drop the function) at the body, lifted-
-closure, and *postcondition* contract sites — but three sibling contract-
-predicate sites were left unguarded:
+A ``==`` on a type with no ``Eq`` was the other such construct.  Which types
+have an ability is the check's question (E243, E244), so a program with one in
+a contract does not reach code generation, and the tests here pin that.
 
-  1. ``requires`` (precondition): ``_compile_preconditions`` translates the
-     predicate with NO surrounding try/except, so a non-Eq composite ``==`` in a
-     ``requires(...)`` raised an uncaught ``AdtEqNotDerivableError``.
-
-  2. Refinement-type parameter guard: ``_emit_refinement_check`` translated the
-     refinement predicate under a ``try/except CodegenSkip`` that did NOT cover
-     ``AdtEqNotDerivableError``, so a non-Eq composite ``==`` in a ``{ @T | P }``
-     guard escaped uncaught.
-
-  3. ``ensures`` (postcondition) catch too narrow: the ``_compile_postconditions``
-     backstop caught only ``AdtEqNotDerivableError``, NOT ``CodegenSkip`` — so
-     ``ensures(hash(unsupportedType) == 0)`` (or ``show``) escaped as an uncaught
-     ``CodegenSkip``.
-
-Fix: every contract-predicate ``translate_expr`` call site is guarded by the
-SAME ``(AdtEqNotDerivableError, CodegenSkip)`` degradation the postcondition path
-uses — an ``AdtEqNotDerivableError`` becomes a clean E613, a ``CodegenSkip``
-becomes a clean E602, and the enclosing function is dropped.  A user program can
-NEVER surface a Python traceback from a contract predicate (contract §516 / §522
-/ §589).
-
-Written test-first: each RED test below crashed with an uncaught traceback on the
-pre-fix compiler (``_compile`` re-raises), and produces a clean diagnostic after.
 The regression tests pin that VALID contracts (primitive ``==``, derivable-ADT
-``==``, refinements over primitives) still compile and run unchanged, and that
-the #912 postcondition backstop still degrades a concrete composite ``==`` to a
-clean E613.
+``==``, refinements over primitives) still compile and run unchanged.
 """
 
 from __future__ import annotations
@@ -74,17 +51,11 @@ def _refused_e243(source: str) -> None:
 
 # Program bodies -------------------------------------------------------
 
-# ``hash`` is not supported for ``Decimal`` (a host-handle type) in codegen, so a
-# ``hash(@Decimal.0)`` in a contract predicate raises ``CodegenSkip`` (the #912
-# postcondition backstop caught only ``AdtEqNotDerivableError``, so it escaped).
-#
-# (This was originally a directly-recursive ADT (`List<Int>`), but #924 made
-# recursive-ADT ``hash`` / ``show`` SUPPORTED via a generated recursive helper —
-# so a still-unsupported operand is needed to keep exercising the ``CodegenSkip``
-# contract-predicate degradation.  Any type without a codegen ``hash`` works;
-# ``Decimal`` is the smallest.)
+# The type of ``None`` is fixed by nothing, so ``hash(None)`` names no
+# generated operation: a question about the operand and not about the ability,
+# which the check accepts and code generation skips (``CodegenSkip``).
 _HASH_SKIP = """
-private fn h(@Decimal -> @Int)
+private fn h(@Int -> @Int)
   requires({requires})
   ensures({ensures})
   effects(pure)
@@ -96,24 +67,20 @@ public fn main(@Unit -> @Int)
   ensures(true)
   effects(pure)
 {{
-  h(decimal_from_int(1))
+  h(1)
 }}
 """
 
 
 # =====================================================================
-# RED: a non-Eq composite in a CONTRACT PREDICATE degrades cleanly.
-# Each `_compile` here crashed with an uncaught traceback on the pre-fix
-# compiler; after the fix it returns a CompileResult with a clean E613/E602.
+# RED: each `_compile` here crashed with an uncaught traceback on the pre-fix
+# compiler; after the fix it returns a CompileResult with a clean E602.
 # =====================================================================
 
 class TestContractPredicateDegradation922:
     def test_precondition_tuple_eq_is_refused_at_check(self) -> None:
         # Site 1 — `requires`: a `Tuple<Int, Int> == Tuple<Int, Int>` in a
-        # precondition.  `Tuple` is intentionally non-Eq (spec §9.8), so this
-        # reached the structural-Eq dispatch and raised `AdtEqNotDerivableError`.
-        # Pre-fix `_compile_preconditions` had no try/except → uncaught
-        # traceback; then a clean E613.  Now refused at check (E243).
+        # precondition.  `Tuple` has no `Eq` (spec §9.8.1).
         src = (
             "private fn f(@Int -> @Int) "
             "requires(Tuple(@Int.0, @Int.0) == Tuple(@Int.0, @Int.0)) "
@@ -125,9 +92,7 @@ class TestContractPredicateDegradation922:
 
     def test_refinement_guard_tuple_eq_is_refused_at_check(self) -> None:
         # Site 2 — refinement-type param guard: a `Tuple == Tuple` inside a
-        # `{ @Int | P }` refinement predicate.  Pre-fix `_emit_refinement_check`
-        # caught only `CodegenSkip`, so `AdtEqNotDerivableError` escaped; then
-        # a clean E613.  Now refused at check (E243).
+        # `{ @Int | P }` refinement predicate.
         src = (
             "type Weird = { @Int | Tuple(@Int.0, @Int.0) == Tuple(@Int.0, @Int.0) };\n"
             "private fn g(@Weird -> @Int) "
@@ -138,20 +103,14 @@ class TestContractPredicateDegradation922:
         _refused_e243(src)
 
     def test_postcondition_hash_unsupported_is_clean_e602(self) -> None:
-        # Site 3 — `ensures` with a `CodegenSkip` (not `AdtEqNotDerivableError`):
-        # `hash(@Decimal.0)` is unsupported in codegen and raises `CodegenSkip`.
-        # Pre-fix the postcondition backstop caught only `AdtEqNotDerivableError`,
-        # so this escaped as an uncaught `CodegenSkip`.  Now: a clean E602.
-        src = _HASH_SKIP.format(requires="true", ensures="hash(@Decimal.0) == 0")
+        # Site 3 — `ensures`.
+        src = _HASH_SKIP.format(requires="true", ensures="hash(None) == 0")
         codes = _diag_codes(src)
         assert "E602" in codes, f"expected E602 (no traceback), got {codes}"
 
     def test_precondition_hash_unsupported_is_clean_e602(self) -> None:
-        # Site 1 with the `CodegenSkip` flavour (not just `AdtEqNotDerivableError`)
-        # — `hash(@Decimal.0)` in a `requires`.  Confirms the broadened
-        # precondition catch covers `CodegenSkip`, not only the ADT-eq error.
-        # Pre-fix: uncaught `CodegenSkip` traceback.
-        src = _HASH_SKIP.format(requires="hash(@Decimal.0) == 0", ensures="true")
+        # Site 1 — `requires`.
+        src = _HASH_SKIP.format(requires="hash(None) == 0", ensures="true")
         codes = _diag_codes(src)
         assert "E602" in codes, f"expected E602 (no traceback), got {codes}"
 

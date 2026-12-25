@@ -191,11 +191,14 @@ VISIBLE = ("letbound", "inplace", "join")
 JOIN_CONDITION = "@Int.0 == 7777"
 
 #: (position, shape) -> the front-end code the language refuses it with.
-#: Empty: every one of the 512 programs type-checks (a `Set` and a `Map`
-#: take each shape, an array each element, a `match` each binder).  A cell
-#: the checker comes to refuse fails `_checked_front_end` until it is named
-#: here with its code.
-FRONT: dict[tuple[str, str], str] = {}
+#: A `Map`'s key and a `Set`'s element are a primitive or a refinement of
+#: one (E135, spec §9.4.2, #1732), so neither has anything below its head and
+#: every shape is refused there; every other position takes each shape.  A
+#: cell the checker comes to refuse fails `_checked_front_end` until it is
+#: named here with its code.
+FRONT: dict[tuple[str, str], str] = {
+    (position, shape): "E135"
+    for position in ("map_key", "set_add") for shape in SHAPES}
 
 
 @dataclass(frozen=True)
@@ -331,13 +334,17 @@ P4_CELLS = [
     and getattr(COMPONENTS[cell.component], variant) is not None]
 
 
+def _front(cell: Cell) -> str | None:
+    return FRONT.get((cell.position, cell.shape))
+
+
 def _hand_down_discloses(cell: Cell) -> bool:
     """Whether the hand-down discloses the literal `Green` at *cell*'s
     `NotRed` component below an alias head (#1945).  Below the plain head
     the construction descent decides the literal at every position, two
     constructors deep and in every store (#1943).  Below the alias, the
-    refined head row of the construction (at a `Set` element, a `Map` key,
-    an array element and a `Map` value, at any shape) or of the position (at
+    refined head row of the construction (at an array element and a `Map`
+    value, at any shape) or of the position (at
     a `let`, a call argument and a binder, where a tuple's component and
     the nested shape's inner `Some(Green)`, a construction of its own, are
     proved and an `Option` payload or a `Wrap` field takes no refined
@@ -345,7 +352,7 @@ def _hand_down_discloses(cell: Cell) -> bool:
     sub-pattern binder is not the hand-down's: the binder's own row decides
     it."""
     if (cell.component != "notred" or cell.source not in ("inplace", "join")
-            or cell.head != "alias"):
+            or cell.head != "alias" or _front(cell) is not None):
         return False
     if cell.source == "join" and cell.position in ("destructure",
                                                    "subpattern"):
@@ -356,7 +363,7 @@ def _hand_down_discloses(cell: Cell) -> bool:
         # component, and the nested shape's inner `Some(Green)`, is a
         # construction at the unrefined component type the descent decides.
         return False
-    if cell.position in ("set_add", "map_key", "array", "map_insert"):
+    if cell.position in ("array", "map_insert"):
         return True
     # At a `let`, an argument or a binder the nested shape's `Some(Green)`
     # is a construction of its own at the unrefined `Option<NotRed>`, which
@@ -420,9 +427,10 @@ def _nat_unrecorded(cell: Cell, variant: str = "open") -> bool:
     binder is not one: its component's row is recorded and checked where it
     is built (the binder's own row was #1946's `W004` until #1542's settle
     gave it its record)."""
-    if cell.head != "alias" or cell.component != "nat" or variant != "open":
+    if (cell.head != "alias" or cell.component != "nat" or variant != "open"
+            or _front(cell) is not None):
         return False
-    stored = cell.position in ("array", "map_insert", "map_key", "set_add")
+    stored = cell.position in ("array", "map_insert")
     return ((cell.position in ("mbind", "subpattern")
              and cell.source != "inplace")
             or (cell.position == "destructure" and cell.source != "inplace")
@@ -485,10 +493,6 @@ def _p4_tracked(cell: Cell, variant: str) -> frozenset[str]:
 # =====================================================================
 # Helpers
 # =====================================================================
-
-
-def _front(cell: Cell) -> str | None:
-    return FRONT.get((cell.position, cell.shape))
 
 
 @functools.lru_cache(maxsize=None)
@@ -807,7 +811,7 @@ def test_a_component_given_by_the_arms_fact(
 # data constructor's field (`Option`'s `Some` and a user `Wrap`'s `W`), an
 # array element, a `Map` key, a `Map` value and a `Set` element.  Every path
 # of one and two steps is crossed, and fourteen of three (each step kind
-# innermost below `Tuple`-in-`Set` and `Map`-key-of-`Option`).  The path's
+# innermost below `Tuple`-of-`Map`-value and `Map`-value-of-`Option`).  The path's
 # construction stands at a `let`, a call argument and a function's return,
 # and the value at its end is:
 #
@@ -824,8 +828,9 @@ def test_a_component_given_by_the_arms_fact(
 #
 # The value's records are the `refine_bind` and `nat_bind` records on its
 # line.  A `Nat` literal is a `Nat` already, so its cell has no row.  An
-# array cannot be a `Map`'s key or value or a `Set`'s element (`E135`):
-# those cells assert the checker's refusal (`_inplace_front`).
+# array cannot be a `Map`'s value, and a `Map`'s key and a `Set`'s element are
+# a primitive or a refinement of one, so no composite and no `NotRed`
+# (`E135`): those cells assert the checker's refusal (`_inplace_front`).
 
 #: Step kind -> (the type over the inner type, the construction over the
 #: inner value, the obligation table's step kind it is).
@@ -874,7 +879,7 @@ INPLACE_PATHS: list[tuple[str, ...]] = [
     *((step,) for step in INPLACE_STEPS),
     *itertools.product(INPLACE_STEPS, INPLACE_STEPS),
     *((outer, middle, step) for step in INPLACE_STEPS
-      for outer, middle in (("tuple", "set"), ("map_key", "option"))),
+      for outer, middle in (("tuple", "map_value"), ("map_value", "option"))),
 ]
 INPLACE_CELLS = [
     (path, comp, value, position)
@@ -884,11 +889,14 @@ INPLACE_CELLS = [
     or value in ("literal", "refuted")]
 
 
-def _inplace_front(path: tuple[str, ...]) -> str | None:
-    """`E135` where an array is a `Map`'s key or value or a `Set`'s
-    element; None otherwise."""
-    for outer, inner in itertools.pairwise(path):
-        if inner == "array" and outer in ("map_key", "map_value", "set"):
+def _inplace_front(path: tuple[str, ...], comp: str) -> str | None:
+    """`E135` where an array is a `Map`'s value, or a `Map`'s key or a
+    `Set`'s element is no primitive nor a refinement of one; None
+    otherwise."""
+    for outer, inner in itertools.pairwise((*path, comp)):
+        if outer in ("map_key", "set") and inner not in ("small", "nat"):
+            return "E135"
+        if outer == "map_value" and inner == "array":
             return "E135"
     return None
 
@@ -931,7 +939,7 @@ def test_a_value_written_in_place_is_decided(
     and position; a value proved under a precondition is refused under its
     negation, and the run at a value that breaks the type stops."""
     source, line = _inplace_program(path, comp, value, position)
-    front = _inplace_front(path)
+    front = _inplace_front(path, comp)
     checked = pipeline.check(source, file=FILE)
     if front is not None:
         assert sorted({d.error_code for d in checked.errors}) == [front]

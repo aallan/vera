@@ -1924,11 +1924,12 @@ class SmtContext:
 
         Written the way the TYPE is written, with angle brackets and a comma,
         because an underscore is a character a Vera identifier may contain and
-        joining on one is not injective: ``Map<A_B, C>`` and ``Map<A, B_C>``
-        both render ``Map_A_B_C``, so two different carriers would share one
-        sort and a fact about either could meet a goal about the other.  A
-        user ADT may be called ``A_B``, so this is reachable rather than
-        theoretical (CodeRabbit, PR #1447).  Neither ``<``, ``>`` nor ``,``
+        joining on one is not injective: ``Map<Int, Map_Int_Int>`` and
+        ``Map<Int, Map<Int, Int>>`` both render ``Map_Int_Map_Int_Int``, so
+        two different carriers would share one sort and a fact about either
+        could meet a goal about the other.  A user ADT may be called
+        ``Map_Int_Int``, so this is reachable rather than theoretical
+        (CodeRabbit, PR #1447).  Neither ``<``, ``>`` nor ``,``
         can occur in an identifier, so the rendering is injective over the
         sorts this layer mints.
         """

@@ -698,11 +698,9 @@ class VeraTransformer(Transformer):
     # Terminal handlers
     # =================================================================
 
-    def LOWER_IDENT(self, token: Token) -> str:
-        return str(token)
-
-    def UPPER_IDENT(self, token: Token) -> str:
-        return str(token)
+    # `LOWER_IDENT` and `UPPER_IDENT` have no handler: a rule is handed the
+    # token, which knows where the name is written, and gives the node its
+    # text (`str`) and, where the node has one, its place (`name_span`).
 
     def INT_LIT(self, token: Token) -> int:
         return int(token)
@@ -758,7 +756,7 @@ class VeraTransformer(Transformer):
 
     def module_path(self, children):
         # children: [str, str, ...]
-        return tuple(children)
+        return tuple(str(name) for name in children)
 
     @v_args(meta=True)
     def import_decl(self, meta, children):
@@ -772,7 +770,7 @@ class VeraTransformer(Transformer):
         return tuple(children)
 
     def import_name(self, children):
-        return children[0]
+        return str(children[0])
 
     @v_args(meta=True)
     def fn_top_level(self, meta, children):
@@ -832,7 +830,8 @@ class VeraTransformer(Transformer):
             forall_vars = children[idx].vars
             forall_constraints = children[idx].constraints
             idx += 1
-        name = children[idx]
+        name = str(children[idx])
+        name_span = _span_from_meta(children[idx])
         idx += 1
         sig = children[idx]
         idx += 1
@@ -859,6 +858,7 @@ class VeraTransformer(Transformer):
             where_fns=where_fns,
             where_span=where_span,
             span=_span_from_meta(meta),
+            name_span=name_span,
         )
 
     def forall_clause(self, children):
@@ -869,7 +869,7 @@ class VeraTransformer(Transformer):
         return _ForallVars(vars=children[0], constraints=children[1])
 
     def type_var_list(self, children):
-        return tuple(children)
+        return tuple(str(name) for name in children)
 
     @v_args(meta=True)
     def fn_signature(self, meta, children):
@@ -919,7 +919,7 @@ class VeraTransformer(Transformer):
     @v_args(meta=True)
     def effect_ref(self, meta, children):
         # children: [str, tuple[TypeExpr, ...]?]
-        name = children[0]
+        name = str(children[0])
         type_args = children[1] if len(children) > 1 else None
         return EffectRef(name=name, type_args=type_args,
                          span=_span_from_meta(meta))
@@ -927,8 +927,8 @@ class VeraTransformer(Transformer):
     @v_args(meta=True)
     def qualified_effect_ref(self, meta, children):
         # children: [str, str, tuple[TypeExpr, ...]?]
-        module = children[0]
-        name = children[1]
+        module = str(children[0])
+        name = str(children[1])
         type_args = children[2] if len(children) > 2 else None
         return QualifiedEffectRef(
             module=module, name=name, type_args=type_args,
@@ -956,7 +956,7 @@ class VeraTransformer(Transformer):
     @v_args(meta=True)
     def data_decl(self, meta, children):
         # children: [str, _TypeParams?, Expr?, tuple[Constructor, ...]]
-        name = children[0]
+        name = str(children[0])
         rest = children[1:]
         type_params = None
         invariant = None
@@ -972,6 +972,7 @@ class VeraTransformer(Transformer):
             invariant=invariant,
             constructors=constructors,
             span=_span_from_meta(meta),
+            name_span=_span_from_meta(children[0]),
         )
 
     def type_params(self, children):
@@ -989,16 +990,18 @@ class VeraTransformer(Transformer):
     def fields_constructor(self, meta, children):
         # children: [str, TypeExpr, TypeExpr, ...]
         return Constructor(
-            name=children[0],
+            name=str(children[0]),
             fields=tuple(children[1:]),
             span=_span_from_meta(meta),
+            name_span=_span_from_meta(children[0]),
         )
 
     @v_args(meta=True)
     def nullary_constructor(self, meta, children):
         return Constructor(
-            name=children[0], fields=None,
+            name=str(children[0]), fields=None,
             span=_span_from_meta(meta),
+            name_span=_span_from_meta(children[0]),
         )
 
     # =================================================================
@@ -1008,7 +1011,7 @@ class VeraTransformer(Transformer):
     @v_args(meta=True)
     def type_alias_decl(self, meta, children):
         # children: [str, _TypeParams?, TypeExpr]
-        name = children[0]
+        name = str(children[0])
         if len(children) == 3 and isinstance(children[1], _TypeParams):
             type_params = children[1].params
             type_expr = children[2]
@@ -1018,6 +1021,7 @@ class VeraTransformer(Transformer):
         return TypeAliasDecl(
             name=name, type_params=type_params, type_expr=type_expr,
             span=_span_from_meta(meta),
+            name_span=_span_from_meta(children[0]),
         )
 
     # =================================================================
@@ -1027,7 +1031,7 @@ class VeraTransformer(Transformer):
     @v_args(meta=True)
     def effect_decl(self, meta, children):
         # children: [str, _TypeParams?, OpDecl, OpDecl, ...]
-        name = children[0]
+        name = str(children[0])
         rest = children[1:]
         type_params = None
         ops_start = 0
@@ -1044,7 +1048,7 @@ class VeraTransformer(Transformer):
     @v_args(meta=True)
     def op_decl(self, meta, children):
         # children: [str, tuple[TypeExpr, ...]?, TypeExpr]
-        name = children[0]
+        name = str(children[0])
         if len(children) == 3:
             param_types = children[1]
             return_type = children[2]
@@ -1066,7 +1070,7 @@ class VeraTransformer(Transformer):
     @v_args(meta=True)
     def ability_decl(self, meta, children):
         # children: [str, _TypeParams?, OpDecl, OpDecl, ...]
-        name = children[0]
+        name = str(children[0])
         rest = children[1:]
         type_params = None
         ops_start = 0
@@ -1087,7 +1091,7 @@ class VeraTransformer(Transformer):
     def ability_constraint(self, meta, children):
         # children: [str (ability name), str (type var)]
         return AbilityConstraint(
-            ability_name=children[0], type_var=children[1],
+            ability_name=str(children[0]), type_var=str(children[1]),
             span=_span_from_meta(meta),
         )
 
@@ -1102,11 +1106,12 @@ class VeraTransformer(Transformer):
     @v_args(meta=True)
     def named_type(self, meta, children):
         # children: [str, tuple[TypeExpr, ...]?]
-        name = children[0]
+        name = str(children[0])
         type_args = children[1] if len(children) > 1 else None
         return NamedType(
             name=name, type_args=type_args,
             span=_span_from_meta(meta),
+            name_span=_span_from_meta(children[0]),
         )
 
     def type_args(self, children):
@@ -1334,18 +1339,19 @@ class VeraTransformer(Transformer):
         # children: [str, int] or [str, tuple[TypeExpr, ...], int]
         if len(children) == 2:
             return SlotRef(
-                type_name=children[0], type_args=None, index=children[1],
+                type_name=str(children[0]), type_args=None,
+                index=children[1],
                 span=_span_from_meta(meta),
             )
         return SlotRef(
-            type_name=children[0], type_args=children[1],
+            type_name=str(children[0]), type_args=children[1],
             index=children[2], span=_span_from_meta(meta),
         )
 
     @v_args(meta=True)
     def result_ref(self, meta, children):
         # children: [str] or [str, tuple[TypeExpr, ...]]
-        name = children[0]
+        name = str(children[0])
         type_args = children[1] if len(children) > 1 else None
         return ResultRef(
             type_name=name, type_args=type_args,
@@ -1359,30 +1365,35 @@ class VeraTransformer(Transformer):
     @v_args(meta=True)
     def func_call(self, meta, children):
         # children: [str, tuple[Expr, ...]?]
-        name = children[0]
+        name = str(children[0])
         args = children[1] if len(children) > 1 else ()
-        return FnCall(name=name, args=args, span=_span_from_meta(meta))
+        return FnCall(
+            name=name, args=args, span=_span_from_meta(meta),
+            name_span=_span_from_meta(children[0]),
+        )
 
     @v_args(meta=True)
     def constructor_call(self, meta, children):
         # children: [str, tuple[Expr, ...]?]
-        name = children[0]
+        name = str(children[0])
         args = children[1] if len(children) > 1 else ()
         return ConstructorCall(
             name=name, args=args, span=_span_from_meta(meta),
+            name_span=_span_from_meta(children[0]),
         )
 
     @v_args(meta=True)
     def nullary_constructor_expr(self, meta, children):
         return NullaryConstructor(
-            name=children[0], span=_span_from_meta(meta),
+            name=str(children[0]), span=_span_from_meta(meta),
+            name_span=_span_from_meta(children[0]),
         )
 
     @v_args(meta=True)
     def qualified_call(self, meta, children):
         # children: [str, str, tuple[Expr, ...]?]
-        qualifier = children[0]
-        name = children[1]
+        qualifier = str(children[0])
+        name = str(children[1])
         args = children[2] if len(children) > 2 else ()
         return QualifiedCall(
             qualifier=qualifier, name=name, args=args,
@@ -1393,11 +1404,12 @@ class VeraTransformer(Transformer):
     def module_call(self, meta, children):
         # children: [tuple[str, ...], str, tuple[Expr, ...]?]
         path = children[0]
-        name = children[1]
+        name = str(children[1])
         args = children[2] if len(children) > 2 else ()
         return ModuleCall(
             path=path, name=name, args=args,
             span=_span_from_meta(meta),
+            name_span=_span_from_meta(children[1]),
         )
 
     def arg_list(self, children):
@@ -1511,7 +1523,7 @@ class VeraTransformer(Transformer):
     @v_args(meta=True)
     def handler_clause(self, meta, children):
         # children: [str, tuple[TypeExpr, ...]?, Expr, _WithClause?]
-        name = children[0]
+        name = str(children[0])
         state_update = None
         if isinstance(children[-1], _WithClause):
             wc = children[-1]
@@ -1600,13 +1612,17 @@ class VeraTransformer(Transformer):
     def constructor_pattern(self, meta, children):
         # children: [str, Pattern, Pattern, ...]
         return ConstructorPattern(
-            name=children[0], sub_patterns=tuple(children[1:]),
+            name=str(children[0]), sub_patterns=tuple(children[1:]),
             span=_span_from_meta(meta),
+            name_span=_span_from_meta(children[0]),
         )
 
     @v_args(meta=True)
     def nullary_pattern(self, meta, children):
-        return NullaryPattern(name=children[0], span=_span_from_meta(meta))
+        return NullaryPattern(
+            name=str(children[0]), span=_span_from_meta(meta),
+            name_span=_span_from_meta(children[0]),
+        )
 
     @v_args(meta=True)
     def binding_pattern(self, meta, children):
@@ -1657,13 +1673,14 @@ class VeraTransformer(Transformer):
             constructor=td.constructor,
             type_bindings=td.type_bindings,
             value=children[1],
-            span=_span_from_meta(meta),
+            span=_span_from_meta(meta), name_span=td.name_span,
         )
 
     def tuple_destruct(self, children):
         # children: [str, TypeExpr, TypeExpr, ...]
         return _TupleDestruct(
-            constructor=children[0],
+            constructor=str(children[0]),
+            name_span=_span_from_meta(children[0]),
             type_bindings=tuple(children[1:]),
         )
 

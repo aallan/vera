@@ -367,7 +367,7 @@ class CrossModuleMixin:
                 # structural-Eq machinery could neither substitute its
                 # parameters nor recognise a monomorphized clone that lost
                 # its type argument — a composite `==` on it fell back to a
-                # pointer compare or raised a spurious E613.  The `temp`
+                # pointer compare.  The `temp`
                 # generator computed the full metadata from this module's
                 # `DataDecl`s; carry it over in lockstep with the layout.
                 for _reg_name, _reg in (

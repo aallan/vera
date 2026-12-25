@@ -16,7 +16,11 @@ from vera.environment import (
     OpInfo,
     TypeAliasInfo,
 )
-from vera.prelude import BUILTIN_TYPE_NAMES, in_library_namespace
+from vera.prelude import (
+    BUILTIN_TYPE_CONSTRUCTORS,
+    BUILTIN_TYPE_NAMES,
+    in_library_namespace,
+)
 from vera.types import PRIMITIVES, TypeVar
 
 if TYPE_CHECKING:
@@ -331,11 +335,15 @@ class RegistrationMixin:
             and not (isinstance(tld.decl, ast.DataDecl)
                      and tld.decl.name in refused_builtin)
         )
-        self._forward_data_names = frozenset(
-            tld.decl.name for tld in program.declarations
-            if isinstance(tld.decl, ast.DataDecl)
-            and tld.decl.name not in refused_builtin
-        )
+        # Each data type declared here, with its type parameters, which a
+        # type written above the declaration is held to (E133, #1732): the
+        # first declaration's, as a later one of its name is E184.
+        self._forward_data_names: dict[str, tuple[str, ...]] = {}
+        for tld in program.declarations:
+            if (isinstance(tld.decl, ast.DataDecl)
+                    and tld.decl.name not in refused_builtin):
+                self._forward_data_names.setdefault(
+                    tld.decl.name, tuple(tld.decl.type_params or ()))
         # And the names those declarations take are refused before any of
         # this namespace resolves (`_refused_type_names`), so an alias or a
         # signature ABOVE the declaration reads them as one below it does.
@@ -1533,7 +1541,7 @@ class RegistrationMixin:
     #: constructor would take (PR #1404 review).  No built-in constructor is
     #: called ``Array``, ``Map``, ``Set`` or ``Decimal``, so a constructor of
     #: one of those names collides with nothing and stays legal.
-    _SPECIAL_CASED_BUILTIN_CTORS = ("Future", "Tuple")
+    _SPECIAL_CASED_BUILTIN_CTORS = BUILTIN_TYPE_CONSTRUCTORS
 
     def _check_special_cased_builtin_adt(
         self, node: ast.Node, name: str, kind: str,

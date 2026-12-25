@@ -1071,9 +1071,6 @@ OPEN_POSITIONS: dict[str, tuple[str, list[tuple[str, str, str]]]] = {
         ["Some(None) -> 1", "Some(Some(_)) -> 2", "None -> 0"],
         generic=False),
         [("E311", "error", _message("Some(_)"))]),
-    "tuple-with-no-components": (_matching(
-        "Option<Tuple>", "@Option<Tuple>.0",
-        ["Some(Tuple(@Int)) -> 1", "None -> 0"], generic=False), []),
 }
 
 

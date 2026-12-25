@@ -21,17 +21,17 @@ Topology (from the #237 design study, adapted — see PR notes):
 
     MAIN     — the ordinary Vera core module, post-processed textually:
                each ``(import "vera" "op" ...)`` becomes a same-named
-               ``call_indirect`` shim through a funcref dispatch table,
-               one entry past the highest slot of ``_OPS`` (cli) or of
-               32 entries (server), that MAIN itself defines
-               and exports (defined after the closure table, so closure
-               call sites keep table 0); plus a GC-exempt scratch arena,
+               ``call_indirect`` shim through the module's one function
+               table, which MAIN defines and exports: the closures,
+               then a slot for each host op, one past the highest slot
+               of ``_OPS`` (cli) or 32 (server).  ``function_table.py``
+               decides every index (#1739); plus a GC-exempt scratch arena,
                ``cabi_realloc``, and (cli world) the ``__wasi_run``
                entry wrapper.
     LOWERS   — ``canon lower`` of the WASI imports against MAIN's
                memory + realloc (which therefore must come first).
     ADAPTER  — implements every op with the exact ``vera.*`` core
-               signature and plants itself into the dispatch table via
+               signature and plants itself into the function table via
                active elem segments at instantiation time — strictly
                before any lifted export can run.
 
@@ -69,6 +69,7 @@ from vera.builtins import (
     host_import,
     wasi_refused,
 )
+from vera.codegen.function_table import FunctionTable, extend_core_table
 from vera.trap_registry import TRAP_KINDS, signal_instructions
 
 if TYPE_CHECKING:
@@ -258,12 +259,10 @@ _FS_WRITERS = frozenset({"write_bytes"})
 #: is read as the next byte of the stream (spec 13.6).
 _STDIN_OPS = frozenset({"read_stdin_byte", "read_key_byte"})
 
-#: Entries the cli world's dispatch table holds — one past the highest slot
-#: in :data:`_OPS`, and the same number the core module imports.  Derived
-#: rather than written twice: the two spellings sat 100 lines apart and a
-#: new op had to remember both, which is one more thing than the slot it
-#: already has to pick (#754 added a slot and found them).
-_CLI_TABLE_SIZE = max(spec.slot for spec in _OPS.values()) + 1
+#: Host-op slots the cli world's function table holds — one past the highest
+#: slot in :data:`_OPS`.  Derived rather than written twice: a new op has a
+#: slot to pick and nothing else to remember (#754).
+_CLI_OP_SLOTS = max(spec.slot for spec in _OPS.values()) + 1
 
 _ALLOC_OPS = frozenset(n for n, s in _OPS.items() if s.needs_alloc)
 
@@ -739,6 +738,8 @@ class _Layout:
     statics: dict[str, tuple[int, int]]
     errtab: int                      # 0 when no filesystem ops
     main_results: tuple[str, ...]    # core result types of $main
+    #: The function table MAIN defines and the adapter fills (#1739).
+    table: FunctionTable
     #: Retptr-slab offset table.  The cli world uses the module-level
     #: ``_SLAB``; the server world substitutes ``_SERVER_SLAB`` (the
     #: §2.2 request/response slots) without disturbing cli offsets.
@@ -826,7 +827,7 @@ def _transform_main(
     """Post-process the compiled core module for the component.
 
     Replaces every ``(import "vera" ...)`` with a same-named
-    ``call_indirect`` shim, defines + exports the dispatch table,
+    ``call_indirect`` shim, extends + exports the function table,
     inserts the GC-exempt arena (shifting ``gc_heap_start`` /
     ``heap_ptr`` up when the GC runtime is present), raises the memory
     min so the arena is addressable at instantiation, and appends
@@ -835,7 +836,7 @@ def _transform_main(
     Returns the module *fields* (no outer ``(module`` / ``)``) and the
     computed layout.
     """
-    body = _module_body(wat)
+    body, table = extend_core_table(_module_body(wat), _CLI_OP_SLOTS)
 
     kept: list[str] = []
     mem_idx = -1
@@ -933,22 +934,20 @@ def _transform_main(
         has_alloc=has_alloc,
         statics=statics,
         errtab=errtab,
+        table=table,
         main_results=main_results,
     )
 
     # --- appended machinery -----------------------------------------
     out = list(kept)
-    out.append(
-        f'  (table $wasi_tbl (export "vera.wasi_tbl") '
-        f"{_CLI_TABLE_SIZE} {_CLI_TABLE_SIZE} funcref)"
-    )
+    out.append(table.exported())
     out.append(
         f'  (global $wasi_arena_ptr (export "vera.wasi_arena_ptr") '
         f"(mut i32) (i32.const {bump_start}))"
     )
     out.append(_emit_cabi_realloc(arena_end, signal="trap" in used))
     for name in sorted(used, key=lambda n: _OPS[n].slot):
-        out.append(_emit_shim(name, _OPS[name]))
+        out.append(_emit_shim(name, _OPS[name], table))
     out.append(_emit_wasi_run(len(main_results), main_symbol))
     return out, layout
 
@@ -1016,13 +1015,13 @@ def _emit_cabi_realloc(arena_end: int, *, signal: bool) -> str:
     )
 
 
-def _emit_shim(name: str, spec: _OpSpec) -> str:
+def _emit_shim(name: str, spec: _OpSpec, table: FunctionTable) -> str:
     """Same-named ``call_indirect`` shim replacing a ``vera.*`` import.
 
     The shim keeps the ``$vera.<op>`` identifier so every call site in
-    the compiled module is untouched; the explicit ``$wasi_tbl`` table
-    reference keeps closure ``call_indirect`` sites (implicit table 0)
-    unaffected.
+    the compiled module is untouched.  It calls through the table closures
+    are called through, at the index *table* gives the op's slot, past
+    every closure's.
     """
     sig = _expected_sig(spec)
     forwards = "".join(
@@ -1033,7 +1032,7 @@ def _emit_shim(name: str, spec: _OpSpec) -> str:
         f"  (type $wasi_sig_{spec.slot} (func{sig}))\n"
         f"  (func $vera.{name}{sig}\n"
         f"{forwards}"
-        f"    i32.const {spec.slot}\n"
+        f"    i32.const {table.op_index(spec.slot)}\n"
         f"    call_indirect $wasi_tbl (type $wasi_sig_{spec.slot})\n"
         "  )"
     )
@@ -1068,7 +1067,7 @@ def _adapter_fields(used: set[str], lay: _Layout) -> list[str]:
 
     fields: list[str] = [
         '  (import "env" "memory" (memory 1))',
-        f'  (import "env" "tbl" (table {_CLI_TABLE_SIZE} funcref))',
+        lay.table.imported(),
         '  (import "env" "arena_ptr" (global $arena_ptr (mut i32)))',
     ]
     if lay.has_alloc:
@@ -1103,9 +1102,7 @@ def _adapter_fields(used: set[str], lay: _Layout) -> list[str]:
     for name in sorted(used, key=lambda n: _OPS[n].slot):
         fields.append(_OP_EMITTERS[name](lay))
     for name in sorted(used, key=lambda n: _OPS[n].slot):
-        fields.append(
-            f"  (elem (i32.const {_OPS[name].slot}) func $op_{name})"
-        )
+        fields.append(lay.table.op_segment(_OPS[name].slot, f"$op_{name}"))
     return fields
 
 
@@ -2593,17 +2590,18 @@ def emit_wasi_component(result: CompileResult, world: str = "cli") -> str:
 # design study, including a full compiled-handler echo prototype.
 #
 # Topology: identical to the cli world (MAIN owns memory/GC/arena/
-# cabi_realloc; adapter plants dispatch-table ops), extended with:
+# cabi_realloc; adapter plants the function table's ops), extended with:
 #   - the serve wrapper ``$serve_handle`` in the adapter, importing
-#     the wasi:http lowers directly (never through the dispatch
+#     the wasi:http lowers directly (never through the function
 #     table) plus MAIN's exported ``handle``/``alloc``/GC globals and
 #     its own map functions, which build the Request's headers and read
 #     the Response's (#1676: a Map is the module's own code),
-#   - a 32-slot dispatch table,
+#   - 32 host-op slots in the function table,
 #   - the wrap-table region accepted, arena placed above it exactly as
 #     the cli world places it above the GC statics.
 
-_SERVER_TABLE_SIZE = 32
+#: Host-op slots the server world's function table holds.
+_SERVER_OP_SLOTS = 32
 
 #: Server retptr slab (design §2.2).  Distinct from the cli ``_SLAB``
 #: so cli offsets stay byte-identical; "bwf"/"now" keys let the shared
@@ -2811,12 +2809,12 @@ def _transform_main_server(
     exported ``handle``, already validated on the CompileResult); the
     wrap-table region is ACCEPTED (map programs carry it — arena
     placement is unchanged, ``align8(gc_heap_start)`` sits above the
-    wrap region); the dispatch table is 32 slots; the extended import
+    wrap region); the function table has 32 host-op slots; the extended import
     grammar (``$``-suffixed names, per-param decls) is handled by the
     caller's ``_parse_server_imports``; memory min gets +1 page of
     GC-heap headroom past the arena (live-validated by the prototype).
     """
-    body = _module_body(wat)
+    body, table = extend_core_table(_module_body(wat), _SERVER_OP_SLOTS)
 
     kept: list[str] = []
     mem_idx = -1
@@ -2877,22 +2875,20 @@ def _transform_main_server(
         has_alloc=True,
         statics={"mtab": (statics_base, 0)},
         errtab=0,
+        table=table,
         main_results=(),
         slab_table=_SERVER_SLAB,
     )
 
     out = list(kept)
-    out.append(
-        f'  (table $wasi_tbl (export "vera.wasi_tbl") '
-        f"{_SERVER_TABLE_SIZE} {_SERVER_TABLE_SIZE} funcref)"
-    )
+    out.append(table.exported())
     out.append(
         f'  (global $wasi_arena_ptr (export "vera.wasi_arena_ptr") '
         f"(mut i32) (i32.const {bump_start}))"
     )
     out.append(_emit_cabi_realloc(arena_end, signal="trap" in used))
     for name in sorted(used, key=lambda n: used[n].slot):
-        out.append(_emit_shim(name, used[name]))
+        out.append(_emit_shim(name, used[name], table))
     return out, layout
 
 
@@ -3912,7 +3908,7 @@ def _server_adapter_fields(
 
     fields: list[str] = [
         '  (import "env" "memory" (memory 1))',
-        f'  (import "env" "tbl" (table {_SERVER_TABLE_SIZE} funcref))',
+        lay.table.imported(),
         '  (import "env" "arena_ptr" (global $arena_ptr (mut i32)))',
         '  (import "env" "alloc" (func $alloc (param i32) (result i32)))',
         *_GC_IMPORTS,
@@ -3951,9 +3947,7 @@ def _server_adapter_fields(
     fields.append(_serve_handle(lay, req, resp, statics_base))
     for name in sorted(used, key=lambda n: used[n].slot):
         fields.append(
-            f"  (elem (i32.const {used[name].slot}) "
-            f"func {_op_ident(name)})"
-        )
+            lay.table.op_segment(used[name].slot, _op_ident(name)))
     fields.append('  (export "handle" (func $serve_handle))')
     return fields
 
