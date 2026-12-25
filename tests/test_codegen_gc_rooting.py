@@ -522,11 +522,13 @@ public fn main(@Unit -> @Int)
 
 
 class TestHostWalkerGCRooting692:
-    """Pin the #692 fix: host-side tree walkers (``write_html`` /
-    ``write_json`` / ``write_md_block``) must root intermediate
-    WASM heap pointers on the shadow stack across recursion, so a
-    ``$gc_collect`` triggered by sub-allocs does not reclaim them
-    and corrupt the free list.
+    """Pin the #692 fix: the host-side tree walkers of HTML, JSON and
+    Markdown (``write_html`` / ``write_json`` / ``write_md_block``) had to
+    root intermediate WASM heap pointers on the shadow stack across
+    recursion, so a ``$gc_collect`` triggered by sub-allocs did not reclaim
+    them and corrupt the free list.  The three parsers are the library's
+    now (#1731) and build their trees in the module, so these programs hold
+    the module's own rooting at the same sizes.
 
     The bug was reported externally with the current `FAQ.md`
     body (~25 KB) as the trigger.  These tests use a checked-in
@@ -538,11 +540,9 @@ class TestHostWalkerGCRooting692:
     """
 
     def test_html_parse_500_element_siblings(self) -> None:
-        """500 ``<a>x</a>`` siblings — exercises ``write_html``'s
-        element branch (arr_ptr, name_ptr, wrapper_ptr) across
-        500 iterations.  Heap grows from 1 page to ~3 pages,
-        firing multiple ``$gc_collect`` cycles during the walk.
-        Pre-#692-fix this trapped with ``Out-of-bounds memory
+        """500 ``<a>x</a>`` siblings, each an element with its map and
+        its children's array, over several ``$gc_collect`` cycles.
+        Pre-#692-fix the host's ``write_html`` trapped with ``Out-of-bounds memory
         access`` at ``0xfffffffd`` from inside ``$alloc``."""
         src = """
 public fn main(@Unit -> @Unit)
@@ -619,15 +619,13 @@ public fn main(@Unit -> @Unit)
         assert _run_io(src) == "ok"
 
     def test_html_readers_over_900_parsed_elements(self) -> None:
-        """``html_query`` and ``html_to_string`` over 900 elements the
-        parser wrote.  The host's ``html_query`` wrote every match back
-        under one shadow-stack guard, which 100 matches overflowed in #692's
-        day, and the host's ``html_to_string`` recursed once a level: the
-        native parser nests each sibling ``p`` in the one before, and on
-        8f3f52fe this tree ended the program with ``maximum recursion depth
-        exceeded`` (#1731's Known Issues row).  The readers are the
-        library's now (#1731): they read the tree in the module over heap
-        frames and build their results there, so nothing is written back."""
+        """``html_query`` and ``html_to_string`` over 900 elements
+        ``html_parse`` read.  The host's ``html_query`` wrote every match
+        back under one shadow-stack guard, which 100 matches overflowed in
+        #692's day, and the host's ``html_to_string`` recursed once a level
+        of the tree the native parser made of these siblings, each nested in
+        the one before.  All three are the library's now (#1731): they read
+        and build the tree in the module over heap frames."""
         src = """
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
@@ -1037,8 +1035,7 @@ public fn main(-> @Int)
         ``Result.Ok``; ``_alloc_result_ok_i32`` roots the payload across
         the struct alloc.  300x under eager GC the matched substring reads
         back intact — pre-fix the Option block was swept during the
-        ``Result.Ok`` alloc.  (Same builder roots the Json / HtmlNode
-        payloads of ``json_parse`` / ``html_parse``.)"""
+        ``Result.Ok`` alloc."""
         src = """
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)

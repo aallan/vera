@@ -108,7 +108,6 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/introspect.py",
     "vera/builtin_domains.py",
     "vera/runtime/decimal.py",
-    "vera/runtime/html.py",
     "vera/runtime/regex.py",
     "vera/runtime/async_http.py",
     "vera/runtime/db.py",
@@ -386,9 +385,8 @@ public fn effects_probe(@String, @Nat -> @Int)
 #: The declarations `every_builtin_source()` makes, line for line and in
 #: order, as the base (313c04db) compiled them, with the row added since
 #: (`hash_key`, #1736: the JSON host builds a `Map<String, Json>`) where the
-#: registry's order puts it, and without the ten maths imports and
-#: `html_to_string`, `html_query` and `html_text`, which the module
-#: defines (#1731).
+#: registry's order puts it, and without the ten maths imports and the four
+#: of HTML, which the module defines (#1731).
 _EVERY_BUILTIN_IMPORTS = (
     '(import "vera" "regex_find" (func $vera.regex_find (param i32 i32 i32 i32) (result i32)))',
     '(import "vera" "regex_find_all" (func $vera.regex_find_all (param i32 i32 i32 i32) (result i32)))',
@@ -409,7 +407,6 @@ _EVERY_BUILTIN_IMPORTS = (
     '(import "vera" "decimal_to_float" (func $vera.decimal_to_float (param i32) (result f64)))',
     '(import "vera" "decimal_to_string" (func $vera.decimal_to_string (param i32) (result i32) (result i32)))',
     '(import "vera" "host_decref_handle" (func $vera.host_decref_handle (param i32) (param i32)))',
-    '(import "vera" "html_parse" (func $vera.html_parse (param i32 i32) (result i32)))',
     '(import "vera" "hash_key" (func $vera.hash_key (result i64)))',
     '(import "vera" "contract_fail" (func $vera.contract_fail (param i32 i32)))',
     '(import "vera" "trap" (func $vera.trap (param i32 i32 i32)))',
@@ -463,8 +460,8 @@ _EVERY_EFFECT_IMPORTS = (
 )
 def test_the_declaration_order_is_the_bases(source: str, golden: tuple[str, ...]) -> None:
     """Every declaration line as the base wrote it, in the base's order: the
-    families in their order, each family's rows in theirs (seven families keep
-    theirs unsorted, html, async, db, random and math among them), a
+    families in their order, each family's rows in theirs (several keep
+    theirs unsorted, async, db and random among them), a
     per-instance row's instances by name, and each line's WAT types, so a row
     whose types are wrong is red here although every reader follows it."""
     compiled = pipeline.compile(source)
@@ -1230,12 +1227,12 @@ def test_one_set_holds_the_imports_the_emitted_code_calls() -> None:
     source = (ROOT / "vera" / "codegen" / "compilability.py").read_text(encoding="utf-8")
     assert not re.findall(r"^\s*_[A-Z]+_BUILTINS\s*=", source, re.MULTILINE)
     assert not re.findall(r"_host_imports_used\.(?:add|update)\(", source)
-    generator = pipeline.compile(probe_source(BUILTINS["html_parse"])).generator
+    generator = pipeline.compile(probe_source(BUILTINS["regex_match"])).generator
     assert generator is not None
     per_family = [a for a in vars(generator)
                   if re.fullmatch(r"_[a-z]+_(ops_used|imports)", a)]
     assert per_family == []
-    assert "html_parse" in generator._host_imports_used
+    assert "regex_match" in generator._host_imports_used
 
 
 def test_builtins_json_reads_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
