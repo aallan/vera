@@ -2490,6 +2490,32 @@
     ]
   },
   {
+    "id": "ch09_unicode_text",
+    "file": "ch09_unicode_text.vera",
+    "chapter": 9,
+    "title": "Unicode in the text built-ins: case, classes, white space, clusters (#509)",
+    "level": "run",
+    "spec_ref": "Section 9.6.22",
+    "expected_stdout": "upper STRASSE, \u02bcN \u039a\u0391\u039b\u0397\u039c\u0388\u03a1\u0391\nlower \u00e9cole \u03bf\u03b4\u03bf\u03c2 \u03c3\u03bf\u03c6\u03bf\u03c2, \u03c3\nsigma true true true true\ncapitalize \u00c9cole Ssa \u01c5b \u0391\u03c2\ndigit true false false\nalpha true true false false\nalphanumeric true false\nwhitespace true false\nupper case true false false false\nlower case true false false true\nstrip true\ntrims true true\nwords [un, deux, trois]\nline ends 3\nclusters [e\u0301][\uac01][\u0915\u094d\u0937][\ud83d\udc69\u200d\ud83d\udc69\u200d\ud83d\udc67][\ud83c\uddec\ud83c\udde7][\ud83c\uddeb\ud83c\uddf7][\ud83c\udde9]\nnone 0\n",
+    "expected_exit": 0,
+    "features": [
+      "string_upper",
+      "string_lower",
+      "string_capitalize",
+      "string_is_digit",
+      "string_is_alpha",
+      "string_is_alphanumeric",
+      "string_is_whitespace",
+      "string_is_upper",
+      "string_is_lower",
+      "string_strip",
+      "string_trim_start",
+      "string_trim_end",
+      "string_words",
+      "string_graphemes"
+    ]
+  },
+  {
     "id": "ch09_type_conversions",
     "file": "ch09_type_conversions.vera",
     "chapter": 9,

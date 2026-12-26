@@ -1,16 +1,14 @@
 -- Standard library: the character boundary, string_chars, string_reverse,
--- base64_decode and url_decode (spec 9.6.13, 9.6.16, 9.6.17, 9.6.22), the
--- string classifiers and string_capitalize (spec 9.6.22), and the four
--- functions of the library's own its parsers share (spec 9.1.2):
--- vera_byte_at, vera_char_end, vera_code_point and vera_utf8.
+-- base64_decode and url_decode (spec 9.6.13, 9.6.16, 9.6.17, 9.6.22), and
+-- the functions of the library's own that its files share (spec 9.1.2):
+-- vera_byte_at, vera_char_end, vera_code_point and vera_utf8, which read and
+-- write text, vera_digit and vera_number, which read a constant table, and
+-- vera_ascii_lower and vera_ascii_upper.
 --
 -- A character boundary is written once, in string_is_char_boundary: every
 -- built-in that takes a position requires one there (string_slice's
 -- declared requires calls it), and string_chars splits a string at them.
--- Each class is written once: a digit is a byte 0x30..0x39; a letter is a
--- character string_upper and string_lower map apart, its case the one
--- string_upper leaves alone or string_lower leaves alone; whitespace is what
--- string_trim_start removes.
+-- What Unicode says of a character is unicode.vera's.
 
 -- Whether the byte offset @Nat.0 is on a character boundary of @String.0
 -- (spec 9.6.13): outside its bytes (the start, the end or past it, where a
@@ -93,6 +91,77 @@ where {
     } else {
       vc_more(@String.0, @Nat.2 + 1, @Nat.1 - 1, @Nat.0 % 65536 * 64 + vera_byte_at(@String.0, @Nat.2) % 64)
     }
+  }
+}
+
+-- A constant table is a string: numbers in base-64 digits, each one
+-- character, that count from "0".  The digit of the table @String.0 at
+-- @Nat.0.
+private fn vera_digit(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(@Nat.result < 64)
+  effects(pure)
+{
+  (vera_byte_at(@String.0, @Nat.0) + 16) % 64
+}
+
+-- The number of four digits the table @String.0 holds at @Nat.0.
+private fn vera_number(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  ((vera_digit(@String.0, @Nat.0) * 64 + vera_digit(@String.0, @Nat.0 + 1)) * 64 + vera_digit(@String.0, @Nat.0 + 2)) * 64 + vera_digit(@String.0, @Nat.0 + 3)
+}
+
+-- @String.0 with its ASCII capital letters in lower case: how a protocol
+-- that compares names by ASCII letters alone reads one (html.vera).  A string
+-- with none is given back as it is, not copied.
+private fn vera_ascii_lower(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if al_capital(@String.0, 0) then {
+    let @Array<Byte> = array_map(string_to_bytes(@String.0), fn(@Byte -> @Byte) effects(pure) { if byte_to_int(@Byte.0) >= 65 && byte_to_int(@Byte.0) <= 90 then { match int_to_byte(byte_to_int(@Byte.0) + 32) { Some(@Byte) -> @Byte.0, None -> @Byte.0 } } else { @Byte.0 } });
+    match bytes_to_string(@Array<Byte>.0) {
+      Ok(@String) -> @String.0,
+      Err(@String) -> ""
+    }
+  } else {
+    @String.0
+  }
+}
+where {
+  -- Whether @String.0 holds an ASCII capital letter from its byte @Nat.0 on.
+  fn al_capital(@String, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 >= string_length(@String.0) then {
+      false
+    } else {
+      if vera_byte_at(@String.0, @Nat.0) >= 65 && vera_byte_at(@String.0, @Nat.0) <= 90 then {
+        true
+      } else {
+        al_capital(@String.0, @Nat.0 + 1)
+      }
+    }
+  }
+}
+
+-- @String.0 with its ASCII small letters in upper case.
+private fn vera_ascii_upper(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Array<Byte> = array_map(string_to_bytes(@String.0), fn(@Byte -> @Byte) effects(pure) { if byte_to_int(@Byte.0) >= 97 && byte_to_int(@Byte.0) <= 122 then { match int_to_byte(byte_to_int(@Byte.0) - 32) { Some(@Byte) -> @Byte.0, None -> @Byte.0 } } else { @Byte.0 } });
+  match bytes_to_string(@Array<Byte>.0) {
+    Ok(@String) -> @String.0,
+    Err(@String) -> ""
   }
 }
 
@@ -262,66 +331,5 @@ where {
         }
       }
     }
-  }
-}
-
-private fn string_is_digit(@String -> @Bool)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  string_length(@String.0) > 0 && array_all(string_to_bytes(@String.0), fn(@Byte -> @Bool) effects(pure) { byte_to_int(@Byte.0) >= 48 && byte_to_int(@Byte.0) <= 57 })
-}
-
-private fn string_is_alpha(@String -> @Bool)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  string_length(@String.0) > 0 && array_all(string_chars(@String.0), fn(@String -> @Bool) effects(pure) { string_upper(@String.0) != string_lower(@String.0) })
-}
-
-private fn string_is_alphanumeric(@String -> @Bool)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  string_length(@String.0) > 0 && array_all(string_chars(@String.0), fn(@String -> @Bool) effects(pure) { string_is_alpha(@String.0) || string_is_digit(@String.0) })
-}
-
-private fn string_is_whitespace(@String -> @Bool)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  string_length(@String.0) > 0 && string_length(string_trim_start(@String.0)) == 0
-}
-
-private fn string_is_upper(@String -> @Bool)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  string_upper(@String.0) == @String.0 && string_lower(@String.0) != @String.0
-}
-
-private fn string_is_lower(@String -> @Bool)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  string_lower(@String.0) == @String.0 && string_upper(@String.0) != @String.0
-}
-
-private fn string_capitalize(@String -> @String)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  let @Array<String> = string_chars(@String.0);
-  if array_length(@Array<String>.0) == 0 then {
-    @String.0
-  } else {
-    string_concat(string_upper(string_join(array_slice(@Array<String>.0, 0, 1), "")), string_lower(string_join(array_slice(@Array<String>.0, 1, array_length(@Array<String>.0)), "")))
   }
 }

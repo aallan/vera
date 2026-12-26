@@ -85,8 +85,8 @@ LIBRARY_DIR = Path(__file__).parent / "library"
 #: The library's files, by name, in the order they are injected: the
 #: order of the source buffer the injected declarations' spans index into.
 LIBRARY_FILES: tuple[str, ...] = (
-    "core", "option", "result", "array", "string", "io", "math", "json",
-    "html", "markdown", "decimal", "regex", "request", "response",
+    "core", "option", "result", "array", "string", "unicode", "io", "math",
+    "json", "html", "markdown", "decimal", "regex", "request", "response",
 )
 
 @functools.lru_cache(maxsize=None)
@@ -346,10 +346,11 @@ def _file_names(name: str) -> frozenset[str]:
     """The functions and data types the library file *name* declares, its
     `vera_` helpers among them, read off the file, so a declaration joins by
     being written there.  No other library file names one of the maths
-    file's, the `Decimal` file's or the regular expressions', so a program is
-    compiled with one only when it, or a module it imports, does (#1731): the maths file is
-    about 1,500 lines, and checking it into every program made a trivial
-    program's compile nine times slower."""
+    file's, the `Decimal` file's, the regular expressions' or the Unicode
+    file's, so a program is compiled with one only when it, or a module it
+    imports, does (#1731, #509): the maths file is about 1,500 lines, and
+    checking it into every program made a trivial program's compile nine
+    times slower."""
     return frozenset(
         tld.decl.name for tld in _library_program().declarations
         if isinstance(tld.decl, (ast.FnDecl, ast.DataDecl))
@@ -842,7 +843,7 @@ def prelude_declarations(
         **{
             name: (_mentions(program, _file_names(name))
                    or _modules_demand(modules, _file_names(name)))
-            for name in ("math", "decimal", "regex")
+            for name in ("math", "decimal", "regex", "unicode")
         },
         **{
             http_type.lower(): entry_http or _modules_demand(

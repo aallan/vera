@@ -155,8 +155,8 @@ data VeraRegexPart {
 
 -- The ranges of the shorthand the letter @Nat.0 names, or [] where it names
 -- none.  The sets are ASCII ones and are written here (spec 9.6.20): they are
--- not string_is_digit's or string_is_whitespace's, whose classes may widen
--- (#509) without a pattern matching anything new.
+-- not string_is_digit's or string_is_whitespace's, which are Unicode's
+-- (unicode.vera).
 private fn vera_regex_shorthand(@Nat -> @Array<Nat>)
   requires(true)
   ensures(true)
