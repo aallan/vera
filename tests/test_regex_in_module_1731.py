@@ -272,6 +272,7 @@ _REFUSED = {
     "star of the start": "^*", "count of a boundary": "\\b{1}", "brace": "a{", "brace with a comma": "a{,3}",
     "brace not closed": "a{2", "leading zero": "a{01}", "second leading zero": "a{1,02}",
     "large": "a{1001}", "large with no end": "a{1001,}", "large and reversed": "a{1001,2}",
+    "larger count large": "a{2,1001}", "weight, one over": "(a{143}){7}",
     "larger than an integer": "a{99999999999999999999}", "reversed": "a{3,2}", "zero": "a{0}",
     "zero to zero": "a{0,0}", "one": "a{1}", "one to one": "a{1,1}", "zero to one": "a{0,1}",
     "zero or more": "a{0,}", "one or more": "a{1,}", "equal counts": "a{7,7}",
@@ -533,6 +534,10 @@ _PINS: dict[str, tuple[Call, tuple[bool, str | None, list[str], str]]] = {
                    (True, "abcdefghij", ["abcdefghij"], "iaabcdefghij")),
     "a group not taken": (("b", "(a)|b", "<\\1>"), (True, "b", ["b"], "<>")),
     "a dollar is itself": (("ab", "a", "$1$&\\\\"), (True, "a", ["a"], "$1$&\\b")),
+    # The largest counts and weight: `_REFUSED` holds the same, one over.
+    **{f"at the limit, {pattern}": (("a" * 1001, pattern, "-"), (True, "a" * 1000, ["a" * 1000], "-a"))
+       for pattern in ("a{1000}", "a{2,1000}", "(a{100}){10}")},
+    "one short of the limit": (("a" * 999, "(a{100}){10}", "-"), (False, None, [], "a" * 999)),
 }
 
 #: Refusals by hand: a pattern, and `Err`'s text.
@@ -723,8 +728,6 @@ def test_repro_a_call_costs_its_pattern_as_the_section_says(name: str) -> None:
     assert large[1] <= ratio * small[1], (name, small[1], large[1])
 
 
-@pytest.mark.xfail(strict=True, reason="a reused block keeps old addresses in the words its "
-                   "builder does not write: fix/1731-clean-blocks clears them")
 def test_repro_what_a_call_holds_does_not_grow_with_its_input() -> None:
     """The section bounds a call's memory by its pattern, never by its input.
 
