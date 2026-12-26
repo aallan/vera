@@ -34,7 +34,6 @@ from vera.types import (
     BYTE,
     INT,
     NAT,
-    NEVER,
     STRING,
     UNIT,
     AdtType,
@@ -61,6 +60,7 @@ from vera.types import (
     state_cell_decl_equal,
     substitute,
     types_equal,
+    yields_no_value,
 )
 
 
@@ -284,12 +284,6 @@ def _no_call(_call: ast.Expr) -> str | None:
     return None
 
 
-def _always_throws(ty: Type) -> bool:
-    """Whether a handler's body of type *ty* always throws (`Never`), so
-    the handler's value is its clause's."""
-    return isinstance(ty, PrimitiveType) and ty.name == "Never"
-
-
 def _no_guarded_subtraction(_sub: ast.Expr) -> bool:
     """A subtraction-guard oracle that guards none: in an `@Int` arm every
     subtraction can go below zero as far as the join knows (a `@Nat`
@@ -358,7 +352,7 @@ def _constrains(ty: Type, joined_base: Type) -> bool:
         return isinstance(joined_base, TypeVar) and base.name == joined_base.name
     if isinstance(base, UnknownType):
         return False
-    return not (isinstance(base, PrimitiveType) and base.name == "Never")
+    return not yields_no_value(base)
 
 
 def _shared_facts(
@@ -646,16 +640,16 @@ class ControlFlowMixin:
         the values before it give, *onto*: a `match`'s arms (spec §4.9) and
         an array literal's elements with nothing expected of the literal
         (spec §4.12.1), one value at a time (`_join`, #1668); `None` where
-        no type holds the two.  A value that does not complete (`Never`)
-        takes no part.  Where the values so far leave a position open and
+        no type holds the two.  A value that does not complete (`Never`),
+        or of a type the check does not know, takes no part.  Where the values so far leave a position open and
         this one leaves none, it is this value's type, with any part it
         leaves unknown given by them; otherwise it is theirs, with each
         position they leave open given by this value (`_join_either`).
         The facts the join states are `_value_join`'s, read over every
         value at once."""
-        if types_equal(onto, NEVER):
+        if isinstance(onto, UnknownType) or yields_no_value(onto):
             return ty
-        if types_equal(ty, NEVER):
+        if isinstance(ty, UnknownType) or yields_no_value(ty):
             return onto
         if contains_typevar(onto) and not contains_typevar(ty):
             outcome = self._join_parts(onto, ty)
@@ -696,9 +690,9 @@ class ControlFlowMixin:
             return then_ty
 
         # Never propagation
-        if types_equal(then_ty, NEVER):
+        if yields_no_value(then_ty):
             return else_ty
-        if types_equal(else_ty, NEVER):
+        if yields_no_value(else_ty):
             return then_ty
 
         # Branches must have compatible types.  The `if` has the type the
@@ -1192,7 +1186,7 @@ class ControlFlowMixin:
         if expected is None:
             return None
         scrut = base_type(expected)  # refinements do not change matchability
-        if isinstance(scrut, UnknownType) or types_equal(scrut, NEVER):
+        if isinstance(scrut, UnknownType) or yields_no_value(scrut):
             return None
         if isinstance(scrut, PrimitiveType):
             return scrut
@@ -2686,7 +2680,7 @@ class ControlFlowMixin:
             # that re-throws (`Never`) or that the check refused states
             # nothing, and the join leaves the body's type; a body that
             # always throws gives the clause's.
-            if joined is None or _always_throws(joined):
+            if joined is None or yields_no_value(joined):
                 joined = clause_type
             elif (merged := self._join_either(clause_type, joined)) is not None:
                 joined = self._value_join(merged, arms)
