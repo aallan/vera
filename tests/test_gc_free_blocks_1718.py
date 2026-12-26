@@ -291,6 +291,14 @@ def _counted(source: str, eager: bool, monkeypatch: pytest.MonkeyPatch,
     return _child(instrument(_wat(source, eager, monkeypatch)), "main", args)
 
 
+#: `$alloc_clear` as an allocator that clears nothing has it.
+_KEEPS_OLD_WORDS = """\
+  (func $alloc_clear (param $ptr i32) (param $total i32) (result i32)
+    local.get $ptr
+  )
+"""
+
+
 @contextmanager
 def _without_phase_1b(
     monkeypatch: pytest.MonkeyPatch, *, stale_words: bool = True,
@@ -299,18 +307,15 @@ def _without_phase_1b(
     phase, under which a cell's program marks the free blocks it names, so
     the cell shows that its run meets the class.  The base also handed out
     a reused block with its old words in it, which is how these programs
-    name free blocks, so `$alloc_take`'s clearing is dropped too, unless
+    name free blocks, so `$alloc_with`'s clearing is dropped too, unless
     *stale_words* is false: an integer names one without them."""
     from vera.codegen import assembly
 
-    clear = assembly._ALLOC_TAKE.index("    ;; Clear the span past the header")
-    end = assembly._ALLOC_TAKE.rindex("    local.get $node\n  )")
     with monkeypatch.context() as patch:
         patch.setattr(assembly.AssemblyMixin, "_emit_gc_unbase_free",
                       staticmethod(lambda: ""), raising=False)
         if stale_words:
-            patch.setattr(assembly, "_ALLOC_TAKE", assembly._ALLOC_TAKE[:clear]
-                          + assembly._ALLOC_TAKE[end:])
+            patch.setattr(assembly, "_ALLOC_CLEAR", _KEEPS_OLD_WORDS)
         yield
 
 
@@ -803,7 +808,7 @@ def test_repro_an_integer_equal_to_a_free_block_marks_nothing(
     """An `Array<Int>` whose elements are the heap's body addresses, live
     while the program allocates, marks no free block: the base check
     refuses a free block whatever word names it.  Zeroing a block when it
-    is reused, which `$alloc_take` does (#1731), leaves this cell red
+    is handed out, which `$alloc_with` does (#1731), leaves this cell red
     without that check, as it does the free blocks' links."""
     import re
 

@@ -325,41 +325,90 @@ class TestBitmapCoversTheTopGranule1382:
     """Phase 0 must size the bitmap to cover the LAST heap granule.
 
     ``bm_bytes = (heap_ptr - heap_start + 63) >> 6`` (``$gc_heap_need``).
-    The final byte is partial (the top granules' bits live in it), and
-    rounding down puts it outside two spans at once: the bytes the collector
-    clears when it is done with the bitmap, so its bits would be in the
-    block the next bump takes there, and set in the bitmap a later
-    collection builds over it, where a dead interior address could read as a
-    base; and the room the allocator keeps above ``$heap_ptr``, so the write
-    is one byte past it when the heap ends at its usable end.
+    The final byte is partial — the top granules' bits live in it — and
+    rounding down puts it outside two spans at once: the zeroing loop, so
+    stale base bits from an earlier collection survive into the next one
+    and can make a dead interior address read as a base; and the room the
+    allocator keeps above ``$heap_ptr``, so the write is one byte past it
+    when the heap ends at its usable end.
 
-    Pinned twice over, behaviourally and structurally.  The behaviour needs
-    the heap to grow past a bitmap byte boundary with nothing freed: a sweep
-    that frees a block lets the next request reuse it, and ``$heap_ptr``
-    stays where it was.
+    Pinned twice over, behaviourally and structurally.
+
+    Reaching it behaviourally takes three conditions at once, which is why
+    an earlier attempt here concluded — wrongly — that it could not be
+    done: the heap must GROW past a bitmap byte boundary with nothing
+    freed (a sweep that reuses blocks leaves ``$heap_ptr`` still, and the
+    planted candidate then lands on a legitimate base); the final partial
+    byte must be poisoned, since it is the stale-bit path and not the
+    write path that rounding up protects; and the sentinel must have bit 0
+    CLEAR, or the mark bit's ``| 1`` lands on a bit that is already set and
+    the corruption is invisible.  The earlier attempt missed the first two
+    and used ``0xABCDEF01`` for the third, so it stayed green against the
+    mutation and the negative claim went into a docstring.  Recorded here
+    because a green test that cannot fail is worse than no test.
     """
 
-    def test_the_final_partial_byte_is_clear_after_a_collection(
+    def test_stale_bit_in_the_final_partial_byte_cannot_mark(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Every object is rooted, so each allocation collects and then bumps
-        over the bitmap that collection built: the block it takes, and the
-        memory past it, hold none of the bitmap's bits (spec §12.5.2)."""
+        """A poisoned final byte must not make a non-base look like one.
+
+        Grows the heap past a bitmap byte boundary with every object
+        rooted, so nothing is freed and no reuse pins ``$heap_ptr``; sets
+        the byte the mutation writes but never zeroes to ``0xFF``; then
+        plants a NON-base candidate whose granule lives in that byte —
+        the interior of the last object, which passes both cheap tests.
+
+        Rounded up, the byte is inside the zeroed span, the stale
+        bits are cleared, the candidate is refused, and the live word one
+        below it survives.  Without it the byte is never zeroed, the
+        poison reads back as a set base bit, and Phase 2b ORs the mark bit
+        into that live word.  The sentinel keeps bit 0 clear so a
+        single-bit change is visible.
+        """
         monkeypatch.setenv("VERA_EAGER_GC", "1")
-        heap_start = _heap_start(_compile_ok(_HARNESS_SRC).wat or "")
+        wat = _compile_ok(_HARNESS_SRC).wat or ""
+        heap_start = _heap_start(wat)
         gc = _Gc(*_gc_harness(monkeypatch))
-        partial = 0
-        for _ in range(40):
-            top = gc.heap_ptr.value(gc.store)
-            assert isinstance(top, int)
-            granules = (top - heap_start) >> 3
-            partial += granules % 8 != 0
+
+        def granules() -> int:
+            hp = gc.heap_ptr.value(gc.store)
+            assert isinstance(hp, int)
+            return (hp - heap_start) >> 3
+
+        bases: list[int] = []
+        for _ in range(30):
             addr = gc.alloc(gc.store, 24)
-            assert addr == top + 4, "the block was not bumped"
-            for at in range(addr, top + (granules >> 3) + 8, 4):
-                assert gc.read_u32(at) == 0, (granules, at - top)
+            assert isinstance(addr, int)
+            bases.append(addr)
+            gc.push_root(addr)  # rooted: nothing is freed, so the heap grows
+        if granules() % 8 == 0:
+            # Land off the byte boundary, so the top granule really does
+            # sit in a partial final byte.
+            addr = gc.alloc(gc.store, 24)
+            assert isinstance(addr, int)
+            bases.append(addr)
             gc.push_root(addr)
-        assert partial, "the top granule never sat in a partial byte"
+        assert granules() % 8 != 0, "top granule must sit in a partial byte"
+
+        bm_base = gc.heap_ptr.value(gc.store)
+        assert isinstance(bm_base, int)
+        gc.write_u32(bm_base + (granules() >> 3), 0xFFFFFFFF)
+
+        candidate = bases[-1] + 8  # interior of a live object: not a base
+        assert (candidate - heap_start) & 7 == 4, "must pass the alignment test"
+        assert candidate not in bases, "candidate must not be a real base"
+        assert ((candidate - heap_start) >> 3) >> 3 == granules() >> 3, (
+            "candidate's granule must live in the poisoned final byte"
+        )
+        gc.write_u32(candidate - 4, 0xABCDEF00)  # bit 0 clear: `| 1` is visible
+        gc.push_root(candidate)
+        gc.alloc(gc.store, 8)  # eager GC: collects first
+
+        assert gc.read_u32(candidate - 4) == 0xABCDEF00, (
+            "a stale bit in the unzeroed final bitmap byte let a non-base "
+            "candidate be marked, and the mark store landed in live data"
+        )
 
     def test_phase_0_sizes_the_bitmap_inclusively(self) -> None:
         """Phase 0 sizes the bitmap by ``$gc_heap_need`` (the one place the
@@ -388,8 +437,8 @@ class TestBitmapCoversTheTopGranule1382:
             "i64.const", "6", "i64.shr_u", "i64.add",
         ], (
             f"$gc_heap_need drifted: {need!r}. Without the `+ 63` the "
-            f"partial final byte falls outside what the collector "
-            f"clears and the room the allocator keeps.")
+            f"partial final byte falls outside the zeroing loop and the "
+            f"room the allocator keeps.")
 
     def test_bitmap_bit_capacity_exceeds_the_top_granule_index(
         self, monkeypatch: pytest.MonkeyPatch,

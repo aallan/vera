@@ -12,12 +12,14 @@ times the heap its trees took.  And `url_join` reads the word past a
 so a `UrlParts` built where an array had been was joined with delimiters it
 does not have.
 
-The promise is kept once for each source of a block.  `$alloc_take`, which
-every reuse of a free block goes through, clears the span it hands out; and
-`$gc_collect` clears the bitmap it built above `$heap_ptr` when it is done
-with it, so what a bump takes next is zero.  The tests read the blocks
-through the module's own allocator, then the three shapes the compiler
-leaves words unwritten in, then what a program sees.
+The promise is kept in one place, `$alloc_clear`, `$alloc_with`'s one exit,
+which clears the span of the block it hands out, reused or bumped.  Memory above `$heap_ptr` is
+not zero between allocations: the collector's bitmap stands there, and the
+walk that ranks a `decreases` measure over a data type.  So the collector also
+clears its bitmap's room before it reads a bit of it.  The tests read the
+blocks through the module's own allocator, then the three shapes the compiler
+leaves words unwritten in, then what that walk leaves, then what a program
+sees.
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ import wasmtime
 
 from tests import pipeline
 from tests.codegen_helpers import _compile_ok
-from tests.test_alloc_split_merge_2016 import _EXPORTS, _fenced, _Heap, _span
+from tests.test_alloc_split_merge_2016 import _EXPORTS, _fenced, _Heap, _span, _usable
 
 #: No word of a block the tests write: neither an address nor zero.
 _DIRT = 0xA5A5A5A5
@@ -71,6 +73,34 @@ def test_repro_a_reused_block_does_not_keep_its_link() -> None:
     assert heap.u32(first) == 0
 
 
+def test_repro_a_block_found_from_the_list_s_head_is_zero() -> None:
+    """The heap is full and the last walk ran out, so the next starts at the
+    end of the list and the block before it is found by the second walk."""
+    heap = _Heap(spare=0)
+    _, block, right = _fenced(heap, 40)
+    _dirty(heap, block + 4, right - 4)
+    heap.alloc(_usable(heap.start, heap.mem_end) - heap.heap_ptr - 4)
+    pressed = len(heap.pressed)
+    assert heap.alloc(40) == block
+    assert len(heap.pressed) == pressed, "it was found after a collection"
+    assert not any(_block(heap, block, 40))
+
+
+def test_repro_a_block_a_collection_freed_is_zero() -> None:
+    """The heap is full of dropped blocks: the allocation collects and takes
+    one in the walk it retries."""
+    heap = _Heap(spare=0)
+    for _ in range(10_000):
+        top, pressed = heap.heap_ptr, len(heap.pressed)
+        block = heap.alloc(200)
+        if len(heap.pressed) > pressed:
+            break
+        _dirty(heap, block, block + 200)
+    assert len(heap.pressed) == pressed + 1 and heap.heap_ptr == top
+    assert block < top
+    assert not any(_block(heap, block, 200))
+
+
 def test_the_neighbours_of_a_reused_block_keep_their_bytes() -> None:
     """What is cleared ends where the block does: the rest keeps its header
     and its link, and the block after it its bytes."""
@@ -86,16 +116,15 @@ def test_the_neighbours_of_a_reused_block_keep_their_bytes() -> None:
         assert heap.size(right) == 8
 
 
-def test_repro_memory_above_the_heap_is_zero_after_a_collection() -> None:
-    """The collector's bitmap stands there, a bit for each block."""
-    heap = _Heap()
-    roots: list[int] = []
-    for more in (*[1] * 130, 2000):
-        roots += [heap.alloc(4) for _ in range(more)]
-        heap.keep(*roots)
-        heap.collect()
-        assert heap.free_list() == []
-        assert not any(_bytes(heap, heap.heap_ptr, heap.mem_end)), len(roots)
+def test_repro_a_bumped_block_is_zero_at_every_size() -> None:
+    """Whatever stood above `$heap_ptr`, at the sizes of the reuse test."""
+    for size in (*range(301), 1000, 4096, 5001):
+        heap = _Heap()
+        top = heap.heap_ptr
+        _dirty(heap, top, top + _span(size) + 64)
+        assert heap.alloc(size) == top + 4, size
+        assert not any(_block(heap, top + 4, size)), size
+        assert heap.u32(heap.heap_ptr) == _DIRT, size
 
 
 # ---------------------------------------------------------------------------
@@ -136,18 +165,18 @@ public fn nine(@Int -> @String)
 
 
 @functools.cache
-def _shapes_module() -> tuple[wasmtime.Engine, wasmtime.Module]:
-    wat = (_compile_ok(_SHAPES).wat or "").rstrip()
+def _module(source: str) -> tuple[wasmtime.Engine, wasmtime.Module]:
+    wat = (_compile_ok(source).wat or "").rstrip()
     assert wat.endswith(")")
     engine = wasmtime.Engine()
     return engine, wasmtime.Module(engine, wat[:-1] + _EXPORTS + ")")
 
 
-class _Shapes(_Heap):
-    """The allocator of the module that builds the three shapes."""
+class _Program(_Heap):
+    """The allocator of *source*'s module."""
 
-    def __init__(self) -> None:
-        engine, module = _shapes_module()
+    def __init__(self, source: str = _SHAPES) -> None:
+        engine, module = _module(source)
         self.store = wasmtime.Store(engine)
         linker = wasmtime.Linker(engine)
         linker.define_unknown_imports_as_traps(module)
@@ -175,7 +204,7 @@ class _Shapes(_Heap):
 
 def test_repro_a_constructor_s_gap_is_zero() -> None:
     """`Box(Int)`: a tag, a gap of 4 bytes, the field."""
-    heap = _Shapes()
+    heap = _Program()
     ptr = heap.build("boxed")
     assert heap.size(ptr) == 16
     assert _block(heap, ptr, 16) == bytes(8) + (7).to_bytes(8, "little") + bytes(4)
@@ -183,7 +212,7 @@ def test_repro_a_constructor_s_gap_is_zero() -> None:
 
 def test_repro_a_closure_s_gap_is_zero() -> None:
     """A captured `Int`: the function's index, a gap of 4 bytes, the capture."""
-    heap = _Shapes()
+    heap = _Program()
     ptr = heap.build("adder")
     assert heap.size(ptr) == 16
     assert _block(heap, ptr, 16)[4:] == bytes(4) + (7).to_bytes(8, "little") + bytes(4)
@@ -191,10 +220,135 @@ def test_repro_a_closure_s_gap_is_zero() -> None:
 
 def test_repro_the_slack_after_a_text_is_zero() -> None:
     """Nine bytes: the collector reads the last word whole."""
-    heap = _Shapes()
+    heap = _Program()
     ptr = heap.build("nine")
     assert heap.size(ptr) == 12
     assert _block(heap, ptr, 9) == b"x" * 9 + bytes(3)
+
+
+# ---------------------------------------------------------------------------
+# What the walk of a `decreases` measure leaves above `$heap_ptr`
+# ---------------------------------------------------------------------------
+
+_WALKS = """
+public data Tree {
+  Leaf,
+  Node(Tree, Int, Tree)
+}
+
+public fn grown(@Nat -> @Tree)
+  requires(true)
+  ensures(true)
+  decreases(@Nat.0)
+  effects(pure)
+{
+  if @Nat.0 == 0 then {
+    Leaf
+  } else {
+    Node(grown(@Nat.0 - 1), 2, grown(@Nat.0 - 1))
+  }
+}
+
+private fn same(@Tree -> @Tree)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  @Tree.0
+}
+
+private fn other(@Tree -> @Tree)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  Leaf
+}
+
+public fn found(@Tree -> @Int)
+  requires(true)
+  ensures(true)
+  decreases(@Tree.0)
+  effects(pure)
+{
+  match @Tree.0 {
+    Leaf -> 0,
+    Node(@Tree, @Int, @Tree) -> found(same(@Tree.0)) + @Int.0
+  }
+}
+
+public fn not_found(@Tree -> @Int)
+  requires(true)
+  ensures(true)
+  decreases(@Tree.0)
+  effects(pure)
+{
+  match @Tree.0 {
+    Leaf -> 0,
+    Node(@Tree, @Int, @Tree) -> not_found(other(@Tree.1)) + @Int.0
+  }
+}
+"""
+
+
+def _walked(name: str, value: int) -> _Program:
+    """The heap after *name* ranked a tree of 31 nodes at run time, every
+    block of it live."""
+    heap = _Program(_WALKS)
+    assert "$dec_size_" in (_compile_ok(_WALKS).wat or "")
+    tree = heap.exports["grown"](heap.store, 5)
+    assert isinstance(tree, int)
+    heap.keep(tree)
+    assert heap.exports[name](heap.store, tree) == value
+    assert heap.free_list() == []
+    assert any(_bytes(heap, heap.heap_ptr, heap.heap_ptr + 64)), "no walk ran"
+    return heap
+
+
+def _blocks(heap: _Heap) -> list[int]:
+    found, at = [], heap.start + 4
+    while at < heap.heap_ptr:
+        found.append(at)
+        at = heap.end(at) + 4
+    return found
+
+
+def _a_collection_reads_no_bit_of_the_walk(heap: _Heap) -> None:
+    """Each address inside a block that is not its base is a root, as an
+    integer may be: a bit left in the bitmap's room passes one for a base,
+    and the mark is then written inside a live block."""
+    blocks = _blocks(heap)
+    inside = [at for b in blocks for at in range(b + 8, heap.end(b), 8)]
+    before = [_block(heap, b, heap.size(b)) for b in blocks]
+    heap.keep(*blocks, *inside)
+    heap.collect()
+    assert [_block(heap, b, heap.size(b)) for b in blocks] == before
+    granules = (heap.heap_ptr - heap.start) // 8
+    room = _bytes(heap, heap.heap_ptr, heap.heap_ptr + (granules + 7) // 8)
+    assert [heap.start + 8 * g + 4 for g in range(granules)
+            if room[g // 8] >> g % 8 & 1] == blocks
+
+
+def test_repro_a_collection_after_a_walk_that_found_its_target() -> None:
+    _a_collection_reads_no_bit_of_the_walk(_walked("found", 10))
+
+
+def test_repro_a_collection_after_a_walk_that_did_not() -> None:
+    _a_collection_reads_no_bit_of_the_walk(_walked("not_found", 2))
+
+
+def test_repro_a_block_bumped_after_a_walk_that_found_its_target() -> None:
+    heap = _walked("found", 10)
+    top = heap.heap_ptr
+    assert heap.alloc(200) == top + 4
+    assert not any(_block(heap, top + 4, 200))
+
+
+def test_repro_a_block_bumped_after_a_walk_that_did_not() -> None:
+    heap = _walked("not_found", 2)
+    top = heap.heap_ptr
+    assert heap.alloc(200) == top + 4
+    assert not any(_block(heap, top + 4, 200))
 
 
 # ---------------------------------------------------------------------------

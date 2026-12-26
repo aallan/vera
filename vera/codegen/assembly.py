@@ -380,11 +380,63 @@ def _emit_extend() -> str:
     )
 
 
-#: The bytes past a reused block's first word from which `$alloc_take` clears
-#: them with ``memory.fill`` and not eight at a time.
+#: The bytes past a block's first word from which `$alloc_clear` clears them
+#: with ``memory.fill`` and not eight at a time.
 _CLEAR_BY_FILL = 128
 
-#: `$alloc`'s reuse of the free block at ``$node`` (payload ``$node_size``
+#: `$alloc_with`'s one exit: the block at ``$ptr``, reused or bumped, whose
+#: span is ``$total`` bytes from its header, cleared past the header, the
+#: slack included.  The promise (spec §12.5.2) is that a block is handed out
+#: zero, whoever wrote there before: an earlier block, or whatever uses the
+#: memory above ``$heap_ptr`` between allocations (the collector's bitmap,
+#: the walk of ``$dec_size_<T>``).  So a word a builder leaves unwritten (a
+#: constructor's or a closure's alignment gap, the slack) never holds an old
+#: address, which the conservative scan would follow, and no other code
+#: clears for the allocator.  A block ``$extend`` grows in place was handed
+#: out once, and its spare capacity is never read.  The first word is 4
+#: past an 8-aligned address, so the ``$total - 8`` bytes after it start
+#: 8-aligned.  It is tail-called, so nothing of ``$alloc_with`` is live
+#: across it.
+_ALLOC_CLEAR = f"""\
+  (func $alloc_clear (param $ptr i32) (param $total i32) (result i32)
+    local.get $ptr
+    i32.const 0
+    i32.store
+    local.get $total
+    i32.const 8
+    i32.sub
+    local.tee $total
+    if
+      local.get $total
+      i32.const {_CLEAR_BY_FILL}
+      i32.ge_u
+      if
+        local.get $ptr
+        i32.const 4
+        i32.add
+        i32.const 0
+        local.get $total
+        memory.fill
+      else
+        loop $clear
+          local.get $ptr
+          local.get $total
+          i32.const 8
+          i32.sub
+          local.tee $total
+          i32.add
+          i64.const 0
+          i64.store offset=4
+          local.get $total
+          br_if $clear
+        end
+      end
+    end
+    local.get $ptr
+  )
+"""
+
+#: `$alloc_with`'s reuse of the free block at ``$node`` (payload ``$node_size``
 #: bytes, ``$prev`` the node before it on the free list, 0 when it is the
 #: head) for a request of ``$size`` bytes (#2016).  A block occupies
 #: ``align_up(size + 4, 8)`` bytes from its header, so the free block's
@@ -416,17 +468,6 @@ _CLEAR_BY_FILL = 128
 #: being 16.  A block handed OUT has the opposite header, the size its
 #: request asked for rounded up to a word, so no load of the mark scan
 #: starts past the request.
-#:
-#: The promise every block is handed out with (spec §12.5.2): each
-#: byte of its span past the header is zero, the slack included.  So a word
-#: its builder leaves unwritten (a constructor's or a closure's alignment
-#: gap, the slack) never holds an address an earlier block left there, which
-#: the conservative scan would follow.  It is kept in two places, one for
-#: each source of a block: here for a reused one, whose span is cleared once
-#: the link has been read, and in ``$gc_collect`` for a bumped one, which
-#: clears the bitmap it built above ``$heap_ptr`` when it is done with it,
-#: so memory from ``$heap_ptr`` up is always zero.  A block grown in place
-#: by ``$extend`` was handed out once, and its spare capacity is never read.
 #:
 #: Where a walk starts: ``$gc_fl_prev``, the node before the block the last
 #: walk took (the rest, or the taken block's successor, follows it now) or
@@ -509,43 +550,8 @@ _ALLOC_TAKE = """\
     i32.const 4
     i32.sub
     local.get $size
-""" + _HEADER_OF_SIZE + f"""\
+""" + _HEADER_OF_SIZE + """\
     i32.store
-    ;; Clear the span past the header: the word that held the link, then
-    ;; the total - 8 bytes after it, which start 8-aligned
-    local.get $node
-    i32.const 0
-    i32.store
-    local.get $total
-    i32.const 8
-    i32.sub
-    local.tee $total
-    if
-      local.get $total
-      i32.const {_CLEAR_BY_FILL}
-      i32.ge_u
-      if
-        local.get $node
-        i32.const 4
-        i32.add
-        i32.const 0
-        local.get $total
-        memory.fill
-      else
-        loop $clear
-          local.get $node
-          local.get $total
-          i32.const 8
-          i32.sub
-          local.tee $total
-          i32.add
-          i64.const 0
-          i64.store offset=4
-          local.get $total
-          br_if $clear
-        end
-      end
-    end
     local.get $node
   )"""
 
@@ -1312,7 +1318,8 @@ class AssemblyMixin:
             else ""
         )
         return (
-            "  (func $alloc_with (param $size i32) (param $collect i32) (result i32)\n"
+            _ALLOC_CLEAR
+            + "  (func $alloc_with (param $size i32) (param $collect i32) (result i32)\n"
             "    (local $total i32)\n"
             "    (local $ptr i32)\n"
             "    (local $prev i32)\n"
@@ -1342,6 +1349,8 @@ class AssemblyMixin:
             + work_count("alloc_calls", ["i32.const 1"], "    ")
             + work_count("alloc_bytes", ["local.get $total"], "    ")
             + "\n"
+            "    ;; Every way to a block leaves $got with it\n"
+            "    block $got (result i32)\n"
             "    ;; --- Try free list (next fit, #2016) ---\n"
             "    ;; The walk starts after $gc_fl_prev, the node before\n"
             "    ;; where the last walk took a block or ran out (0: the\n"
@@ -1383,7 +1392,7 @@ class AssemblyMixin:
             "        local.get $node_size\n"
             "        local.get $size\n"
             "        call $alloc_take\n"
-            "        return\n"
+            "        br $got\n"
             "      end\n"
             "      ;; Advance: prev = node, node = node.next\n"
             "      local.get $node\n"
@@ -1448,7 +1457,7 @@ class AssemblyMixin:
             "            local.get $node_size\n"
             "            local.get $size\n"
             "            call $alloc_take\n"
-            "            return\n"
+            "            br $got\n"
             "          end\n"
             "          ;; $start was the last block the walk skipped\n"
             "          local.get $node\n"
@@ -1497,7 +1506,7 @@ class AssemblyMixin:
             "          local.get $node_size\n"
             "          local.get $size\n"
             "          call $alloc_take\n"
-            "          return\n"
+            "          br $got\n"
             "        end\n"
             "        local.get $node\n"
             "        local.set $prev\n"
@@ -1581,10 +1590,13 @@ class AssemblyMixin:
             "    local.get $total\n"
             "    i32.add\n"
             "    global.set $heap_ptr\n"
-            "    ;; Return payload pointer (past header)\n"
+            "    ;; The payload pointer (past header)\n"
             "    local.get $ptr\n"
             "    i32.const 4\n"
             "    i32.add\n"
+            "    end\n"
+            "    local.get $total\n"
+            "    return_call $alloc_clear\n"
             "  )\n"
             "  (func $alloc (param $size i32) (result i32)\n"
             "    local.get $size\n"
@@ -1659,7 +1671,7 @@ class AssemblyMixin:
             "      i32.and\n"
             "      local.tee $next\n"
             "      ;; Its link, the word before, is 0: a block is handed\n"
-            "      ;; out zero ($alloc_take)\n"
+            "      ;; out zero ($alloc_clear)\n"
             "      local.get $block\n"
             "      i32.store offset=4\n"
             "      local.get $chunk\n"
@@ -1720,8 +1732,9 @@ class AssemblyMixin:
         3. When the survivors fill more than half of the table, it
            allocates a heap block twice the table's size, copies the
            entries (counted again, since the ``$alloc`` may itself have
-           collected), and moves the three globals to it; the block past
-           them is zero, as every block is handed out.  An old heap block is referenced by nothing and
+           collected), and moves the three globals to it.  The block past
+           the entries is zero, as every block is handed out
+           (``$alloc_clear``).  An old heap block is referenced by nothing and
            the next sweep frees it; the layout's region is left unused.
         4. It pops the root, restoring the ``$gc_sp`` it saved.
 
@@ -2480,7 +2493,7 @@ class AssemblyMixin:
             "    global.get $gc_worklist_end\n"
             "    local.set $wl_end\n"
             "\n"
-            "    ;; === Phase 0 (#1382): place the object-base bitmap ===\n"
+            "    ;; === Phase 0 (#1382): reset the object-base bitmap ===\n"
             "    ;; Transient scratch immediately above $heap_ptr — one bit\n"
             "    ;; per 8-byte heap granule.  $heap_ptr cannot move during a\n"
             "    ;; collection (the only caller allocates after we return),\n"
@@ -2488,8 +2501,6 @@ class AssemblyMixin:
             "    ;; to reuse afterwards.  Phase 1 fills it as it walks.  The\n"
             "    ;; allocator keeps its room in memory (spec §12.5.4: a\n"
             "    ;; collection allocates no memory), so nothing grows here.\n"
-            "    ;; It starts clear: memory above $heap_ptr is always zero,\n"
-            "    ;; as the end of this function leaves it.\n"
             "    global.get $heap_ptr\n"
             "    global.set $gc_bm_base\n"
             "    global.get $heap_ptr\n"
@@ -2500,6 +2511,10 @@ class AssemblyMixin:
             "    i64.sub\n"
             "    i32.wrap_i64\n"
             "    local.set $bm_bytes\n"
+            "    global.get $gc_bm_base\n"
+            "    i32.const 0\n"
+            "    local.get $bm_bytes\n"
+            "    memory.fill\n"
             "\n"
             "    ;; === Phase 1: Clear all mark bits ===\n"
             "    global.get $gc_heap_start\n"
@@ -2981,11 +2996,5 @@ class AssemblyMixin:
             "    local.get $live\n"
             "    global.set $gc_live\n"
             + work_count("marked_bytes", ["local.get $live"], "    ")
-            + "    ;; Done with the bitmap: clear it, so the blocks the next\n"
-            "    ;; bumps take there are handed out zero ($alloc_take)\n"
-            "    global.get $gc_bm_base\n"
-            "    i32.const 0\n"
-            "    local.get $bm_bytes\n"
-            "    memory.fill\n"
-            "  )"
+            + "  )"
         )
