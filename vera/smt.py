@@ -1392,8 +1392,9 @@ class SmtContext:
         # (`_named`), so a second key at one span takes a suffix rather than
         # the first key's constant; a call's result and a literal's constant
         # are named through the same table.
+        # Each is held with every point its type's facts are stated at.
         self._stand_ins: dict[
-            tuple[Any, ...], tuple[z3.ExprRef, Point]] = {}
+            tuple[Any, ...], tuple[z3.ExprRef, list[Point]]] = {}
         self._names: dict[str, dict[Any, str]] = {}
         #: The ast ids of the terms a refutation may not rest on (#1696, R4):
         #: every stand-in, a call result or literal built on one, and a
@@ -4918,15 +4919,19 @@ class SmtContext:
                base_only)
         stamp = self._current_stamp()
         found = self._stand_ins.get(key)
-        if found is not None and stamp.at <= found[1].until:
+        if found is not None and any(
+                stated.at <= stamp.at <= stated.until for stated in found[1]):
             return found[0]
-        # Met first, or met again past the last point its facts hold at
-        # (#2074): a contract's node read under the same arguments in a
-        # handled body and after the `handle`.  The value exists there too,
-        # so what its type states of it is stated again, at this point; one
-        # key is one name (`_named`), so it is the same constant.
+        # Met first, or met again at a point none of its facts holds at: past
+        # the last point of each (#2074: a contract's node read under the same
+        # arguments in a handled body and after the `handle`), or before the
+        # first (a call's own reading of its callee's contract comes before
+        # the row of its argument, which is asked at an earlier point).  The
+        # value exists there too, so what its type states of it is stated
+        # again, at this point; one key is one name (`_named`), so it is the
+        # same constant.  Every point is kept, so none is stated at twice.
         const = z3.Const(self._named(f"_opaque_{tag}", node, key), sort)
-        self._stand_ins[key] = (const, stamp)
+        self._stand_ins.setdefault(key, (const, []))[1].append(stamp)
         self._taint(const)
         facts = (self._base_facts(
                      const,
@@ -4947,9 +4952,12 @@ class SmtContext:
             # the second attempt only.  The ranges hold the base's fact: a
             # `Nat`'s are its `>= 0` and its ceiling (`_invariant_at`).
             stated_ids = {f.get_id() for f in self._ranges(const, ty)}
-            for f in facts:
-                if f.get_id() not in stated_ids:
-                    self.withhold(f)  # #1925: at the stand-in's point
+            # Each is held from this point (#1925), and not through `withhold`,
+            # which reads a fact held twice from its later point alone: the
+            # stand-in's type is true of it at every point it is stated at,
+            # so a row is offered the same facts whichever point came first.
+            self._tainted_facts.extend(
+                (f, stamp) for f in facts if f.get_id() not in stated_ids)
             facts = [f for f in facts if f.get_id() in stated_ids]
         for stated in facts:
             self.assume(stated)
