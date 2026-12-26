@@ -572,14 +572,18 @@ def test_repro_a_component_that_states_no_range() -> None:
 
 
 def test_repro_a_destructured_component_reads_its_level() -> None:
-    body = ("let MkBox<@Option<Nat>> = @Box<Option<Nat>>.0;\n"
-            "  match @Option<Nat>.0 { Some(@Nat) -> nat_to_int(@Nat.0), "
-            "None -> 0 }")
-    head = "f(@Box<Option<Nat>> -> @Int)"
-    for ens, status in (("@Int.result >= 0", "verified"),
-                        ("@Int.result >= 1", "violated")):
-        source = _DECLS + _fn("public", head, body, ens=(ens,))
-        assert [s for _, s in _statuses(source, "f", "ensures")] == [status]
+    """The tail of the component a destructure names equals no `Link` of a
+    negative `Int`: that the tail is in its ranges is what the component's
+    level says of it, and no pattern or construction reads that level."""
+    body = ("let MkBox<@Chain> = @Box<Chain>.0;\n"
+            "  match @Chain.0 { Link(@Nat, @Chain) -> "
+            "@Chain.0 == Link(@Int.0, End), End -> false }")
+    for ens, status in (("@Bool.result == false", "verified"),
+                        ("@Bool.result == true", "violated")):
+        source = _DECLS + _fn("public", "f(@Box<Chain>, @Int -> @Bool)",
+                              body, ens=(ens,), req="@Int.0 < 0")
+        assert [s for _, s in _statuses(source, "f", "ensures")] == [
+            status], (ens, source)
 
 
 def test_repro_an_array_literals_element_meets_the_guard() -> None:
@@ -919,7 +923,9 @@ def test_every_value_out_of_range_satisfies_the_definitions(
 _TRUTH_DECLS = _DECLS + """\
 type Pos = { @Int | @Int.0 > 0 };
 
-private data Cell { MkCell(Pos, Option<Nat>) }
+type Full = { @Option<Nat> | @Option<Nat>.0 != None };
+
+private data Cell { MkCell(Pos, Full) }
 
 """
 
@@ -970,7 +976,7 @@ TRUE_OF = {
         _g("h", "Box<Option<Int>>")),
     "refined field": (
         "@Box<Cell>", "match @Box<Cell>.0 { MkBox(@Cell) -> "
-        "match @Cell.0 { MkCell(@Pos, @Option<Nat>) -> h(MkBox(@Cell.0)) } }",
+        "match @Cell.0 { MkCell(@Pos, @Full) -> h(MkBox(@Cell.0)) } }",
         _g("h", "Box<Cell>")),
     "refined argument": (
         "@Box<Option<Pos>>", "match @Box<Option<Pos>>.0 "
@@ -983,7 +989,8 @@ TRUE_OF = {
 def test_each_definition_is_true_of_every_value(
         name: str, monkeypatch: pytest.MonkeyPatch) -> None:
     """Satisfiable is not enough: a definition is stated everywhere, so it
-    has to be true.  With `ranges:K(t)` written out in full, each one is
+    has to be true, of a value that breaks a refinement too (a refinement
+    below the head can have no check, E506).  With `ranges:K(t)` written out in full, each one is
     valid: no value makes it false."""
     params, body, helpers = TRUE_OF[name]
     types: dict[str, object] = {}
@@ -1105,8 +1112,22 @@ def test_what_an_argument_earns(
     }.items():
         stated = _definitions(source.replace("{A}", argument), monkeypatch)
         found = [d for d in stated if z3.is_implies(d)
-                 and d.arg(1).num_args() == 1 and d.arg(0).num_args() != 1]
+                 and _is_symbol(d.arg(1)) and not _is_symbol(d.arg(0))]
         assert len(found) == earned, (argument, found)
+
+
+def _is_symbol(fact: z3.ExprRef) -> bool:
+    """Whether *fact* is `ranges:K` of a term, and no level of one."""
+    return bool(fact.decl().kind() == z3.Z3_OP_UNINTERPRETED)
+
+
+def test_a_type_with_no_number_states_no_definition(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _DECLS + _g("h", "Box<Option<Bool>>") + _fn(
+        "public", "f(@Box<Box<Option<Bool>>> -> @Int)",
+        "match @Box<Box<Option<Bool>>>.0 { MkBox(@Box<Option<Bool>>) -> "
+        "h(@Box<Option<Bool>>.0) + h(MkBox(Some(true))) }")
+    assert _definitions(source, monkeypatch) == []
 
 
 #: A leaf whose narrowing is refuted (`@Int.0`) or undecided (a random
