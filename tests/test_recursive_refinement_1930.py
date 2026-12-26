@@ -517,9 +517,10 @@ def _refine_binds(source: str, fn: str) -> list[tuple[str, str]]:
 
 
 def test_repro_1930_a_valid_construction_returned_earns_its_type() -> None:
-    """The find: `mk`'s return is proved (refused, `E505`, at main), and
-    the run returns the second link."""
-    assert _refine_binds(RETURNED, "mk") == [("verified", "")]
+    """The find: `mk`'s return is proved (refused, `E505`, at main), its
+    first link and its tail each by its own row, and the run returns the
+    second link."""
+    assert _refine_binds(RETURNED, "mk") == [("verified", "")] * 2
     assert pipeline.run(RETURNED, "go", [50], file=FILE).value == 5
 
 

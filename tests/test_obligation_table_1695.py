@@ -2164,40 +2164,43 @@ def test_repro_r111_a_holding_nat_return_leaf_carries_no_error() -> None:
     assert e503 == [(6, 40)], e503
 
 
-_SPANNING_VALUES = {
+_RETURNED_LEAVES = {
     "two-slot-leaves": (
         "if @Int.0 > 0 then { @Option<Int>.0 } else { @Option<Int>.0 }",
-        "violated"),
+        ["violated", "violated"]),
     "a-holding-and-a-violating-leaf": (
         "match @Option<Int>.0 { Some(@Int) -> if @Int.0 > 0 then "
         "{ @Option<Int>.0 } else { @Option<Int>.0 }, None -> None }",
-        "violated"),
+        ["verified", "violated"]),
     "both-leaves-holding": (
         "match @Option<Int>.0 { Some(@Int) -> if @Int.0 > 0 then "
         "{ @Option<Int>.0 } else { None }, None -> @Option<Int>.0 }",
-        "verified"),
+        ["verified", "verified"]),
 }
 
 
-@pytest.mark.parametrize("shape", list(_SPANNING_VALUES))
-def test_a_value_discharged_once_is_one_record_naming_its_leaf_rows(
+@pytest.mark.parametrize("shape", list(_RETURNED_LEAVES))
+def test_a_returned_leafs_component_is_decided_in_its_own_context(
         shape: str) -> None:
-    """A value's nested refinement, discharged once for the whole value,
-    whose component rows stand at several leaves, is one record at the
-    value naming every one of those rows, never a copy of its status at
-    each leaf; its one diagnostic stands where the record does."""
-    body, want = _SPANNING_VALUES[shape]
+    """A component's row at each leaf of a returned value is its own
+    record, decided under the leaf's branch, as a `@Nat` leaf's is: never a
+    copy of another leaf's status or of the value's.  One question about
+    the whole value refused the leaf that holds beside the one that does
+    not (#2072).  Each refused leaf carries its own diagnostic."""
+    body, want = _RETURNED_LEAVES[shape]
     v = _verified(
         "type PosInt = { @Int | @Int.0 > 0 };\n"
         "public fn f(@Int, @Option<Int> -> @Option<PosInt>)\n"
         "  requires(true)\n  ensures(true)\n  effects(pure)\n{\n"
         f"  {body}\n}}\n")
-    recs = [o for o in v.result.obligations if o.kind == "refine_bind"]
-    assert [(o.status, len(o.rows)) for o in recs] == [(want, 2)], recs
-    e505 = [(d.location.line, d.location.column)
-            for d in v.result.diagnostics if d.error_code == "E505"]
-    assert e505 == ([(recs[0].line, recs[0].column)] if want == "violated"
-                    else []), e505
+    recs = sorted((o for o in v.result.obligations
+                   if o.kind == "refine_bind"), key=lambda o: o.column)
+    assert [(o.status, len(o.rows)) for o in recs] == [
+        (s, 1) for s in want], recs
+    e505 = sorted((d.location.line, d.location.column)
+                  for d in v.result.diagnostics if d.error_code == "E505")
+    assert e505 == [(o.line, o.column) for o in recs
+                    if o.status == "violated"], e505
     assert _envelope_inconsistencies(v) == [], _envelope_inconsistencies(v)
 
 
@@ -2250,10 +2253,10 @@ def test_repro_a_guarded_field_proves_no_return_component() -> None:
         "undecided-field")
 
 
-def test_repro_a_value_record_is_not_copied_to_its_leaves() -> None:
-    """The reported shape, unsampled: one record at the value naming both
-    leaf rows, with its one E505 where it stands."""
-    test_a_value_discharged_once_is_one_record_naming_its_leaf_rows(
+def test_repro_a_status_is_not_copied_between_returned_leaves() -> None:
+    """The reported shape, unsampled: the leaf that holds is proved, and
+    the one E505 stands at the leaf that does not."""
+    test_a_returned_leafs_component_is_decided_in_its_own_context(
         "a-holding-and-a-violating-leaf")
 
 
