@@ -471,6 +471,8 @@ def test_repro_classes_outside_ascii() -> None:
     assert rows["٣"]["string_is_digit"] == rows["٣"]["string_is_alphanumeric"] == "Y"
     assert rows["½"]["string_is_digit"] == "N"
     assert rows["ÉA"]["string_is_upper"] == rows["ß"]["string_is_lower"] == "Y"
+    # A title-case letter is of neither case, whatever stands beside it.
+    assert _row_of("Aǅ")["string_is_upper"] == _row_of("aǅ")["string_is_lower"] == "N"
 
 
 def test_repro_white_space_outside_ascii() -> None:
@@ -499,6 +501,11 @@ def test_repro_final_sigma_the_standards_examples() -> None:
     assert _text("string_lower", "ΑΣ\u0345") == "ας\u0345"
     assert _text("string_lower", "ΑΣ\u0345Α") == "ασ\u0345α"
     assert _text("string_lower", "ʰΣ") == "ʰσ"
+    # ASCII's own Case_Ignorable characters, and one that is not.
+    for between in "'.:^`":
+        assert _text("string_lower", f"Α{between}Σ") == f"α{between}ς"
+        assert _text("string_lower", f"ΑΣ{between}Α") == f"ασ{between}α"
+    assert _text("string_lower", "Α-Σ") == "α-σ"
 
 
 def test_repro_final_sigma_of_every_letter_that_is_both() -> None:
@@ -583,8 +590,10 @@ def test_repro_gb9c_conjuncts() -> None:
 
 
 def test_repro_gb11_pictographs() -> None:
-    """A pictograph joins one across a ZWJ, with a skin tone between; a letter
-    before the ZWJ does not, and nor does an adjacent pictograph."""
+    """A pictograph joins one across a ZWJ, with a skin tone between, or an
+    Extend that has no Indic_Conjunct_Break (U+200C); a letter before the ZWJ
+    does not, and nor does an adjacent pictograph."""
+    assert _clusters("👩\u200c\u200d🚀") == ["👩\u200c\u200d🚀"]
     assert _clusters("👩🏽\u200d🚀") == ["👩🏽\u200d🚀"]
     assert _clusters("a\u200d🚀") == ["a\u200d", "🚀"]
     assert _clusters("👩🚀") == ["👩", "🚀"]

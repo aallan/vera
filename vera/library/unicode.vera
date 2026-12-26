@@ -511,12 +511,7 @@ private fn string_strip(@String -> @String)
   ensures(true)
   effects(pure)
 {
-  let @Nat = vera_space_edge(@String.0, 0, false);
-  if @Nat.0 >= string_length(@String.0) then {
-    ""
-  } else {
-    string_slice(@String.0, @Nat.0, vera_text_end(@String.0, string_length(@String.0)))
-  }
+  string_slice(@String.0, vera_space_edge(@String.0, 0, false), vera_text_end(@String.0, string_length(@String.0)))
 }
 
 private fn string_words(@String -> @Array<String>)
