@@ -29,6 +29,7 @@ from vera import ast
 
 if TYPE_CHECKING:  # pragma: no cover — vera.builtins reads this module
     from vera.builtins import BuiltinSpec, Signature
+    from vera.naming import AliasEnv
 
 
 # #851 — synthetic origin filename for prelude-injected declarations.
@@ -561,6 +562,22 @@ def library_operation_signatures(effect: str) -> Mapping[str, Signature]:
 
 
 @functools.lru_cache(maxsize=1)
+def _library_type_names() -> AliasEnv:
+    """What a type name means in the library's own files: its aliases, its
+    data types and the built-in data types."""
+    from vera.naming import AliasEnv, alias_env_of_decls
+
+    decls = [tld.decl for tld in _library_program().declarations]
+    aliases = alias_env_of_decls(
+        d for d in decls if isinstance(d, ast.TypeAliasDecl))
+    return AliasEnv(
+        aliases=aliases.aliases, alias_params=aliases.alias_params,
+        data_types={**{name: -1 for name in BUILTIN_ADT_NAMES},
+                    **{d.name: index for index, d in enumerate(decls)
+                       if isinstance(d, ast.DataDecl)}})
+
+
+@functools.lru_cache(maxsize=1)
 def _library_signatures() -> Mapping[str, Signature]:
     """The registry's signature of every function the library declares, by
     name, in file order.
@@ -575,12 +592,7 @@ def _library_signatures() -> Mapping[str, Signature]:
     Cached: the files are the package's.
     """
     from vera.builtins import Signature
-    from vera.naming import (
-        AliasEnv,
-        alias_env_of_decls,
-        resolve_type_expr,
-        with_type_params,
-    )
+    from vera.naming import resolve_type_expr, with_type_params
     from vera.types import (
         FunctionType,
         Type,
@@ -589,16 +601,9 @@ def _library_signatures() -> Mapping[str, Signature]:
         substitute,
     )
 
-    decls = [tld.decl for tld in _library_program().declarations]
-    aliases = alias_env_of_decls(
-        d for d in decls if isinstance(d, ast.TypeAliasDecl))
-    env = AliasEnv(
-        aliases=aliases.aliases, alias_params=aliases.alias_params,
-        data_types={**{name: -1 for name in BUILTIN_ADT_NAMES},
-                    **{d.name: index for index, d in enumerate(decls)
-                       if isinstance(d, ast.DataDecl)}})
+    env = _library_type_names()
     out: dict[str, Signature] = {}
-    for fn in (d for d in decls if isinstance(d, ast.FnDecl)):
+    for fn in _library_fns():
         forall = fn.forall_vars or ()
         rename: dict[str, Type] = {v: TypeVar(_registry_var(v)) for v in forall}
         signature = substitute(resolve_type_expr(
@@ -617,6 +622,14 @@ def _library_signatures() -> Mapping[str, Signature]:
             tuple((c.ability_name, _registry_var(c.type_var))
                   for c in fn.forall_constraints or ()))
     return MappingProxyType(out)
+
+
+def library_declaration(name: str) -> tuple[ast.FnDecl, AliasEnv]:
+    """The library's declaration of the function *name*, and the type names
+    its text is read in: what a reader of its contract needs
+    (:func:`vera.builtin_domains.call_contract`)."""
+    return (next(fn for fn in _library_fns() if fn.name == name),
+            _library_type_names())
 
 
 def _is_builtin(fn: ast.FnDecl) -> bool:

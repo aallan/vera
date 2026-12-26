@@ -773,6 +773,7 @@ def _forget_parses() -> None:
     """Drop every parse of a clause, so the next reader parses the record
     as it now stands."""
     builtin_domains.domain_contract.cache_clear()
+    builtin_domains.call_contract.cache_clear()
     builtin_domains.clause_types.cache_clear()
 
 

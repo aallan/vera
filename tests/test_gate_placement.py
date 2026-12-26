@@ -854,7 +854,8 @@ def _narrowing(args: list[str]) -> list[str]:
         if arg in ("-n", "--dist", "--shard", "--durations", "--durations-min"):
             skip_value = True
             continue
-        if re.fullmatch(r"--(cov(-report|-fail-under)?|matrix|dist|shard|durations(-min)?)=\S+", arg):
+        # `--cov-report=` with no value is pytest-cov's "no report".
+        if re.fullmatch(r"--cov-report=|--(cov(-report|-fail-under)?|matrix|dist|shard|durations(-min)?)=\S+", arg):
             continue
         out.append(arg)
     return out
@@ -970,6 +971,7 @@ class TestCiRunsEveryGate:
             (["-v", "-n", "auto"], []),
             (["-v", "-n", "4", "--dist", "worksteal", "--shard=2/3"], []),
             (["-v", "-n", "4", "--durations=50", "--shard=5/6"], []),
+            (["-n", "auto", "--cov=vera", "--cov-report=", "--matrix=full", "--shard=1/4"], []),
             (["--durations", "50", "--durations-min=1.0"], []),
             (["-n", "auto", "--cov=vera", "--cov-fail-under=80", "--matrix=full"], []),
             (["--dist=worksteal", "--shard", "1/2", "--matrix=sample"], []),

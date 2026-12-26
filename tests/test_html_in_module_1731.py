@@ -1382,18 +1382,19 @@ def test_repro_script_in_textarea_is_not_written() -> None:
     assert "Precondition violation in html_to_string" in str(ran.trap)
 
 
-def _call_obligations(source: str) -> list[tuple[str, str]]:
+def _call_obligations(source: str) -> list[tuple[str, str, str]]:
+    """The calls' preconditions: `main` calls one function that writes one."""
     verified = pipeline.verify(source, budget_s=120)
     assert verified.ok, verified.errors
-    return sorted((o["kind"], o["status"]) for o in verified.envelope()["obligations"]
-                  if "html_to_string" in o["description"])
+    return sorted((o["description"], o["status"], o["error_code"])
+                  for o in verified.envelope()["obligations"] if o["kind"] == "call_pre")
 
 
 def test_verify_reports_the_breakout_as_it_reports_a_bad_name() -> None:
     """`vera verify` reports the call's precondition on a tree whose raw
     text holds its end tag as it reports it on a tree with a bad name."""
     breakout = _call_obligations(_writes(_BREAKOUT))
-    assert breakout, "no obligation names html_to_string"
+    assert breakout == [("vera_html_writable(@HtmlNode.0)", "tier3", "E532")]
     assert breakout == _call_obligations(_writes(_BADLY_NAMED["attr-quote"]))
 
 

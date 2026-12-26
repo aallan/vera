@@ -1095,6 +1095,60 @@ def test_identity_over_the_generator(seed: int, tmp_path: Path) -> None:
 # ---------------------------------------------------------------------
 
 
+def _aliases_no_function_reads(v: pipeline.Verified) -> set[str]:
+    """The type aliases no function's text reaches.  A predicate is
+    obligated once, at its declaration (spec §6.4.3), whether or not a
+    function reads the type; the compiled module evaluates one only where a
+    function does, so the records of a predicate no function reads have no
+    row, as they have no check."""
+    from vera import ast as vera_ast
+    from vera import fold
+
+    program = v.checked.typed.linked.program
+    aliases = {tld.decl.name: tld.decl for tld in program.declarations
+               if isinstance(tld.decl, vera_ast.TypeAliasDecl)}
+
+    def named(node: vera_ast.Node) -> set[str]:
+        return {n.name for n in fold.walk(node) if isinstance(n, vera_ast.NamedType)}
+
+    todo = {name for tld in program.declarations
+            if not isinstance(tld.decl, vera_ast.TypeAliasDecl) for name in named(tld)}
+    read: set[str] = set()
+    while todo:
+        name = todo.pop()
+        if name in aliases and name not in read:
+            read.add(name)
+            todo |= named(aliases[name])
+    return set(aliases) - read
+
+
+@pytest.mark.parametrize("read", [False, True], ids=["unread", "read"])
+def test_repro_a_predicate_s_records_have_rows_where_a_function_reads_it(
+        read: bool, tmp_path: Path) -> None:
+    """Spec §9.7.3's `HasTitle` is a type no function of its block names:
+    its call's precondition is recorded, as an operation's and a declared
+    domain's are, and none has a row; read by a function, each has."""
+    source = "".join(
+        f"type T{i} = {{ {base} | {predicate} }};\n\n"
+        for i, (base, predicate) in enumerate([
+            ("@MdBlock", "md_has_heading(@MdBlock.0, 1)"),
+            ("@Nat", "10 / (@Nat.0 + 1) > 1"),
+            ("@Nat", "clamp(3, 1, 2) > 0")])
+    ) + "public fn f(" + ("@T0, @T1, @T2" if read else "@Unit") + """ -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  1
+}
+"""
+    _verifier_identity({"t.vera": source}, "t.vera", tmp_path)
+    v = pipeline.verify(source, file="t.vera")
+    assert {(o.fn_name, o.kind, bool(o.rows)) for o in v.obligations
+            if o.fn_name.startswith("T")} >= {
+        ("T0", "call_pre", read), ("T1", "div_zero", read), ("T2", "call_pre", read)}
+
+
 def _verifier_identity(files: dict[str, str], entry: str, tmp_path: Path) -> None:
     from collections import Counter
 
@@ -1132,8 +1186,10 @@ def _verifier_identity(files: dict[str, str], entry: str, tmp_path: Path) -> Non
     twice = [(table.rows[r].kind, table.rows[r].content_key[3:]) for r, n in named.items()
              if n != 1]
     assert twice == [], twice
+    unread = _aliases_no_function_reads(v)
     no_row = [(o.kind, o.line, o.column) for o in v.result.obligations
-              if not o.rows and o.kind != "state_decl"]
+              if not o.rows and o.kind != "state_decl"
+              and o.fn_name not in unread]
     assert no_row == [], no_row
     prelude = {tld.decl.name for tld in v.checked.typed.linked.prelude
                if isinstance(tld.decl, vera_ast.FnDecl)}

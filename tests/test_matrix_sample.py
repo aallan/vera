@@ -739,6 +739,7 @@ MARKED_FILES = (
     "test_library_in_module_1731.py",
     "test_library_namespace_1731.py",
     "test_library_parsed_once.py",
+    "test_library_requires_1731.py",
     "test_library_where_helpers_1731.py",
     "test_literal_branch_join_1756.py",
     "test_literal_typing_from_context_1541_1565.py",

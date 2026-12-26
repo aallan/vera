@@ -54,7 +54,7 @@ from vera.obligations.core import (
 from vera.naming import (
     EMPTY_ALIAS_ENV, AliasEnv, alias_env_from_environment,
 )
-from vera.builtin_domains import domain_contract
+from vera.builtin_domains import call_contract
 from vera.slots import (
     fn_scopes,
     fn_slot_scope,
@@ -16506,17 +16506,13 @@ class ContractVerifier:
         at_call: ast.Expr | None = None
         callee_info = ((lookup(callee_name) if lookup is not None else None)
                        or self.env.lookup_function(callee_name))
-        builtin = (
-            domain_contract(callee_name)
-            if callee_info is not None and not callee_info.param_type_exprs
-            else None
-        )
+        builtin = call_contract(callee_name)
         if builtin is not None and builtin.requires is precondition:
-            # #1480: a built-in's declared domain — its parameters are the
-            # domain's, not the registry entry's (which has none).
+            # #1480: a built-in's declared clause — its parameters are the
+            # declaration's, not the registry entry's (which has none).
             at_call = self._pre_at_call_site(
-                builtin.params, None, call_node, precondition,
-                EMPTY_ALIAS_ENV,
+                builtin.params, builtin.forall_vars, call_node, precondition,
+                builtin.aliases,
             )
         elif callee_info is not None and callee_info.param_type_exprs:
             from typing import cast

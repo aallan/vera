@@ -29,7 +29,7 @@ from vera import ast, fold, naming, narrowing, patterns
 from vera.monomorphize import mangle_type_name
 from vera import carriers
 from vera.regularity import RegularityIndex, adt_names_in
-from vera.builtin_domains import builtin_domain_names, domain_contract
+from vera.builtin_domains import CallContract, call_contract
 from vera.lowering import compare_desugar, handled_body_runs_to_its_end
 from vera.slots import substitute_parameters
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
@@ -3542,13 +3542,13 @@ class SmtContext:
             # `Ordering`'s sort whatever the function names (#1414).
             return self._translate_compare(call, env)
 
-        # #1480: a built-in whose compiled translation traps outside a
-        # declared domain has that domain checked here, at every call, the
+        # #1480, #1731: a built-in's declared precondition, its record's or
+        # its library declaration's, is checked here, at every call, the
         # way a user callee's `requires` is.  The value is translated below
         # exactly as before: the check adds an obligation, not a model.
-        if (call.name in builtin_domain_names()
-                and self._resolves_to_builtin(call.name)):
-            self._check_builtin_domain(call, env)
+        contract = call_contract(call.name)
+        if contract is not None and self._resolves_to_builtin(call.name):
+            self._check_builtin_clause(contract, call, env)
 
         # Built-in: array_length(), and map_size() and set_size() below.  A
         # size is `>= 0` of every value at every point, so the fact is not
@@ -3702,7 +3702,7 @@ class SmtContext:
         # `lo <= hi` the order still decides a zero's sign (`lo = 0.0`,
         # `hi = -0.0` satisfies it, and max-then-min gives -0.0 where
         # min-then-max gives 0.0).  The domain is obligated above
-        # (`_check_builtin_domain`, #1978) and NOT assumed here: outside it the
+        # (`_check_builtin_clause`, #1978) and NOT assumed here: outside it the
         # call traps, and this term is the value of no run.  Uses the faithful
         # WASM min/max helpers, NOT z3.fpMin/fpMax which diverge on NaN/±0.
         if call.name == "float_clamp" and len(call.args) == 3:
@@ -3795,7 +3795,7 @@ class SmtContext:
 
         The outcome goes to the three lists every call-site precondition uses,
         with their dedup, so a call both reach is one record: a built-in's
-        declared domain (`_check_builtin_domain`), or a user callee's
+        declared clause (`_check_builtin_clause`), or a user callee's
         `requires` (`_check_callee_precondition`).  A call with neither — any
         other built-in, an effect operation — obligates nothing here; its
         arguments are the walk's to reach.
@@ -3816,8 +3816,9 @@ class SmtContext:
         if not isinstance(call, ast.FnCall):
             return
         if self._resolves_to_builtin(call.name):
-            if call.name in builtin_domain_names():
-                self._check_builtin_domain(call, env)
+            contract = call_contract(call.name)
+            if contract is not None:
+                self._check_builtin_clause(contract, call, env)
             return
         if self._fn_lookup is None:  # pragma: no cover — resolved above
             return
@@ -3907,24 +3908,26 @@ class SmtContext:
         return hook(self, callee_info, precondition, call_node, goal, env,
                     counterexample)
 
-    def _check_builtin_domain(self, call: ast.FnCall, env: SlotEnv) -> None:
-        """Obligate *call*'s declared domain at this call site (#1480).
+    def _check_builtin_clause(
+        self, contract: CallContract, call: ast.FnCall, env: SlotEnv,
+    ) -> None:
+        """Obligate *contract*, the clause a call of this built-in owes, at
+        this call site (#1480).
 
-        The domain is :mod:`vera.builtin_domains`' `requires`, with the
+        The clause is :func:`vera.builtin_domains.call_contract`'s, with the
         call's actual arguments substituted for its parameters and the
         result translated in the CALLER's scope — so a literal string's byte
         length is exact (#802) and a slot's facts are the caller's.  The
         outcome goes to the same three lists every call-site precondition
         uses: a discharge (recorded, since the check is inline here), a
         violation (E501, on any outcome but a proof — as a user callee's),
-        or a demotion when the domain cannot be stated (E532).
+        or a demotion when the clause cannot be stated (E532).
         """
-        contract = domain_contract(call.name)
-        if contract is None or len(call.args) != len(contract.params):
+        if len(call.args) != len(contract.params):
             return
         predicate = substitute_parameters(
             contract.requires.expr, contract.params, call.args,
-            naming.EMPTY_ALIAS_ENV, None,
+            contract.aliases, contract.forall_vars,
         )
         goal = (self.translate_expr(predicate, env)
                 if predicate is not None else None)
