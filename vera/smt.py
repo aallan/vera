@@ -1371,6 +1371,9 @@ class SmtContext:
         #: rests (R4); a fact the verifier pushes beside them — a
         #: top-level `assert`'s, checked at run time — is not.
         self._branch_premise_ids: set[int] = set()
+        #: Every branch condition nothing states (`stated`), each true where
+        #: the run enters its branch; `_attempt_refutation` reads them.
+        self._unstated: list[z3.BoolRef] = []
         #: The terms behind both id sets, held so that Z3 cannot collect
         #: one and give its id to a later term (CodeRabbit, PR #1833).
         self._id_holders: list[z3.ExprRef] = []
@@ -2077,21 +2080,38 @@ class SmtContext:
             del self._path_conditions[depth:]
 
     def stated(self, condition: z3.ExprRef | None) -> z3.ExprRef:
-        """*condition*, or where it has no term a fresh Boolean for it.
+        """*condition*, or where it has no term a fresh Boolean that says
+        the run enters the branch.
 
         Nothing states the Boolean's value, so inside the branch, where it
         is a premise, a goal is asked as it would be with none, and proved
         or refuted alike.  A fact learned there holds only where the Boolean
-        does, which outside the branch nothing says.  A refutation outside
-        may not rest on its being false, either (`_is_stand_in_const`): two
-        arms that teach one fact leave it true after the `match`, and a
-        solver free to choose neither arm would refuse a program that
-        holds."""
+        does, which outside the branch nothing says, so it proves nothing
+        there.  Nor may a refutation rest on the branch's not being entered:
+        `_attempt_refutation` asks it with every one of these true."""
         if condition is not None:
             return condition
-        self._opaque_tainted = True
         self._fresh_counter += 1
-        return z3.Bool(f"{_UNSTATED}{self._fresh_counter}")
+        entered = z3.Bool(f"{_UNSTATED}{self._fresh_counter}")
+        self._unstated.append(entered)
+        return entered
+
+    def side_conditions(
+        self, condition: z3.ExprRef | None,
+    ) -> tuple[z3.ExprRef, z3.ExprRef]:
+        """When each side of an `if` runs, `then` first: *condition* and its
+        negation.
+
+        Where it has no term, each side has a `stated` condition of its own,
+        since a refutation is asked with every side entered, and the negation
+        of the first would say that `else` is not.  The second also holds
+        wherever the first does not, since one side runs, so what both
+        sides teach is proved after the `if`, as it is where the condition
+        has a term."""
+        if condition is not None:
+            return condition, z3.Not(condition)
+        then_runs = self.stated(None)
+        return then_runs, z3.Or(self.stated(None), z3.Not(then_runs))
 
     def right_operand_condition(
         self, op: ast.BinOp, left: z3.ExprRef | None,
@@ -2099,7 +2119,8 @@ class SmtContext:
         """When the right operand of `left op right` is evaluated, `op`
         being `&&`, `||` or `==>` (§4.6, #1501): where the left operand holds
         for `&&` and `==>`, and where it does not for `||`."""
-        left = self.stated(left)
+        if left is None:
+            return self.stated(None)
         return z3.Not(left) if op == ast.BinOp.OR else left
 
     def right_operand_condition_in(
@@ -3371,11 +3392,12 @@ class SmtContext:
             return None
 
         # Translate then-branch with cond as path condition
-        with self.branch(cond):
+        then_runs, else_runs = self.side_conditions(cond)
+        with self.branch(then_runs):
             then = self.translate_expr(expr.then_branch, env)
 
         # Translate else-branch with Not(cond) as path condition
-        with self.branch(z3.Not(cond)):
+        with self.branch(else_runs):
             else_ = self.translate_expr(expr.else_branch, env)
 
         ends = [self._ends_the_run(branch)
@@ -5924,7 +5946,10 @@ class SmtContext:
         added (`Offered`: the ended ones, then the disclosed ones too), and a
         goal that then holds is reported ``ended`` or ``disclosed`` — Tier 3,
         never Tier 1.  Withheld facts may contradict one another or the
-        path, which can only turn a goal into Tier 3.
+        path, which can only turn a goal into Tier 3.  A refutation that
+        does not stand beside them is ``opaque`` in the same way: a withheld
+        fact learned in a branch nothing says is entered proves nothing
+        after it, and the program is not refused for that (#2072).
         Asking in that order is what distinguishes "proved" from "proved from
         something we admitted we could not establish", which asserting them
         into the base context makes indistinguishable.
@@ -5957,10 +5982,14 @@ class SmtContext:
             for offered, present in (
                     (Offered.ENDED, self._any_ended()),
                     (Offered.DISCLOSED, bool(self._tainted_facts))):
-                if present and self._check_refutation(
-                        goal, assumptions, in_range=in_range,
-                        offered=offered).status == "verified":
+                if not present:
+                    continue
+                again = self._check_refutation(
+                    goal, assumptions, in_range=in_range, offered=offered)
+                if again.status == "verified":
                     return SmtResult(status=offered.name.lower())
+                if (again.status, result.status) == ("opaque", "violated"):
+                    result = again
         finally:
             self._own_excluded = saved
         return result
@@ -6342,6 +6371,20 @@ class SmtContext:
             premises = self.solver.assertions() if keep_premises else None
             self.solver.add(z3.Not(goal))
             result = self.solver.check()
+            if result == z3.sat and self._unstated:
+                # #2072: the model may say that a branch whose condition
+                # nothing states was not entered, and so escape what the
+                # branch teaches, where the run enters it: one arm of every
+                # `match` runs, and which one is what nothing says.  So the
+                # refutation is asked again with every such branch entered,
+                # as one question: held one at a time, a second branch left
+                # out stands for the first.  What does not survive is
+                # undecided, and the model read below is the one that did.
+                # These are premises of no proof.
+                self.solver.add(*self._unstated)
+                result = self.solver.check()
+                if result == z3.unsat:
+                    return SmtResult(status="opaque"), None
             # Extract the model BEFORE popping: a Z3 model is only valid
             # while the assertions that produced it remain on the solver
             # stack.  Popping first leaves model() describing the base
@@ -6512,12 +6555,11 @@ class SmtContext:
 
     def _is_stand_in_const(self, const: z3.ExprRef) -> bool:
         """Whether the constant *const* is a stand-in no refutation may rest
-        on (#1696, R4): a registered one, an ``_opaque_``-named one, or a
-        branch's unstated condition (`stated`), which a refutation outside
-        the branch chooses and one inside it, where it is a premise, does
-        not."""
+        on (#1696, R4): a registered one, or an ``_opaque_``-named one.  A
+        branch's unstated condition (`stated`) is not one: every refutation
+        is asked with all of them true (`_attempt_refutation`)."""
         return (const.get_id() in self._tainted_ids
-                or const.decl().name().startswith(("_opaque_", _UNSTATED)))
+                or const.decl().name().startswith("_opaque_"))
 
     def _model_stand_ins(
         self, model: z3.ModelRef,
@@ -6660,6 +6702,8 @@ class SmtContext:
             return shown, frozenset()
         with self._premises(
                 goal, assumptions, offered, in_range=in_range):
+            # Another refutation is one of a run too (#2072).
+            self.solver.add(*self._unstated)
             for const, value in free:
                 self.solver.push()
                 try:
@@ -6883,6 +6927,7 @@ class SmtContext:
         self._names.clear()
         self._tainted_ids.clear()
         self._branch_premise_ids.clear()
+        self._unstated.clear()
         self._id_holders.clear()
         self._path_conditions.clear()
         self._call_bindings.clear()  # #1706: empty between calls already
