@@ -1134,8 +1134,8 @@ QUERY_SITES: dict[tuple[str, str], tuple[str, str]] = {
         "diagnostic", "whether that clause adds a trap"),
     ("smt.py", "_check_call_preconditions"): (
         "helper", "a call's precondition, checked at its run point"),
-    ("smt.py", "_check_builtin_domain"): (
-        "translation", "a built-in's domain, checked as its call is "
+    ("smt.py", "_check_builtin_clause"): (
+        "translation", "a built-in's precondition, checked as its call is "
         "translated or walked (`check_call_site`, a helper)"),
 }
 
