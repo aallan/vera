@@ -190,9 +190,6 @@ _DOMAIN_CALLS: dict[str, str] = {
     "float_clamp": (
         "public fn f(@Float64, @Float64, @Float64 -> @Float64)\n" + _HEAD
         + "{\n  float_clamp(@Float64.2, @Float64.1, @Float64.0)\n}\n"),
-    "decimal_from_float": (
-        "public fn f(@Float64 -> @Float64)\n" + _HEAD
-        + "{\n  decimal_to_float(decimal_from_float(@Float64.0))\n}\n"),
     "string_repeat": (
         "public fn f(@Nat -> @Nat)\n" + _HEAD
         + '{\n  string_length(string_repeat("ab", @Nat.0))\n}\n'),
@@ -240,18 +237,14 @@ def test_every_contract_domain_has_a_call() -> None:
         and spec.domain.kind == "contract_violation"} - _never_refuted()
 
 
-#: A refused argument tuple for each, NaN and the infinities written as
-#: Python floats, which the host passes as f64.
+#: A refused argument tuple for each, NaN written as a Python float, which
+#: the host passes as f64.
 _NAN = float("nan")
-_INF = float("inf")
 _DOMAIN_REFUSALS: list[tuple[str, list[int | float]]] = [
     ("clamp", [5, 10, 0]),
     ("float_clamp", [0.5, 1.0, 0.0]),
     ("float_clamp", [0.5, _NAN, 1.0]),
     ("float_clamp", [0.5, 0.0, _NAN]),
-    ("decimal_from_float", [_NAN]),
-    ("decimal_from_float", [_INF]),
-    ("decimal_from_float", [-_INF]),
     # #1502: a size past the 2^31 bytes no heap holds, and past 2^32, which
     # the narrowing to i32 used to reduce to a small size.
     ("string_repeat", [2000000000]),
@@ -269,8 +262,7 @@ _DOMAIN_REFUSALS: list[tuple[str, list[int | float]]] = [
 @pytest.mark.parametrize(
     ("builtin", "args"), _DOMAIN_REFUSALS,
     ids=["clamp-reversed", "float_clamp-reversed", "float_clamp-nan-lo",
-         "float_clamp-nan-hi", "decimal_from_float-nan",
-         "decimal_from_float-inf", "decimal_from_float-neg-inf",
+         "float_clamp-nan-hi",
          "string_repeat-past-2^31", "string_repeat-past-2^32",
          "string_pad_start-past-2^32", "string_pad_end-past-2^32",
          "array_range-past-2^32", "array_range-whole-int-range",
@@ -314,11 +306,6 @@ _UNDECIDED: dict[str, str] = {
         "  requires(true) ensures(true) effects(<Random>)\n"
         "{\n  let @Float64 = Random.random_float(());\n"
         "  float_clamp(0.5, @Float64.0, @Float64.1)\n}\n"),
-    "decimal_from_float": (
-        "public fn f(@Unit -> @Float64)\n"
-        "  requires(true) ensures(true) effects(<Random>)\n"
-        "{\n  decimal_to_float(decimal_from_float("
-        "Random.random_float(())))\n}\n"),
     # #1502: a string whose byte length the verifier cannot state, and a
     # count from an effect operation.
     "string_repeat": (

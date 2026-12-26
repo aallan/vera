@@ -57,6 +57,7 @@ _EXPECTED_RECLAMATION_TESTS = [
     "test_decimal_chain_reclaims_transients",
     "test_json_only_module_carries_no_wrap_table",
     "test_html_only_module_carries_no_wrap_table",
+    "test_decimal_only_module_carries_no_wrap_table",
     "test_register_wrapper_has_compaction_slow_path",
     "test_decimal_value_correct_after_gc_pressure",
 ]

@@ -27,8 +27,11 @@ from dataclasses import dataclass, replace
 
 import pytest
 
+from vera import ast
+from vera.builtin_domains import call_contract
 from vera.builtins import BUILTINS
 from vera.checker import typecheck_with_artifacts
+from vera.formatter import format_expr_canonical
 from vera.obligations.core import ProofObligation
 from vera.parser import parse_to_ast
 
@@ -1582,10 +1585,14 @@ class Op:
 
 
 def _pre(name: str) -> str:
-    """The built-in's declared clause, as its record writes it."""
+    """The built-in's declared clause, as its record writes it, or its
+    library declaration (#1731)."""
     domain = BUILTINS[name].domain
-    assert domain is not None, name
-    return domain.requires
+    if domain is not None:
+        return domain.requires
+    contract = call_contract(name)
+    assert contract is not None, name
+    return format_expr_canonical(contract.requires.expr)
 
 
 _OPS: tuple[Op, ...] = (
@@ -1634,7 +1641,7 @@ _OPS: tuple[Op, ...] = (
        1.5, float("nan"), "violated",
        offset=len("float_to_int(decimal_to_float("),
        pre_text=_pre("decimal_from_float"),
-       trap_text="Precondition violation in built-in decimal_from_float("),
+       trap_text="Precondition violation in decimal_from_float("),
     # The size domains #1502 declared: a result no heap can hold.  Each
     # true result is small or past the bound, so no cell allocates much.
     Op("string_repeat", "call_pre", "E501", "Nat",
@@ -1665,6 +1672,14 @@ _OPS: tuple[Op, ...] = (
        offset=len("array_length("),
        pre_text=_pre("array_range"),
        trap_text="Precondition violation in built-in array_range("),
+    # A library function's own `requires` (#1731), checked where it is
+    # compiled, in the function: the message names it as a declaration's.
+    Op("md_has_heading", "call_pre", "E501", "Nat",
+       "(if md_has_heading(MdDocument([]), {v}) then {{ 1 }} else {{ 0 }})",
+       "{v} >= 1 && {v} < 7", "2", "9", 2, 9, "violated",
+       offset=len("(if "),
+       pre_text=_pre("md_has_heading"),
+       trap_text="Precondition violation in md_has_heading("),
     *(
         Op(name, "float_to_int_domain", "E529", "Float64",
            f"{name}({{v}})", _FLOAT_DOMAIN, "1.5", "nan()",
@@ -2059,7 +2074,8 @@ _SUB_POSITIONS: tuple[SubPosition, ...] = (
 )
 
 _CALL_OPS: tuple[Op, ...] = tuple(
-    op for op in _OPS if op.name in ("call_pre", "string_char_code"))
+    op for op in _OPS
+    if op.name in ("call_pre", "string_char_code", "md_has_heading"))
 
 # The user callee called by the file's own path (#1558): inside
 # `module ma;`, `ma::need_pos(x)` is the call `need_pos(x)` is, so its
@@ -2119,8 +2135,8 @@ public fn take(@T -> @Int)
 }}
 """
         fn = "take"
-    return Cell(src, op.kind, status, op.code, at=call, pre_text=op.pre_text,
-                fn=fn, args=args,
+    return Cell(src, op.kind, status, op.code, at=call, at_offset=op.offset,
+                pre_text=op.pre_text, fn=fn, args=args,
                 trap=None if status == "verified" else _op_trap(op),
                 absent_when_discharged=not op.records_discharge,
                 tier3_code="E532")
@@ -3670,7 +3686,7 @@ import ast as _pyast  # noqa: E402
 
 from tests import guard_emitter_scan  # noqa: E402
 from vera import binders  # noqa: E402
-from vera.builtin_domains import builtin_domains  # noqa: E402
+from vera.fold import walk as walk_nodes  # noqa: E402
 
 #: The bound each call below that this file makes to the pipeline had as a
 #: `vera` process; in process it is the call's budget (tests/pipeline.py).
@@ -3771,21 +3787,31 @@ def _never_decided() -> set[str]:
     character boundaries, spec section 9.6.13).  The axis crosses a status
     a premise decides, so these have no row; the domain differential
     (`tests/test_builtin_domain_differential.py`) holds their verdicts."""
-    from vera.builtin_domains import clause_calls
     from vera.builtins import Prelude
-    return {d.name for d in builtin_domains()
-            if any(isinstance(BUILTINS[c].lowering, Prelude)
-                   for c in clause_calls(d.name) if c in BUILTINS)}
+    from vera.prelude import in_library_namespace
+    return {name for name in _with_a_clause()
+            if (contract := call_contract(name)) is not None
+            for node in walk_nodes(contract.requires.expr)
+            if isinstance(node, ast.FnCall)
+            and (in_library_namespace(node.name)
+                 or isinstance(BUILTINS[node.name].lowering, Prelude))}
+
+
+def _with_a_clause() -> set[str]:
+    """Every built-in whose call owes a clause: a record's domain, or a
+    library declaration's own `requires` (#1731)."""
+    return {name for name in BUILTINS if call_contract(name) is not None}
 
 
 def test_every_declared_domain_is_an_operation() -> None:
-    """A built-in given a domain has a row on the operation axis.
+    """A built-in given a domain, or a library function given a
+    `requires`, has a row on the operation axis.
 
-    The axis reads what the compiler declares, so a domain added to
-    `vera.builtin_domains` without a matrix row reddens here.
+    The axis reads what the compiler declares, so a clause added without a
+    matrix row reddens here.
     """
     ops = {op.name for op in _OPS}
-    declared = {d.name for d in builtin_domains()} - _never_decided()
+    declared = _with_a_clause() - _never_decided()
     assert declared <= ops, declared - ops
     from vera.verifier import _FLOAT_CONVERSIONS
     assert set(_FLOAT_CONVERSIONS) <= ops, set(_FLOAT_CONVERSIONS) - ops
@@ -3965,7 +3991,7 @@ def test_every_refusal_is_classified_against_a_placeholder() -> None:
         "vera/smt.py",
         lambda n: isinstance(n.func, _pyast.Name)
         and n.func.id == "CallViolation")
-    assert set(calls) == {"_check_builtin_domain",
+    assert set(calls) == {"_check_builtin_clause",
                           "_check_call_preconditions"}, set(calls)
     # Classified where the refutation is made (`_check_refutation`, #1696):
     # a `sat` resting on a stand-in is `opaque`, and each site demotes it:

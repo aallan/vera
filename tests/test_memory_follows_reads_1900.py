@@ -749,7 +749,7 @@ def test_repro_a_closure_of_a_dropped_function_leaves_the_module(
 
     source = (
         "type Mk = fn(Int -> Option<Int>) effects(pure);\n\n"
-        "public fn f(@Decimal, @Int -> @Int)\n  requires(true)\n"
+        "public fn f(@Map<Int, Int>, @Int -> @Int)\n  requires(true)\n"
         "  ensures(hash(None) == 0)\n  effects(pure)\n{\n"
         "  let @Mk = fn(@Int -> @Option<Int>) effects(pure) { Some(@Int.0) };\n"
         "  match apply_fn(@Mk.0, @Int.0) {\n    None -> 0,\n"

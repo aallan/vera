@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from vera.prelude import is_opaque
 from vera.types import (
     AdtType,
     FunctionType,
@@ -49,6 +50,14 @@ class Ability:
     derives: bool = False
 
 
+#: The library's data types that `show` writes by a function of the
+#: library's, by name, and that function.  Each is opaque to a program
+#: (:func:`vera.prelude.is_opaque`), so its constructors are never shown.
+#: `show` holds for one because it is here, code generation renders one by
+#: calling the function (:mod:`vera.wasm.calls_handlers`), and a program that
+#: calls `show` reaches the function (:mod:`vera.typed`).
+SHOWN_BY: dict[str, str] = {"Decimal": "decimal_to_string"}
+
 _PRIMITIVES = ("Int", "Nat", "Bool", "Float64", "String", "Byte", "Unit")
 
 #: The built-in abilities, each with the types it holds for (spec §9.8.1).
@@ -56,7 +65,7 @@ ABILITIES: dict[str, Ability] = {
     "Eq": Ability(_PRIMITIVES, derives=True),
     "Ord": Ability(("Int", "Nat", "Float64", "String", "Byte")),
     "Hash": Ability(_PRIMITIVES, ("Array", "Tuple"), derives=True),
-    "Show": Ability((*_PRIMITIVES, "Decimal"), ("Array", "Tuple"),
+    "Show": Ability((*_PRIMITIVES, *SHOWN_BY), ("Array", "Tuple"),
                     derives=True),
 }
 
@@ -122,9 +131,10 @@ def _holds(rule: Ability, ty: Type, env: TypeEnv, seen: set[AdtType]) -> bool:
     info = env.data_types.get(ty.name)
     if ty.name in rule.by_component:
         return all(_holds(rule, a, env, seen) for a in ty.type_args)
-    if info is None:
-        # A built-in type with no declaration: `Map`, `Set`, `Decimal`, or a
-        # container the ability does not reach through.
+    if info is None or is_opaque(info.constructors):
+        # A built-in type with no declaration (`Map`, `Set`, or a container
+        # the ability does not reach through), or one a program cannot take
+        # apart (`Decimal`): the ability holds where it is named.
         return ty.name in rule.named
     if not rule.derives:
         return False

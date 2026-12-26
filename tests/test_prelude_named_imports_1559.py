@@ -174,7 +174,7 @@ def _errors(payload: dict[str, Any]) -> list[str]:
 
 class TestTheNames:
     def test_the_derivation_holds_the_names_the_issue_names(self) -> None:
-        assert {"Json", "HtmlNode", "Request", "Response"} <= set(
+        assert {"Json", "HtmlNode", "Decimal", "Request", "Response"} <= set(
             _DEMAND_INJECTED)
         assert set(_DEMAND_INJECTED) <= set(_NAMES)
         # A name E158 reserves is no declaration's, so it is no cell's.

@@ -823,8 +823,8 @@ class AssemblyMixin:
             # the corresponding sweep pass.
             #
             # It holds the values `vera.trap_registry.WRAP_TABLE_VALUES`
-            # lists — `Decimal` values and pending async requests; `Map`
-            # and `Set` values are plain heap objects since #706.
+            # lists: pending async requests.  Every other value is a
+            # plain heap object.
             gc_wraptable_size = GC_WRAPTABLE_SIZE
             wrap_enabled = self._needs_wrap_table
             wraptable_overhead = gc_wraptable_size if wrap_enabled else 0
@@ -949,13 +949,6 @@ class AssemblyMixin:
             parts.extend(self._emit_shadow_push())
             if wrap_enabled:
                 parts.append(self._emit_register_wrapper())
-                # #573: export $register_wrapper so a host that wraps a
-                # handle itself (the `Some` of a `decimal_div`) registers it,
-                # and the sweep reclaims the handle's store entry.
-                parts.append(
-                    f'  (export "{runtime_export("register_wrapper")}" '
-                    '(func $register_wrapper))'
-                )
             parts.append(self._emit_gc_base_bitmap_helpers())
             parts.append(self._emit_gc_root_helpers())
             parts.append(self._emit_gc_collect())
@@ -1648,7 +1641,7 @@ class AssemblyMixin:
 
             offset 0: header (i32) — the wrapper ADT's header address,
                       its body pointer less 4
-            offset 4: kind   (i32) — 3=Decimal, 4=Future
+            offset 4: kind   (i32) — 4=Future
             offset 8: handle (i32) — index into the host-side store, with
                       bit 31 set
             offset 12: reserved (zero)
@@ -1853,7 +1846,7 @@ class AssemblyMixin:
             "    end\n"
             "    ;; #573: each wrap-table entry is 16 bytes:\n"
             "    ;;   [0] header  — the wrapper's header address\n"
-            "    ;;   [4] kind    — 3=Decimal, 4=Future\n"
+            "    ;;   [4] kind    — 4=Future\n"
             "    ;;   [8] handle  — host-side store index, bit 31 set\n"
             "    ;;   [12] reserved\n"
             "    ;; Compact in place: write pointer trails read.\n"

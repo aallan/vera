@@ -1,19 +1,21 @@
-"""#1547 — the built-in container names are reserved (E158).
+"""#1547 — the built-in container names, and `Decimal`, are reserved (E158).
 
 The checker gives a built-in type and a ``data`` declaration of its name one
 type, ``AdtType(name, args)``, whenever the two take the same number of type
 arguments.  Nothing downstream can then tell a value of the built-in from a
 value of the declaration, and the program runs to a wrong result:
 
-* ``show(decimal_from_int(5))`` beside ``data Decimal { MkShadow(Int) }``
-  printed ``5`` on ``main`` and ``MkShadow(0)`` on the release branch;
+* ``show(decimal_from_int(5))`` beside ``data Decimal { MkShadow(Int) }``,
+  when a host held a ``Decimal``, printed ``5`` on ``main`` and
+  ``MkShadow(0)`` on the release branch;
 * ``show([1, 2])`` beside ``data Array<T> { MkArr(T) }`` printed ``[1, 2]``
   on ``main`` and built a module that fails to load on the release branch;
 * ``unwrap(decimal_from_int(5))``, matching ``MkShadow(@Int)``, returned
   ``0`` on both: the host handle read as a heap object.
 
-So ``Array``, ``Map``, ``Set`` and ``Decimal`` join ``Future``, ``Tuple`` and
-the primitive type names: a ``data`` declaration of one is refused at check
+So ``Array``, ``Map`` and ``Set`` join ``Future``, ``Tuple`` and the
+primitive type names, and ``Decimal`` is reserved as every library type's
+name is: a ``data`` declaration of one is refused at check
 (E158), at any number of type parameters, in the entry file and in a module
 alike.  Only the data namespace is reserved.  No built-in constructor has a
 container's name, so a constructor may still take one, and a ``type`` alias
@@ -38,10 +40,11 @@ import pytest
 
 from tests.test_check_implies_compile import Outcome, pipeline, run_main
 from vera.codegen.core import _CONTAINER_NAMES
+from vera.prelude import prelude_adt_names
 
 _CONTRACT = "  requires(true)\n  ensures(true)\n  effects(pure)\n"
 
-#: Each container: the built-in type's number of type arguments, and a
+#: Each container, and `Decimal`, which the reports are about: the built-in type's number of type arguments, and a
 #: built-in value of it with the type ``main`` returns it at and the value
 #: the control (no declaration) returns.
 _CONTAINERS: dict[str, tuple[int, str, str, object]] = {
@@ -106,13 +109,15 @@ def _assert_refused_once_at_the_declaration(
         if re.match(rf"(public |private )data {name}\b", text))
     assert diag.location.line == line, (diag.location, line)
     assert Path(diag.location.file or "").name == declaring, diag.location
-    # The message names the rule, the rationale says why for these four
-    # built-in types (§2 calls each a built-in type, `Decimal` included),
+    # The message names the rule, the rationale says why for a container,
     # and the fix tells the writer to rename the type.
-    assert f"'{name}' is a reserved built-in type name" in diag.description, (
-        diag.description)
-    assert (f"'{name}' is a built-in type. Declared with the built-in's "
-            "number of type arguments") in diag.rationale, diag.rationale
+    if name in prelude_adt_names():
+        assert f"'{name}' is a reserved prelude type name" in diag.description
+    else:
+        assert f"'{name}' is a reserved built-in type name" in diag.description, (
+            diag.description)
+        assert (f"'{name}' is a built-in type. Declared with the built-in's "
+                "number of type arguments") in diag.rationale, diag.rationale
     assert diag.fix.startswith("Rename the data type"), diag.fix
 
 
@@ -131,7 +136,7 @@ class TestTheClassMatrix:
     def test_the_matrix_covers_every_container(self) -> None:
         """Keyed by the names code generation branches on as containers, so
         a container added there without a reservation fails here."""
-        assert set(_CONTAINERS) == set(_CONTAINER_NAMES)
+        assert set(_CONTAINERS) == {*_CONTAINER_NAMES, "Decimal"}
 
     @pytest.mark.parametrize("name,arity,placement,use", _matrix())
     def test_refused_with_E158(

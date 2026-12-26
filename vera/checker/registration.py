@@ -610,17 +610,17 @@ class RegistrationMixin:
         none of which can be aliased.
 
         ``prelude_occupies`` settles the RATIONALE, because the prelude
-        does not populate all four namespaces.  It declares exactly six
-        reserved type ALIASES and five reserved type PARAMETERS
-        (``VeraOptionMapFn``, ``VeraA``/``VeraB``/…) and no effect,
-        ability or constructor at all.  So the type/alias rail can state
+        does not populate every namespace.  It declares reserved type
+        ALIASES and type PARAMETERS (``VeraOptionMapFn``,
+        ``VeraA``/``VeraB``/…), so the type/alias rail can state
         the concrete consequence — ``inject_prelude`` skips a declaration
         whose name the program already spells, the user's declaration
         re-types the prelude's own signatures, and the program checks
-        green then fails WebAssembly validation at run.  The other three
-        rails cannot: there is nothing there to re-type, and a
-        reserved-name constructor compiled and RAN correctly before this
-        gate existed.  Their reason is the forward one #1260 was decided
+        green then fails WebAssembly validation at run.  It declares one
+        CONSTRUCTOR, ``Decimal``'s, which is reserved so that no program
+        builds or matches the value it holds (``vera.prelude.is_opaque``),
+        and that rail says so.  It declares no effect and no ability:
+        there is nothing there to re-type, and the reason is the forward one #1260 was decided
         on (DESIGN.md principle 6): the namespace is reserved ahead of
         use so the prelude can grow internals into it without breaking
         programs, and so one rule means one thing everywhere rather than
@@ -650,6 +650,12 @@ class RegistrationMixin:
                 "WebAssembly validation when it runs. Vera reserves the "
                 "namespace outright so the mistake is refused where it "
                 "is written."
+            )
+        elif kind == "constructor":
+            because = (
+                "The standard library's own constructors are declared "
+                "there, so that a program reaches a value one holds "
+                "through the library's functions alone."
             )
         else:
             because = (
@@ -1517,14 +1523,11 @@ class RegistrationMixin:
     #: ``Tuple(1, 2)`` instead of ``(1, 2)``), so the answer is the one Vera
     #: already gives in the neighbouring namespaces: the name is reserved.
     #:
-    #: The built-in types ``Array``, ``Map``, ``Set`` and ``Decimal`` for
-    #: another reason.  The resolution spine tells a NAME a namespace writes apart
+    #: The built-in types ``Array``, ``Map`` and ``Set`` for another reason.  The resolution spine tells a NAME a namespace writes apart
     #: from a declaration (#1321/#1331), but the checker gives a value of the
     #: container and a value of a declaration taking the same number of type
     #: arguments one type, ``AdtType(name, args)``, so nothing downstream can
-    #: tell the two VALUES apart: ``show(decimal_from_int(5))`` beside a
-    #: ``data Decimal`` printed the declaration's constructor, and
-    #: ``show([1, 2])`` beside a ``data Array<T>`` built a module that fails
+    #: tell the two VALUES apart: ``show([1, 2])`` beside a ``data Array<T>`` built a module that fails
     #: to load (#1547).  A different count was told apart (#1539), but a
     #: name that meant the container at one count and the declaration at
     #: another is a trap, so the name is reserved at every count.
@@ -1539,7 +1542,7 @@ class RegistrationMixin:
     #: The names reserved in the CONSTRUCTOR namespace as well: the two whose
     #: built-in has a constructor of that name, whose layout slot a user's
     #: constructor would take (PR #1404 review).  No built-in constructor is
-    #: called ``Array``, ``Map``, ``Set`` or ``Decimal``, so a constructor of
+    #: called ``Array``, ``Map`` or ``Set``, so a constructor of
     #: one of those names collides with nothing and stays legal.
     _SPECIAL_CASED_BUILTIN_CTORS = BUILTIN_TYPE_CONSTRUCTORS
 
@@ -1553,9 +1556,7 @@ class RegistrationMixin:
         EFFECTS: a name whose meaning the compiler hard-codes cannot also be
         a user declaration, because nothing downstream can tell the two
         apart.  Accepting it was silent for ``Tuple`` — ``show`` dropped the
-        constructor name — and for ``Decimal``, whose built-in value
-        ``show`` printed as the declaration's constructor: the outcome
-        DESIGN §0.2 excludes.
+        constructor name: the outcome DESIGN §0.2 excludes.
 
         Asked in BOTH namespaces a declaration can put the name in, because
         the collision is keyed differently downstream in each and closing

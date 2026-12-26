@@ -424,7 +424,7 @@ class TestPreludeTypesInAModule:
 # =====================================================================
 # =====================================================================
 #
-# The prelude's `Json`, `HtmlNode`, `Request` and `Response` are injected
+# The prelude's `Json`, `HtmlNode`, `Decimal`, `Request` and `Response` are injected
 # only on demand, and PR #1508 read a module's demand off what it writes: a
 # module `b` meeting module `a`'s own, differently shaped `Json` demanded
 # nothing of the prelude.  #1469 reserved every prelude type name, so `a`'s
@@ -434,7 +434,8 @@ class TestPreludeTypesInAModule:
 #: Each prelude type name, and the constructor of `a`'s differently shaped
 #: declaration of it.
 _NAMED_LIKE: dict[str, str] = {
-    "Json": "MyJ", "HtmlNode": "MyH", "Request": "MyR", "Response": "MyS",
+    "Json": "MyJ", "HtmlNode": "MyH", "Decimal": "MyD", "Request": "MyR",
+    "Response": "MyS",
 }
 
 

@@ -201,12 +201,6 @@ def test_function_type_argument_sorts_its_effect_row() -> None:
 # Clause: total — the `?` paths
 # =====================================================================
 
-def test_decimal_with_arguments_drops_them() -> None:
-    """`Decimal` is opaque and non-parameterised (E134 at check); the
-    arguments do not reach the name."""
-    assert _name("@Option<Decimal<Int>>") == "Option<Decimal>"
-
-
 def test_removed_alias_renders_unknown_in_argument_position() -> None:
     assert _name("@Option<Float>") == "Option<?>"
 

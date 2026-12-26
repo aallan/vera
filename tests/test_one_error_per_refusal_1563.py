@@ -449,10 +449,10 @@ def test_a_destructure_of_a_hole_draws_only_the_hole() -> None:
 
 
 _ABOVE = {
-    "alias_first": ("type M = Decimal<Int>;\nprivate data Decimal {\n  MkDecimal(Int)\n}\n\n"
+    "alias_first": ("type M = Set<Int, Int>;\nprivate data Set {\n  MkSet(Int)\n}\n\n"
                     f"public fn f(@Int -> @Int)\n{_SIG}{{\n  0\n}}\n"),
-    "signature_first": (f"private fn g(@Decimal<Int> -> @Int)\n{_SIG}{{\n  0\n}}\n\n"
-                        "private data Decimal {\n  MkDecimal(Int)\n}\n"),
+    "signature_first": (f"private fn g(@Set<Int, Int> -> @Int)\n{_SIG}{{\n  0\n}}\n\n"
+                        "private data Set {\n  MkSet(Int)\n}\n"),
 }
 
 
@@ -460,9 +460,8 @@ _ABOVE = {
 def test_a_refused_name_above_its_declaration_reports_nothing_further(
         order: str) -> None:
     """The refused built-in names are known before the namespace resolves
-    anything, so an alias or a signature above `data Decimal` reads the name
-    as one below it does: E158 alone (the base drew E158 alone above, and
-    E135 beside it for the signature; filled at the declaration, E134)."""
+    anything, so an alias or a signature above `data Set` reads the name
+    as one below it does: E158 alone, and nothing of its arguments."""
     assert _codes(_ABOVE[order]) == ["E158"]
 
 

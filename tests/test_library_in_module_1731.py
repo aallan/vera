@@ -486,6 +486,52 @@ USES: dict[str, tuple[str, int]] = {
     "acos": ("if acos(0.5) == 1.0471975511965979 then { 18 } else { 0 }", 18),
     "atan": ("if atan(8.0) == 1.446441332248135 then { 19 } else { 0 }", 19),
     "atan2": ("if atan2(1.0, 2.0) == 0.4636476090008061 then { 20 } else { 0 }", 20),
+    # `Decimal` (#1731, spec section 9.7.2): each printed text by hand, but
+    # where the function's own answer is no `Decimal`.
+    "decimal_from_int": (
+        'if decimal_to_string(decimal_from_int(-1234)) == "-1234" then { 31 } else { 0 }',
+        31),
+    "decimal_from_float": (
+        'if decimal_to_string(decimal_from_float(0.1)) == "0.1" then { 32 } else { 0 }',
+        32),
+    "decimal_to_string": (
+        'if decimal_to_string(decimal_round(decimal_from_float(2.5), 3)) == "2.500" then { 33 } else { 0 }',
+        33),
+    "decimal_add": (
+        'if decimal_to_string(decimal_add(decimal_from_int(7), decimal_from_float(0.25))) == "7.25" then { 34 } else { 0 }',
+        34),
+    "decimal_sub": (
+        'if decimal_to_string(decimal_sub(decimal_from_int(7), decimal_from_float(0.25))) == "6.75" then { 35 } else { 0 }',
+        35),
+    "decimal_mul": (
+        'if decimal_to_string(decimal_mul(decimal_from_int(-3), decimal_from_float(1.5))) == "-4.5" then { 36 } else { 0 }',
+        36),
+    "decimal_neg": (
+        'if decimal_to_string(decimal_neg(decimal_from_int(8))) == "-8" then { 37 } else { 0 }',
+        37),
+    "decimal_abs": (
+        'if decimal_to_string(decimal_abs(decimal_from_int(-9))) == "9" then { 38 } else { 0 }',
+        38),
+    "decimal_round": (
+        'if decimal_to_string(decimal_round(decimal_from_float(0.125), 2)) == "0.13" then { 39 } else { 0 }',
+        39),
+    "decimal_div": (
+        "match decimal_div(decimal_from_int(1), decimal_from_int(8)) {"
+        ' Some(@Decimal) -> if decimal_to_string(@Decimal.0) == "0.125"'
+        " then { 40 } else { 0 }, None -> 0 }", 40),
+    "decimal_from_string": (
+        'match decimal_from_string("-1.50e2") {'
+        ' Some(@Decimal) -> if decimal_to_string(@Decimal.0) == "-150"'
+        " then { 41 } else { 0 }, None -> 0 }", 41),
+    "decimal_to_float": (
+        "if decimal_to_float(decimal_from_float(0.25)) == 0.25"
+        " then { 42 } else { 0 }", 42),
+    "decimal_compare": (
+        "match decimal_compare(decimal_from_int(2), decimal_from_float(1.5)) {"
+        " Less -> 0, Equal -> 0, Greater -> 43 }", 43),
+    "decimal_eq": (
+        "if decimal_eq(decimal_from_int(2), decimal_from_float(2.0))"
+        " then { 44 } else { 0 }", 44),
     # The operations the library defines, called as operations.  A path
     # under a directory that does not exist fails on every host, the
     # browser's included, so the cell writes nothing and reads nothing.
@@ -1718,6 +1764,52 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "vera_rem_pio2": {("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 1, ("verified", "div_zero"): 14, ("verified", "ensures"): 5, ("verified", "int_overflow"): 7, ("verified", "requires"): 5},
     "vera_scalbn": {("tier3", "call_pre"): 2, ("verified", "div_zero"): 7, ("verified", "ensures"): 2, ("verified", "int_overflow"): 9, ("verified", "requires"): 2},
     "vera_trig_finish": {("verified", "div_zero"): 2, ("verified", "ensures"): 1, ("verified", "int_overflow"): 2, ("verified", "requires"): 1},
+    # #1731: the natural numbers of any length and `Decimal` over them (spec
+    # section 9.7.2).  A loop over a number's limbs counts down from the
+    # array's length, which the verifier does not bound, so its measure is
+    # checked where it runs, as are a limb read's narrowing to a `Nat` below
+    # the limb's bound and the sums of two exponents.
+    "decimal_abs": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_add": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_compare": {("verified", "ensures"): 2, ("verified", "requires"): 2},
+    "decimal_div": {("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 9, ("tier3", "nat_bind"): 1, ("tier3", "nat_sub"): 1, ("verified", "ensures"): 2, ("verified", "requires"): 2},
+    "decimal_eq": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_from_float": {("tier3", "int_overflow"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_from_int": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_from_string": {("tier3", "call_pre"): 4, ("tier3", "decreases"): 4, ("tier3", "int_overflow"): 7, ("tier3", "nat_bind"): 1, ("verified", "ensures"): 7, ("verified", "int_overflow"): 10, ("verified", "nat_bind"): 4, ("verified", "nat_sub"): 1, ("verified", "requires"): 7},
+    "decimal_mul": {("tier3", "int_overflow"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_neg": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_round": {("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 5, ("verified", "call_pre"): 1, ("verified", "ensures"): 2, ("verified", "nat_bind"): 1, ("verified", "requires"): 2},
+    "decimal_sub": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_to_float": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_to_string": {("tier3", "call_pre"): 5, ("tier3", "int_overflow"): 2, ("verified", "ensures"): 1, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 3, ("verified", "requires"): 1},
+    "vera_decimal_adjusted": {("tier3", "int_overflow"): 2, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_coefficient": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_digits": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_drop": {("tier3", "call_pre"): 1, ("tier3", "div_zero"): 1, ("tier3", "nat_bind"): 1, ("verified", "div_zero"): 3, ("verified", "ensures"): 1, ("verified", "int_overflow"): 2, ("verified", "requires"): 1},
+    "vera_decimal_exponent": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_in_range": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_make": {("tier3", "call_pre"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_negative": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_sign": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_written_at": {("tier3", "int_overflow"): 1, ("tier3", "nat_bind"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_nat_add": {("tier3", "decreases"): 1, ("tier3", "int_overflow"): 2, ("verified", "div_zero"): 2, ("verified", "ensures"): 2, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 3, ("verified", "requires"): 2},
+    "vera_nat_compare": {("tier3", "decreases"): 1, ("tier3", "nat_bind"): 2, ("verified", "ensures"): 2, ("verified", "int_overflow"): 3, ("verified", "nat_bind"): 2, ("verified", "requires"): 2},
+    "vera_nat_digits": {("tier3", "decreases"): 1, ("tier3", "int_overflow"): 2, ("verified", "div_zero"): 1, ("verified", "ensures"): 2, ("verified", "int_overflow"): 2, ("verified", "nat_bind"): 1, ("verified", "requires"): 2},
+    "vera_nat_divide": {("tier3", "call_pre"): 3, ("tier3", "decreases"): 2, ("tier3", "div_zero"): 1, ("tier3", "int_overflow"): 3, ("tier3", "nat_bind"): 3, ("tier3", "refine_bind"): 1, ("verified", "div_zero"): 1, ("verified", "ensures"): 3, ("verified", "int_overflow"): 7, ("verified", "nat_bind"): 4, ("verified", "requires"): 3},
+    "vera_nat_divide_small": {("tier3", "decreases"): 1, ("tier3", "int_overflow"): 2, ("tier3", "nat_bind"): 1, ("verified", "call_pre"): 2, ("verified", "div_zero"): 2, ("verified", "ensures"): 2, ("verified", "int_overflow"): 2, ("verified", "nat_bind"): 2, ("verified", "requires"): 2},
+    "vera_nat_drop": {("tier3", "call_pre"): 2, ("verified", "div_zero"): 4, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_nat_limb": {("verified", "ensures"): 1, ("verified", "index_bounds"): 1, ("verified", "requires"): 1},
+    "vera_nat_multiply": {("tier3", "decreases"): 2, ("tier3", "int_overflow"): 4, ("tier3", "nat_bind"): 1, ("tier3", "refine_bind"): 2, ("verified", "div_zero"): 4, ("verified", "ensures"): 3, ("verified", "int_overflow"): 7, ("verified", "nat_bind"): 5, ("verified", "nat_sub"): 1, ("verified", "requires"): 3},
+    "vera_nat_power_of_ten": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_nat_read": {("tier3", "call_pre"): 1, ("tier3", "decreases"): 1, ("verified", "ensures"): 2, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 1, ("verified", "requires"): 2},
+    "vera_nat_scale": {("tier3", "decreases"): 1, ("tier3", "int_overflow"): 2, ("tier3", "nat_bind"): 1, ("verified", "div_zero"): 2, ("verified", "ensures"): 2, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 2, ("verified", "requires"): 2},
+    "vera_nat_shift": {("tier3", "call_pre"): 2, ("tier3", "decreases"): 1, ("verified", "div_zero"): 5, ("verified", "ensures"): 2, ("verified", "requires"): 2},
+    "vera_nat_subtract": {("tier3", "decreases"): 1, ("tier3", "int_overflow"): 2, ("tier3", "nat_bind"): 2, ("verified", "div_zero"): 1, ("verified", "ensures"): 2, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 2, ("verified", "nat_sub"): 1, ("verified", "requires"): 2},
+    "vera_nat_text": {("tier3", "decreases"): 1, ("tier3", "nat_bind"): 1, ("verified", "call_pre"): 1, ("verified", "ensures"): 2, ("verified", "int_overflow"): 3, ("verified", "nat_bind"): 2, ("verified", "requires"): 2},
+    "vera_nat_top": {("verified", "ensures"): 1, ("verified", "index_bounds"): 1, ("verified", "int_overflow"): 1, ("verified", "requires"): 1},
+    "vera_nat_trailing_zeros": {("tier3", "decreases"): 2, ("tier3", "int_overflow"): 4, ("verified", "div_zero"): 2, ("verified", "ensures"): 3, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 2, ("verified", "requires"): 3},
+    "vera_nat_trim": {("tier3", "decreases"): 1, ("tier3", "nat_bind"): 1, ("verified", "ensures"): 2, ("verified", "int_overflow"): 2, ("verified", "nat_bind"): 2, ("verified", "requires"): 2},
 }
 
 

@@ -419,25 +419,25 @@ class TestTheReportItself:
 # =====================================================================
 
 class TestModuleRegistrationSeesItsImports:
-    """The Decimal case: a placeholder that did NOT spell the import.
+    """A placeholder that did NOT spell the import.
 
-    A user type named ``Decimal`` read as the built-in lost its type
+    A user type named like a built-in read as the built-in lost its type
     arguments.  The name is reserved now (E158, #1547), so the module's
     declaration is refused at check, in the module that writes it.
     """
 
-    def test_an_imported_user_decimal_is_refused(
+    def test_an_imported_user_set_is_refused(
         self, tmp_path: Path,
     ) -> None:
         out = pipeline(tmp_path, {
-            "mb.vera": "module mb;\n\npublic data Decimal<T> {\n  Dec(T)\n}\n",
-            "ma.vera": "module ma;\n\nimport mb(Decimal);\n\n"
-                       "public fn unwrap(@Decimal<Int> -> @Int)\n" + _CONTRACT
-                       + "{\n  match @Decimal<Int>.0 {\n"
-                       "    Dec(@Int) -> @Int.0\n  }\n}\n",
-            "main.vera": "import ma(unwrap);\nimport mb(Decimal);\n\n"
+            "mb.vera": "module mb;\n\npublic data Set<A, B> {\n  Pair(A, B)\n}\n",
+            "ma.vera": "module ma;\n\nimport mb(Set);\n\n"
+                       "public fn unwrap(@Set<Int, Int> -> @Int)\n" + _CONTRACT
+                       + "{\n  match @Set<Int, Int>.0 {\n"
+                       "    Pair(@Int, _) -> @Int.0\n  }\n}\n",
+            "main.vera": "import ma(unwrap);\nimport mb(Set);\n\n"
                          "public fn main(@Unit -> @Int)\n" + _CONTRACT
-                         + "{\n  unwrap(Dec(41)) + 1\n}\n",
+                         + "{\n  unwrap(Pair(41, 1)) + 1\n}\n",
         })
         assert [d.error_code for d in out.check_errors] == ["E158"], (
             out.describe())

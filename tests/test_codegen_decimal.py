@@ -5,7 +5,6 @@ Split from tests/test_codegen.py (#419). Shared helpers live in tests/codegen_he
 from __future__ import annotations
 
 from tests.codegen_helpers import (
-    _compile_ok,
     _run,
     _run_float,
     _run_io,
@@ -194,56 +193,6 @@ public fn main(-> @Int)
   if decimal_eq(@Decimal.0, decimal_from_int(0)) then { 1 } else { 0 }
 }
 """
-        assert _run(source) == 1
-
-    def test_decimal_div_host_called(self) -> None:
-        """decimal_div host import is wired and invoked."""
-        source = """
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{
-  let @Option<Decimal> = decimal_div(decimal_from_int(10), decimal_from_int(2));
-  let @Decimal = option_unwrap_or(@Option<Decimal>.0, decimal_from_int(0));
-  if decimal_eq(@Decimal.0, decimal_from_int(5)) then { 1 } else { 0 }
-}
-"""
-        result = _compile_ok(source)
-        assert '"decimal_div"' in result.wat
-        assert _run(source) == 1
-
-    def test_decimal_from_string_host_called(self) -> None:
-        """decimal_from_string host import is wired and invoked."""
-        source = """
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{
-  let @Option<Decimal> = decimal_from_string("42");
-  match @Option<Decimal>.0 {
-    None -> 0,
-    Some(@Decimal) -> if decimal_eq(@Decimal.0, decimal_from_int(42)) then { 1 } else { 0 }
-  }
-}
-"""
-        result = _compile_ok(source)
-        assert '"decimal_from_string"' in result.wat
-        assert _run(source) == 1
-
-    def test_decimal_compare_host_called(self) -> None:
-        """decimal_compare host import is wired and invoked."""
-        source = """
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(pure)
-{
-  let @Ordering = decimal_compare(decimal_from_int(1), decimal_from_int(2));
-  match @Ordering.0 {
-    Less -> 1,
-    Equal -> 0,
-    Greater -> 0
-  }
-}
-"""
-        result = _compile_ok(source)
-        assert '"decimal_compare"' in result.wat
         assert _run(source) == 1
 
     def test_decimal_compare_equal_and_greater(self) -> None:

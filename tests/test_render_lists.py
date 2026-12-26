@@ -253,9 +253,6 @@ _REGISTRY_FILES = {
         "// render_lists:begin host-imports\n"
         "// stale\n"
         "// render_lists:end host-imports\n"
-        "// render_lists:begin handle-tag\n"
-        "// stale\n"
-        "// render_lists:end handle-tag\n"
         "// render_lists:begin element-sizes\n"
         "// stale\n"
         "// render_lists:end element-sizes\n"
@@ -1150,11 +1147,11 @@ class TestCheckAndWrite:
         assert errors == []
         data = RL.load_limitations(ROOT)
         assert not isinstance(data, list), data
-        # The roster, the handle tag and the element size in the browser
-        # runtime are three blocks; the command options, the heap's ceiling
+        # The roster and the element size in the browser runtime are two
+        # blocks; the command options, the heap's ceiling
         # and the named references one each; each grammar has the three
         # built-in lists, and each document of the type rules shows two.
-        expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 3
+        expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 2
                     + len(RL.GRAMMARS) * len(RL.BUILTIN_BLOCKS)
                     + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 3
                     + 2 * len(RL.TYPE_RULE_TARGETS))
@@ -1190,20 +1187,6 @@ class TestRegistryBlocks:
         after, _ = RL.plan(root, host_rows=[*rows, ("gamma", "gamma", "")])
         moved = [b.name for b, c in zip(before, after) if b.new != c.new]
         assert moved == ["host-imports"]
-
-    def test_the_handle_tag_renders_from_its_source_and_moves_alone(
-            self, tmp_path: Path) -> None:
-        """The browser runtime's `HANDLE_TAG` is the value it is given (the
-        tree's own is `vera.heap_layout.HANDLE_TAG`), and a different value
-        changes that block and no other."""
-        root = _tree(tmp_path)
-        before, errors = RL.plan(root, tag=1 << 31)
-        assert errors == []
-        assert "const HANDLE_TAG = 0x80000000;\n" in _rendered(before)[(RL.ROSTER, "handle-tag")]
-        after, _ = RL.plan(root, tag=1 << 30)
-        assert "const HANDLE_TAG = 0x40000000;\n" in _rendered(after)[(RL.ROSTER, "handle-tag")]
-        moved = [b.name for b, c in zip(before, after) if b.new != c.new]
-        assert moved == ["handle-tag"]
 
     def test_the_element_size_renders_from_its_source_and_moves_alone(
             self, tmp_path: Path) -> None:

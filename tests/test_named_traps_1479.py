@@ -545,9 +545,9 @@ def test_the_runtime_chapter_states_the_regions_the_code_sets() -> None:
 
 def _wrap_kinds_registered() -> set[str]:
     """Every wrap kind a registration with the collector's wrapper table is
-    made with: the first argument of code generation's `_emit_wrap_handle`,
-    and the second of the host's `_wrap_handle`."""
-    positions = {"_emit_wrap_handle": 0, "_wrap_handle": 1}
+    made with: the first argument of code generation's
+    `_emit_wrap_handle`."""
+    positions = {"_emit_wrap_handle": 0}
     kinds: set[str] = set()
     for package in ("wasm", "codegen", "runtime"):
         for path in sorted((ROOT / "vera" / package).rglob("*.py")):
@@ -580,11 +580,10 @@ def test_the_wrapper_table_holds_what_the_registry_names() -> None:
                    for trap in INTERNAL_TRAPS)
 
 
-def test_every_wrapper_registration_goes_through_the_two_wrappers() -> None:
-    """The table is reached only through the two functions the kinds above
-    are read from: the WAT `call $register_wrapper` sits in
-    `_emit_wrap_handle`, and the host's `_call_register_wrapper` is called
-    only from `_wrap_handle`."""
+def test_every_wrapper_registration_goes_through_the_one_wrapper() -> None:
+    """The table is reached only through the function the kinds above are
+    read from: the WAT `call $register_wrapper` sits in
+    `_emit_wrap_handle`."""
     wat_sites: set[str] = set()
     for path in codegen_sources():
         tree = pyast.parse(path.read_text(encoding="utf-8"))
@@ -594,14 +593,6 @@ def test_every_wrapper_registration_goes_through_the_two_wrappers() -> None:
                     and "call $register_wrapper" in node.value):
                 wat_sites.add(f"{_rel(path)}:{owner.get(id(node), '<module>')}")
     assert wat_sites == {"wasm/calls_containers.py:_emit_wrap_handle"}, wat_sites
-    heap = ROOT / "vera" / "runtime" / "heap.py"
-    tree = pyast.parse(heap.read_text(encoding="utf-8"))
-    owner = _owner_map(tree)
-    callers = {owner.get(id(node), "<module>") for node in pyast.walk(tree)
-               if isinstance(node, pyast.Call)
-               and isinstance(node.func, pyast.Name)
-               and node.func.id == "_call_register_wrapper"}
-    assert callers == {"_wrap_handle"}, callers
 
 
 #: A loop that allocates past the first heap page, so the collector runs.
@@ -1673,12 +1664,17 @@ def test_the_browser_names_an_exception_no_boundary_catches(
 
 @browser
 def test_the_browser_names_a_host_bindings_refusal(tmp_path: Path) -> None:
-    """A host binding that refuses (here `decimal_mul`'s range refusal,
-    spec section 9.7.2) leaves `call()` as `host_error` with the binding's
-    own message, as it does on wasmtime — not as the binding's bare
-    `Error`."""
-    from tests.test_runtime_traps import TestHostCallbackErrorSurface1302
-    result = _compile(TestHostCallbackErrorSurface1302._SRC)
+    """A host binding that throws (here `random_int`'s, on bounds the wrong
+    way round) leaves `call()` as `host_error` with the binding's own
+    message, as an exception a native binding raises does, not as the
+    binding's bare `Error`."""
+    result = _compile("""
+public fn main(@Unit -> @Unit)
+  requires(true) ensures(true) effects(<IO, Random>)
+{
+  IO.print(int_to_string(Random.random_int(5, 1)))
+}
+""")
     with pytest.raises(WasmTrapError) as native:
         execute(result, fn_name="main")
     wasm = tmp_path / "host.wasm"
@@ -1687,7 +1683,7 @@ def test_the_browser_names_a_host_bindings_refusal(tmp_path: Path) -> None:
     out = _NODE(wasm, fn="main")
     assert native.value.kind == "host_error"
     assert out["trapKind"] == "host_error", out
-    assert out["error"].startswith("decimal_mul: the result's exponent is outside the range")
+    assert out["error"].startswith("random_int requires low <= high")
     assert out["fix"] == ""
 
 

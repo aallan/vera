@@ -10,7 +10,7 @@ pure fetch halves from ``vera/runtime/http.py`` and return Python
 strings, never touching guest memory (the #570/#692 UAF class cannot
 reach them).
 
-Stateful like Decimal (#421): the handle → future store lives in
+Stateful (#421): the handle → future store lives in
 ``execute()`` and is passed in so the shared ``host_decref_handle`` GC
 hook can evict — and cancel — a future whose wrapper became
 unreachable without ever being awaited.
@@ -44,8 +44,7 @@ def register_async(
 ) -> None:
     """Register the fused-async host functions on ``linker``."""
     # Expose the store for ExecuteResult.host_store_sizes, so the GC
-    # reclamation tests can observe unawaited futures being evicted
-    # (same observability contract as the Decimal store).
+    # reclamation tests can observe unawaited futures being evicted.
     host_store_refs["future"] = future_store  # type: ignore[assignment]
 
     # Handles are small sequential ints (starting at 1, so a zeroed
