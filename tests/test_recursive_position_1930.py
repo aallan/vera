@@ -306,6 +306,48 @@ public fn go(@Map<Tiny, Int>, @Array<Pair<Tiny, Int>> -> @Int)
         (first, *_PROVED), (second, *_REFUSED)]
 
 
+def test_repro_2072_a_caller_reads_nothing_of_a_disclosed_return() -> None:
+    """A return whose tail is not known is disclosed, not refused, so its
+    caller compiles; the caller's own check of the second link stays at run
+    time, and stops the run at a link the type refuses."""
+    source = HEAD + """
+private fn mk(@Int -> @Chain<Small>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Chain<Int> = Link(1, Link(@Int.0, End));
+  @Chain<Int>.0
+}
+
+public fn go(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match mk(@Int.0) {
+    Link(@Small, @Chain<Small>) -> match @Chain<Small>.0 {
+      Link(@Small, @Chain<Small>) -> {
+        assert(@Small.0 < 10);
+        @Small.0
+      },
+      End -> 0
+    },
+    End -> 0
+  }
+}
+"""
+    verified = pipeline.verify(source, file=FILE, reconcile=True)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    assert [(o.kind, o.status) for o in verified.obligations
+            if o.fn_name == "go" and o.kind in ("refine_bind", "assert")] == [
+        ("refine_bind", "tier3"), ("refine_bind", "tier3"),
+        ("assert", "tier3")]
+    assert pipeline.run(source, "go", [5], file=FILE).value == 5
+    trap = pipeline.run(source, "go", [50], file=FILE).trap
+    assert trap is not None and "Refinement violation" in str(trap)
+
+
 def test_repro_1930_the_tails_row_holds_it_to_the_data_type() -> None:
     """The row's shape: at the `let`, beside the first link's `Link.0` row
     (held to `Small`), one row at `Link.1` held to `Chain<Small>` itself,
