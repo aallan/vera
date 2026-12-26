@@ -1220,7 +1220,7 @@ md_has_code_block(@MdBlock.0, @String.0) -- returns Bool
 md_extract_code_blocks(@MdBlock.0, @String.0) -- returns Array<String>
 ```
 
-`md_parse` parses a Markdown string into a typed `MdBlock` document tree. Returns `Ok(MdDocument(...))` on success. `md_render` converts an `MdBlock` back to canonical Markdown text. `md_has_heading` checks whether the document contains a heading at the given level, which its `requires` holds to 1–6: `vera verify` refuses a call whose level it cannot show is in range (`E501`), so guard a computed level with `if @Nat.0 >= 1 && @Nat.0 <= 6 then { ... } else { ... }`. `md_has_code_block` checks for a fenced code block with the given language tag (use `""` for untagged blocks). `md_extract_code_blocks` returns an array of code content strings for all blocks matching the language.
+`md_parse` parses a Markdown string into a typed `MdBlock` document tree. Returns `Ok(MdDocument(...))` on success. `md_render` converts an `MdBlock` back to canonical Markdown text. `md_has_heading` checks whether the document contains a heading at the given level, which its `requires` holds to 1–6: `vera verify` refuses a call whose level can be out of range (`E501`). Where it cannot tell, as for a closure's parameter, it warns (`E532`) and the level is checked at run time. Guard a computed level with `if @Nat.0 >= 1 && @Nat.0 <= 6 then { ... } else { ... }`. `md_has_code_block` checks for a fenced code block with the given language tag (use `""` for untagged blocks). `md_extract_code_blocks` returns an array of code content strings for all blocks matching the language.
 
 Two built-in ADTs represent the Markdown document structure:
 
