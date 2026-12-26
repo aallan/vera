@@ -597,6 +597,33 @@ def test_repro_an_unchecked_leaf_in_a_join_does_not_meet_the_guard(
         ArgCell("option", "box", "then", "alone"), monkeypatch)
 
 
+def test_repro_a_component_passed_on_as_a_narrower_type_meets_no_guard(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller holds the ranges of its own parameter's component, an
+    `Option<Int>`, and `g` asks those of an `Option<Nat>`: what is held is
+    left out of the guard fact by fact, and the payload's `>= 0` is not held.
+    So `g`'s `ensures`, which restates it, proves no sum after the call; with
+    the guard's range parts dropped it does."""
+    source = (_DECLS + _fn(
+        "private", "g(@Option<Nat> -> @Int)", "0",
+        ens=("match @Option<Nat>.0 { Some(@Nat) -> nat_to_int(@Nat.0) >= 0, "
+             "None -> true }",))
+        + _fn("public", "f(@Box<Option<Int>> -> @Int)",
+              "match @Box<Option<Int>>.0 { MkBox(@Option<Int>) -> {\n"
+              "    let @Int = g(@Option<Int>.0);\n"
+              "    match @Option<Int>.0 { Some(@Int) -> "
+              f"@Int.0 + (0 - {INT_MAX} - 1), None -> 0 }}\n  }} }}"))
+
+    def rows() -> list[str]:
+        return [s for e, s in _statuses(source, "f", "int_overflow")
+                if e.startswith("@Int.0 + ")]
+
+    assert len(rows()) == 1 and "verified" not in rows(), rows()
+    with monkeypatch.context() as patch:
+        _drop_the_ranges(patch)
+        assert rows() == ["verified"]
+
+
 # =====================================================================
 # Depth: a leaf, and how the program reaches it
 # =====================================================================
