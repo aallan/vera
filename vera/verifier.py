@@ -1595,6 +1595,12 @@ def _below_head_rows(frame: _FnFrame) -> list[obligation_table.Row]:
             if r.kind == "refine_bind" and r.path and _walked_evaluation(r)]
 
 
+def _same_constructor(written: str, modelled: str) -> bool:
+    """Whether a path's step names the constructor the solver's sort calls
+    *modelled* (which may carry its data type's name before a ``$``)."""
+    return modelled == written or modelled.endswith("$" + written)
+
+
 def _project_components(
     term: object, steps: tuple[str, ...],
 ) -> tuple[z3.ExprRef, list[z3.ExprRef]] | None:
@@ -1614,8 +1620,8 @@ def _project_components(
         except (AttributeError, z3.Z3Exception):
             return None
         k = next((j for j in range(n)
-                  if sort.constructor(j).name() == name
-                  or sort.constructor(j).name().endswith("$" + name)), None)
+                  if _same_constructor(name, sort.constructor(j).name())),
+                 None)
         if k is None or i >= sort.constructor(k).arity():
             return None
         if n > 1:
@@ -4550,16 +4556,36 @@ class ContractVerifier:
         frame = self._fn_frames[-1] if self._fn_frames else None
         if frame is None:
             return self._declaration_takes(node, kind)
+        return bool(self._rows_answered(frame, node, kind))
+
+    def _rows_answered(
+        self, frame: _FnFrame, node: ast.Node, kind: ObligationKind,
+    ) -> list[obligation_table.Row]:
+        """The rows of *frame* a discharge of *node* would answer
+        (:meth:`_rows_discharged`), asked before any record is made."""
         if frame.rows is None:
-            return False
+            return []
         at = self._evaluated_at
         saved = self._leaf_rows_branch
         try:
-            return bool(self._rows_discharged(
+            return self._rows_discharged(
                 kind, node, None, at.call if at is not None else None,
-                frame.rows, frame.decl))
+                frame.rows, frame.decl) or []
         finally:
             self._leaf_rows_branch = saved
+
+    def _decided_by_component(self, node: ast.Expr) -> bool:
+        """Whether each refinement row a discharge of the value *node*
+        answers is a component's that the binding walk decides by itself
+        (:meth:`_decide_below_head`).  One query over the whole value has
+        one verdict, and written to every row it refused a component that
+        holds beside one that does not (#2072)."""
+        frame = self._fn_frames[-1] if self._fn_frames else None
+        if frame is None:
+            return False
+        rows = self._rows_answered(frame, node, "refine_bind")
+        walked = {r.id for r in _below_head_rows(frame)}
+        return bool(rows) and all(r.id in walked for r in rows)
 
     def _declaration_takes(self, node: ast.Node, kind: ObligationKind) -> bool:
         """Whether a refinement predicate verified at its declaration
@@ -9238,7 +9264,13 @@ class ContractVerifier:
         facts: list[object], smt: SmtContext,
     ) -> tuple[str, Counterexample | None, str]:
         """``(status, counterexample, reason)`` of one row below the head:
-        ``verified``, ``violated``, or ``tier3`` with why."""
+        ``verified``, ``violated``, or ``tier3`` with why.  The one place a
+        component's row is decided, from that component alone.
+
+        A recursive position's row is refused only where a level the program
+        writes is false for every value (spec §2.6.4): ``Link(1, Link(50,
+        End))`` at a ``Chain`` of values below 10.  One with a level of
+        unknown value is not known to meet the type, and is Tier 3."""
         steps = tuple(f"{c}.{i}" for c, i in (
             row.source.steps if row.source is not None else ())) + row.path
         projected = (None if val is None
@@ -9257,6 +9289,15 @@ class ContractVerifier:
                     smt, target, projected[0]) if isinstance(target, AdtType)
                 else self._translate_refined_predicate(
                     smt, target, projected[0]))
+        if (projected is None and val is not None and row.source is None
+                and row.whole is not None):
+            # A carrier's element has no accessor: every element is asked.
+            stated, complete = self._nested_refinement_facts(
+                smt, self._linked_type(row.whole), cast(z3.ExprRef, val),
+                at=row.path)
+            if complete and stated:
+                projected = cast(z3.ExprRef, val), []
+                pred = z3.And(*stated) if len(stated) > 1 else stated[0]
         if projected is None or pred is None:
             return "tier3", None, self._nested_unstatable_reason(row.target)
         guards = projected[1]
@@ -9264,7 +9305,8 @@ class ContractVerifier:
         if recursive:
             # #1930: a construction at the position earns `refines_K` from
             # the level it writes, where that level is whole.
-            facts = [*facts, *self._recursive_earnings(smt, [pred])]
+            earned = self._recursive_earnings(smt, [pred])
+            facts = [*facts, *earned]
         # The narrowing this row is the obligation of is the binder's: its
         # value is the component the source's steps take apart, and a fact
         # read off the binder's declared type is this row's own goal
@@ -9282,7 +9324,15 @@ class ContractVerifier:
             if recursive and result.status != "verified":
                 # `refines_K` is defined only at the terms a program names
                 # (#1930), so a model that makes it false of any other is
-                # no value the type refuses: never a refusal.
+                # no value the type refuses.  Only its definition read the
+                # other way refutes it: a value of the type has every level
+                # written, and one of those is never true.
+                never = result.status == "violated" and smt.check_valid(
+                    z3.Not(goal), [*facts, *(
+                        z3.Implies(e.arg(1), e.arg(0)) for e in earned)],
+                    own=own).status == "verified"
+                if never:
+                    return "violated", result.counterexample, ""
                 return "tier3", None, _RECURSIVE_POSITION_REASON
             placeholder = self._refuted_only_over_a_placeholder(
                 smt, val, z3.Not(goal), result, facts)
@@ -11947,9 +11997,13 @@ class ContractVerifier:
         ty: Type | None,
         term: z3.ExprRef,
         _seen: frozenset[str] = frozenset(),
+        at: tuple[str, ...] | None = None,
     ) -> tuple[list[z3.ExprRef], bool]:
         """``(facts, complete)`` — what *ty*'s nested refinements say about
         *term* (#1410).
+
+        With *at*, a row's path (``obligations.table.Row.path``), what they
+        say at that one position alone, the goal of that row.
 
         Each fact is the field's predicate under the constructor's recognizer:
         ``is_Some(t) => Some_0(t) > 0``.  A single-constructor carrier (a
@@ -11979,7 +12033,7 @@ class ContractVerifier:
         element_positions = carriers.element_carriers(base)
         if element_positions:
             return self._carrier_element_facts(
-                smt, element_positions, term, _seen)
+                smt, element_positions, term, _seen, at)
         if isinstance(base, AdtType) and self._type_key(base) in _seen:
             # #1430 stage 2: the walk has reached the type again.  Instead of
             # giving up, state the goal as the type's OWN predicate and let a
@@ -12012,8 +12066,14 @@ class ContractVerifier:
             for j, field_ty in enumerate(field_types):
                 if not self._contains_refinement(field_ty, frozenset()):
                     continue
+                if at is not None:
+                    name, _, index = at[0].rpartition(".")
+                    if index != str(j) or not _same_constructor(
+                            name, ctor.name()):
+                        continue
+                rest = at[1:] if at is not None else None
                 field_term = sort.accessor(i, j)(term)
-                if isinstance(field_ty, RefinedType):
+                if isinstance(field_ty, RefinedType) and not rest:
                     pred = self._translate_refined_predicate(
                         smt, field_ty, field_term)
                     if pred is None:
@@ -12021,8 +12081,10 @@ class ContractVerifier:
                     else:
                         facts.append(pred if recognizer is None
                                      else z3.Implies(recognizer, pred))
+                    if rest is not None:
+                        continue
                 sub_facts, sub_complete = self._nested_refinement_facts(
-                    smt, field_ty, field_term, deeper)
+                    smt, field_ty, field_term, deeper, rest or None)
                 facts.extend(
                     sub_facts if recognizer is None
                     else [z3.Implies(recognizer, sf) for sf in sub_facts]
@@ -12058,6 +12120,7 @@ class ContractVerifier:
         positions: tuple[carriers.ElementCarrier, ...],
         term: z3.ExprRef,
         _seen: frozenset[str],
+        at: tuple[str, ...] | None = None,
     ) -> tuple[list[z3.ExprRef], bool]:
         """``(facts, complete)`` over every element position of one carrier.
 
@@ -12071,11 +12134,13 @@ class ContractVerifier:
         facts: list[z3.ExprRef] = []
         complete = True
         for carrier in positions:
+            if at is not None and carrier.kind != at[0]:
+                continue
             if not self._contains_refinement(
                     carrier.element_type, frozenset()):
                 continue
             position_facts, position_complete = self._element_facts(
-                smt, carrier, term, _seen)
+                smt, carrier, term, _seen, at[1:] if at is not None else None)
             facts.extend(position_facts)
             complete = complete and position_complete
         return facts, complete
@@ -12086,6 +12151,7 @@ class ContractVerifier:
         carrier: carriers.ElementCarrier,
         term: z3.ExprRef,
         _seen: frozenset[str],
+        rest: tuple[str, ...] | None = None,
     ) -> tuple[list[z3.ExprRef], bool]:
         """``(facts, complete)`` for ONE element position whose element type
         carries a refinement (#1430).
@@ -12133,7 +12199,9 @@ class ContractVerifier:
 
         body: list[z3.ExprRef] = []
         complete = True
-        if isinstance(element_ty, RefinedType):
+        # The element's own refinement, and what lies below it: a row's path
+        # asks for one of the two.
+        if isinstance(element_ty, RefinedType) and not rest:
             pred = self._translate_refined_predicate(
                 smt, element_ty, element_term)
             if pred is not None and not self._per_element(pred, element_term):
@@ -12147,8 +12215,10 @@ class ContractVerifier:
         # A refinement DEEPER than the element itself — `Array<Option<PosInt>>`
         # — is stated about the element term under the same binder, so one
         # quantifier covers every depth rather than one per level.
-        sub_facts, sub_complete = self._nested_refinement_facts(
-            smt, element_ty, element_term, _seen)
+        sub_facts, sub_complete = (
+            ([], True) if rest == () and isinstance(element_ty, RefinedType)
+            else self._nested_refinement_facts(
+                smt, element_ty, element_term, _seen, rest or None))
         own = [f for f in sub_facts if self._per_element(f, element_term)]
         body.extend(own)
         complete = complete and sub_complete and len(own) == len(sub_facts)
@@ -12196,8 +12266,9 @@ class ContractVerifier:
         (`_Builder._refined_paths`, #1930), decided by
         `_decide_below_head` against this predicate
         (`_recursive_position_goal`): proved where the value already holds
-        it or a construction earns it, else Tier 3, disclosed (E506) as no
-        check reads there.
+        it or a construction earns it, refused (E505) where a level the
+        construction writes is false for every value, else Tier 3,
+        disclosed (E506) as no check reads there.
         Where the source carries no refinement, the walk returns no facts
         and the goal is simply not provable.
 
@@ -12689,6 +12760,12 @@ class ContractVerifier:
         modular verification makes that proof once — so the ARGUMENT is
         obligated instead.
 
+        Where every row of the value is a component's, at a `let`, an
+        argument or a returned leaf, none is decided here: the walk decides
+        each by its own component (:py:meth:`_decided_by_component`).  What
+        is left is a value whose rows the walk does not reach, a return's at
+        its declared type.
+
         One rule, whatever the argument's shape.  A CONSTRUCTION is the single
         exclusion — its own site already carries the obligation, so a second
         record here would double-count one fact — and it holds only when
@@ -12719,7 +12796,8 @@ class ContractVerifier:
         recorded type they proved the very payload asked.
         """
         if (not self._has_nested_refinement(formal_ty)
-                or not self._rows_taking(value_node, "refine_bind")):
+                or not self._rows_taking(value_node, "refine_bind")
+                or self._decided_by_component(value_node)):
             return
         if self._all_leaves_construct(value_node):
             if site == "return type" and value_node is decl.body:

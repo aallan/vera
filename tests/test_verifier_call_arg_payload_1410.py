@@ -965,20 +965,21 @@ def test_a_recursive_tail_is_stated_and_still_refuses_an_unestablished_one(
     With `mk` pinned to `End` the goal is genuinely true — `End` has no links,
     so "every link's head is positive" holds vacuously — and `verified` is
     correct rather than generous.  Change `mk` to return `Link(0 - 9, End)`
-    with no refinement on its declared type and the same goal is REFUTED with
-    E505: nothing licenses the fact, so nothing discharges it.  The
+    with no refinement on its declared type and nothing licenses the fact, so
+    nothing discharges it: the first link is REFUTED with E505, and the tail,
+    of which nothing is known, is disclosed with E506 (spec §2.6.4).  The
     overstatement this cell was written to catch is still caught; what changed
     is that the vacuous case is now recognised as vacuous.
     """
     # #1930: the argument has a row at the first link and one at the tail
-    # (`[Link.0]`, `[Link.1]`), and the one whole-value query, which stated
-    # the tail's `refines_K` before the tail had a row, records its verdict
-    # at both.
+    # (`[Link.0]`, `[Link.1]`), each decided by its own component (#2072:
+    # one query over the value recorded its verdict at both).
     binds = _refine_binds(_PARTIALLY_STATABLE, "f")
     assert _statuses(binds) == [("verified", "")] * 2, _statuses(binds)
 
     bad = _refine_binds(_OPAQUE_BAD_LINK, "f")
-    assert _statuses(bad) == [("violated", "E505")] * 2, _statuses(bad)
+    assert _statuses(bad) == [
+        ("violated", "E505"), ("tier3_unguarded", "E506")], _statuses(bad)
 
 
 _LET_BOUND_CONSTRUCTION = _PRELUDE + """

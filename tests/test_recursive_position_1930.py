@@ -183,6 +183,129 @@ def test_repro_1930_a_refused_first_link_keeps_its_refusal_beside_the_tail(
     assert codes == {"E505", "E506"}, codes
 
 
+#: Where a value is given `Chain<Small>`: its statements, and the text of
+#: the narrowing's line.
+_SITES = {
+    "let": "  let @Chain<Small> = <v>;\n  0",
+    "argument": "  second(<v>)",
+    "return": "  <v>",
+}
+
+
+def _at_site(site: str, first: str, value: str) -> list[tuple[str, str, str]]:
+    """The component records of *value* given `Chain<Small>` at *site*,
+    after the statement *first*."""
+    result = "@Chain<Small>" if site == "return" else "@Int"
+    source = HEAD + f"""
+private fn one(@Int -> @Chain<Int>)
+  requires(true)
+  ensures(match @Chain<Int>.result {{
+    Link(@Int, @Chain<Int>) -> @Int.0 == 1,
+    End -> true
+  }})
+  effects(pure)
+{{
+  Link(1, Link(@Int.0, End))
+}}
+
+public fn go(@Bool, @Int, @Chain<Int> -> {result})
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  {first}
+{_SITES[site].replace("<v>", value)}
+}}
+"""
+    verified = pipeline.verify(source, file=FILE, reconcile=True)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    assert not {d.error_code for d in verified.diagnostics} & {
+        "E541", "W004"}
+    return sorted(
+        (o.expr_text.rpartition(" ")[2], o.status, o.error_code or "")
+        for o in verified.obligations
+        if o.fn_name == "go" and o.kind == "refine_bind"
+        and o.expr_text.endswith("]"))
+
+
+_PROVED, _REFUSED, _DISCLOSED = (
+    ("verified", ""), ("violated", "E505"), ("tier3_unguarded", "E506"))
+
+
+@pytest.mark.parametrize("site", _SITES)
+@pytest.mark.parametrize("chain,first_link,tail", [
+    ("Link(1, Link(@Int.0, End))", _PROVED, _DISCLOSED),
+    ("Link(1, @Chain<Int>.0)", _PROVED, _DISCLOSED),
+    ("Link(1, Link(2, End))", _PROVED, _PROVED),
+    ("Link(1, Link(50, End))", _PROVED, _REFUSED),
+    ("Link(1, Link(2, Link(50, End)))", _PROVED, _REFUSED),
+    ("Link(50, Link(2, End))", _REFUSED, _PROVED),
+    ("Link(@Int.0, Link(@Int.0, End))", _REFUSED, _DISCLOSED),
+], ids=["unknown_link", "unknown_tail", "whole", "bad_link", "deep_bad_link",
+        "bad_head", "unknown_both"])
+def test_repro_2072_each_component_has_its_own_verdict(
+        site: str, chain: str, first_link: tuple[str, str],
+        tail: tuple[str, str]) -> None:
+    """Spec §2.6.4: refused where a level refutes the type, disclosed where
+    one is of unknown value.  One verdict for the value was written to both
+    rows, so a literal 1 was refused beside a tail nothing was known of."""
+    assert _at_site(site, f"let @Chain<Int> = {chain};", "@Chain<Int>.0") == [
+        ("[Link.0]", *first_link), ("[Link.1]", *tail)]
+
+
+@pytest.mark.parametrize("site", _SITES)
+def test_repro_2072_a_calls_components_have_their_own_verdicts(
+        site: str) -> None:
+    """`one` promises its first link and nothing of its tail."""
+    assert _at_site(site, "", "one(@Int.0)") == [
+        ("[Link.0]", *_PROVED), ("[Link.1]", *_DISCLOSED)]
+
+
+@pytest.mark.parametrize("site", _SITES)
+def test_repro_2072_a_joins_leaves_have_their_own_verdicts(site: str) -> None:
+    rows = _at_site(
+        site, "let @Chain<Int> = Link(1, Link(50, End)); "
+        "let @Chain<Int> = Link(2, End);",
+        "if @Bool.0 then { @Chain<Int>.0 } else { @Chain<Int>.1 }")
+    assert rows == [("[Link.0]", *_PROVED), ("[Link.0]", *_PROVED),
+                    ("[Link.1]", *_PROVED), ("[Link.1]", *_REFUSED)]
+
+
+@pytest.mark.parametrize("given,value,first,second", [
+    ("@Map<Small, Small>", "@Map<Tiny, Int>.0", "key]", "value]"),
+    ("@Array<Pair<Small, Small>>", "@Array<Pair<Tiny, Int>>.0",
+     "element.Pair.0]", "element.Pair.1]"),
+], ids=["map", "array_of_pairs"])
+def test_repro_2072_each_element_position_has_its_own_verdict(
+        given: str, value: str, first: str, second: str) -> None:
+    """An element has no accessor to state its row by, so the row asks its
+    own position of every element: the one the source's type establishes is
+    proved beside the one it does not."""
+    verified = pipeline.verify(f"""
+type Small = {{ @Int | @Int.0 < 10 }};
+
+type Tiny = {{ @Int | @Int.0 < 5 }};
+
+private data Pair<A, B> {{
+  Pair(A, B)
+}}
+
+public fn go(@Map<Tiny, Int>, @Array<Pair<Tiny, Int>> -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  let {given} = {value};
+  0
+}}
+""", file=FILE, reconcile=True)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    assert [(o.expr_text.rpartition(" ")[2], o.status, o.error_code or "")
+            for o in verified.obligations
+            if o.expr_text.startswith(value + " [")] == [
+        (first, *_PROVED), (second, *_REFUSED)]
+
+
 def test_repro_1930_the_tails_row_holds_it_to_the_data_type() -> None:
     """The row's shape: at the `let`, beside the first link's `Link.0` row
     (held to `Small`), one row at `Link.1` held to `Chain<Small>` itself,
