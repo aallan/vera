@@ -240,12 +240,17 @@ the host.
 **Headers without a host.**  `Request`/`Response` headers are
 `Map<String, String>`, and a `Map` is the module's own code (Section
 9.4.3), which the module exports for the adapter: the adapter builds
-the request's headers with one call of `map_from_arrays$ks_vs`, a
-header repeated in the request keeping its first position and taking
-its last value, and reads the response's through `map_keys$ks` and
+the request's headers with one call of `map_from_arrays$ks_vs`, the
+values of a header repeated in the request joined as `vera serve` joins
+them (Section 9.5.6), and reads the response's through `map_keys$ks` and
 `map_values$vs`.  Handlers use `map_new` / `map_insert` / `map_get`
 etc. unchanged, and every `Map` and `Set` instance runs as it does on
-the core target.
+the core target.  The host reads the header section before the adapter
+runs: `wasmtime serve` answers 400 where Section 9.5.6 refuses a line, a
+control character or a `Content-Length`, but for one number sent twice,
+which it accepts, and withholds `Host` and `Connection` from the handler.
+It passes on a value that is not UTF-8, which the adapter copies as it
+is.
 
 **Server-world surface.**  The handler may use `IO.print` /
 `IO.stderr` (routed to the serve host's console), `IO.time` /

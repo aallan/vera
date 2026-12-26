@@ -1057,10 +1057,10 @@ def _serve(result: CompileResult, tmp_path: Path,
 def _drive(result: CompileResult, headers: list[tuple[str, str]] | None = None) -> tuple[int, str]:
     """The status and body the native `vera serve` driver answers with."""
     from vera.codegen.api import HttpRequestData
+    from vera.runtime.server import request_headers
 
-    merged: dict[str, str] = {}
-    for key, value in headers or []:
-        merged[key.lower()] = value
+    merged = request_headers(
+        [f"{key}: {value}\r\n".encode() for key, value in headers or []] + [b"\r\n"])
     ran = pipeline.run(result, "handle", http_request=HttpRequestData(
         method="GET", path="/", headers=merged, body=""))
     assert ran.trap is None, ran.trap
@@ -1110,19 +1110,19 @@ public fn handle(@Request -> @Response)
 }
 """
 
-#: A repeated header keeps its first position and its last value, as a
-#: `Map` keeps a key inserted again.
+#: A repeated header keeps its first position, its values joined in order
+#: (spec §9.5.6).
 _REQUEST_HEADERS = [("X-B", "1"), ("x-a", "2"), ("X-B", "3"), ("X-C", "4")]
 
 
 def test_the_native_server_builds_the_request_headers_in_order() -> None:
-    assert _drive(_compiled(_HEADER_ECHO), _REQUEST_HEADERS) == (200, "x-b=3,x-a=2,x-c=4")
+    assert _drive(_compiled(_HEADER_ECHO), _REQUEST_HEADERS) == (200, "x-b=1, 3,x-a=2,x-c=4")
 
 
 @_needs_wasmtime_cli
 def test_the_server_world_builds_the_request_headers_in_order(tmp_path: Path) -> None:
     status, body = _serve(_compiled(_HEADER_ECHO), tmp_path, _REQUEST_HEADERS)
-    assert (status, body) == (200, "x-b=3,x-a=2,x-c=4")
+    assert (status, body) == (200, "x-b=1, 3,x-a=2,x-c=4")
 
 
 # =====================================================================

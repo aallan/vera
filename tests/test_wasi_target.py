@@ -1810,7 +1810,7 @@ def _serve_request(
     headers: list[tuple[str, str]], body: str,
 ) -> tuple[int, dict[str, str], str]:
     """One HTTP request via http.client (duplicate headers supported —
-    urllib's add_header dedups, which would mask the later-wins test)."""
+    urllib's add_header dedups, which would mask the repeated-name test)."""
     import http.client
 
     deadline = time.monotonic() + 10
@@ -1846,14 +1846,13 @@ def _host_response(
     result: CompileResult, method: str, path: str,
     headers: list[tuple[str, str]], body: str,
 ) -> dict[str, object]:
-    """The #305 host path for the differential.  Header list -> dict
-    with the driver's semantics (lower-cased keys, later value wins —
-    exactly what ``dict(self.headers.items())`` does in server.py)."""
+    """The #305 host path for the differential, with the header list read
+    as the driver reads one."""
     from vera.codegen.api import HttpRequestData
+    from vera.runtime.server import request_headers
 
-    merged: dict[str, str] = {}
-    for key, value in headers:
-        merged[key.lower()] = value
+    merged = request_headers(
+        [f"{key}: {value}\r\n".encode() for key, value in headers] + [b"\r\n"])
     er = pipeline.run(result, "handle", http_request=HttpRequestData(
             method=method, path=path, headers=merged, body=body,
         ), capture_stderr=False).execution
@@ -1896,7 +1895,7 @@ class TestWasmtimeServeSmoke:
     def test_header_matrix_differential(self, tmp_path: Path) -> None:
         """Same handler, host-backed core execution vs the served
         component, over methods x paths x header shapes (mixed-case,
-        absent, DUPLICATE later-wins, multi) x body sizes — status,
+        absent, REPEATED, multi) x body sizes — status,
         handler-set headers, and body must agree."""
         result = _compile_ok(DIFF_HANDLER)
         matrix: list[tuple[str, str, list[tuple[str, str]], str]] = [

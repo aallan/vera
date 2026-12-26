@@ -13,12 +13,18 @@ including a runtime contract violation — maps to a 500 whose JSON body
 carries the trap diagnostic (``trap_kind``, message, frames), the same
 envelope shape ``vera run --json`` uses.  Handler ``IO.print`` output
 is forwarded to the server console.
+
+A request's header section is read here, by ``request_headers``, and not by
+the standard library's email parser, which notes a malformed line as a
+defect and drops it with every line after it.
 """
 
 from __future__ import annotations
 
 import http.server
+import io
 import json
+import re
 import sys
 
 from vera.codegen.api import CompileResult, HttpRequestData, execute
@@ -144,6 +150,86 @@ def _validate_handler(result: CompileResult) -> None:
     validate_handler(result, context="vera serve")
 
 
+class BadHeader(ValueError):
+    """A request whose header section cannot reach the handler as sent."""
+
+
+#: A field name is a token (RFC 9110 sections 5.1 and 5.6.2).
+_TOKEN = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+_CONTROL = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")
+
+
+def request_headers(lines: list[bytes]) -> dict[str, str]:
+    """The ``Request``'s headers, from a header section's lines as received.
+
+    The one statement of what ``vera serve`` makes of a header section: each
+    field reaches the handler whole, or ``BadHeader`` refuses the request.
+    Names are lower-cased, and the values of a repeated name are joined by
+    ``", "`` in the order received (RFC 9110 sections 5.1 and 5.2).  *lines*
+    keep their line ends, a bare LF counting as one (RFC 9112 section 2.2),
+    and finish with the empty line.
+    """
+    headers: dict[str, str] = {}
+    ended = False
+    for number, line in enumerate(lines, start=1):
+        def refuse(problem: str, section: str, at: int = number) -> BadHeader:
+            return BadHeader(f"header line {at} {problem} (RFC {section})")
+
+        if not line.endswith(b"\n"):
+            break
+        text = line[:-1].removesuffix(b"\r")
+        if not text:
+            ended = True
+            break
+        if text[0] in b" \t":
+            raise refuse(
+                "starts with whitespace: a value cannot be folded over lines",
+                "9112 section 5.2")
+        name_bytes, colon, value_bytes = text.partition(b":")
+        if not colon or not _TOKEN.fullmatch(name_bytes):
+            raise refuse(
+                "is not a name, a colon and a value: a name is one or more "
+                "of the ASCII letters, digits and !#$%&'*+-.^_`|~",
+                "9110 section 5.1")
+        name = name_bytes.decode("ascii").lower()
+        value_bytes = value_bytes.strip(b" \t")  # RFC 9112 section 5.1
+        if _CONTROL.search(value_bytes):
+            raise refuse(
+                f"has a control character in the value of {name}",
+                "9110 section 5.5")
+        try:
+            value = value_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            raise refuse(
+                f"has a value of {name} that is not UTF-8, which a String "
+                "cannot hold", "9110 section 5.5") from None
+        if name in headers:
+            if name == "host":
+                raise refuse("is a second Host", "9112 section 3.2")
+            value = f"{headers[name]}, {value}"
+        headers[name] = value
+    if not ended:
+        raise BadHeader(
+            "the header section ends before its empty line (RFC 9112 section 8)")
+    if not re.fullmatch(r"[0-9]+", headers.get("content-length", "0")):
+        raise BadHeader(
+            "Content-Length is not one decimal number (RFC 9112 section 6.3)")
+    return headers
+
+
+class _LineRecorder(io.BufferedIOBase):
+    """Reads lines from *stream* and keeps each one."""
+
+    def __init__(self, stream: io.BufferedIOBase) -> None:
+        self._stream = stream
+        self.lines: list[bytes] = []
+
+    def readline(self, size: int | None = -1, /) -> bytes:
+        line = self._stream.readline(size)
+        self.lines.append(line)
+        return line
+
+
 def make_server(
     result: CompileResult,
     host: str = "127.0.0.1",
@@ -159,9 +245,31 @@ def make_server(
     _validate_handler(result)
 
     class _Handler(http.server.BaseHTTPRequestHandler):
+        _request_headers: dict[str, str]
+
+        def parse_request(self) -> bool:
+            # The standard library reads the request line and the header
+            # section's lines, within its limits; what the lines say is
+            # `request_headers`' answer, never `self.headers`.
+            stream = self.rfile
+            recorder = _LineRecorder(stream)
+            self.rfile = recorder
+            try:
+                parsed = super().parse_request()
+            finally:
+                self.rfile = stream
+            if not parsed:
+                return False
+            try:
+                self._request_headers = request_headers(recorder.lines)
+            except BadHeader as exc:
+                self.send_error(400, "Bad request header", str(exc))
+                return False
+            return True
+
         # One fresh execute() per request — perfect isolation.
         def _serve(self) -> None:
-            length = int(self.headers.get("Content-Length") or 0)
+            length = int(self._request_headers.get("content-length", "0"))
             body = (
                 self.rfile.read(length).decode("utf-8", errors="replace")
                 if length
@@ -170,7 +278,7 @@ def make_server(
             request = HttpRequestData(
                 method=self.command,
                 path=self.path,
-                headers={k.lower(): v for k, v in self.headers.items()},
+                headers=self._request_headers,
                 body=body,
             )
             try:
@@ -213,7 +321,9 @@ def make_server(
             self.send_response(status)
             for k, v in headers.items():
                 if k.lower() not in ("content-length",):
-                    self.send_header(k, v)
+                    # `send_header` writes Latin-1; a String is UTF-8, and
+                    # so are the request's values.
+                    self.send_header(k, v.encode("utf-8").decode("latin-1"))
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)

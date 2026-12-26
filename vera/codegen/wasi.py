@@ -3011,6 +3011,8 @@ def _serve_handle(
     (local $w i32)
     (local $hk i32)
     (local $hv i32)
+    (local $hn i32)
+    (local $j i32)
     (local $slot i32)
     (local $body i32)
     (local $sh i32)
@@ -3209,8 +3211,99 @@ def _serve_handle(
         end
         end
       end
+      ;; $j: the entry that already holds this name, or $hn, a new one
+      i32.const 0
+      local.set $j
+      block $found
+      loop $seek
+        local.get $j
+        local.get $hn
+        i32.ge_u
+        br_if $found
+        local.get $hk
+        local.get $j
+        i32.const 3
+        i32.shl
+        i32.add
+        local.tee $slot
+        i32.load offset=4
+        local.get $kl
+        i32.eq
+        if
+          local.get $slot
+          i32.load
+          local.get $kc
+          local.get $kl
+          call $bytes_eq
+          br_if $found
+        end
+        local.get $j
+        i32.const 1
+        i32.add
+        local.set $j
+        br $seek
+      end
+      end
+      local.get $j
+      local.get $hn
+      i32.lt_u
+      if
+        ;; a repeated name: its value so far, ", ", this one (RFC 9110
+        ;; section 5.2, as `vera serve`'s request_headers joins them)
+        local.get $hv
+        local.get $j
+        i32.const 3
+        i32.shl
+        i32.add
+        local.tee $slot
+        i32.load offset=4
+        i32.const 2
+        i32.add
+        local.get $vl
+        i32.add
+        call $alloc
+        local.tee $vc
+        local.get $slot
+        i32.load
+        local.get $slot
+        i32.load offset=4
+        memory.copy
+        local.get $vc
+        local.get $slot
+        i32.load offset=4
+        i32.add
+        local.tee $t
+        i32.const 0x202c ;; ", "
+        i32.store16 align=1
+        local.get $t
+        i32.const 2
+        i32.add
+        local.get $vp0
+        local.get $vl
+        memory.copy
+        local.get $slot
+        local.get $vc
+        i32.store
+        local.get $slot
+        local.get $slot
+        i32.load offset=4
+        i32.const 2
+        i32.add
+        local.get $vl
+        i32.add
+        i32.store offset=4
+        local.get $i
+        i32.const 1
+        i32.add
+        local.set $i
+        br $hdr
+      end
+      local.get $hn
+      i32.const 1
+      i32.add
+      local.set $hn
       local.get $hk
-      local.get $i
+      local.get $j
       i32.const 3
       i32.shl
       i32.add
@@ -3234,7 +3327,7 @@ def _serve_handle(
         memory.copy
       end
       local.get $hv
-      local.get $i
+      local.get $j
       i32.const 3
       i32.shl
       i32.add
@@ -3251,12 +3344,11 @@ def _serve_handle(
       br $hdr
     end
     end
-    ;; one call builds the map: a repeated header keeps its first
-    ;; position and takes its last value (#305 dict(headers) parity)
+    ;; one call builds the map from the $hn names, each there once
     local.get $hk
-    local.get $ecnt
+    local.get $hn
     local.get $hv
-    local.get $ecnt
+    local.get $hn
     call $map_from_arrays
     local.set $w
     local.get $sp1
@@ -3870,14 +3962,16 @@ _SERVER_BASE_DROPS = frozenset({"error", "istream", "ostream"})
 def _server_helper_funcs(
     used: dict[str, _OpSpec], lay: _Layout, statics_base: int,
 ) -> list[str]:
-    """Adapter helpers for the server world (the method and error
-    responders always; IO helpers gated by the op set)."""
+    """Adapter helpers for the server world (the byte comparison the
+    header loop uses, the method and error responders always; IO helpers
+    gated by the op set)."""
     names = set(used)
     out = [
         "  (func $arena_reset\n"
         f"    i32.const {lay.bump_start}\n"
         "    global.set $arena_ptr\n"
         "  )",
+        _BYTES_EQ_FN,
         _method_src(statics_base),
         _respond_err(),
     ]
