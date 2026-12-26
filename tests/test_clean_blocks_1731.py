@@ -12,8 +12,8 @@ times the heap its trees took.  And `url_join` reads the word past a
 so a `UrlParts` built where an array had been was joined with delimiters it
 does not have.
 
-The promise is kept in one place, `$alloc_clear`, `$alloc_with`'s one exit,
-which clears the span of the block it hands out, reused or bumped.  Memory above `$heap_ptr` is
+The promise is kept in one place, `$alloc_with`'s one exit, which clears the
+span of the block it hands out, reused or bumped.  Memory above `$heap_ptr` is
 not zero between allocations: the collector's bitmap stands there, and the
 walk that ranks a `decreases` measure over a data type.  So the collector also
 clears its bitmap's room before it reads a bit of it.  The tests read the

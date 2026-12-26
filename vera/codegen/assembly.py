@@ -380,25 +380,23 @@ def _emit_extend() -> str:
     )
 
 
-#: The bytes past a block's first word from which `$alloc_clear` clears them
+#: The bytes past a block's first word from which `_CLEAR_SPAN` clears them
 #: with ``memory.fill`` and not eight at a time.
 _CLEAR_BY_FILL = 128
 
 #: `$alloc_with`'s one exit: the block at ``$ptr``, reused or bumped, whose
 #: span is ``$total`` bytes from its header, cleared past the header, the
-#: slack included.  The promise (spec §12.5.2) is that a block is handed out
-#: zero, whoever wrote there before: an earlier block, or whatever uses the
-#: memory above ``$heap_ptr`` between allocations (the collector's bitmap,
-#: the walk of ``$dec_size_<T>``).  So a word a builder leaves unwritten (a
-#: constructor's or a closure's alignment gap, the slack) never holds an old
-#: address, which the conservative scan would follow, and no other code
-#: clears for the allocator.  A block ``$extend`` grows in place was handed
-#: out once, and its spare capacity is never read.  The first word is 4
-#: past an 8-aligned address, so the ``$total - 8`` bytes after it start
-#: 8-aligned.  It is tail-called, so nothing of ``$alloc_with`` is live
-#: across it.
-_ALLOC_CLEAR = f"""\
-  (func $alloc_clear (param $ptr i32) (param $total i32) (result i32)
+#: slack included, and returned.  The promise (spec §12.5.2) is that a block
+#: is handed out zero, whoever wrote there before: an earlier block, or
+#: whatever uses the memory above ``$heap_ptr`` between allocations (the
+#: collector's bitmap, the walk of ``$dec_size_<T>``).  So a word a builder
+#: leaves unwritten (a constructor's or a closure's alignment gap, the slack)
+#: never holds an old address, which the conservative scan would follow, and
+#: no other code clears for the allocator.  A block ``$extend`` grows in
+#: place was handed out once, and its spare capacity is never read.  The
+#: first word is 4 past an 8-aligned address, so the ``$total - 8`` bytes
+#: after it start 8-aligned.
+_CLEAR_SPAN = f"""\
     local.get $ptr
     i32.const 0
     i32.store
@@ -412,26 +410,35 @@ _ALLOC_CLEAR = f"""\
       i32.ge_u
       if
         local.get $ptr
-        i32.const 4
-        i32.add
-        i32.const 0
         local.get $total
-        memory.fill
-      else
-        loop $clear
-          local.get $ptr
-          local.get $total
-          i32.const 8
-          i32.sub
-          local.tee $total
-          i32.add
-          i64.const 0
-          i64.store offset=4
-          local.get $total
-          br_if $clear
-        end
+        return_call $alloc_clear_long
+      end
+      loop $clear
+        local.get $ptr
+        local.get $total
+        i32.const 8
+        i32.sub
+        local.tee $total
+        i32.add
+        i64.const 0
+        i64.store offset=4
+        local.get $total
+        br_if $clear
       end
     end
+    local.get $ptr
+"""
+
+#: `_CLEAR_SPAN`'s end for a long block: ``$n`` bytes past the first word.
+#: Tail-called, so the short blocks' path keeps nothing across a call.
+_ALLOC_CLEAR_LONG = """\
+  (func $alloc_clear_long (param $ptr i32) (param $n i32) (result i32)
+    local.get $ptr
+    i32.const 4
+    i32.add
+    i32.const 0
+    local.get $n
+    memory.fill
     local.get $ptr
   )
 """
@@ -1318,8 +1325,7 @@ class AssemblyMixin:
             else ""
         )
         return (
-            _ALLOC_CLEAR
-            + "  (func $alloc_with (param $size i32) (param $collect i32) (result i32)\n"
+            "  (func $alloc_with (param $size i32) (param $collect i32) (result i32)\n"
             "    (local $total i32)\n"
             "    (local $ptr i32)\n"
             "    (local $prev i32)\n"
@@ -1595,15 +1601,16 @@ class AssemblyMixin:
             "    i32.const 4\n"
             "    i32.add\n"
             "    end\n"
-            "    local.get $total\n"
-            "    return_call $alloc_clear\n"
-            "  )\n"
+            "    local.set $ptr\n"
+            + _CLEAR_SPAN
+            + "  )\n"
             "  (func $alloc (param $size i32) (result i32)\n"
             "    local.get $size\n"
             "    i32.const 1\n"
             "    return_call $alloc_with\n"
             "  )\n"
             + _ALLOC_N
+            + _ALLOC_CLEAR_LONG
             + _ALLOC_TAKE
             + "\n"
             + _GC_HEAP_NEED
@@ -1671,7 +1678,7 @@ class AssemblyMixin:
             "      i32.and\n"
             "      local.tee $next\n"
             "      ;; Its link, the word before, is 0: a block is handed\n"
-            "      ;; out zero ($alloc_clear)\n"
+            "      ;; out zero (_CLEAR_SPAN)\n"
             "      local.get $block\n"
             "      i32.store offset=4\n"
             "      local.get $chunk\n"
@@ -1734,7 +1741,7 @@ class AssemblyMixin:
            entries (counted again, since the ``$alloc`` may itself have
            collected), and moves the three globals to it.  The block past
            the entries is zero, as every block is handed out
-           (``$alloc_clear``).  An old heap block is referenced by nothing and
+           (``_CLEAR_SPAN``).  An old heap block is referenced by nothing and
            the next sweep frees it; the layout's region is left unused.
         4. It pops the root, restoring the ``$gc_sp`` it saved.
 

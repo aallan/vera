@@ -291,14 +291,6 @@ def _counted(source: str, eager: bool, monkeypatch: pytest.MonkeyPatch,
     return _child(instrument(_wat(source, eager, monkeypatch)), "main", args)
 
 
-#: `$alloc_clear` as an allocator that clears nothing has it.
-_KEEPS_OLD_WORDS = """\
-  (func $alloc_clear (param $ptr i32) (param $total i32) (result i32)
-    local.get $ptr
-  )
-"""
-
-
 @contextmanager
 def _without_phase_1b(
     monkeypatch: pytest.MonkeyPatch, *, stale_words: bool = True,
@@ -315,7 +307,7 @@ def _without_phase_1b(
         patch.setattr(assembly.AssemblyMixin, "_emit_gc_unbase_free",
                       staticmethod(lambda: ""), raising=False)
         if stale_words:
-            patch.setattr(assembly, "_ALLOC_CLEAR", _KEEPS_OLD_WORDS)
+            patch.setattr(assembly, "_CLEAR_SPAN", "    local.get $ptr\n")
         yield
 
 
