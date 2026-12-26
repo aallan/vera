@@ -1059,10 +1059,10 @@ def _drive(result: CompileResult, headers: list[tuple[str, str]] | None = None) 
     from vera.codegen.api import HttpRequestData
     from vera.runtime.server import request_headers
 
-    merged = request_headers(
+    fields = request_headers(
         [f"{key}: {value}\r\n".encode() for key, value in headers or []] + [b"\r\n"])
     ran = pipeline.run(result, "handle", http_request=HttpRequestData(
-        method="GET", path="/", headers=merged, body=""))
+        method=b"GET", path=b"/", fields=fields, body=b""))
     assert ran.trap is None, ran.trap
     response = ran.execution.http_response
     assert response is not None

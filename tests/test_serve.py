@@ -3,9 +3,9 @@
 The driver (``vera/runtime/server.py``) serves a compiled program's
 ``handle(Request -> Response)`` function over HTTP: one fresh
 instantiation per request (perfect isolation — WASI.md check 9 measured
-instantiation at ~0.02 ms), the Request ADT built into guest memory
-host-side, the Response ADT decoded back, and a handler trap (including
-a contract violation) mapped to a 500 whose body carries the trap
+instantiation at ~0.02 ms), the request's bytes made a Request by
+the module's ``vera_request``, the Response held to its
+``vera_response``, and a handler trap (including a contract violation) mapped to a 500 whose body carries the trap
 diagnostic.
 
 All tests bind an ephemeral port (``port=0``) per the cross-platform
@@ -267,7 +267,8 @@ def _raw(port: int, request: bytes, *, end: bool = False) -> tuple[int, str]:
         sock.sendall(request)
         if end:
             sock.shutdown(socket.SHUT_WR)
-        response = http.client.HTTPResponse(sock)
+        method = request.split(b" ", 1)[0].decode("ascii")
+        response = http.client.HTTPResponse(sock, method=method)
         try:
             response.begin()
         except http.client.HTTPException as exc:
@@ -356,7 +357,7 @@ class TestRequestHeaders:
 
     def test_every_byte_of_a_name_and_a_value(self) -> None:
         """The two alphabets, whole: RFC 9110 5.6.2's token, and 5.5's field
-        content less the bytes that are not UTF-8 alone."""
+        content, whose bytes past ASCII are the module's to read as UTF-8."""
         token = set(b"!#$%&'*+-.^_`|~0123456789"
                     b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
         in_name, in_value = set(), set()
@@ -367,13 +368,13 @@ class TestRequestHeaders:
                 except BadRequest:
                     continue
                 taken.add(byte)
-                name = f"x{chr(byte)}x".lower() if taken is in_name else "x"
-                value = "v" if taken is in_name else f"v{chr(byte)}v"
+                name = b"x%cx" % byte if taken is in_name else b"x"
+                value = b"v" if taken is in_name else b"v%cv" % byte
                 # A name's `:` ends it early, and leaves `x: v` as the value.
                 if (taken, byte) != (in_name, ord(":")):
-                    assert fields == {name: value}, byte
+                    assert fields == [(name, value)], byte
         assert in_name == token | {ord(":")}
-        assert in_value == {9, *range(32, 127)}
+        assert in_value == {9, *range(32, 127), *range(128, 256)}
 
     def test_a_value_goes_out_as_it_came_in(self) -> None:
         """Both directions are UTF-8, so a handler that echoes a value sends
@@ -572,11 +573,6 @@ WRITTEN_TABLE: dict[tuple[str, int, str, str], bool] = {
     ("HEAD", 200, "hello", "5"): True,
     ("HEAD", 200, "", "9"): True,
     ("GET", 304, "", "9"): True,
-}
-
-#: The rows only `vera serve` answers so: `wasmtime serve` cuts a body to the
-#: length the handler gives it, or gives no whole answer.
-NATIVE_WRITTEN: dict[tuple[str, int, str, str], bool] = {
     ("GET", 200, "hello", "3"): False,
     ("GET", 200, "hello", "9"): False,
     ("GET", 200, "", "9"): False,
@@ -603,7 +599,9 @@ def _written(
             answer = b"".join(iter(lambda: sock.recv(4096), b""))
         section, _, content = answer.partition(b"\r\n\r\n")
         start, *lines = section.split(b"\r\n")
-        headers = request_headers([line + b"\r\n" for line in lines] + [b"\r\n"])
+        headers = {
+            name.decode().lower(): value.decode()
+            for name, value in request_headers([line + b"\r\n" for line in lines] + [b"\r\n"])}
         if "transfer-encoding" in headers:
             content = _chunked_body(io.BytesIO(content))
         code = int(start.split(b" ")[1])
@@ -666,12 +664,11 @@ class TestNothingChangedInSilence:
     def test_vera_serve_writes_a_response_or_says_why_not(self) -> None:
         """RFC 9110 section 15: a final status is 200 to 599.  Sections 6.4.1
         and 15.3.6: a HEAD response has no content, nor a 204, 205 or 304."""
-        table = WRITTEN_TABLE | NATIVE_WRITTEN
         with _Server(RESPONSE_FROM_THE_CLIENT) as srv:
-            got = _written(srv.port, table)
-        assert {row: answer[:2] for row, answer in got.items()} == _to_write(table)
+            got = _written(srv.port, WRITTEN_TABLE)
+        assert {row: answer[:2] for row, answer in got.items()} == _to_write(WRITTEN_TABLE)
         lengths = {
-            row: got[row][2] for row, written in table.items() if written}
+            row: got[row][2] for row, written in WRITTEN_TABLE.items() if written}
         # Section 8.6: a 204 has none, a 304's is the handler's to give, and
         # a HEAD response's is the length of the body the handler returned.
         assert lengths == {

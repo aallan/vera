@@ -16,9 +16,11 @@ is forwarded to the server console.
 
 A request is read here, by ``read_request``, and not by the standard library:
 its email parser notes a malformed header line as a defect and drops it with
-every line after it.  Nothing is changed or lost in silence, in either
-direction: a request the handler cannot be given as sent is refused, and a
-response that cannot be written as returned is a failed handler.
+every line after it.  This module reads the wire, and no more: the lines, the
+framing and the limits.  What a handler is given of the bytes, and what of its
+response can be written, is the compiled module's answer, from the library's
+``vera_request`` and ``vera_response`` (``vera/library/serve.vera``), which a
+wasi:http component calls too.
 """
 
 from __future__ import annotations
@@ -176,36 +178,26 @@ _REQUEST_LINE = re.compile(
 _CHUNK_SIZE = re.compile(rb"([0-9A-Fa-f]+)[ \t]*(?:;[^\r\n]*)?\r\n")
 
 
-def _text(data: bytes, what: str) -> str:
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise BadRequest(
-            f"{what} is not UTF-8, which a String cannot hold") from None
-
-
 def _without_line_end(line: bytes) -> bytes:
     return line.removesuffix(b"\n").removesuffix(b"\r")
 
 
-def request_headers(lines: list[bytes]) -> dict[str, str]:
-    """The ``Request``'s headers, from a header section's lines as received.
+def request_headers(lines: list[bytes]) -> list[tuple[bytes, bytes]]:
+    """The name and value of each header field, from a header section's lines
+    as received.
 
-    Each field reaches the handler whole, or ``BadRequest`` refuses the
-    request.  Names are lower-cased, and the values of a repeated name are
-    joined in the order received (RFC 9110 sections 5.1 and 5.2) by ``", "``,
-    or by ``"; "`` for ``Cookie`` (RFC 9113 section 8.2.3).  *lines* keep
-    their line ends, a bare LF counting as one (RFC 9112 section 2.2), and
-    finish with the empty line.
+    The lines' syntax alone: a line that is no field is a ``BadRequest``, and
+    so is a second ``Host``.  *lines* keep their line ends, a bare LF counting
+    as one (RFC 9112 section 2.2), and finish with the empty line.
     """
-    headers: dict[str, str] = {}
+    fields: list[tuple[bytes, bytes]] = []
     for number, line in enumerate(lines, start=1):
         where = f"header line {number}"
         if not line.endswith(b"\n"):
             break
         text = _without_line_end(line)
         if not text:
-            return headers
+            return fields
         if text[0] in b" \t":
             raise BadRequest(
                 f"{where} starts with whitespace: a value cannot be folded "
@@ -216,22 +208,21 @@ def request_headers(lines: list[bytes]) -> dict[str, str]:
                 f"{where} is not a name, a colon and a value: a name is one "
                 "or more of the ASCII letters, digits and !#$%&'*+-.^_`|~ "
                 "(RFC 9110 section 5.1)")
-        name = name_bytes.decode("ascii").lower()
         value_bytes = value_bytes.strip(b" \t")  # RFC 9112 section 5.1
         if _CONTROL.search(value_bytes):
             raise BadRequest(
-                f"{where} has a control character in the value of {name} "
-                "(RFC 9110 section 5.5)")
-        value = _text(value_bytes, f"{where}'s value of {name}")
-        if name in headers:
-            if name == "host":
-                raise BadRequest(
-                    f"{where} is a second Host (RFC 9112 section 3.2)")
-            separator = "; " if name == "cookie" else ", "
-            value = f"{headers[name]}{separator}{value}"
-        headers[name] = value
+                f"{where} has a control character in the value of "
+                f"{name_bytes.decode('ascii')} (RFC 9110 section 5.5)")
+        if name_bytes.lower() == b"host" and _values(fields, b"host"):
+            raise BadRequest(f"{where} is a second Host (RFC 9112 section 3.2)")
+        fields.append((name_bytes, value_bytes))
     raise BadRequest(
         "the header section ends before its empty line (RFC 9112 section 8)")
+
+
+def _values(fields: list[tuple[bytes, bytes]], name: bytes) -> list[bytes]:
+    """The values of each field called *name*, in lower case, in order."""
+    return [value for field, value in fields if field.lower() == name]
 
 
 def _exactly(stream: io.BufferedIOBase, size: int) -> bytes:
@@ -273,37 +264,34 @@ def _chunked_body(stream: io.BufferedIOBase) -> bytes:
 
 
 def _request_body(
-    headers: dict[str, str], version: str, stream: io.BufferedIOBase,
+    fields: list[tuple[bytes, bytes]], version: str, stream: io.BufferedIOBase,
 ) -> bytes:
-    """The body's bytes, by the framing *headers* give (RFC 9112 section 6)."""
-    coding = headers.get("transfer-encoding")
-    length = headers.get("content-length")
-    if coding is not None:
-        if length is not None or version in _WITHOUT_HOST:
+    """The body's bytes, by the framing *fields* give (RFC 9112 section 6)."""
+    codings = [value.lower() for value in _values(fields, b"transfer-encoding")]
+    lengths = _values(fields, b"content-length")
+    if codings:
+        if lengths or version in _WITHOUT_HOST:
             raise BadRequest(
                 "Transfer-Encoding stands beside a Content-Length or in "
                 f"{version} (RFC 9112 section 6.1)")
-        if coding.lower() == "chunked":
+        if codings == [b"chunked"]:
             return _chunked_body(stream)
-        if re.search(r",[ \t]*chunked\Z", coding.lower()):
+        if codings[-1].split(b",")[-1].strip(b" \t") == b"chunked":
             raise BadRequest(
                 "the one transfer coding read is chunked (RFC 9112 section "
                 "6.1)", 501)
         raise BadRequest(
             "Transfer-Encoding does not end in chunked (RFC 9112 section 6.3)")
-    if length is None:
+    if not lengths:
         return b""
-    if not re.fullmatch(r"[0-9]+", length):
+    if len(lengths) > 1 or not re.fullmatch(rb"[0-9]+", lengths[0]):
         raise BadRequest(
             "Content-Length is not one decimal number (RFC 9112 section 6.3)")
-    digits = length.lstrip("0") or "0"
+    digits = lengths[0].lstrip(b"0") or b"0"
     # `int` refuses a numeral of thousands of digits, which is over the limit.
     return _exactly(stream, _within_limit(
         int(digits) if len(digits) < 20 else MAX_BODY_BYTES + 1))
 
-
-#: The final statuses whose response has no content, whatever the method.
-_WITHOUT_CONTENT = (204, 205, 304)
 
 #: The versions that need no `Host` and have no transfer codings.
 _WITHOUT_HOST = ("HTTP/0.9", "HTTP/1.0")
@@ -313,63 +301,20 @@ def read_request(
     request_line: bytes, version: str, header_lines: list[bytes],
     stream: io.BufferedIOBase,
 ) -> HttpRequestData:
-    """The ``Request`` a handler is given, from what the socket gave.
-
-    The one statement of what ``vera serve`` makes of a request: the method,
-    the target, each header and the body reach the handler as sent, or
-    ``BadRequest`` says which answer the request gets.
-    """
+    """What the socket gave, read into a request's parts, or ``BadRequest``
+    with the answer to give: the request line, the header lines, and the
+    body by its framing."""
     line = _REQUEST_LINE.fullmatch(_without_line_end(request_line))
     if line is None:
         raise BadRequest(
             "the request line is not a method, a target and a version with "
             "one space between them (RFC 9112 section 3)")
-    path = _text(line[2], "the request target")
-    headers = request_headers(header_lines)
-    if version not in _WITHOUT_HOST and "host" not in headers:
+    fields = request_headers(header_lines)
+    if version not in _WITHOUT_HOST and not _values(fields, b"host"):
         raise BadRequest("there is no Host (RFC 9112 section 3.2)")
-    body = _text(_request_body(headers, version, stream), "the body")
     return HttpRequestData(
-        method=line[1].decode("ascii"), path=path, headers=headers, body=body)
-
-
-def _unwritable(
-    status: int, headers: dict[str, str], body: bytes, *, head: bool,
-) -> str | None:
-    """Why a handler's ``Response`` cannot be written as returned, or None.
-
-    The one answer to that question, for the status, the headers and the
-    body.  A handler may build a header from what a client sent, so a CR LF
-    written as it stands would let the client end the header and write the
-    rest of the response.
-    """
-    if not 200 <= status <= 599:
-        return (f"the response status {status} is not a final one, 200 to 599 "
-                "(RFC 9110 section 15)")
-    if body and status in _WITHOUT_CONTENT:
-        return (f"the response has a body, and a {status} has none (RFC 9110 "
-                "sections 6.4.1 and 15.3.6)")
-    for name, value in headers.items():
-        if not _TOKEN.fullmatch(name.encode("utf-8")):
-            return (f"the response header name {name!r} is not a token "
-                    "(RFC 9110 section 5.1)")
-        if _CONTROL.search(value.encode("utf-8")):
-            return (f"the value of the response header {name} has a control "
-                    "character (RFC 9110 section 5.5)")
-        if name.lower() == "transfer-encoding":
-            return ("the response header Transfer-Encoding is the server's to "
-                    "write (RFC 9112 section 6.1)")
-        if name.lower() == "content-length":
-            # With no body, a HEAD response or a 304 may give the length a
-            # GET's would have.
-            stands_for_another = not body and (head or status == 304)
-            if status == 204 or not (
-                re.fullmatch(r"[0-9]+", value) if stands_for_another
-                else value == str(len(body))
-            ):
-                return (f"the response's Content-Length {value!r} is not its "
-                        "body's length (RFC 9110 section 8.6)")
-    return None
+        method=line[1], path=line[2], fields=fields,
+        body=_request_body(fields, version, stream))
 
 
 class _LineRecorder(io.BufferedIOBase):
@@ -426,6 +371,8 @@ def make_server(
                 self.send_error(exc.status, explain=str(exc))
                 return
             try:
+                # The module refuses what a handler cannot be given, and what
+                # of its response cannot be written.
                 er = execute(
                     result, fn_name="handle", http_request=request,
                     env_vars=env_vars,
@@ -445,18 +392,18 @@ def make_server(
             if er.stdout:
                 sys.stdout.write(er.stdout)
                 sys.stdout.flush()
+            if er.http_bad_request is not None:
+                self.send_error(400, explain=er.http_bad_request)
+                return
+            if er.http_bad_response is not None:
+                self._fail(er.http_bad_response, "bad_response", [])
+                return
             resp = er.http_response
             assert resp is not None  # noqa: S101 — set for http_request calls
             from typing import cast
             status = cast("int", resp["status"])
             headers = cast("dict[str, str]", resp["headers"])
             body_out = cast("str", resp["body"])
-            unwritable = _unwritable(
-                status, headers, body_out.encode("utf-8"),
-                head=self.command == "HEAD")
-            if unwritable is not None:
-                self._fail(unwritable, "bad_response", [])
-                return
             self._respond(status, headers, body_out)
 
         def _fail(

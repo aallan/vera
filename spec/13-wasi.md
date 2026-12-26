@@ -229,29 +229,29 @@ wasmtime serve examples/http_server.wasm
 The program must export a public `handle(@Request -> @Response)` (the
 Section 9.5.6 validation rules).  A generated adapter wrapper reads
 the incoming request's method, path-with-query, headers, and body
-through the wasi:http interfaces, constructs the `Request` ADT in the
-guest heap (using the compilation's own constructor layouts), calls
-`handle`, decodes the returned `Response`, and drives the
-outgoing-response resource sequence.  Guest traps map to a 500 from
+through the wasi:http interfaces and copies them into the guest heap.
+It then makes the three calls Section 9.5.6 describes, `vera_request`,
+`handle` and `vera_response`, and drives the outgoing-response resource
+sequence.  Guest traps map to a 500 from
 the host.
 
-![The server world: stock wasmtime serve delivers each request through wasi:http; the generated adapter builds the Request ADT in the guest heap, calls the verified handle, decodes the Response, and drives the outgoing resources, building the Request's headers and reading the Response's through the module's own Map operations.](../assets/diagrams/server-world.svg)
+![The server world: stock wasmtime serve delivers each request through wasi:http; the generated adapter copies what the host read into the guest heap, calls the library's vera_request, the verified handle and the library's vera_response, and drives the outgoing resources.](../assets/diagrams/server-world.svg)
 
 **Headers without a host.**  `Request`/`Response` headers are
 `Map<String, String>`, and a `Map` is the module's own code (Section
-9.4.3), which the module exports for the adapter: the adapter builds
-the request's headers with one call of `map_from_arrays$ks_vs`, the
-values of a header repeated in the request joined as `vera serve` joins
-them (Section 9.5.6), and reads the response's through `map_keys$ks` and
-`map_values$vs`.  Handlers use `map_new` / `map_insert` / `map_get`
+9.4.3).  The library's `vera_request` builds the request's and its
+`vera_response` reads the response's, so the adapter passes arrays and
+imports nothing for them.  Handlers use `map_new` / `map_insert` / `map_get`
 etc. unchanged, and every `Map` and `Set` instance runs as it does on
 the core target.
 
-**What the host reads.**  The adapter answers 400 to a header value or a
-body that is not UTF-8, and 500 to a status, a body or a header Section
-9.5.6 refuses in a response, bar a `Content-Length`.  The host reads the rest of the request before the
-adapter runs, and `wasmtime serve` refuses the header lines, the paths and
-the response headers `vera serve` refuses.  It differs in these:
+**What the host reads.**  The adapter answers 400 to a request the
+library's `vera_request` refuses and 500 to a response its
+`vera_response` refuses, so the rules of Section 9.5.6 that the library
+states hold here as they do under `vera serve`.  The host reads the
+request off the wire before the adapter runs, and `wasmtime serve`
+refuses the header lines and the paths `vera serve` refuses.  It differs
+in these:
 
 - `Host`, `Connection` and `Transfer-Encoding` do not reach the handler.
 - A request with no `Host` is answered 500, in HTTP/1.0 too, and a second
@@ -263,8 +263,6 @@ the response headers `vera serve` refuses.  It differs in these:
 - The body has no limit of its own; the module's memory bounds it.
 - A body is sent `chunked`, with no `Content-Length` unless the handler
   gives one, so the answer to a `HEAD` has none either.
-- A handler's own `Content-Length` is not compared with its body: a body
-  over that length is cut to it, and one under it gets no whole answer.
 
 **Server-world surface.**  The handler may use `IO.print` /
 `IO.stderr` (routed to the serve host's console), `IO.time` /
@@ -297,12 +295,12 @@ which is what wasmtime's defaults allow:
 |-------|--------------------|--------------------|
 | Function tables a module defines | 1 | 1 |
 | Linear memories a module defines | 1 | 1 |
-| Entries in a table | 20,000 | 32, and one for each lifted closure |
+| Entries in a table | 20,000 | 32, and one for each lifted closure, the library's three included |
 | Bytes a memory may grow to | 4 GiB | at most 2 GiB, where the heap ends |
 | Core instances, tables and memories in a component | unlimited | 2, 1 and 1 |
 | Bytes of a core instance's or component instance's metadata | 1 MiB | a few KiB, growing with the closures and exports |
 
-A program of more than 19,968 closures therefore needs a host with a
+A program of more than 19,965 closures of its own therefore needs a host with a
 higher limit (`wasmtime serve -O pooling-table-elements=N`).
 
 `vera run` cannot execute a server-world artefact (wasmtime-py's

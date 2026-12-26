@@ -705,7 +705,7 @@ INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
         "a failed blocking write to a standard stream",
     ),
     InternalTrap(
-        "codegen/wasi.py:_serve_handle", "wasi_io_failure", 7,
+        "codegen/wasi.py:_serve_handle", "wasi_io_failure", 6,
         "the server world's request / response stream failures",
     ),
 )
@@ -923,7 +923,7 @@ SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
     ),
     NarrowingSite(
         "codegen/wasi.py:_serve_handle", 1,
-        "an HTTP status, compared with 65535 in i64 before",
+        "an HTTP status, which `vera_response` holds to 200 to 599",
     ),
     NarrowingSite(
         "codegen/wasi.py:_op_random_bool", 1,

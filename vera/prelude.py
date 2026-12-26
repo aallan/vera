@@ -62,8 +62,8 @@ PRELUDE_NAMESPACE: tuple[str, ...] = (PRELUDE_FILE,)
 # module reads them; nothing else writes a prelude declaration.
 #
 # Every file is a block injected whole.  ``core``, ``option``, ``result``,
-# ``array``, ``string`` and ``io`` go into every program; ``json``, ``html``, ``request`` and
-# ``response`` only into a program (or a module it imports) that uses them:
+# ``array``, ``string`` and ``io`` go into every program; ``json``, ``html``, ``request``,
+# ``response`` and ``serve`` only into a program (or a module it imports) that uses them:
 # a ``Json`` value allocates, and its accessors call ``map_get`` and the
 # like.  Which blocks a program takes is the only part of the prelude
 # decided per program (:func:`prelude_declarations`), and it is a choice
@@ -81,11 +81,16 @@ PRELUDE_NAMESPACE: tuple[str, ...] = (PRELUDE_FILE,)
 #: (``[tool.setuptools.package-data]`` in ``pyproject.toml``).
 LIBRARY_DIR = Path(__file__).parent / "library"
 
+#: The library functions a handler's host calls (``serve.vera``, spec
+#: section 9.5.6).  No call in the program reaches them: the typed program
+#: holds them when ``handle`` is a handler, and the module exports them.
+HOST_CALLED: tuple[str, ...] = ("vera_request", "vera_response")
+
 #: The library's files, by name, in the order they are injected: the
 #: order of the source buffer the injected declarations' spans index into.
 LIBRARY_FILES: tuple[str, ...] = (
     "core", "option", "result", "array", "string", "io", "math", "json",
-    "html", "markdown", "request", "response",
+    "html", "markdown", "request", "response", "serve",
 )
 
 @functools.lru_cache(maxsize=None)
@@ -813,6 +818,8 @@ def prelude_declarations(
             for http_type in _HTTP_SERVER_TYPE_NAMES
         },
     }
+    # What a handler's host asks names both types.
+    demanded["serve"] = demanded["request"] and demanded["response"]
     full_source = _library_buffer(
         name for name in LIBRARY_FILES if demanded.get(name, True))
     parsed = _parsed_library(full_source)

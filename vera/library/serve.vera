@@ -1,0 +1,195 @@
+-- Standard library: what a handler's host asks (spec 9.5.6), in a program
+-- that uses both Request and Response.  vera serve and the wasi:http adapter
+-- each read a request from the wire, call vera_request, then handle, then
+-- vera_response, and write the answer.  Every rule for what a handler is
+-- given, and for what of its answer can be written, is here, once.
+-- vera/typed.py keeps the two in a module whose handle is a handler.
+
+-- The Request a handler is given, from the bytes its host read: the method,
+-- the request target, the header fields as name, value, name, value, and the
+-- body.  Or why the handler cannot be given it.
+private fn vera_request(@Array<Byte>, @Array<Byte>, @Array<Array<Byte>>, @Array<Byte> -> @Result<Request, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match vq_text(@Array<Byte>.2, "the method") {
+    Err(@String) -> Err(@String.0),
+    Ok(@String) -> match vq_text(@Array<Byte>.1, "the request target") {
+      Err(@String) -> Err(@String.0),
+      Ok(@String) -> match vq_headers(@Array<Array<Byte>>.0, 0, map_new()) {
+        Err(@String) -> Err(@String.0),
+        Ok(@Map<String, String>) -> match vq_text(@Array<Byte>.0, "the body") {
+          Err(@String) -> Err(@String.0),
+          Ok(@String) -> Ok(Request(@String.2, @String.1, @Map<String, String>.0, @String.0))
+        }
+      }
+    }
+  }
+}
+where {
+  -- The bytes as a String, or that @String.0, which they are, is not one.
+  fn vq_text(@Array<Byte>, @String -> @Result<String, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match bytes_to_string(@Array<Byte>.0) {
+      Ok(@String) -> Ok(@String.0),
+      Err(@String) -> Err(string_concat(@String.1, " is not UTF-8, which a String cannot hold"))
+    }
+  }
+
+  -- The headers, from the field at @Nat.0 on, after those the map holds:
+  -- names in lower case, the values of a repeated one joined in order, by
+  -- "; " for Cookie (RFC 9113 section 8.2.3) and ", " for any other (RFC
+  -- 9110 section 5.2).
+  fn vq_headers(@Array<Array<Byte>>, @Nat, @Map<String, String> -> @Result<Map<String, String>, String>)
+    requires(true)
+    ensures(true)
+    decreases(if @Nat.0 < array_length(@Array<Array<Byte>>.0) then { array_length(@Array<Array<Byte>>.0) - @Nat.0 } else { 0 })
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<Array<Byte>>.0) && array_length(@Array<Array<Byte>>.0) - @Nat.0 > 1 then {
+      match vq_text(@Array<Array<Byte>>.0[@Nat.0], "a header name") {
+        Err(@String) -> Err(@String.0),
+        Ok(@String) -> {
+          let @String = string_lower(@String.0);
+          match vq_text(@Array<Array<Byte>>.0[@Nat.0 + 1], string_concat("the value of ", @String.0)) {
+            Err(@String) -> Err(@String.0),
+            Ok(@String) -> {
+              let @String = match map_get(@Map<String, String>.0, @String.1) {
+                None -> @String.0,
+                Some(@String) -> string_concat(@String.0, string_concat(if @String.2 == "cookie" then { "; " } else { ", " }, @String.1))
+              };
+              vq_headers(@Array<Array<Byte>>.0, @Nat.0 + 2, map_insert(@Map<String, String>.0, @String.2, @String.0))
+            }
+          }
+        }
+      }
+    } else {
+      Ok(@Map<String, String>.0)
+    }
+  }
+}
+
+-- The header fields to write for a handler's Response, as name, value, name,
+-- value, or why the response cannot be written as returned.  @Bool.0 is
+-- whether it answers a HEAD.  A handler may build a header from what a
+-- client sent, so a CR LF written as it stands would let the client end the
+-- header and write the rest of the response.
+private fn vera_response(@Response, @Bool -> @Result<Array<String>, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Response.0 {
+    Response(@Int, @Map<String, String>, @String) -> match vs_status(@Int.0, string_length(@String.0)) {
+      Some(@String) -> Err(@String.0),
+      None -> vs_fields(@Map<String, String>.0, map_keys(@Map<String, String>.0), 0, [], @Int.0, string_length(@String.0), @Bool.0)
+    }
+  }
+}
+where {
+  -- Why the status @Int.0 cannot be written with a body of @Nat.0 bytes: it
+  -- is not a final one, or its response has no content whatever the method.
+  fn vs_status(@Int, @Nat -> @Option<String>)
+    requires(true)
+    ensures(match @Option<String>.result { None -> @Int.0 >= 200 && @Int.0 <= 599 && (@Nat.0 == 0 || @Int.0 != 204 && @Int.0 != 205 && @Int.0 != 304), Some(@String) -> true })
+    effects(pure)
+  {
+    if @Int.0 < 200 || @Int.0 > 599 then {
+      Some("the response status \(@Int.0) is not a final one, 200 to 599 (RFC 9110 section 15)")
+    } else {
+      if @Nat.0 > 0 && (@Int.0 == 204 || @Int.0 == 205 || @Int.0 == 304) then {
+        Some("the response has a body, and a \(@Int.0) has none (RFC 9110 sections 6.4.1 and 15.3.6)")
+      } else {
+        None
+      }
+    }
+  }
+
+  -- The fields from the name at @Nat.1 on, after those @Array<String>.0
+  -- holds, for a response of status @Int.0 with a body of @Nat.0 bytes.
+  fn vs_fields(@Map<String, String>, @Array<String>, @Nat, @Array<String>, @Int, @Nat, @Bool -> @Result<Array<String>, String>)
+    requires(true)
+    ensures(true)
+    decreases(if @Nat.1 < array_length(@Array<String>.1) then { array_length(@Array<String>.1) - @Nat.1 } else { 0 })
+    effects(pure)
+  {
+    if @Nat.1 < array_length(@Array<String>.1) then {
+      let @String = @Array<String>.1[@Nat.1];
+      let @String = option_unwrap_or(map_get(@Map<String, String>.0, @String.0), "");
+      match vs_refusal(@String.1, @String.0, @Int.0, @Nat.0, @Bool.0) {
+        Some(@String) -> Err(@String.0),
+        None -> vs_fields(@Map<String, String>.0, @Array<String>.1, @Nat.1 + 1, array_append(array_append(@Array<String>.0, @String.1), @String.0), @Int.0, @Nat.0, @Bool.0)
+      }
+    } else {
+      Ok(@Array<String>.0)
+    }
+  }
+
+  -- Why the header named @String.1 with the value @String.0 cannot be
+  -- written, for a response of status @Int.0 with a body of @Nat.0 bytes.
+  fn vs_refusal(@String, @String, @Int, @Nat, @Bool -> @Option<String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @String = string_lower(@String.1);
+    if !vs_token(@String.2) then {
+      Some("the response header name '\(@String.2)' is not a token (RFC 9110 section 5.1)")
+    } else {
+      if array_any(string_to_bytes(@String.1), fn(@Byte -> @Bool) effects(pure) { byte_to_int(@Byte.0) < 32 && byte_to_int(@Byte.0) != 9 || byte_to_int(@Byte.0) == 127 }) then {
+        Some("the value of the response header \(@String.2) has a control character (RFC 9110 section 5.5)")
+      } else {
+        if @String.0 == "transfer-encoding" then {
+          Some("the response header Transfer-Encoding is the server's to write (RFC 9112 section 6.1)")
+        } else {
+          if @String.0 == "content-length" && !vs_length(@String.1, @Int.0, @Nat.0, @Bool.0) then {
+            Some("the response's Content-Length '\(@String.1)' is not its body's length (RFC 9110 section 8.6)")
+          } else {
+            None
+          }
+        }
+      }
+    }
+  }
+
+  -- One or more of a token's characters: the ASCII letters and digits and
+  -- !#$%&'*+-.^_`|~ (RFC 9110 section 5.6.2), as the ranges of their codes.
+  fn vs_token(@String -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    string_length(@String.0) > 0 && array_all(string_to_bytes(@String.0), fn(@Byte -> @Bool) effects(pure) { vs_token_code(byte_to_int(@Byte.0)) })
+  }
+
+  fn vs_token_code(@Int -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    @Int.0 >= 94 && @Int.0 <= 122 || @Int.0 >= 65 && @Int.0 <= 90 || @Int.0 >= 48 && @Int.0 <= 57 || @Int.0 >= 35 && @Int.0 <= 39 || @Int.0 == 33 || @Int.0 == 42 || @Int.0 == 43 || @Int.0 == 45 || @Int.0 == 46 || @Int.0 == 124 || @Int.0 == 126
+  }
+
+  -- Whether @String.0 can be the Content-Length: the body's length, or, with
+  -- no body, the length a GET's would have in the answer to a HEAD or a 304.
+  -- A 204 has none.
+  fn vs_length(@String, @Int, @Nat, @Bool -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Int.0 == 204 then {
+      false
+    } else {
+      if @Nat.0 == 0 && (@Bool.0 || @Int.0 == 304) then {
+        string_is_digit(@String.0)
+      } else {
+        @String.0 == "\(@Nat.0)"
+      }
+    }
+  }
+}

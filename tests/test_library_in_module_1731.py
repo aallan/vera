@@ -551,7 +551,11 @@ def program(expr: str, digest: int, way: str, head: str = _HEAD) -> str:
 
 
 def _callers(name: str) -> list[str]:
-    return sorted(g for g, calls in library_graph().items() if name in calls)
+    """The library functions that call *name* and that a program's call can
+    reach: not the two only a handler's host calls."""
+    from vera.prelude import HOST_CALLED
+    return sorted(g for g, calls in library_graph().items()
+                  if name in calls and g not in HOST_CALLED)
 
 
 def library_private(name: str) -> bool:
@@ -624,11 +628,13 @@ def _node(wasm: bytes, tmp_path: Path) -> str:
 def test_every_library_function_has_a_use() -> None:
     """A library function the instrument has no use for would escape it:
     each public one has a use, and each private one has one or is reached
-    through a public one that has."""
+    through a public one that has.  A handler's host calls two no library
+    function calls, whose uses are `tests/test_serve_rules_1731.py`'s."""
+    from vera.prelude import HOST_CALLED
     graph = library_graph()
     assert {name for name in graph if not library_private(name)} <= set(USES)
     assert set(USES) <= set(graph)
-    for name in graph:
+    for name in graph.keys() - set(HOST_CALLED):
         if library_private(name) and name not in USES:
             assert _public_reacher(name) in USES, name
 
@@ -1020,6 +1026,8 @@ def called_library(wat: str) -> set[str]:
 
     library = {n for n in bodies if base(n) in graph}
     seen = {n for n in bodies if n not in library} | (table & bodies.keys())
+    # What a handler's host calls is what the module exports of the library.
+    seen |= {f"$:{n}" for n in re.findall(r'\(export "(vera_\w+)"', wat)} & library
     pending = list(seen)
     while pending:
         for target in bodies.get(pending.pop(), ()):
@@ -1411,8 +1419,8 @@ def _corpus() -> list[Path]:
 def test_corpus_module_holds_what_its_code_calls(path: Path) -> None:
     """Over every corpus program code generation accepts: no library call
     is left without its function, the module holds exactly the typed
-    program's set, and its own code calls every library function it
-    holds."""
+    program's set, and its own code, or a handler's host, calls every
+    library function it holds."""
     if path.name in _negative_fixtures():
         pytest.skip("a negative fixture: refused by design")
     compiled = pipeline.compile(path)

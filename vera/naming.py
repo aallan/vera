@@ -582,6 +582,39 @@ def alias_body(
     return body
 
 
+def declared_adt_name(te: ast.TypeExpr, env: AliasEnv) -> str | None:
+    """The declared-ADT name *te* denotes in *env*, or ``None`` if it is not
+    one.
+
+    #1442.  The lowered ABI cannot answer this: ``Bool``, every heap ADT, and
+    every boxed value all lower to ``i32``, so a consumer that needs to know
+    WHICH type a parameter has has to ask the Vera type.  Two ask whether
+    ``handle`` is a handler, a ``Request -> Response``: the typed program,
+    which holds the functions a handler's host calls, and the guard of the
+    two serving surfaces (``vera.runtime.server.validate_handler``).
+
+    Taken by :func:`classify_named`, so a ``type Req = Request`` alias
+    resolves and a name the namespace does not declare as an ADT answers
+    ``None``.  A ``RefinementType`` answers for its base, since ``@Request
+    where p`` is still a ``Request``.
+
+    It answers about IDENTITY rather than representation: ``Future<T>`` is
+    representation-transparent but is not ``T``, and a generic's type
+    ARGUMENTS are ignored, so ``Box<Int>`` answers ``Box``.  Returning
+    ``None`` rather than a spelling for the non-ADT cases is what makes a
+    consumer fail closed: a type this function cannot identify is never
+    mistaken for the one it was hoping for.
+    """
+    if isinstance(te, ast.RefinementType):
+        return declared_adt_name(te.base_type, env)
+    if not isinstance(te, ast.NamedType):
+        return None
+    sort = classify_named(te, env)
+    if sort in (NameSort.ALIAS, NameSort.ALIAS_ARITY_MISMATCH):
+        return declared_adt_name(alias_body(te, env), env)
+    return te.name if sort is NameSort.DECLARED_ADT else None
+
+
 def resolve_type_expr(te: ast.TypeExpr, env: AliasEnv) -> Type:
     """Resolve *te* to the semantic :class:`~vera.types.Type` the checker's
     ``_resolve_type`` would produce for it.

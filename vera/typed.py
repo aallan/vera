@@ -29,7 +29,8 @@ from typing import TYPE_CHECKING, Any
 from vera import ast
 from vera.builtin_domains import clause_calls
 from vera.errors import span_bounds, span_text
-from vera.prelude import library_operations
+from vera.naming import alias_env_from_program, declared_adt_name
+from vera.prelude import HOST_CALLED, library_operations
 from vera.types import (
     AdtType,
     FunctionType,
@@ -554,6 +555,21 @@ def _path_back(flow: _Flow,
     return paths.get(goal, ())
 
 
+def _has_handler(program: ast.Program) -> bool:
+    """Whether *program* exports a ``handle`` a host can serve, a
+    ``Request -> Response``: what ``validate_handler``
+    (``vera/runtime/server.py``) asks of the compiled module."""
+    for tld in program.declarations:
+        decl = tld.decl
+        if (isinstance(decl, ast.FnDecl) and decl.name == "handle"
+                and tld.visibility == "public" and not decl.forall_vars
+                and len(decl.params) == 1):
+            env = alias_env_from_program(program)
+            return (declared_adt_name(decl.params[0], env) == "Request"
+                    and declared_adt_name(decl.return_type, env) == "Response")
+    return False
+
+
 def derive_instances(
     linked_program: ast.Program,
     modules: Sequence[tuple[tuple[str, ...], ast.Program]],
@@ -583,7 +599,9 @@ def derive_instances(
     program's own declarations and its modules', templates included, each
     walked whole; a call *bound* to a library function that is not generic
     reaches it, a type name reaches its declaration, and a reached
-    declaration's text reaches what it names in turn.  A generic library
+    declaration's text reaches what it names in turn.  A handler's host
+    calls two of the library's functions (``HOST_CALLED``), so a program
+    with a handler reaches them.  A generic library
     function is reached through its instances.  A library body nobody
     reaches seeds no instance.  The library functions reached are its
     functions that are not generic and the generic ones with an instance
@@ -618,6 +636,8 @@ def derive_instances(
         if key not in library_templates:
             program_scope.library.extend(template.library)
             program_scope.types.extend(template.types)
+    if _has_handler(linked_program):
+        program_scope.library.extend(HOST_CALLED)
     type_scopes: dict[str, _Scope] = {}
     for name, tdecl in type_decls.items():
         type_scopes[name] = _Scope()

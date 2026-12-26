@@ -951,11 +951,9 @@ _NEEDS_ALLOC_EXEMPT = {
     # The scoping wrapper only runs when the lowering it wraps ALREADY
     # pushed, and it raises `CodegenInvariantError` if the flag is unset.
     "vera/wasm/context.py:_scope_shadow_roots",
-    # The text of the generated Map and Set functions (#1676); the two
-    # sites that emit it, `_collection_fn` and `_export_host_string_maps`,
-    # set the flag.
+    # The text of the generated Map and Set functions (#1676); the
+    # site that emits it, `_collection_fn`, sets the flag.
     "vera/wasm/hamt.py:_push",
-    "vera/wasm/hamt.py:_op_from_arrays",
     # #1719: the push one level down.  `gc_shadow_push_slot` is the helper
     # every reserved slot goes through (its callers are swept and set the
     # flag); `_emit_shadow_push` and `_emit_register_wrapper` are the

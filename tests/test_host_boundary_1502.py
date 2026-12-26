@@ -747,7 +747,7 @@ def test_every_runtime_state_raise_in_the_heap_is_the_invariant_type() -> None:
     """A `raise` in `vera/runtime/heap.py` is the runtime's own state, and is
     a `RuntimeInvariantError` the boundary passes, bar two named here: the
     out-of-bounds containment, a `wasmtime.WasmtimeError` the boundary
-    already passes; and the serve driver's two layout checks, which run
+    already passes; and the serve driver's layout check, which runs
     outside any host import.  The shadow-stack window's overflow (#692) went
     with the window (#1719): the host pushes through the module's push."""
     import ast
@@ -760,7 +760,7 @@ def test_every_runtime_state_raise_in_the_heap_is_the_invariant_type() -> None:
             name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "?")
             raised[name] = raised.get(name, 0) + 1
     assert set(raised) == {"RuntimeInvariantError", "WasmtimeError", "ValueError"}, raised
-    assert raised["ValueError"] == 2, "only build_request_adt's and decode_response_adt's layout checks"
+    assert raised["ValueError"] == 1, "only call_vera_response's layout check"
 
 
 def test_repro_browser_regex_memory_exhaustion_is_the_boundary_sentence(tmp_path: Path) -> None:
