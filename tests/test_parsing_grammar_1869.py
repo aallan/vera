@@ -3,7 +3,7 @@ and `parse_float64` returns the `Float64` nearest the decimal it reads.
 
 The rules (spec §9.6.15):
 
-- All four strip the ASCII whitespace `string_is_whitespace` tests (space, tab,
+- All four strip ASCII white space and no other (space, tab,
   `\\n`, `\\v`, `\\f`, `\\r`) from both ends, and no other byte; whitespace
   inside the text is an error.
 - `parse_nat` and `parse_int` read `[+-]? digit+`.  `parse_nat` takes a

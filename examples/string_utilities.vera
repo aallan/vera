@@ -1,5 +1,5 @@
 -- String utility + character classification built-ins
--- (#470 phase 1 + #471 + #509): all fifteen operations exercised in a
+-- (#470 phase 1 + #471 + #509): all sixteen operations exercised in a
 -- coherent scenario.
 --
 -- Scenario: a tiny log-line processor that takes raw user input,
@@ -20,7 +20,8 @@
 --      table view                                 (string_pad_start,
 --                                                  string_pad_end)
 --   7. Reverse a string (palindrome check)        (string_reverse)
---   8. Iterate through every character            (string_chars)
+--   8. Iterate through every character            (string_chars,
+--                                                  string_graphemes)
 -- ---------------------------------------------------------------
 -- ---------------------------------------------------------------
 -- How many lines in a small multi-line log?
@@ -62,7 +63,7 @@ public fn char_count(@Unit -> @Int)
 -- ---------------------------------------------------------------
 -- Is a token made of letters only?  Each classifier holds of a
 -- whole string: it is true when the string is non-empty and every
--- character is in the class.  The classes are ASCII.
+-- character is in the class, which is Unicode's.
 -- ---------------------------------------------------------------
 public fn all_letters(@Unit -> @Bool)
   requires(true)
@@ -220,6 +221,32 @@ public fn empty_round_trip(@Unit -> @Bool)
   } else {
     false
   }
+}
+
+-- ---------------------------------------------------------------
+-- A character and what a reader sees are not one thing: an "e" and
+-- the accent U+0301 are two characters and one grapheme cluster, and
+-- so are the two letters that make a flag.
+-- ---------------------------------------------------------------
+public fn characters_and_clusters(@Unit -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @String = "é🇬🇧";
+  array_length(string_chars(@String.0)) == 4 && array_length(string_graphemes(@String.0)) == 2
+}
+
+-- ---------------------------------------------------------------
+-- Case in every script.  A result can be longer than its input, and
+-- a sigma that ends a word has a lower case of its own.
+-- ---------------------------------------------------------------
+public fn case_in_every_script(@Unit -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_upper("Straße") == "STRASSE" && string_lower("ΟΔΟΣ") == "οδος"
 }
 
 -- ---------------------------------------------------------------
