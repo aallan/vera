@@ -220,6 +220,37 @@ def test_repro_eight_recursive_constructors(
     assert work.walked <= 500, work
 
 
+#: Four types that name each other in fields of up to three, and a call whose
+#: arguments are built where they are passed.
+_WIDE_MUTUAL = """\
+private data A { ANil, A1(Nat, B, C), A2(Int, C, D), A3(B, D) }
+
+private data B { BNil, B1(Nat, C, D), B2(Int, D, A), B3(C, A) }
+
+private data C { CNil, C1(Nat, D, A), C2(Int, A, B), C3(D, B) }
+
+private data D { DNil, D1(Nat, A, B), D2(Int, B, C), D3(A, C) }
+
+""" + _fn("private", "pick(@A, @B -> @Int)",
+          "match @A.0 { ANil -> 0, A1(@Nat, @B, @C) -> @Nat.0, "
+          "A2(@Int, @C, @D) -> 1, A3(@B, @D) -> 2 }",
+          ens=("@Int.result >= 0",)) + _fn(
+    "public", "twice(@A, @B -> @Int)",
+    "pick(A3(B3(CNil, @A.0), D3(@A.0, CNil)), B3(C3(DNil, @B.0), @A.0))",
+    ens=("@Int.result >= 0",))
+
+
+def test_repro_four_mutual_types_built_inside_a_call(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each argument is a construction of constructions, so the call earns
+    the ranges of every component it writes, and still states one level of
+    each."""
+    work = _work(_WIDE_MUTUAL, monkeypatch, budget=500)
+    assert work.walked <= 500, work
+    assert _statuses(_WIDE_MUTUAL, "twice", "ensures") == [
+        ("@Int.result >= 0", "verified")]
+
+
 def test_repro_a_refuted_goal_two_elements_down_a_list_is_answered() -> None:
     """The satisfiable case: the verifier has to find the list that breaks
     the `ensures`.  A Z3 recursive function stating every level took 93 s
