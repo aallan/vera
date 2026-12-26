@@ -2655,7 +2655,7 @@ The conversions and comparisons are exact as well: `decimal_from_int` and `decim
 
 **Abilities.** `Decimal` is `Show`, by `decimal_to_string` (§9.8): `show(d)` is its text, and `show` of a value that holds one writes that text inside it (`Some(1.50)`). An interpolation takes no `Decimal` itself (**E148**, §4.13.1) and takes its `show`: `"total \(show(@Decimal.0))"`. `Decimal` is not `Eq`, `Ord` or `Hash`: `==` (**E243**), `compare` (**E242**) and `hash` (**E244**) on one are refused, because equal values can have different exponents, and `decimal_eq` and `decimal_compare` are the comparisons, of values. For the same reason a `Decimal` is not a `Map` key or a `Set` element (**E135**, §9.4.3); key by a `String` or an `Int` the program derives from the value.
 
-**Cost.** Every operation takes time and memory proportional to the digits of its operands and result, except `decimal_mul`, whose time is proportional to the product of its operands' digit counts. No operation's depth of recursion grows with a value's size. `--target wasi-p2` and the browser target hold `Decimal` as every target does.
+**Cost.** Every operation takes time and memory proportional to the digits of its operands and result, except `decimal_mul`, whose time is proportional to the product of its operands' digit counts. No operation's depth of recursion grows with a value's size, with one exception: writing a value at a smaller exponent pads its digits with zeros, and padding with `9n` to `9n + 8` zeros, for `n` of 1 or more, recurses ⌊log₂ n⌋ + 2 calls deep (22 calls for ten million zeros). `--target wasi-p2` and the browser target hold `Decimal` as every target does.
 
 **Example:**
 
