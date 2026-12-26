@@ -37,6 +37,7 @@ from vera.environment import (
     FunctionInfo,
     OpInfo,
 )
+from vera.prelude import in_library_namespace
 from vera.types import (
     is_unknown_like,
     BUILTIN_TYPEVAR_MARKER,
@@ -2877,6 +2878,12 @@ class CallsMixin:
         candidates: list[tuple[tuple[str, ...], ConstructorInfo]],
     ) -> str:
         """The fix for a constructor name that denotes no declaration here."""
+        if in_library_namespace(name):
+            return ("Use a constructor of a data type the program can name: "
+                    "a name beginning with 'Vera' followed by an uppercase "
+                    "letter or digit is the library's own (Chapter 8, "
+                    "Section 8.4.1), and a program neither declares nor "
+                    "names one.")
         if not candidates:
             return (f"Declare '{name}' as a constructor of a 'data' type in "
                     f"this file, or import the data type that declares it "

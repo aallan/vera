@@ -1124,7 +1124,6 @@ ERROR_CODES: dict[str, str] = {
     "E131": "Result ref outside ensures",
     "E132": "Cyclic type alias",
     "E133": "Type written with a number of type arguments it does not take",
-    "E134": "Type does not take type arguments",
     "E135": "Array/Map/Set of a type it does not hold, or type arguments given to a data type that takes none",
     "E136": "Unknown type name",
     "E137": "Recursive function declares neither decreases nor Diverge",

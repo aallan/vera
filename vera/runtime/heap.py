@@ -15,7 +15,7 @@ from collections.abc import Iterable
 
 import wasmtime
 
-from vera.heap_layout import HANDLE_TAG, PAIR_BYTES, POINTER_BYTES
+from vera.heap_layout import PAIR_BYTES, POINTER_BYTES
 from vera.runtime.text import safe_utf8_decode
 from vera.runtime import RuntimeInvariantError, runtime_item
 
@@ -197,9 +197,8 @@ def _read_i32_at(caller: wasmtime.Caller, offset: int) -> int:
     """Read a little-endian i32 from WASM memory at `offset`.
 
     Module-factory-level counterpart to ``_write_i32`` (line ~944).
-    A nested ``_read_i32`` exists later inside the decimal closures;
-    this version is shared by all module-level helpers that need
-    to inspect linear memory (e.g. ``_map_items`` below).
+    Shared by every helper that needs to inspect linear memory (e.g.
+    ``_map_items`` below).
 
     Bounds-checked via :func:`_require_readable` before the raw slice
     (#1442) — see there for why the check cannot live in the ctypes read.
@@ -312,134 +311,6 @@ class _ShadowGuard:
         self._sp_global.set_value(
             self._caller, self._initial_sp,
         )
-
-# #573: wrapper-ADT layout constants (must match
-# ``vera/wasm/calls_containers.py``).  Tag values are picked
-# well outside the user-ADT tag range as a debugging aid; the
-# wrap-table is the source of truth for "is this object a
-# wrapper", so a tag collision wouldn't cause incorrect
-# destructor firing.  A Map or Set is no wrapper (#1676).
-_WRAP_KIND_DECIMAL = 3
-_DECIMAL_HANDLE_TAG = 0xFEEDC003
-_KIND_TO_TAG_API = {
-    _WRAP_KIND_DECIMAL: _DECIMAL_HANDLE_TAG,
-}
-# #573: the 12-byte wrapper:
-#   +0  tag (i32)                                 [#573]
-#   +4  handle | 0x80000000 (bit-31)              [#578]
-#   +8  0, the field Map's and Set's buckets once held [#695/#706]
-# Must agree with ``_WRAPPER_BODY_SIZE`` in
-# ``vera/wasm/calls_containers.py``.
-_WRAPPER_BODY_SIZE = 12
-
-def _call_register_wrapper(
-    caller: wasmtime.Caller, ptr: int, kind: int, handle: int,
-) -> None:
-    """Register a wrapper ADT with the WASM-side wrap table.
-
-    Calls the exported ``$register_wrapper`` so Phase 2c of
-    ``$gc_collect`` will fire ``host_decref_handle(kind, handle)``
-    when ``ptr`` becomes unreachable.  A module that wraps a
-    handle (a ``Decimal`` in use) exports it; one that does not is
-    a :class:`RuntimeInvariantError` (``runtime_item``), never a
-    silent skip that would leak the handle's store entry.
-    """
-    register_fn = runtime_item(caller, "register_wrapper")
-    assert isinstance(register_fn, wasmtime.Func)  # noqa: S101
-    register_fn(caller, ptr, kind, handle)
-
-def _validate_wrap_handle(
-    raw_handle: object, kind: int, body_ptr: int,
-) -> None:
-    """#578 invariant: raw_handle must fit in 31 unsigned bits.
-
-    Wrapper ADTs store ``raw_handle | 0x80000000`` at body offset 4 so
-    the in-heap field is structurally outside the conservative-scan
-    heap-range check (`heap_ptr` is hard-capped at 0x80000000 by the
-    `$alloc` heap-ceiling guard).  The unwrap site recovers the raw
-    handle with ``& 0x7FFFFFFF``.  Both directions break silently
-    outside ``[0, 0x80000000)``:
-
-    - Negative ints have bit 31 set in two's complement.
-      ``raw_handle | 0x80000000`` is a no-op and the unwrap mask
-      returns the WRONG handle.
-    - Values ``>= 0x80000000`` alias into the top half and collide
-      with the tag-bit pattern.
-    - Values ``>= 0x100000000`` truncate on ``_write_i32`` and
-      silently lose information.
-    - Non-int values would ``TypeError`` deeper in the stack;
-      catching them here makes the diagnostic actionable.
-    - ``bool`` values: Python's ``bool`` subclasses ``int``, so
-      ``isinstance(True, int)`` is ``True`` and the value would
-      pass an ``isinstance``-only check, silently aliasing to
-      handles 1 and 0.  The strict ``type(raw_handle) is int``
-      check rejects bools without accepting any int subclass.
-
-    Practical alloc counters are bounded well below 2^31 — a 2B-handle
-    session is wall-clock infeasible — but a silent round-trip
-    failure is exactly the corruption class #578 sought to eliminate.
-    Fail fast.
-
-    Module-level helper so it can be unit-tested directly without
-    standing up a wasmtime instance (``_wrap_handle`` is nested
-    inside ``execute()`` and not importable on its own).
-    """
-    # ``type(x) is int`` rather than ``isinstance(x, int)`` so we
-    # reject ``bool`` (which would otherwise pass — bool subclasses
-    # int in Python and silently aliases to handles 0 / 1).
-    if not (
-        type(raw_handle) is int
-        and 0 <= raw_handle < HANDLE_TAG
-    ):
-        raise RuntimeInvariantError(
-            f"#578: raw_handle={raw_handle!r} (kind={kind!r}, "
-            f"body_ptr={body_ptr!r}) is outside the valid "
-            f"range [0, {HANDLE_TAG:#x}); cannot tag for the "
-            f"conservative-scan disjointness invariant.  "
-            f"Host-store handle counters must be unsigned "
-            f"31-bit integers.  Either a counter overflowed, "
-            f"a negative sentinel flowed in, or a non-integer "
-            f"value flowed into _wrap_handle."
-        )
-
-
-def _wrap_handle(
-    caller: wasmtime.Caller, kind: int, raw_handle: int,
-) -> int:
-    """Wrap an existing host handle into a GC-tracked ADT (#573;
-    Decimal-only post-#706).
-
-    Allocates a 12-byte wrapper ADT in WASM memory (tag at
-    body[0], handle at body[4]), registers with the wrap
-    table, and returns the wrapper pointer.  Used by host
-    helpers that have already allocated their store entry
-    and need to lift the resulting handle to a wrapper
-    pointer before storing in a user-visible structure (e.g.
-    ``decimal_from_string`` wrapping its Decimal handle
-    inside an ``Option<Decimal>``'s Some payload).
-    """
-    tag = _KIND_TO_TAG_API.get(kind)
-    if tag is None:  # pragma: no cover
-        raise RuntimeInvariantError(f"#573: unknown wrap kind {kind}")
-    body_ptr = _call_alloc(caller, _WRAPPER_BODY_SIZE)
-    _write_i32(caller, body_ptr, tag)
-    # #578: validate raw_handle is in the unsigned-31-bit range
-    # before tagging.  See ``_validate_wrap_handle`` at module
-    # scope (extracted so unit tests can exercise the 5 failure
-    # modes without standing up a wasmtime instance).
-    _validate_wrap_handle(raw_handle, kind, body_ptr)
-    # #578: store the handle ORed with HANDLE_TAG so the
-    # in-heap field can't be mistaken for a heap pointer by
-    # the conservative GC scan.  Mirrors the WAT-side
-    # ``_emit_wrap_handle`` in
-    # ``vera/wasm/calls_containers.py``.  ``$register_wrapper``
-    # still gets the RAW handle — the wrap table uses it for
-    # ``host_decref_handle`` calls.
-    _write_i32(caller, body_ptr + 4, raw_handle | HANDLE_TAG)
-    # A Decimal wrapper carries no bucket (value-typed), so +8 stays 0.
-    _write_i32(caller, body_ptr + 8, 0)
-    _call_register_wrapper(caller, body_ptr, kind, raw_handle)
-    return body_ptr
 
 # ------------------------------------------------------------------
 # #1676: a host builds and reads a `Map<String, V>` through the module
@@ -644,14 +515,6 @@ def _alloc_option_none(caller: wasmtime.Caller) -> int:
     _write_i32(caller, adt_ptr, 0)       # tag = None
     return adt_ptr
 
-def _alloc_ordering(caller: wasmtime.Caller, tag: int) -> int:
-    """Allocate an Ordering value on the WASM heap.
-
-    Tags: 0 = Less, 1 = Equal, 2 = Greater.
-    """
-    adt_ptr = _call_alloc(caller, 4)
-    _write_i32(caller, adt_ptr, tag)
-    return adt_ptr
 
 def _alloc_array_of_strings(
     caller: wasmtime.Caller, strings: list[str],
@@ -701,7 +564,7 @@ def _alloc_result_ok_i32(
 # Shared collection marshalling helpers (#421)
 #
 # i64/f64 read+write plus the Option/Array allocation wrappers shared by the
-# Decimal and regex host families.  Relocated from a
+# regex host family.  Relocated from a
 # conditional block inside execute(); all are caller-parameterised, so they
 # move to module scope unchanged.
 # ---------------------------------------------------------------------------
@@ -751,23 +614,6 @@ def _alloc_option_some_i64(
     adt_ptr = _call_alloc(caller, 16)
     _write_i32(caller, adt_ptr, 1)  # tag = Some
     _write_i64(caller, adt_ptr + 8, value)
-    return adt_ptr
-
-def _alloc_option_some_i32(
-    caller: wasmtime.Caller, value: int,
-) -> int:
-    """Option.Some wrapping an i32 value."""
-    # GC-rooting (folded into #706): root a heap-pointer payload
-    # (e.g. a Decimal wrapper from decimal_from_string /
-    # decimal_div) across the struct alloc.  Harmless for
-    # non-pointer i32 values — 0 no-ops, small ints are out of
-    # heap range.  Mirrors _alloc_result_ok_i32.
-    with _ShadowGuard(caller) as guard:
-        if value != 0:
-            guard.push(value)
-        adt_ptr = _call_alloc(caller, 8)
-        _write_i32(caller, adt_ptr, 1)  # tag = Some
-        _write_i32(caller, adt_ptr + 4, value)
     return adt_ptr
 
 def _alloc_option_some_f64(

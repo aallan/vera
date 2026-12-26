@@ -1069,15 +1069,16 @@ def _browser(source: str, name: str, stdin: str, count: int, tmp: Path) -> list[
     return _lines(result["stdout"], count)
 
 
-def _wasi_proc(source: str, name: str, stdin: str, tmp: Path) -> subprocess.CompletedProcess[bytes]:
-    """The program as a WASI component under `vera run --target wasi-p2`, in
-    a child process: the WASI host hands the component the process's own
+def _wasi_proc(source: str, name: str, stdin: str, tmp: Path,
+               *flags: str) -> subprocess.CompletedProcess[bytes]:
+    """The program as a WASI component under `vera run --target wasi-p2`, with
+    any further *flags*, in a child process: the WASI host hands the component the process's own
     stdin, which an in-process run cannot set."""
     path = tmp / name
     path.write_text(source, encoding="utf-8")
     home = str(Path(vera.__file__).resolve().parent.parent)
     return subprocess.run(
-        [sys.executable, "-m", "vera.cli", "run", "--target", "wasi-p2", str(path)],
+        [sys.executable, "-m", "vera.cli", "run", "--target", "wasi-p2", *flags, str(path)],
         input=stdin.encode("utf-8"), capture_output=True, timeout=900, check=False,
         cwd=home, env={**os.environ, "PYTHONPATH": home})
 

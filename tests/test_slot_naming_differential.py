@@ -536,12 +536,11 @@ public fn b17(
   1
 }
 """),
-    # The data-type branch outranks the `Decimal` / removed-alias branches
-    # in the checker's `_resolve_named_type`, so an ADT that takes one of
+    # The data-type branch outranks the removed-alias branch in the
+    # checker's `_resolve_named_type`, so an ADT that takes one of
     # those names changes what its own name renders as.  Declared in the
     # BODY, not the shared prelude, so the other battery entries keep
-    # reaching the built-in spellings (`Option<?>`, argument-dropping
-    # `Decimal`).  The ADTs are declared ABOVE the aliases that name them —
+    # reaching the built-in spellings (`Option<?>`).  The ADTs are declared ABOVE the aliases that name them —
     # ADT visibility is not declaration-order-bounded here, see
     # `test_adt_visibility_is_not_bounded_by_declaration_order`.
     ("data_type_shadows_special_names", """\
@@ -918,7 +917,7 @@ def test_inline_battery_reaches_the_alias_corners(sweep: Sweep) -> None:
     # ADT declared below the alias that names it is the ADT that body names,
     # arguments kept, as it is declared above it: each `alias_first` program
     # renders exactly what its `adt_first` twin renders.  A bound left in one
-    # direction renders `Option<Decimal>` or `Option<?>` in one of the four.
+    # direction renders `Option<?>` in one of the four.
     by_program: dict[str, set[str]] = {}
     for o in sweep.observations:
         if o.origin.startswith("<battery:decl_order_"):
@@ -931,12 +930,12 @@ def test_inline_battery_reaches_the_alias_corners(sweep: Sweep) -> None:
     assert "Option<Float<Int>>" in ordering, ordering
     assert "Option<?>" not in ordering, ordering
     # A `data Decimal` is refused and not registered (E158, #1563), so
-    # `Decimal<Int>` is the built-in in either order, its arguments dropped
-    # as every other battery entry's built-in `Decimal` drops them.
+    # `Decimal` is the library's in either order, a declared data type whose
+    # name keeps the arguments a program wrongly gives it (E135).
     decimal = (by_program["<battery:decl_order_decimal_alias_first>"]
                | by_program["<battery:decl_order_decimal_adt_first>"])
-    assert "Option<Decimal>" in decimal, decimal
-    assert "Option<Decimal<Int>>" not in decimal, decimal
+    assert "Option<Decimal<Int>>" in decimal, decimal
+    assert "Option<Decimal>" not in decimal, decimal
 
 
 def test_differential_gate_detects_divergence() -> None:

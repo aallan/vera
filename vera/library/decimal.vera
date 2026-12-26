@@ -1,0 +1,1150 @@
+-- Standard library: the Decimal data type and its functions (spec 9.7.2), in
+-- a program that uses Decimal.  No host holds a Decimal: every target runs
+-- these bodies.
+--
+-- A Decimal is a sign (true for a negative value, kept on a zero), a
+-- coefficient and an exponent: the coefficient times ten to the exponent,
+-- negated where the sign is.  The exponent is part of the value a program
+-- sees (1.0 and 1 print apart), so nothing here normalises it.
+--
+-- A coefficient is a natural number of any size, its limbs in base 10^9,
+-- least significant first, with no zero limb at the top; zero is [].  Every
+-- vera_nat_ function takes and returns that form, so two equal naturals are
+-- one array.  In that base a product of two limbs, with a carry, fits a Nat;
+-- a limb's text is nat_to_string's; and a power of ten is a shift by limbs
+-- and one multiplication by a number below 10^9.
+--
+-- What the operations must agree on is a function of its own: the range of
+-- an exponent (vera_decimal_in_range), the tie rule (vera_decimal_drop), the
+-- 28 digits (vera_decimal_digits) and the exponent of a first digit
+-- (vera_decimal_adjusted).  The digits of a Float64 are float_to_string's,
+-- and the Float64 nearest a decimal is parse_float64's.
+--
+-- Every loop over a coefficient is a tail call, so a value's size costs no
+-- WebAssembly stack.
+
+data Decimal {
+  VeraDecimal(Bool, Array<Nat>, Int)
+}
+
+-- The exponent of a value's first digit, the name its bound is printed with
+-- where a result breaks it.
+type VeraDecimalExponent = Int;
+
+-- The limb of @Array<Nat>.0 at @Nat.0, 0 past its top.
+private fn vera_nat_limb(@Array<Nat>, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 < array_length(@Array<Nat>.0) then {
+    @Array<Nat>.0[@Nat.0]
+  } else {
+    0
+  }
+}
+
+-- The top limb of a natural that is not zero.  Zero has none, and 1 stands
+-- for it, so a division by the answer is always defined.
+private fn vera_nat_top(@Array<Nat> -> @Nat)
+  requires(true)
+  ensures(@Nat.result >= 1)
+  effects(pure)
+{
+  let @Nat = if array_length(@Array<Nat>.0) == 0 then {
+    0
+  } else {
+    @Array<Nat>.0[array_length(@Array<Nat>.0) - 1]
+  };
+  if @Nat.0 == 0 then {
+    1
+  } else {
+    @Nat.0
+  }
+}
+
+-- @Array<Nat>.0 without the zero limbs at its top.
+private fn vera_nat_trim(@Array<Nat> -> @Array<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = vn_used(@Array<Nat>.0, array_length(@Array<Nat>.0));
+  if @Nat.0 == array_length(@Array<Nat>.0) then {
+    @Array<Nat>.0
+  } else {
+    array_slice(@Array<Nat>.0, 0, @Nat.0)
+  }
+}
+where {
+  -- How many of the first @Nat.0 limbs are left once the zeros above go.
+  fn vn_used(@Array<Nat>, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      0
+    } else {
+      if vera_nat_limb(@Array<Nat>.0, @Nat.0 - 1) == 0 then {
+        vn_used(@Array<Nat>.0, @Nat.0 - 1)
+      } else {
+        @Nat.0
+      }
+    }
+  }
+}
+
+-- How @Array<Nat>.1 compares with @Array<Nat>.0.
+private fn vera_nat_compare(@Array<Nat>, @Array<Nat> -> @Ordering)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if array_length(@Array<Nat>.1) == array_length(@Array<Nat>.0) then {
+    vn_compare_low(@Array<Nat>.1, @Array<Nat>.0, array_length(@Array<Nat>.0))
+  } else {
+    compare(array_length(@Array<Nat>.1), array_length(@Array<Nat>.0))
+  }
+}
+where {
+  -- By their lowest @Nat.0 limbs, the limbs above being equal.
+  fn vn_compare_low(@Array<Nat>, @Array<Nat>, @Nat -> @Ordering)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      Equal
+    } else {
+      let @Nat = vera_nat_limb(@Array<Nat>.1, @Nat.0 - 1);
+      let @Nat = vera_nat_limb(@Array<Nat>.0, @Nat.1 - 1);
+      if @Nat.1 == @Nat.0 then {
+        vn_compare_low(@Array<Nat>.1, @Array<Nat>.0, @Nat.2 - 1)
+      } else {
+        compare(@Nat.1, @Nat.0)
+      }
+    }
+  }
+}
+
+-- @Array<Nat>.1 + @Array<Nat>.0.
+private fn vera_nat_add(@Array<Nat>, @Array<Nat> -> @Array<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  vn_add_up(@Array<Nat>.1, @Array<Nat>.0, [], 0, max(array_length(@Array<Nat>.1), array_length(@Array<Nat>.0)))
+}
+where {
+  -- The sum's limbs so far in @Array<Nat>.0, the carry @Nat.1, and @Nat.0
+  -- limbs still to add.
+  fn vn_add_up(@Array<Nat>, @Array<Nat>, @Array<Nat>, @Nat, @Nat -> @Array<Nat>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      if @Nat.1 == 0 then {
+        @Array<Nat>.0
+      } else {
+        array_append(@Array<Nat>.0, @Nat.1)
+      }
+    } else {
+      let @Nat = array_length(@Array<Nat>.0);
+      let @Nat = vera_nat_limb(@Array<Nat>.2, @Nat.0) + vera_nat_limb(@Array<Nat>.1, @Nat.0) + @Nat.2;
+      vn_add_up(@Array<Nat>.2, @Array<Nat>.1, array_append(@Array<Nat>.0, @Nat.0 % 1000000000), @Nat.0 / 1000000000, @Nat.2 - 1)
+    }
+  }
+}
+
+-- @Array<Nat>.1 - @Array<Nat>.0, the first being no smaller.
+private fn vera_nat_subtract(@Array<Nat>, @Array<Nat> -> @Array<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  vera_nat_trim(vn_subtract_up(@Array<Nat>.1, @Array<Nat>.0, [], 0, array_length(@Array<Nat>.1)))
+}
+where {
+  -- The difference's limbs so far in @Array<Nat>.0, the borrow @Nat.1 (0 or
+  -- 1), and @Nat.0 limbs still to subtract.  A limb is taken from the limb
+  -- above it plus 10^9, which is never the smaller of the two.
+  fn vn_subtract_up(@Array<Nat>, @Array<Nat>, @Array<Nat>, @Nat, @Nat -> @Array<Nat>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      @Array<Nat>.0
+    } else {
+      let @Nat = vera_nat_limb(@Array<Nat>.2, array_length(@Array<Nat>.0)) + 1000000000;
+      let @Nat = vera_nat_limb(@Array<Nat>.1, array_length(@Array<Nat>.0)) + @Nat.2;
+      let @Nat = if @Nat.1 >= @Nat.0 then {
+        @Nat.1 - @Nat.0
+      } else {
+        0
+      };
+      vn_subtract_up(@Array<Nat>.2, @Array<Nat>.1, array_append(@Array<Nat>.0, @Nat.0 % 1000000000), if @Nat.0 >= 1000000000 then { 0 } else { 1 }, @Nat.3 - 1)
+    }
+  }
+}
+
+-- @Array<Nat>.0 times @Nat.0, a number below 10^9.
+private fn vera_nat_scale(@Array<Nat>, @Nat -> @Array<Nat>)
+  requires(@Nat.0 < 1000000000)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 == 0 then {
+    []
+  } else {
+    vn_scale_up(@Array<Nat>.0, [], @Nat.0, 0, array_length(@Array<Nat>.0))
+  }
+}
+where {
+  -- The product's limbs so far in @Array<Nat>.0, the carry @Nat.1, and
+  -- @Nat.0 limbs still to multiply by @Nat.2.
+  fn vn_scale_up(@Array<Nat>, @Array<Nat>, @Nat, @Nat, @Nat -> @Array<Nat>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      if @Nat.1 == 0 then {
+        @Array<Nat>.0
+      } else {
+        array_append(@Array<Nat>.0, @Nat.1)
+      }
+    } else {
+      let @Nat = vera_nat_limb(@Array<Nat>.1, array_length(@Array<Nat>.0)) * @Nat.2 + @Nat.1;
+      vn_scale_up(@Array<Nat>.1, array_append(@Array<Nat>.0, @Nat.0 % 1000000000), @Nat.3, @Nat.0 / 1000000000, @Nat.1 - 1)
+    }
+  }
+}
+
+-- @Array<Nat>.1 times @Array<Nat>.0, column by column: column k is the sum
+-- of the products of limbs i and k - i, and what carries into it.
+private fn vera_nat_multiply(@Array<Nat>, @Array<Nat> -> @Array<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if array_length(@Array<Nat>.1) == 0 || array_length(@Array<Nat>.0) == 0 then {
+    []
+  } else {
+    vn_columns(@Array<Nat>.1, @Array<Nat>.0, [], 0, array_length(@Array<Nat>.1) + array_length(@Array<Nat>.0) - 1)
+  }
+}
+where {
+  -- The product's limbs so far in @Array<Nat>.0, the carry @Nat.1, and
+  -- @Nat.0 columns still to sum.  In column k the second factor's limbs run
+  -- down from the lower of k and its top.
+  fn vn_columns(@Array<Nat>, @Array<Nat>, @Array<Nat>, @Nat, @Nat -> @Array<Nat>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      if @Nat.1 == 0 then {
+        @Array<Nat>.0
+      } else {
+        array_append(@Array<Nat>.0, @Nat.1)
+      }
+    } else {
+      let @Nat = array_length(@Array<Nat>.0) + 1;
+      let @Nat = min(@Nat.0, array_length(@Array<Nat>.1));
+      match vn_column(@Array<Nat>.2, @Array<Nat>.1, @Nat.1 - @Nat.0, @Nat.0, @Nat.3, 0) {
+        Tuple(@Nat, @Nat) -> vn_columns(@Array<Nat>.2, @Array<Nat>.1, array_append(@Array<Nat>.0, @Nat.1 % 1000000000), @Nat.1 / 1000000000 + @Nat.0, @Nat.4 - 1)
+      }
+    }
+  }
+
+  -- One column's sum, as the sum of its products' low nine digits (@Nat.1,
+  -- the carry in) and of their high ones (@Nat.0): two numbers, so a term
+  -- allocates nothing and no sum of terms passes a Nat.  @Nat.3 is the
+  -- first factor's limb, rising; @Nat.2 one more than the second's, falling.
+  fn vn_column(@Array<Nat>, @Array<Nat>, @Nat, @Nat, @Nat, @Nat -> @Tuple<Nat, Nat>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.2)
+    effects(pure)
+  {
+    if @Nat.2 == 0 || @Nat.3 >= array_length(@Array<Nat>.1) then {
+      Tuple(@Nat.1, @Nat.0)
+    } else {
+      let @Nat = vera_nat_limb(@Array<Nat>.1, @Nat.3) * vera_nat_limb(@Array<Nat>.0, @Nat.2 - 1);
+      vn_column(@Array<Nat>.1, @Array<Nat>.0, @Nat.4 + 1, @Nat.3 - 1, @Nat.2 + @Nat.0 % 1000000000, @Nat.1 + @Nat.0 / 1000000000)
+    }
+  }
+}
+
+-- 10 to the @Nat.0, for the part of a power of ten inside a limb.
+private fn vera_nat_power_of_ten(@Nat -> @Nat)
+  requires(@Nat.0 < 9)
+  ensures(@Nat.result >= 1 && @Nat.result < 1000000000)
+  effects(pure)
+{
+  match @Nat.0 {
+    0 -> 1,
+    1 -> 10,
+    2 -> 100,
+    3 -> 1000,
+    4 -> 10000,
+    5 -> 100000,
+    6 -> 1000000,
+    7 -> 10000000,
+    _ -> 100000000
+  }
+}
+
+-- @Array<Nat>.0 times 10 to the @Nat.0.  The zero limbs below it are built
+-- by doubling, so a power no memory holds is refused at the first array that
+-- does not fit, not reached one limb at a time.
+private fn vera_nat_shift(@Array<Nat>, @Nat -> @Array<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if array_length(@Array<Nat>.0) == 0 || @Nat.0 == 0 then {
+    @Array<Nat>.0
+  } else {
+    let @Array<Nat> = if @Nat.0 % 9 == 0 then {
+      @Array<Nat>.0
+    } else {
+      vera_nat_scale(@Array<Nat>.0, vera_nat_power_of_ten(@Nat.0 % 9))
+    };
+    if @Nat.0 < 9 then {
+      @Array<Nat>.0
+    } else {
+      array_concat(vn_zeros(@Nat.0 / 9), @Array<Nat>.0)
+    }
+  }
+}
+where {
+  -- @Nat.0 zero limbs.
+  fn vn_zeros(@Nat -> @Array<Nat>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      []
+    } else {
+      let @Array<Nat> = vn_zeros(@Nat.0 / 2);
+      let @Array<Nat> = array_concat(@Array<Nat>.0, @Array<Nat>.0);
+      if @Nat.0 % 2 == 0 then {
+        @Array<Nat>.0
+      } else {
+        array_append(@Array<Nat>.0, 0)
+      }
+    }
+  }
+}
+
+-- The number of digits @Array<Nat>.0 is written with, 1 for zero.
+private fn vera_nat_digits(@Array<Nat> -> @Nat)
+  requires(true)
+  ensures(@Nat.result >= 1)
+  effects(pure)
+{
+  if array_length(@Array<Nat>.0) == 0 then {
+    1
+  } else {
+    9 * (array_length(@Array<Nat>.0) - 1) + vn_limb_digits(vera_nat_top(@Array<Nat>.0))
+  }
+}
+where {
+  fn vn_limb_digits(@Nat -> @Nat)
+    requires(true)
+    ensures(@Nat.result >= 1)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < 10 then {
+      1
+    } else {
+      1 + vn_limb_digits(@Nat.0 / 10)
+    }
+  }
+}
+
+-- How many zero digits @Array<Nat>.0 ends in, 0 for zero.
+private fn vera_nat_trailing_zeros(@Array<Nat> -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  vn_zeros_from(@Array<Nat>.0, 0, array_length(@Array<Nat>.0))
+}
+where {
+  -- The limbs below @Nat.1 are zero, and @Nat.0 limbs are above them.
+  fn vn_zeros_from(@Array<Nat>, @Nat, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      0
+    } else {
+      if vera_nat_limb(@Array<Nat>.0, @Nat.1) == 0 then {
+        vn_zeros_from(@Array<Nat>.0, @Nat.1 + 1, @Nat.0 - 1)
+      } else {
+        9 * @Nat.1 + vn_limb_zeros(vera_nat_limb(@Array<Nat>.0, @Nat.1))
+      }
+    }
+  }
+
+  fn vn_limb_zeros(@Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 || @Nat.0 % 10 != 0 then {
+      0
+    } else {
+      1 + vn_limb_zeros(@Nat.0 / 10)
+    }
+  }
+}
+
+-- @Array<Nat>.0 divided by @Nat.0, a number below 10^9, rounded down.
+private fn vera_nat_divide_small(@Array<Nat>, @Nat -> @Array<Nat>)
+  requires(@Nat.0 >= 1 && @Nat.0 < 1000000000)
+  ensures(true)
+  effects(pure)
+{
+  vera_nat_trim(array_reverse(vn_divide_down(@Array<Nat>.0, [], @Nat.0, 0, array_length(@Array<Nat>.0))))
+}
+where {
+  -- The quotient's limbs so far in @Array<Nat>.0, the top one first, the
+  -- remainder @Nat.1, and @Nat.0 limbs still to divide by @Nat.2.
+  fn vn_divide_down(@Array<Nat>, @Array<Nat>, @Nat, @Nat, @Nat -> @Array<Nat>)
+    requires(@Nat.2 >= 1)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      @Array<Nat>.0
+    } else {
+      let @Nat = @Nat.1 * 1000000000 + vera_nat_limb(@Array<Nat>.1, @Nat.0 - 1);
+      vn_divide_down(@Array<Nat>.1, array_append(@Array<Nat>.0, @Nat.0 / @Nat.3), @Nat.3, @Nat.0 % @Nat.3, @Nat.1 - 1)
+    }
+  }
+}
+
+-- @Array<Nat>.0 without its @Nat.0 lowest digits.
+private fn vera_nat_drop(@Array<Nat>, @Nat -> @Array<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 / 9 >= array_length(@Array<Nat>.0) then {
+    []
+  } else {
+    let @Array<Nat> = if @Nat.0 < 9 then {
+      @Array<Nat>.0
+    } else {
+      array_slice(@Array<Nat>.0, @Nat.0 / 9, array_length(@Array<Nat>.0))
+    };
+    if @Nat.0 % 9 == 0 then {
+      @Array<Nat>.0
+    } else {
+      vera_nat_divide_small(@Array<Nat>.0, vera_nat_power_of_ten(@Nat.0 % 9))
+    }
+  }
+}
+
+-- @Array<Nat>.1 divided by @Array<Nat>.0, which is not zero: the quotient,
+-- rounded down, and whether nothing was left over.  Long division by limbs,
+-- both numbers first multiplied by what brings the divisor's top limb to at
+-- least half of 10^9, which keeps a quotient limb's estimate from the top
+-- limbs within 2 of it and never below it (Knuth, volume 2, 4.3.1, theorem
+-- B).  The dividend's top limbs, one fewer than the divisor has, are the
+-- remainder at the start: less than the divisor, they give no quotient limb.
+private fn vera_nat_divide(@Array<Nat>, @Array<Nat> -> @Tuple<Array<Nat>, Bool>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = 1000000000 / (vera_nat_top(@Array<Nat>.0) + 1);
+  let @Array<Nat> = vera_nat_scale(@Array<Nat>.1, @Nat.0);
+  let @Array<Nat> = vera_nat_scale(@Array<Nat>.1, @Nat.0);
+  let @Nat = if array_length(@Array<Nat>.1) >= array_length(@Array<Nat>.0) then {
+    array_length(@Array<Nat>.1) - array_length(@Array<Nat>.0) + 1
+  } else {
+    0
+  };
+  vn_bring_down(@Array<Nat>.1, @Array<Nat>.0, [], array_slice(@Array<Nat>.1, @Nat.0, array_length(@Array<Nat>.1)), @Nat.0)
+}
+where {
+  -- @Array<Nat>.3 divided by @Array<Nat>.2: the quotient's limbs so far in
+  -- @Array<Nat>.1, the top one first, the remainder @Array<Nat>.0, and
+  -- @Nat.0 of the dividend's limbs still to bring down.
+  fn vn_bring_down(@Array<Nat>, @Array<Nat>, @Array<Nat>, @Array<Nat>, @Nat -> @Tuple<Array<Nat>, Bool>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      Tuple(vera_nat_trim(array_reverse(@Array<Nat>.1)), array_length(@Array<Nat>.0) == 0)
+    } else {
+      let @Array<Nat> = vera_nat_trim(array_concat([vera_nat_limb(@Array<Nat>.3, @Nat.0 - 1)], @Array<Nat>.0));
+      let @Nat = array_length(@Array<Nat>.3);
+      let @Nat = if @Nat.0 == 0 then {
+        0
+      } else {
+        min(999999999, (vera_nat_limb(@Array<Nat>.0, @Nat.0) * 1000000000 + vera_nat_limb(@Array<Nat>.0, @Nat.0 - 1)) / vera_nat_top(@Array<Nat>.3))
+      };
+      match vn_quotient_limb(@Array<Nat>.0, @Array<Nat>.3, vera_nat_scale(@Array<Nat>.3, @Nat.0), @Nat.0) {
+        Tuple(@Nat, @Array<Nat>) -> vn_bring_down(@Array<Nat>.5, @Array<Nat>.4, array_append(@Array<Nat>.3, @Nat.0), vera_nat_subtract(@Array<Nat>.1, @Array<Nat>.0), @Nat.3 - 1)
+      }
+    }
+  }
+
+  -- The largest number from @Nat.0 down whose product with the divisor
+  -- @Array<Nat>.1 is no more than the remainder @Array<Nat>.2, and that
+  -- product; @Array<Nat>.0 is the product with @Nat.0.
+  fn vn_quotient_limb(@Array<Nat>, @Array<Nat>, @Array<Nat>, @Nat -> @Tuple<Nat, Array<Nat>>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 || vera_nat_compare(@Array<Nat>.0, @Array<Nat>.2) != Greater then {
+      Tuple(@Nat.0, @Array<Nat>.0)
+    } else {
+      vn_quotient_limb(@Array<Nat>.2, @Array<Nat>.1, vera_nat_subtract(@Array<Nat>.0, @Array<Nat>.1), @Nat.0 - 1)
+    }
+  }
+}
+
+-- The digits of @Array<Nat>.0.
+private fn vera_nat_text(@Array<Nat> -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if array_length(@Array<Nat>.0) == 0 then {
+    "0"
+  } else {
+    string_join(vn_limb_texts(@Array<Nat>.0, [nat_to_string(vera_nat_top(@Array<Nat>.0))], array_length(@Array<Nat>.0) - 1), "")
+  }
+}
+where {
+  -- The top limb's text, then every other's as nine digits, @Nat.0 to come.
+  fn vn_limb_texts(@Array<Nat>, @Array<String>, @Nat -> @Array<String>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      @Array<String>.0
+    } else {
+      vn_limb_texts(@Array<Nat>.0, array_append(@Array<String>.0, string_pad_start(nat_to_string(vera_nat_limb(@Array<Nat>.0, @Nat.0 - 1)), 9, "0")), @Nat.0 - 1)
+    }
+  }
+}
+
+-- The number a text of ASCII digits writes, 0 for the empty text.
+private fn vera_nat_read(@String -> @Array<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  vera_nat_trim(vn_read_down(@String.0, [], string_length(@String.0)))
+}
+where {
+  -- The limbs of the digits from the byte @Nat.0 on are in @Array<Nat>.0.
+  fn vn_read_down(@String, @Array<Nat>, @Nat -> @Array<Nat>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      @Array<Nat>.0
+    } else {
+      let @Nat = if @Nat.0 > 9 then {
+        @Nat.0 - 9
+      } else {
+        0
+      };
+      vn_read_down(@String.0, array_append(@Array<Nat>.0, result_unwrap_or(parse_nat(string_slice(@String.0, @Nat.0, @Nat.1)), 0)), @Nat.0)
+    }
+  }
+}
+
+-- The digits decimal_div keeps, and the most decimal_round writes a value
+-- with to give it the places it was asked for.
+private fn vera_decimal_digits(-> @Nat)
+  requires(true)
+  ensures(@Nat.result == 28)
+  effects(pure)
+{
+  28
+}
+
+-- @Array<Nat>.0 without its @Nat.0 lowest digits (one or more), rounded to
+-- the nearest, a tie away from zero.  What is dropped is half or more
+-- exactly where its first digit is 5 or more, so this is the tie rule.
+private fn vera_decimal_drop(@Array<Nat>, @Nat -> @Array<Nat>)
+  requires(@Nat.0 >= 1)
+  ensures(true)
+  effects(pure)
+{
+  let @Array<Nat> = vera_nat_drop(@Array<Nat>.0, @Nat.0);
+  if vera_nat_limb(@Array<Nat>.1, (@Nat.0 - 1) / 9) / vera_nat_power_of_ten((@Nat.0 - 1) % 9) % 10 >= 5 then {
+    vera_nat_add(@Array<Nat>.0, [1])
+  } else {
+    @Array<Nat>.0
+  }
+}
+
+private fn vera_decimal_negative(@Decimal -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Decimal.0 {
+    VeraDecimal(@Bool, @Array<Nat>, @Int) -> @Bool.0
+  }
+}
+
+private fn vera_decimal_coefficient(@Decimal -> @Array<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Decimal.0 {
+    VeraDecimal(@Bool, @Array<Nat>, @Int) -> @Array<Nat>.0
+  }
+}
+
+private fn vera_decimal_exponent(@Decimal -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Decimal.0 {
+    VeraDecimal(@Bool, @Array<Nat>, @Int) -> @Int.0
+  }
+}
+
+-- The exponent of the first digit of the coefficient @Array<Nat>.0 at the
+-- exponent @Int.0, a zero's own exponent.
+private fn vera_decimal_adjusted(@Array<Nat>, @Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  @Int.0 + vera_nat_digits(@Array<Nat>.0) - 1
+}
+
+-- The one statement of the range a Decimal holds (spec 9.7.2, Bounds): the
+-- value, whose first digit's exponent is @VeraDecimalExponent.0.
+private fn vera_decimal_in_range(@Decimal, @VeraDecimalExponent -> @Decimal)
+  requires(@VeraDecimalExponent.0 >= -999999999999999999 && @VeraDecimalExponent.0 <= 999999999999999999)
+  ensures(true)
+  effects(pure)
+{
+  @Decimal.0
+}
+
+-- The Decimal of these parts, where the range holds it.
+private fn vera_decimal_make(@Bool, @Array<Nat>, @Int -> @Decimal)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  vera_decimal_in_range(VeraDecimal(@Bool.0, @Array<Nat>.0, @Int.0), vera_decimal_adjusted(@Array<Nat>.0, @Int.0))
+}
+
+-- @Array<Nat>.0 at the exponent @Int.1, written at @Int.0, which is no
+-- larger.
+private fn vera_decimal_written_at(@Array<Nat>, @Int, @Int -> @Array<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Int.1 <= @Int.0 then {
+    @Array<Nat>.0
+  } else {
+    vera_nat_shift(@Array<Nat>.0, @Int.1 - @Int.0)
+  }
+}
+
+-- The value -1, 0 or 1 as a Decimal is below, at or above zero.
+private fn vera_decimal_sign(@Decimal -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if array_length(vera_decimal_coefficient(@Decimal.0)) == 0 then {
+    0
+  } else {
+    if vera_decimal_negative(@Decimal.0) then {
+      -1
+    } else {
+      1
+    }
+  }
+}
+
+-- Every digit of an Int is int_to_string's, so the smallest one, whose
+-- magnitude no Int holds, is read as any other.
+private fn decimal_from_int(@Int -> @Decimal)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  option_unwrap_or(decimal_from_string(int_to_string(@Int.0)), VeraDecimal(false, [], 0))
+}
+
+-- The digits float_to_string prints, without the zeros they end in, placed
+-- by the exponent of the first: up to 15 with at least one digit after the
+-- point, and past it alone.  Below 1 the two are one, the last digit being
+-- after the point already, so the rule's lower end, -4, needs no test.
+private fn decimal_from_float(@Float64 -> @Decimal)
+  requires(!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0))
+  ensures(true)
+  effects(pure)
+{
+  let @Bool = @Float64.0 < 0.0 || @Float64.0 == 0.0 && 1.0 / @Float64.0 < 0.0;
+  let @Decimal = option_unwrap_or(decimal_from_string(float_to_string(@Float64.0)), VeraDecimal(false, [], 0));
+  let @Nat = vera_nat_trailing_zeros(vera_decimal_coefficient(@Decimal.0));
+  let @Array<Nat> = vera_nat_drop(vera_decimal_coefficient(@Decimal.0), @Nat.0);
+  if array_length(@Array<Nat>.0) == 0 then {
+    VeraDecimal(@Bool.0, [], -1)
+  } else {
+    let @Int = vera_decimal_exponent(@Decimal.0) + @Nat.0;
+    let @Int = vera_decimal_adjusted(@Array<Nat>.0, @Int.0);
+    let @Int = if @Int.0 <= 15 then {
+      min(-1, @Int.1)
+    } else {
+      @Int.1
+    };
+    VeraDecimal(@Bool.0, vera_decimal_written_at(@Array<Nat>.0, @Int.2, @Int.0), @Int.0)
+  }
+}
+
+-- Reads the grammar of spec 9.7.2, in white space.
+private fn decimal_from_string(@String -> @Option<Decimal>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = ds_space_after(@String.0, 0, string_length(@String.0));
+  let @String = string_slice(@String.0, @Nat.0, ds_space_before(@String.0, string_length(@String.0)));
+  let @Nat = if vera_byte_at(@String.0, 0) == 43 || vera_byte_at(@String.0, 0) == 45 then {
+    1
+  } else {
+    0
+  };
+  let @Nat = ds_digits_end(@String.0, @Nat.0, string_length(@String.0));
+  let @Nat = if vera_byte_at(@String.0, @Nat.0) == 46 then {
+    ds_digits_end(@String.0, @Nat.0 + 1, string_length(@String.0))
+  } else {
+    @Nat.0
+  };
+  -- @Nat.2 is where the digits begin, @Nat.1 where those before a point
+  -- end, and @Nat.0 where the digits after it do.
+  let @String = string_concat(string_slice(@String.0, @Nat.2, @Nat.1), if @Nat.0 > @Nat.1 then { string_slice(@String.0, @Nat.1 + 1, @Nat.0) } else { "" });
+  if string_length(@String.0) == 0 then {
+    None
+  } else {
+    match ds_exponent(@String.1, @Nat.0) {
+      None -> None,
+      Some(@Int) -> Some(VeraDecimal(vera_byte_at(@String.1, 0) == 45, vera_nat_read(@String.0), if @Nat.0 > @Nat.1 then { @Int.0 - (@Nat.0 - @Nat.1 - 1) } else { @Int.0 }))
+    }
+  }
+}
+where {
+  -- The six white-space characters of this grammar (spec 9.7.2): a set of
+  -- its own, not a class string_is_whitespace decides.
+  fn ds_space(@Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    @Nat.0 >= 9 && @Nat.0 <= 13 || @Nat.0 == 32
+  }
+
+  -- The first byte at or after @Nat.1 that is not white space, with @Nat.0
+  -- bytes left to look at.
+  fn ds_space_after(@String, @Nat, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 > 0 && ds_space(vera_byte_at(@String.0, @Nat.1)) then {
+      ds_space_after(@String.0, @Nat.1 + 1, @Nat.0 - 1)
+    } else {
+      @Nat.1
+    }
+  }
+
+  -- Where the text's first @Nat.0 bytes end without the white space there.
+  fn ds_space_before(@String, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 > 0 && ds_space(vera_byte_at(@String.0, @Nat.0 - 1)) then {
+      ds_space_before(@String.0, @Nat.0 - 1)
+    } else {
+      @Nat.0
+    }
+  }
+
+  -- Where the digits that begin at @Nat.1 end, with @Nat.0 bytes left.
+  fn ds_digits_end(@String, @Nat, @Nat -> @Nat)
+    requires(true)
+    ensures(@Nat.result >= @Nat.1)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    let @Nat = vera_byte_at(@String.0, @Nat.1);
+    if @Nat.1 > 0 && @Nat.0 >= 48 && @Nat.0 <= 57 then {
+      ds_digits_end(@String.0, @Nat.2 + 1, @Nat.1 - 1)
+    } else {
+      @Nat.2
+    }
+  }
+
+  -- The exponent written from the byte @Nat.0 to the end, 0 where the text
+  -- ends there; None for any other text, or an exponent past the bound.
+  fn ds_exponent(@String, @Nat -> @Option<Int>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = vera_byte_at(@String.0, @Nat.0);
+    if @Nat.1 >= string_length(@String.0) then {
+      Some(0)
+    } else {
+      if @Nat.0 != 69 && @Nat.0 != 101 then {
+        None
+      } else {
+        let @Nat = vera_byte_at(@String.0, @Nat.1 + 1);
+        let @Nat = if @Nat.0 == 43 || @Nat.0 == 45 then {
+          @Nat.2 + 2
+        } else {
+          @Nat.2 + 1
+        };
+        if @Nat.0 >= string_length(@String.0) || ds_digits_end(@String.0, @Nat.0, string_length(@String.0)) != string_length(@String.0) then {
+          None
+        } else {
+          match ds_token(@String.0, @Nat.0, string_length(@String.0)) {
+            None -> None,
+            Some(@Nat) -> Some(if @Nat.2 == 45 then { 0 - @Nat.0 } else { @Nat.0 })
+          }
+        }
+      }
+    }
+  }
+
+  -- The number the digits from @Nat.1 to the end write, @Nat.0 bytes left
+  -- to look at, if it is at most 999999: read by its value, so its leading
+  -- zeros count for nothing.
+  fn ds_token(@String, @Nat, @Nat -> @Option<Nat>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 > 0 && vera_byte_at(@String.0, @Nat.1) == 48 then {
+      ds_token(@String.0, @Nat.1 + 1, @Nat.0 - 1)
+    } else {
+      if @Nat.1 + 6 < string_length(@String.0) then {
+        None
+      } else {
+        Some(result_unwrap_or(parse_nat(string_slice(@String.0, @Nat.1, string_length(@String.0))), 0))
+      }
+    }
+  }
+}
+
+-- Written as spec 9.7.2 gives it: positionally where the exponent is at
+-- most 0 and the first digit's at least -6, and otherwise by powers of ten.
+private fn decimal_to_string(@Decimal -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @String = if vera_decimal_sign(@Decimal.0) < 0 then {
+    "-"
+  } else {
+    ""
+  };
+  let @String = vera_nat_text(vera_decimal_coefficient(@Decimal.0));
+  let @Int = vera_decimal_exponent(@Decimal.0);
+  let @Int = vera_decimal_adjusted(vera_decimal_coefficient(@Decimal.0), @Int.0);
+  -- @Int.1 is the exponent and @Int.0 the first digit's.
+  if @Int.1 <= 0 && @Int.0 >= -6 then {
+    if @Int.1 == 0 then {
+      string_concat(@String.1, @String.0)
+    } else {
+      if @Int.0 >= 0 then {
+        string_join([@String.1, string_slice(@String.0, 0, @Int.0 + 1), ".", string_slice(@String.0, @Int.0 + 1, string_length(@String.0))], "")
+      } else {
+        string_join([@String.1, "0.", string_slice("00000", 0, -1 - @Int.0), @String.0], "")
+      }
+    }
+  } else {
+    string_join([@String.1, string_slice(@String.0, 0, 1), if string_length(@String.0) == 1 then { "" } else { "." }, string_slice(@String.0, 1, string_length(@String.0)), if @Int.0 < 0 then { "E" } else { "E+" }, int_to_string(@Int.0)], "")
+  }
+}
+
+-- The value's text as parse_float64 reads one, a zero's sign kept: its one
+-- error for such a text is a value past the largest Float64.
+private fn decimal_to_float(@Decimal -> @Float64)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @String = if vera_decimal_negative(@Decimal.0) then {
+    "-"
+  } else {
+    ""
+  };
+  match parse_float64(string_join([@String.0, vera_nat_text(vera_decimal_coefficient(@Decimal.0)), "e", int_to_string(vera_decimal_exponent(@Decimal.0))], "")) {
+    Ok(@Float64) -> @Float64.0,
+    Err(@String) -> if vera_decimal_negative(@Decimal.0) then {
+      0.0 - infinity()
+    } else {
+      infinity()
+    }
+  }
+}
+
+private fn decimal_add(@Decimal, @Decimal -> @Decimal)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Int = min(vera_decimal_exponent(@Decimal.1), vera_decimal_exponent(@Decimal.0));
+  let @Array<Nat> = vera_decimal_written_at(vera_decimal_coefficient(@Decimal.1), vera_decimal_exponent(@Decimal.1), @Int.0);
+  let @Array<Nat> = vera_decimal_written_at(vera_decimal_coefficient(@Decimal.0), vera_decimal_exponent(@Decimal.0), @Int.0);
+  let @Bool = vera_decimal_negative(@Decimal.1);
+  let @Bool = vera_decimal_negative(@Decimal.0);
+  if @Bool.1 == @Bool.0 then {
+    vera_decimal_make(@Bool.0, vera_nat_add(@Array<Nat>.1, @Array<Nat>.0), @Int.0)
+  } else {
+    match vera_nat_compare(@Array<Nat>.1, @Array<Nat>.0) {
+      Less -> vera_decimal_make(@Bool.0, vera_nat_subtract(@Array<Nat>.0, @Array<Nat>.1), @Int.0),
+      Equal -> vera_decimal_make(false, [], @Int.0),
+      Greater -> vera_decimal_make(@Bool.1, vera_nat_subtract(@Array<Nat>.1, @Array<Nat>.0), @Int.0)
+    }
+  }
+}
+
+-- The sum with the second value's sign turned, a zero's too.
+private fn decimal_sub(@Decimal, @Decimal -> @Decimal)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Decimal.0 {
+    VeraDecimal(@Bool, @Array<Nat>, @Int) -> decimal_add(@Decimal.1, VeraDecimal(!@Bool.0, @Array<Nat>.0, @Int.0))
+  }
+}
+
+private fn decimal_mul(@Decimal, @Decimal -> @Decimal)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  vera_decimal_make(vera_decimal_negative(@Decimal.1) != vera_decimal_negative(@Decimal.0), vera_nat_multiply(vera_decimal_coefficient(@Decimal.1), vera_decimal_coefficient(@Decimal.0)), vera_decimal_exponent(@Decimal.1) + vera_decimal_exponent(@Decimal.0))
+}
+
+-- The first value over the second: the first is written with enough digits,
+-- or the second is, for a whole quotient of one or two digits more than are
+-- kept, which are then dropped.
+private fn decimal_div(@Decimal, @Decimal -> @Option<Decimal>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Bool = vera_decimal_negative(@Decimal.1) != vera_decimal_negative(@Decimal.0);
+  let @Array<Nat> = vera_decimal_coefficient(@Decimal.1);
+  let @Array<Nat> = vera_decimal_coefficient(@Decimal.0);
+  let @Int = vera_decimal_exponent(@Decimal.1) - vera_decimal_exponent(@Decimal.0);
+  if array_length(@Array<Nat>.0) == 0 then {
+    None
+  } else {
+    if array_length(@Array<Nat>.1) == 0 then {
+      Some(vera_decimal_make(@Bool.0, [], @Int.0))
+    } else {
+      let @Int = vera_decimal_digits() + 1 + vera_nat_digits(@Array<Nat>.0) - vera_nat_digits(@Array<Nat>.1);
+      match vera_nat_divide(vera_decimal_written_at(@Array<Nat>.1, @Int.0, 0), vera_decimal_written_at(@Array<Nat>.0, 0, @Int.0)) {
+        Tuple(@Array<Nat>, @Bool) -> Some(dd_quotient(@Bool.1, @Array<Nat>.0, @Bool.0, @Int.1 - @Int.0, @Int.1))
+      }
+    }
+  }
+}
+where {
+  -- The quotient @Array<Nat>.0 at the exponent @Int.1, its sign @Bool.1,
+  -- rounded to the digits kept; where it is exact (@Bool.0, and only zeros
+  -- are dropped), at the exponent nearest @Int.0 that holds it.
+  fn dd_quotient(@Bool, @Array<Nat>, @Bool, @Int, @Int -> @Decimal)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = vera_nat_digits(@Array<Nat>.0);
+    let @Nat = if @Nat.0 > vera_decimal_digits() then {
+      @Nat.0 - vera_decimal_digits()
+    } else {
+      1
+    };
+    let @Nat = vera_nat_trailing_zeros(@Array<Nat>.0);
+    if @Bool.0 && @Nat.0 >= @Nat.1 then {
+      let @Nat = if @Int.0 > @Int.1 then {
+        max(@Nat.1, min(@Nat.0, @Int.0 - @Int.1))
+      } else {
+        @Nat.1
+      };
+      vera_decimal_make(@Bool.1, vera_nat_drop(@Array<Nat>.0, @Nat.0), @Int.1 + @Nat.0)
+    } else {
+      let @Array<Nat> = vera_decimal_drop(@Array<Nat>.0, @Nat.1);
+      -- Rounding up can carry into one digit more, the last then a zero.
+      let @Nat = if vera_nat_digits(@Array<Nat>.0) > vera_decimal_digits() then {
+        1
+      } else {
+        0
+      };
+      vera_decimal_make(@Bool.1, vera_nat_drop(@Array<Nat>.0, @Nat.0), @Int.1 + @Nat.2 + @Nat.0)
+    }
+  }
+}
+
+private fn decimal_neg(@Decimal -> @Decimal)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Decimal.0 {
+    VeraDecimal(@Bool, @Array<Nat>, @Int) -> VeraDecimal(vera_decimal_sign(@Decimal.0) > 0, @Array<Nat>.0, @Int.0)
+  }
+}
+
+private fn decimal_abs(@Decimal -> @Decimal)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Decimal.0 {
+    VeraDecimal(@Bool, @Array<Nat>, @Int) -> VeraDecimal(false, @Array<Nat>.0, @Int.0)
+  }
+}
+
+private fn decimal_round(@Decimal, @Int -> @Decimal)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Decimal.0 {
+    VeraDecimal(@Bool, @Array<Nat>, @Int) -> {
+      -- The exponent of the multiple rounded to.  Past 2 * 10^18 either
+      -- way every value rounds as it does there, since the range keeps
+      -- each exponent well inside, so the smallest Int is never negated.
+      let @Int = 0 - clamp(@Int.1, -2000000000000000000, 2000000000000000000);
+      if @Int.1 >= @Int.0 then {
+        dr_places(@Decimal.0, @Decimal.0, @Int.0)
+      } else {
+        let @Nat = @Int.0 - @Int.1;
+        let @Array<Nat> = vera_decimal_drop(@Array<Nat>.0, @Nat.0);
+        dr_places(if vera_nat_trailing_zeros(@Array<Nat>.1) >= @Nat.0 || array_length(@Array<Nat>.1) == 0 then { @Decimal.0 } else { VeraDecimal(@Bool.0, @Array<Nat>.0, @Int.0) }, VeraDecimal(@Bool.0, @Array<Nat>.0, @Int.0), @Int.0)
+      }
+    }
+  }
+}
+where {
+  -- @Decimal.0, a multiple of 10 to the @Int.0, written with that many
+  -- places, or none where @Int.0 is above 0; or @Decimal.1, which has its
+  -- value, where that takes too many digits.
+  fn dr_places(@Decimal, @Decimal, @Int -> @Decimal)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Int = min(@Int.0, 0);
+    let @Array<Nat> = vera_decimal_coefficient(@Decimal.0);
+    let @Int = if array_length(@Array<Nat>.0) == 0 then {
+      1 - @Int.0
+    } else {
+      vera_nat_digits(@Array<Nat>.0) + vera_decimal_exponent(@Decimal.0) - @Int.0
+    };
+    let @Decimal = if @Int.0 <= vera_decimal_digits() then {
+      VeraDecimal(vera_decimal_negative(@Decimal.0), vera_decimal_written_at(@Array<Nat>.0, vera_decimal_exponent(@Decimal.0), @Int.1), @Int.1)
+    } else {
+      @Decimal.1
+    };
+    vera_decimal_make(vera_decimal_negative(@Decimal.0), vera_decimal_coefficient(@Decimal.0), vera_decimal_exponent(@Decimal.0))
+  }
+}
+
+-- By sign, then by the first digit's exponent, and only where those agree
+-- by the coefficients, both written at the smaller exponent.
+private fn decimal_compare(@Decimal, @Decimal -> @Ordering)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if vera_decimal_sign(@Decimal.1) != vera_decimal_sign(@Decimal.0) then {
+    compare(vera_decimal_sign(@Decimal.1), vera_decimal_sign(@Decimal.0))
+  } else {
+    if vera_decimal_sign(@Decimal.0) == 0 then {
+      Equal
+    } else {
+      if vera_decimal_sign(@Decimal.0) > 0 then {
+        dc_magnitudes(@Decimal.1, @Decimal.0)
+      } else {
+        dc_magnitudes(@Decimal.0, @Decimal.1)
+      }
+    }
+  }
+}
+where {
+  fn dc_magnitudes(@Decimal, @Decimal -> @Ordering)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Array<Nat> = vera_decimal_coefficient(@Decimal.1);
+    let @Array<Nat> = vera_decimal_coefficient(@Decimal.0);
+    let @Int = vera_decimal_exponent(@Decimal.1);
+    let @Int = vera_decimal_exponent(@Decimal.0);
+    let @Int = vera_decimal_adjusted(@Array<Nat>.1, @Int.1);
+    let @Int = vera_decimal_adjusted(@Array<Nat>.0, @Int.1);
+    if @Int.1 != @Int.0 then {
+      compare(@Int.1, @Int.0)
+    } else {
+      let @Int = min(@Int.3, @Int.2);
+      vera_nat_compare(vera_decimal_written_at(@Array<Nat>.1, @Int.4, @Int.0), vera_decimal_written_at(@Array<Nat>.0, @Int.3, @Int.0))
+    }
+  }
+}
+
+private fn decimal_eq(@Decimal, @Decimal -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  decimal_compare(@Decimal.1, @Decimal.0) == Equal
+}

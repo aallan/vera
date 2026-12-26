@@ -694,7 +694,7 @@ class OperatorsMixin:
     _CONCRETE_NON_ADT_BASES = frozenset(
         {
             "Int", "Nat", "Bool", "Float64", "String", "Byte", "Unit", "Never",
-            "Array", "Map", "Set", "Tuple", "Decimal", "Json",
+            "Array", "Map", "Set", "Tuple", "Json",
         }
     )
 

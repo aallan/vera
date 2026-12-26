@@ -10,13 +10,12 @@ The wasmtime host layer, extracted from `vera/codegen/api.py` (#421):
   functions (#1676).
 - `boundary.py` — the rule at the host boundary (#1502): a built-in that
   returns a `Result` or an `Option` returns its failure value for any
-  exception its host raises (`failure_valued`, `HostRefusal`), bar a
+  exception its host raises (`failure_valued`), bar a
   `RuntimeInvariantError` (defined here, with `runtime_item`), a defect in
   the runtime's own state, which stops the program.
 - one module per **optional effect family**, each exposing a single
   `register_<family>(linker, ...)` that defines and registers its
-  wasmtime host callbacks: `random`, `regex`, `decimal`,
-  `http`, `inference`, `state`.
+  wasmtime host callbacks: `random`, `regex`, `http`, `inference`, `state`.
 
 The IO host bindings are deliberately NOT here: IO is execute()'s
 observation channel (its buffers become `ExecuteResult` fields), not a

@@ -53,6 +53,7 @@ where the module's heap starts modulo 64 KiB, not on the call
 from __future__ import annotations
 
 import functools
+from fractions import Fraction
 from typing import NamedTuple
 
 import pytest
@@ -66,6 +67,7 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/float_print.py",
     "vera/wasm/calls_strings.py",
     "vera/codegen/assembly.py",
+    "vera/library/decimal.vera",
     "vera/library/html.vera",
     "vera/library/markdown.vera",
     "vera/library/string.vera",
@@ -197,19 +199,27 @@ CELLS: dict[str, Cell] = {
                        "set_remove(@Set<Int>.0, 1)", 36),
     "set_to_array": Cell("Array<Int>", "let @Set<Int> = set_add(set_new(), 1);",
                          "set_to_array(@Set<Int>.0)", 32, _SORTED),
-    "decimal_from_int": Cell("Decimal", "", "decimal_from_int(15)", 28),
-    "decimal_from_float": Cell("Decimal", "", "decimal_from_float(1.5)", 28),
-    "decimal_from_string": Cell("Option<Decimal>", "", 'decimal_from_string("1.5")', 44),
-    "decimal_to_string": Cell("String", _D, "decimal_to_string(@Decimal.0)", 24),
-    "decimal_add": Cell("Decimal", _D, "decimal_add(@Decimal.0, @Decimal.0)", 28),
-    "decimal_sub": Cell("Decimal", _D, "decimal_sub(@Decimal.0, @Decimal.0)", 28),
-    "decimal_mul": Cell("Decimal", _D, "decimal_mul(@Decimal.0, @Decimal.0)", 28),
-    "decimal_div": Cell("Option<Decimal>", _D, "decimal_div(@Decimal.0, @Decimal.0)", 44),
-    "decimal_neg": Cell("Decimal", _D, "decimal_neg(@Decimal.0)", 28),
-    "decimal_compare": Cell("Ordering", _D, "decimal_compare(@Decimal.0, @Decimal.0)", 20),
+    # #1731: a `Decimal` is the library's constructor block, 32 (its sign,
+    # its digit array and its exponent), and a digit array of its own, 16 for
+    # one limb; `decimal_neg` and `decimal_abs` share their operand's array,
+    # and the zero `decimal_sub` gives has none.  An `Option` adds its box
+    # (16), and an `Ordering` is a constructor's 16.  The host's `Decimal`
+    # was a 16-byte handle, its digits outside the heap, where this file did
+    # not see them.  What a cell drops is the text or the limbs its working
+    # goes through, whose size follows the operands (input-sized).
+    "decimal_from_int": Cell("Decimal", "", "decimal_from_int(15)", 60, 168),
+    "decimal_from_float": Cell("Decimal", "", "decimal_from_float(1.5)", 60, 184),
+    "decimal_from_string": Cell("Option<Decimal>", "", 'decimal_from_string("1.5")', 76, 96),
+    "decimal_to_string": Cell("String", _D, "decimal_to_string(@Decimal.0)", 32, 56),
+    "decimal_add": Cell("Decimal", _D, "decimal_add(@Decimal.0, @Decimal.0)", 60),
+    "decimal_sub": Cell("Decimal", _D, "decimal_sub(@Decimal.0, @Decimal.0)", 44, 48),
+    "decimal_mul": Cell("Decimal", _D, "decimal_mul(@Decimal.0, @Decimal.0)", 60, 32),
+    "decimal_div": Cell("Option<Decimal>", _D, "decimal_div(@Decimal.0, @Decimal.0)", 76, 1008),
+    "decimal_neg": Cell("Decimal", _D, "decimal_neg(@Decimal.0)", 44),
+    "decimal_compare": Cell("Ordering", _D, "decimal_compare(@Decimal.0, @Decimal.0)", 28),
     "decimal_round": Cell("Decimal", "let @Decimal = decimal_from_float(1.25);",
-                          "decimal_round(@Decimal.0, 1)", 28),
-    "decimal_abs": Cell("Decimal", _D, "decimal_abs(@Decimal.0)", 28),
+                          "decimal_round(@Decimal.0, 1)", 60, 144),
+    "decimal_abs": Cell("Decimal", _D, "decimal_abs(@Decimal.0)", 44),
     "option_map": Cell("Option<Int>", "let @Option<Int> = Some(1);",
                        "option_map(@Option<Int>.0, "
                        "fn(@Int -> @Int) effects(pure) { @Int.0 + 1 })", 36, _LAMBDA),
@@ -410,13 +420,23 @@ class AllocatorHeld(Exception):
 # The cells the allocator, not the call, holds over their bound: each is a
 # strict expected failure at the bytes a kept result it measures, whose
 # reason names the mechanism and the measure.
-_ALLOCATOR_HELD: dict[tuple[str, str], tuple[int, str]] = {
+_ALLOCATOR_HELD: dict[tuple[str, str], tuple[int | Fraction, str]] = {
     ("json_parse", "eager"): (60, (
         "first fit places each call's 16-byte boxes in the 24-byte holes its "
         "dropped boxes leave, and the 8-byte rest it cuts lies between live "
         "blocks where only a 1-byte request fits, so one stays stranded per "
         "kept result: 60 bytes a result against a bound of 52 "
         "(the allocator's, reproduced on main without JSON)")),
+    # The live bytes of these, by the `marked_bytes` counter, are the bound
+    # exactly; the rest is the holes first fit leaves.
+    **{(name, "eager"): (held, (
+        f"the holes first fit leaves between live blocks, as `json_parse`'s: "
+        f"{float(held)} bytes a result against a bound of {bound}, which the "
+        "marked bytes meet"))
+       for name, held, bound in (
+           ("decimal_from_int", Fraction(68), 60),
+           ("decimal_from_string", Fraction(84), 76),
+           ("decimal_div", Fraction(388, 5), 76))},
 }
 
 
