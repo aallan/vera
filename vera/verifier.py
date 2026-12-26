@@ -9278,53 +9278,56 @@ class ContractVerifier:
         unknown value is not known to meet the type, and is Tier 3."""
         steps = tuple(f"{c}.{i}" for c, i in (
             row.source.steps if row.source is not None else ())) + row.path
-        projected = (None if val is None
-                     else _project_components(val, steps))
-        # The row's refinement as the checker recorded it, read over the
-        # linked program the solver translates (#1694).
-        target = self._linked_type(row.target)
-        # A recursive position's row holds the component to its data type
-        # whole (#1930): the goal is what that type states of a value at a
-        # recursive position (`_recursive_refinement_fact`), `refines_K`,
-        # which a value already holding it meets, and a construction
-        # earns from the levels it writes (`_recursive_earnings`).
-        recursive = isinstance(target, AdtType)
-        pred = (None if projected is None or target is None
-                else self._recursive_position_goal(
-                    smt, target, projected[0]) if isinstance(target, AdtType)
-                else self._translate_refined_predicate(
-                    smt, target, projected[0]))
-        if (projected is None and val is not None and row.source is None
-                and row.whole is not None):
-            # A carrier's element has no accessor: every element is asked.
-            stated, complete = self._nested_refinement_facts(
-                smt, self._linked_type(row.whole), cast(z3.ExprRef, val),
-                at=row.path)
-            if complete and stated:
-                projected = cast(z3.ExprRef, val), []
-                pred = z3.And(*stated) if len(stated) > 1 else stated[0]
-        if projected is None or pred is None:
-            return "tier3", None, self._nested_unstatable_reason(row.target)
-        guards = projected[1]
-        goal = z3.Implies(z3.And(*guards), pred) if guards else pred
-        if recursive:
-            # #1930: a construction at the position earns `refines_K` from
-            # the level it writes, where that level is whole.
-            earned = self._recursive_earnings(smt, [pred])
-            facts = [*facts, *earned]
-        # The narrowing this row is the obligation of is the binder's: its
-        # value is the component the source's steps take apart, and a fact
-        # read off the binder's declared type is this row's own goal
-        # (#1897's *own*), never a premise of it.  Over the whole source
-        # value, which no narrowing gave a type, nothing was excluded, and
-        # the binder's own fact read back "proved" the row (disclosed).
-        binder = (None if row.source is None or not row.source.steps
-                  else _project_components(val, tuple(
-                      f"{c}.{i}" for c, i in row.source.steps)))
-        own = val if binder is None else binder[0]
-        # #1925: a binding's row, at the value it binds (an arm binder's
-        # at the scrutinee), with the facts learned up to it.
+        # #1925: a binding's row, at the value it binds (an arm binder's at the
+        # scrutinee), with the facts learned up to it.  The goal is translated
+        # at that point too: what its translation learns (an array literal's
+        # length, a callee's `ensures`) is stamped where it is learned, and
+        # the query reads nothing stamped later.
         with smt.at_row(node, inclusive=True):
+            projected = (None if val is None
+                         else _project_components(val, steps))
+            # The row's refinement as the checker recorded it, read over the
+            # linked program the solver translates (#1694).
+            target = self._linked_type(row.target)
+            # A recursive position's row holds the component to its data type
+            # whole (#1930): the goal is what that type states of a value at a
+            # recursive position (`_recursive_refinement_fact`), `refines_K`,
+            # which a value already holding it meets, and a construction
+            # earns from the levels it writes (`_recursive_earnings`).
+            recursive = isinstance(target, AdtType)
+            pred = (None if projected is None or target is None
+                    else self._recursive_position_goal(
+                        smt, target, projected[0]) if isinstance(target, AdtType)
+                    else self._translate_refined_predicate(
+                        smt, target, projected[0]))
+            if (projected is None and val is not None and row.source is None
+                    and row.whole is not None):
+                # A carrier's element has no accessor: every element is asked.
+                stated, complete = self._nested_refinement_facts(
+                    smt, self._linked_type(row.whole), cast(z3.ExprRef, val),
+                    at=row.path)
+                if complete and stated:
+                    projected = cast(z3.ExprRef, val), []
+                    pred = z3.And(*stated) if len(stated) > 1 else stated[0]
+            if projected is None or pred is None:
+                return "tier3", None, self._nested_unstatable_reason(row.target)
+            guards = projected[1]
+            goal = z3.Implies(z3.And(*guards), pred) if guards else pred
+            if recursive:
+                # #1930: a construction at the position earns `refines_K` from
+                # the level it writes, where that level is whole.
+                earned = self._recursive_earnings(smt, [pred])
+                facts = [*facts, *earned]
+            # The narrowing this row is the obligation of is the binder's: its
+            # value is the component the source's steps take apart, and a fact
+            # read off the binder's declared type is this row's own goal
+            # (#1897's *own*), never a premise of it.  Over the whole source
+            # value, which no narrowing gave a type, nothing was excluded, and
+            # the binder's own fact read back "proved" the row (disclosed).
+            binder = (None if row.source is None or not row.source.steps
+                      else _project_components(val, tuple(
+                          f"{c}.{i}" for c, i in row.source.steps)))
+            own = val if binder is None else binder[0]
             result = smt.check_valid(goal, facts, own=own)
             if recursive and result.status != "verified":
                 # `refines_K` is defined only at the terms a program names
