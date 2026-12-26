@@ -230,8 +230,11 @@ JOINS = {
                   "{ One -> <one>, High -> { <value> }, Low -> { <end> } }",
     "match_default": "match side(@Int.0) "
                      "{ One -> <one>, High -> { <value> }, _ -> { <end> } }",
-    "match_two": "match @Int.0 { 0 -> { <end> }, 1 -> <one>, "
-                 "_ -> if @Int.0 < 0 then { <end> } else { <value> } }",
+    "match_two": "match (if @Int.0 < 0 then { Low } else { "
+                 "if @Int.0 == 0 then { One } else { High } }) "
+                 "{ Low -> { <end> }, One -> { <end> }, High -> { <value> } }",
+    "nested": "match @Int.0 { 0 -> { <end> }, 1 -> <one>, "
+              "_ -> if @Int.0 < 0 then { <end> } else { <value> } }",
 }
 
 #: How the arm ends the run.
@@ -313,8 +316,9 @@ def test_a_join_whose_every_arm_ends_the_run_learns_nothing(
     verified = pipeline.verify(
         _program(join, "@Int.result == 7"), file=FILE)
     assert [d.error_code for d in verified.diagnostics] == ["E522"]
-    after = _program(f"let @Int = {join}; assert(@Int.0 == 7); 3")
-    assert _rows(after, "assert") == ["tier3"]
+    for claim in ("@Int.0 == 7", "@Bool.0", "!@Bool.0"):
+        after = _program(f"let @Int = {join}; assert({claim}); 3")
+        assert _rows(after, "assert") == ["tier3"], claim
 
 
 # =====================================================================
@@ -427,6 +431,33 @@ def test_a_condition_the_solver_chooses_refutes_nothing(
     source = _program(f"let @Int = {join.replace('<c>', opaque)}; {read}")
     assert _rows(source, kind) == ["tier3"]
     assert pipeline.run(source, "f", [1, 0], file=FILE).trap is None
+
+
+def test_a_condition_over_an_unread_component_refutes_nothing() -> None:
+    """The same, over the placeholder a destructure binds where its source
+    has no term."""
+    pair = ("apply_fn(fn(@Int -> @Tuple<Int, Int>) effects(pure) "
+            "{ Tuple(@Int.0, @Int.0) }, @Int.0)")
+    source = _program(
+        f"let Tuple<@Int, @Int> = {pair}; let @Int = if @Int.0 >= 5 "
+        "then { throw(0) } else { @Int.2 }; 100 / (@Int.0 - 7)")
+    assert _rows(source, "div_zero") == ["tier3"]
+    assert pipeline.run(source, "f", [1, 0], file=FILE).trap is None
+
+
+@pytest.mark.parametrize("join", [
+    "if @Int.0 == 0 then { let @Int = 100 / @Int.0; throw(@Int.0) } "
+    "else { 1 }",
+    "if 100 / @Int.0 == 5 || @Int.0 == 0 then { throw(0) } else { 1 }",
+    "match @Int.0 { 0 -> { let @Int = 100 / @Int.0; throw(@Int.0) }, "
+    "_ -> 1 }",
+], ids=["if_arm", "if_condition", "match_arm"])
+def test_repro_a_row_inside_the_join_is_not_proved_by_its_exit(
+        join: str) -> None:
+    """The fact is learned where the join ends.  Read inside the arm, it
+    would contradict the arm's own condition, which proves anything."""
+    source = _program(f"let @Int = {join}; 3")
+    assert _rows(source, "div_zero") == ["violated"]
 
 
 def test_a_condition_a_callee_leaves_unsaid_is_asked_as_ever() -> None:
