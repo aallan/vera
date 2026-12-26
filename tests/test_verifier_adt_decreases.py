@@ -878,8 +878,11 @@ private fn sum(@List<Int> -> @Int)
         # `markdown.vera` 15 passes level 1 with an `MdBlock` argument, and a
         # call with one is not proved, so the precondition is checked at run
         # time: +1 T3, +1 total: 497/103/600 -> 497/104/601.
-        assert t1 == 497, f"Expected 497 T1, got {t1}"
-        assert t3 == 104, f"Expected 104 T3, got {t3}"
+        # #1731: a library function's `requires` is checked at a call by the
+        # terms it reads, and `markdown.vera` 15's level is the literal 1:
+        # proved: +1 T1, -1 T3: 497/104/601 -> 498/103/601.
+        assert t1 == 498, f"Expected 498 T1, got {t1}"
+        assert t3 == 103, f"Expected 103 T3, got {t3}"
         assert total == 601, f"Expected 601 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance

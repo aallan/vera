@@ -460,9 +460,15 @@ class TestTheWorkflow:
         assert found == []
 
     def test_the_coverage_floor_is_94(self) -> None:
-        steps = _workflow()["jobs"]["coverage"]["steps"]
-        (step,) = [s for s in steps if "--cov=vera" in str(s.get("run", ""))]
-        assert re.search(r"--cov-fail-under=(\d+)\b", step["run"]).group(1) == "94"  # type: ignore[union-attr]
+        """The combined report holds it: a shard alone runs a part of the
+        suite, so a floor there would be asked of a part."""
+        jobs = _workflow()["jobs"]
+        found = {
+            job_id: re.findall(r"--(?:cov-)?fail-under=(\d+)\b", str(step.get("run", "")))
+            for job_id in ("coverage-shard", "coverage")
+            for step in jobs[job_id]["steps"] if "fail-under" in str(step.get("run", ""))
+        }
+        assert found == {"coverage": ["94"]}
 
     def test_lint_leaves_the_suites_work_to_the_suite(self) -> None:
         """The examples' check and verify (tests/test_verifier_contracts.py,
