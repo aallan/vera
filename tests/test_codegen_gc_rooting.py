@@ -611,12 +611,12 @@ public fn main(@Unit -> @Unit)
 {
   let @String = string_repeat("# heading\\n\\nparagraph text\\n\\n", 200);
   match md_parse(@String.0) {
-    Ok(_) -> IO.print("ok"),
-    Err(_) -> IO.print("err")
+    MdDocument(@Array<MdBlock>) -> IO.print(nat_to_string(array_length(@Array<MdBlock>.0))),
+    _ -> IO.print("not a document")
   }
 }
 """
-        assert _run_io(src) == "ok"
+        assert _run_io(src) == "400"
 
     def test_html_readers_over_900_parsed_elements(self) -> None:
         """``html_query`` and ``html_to_string`` over 900 elements

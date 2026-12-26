@@ -2644,9 +2644,7 @@ class TestBrowserLeadingBomParity1303:
         # Markdown keeps it as text rather than losing it.
         (
             "md_parse",
-            'match md_parse("\\u{FEFF}hi") {'
-            ' Ok(@MdBlock) -> IO.print(md_render(@MdBlock.0)),'
-            ' Err(@String) -> IO.print("ERR") }',
+            'IO.print(md_render(md_parse("\\u{FEFF}hi")))',
             "﻿hi",
         ),
     ])

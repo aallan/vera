@@ -135,14 +135,14 @@ _JSON_PARSE = 168
 _JSON_STRINGIFY = 120
 # The five Markdown built-ins are Vera code in the library too (#1731), and
 # keep their pending work in frames on the heap, so a call drops more than it
-# keeps.  `md_parse("# a")` allocates 420 bytes a call under the work
-# counters and keeps 132: the 288 it drops are its line offsets, its frames
+# keeps.  `md_parse("# a")` allocates 404 bytes a call under the work
+# counters and keeps 116: the 288 it drops are its line offsets, its frames
 # and the tuples each step returns.
 _MD_PARSE = 288
-# `md_render(MdCodeBlock("vera", "a"))` allocates 792 bytes a call and keeps
-# 40, the exact-size copy of its text; the 752 it drops are its frames, its
-# state and the text it extends.
-_MD_RENDER = 752
+# `md_render(MdCodeBlock("vera", "a"))` allocates 816 bytes a call and keeps
+# 40, the exact-size copy of its text; the 776 it drops are its frames, its
+# state, the fence it builds a backtick at a time and the text it extends.
+_MD_RENDER = 776
 # `md_has_heading`, `md_has_code_block` and `md_extract_code_blocks` answer a
 # lone leaf block without a walk, and so drop nothing of their own.
 _MD_WALK = 0
@@ -245,7 +245,7 @@ CELLS: dict[str, Cell] = {
     "url_parse": Cell("Result<UrlParts, String>", "", 'url_parse("https://e.com/p?q=1#f")', 92),
     "url_join": Cell("String", 'let @UrlParts = UrlParts("https", "e.com", "/p", "q=1", "f");',
                      "url_join(@UrlParts.0)", 48),
-    "md_parse": Cell("Result<MdBlock, String>", "", 'md_parse("# a")', 132, _MD_PARSE),
+    "md_parse": Cell("MdBlock", "", 'md_parse("# a")', 116, _MD_PARSE),
     "md_render": Cell("String", _MD, "md_render(@MdBlock.0)", 40, _MD_RENDER),
     # The array of one text (16) beside the two cells: the text is the
     # block's own string, not a copy.

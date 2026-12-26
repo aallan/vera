@@ -327,6 +327,9 @@ USES: dict[str, tuple[str, int]] = {
     # program's to call: its use is a built-in whose body reaches it.
     "vera_json_cell": ("nat_to_int(string_length(json_stringify("
                        "JArray([JNull, JBool(true)]))))", 11),
+    # Closing the quote reads the document's frame back: one block.
+    "vera_frame": ('match md_parse("> a") { MdDocument(@Array<MdBlock>) -> '
+                   "array_length(@Array<MdBlock>.0), _ -> 0 }", 1),
     # A one-character text read to its end, and an escape for a character of
     # two bytes.
     "vera_byte_at": ('match json_parse("7") { Ok(@Json) -> 8, Err(@String) -> 0 }', 8),
@@ -336,9 +339,9 @@ USES: dict[str, tuple[str, int]] = {
     # Spec §9.7.3: a heading and a paragraph are two blocks; `# a` is a
     # heading of level 1 rendered in three bytes; the walks look inside a
     # document.
-    "md_parse": ('match md_parse("# a\\n\\nb") { Ok(@MdBlock) -> match @MdBlock.0 '
-                 "{ MdDocument(@Array<MdBlock>) -> array_length(@Array<MdBlock>.0), "
-                 "_ -> 0 }, Err(@String) -> 0 }", 2),
+    "md_parse": ('match md_parse("# a\\n\\nb") { '
+                 "MdDocument(@Array<MdBlock>) -> array_length(@Array<MdBlock>.0), "
+                 "_ -> 0 }", 2),
     "md_render": ('nat_to_int(string_length(md_render(MdHeading(1, [MdText("a")]))))', 3),
     "md_has_heading": (
         "if md_has_heading(MdDocument([MdHeading(2, [])]), 2) then { 5 } else { 0 }", 5),
@@ -1478,6 +1481,25 @@ def test_repro_the_typed_program_names_the_library_it_holds() -> None:
             if isinstance(tld.decl, ast.FnDecl)} == typed.library
 
 
+def test_repro_a_work_stack_s_frame_is_read_by_one_library_function() -> None:
+    """The walks of the Markdown and HTML files keep their frames in an
+    array and read one back by its index plus one.  That read was a `where`
+    helper in each of seven walks, each with a made-up frame for a bound it
+    did not state; it is `vera_frame`, whose `requires` states the bound."""
+    from vera.prelude import _library_fns
+
+    def fns(decl: ast.FnDecl):
+        yield decl
+        for helper in decl.where_fns or ():
+            yield from fns(helper)
+
+    named = [fn for top in _library_fns() for fn in fns(top)
+             if fn.name.endswith("_frame")]
+    assert [fn.name for fn in named] == ["vera_frame"]
+    assert not any(isinstance(c, ast.Requires) and isinstance(c.expr, ast.BoolLit)
+                   for c in named[0].contracts)
+
+
 # --- the library verifies once ---------------------------------------------
 
 #: Each library function's obligations when its body is verified against
@@ -1528,38 +1550,37 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # moved from proved to checked at run time.
     "md_parse": {("verified", "requires"): 59, ("verified", "ensures"): 59,
                  ("verified", "call_pre"): 7, ("verified", "index_bounds"): 8,
-                 ("verified", "int_overflow"): 58,
+                 ("verified", "int_overflow"): 62,
                  ("verified", "nat_sub"): 6, ("verified", "refine_bind"): 35,
                  # #509: each `string_slice` call requires its positions on
                  # character boundaries, a clause checked at run time (E532):
                  # 8 calls' preconditions checked at run time become 25, less
                  # the one in the reader of a byte.
-                 ("tier3", "call_pre"): 24, ("tier3", "decreases"): 23,
-                 ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 80,
+                 ("tier3", "call_pre"): 27, ("tier3", "decreases"): 24,
+                 ("tier3", "index_bounds"): 1, ("tier3", "int_overflow"): 83,
                  # Each frame the two parse walks push is bound before its
                  # append (21 proved and 12 checked at run time while the
                  # frame was written inside the append, which checked the
                  # whole stack): its fields are judged where it is bound.
-                 ("verified", "nat_bind"): 20, ("tier3", "nat_bind"): 5,
-                 ("tier3", "nat_sub"): 9,
-                 ("tier3", "refine_bind"): 36},
-    "md_render": {("verified", "requires"): 33, ("verified", "ensures"): 33,
-                  ("verified", "index_bounds"): 1, ("verified", "int_overflow"): 34,
-                  ("verified", "nat_bind"): 11, ("verified", "nat_sub"): 1,
+                 ("verified", "nat_bind"): 21, ("tier3", "nat_bind"): 4,
+                 ("tier3", "nat_sub"): 11,
+                 ("tier3", "refine_bind"): 31},
+    "md_render": {("verified", "requires"): 31, ("verified", "ensures"): 31,
+                  ("verified", "index_bounds"): 1, ("verified", "int_overflow"): 28,
+                  ("verified", "nat_bind"): 9, ("verified", "nat_sub"): 1,
                   # #509: one `string_slice` boundary clause, checked at run
                   # time (E532): 5 -> 6.
-                  ("verified", "refine_bind"): 88, ("tier3", "call_pre"): 6,
-                  ("tier3", "decreases"): 11, ("tier3", "index_bounds"): 10,
-                  ("tier3", "int_overflow"): 15, ("tier3", "nat_bind"): 1,
-                  ("tier3", "nat_sub"): 1, ("tier3", "refine_bind"): 48},
+                  ("verified", "refine_bind"): 88, ("tier3", "call_pre"): 9,
+                  ("tier3", "decreases"): 9, ("tier3", "index_bounds"): 8,
+                  ("tier3", "int_overflow"): 16, ("tier3", "nat_bind"): 1,
+                  ("tier3", "nat_sub"): 1, ("tier3", "refine_bind"): 40},
     # The two walks: each frame's fields read from the log by index.
-    **{name: {("verified", "requires"): 3, ("verified", "ensures"): 3,
+    **{name: {("verified", "requires"): 2, ("verified", "ensures"): 2,
               ("verified", "int_overflow"): overflow, ("verified", "nat_bind"): 3,
               ("verified", "refine_bind"): 3, ("tier3", "decreases"): 1,
-              ("tier3", "index_bounds"): 3, ("tier3", "int_overflow"): 2,
-              ("tier3", "refine_bind"): 3}
-       for name, overflow in (("md_has_heading", 12),
-                              ("md_extract_code_blocks", 13))},
+              ("tier3", "index_bounds"): 2, ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 2}
+       for name, overflow in (("md_has_heading", 10),
+                              ("md_extract_code_blocks", 11))},
     # The string functions #509 wrote in Vera.  `string_is_char_boundary`
     # reads a byte through `string_char_code`, whose index domain is checked
     # at run time; `string_chars`' two helpers walk the text by a measure
@@ -1573,6 +1594,13 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # #1731: the work stack's cell json_parse and json_stringify share, a
     # function in the library's reserved namespace (spec section 9.1.2).
     "vera_json_cell": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    # #1731: the read of a work stack's frame the walks of the Markdown and
+    # HTML files share, counted over its instances: its index is in bounds
+    # by its `requires`, which each caller's `call_pre` checks at run time,
+    # and each `Nat` field of the frame it returns is checked there.
+    "vera_frame": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                   ("verified", "int_overflow"): 1, ("tier3", "index_bounds"): 1,
+                   ("tier3", "refine_bind"): 22},
     # #1731: the byte at a position and a code point's UTF-8, which the
     # library's parsers share.
     "vera_byte_at": {("verified", "requires"): 1, ("verified", "ensures"): 1,
@@ -1603,23 +1631,22 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "vera_html_step": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                        ("tier3", "index_bounds"): 1, ("verified", "int_overflow"): 2,
                        ("tier3", "refine_bind"): 1},
-    "vera_html_walk": {("verified", "requires"): 4, ("verified", "ensures"): 4,
-                       ("verified", "int_overflow"): 5, ("verified", "nat_bind"): 2,
+    "vera_html_walk": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                       ("verified", "int_overflow"): 3, ("verified", "nat_bind"): 2,
                        ("verified", "refine_bind"): 3, ("tier3", "decreases"): 1,
-                       ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 1,
-                       ("tier3", "refine_bind"): 3},
+                       ("tier3", "index_bounds"): 1, ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 1},
     "vera_html_writable": {("verified", "requires"): 8, ("verified", "ensures"): 8,
                            ("verified", "index_bounds"): 1,
                            ("verified", "int_overflow"): 6, ("tier3", "decreases"): 3,
                            ("tier3", "index_bounds"): 2},
-    "html_parse": {("verified", "requires"): 34, ("verified", "ensures"): 34,
+    "html_parse": {("verified", "requires"): 33, ("verified", "ensures"): 33,
                    ("verified", "call_pre"): 3, ("verified", "div_zero"): 2,
-                   ("verified", "int_overflow"): 26, ("verified", "nat_bind"): 4,
+                   ("verified", "int_overflow"): 24, ("verified", "nat_bind"): 4,
                    ("verified", "nat_sub"): 2, ("verified", "refine_bind"): 27,
-                   ("tier3", "call_pre"): 11, ("tier3", "decreases"): 8,
-                   ("tier3", "index_bounds"): 3, ("tier3", "int_overflow"): 44,
+                   ("tier3", "call_pre"): 12, ("tier3", "decreases"): 8,
+                   ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 44,
                    ("tier3", "nat_bind"): 1, ("tier3", "nat_sub"): 6,
-                   ("tier3", "refine_bind"): 11},
+                   ("tier3", "refine_bind"): 8},
     "vera_html_char": {("verified", "requires"): 3, ("verified", "ensures"): 3,
                        ("verified", "div_zero"): 8, ("verified", "int_overflow"): 4,
                        ("verified", "nat_bind"): 1, ("tier3", "call_pre"): 2,

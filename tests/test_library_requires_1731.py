@@ -361,10 +361,7 @@ public fn bad(@String -> @Bool)
   ensures(true)
   effects(pure)
 {
-  match md_parse(@String.0) {
-    Ok(@MdBlock) -> md_has_heading(@MdBlock.0, 9),
-    Err(@String) -> false
-  }
+  md_has_heading(md_parse(@String.0), 9)
 }
 """
 
@@ -392,7 +389,7 @@ def test_repro_a_level_outside_the_clause_is_refused() -> None:
     verified = _verified(_LEVEL_9)
     assert _pre_records(_LEVEL_9) == [("violated", "E501")]
     (error,) = verified.errors
-    assert (error.location.line, error.location.column) == (7, 21)
+    assert (error.location.line, error.location.column) == (6, 3)
     # The clause in the call's own terms, and a guard to write.
     assert "requires(@Nat.0 >= 1 && @Nat.0 <= 6)" in error.description
     assert "9 >= 1 && 9 <= 6" in error.description
@@ -400,7 +397,7 @@ def test_repro_a_level_outside_the_clause_is_refused() -> None:
 
 
 def test_repro_a_level_inside_the_clause_is_proved() -> None:
-    source = _LEVEL_9.replace("@MdBlock.0, 9)", "@MdBlock.0, 6)")
+    source = _LEVEL_9.replace("(@String.0), 9)", "(@String.0), 6)")
     assert _pre_records(source) == [("verified", "")]
     assert _verified(source).ok
     assert not _verified(source).warnings
@@ -537,7 +534,7 @@ def test_repro_the_session_the_language_server_asks_agrees() -> None:
     """The warm session the LSP's proof methods read: the same records, and
     an edit of the level alone is a new answer."""
     session = VerificationSession()
-    good = _LEVEL_9.replace("@MdBlock.0, 9)", "@MdBlock.0, 6)")
+    good = _LEVEL_9.replace("(@String.0), 9)", "(@String.0), 6)")
     for source, want in ((good, ("verified", "")),
                          (_LEVEL_9, ("violated", "E501")),
                          (good, ("verified", ""))):

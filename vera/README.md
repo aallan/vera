@@ -437,7 +437,7 @@ The **standard prelude** automatically provides `Option<T>`, `Result<T, E>`, `Or
 | `url_decode` | Function | `String → Result<String, String>`, pure (the library's: a percent-decoder then `bytes_to_string`) |
 | `url_parse` | Function | `String → Result<UrlParts, String>`, pure (RFC 3986 decomposition) |
 | `url_join` | Function | `UrlParts → String`, pure (reassemble URL) |
-| `md_parse` | Function | `String → Result<MdBlock, String>`, pure (Markdown → typed AST) |
+| `md_parse` | Function | `String → MdBlock`, pure (Markdown → typed AST) |
 | `md_render` | Function | `MdBlock → String`, pure (typed AST → canonical Markdown) |
 | `md_has_heading` | Function | `MdBlock, Nat → Bool`, pure (query heading level) |
 | `md_has_code_block` | Function | `MdBlock, String → Bool`, pure (query code block language) |

@@ -772,9 +772,10 @@ def prelude_declarations(
       user-written type expression resolves through them.  User code
       that wants a short name for a function type declares its own
       alias.
-    - No array function: ``array_map``, ``array_filter`` and
+    - No array built-in: ``array_map``, ``array_filter`` and
       ``array_fold`` are built-ins emitted as iterative WASM by codegen
-      (#480); ``array.vera`` holds their closure-parameter aliases.
+      (#480); ``array.vera`` holds their closure-parameter aliases
+      and ``vera_frame``, the library's own.
 
     *modules* maps the path of each module *program* imports, directly or
     not, to its program as the checker saw it.  The demand-injected blocks
