@@ -1,0 +1,805 @@
+-- Standard library: text by the Unicode Character Database (spec 9.6.14,
+-- 9.6.22): the case mappings, the classifiers, the White_Space functions and
+-- the grapheme clusters.  Compiled into a program that names one of them.
+--
+-- The version, every property and every mapping is in the block at the end,
+-- which scripts/unicode_tables.py writes.  A table there is one string of
+-- rows in the order of their first field, a code point in four base-64 digits
+-- (vera_number); vera_rows_to finds a row.  No table holds an ASCII character:
+-- what each function says of ASCII is written in the function.
+
+-- How many rows of the table @String.0, each @Nat.1 digits long, begin with a
+-- code point at or below @Nat.0.
+private fn vera_rows_to(@String, @Nat, @Nat -> @Nat)
+  requires(@Nat.1 > 0)
+  ensures(true)
+  effects(pure)
+{
+  rt_go(@String.0, @Nat.1, @Nat.0, 0, string_length(@String.0) / @Nat.1)
+}
+where {
+  -- The rows below @Nat.1 are at or below @Nat.2, and those from @Nat.0 on
+  -- are above it.
+  fn rt_go(@String, @Nat, @Nat, @Nat, @Nat -> @Nat)
+    requires(@Nat.1 <= @Nat.0)
+    ensures(true)
+    decreases(@Nat.0 - @Nat.1)
+    effects(pure)
+  {
+    if @Nat.1 >= @Nat.0 then {
+      @Nat.1
+    } else {
+      let @Nat = (@Nat.1 + @Nat.0) / 2;
+      if vera_number(@String.0, @Nat.0 * @Nat.4) <= @Nat.3 then {
+        rt_go(@String.0, @Nat.4, @Nat.3, @Nat.0 + 1, @Nat.1)
+      } else {
+        rt_go(@String.0, @Nat.4, @Nat.3, @Nat.2, @Nat.0)
+      }
+    }
+  }
+}
+
+-- Whether @Nat.0 is in the set the table @String.0 lists, its rows the code
+-- points at which the set begins and ends in turn.
+private fn vera_in_set(@String, @Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  vera_rows_to(@String.0, 4, @Nat.0) % 2 == 1
+}
+
+-- What @Nat.0 maps to by the rows @String.1, or "" when it maps to itself.  A
+-- row is a first code point, a last one, a step and a target: every step-th
+-- code point from the first to the last is mapped as far from it as the
+-- target is from the first.  A step of 0 is one code point whose mapping is
+-- the characters of @String.0 from the second field to the fourth.
+private fn vera_mapped(@String, @String, @Nat -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = vera_rows_to(@String.1, 13, @Nat.0);
+  if @Nat.0 == 0 then {
+    ""
+  } else {
+    let @Nat = (@Nat.0 - 1) * 13;
+    let @Nat = vera_number(@String.1, @Nat.0);
+    let @Nat = vera_number(@String.1, @Nat.1 + 4);
+    let @Nat = vera_digit(@String.1, @Nat.2 + 8);
+    let @Nat = vera_number(@String.1, @Nat.3 + 9);
+    if @Nat.1 == 0 then {
+      if @Nat.6 == @Nat.3 then {
+        string_slice(@String.0, @Nat.2, @Nat.0)
+      } else {
+        ""
+      }
+    } else {
+      if @Nat.6 >= @Nat.3 && @Nat.6 <= @Nat.2 && (@Nat.6 - @Nat.3) % @Nat.1 == 0 then {
+        vera_utf8(@Nat.0 + (@Nat.6 - @Nat.3))
+      } else {
+        ""
+      }
+    }
+  }
+}
+
+-- The start of the character of @String.0 that ends at @Nat.0, or 0.
+private fn vera_char_start(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(@Nat.0 == 0 || @Nat.result < @Nat.0)
+  decreases(@Nat.0)
+  effects(pure)
+{
+  if @Nat.0 <= 1 then {
+    0
+  } else {
+    if string_is_char_boundary(@String.0, @Nat.0 - 1) then {
+      @Nat.0 - 1
+    } else {
+      vera_char_start(@String.0, @Nat.0 - 1)
+    }
+  }
+}
+
+-- A test of one character, by its code point.
+type VeraCharTest = fn(Nat -> Bool) effects(pure);
+
+-- Whether every character of @String.0 from @Nat.0 on passes the test.
+private fn vera_every(@String, @Nat, @VeraCharTest -> @Bool)
+  requires(true)
+  ensures(true)
+  decreases(string_length(@String.0) - @Nat.0)
+  effects(pure)
+{
+  if @Nat.0 >= string_length(@String.0) then {
+    true
+  } else {
+    let @Nat = vera_char_end(@String.0, @Nat.0 + 1);
+    if apply_fn(@VeraCharTest.0, vera_code_point(@String.0, @Nat.1)) then {
+      vera_every(@String.0, @Nat.0, @VeraCharTest.0)
+    } else {
+      false
+    }
+  }
+}
+
+-- Whether the character @Nat.0 has the general category Nd: ten digits begin
+-- at each row.
+private fn vera_is_digit(@Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 < 128 then {
+    @Nat.0 >= 48 && @Nat.0 <= 57
+  } else {
+    vera_in_set(vera_nd(()), @Nat.0)
+  }
+}
+
+-- Whether the character @Nat.0 has the property Alphabetic.
+private fn vera_is_alpha(@Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 < 128 then {
+    vera_ascii_case(@Nat.0) > 0
+  } else {
+    vera_in_set(vera_alphabetic(()), @Nat.0)
+  }
+}
+
+-- The case of the ASCII character @Nat.0: 1 upper, 2 lower, 0 neither.
+private fn vera_ascii_case(@Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 >= 65 && @Nat.0 <= 90 then {
+    1
+  } else {
+    if @Nat.0 >= 97 && @Nat.0 <= 122 then {
+      2
+    } else {
+      0
+    }
+  }
+}
+
+-- The case of the character @Nat.0: 1 the property Uppercase, 2 Lowercase, 3
+-- the general category Lt, 0 not Cased.
+private fn vera_case_of(@Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 < 128 then {
+    vera_ascii_case(@Nat.0)
+  } else {
+    vera_class_in(vera_case_classes(()), @Nat.0)
+  }
+}
+
+-- The class the table @String.0 gives @Nat.0: each row the code point a class
+-- begins at, and the class.  0 before the first.
+private fn vera_class_in(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = vera_rows_to(@String.0, 5, @Nat.0);
+  if @Nat.0 == 0 then {
+    0
+  } else {
+    vera_digit(@String.0, @Nat.0 * 5 - 1)
+  }
+}
+
+private fn string_is_digit(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(@String.0) > 0 && vera_every(@String.0, 0, fn(@Nat -> @Bool) effects(pure) { vera_is_digit(@Nat.0) })
+}
+
+private fn string_is_alpha(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(@String.0) > 0 && vera_every(@String.0, 0, fn(@Nat -> @Bool) effects(pure) { vera_is_alpha(@Nat.0) })
+}
+
+private fn string_is_alphanumeric(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(@String.0) > 0 && vera_every(@String.0, 0, fn(@Nat -> @Bool) effects(pure) { vera_is_alpha(@Nat.0) || vera_is_digit(@Nat.0) })
+}
+
+private fn string_is_whitespace(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(@String.0) > 0 && vera_every(@String.0, 0, fn(@Nat -> @Bool) effects(pure) { vera_is_space(@Nat.0) })
+}
+
+private fn string_is_upper(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  !vera_every(@String.0, 0, fn(@Nat -> @Bool) effects(pure) { vera_case_of(@Nat.0) != 1 }) && vera_every(@String.0, 0, fn(@Nat -> @Bool) effects(pure) { vera_case_of(@Nat.0) <= 1 })
+}
+
+private fn string_is_lower(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  !vera_every(@String.0, 0, fn(@Nat -> @Bool) effects(pure) { vera_case_of(@Nat.0) != 2 }) && vera_every(@String.0, 0, fn(@Nat -> @Bool) effects(pure) { vera_case_of(@Nat.0) % 2 == 0 })
+}
+
+-- The first byte of @String.0 at or after @Nat.0 that is not ASCII, or its
+-- end.
+private fn vera_ascii_end(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(@Nat.result >= @Nat.0)
+  decreases(string_length(@String.0) + 1 - @Nat.0)
+  effects(pure)
+{
+  if vera_byte_at(@String.0, @Nat.0) < 128 then {
+    vera_ascii_end(@String.0, @Nat.0 + 1)
+  } else {
+    @Nat.0
+  }
+}
+
+private fn string_upper(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  su_from(@String.0, "", 0)
+}
+where {
+  -- @String.0 and the upper case of @String.1 from @Nat.0 on.
+  fn su_from(@String, @String, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.1) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 >= string_length(@String.1) then {
+      @String.0
+    } else {
+      let @Nat = vera_ascii_end(@String.1, @Nat.0);
+      if @Nat.0 > @Nat.1 then {
+        su_from(@String.1, string_concat(@String.0, vera_ascii_upper(string_slice(@String.1, @Nat.1, @Nat.0))), @Nat.0)
+      } else {
+        let @Nat = vera_char_end(@String.1, @Nat.0 + 1);
+        su_from(@String.1, string_concat(@String.0, vera_upper_char(@String.1, @Nat.1, @Nat.0)), @Nat.0)
+      }
+    }
+  }
+}
+
+-- The upper case of the character of @String.0 from @Nat.1 to @Nat.0, which is
+-- not ASCII.
+private fn vera_upper_char(@String, @Nat, @Nat -> @String)
+  requires(@Nat.1 <= @Nat.0)
+  ensures(true)
+  effects(pure)
+{
+  let @String = vera_mapped(vera_upper_rows(()), vera_upper_text(()), vera_code_point(@String.0, @Nat.1));
+  if string_length(@String.0) == 0 then {
+    string_slice(@String.1, @Nat.1, @Nat.0)
+  } else {
+    @String.0
+  }
+}
+
+private fn string_lower(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  vera_lower_from(@String.0, "", 0)
+}
+
+-- @String.0 and the lower case of @String.1 from @Nat.0 on, each capital sigma
+-- read in the whole of @String.1.
+private fn vera_lower_from(@String, @String, @Nat -> @String)
+  requires(true)
+  ensures(true)
+  decreases(string_length(@String.1) - @Nat.0)
+  effects(pure)
+{
+  if @Nat.0 >= string_length(@String.1) then {
+    @String.0
+  } else {
+    let @Nat = vera_ascii_end(@String.1, @Nat.0);
+    if @Nat.0 > @Nat.1 then {
+      vera_lower_from(@String.1, string_concat(@String.0, vera_ascii_lower(string_slice(@String.1, @Nat.1, @Nat.0))), @Nat.0)
+    } else {
+      let @Nat = vera_char_end(@String.1, @Nat.0 + 1);
+      let @Nat = vera_code_point(@String.1, @Nat.1);
+      let @String = if @Nat.0 == 931 && lf_final(@String.1, @Nat.2, @Nat.1) then {
+        "ς"
+      } else {
+        vera_mapped(vera_lower_rows(()), vera_lower_text(()), @Nat.0)
+      };
+      let @String = if string_length(@String.0) == 0 then {
+        string_slice(@String.2, @Nat.2, @Nat.1)
+      } else {
+        @String.0
+      };
+      vera_lower_from(@String.3, string_concat(@String.2, @String.0), @Nat.1)
+    }
+  }
+}
+where {
+  -- Final_Sigma: a Cased character stands before @Nat.1 and none after @Nat.0,
+  -- with nothing but Case_Ignorable characters between.
+  fn lf_final(@String, @Nat, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    lf_before(@String.0, @Nat.1) && !lf_after(@String.0, @Nat.0)
+  }
+
+  -- Whether the last character of @String.0 before @Nat.0 that is not
+  -- Case_Ignorable is Cased.  A character that is both, as U+0345 is, is
+  -- passed over: the standard's * takes every one and gives none back.
+  fn lf_before(@String, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      false
+    } else {
+      let @Nat = vera_char_start(@String.0, @Nat.0);
+      let @Nat = vera_code_point(@String.0, @Nat.0);
+      if lf_ignorable(@Nat.0) then {
+        lf_before(@String.0, @Nat.1)
+      } else {
+        vera_case_of(@Nat.0) > 0
+      }
+    }
+  }
+
+  -- The same of the first character from @Nat.0 on.
+  fn lf_after(@String, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 >= string_length(@String.0) then {
+      false
+    } else {
+      let @Nat = vera_code_point(@String.0, @Nat.0);
+      if lf_ignorable(@Nat.0) then {
+        lf_after(@String.0, vera_char_end(@String.0, @Nat.1 + 1))
+      } else {
+        vera_case_of(@Nat.0) > 0
+      }
+    }
+  }
+
+  -- Whether the character @Nat.0 has the property Case_Ignorable.
+  fn lf_ignorable(@Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 < 128 then {
+      match @Nat.0 {
+        39 -> true,
+        46 -> true,
+        58 -> true,
+        94 -> true,
+        96 -> true,
+        _ -> false
+      }
+    } else {
+      vera_in_set(vera_case_ignorable(()), @Nat.0)
+    }
+  }
+}
+
+private fn string_capitalize(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if string_length(@String.0) == 0 then {
+    ""
+  } else {
+    let @Nat = vera_char_end(@String.0, 1);
+    vera_lower_from(@String.0, sz_title(@String.0, @Nat.0), @Nat.0)
+  }
+}
+where {
+  -- The title case of the first character of @String.0, which ends at @Nat.0:
+  -- by the rows of the characters whose title case is not their upper case,
+  -- or their upper case.
+  fn sz_title(@String, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 == 1 then {
+      vera_ascii_upper(string_slice(@String.0, 0, 1))
+    } else {
+      let @String = vera_mapped(vera_title_rows(()), vera_title_text(()), vera_code_point(@String.0, 0));
+      if string_length(@String.0) == 0 then {
+        vera_upper_char(@String.1, 0, @Nat.0)
+      } else {
+        @String.0
+      }
+    }
+  }
+}
+
+-- The first byte of @String.0 at or after @Nat.0 that begins a character that
+-- is White_Space, or is not when @Bool.0 is false; its end when there is none.
+private fn vera_space_edge(@String, @Nat, @Bool -> @Nat)
+  requires(true)
+  ensures(@Nat.result >= @Nat.0)
+  decreases(string_length(@String.0) - @Nat.0)
+  effects(pure)
+{
+  if @Nat.0 >= string_length(@String.0) then {
+    @Nat.0
+  } else {
+    let @Nat = vera_char_end(@String.0, @Nat.0 + 1);
+    if vera_is_space(vera_code_point(@String.0, @Nat.1)) == @Bool.0 then {
+      @Nat.1
+    } else {
+      vera_space_edge(@String.0, @Nat.0, @Bool.0)
+    }
+  }
+}
+
+-- The end of the last character of @String.0 before @Nat.0 that is not
+-- White_Space, or 0.
+private fn vera_text_end(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  decreases(@Nat.0)
+  effects(pure)
+{
+  if @Nat.0 == 0 then {
+    0
+  } else {
+    let @Nat = vera_char_start(@String.0, @Nat.0);
+    if vera_is_space(vera_code_point(@String.0, @Nat.0)) then {
+      vera_text_end(@String.0, @Nat.0)
+    } else {
+      @Nat.1
+    }
+  }
+}
+
+private fn string_trim_start(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_slice(@String.0, vera_space_edge(@String.0, 0, false), string_length(@String.0))
+}
+
+private fn string_trim_end(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_slice(@String.0, 0, vera_text_end(@String.0, string_length(@String.0)))
+}
+
+private fn string_strip(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_slice(@String.0, vera_space_edge(@String.0, 0, false), vera_text_end(@String.0, string_length(@String.0)))
+}
+
+private fn string_words(@String -> @Array<String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  sw_from(@String.0, [], 0)
+}
+where {
+  -- @Array<String>.0 and the words of @String.0 from @Nat.0 on.
+  fn sw_from(@String, @Array<String>, @Nat -> @Array<String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) + 1 - @Nat.0)
+    effects(pure)
+  {
+    let @Nat = vera_space_edge(@String.0, @Nat.0, false);
+    if @Nat.0 >= string_length(@String.0) then {
+      @Array<String>.0
+    } else {
+      let @Nat = vera_space_edge(@String.0, @Nat.0, true);
+      sw_from(@String.0, array_append(@Array<String>.0, string_slice(@String.0, @Nat.1, @Nat.0)), @Nat.0)
+    }
+  }
+}
+
+private fn string_graphemes(@String -> @Array<String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if string_length(@String.0) == 0 then {
+    []
+  } else {
+    let @Nat = vera_char_end(@String.0, 1);
+    let @Nat = sg_class(vera_code_point(@String.0, 0));
+    sg_from(@String.0, [], 0, @Nat.1, @Nat.0, sg_state(0, @Nat.0))
+  }
+}
+where {
+  -- @Array<String>.0 and the clusters of @String.0 from @Nat.3 on.  The one
+  -- that begins there reaches @Nat.2 so far, its last character is of the
+  -- class @Nat.1, and @Nat.0 is what the rules remember of it (sg_state).
+  fn sg_from(@String, @Array<String>, @Nat, @Nat, @Nat, @Nat -> @Array<String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.2)
+    effects(pure)
+  {
+    if @Nat.2 >= string_length(@String.0) then {
+      array_append(@Array<String>.0, string_slice(@String.0, @Nat.3, @Nat.2))
+    } else {
+      let @Nat = vera_char_end(@String.0, @Nat.2 + 1);
+      let @Nat = sg_class(vera_code_point(@String.0, @Nat.3));
+      let @Nat = sg_state(@Nat.2, @Nat.0);
+      if sg_joined(@Nat.4, @Nat.1, @Nat.3) then {
+        sg_from(@String.0, @Array<String>.0, @Nat.6, @Nat.2, @Nat.1, @Nat.0)
+      } else {
+        sg_from(@String.0, array_append(@Array<String>.0, string_slice(@String.0, @Nat.6, @Nat.5)), @Nat.5, @Nat.2, @Nat.1, @Nat.0)
+      }
+    }
+  }
+
+  -- The class of the character @Nat.0, by its Grapheme_Cluster_Break:
+  -- 1 CR, 2 LF, 3 Control, 5 ZWJ, 6 Regional_Indicator, 7 Prepend,
+  -- 8 SpacingMark, 9 L, 10 V, 11 T, 12 LV, 13 LVT, and Extend as 4, or 16
+  -- when its Indic_Conjunct_Break is Linker, or 18 when it is None.  The
+  -- rest are 14, Extended_Pictographic; 15, a Consonant; 17, a Linker; and
+  -- 0.  The table gives every Hangul syllable as 12.
+  fn sg_class(@Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 < 128 then {
+      match @Nat.0 {
+        13 -> 1,
+        10 -> 2,
+        127 -> 3,
+        _ -> if @Nat.0 < 32 then {
+          3
+        } else {
+          0
+        }
+      }
+    } else {
+      let @Nat = vera_class_in(vera_grapheme_classes(()), @Nat.0);
+      if @Nat.0 == 12 && (@Nat.1 + 12) % 28 != 0 then {
+        13
+      } else {
+        @Nat.0
+      }
+    }
+  }
+
+  -- What the rules remember after a character of the class @Nat.0, given what
+  -- they did before it, @Nat.1: 1 after a pictograph and any Extend, 2 after
+  -- those and a ZWJ; 3 more after a Linker and any InCB Extend; 6 more after
+  -- an odd number of Regional_Indicators.
+  fn sg_state(@Nat, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = if @Nat.1 % 3 == 1 then {
+      1
+    } else {
+      0
+    };
+    let @Nat = if @Nat.2 / 3 % 2 == 1 then {
+      3
+    } else {
+      0
+    };
+    match @Nat.2 {
+      4 -> @Nat.1 + @Nat.0,
+      5 -> @Nat.1 * 2 + @Nat.0,
+      6 -> if @Nat.3 >= 6 then {
+        0
+      } else {
+        6
+      },
+      14 -> 1,
+      16 -> @Nat.1 + 3,
+      17 -> 3,
+      18 -> @Nat.1,
+      _ -> 0
+    }
+  }
+
+  -- Whether no boundary stands between a character of the class @Nat.2 and
+  -- the next, of the class @Nat.1, when the rules remember @Nat.0 of the
+  -- first: rules GB3 to GB999 in their order.
+  fn sg_joined(@Nat, @Nat, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.2 >= 1 && @Nat.2 <= 3 then {
+      @Nat.2 == 1 && @Nat.1 == 2
+    } else {
+      match @Nat.1 {
+        1 -> false,
+        2 -> false,
+        3 -> false,
+        4 -> true,
+        5 -> true,
+        8 -> true,
+        16 -> true,
+        18 -> true,
+        _ -> @Nat.2 == 7 || sg_pair(@Nat.2, @Nat.1, @Nat.0)
+      }
+    }
+  }
+
+  -- GB6 to GB8, GB9c, GB11, GB12 and GB13.
+  fn sg_pair(@Nat, @Nat, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @Nat.1 {
+      6 -> @Nat.0 >= 6,
+      9 -> @Nat.2 == 9,
+      10 -> @Nat.2 == 9 || @Nat.2 == 10 || @Nat.2 == 12,
+      11 -> @Nat.2 >= 10 && @Nat.2 <= 13,
+      12 -> @Nat.2 == 9,
+      13 -> @Nat.2 == 9,
+      14 -> @Nat.0 % 3 == 2,
+      15 -> @Nat.0 / 3 % 2 == 1,
+      _ -> false
+    }
+  }
+}
+
+-- unicode_tables:begin
+-- Unicode 18.0.0, written by scripts/unicode_tables.py.
+
+-- Whether the character @Nat.0 has the property White_Space.
+private fn vera_is_space(@Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  @Nat.0 >= 9 && @Nat.0 <= 13 || @Nat.0 == 32 || @Nat.0 == 133 || @Nat.0 == 160 || @Nat.0 == 5760 || @Nat.0 >= 8192 && @Nat.0 <= 8202 || @Nat.0 >= 8232 && @Nat.0 <= 8233 || @Nat.0 == 8239 || @Nat.0 == 8287 || @Nat.0 == 12288
+}
+
+-- The general category Nd: the rows vera_in_set reads.
+private fn vera_nd(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  "00IP00IZ00K`00Kj00O000O:00UV00U`00WV00W`00YV00Y`00[V00[`00]V00]`00_V00_`00aV00a`00cV00c`00eV00e`00gV00g`00i@00iJ00k@00kJ00lP00lZ0110011:012@012J01OP01OZ01P@01PJ01U601U@01W@01WJ01Z001Z:01Z@01ZJ01]@01]J01^`01^j01a001a:01a@01aJ0:HP0:HZ0:S@0:SJ0:T00:T:0:W@0:WJ0:W`0:Wj0:Y@0:YJ0:_`0:_j0?l@0?lJ0@BP0@BZ0@d`0@dj0@e00@e:0A1V0A1`0A3`0A3j0A4f0A500A7@0A7J0A;`0A;j0AA@0AAJ0AC@0ACJ0AI@0AIJ0AK00AK:0AK@0AKT0AL`0ALj0ASP0ASZ0AU@0AUJ0A_`0A_j0Aa@0AaJ0Ae@0AeJ0AfP0AfZ0AgP0AgZ0Am@0AmJ0F4`0F4j0FYP0FYZ0F[00F[:0F]@0F]J0Fe`0Fej0Lc`0Lcj0MO>0MP00N500N5:0N;`0N;j0NC`0NCj0NGa0NGk0NU@0NUJ0O_`0O_j"
+}
+
+-- The property Alphabetic: the rows vera_in_set reads.
+private fn vera_alphabetic(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  "002Z002[002e002f002j002k0030003G003H003g003h00;200;600;B00;P00;U00;\\00;]00;^00;_00=500=600=S00=e00=f00=h00=j00=n00=o00>000>600>700>800>;00><00>=00>>00>R00>S00?f00?g00B200B:00D`00Da00EG00EH00EJ00EP00F900F;00F=00F`00Fn00Fo00G000G100G300G400G600G700G:00G@00G[00G_00Gc00H@00HK00HP00IH00II00IP00I^00KD00KE00KM00KQ00KY00K]00K`00Kj00Km00Ko00L000L@00M000M=00Nb00O:00O[00Od00Of00Oj00Ok00P000PH00PJ00P]00Q000QI00QP00Q[00Q`00R800R900R@00RG00RH00RP00S:00SD00SP00SS00SZ00S`00Tl00Tm00U=00U>00UA00UE00UT00Ua00V400V500V=00V?00VA00VC00VY00VZ00Va00Vb00Vc00Vf00Vj00Vm00W500W700W900W;00W=00W>00W?00WG00WH00WL00WN00WO00WT00W`00Wb00Wl00Wm00X100X400X500X;00X?00XA00XC00XY00XZ00Xa00Xb00Xd00Xe00Xg00Xh00Xj00Xn00Y300Y700Y900Y;00Y=00YA00YB00YI00YM00YN00YO00Y`00Yf00Z100Z400Z500Z>00Z?00ZB00ZC00ZY00ZZ00Za00Zb00Zd00Ze00Zj00Zm00[600[700[:00[;00[=00[@00[A00[P00[T00[i00[m00\\100\\400\\500\\=00\\?00\\A00\\C00\\Y00\\Z00\\a00\\b00\\d00\\e00\\j00\\m00]500]700]900];00]=00]F00]H00]L00]N00]O00]T00]a00]b00^200^400^500^;00^>00^A00^B00^F00^I00^K00^L00^M00^N00^P00^S00^U00^X00^[00^^00^j00^n00_300_600_900_:00_=00_@00_A00_G00_H00`000`=00`>00`A00`B00`Y00`Z00`j00`m00a500a600a900a:00a=00aE00aG00aH00aK00aL00aN00aP00aT00b000b400b500b=00b>00bA00bB00bY00bZ00bd00be00bj00bm00c500c600c900c:00c=00cE00cG00cL00cO00cP00cT00ca00cd00d000d=00d>00dA00dB00dk00dm00e500e600e900e:00e=00e>00e?00eD00eH00eO00eT00ej00f000f100f400f500fG00fJ00fb00fc00fl00fm00fn00g000g700g?00gE00gF00gG00gH00gP00gb00gd00h100hk00i000i700i=00i>00j100j300j400j500j600j;00j<00jT00jU00jV00jW00jj00jk00jn00k000k500k600k700k=00k>00kL00kP00l000l100m000m800m900m]00ma00n400n800nH00nI00nm0100010g010h010i010k0110011@012@012J012N012P013601370138013=013>013@013k013l0199019:019>019@019G019H019I019J019N019P01:901::01:>01:@01:a01:b01:f01:h01:o01;001;101;201;601;801;G01;H01<A01<B01<F01<H01=K01>001>@01>P01?f01?h01?n01@101I]01I_01J001J101JK01JP01K[01K^01Ki01L001LD01LO01Ld01M001MD01MP01M]01M^01Ma01Mb01Md01N001Nd01Nf01O901OG01OH01OL01OM01PP01Qi01R001R[01R`01Sf01T001TO01TP01T\\01T`01Ti01U@01U^01U`01Ue01V001V\\01V`01W:01X001XL01XP01YO01YQ01Ye01ZW01ZX01Zo01[101[<01[?01\\001\\d01\\e01]401]501]=01^001^Z01^\\01^`01^j01_V01_W01_b01`001`g01a=01a@01aJ01an01b001b;01b@01bk01bm01c001cY01c]01c^01cd01ce01cg01cj01ck01d001g001gC01ge01h001lF01lH01lN01lP01m601m801m>01m@01mH01mI01mJ01mK01mL01mM01mN01mO01mn01n001ne01nf01nm01nn01no01o201o501o601o=01o@01oD01oF01oL01oP01o]01ob01oe01of01om021a021b021o0220022?022P0242024302470248024:024D024E024F024I024N024T024U024V024W024X024Y024Z024^024_024j024l02500255025:025>025?025P026902Bf02CZ02`002cU02c[02c_02cb02cd02d002dV02dW02dX02d]02d^02d`02eX02e_02e`02f002fG02fP02fW02fX02f_02f`02fg02fh02fo02g002g702g802g?02g@02gG02gH02gO02gP02h002h_02h`03050308030Q030Z030a030f030h030m0311032G032M032P032Q033k033l03400345034`034a036?036P0370037`038003@004g004h00:B=0:C@0:Cn0:D00:H=0:H@0:HP0:HZ0:H\\0:I00:I_0:Id0:Il0:Io0:K`0:LG0:LP0:LR0:N90:N;0:ON0:OR0:OS0:Oa0:P60:P70:PX0:Q00:Qd0:R00:S40:S50:S60:Sb0:Sh0:Sk0:Sl0:Sm0:T00:T:0:T[0:T`0:UC0:UP0:Um0:V00:Vc0:Vd0:W00:W?0:W@0:WP0:W`0:Wj0:Wo0:X00:Xg0:Y00:Y>0:YP0:Yg0:Yj0:Zo0:[00:[10:[20:[30:[K0:[N0:[P0:[`0:[b0:[f0:\\10:\\70:\\90:\\?0:\\A0:\\G0:\\P0:\\W0:\\X0:\\_0:\\`0:]K0:]L0:]Z0:]\\0:]^0:]`0:_[0:`00=NT0=N`0=O70=O;0=Ol0?T00?Y^0?Y`0?[J0?\\00?\\70?\\C0?\\H0?\\M0?\\Y0?\\Z0?\\g0?\\h0?\\m0?\\n0?\\o0?]00?]20?]30?]50?]60?^b0?_C0?dn0?e@0?f@0?fB0?g80?g`0?gl0?i`0?ie0?if0?km0?lQ0?lk0?m10?mK0?mV0?no0?o20?o80?o:0?o@0?oB0?oH0?oJ0?oM0@000@0<0@0=0@0W0@0X0@0k0@0l0@0n0@0o0@1>0@1@0@1N0@200@3k0@500@5e0@:00@:M0@:P0@;A0@<00@<P0@<]0@=;0@=@0@=k0@>00@>N0@>P0@?40@?80@?@0@?A0@?F0@@00@BN0@B`0@CD0@CH0@Cl0@D00@DX0@D`0@ET0@E`0@Ek0@El0@F;0@F<0@FC0@FD0@FF0@FG0@FR0@FS0@Fb0@Fc0@Fj0@Fk0@Fm0@G00@Gd0@H00@Lg0@M00@MF0@MP0@MX0@N00@N60@N70@Na0@Nb0@O00@P00@P60@P80@P90@P:0@Pf0@Pg0@Pi0@Pl0@Pm0@Po0@QF0@QP0@Qg0@R00@RO0@SP0@Sc0@Sd0@Sf0@T00@TF0@TP0@Tj0@U00@UJ0@V00@Vh0@Vn0@W00@X00@X40@X50@X70@X<0@XD0@XE0@XH0@XI0@Xf0@YP0@Ym0@Z00@ZM0@[00@[80@[90@[U0@\\00@\\f0@]00@]F0@]P0@]c0@^00@^B0@`00@a90@b00@bc0@c00@cc0@d00@dX0@e:0@eV0@eY0@eZ0@e_0@f60@j00@jZ0@j[0@j]0@j`0@jb0@k20@k80@k;0@k>0@kI0@k_0@kc0@kd0@ke0@kf0@kg0@ki0@kj0@km0@l00@lM0@lW0@lX0@l`0@m60@m`0@n20@n`0@o50@oP0@og0A000A160A1a0A1f0A200A2i0A320A330A3@0A3Y0A400A4c0A540A580A5@0A5c0A5f0A5g0A600A700A710A750A7>0A7@0A7J0A7K0A7L0A7M0A800A8B0A8C0A8e0A8g0A8h0A8n0A920A:00A:70A:80A:90A::0A:>0A:?0A:N0A:O0A:Y0A:`0A;Y0A<00A<40A<50A<=0A<?0A<A0A<C0A<Y0A<Z0A<a0A<b0A<d0A<e0A<j0A<m0A=50A=70A=90A=;0A==0A=@0A=A0A=G0A=H0A=M0A=T0A>00A>:0A>;0A><0A>>0A>?0A>@0A>f0A>g0A?10A?20A?30A?50A?60A?70A?;0A?<0A?>0A?A0A?B0A?C0A?D0A@00AA20AA30AA60AA70AA;0AAO0AAR0AB00AC20AC40AC60AC70AC80AF00AFf0AFh0AFo0AGH0AGN0AH00AHo0AI00AI10AI40AI50AJ00AJf0AJh0AJi0AL00ALK0ALM0AL[0AM00AM70AP00APi0ARP0ASP0ASo0AT70AT90AT:0AT<0ATD0ATE0ATG0ATH0ATf0ATg0ATi0ATk0ATm0ATo0AU30AVP0AVX0AVZ0AWH0AWJ0AWP0AWQ0AWR0AWS0AWU0AX00AXc0AXe0AXo0AY@0AZH0AZM0AZN0AZ`0A[i0A\\:0A\\;0A]P0A]X0A_00A_Q0A`00A`90A`:0A`g0A`h0A`o0Aa00Aa10Aab0Ab@0AbB0AbX0AbY0Abg0Ad00Ad70Ad80Ad:0Ad;0Adg0Adj0Adk0Adl0Adn0Ado0Ae20Ae30Ae40Ae60Ae80AeP0AeV0AeW0AeY0AeZ0Af?0Af@0AfB0AfC0AfG0AfH0AfI0Af`0AgL0Ag`0Agb0AkP0Akg0Al00AlA0AlB0Alk0Aln0Am10An`0Ana0B000B>J0B@00BA`0BAe0BE40BE@0BJ70Bn@0Boa0C000C@`0CA10CA70CAP0D?k0D@00DI70F400F4_0FP00FXi0FY00FYO0FY`0FZo0F[@0F[^0F\\00F\\`0F]00F]40F]S0F]h0F]m0F^@0Fe00Fe]0Fi00Fj00FjP0Fji0Fjk0FkD0Fl00Fm;0Fm?0Fn80Fn?0FnP0FoP0FoR0FoS0FoT0Fo`0Fog0G000HcK0Hco0HdQ0Hf00Hgc0Hh00I6B0I6P0I7C0Jo`0Jod0Joe0Jol0Jom0Joo0K000K4Y0K4b0K4c0K5@0K5C0K5E0K5F0K5T0K5Y0K5`0K;l0K`00Ka[0Ka`0Kam0Kb00Kb90Kb@0KbJ0KbN0KbO0M@00MAE0MAF0MBM0MBN0MBP0MBR0MBS0MBU0MBW0MBY0MB]0MB^0MBj0MBk0MBl0MBm0MC40MC50MD60MD70MD;0MD=0MDE0MDF0MDM0MDN0MDj0MDk0MDo0ME00ME50ME60ME70ME:0MEA0MEB0MJW0MJX0MK10MK20MKK0MKL0MKk0MKl0MLE0MLF0MLe0MLf0MM?0MM@0MM_0MM`0MN90MN:0MNY0MNZ0MO30MO40MO<0Ml00Mn20Mn@0MnG0Mo=0N070N080N0I0N0K0N0R0N0S0N0U0N0V0N0[0N0`0N1^0N2?0N2@0N400N4]0N4g0N4n0N5>0N5?0N:@0N:^0N;00N;\\0NC@0NC\\0NG@0NG^0NG`0NGa0NK00NKO0NKP0NKf0NKn0NL00NOP0NOW0NOX0NO\\0NO]0NO_0NO`0NOo0NP00NS50NT00NU40NU70NU80NU;0NU<0Nh00Nh40Nh50NhP0NhQ0NhS0NhT0NhU0NhW0NhX0NhY0Nhc0Nhd0Nhh0Nhi0Nhj0Nhk0Nhl0Ni20Ni30Ni70Ni80Ni90Ni:0Ni;0Ni<0Ni=0Ni@0NiA0NiC0NiD0NiE0NiG0NiH0NiI0NiJ0NiK0NiL0NiM0NiN0NiO0NiP0NiQ0NiS0NiT0NiU0NiW0Ni[0Ni\\0Nic0Nid0Nih0Nii0Nim0Nin0Nio0Nj00Nj:0Nj;0NjL0NjQ0NjT0NjU0NjZ0Nj[0Njl0O4`0O5:0O5@0O5Z0O5`0O6:0P000ZKP0ZL00[PO0[PP0\\j^0\\j`0^_Q0^_`0^iN0_P00_XN0`000a=;0a=@0cAj0m000oa0"
+}
+
+-- The property Uppercase, 1, the property Lowercase, 2, and the general
+-- category Lt, 3: the rows vera_class_in reads.
+private fn vera_case_classes(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  "002Z2002[0002e2002f0002j2002k000301003G0003H1003O2003g0003h200401004120042100432004410045200461004720048100492004:1004;2004<1004=2004>1004?2004@1004A2004B1004C2004D1004E2004F1004G2004H1004I2004J1004K2004L1004M2004N1004O2004P1004Q2004R1004S2004T1004U2004V1004W2004X1004Y2004Z1004[2004\\1004]2004^1004_2004`1004a2004b1004c2004d1004e2004f1004g2004i1004j2004k1004l2004m1004n2004o1005020051100522005310054200551005620057100582005:1005;2005<1005=2005>1005?2005@1005A2005B1005C2005D1005E2005F1005G2005H1005I2005J1005K2005L1005M2005N1005O2005P1005Q2005R1005S2005T1005U2005V1005W2005X1005Y2005Z1005[2005\\1005]2005^1005_2005`1005a2005b1005c2005d1005e2005f1005g2005h1005j2005k1005l2005m1005n200611006320064100652006610068200691006<2006>1006B2006C1006E2006F1006I2006L1006N2006O1006Q2006R1006S2006T1006U2006V1006X2006Y1006Z2006\\1006]2006^1006`2006a1006d2006e1006f2006g1006i2006k0006l1006m200700007410075300762007710078300792007:1007;3007<2007=1007>2007?1007@2007A1007B2007C1007D2007E1007F2007G1007H2007I1007J2007K1007L2007N1007O2007P1007Q2007R1007S2007T1007U2007V1007W2007X1007Y2007Z1007[2007\\1007]2007^1007_2007a1007b3007c2007d1007e2007f1007i2007j1007k2007l1007m2007n1007o200801008120082100832008410085200861008720088100892008:1008;2008<1008=2008>1008?2008@1008A2008B1008C2008D1008E2008F1008G2008H1008I2008J1008K2008L1008M2008N1008O2008P1008Q2008R1008S2008T1008U2008V1008W2008X1008Y2008Z1008[2008\\1008]2008^1008_2008`1008a2008b1008c2008j1008l2008m1008o2009110092200931009720098100992009:1009;2009<1009=2009>1009?200:D000:F200:i000;0200;2000;P200;U000=5200=6000=`100=a200=b100=c200=d000=f100=g200=h000=j200=n000=o100>0000>6100>7000>8100>;000><100>=000>>100>@200>A100>R000>S100>\\200??100?@200?B100?E200?H100?I200?J100?K200?L100?M200?N100?O200?P100?Q200?R100?S200?T100?U200?V100?W200?X100?Y200?Z100?[200?\\100?]200?^100?_200?d100?e200?f000?g100?h200?i100?k200?m100@`200AP100AQ200AR100AS200AT100AU200AV100AW200AX100AY200AZ100A[200A\\100A]200A^100A_200A`100Aa200Ab100Ac200Ad100Ae200Af100Ag200Ah100Ai200Aj100Ak200Al100Am200An100Ao200B0100B1200B2000B:100B;200B<100B=200B>100B?200B@100BA200BB100BC200BD100BE200BF100BG200BH100BI200BJ100BK200BL100BM200BN100BO200BP100BQ200BR100BS200BT100BU200BV100BW200BX100BY200BZ100B[200B\\100B]200B^100B_200B`100Ba200Bb100Bc200Bd100Be200Bf100Bg200Bh100Bi200Bj100Bk200Bl100Bm200Bn100Bo200C0100C2200C3100C4200C5100C6200C7100C8200C9100C:200C;100C<200C=100C>200C@100CA200CB100CC200CD100CE200CF100CG200CH100CI200CJ100CK200CL100CM200CN100CO200CP100CQ200CR100CS200CT100CU200CV100CW200CX100CY200CZ100C[200C\\100C]200C^100C_200C`100Ca200Cb100Cc200Cd100Ce200Cf100Cg200Ch100Ci200Cj100Ck200Cl100Cm200Cn100Co200D0100D1200D2100D3200D4100D5200D6100D7200D8100D9200D:100D;200D<100D=200D>100D?200D@100DA200DB100DC200DD100DE200DF100DG200DH100DI200DJ100DK200DL100DM200DN100DO200DP100DQ200DR100DS200DT100DU200DV100DW200DX100DY200DZ100D[200D\\100D]200D^100D_200D`000Da100EG000EH200EI000EP200F9000F;200F=0012P1013600137101380013=1013>0013@2013k0013l20140001>P101?f001?h201?n001b0201b9101b:201b;001b@101bk001bm101c0001d0201g0001h0101h1201h2101h3201h4101h5201h6101h7201h8101h9201h:101h;201h<101h=201h>101h?201h@101hA201hB101hC201hD101hE201hF101hG201hH101hI201hJ101hK201hL101hM201hN101hO201hP101hQ201hR101hS201hT101hU201hV101hW201hX101hY201hZ101h[201h\\101h]201h^101h_201h`101ha201hb101hc201hd101he201hf101hg201hh101hi201hj101hk201hl101hm201hn101ho201i0101i1201i2101i3201i4101i5201i6101i7201i8101i9201i:101i;201i<101i=201i>101i?201i@101iA201iB101iC201iD101iE201iF101iG201iH101iI201iJ101iK201iL101iM201iN101iO201iP101iQ201iR101iS201iT101iU201iV101iW201iX101iY201iZ101i[201i\\101i]201i^101i_201i`101ia201ib101ic201id101ie201if101ig201ih101ii201ij101ik201il101im201in101io201j0101j1201j2101j3201j4101j5201j6101j7201j8101j9201j:101j;201j<101j=201j>101j?201j@101jA201jB101jC201jD101jE201jN101jO201jP101jQ201jR101jS201jT101jU201jV101jW201jX101jY201jZ101j[201j\\101j]201j^101j_201j`101ja201jb101jc201jd101je201jf101jg201jh101ji201jj101jk201jl101jm201jn101jo201k0101k1201k2101k3201k4101k5201k6101k7201k8101k9201k:101k;201k<101k=201k>101k?201k@101kA201kB101kC201kD101kE201kF101kG201kH101kI201kJ101kK201kL101kM201kN101kO201kP101kQ201kR101kS201kT101kU201kV101kW201kX101kY201kZ101k[201k\\101k]201k^101k_201k`101ka201kb101kc201kd101ke201kf101kg201kh101ki201kj101kk201kl101km201kn101ko201l8101l@201lF001lH101lN001lP201lX101l`201lh101m0201m6001m8101m>001m@201mH001mI101mJ001mK101mL001mM101mN001mO101mP201mX101m`201mn001n0201n8301n@201nH301nP201nX301n`201ne001nf201nh101nl301nm001nn201no001o2201o5001o6201o8101o<301o=001o@201oD001oF201oH101oL001oP201oX101o]001ob201oe001of201oh101ol301om0021a2021b0021o202200022@2022P002421024300247102480024:2024;1024>2024@1024C2024D0024E1024F0024I1024N0024T1024U0024V1024W0024X1024Y0024Z1024^0024_2024`1024d2024e0024i2024j0024l2024n1025000255102562025:0025>2025?0025P1025`20260002631026420265002Bf102C@202CZ002`0102``202aP102aQ202aR102aU202aW102aX202aY102aZ202a[102a\\202a]102aa202ab102ac202ae102af202an102b1202b2102b3202b4102b5202b6102b7202b8102b9202b:102b;202b<102b=202b>102b?202b@102bA202bB102bC202bD102bE202bF102bG202bH102bI202bJ102bK202bL102bM202bN102bO202bP102bQ202bR102bS202bT102bU202bV102bW202bX102bY202bZ102b[202b\\102b]202b^102b_202b`102ba202bb102bc202bd102be202bf102bg202bh102bi202bj102bk202bl102bm202bn102bo202c0102c1202c2102c3202c4102c5202c6102c7202c8102c9202c:102c;202c<102c=202c>102c?202c@102cA202cB102cC202cD102cE202cF102cG202cH102cI202cJ102cK202cL102cM202cN102cO202cP102cQ202cR102cS202cU002c[102c\\202c]102c^202c_002cb102cc202cd002d0202dV002dW202dX002d]202d^00:I010:I120:I210:I320:I410:I520:I610:I720:I810:I920:I:10:I;20:I<10:I=20:I>10:I?20:I@10:IA20:IB10:IC20:ID10:IE20:IF10:IG20:IH10:II20:IJ10:IK20:IL10:IM20:IN10:IO20:IP10:IQ20:IR10:IS20:IT10:IU20:IV10:IW20:IX10:IY20:IZ10:I[20:I\\10:I]20:I^00:J010:J120:J210:J320:J410:J520:J610:J720:J810:J920:J:10:J;20:J<10:J=20:J>10:J?20:J@10:JA20:JB10:JC20:JD10:JE20:JF10:JG20:JH10:JI20:JJ10:JK20:JN00:LR10:LS20:LT10:LU20:LV10:LW20:LX10:LY20:LZ10:L[20:L\\10:L]20:L^10:L_20:Lb10:Lc20:Ld10:Le20:Lf10:Lg20:Lh10:Li20:Lj10:Lk20:Ll10:Lm20:Ln10:Lo20:M010:M120:M210:M320:M410:M520:M610:M720:M810:M920:M:10:M;20:M<10:M=20:M>10:M?20:M@10:MA20:MB10:MC20:MD10:ME20:MF10:MG20:MH10:MI20:MJ10:MK20:ML10:MM20:MN10:MO20:MP10:MQ20:MR10:MS20:MT10:MU20:MV10:MW20:MX10:MY20:MZ10:M[20:M\\10:M]20:M^10:M_20:Mi10:Mj20:Mk10:Ml20:Mm10:Mo20:N010:N120:N210:N320:N410:N520:N610:N720:N800:N;10:N<20:N=10:N>20:N?00:N@10:NA20:NB10:NC20:NF10:NG20:NH10:NI20:NJ10:NK20:NL10:NM20:NN10:NO20:NP10:NQ20:NR10:NS20:NT10:NU20:NV10:NW20:NX10:NY20:NZ10:N_20:N`10:Ne20:Nf10:Ng20:Nh10:Ni20:Nj10:Nk20:Nl10:Nm20:Nn10:No20:O010:O120:O210:O320:O410:O820:O910:O:20:O;10:O=20:O>10:O?20:O@10:OA20:OB10:OC20:OD10:OE20:OF10:OG20:OH10:OI20:OJ10:OK20:OL10:ON00:OR10:OS00:Oa20:Oe10:Of20:Og00:Oh20:Ok00:\\`20:]K00:]L20:]Z00:]\\10:]^00:]`20:_000?\\020?\\700?\\C20?\\H00?lQ10?lk00?m120?mK00@@010@@X20@A@00@B`10@CD00@CH20@Cl00@E`10@Ek00@El10@F;00@F<10@FC00@FD10@FF00@FG20@FR00@FS20@Fb00@Fc20@Fj00@Fk20@Fm00@N020@N100@N320@N600@N720@Na00@Nb20@O000@b010@bc00@c020@cc00@e@10@eV00@e`20@f600ARP10AS020ASP00Fi010FiP20Fj000FjP10Fji00Fjk20FkD00M@010M@J20M@d10MA>20MAE00MAF20MAX10MB220MBL10MBM00MBN10MBP00MBR10MBS00MBU10MBW00MBY10MB]00MB^10MBf20MBj00MBk20MBl00MBm20MC400MC520MC@10MCZ20MD410MD600MD710MD;00MD=10MDE00MDF10MDM00MDN20MDh10MDj00MDk10MDo00ME010ME500ME610ME700ME:10MEA00MEB20ME\\10MF620MFP10MFj20MGD10MG^20MH810MHR20MHl10MIF20MI`10MJ:20MJW00MJX10MK100MK220MKK00MKL20MKR10MKk00MKl20MLE00MLF20MLL10MLe00MLf20MM?00MM@20MMF10MM_00MM`20MN900MN:20MN@10MNY00MNZ20MO300MO420MO:10MO;20MO<00Ml020Ml:00Ml;20Mm010Mm120Mm810Mm920Mm:10Mm;20Mm=10Mm>20MmA10MmB20MmX10MmY20MmZ10Mm[20Mm\\10Mm]20Mm^10Mm_20Mmb10Mmc20Mmd10Mme20Mmf10Mmg20Mmh10Mmi20Mmj10Mmk20Mml10Mmm20Mmn10Mmo20Mn000Mn@20MnG00Mo=20N0000N0`20N1^00NT010NTR20NU400O4`10O5:00O5@10O5Z00O5`10O6:0"
+}
+
+-- The property Case_Ignorable: the rows vera_in_set reads.
+private fn vera_case_ignorable(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  "002X002Y002]002^002_002`002d002e002g002i00:`00=`00=d00=f00=j00=k00>400>600>700>800B300B:00EH00EJ00EO00EP00F;00F=00FA00Fn00Fo00G000G100G300G400G600G700G:00Gd00Ge00H000H600H@00HK00HL00HM00I000I100I;00IP00I`00Ia00KF00KN00KO00KY00KZ00K^00L?00L@00LA00LB00L`00M;00NV00Na00O[00Of00Oj00Ok00Om00On00PF00P^00QI00QL00R800R900R@00RB00RG00RP00S900T300Tj00Tk00Tl00Tm00U100U900U=00U>00UA00UH00UR00UT00Ua00Ub00V100V200Vl00Vm00W100W500W=00W>00WR00WT00Wn00Wo00X100X300Xl00Xm00Y100Y300Y700Y900Y;00Y>00YA00YB00Y`00Yb00Ye00Yf00Z100Z300Zl00Zm00[100[600[700[900[=00[>00[R00[T00[j00\\000\\100\\200\\l00\\m00\\o00]000]100]500]=00]>00]C00]G00]R00]T00^200^300_000_100_=00_>00`000`100`400`500`l00`m00`n00a100a600a900a:00a>00aE00aG00aR00aT00b100b200bl00bm00bo00c000c600c700c<00c>00cR00cT00d000d200dk00dm00e100e500e=00e>00eR00eT00f100f200g:00g;00gB00gE00gF00gG00ha00hb00hd00hk00i600i?00ja00jb00jd00jm00k600k700k800k?00lH00lJ00le00lf00lg00lh00li00lj00ma00mo00n000n500n600n800n=00nH00nI00nm00o600o7010]010a010b010h010i010k010m010o011H011J011N011Q011a011e0122012301250127012=012>012M012N013l013m01=M01=P01LB01LE01Lb01Ld01MB01MD01Mb01Md01Nd01Nf01Ng01Nn01O601O701O901OD01OG01OH01OM01ON01P;01P@01Q301Q401R501R701RY01RZ01TP01TS01TW01TY01Tb01Tc01Ti01Tl01XG01XI01XK01XL01YF01YG01YH01YO01YP01YQ01YR01YS01YU01Y]01Yc01Ym01Yo01Z001ZW01ZX01Z`01[a01\\001\\401\\d01\\e01\\f01\\k01\\l01\\m01]201]301][01]d01^001^201^R01^V01^X01^Z01^[01^^01_V01_W01_X01_Z01_]01_^01__01_b01`\\01`d01`f01`h01ah01an01c@01cC01cD01cQ01cR01cY01c]01c^01cd01ce01ch01cj01d\\01e[01eh01ei01fK01h001nm01nn01no01o201o=01o@01oM01oP01o]01o`01om01oo020;020@020H020J020T020U020W020X020Z020_021P021U021V021`021a021b021o0220022?022P023@023a02al02an02c_02cb02e_02e`02eo02f002gP02h002h_02h`03050306030Z030^030a030f030k030l032I032O033l033o0:0E0:0F0:Ch0:Cn0:H<0:H=0:I_0:Ic0:Id0:In0:Io0:J00:JL0:JP0:K`0:Kb0:L00:LR0:M`0:Ma0:N80:N;0:Oa0:Oe0:Oh0:Oj0:P20:P30:P60:P70:P;0:P<0:PU0:PW0:P\\0:P]0:S40:S60:SP0:Sb0:So0:T00:TV0:T^0:U70:UB0:V00:V30:Vc0:Vd0:Vf0:Vj0:Vl0:Vn0:W?0:W@0:WU0:WW0:XY0:X_0:Xa0:Xc0:Xe0:Xg0:Y30:Y40:Y<0:Y=0:Y`0:Ya0:Yl0:Ym0:Z`0:Za0:Zb0:Ze0:Zg0:Zi0:Zn0:[00:[10:[20:[M0:[N0:[\\0:[^0:[c0:[e0:[f0:[g0:]K0:]P0:]Y0:]\\0:_U0:_V0:_X0:_Y0:_]0:_^0?\\N0?\\O0?^b0?_30?h00?h@0?hC0?hD0?hP0?h`0?iB0?iC0?iE0?iF0?ko0?l00?l70?l80?l>0?l?0?lJ0?lK0?ln0?lo0?m00?m10?m`0?ma0?nN0?nP0?oS0?oT0?oi0?ol0@7m0@7n0@;P0@;Q0@=f0@=k0@N00@N60@N70@Na0@Nb0@O00@X10@X40@X50@X70@X<0@X@0@Xh0@Xk0@Xo0@Y00@[U0@[W0@dT0@dX0@e>0@e?0@eY0@e^0@e_0@e`0@j[0@j]0@k50@k60@k90@k@0@k`0@l00@m60@mA0@n20@n60A010A020A0h0A170A1`0A1a0A1c0A1e0A1o0A220A2c0A2g0A2i0A2k0A2m0A2n0A320A330A3=0A3>0A400A430A4W0A4\\0A4]0A4e0A5c0A5d0A600A620A6f0A6o0A790A7=0A7?0A7@0A8_0A8b0A8d0A8e0A8f0A8h0A8n0A8o0A910A920A;O0A;P0A;S0A;[0A<00A<20A<k0A<m0A=00A=10A=V0A=]0A=`0A=e0A>k0A?10A?>0A??0A?@0A?A0A?B0A?C0A?Q0A?S0A@h0AA00AA20AA50AA60AA70AAN0AAO0ABc0ABi0ABj0ABk0ABo0AC10AC20AC40AFb0AFf0AFl0AFn0AFo0AG10AGL0AGN0AHc0AHk0AHm0AHn0AHo0AI10AJ[0AJ\\0AJ]0AJ^0AJ`0AJf0AJg0AJh0ALM0ALN0ALO0ALP0ALR0ALV0ALW0AL\\0AP_0APh0APi0APk0ATk0ATm0ATn0ATo0AU30AU40AWD0AWH0AWJ0AWL0AWP0AWQ0AX10AX;0AXc0AXi0AXk0AXo0AY70AY80AYA0AYG0AYI0AYL0AZ:0AZG0AZH0AZJ0A]P0A]Q0A]R0A]U0A]V0A]W0A``0A`g0A`h0A`n0A`o0Aa00AbB0AbX0AbZ0Aba0Abb0Abd0Abe0Abg0Ada0Adg0Adj0Adk0Adl0Adn0Ado0Ae60Ae70Ae80Af@0AfB0AfE0AfF0AfG0AfH0AgI0AgJ0Ag`0Aga0Akc0Ake0Al00Al20Alf0Alk0Am00Am10Am20Am30AmJ0AmK0C@`0CA10CA70CAF0F4N0F4Z0F4]0F4`0F[`0F[e0F\\`0F\\g0F]00F]40Fe00Fe30Fe[0Fe]0Fm?0Fm@0Fn?0FnP0FoP0FoR0FoS0FoU0Fob0Fod0Jo`0Jod0Joe0Jol0Jom0Joo0KbM0KbO0KbP0KbT0Ll00Ll^0Ll`0Lm70M4W0M4Y0M5W0M5Z0M5c0M630M650M6<0M6Z0M6^0M920M950M9K0M9M0MX00MXg0MXk0MY]0MYe0MYf0MZ40MZ50MZK0MZP0MZQ0MZ`0Mo=0N070N080N0I0N0K0N0R0N0S0N0U0N0V0N0[0N0`0N1^0N2?0N2@0N4`0N4n0N:^0N:_0N;\\0N;`0NC[0NC`0NG^0NG`0NKS0NKT0NKV0NKW0NK^0NK`0NKe0NKf0NKo0NL00NS@0NSG0NU40NU<0O?k0O@03P013P023P0P3P203P403P7`"
+}
+
+-- The full Uppercase_Mapping: the rows vera_mapped reads.
+private fn vera_upper_rows(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  "002e002e100>L003O000000002003P003f10030003h003n1003H003o003o1005h0041004_20040004a004a10019004c004g2004b004j00582004i0059000200005005;005g2005:005j005n2005i005o005o1001C006000601009300630065200620068006810067006<006<1006;006B006B1006A006E006E1007f006I006I1006H006J006J1008m006K006K10:OL006N006N1008P006Q006U2006P006X006X1006W006]006]1006\\006`006`1006_006d006f2006c006i006i1006h006m006m1006l006o006o1007g0075007510074007600761007400780078100770079007910077007;007;1007:007<007<1007:007>007L2007=007M007M1006>007O007_2007N007`000500008007b007b1007a007c007c1007a007e007e1007d007i008O2007h008S008c2008R008l008l1008k008o0090102an00920092100910097009?20096009@009@102a_009A009A102a]009B009B102a`009C009C10061009D009D10066009F009G10069009I009I1006?009K009K1006@009L009L10:N[009P009P1006C009Q009Q10:N\\009S009S1006D009T009T10:O;009U009U10:N=009V009V10:NZ009X009X1006G009Y009Y1006F009Z009Z10:N^009[009[102aR009\\009\\10:N]009_009_1006L009a009a102a^009b009b1006M009e009e1006O009g009g10:OM009l009l10:OR009m009m102aT00:000:01006V00:200:210:O500:300:31006Y00:700:710:Na00:800:81006^00:900:91009400::00:;1006a00:<00:<1009500:B00:B1006g00:M00:M10:Nb00:N00:N10:N`00=500=5100>I00=a00=c200=`00=g00=g100=f00=k00=m100?m00>@00080000>00>\\00>\\100>600>]00>_100>800>`000>0000D00>a00?1100>A00?200?2100>S00?300?;100>S00?<00?<100><00?=00?>100>>00?@00?@100>B00?A00?A100>H00?E00?E100>V00?F00?F100>P00?G00?G100??00?I00?_200?H00?`00?`100>J00?a00?a100>Q00?b00?b100?i00?c00?c100=o00?e00?e100>E00?h00?h100?g00?k00?k100?j00@`00A?100@@00A@00AO100@000AQ00B1200AP00B;00Bo200B:00C200C>200C100C?00C?100C000CA00D_200C@00EQ00F6100Da00F7000D0000H013@013j101b@013m013o101bm01?h01?m101?`01b001b0100@B01b101b1100@D01b201b2100@N01b301b4100@Q01b501b5100@R01b601b6100@Z01b701b7100AR01b801b810:I:01b:01b:101b901ei01ei10:Mm01em01em102aS01f>01f>10:O601h101jE201h001jF000H0000K01jG000K0000N01jH000N0000Q01jI000Q0000T01jJ000T0000W01jK01jK101iP01jQ01ko201jP01l001l7101l801l@01lE101lH01lP01lW101lX01l`01lg101lh01m001m5101m801m@000W0000[01mA01mA101mI01mB000[0000a01mC01mC101mK01mD000a0000g01mE01mE101mM01mF000g0000m01mG01mG101mO01mP01mW101mX01m`01ma101nj01mb01me101o801mf01mg101oJ01mh01mi101oh01mj01mk101oZ01ml01mm101oj01n0000m0001201n100120001701n200170001<01n3001<0001A01n4001A0001F01n5001F0001K01n6001K0001P01n7001P0001U01n8000m0001201n900120001701n:00170001<01n;001<0001A01n<001A0001F01n=001F0001K01n>001K0001P01n?001P0001U01n@001U0001Z01nA001Z0001_01nB001_0001d01nC001d0001i01nD001i0001n01nE001n0002301nF00230002801nG00280002=01nH001U0001Z01nI001Z0001_01nJ001_0001d01nK001d0001i01nL001i0001n01nM001n0002301nN00230002801nO00280002=01nP002=0002B01nQ002B0002G01nR002G0002L01nS002L0002Q01nT002Q0002V01nU002V0002[01nV002[0002`01nW002`0002e01nX002=0002B01nY002B0002G01nZ002G0002L01n[002L0002Q01n\\002Q0002V01n]002V0002[01n^002[0002`01n_002`0002e01n`01na101nh01nb002e0002j01nc002j0002n01nd002n0003201nf00320003601ng00360003<01nl002j0002n01nn01nn100>I01o2003<0003A01o3003A0003E01o4003E0003I01o6003I0003M01o7003M0003S01o<003A0003E01o@01oA101oH01oB003S0003Y01oC00080000>01oF003Y0003]01oG003]0003c01oP01oQ101oX01oR003c0003i01oS000>0000D01oT003i0003m01oU01oU101o\\01oV003m0004101oW00410004701ob00470004<01oc004<0004@01od004@0004D01of004D0004H01og004H0004N01ol004<0004@025>025>1024b025`025o1025P026402641026302C@02CY102Bf02``02aO102`002aQ02aQ102aP02aU02aU1008j02aV02aV1008n02aX02a\\202aW02ac02ac102ab02af02af102ae02b102cS202b002c\\02c^202c[02cc02cc102cb02d002dU1012P02dW02dW1013702d]02d]1013=0:I10:I]20:I00:J10:JK20:J00:LS0:L_20:LR0:Lc0:M_20:Lb0:Mj0:Ml20:Mi0:Mo0:N720:Mn0:N<0:N<10:N;0:NA0:NC20:N@0:ND0:ND10:O40:NG0:NY20:NF0:Ne0:O320:Nd0:O80:O:20:O70:O=0:OK20:O<0:Of0:Of10:Oe0:];0:]<10:]\\0:]C0:]C10:Nc0:]`0:^o101>P0?\\0004N0004P0?\\1004P0004R0?\\2004R0004T0?\\3004T0004W0?\\4004W0004Z0?\\5004Z0004\\0?\\6004Z0004\\0?\\C004\\0004`0?\\D004`0004d0?\\E004d0004h0?\\F004h0004l0?\\G004l000500?m10?mJ10?lQ0@@X0@A?10@@00@CH0@Ck10@B`0@FG0@FQ10@E`0@FS0@Fa10@El0@Fc0@Fi10@F<0@Fk0@Fl10@FD0@c00@cb10@b00@e`0@f510@e@0AS00ASO10ARP0FiP0Fio10Fi00Fjk0FkC10FjP0Mm10Mm110Mm00Mm90Mm;20Mm80Mm>0Mm>10Mm=0MmB0MmB10MmA0MmY0Mm_20MmX0Mmc0Mmo20Mmb0MnE0000000020NTR0NU310NT0"
+}
+
+-- The mappings above of more than one character.
+private fn vera_upper_text(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  "SSʼNJ̌Ϊ́Ϋ́ԵՒH̱T̈W̊Y̊AʾΥ̓Υ̓̀Υ̓́Υ̓͂ἈΙἉΙἊΙἋΙἌΙἍΙἎΙἏΙἨΙἩΙἪΙἫΙἬΙἭΙἮΙἯΙὨΙὩΙὪΙὫΙὬΙὭΙὮΙὯΙᾺΙΑΙΆΙΑ͂Α͂ΙῊΙΗΙΉΙΗ͂Η͂ΙΪ̀Ι͂Ϊ͂Ϋ̀Ρ̓Υ͂Ϋ͂ῺΙΩΙΏΙΩ͂Ω͂ΙFFFIFLFFIFFLSTՄՆՄԵՄԻՎՆՄԽ"
+}
+
+-- The full Lowercase_Mapping: the rows vera_mapped reads.
+private fn vera_lower_rows(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  "0030003F1003P003H003N1003h0040004^20041004`000000003004b004f2004c004i00572004j005:005f2005;005h005h1003o005i005m2005j006100611009C0062006420063006600661009D00670067100680069006:1009F006;006;1006<006>006>1007M006?006?1009I006@006@1009K006A006A1006B006C006C1009P006D006D1009S006F006F1009Y006G006G1009X006H006H1006I006L006L1009_006M006M1009b006O006O1009e006P006T2006Q006V006V100:0006W006W1006X006Y006Y100:3006\\006\\1006]006^006^100:8006_006_1006`006a006b100::006c006e2006d006g006g100:B006h006h1006i006l006l1006m0074007410076007500751007600770077100790078007810079007:007:1007<007;007K2007<007N007^2007O007a007a1007c007b007d2007c007f007f1006E007g007g1006o007h008N2007i008P008P1006N008R008b2008S008j008j102aU008k008k1008l008m008m1006J008n008n102aV0091009110092009300931006000940094100:900950095100:<0096009>2009700=`00=b200=a00=f00=f100=g00=o00=o100?c00>600>6100>\\00>800>:100>]00><00><100?<00>>00>?100?=00>A00>Q100>a00>S00>[100?300??00??100?G00?H00?^200?I00?d00?d100>h00?g00?g100?h00?i00?i100?b00?j00?j100?k00?m00?o100=k00@000@?100A@00@@00@_100@`00AP00B0200AQ00B:00Bn200B;00C000C0100C?00C100C=200C200C@00D^200CA00Da00EF100EQ012P0135102d001370137102dW013=013=102d]01>P01?_10:]`01?`01?e101?h01b901b9101b:01b@01bj1013@01bm01bo1013m01h001jD201h101jN01jN1003O01jP01kn201jQ01l801l?101l001lH01lM101l@01lX01l_101lP01lh01lo101l`01m801m=101m001mI01mO201mA01mX01m_101mP01n801n?101n001nH01nO101n@01nX01n_101nP01nh01ni101n`01nj01nk101m`01nl01nl101nc01o801o;101mb01o<01o<101o301oH01oI101o@01oJ01oK101mf01oX01oY101oP01oZ01o[101mj01o\\01o\\101oU01oh01oi101mh01oj01ok101ml01ol01ol101oc024V024V100?9024Z024Z1001[024[024[1003U024b024b1025>025P025_1025`026302631026402Bf02C?102C@02`002`_102``02aP02aP102aQ02aR02aR1009[02aS02aS101em02aT02aT1009m02aW02a[202aX02a]02a]1009A02a^02a^1009a02a_02a_1009@02a`02a`1009B02ab02ab102ac02ae02ae102af02an02ao1008o02b002cR202b102c[02c]202c\\02cb02cb102cc0:I00:I\\20:I10:J00:JJ20:J10:LR0:L^20:LS0:Lb0:M^20:Lc0:Mi0:Mk20:Mj0:Mm0:Mm101ei0:Mn0:N620:Mo0:N;0:N;10:N<0:N=0:N=1009U0:N@0:NB20:NA0:NF0:NX20:NG0:NZ0:NZ1009V0:N[0:N[1009L0:N\\0:N\\1009Q0:N]0:N]1009\\0:N^0:N^1009Z0:N`0:N`100:N0:Na0:Na100:70:Nb0:Nb100:M0:Nc0:Nc10:]C0:Nd0:O220:Ne0:O40:O410:ND0:O50:O5100:20:O60:O6101f>0:O70:O920:O80:O;0:O;1009T0:O<0:OJ20:O=0:OL0:OL1006K0:OM0:OM1009g0:OR0:OR1009l0:Oe0:Oe10:Of0:]\\0:]]10:];0?lQ0?lj10?m10@@00@@W10@@X0@B`0@CC10@CH0@E`0@Ej10@FG0@El0@F:10@FS0@F<0@FB10@Fc0@FD0@FE10@Fk0@b00@bb10@c00@e@0@eU10@e`0ARP0ARo10AS00Fi00FiO10FiP0FjP0Fjh10Fjk0Mm00Mm010Mm10Mm80Mm:20Mm90Mm=0Mm=10Mm>0MmA0MmA10MmB0MmX0Mm^20MmY0Mmb0Mmn20Mmc0NT00NTQ10NTR"
+}
+
+-- The mappings above of more than one character.
+private fn vera_lower_text(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  "i̇"
+}
+
+-- The full Titlecase_Mapping of the characters whose title case is not
+-- their upper case: the rows vera_mapped reads.
+private fn vera_title_rows(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  "003O000000002007400741007500750075100750076007610075007700771007800780078100780079007910078007:007:1007;007;007;1007;007<007<1007;007a007a1007b007b007b1007b007c007c1007b00F7000200006013@013j1013@013m013o1013m01n001n7101n801n801n?101n801n@01nG101nH01nH01nO101nH01nP01nW101nX01nX01n_101nX01nb00060000;01nc01nc101nl01nd000;0000?01ng000?0000E01nl01nl101nl01o2000E0000J01o301o3101o<01o4000J0000N01o7000N0000T01o<01o<101o<01ob000T0000Y01oc01oc101ol01od000Y0000]01og000]0000c01ol01ol101ol0?\\0000c0000e0?\\1000e0000g0?\\2000g0000i0?\\3000i0000l0?\\4000l0000o0?\\5000o000110?\\6000o000110?\\C0011000150?\\D0015000190?\\E00190001=0?\\F001=0001A0?\\G001A0001E0MnE000000002"
+}
+
+-- The mappings above of more than one character.
+private fn vera_title_text(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  "SsԵւᾺͅΆͅᾼ͂ῊͅΉͅῌ͂ῺͅΏͅῼ͂FfFiFlFfiFflStՄնՄեՄիՎնՄխ"
+}
+
+-- The classes of sg_class, from the properties Grapheme_Cluster_Break,
+-- Indic_Conjunct_Break and Extended_Pictographic: the rows vera_class_in
+-- reads.
+private fn vera_grapheme_classes(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  "00203002P0002Y>002Z0002]3002^>002_000<0400=`000B3400B:000FA400Fn000Fo400G0000G1400G3000G4400G6000G7400G:000H0700H6000H@400HK000HL300HM000I;400IP000I`400Ia000KF400KM700KN000KO400KU000KW400KY000KZ400K^000L?700L@000LA400LB000L`400M;000NV400Na000O[400Od000Om400On000PF400PJ000PK400PT000PU400PX000PY400P^000QI400QL000R@700RB000RG400RP000S:400SR700SS400T3800T4000TE?00Tj400Tk800Tl400Tm000Tn800U1400U9800U=@00U>800U@000UA400UH?00UP000UR400UT000Uh?00V0000V1400V2800V4000VE?00VY000VZ?00Va000Vb?00Vc000Vf?00Vj000Vl400Vm000Vn400Vo800W1400W5000W7800W9000W;800W=@00W>000WG400WH000WL?00WN000WO?00WP000WR400WT000W`?00Wb000Wn400Wo000X1400X3800X4000Xl400Xm000Xn800Y1400Y3000Y7400Y9000Y;400Y>000YA400YB000Y`400Yb000Ye400Yf000Z1400Z3800Z4000ZE?00ZY000ZZ?00Za000Zb?00Zd000Ze?00Zj000Zl400Zm000Zn800[1400[6000[7400[9800[:000[;800[=@00[>000[R400[T000[i?00[j400\\0000\\1400\\2800\\4000\\E?00\\Y000\\Z?00\\a000\\b?00\\d000\\e?00\\j000\\l400\\m000\\n400]0800]1400]5000]7800]9000];800]=@00]>000]C400]H000]L?00]N000]O?00]P000]R400]T000]a?00]b000^2400^3000^n400^o800_0400_1800_3000_6800_9000_:800_=400_>000_G400_H000`0400`1800`4400`5000`E?00`Y000`Z?00`j000`l400`m000`n400a1800a5000a6400a9000a:400a=@00a>000aE400aG000aH?00aK000aR400aT000b1400b2800b4000bl400bm000bn800bo400c1800c2400c3800c5000c6400c9000c:400c>000cE400cG000cR400cT000cc800cd000d0400d2800d4000dE?00dk400dm000dn400do800e1400e5000e6800e9000e:800e=@00e>700e?000eG400eH000eR400eT000f1400f2800f4000g:400g;000g?400g@800gB400gE000gF400gG000gH800gO400gP000gb800gd000ha400hb000hc800hd400hk000i7400i?000ja400jb000jc800jd400jm000k8400k?000lH400lJ000le400lf000lg400lh000li400lj000ln800m0000ma400mo800n0400n5000n6400n8000n=400nH000nI400nm000o6400o700100?010[0010]4010a8010b4010h0010i@010j4010k8010m4010o?01100011@?011F8011H4011J?011N4011Q?011R0011U?011W0011^?011a4011e?0122401230012480125401270012=4012>?012?0012M4012N001409015P:016X;0180001=M401=P001LB401LF001Lb401Le001MB401MD001Mb401Md001N0?01Nd401Nf801Ng401Nn801O6401O7801O9401OB@01OC401OD001OM401ON001P;401P>301P?401P@001R5401R7001RY401RZ001TP401TS801TW401TY801T\\001T`801Tb401Tc801Ti401Tl001XG401XI801XK401XL001XP?01YE801YF401YG801YH401YO001YP@01YQ001YR401YS001YU401Y]801Yc401Ym001Yo401Z0001Z`401[a001\\0401\\4801\\5001\\;?01\\=001\\C?01\\d401\\n801]2401]4@01]5?01]=001][401]d001^0401^2801^3?01^Q801^R401^V801^X401^[@01^\\401^^?01^`001^k?01^n001_V401_W801_X401_Z801_]401_^801__401_d001`T801`\\401`d801`f401`h001c@401cC001cD401cQ801cR401cY001c]401c^001cd401ceA01cg801ch401cj001g0401h00020;3020<B020=5020>3020@0020X3020_0020l>020m00219>021:0021P3021`0023@4023a0024R>024S0024i>024j0026D>026J0026Y>026[002<J>02<L002<X>02<Y002??>02?@002?Y>02?d002?h>02?k002C2>02C3002FZ>02F\\002Ff>02Fg002G0>02G1002Gk>02Go002H0>02H5002H>>02H?002HA>02HB002HD>02HF002HH>02HI002HM>02HN002HP>02HQ002HR>02HT002HV>02HW002HZ>02H[002H^>02H`002Hh>02Hk002I0>02I1002I2>02I3002I8>02ID002IO>02IQ002IS>02IT002IU>02IW002IX>02IY002Ik>02Il002In>02J0002JB>02JH002JI>02JJ002JK>02JM002JP>02JR002JW>02JX002JZ>02J\\002J`>02Jb002Jm>02Jo002K4>02K6002K8>02K9002K>>02K@002KA>02KB002KC>02KE002KY>02K[002K`>02Kf002Kg>02Kk002Km>02Kn002L2>02L3002L5>02L6002L8>02L>002L?>02L@002LB>02LC002LD>02LE002LF>02LG002LM>02LN002LQ>02LR002LX>02LY002Lc>02Le002M4>02M5002M7>02M8002M<>02M=002M>>02M?002MC>02MF002MG>02MH002MS>02MU002NE>02NH002NQ>02NR002N`>02Na002No>02O0002Td>02Tf002\\5>02\\8002\\K>02\\M002]@>02]A002]E>02]F002c_402cb002eo402f0002gP402h00030Z4030`>030a0030m>030n0032I4032K003:G>03:H003:I>03:J00:I_40:Ic00:Id40:In00:JN40:JP00:K`40:Kb00:P240:P300:P640:P700:P;40:P<00:PS80:PU40:PW80:PX00:P\\40:P]00:R080:R200:Rd80:S440:S600:SP40:Sb00:So40:T000:TV40:T^00:U740:UB80:UC40:UD00:UP90:Um00:V040:V380:V400:V9?0:V<00:V??0:Vc40:Vd80:Vf40:Vj80:Vl40:Vn80:W0@0:W100:WP?0:WU40:WV00:WW?0:W`00:Wj?0:Wo00:XY40:X_80:Xa40:Xc80:Xe40:Xg00:Y340:Y400:Y<40:Y=80:Y>00:YP?0:Y`00:Ya?0:Yd00:Yj?0:Yk00:Yl40:Ym00:Yn?0:Z000:Z`40:Za00:Zb40:Ze00:Zg40:Zi00:Zn40:[000:[140:[200:[P?0:[[80:[\\40:[^80:[`00:[e80:[f@0:[g00:_0?0:_K00:_S80:_U40:_V80:_X40:_Y80:_[00:_\\80:_]40:_^00:`0<0=NT00=N`:0=O700=O;;0=Ol00?\\N40?\\O00?h040?h@00?hP40?h`00?ko30?l000?nN40?nP00?o`30?ol00@7m40@7n00@;P40@;Q00@=f40@=k00@X0?0@X140@X400@X540@X700@X<40@X@?0@XD00@XE?0@XH00@XI?0@Xf00@Xh40@Xk00@Xo@0@Y000@[U40@[W00@dT40@dX00@eY40@e^00@j[40@j]00@k;40@k@00@k`40@l000@m640@mA00@n240@n600A0080A0140A0280A0300A0h40A1700A1`40A1a00A1c40A1e00A1o40A2280A2300A2`80A2c40A2g80A2i40A2k00A2m70A2n00A3240A3300A3=70A3>00A4040A43?0A4W40A4\\80A4]40A4c@0A4d40A4e00A54?0A5580A57?0A5800A5c40A5d00A6040A6280A6300A6c80A6f40A6o80A7040A7100A7270A7400A7940A7=00A7>80A7?40A7@00A8\\80A8_40A8b80A8d40A8h00A8n40A8o00A9140A9200A;O40A;P80A;S40A;[00A<040A<280A<400A<k40A<m00A<n40A<o80A=040A=180A=500A=780A=900A=;80A==40A=>00A=G40A=H00A=R80A=T00A=V40A=]00A=`40A=e00A>0?0A>:00A>;?0A><00A>>?0A>?00A>@?0A>f00A>h40A>i80A>k40A?100A?240A?300A?540A?600A?740A?:80A?;00A?<80A?>40A?@@0A?A70A?B40A?C00A?Q40A?S00A@e80A@h40AA080AA240AA580AA640AA700AAN40AAO00AB`40ABa80ABc40ABi80ABj40ABk80ABm40ABn80ABo40AC180AC240AC400AF_40AF`80AFb40AFf00AFh80AFl40AFn80AFo40AG100AGL40AGN00AH`80AHc40AHk80AHm40AHn80AHo40AI100AJ[40AJ\\80AJ]40AJ^80AJ`40AJh00ALM40ALN80ALO40ALP00ALR40ALV80ALW40AL\\00AP\\80AP_40APh80APi40APk00AT0?0AT700AT9?0AT:00AT<?0ATD00ATE?0ATG00ATH?0AT`40ATa80ATf00ATg80ATi00ATk40ATn@0ATo70AU080AU170AU280AU340AU400AWA80AWD40AWH00AWJ40AWL80AWP40AWQ00AWT80AWU00AX0?0AX140AX;?0AXc40AXi80AXjA0AXk40AXo00AY7@0AY800AY@?0AYA40AYG80AYI40AYL?0AZ470AZ:40AZG80AZH40AZI@0AZJ00A\\:?0A\\;00A]P40A]Q80A]R40A]U80A]V40A]W80A]X00A`_80A``40A`g00A`h40A`n80A`o40Aa000AbB40AbX00AbY80AbZ40Aba80Abb40Abd80Abe40Abg00Ada40Adg00Adj40Adk00Adl40Adn00Ado40Ae670Ae740Ae800Af:80Af?00Af@40AfB00AfC80AfE40AfF80AfG40AfH00Ag`40Aga?0Agb00Akc40Ake80Akg00Al040Al270Al380Al4?0AlA00AlB?0Ald80Alf40Alk00Aln80Am040Am2@0Am300AmJ40AmK00C@`30CA040CA100CA740CAF00F4N40F4Z80F4]40F4`00F[`40F[e00F\\`40F\\g00FeS:0FeT00FeW:0Fe[00Fm?40Fm@00FmA80Fn800Fn?40FnC00FoT40FoU00Fo`40Fob00KbM40KbO00KbP30KbT00Ll040Ll^00Ll`40Lm700M4W40M4Y00M5U40M5Z00M5]40M5c30M5k40M6300M6540M6<00M6Z40M6^00M9240M9500M9@40M9C00M9K40M9M00M9O40M9P00M:040M:200MX040MXg00MXk40MY]00MYe40MYf00MZ440MZ500MZK40MZP00MZQ40MZ`00N0040N0700N0840N0I00N0K40N0R00N0S40N0U00N0V40N0[00N2?40N2@00N4`40N4g00N:^40N:_00N;\\40N;`00NC\\40NC`00NG^40NG`00NKS40NKT00NKV40NKW00NK^40NK`00NKe40NKf00NS@40NSG00NU440NU;00O04>0O0500O0\\>0O0`00O2D>0O2P00O2_>0O2a00O30>0O3100O3?>0O3A00O3f>0O4000O5`>0O5b00O5n>0O6000O6>>0O6?00O6A>0O6K00O6_>0O7V60O8000O81>0O8@00O8J>0O8K00O8_>0O8`00O8b>0O8k00O8l>0O9000O99>0O9P00O9V>0O<R00O<T>0O>D00O>F>0O>H00O>I>0O>L00O>N>0O?a00O?c>0O?f00O?g>0O?k40O@0>0OCn00OCo>0ODn00OE9>0OE?00OE@>0OEX00OE_>0OEa00OEc>0OEk00OF7>0OF800OF:>0OF>00OF@>0OFA00OFE>0OFG00OFT>0OFV00OFX>0OFY00OFa>0OFc00OFl>0OFm00OG2>0OG500OGA>0OGD00OGL>0OGO00OGQ>0OGR00OGS>0OGT00OGX>0OGY00OG_>0OG`00OGc>0OGd00OGj>0OI@00OJ0>0OK600OK;>0OKC00OKE>0OKV00OKY>0OKZ00OK[>0OKa00OKc>0OL000OOL>0OOa00OP<>0OP@00OQ8>0OQ@00OQJ>0OQP00OR8>0OR@00OR^>0OR`00ORl>0OS000OS2>0OS@00OSI>0OT000OT<>0OTk00OTl>0OU600OU7>0OX000OYH>0OYP00OY^>0O\\000O`0>0Oon03P0033P0P43P2033P4043P7`33Q000"
+}
+-- unicode_tables:end

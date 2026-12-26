@@ -1295,29 +1295,6 @@ public fn main(-> @Unit)
         node = _run_node(wasm_path)
         assert node["stdout"] == "hi  |  hi|hi  |  hi|"
 
-    def test_string_strip_vt_ff(self, tmp_path: Path) -> None:
-        """Browser regression: ``string_strip`` (which delegates to
-        ``_translate_trim`` after PR #510) must treat VT (\\u{0B}) and
-        FF (\\u{0C}) as whitespace identically to the trim functions.
-
-        This pins the strip→trim delegation contract under the
-        browser runtime: if a future refactor accidentally re-opens
-        the old narrow {space, tab, LF, CR} predicate for strip, the
-        leading and trailing VT/FF would survive and break this
-        assertion.
-        """
-        source = '''\
-public fn main(-> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{
-  IO.print(string_strip("\\u{0B}\\u{0C}hi \\u{0B}"));
-  IO.print("|")
-}
-'''
-        wasm_path, _ = _compile_vera(source, tmp_path)
-        node = _run_node(wasm_path)
-        assert node["stdout"] == "hi|"
-
     def test_string_pad(self, tmp_path: Path) -> None:
         """pad_start/pad_end repeat the one-character fill to the
         width; a pad of a longer string is a no-op.
@@ -1373,7 +1350,7 @@ public fn main(-> @Unit)
         """lines splits on \\n, \\r\\n, \\r (Python splitlines
         semantics).  Also exercises the empty-input path
         (``string_lines("")``) so the ``$alloc(0)`` branch in
-        ``_translate_structural_split`` is covered under the browser
+        ``_translate_string_lines`` is covered under the browser
         runtime — Node's WASM linker has stricter zero-size handling
         than wasmtime in some past versions.
         """

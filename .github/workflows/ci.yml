@@ -852,6 +852,9 @@ jobs:
       - name: Check each mutation pragma is filed under its own line (#1838)
         run: python scripts/check_pragma_placement.py
 
+      - name: Check the Unicode tables of the standard library (#509)
+        run: python scripts/unicode_tables.py --check
+
       - name: Check every workflow installs its tools from uv.lock
         run: python scripts/check_locked_installs.py
 

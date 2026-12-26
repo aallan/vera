@@ -71,6 +71,7 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/library/html.vera",
     "vera/library/markdown.vera",
     "vera/library/string.vera",
+    "vera/library/unicode.vera",
 ])
 
 
@@ -93,11 +94,11 @@ _MD = 'let @MdBlock = MdCodeBlock("vera", "a");'
 # Why a cell drops what it drops (the ordinary collector counts it):
 _LAMBDA = 16  # the function literal the call is handed, one closure a call
 _SORTED = 16  # `hamt$sorted`: two buffers of 4 bytes an entry (input-sized)
-_COPY = 8     # string_lines / string_words copy their input (input-sized)
+_COPY = 8     # string_lines copies its input (input-sized)
 _PRELUDE = 16  # a prelude accessor's intermediate `Option<Json>`
 _DIGITS = 24  # the integer renderer's 20-byte digit buffer
-# `string_chars`, `string_reverse`, `string_capitalize` and `base64_decode`
-# are Vera code in the library (#509), and drop what they build on the way.
+# `string_chars`, `string_reverse` and `base64_decode` are Vera code in the
+# library (#509), and drop what they build on the way.
 # `string_chars("a-b")` drops the one-element array its first `array_append`
 # made (16), moved once when the array first grows; it keeps an extendable
 # array block of capacity 4 (40) and three 1-byte strings (8 each), so its
@@ -107,13 +108,23 @@ _CHARS = 16
 # block (80) and `array_reverse`'s array (32), all dropped once `string_join`
 # has built the 8-byte result.
 _REVERSE = 112
-# `string_capitalize("a-b")`: `string_chars` (80), `array_slice` of the
-# first character (16), `string_join` of it (8) and `string_upper` of that
-# (8), `array_slice` of the rest (24), `string_join` of it (8) and
-# `string_lower` of that (8); `string_concat` builds the 16-byte result.
-# At 0282b860, two `string_slice` calls and their case-mapped copies, 8
-# each (32).
-_CAPITALIZE = 152
+# What reads a character's class or case is Vera code in the library too
+# (vera/library/unicode.vera, #509).  `string_upper` and `string_lower`
+# build their result by `string_concat`, so they keep a 16-byte block where
+# the emitters they replaced kept 8.  Each run of ASCII is a `string_slice`
+# (8), which `vera_ascii_lower` gives back as it is when it holds no capital;
+# `vera_ascii_upper` maps it (96: its bytes, their mapped copy, the function
+# literals and the `Ok` of `bytes_to_string`).
+_UPPER = 104
+_LOWER = 8
+# `string_words("a b")` drops the one-element array its first `array_append`
+# made (16), and keeps the extendable block it moved to (40) and two 1-byte
+# strings (8 each); `string_graphemes("a-b")` drops and keeps what
+# `string_chars` does.
+_WORDS = 16
+# `string_capitalize("a-b")`: the first character's slice and its upper case,
+# and the lower case of the rest.
+_CAPITALIZE = 96
 # `base64_decode("YWJj")`: `base64_decode_bytes`'s `Ok` and its byte array
 # (32), dropped once `bytes_to_string` has built the kept result.
 _BASE64_DECODE = 32
@@ -160,9 +171,9 @@ _HTML_TEXT = 72
 # `html_parse("<p>a</p>")` is Vera code there too: it keeps the tree, 196
 # bytes with the cell's own 12 (the `Ok` 16, the document 24, its `None` 16
 # and its array of one 16, the element 32, its name 8, its empty map 24 and
-# its array of one 16, the text 24 and its string 8), and drops 736: its
+# its array of one 16, the text 24 and its string 8), and drops 688: its
 # frames, the state each token returns and the pieces of the text it joins.
-_HTML_PARSE = 736
+_HTML_PARSE = 688
 
 CELLS: dict[str, Cell] = {
     "array_append": Cell("Array<Int>", _A, "array_append(@Array<Int>.0, 3)", 48),
@@ -313,8 +324,8 @@ CELLS: dict[str, Cell] = {
     "float_to_string": Cell("String", "", "float_to_string(1.5)", 24),
     "string_strip": Cell("String", 'let @String = " a ";', "string_strip(@String.0)", 24),
     "string_index_of": Cell("Option<Nat>", _S, 'string_index_of(@String.0, "b")', 36),
-    "string_upper": Cell("String", _S, "string_upper(@String.0)", 24),
-    "string_lower": Cell("String", _S, "string_lower(@String.0)", 24),
+    "string_upper": Cell("String", _S, "string_upper(@String.0)", 32, _UPPER),
+    "string_lower": Cell("String", _S, "string_lower(@String.0)", 32, _LOWER),
     "string_replace": Cell("String", _S, 'string_replace(@String.0, "-", "+")', 24),
     "string_split": Cell("Array<String>", _S, 'string_split(@String.0, "-")', 56),
     "string_join": Cell("String", 'let @Array<String> = ["a", "b"];',
@@ -323,7 +334,8 @@ CELLS: dict[str, Cell] = {
     "string_lines": Cell("Array<String>", 'let @String = "a\\nb";', "string_lines(@String.0)",
                          56, _COPY),
     "string_words": Cell("Array<String>", 'let @String = "a b";', "string_words(@String.0)",
-                         56, _COPY),
+                         72, _WORDS),
+    "string_graphemes": Cell("Array<String>", _S, "string_graphemes(@String.0)", 80, _CHARS),
     "string_pad_start": Cell("String", _S, 'string_pad_start(@String.0, 5, "*")', 32),
     "string_pad_end": Cell("String", _S, 'string_pad_end(@String.0, 5, "*")', 32),
     "string_reverse": Cell("String", _S, "string_reverse(@String.0)", 24, _REVERSE),
