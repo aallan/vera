@@ -391,12 +391,16 @@ def test_repro_2008_a_module_with_no_allocator_declares_its_data() -> None:
 
 
 def test_repro_2008_the_wrap_table_is_inside_the_declared_memory() -> None:
-    """A program that holds a `Decimal` places the 64 KiB wrap table between
+    """A program that may hold a host handle places the 64 KiB wrap table between
     the worklist and the heap; the declaration holds it too."""
-    src = ("public fn main(@Unit -> @Unit)\n  requires(true)\n  ensures(true)\n"
-           "  effects(<IO>)\n{\n"
+    src = ("private fn body(@String -> @String)\n  requires(true)\n  ensures(true)\n"
+           "  effects(<Http, Async>)\n{\n"
+           "  let @Future<Result<String, String>> = async(Http.get(@String.0));\n"
+           '  result_unwrap_or(await(@Future<Result<String, String>>.0), "")\n}\n\n'
+           "public fn main(@Unit -> @Unit)\n  requires(true)\n  ensures(true)\n"
+           "  effects(<IO, Http, Async>)\n{\n"
            '  let @String = "' + "a" * 60000 + '";\n'
-           "  IO.print(decimal_to_string(decimal_from_int(7)))\n}\n")
+           '  IO.print(if string_length(@String.0) == 1 then { body(@String.0) } else { "7" })\n}\n')
     compiled = pipeline.compile(src, file="wrap.vera")
     assert compiled.ok, [d.description[:120] for d in compiled.errors]
     wrap_end = _global(compiled.wat, "gc_wrap_end")

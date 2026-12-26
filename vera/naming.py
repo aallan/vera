@@ -499,8 +499,7 @@ class NameSort(enum.Enum):
 
     BUILTIN = "builtin"
     """Nothing this namespace declares — so whatever the name means globally:
-    a built-in container (``Array`` / ``Map`` / ``Set`` / ``Tuple``), the
-    opaque ``Decimal``, a removed alias, or an unknown name that resolves to
+    a built-in container (``Array`` / ``Map`` / ``Set`` / ``Tuple``), a removed alias, or an unknown name that resolves to
     an opaque ADT.  Which of those it is a REPRESENTATION question, and the
     caller answers it; the spine's job ends at "not declared here"."""
 
@@ -590,7 +589,7 @@ def resolve_type_expr(te: ast.TypeExpr, env: AliasEnv) -> Type:
     alias resolution, refinements preserved as :class:`RefinedType`, an
     unresolvable type expression as :class:`UnknownType` (renders ``?``).
     Total: it reports no diagnostics and raises nothing, where the checker
-    would additionally emit E133 / E134 / E135 and return the same type.
+    would additionally emit E133 / E135 and return the same type.
     """
     return _resolve(te, env, env.type_params, None)
 
@@ -632,8 +631,7 @@ def _resolve_named(
     branch, produce the :class:`~vera.types.Type` the checker would.
 
     Type parameter (SHADOWS everything) -> primitive -> alias (arity-checked,
-    substituted) -> DECLARED ADT -> ``Decimal`` (opaque, arguments dropped)
-    -> removed alias (``?``) -> opaque ADT.  The checker's built-in-container
+    substituted) -> DECLARED ADT -> removed alias (``?``) -> opaque ADT.  The checker's built-in-container
     branch (``Array``/``Tuple``/``Map``/``Set``) is absorbed by the last one:
     it builds ``AdtType(name, args)`` from the same resolved arguments, and
     its extra work is E135 diagnostics, which naming does not emit.
@@ -668,8 +666,6 @@ def _resolve_named(
             return substitute(body, dict(zip(params, args)))
         return body
     if sort is NameSort.BUILTIN:
-        if name == "Decimal":
-            return AdtType("Decimal", ())  # checker: E134 when args supplied
         # The reading the name the program WROTE has: a declaration's link
         # name (`vera.binding.link`, #1694) reads as its source name would,
         # so a module's `data Float` it cannot see is the removed alias

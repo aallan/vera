@@ -64,7 +64,7 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/calls_strings.py",
     "vera/verifier.py",
     "vera/cli.py",
-    "vera/runtime/decimal.py",
+    "vera/library/decimal.vera",
     "vera/browser/runtime.mjs",
 ])
 

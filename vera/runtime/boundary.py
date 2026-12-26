@@ -1,8 +1,7 @@
 """The rule at the host boundary (#1502, spec §12.7.4).
 
 A host-backed built-in whose result type has a failure value (``Result<T,
-String>``, ``Option<T>``; :func:`vera.builtins.host_failure`) returns that
-value for any exception its host raises on an input the signature accepts,
+String>``; :func:`vera.builtins.host_failure`) returns ``Err`` for any exception its host raises on an input the signature accepts,
 around the whole call: the parse, the domain walk and the marshalling into
 the module's memory.  :func:`failure_valued` is that rule, applied once where
 the import is bound (``vera.codegen.api._ExactLinker``) rather than as a
@@ -15,9 +14,6 @@ returns a value now:
 - the runtime's own trap types: a ``wasmtime.Trap`` or ``WasmtimeError``
   (a guest trap inside an allocation, the out-of-bounds containment of
   ``heap._require_readable``);
-- :class:`HostRefusal`, a refusal the spec names (``Decimal``'s range and
-  digits, §9.7.2), which reaches the program as ``host_error`` with its own
-  message;
 - ``AssertionError`` and :class:`~vera.runtime.RuntimeInvariantError`, an
   internal invariant of the host or of the runtime's own state (a missing
   export, a host handle its table does not hold, a corrupt shadow-stack
@@ -41,24 +37,13 @@ from typing import Any
 
 import wasmtime
 
-from vera.builtins import Failure
 from vera.envflags import flag_enabled
 from vera.runtime import RuntimeInvariantError, runtime_export
-from vera.runtime.heap import (
-    _alloc_option_none,
-    _alloc_result_err_string,
-)
-
-
-class HostRefusal(RuntimeError):
-    """A refusal the spec names for a host-backed built-in: it stops the
-    program as ``host_error`` with its message on every host, and the
-    boundary does not turn it into a failure value."""
-
+from vera.runtime.heap import _alloc_result_err_string
 
 #: What leaves a failure-valued import as it entered it.
 _PASSED_ON: tuple[type[BaseException], ...] = (
-    wasmtime.Trap, wasmtime.WasmtimeError, HostRefusal, AssertionError,
+    wasmtime.Trap, wasmtime.WasmtimeError, AssertionError,
     RuntimeInvariantError)
 
 
@@ -88,10 +73,9 @@ def _shadow_sp(caller: wasmtime.Caller) -> tuple[wasmtime.Global, int] | None:
     return (sp, value) if isinstance(value, int) else None
 
 
-def failure_valued(builtin: str, failure: Failure,
-                   func: Callable[..., Any]) -> Callable[..., Any]:
+def failure_valued(builtin: str, func: Callable[..., Any]) -> Callable[..., Any]:
     """*func*, a host callback taking the caller first, returning
-    *failure* for any exception it raises bar :data:`_PASSED_ON`.
+    ``Err`` for any exception it raises bar :data:`_PASSED_ON`.
 
     The shadow stack is restored to where it stood at the call before the
     failure value is built: a root the host pushed and did not pop before it
@@ -108,8 +92,6 @@ def failure_valued(builtin: str, failure: Failure,
                 raise
             if entry is not None:
                 entry[0].set_value(caller, entry[1])
-            if failure is Failure.NONE:
-                return _alloc_option_none(caller)
             return _alloc_result_err_string(caller, refusal_message(builtin, exc))
 
     return bound
