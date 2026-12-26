@@ -1200,6 +1200,7 @@ def test_1413_every_reader_of_a_source_fact_consults_the_one_gate() -> None:
         "verifier:_binding_block",
         "verifier:_call_result_facts",
         "verifier:_check_refined_binding_obligation_term",
+        "verifier:_decide_below_head",
         "verifier:_declared_type_facts",
         "verifier:_destructure_readings",
         "verifier:_nested_refinement_discharge",
@@ -1215,6 +1216,8 @@ def test_1413_every_reader_of_a_source_fact_consults_the_one_gate() -> None:
     # premises it took from the value's type moved no status over every leaf
     # kind measured, and taken from a join's recorded type they proved the
     # payload the obligation asks), so it asks the gate nothing.
+    # `_decide_below_head` (#2072) states the TARGET type's fact at one
+    # element position as that row's goal, and assumes none.
     # `_recursive_earnings` (#1930) states, at a construction a goal's
     # `refines_K` names, the definition's introduction instance
     # `level(c) => refines_K(c)`: the TARGET type's level as the antecedent,
@@ -1224,6 +1227,7 @@ def test_1413_every_reader_of_a_source_fact_consults_the_one_gate() -> None:
     # (`test_an_unknown_element_earns_nothing` in
     # tests/test_recursive_refinement_1930.py).
     goal_only = {"verifier:_nested_refinement_discharge",
+                 "verifier:_decide_below_head",
                  "verifier:_recursive_earnings"}
     ungated = [
         r for r in readers
