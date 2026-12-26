@@ -248,8 +248,8 @@ etc. unchanged, and every `Map` and `Set` instance runs as it does on
 the core target.
 
 **What the host reads.**  The adapter answers 400 to a header value or a
-body that is not UTF-8, and 500 to a response header the host refuses, as
-Section 9.5.6 does.  The host reads the rest of the request before the
+body that is not UTF-8, and 500 to a status, a body or a header Section
+9.5.6 refuses in a response, bar a `Content-Length`.  The host reads the rest of the request before the
 adapter runs, and `wasmtime serve` refuses the header lines, the paths and
 the response headers `vera serve` refuses.  It differs in these:
 
@@ -261,6 +261,10 @@ the response headers `vera serve` refuses.  It differs in these:
   beside a `Content-Length` is read as `chunked`, and a coding under
   `chunked` is left on the body.
 - The body has no limit of its own; the module's memory bounds it.
+- A body is sent `chunked`, with no `Content-Length` unless the handler
+  gives one, so the answer to a `HEAD` has none either.
+- A handler's own `Content-Length` is not compared with its body: a body
+  over that length is cut to it, and one under it gets no whole answer.
 
 **Server-world surface.**  The handler may use `IO.print` /
 `IO.stderr` (routed to the serve host's console), `IO.time` /
@@ -276,7 +280,7 @@ filesystem, or environment (the imports do not link under stock
 **Limits** (each a diagnostic or documented cap, never silent):
 request and response bodies are buffered, not streamed; request
 headers share the fixed arena (roughly 63 KiB combined); a response
-status outside 0–65535 or a forbidden header answers 500 rather than
+status or header Section 9.5.6 refuses answers 500 rather than
 trapping the server.  Handler `IO.print` output is line-buffered by
 the `wasmtime serve` host: a print whose content has no trailing
 newline is held until a subsequent newline is written (and is lost on

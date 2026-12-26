@@ -705,7 +705,13 @@ type error but a read at an address that was never a `Response`.
 - **Text.**  The path, each header value and the body are the bytes sent, read as UTF-8.  Bytes that are not UTF-8 are refused with **400**, since a `String` cannot hold them (§2.2).
 - **Headers.**  A name is a token (RFC 9110 §5.1) and arrives in lower case, and the whitespace round a value is not part of it (RFC 9112 §5.1).  The values of a repeated name are joined in the order received (RFC 9110 §5.2), at the name's first position, by `", "`, or by `"; "` for `Cookie`, as RFC 9113 §8.2.3 joins cookie fields.  `vera serve` answers **400** to a line that is not a name, a colon and a value, which whitespace before the colon also makes it (RFC 9112 §5.1), a line that starts with whitespace, folded values included (RFC 9112 §5.2), a control character other than a tab in a value (RFC 9110 §5.5), a header section that ends before its empty line (RFC 9112 §8), a second `Host`, and an HTTP/1.1 request with none (RFC 9112 §3.2).
 - **Bodies.**  A body has a `Content-Length` or is `chunked`, which `vera serve` decodes, dropping the trailer section (RFC 9112 §7.1).  It answers **413** to a body over 64 MiB (67,108,864 bytes), **501** to another coding under `chunked` (RFC 9112 §6.1), and **400** to a `Content-Length` that is not one decimal number (RFC 9112 §6.3), a `Transfer-Encoding` beside a `Content-Length` or in HTTP/1.0 (RFC 9112 §6.1), and a body that is malformed or ends early.
-- **Responses.**  Header values and the body are written as UTF-8.  A header name that is not a token, a control character other than a tab in a header value, or a `Transfer-Encoding` is never written, since a value built from what a client sent could otherwise end the header and write the rest of the response: the answer is **500**, as for a trap, with `trap_kind` `"bad_response"`.
+- **Responses.**  Header values and the body are written as UTF-8.  A response that cannot be written as returned is a **500**, as a trap is, with `trap_kind` `"bad_response"`:
+  - a status that is not 200 to 599 (RFC 9110 §15), since a 1xx is not a final answer;
+  - a header name that is not a token, a control character other than a tab in a header value, or a `Transfer-Encoding`, since a value built from what a client sent could otherwise end the header and write the rest of the response;
+  - a body with a 204, a 205 or a 304, which have none (RFC 9110 §6.4.1, §15.3.6);
+  - a `Content-Length` of the handler's own that is not the body's length, or any with a 204 (RFC 9110 §8.6).
+
+  The answer to a `HEAD` has the headers alone, with the `Content-Length` of the body the handler returned (RFC 9110 §9.3.2).  Where that body is empty, the handler may give a `HEAD` response the `Content-Length` a `GET` would have, and so it may a 304.
 
 Section 13.7 states where a WASI component's host answers otherwise.
 

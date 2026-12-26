@@ -3607,6 +3607,34 @@ def _serve_handle(
     local.get $resp
     i64.load offset={s_off}
     local.set $status
+    ;; a status that is not 200 to 599, or a body with a 204, a 205 or a
+    ;; 304: a 500, as `vera serve`'s _unwritable answers (the host would
+    ;; write the first and drop or send the second)
+    local.get $status
+    i64.const 200
+    i64.sub
+    i64.const 399
+    i64.gt_u
+    local.get $status
+    i64.const 204
+    i64.sub
+    i64.const 1
+    i64.le_u
+    local.get $status
+    i64.const 304
+    i64.eq
+    i32.or
+    local.get $resp
+    i32.load offset={rb_off + 4}
+    i32.const 0
+    i32.ne
+    i32.and
+    i32.or
+    if
+      local.get $outp
+      call $respond_err
+      return
+    end
     local.get $resp
     i32.load offset={rh_off}
     local.set $rw
@@ -3702,16 +3730,6 @@ def _serve_handle(
     local.get $rfields
     call $l_new_resp
     local.set $orsp
-    ;; status outside u16 would trap in the set-status lift -> pre-
-    ;; check and take the graceful path instead (§4.3)
-    local.get $status
-    i64.const 65535
-    i64.gt_u
-    if
-      local.get $outp
-      call $respond_err
-      return
-    end
     local.get $orsp
     local.get $status
     i32.wrap_i64

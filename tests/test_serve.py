@@ -15,6 +15,7 @@ fixture rules in TESTING.md.
 from __future__ import annotations
 
 import http.client
+import io
 import json
 import shutil
 import socket
@@ -25,7 +26,12 @@ from pathlib import Path
 import pytest
 
 from tests.codegen_helpers import _compile_ok
-from vera.runtime.server import BadRequest, make_server, request_headers
+from vera.runtime.server import (
+    BadRequest,
+    _chunked_body,
+    make_server,
+    request_headers,
+)
 
 
 ECHO_HANDLER = """
@@ -533,6 +539,90 @@ def _response_statuses(port: int) -> dict[str, int]:
     return out
 
 
+#: Answers with the status, the body and, where there is one, the
+#: `Content-Length` that the request's `x-` headers give.
+RESPONSE_FROM_THE_CLIENT = """
+private fn field(@Map<String, String>, @String -> @String)
+  requires(true) ensures(true) effects(pure)
+{
+  option_unwrap_or(map_get(@Map<String, String>.0, @String.0), "")
+}
+
+public fn handle(@Request -> @Response)
+  requires(true) ensures(true) effects(<HttpServer>)
+{
+  match @Request.0 {
+    Request(@String, @String, @Map<String, String>, @String) -> Response(result_unwrap_or(parse_int(field(@Map<String, String>.0, "x-status")), 200), if field(@Map<String, String>.0, "x-length") == "" then { map_new() } else { map_insert(map_new(), "Content-Length", field(@Map<String, String>.0, "x-length")) }, field(@Map<String, String>.0, "x-body"))
+  }
+}
+"""
+
+#: A method and what the handler returns for it (status, body, its own
+#: `Content-Length` or ""), and whether that can be written.
+WRITTEN_TABLE: dict[tuple[str, int, str, str], bool] = {
+    **{("GET", status, "hello", ""): True for status in (200, 299, 404, 500, 599)},
+    **{("GET", status, "hello", ""): False for status in (
+        -1, 0, 99, 100, 101, 199, 600, 999, 1000, 65536, 65736, 2**32 + 200)},
+    **{("GET", status, "", ""): True for status in (200, 204, 205, 304)},
+    **{("GET", status, "hello", ""): False for status in (204, 205, 304)},
+    **{("HEAD", status, "hello", ""): True for status in (200, 404)},
+    **{("HEAD", status, "hello", ""): False for status in (101, 204, 205, 304, 600)},
+    **{("HEAD", status, "", ""): True for status in (200, 204, 304)},
+    ("GET", 200, "hello", "5"): True,
+    ("HEAD", 200, "hello", "5"): True,
+    ("HEAD", 200, "", "9"): True,
+    ("GET", 304, "", "9"): True,
+}
+
+#: The rows only `vera serve` answers so: `wasmtime serve` cuts a body to the
+#: length the handler gives it, or gives no whole answer.
+NATIVE_WRITTEN: dict[tuple[str, int, str, str], bool] = {
+    ("GET", 200, "hello", "3"): False,
+    ("GET", 200, "hello", "9"): False,
+    ("GET", 200, "", "9"): False,
+    ("GET", 200, "hello", "x"): False,
+    ("GET", 200, "hello", "5, 5"): False,
+    ("HEAD", 200, "hello", "9"): False,
+    ("HEAD", 200, "", "x"): False,
+    ("GET", 204, "", "0"): False,
+}
+
+
+def _written(
+    port: int, table: dict[tuple[str, int, str, str], bool],
+) -> dict[tuple[str, int, str, str], tuple[int, bytes, str | None]]:
+    """Each row's status, the content that follows the header section, and
+    its `Content-Length`; a refusal's own content is left out."""
+    out = {}
+    for row in table:
+        method, status, body, length = row
+        with socket.create_connection(("127.0.0.1", port), timeout=30) as sock:
+            sock.sendall(
+                f"{method} / HTTP/1.1\r\nHost: x\r\nX-Status: {status}\r\nX-Body: {body}"
+                f"\r\nX-Length: {length}\r\nConnection: close\r\n\r\n".encode())
+            answer = b"".join(iter(lambda: sock.recv(4096), b""))
+        section, _, content = answer.partition(b"\r\n\r\n")
+        start, *lines = section.split(b"\r\n")
+        headers = request_headers([line + b"\r\n" for line in lines] + [b"\r\n"])
+        if "transfer-encoding" in headers:
+            content = _chunked_body(io.BytesIO(content))
+        code = int(start.split(b" ")[1])
+        refused = code == 500 and status != 500 and method != "HEAD"
+        out[row] = (
+            code, b"refused" if refused else content, headers.get("content-length"))
+    return out
+
+
+def _to_write(
+    table: dict[tuple[str, int, str, str], bool],
+) -> dict[tuple[str, int, str, str], tuple[int, bytes]]:
+    return {
+        row: (row[1], b"" if row[0] == "HEAD" else row[2].encode()) if written
+        else (500, b"" if row[0] == "HEAD" else b"refused")
+        for row, written in table.items()
+    }
+
+
 class TestNothingChangedInSilence:
     """What the handler is given is what was sent, and what is sent is what it
     returned; anything else is an answer that says so."""
@@ -558,6 +648,44 @@ class TestNothingChangedInSilence:
         with _Server(HEADER_FROM_THE_CLIENT) as srv:
             assert _response_statuses(srv.port) == {
                 name: status for name, (_, _, status) in RESPONSE_TABLE.items()}
+
+    @pytest.mark.skipif(
+        shutil.which("wasmtime") is None,
+        reason="stock wasmtime CLI not installed",
+    )
+    def test_the_server_world_writes_the_same_responses(self, tmp_path: Path) -> None:
+        from tests.test_wasi_target import _WasmtimeServe
+        from vera.codegen.wasi import emit_wasi_component
+
+        component = emit_wasi_component(
+            _compile_ok(RESPONSE_FROM_THE_CLIENT), world="server")
+        with _WasmtimeServe(component, tmp_path) as srv:
+            got = _written(srv.port, WRITTEN_TABLE)
+        assert {row: answer[:2] for row, answer in got.items()} == _to_write(WRITTEN_TABLE)
+
+    def test_vera_serve_writes_a_response_or_says_why_not(self) -> None:
+        """RFC 9110 section 15: a final status is 200 to 599.  Sections 6.4.1
+        and 15.3.6: a HEAD response has no content, nor a 204, 205 or 304."""
+        table = WRITTEN_TABLE | NATIVE_WRITTEN
+        with _Server(RESPONSE_FROM_THE_CLIENT) as srv:
+            got = _written(srv.port, table)
+        assert {row: answer[:2] for row, answer in got.items()} == _to_write(table)
+        lengths = {
+            row: got[row][2] for row, written in table.items() if written}
+        # Section 8.6: a 204 has none, a 304's is the handler's to give, and
+        # a HEAD response's is the length of the body the handler returned.
+        assert lengths == {
+            row: row[3] or (None if row[1] in (204, 304) else str(len(row[2])))
+            for row in lengths}
+
+    def test_a_status_that_cannot_be_written_is_a_failed_handler(self) -> None:
+        with _Server(RESPONSE_FROM_THE_CLIENT) as srv:
+            status, body = _raw(
+                srv.port, b"GET / HTTP/1.1\r\nHost: x\r\nX-Status: 999\r\n\r\n")
+        assert status == 500
+        answer = json.loads(body)
+        assert answer["trap_kind"] == "bad_response"
+        assert "999" in answer["error"]
 
     @pytest.mark.skipif(
         shutil.which("wasmtime") is None,

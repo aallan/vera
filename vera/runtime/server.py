@@ -18,7 +18,7 @@ A request is read here, by ``read_request``, and not by the standard library:
 its email parser notes a malformed header line as a defect and drops it with
 every line after it.  Nothing is changed or lost in silence, in either
 direction: a request the handler cannot be given as sent is refused, and a
-response header that cannot be written as returned is a failed handler.
+response that cannot be written as returned is a failed handler.
 """
 
 from __future__ import annotations
@@ -302,6 +302,9 @@ def _request_body(
         int(digits) if len(digits) < 20 else MAX_BODY_BYTES + 1))
 
 
+#: The final statuses whose response has no content, whatever the method.
+_WITHOUT_CONTENT = (204, 205, 304)
+
 #: The versions that need no `Host` and have no transfer codings.
 _WITHOUT_HOST = ("HTTP/0.9", "HTTP/1.0")
 
@@ -330,13 +333,22 @@ def read_request(
         method=line[1].decode("ascii"), path=path, headers=headers, body=body)
 
 
-def _unwritable_header(headers: dict[str, str]) -> str | None:
-    """Why a ``Response``'s *headers* cannot be written, or None.
+def _unwritable(
+    status: int, headers: dict[str, str], body: bytes, *, head: bool,
+) -> str | None:
+    """Why a handler's ``Response`` cannot be written as returned, or None.
 
-    A handler may build one from what a client sent, so a CR LF written as it
-    stands would let the client end the header and write the rest of the
-    response.
+    The one answer to that question, for the status, the headers and the
+    body.  A handler may build a header from what a client sent, so a CR LF
+    written as it stands would let the client end the header and write the
+    rest of the response.
     """
+    if not 200 <= status <= 599:
+        return (f"the response status {status} is not a final one, 200 to 599 "
+                "(RFC 9110 section 15)")
+    if body and status in _WITHOUT_CONTENT:
+        return (f"the response has a body, and a {status} has none (RFC 9110 "
+                "sections 6.4.1 and 15.3.6)")
     for name, value in headers.items():
         if not _TOKEN.fullmatch(name.encode("utf-8")):
             return (f"the response header name {name!r} is not a token "
@@ -347,6 +359,16 @@ def _unwritable_header(headers: dict[str, str]) -> str | None:
         if name.lower() == "transfer-encoding":
             return ("the response header Transfer-Encoding is the server's to "
                     "write (RFC 9112 section 6.1)")
+        if name.lower() == "content-length":
+            # With no body, a HEAD response or a 304 may give the length a
+            # GET's would have.
+            stands_for_another = not body and (head or status == 304)
+            if status == 204 or not (
+                re.fullmatch(r"[0-9]+", value) if stands_for_another
+                else value == str(len(body))
+            ):
+                return (f"the response's Content-Length {value!r} is not its "
+                        "body's length (RFC 9110 section 8.6)")
     return None
 
 
@@ -429,7 +451,9 @@ def make_server(
             status = cast("int", resp["status"])
             headers = cast("dict[str, str]", resp["headers"])
             body_out = cast("str", resp["body"])
-            unwritable = _unwritable_header(headers)
+            unwritable = _unwritable(
+                status, headers, body_out.encode("utf-8"),
+                head=self.command == "HEAD")
             if unwritable is not None:
                 self._fail(unwritable, "bad_response", [])
                 return
@@ -449,13 +473,18 @@ def make_server(
             data = body.encode("utf-8")
             self.send_response(status)
             for k, v in headers.items():
-                if k.lower() not in ("content-length",):
-                    # `send_header` writes Latin-1; a String is UTF-8, and
-                    # so are the request's values.
-                    self.send_header(k, v.encode("utf-8").decode("latin-1"))
-            self.send_header("Content-Length", str(len(data)))
+                # `send_header` writes Latin-1; a String is UTF-8, and so
+                # are the request's values.
+                self.send_header(k, v.encode("utf-8").decode("latin-1"))
+            # A 204 has no Content-Length, and a 304's is the length a 200
+            # would have, which the handler alone knows (RFC 9110 section 8.6).
+            if status not in (204, 304) and not any(
+                k.lower() == "content-length" for k in headers
+            ):
+                self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            if self.command != "HEAD":  # RFC 9110 section 9.3.2
+                self.wfile.write(data)
 
         # Same handler for every method the stdlib dispatches by name.
         do_GET = _serve
