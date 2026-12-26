@@ -71,6 +71,7 @@ from vera.builtins import (
 )
 from vera.codegen.function_table import FunctionTable, extend_core_table
 from vera.trap_registry import TRAP_KINDS, signal_instructions
+from vera.wasm.helpers import utf8_scan
 
 if TYPE_CHECKING:
     from vera.codegen.api import CompileResult
@@ -2952,6 +2953,55 @@ def _respond_err() -> str:
     )
 
 
+def _utf8_ok() -> str:
+    """Whether bytes make a ``String``, by the module's own scan."""
+    scan = utf8_scan(
+        "$p", "$n", "$i", "$lead", "$need", "$lo", "$hi", "$second")
+    return "\n".join([
+        "  (func $utf8_ok (param $p i32) (param $n i32) (result i32)",
+        "    (local $i i32) (local $lead i32) (local $need i32)",
+        "    (local $lo i32) (local $hi i32) (local $second i32)",
+        "    block $u8_bad",
+        *("      " + line for line in scan),
+        "      i32.const 1",
+        "      return",
+        "    end",
+        "    i32.const 0",
+        "  )",
+    ])
+
+
+def _respond_bad_request(lay: _Layout) -> str:
+    """Answer 400 with no headers and no body: the request holds bytes no
+    ``String`` can (spec §9.5.6), so the handler is not called."""
+    flist = lay.slab("flist")
+    return f"""  (func $respond_bad_request (param $outp i32)
+    (local $orsp i32)
+    i32.const 0
+    i32.const 0
+    i32.const {flist}
+    call $l_from_list
+    i32.const {flist + 4}
+    i32.load
+    call $l_new_resp
+    local.set $orsp
+    local.get $orsp
+    i32.const 400
+    call $l_set_status
+    drop
+    local.get $outp
+    i32.const 0
+    local.get $orsp
+    i32.const 0
+    i64.const 0
+    i32.const 0
+    i32.const 0
+    i32.const 0
+    i32.const 0
+    call $l_outparam_set
+  )"""
+
+
 def _serve_handle(
     lay: _Layout,
     req: ConstructorLayout,
@@ -3163,6 +3213,22 @@ def _serve_handle(
       local.get $e
       i32.load offset=12
       local.set $vl
+      local.get $vp0
+      local.get $vl
+      call $utf8_ok
+      i32.eqz
+      if
+        ;; not a String's bytes: 400, and the handler is not called
+        local.get $sp0
+        global.set $gc_sp
+        local.get $hdrs
+        call $drop_fields
+        local.get $req
+        call $drop_inreq
+        local.get $outp
+        call $respond_bad_request
+        return
+      end
       ;; ASCII-lowercase key copy -> GC (#305 driver parity: k.lower())
       i32.const 0
       local.set $kc
@@ -3248,8 +3314,31 @@ def _serve_handle(
       local.get $hn
       i32.lt_u
       if
-        ;; a repeated name: its value so far, ", ", this one (RFC 9110
-        ;; section 5.2, as `vera serve`'s request_headers joins them)
+        ;; a repeated name: its value so far, ", ", this one, and "; "
+        ;; for `cookie` (as `vera serve`'s request_headers joins them)
+        ;; the separator, chosen while no allocation can free $kc
+        local.get $kl
+        i32.const 6
+        i32.eq
+        if (result i32)
+          local.get $kc
+          i64.load32_u align=1
+          local.get $kc
+          i64.load16_u offset=4 align=1
+          i64.const 32
+          i64.shl
+          i64.or
+          i64.const 0x65696b6f6f63 ;; "cookie"
+          i64.eq
+        else
+          i32.const 0
+        end
+        if (result i32)
+          i32.const 0x203b ;; "; "
+        else
+          i32.const 0x202c ;; ", "
+        end
+        local.set $ch
         local.get $hv
         local.get $j
         i32.const 3
@@ -3273,7 +3362,7 @@ def _serve_handle(
         i32.load offset=4
         i32.add
         local.tee $t
-        i32.const 0x202c ;; ", "
+        local.get $ch
         i32.store16 align=1
         local.get $t
         i32.const 2
@@ -3467,6 +3556,17 @@ def _serve_handle(
     call $drop_fields
     local.get $req
     call $drop_inreq
+    local.get $buf
+    local.get $bn
+    call $utf8_ok
+    i32.eqz
+    if
+      local.get $sp0
+      global.set $gc_sp
+      local.get $outp
+      call $respond_bad_request
+      return
+    end
     local.get $buf
     call $shadow_push ;; root: body
     ;; ---- Request ADT (offsets from adt_layouts) ----
@@ -3962,8 +4062,9 @@ _SERVER_BASE_DROPS = frozenset({"error", "istream", "ostream"})
 def _server_helper_funcs(
     used: dict[str, _OpSpec], lay: _Layout, statics_base: int,
 ) -> list[str]:
-    """Adapter helpers for the server world (the byte comparison the
-    header loop uses, the method and error responders always; IO helpers
+    """Adapter helpers for the server world (the byte comparison
+    and the UTF-8 test the request is read with, the method and error
+    responders always; IO helpers
     gated by the op set)."""
     names = set(used)
     out = [
@@ -3972,8 +4073,10 @@ def _server_helper_funcs(
         "    global.set $arena_ptr\n"
         "  )",
         _BYTES_EQ_FN,
+        _utf8_ok(),
         _method_src(statics_base),
         _respond_err(),
+        _respond_bad_request(lay),
     ]
     if "print" in names:
         out.append(_ensure_handle("stdout", "$l_get_stdout"))

@@ -245,12 +245,22 @@ values of a header repeated in the request joined as `vera serve` joins
 them (Section 9.5.6), and reads the response's through `map_keys$ks` and
 `map_values$vs`.  Handlers use `map_new` / `map_insert` / `map_get`
 etc. unchanged, and every `Map` and `Set` instance runs as it does on
-the core target.  The host reads the header section before the adapter
-runs: `wasmtime serve` answers 400 where Section 9.5.6 refuses a line, a
-control character or a `Content-Length`, but for one number sent twice,
-which it accepts, and withholds `Host` and `Connection` from the handler.
-It passes on a value that is not UTF-8, which the adapter copies as it
-is.
+the core target.
+
+**What the host reads.**  The adapter answers 400 to a header value or a
+body that is not UTF-8, and 500 to a response header the host refuses, as
+Section 9.5.6 does.  The host reads the rest of the request before the
+adapter runs, and `wasmtime serve` refuses the header lines, the paths and
+the response headers `vera serve` refuses.  It differs in these:
+
+- `Host`, `Connection` and `Transfer-Encoding` do not reach the handler.
+- A request with no `Host` is answered 500, in HTTP/1.0 too, and a second
+  `Host` is accepted.
+- A malformed `chunked` body, or a body that ends early, is answered 500.
+- One `Content-Length` sent twice is accepted, a `Transfer-Encoding`
+  beside a `Content-Length` is read as `chunked`, and a coding under
+  `chunked` is left on the body.
+- The body has no limit of its own; the module's memory bounds it.
 
 **Server-world surface.**  The handler may use `IO.print` /
 `IO.stderr` (routed to the serve host's console), `IO.time` /

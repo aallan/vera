@@ -1721,7 +1721,7 @@ public fn handle(@Request -> @Response)
 }
 ```
 
-Request fields: method, path, headers (`Map<String, String>`, names in lower case, a repeated header's values joined by `", "`), body. In the match arm above the String bindings are method (`@String.2`, oldest), path (`@String.1`), body (`@String.0`, most recent). Response fields: status (`Int`), headers, body. Each request runs on a fresh instance (State cannot leak between requests); a runtime contract violation answers 500 with the trap diagnostic. It is native-only (no browser serving).
+Request fields: method, path, headers (`Map<String, String>`, names in lower case, a repeated header's values joined by `", "`, or `"; "` for `cookie`), body. A request that is not well formed, or not UTF-8, is answered 400 and never reaches the handler. In the match arm above the String bindings are method (`@String.2`, oldest), path (`@String.1`), body (`@String.0`, most recent). Response fields: status (`Int`), headers, body. Each request runs on a fresh instance (State cannot leak between requests); a runtime contract violation answers 500 with the trap diagnostic, and so does a response header with a control character in its value. It is native-only (no browser serving).
 
 ### Http effect
 

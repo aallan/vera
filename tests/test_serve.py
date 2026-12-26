@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from tests.codegen_helpers import _compile_ok
-from vera.runtime.server import BadHeader, make_server, request_headers
+from vera.runtime.server import BadRequest, make_server, request_headers
 
 
 ECHO_HANDLER = """
@@ -193,12 +193,12 @@ public fn handle(@Int -> @Int)
             make_server(result, host="127.0.0.1", port=0)
 
 
-#: Answers with each `x-` header of the request as `name=value`, joined by `;`.
+#: Answers with each `x-` header of the request, and its cookies, as `name=value`, joined by `;`.
 HEADER_ECHO = """
 private fn echo(@Map<String, String> -> @String)
   requires(true) ensures(true) effects(pure)
 {
-  string_join(array_map(array_filter(map_keys(@Map<String, String>.0), fn(@String -> @Bool) effects(pure) { string_starts_with(@String.0, "x-") }), fn(@String -> @String) effects(pure) { string_concat(@String.0, string_concat("=", option_unwrap_or(map_get(@Map<String, String>.0, @String.0), "?"))) }), ";")
+  string_join(array_map(array_filter(map_keys(@Map<String, String>.0), fn(@String -> @Bool) effects(pure) { string_starts_with(@String.0, "x-") || @String.0 == "cookie" }), fn(@String -> @String) effects(pure) { string_concat(@String.0, string_concat("=", option_unwrap_or(map_get(@Map<String, String>.0, @String.0), "?"))) }), ";")
 }
 
 public fn handle(@Request -> @Response)
@@ -224,6 +224,8 @@ HEADER_TABLE: dict[str, tuple[bytes, str | None]] = {
     "line ended by LF alone": (b"X-A: 1\n", "x-a=1"),
     "repeated name": (b"X-A: 1\r\nX-B: 2\r\nx-a: 3\r\nX-A: 4\r\n", "x-a=1, 3, 4;x-b=2"),
     "repeated name, empty values": (b"X-A:\r\nX-A: 1\r\nX-A:\r\n", "x-a=, 1, "),
+    "repeated Cookie": (
+        b"X-A: 1\r\nCookie: a=1\r\nCOOKIE: b=2\r\nX-A: 2\r\n", "cookie=a=1; b=2;x-a=1, 2"),
     "names of one length": (b"X-A: 1\r\nX-B: 2\r\n", "x-a=1;x-b=2"),
     "name not ASCII": (b"X-\xc9A: 1\r\n", None),
     "space before the colon": (b"X-A : 1\r\n", None),
@@ -238,15 +240,17 @@ HEADER_TABLE: dict[str, tuple[bytes, str | None]] = {
     "CR before the line end": (b"X-A: a\r\r\n", None),
     "VT in the value": (b"X-A: a\x0bb\r\n", None),
     "DEL in the value": (b"X-A: a\x7fb\r\n", None),
+    "value not UTF-8": (b"X-A: \xe9\r\n", None),
+    "value cut inside a character": (b"X-A: a\xe2\x82\r\n", None),
+    "value holds a surrogate": (b"X-A: \xed\xa0\x80\r\n", None),
     "Content-Length not a number": (b"Content-Length: x\r\n", None),
     "Content-Length with a sign": (b"Content-Length: +2\r\n", None),
     "two lengths": (b"Content-Length: 1\r\nContent-Length: 2\r\n", None),
 }
 
-#: The rows only `vera serve` answers so: `wasmtime serve` passes the bytes of
-#: a Latin-1 value through, and gives a handler no `Host`.
+#: The row only `vera serve` answers so: `wasmtime serve` gives a handler no
+#: `Host`, and takes two.
 NATIVE_ROWS: dict[str, tuple[bytes, str | None]] = {
-    "value not UTF-8": (b"X-A: \xe9\r\n", None),
     "second Host": (b"Host: y\r\n", None),
 }
 
@@ -312,10 +316,16 @@ class TestRequestHeaders:
         shutil.which("wasmtime") is None,
         reason="stock wasmtime CLI not installed",
     )
-    def test_the_server_world_answers_the_same_table(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("eager_gc", ["0", "1"])
+    def test_the_server_world_answers_the_same_table(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, eager_gc: str,
+    ) -> None:
+        """Again with a collection at every allocation: the adapter holds a
+        header's name and values across the allocations that join them."""
         from tests.test_wasi_target import _WasmtimeServe
         from vera.codegen.wasi import emit_wasi_component
 
+        monkeypatch.setenv("VERA_EAGER_GC", eager_gc)
         component = emit_wasi_component(_compile_ok(HEADER_ECHO), world="server")
         with _WasmtimeServe(component, tmp_path) as srv:
             assert _answers(srv.port, HEADER_TABLE) == _expected(HEADER_TABLE)
@@ -348,7 +358,7 @@ class TestRequestHeaders:
             for line, taken in ((b"x%cx: v\r\n", in_name), (b"x: v%cv\r\n", in_value)):
                 try:
                     fields = request_headers([line % byte, b"\r\n"])
-                except BadHeader:
+                except BadRequest:
                     continue
                 taken.add(byte)
                 name = f"x{chr(byte)}x".lower() if taken is in_name else "x"
@@ -377,3 +387,192 @@ public fn handle(@Request -> @Response)
             sock.sendall("GET / HTTP/1.1\r\nHost: x\r\nX-A: \u00e9\u20ac\r\n\r\n".encode())
             answer = b"".join(iter(lambda: sock.recv(4096), b""))
         assert "\r\nx-back: \u00e9\u20ac\r\n".encode() in answer
+
+
+#: Answers with the path and the body the handler was given.
+BODY_ECHO = """
+public fn handle(@Request -> @Response)
+  requires(true) ensures(true) effects(<HttpServer>)
+{
+  match @Request.0 {
+    Request(@String, @String, @Map<String, String>, @String) -> Response(200, map_new(), string_concat(@String.1, string_concat(" ", @String.0)))
+  }
+}
+"""
+
+
+def _post(headers: bytes, body: bytes, *, version: bytes = b"1.1") -> bytes:
+    return (b"POST /p HTTP/" + version + b"\r\nHost: x\r\n" + headers
+            + b"Connection: close\r\n\r\n" + body)
+
+
+def _chunks(body: bytes, coding: bytes = b"chunked") -> bytes:
+    return _post(b"Transfer-Encoding: " + coding + b"\r\n", body)
+
+
+#: A request, and its answer: the status of a refusal, or the path and body
+#: the handler was given.
+REQUEST_TABLE: dict[str, tuple[bytes, int | str]] = {
+    "body": (_post(b"Content-Length: 2\r\n", b"hi"), "/p hi"),
+    "UTF-8 body": (
+        _post(b"Content-Length: 5\r\n", "\u00e9\u20ac".encode()), "/p \u00e9\u20ac"),
+    "body not UTF-8": (_post(b"Content-Length: 3\r\n", b"a\xffb"), 400),
+    "body cut inside a character": (_post(b"Content-Length: 2\r\n", b"\xe2\x82"), 400),
+    "path starting with two slashes": (
+        b"GET //a HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", "//a "),
+    "chunked": (_chunks(b"2\r\nhi\r\nA\r\n 012345678\r\n0\r\n\r\n"), "/p hi 012345678"),
+    "chunked, no data": (_chunks(b"0\r\n\r\n"), "/p "),
+    "chunked, in capitals": (_chunks(b"2\r\nhi\r\n0\r\n\r\n", b"Chunked"), "/p hi"),
+    "chunk extension": (_chunks(b"2;a=b\r\nhi\r\n0;c\r\n\r\n"), "/p hi"),
+    "chunked trailer": (_chunks(b"2\r\nhi\r\n0\r\nX-T: 1\r\n\r\n"), "/p hi"),
+    "character over two chunks": (
+        _chunks(b"1\r\n\xc3\r\n1\r\n\xa9\r\n0\r\n\r\n"), "/p \u00e9"),
+    "UTF-8 path": (
+        "GET /\u00e9\u00e0 HTTP/1.1\r\nHost: x\r\n\r\n".encode(), "/\u00e9\u00e0 "),
+    "path not UTF-8": (b"GET /\xe9 HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+    "path ending in half a character": (b"GET /\xc3\xa0\xa0 HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+    "control character in the path": (b"GET /a\x0bb HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+    "two spaces in the request line": (b"GET  / HTTP/1.1\r\nHost: x\r\n\r\n", 400),
+    "length with leading zeros": (_post(b"Content-Length: " + b"0" * 5000 + b"2\r\n", b"hi"), "/p hi"),
+    "coding not ending in chunked": (_chunks(b"hi", b"gzip"), 400),
+    "chunked in HTTP/1.0": (
+        _post(b"Transfer-Encoding: chunked\r\n", b"0\r\n\r\n", version=b"1.0"), 400),
+    "chunked body not UTF-8": (_chunks(b"1\r\n\xc3\r\n0\r\n\r\n"), 400),
+}
+
+#: The rows only `vera serve` answers so.  `wasmtime serve` reads the framing
+#: for a component, and answers these its own way (spec §13.7).
+NATIVE_REQUESTS: dict[str, tuple[bytes, int | str]] = {
+    "HTTP/1.1 without a Host": (b"GET / HTTP/1.1\r\n\r\n", 400),
+    "HTTP/1.0 without a Host": (b"GET /p HTTP/1.0\r\n\r\n", "/p "),
+    "body shorter than its length": (_post(b"Content-Length: 9\r\n", b"hi"), 400),
+    "length over the limit": (_post(b"Content-Length: 67108865\r\n", b"hi"), 413),
+    "length over 64 bits": (_post(b"Content-Length: " + b"9" * 30 + b"\r\n", b"hi"), 413),
+    "length of 5,000 digits": (_post(b"Content-Length: " + b"9" * 5000 + b"\r\n", b"hi"), 413),
+    "chunk over the limit": (_chunks(b"4000001\r\nhi"), 413),
+    "chunks over the limit together": (_chunks(b"1\r\na\r\n4000000\r\nhi"), 413),
+    "chunk size not hexadecimal": (_chunks(b"g\r\nhi\r\n0\r\n\r\n"), 400),
+    "chunk size with a sign": (_chunks(b"+2\r\nhi\r\n0\r\n\r\n"), 400),
+    "chunk size ended by LF alone": (_chunks(b"2\nhi\r\n0\r\n\r\n"), 400),
+    "chunk longer than its size": (_chunks(b"2\r\nhip\r\n0\r\n\r\n"), 400),
+    "chunk shorter than its size": (_chunks(b"9\r\nhi\r\n"), 400),
+    "chunked, no last chunk": (_chunks(b"2\r\nhi\r\n"), 400),
+    "chunked, trailer not ended": (_chunks(b"2\r\nhi\r\n0\r\nX-T: 1\r\n"), 400),
+    "chunked, trailer malformed": (_chunks(b"0\r\nX T: 1\r\n\r\n"), 400),
+    "chunked with a length": (
+        _post(b"Transfer-Encoding: chunked\r\nContent-Length: 2\r\n", b"0\r\n\r\n"), 400),
+    "coding under chunked": (_chunks(b"0\r\n\r\n", b"gzip, chunked"), 501),
+}
+
+
+def _request_answers(
+    port: int, table: dict[str, tuple[bytes, int | str]], *, end: bool,
+) -> dict[str, int | str]:
+    out: dict[str, int | str] = {}
+    for name, (request, _) in table.items():
+        status, body = _raw(port, request, end=end)
+        out[name] = body if status == 200 else status
+    return out
+
+
+#: Answers with one header, named and valued by the request's `x-name` and
+#: `x-value`, decoded as a program decodes a query.
+HEADER_FROM_THE_CLIENT = """
+private fn field(@Map<String, String>, @String -> @String)
+  requires(true) ensures(true) effects(pure)
+{
+  match url_decode(option_unwrap_or(map_get(@Map<String, String>.0, @String.0), "")) {
+    Ok(@String) -> @String.0,
+    Err(@String) -> "undecodable"
+  }
+}
+
+public fn handle(@Request -> @Response)
+  requires(true) ensures(true) effects(<HttpServer>)
+{
+  match @Request.0 {
+    Request(@String, @String, @Map<String, String>, @String) -> Response(200, map_insert(map_new(), field(@Map<String, String>.0, "x-name"), field(@Map<String, String>.0, "x-value")), "body")
+  }
+}
+"""
+
+#: A response header's name and value, percent-encoded, and the answer's
+#: status.
+RESPONSE_TABLE: dict[str, tuple[str, str, int]] = {
+    "plain": ("x-a", "1", 200),
+    "tab in the value": ("x-a", "a%09b", 200),
+    "UTF-8 value": ("x-a", "%C3%A9", 200),
+    "empty value": ("x-a", "", 200),
+    "a header split off": ("x-a", "1%0D%0ASet-Cookie: s=1", 500),
+    "a body split off": ("x-a", "1%0D%0A%0D%0Asplit", 500),
+    "LF in the value": ("x-a", "1%0ASet-Cookie: s=1", 500),
+    "CR in the value": ("x-a", "1%0Db", 500),
+    "NUL in the value": ("x-a", "1%00b", 500),
+    "ESC in the value": ("x-a", "1%1Bb", 500),
+    "DEL in the value": ("x-a", "1%7Fb", 500),
+    "empty name": ("", "1", 500),
+    "space in the name": ("x a", "1", 500),
+    "colon in the name": ("x-a:b", "1", 500),
+    "CR LF in the name": ("x-a%0D%0AX-B", "1", 500),
+    "name not ASCII": ("x-%C3%A9", "1", 500),
+    "a framing of its own": ("Transfer-Encoding", "chunked", 500),
+}
+
+
+def _response_statuses(port: int) -> dict[str, int]:
+    out = {}
+    for name, (field, value, _) in RESPONSE_TABLE.items():
+        with socket.create_connection(("127.0.0.1", port), timeout=30) as sock:
+            sock.sendall(
+                f"GET / HTTP/1.1\r\nHost: x\r\nX-Name: {field}\r\nX-Value: {value}"
+                "\r\nConnection: close\r\n\r\n".encode())
+            answer = b"".join(iter(lambda: sock.recv(4096), b""))
+        out[name] = int(answer.split(b" ", 2)[1])
+        assert b"\r\nset-cookie" not in answer.lower(), name
+        assert not answer.endswith(b"split"), name
+    return out
+
+
+class TestNothingChangedInSilence:
+    """What the handler is given is what was sent, and what is sent is what it
+    returned; anything else is an answer that says so."""
+
+    def test_repro_a_response_header_cannot_split_the_response(self) -> None:
+        with _Server(HEADER_FROM_THE_CLIENT) as srv:
+            status, body = _raw(
+                srv.port, b"GET / HTTP/1.1\r\nHost: x\r\nX-Name: x-a\r\n"
+                b"X-Value: 1%0D%0ASet-Cookie: s=1\r\n\r\n")
+        assert status == 500
+        answer = json.loads(body)
+        assert answer["trap_kind"] == "bad_response"
+        assert "x-a" in answer["error"]
+        assert answer["frames"] == []
+
+    def test_vera_serve_answers_the_requests(self) -> None:
+        table = REQUEST_TABLE | NATIVE_REQUESTS
+        with _Server(BODY_ECHO) as srv:
+            assert _request_answers(srv.port, table, end=True) == {
+                name: answer for name, (_, answer) in table.items()}
+
+    def test_vera_serve_answers_the_responses(self) -> None:
+        with _Server(HEADER_FROM_THE_CLIENT) as srv:
+            assert _response_statuses(srv.port) == {
+                name: status for name, (_, _, status) in RESPONSE_TABLE.items()}
+
+    @pytest.mark.skipif(
+        shutil.which("wasmtime") is None,
+        reason="stock wasmtime CLI not installed",
+    )
+    def test_the_server_world_answers_alike(self, tmp_path: Path) -> None:
+        from tests.test_wasi_target import _WasmtimeServe
+        from vera.codegen.wasi import emit_wasi_component
+
+        for name, source in (("b", BODY_ECHO), ("h", HEADER_FROM_THE_CLIENT)):
+            component = emit_wasi_component(_compile_ok(source), world="server")
+            with _WasmtimeServe(component, tmp_path, f"{name}.wat") as srv:
+                if source is BODY_ECHO:
+                    assert _request_answers(srv.port, REQUEST_TABLE, end=False) == {
+                        name: answer for name, (_, answer) in REQUEST_TABLE.items()}
+                else:
+                    assert _response_statuses(srv.port) == {
+                        name: status for name, (_, _, status) in RESPONSE_TABLE.items()}

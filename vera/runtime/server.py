@@ -14,9 +14,11 @@ carries the trap diagnostic (``trap_kind``, message, frames), the same
 envelope shape ``vera run --json`` uses.  Handler ``IO.print`` output
 is forwarded to the server console.
 
-A request's header section is read here, by ``request_headers``, and not by
-the standard library's email parser, which notes a malformed line as a
-defect and drops it with every line after it.
+A request is read here, by ``read_request``, and not by the standard library:
+its email parser notes a malformed header line as a defect and drops it with
+every line after it.  Nothing is changed or lost in silence, in either
+direction: a request the handler cannot be given as sent is refused, and a
+response header that cannot be written as returned is a failed handler.
 """
 
 from __future__ import annotations
@@ -150,71 +152,202 @@ def _validate_handler(result: CompileResult) -> None:
     validate_handler(result, context="vera serve")
 
 
-class BadHeader(ValueError):
-    """A request whose header section cannot reach the handler as sent."""
+#: The most bytes of a request body the driver reads: more is a 413.
+MAX_BODY_BYTES = 64 * 1024 * 1024
 
 
+class BadRequest(ValueError):
+    """A request that cannot reach the handler as sent, and its answer."""
+
+    def __init__(self, reason: str, status: int = 400) -> None:
+        super().__init__(reason)
+        self.status = status
+
+
+_TOKEN_CLASS = rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
 #: A field name is a token (RFC 9110 sections 5.1 and 5.6.2).
-_TOKEN = re.compile(rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
+_TOKEN = re.compile(_TOKEN_CLASS)
+#: What a field value cannot hold: any control character but a tab.
 _CONTROL = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")
+#: Method, target and version with one space between them (RFC 9112 section
+#: 3).  The standard library has read the version, or found there is none.
+_REQUEST_LINE = re.compile(
+    b"(" + _TOKEN_CLASS + rb") ([^\x00-\x20\x7f]+)(?: HTTP/[0-9.]+)?")
+_CHUNK_SIZE = re.compile(rb"([0-9A-Fa-f]+)[ \t]*(?:;[^\r\n]*)?\r\n")
+
+
+def _text(data: bytes, what: str) -> str:
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise BadRequest(
+            f"{what} is not UTF-8, which a String cannot hold") from None
+
+
+def _without_line_end(line: bytes) -> bytes:
+    return line.removesuffix(b"\n").removesuffix(b"\r")
 
 
 def request_headers(lines: list[bytes]) -> dict[str, str]:
     """The ``Request``'s headers, from a header section's lines as received.
 
-    The one statement of what ``vera serve`` makes of a header section: each
-    field reaches the handler whole, or ``BadHeader`` refuses the request.
-    Names are lower-cased, and the values of a repeated name are joined by
-    ``", "`` in the order received (RFC 9110 sections 5.1 and 5.2).  *lines*
-    keep their line ends, a bare LF counting as one (RFC 9112 section 2.2),
-    and finish with the empty line.
+    Each field reaches the handler whole, or ``BadRequest`` refuses the
+    request.  Names are lower-cased, and the values of a repeated name are
+    joined in the order received (RFC 9110 sections 5.1 and 5.2) by ``", "``,
+    or by ``"; "`` for ``Cookie`` (RFC 9113 section 8.2.3).  *lines* keep
+    their line ends, a bare LF counting as one (RFC 9112 section 2.2), and
+    finish with the empty line.
     """
     headers: dict[str, str] = {}
-    ended = False
     for number, line in enumerate(lines, start=1):
-        def refuse(problem: str, section: str, at: int = number) -> BadHeader:
-            return BadHeader(f"header line {at} {problem} (RFC {section})")
-
+        where = f"header line {number}"
         if not line.endswith(b"\n"):
             break
-        text = line[:-1].removesuffix(b"\r")
+        text = _without_line_end(line)
         if not text:
-            ended = True
-            break
+            return headers
         if text[0] in b" \t":
-            raise refuse(
-                "starts with whitespace: a value cannot be folded over lines",
-                "9112 section 5.2")
+            raise BadRequest(
+                f"{where} starts with whitespace: a value cannot be folded "
+                "over lines (RFC 9112 section 5.2)")
         name_bytes, colon, value_bytes = text.partition(b":")
         if not colon or not _TOKEN.fullmatch(name_bytes):
-            raise refuse(
-                "is not a name, a colon and a value: a name is one or more "
-                "of the ASCII letters, digits and !#$%&'*+-.^_`|~",
-                "9110 section 5.1")
+            raise BadRequest(
+                f"{where} is not a name, a colon and a value: a name is one "
+                "or more of the ASCII letters, digits and !#$%&'*+-.^_`|~ "
+                "(RFC 9110 section 5.1)")
         name = name_bytes.decode("ascii").lower()
         value_bytes = value_bytes.strip(b" \t")  # RFC 9112 section 5.1
         if _CONTROL.search(value_bytes):
-            raise refuse(
-                f"has a control character in the value of {name}",
-                "9110 section 5.5")
-        try:
-            value = value_bytes.decode("utf-8")
-        except UnicodeDecodeError:
-            raise refuse(
-                f"has a value of {name} that is not UTF-8, which a String "
-                "cannot hold", "9110 section 5.5") from None
+            raise BadRequest(
+                f"{where} has a control character in the value of {name} "
+                "(RFC 9110 section 5.5)")
+        value = _text(value_bytes, f"{where}'s value of {name}")
         if name in headers:
             if name == "host":
-                raise refuse("is a second Host", "9112 section 3.2")
-            value = f"{headers[name]}, {value}"
+                raise BadRequest(
+                    f"{where} is a second Host (RFC 9112 section 3.2)")
+            separator = "; " if name == "cookie" else ", "
+            value = f"{headers[name]}{separator}{value}"
         headers[name] = value
-    if not ended:
-        raise BadHeader(
-            "the header section ends before its empty line (RFC 9112 section 8)")
-    if not re.fullmatch(r"[0-9]+", headers.get("content-length", "0")):
-        raise BadHeader(
+    raise BadRequest(
+        "the header section ends before its empty line (RFC 9112 section 8)")
+
+
+def _exactly(stream: io.BufferedIOBase, size: int) -> bytes:
+    data = stream.read(size)
+    if len(data) < size:
+        raise BadRequest("the body ends before its length (RFC 9112 section 8)")
+    return data
+
+
+def _within_limit(size: int) -> int:
+    if size > MAX_BODY_BYTES:
+        raise BadRequest(f"the body is over {MAX_BODY_BYTES} bytes", 413)
+    return size
+
+
+def _chunked_body(stream: io.BufferedIOBase) -> bytes:
+    """A chunked body, decoded (RFC 9112 section 7.1).  Its trailer section is
+    read as a header section is, and dropped (section 7.1.2)."""
+    body = bytearray()
+    while True:
+        match = _CHUNK_SIZE.fullmatch(stream.readline(4096))
+        if match is None:
+            raise BadRequest(
+                "a chunk's size line is not hexadecimal digits and CR LF "
+                "(RFC 9112 section 7.1)")
+        size = int(match[1], 16)
+        if size == 0:
+            break
+        _within_limit(len(body) + size)
+        body += _exactly(stream, size)
+        if _exactly(stream, 2) != b"\r\n":
+            raise BadRequest(
+                "a chunk is not the length its size says (RFC 9112 section 7.1)")
+    trailer: list[bytes] = []
+    while len(trailer) < 100 and (not trailer or _without_line_end(trailer[-1])):
+        trailer.append(stream.readline(65536))
+    request_headers(trailer)
+    return bytes(body)
+
+
+def _request_body(
+    headers: dict[str, str], version: str, stream: io.BufferedIOBase,
+) -> bytes:
+    """The body's bytes, by the framing *headers* give (RFC 9112 section 6)."""
+    coding = headers.get("transfer-encoding")
+    length = headers.get("content-length")
+    if coding is not None:
+        if length is not None or version in _WITHOUT_HOST:
+            raise BadRequest(
+                "Transfer-Encoding stands beside a Content-Length or in "
+                f"{version} (RFC 9112 section 6.1)")
+        if coding.lower() == "chunked":
+            return _chunked_body(stream)
+        if re.search(r",[ \t]*chunked\Z", coding.lower()):
+            raise BadRequest(
+                "the one transfer coding read is chunked (RFC 9112 section "
+                "6.1)", 501)
+        raise BadRequest(
+            "Transfer-Encoding does not end in chunked (RFC 9112 section 6.3)")
+    if length is None:
+        return b""
+    if not re.fullmatch(r"[0-9]+", length):
+        raise BadRequest(
             "Content-Length is not one decimal number (RFC 9112 section 6.3)")
-    return headers
+    digits = length.lstrip("0") or "0"
+    # `int` refuses a numeral of thousands of digits, which is over the limit.
+    return _exactly(stream, _within_limit(
+        int(digits) if len(digits) < 20 else MAX_BODY_BYTES + 1))
+
+
+#: The versions that need no `Host` and have no transfer codings.
+_WITHOUT_HOST = ("HTTP/0.9", "HTTP/1.0")
+
+
+def read_request(
+    request_line: bytes, version: str, header_lines: list[bytes],
+    stream: io.BufferedIOBase,
+) -> HttpRequestData:
+    """The ``Request`` a handler is given, from what the socket gave.
+
+    The one statement of what ``vera serve`` makes of a request: the method,
+    the target, each header and the body reach the handler as sent, or
+    ``BadRequest`` says which answer the request gets.
+    """
+    line = _REQUEST_LINE.fullmatch(_without_line_end(request_line))
+    if line is None:
+        raise BadRequest(
+            "the request line is not a method, a target and a version with "
+            "one space between them (RFC 9112 section 3)")
+    path = _text(line[2], "the request target")
+    headers = request_headers(header_lines)
+    if version not in _WITHOUT_HOST and "host" not in headers:
+        raise BadRequest("there is no Host (RFC 9112 section 3.2)")
+    body = _text(_request_body(headers, version, stream), "the body")
+    return HttpRequestData(
+        method=line[1].decode("ascii"), path=path, headers=headers, body=body)
+
+
+def _unwritable_header(headers: dict[str, str]) -> str | None:
+    """Why a ``Response``'s *headers* cannot be written, or None.
+
+    A handler may build one from what a client sent, so a CR LF written as it
+    stands would let the client end the header and write the rest of the
+    response.
+    """
+    for name, value in headers.items():
+        if not _TOKEN.fullmatch(name.encode("utf-8")):
+            return (f"the response header name {name!r} is not a token "
+                    "(RFC 9110 section 5.1)")
+        if _CONTROL.search(value.encode("utf-8")):
+            return (f"the value of the response header {name} has a control "
+                    "character (RFC 9110 section 5.5)")
+        if name.lower() == "transfer-encoding":
+            return ("the response header Transfer-Encoding is the server's to "
+                    "write (RFC 9112 section 6.1)")
+    return None
 
 
 class _LineRecorder(io.BufferedIOBase):
@@ -245,42 +378,31 @@ def make_server(
     _validate_handler(result)
 
     class _Handler(http.server.BaseHTTPRequestHandler):
-        _request_headers: dict[str, str]
+        raw_requestline: bytes
+        _header_lines: list[bytes]
 
         def parse_request(self) -> bool:
             # The standard library reads the request line and the header
-            # section's lines, within its limits; what the lines say is
-            # `request_headers`' answer, never `self.headers`.
+            # section's lines, within its limits; what they say is
+            # `read_request`'s answer, never `self.headers` or `self.path`.
             stream = self.rfile
             recorder = _LineRecorder(stream)
             self.rfile = recorder
             try:
-                parsed = super().parse_request()
+                return super().parse_request()
             finally:
                 self.rfile = stream
-            if not parsed:
-                return False
-            try:
-                self._request_headers = request_headers(recorder.lines)
-            except BadHeader as exc:
-                self.send_error(400, "Bad request header", str(exc))
-                return False
-            return True
+                self._header_lines = recorder.lines
 
         # One fresh execute() per request — perfect isolation.
         def _serve(self) -> None:
-            length = int(self._request_headers.get("content-length", "0"))
-            body = (
-                self.rfile.read(length).decode("utf-8", errors="replace")
-                if length
-                else ""
-            )
-            request = HttpRequestData(
-                method=self.command,
-                path=self.path,
-                headers=self._request_headers,
-                body=body,
-            )
+            try:
+                request = read_request(
+                    self.raw_requestline, self.request_version,
+                    self._header_lines, self.rfile)
+            except BadRequest as exc:
+                self.send_error(exc.status, explain=str(exc))
+                return
             try:
                 er = execute(
                     result, fn_name="handle", http_request=request,
@@ -293,13 +415,8 @@ def make_server(
                 # connection is always answered.  Before #1302 a host
                 # callback's exception escaped this handler entirely and
                 # the request went unanswered.
-                payload = json.dumps({
-                    "error": str(trap),
-                    "trap_kind": trap.kind,
-                    "frames": [f.to_dict() for f in trap.frames],
-                }, allow_nan=False)
-                self._respond(500, {"content-type": "application/json"},
-                              payload)
+                self._fail(str(trap), trap.kind,
+                           [f.to_dict() for f in trap.frames])
                 if trap.stdout:
                     sys.stdout.write(trap.stdout)
                 return
@@ -312,7 +429,19 @@ def make_server(
             status = cast("int", resp["status"])
             headers = cast("dict[str, str]", resp["headers"])
             body_out = cast("str", resp["body"])
+            unwritable = _unwritable_header(headers)
+            if unwritable is not None:
+                self._fail(unwritable, "bad_response", [])
+                return
             self._respond(status, headers, body_out)
+
+        def _fail(
+            self, error: str, kind: str, frames: list[dict[str, object]],
+        ) -> None:
+            payload = json.dumps(
+                {"error": error, "trap_kind": kind, "frames": frames},
+                allow_nan=False)
+            self._respond(500, {"content-type": "application/json"}, payload)
 
         def _respond(
             self, status: int, headers: dict[str, str], body: str,
