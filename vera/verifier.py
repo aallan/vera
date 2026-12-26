@@ -17395,11 +17395,12 @@ def _path_if(
     branch is asked under it and a fact learned in the branch is held under
     it (`SmtContext._guard_fact`)."""
     yield expr.condition, path
-    condition = smt.stated(smt.translate_expr(expr.condition, path.env))
-    with smt.branch(condition):
+    then_runs, else_runs = smt.side_conditions(
+        smt.translate_expr(expr.condition, path.env))
+    with smt.branch(then_runs):
         yield expr.then_branch, path
     if expr.else_branch is not None:
-        with smt.branch(z3.Not(condition)):
+        with smt.branch(else_runs):
             yield expr.else_branch, path
 
 
