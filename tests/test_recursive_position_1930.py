@@ -348,6 +348,58 @@ public fn go(@Int -> @Int)
     assert trap is not None and "Refinement violation" in str(trap)
 
 
+@pytest.mark.parametrize("site", _SITES)
+def test_repro_2072_a_handled_bodys_leaf_is_not_refused(site: str) -> None:
+    """A statement of a handled body can establish what the next needs, and
+    the walk does not know it, so a leaf there is disclosed: this program is
+    valid, and was refused where the leaf was decided by itself."""
+    value = ("handle[Exn<Int>] { throw(@Int) -> None } in "
+             "{ check(@Int.0); wrap(@Int.0) }")
+    body, result = {
+        "let": (f"let @Option<Small> = {value};\n  take(@Option<Small>.0)",
+                "@Int"),
+        "argument": (f"take({value})", "@Int"),
+        "return": (value, "@Option<Small>")}[site]
+    verified = pipeline.verify(f"""
+type Small = {{ @Int | @Int.0 < 10 }};
+
+private fn check(@Int -> @Unit)
+  requires(true)
+  ensures(@Int.0 < 10)
+  effects(<Exn<Int>>)
+{{
+  if @Int.0 < 10 then {{ () }} else {{ throw(0) }}
+}}
+
+private fn wrap(@Int -> @Option<Int>)
+  requires(true)
+  ensures(@Option<Int>.result == Some(@Int.0))
+  effects(pure)
+{{
+  Some(@Int.0)
+}}
+
+private fn take(@Option<Small> -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  1
+}}
+
+public fn go(@Int -> {result})
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  {body}
+}}
+""", file=FILE, reconcile=True)
+    assert verified.ok, [d.format() for d in verified.errors]
+    assert [(o.status, o.error_code) for o in verified.obligations
+            if o.fn_name == "go" and o.kind == "refine_bind"] == [_DISCLOSED]
+
+
 def test_repro_1930_the_tails_row_holds_it_to_the_data_type() -> None:
     """The row's shape: at the `let`, beside the first link's `Link.0` row
     (held to `Small`), one row at `Link.1` held to `Chain<Small>` itself,

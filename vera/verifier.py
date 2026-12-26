@@ -4579,9 +4579,14 @@ class ContractVerifier:
         answers is a component's that the binding walk decides by itself
         (:meth:`_decide_below_head`).  One query over the whole value has
         one verdict, and written to every row it refused a component that
-        holds beside one that does not (#2072)."""
+        holds beside one that does not (#2072).
+
+        A value a ``handle`` yields is not: the facts a statement of the
+        handled body establishes for the next are not all known to the walk,
+        so a row it refuses at a leaf there may be one the program meets."""
         frame = self._fn_frames[-1] if self._fn_frames else None
-        if frame is None:
+        if (frame is None
+                or next(_handle_value_skeleton(node), None) is not None):
             return False
         rows = self._rows_answered(frame, node, "refine_bind")
         walked = {r.id for r in _below_head_rows(frame)}

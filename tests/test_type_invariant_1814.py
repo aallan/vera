@@ -720,11 +720,15 @@ public fn g(@Array<Option<Int>> -> @Int)
 def test_a_withheld_element_fact_leaves_the_goal_unproved() -> None:
     """A goal whose element fact is withheld (a payload predicate calling a
     helper) is incomplete, so the narrowing of an arbitrary array into
-    `Array<RS>` is not proved by the `true` that is left."""
+    `Array<RS>` is not proved by the `true` that is left: that is the
+    element's own predicate, which has its own row (#2072), and the
+    payload's row is disclosed."""
     verified = pipeline.verify(_WITHHELD_NESTED_GOAL, file=FILE)
-    rows = [o.status for o in verified.obligations
+    rows = [(o.expr_text.partition(" ")[2], o.status, o.error_code or "")
+            for o in verified.obligations
             if o.fn_name == "g" and o.kind == "refine_bind"]
-    assert rows and "verified" not in rows, rows
+    assert rows == [("[array element]", "verified", ""),
+                    ("[array element.Some.0]", "tier3_unguarded", "E506")]
 
 
 _NO_BINDER = """\
@@ -1082,7 +1086,7 @@ def test_repro_an_element_predicate_withheld_leaves_the_position_incomplete() ->
     verifier._translate_refined_predicate = (  # type: ignore[method-assign]
         lambda smt, ty, term: shared > 0)
     verifier._nested_refinement_facts = (  # type: ignore[method-assign]
-        lambda smt, ty, term, seen: ([], True))
+        lambda smt, ty, term, seen, at=None: ([], True))
     carrier = SimpleNamespace(projection=None,
                               element_type=RefinedType(INT, positive))
     facts, complete = verifier._element_facts(
