@@ -181,6 +181,9 @@ class Row:
     target: Type | None
     guard: Guard
     path: tuple[str, ...] = ()
+    #: For a component's row at a value: the type the value is held to,
+    #: which *path* starts from (*target* is what it states at the end).
+    whole: Type | None = None
     evaluation: Evaluation = BODY
     #: For a binder row: the value the binder takes apart.
     source: Source | None = None
@@ -717,6 +720,7 @@ class _Builder:
         source: Source | None = None, answer: ast.Node | None = None,
         answer_path: tuple[str, ...] = (),
         answer_row: int | None = None, handed: bool = False,
+        whole: Type | None = None,
     ) -> int:
         """List one row; returns its id.  *answer* names the node whose
         row at *answer_path* answers this one (resolved once every row is
@@ -728,7 +732,7 @@ class _Builder:
         span = stage if stage is not None else node.span
         row = Row(
             id=len(self.rows), node=node, kind=kind, fn=self.fn,
-            target=target, guard=guard, path=path,
+            target=target, guard=guard, path=path, whole=whole,
             evaluation=self._evaluation[-1] if evaluation is None else evaluation,
             source=source, answered_by=answer_row, handed=handed,
             content_key=(self.fn, kind, _expr_text(node),
@@ -1704,8 +1708,8 @@ class _Builder:
                      if not tuple_path or not isinstance(rty, RefinedType)
                      else self._guard_at(e, rty) if decomposed and not store
                      else unguarded(REASON_TUPLE_UNDECOMPOSED))
-            self.add("refine_bind", e, target=rty, path=p, guard=guard,
-                     answer=boundary, answer_path=p)
+            self.add("refine_bind", e, target=rty, path=p, whole=_strip(req),
+                     guard=guard, answer=boundary, answer_path=p)
 
     def _tree_rows(
         self, tree: narrowing.Coercion, node: ast.Node, *,
