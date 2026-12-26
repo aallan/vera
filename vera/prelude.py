@@ -86,7 +86,7 @@ LIBRARY_DIR = Path(__file__).parent / "library"
 #: order of the source buffer the injected declarations' spans index into.
 LIBRARY_FILES: tuple[str, ...] = (
     "core", "option", "result", "array", "string", "io", "math", "json",
-    "html", "markdown", "decimal", "request", "response",
+    "html", "markdown", "decimal", "regex", "request", "response",
 )
 
 @functools.lru_cache(maxsize=None)
@@ -282,9 +282,11 @@ def reserved_type_names() -> frozenset[str]:
     """The type names no declaration may take: the prelude's data types,
     the built-in data types and the built-in type names (#1469).  A
     ``data`` declaration, a ``type`` alias or a type parameter of one of
-    these names is refused at check (E158)."""
-    return (prelude_adt_names() | frozenset(BUILTIN_ADT_NAMES)
-            | frozenset(BUILTIN_TYPE_NAMES))
+    these names is refused at check (E158).  A library data type in the
+    reserved namespace is not here, as a function there is not in
+    :func:`reserved_function_names`: E154 refuses any name there."""
+    return (frozenset(n for n in prelude_adt_names() if not in_library_namespace(n))
+            | frozenset(BUILTIN_ADT_NAMES) | frozenset(BUILTIN_TYPE_NAMES))
 
 
 @functools.lru_cache(maxsize=1)
@@ -344,8 +346,8 @@ def _file_names(name: str) -> frozenset[str]:
     """The functions and data types the library file *name* declares, its
     `vera_` helpers among them, read off the file, so a declaration joins by
     being written there.  No other library file names one of the maths
-    file's or the `Decimal` file's, so a program is compiled with either
-    only when it, or a module it imports, does (#1731): the maths file is
+    file's, the `Decimal` file's or the regular expressions', so a program is
+    compiled with one only when it, or a module it imports, does (#1731): the maths file is
     about 1,500 lines, and checking it into every program made a trivial
     program's compile nine times slower."""
     return frozenset(
@@ -824,9 +826,10 @@ def prelude_declarations(
     # in for one, and none is skipped: the prelude is a module whose names
     # are its own.
     #
-    # The Json, HtmlNode and Decimal files, and each HttpServer type's (#305), only
-    # when the program or a module it imports uses them (a Json value
-    # triggers heap allocation; the accessors call map_get and the like).
+    # The Json, HTML, Markdown, maths, Decimal and regular expression files,
+    # and each HttpServer type's (#305), only when the program or a module it
+    # imports uses them (a Json value triggers heap allocation; the accessors
+    # call map_get and the like).
     # A module's demand is per type (PR #1508 review).
     entry_http = _source_mentions_http_server(program)
     demanded = {
@@ -839,7 +842,7 @@ def prelude_declarations(
         **{
             name: (_mentions(program, _file_names(name))
                    or _modules_demand(modules, _file_names(name)))
-            for name in ("math", "decimal")
+            for name in ("math", "decimal", "regex")
         },
         **{
             http_type.lower(): entry_http or _modules_demand(

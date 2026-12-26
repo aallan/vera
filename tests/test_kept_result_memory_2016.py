@@ -70,6 +70,7 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/library/decimal.vera",
     "vera/library/html.vera",
     "vera/library/markdown.vera",
+    "vera/library/regex.vera",
     "vera/library/string.vera",
 ])
 
@@ -157,6 +158,13 @@ _MD_WALK = 0
 _HTML_TO_STRING = 224
 _HTML_QUERY = 152
 _HTML_TEXT = 72
+# The four regular expression functions are Vera code in the library (#1731):
+# the pattern's tree, its program and the machine's threads, trails and
+# visited array are dropped when the call returns.  Each is linear in the
+# input (`tests/test_regex_in_module_1731.py`).
+_REGEX = 1200
+_REGEX_FIND_ALL = 1768
+_REGEX_REPLACE = 1392
 # `html_parse("<p>a</p>")` is Vera code there too: it keeps the tree, 196
 # bytes with the cell's own 12 (the `Ok` 16, the document 24, its `None` 16
 # and its array of one 16, the element 32, its name 8, its empty map 24 and
@@ -299,10 +307,14 @@ CELLS: dict[str, Cell] = {
                        'html_query(@HtmlNode.0, "p")', 36, _HTML_QUERY),
     "html_text": Cell("String", _H, "html_text(@HtmlNode.0)", 24, _HTML_TEXT),
     "html_attr": Cell("Option<String>", _H, 'html_attr(@HtmlNode.0, "k")', 28),
-    "regex_match": Cell("Result<Bool, String>", "", 'regex_match("ab", "a")', 28),
-    "regex_find": Cell("Result<Option<String>, String>", "", 'regex_find("ab", "a")', 52),
-    "regex_find_all": Cell("Result<Array<String>, String>", "", 'regex_find_all("ab", "a")', 52),
-    "regex_replace": Cell("Result<String, String>", "", 'regex_replace("ab", "a", "c")', 36),
+    # A constructor's block holding a `String` or an array is the module's 24
+    # bytes, its fields rounded up to 8, where a host's was 16.
+    "regex_match": Cell("Result<Bool, String>", "", 'regex_match("ab", "a")', 28, _REGEX),
+    "regex_find": Cell("Result<Option<String>, String>", "", 'regex_find("ab", "a")', 60, _REGEX),
+    "regex_find_all": Cell("Result<Array<String>, String>", "", 'regex_find_all("ab", "a")', 60,
+                           _REGEX_FIND_ALL),
+    "regex_replace": Cell("Result<String, String>", "", 'regex_replace("ab", "a", "c")', 44,
+                          _REGEX_REPLACE),
     "int_to_string": Cell("String", "", "int_to_string(-12345)", 32, _DIGITS),
     "bool_to_string": Cell("String", "", "bool_to_string(true)", 16),
     "nat_to_string": Cell("String", "", "nat_to_string(7)", 24, _DIGITS),
@@ -427,6 +439,11 @@ _ALLOCATOR_HELD: dict[tuple[str, str], tuple[int | Fraction, str]] = {
         "blocks where only a 1-byte request fits, so one stays stranded per "
         "kept result: 60 bytes a result against a bound of 52 "
         "(the allocator's, reproduced on main without JSON)")),
+    ("regex_replace", "eager"): (Fraction(170, 3), (
+        "the last word of an `Ok(String)`'s block is padding no store "
+        "writes, so a block reused for one can hold a stale address there, "
+        "and the conservative scan keeps the block it names: 56.7 bytes a "
+        "result against a bound of 44")),
     # The live bytes of these, by the `marked_bytes` counter, are the bound
     # exactly; the rest is the holes first fit leaves.
     **{(name, "eager"): (held, (

@@ -58,7 +58,7 @@ Every Vera program implicitly has access to a **standard prelude** that provides
 
 In addition, Option/Result combinators (`option_unwrap_or`, `option_map`, `option_and_then`, `result_unwrap_or`, `result_map`) and array operations (`array_slice`, `array_map`, `array_filter`, `array_fold`) are automatically available.
 
-The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `io`, `math`, `json`, `html`, `markdown`, `decimal`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Decimal`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions, and the `markdown` and `math` files only when one of them names their functions (`MdBlock` and `MdInline` are built-in types); the rest are part of every program.
+The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `io`, `math`, `json`, `html`, `markdown`, `decimal`, `regex`, `request`, `response`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Decimal`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions, and the `markdown`, `math` and `regex` files only when one of them names their functions (`MdBlock` and `MdInline` are built-in types); the rest are part of every program.
 
 An operation of the `IO` effect may be defined in the library rather than by a host: the function `io_op` in `io.vera` is the definition of the operation `IO.op`.  Its declaration is where the operation's signature is written; a qualified call `IO.op(...)` is a call of it, reached as a call of any library function is; and it is not a built-in a program calls by its own name (a call `io_op(...)` is refused as a call of an unknown function, E200, and a declaration of that name as a redefinition, E151).  `IO.read_file` and `IO.write_file` are defined so (Section 9.5.1).
 
@@ -2007,9 +2007,85 @@ This function is pure. It performs no effects. It pairs with the `Inference.embe
 
 ### 9.6.20 Regular Expressions
 
-Four pure functions for pattern matching on strings using regular expressions. All accept patterns in standard regex syntax and return `Result` types to safely handle invalid patterns. A pattern or a replacement the runtime's engine will not take is an `Err` too, never a trap: a malformed one, and on the Python runtime a repetition count past its engine's bound (`a{4294967296}`), a pattern nested past its parser's depth, and a replacement naming a group the pattern does not define (`\g<foo>`, whether or not the pattern matches). Any other failure of the host on its input is an `Err` naming the function (Chapter 12, Section 12.7.4).
+Four pure functions match a pattern against a string. The pattern language is the one this section states: it is regular, it is read over code points, a match costs time linear in the input for a fixed pattern, and a pattern outside it is refused with an `Err` this section states.
 
-#### regex\_match
+#### Characters and positions
+
+The input, the pattern and the replacement are each a sequence of Unicode scalar values (*code points*), as every `String` is (Chapter 2, Section 2.2). A *position* is a boundary between two code points, or the start or the end of the string; positions are reported as byte offsets, as `string_index_of` reports them (Section 9.6.13).
+
+#### The pattern language
+
+```ebnf
+pattern     = branch ("|" branch)*
+branch      = piece+
+piece       = atom quantifier?
+atom        = LITERAL | "\" META | "." | class | shorthand
+            | "^" | "$" | "\b" | "\B" | "(" pattern ")"
+quantifier  = "*" | "+" | "?"
+            | "{" COUNT "}" | "{" COUNT ",}" | "{" COUNT "," COUNT "}"
+shorthand   = "\d" | "\D" | "\w" | "\W" | "\s" | "\S"
+class       = "[" "^"? class_item+ "]"
+class_item  = class_char ("-" class_char)? | shorthand
+class_char  = CLASS_LITERAL | "\" CLASS_META
+```
+
+- `META` is one of the fourteen characters `\` `.` `^` `$` `|` `?` `*` `+` `(` `)` `[` `]` `{` `}`; `LITERAL` is any code point that is not one of them.
+- `CLASS_META` is one of the five characters `\` `]` `[` `^` `-`; `CLASS_LITERAL` is any code point that is not one of them.
+- `COUNT` is a decimal numeral of the digits `0`–`9` with no leading zero (`0` itself is written `0`).
+
+Each construct has one spelling, so the grammar also refuses the spellings it does not list:
+
+- A metacharacter that stands for itself is escaped, and only a metacharacter is escaped: outside a class the fourteen `META` characters, inside a class the five `CLASS_META` characters. `]`, `{` and `}` are escaped wherever they stand for themselves; `.`, `*` or `$` inside a class needs no escape and takes none.
+- A character a Vera string can hold is written as itself. A line feed in a pattern is the line feed the string literal `"\n"` puts there; the pattern language has no `\n`, `\t`, `\x`, `\u` or `\N` escapes of its own.
+- A repetition with a short form is written in it: `?` and not `{0,1}`, `*` and not `{0,}`, `+` and not `{1,}`, and `x` and not `x{1}`. `{n,n}` is written `{n}`. `{0}` and `{0,0}`, which match nothing, are refused.
+- A pattern and each side of `|` hold at least one piece, and a group holds a pattern: the empty pattern, `a|`, `|a` and `()` are refused.
+- A quantifier follows an atom that is not an assertion: `^*`, `\b+` and `a**` are refused.
+
+The only group is the capturing group `( )`. There are no non-capturing, named or atomic groups, no lookahead or lookbehind, no backreferences, no lazy or possessive quantifiers, no flags and no Unicode property classes; each is refused with the sentence in the table of refusals below.
+
+#### What each construct matches
+
+A pattern *matches a span* of the input: a pair of positions, from one to another at or after it.
+
+- A `LITERAL`, or `\` and a `META` character, matches one code point equal to that character. Matching is exact: there is no case folding, and `a` matches only U+0061.
+- `.` matches one code point other than U+000A LINE FEED.
+- A class matches one code point that is in the union of its items, or, after `^`, one code point that is not. A `class_char` is one code point; `x-y` is every code point whose scalar value lies between those of `x` and `y`, both included.
+- The shorthands name their own sets, which are these and no others:
+  - `\d` is the ten code points U+0030 to U+0039 (`0`–`9`).
+  - `\w` is the sixty-three *word* code points: U+0030 to U+0039, U+0041 to U+005A (`A`–`Z`), U+0061 to U+007A (`a`–`z`) and U+005F (`_`).
+  - `\s` is the six code points U+0009 (tab), U+000A (line feed), U+000B (line tabulation), U+000C (form feed), U+000D (carriage return) and U+0020 (space).
+  - `\D`, `\W` and `\S` are every code point outside the set of their lower-case letter. Inside a class a shorthand contributes its set.
+- `^` matches the empty span at the start of the input and nowhere else. `$` matches the empty span at the end of the input and nowhere else, so `a$` does not match `"a\n"`.
+- `\b` matches the empty span at a position where exactly one of the code point before it and the code point after it is a word code point; the start and the end of the input count as having a non-word code point beyond them. `\B` matches the empty span at every other position.
+- `xy` matches a span when `x` matches a first part of it and `y` the rest. `x|y` matches a span when `x` or `y` does.
+- `x*` matches zero or more copies of `x` in sequence, `x+` one or more, `x?` zero or one, `x{n}` exactly `n`, `x{n,}` `n` or more, and `x{n,m}` from `n` to `m`.
+- `(x)` matches what `x` matches, and *captures*: groups are numbered from 1 in the order their `(` appears in the pattern.
+
+Every assertion reads the input around its position, whatever position a search starts from: `^` matches only at position 0, and `\b` reads the code point before the position.
+
+#### Which match is chosen
+
+Matching is **leftmost-first**. Of all the spans the pattern matches, the one chosen starts at the smallest position; of the ways the pattern matches a span starting there, the one chosen is the first in the pattern's *preference order*:
+
+- In `x|y`, every way `x` matches comes before every way `y` matches.
+- In `xy`, ways are ordered by `x`'s way first and, for the same way of `x`, by `y`'s.
+- Repetition is greedy: more copies come before fewer. `x*` is ordered as `(x x*)|` with nothing after the bar, `x+` as `x x*`, `x?` as `x|` with nothing after the bar, `x{n}` as `n` copies of `x`, `x{n,}` as `n` copies followed by `x*`, and `x{n,m}` as `n` copies followed by `m − n` nested optional copies, `(x(x(...)?)?)?`.
+- A copy of `x` beyond the ones a repetition requires that matches the empty span is not a way of matching. So `(a*)*` against `"b"` matches the empty span at position 0 with group 1 unset; `(a?|b)+` against `"b"` matches `"b"`, its first copy matching the empty span by `a?` and its second matching `b`; and `(a|b?){1,2}` against `"a"` matches `"a"` with group 1 `"a"`, since a second copy matching the empty span by `b?` is not a way. No pattern has infinitely many ways to match a span.
+
+The chosen way gives each group its *value*: the span its last copy matched, or no value when the chosen way passes through the group no times. Group 0 is the whole span.
+
+The definition states the result and does not prescribe a search. For an input of `n` bytes and a pattern whose counted repetitions, written out, have size `s`, a call takes time at most proportional to `n × s × (d + 1)` and memory proportional to `s × (d + 1)` and, for `regex_find_all`, to the spans it reports, where `d` is the depth to which repetitions whose `x` can match the empty span are nested in the pattern (0 when there are none). No pattern makes a call take time that grows faster than linearly in its input.
+
+#### Limits
+
+Two limits bound how far a counted repetition writes its pattern out; a pattern that breaks one is refused before any input is read:
+
+- A `COUNT` is at most 1000.
+- A counted repetition's *weight* is its larger count, or its only count for `{n}` and `{n,}`; `*`, `+` and `?` weigh 1. The product of the weights of the repetitions around any atom, its own included, is at most 1000, so `(a{100}){10}` is accepted and `(a{100}){11}` is refused.
+
+These bound `s` above by 1000 times the pattern's length. Nothing else in a pattern or an input is limited: groups nest to any depth, and an input of any length is read, while the module has memory for them.
+
+#### The functions
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_match signature (no body)" -->
 ```
@@ -2019,15 +2095,7 @@ public fn regex_match(@String, @String -> @Result<Bool, String>)
   effects(pure)
 ```
 
-Tests whether the input string (first argument) contains a substring matching the regex pattern (second argument). Returns `Ok(true)` if a match is found, `Ok(false)` otherwise, or `Err(msg)` if the pattern is invalid.
-
-<!-- vera:skip-parse category="FRAGMENT" reason="let statements outside a function body, with their results in comments" -->
-```vera
-let @Result<Bool, String> = regex_match("hello123", "\\d+");
--- Ok(true) — digits found
-```
-
-#### regex\_find
+`Ok(true)` when the pattern (second argument) matches a span of the input (first argument), anywhere in it, and `Ok(false)` otherwise.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_find signature (no body)" -->
 ```
@@ -2037,15 +2105,7 @@ public fn regex_find(@String, @String -> @Result<Option<String>, String>)
   effects(pure)
 ```
 
-Returns the first substring of the input that matches the pattern. Returns `Ok(Some(match))` if found, `Ok(None)` if not found, or `Err(msg)` for invalid patterns.
-
-<!-- vera:skip-parse category="FRAGMENT" reason="let statements outside a function body, with their results in comments" -->
-```vera
-let @Result<Option<String>, String> = regex_find("abc123def", "\\d+");
--- Ok(Some("123"))
-```
-
-#### regex\_find\_all
+`Ok(Some(s))`, `s` being the text of the chosen span, or `Ok(None)` when the pattern matches nowhere.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_find_all signature (no body)" -->
 ```
@@ -2055,15 +2115,7 @@ public fn regex_find_all(@String, @String -> @Result<Array<String>, String>)
   effects(pure)
 ```
 
-Returns all non-overlapping substrings of the input that match the pattern. Always returns full match strings (group 0), even when the pattern contains capture groups. Returns `Ok([])` (empty array) if no matches are found, or `Err(msg)` for invalid patterns.
-
-<!-- vera:skip-parse category="FRAGMENT" reason="let statements outside a function body, with their results in comments" -->
-```vera
-let @Result<Array<String>, String> = regex_find_all("a1b2c3", "\\d");
--- Ok(["1", "2", "3"])
-```
-
-#### regex\_replace
+The text of each successive match, group 0, in order. A *search from* position `p` finds the chosen span among the spans that start at `p` or after it. The first search is from position 0. After a search finds the span from `s` to `e`, the next search is from `e` when the span is not empty, and from the position one code point after `e` when it is empty (the searching ends when `e` is the end of the input). A span is reported unless it is empty and starts where the span the previous search found ends. The searching also ends when a search finds no span. So `regex_find_all("aaa", "a*")` is `Ok(["aaa"])`, `regex_find_all("abc", "x*")` is four empty strings, `regex_find_all("baaa", "a*")` is `Ok(["", "aaa"])`, and an empty match advances by one code point, never by part of one.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="regex_replace signature (no body)" -->
 ```
@@ -2073,15 +2125,64 @@ public fn regex_replace(@String, @String, @String -> @Result<String, String>)
   effects(pure)
 ```
 
-Replaces the **first** occurrence of the pattern in the input string with the replacement string (third argument). Returns the modified string, or the original string unchanged if no match is found. Returns `Err(msg)` for invalid patterns.
+The input with its chosen span (the first match only) replaced by the replacement (third argument) expanded for that match, or the input unchanged when the pattern matches nowhere. The replacement's language is:
+
+```ebnf
+replacement = (R_LITERAL | "\\" | "\" DIGIT)*
+```
+
+`R_LITERAL` is any code point but `\`, and stands for itself; `\\` stands for one backslash; `\` and a digit `d` stands for group `d`'s value, `\0` for the whole span. A group with no value stands for the empty string. One digit is read, so `\10` is group 1 followed by `0`. A `$` is an ordinary character. The replacement is checked against the pattern whether or not the pattern matches the input.
+
+#### Refusals
+
+A call is checked in this order: the pattern, then the replacement. Each is read from left to right, and the refusal reported is the first the reading meets; a construct that is not closed is met where the reading reaches the end. Where one place in the reading meets two rows of the table, the higher row is reported, and where it meets one row at two bytes, the later byte is: of two groups that are not closed, the one opened last. `<n>` is the byte offset of the construct's first character, or, for an empty alternative, the offset at which its first piece would stand (1 in `()`, 2 in `a|`). `<c>` is the character, and `<q>` the quantifier or the counted form as written, whatever its digits; each is written into the sentence as it appears in the pattern.
+
+| Pattern or replacement | `Err` |
+|---|---|
+| `(?`, whatever follows it, or nothing | `invalid regex: "(?" at byte <n> begins a group extension; the only group is "( )"` |
+| `\` at the end of the pattern | `invalid regex: "\" at byte <n> ends the pattern` |
+| `[` with no `]` | `invalid regex: "[" at byte <n> is not closed` |
+| `(` with no `)` | `invalid regex: "(" at byte <n> is not closed` |
+| `)` with no `(` | `invalid regex: ")" at byte <n> closes no group` |
+| `[]` or `[^]` | `invalid regex: empty class at byte <n>` |
+| an empty pattern, an empty side of `\|`, or `()` | `invalid regex: empty alternative at byte <n>` |
+| a quantifier with nothing before it | `invalid regex: "<q>" at byte <n> has nothing to repeat` |
+| a quantifier after a quantifier | `invalid regex: "<q>" at byte <n> repeats a repetition; there are no lazy or possessive quantifiers` |
+| a quantifier after `^`, `$`, `\b` or `\B` | `invalid regex: "<q>" at byte <n> repeats an assertion` |
+| `{` not followed by one of the three counted forms | `invalid regex: "{" at byte <n> begins no repetition; write "\{" for the character` |
+| a `COUNT` with a leading zero | `invalid regex: count "<q>" at byte <n> has a leading zero` |
+| a `COUNT` above 1000 | `invalid regex: count "<q>" at byte <n> is larger than 1000` |
+| `{n,m}` with `m` less than `n` | `invalid regex: "<q>" at byte <n> has its larger count first` |
+| `{0}` or `{0,0}` | `invalid regex: "<q>" at byte <n> matches nothing` |
+| `{1}` or `{1,1}` | `invalid regex: "<q>" at byte <n> repeats once: write the atom alone` |
+| `{0,1}`, `{0,}`, `{1,}` or `{n,n}` | `invalid regex: "<q>" at byte <n> is written "<short form>"`, the short form being `?`, `*`, `+` or `{n}` |
+| nested repetitions weighing more than 1000, met at the quantifier that passes the limit; `<n>` is the first byte of the atom repeated most, the leftmost of equals (1 in `(a{100}){11}`) | `invalid regex: the repetitions around byte <n> repeat more than 1000 times together` |
+| `\` and a digit `1`–`9` | `invalid regex: "\<c>" at byte <n> is a backreference, which a regular pattern cannot have` |
+| `\` and an ASCII letter or `0` that is no escape where it stands (`\n`, `\p`, `\A`, `\x`, `[\b]`) | `invalid regex: "\<c>" at byte <n> is not an escape this pattern language has` |
+| `\` and any other character that needs no escape where it stands (`\-`, `[\.]`, `\é`) | `invalid regex: "\<c>" at byte <n> escapes a character that needs no escape here: write "<c>"` |
+| a shorthand as either end of a range, `[\d-z]` or `[a-\d]` | `invalid regex: "<c>" at byte <n> is a set and cannot end a range`, `<c>` being the shorthand |
+| `x-y` with `y` before `x` | `invalid regex: range "<x>-<y>" at byte <n> runs backwards` |
+| `[`, `^` (not first) or `-` (not between two `class_char`) unescaped inside a class | `invalid regex: "<c>" at byte <n> inside a class stands for itself only when escaped: write "\<c>"` |
+| `]` or `}` unescaped outside a class | `invalid regex: "<c>" at byte <n> stands for itself only when escaped: write "\<c>"` |
+| `\` at the end of a replacement | `invalid replacement: "\" at byte <n> ends the replacement` |
+| `\` in a replacement followed by neither `\` nor a digit | `invalid replacement: "\<c>" at byte <n> is not "\\" or a group number` |
+| `\` and a digit in a replacement naming a group the pattern lacks | `invalid replacement: "\<c>" at byte <n> names group <c>, which the pattern does not have` |
+
+Each sentence is the whole `Err` string, and the four functions return no other `Err`. A call that needs more memory than the module can allocate stops the program as `heap_exhausted` (Chapter 12, Section 12.5.2), as any allocation does.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="let statements outside a function body, with their results in comments" -->
 ```vera
-let @Result<String, String> = regex_replace("hello world", "world", "vera");
--- Ok("hello vera")
+let @Result<Bool, String> = regex_match("hello123", "\\d+");
+-- Ok(true)
+let @Result<Option<String>, String> = regex_find("abc123def", "\\d+");
+-- Ok(Some("123"))
+let @Result<Array<String>, String> = regex_find_all("a1b2c3", "\\d");
+-- Ok(["1", "2", "3"])
+let @Result<String, String> = regex_replace("2024-01-15", "(\\d+)-(\\d+)-(\\d+)", "\\3/\\2/\\1");
+-- Ok("15/01/2024")
+let @Result<Bool, String> = regex_match("a", "(?i)a");
+-- Err("invalid regex: \"(?\" at byte 0 begins a group extension; the only group is \"( )\"")
 ```
-
-**Implementation note:** These functions are implemented as host imports. They delegate to the runtime's native regex engine (Python's `re` module for wasmtime, JavaScript's `RegExp` for the browser runtime). This avoids embedding a regex engine in WASM while providing access to mature, well-tested implementations.
 
 ### 9.6.21 Array Utilities
 

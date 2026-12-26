@@ -1,0 +1,1513 @@
+-- Standard library: the regular expressions (spec 9.6.20), in a program that
+-- names one of their functions.  No host matches anything: every target runs
+-- these bodies.
+--
+-- A pattern is read into a tree (vera_regex_read), the tree is written out as
+-- a program of steps (vera_regex_program), and the program is run over the
+-- input once, all the ways of matching at the same time (vera_regex_run).
+--
+-- A way of matching is a thread: the step it is at, and what it has found.
+-- The threads at one position are kept in the section's preference order, and
+-- a thread that comes to a step another has been at before it is dropped, for
+-- it could only find what the other finds.  So a position costs at most the
+-- program's length, once for each repetition a thread can be inside, and no
+-- pattern takes a time that grows faster than the input.
+--
+-- A copy of a repetition past the required ones that matches nothing is not a
+-- way of matching.  A thread that enters such a copy carries the repetition's
+-- number until it takes a character, and one that leaves the copy with the
+-- number still on it is dropped.  What a thread may do next depends on that
+-- number, so "the same step" above is the step and the number together.
+--
+-- regex_find_all is one pass: a thread carries the matches found before it,
+-- and a match starts the search for the next with a thread of its own.
+--
+-- Nothing recurses on the WebAssembly stack by the pattern's nesting or the
+-- input's length: open groups, steps to write and threads to follow are lists
+-- on the heap, and every loop is a self tail call.
+
+-- What the program does at one step.  A character is taken when it is in one
+-- of the ranges, which are pairs of code points, or, where the Bool is true,
+-- when it is in none.
+data VeraRegexStep {
+  VeraRegexTake(Bool, Array<Nat>),
+  VeraRegexStart,
+  VeraRegexEnd,
+  VeraRegexWord(Bool, Array<Nat>),
+  VeraRegexSplit(Nat, Nat),
+  VeraRegexJump(Nat),
+  VeraRegexSave(Nat),
+  VeraRegexEnter(Nat),
+  VeraRegexLeave(Nat),
+  VeraRegexMatch
+}
+
+-- A pattern's tree.  A repetition holds its smaller count, its larger where
+-- it has one, and its number.
+data VeraRegexShape {
+  VeraRegexNothing,
+  VeraRegexOne(VeraRegexStep),
+  VeraRegexBoth(VeraRegexNode, VeraRegexNode),
+  VeraRegexEither(VeraRegexNode, VeraRegexNode),
+  VeraRegexTimes(VeraRegexNode, Nat, Option<Nat>, Nat),
+  VeraRegexGroup(Nat, VeraRegexNode)
+}
+
+-- A tree and what is known of it as it is built: how many steps it is written
+-- as, whether it can match the empty span, how many times the atom repeated
+-- most in it is repeated, and that atom's byte.
+data VeraRegexNode {
+  VeraRegexNode(VeraRegexShape, Nat, Bool, Nat, Nat)
+}
+
+-- What a quantifier would repeat.
+data VeraRegexLastKind {
+  VeraRegexNoPiece,
+  VeraRegexAtom,
+  VeraRegexAssertion,
+  VeraRegexRepetition
+}
+
+-- The names of what the reader and the machine carry: a byte offset, a count
+-- of groups, a count of repetitions that can match nothing, the alternatives
+-- before the one being read, its pieces but the last, and its last piece.
+type VeraRegexAt = Nat;
+
+type VeraRegexGroups = Nat;
+
+type VeraRegexRepeats = Nat;
+
+type VeraRegexLeft = VeraRegexNode;
+
+type VeraRegexBefore = VeraRegexNode;
+
+type VeraRegexLast = VeraRegexNode;
+
+-- The groups open where the reader is: each "(" by its byte and its number,
+-- with what stood before it in the group outside.
+data VeraRegexOpened {
+  VeraRegexOutside,
+  VeraRegexInside(VeraRegexAt, VeraRegexGroups, VeraRegexLeft, VeraRegexBefore, VeraRegexOpened)
+}
+
+-- A pattern read: its tree, its groups and its repetitions.
+type VeraRegexRead = Tuple<VeraRegexNode, Nat, Nat>;
+
+-- What is left to write of a program: a tree, a step, copies of a tree, or
+-- optional copies of the repetition numbered, which end at an address.
+data VeraRegexTasks {
+  VeraRegexWritten,
+  VeraRegexWriteTree(VeraRegexNode, VeraRegexTasks),
+  VeraRegexWriteStep(VeraRegexStep, VeraRegexTasks),
+  VeraRegexWriteCopies(VeraRegexNode, Nat, VeraRegexTasks),
+  VeraRegexWriteOptional(VeraRegexNode, Nat, Nat, Nat, VeraRegexTasks)
+}
+
+-- The spans matched, the last one first: each its start and its end, and the
+-- start and the end of each group in it.
+data VeraRegexFound {
+  VeraRegexNoSpan,
+  VeraRegexSpan(Nat, Nat, Array<Nat>, VeraRegexFound)
+}
+
+-- What a thread has found: where its match begins, the groups in it so far,
+-- and the spans matched before it.
+data VeraRegexTrail {
+  VeraRegexTrail(Nat, Array<Nat>, VeraRegexFound)
+}
+
+-- A thread at a step that takes a character.
+data VeraRegexThread {
+  VeraRegexThread(Nat, VeraRegexTrail)
+}
+
+type VeraRegexPending = Nat;
+
+type VeraRegexAddress = Nat;
+
+-- The threads to follow at one position: each its step, the repetition whose
+-- optional copy it has entered and taken nothing in (0 for none), its trail.
+data VeraRegexStack {
+  VeraRegexFollowed,
+  VeraRegexFollow(VeraRegexAddress, VeraRegexPending, VeraRegexTrail, VeraRegexStack)
+}
+
+-- Whether every span is wanted, and not the first alone.
+type VeraRegexAll = Bool;
+
+-- One more than the program's repetitions: a step and a repetition's number
+-- are one key, the step times this plus the number.
+type VeraRegexWidth = Nat;
+
+type VeraRegexIndex = Nat;
+
+-- The threads at a position, the keys followed there, and the spans matched
+-- by the search of the lowest preference.
+type VeraRegexReached = Tuple<Array<VeraRegexThread>, Set<Nat>, VeraRegexFound>;
+
+-- A part of a replacement: its own text, or a group's.
+data VeraRegexPart {
+  VeraRegexText(String),
+  VeraRegexNumber(Nat)
+}
+
+-- ---- the sets ------------------------------------------------------------
+
+-- The ranges of the shorthand the letter @Nat.0 names, or [] where it names
+-- none.  The sets are ASCII ones and are written here (spec 9.6.20): they are
+-- not string_is_digit's or string_is_whitespace's, whose classes may widen
+-- (#509) without a pattern matching anything new.
+private fn vera_regex_shorthand(@Nat -> @Array<Nat>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Array<Nat> = if @Nat.0 == 100 || @Nat.0 == 68 then {
+    [48, 57]
+  } else {
+    if @Nat.0 == 119 || @Nat.0 == 87 then {
+      [48, 57, 65, 90, 95, 95, 97, 122]
+    } else {
+      if @Nat.0 == 115 || @Nat.0 == 83 then {
+        [9, 13, 32, 32]
+      } else {
+        []
+      }
+    }
+  };
+  if @Nat.0 >= 97 || array_length(@Array<Nat>.0) == 0 then {
+    @Array<Nat>.0
+  } else {
+    rs_outside(@Array<Nat>.0, [], 0, 0)
+  }
+}
+where {
+  -- The ranges of the characters from @Nat.0 on that are in none of the
+  -- ascending ranges @Array<Nat>.1 from its index @Nat.1 on.
+  fn rs_outside(@Array<Nat>, @Array<Nat>, @Nat, @Nat -> @Array<Nat>)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<Nat>.1) - @Nat.1)
+    effects(pure)
+  {
+    if @Nat.1 + 1 < array_length(@Array<Nat>.1) then {
+      let @Array<Nat> = if @Nat.0 < @Array<Nat>.1[@Nat.1] then {
+        array_append(array_append(@Array<Nat>.0, @Nat.0), @Array<Nat>.1[@Nat.1] - 1)
+      } else {
+        @Array<Nat>.0
+      };
+      rs_outside(@Array<Nat>.2, @Array<Nat>.0, @Nat.1 + 2, @Array<Nat>.2[@Nat.1 + 1] + 1)
+    } else {
+      array_append(array_append(@Array<Nat>.0, @Nat.0), 1114111)
+    }
+  }
+}
+
+-- Whether the character @Nat.1 is in one of the ranges @Array<Nat>.0 from its
+-- index @Nat.0 on.
+private fn vera_regex_in(@Array<Nat>, @Nat, @Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  decreases(array_length(@Array<Nat>.0) - @Nat.0)
+  effects(pure)
+{
+  if @Nat.0 + 1 < array_length(@Array<Nat>.0) then {
+    if @Array<Nat>.0[@Nat.0] <= @Nat.1 && @Nat.1 <= @Array<Nat>.0[@Nat.0 + 1] then {
+      true
+    } else {
+      vera_regex_in(@Array<Nat>.0, @Nat.1, @Nat.0 + 2)
+    }
+  } else {
+    false
+  }
+}
+
+-- ---- the refusals --------------------------------------------------------
+
+-- A refusal's sentence: the @String.2 is what it refuses, @String.1 that as
+-- written in the pattern, @Nat.0 its byte, and @String.0 what is said of it.
+private fn vera_regex_says(@String, @String, @Nat, @String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_join(["invalid ", @String.2, " \"", @String.1, "\" at byte ", nat_to_string(@Nat.0), @String.0], "")
+}
+
+private fn vera_regex_unclosed(@String, @Nat -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  vera_regex_says("regex:", @String.0, @Nat.0, " is not closed")
+}
+
+private fn vera_regex_empty_alternative(@Nat -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_concat("invalid regex: empty alternative at byte ", nat_to_string(@Nat.0))
+}
+
+-- ---- the tree ------------------------------------------------------------
+
+private fn vera_regex_nothing(-> @VeraRegexNode)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  VeraRegexNode(VeraRegexNothing, 0, true, 0, 0)
+}
+
+private fn vera_regex_is_nothing(@VeraRegexNode -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @VeraRegexNode.0 {
+    VeraRegexNode(@VeraRegexShape, @Nat, @Bool, @Nat, @Nat) -> @Nat.2 == 0
+  }
+}
+
+-- The atom at the byte @Nat.0; @Bool.0 where it is an assertion.
+private fn vera_regex_one(@VeraRegexStep, @Bool, @Nat -> @VeraRegexNode)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  VeraRegexNode(VeraRegexOne(@VeraRegexStep.0), 1, @Bool.0, 1, @Nat.0)
+}
+
+-- @VeraRegexNode.1 and then @VeraRegexNode.0, or the two as alternatives where
+-- @Bool.0; where one is nothing, the other.  An alternative is never nothing.
+private fn vera_regex_join(@VeraRegexNode, @VeraRegexNode, @Bool -> @VeraRegexNode)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if vera_regex_is_nothing(@VeraRegexNode.1) then {
+    @VeraRegexNode.0
+  } else {
+    if vera_regex_is_nothing(@VeraRegexNode.0) then {
+      @VeraRegexNode.1
+    } else {
+      match @VeraRegexNode.1 {
+        VeraRegexNode(@VeraRegexShape, @Nat, @Bool, @Nat, @Nat) -> match @VeraRegexNode.0 {
+          VeraRegexNode(@VeraRegexShape, @Nat, @Bool, @Nat, @Nat) -> {
+            let @Nat = if @Nat.4 >= @Nat.1 then {
+              @Nat.3
+            } else {
+              @Nat.0
+            };
+            let @Nat = max(@Nat.5, @Nat.2);
+            if @Bool.2 then {
+              VeraRegexNode(VeraRegexEither(@VeraRegexNode.1, @VeraRegexNode.0), @Nat.7 + @Nat.4 + 2, @Bool.1 || @Bool.0, @Nat.0, @Nat.1)
+            } else {
+              VeraRegexNode(VeraRegexBoth(@VeraRegexNode.1, @VeraRegexNode.0), @Nat.7 + @Nat.4, @Bool.1 && @Bool.0, @Nat.0, @Nat.1)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+-- The group numbered @VeraRegexGroups.0 that opens at @VeraRegexAt.0, around
+-- @VeraRegexNode.0; its span is saved where @Bool.0.
+private fn vera_regex_group(@VeraRegexNode, @VeraRegexGroups, @VeraRegexAt, @Bool -> @VeraRegexNode)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @VeraRegexNode.0 {
+    VeraRegexNode(@VeraRegexShape, @Nat, @Bool, @Nat, @Nat) -> {
+      let @Nat = if @Nat.1 == 1 then {
+        @VeraRegexAt.0
+      } else {
+        @Nat.0
+      };
+      if @Bool.1 then {
+        VeraRegexNode(VeraRegexGroup(@VeraRegexGroups.0, @VeraRegexNode.0), @Nat.3 + 2, @Bool.0, @Nat.2, @Nat.0)
+      } else {
+        VeraRegexNode(@VeraRegexShape.0, @Nat.3, @Bool.0, @Nat.2, @Nat.0)
+      }
+    }
+  }
+}
+
+-- @VeraRegexNode.0 repeated from @Nat.0 times to @Option<Nat>.0, or without
+-- end; numbered one past @VeraRegexRepeats.0 where a copy can match nothing,
+-- the only copies that have to be watched.
+private fn vera_regex_times(@VeraRegexNode, @Nat, @Option<Nat>, @VeraRegexRepeats -> @VeraRegexNode)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @VeraRegexNode.0 {
+    VeraRegexNode(@VeraRegexShape, @Nat, @Bool, @Nat, @Nat) -> {
+      let @Nat = if @Bool.0 then {
+        2
+      } else {
+        0
+      };
+      let @Nat = match @Option<Nat>.0 {
+        Some(@Nat) -> if @Nat.0 >= @Nat.5 then {
+          @Nat.5 * @Nat.4 + (@Nat.0 - @Nat.5) * (@Nat.4 + 1 + @Nat.1)
+        } else {
+          0
+        },
+        None -> if @Nat.4 == 0 then {
+          @Nat.3 + 2 + @Nat.0
+        } else {
+          @Nat.4 * @Nat.3 + 1 + @Nat.0 + @Nat.0 / 2
+        }
+      };
+      let @Nat = if @Bool.0 then {
+        @VeraRegexRepeats.0 + 1
+      } else {
+        0
+      };
+      VeraRegexNode(VeraRegexTimes(@VeraRegexNode.0, @Nat.6, @Option<Nat>.0, @Nat.0), @Nat.1, @Bool.0 || @Nat.6 == 0, @Nat.4 * vera_regex_most(@Nat.6, @Option<Nat>.0), @Nat.3)
+    }
+  }
+}
+
+-- How many times a repetition of these counts makes its atom weigh: its
+-- larger count, or its smaller where it has no larger, and never less than 1.
+private fn vera_regex_most(@Nat, @Option<Nat> -> @Nat)
+  requires(true)
+  ensures(@Nat.result >= 1)
+  effects(pure)
+{
+  let @Nat = option_unwrap_or(@Option<Nat>.0, @Nat.0);
+  if @Nat.0 == 0 then {
+    1
+  } else {
+    @Nat.0
+  }
+}
+
+-- ---- the reader ----------------------------------------------------------
+
+-- The byte after the digits of @String.0 that begin at @Nat.0.
+private fn vera_regex_digits(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(@Nat.result >= @Nat.0)
+  decreases(string_length(@String.0) - @Nat.0)
+  effects(pure)
+{
+  let @Nat = vera_byte_at(@String.0, @Nat.0);
+  if @Nat.0 >= 48 && @Nat.0 <= 57 && @Nat.1 < string_length(@String.0) then {
+    vera_regex_digits(@String.0, @Nat.1 + 1)
+  } else {
+    @Nat.1
+  }
+}
+
+-- The number the digits of @String.0 from @Nat.2 to @Nat.1 write after
+-- @Nat.0, or 1001 for every number past 1000.
+private fn vera_regex_count(@String, @Nat, @Nat, @Nat -> @Nat)
+  requires(@Nat.2 <= @Nat.1)
+  ensures(true)
+  decreases(@Nat.1 - @Nat.2)
+  effects(pure)
+{
+  if @Nat.0 > 1000 then {
+    1001
+  } else {
+    if @Nat.2 < @Nat.1 then {
+      vera_regex_count(@String.0, @Nat.2 + 1, @Nat.1, @Nat.0 * 10 + vera_byte_at(@String.0, @Nat.2) % 48)
+    } else {
+      @Nat.0
+    }
+  }
+}
+
+-- The byte after the quantifier of @String.0 at @Nat.0, or 0 where there is
+-- none there: "*", "+", "?", "{n}", "{n,}" or "{n,m}".
+private fn vera_regex_quantifier_end(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = vera_byte_at(@String.0, @Nat.0);
+  if @Nat.0 == 42 || @Nat.0 == 43 || @Nat.0 == 63 then {
+    @Nat.1 + 1
+  } else {
+    let @Nat = vera_regex_digits(@String.0, @Nat.1 + 1);
+    if @Nat.1 != 123 || @Nat.0 == @Nat.2 + 1 then {
+      0
+    } else {
+      let @Nat = if vera_byte_at(@String.0, @Nat.0) == 44 then {
+        vera_regex_digits(@String.0, @Nat.0 + 1)
+      } else {
+        @Nat.0
+      };
+      if vera_byte_at(@String.0, @Nat.0) == 125 then {
+        @Nat.0 + 1
+      } else {
+        0
+      }
+    }
+  }
+}
+
+-- The counts of the quantifier of @String.0 from @Nat.1 to @Nat.0: the
+-- smaller, and the larger where it has one.
+private fn vera_regex_counts(@String, @Nat, @Nat -> @Tuple<Nat, Option<Nat>>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = vera_byte_at(@String.0, @Nat.1);
+  if @Nat.0 == 42 then {
+    Tuple(0, None)
+  } else {
+    if @Nat.0 == 43 then {
+      Tuple(1, None)
+    } else {
+      if @Nat.0 == 63 then {
+        Tuple(0, Some(1))
+      } else {
+        let @Nat = vera_regex_digits(@String.0, @Nat.2 + 1);
+        let @Nat = vera_regex_count(@String.0, @Nat.3 + 1, @Nat.0, 0);
+        if @Nat.1 + 1 >= @Nat.3 then {
+          Tuple(@Nat.0, Some(@Nat.0))
+        } else {
+          if @Nat.1 + 2 >= @Nat.3 then {
+            Tuple(@Nat.0, None)
+          } else {
+            Tuple(@Nat.0, Some(vera_regex_count(@String.0, @Nat.1 + 1, @Nat.3 - 1, 0)))
+          }
+        }
+      }
+    }
+  }
+}
+
+-- The counts of the quantifier of @String.0 from @Nat.1 to @Nat.0, which
+-- follows a piece of the kind @VeraRegexLastKind.0, or why it is refused.
+private fn vera_regex_quantifier(@String, @VeraRegexLastKind, @Nat, @Nat -> @Result<Tuple<Nat, Option<Nat>>, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @String = string_slice(@String.0, @Nat.1, @Nat.0);
+  match @VeraRegexLastKind.0 {
+    VeraRegexNoPiece -> Err(vera_regex_says("regex:", @String.0, @Nat.1, " has nothing to repeat")),
+    VeraRegexRepetition -> Err(vera_regex_says("regex:", @String.0, @Nat.1, " repeats a repetition; there are no lazy or possessive quantifiers")),
+    VeraRegexAssertion -> Err(vera_regex_says("regex:", @String.0, @Nat.1, " repeats an assertion")),
+    VeraRegexAtom -> {
+      let @Tuple<Nat, Option<Nat>> = vera_regex_counts(@String.1, @Nat.1, @Nat.0);
+      if vera_byte_at(@String.0, 0) == 123 then {
+        match @Tuple<Nat, Option<Nat>>.0 {
+          Tuple(@Nat, @Option<Nat>) -> match rq_spelled(@String.0, @Nat.2, @Nat.0, @Option<Nat>.0) {
+            Some(@String) -> Err(@String.0),
+            None -> Ok(@Tuple<Nat, Option<Nat>>.0)
+          }
+        }
+      } else {
+        Ok(@Tuple<Nat, Option<Nat>>.0)
+      }
+    }
+  }
+}
+where {
+  -- Why the counted form @String.0, at the byte @Nat.1, with the counts @Nat.0
+  -- and @Option<Nat>.0, is not the way to write its repetition.
+  fn rq_spelled(@String, @Nat, @Nat, @Option<Nat> -> @Option<String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = vera_regex_digits(@String.0, 1);
+    let @Bool = vera_byte_at(@String.0, @Nat.0) == 44;
+    let @Nat = option_unwrap_or(@Option<Nat>.0, @Nat.1);
+    if rq_zero(@String.0, 1, @Nat.1) || @Bool.0 && rq_zero(@String.0, @Nat.1 + 1, string_length(@String.0) - 1) then {
+      Some(vera_regex_says("regex: count", @String.0, @Nat.3, " has a leading zero"))
+    } else {
+      if @Nat.2 > 1000 || @Nat.0 > 1000 then {
+        Some(vera_regex_says("regex: count", @String.0, @Nat.3, " is larger than 1000"))
+      } else {
+        if @Nat.0 < @Nat.2 then {
+          Some(vera_regex_says("regex:", @String.0, @Nat.3, " has its larger count first"))
+        } else {
+          match @Option<Nat>.0 {
+            Some(@Nat) -> if @Nat.0 == 0 then {
+              Some(vera_regex_says("regex:", @String.0, @Nat.4, " matches nothing"))
+            } else {
+              if @Nat.0 == @Nat.3 then {
+                if @Nat.0 == 1 then {
+                  Some(vera_regex_says("regex:", @String.0, @Nat.4, " repeats once: write the atom alone"))
+                } else {
+                  if @Bool.0 then {
+                    Some(rq_shorter(@String.0, @Nat.4, string_join(["{", nat_to_string(@Nat.0), "}"], "")))
+                  } else {
+                    None
+                  }
+                }
+              } else {
+                if @Nat.0 == 1 then {
+                  Some(rq_shorter(@String.0, @Nat.4, "?"))
+                } else {
+                  None
+                }
+              }
+            },
+            None -> if @Nat.2 == 0 then {
+              Some(rq_shorter(@String.0, @Nat.3, "*"))
+            } else {
+              if @Nat.2 == 1 then {
+                Some(rq_shorter(@String.0, @Nat.3, "+"))
+              } else {
+                None
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- Whether the count of @String.0 from @Nat.1 to @Nat.0 has a leading zero.
+  fn rq_zero(@String, @Nat, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    vera_byte_at(@String.0, @Nat.1) == 48 && @Nat.0 > @Nat.1 + 1
+  }
+
+  fn rq_shorter(@String, @Nat, @String -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    vera_regex_says("regex:", @String.1, @Nat.0, string_join([" is written \"", @String.0, "\""], ""))
+  }
+}
+
+-- The ranges the escape of @String.0 at the byte @Nat.0 stands for, in a class
+-- where @Bool.0.  An escape that is not refused is two bytes.
+private fn vera_regex_escape(@String, @Bool, @Nat -> @Result<Array<Nat>, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = vera_byte_at(@String.0, @Nat.0 + 1);
+  let @Array<Nat> = vera_regex_shorthand(@Nat.0);
+  if @Nat.0 == 256 then {
+    Err(vera_regex_says("regex:", "\\", @Nat.1, " ends the pattern"))
+  } else {
+    if array_length(@Array<Nat>.0) > 0 then {
+      Ok(@Array<Nat>.0)
+    } else {
+      if re_needed(@Nat.0, @Bool.0) then {
+        Ok([@Nat.0, @Nat.0])
+      } else {
+        let @String = string_slice(@String.0, @Nat.1 + 1, vera_char_end(@String.0, @Nat.1 + 2));
+        let @String = if @Nat.0 >= 49 && @Nat.0 <= 57 then {
+          " is a backreference, which a regular pattern cannot have"
+        } else {
+          if @Nat.0 == 48 || vera_regex_in([65, 90, 97, 122], @Nat.0, 0) then {
+            " is not an escape this pattern language has"
+          } else {
+            string_join([" escapes a character that needs no escape here: write \"", @String.0, "\""], "")
+          }
+        };
+        Err(vera_regex_says("regex:", string_concat("\\", @String.1), @Nat.1, @String.0))
+      }
+    }
+  }
+}
+where {
+  -- Whether @Nat.0 is a character that stands for itself only when escaped,
+  -- in a class where @Bool.0.
+  fn re_needed(@Nat, @Bool -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Bool.0 then {
+      @Nat.0 == 45 || @Nat.0 >= 91 && @Nat.0 <= 94
+    } else {
+      @Nat.0 == 36 || @Nat.0 >= 40 && @Nat.0 <= 43 || @Nat.0 == 46 || @Nat.0 == 63 || @Nat.0 >= 91 && @Nat.0 <= 94 || @Nat.0 >= 123 && @Nat.0 <= 125
+    }
+  }
+}
+
+-- The class of @String.0 whose "[" is at the byte @Nat.0, and the byte after
+-- its "]".
+private fn vera_regex_class(@String, @Nat -> @Result<Tuple<VeraRegexStep, Nat>, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Bool = vera_byte_at(@String.0, @Nat.0 + 1) == 94;
+  let @Nat = if @Bool.0 then {
+    @Nat.0 + 2
+  } else {
+    @Nat.0 + 1
+  };
+  if vera_byte_at(@String.0, @Nat.0) == 93 then {
+    Err(string_concat("invalid regex: empty class at byte ", nat_to_string(@Nat.1)))
+  } else {
+    rc_items(@String.0, @Bool.0, [], @Nat.1, @Nat.0)
+  }
+}
+where {
+  -- The class that opens at @Nat.1, from its item at @Nat.0 on, after the
+  -- ranges @Array<Nat>.0; it takes what is in none of them where @Bool.0.
+  fn rc_items(@String, @Bool, @Array<Nat>, @Nat, @Nat -> @Result<Tuple<VeraRegexStep, Nat>, String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    let @Nat = vera_byte_at(@String.0, @Nat.0);
+    if @Nat.0 == 256 then {
+      Err(vera_regex_unclosed("[", @Nat.2))
+    } else {
+      if @Nat.0 == 93 then {
+        Ok(Tuple(VeraRegexTake(@Bool.0, @Array<Nat>.0), @Nat.1 + 1))
+      } else {
+        if rc_bare(@Nat.0) then {
+          Err(rc_escape_it(@String.0, @Nat.1))
+        } else {
+          match rc_item(@String.0, @Nat.1) {
+            Err(@String) -> Err(@String.0),
+            Ok(@Tuple<Array<Nat>, Nat>) -> match @Tuple<Array<Nat>, Nat>.0 {
+              Tuple(@Array<Nat>, @Nat) -> if vera_byte_at(@String.0, @Nat.0) == 45 then {
+                match rc_range(@String.0, @Nat.3, @Nat.2, @Nat.0) {
+                  Err(@String) -> Err(@String.0),
+                  Ok(@Nat) -> rc_items(@String.0, @Bool.0, array_append(array_append(@Array<Nat>.1, rc_char(@String.0, @Nat.3)), rc_char(@String.0, @Nat.1 + 1)), @Nat.4, @Nat.0)
+                }
+              } else {
+                rc_items(@String.0, @Bool.0, rc_with(@Array<Nat>.1, @Array<Nat>.0, 0), @Nat.3, @Nat.0)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- The byte after the range whose first end is at @Nat.1 and whose "-" is at
+  -- @Nat.0, in the class that opens at @Nat.2.
+  fn rc_range(@String, @Nat, @Nat, @Nat -> @Result<Nat, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = vera_byte_at(@String.0, @Nat.0 + 1);
+    if @Nat.0 == 256 then {
+      Err(vera_regex_unclosed("[", @Nat.3))
+    } else {
+      if @Nat.0 == 93 then {
+        Err(rc_escape_it(@String.0, @Nat.1))
+      } else {
+        match rc_item(@String.0, @Nat.1 + 1) {
+          Err(@String) -> Err(@String.0),
+          Ok(@Tuple<Array<Nat>, Nat>) -> match @Tuple<Array<Nat>, Nat>.0 {
+            Tuple(@Array<Nat>, @Nat) -> if rc_is_set(@String.0, @Nat.2 + 1) then {
+              Err(rc_set_end(@String.0, @Nat.2 + 1))
+            } else {
+              if rc_is_set(@String.0, @Nat.3) then {
+                Err(rc_set_end(@String.0, @Nat.3))
+              } else {
+                if rc_bare(@Nat.1) then {
+                  Err(rc_escape_it(@String.0, @Nat.2 + 1))
+                } else {
+                  if rc_char(@String.0, @Nat.2 + 1) < rc_char(@String.0, @Nat.3) then {
+                    Err(vera_regex_says("regex: range", string_slice(@String.0, @Nat.3, @Nat.0), @Nat.3, " runs backwards"))
+                  } else {
+                    Ok(@Nat.0)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- The ranges of the item at @Nat.0, an escape or a character, and the byte
+  -- after it.
+  fn rc_item(@String, @Nat -> @Result<Tuple<Array<Nat>, Nat>, String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if vera_byte_at(@String.0, @Nat.0) == 92 then {
+      match vera_regex_escape(@String.0, true, @Nat.0) {
+        Err(@String) -> Err(@String.0),
+        Ok(@Array<Nat>) -> Ok(Tuple(@Array<Nat>.0, @Nat.0 + 2))
+      }
+    } else {
+      let @Nat = rc_char(@String.0, @Nat.0);
+      Ok(Tuple([@Nat.0, @Nat.0], vera_char_end(@String.0, @Nat.1 + 1)))
+    }
+  }
+
+  -- Whether the item at @Nat.0 is a shorthand.
+  fn rc_is_set(@String, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    vera_byte_at(@String.0, @Nat.0) == 92 && array_length(vera_regex_shorthand(vera_byte_at(@String.0, @Nat.0 + 1))) > 0
+  }
+
+  -- The character the item at @Nat.0, which is not a shorthand, stands for.
+  fn rc_char(@String, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if vera_byte_at(@String.0, @Nat.0) == 92 then {
+      vera_byte_at(@String.0, @Nat.0 + 1)
+    } else {
+      vera_code_point(@String.0, @Nat.0)
+    }
+  }
+
+  -- @Array<Nat>.1 with the ranges @Array<Nat>.0 from its index @Nat.0 on.
+  fn rc_with(@Array<Nat>, @Array<Nat>, @Nat -> @Array<Nat>)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<Nat>.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<Nat>.0) then {
+      rc_with(array_append(@Array<Nat>.1, @Array<Nat>.0[@Nat.0]), @Array<Nat>.0, @Nat.0 + 1)
+    } else {
+      @Array<Nat>.1
+    }
+  }
+
+  -- "[", "^" and "-", which a class has only escaped.
+  fn rc_bare(@Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    @Nat.0 == 91 || @Nat.0 == 94 || @Nat.0 == 45
+  }
+
+  fn rc_escape_it(@String, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @String = string_slice(@String.0, @Nat.0, @Nat.0 + 1);
+    vera_regex_says("regex:", @String.0, @Nat.0, string_join([" inside a class stands for itself only when escaped: write \"\\", @String.0, "\""], ""))
+  }
+
+  fn rc_set_end(@String, @Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    vera_regex_says("regex:", string_slice(@String.0, @Nat.0, @Nat.0 + 2), @Nat.0, " is a set and cannot end a range")
+  }
+}
+
+-- The step for the piece of @String.0 at the byte @Nat.0 that no other
+-- function reads, and the byte after it: a class, an escape, an assertion, "."
+-- or a character.
+private fn vera_regex_piece(@String, @Nat -> @Result<Tuple<VeraRegexStep, Nat>, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = vera_byte_at(@String.0, @Nat.0);
+  if @Nat.0 == 91 then {
+    vera_regex_class(@String.0, @Nat.1)
+  } else {
+    if @Nat.0 == 92 then {
+      let @Nat = vera_byte_at(@String.0, @Nat.1 + 1);
+      if @Nat.0 == 98 || @Nat.0 == 66 then {
+        Ok(Tuple(VeraRegexWord(@Nat.0 == 98, vera_regex_shorthand(119)), @Nat.2 + 2))
+      } else {
+        match vera_regex_escape(@String.0, false, @Nat.2) {
+          Err(@String) -> Err(@String.0),
+          Ok(@Array<Nat>) -> Ok(Tuple(VeraRegexTake(false, @Array<Nat>.0), @Nat.2 + 2))
+        }
+      }
+    } else {
+      if @Nat.0 == 123 then {
+        Err(vera_regex_says("regex:", "{", @Nat.1, " begins no repetition; write \"\\{\" for the character"))
+      } else {
+        if @Nat.0 == 93 || @Nat.0 == 125 then {
+          let @String = string_slice(@String.0, @Nat.1, @Nat.1 + 1);
+          Err(vera_regex_says("regex:", @String.0, @Nat.1, string_join([" stands for itself only when escaped: write \"\\", @String.0, "\""], "")))
+        } else {
+          let @VeraRegexStep = if @Nat.0 == 94 then {
+            VeraRegexStart
+          } else {
+            if @Nat.0 == 36 then {
+              VeraRegexEnd
+            } else {
+              if @Nat.0 == 46 then {
+                VeraRegexTake(true, [10, 10])
+              } else {
+                let @Nat = vera_code_point(@String.0, @Nat.1);
+                VeraRegexTake(false, [@Nat.0, @Nat.0])
+              }
+            }
+          };
+          Ok(Tuple(@VeraRegexStep.0, vera_char_end(@String.0, @Nat.1 + 1)))
+        }
+      }
+    }
+  }
+}
+
+-- The pattern @String.0 read, or why it is refused.  A group's span is saved
+-- where @Bool.0 and a replacement can name it.
+private fn vera_regex_read(@String, @Bool -> @Result<VeraRegexRead, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  rr_read(@String.0, @Bool.0, VeraRegexOutside, vera_regex_nothing(), vera_regex_nothing(), vera_regex_nothing(), VeraRegexNoPiece, 0, 0, 0)
+}
+where {
+  fn rr_read(@String, @Bool, @VeraRegexOpened, @VeraRegexLeft, @VeraRegexBefore, @VeraRegexLast, @VeraRegexLastKind, @VeraRegexAt, @VeraRegexGroups, @VeraRegexRepeats -> @Result<VeraRegexRead, String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @VeraRegexAt.0)
+    effects(pure)
+  {
+    let @Nat = vera_byte_at(@String.0, @VeraRegexAt.0);
+    let @VeraRegexNode = vera_regex_join(@VeraRegexBefore.0, @VeraRegexLast.0, false);
+    if @Nat.0 == 256 then {
+      match @VeraRegexOpened.0 {
+        VeraRegexInside(@VeraRegexAt, @VeraRegexGroups, @VeraRegexLeft, @VeraRegexBefore, @VeraRegexOpened) -> Err(vera_regex_unclosed("(", @VeraRegexAt.0)),
+        VeraRegexOutside -> if vera_regex_is_nothing(@VeraRegexNode.0) then {
+          Err(vera_regex_empty_alternative(@VeraRegexAt.0))
+        } else {
+          Ok(Tuple(vera_regex_join(@VeraRegexLeft.0, @VeraRegexNode.0, true), @VeraRegexGroups.0, @VeraRegexRepeats.0))
+        }
+      }
+    } else {
+      if @Nat.0 == 40 then {
+        if vera_byte_at(@String.0, @VeraRegexAt.0 + 1) == 63 then {
+          Err(vera_regex_says("regex:", "(?", @VeraRegexAt.0, " begins a group extension; the only group is \"( )\""))
+        } else {
+          rr_read(@String.0, @Bool.0, VeraRegexInside(@VeraRegexAt.0, @VeraRegexGroups.0 + 1, @VeraRegexLeft.0, @VeraRegexNode.0, @VeraRegexOpened.0), vera_regex_nothing(), vera_regex_nothing(), vera_regex_nothing(), VeraRegexNoPiece, @VeraRegexAt.0 + 1, @VeraRegexGroups.0 + 1, @VeraRegexRepeats.0)
+        }
+      } else {
+        if @Nat.0 == 41 then {
+          match @VeraRegexOpened.0 {
+            VeraRegexOutside -> Err(vera_regex_says("regex:", ")", @VeraRegexAt.0, " closes no group")),
+            VeraRegexInside(@VeraRegexAt, @VeraRegexGroups, @VeraRegexLeft, @VeraRegexBefore, @VeraRegexOpened) -> if vera_regex_is_nothing(@VeraRegexNode.0) then {
+              Err(vera_regex_empty_alternative(@VeraRegexAt.1))
+            } else {
+              rr_read(@String.0, @Bool.0, @VeraRegexOpened.0, @VeraRegexLeft.0, @VeraRegexBefore.0, vera_regex_group(vera_regex_join(@VeraRegexLeft.1, @VeraRegexNode.0, true), @VeraRegexGroups.0, @VeraRegexAt.0, @Bool.0 && @VeraRegexGroups.0 <= 9), VeraRegexAtom, @VeraRegexAt.1 + 1, @VeraRegexGroups.1, @VeraRegexRepeats.0)
+            }
+          }
+        } else {
+          if @Nat.0 == 124 then {
+            if vera_regex_is_nothing(@VeraRegexNode.0) then {
+              Err(vera_regex_empty_alternative(@VeraRegexAt.0))
+            } else {
+              rr_read(@String.0, @Bool.0, @VeraRegexOpened.0, vera_regex_join(@VeraRegexLeft.0, @VeraRegexNode.0, true), vera_regex_nothing(), vera_regex_nothing(), VeraRegexNoPiece, @VeraRegexAt.0 + 1, @VeraRegexGroups.0, @VeraRegexRepeats.0)
+            }
+          } else {
+            let @Nat = vera_regex_quantifier_end(@String.0, @VeraRegexAt.0);
+            if @Nat.0 > 0 then {
+              match vera_regex_quantifier(@String.0, @VeraRegexLastKind.0, @VeraRegexAt.0, @Nat.0) {
+                Err(@String) -> Err(@String.0),
+                Ok(@Tuple<Nat, Option<Nat>>) -> match @Tuple<Nat, Option<Nat>>.0 {
+                  Tuple(@Nat, @Option<Nat>) -> match vera_regex_times(@VeraRegexLast.0, @Nat.0, @Option<Nat>.0, @VeraRegexRepeats.0) {
+                    VeraRegexNode(@VeraRegexShape, @Nat, @Bool, @Nat, @Nat) -> if @Nat.1 > 1000 then {
+                      Err(string_join(["invalid regex: the repetitions around byte ", nat_to_string(@Nat.0), " repeat more than 1000 times together"], ""))
+                    } else {
+                      rr_read(@String.0, @Bool.1, @VeraRegexOpened.0, @VeraRegexLeft.0, @VeraRegexBefore.0, VeraRegexNode(@VeraRegexShape.0, @Nat.2, @Bool.0, @Nat.1, @Nat.0), VeraRegexRepetition, @Nat.4, @VeraRegexGroups.0, @VeraRegexRepeats.0 + rr_watched(@VeraRegexLast.0))
+                    }
+                  }
+                }
+              }
+            } else {
+              match vera_regex_piece(@String.0, @VeraRegexAt.0) {
+                Err(@String) -> Err(@String.0),
+                Ok(@Tuple<VeraRegexStep, Nat>) -> match @Tuple<VeraRegexStep, Nat>.0 {
+                  Tuple(@VeraRegexStep, @Nat) -> {
+                    let @Bool = !vera_regex_takes(@VeraRegexStep.0);
+                    let @VeraRegexLastKind = if @Bool.0 then {
+                      VeraRegexAssertion
+                    } else {
+                      VeraRegexAtom
+                    };
+                    rr_read(@String.0, @Bool.1, @VeraRegexOpened.0, @VeraRegexLeft.0, @VeraRegexNode.0, vera_regex_one(@VeraRegexStep.0, @Bool.0, @VeraRegexAt.0), @VeraRegexLastKind.0, @Nat.0, @VeraRegexGroups.0, @VeraRegexRepeats.0)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- 1 where a repetition of @VeraRegexNode.0 is numbered.
+  fn rr_watched(@VeraRegexNode -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @VeraRegexNode.0 {
+      VeraRegexNode(@VeraRegexShape, @Nat, @Bool, @Nat, @Nat) -> if @Bool.0 then {
+        1
+      } else {
+        0
+      }
+    }
+  }
+}
+
+-- Whether the step takes a character.
+private fn vera_regex_takes(@VeraRegexStep -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @VeraRegexStep.0 {
+    VeraRegexTake(@Bool, @Array<Nat>) -> true,
+    _ -> false
+  }
+}
+
+-- ---- the program ---------------------------------------------------------
+
+-- The tree @VeraRegexNode.0 as steps, in order of address.  A repetition is
+-- its required copies, then its optional ones, each entered or passed over.
+-- Fewer than eight tasks are taken for each step written, so the count of
+-- them never runs out.
+private fn vera_regex_program(@VeraRegexNode -> @Array<VeraRegexStep>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  rp_write(VeraRegexWriteTree(@VeraRegexNode.0, VeraRegexWriteStep(VeraRegexMatch, VeraRegexWritten)), [], 8 * rp_size(@VeraRegexNode.0) + 8)
+}
+where {
+  fn rp_size(@VeraRegexNode -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @VeraRegexNode.0 {
+      VeraRegexNode(@VeraRegexShape, @Nat, @Bool, @Nat, @Nat) -> @Nat.2
+    }
+  }
+
+  fn rp_write(@VeraRegexTasks, @Array<VeraRegexStep>, @Nat -> @Array<VeraRegexStep>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      @Array<VeraRegexStep>.0
+    } else {
+      match @VeraRegexTasks.0 {
+        VeraRegexWritten -> @Array<VeraRegexStep>.0,
+        VeraRegexWriteStep(@VeraRegexStep, @VeraRegexTasks) -> rp_write(@VeraRegexTasks.0, array_append(@Array<VeraRegexStep>.0, @VeraRegexStep.0), @Nat.0 - 1),
+        VeraRegexWriteCopies(@VeraRegexNode, @Nat, @VeraRegexTasks) -> if @Nat.0 == 0 then {
+          rp_write(@VeraRegexTasks.0, @Array<VeraRegexStep>.0, @Nat.1 - 1)
+        } else {
+          rp_write(VeraRegexWriteTree(@VeraRegexNode.0, VeraRegexWriteCopies(@VeraRegexNode.0, @Nat.0 - 1, @VeraRegexTasks.0)), @Array<VeraRegexStep>.0, @Nat.1 - 1)
+        },
+        VeraRegexWriteOptional(@VeraRegexNode, @Nat, @Nat, @Nat, @VeraRegexTasks) -> if @Nat.2 == 0 then {
+          rp_write(@VeraRegexTasks.0, @Array<VeraRegexStep>.0, @Nat.3 - 1)
+        } else {
+          rp_write(VeraRegexWriteTree(@VeraRegexNode.0, rp_leave(@Nat.1, VeraRegexWriteOptional(@VeraRegexNode.0, @Nat.2 - 1, @Nat.1, @Nat.0, @VeraRegexTasks.0))), rp_enter(@Array<VeraRegexStep>.0, @Nat.1, @Nat.0), @Nat.3 - 1)
+        },
+        VeraRegexWriteTree(@VeraRegexNode, @VeraRegexTasks) -> match @VeraRegexNode.0 {
+          VeraRegexNode(@VeraRegexShape, @Nat, @Bool, @Nat, @Nat) -> {
+            let @VeraRegexAddress = array_length(@Array<VeraRegexStep>.0);
+            match @VeraRegexShape.0 {
+              VeraRegexNothing -> rp_write(@VeraRegexTasks.0, @Array<VeraRegexStep>.0, @Nat.3 - 1),
+              VeraRegexOne(@VeraRegexStep) -> rp_write(@VeraRegexTasks.0, array_append(@Array<VeraRegexStep>.0, @VeraRegexStep.0), @Nat.3 - 1),
+              VeraRegexBoth(@VeraRegexNode, @VeraRegexNode) -> rp_write(VeraRegexWriteTree(@VeraRegexNode.1, VeraRegexWriteTree(@VeraRegexNode.0, @VeraRegexTasks.0)), @Array<VeraRegexStep>.0, @Nat.3 - 1),
+              VeraRegexEither(@VeraRegexNode, @VeraRegexNode) -> {
+                let @Nat = @VeraRegexAddress.0 + rp_size(@VeraRegexNode.1) + 2;
+                rp_write(VeraRegexWriteTree(@VeraRegexNode.1, VeraRegexWriteStep(VeraRegexJump(@VeraRegexAddress.0 + @Nat.3), VeraRegexWriteTree(@VeraRegexNode.0, @VeraRegexTasks.0))), array_append(@Array<VeraRegexStep>.0, VeraRegexSplit(@VeraRegexAddress.0 + 1, @Nat.0)), @Nat.4 - 1)
+              },
+              VeraRegexGroup(@Nat, @VeraRegexNode) -> rp_write(VeraRegexWriteTree(@VeraRegexNode.0, VeraRegexWriteStep(VeraRegexSave(2 * @Nat.0 + 1), @VeraRegexTasks.0)), array_append(@Array<VeraRegexStep>.0, VeraRegexSave(2 * @Nat.0)), @Nat.4 - 1),
+              VeraRegexTimes(@VeraRegexNode, @Nat, @Option<Nat>, @Nat) -> {
+                let @Nat = @VeraRegexAddress.0 + @Nat.4;
+                match @Option<Nat>.0 {
+                  Some(@Nat) -> if @Nat.0 >= @Nat.3 then {
+                    rp_write(VeraRegexWriteCopies(@VeraRegexNode.0, @Nat.3, VeraRegexWriteOptional(@VeraRegexNode.0, @Nat.0 - @Nat.3, @Nat.2, @Nat.1, @VeraRegexTasks.0)), @Array<VeraRegexStep>.0, @Nat.7 - 1)
+                  } else {
+                    @Array<VeraRegexStep>.0
+                  },
+                  None -> if @Nat.2 == 0 then {
+                    rp_write(VeraRegexWriteTree(@VeraRegexNode.0, rp_leave(@Nat.1, VeraRegexWriteStep(VeraRegexJump(@VeraRegexAddress.0), @VeraRegexTasks.0))), rp_enter(@Array<VeraRegexStep>.0, @Nat.1, @Nat.0), @Nat.6 - 1)
+                  } else {
+                    let @VeraRegexAddress = @VeraRegexAddress.0 + (@Nat.2 - 1) * rp_size(@VeraRegexNode.0);
+                    let @VeraRegexTasks = if @Nat.1 == 0 then {
+                      VeraRegexWriteStep(VeraRegexSplit(@VeraRegexAddress.0, @Nat.0), @VeraRegexTasks.0)
+                    } else {
+                      VeraRegexWriteStep(VeraRegexLeave(@Nat.1), VeraRegexWriteStep(VeraRegexSplit(@VeraRegexAddress.0 + rp_size(@VeraRegexNode.0) + 2, @Nat.0), VeraRegexWriteStep(VeraRegexEnter(@Nat.1), VeraRegexWriteStep(VeraRegexJump(@VeraRegexAddress.0), @VeraRegexTasks.0))))
+                    };
+                    rp_write(VeraRegexWriteCopies(@VeraRegexNode.0, @Nat.2, @VeraRegexTasks.0), @Array<VeraRegexStep>.0, @Nat.6 - 1)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  -- @Array<VeraRegexStep>.0 and the steps that enter an optional copy of the
+  -- repetition @Nat.1, or go on at @Nat.0 without it.
+  fn rp_enter(@Array<VeraRegexStep>, @Nat, @Nat -> @Array<VeraRegexStep>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Array<VeraRegexStep> = array_append(@Array<VeraRegexStep>.0, VeraRegexSplit(array_length(@Array<VeraRegexStep>.0) + 1, @Nat.0));
+    if @Nat.1 == 0 then {
+      @Array<VeraRegexStep>.0
+    } else {
+      array_append(@Array<VeraRegexStep>.0, VeraRegexEnter(@Nat.1))
+    }
+  }
+
+  -- @VeraRegexTasks.0 after the step that leaves a copy of the repetition
+  -- @Nat.0.
+  fn rp_leave(@Nat, @VeraRegexTasks -> @VeraRegexTasks)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    if @Nat.0 == 0 then {
+      @VeraRegexTasks.0
+    } else {
+      VeraRegexWriteStep(VeraRegexLeave(@Nat.0), @VeraRegexTasks.0)
+    }
+  }
+}
+
+-- ---- the machine ---------------------------------------------------------
+
+-- The number at @Nat.0 of the groups' starts and ends, or 0 past them: a group
+-- that took no part in the match is the empty span at 0.
+private fn vera_regex_saved(@Array<Nat>, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Nat.0 < array_length(@Array<Nat>.0) then {
+    @Array<Nat>.0[@Nat.0]
+  } else {
+    0
+  }
+}
+
+-- Whether a span of the lowest search ended at @Nat.0.
+private fn vera_regex_ended(@VeraRegexFound, @Nat -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @VeraRegexFound.0 {
+    VeraRegexNoSpan -> false,
+    VeraRegexSpan(@Nat, @Nat, @Array<Nat>, @VeraRegexFound) -> @Nat.0 == @Nat.2
+  }
+}
+
+-- The threads the stack leads to at the byte @VeraRegexAt.0 of @String.0,
+-- after those of @Array<VeraRegexThread>.0, in preference order.
+--
+-- A match cuts every thread below it, which is the rest of the stack.  Where
+-- every span is wanted and this one is not empty, the search for the next
+-- starts here, with no key followed: the threads that led to this match had
+-- been at those steps, and theirs are not its own.  A second match here is the
+-- empty one, so a key is followed at most twice, each time pushing at most two
+-- threads, and the count of them, @Nat.0, never runs out.
+private fn vera_regex_reach(@Array<VeraRegexStep>, @String, @VeraRegexAll, @VeraRegexStack, @VeraRegexReached, @VeraRegexAt, @VeraRegexWidth, @Nat -> @VeraRegexReached)
+  requires(true)
+  ensures(true)
+  decreases(@Nat.0)
+  effects(pure)
+{
+  match @VeraRegexStack.0 {
+    VeraRegexFollowed -> @VeraRegexReached.0,
+    VeraRegexFollow(@VeraRegexAddress, @VeraRegexPending, @VeraRegexTrail, @VeraRegexStack) -> if @Nat.0 == 0 || @VeraRegexAddress.0 >= array_length(@Array<VeraRegexStep>.0) then {
+      @VeraRegexReached.0
+    } else {
+      let @VeraRegexStep = @Array<VeraRegexStep>.0[@VeraRegexAddress.0];
+      match @VeraRegexReached.0 {
+        Tuple(@Array<VeraRegexThread>, @Set<Nat>, @VeraRegexFound) -> {
+          let @Nat = if vera_regex_takes(@VeraRegexStep.0) then {
+            0
+          } else {
+            @VeraRegexPending.0
+          };
+          let @Nat = @VeraRegexAddress.0 * @VeraRegexWidth.0 + @Nat.0;
+          if set_contains(@Set<Nat>.0, @Nat.0) then {
+            vera_regex_reach(@Array<VeraRegexStep>.0, @String.0, @VeraRegexAll.0, @VeraRegexStack.0, @VeraRegexReached.0, @VeraRegexAt.0, @VeraRegexWidth.0, @Nat.2 - 1)
+          } else {
+            let @Set<Nat> = set_add(@Set<Nat>.0, @Nat.0);
+            match @VeraRegexStep.0 {
+              VeraRegexTake(@Bool, @Array<Nat>) -> vera_regex_reach(@Array<VeraRegexStep>.0, @String.0, @VeraRegexAll.0, @VeraRegexStack.0, Tuple(array_append(@Array<VeraRegexThread>.0, VeraRegexThread(@VeraRegexAddress.0, @VeraRegexTrail.0)), @Set<Nat>.0, @VeraRegexFound.0), @VeraRegexAt.0, @VeraRegexWidth.0, @Nat.2 - 1),
+              VeraRegexMatch -> match @VeraRegexTrail.0 {
+                VeraRegexTrail(@Nat, @Array<Nat>, @VeraRegexFound) -> {
+                  let @VeraRegexFound = if @Nat.0 == @VeraRegexAt.0 && vera_regex_ended(@VeraRegexFound.0, @VeraRegexAt.0) then {
+                    @VeraRegexFound.0
+                  } else {
+                    VeraRegexSpan(@Nat.0, @VeraRegexAt.0, @Array<Nat>.0, @VeraRegexFound.0)
+                  };
+                  let @VeraRegexStack = if @VeraRegexAll.0 && @Nat.0 != @VeraRegexAt.0 then {
+                    VeraRegexFollow(0, 0, VeraRegexTrail(@VeraRegexAt.0, [], @VeraRegexFound.0), VeraRegexFollowed)
+                  } else {
+                    VeraRegexFollowed
+                  };
+                  vera_regex_reach(@Array<VeraRegexStep>.0, @String.0, @VeraRegexAll.0, @VeraRegexStack.0, Tuple(@Array<VeraRegexThread>.0, set_new(), @VeraRegexFound.0), @VeraRegexAt.0, @VeraRegexWidth.0, @Nat.3 - 1)
+                }
+              },
+              _ -> vera_regex_reach(@Array<VeraRegexStep>.0, @String.0, @VeraRegexAll.0, vr_onward(@VeraRegexStep.0, @String.0, @VeraRegexStack.0, @VeraRegexAt.0, @VeraRegexAddress.0, @VeraRegexPending.0, @VeraRegexTrail.0), Tuple(@Array<VeraRegexThread>.0, @Set<Nat>.0, @VeraRegexFound.0), @VeraRegexAt.0, @VeraRegexWidth.0, @Nat.2 - 1)
+            }
+          }
+        }
+      }
+    }
+  }
+}
+where {
+  -- The stack once the thread at @VeraRegexAddress.0 has done its step, which
+  -- takes no character: where it goes next, the way preferred first, or
+  -- nowhere.
+  fn vr_onward(@VeraRegexStep, @String, @VeraRegexStack, @VeraRegexAt, @VeraRegexAddress, @VeraRegexPending, @VeraRegexTrail -> @VeraRegexStack)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @VeraRegexStep.0 {
+      VeraRegexJump(@VeraRegexAddress) -> VeraRegexFollow(@VeraRegexAddress.0, @VeraRegexPending.0, @VeraRegexTrail.0, @VeraRegexStack.0),
+      VeraRegexSplit(@Nat, @Nat) -> VeraRegexFollow(@Nat.1, @VeraRegexPending.0, @VeraRegexTrail.0, VeraRegexFollow(@Nat.0, @VeraRegexPending.0, @VeraRegexTrail.0, @VeraRegexStack.0)),
+      VeraRegexEnter(@Nat) -> VeraRegexFollow(@VeraRegexAddress.0 + 1, @Nat.0, @VeraRegexTrail.0, @VeraRegexStack.0),
+      VeraRegexSave(@Nat) -> match @VeraRegexTrail.0 {
+        VeraRegexTrail(@Nat, @Array<Nat>, @VeraRegexFound) -> VeraRegexFollow(@VeraRegexAddress.0 + 1, @VeraRegexPending.0, VeraRegexTrail(@Nat.0, vr_save(@Array<Nat>.0, [], @Nat.1, @VeraRegexAt.0, 0), @VeraRegexFound.0), @VeraRegexStack.0)
+      },
+      _ -> if vr_holds(@VeraRegexStep.0, @String.0, @VeraRegexAt.0, @VeraRegexPending.0) then {
+        VeraRegexFollow(@VeraRegexAddress.0 + 1, @VeraRegexPending.0, @VeraRegexTrail.0, @VeraRegexStack.0)
+      } else {
+        @VeraRegexStack.0
+      }
+    }
+  }
+
+  -- Whether a thread passes the step, which asks something of the position or
+  -- of the repetition pending.
+  fn vr_holds(@VeraRegexStep, @String, @VeraRegexAt, @VeraRegexPending -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @VeraRegexStep.0 {
+      VeraRegexStart -> @VeraRegexAt.0 == 0,
+      VeraRegexEnd -> @VeraRegexAt.0 >= string_length(@String.0),
+      VeraRegexLeave(@Nat) -> @Nat.0 != @VeraRegexPending.0,
+      VeraRegexWord(@Bool, @Array<Nat>) -> {
+        let @Bool = @VeraRegexAt.0 > 0 && vera_regex_in(@Array<Nat>.0, vera_byte_at(@String.0, @VeraRegexAt.0 - 1), 0);
+        let @Bool = vera_regex_in(@Array<Nat>.0, vera_byte_at(@String.0, @VeraRegexAt.0), 0);
+        (@Bool.1 != @Bool.0) == @Bool.2
+      },
+      _ -> false
+    }
+  }
+
+  -- The numbers @Array<Nat>.1 with the one at @Nat.2 now @Nat.1, after the
+  -- first @Nat.0 of them, @Array<Nat>.0.
+  fn vr_save(@Array<Nat>, @Array<Nat>, @Nat, @Nat, @Nat -> @Array<Nat>)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<Nat>.1) + @Nat.2 + 1 - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 > @Nat.2 && @Nat.0 >= array_length(@Array<Nat>.1) then {
+      @Array<Nat>.0
+    } else {
+      let @Nat = if @Nat.0 == @Nat.2 then {
+        @Nat.1
+      } else {
+        vera_regex_saved(@Array<Nat>.1, @Nat.0)
+      };
+      vr_save(@Array<Nat>.1, array_append(@Array<Nat>.0, @Nat.0), @Nat.3, @Nat.2, @Nat.1 + 1)
+    }
+  }
+}
+
+-- The spans of @String.0 the pattern matches: every one where @VeraRegexAll.0,
+-- else the first alone.
+private fn vera_regex_search(@String, @VeraRegexRead, @VeraRegexAll -> @VeraRegexFound)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @VeraRegexRead.0 {
+    Tuple(@VeraRegexNode, @Nat, @Nat) -> vs_run(vera_regex_program(@VeraRegexNode.0), @String.0, @VeraRegexAll.0, Tuple([], set_new(), VeraRegexNoSpan), 0, @Nat.0 + 1)
+  }
+}
+where {
+  -- The run from the byte @VeraRegexAt.0 on, where @VeraRegexReached.0 is what
+  -- the characters before it led to.  A search of the lowest preference starts
+  -- at each position past the last span's end.
+  fn vs_run(@Array<VeraRegexStep>, @String, @VeraRegexAll, @VeraRegexReached, @VeraRegexAt, @VeraRegexWidth -> @VeraRegexFound)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @VeraRegexAt.0)
+    effects(pure)
+  {
+    let @Nat = vs_fuel(@Array<VeraRegexStep>.0, @VeraRegexWidth.0);
+    let @VeraRegexReached = match @VeraRegexReached.0 {
+      Tuple(@Array<VeraRegexThread>, @Set<Nat>, @VeraRegexFound) -> if vs_starts(@VeraRegexFound.0, @VeraRegexAll.0, @VeraRegexAt.0) then {
+        vera_regex_reach(@Array<VeraRegexStep>.0, @String.0, @VeraRegexAll.0, VeraRegexFollow(0, 0, VeraRegexTrail(@VeraRegexAt.0, [], @VeraRegexFound.0), VeraRegexFollowed), @VeraRegexReached.0, @VeraRegexAt.0, @VeraRegexWidth.0, @Nat.0)
+      } else {
+        @VeraRegexReached.0
+      }
+    };
+    match @VeraRegexReached.0 {
+      Tuple(@Array<VeraRegexThread>, @Set<Nat>, @VeraRegexFound) -> if @VeraRegexAt.0 >= string_length(@String.0) || array_length(@Array<VeraRegexThread>.0) == 0 && !vs_starts(@VeraRegexFound.0, @VeraRegexAll.0, @VeraRegexAt.0 + 1) then {
+        @VeraRegexFound.0
+      } else {
+        let @VeraRegexAt = vera_char_end(@String.0, @VeraRegexAt.0 + 1);
+        vs_run(@Array<VeraRegexStep>.0, @String.0, @VeraRegexAll.0, vs_take(@Array<VeraRegexStep>.0, @String.0, @VeraRegexAll.0, @Array<VeraRegexThread>.0, Tuple([], set_new(), @VeraRegexFound.0), 0, vera_code_point(@String.0, @VeraRegexAt.1), @VeraRegexAt.0, @VeraRegexWidth.0), @VeraRegexAt.0, @VeraRegexWidth.0)
+      }
+    }
+  }
+
+  -- How many threads vera_regex_reach may follow at one position.
+  fn vs_fuel(@Array<VeraRegexStep>, @VeraRegexWidth -> @Nat)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    4 * array_length(@Array<VeraRegexStep>.0) * @VeraRegexWidth.0 + 4
+  }
+
+  -- Whether a search of the lowest preference starts at @VeraRegexAt.0.
+  fn vs_starts(@VeraRegexFound, @VeraRegexAll, @VeraRegexAt -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @VeraRegexFound.0 {
+      VeraRegexNoSpan -> true,
+      VeraRegexSpan(@Nat, @Nat, @Array<Nat>, @VeraRegexFound) -> @VeraRegexAll.0 && @Nat.0 < @VeraRegexAt.0
+    }
+  }
+
+  -- What the threads from the one at @VeraRegexIndex.0 on lead to at the byte
+  -- @VeraRegexAt.0, once each has taken the character @Nat.0 or been dropped.
+  -- A match there cuts the threads after the one that led to it.
+  fn vs_take(@Array<VeraRegexStep>, @String, @VeraRegexAll, @Array<VeraRegexThread>, @VeraRegexReached, @VeraRegexIndex, @Nat, @VeraRegexAt, @VeraRegexWidth -> @VeraRegexReached)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<VeraRegexThread>.0) - @VeraRegexIndex.0)
+    effects(pure)
+  {
+    if @VeraRegexIndex.0 >= array_length(@Array<VeraRegexThread>.0) then {
+      @VeraRegexReached.0
+    } else {
+      match @Array<VeraRegexThread>.0[@VeraRegexIndex.0] {
+        VeraRegexThread(@VeraRegexAddress, @VeraRegexTrail) -> if @VeraRegexAddress.0 < array_length(@Array<VeraRegexStep>.0) && vs_takes(@Array<VeraRegexStep>.0[@VeraRegexAddress.0], @Nat.0) then {
+          let @VeraRegexReached = vera_regex_reach(@Array<VeraRegexStep>.0, @String.0, @VeraRegexAll.0, VeraRegexFollow(@VeraRegexAddress.0 + 1, 0, @VeraRegexTrail.0, VeraRegexFollowed), @VeraRegexReached.0, @VeraRegexAt.0, @VeraRegexWidth.0, vs_fuel(@Array<VeraRegexStep>.0, @VeraRegexWidth.0));
+          match @VeraRegexReached.0 {
+            Tuple(@Array<VeraRegexThread>, @Set<Nat>, @VeraRegexFound) -> if vera_regex_ended(@VeraRegexFound.0, @VeraRegexAt.0) then {
+              @VeraRegexReached.0
+            } else {
+              vs_take(@Array<VeraRegexStep>.0, @String.0, @VeraRegexAll.0, @Array<VeraRegexThread>.1, @VeraRegexReached.0, @VeraRegexIndex.0 + 1, @Nat.0, @VeraRegexAt.0, @VeraRegexWidth.0)
+            }
+          }
+        } else {
+          vs_take(@Array<VeraRegexStep>.0, @String.0, @VeraRegexAll.0, @Array<VeraRegexThread>.0, @VeraRegexReached.0, @VeraRegexIndex.0 + 1, @Nat.0, @VeraRegexAt.0, @VeraRegexWidth.0)
+        }
+      }
+    }
+  }
+
+  -- Whether the step takes the character @Nat.0.
+  fn vs_takes(@VeraRegexStep, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    match @VeraRegexStep.0 {
+      VeraRegexTake(@Bool, @Array<Nat>) -> vera_regex_in(@Array<Nat>.0, @Nat.0, 0) != @Bool.0,
+      _ -> false
+    }
+  }
+}
+
+-- ---- the replacement -----------------------------------------------------
+
+-- The parts of the replacement @String.0 for a pattern of @Nat.0 groups, or
+-- why it is refused.
+private fn vera_regex_parts(@String, @Nat -> @Result<Array<VeraRegexPart>, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  ra_parts(@String.0, [], @Nat.0, 0, 0)
+}
+where {
+  -- The parts from the byte @Nat.0 on, after those of @Array<VeraRegexPart>.0
+  -- and the text that begins at @Nat.1.
+  fn ra_parts(@String, @Array<VeraRegexPart>, @Nat, @Nat, @Nat -> @Result<Array<VeraRegexPart>, String>)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < string_length(@String.0) then {
+      if vera_byte_at(@String.0, @Nat.0) == 92 then {
+        let @Array<VeraRegexPart> = array_append(@Array<VeraRegexPart>.0, VeraRegexText(string_slice(@String.0, @Nat.1, @Nat.0)));
+        let @Nat = vera_byte_at(@String.0, @Nat.0 + 1);
+        if @Nat.0 == 256 then {
+          Err(vera_regex_says("replacement:", "\\", @Nat.1, " ends the replacement"))
+        } else {
+          if @Nat.0 == 92 then {
+            ra_parts(@String.0, array_append(@Array<VeraRegexPart>.0, VeraRegexText("\\")), @Nat.3, @Nat.1 + 2, @Nat.1 + 2)
+          } else {
+            let @String = string_slice(@String.0, @Nat.1, vera_char_end(@String.0, @Nat.1 + 2));
+            if @Nat.0 >= 48 && @Nat.0 <= 57 then {
+              if @Nat.0 - 48 <= @Nat.3 then {
+                ra_parts(@String.1, array_append(@Array<VeraRegexPart>.0, VeraRegexNumber(@Nat.0 - 48)), @Nat.3, @Nat.1 + 2, @Nat.1 + 2)
+              } else {
+                Err(vera_regex_says("replacement:", @String.0, @Nat.1, string_join([" names group ", nat_to_string(@Nat.0 - 48), ", which the pattern does not have"], "")))
+              }
+            } else {
+              Err(vera_regex_says("replacement:", @String.0, @Nat.1, " is not \"\\\\\" or a group number"))
+            }
+          }
+        }
+      } else {
+        ra_parts(@String.0, @Array<VeraRegexPart>.0, @Nat.2, @Nat.1, @Nat.0 + 1)
+      }
+    } else {
+      Ok(array_append(@Array<VeraRegexPart>.0, VeraRegexText(string_slice(@String.0, @Nat.1, @Nat.0))))
+    }
+  }
+}
+
+-- ---- the functions -------------------------------------------------------
+
+-- Whether the pattern matches somewhere in the input.
+private fn regex_match(@String, @String -> @Result<Bool, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match vera_regex_read(@String.0, false) {
+    Err(@String) -> Err(@String.0),
+    Ok(@VeraRegexRead) -> match vera_regex_search(@String.1, @VeraRegexRead.0, false) {
+      VeraRegexNoSpan -> Ok(false),
+      VeraRegexSpan(@Nat, @Nat, @Array<Nat>, @VeraRegexFound) -> Ok(true)
+    }
+  }
+}
+
+-- The text of the first match.
+private fn regex_find(@String, @String -> @Result<Option<String>, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match vera_regex_read(@String.0, false) {
+    Err(@String) -> Err(@String.0),
+    Ok(@VeraRegexRead) -> match vera_regex_search(@String.1, @VeraRegexRead.0, false) {
+      VeraRegexNoSpan -> Ok(None),
+      VeraRegexSpan(@Nat, @Nat, @Array<Nat>, @VeraRegexFound) -> Ok(Some(string_slice(@String.1, @Nat.1, @Nat.0)))
+    }
+  }
+}
+
+-- The texts of the matches, from left to right.
+private fn regex_find_all(@String, @String -> @Result<Array<String>, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match vera_regex_read(@String.0, false) {
+    Err(@String) -> Err(@String.0),
+    Ok(@VeraRegexRead) -> Ok(array_reverse(rf_texts(@String.1, vera_regex_search(@String.1, @VeraRegexRead.0, true), [], string_length(@String.1) + 1)))
+  }
+}
+where {
+  -- @Array<String>.0 and the texts of the spans of @String.0, the last first.
+  -- No two spans begin at one position, so there are no more of them than
+  -- positions, and @Nat.0 never runs out.
+  fn rf_texts(@String, @VeraRegexFound, @Array<String>, @Nat -> @Array<String>)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.0)
+    effects(pure)
+  {
+    match @VeraRegexFound.0 {
+      VeraRegexNoSpan -> @Array<String>.0,
+      VeraRegexSpan(@Nat, @Nat, @Array<Nat>, @VeraRegexFound) -> if @Nat.2 == 0 then {
+        @Array<String>.0
+      } else {
+        rf_texts(@String.0, @VeraRegexFound.0, array_append(@Array<String>.0, string_slice(@String.0, @Nat.1, @Nat.0)), @Nat.2 - 1)
+      }
+    }
+  }
+}
+
+-- The input with the first match replaced.
+private fn regex_replace(@String, @String, @String -> @Result<String, String>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match vera_regex_read(@String.1, true) {
+    Err(@String) -> Err(@String.0),
+    Ok(@VeraRegexRead) -> match @VeraRegexRead.0 {
+      Tuple(@VeraRegexNode, @Nat, @Nat) -> match vera_regex_parts(@String.0, @Nat.1) {
+        Err(@String) -> Err(@String.0),
+        Ok(@Array<VeraRegexPart>) -> match vera_regex_search(@String.2, @VeraRegexRead.0, false) {
+          VeraRegexNoSpan -> Ok(@String.2),
+          VeraRegexSpan(@Nat, @Nat, @Array<Nat>, @VeraRegexFound) -> {
+            let @Array<String> = rx_texts(@Array<VeraRegexPart>.0, @String.2, @Array<Nat>.0, string_slice(@String.2, @Nat.1, @Nat.0), [string_slice(@String.2, 0, @Nat.1)], 0);
+            Ok(string_join(array_append(@Array<String>.0, string_slice(@String.2, @Nat.0, string_length(@String.2))), ""))
+          }
+        }
+      }
+    }
+  }
+}
+where {
+  -- @Array<String>.0 and the texts of the parts from @Nat.0 on, for a match of
+  -- the text @String.0 in @String.1, with its groups @Array<Nat>.0.
+  fn rx_texts(@Array<VeraRegexPart>, @String, @Array<Nat>, @String, @Array<String>, @Nat -> @Array<String>)
+    requires(true)
+    ensures(true)
+    decreases(array_length(@Array<VeraRegexPart>.0) - @Nat.0)
+    effects(pure)
+  {
+    if @Nat.0 < array_length(@Array<VeraRegexPart>.0) then {
+      let @String = match @Array<VeraRegexPart>.0[@Nat.0] {
+        VeraRegexText(@String) -> @String.0,
+        VeraRegexNumber(@Nat) -> if @Nat.0 == 0 then {
+          @String.0
+        } else {
+          string_slice(@String.1, vera_regex_saved(@Array<Nat>.0, 2 * @Nat.0), vera_regex_saved(@Array<Nat>.0, 2 * @Nat.0 + 1))
+        }
+      };
+      rx_texts(@Array<VeraRegexPart>.0, @String.2, @Array<Nat>.0, @String.1, array_append(@Array<String>.0, @String.0), @Nat.0 + 1)
+    } else {
+      @Array<String>.0
+    }
+  }
+}

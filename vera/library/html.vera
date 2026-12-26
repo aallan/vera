@@ -119,38 +119,10 @@ private fn vera_html_char(@String, @Nat -> @String)
   if @Nat.0 >= 32 && @Nat.0 <= 126 then {
     string_slice(@String.0, @Nat.1, @Nat.1 + 1)
   } else {
-    let @Nat = if @Nat.0 < 128 then {
-      @Nat.0
-    } else {
-      if @Nat.0 < 224 then {
-        vc_more(@String.0, @Nat.1 + 1, 1, @Nat.0 % 32)
-      } else {
-        if @Nat.0 < 240 then {
-          vc_more(@String.0, @Nat.1 + 1, 2, @Nat.0 % 16)
-        } else {
-          vc_more(@String.0, @Nat.1 + 1, 3, @Nat.0 % 8)
-        }
-      }
-    };
-    string_join(["\\u{", vc_hex(@Nat.0, ""), "}"], "")
+    string_join(["\\u{", vc_hex(vera_code_point(@String.0, @Nat.1), ""), "}"], "")
   }
 }
 where {
-  -- The code point @Nat.0 with the six bits of each of the @Nat.1 bytes from
-  -- @Nat.2 after it.
-  fn vc_more(@String, @Nat, @Nat, @Nat -> @Nat)
-    requires(true)
-    ensures(true)
-    decreases(@Nat.1)
-    effects(pure)
-  {
-    if @Nat.1 == 0 then {
-      @Nat.0
-    } else {
-      vc_more(@String.0, @Nat.2 + 1, @Nat.1 - 1, @Nat.0 % 65536 * 64 + vera_byte_at(@String.0, @Nat.2) % 64)
-    }
-  }
-
   -- @Nat.0 in hexadecimal, before the digits @String.0.
   fn vc_hex(@Nat, @String -> @String)
     requires(true)

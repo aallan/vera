@@ -11,11 +11,10 @@ A built-in function is one :class:`BuiltinSpec` in :data:`BUILTINS`:
   here (:data:`LIBRARY_SINCE`), since a declaration has no place for it;
 - its **since**, the version that first registered it;
 - its **lowering**, how code generation lowers a call to it: ``Inline``, by an
-  emitter of ``WasmContext`` that writes the computation in place; ``Host``,
-  by an emitter that calls one of the host imports in :data:`HOST_IMPORTS`;
-  or ``Prelude``, as the Vera body in the library's source
+  emitter of ``WasmContext`` that writes the computation in place, or
+  ``Prelude``, as the Vera body in the library's source
   (``vera/library/*.vera``), compiled like any declaration where the program
-  reaches it;
+  reaches it.  No built-in is computed by a host (#1731);
 - its **domain**, for a built-in whose translation traps outside a range the
   verifier can state (``vera/builtin_domains.py`` parses it).
 
@@ -27,10 +26,9 @@ declares and what a host binds.
 :data:`HOST_IMPORTS` lists every ``(import "vera" ...)`` declaration code
 generation can emit, in the order a module declares them: the families in
 :data:`HOST_FAMILIES`' order, and the rows of a family in the order they are
-listed here.  That order is load-bearing.  The io and regex
-rows are listed by name, while the http, async, db, random and
-math rows keep the order the modules have always declared them in, which is
-not sorted.  A per-instance row (a ``State`` cell by its type) is one row,
+listed here.  That order is load-bearing.  The io rows are listed by name,
+while the http, async, db and random rows keep the order the modules have
+always declared them in, which is not sorted.  A per-instance row (a ``State`` cell by its type) is one row,
 declared once for each instance a module uses.
 
 What a call's emitter is handed is its record's :class:`Binding`, the
@@ -95,8 +93,6 @@ class Binding(enum.Enum):
     """``emitter(call, env)``."""
     NONE = "none"
     """``emitter()``."""
-    NAMED = "named"
-    """``emitter(name, *call.args, env)``: one emitter for several names."""
 
 
 @dataclass(frozen=True)
@@ -125,15 +121,6 @@ class Inline:
 
 
 @dataclass(frozen=True)
-class Host:
-    """Lowered by an emitter to a call of a host import of *family*."""
-
-    emitter: str
-    family: str
-    binding: Binding = Binding.ARGS
-
-
-@dataclass(frozen=True)
 class Prelude:
     """Lowered as the Vera body in the standard library's source,
     ``vera/library/*.vera``, which ``vera/prelude.py`` injects.
@@ -152,7 +139,7 @@ class Prelude:
     file: str
 
 
-Lowering = Inline | Host | Prelude
+Lowering = Inline | Prelude
 
 
 @dataclass(frozen=True)
@@ -213,7 +200,7 @@ class Intrinsic:
 
     name: str
     arity: int
-    lowering: Inline | Host
+    lowering: Inline
 
 
 # =====================================================================
@@ -492,15 +479,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.81", lowering=Inline("_translate_url_parse")),
     _fn("url_join", (_URL_PARTS,), STRING,
         since="0.0.81", lowering=Inline("_translate_url_join")),
-    # --- Regex (§9.6.15): host imports ------------------------------------
-    _fn("regex_match", (STRING, STRING), _result(BOOL, STRING),
-        since="0.0.86", lowering=Host("_translate_regex_match", "regex")),
-    _fn("regex_find", (STRING, STRING), _result(_option(STRING), STRING),
-        since="0.0.86", lowering=Host("_translate_regex_find", "regex")),
-    _fn("regex_find_all", (STRING, STRING), _result(_array(STRING), STRING),
-        since="0.0.86", lowering=Host("_translate_regex_find_all", "regex")),
-    _fn("regex_replace", (STRING, STRING, STRING), _result(STRING, STRING),
-        since="0.0.86", lowering=Host("_translate_regex_replace", "regex")),
     # --- Async: `effects(<Async>)`; a fused `async(Http.get/post)` and its
     # `await` call the async rows below (#841) ---------------------------
     _fn("async", (T,), _future(T),
@@ -715,6 +693,11 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "decimal_round": "0.0.97",
     "decimal_compare": "0.0.97",
     "decimal_eq": "0.0.97",
+    # --- Regular expressions (`regex.vera`, #1731) ------------------------
+    "regex_match": "0.0.86",
+    "regex_find": "0.0.86",
+    "regex_find_all": "0.0.86",
+    "regex_replace": "0.0.86",
 }
 
 
@@ -913,7 +896,6 @@ _BOTH = (WASI_CLI, WASI_SERVER)
 #: The families, in the order a module declares their imports.
 HOST_FAMILIES: tuple[HostFamily, ...] = (
     HostFamily("io", Style.GROUPED, Gate.NAMES),
-    HostFamily("regex", Style.GROUPED, Gate.NAMES),
     HostFamily("wrap", Style.SEPARATE, Gate.FLAG),
     HostFamily("http", Style.GROUPED, Gate.NAMES),
     HostFamily("async", Style.GROUPED, Gate.NAMES),
@@ -936,11 +918,6 @@ def _io(name: str, params: tuple[str, ...], results: tuple[str, ...],
                       needs_alloc=alloc,
                       wasi=_BOTH if server else (WASI_CLI,),
                       byte_result=byte_result)
-
-
-def _regex(name: str, params: tuple[str, ...]) -> HostImport:
-    return HostImport(name, "regex", params, ("i32",), serves=name,
-                      needs_alloc=True)
 
 
 def _heap(family: str, name: str, params: tuple[str, ...],
@@ -976,11 +953,6 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
     _io("stderr", _I32_PAIR, (), server=True),
     _io("time", (), ("i64",), server=True),
     _io("write_bytes", ("i32", "i32", "i32", "i32"), ("i32",), alloc=True),
-    # --- Regex (§9.6.15) ------------------------------------------------------
-    _regex("regex_find", ("i32", "i32", "i32", "i32")),
-    _regex("regex_find_all", ("i32", "i32", "i32", "i32")),
-    _regex("regex_match", ("i32", "i32", "i32", "i32")),
-    _regex("regex_replace", ("i32", "i32", "i32", "i32", "i32", "i32")),
     # --- The wrap table's destructor (#573): declared when any wrapper
     # is, and called by `$gc_collect`'s phase 2c ----------------------------
     HostImport("host_decref_handle", "wrap", ("i32", "i32")),
@@ -1039,25 +1011,6 @@ def host_import(name: str) -> HostImport | None:
     if row is not None:
         return row
     return next((r for r in _CELL_ROWS if name.startswith(r.name + "_")), None)
-
-
-def host_failure(row: HostImport) -> bool:
-    """Whether the built-in *row* serves has a failure value: its result
-    type is ``Result<T, String>``.
-
-    A host import that serves one returns ``Err`` with a message for any
-    exception its host raises on an input the signature accepts (spec
-    §12.7.4): the wrapper the Python host binds it under
-    (``vera.runtime.boundary``) and the browser runtime's
-    ``FAILURE_VALUED`` read this.  Derived from the signature, so a new
-    host built-in returning a ``Result`` joins without an edit.  Effect
-    operations are not built-ins and are not covered.
-    """
-    spec = _WRITTEN.get(row.serves)  # a `Host` record is a written one
-    if spec is None or not isinstance(spec.lowering, Host):
-        return False
-    ret = spec.signature.ret
-    return isinstance(ret, AdtType) and ret.name == "Result"
 
 
 def wasi_refused(world: str) -> tuple[str, ...]:
@@ -1134,23 +1087,6 @@ def _validate() -> None:
             raise ValueError(
                 f"host import {row.name}: placeholders {sorted(slots)} outside"
                 f" a State cell's row")
-    # The written records: a library function's lowering is never `Host`.
-    for spec in _WRITTEN.values():
-        low = spec.lowering
-        if isinstance(low, Host):
-            served = [r for r in HOST_IMPORTS if r.serves == spec.name]
-            if low.family not in families or not served or any(
-                    r.family != low.family for r in served):  # pragma: no cover
-                raise ValueError(
-                    f"built-in {spec.name}: no {low.family!r} host import serves it")
-    for row in HOST_IMPORTS:
-        builtin = _WRITTEN.get(row.serves)
-        ret = builtin.signature.ret if builtin is not None else None
-        if (host_failure(row) and isinstance(ret, AdtType)
-                and ret.type_args[1] != STRING):  # pragma: no cover — table typo
-            raise ValueError(
-                f"host import {row.name}: a Result whose error is not a String"
-                " has no failure value the host can build")
 
 
 _validate()

@@ -1,8 +1,8 @@
 -- Standard library: the character boundary, string_chars, string_reverse,
 -- base64_decode and url_decode (spec 9.6.13, 9.6.16, 9.6.17, 9.6.22), the
--- string classifiers and string_capitalize (spec 9.6.22), and the two
+-- string classifiers and string_capitalize (spec 9.6.22), and the four
 -- functions of the library's own its parsers share (spec 9.1.2):
--- vera_byte_at and vera_utf8.
+-- vera_byte_at, vera_char_end, vera_code_point and vera_utf8.
 --
 -- A character boundary is written once, in string_is_char_boundary: every
 -- built-in that takes a position requires one there (string_slice's
@@ -40,6 +40,59 @@ private fn vera_byte_at(@String, @Nat -> @Nat)
     string_char_code(@String.0, @Nat.0)
   } else {
     256
+  }
+}
+
+-- The first character boundary of @String.0 at or after @Nat.0: from one byte
+-- past a character's first, where the character ends.
+private fn vera_char_end(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(@Nat.result >= @Nat.0)
+  decreases(string_length(@String.0) + 1 - @Nat.0)
+  effects(pure)
+{
+  if @Nat.0 > string_length(@String.0) || string_is_char_boundary(@String.0, @Nat.0) then {
+    @Nat.0
+  } else {
+    vera_char_end(@String.0, @Nat.0 + 1)
+  }
+}
+
+-- The code point of the character of @String.0 that begins at @Nat.0.
+private fn vera_code_point(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Nat = vera_byte_at(@String.0, @Nat.0);
+  if @Nat.0 < 128 then {
+    @Nat.0
+  } else {
+    if @Nat.0 < 224 then {
+      vc_more(@String.0, @Nat.1 + 1, 1, @Nat.0 % 32)
+    } else {
+      if @Nat.0 < 240 then {
+        vc_more(@String.0, @Nat.1 + 1, 2, @Nat.0 % 16)
+      } else {
+        vc_more(@String.0, @Nat.1 + 1, 3, @Nat.0 % 8)
+      }
+    }
+  }
+}
+where {
+  -- The code point @Nat.0 with the six bits of each of the @Nat.1 bytes from
+  -- @Nat.2 after it.
+  fn vc_more(@String, @Nat, @Nat, @Nat -> @Nat)
+    requires(true)
+    ensures(true)
+    decreases(@Nat.1)
+    effects(pure)
+  {
+    if @Nat.1 == 0 then {
+      @Nat.0
+    } else {
+      vc_more(@String.0, @Nat.2 + 1, @Nat.1 - 1, @Nat.0 % 65536 * 64 + vera_byte_at(@String.0, @Nat.2) % 64)
+    }
   }
 }
 
@@ -100,24 +153,10 @@ where {
     effects(pure)
   {
     if @Nat.0 < string_length(@String.0) then {
-      let @Nat = sc_end(@String.0, @Nat.0 + 1);
+      let @Nat = vera_char_end(@String.0, @Nat.0 + 1);
       sc_from(@String.0, array_append(@Array<String>.0, string_slice(@String.0, @Nat.1, @Nat.0)), @Nat.0)
     } else {
       @Array<String>.0
-    }
-  }
-
-  -- The first character boundary of @String.0 at or after @Nat.0.
-  fn sc_end(@String, @Nat -> @Nat)
-    requires(true)
-    ensures(@Nat.result >= @Nat.0)
-    decreases(string_length(@String.0) + 1 - @Nat.0)
-    effects(pure)
-  {
-    if @Nat.0 > string_length(@String.0) || string_is_char_boundary(@String.0, @Nat.0) then {
-      @Nat.0
-    } else {
-      sc_end(@String.0, @Nat.0 + 1)
     }
   }
 }
