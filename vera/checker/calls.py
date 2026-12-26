@@ -45,7 +45,6 @@ from vera.types import (
     ConcreteEffectRow,
     EffectInstance,
     FunctionType,
-    NEVER,
     PureEffectRow,
     RefinedType,
     Type,
@@ -70,6 +69,7 @@ from vera.types import (
     written_effect,
     written_effect_instance,
     written_type,
+    yields_no_value,
 )
 
 
@@ -2513,7 +2513,7 @@ class CallsMixin:
         # yields a value (`Never`) asks for none.
         if op_info.parent_effect in ("Hash", "Show"):
             for arg, arg_ty in zip(args, arg_types):
-                if (arg_ty is not None and base_type(arg_ty) != NEVER
+                if (arg_ty is not None and not yields_no_value(arg_ty)
                         and not satisfies(op_info.parent_effect, arg_ty,
                                           self.env)):
                     self._refuse_ability_operand(

@@ -59,7 +59,6 @@ from vera.types import (
     FLOAT64,
     INT,
     NAT,
-    NEVER,
     AdtType,
     FunctionType,
     PrimitiveType,
@@ -68,6 +67,7 @@ from vera.types import (
     base_type,
     contains_typevar,
     pretty_type,
+    yields_no_value,
 )
 
 if TYPE_CHECKING:
@@ -181,6 +181,9 @@ class Row:
     target: Type | None
     guard: Guard
     path: tuple[str, ...] = ()
+    #: For a component's row at a value: the type the value is held to,
+    #: which *path* starts from (*target* is what it states at the end).
+    whole: Type | None = None
     evaluation: Evaluation = BODY
     #: For a binder row: the value the binder takes apart.
     source: Source | None = None
@@ -643,6 +646,13 @@ class _Builder:
             and row.guard.check and row.evaluation == evaluation
             for row in self.rows)
 
+    def _yields_nothing(self, e: ast.Expr) -> bool:
+        """Whether the checker's type for *e* says it yields no value
+        (`types.yields_no_value`); an expression with no type is taken to
+        yield one, so its rows are kept."""
+        ty = self.sem(e)
+        return ty is not None and yields_no_value(ty)
+
     def narrows_nat_join(self, e: ast.Expr) -> bool:
         """A join narrows where any value leaf does: the checker types the
         join at the expected type and masks a narrowing arm.  A leaf the
@@ -651,7 +661,7 @@ class _Builder:
         `Never` narrows nothing either: there is no value to prove a fact
         of or to guard."""
         return any(self.narrows_nat(leaf) for leaf in narrowing.value_leaves(e)
-                   if self.sem(leaf) != NEVER)
+                   if not self._yields_nothing(leaf))
 
     def ftypes(self, ctor: str, ty: Type | None) -> tuple[Type, ...] | None:
         return self.typed.field_types_at(ctor, ty)
@@ -710,6 +720,7 @@ class _Builder:
         source: Source | None = None, answer: ast.Node | None = None,
         answer_path: tuple[str, ...] = (),
         answer_row: int | None = None, handed: bool = False,
+        whole: Type | None = None,
     ) -> int:
         """List one row; returns its id.  *answer* names the node whose
         row at *answer_path* answers this one (resolved once every row is
@@ -721,7 +732,7 @@ class _Builder:
         span = stage if stage is not None else node.span
         row = Row(
             id=len(self.rows), node=node, kind=kind, fn=self.fn,
-            target=target, guard=guard, path=path,
+            target=target, guard=guard, path=path, whole=whole,
             evaluation=self._evaluation[-1] if evaluation is None else evaluation,
             source=source, answered_by=answer_row, handed=handed,
             content_key=(self.fn, kind, _expr_text(node),
@@ -1081,13 +1092,14 @@ class _Builder:
         # A leaf of type `Never` (a `throw`) yields no value, so it is no
         # row; a body that yields none has no return row at all.
         if isinstance(ret_ty, RefinedType):
-            if self.sem(body) != NEVER:
+            if not self._yields_nothing(body):
                 self.add("refine_bind", body, target=ret_ty,
                          guard=self._refinement_guardable(ret_ty),
                          evaluation=RETURN)
         elif _is_nat(ret_ty):
             for leaf in return_leaves(body):
-                if self.sem(leaf) != NEVER and self.narrows_nat(leaf):
+                if (not self._yields_nothing(leaf)
+                        and self.narrows_nat(leaf)):
                     self.add("nat_bind", leaf, target=NAT, evaluation=RETURN)
         self._component_entry_rows(te, _strip(ret_ty), (), evaluation=RETURN)
 
@@ -1471,7 +1483,7 @@ class _Builder:
         if req is None or sem is None or key in self.done:
             return
         self.done.add(key)
-        if sem == NEVER:
+        if yields_no_value(sem):
             # A `throw` (or a join of them) yields no value: nothing to
             # prove a fact of, nothing to guard.
             return
@@ -1485,7 +1497,7 @@ class _Builder:
             if under_join:
                 return
             leaves = [leaf for leaf in narrowing.value_leaves(e)
-                      if self.sem(leaf) != NEVER]
+                      if not self._yields_nothing(leaf)]
             if isinstance(req, RefinedType):
                 if any(not _same_refinement(self.sem(leaf), req)
                        for leaf in leaves):
@@ -1696,8 +1708,8 @@ class _Builder:
                      if not tuple_path or not isinstance(rty, RefinedType)
                      else self._guard_at(e, rty) if decomposed and not store
                      else unguarded(REASON_TUPLE_UNDECOMPOSED))
-            self.add("refine_bind", e, target=rty, path=p, guard=guard,
-                     answer=boundary, answer_path=p)
+            self.add("refine_bind", e, target=rty, path=p, whole=_strip(req),
+                     guard=guard, answer=boundary, answer_path=p)
 
     def _tree_rows(
         self, tree: narrowing.Coercion, node: ast.Node, *,

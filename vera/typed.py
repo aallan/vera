@@ -927,7 +927,7 @@ def _operation_refusals(node: ast.Node, types: Mapping[int, Type],
     operation is written (E242, E243, E244), and a generic need not name the
     ability in a ``where`` clause, so the rest are judged here (#1732)."""
     from vera.abilities import ABILITIES, ability_types_text, satisfies
-    from vera.types import NEVER
+    from vera.types import yields_no_value
 
     operands: tuple[ast.Expr, ...]
     if isinstance(node, ast.FnCall):
@@ -946,7 +946,7 @@ def _operation_refusals(node: ast.Node, types: Mapping[int, Type],
             continue
         ty = substitute(written, dict(sigma))
         # An operand that never yields a value asks for no operation.
-        if base_type(ty) == NEVER or satisfies(ability, ty, env):
+        if yields_no_value(ty) or satisfies(ability, ty, env):
             continue
         var = next((v for v in _variables_in(written) if v in sigma
                     and not satisfies(ability, sigma[v], env)), None)

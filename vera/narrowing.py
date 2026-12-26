@@ -25,9 +25,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from vera import ast
-from vera.types import (INT, NAT, NEVER, AdtType, FunctionType,
+from vera.types import (INT, NAT, AdtType, FunctionType,
                         PrimitiveType, RefinedType, TypeVar, UnknownType,
-                        base_type, effects_equal)
+                        base_type, effects_equal, yields_no_value)
 
 if TYPE_CHECKING:
     from vera.types import Type
@@ -417,7 +417,7 @@ def established_type(
         ty = type_of(leaf)
         if ty is None or _holds_unknown(ty):
             return None
-        if ty == NEVER:
+        if yields_no_value(ty):
             continue
         if is_literal(leaf):
             literals.append((leaf, ty))

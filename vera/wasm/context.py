@@ -788,10 +788,8 @@ class WasmContext(
         Every bare-call site that consults an op registry asks this first,
         so a name the checker resolved to a user declaration is lowered as
         the ordinary call the checker typed: the clause-inline dispatch, the
-        host-cell intrinsics, the #1233 addressability gate, the three
-        result-type inference sites, and ``_handle_exn_always_throws``'s
-        ``throw_installed`` question, which is the same one for ``Exn``'s
-        operation.
+        host-cell intrinsics, the #1233 addressability gate, and the three
+        result-type inference sites.
 
         Not for the QUALIFIED spelling: ``State.get(())`` names the effect,
         so no declaration can shadow it and the registries answer directly.
@@ -1154,12 +1152,12 @@ class WasmContext(
         The code already ends so when its last instruction is one after
         which the stack is polymorphic, of the ones code generation emits
         as an expression's last: ``throw`` (a `throw`), ``unreachable``
-        (``IO.exit``, a divergent ``handle[Exn]``, a trap) and
-        ``return_call`` (a self tail call).  ``br`` and ``return`` are
-        polymorphic too, but code generation emits them only inside a
-        runtime helper or a parse loop, never as an expression's last
-        top-level instruction, so they are not looked for.  Any other
-        ending gains an ``unreachable``, which control never reaches."""
+        (``IO.exit``, a trap) and ``return_call`` (a self tail call).
+        ``br`` and ``return`` are polymorphic too, but code generation
+        emits them only inside a runtime helper or a parse loop, never as
+        an expression's last top-level instruction, so they are not looked
+        for.  Any other ending gains an ``unreachable``, which control
+        never reaches."""
         if self._holds_nothing(expr) != "never":
             return instructions
         stop = "unreachable"
