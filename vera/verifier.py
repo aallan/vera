@@ -1604,8 +1604,8 @@ def _construction_skeleton(expr: ast.Expr) -> Iterator[ast.Expr]:
     """The nodes a requirement on *expr*'s value reaches by the table's
     hand-down: each value leaf (:func:`narrowing.value_leaves`) and, below a
     construction, each component the construction stores (a constructor's
-    fields, an array literal's elements, a ``map_insert``'s key and value,
-    a ``set_add``'s element), read the same way."""
+    fields, an array literal's elements, what a call of
+    :data:`carriers.CONSTRUCTING_CALLS` stores), read the same way."""
     for leaf in narrowing.value_leaves(expr):
         yield leaf
         parts: tuple[ast.Expr, ...] = ()
@@ -1613,8 +1613,9 @@ def _construction_skeleton(expr: ast.Expr) -> Iterator[ast.Expr]:
             parts = leaf.args
         elif isinstance(leaf, ast.ArrayLit):
             parts = leaf.elements
-        elif isinstance(leaf, ast.FnCall) and leaf.name in ("map_insert", "set_add"):
-            parts = leaf.args[1:]
+        elif isinstance(leaf, ast.FnCall) and (
+                call := carriers.constructing_call(leaf)) is not None:
+            parts = tuple(leaf.args[i] for i, _arg, _site in call.stores)
         for part in parts:
             yield from _construction_skeleton(part)
 
@@ -7336,15 +7337,13 @@ class ContractVerifier:
         # position carries the refinement, so it is the one consulted.  A
         # chained insert's receiver builds the same container, so it carries
         # the same obligation, at the position's own site.
-        if (expr.name == "map_insert" and base.name == "Map"
-                and len(args) == 2 and len(expr.args) == 3):
-            obligate(expr.args[1], args[0], "map key")
-            obligate(expr.args[2], args[1], "map value")
-            obligate(expr.args[0], expected, site)
-        elif (expr.name == "set_add" and base.name == "Set"
-                and len(args) == 1 and len(expr.args) == 2):
-            obligate(expr.args[1], args[0], "set element")
-            obligate(expr.args[0], expected, site)
+        call = carriers.constructing_call(expr)
+        if call is None or base.name != call.type_name:
+            return
+        for stored, index, position in call.stores:
+            obligate(expr.args[stored], args[index], position)
+        if call.receiver is not None:
+            obligate(expr.args[call.receiver], expected, site)
 
     # -----------------------------------------------------------------
     # #1480: the measure, obligated where the compiled code evaluates it
@@ -9522,7 +9521,7 @@ class ContractVerifier:
             for arg in expr.args:
                 yield arg, path
         else:
-            if expr.name in ("map_insert", "set_add"):
+            if carriers.constructing_call(expr) is not None:
                 # #1943: an insert builds a container where it stands, as an
                 # array literal and a `Tuple` do (`_binding_array`, the
                 # `Tuple` arm of `_binding_constructor_call`), so its key,

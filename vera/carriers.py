@@ -27,12 +27,23 @@ The module holds no analysis.  It says WHICH element positions a type has, what
 each is called in a diagnostic, and which built-in projects it; whether a
 particular element's refinement can be stated, and whether its base can be
 lowered into a guard, stay with the components that can answer them.
+
+It is also the one list of the positions one level below ANY type
+(:func:`positions_below`): a `Tuple`'s components, a container's elements, a
+`Future`'s value and every constructor's fields.  The walk that lists a type's
+refined positions (``vera/obligations/table.py``) and the one that lists its
+`Nat` positions (:func:`vera.narrowing.differing_tree`) both read it, where
+each held a list of its own and one of them had no `Future`: a `Future<Int>`
+passed as a `Future<{ @Int | P }>` had no row, and was proved.  The built-in
+calls that build such a value where they stand are :data:`CONSTRUCTING_CALLS`.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
+from vera import ast
 from vera.types import AdtType, RefinedType, Type
 
 
@@ -160,3 +171,89 @@ ELEMENT_GUARD_SITES: dict[str, str] = {
     "closure argument": "_compile_lifted_closure/parameter",
     "closure return": "_compile_lifted_closure/return value",
 }
+
+
+#: The built-in type constructors whose values hold one value of each type
+#: argument named here, which no accessor of a declared data type reaches:
+#: the containers' elements, and a `Future`'s value, named as the field of the
+#: one constructor the solver gives the type.  (step, type-argument index).
+ARGUMENT_POSITIONS: dict[str, tuple[tuple[str, int], ...]] = {
+    **{name: tuple((kind, index) for kind, index, _projection in spec)
+       for name, spec in CARRIER_POSITIONS.items()},
+    "Future": (("Future.0", 0),),
+}
+
+
+def argument_step(ty: Type, index: int) -> str:
+    """The step a row's path names the values of *ty*'s type argument
+    *index* by, *ty* being a type of :data:`ARGUMENT_POSITIONS`."""
+    assert isinstance(ty, AdtType)  # noqa: S101 — mypy narrowing
+    return next(step for step, at in ARGUMENT_POSITIONS[ty.name]
+                if at == index)
+
+
+@dataclass(frozen=True)
+class Position:
+    """One position one level below a type: the *step* a row's path names it
+    by, the constructor whose field it is (empty for a position of
+    :data:`ARGUMENT_POSITIONS`), its *index* among that constructor's fields
+    or the type's arguments, and the type it has."""
+
+    step: str
+    ctor: str
+    index: int
+    type: Type
+
+
+def positions_below(
+    ty: AdtType,
+    field_types: Callable[[str, Type | None], tuple[Type, ...] | None],
+    constructors_of: Callable[[str], tuple[str, ...]],
+) -> Iterator[Position]:
+    """Every position one level below *ty*, in declaration order.
+
+    THE list: a walk of a type's positions reads it, so no walk misses a kind
+    another has.  *field_types* is ``TypedProgram.field_types_at`` and
+    *constructors_of* ``TypedProgram.constructors_of``."""
+    if ty.name == "Tuple":
+        for i, comp in enumerate(ty.type_args):
+            yield Position(f"Tuple.{i}", "Tuple", i, comp)
+        return
+    if ty.name in ARGUMENT_POSITIONS:
+        for step, index in ARGUMENT_POSITIONS[ty.name]:
+            if index < len(ty.type_args):
+                yield Position(step, "", index, ty.type_args[index])
+        return
+    for ctor in constructors_of(ty.name):
+        for i, field in enumerate(field_types(ctor, ty) or ()):
+            yield Position(f"{ctor}.{i}", ctor, i, field)
+
+
+@dataclass(frozen=True)
+class ConstructingCall:
+    """A built-in whose call builds a value of *type_name* where it stands:
+    *stores* holds each argument it puts in the value, as (argument index,
+    index of the type argument that is its type, site name), and *receiver*
+    the argument that is a value of the same type it adds to."""
+
+    type_name: str
+    stores: tuple[tuple[int, int, str], ...]
+    receiver: int | None = None
+
+
+#: The built-in calls that build a value in place, as an array literal and a
+#: constructor's application do: what each stores is held to the type the
+#: position of the call states, at the argument.
+CONSTRUCTING_CALLS: dict[str, ConstructingCall] = {
+    "map_insert": ConstructingCall(
+        "Map", ((1, 0, "map key"), (2, 1, "map value")), 0),
+    "set_add": ConstructingCall("Set", ((1, 0, "set element"),), 0),
+    "async": ConstructingCall("Future", ((0, 0, "future value"),)),
+}
+
+
+def constructing_call(expr: ast.Expr) -> ConstructingCall | None:
+    """What the call *expr* builds in place, or ``None`` where it is no call
+    of :data:`CONSTRUCTING_CALLS`."""
+    return (CONSTRUCTING_CALLS.get(expr.name)
+            if isinstance(expr, ast.FnCall) else None)

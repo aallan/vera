@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from vera import ast
+from vera import ast, carriers
 from vera.types import (INT, NAT, AdtType, FunctionType,
                         PrimitiveType, RefinedType, TypeVar, UnknownType,
                         base_type, effects_equal, yields_no_value)
@@ -803,7 +803,7 @@ def narrows_into_nat(
 #: constructor between: an element of an `Array` or a `Set`, the key and the
 #: value of a `Map`, the payload of a `Future` (which is the payload itself
 #: at run time, `async` evaluating eagerly).
-_COLLECTION_HEADS = frozenset({"Array", "Set", "Map", "Future"})
+_COLLECTION_HEADS = frozenset(carriers.ARGUMENT_POSITIONS)
 
 
 @dataclass(frozen=True)
@@ -890,22 +890,13 @@ def _pair_components(
 ) -> Iterator[tuple[str, int, "Type", "Type"]]:
     """The components one level below a pair, as :class:`Coercion`'s
     ``parts`` name them, each with its source type and its target type."""
-    if r.name == "Map":
-        yield "key", 0, sb.type_args[0], r.type_args[0]
-        yield "value", 1, sb.type_args[1], r.type_args[1]
-    elif r.name in _COLLECTION_HEADS:
-        yield "", 0, sb.type_args[0], r.type_args[0]
-    elif r.name == "Tuple":
-        for i, (a, b) in enumerate(zip(sb.type_args, r.type_args)):
-            yield "Tuple", i, a, b
-    else:
-        for ctor in constructors_of(r.name):
-            fs = field_types(ctor, sb)
-            fr = field_types(ctor, r)
-            if fs is None or fr is None or len(fs) != len(fr):
-                continue
-            for i, (a, b) in enumerate(zip(fs, fr)):
-                yield ctor, i, a, b
+    have = {p.step: p.type for p in carriers.positions_below(
+        sb, field_types, constructors_of)}
+    for p in carriers.positions_below(r, field_types, constructors_of):
+        if p.step in have:
+            label = (p.ctor if p.ctor
+                     else ("key", "value")[p.index] if r.name == "Map" else "")
+            yield label, p.index, have[p.step], p.type
 
 
 def _narrows_at(s: "Type", r: "Type") -> bool:
@@ -1097,15 +1088,14 @@ def _source_differs(
         return any(child(element, part.target)
                    for _c, _i, part in tree.parts
                    for element in expr.elements)
-    if isinstance(expr, ast.FnCall) and expr.name in ("map_insert", "set_add"):
-        if child(expr.args[0], required):
+    call = carriers.constructing_call(expr)
+    if call is not None and isinstance(expr, ast.FnCall):
+        if (call.receiver is not None
+                and child(expr.args[call.receiver], required)):
             return True
-        positions = (
-            {"key": 1, "value": 2} if expr.name == "map_insert" else {"": 1})
-        return any(
-            child(expr.args[positions[label]], part.target)
-            for label, _i, part in tree.parts
-            if label in positions and positions[label] < len(expr.args))
+        stored = {index: arg for arg, index, _site in call.stores}
+        return any(child(expr.args[stored[i]], part.target)
+                   for _c, i, part in tree.parts if i in stored)
     return True
 
 
