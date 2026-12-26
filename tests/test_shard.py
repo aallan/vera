@@ -343,7 +343,10 @@ class TestTheWiring:
             assert not data.startswith("."), data
             assert render(str(keep["with"]["path"]), context) == data
             kept.append((render(str(keep["with"]["name"]), context), data))
-        assert len(set(kept)) == len(cells), kept
+        # The names keep one shard's artifact from replacing another's, and the
+        # paths keep one shard's file from replacing another's on download.
+        assert len({name for name, _ in kept}) == len(cells), kept
+        assert len({data for _, data in kept}) == len(cells), kept
         assert keep["with"]["if-no-files-found"] == "error"
         (fetch,) = [s for s in combine["steps"] if str(s.get("uses", "")).startswith("actions/download-artifact@")]
         folder = fetch["with"]["path"]
