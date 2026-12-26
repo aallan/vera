@@ -451,11 +451,6 @@ _ALLOCATOR_HELD: dict[tuple[str, str], tuple[int | Fraction, str]] = {
         "blocks where only a 1-byte request fits, so one stays stranded per "
         "kept result: 60 bytes a result against a bound of 52 "
         "(the allocator's, reproduced on main without JSON)")),
-    ("regex_replace", "eager"): (Fraction(170, 3), (
-        "the last word of an `Ok(String)`'s block is padding no store "
-        "writes, so a block reused for one can hold a stale address there, "
-        "and the conservative scan keeps the block it names: 56.7 bytes a "
-        "result against a bound of 44")),
     # The live bytes of these, by the `marked_bytes` counter, are the bound
     # exactly; the rest is the holes first fit leaves.
     **{(name, "eager"): (held, (
