@@ -25,6 +25,12 @@ another path.  The matrix crosses
 Each cell stands on the path that learned the fact, where its row is
 ``verified``, so withholding every fact fails here too, and on another path,
 the sibling branch or the code after the join, where it never is.
+
+A second matrix asks the opposite question: that no refutation rests on a
+branch's not having been entered, where nothing states when it is.  It
+crosses how deep such matches nest, how many of them the goal needs, how the
+pattern goes unread, how a leaf teaches, and which leaf, if any, does not
+teach.  What each program does when it runs decides the expected verdict.
 """
 
 from __future__ import annotations
@@ -175,6 +181,30 @@ public fn f(@Nat -> @Int)
 }
 """.replace("<apart>", apart)
     assert "verified" not in _statuses(source, "decreases")
+
+
+def test_repro_the_walk_visits_a_call_set_apart() -> None:
+    """The other call decreases, so the row is proved unless the walk
+    visits the one set apart, which passes its own value on."""
+    source = """\
+public fn f(@Nat -> @Int)
+  requires(true)
+  ensures(true)
+  decreases(@Nat.0)
+  effects(<Diverge>)
+{
+  if @Nat.0 > 0 then { f(@Nat.0 - 1) } else { <apart> }
+}
+"""
+    for apart in (
+            "handle[Exn<Int>] { throw(@Int) -> { <call> } } in { throw(1) }",
+            "handle[Exn<Int>] { throw(@Int) -> { 0 } } in { <call> }",
+            "apply_fn(fn(@Int -> @Int) effects(<Diverge>) { <call> }, 1)"):
+        visited = [
+            _statuses(source.replace("<apart>", apart)
+                      .replace("<call>", call), "decreases")
+            for call in ("0", "f(@Nat.0)")]
+        assert visited == [["verified"], ["tier3"]], apart
 
 
 # =====================================================================
@@ -544,6 +574,296 @@ def test_repro_arms_that_agree_are_not_a_refutation(source: str) -> None:
                 if d.severity == "error"]
 
 
+# =====================================================================
+# No refutation rests on a branch's not having been entered
+# =====================================================================
+
+_UNREAD = """\
+type Low = { @Int | @Int.0 <= 7 };
+type Two = { @Int | @Int.0 <= 7 && @Int.0 >= 0 };
+type Got = { @Int | true };
+
+private data Held {
+  Held(Map<Int, Int>),
+  Empty
+}
+
+private fn mk(@Bool -> @Held)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Bool.0 then { Held(map_new()) } else { Empty }
+}
+
+private fn hi(@Int -> @Int)
+  requires(true)
+  ensures(@Int.0 <= 7)
+  effects(<Exn<Int>>)
+{
+  if @Int.0 <= 7 then { 0 } else { throw(1) }
+}
+
+private fn lo(@Int -> @Int)
+  requires(true)
+  ensures(@Int.0 >= 0)
+  effects(<Exn<Int>>)
+{
+  if @Int.0 >= 0 then { 0 } else { throw(1) }
+}
+
+public fn f(@Bool, @Bool, @Bool, @Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(<Exn<Int>>)
+{
+  <lets>
+  let @<goal> = @Int.0;
+  @<goal>.0
+}
+"""
+
+#: Each kind of `match` with two arms, neither with a condition that says
+#: when it runs: a type with no sort, and a string pattern below a
+#: constructor.  `true` takes the first arm.
+_UNREAD_MATCHES = {
+    "no_sort": "match mk(<flag>) "
+               "{ Held(@Map<Int, Int>) -> <first>, Empty -> <last> }",
+    "literal": 'match Some(if <flag> then { "a" } else { "b" }) '
+               '{ Some("a") -> <first>, _ -> <last> }',
+}
+
+
+def _nested(kind: str, leaves: list[str]) -> str:
+    """Matches of *kind* nested to hold *leaves* in order: the outermost
+    on `@Bool.0`, each below it on the next."""
+    def at(level: int, held: list[str]) -> str:
+        if len(held) == 1:
+            return held[0]
+        half = len(held) // 2
+        return (_UNREAD_MATCHES[kind].replace("<flag>", f"@Bool.{level}")
+                .replace("<first>", at(level + 1, held[:half]))
+                .replace("<last>", at(level + 1, held[half:])))
+    return at(0, leaves)
+
+
+#: A leaf that teaches, by the call it makes: as the arm's value, or in a
+#: statement of a block.
+_TAUGHT = {
+    "value": "<call>(@Int.0)",
+    "statement": "{ let @Got = <call>(@Int.0); 0 }",
+}
+
+
+def _unread(kind: str, taught: str, matches: list[list[bool]]) -> str:
+    """`f` with a `match` for each of *matches*, the first teaching that
+    `@Int.0` is at most 7 and the second that it is at least 0, in the
+    leaves marked, and a goal that needs them all."""
+    lets = [
+        "let @Got = " + _nested(kind, [
+            _TAUGHT[taught].replace("<call>", call) if teaches else "0"
+            for teaches in leaves]) + ";"
+        for call, leaves in zip(("hi", "lo"), matches)]
+    return (_UNREAD.replace("<lets>", "\n  ".join(lets))
+            .replace("<goal>", "Two" if len(matches) == 2 else "Low"))
+
+
+def _runs(source: str, *args: int) -> bool:
+    return pipeline.run(source, "f", list(args), file=FILE).trap is None
+
+
+def test_repro_a_match_nested_in_each_arm_is_not_a_refutation() -> None:
+    """Every leaf teaches the fact, held under two conditions.  Asked with
+    one of them true at a time, the solver kept the other false and the
+    program was refused E505."""
+    source = _unread("no_sort", "value", [[True] * 4])
+    assert _row_of(source, "refine_bind", "@Int.0") == "tier3"
+    assert _runs(source, 1, 1, 0, 3) and _runs(source, 0, 0, 0, 3)
+
+
+def test_repro_two_matches_the_goal_needs_are_not_a_refutation() -> None:
+    """Each `match` teaches a half of the goal in every arm.  With either
+    entered, the solver refuted the goal by the other."""
+    source = _unread("no_sort", "value", [[True] * 2, [True] * 2])
+    assert _row_of(source, "refine_bind", "@Int.0") == "tier3"
+    assert _runs(source, 0, 0, 1, 3) and _runs(source, 0, 0, 0, 3)
+
+
+def test_repro_an_arm_nothing_says_is_not_taken_is_not_a_refutation() -> None:
+    """The first arm of each `match` runs whatever `f` is given, and the
+    solver is not told so.  One arm of each runs in the model that took the
+    other, so that a `match` runs one of its arms is not enough."""
+    source = _unread(
+        "literal", "statement", [[True, False]] * 2).replace(
+            "if @Bool.0 then { \"a\" } else { \"b\" }", '"a"')
+    assert source.count('"a"') == 4
+    assert _row_of(source, "refine_bind", "@Int.0") == "tier3"
+    assert _runs(source, 0, 0, 0, 3)
+
+
+def test_repro_a_value_with_no_term_beside_a_match_is_not_a_refutation(
+) -> None:
+    """Half of the goal is learned where a host's answer is true and half in
+    each arm of a `match`.  Whether the refutation rests on the answer is
+    asked with every arm entered: with one left out, the goal failed there
+    whatever the answer."""
+    source = _unread("no_sort", "value", [[True] * 2, [True] * 2])
+    start = source.index("let @Got = match")
+    source = (source[:start]
+              + "let @Got = if Random.random_bool(()) then { hi(@Int.0) } "
+              "else { 0 }" + source[source.index(";", start):])
+    head, body = source.split("public fn f(")
+    source = head + "public fn f(" + body.replace("<Exn", "<Random, Exn")
+    assert _row_of(source, "refine_bind", "@Int.0") == "tier3"
+
+
+_DISAGREE = _UNREAD.replace("""\
+  <lets>
+  let @<goal> = @Int.0;
+  @<goal>.0
+""", """\
+  let @Got = match mk(@Bool.0) {
+    Held(@Map<Int, Int>) -> { let @Got = hi(@Int.0); 0 },
+    Empty -> { let @Got = over(@Int.0); 0 }
+  };
+  <goal>
+""") + """\
+
+private fn over(@Int -> @Int)
+  requires(true)
+  ensures(@Int.0 >= 8)
+  effects(<Exn<Int>>)
+{
+  if @Int.0 >= 8 then { 0 } else { throw(1) }
+}
+"""
+
+
+def test_repro_a_wrong_goal_after_arms_that_disagree_is_checked() -> None:
+    """The two arms teach facts no one run learns, so no refutation has
+    every arm entered.  Nothing is proved from that: each wrong goal is
+    Tier 3, with the check the record claims behind it (E541 otherwise)."""
+    for goal, kind in (
+            ("let @Nat = 3; let @Nat = 4; let @Nat = @Nat.1 - @Nat.0; 0",
+             "nat_sub"),
+            ("assert(@Int.0 == 3); 0", "assert"),
+            ("1 / @Int.0", "div_zero"),
+            ("let @Low = @Int.0; 0", "refine_bind")):
+        verified = pipeline.verify(
+            _DISAGREE.replace("<goal>", goal), file=FILE, reconcile=True)
+        assert verified.checked.ok, goal
+        rows = [o for o in verified.obligations
+                if o.fn_name == "f" and o.kind == kind]
+        assert rows[-1].status == "tier3", goal
+        assert verified.reconciled is not None
+        assert not verified.reconciled.diagnostics, goal
+
+
+def test_repro_a_row_with_no_check_behind_it_says_so() -> None:
+    """Every leaf teaches that the array is empty.  The row is over its
+    elements, which the compiled program does not check, so it is reported
+    unguarded.  The fact is a withheld one, of a value the program narrows
+    with nothing to check it: refuted without the fact, and not proved with
+    it, the program was refused."""
+    source = (_unread("no_sort", "value", [[True] * 4])
+              .replace("@Int -> @Int)\n  requires(true)\n  ensures(@Int.0 <= 7)",
+                       "@Array<Int> -> @Int)\n  requires(true)\n"
+                       "  ensures(array_length(@Array<Int>.0) == 0)")
+              .replace("if @Int.0 <= 7 then", "if array_length("
+                       "@Array<Int>.0) == 0 then")
+              .replace("fn f(@Bool, @Bool, @Bool, @Int -> @Int)",
+                       "fn f(@Bool, @Bool, @Bool, @Array<Int> -> @Int)")
+              .replace("hi(@Int.0)", "hi(@Array<Int>.0)")
+              .replace("let @Low = @Int.0;\n  @Low.0",
+                       "let @Array<Low> = @Array<Int>.0;\n  0"))
+    verified = pipeline.verify(source, file=FILE, reconcile=True)
+    assert verified.checked.ok
+    [row] = [o for o in verified.obligations if o.fn_name == "f"
+             and "[array element]" in o.expr_text]
+    assert (row.status, row.error_code) == ("tier3_unguarded", "E506")
+    assert verified.reconciled is not None
+    assert not verified.reconciled.diagnostics
+
+
+def test_repro_a_leaf_that_teaches_nothing_is_still_refused() -> None:
+    """The arm the solver reads teaches nothing, alone and nested."""
+    for leaves in ([True, False], [True, True, True, False]):
+        source = _unread("no_sort", "value", [leaves])
+        assert _row_of(source, "refine_bind", "@Int.0") == "violated"
+        assert not _runs(source, 0, 0, 0, 9)
+
+
+_UNRESOLVED = """\
+type Got = { @Int | true };
+type Flag = { @Bool | true };
+type Two = { @Int | @Int.0 <= 7 && @Int.0 >= 0 };
+
+private fn num(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  3
+}
+
+private fn hi(@Int -> @Int)
+  requires(true)
+  ensures(@Int.0 <= 7)
+  effects(pure)
+{
+  0
+}
+
+private fn lo(@Int -> @Int)
+  requires(true)
+  ensures(@Int.0 >= 0)
+  effects(pure)
+{
+  0
+}
+
+public fn f(@Array<Bool> -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  array_length(array_map(@Array<Bool>.0, fn(@Bool -> @Int) effects(pure) {
+    let @Int = num(());
+    <learns>
+    let @Two = @Int.0;
+    0
+  }))
+}
+"""
+
+_HI = "{ let @Got = hi(@Int.0); 0 }"
+_LO = "{ let @Got = lo(@Int.0); 0 }"
+_BOTH = "{ let @Got = hi(@Int.0); let @Got = lo(@Int.0); 0 }"
+
+
+@pytest.mark.parametrize("learns,status", [
+    ("", "violated"),
+    (f"let @Got = if @Bool.0 then {_HI} else {_LO};", "tier3"),
+    (f"let @Got = if @Bool.0 then {_HI} else "
+     f"{{ if @Bool.0 then {_LO} else {{ 0 }} }};", "tier3"),
+    (f"let @Got = if @Bool.0 then {{ 0 }} else "
+     f"{{ if @Bool.0 then {_LO} else {_HI} }};", "tier3"),
+    (f"let @Got = if @Bool.0 then {_BOTH} else {_BOTH};", "verified"),
+    (f"let @Flag = @Bool.0 && {_HI} == 0; "
+     f"let @Flag = @Bool.0 || {_LO} == 0;", "tier3"),
+    (f"let @Flag = @Bool.0 ==> {_BOTH} == 0;", "tier3"),
+], ids=["nothing", "if", "else_if", "else_if_last", "both_sides",
+        "and_or", "implies"])
+def test_a_condition_with_no_term_enters_each_side(
+        learns: str, status: str) -> None:
+    """A closure's parameter has no term where its body is read.  The two
+    sides of an `if` over it each have their own condition: with the second
+    the negation of the first, no refutation could be asked with both
+    entered, and what one of them teaches would be left out."""
+    source = _UNRESOLVED.replace("<learns>", learns)
+    assert _row_of(source, "refine_bind", "@Int.0") == status
+
+
 def test_repro_a_branch_with_no_condition_still_holds_its_facts() -> None:
     """The one way into a branch, given no condition at all: what is learned
     is read inside, and outside is neither proved nor refuted."""
@@ -736,6 +1056,32 @@ _CELLS = [(s, k, r) for s in SHAPES for k in LEARNERS for r in READERS
 def test_another_path_proves_nothing(
         shape: str, learner: str, reader: str, where: str) -> None:
     assert _row(shape, learner, reader, where) != "verified"
+
+
+@pytest.mark.parametrize("silent", ["none", "first", "last"])
+@pytest.mark.parametrize("taught", list(_TAUGHT))
+@pytest.mark.parametrize("kind", list(_UNREAD_MATCHES))
+@pytest.mark.parametrize("needed", [1, 2])
+@pytest.mark.parametrize("depth", [1, 2, 3])
+def test_a_refutation_enters_every_branch_nothing_states(
+        depth: int, needed: int, kind: str, taught: str, silent: str) -> None:
+    """Where every leaf teaches, the goal holds on every run that reaches
+    it, so the program is not refused; where one leaf does not, a run that
+    takes it breaks the goal, so the row is not proved."""
+    matches = [[True] * 2 ** depth for _ in range(needed)]
+    if silent != "none":
+        matches[-1][0 if silent == "first" else -1] = False
+    source = _unread(kind, taught, matches)
+    status = _row_of(source, "refine_bind", "@Int.0")
+    if silent == "none":
+        assert status == "tier3"
+        assert _runs(source, 1, 1, 1, 3) and _runs(source, 0, 0, 0, 3)
+    else:
+        assert status in {"tier3", "violated"}
+        flag = int(silent == "first")
+        assert _runs(source, flag, flag, flag, 3)
+        broken = 9 if needed == 1 else -9
+        assert not _runs(source, flag, flag, flag, broken)
 
 
 @pytest.mark.parametrize("shape,learner,reader", [
