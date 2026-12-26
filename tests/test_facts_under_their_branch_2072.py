@@ -1046,6 +1046,127 @@ def _row(shape: str, learner: str, reader: str, where: str) -> str:
     return status
 
 
+# =====================================================================
+# A row's goal is translated at the point its query is made at
+# =====================================================================
+
+#: A predicate whose translation learns the fact it needs, and one of the
+#: same shape that is false.
+_LEARNED_LENGTH = ("array_length([@Int.0]) > 0", "array_length([@Int.0]) > 1")
+_LEARNED_ENSURES = ("keep(@Int.0) == @Int.0", "keep(@Int.0) != @Int.0")
+_STRING_LENGTH = ('string_length("ab") > 1', 'string_length("ab") > 2')
+
+_AT_A_LET = """\
+public fn f(@Tuple<Int, Int> -> @Int)
+  requires(true) ensures(true) effects(pure)
+{ let @Tuple<Small, Int> = @Tuple<Int, Int>.0; 1 }
+"""
+_AT_AN_ARGUMENT = """\
+private fn take(@Tuple<Small, Int> -> @Int)
+  requires(true) ensures(true) effects(pure)
+{ 1 }
+
+public fn f(@Tuple<Int, Int> -> @Int)
+  requires(true) ensures(true) effects(pure)
+{ take(@Tuple<Int, Int>.0) }
+"""
+_AT_A_RETURN = """\
+public fn f(@Tuple<Int, Int> -> @Tuple<Small, Int>)
+  requires(true) ensures(true) effects(pure)
+{ @Tuple<Int, Int>.0 }
+"""
+
+
+def _component_rows(predicate: str, body: str) -> list[str]:
+    """The statuses of `f`'s rows at `Small`, the refinement *predicate*."""
+    verified = pipeline.verify(f"""\
+type Small = {{ @Int | {predicate} }};
+
+private fn keep(@Int -> @Int)
+  requires(true) ensures(@Int.result == @Int.0) effects(pure)
+{{ @Int.0 }}
+
+{body}""", file=FILE)
+    assert verified.checked.ok, [
+        d.format() for d in verified.checked.diagnostics]
+    return [o.status for o in verified.obligations
+            if o.fn_name == "f" and o.kind == "refine_bind"]
+
+
+def _decided(predicates: tuple[str, str], body: str) -> None:
+    true, false = predicates
+    assert _component_rows(true, body) == ["verified"]
+    assert _component_rows(false, body) == ["violated"]
+
+
+def test_repro_a_predicate_learns_a_literals_length_at_a_let() -> None:
+    """The reported program: the length was learned past the query's point,
+    and a valid program was refused (E505)."""
+    _decided(_LEARNED_LENGTH, _AT_A_LET)
+
+
+def test_repro_a_predicate_learns_a_literals_length_at_an_argument() -> None:
+    _decided(_LEARNED_LENGTH, _AT_AN_ARGUMENT)
+
+
+def test_repro_a_predicate_learns_a_literals_length_at_a_return() -> None:
+    _decided(_LEARNED_LENGTH, _AT_A_RETURN)
+
+
+def test_repro_a_predicate_learns_an_ensures_at_an_argument() -> None:
+    _decided(_LEARNED_ENSURES, _AT_AN_ARGUMENT)
+
+
+def test_repro_a_predicate_learns_an_ensures_at_a_return() -> None:
+    _decided(_LEARNED_ENSURES, _AT_A_RETURN)
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "at a `let` the value is a narrowing not yet established, so what a "
+    "callee promises of it is withheld as the row's own fact"))
+def test_repro_a_predicate_learns_an_ensures_at_a_let() -> None:
+    _decided(_LEARNED_ENSURES, _AT_A_LET)
+
+
+def test_repro_a_false_ensures_predicate_at_a_let_is_refused() -> None:
+    assert _component_rows(_LEARNED_ENSURES[1], _AT_A_LET) == ["violated"]
+
+
+def test_repro_a_predicate_reads_a_string_literals_length() -> None:
+    for body in (_AT_A_LET, _AT_AN_ARGUMENT, _AT_A_RETURN):
+        _decided(_STRING_LENGTH, body)
+
+
+def test_repro_a_predicate_that_learns_over_an_array_element() -> None:
+    """An element has no term of its own, so a predicate that learns a fact
+    is not stated over it (#1430): a run-time or disclosed row, never a
+    refusal.  One that learns nothing is decided."""
+    body = """\
+public fn f(@Array<Int> -> @Int)
+  requires(true) ensures(true) effects(pure)
+{ let @Tuple<Array<Small>, Int> = Tuple(@Array<Int>.0, 1); 1 }
+"""
+    for predicates in (_LEARNED_LENGTH, _LEARNED_ENSURES):
+        for predicate in predicates:
+            assert _component_rows(predicate, body) == ["tier3_unguarded"]
+    _decided(_STRING_LENGTH, body)
+
+
+def test_repro_a_predicate_that_learns_at_a_recursive_position() -> None:
+    """The row of the tail and the row of the head, each over its own
+    value."""
+    body = """\
+private data Chain { End, Link(Small, Chain) }
+
+public fn f(@Int, @Int -> @Int)
+  requires(true) ensures(true) effects(pure)
+{ let @Chain = Link(@Int.1, Link(@Int.0, End)); 1 }
+"""
+    for true, false in (_LEARNED_LENGTH, _LEARNED_ENSURES, _STRING_LENGTH):
+        assert _component_rows(true, body) == ["verified"] * 2
+        assert _component_rows(false, body) == ["violated"] * 2
+
+
 _CELLS = [(s, k, r) for s in SHAPES for k in LEARNERS for r in READERS
           # `@Low` is not what an index in range says.
           if not (r == "bind" and k == "array_read")]
