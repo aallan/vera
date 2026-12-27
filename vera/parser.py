@@ -152,6 +152,27 @@ def says_no_file(error: OSError) -> bool:
             or getattr(error, "winerror", None) in _NO_FILE_WINERRORS)
 
 
+def without_block_comments(source: str, file: Optional[str] = None) -> str:
+    """*source* as the grammar reads it: each block comment blanked, every
+    position kept.  A malformed comment raises its ParseError."""
+    # Block comments nest (spec 1.3), which a regular expression cannot
+    # express — so they are resolved before the grammar sees the source
+    # (#1112).  Blanking preserves length and line structure exactly, so
+    # `propagate_positions` offsets, every diagnostic's line/column, and
+    # the formatter's span-based comment attachment all stay faithful.
+    # A malformed comment is diagnosed here rather than left to the
+    # grammar.  The grammar only ever sees the wreckage — an
+    # unterminated `/*` reaches it as a stray `/` — so it blames the
+    # wrong token, several lines from the delimiter that actually
+    # caused the problem (E020/E021/E023).
+    for problem in find_comment_problems(source):
+        raise ParseError(diagnose_comment_problem(
+            problem.kind, problem.line, problem.column, source, file=file,
+        ))
+    prepared, _ = blank_block_comments(source)
+    return prepared
+
+
 def parse(source: str, file: Optional[str] = None) -> Tree[Any]:
     """Parse Vera source code into a parse tree.
 
@@ -169,21 +190,7 @@ def parse(source: str, file: Optional[str] = None) -> Tree[Any]:
             a fix suggestion, and a spec reference.
     """
     parser = _get_parser()
-    # Block comments nest (spec 1.3), which a regular expression cannot
-    # express — so they are resolved before the grammar sees the source
-    # (#1112).  Blanking preserves length and line structure exactly, so
-    # `propagate_positions` offsets, every diagnostic's line/column, and
-    # the formatter's span-based comment attachment all stay faithful.
-    # A malformed comment is diagnosed here rather than left to the
-    # grammar.  The grammar only ever sees the wreckage — an
-    # unterminated `/*` reaches it as a stray `/` — so it blames the
-    # wrong token, several lines from the delimiter that actually
-    # caused the problem (E020/E021/E023).
-    for problem in find_comment_problems(source):
-        raise ParseError(diagnose_comment_problem(
-            problem.kind, problem.line, problem.column, source, file=file,
-        ))
-    prepared, _ = blank_block_comments(source)
+    prepared = without_block_comments(source, file)
     try:
         tree = parser.parse(prepared)
     except LarkError as exc:

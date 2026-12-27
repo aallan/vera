@@ -4,25 +4,25 @@ program is handed is the one its own source would give.
 The prelude's declarations (``vera/library/*.vera``) are a choice among the
 library's files, made per program (:func:`vera.prelude.prelude_declarations`):
 a program that names a maths or a Markdown function is compiled with that
-file, and one that does not, without it.  The files a program is compiled
-with are joined into one buffer the declarations' spans index into, so the
-parse is a function of the joined text, and :func:`vera.prelude._parsed_library`
-holds it, keyed by that text.  Before, every call parsed it again: four
-times for each type check (twice per ``check_program``, for the program and
-for the prelude's own bodies), which made the library's parse most of what a
-small program's check cost.
+file, and one that does not, without it.  Each file is parsed at its own
+lines of the one text its declarations' spans index into, whichever files a
+program takes, and :class:`vera.prelude._LibraryFile` holds the parse, one of
+each file in a process.  Before, every call parsed the program's files again:
+four times for each type check (twice per ``check_program``, for the program
+and for the prelude's own bodies), which made the library's parse most of what
+a small program's check cost.  What a command reads of the files its program
+does not take is ``tests/test_library_heads_1731.py``'s.
 
 Two instruments:
 
-* The count (:func:`test_library_parsed_once_per_selection_repro`, the
-  reported instance): in one process, several programs with different
-  selections each parse their buffer at most once, and a second round
-  parses nothing.
+* The count (:func:`test_library_file_parsed_once_repro`, the reported
+  instance): in one process, several programs that take different files parse
+  each file at most once, and a second round parses nothing.
 * The identity (:func:`test_warm_parse_equals_cold`): for every program of
   the corpus (``examples/`` and ``tests/conformance/``), the diagnostics
   and the WAT with the parse cache filled by other programs first equal
   those of the program's own first compile on an empty cache, so the
-  cached parse is never another program's selection nor a tree a previous
+  cached parse is never at another program's lines nor a tree a previous
   compile changed.  :func:`test_fresh_process_agrees` holds the in-process
   first compile to a fresh process's.
 """
@@ -42,7 +42,7 @@ from tests import pipeline
 from tests.corpus_helpers import parseable
 
 pytestmark = pytest.mark.matrix(decides=[
-    "vera/prelude.py", "vera/checker/core.py"])
+    "vera/prelude.py", "vera/heads.py", "vera/checker/core.py"])
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -105,16 +105,18 @@ def _check(source: str) -> list[str]:
             if d.severity == "error"]
 
 
-def test_library_parsed_once_per_selection_repro(
+def test_library_file_parsed_once_repro(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each library buffer is parsed at most once in a process, and a
-    program whose buffer was parsed parses nothing.  On the uncached
-    prelude every type check parsed its buffer four times."""
+    """Each library file's bodies are parsed at most once in a process,
+    whichever programs take it.  On the uncached prelude every type check
+    parsed its program's files four times."""
     parsed: Counter[str] = Counter()
+    names = {vera.prelude._LibraryFile(n)._placed(): n
+             for n in vera.prelude.LIBRARY_FILES}
     real = vera.prelude._parse_source
 
     def counting(source: str):  # type: ignore[no-untyped-def]
-        parsed[source] += 1
+        parsed[names[source]] += 1
         return real(source)
 
     monkeypatch.setattr(vera.prelude, "_parse_source", counting)
@@ -122,20 +124,12 @@ def test_library_parsed_once_per_selection_repro(
     vera.prelude.clear_parsed_library()
     for source in _PROGRAMS:
         assert _check(source) == [], source
-    # Premise: the programs take different selections, so the count is
-    # over several buffers, the maths and the Markdown files among them.
-    library = "\n".join(
-        vera.prelude.library_source(n) for n in vera.prelude.LIBRARY_FILES)
-    for name in ("math", "markdown", "json"):
-        assert vera.prelude.library_source(name) in library
-    over = {len(s): n for s, n in parsed.items() if n > 1}
-    assert over == {}, f"library buffers parsed more than once: {over}"
-    # Premise: the first round parsed, so the count is of real parses.
-    first_round = sum(parsed.values())
-    assert first_round > 0
+    # The programs take different files: the count is over them all.
+    taken = {*vera.prelude.EVERY_PROGRAM, "math", "markdown", "json"}
+    assert parsed == dict.fromkeys(taken, 1)
     for source in _PROGRAMS:
         assert _check(source) == [], source
-    assert sum(parsed.values()) == first_round, (
+    assert parsed == dict.fromkeys(taken, 1), (
         "a second round of the same programs parsed the library again")
 
 
@@ -195,8 +189,8 @@ def _fingerprint(path: Path) -> tuple[object, ...]:
             tuple(d.format() for d in result.diagnostics))
 
 
-#: The programs compiled first, to fill the cache with selections other
-#: than most programs': none of the demand-injected files, and all of them.
+#: The programs compiled first, to fill the cache with files most programs
+#: do not take: one takes none of the demand-injected files.
 _WARMERS = (ROOT / "examples/hello_world.vera",
             ROOT / "tests/conformance/ch09_markdown.vera",
             ROOT / "tests/conformance/ch09_math_builtins.vera",
@@ -207,7 +201,7 @@ _WARMERS = (ROOT / "examples/hello_world.vera",
     "path", _corpus(), ids=lambda p: p.relative_to(ROOT).as_posix())
 def test_warm_parse_equals_cold(path: Path) -> None:
     """The program's first compile on an empty cache, and its compile after
-    the warmers in both orders (each warmer's selection is then the one
+    the warmers in both orders (each warmer's files are then the ones
     cached first), report the same diagnostics and the same WAT."""
     vera.prelude.clear_parsed_library()
     cold = _fingerprint(path)
@@ -219,7 +213,7 @@ def test_warm_parse_equals_cold(path: Path) -> None:
             diagnostics, wat, _ = _fingerprint(warmer)
             assert wat is not None and diagnostics == (), warmer
         assert _fingerprint(path) == cold
-        # And once more, with its own selection cached by itself.
+        # And once more, with its own files cached.
         assert _fingerprint(path) == cold
 
 

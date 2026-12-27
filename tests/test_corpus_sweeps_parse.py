@@ -54,6 +54,9 @@ NOT_HELD: dict[str, str] = {
     "tests/test_render_status.py": "builds a manifest of its own in a scratch tree",
     "tests/test_scorecard.py": "builds a manifest of its own in a scratch tree",
     "tests/test_conformance_run_reach.py": "reads the `run`-level entries alone",
+    "tests/test_library_heads_1731.py":
+        "names one program, which parses, as a command's argument; its glob "
+        "is over vera/",
     "tests/test_distrust_corpus.py": "reads the `run`-level entries alone",
     "tests/test_wasi_target.py": "reads the `run`-level entries alone",
     "tests/test_obligations.py":

@@ -327,6 +327,9 @@ USES: dict[str, tuple[str, int]] = {
     # program's to call: its use is a built-in whose body reaches it.
     "vera_json_cell": ("nat_to_int(string_length(json_stringify("
                        "JArray([JNull, JBool(true)]))))", 11),
+    # Closing the quote reads the document's frame back: one block.
+    "vera_frame": ('match md_parse("> a") { MdDocument(@Array<MdBlock>) -> '
+                   "array_length(@Array<MdBlock>.0), _ -> 0 }", 1),
     # A one-character text read to its end, and an escape for a character of
     # two bytes.
     "vera_byte_at": ('match json_parse("7") { Ok(@Json) -> 8, Err(@String) -> 0 }', 8),
@@ -336,9 +339,9 @@ USES: dict[str, tuple[str, int]] = {
     # Spec §9.7.3: a heading and a paragraph are two blocks; `# a` is a
     # heading of level 1 rendered in three bytes; the walks look inside a
     # document.
-    "md_parse": ('match md_parse("# a\\n\\nb") { Ok(@MdBlock) -> match @MdBlock.0 '
-                 "{ MdDocument(@Array<MdBlock>) -> array_length(@Array<MdBlock>.0), "
-                 "_ -> 0 }, Err(@String) -> 0 }", 2),
+    "md_parse": ('match md_parse("# a\\n\\nb") { '
+                 "MdDocument(@Array<MdBlock>) -> array_length(@Array<MdBlock>.0), "
+                 "_ -> 0 }", 2),
     "md_render": ('nat_to_int(string_length(md_render(MdHeading(1, [MdText("a")]))))', 3),
     "md_has_heading": (
         "if md_has_heading(MdDocument([MdHeading(2, [])]), 2) then { 5 } else { 0 }", 5),
@@ -465,6 +468,22 @@ USES: dict[str, tuple[str, int]] = {
     "string_words": ('array_length(string_words("a\\u{3000}b c"))', 3),
     "string_graphemes": (
         'array_length(string_graphemes("a\\r\\n\\u{1F1EC}\\u{1F1E7}"))', 3),
+    # The regular expressions (#1731), each at a match a search that takes
+    # the first or the longest alternative alone would put elsewhere.
+    "regex_match": (
+        'match regex_match("xaab", "a{2}b$") {'
+        ' Ok(@Bool) -> if @Bool.0 then { 46 } else { 0 }, Err(@String) -> 0 }', 46),
+    "regex_find": (
+        'match regex_find("xaab", "x{2}|a+b") {'
+        ' Ok(@Option<String>) -> string_length(option_unwrap_or(@Option<String>.0, "")),'
+        ' Err(@String) -> 0 }', 3),
+    "regex_find_all": (
+        'match regex_find_all("a1b22c333", "[0-9]+") {'
+        ' Ok(@Array<String>) -> array_length(@Array<String>.0), Err(@String) -> 0 }', 3),
+    "regex_replace": (
+        'match regex_replace("ab-cd", "([a-z])([a-z])", "\\\\2\\\\1") {'
+        ' Ok(@String) -> if @String.0 == "ba-cd" then { 47 } else { 0 },'
+        ' Err(@String) -> 0 }', 47),
     # The character boundary and the functions by character (#509): a
     # character of two bytes, so a byte reading prints another number.
     "string_is_char_boundary": (
@@ -611,7 +630,11 @@ def program(expr: str, digest: int, way: str, head: str = _HEAD) -> str:
 
 
 def _callers(name: str) -> list[str]:
-    return sorted(g for g, calls in library_graph().items() if name in calls)
+    """The library functions that call *name* and that a program's call can
+    reach: not the two only a handler's host calls."""
+    from vera.prelude import HOST_CALLED
+    return sorted(g for g, calls in library_graph().items()
+                  if name in calls and g not in HOST_CALLED)
 
 
 def library_private(name: str) -> bool:
@@ -622,10 +645,15 @@ def library_private(name: str) -> bool:
     return in_library_namespace(name)
 
 
+def _public_reachers(name: str) -> list[str]:
+    """The public library functions whose call graph reaches *name*."""
+    return sorted(g for g in library_graph()
+                  if not library_private(g) and name in closure(g) - {g})
+
+
 def _public_reacher(name: str) -> str:
     """The first public library function whose call graph reaches *name*."""
-    return sorted(g for g in library_graph()
-                  if not library_private(g) and name in closure(g) - {g})[0]
+    return _public_reachers(name)[0]
 
 
 def _cells() -> Iterator[tuple[str, str]]:
@@ -650,13 +678,13 @@ CELLS = list(_cells())
 
 
 def _cell_program(name: str, way: str) -> tuple[str, int]:
-    """The program of a cell, and what it prints.  A library-private
-    function's `via_library` cell runs its own use where it has one (a
-    public call that reaches it), and its first public reacher's where it
-    has none."""
+    """The program of a cell, and what it prints.  A public function's
+    `via_library` cell is its first caller's.  A library-private function's
+    runs its own use where it has one (a public call that reaches it), and
+    its first public reacher's where it has none."""
     if way == "via_library" and not library_private(name):
         name = _callers(name)[0]
-    elif way == "via_library" and name not in USES:
+    if way == "via_library" and name not in USES:
         name = _public_reacher(name)
     expr, digest = USES[name]
     return program(expr, digest, way if way != "via_library" else "direct",
@@ -684,11 +712,16 @@ def _node(wasm: bytes, tmp_path: Path) -> str:
 def test_every_library_function_has_a_use() -> None:
     """A library function the instrument has no use for would escape it:
     each public one has a use, and each private one has one or is reached
-    through a public one that has."""
+    through a public one that has.  What only a handler's host reaches
+    has its uses in `tests/test_serve_rules_1731.py`."""
+    from vera.prelude import HOST_CALLED
     graph = library_graph()
     assert {name for name in graph if not library_private(name)} <= set(USES)
     assert set(USES) <= set(graph)
+    hosts = set().union(*map(closure, HOST_CALLED))
     for name in graph:
+        if name in hosts and not _public_reachers(name):
+            continue
         if library_private(name) and name not in USES:
             assert _public_reacher(name) in USES, name
 
@@ -1080,6 +1113,8 @@ def called_library(wat: str) -> set[str]:
 
     library = {n for n in bodies if base(n) in graph}
     seen = {n for n in bodies if n not in library} | (table & bodies.keys())
+    # What a handler's host calls is what the module exports of the library.
+    seen |= {f"$:{n}" for n in re.findall(r'\(export "(vera_\w+)"', wat)} & library
     pending = list(seen)
     while pending:
         for target in bodies.get(pending.pop(), ()):
@@ -1471,8 +1506,8 @@ def _corpus() -> list[Path]:
 def test_corpus_module_holds_what_its_code_calls(path: Path) -> None:
     """Over every corpus program code generation accepts: no library call
     is left without its function, the module holds exactly the typed
-    program's set, and its own code calls every library function it
-    holds."""
+    program's set, and its own code, or a handler's host, calls every
+    library function it holds."""
     if path.name in _negative_fixtures():
         pytest.skip("a negative fixture: refused by design")
     compiled = pipeline.compile(path)
@@ -1538,6 +1573,27 @@ def test_repro_the_typed_program_names_the_library_it_holds() -> None:
             if isinstance(tld.decl, ast.FnDecl)} == typed.library
 
 
+def test_repro_a_work_stack_s_frame_is_read_by_one_library_function() -> None:
+    """The walks of the Markdown and HTML files keep their frames in an
+    array and read one back by its index plus one.  That read was a `where`
+    helper in each of seven walks, each with a made-up frame for a bound it
+    did not state; it is `vera_frame`, whose `requires` states the bound."""
+    from vera.prelude import LIBRARY_FILES, _library_file
+
+    def fns(decl: ast.FnDecl):
+        yield decl
+        for helper in decl.where_fns or ():
+            yield from fns(helper)
+
+    named = [fn for file in LIBRARY_FILES
+             for tld in _library_file(file).declarations
+             if isinstance(tld.decl, ast.FnDecl)
+             for fn in fns(tld.decl) if fn.name.endswith("_frame")]
+    assert [fn.name for fn in named] == ["vera_frame"]
+    assert not any(isinstance(c, ast.Requires) and isinstance(c.expr, ast.BoolLit)
+                   for c in named[0].contracts)
+
+
 # --- the library verifies once ---------------------------------------------
 
 #: Each library function's obligations when its body is verified against
@@ -1588,38 +1644,37 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # moved from proved to checked at run time.
     "md_parse": {("verified", "requires"): 59, ("verified", "ensures"): 59,
                  ("verified", "call_pre"): 7, ("verified", "index_bounds"): 8,
-                 ("verified", "int_overflow"): 58,
+                 ("verified", "int_overflow"): 62,
                  ("verified", "nat_sub"): 6, ("verified", "refine_bind"): 35,
                  # #509: each `string_slice` call requires its positions on
                  # character boundaries, a clause checked at run time (E532):
                  # 8 calls' preconditions checked at run time become 25, less
                  # the one in the reader of a byte.
-                 ("tier3", "call_pre"): 24, ("tier3", "decreases"): 23,
-                 ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 80,
+                 ("tier3", "call_pre"): 27, ("tier3", "decreases"): 24,
+                 ("tier3", "index_bounds"): 1, ("tier3", "int_overflow"): 83,
                  # Each frame the two parse walks push is bound before its
                  # append (21 proved and 12 checked at run time while the
                  # frame was written inside the append, which checked the
                  # whole stack): its fields are judged where it is bound.
-                 ("verified", "nat_bind"): 20, ("tier3", "nat_bind"): 5,
-                 ("tier3", "nat_sub"): 9,
-                 ("tier3", "refine_bind"): 36},
-    "md_render": {("verified", "requires"): 33, ("verified", "ensures"): 33,
-                  ("verified", "index_bounds"): 1, ("verified", "int_overflow"): 34,
-                  ("verified", "nat_bind"): 11, ("verified", "nat_sub"): 1,
+                 ("verified", "nat_bind"): 21, ("tier3", "nat_bind"): 4,
+                 ("tier3", "nat_sub"): 11,
+                 ("tier3", "refine_bind"): 31},
+    "md_render": {("verified", "requires"): 31, ("verified", "ensures"): 31,
+                  ("verified", "index_bounds"): 1, ("verified", "int_overflow"): 28,
+                  ("verified", "nat_bind"): 9, ("verified", "nat_sub"): 1,
                   # #509: one `string_slice` boundary clause, checked at run
                   # time (E532): 5 -> 6.
-                  ("verified", "refine_bind"): 88, ("tier3", "call_pre"): 6,
-                  ("tier3", "decreases"): 11, ("tier3", "index_bounds"): 10,
-                  ("tier3", "int_overflow"): 15, ("tier3", "nat_bind"): 1,
-                  ("tier3", "nat_sub"): 1, ("tier3", "refine_bind"): 48},
+                  ("verified", "refine_bind"): 88, ("tier3", "call_pre"): 9,
+                  ("tier3", "decreases"): 9, ("tier3", "index_bounds"): 8,
+                  ("tier3", "int_overflow"): 16, ("tier3", "nat_bind"): 1,
+                  ("tier3", "nat_sub"): 1, ("tier3", "refine_bind"): 40},
     # The two walks: each frame's fields read from the log by index.
-    **{name: {("verified", "requires"): 3, ("verified", "ensures"): 3,
+    **{name: {("verified", "requires"): 2, ("verified", "ensures"): 2,
               ("verified", "int_overflow"): overflow, ("verified", "nat_bind"): 3,
               ("verified", "refine_bind"): 3, ("tier3", "decreases"): 1,
-              ("tier3", "index_bounds"): 3, ("tier3", "int_overflow"): 2,
-              ("tier3", "refine_bind"): 3}
-       for name, overflow in (("md_has_heading", 12),
-                              ("md_extract_code_blocks", 13))},
+              ("tier3", "index_bounds"): 2, ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 2}
+       for name, overflow in (("md_has_heading", 10),
+                              ("md_extract_code_blocks", 11))},
     # The string functions #509 wrote in Vera.  `string_is_char_boundary`
     # reads a byte through `string_char_code`, whose index domain is checked
     # at run time; `string_chars`' two helpers walk the text by a measure
@@ -1632,6 +1687,13 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # #1731: the work stack's cell json_parse and json_stringify share, a
     # function in the library's reserved namespace (spec section 9.1.2).
     "vera_json_cell": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    # #1731: the read of a work stack's frame the walks of the Markdown and
+    # HTML files share, counted over its instances: its index is in bounds
+    # by its `requires`, which each caller's `call_pre` checks at run time,
+    # and each `Nat` field of the frame it returns is checked there.
+    "vera_frame": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                   ("verified", "int_overflow"): 1, ("tier3", "index_bounds"): 1,
+                   ("tier3", "refine_bind"): 22},
     # #1731: the byte at a position and a code point's UTF-8, which the
     # library's parsers share.
     "vera_byte_at": {("verified", "requires"): 1, ("verified", "ensures"): 1,
@@ -1662,23 +1724,22 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "vera_html_step": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                        ("tier3", "index_bounds"): 1, ("verified", "int_overflow"): 2,
                        ("tier3", "refine_bind"): 1},
-    "vera_html_walk": {("verified", "requires"): 4, ("verified", "ensures"): 4,
-                       ("verified", "int_overflow"): 5, ("verified", "nat_bind"): 2,
+    "vera_html_walk": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                       ("verified", "int_overflow"): 3, ("verified", "nat_bind"): 2,
                        ("verified", "refine_bind"): 3, ("tier3", "decreases"): 1,
-                       ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 1,
-                       ("tier3", "refine_bind"): 3},
+                       ("tier3", "index_bounds"): 1, ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 1},
     "vera_html_writable": {("verified", "requires"): 8, ("verified", "ensures"): 8,
                            ("verified", "index_bounds"): 1,
                            ("verified", "int_overflow"): 6, ("tier3", "decreases"): 3,
                            ("tier3", "index_bounds"): 2},
-    "html_parse": {("verified", "requires"): 33, ("verified", "ensures"): 33,
+    "html_parse": {("verified", "requires"): 32, ("verified", "ensures"): 32,
                    ("verified", "call_pre"): 3, ("verified", "div_zero"): 1,
-                   ("verified", "int_overflow"): 26, ("verified", "nat_bind"): 4,
+                   ("verified", "int_overflow"): 24, ("verified", "nat_bind"): 4,
                    ("verified", "nat_sub"): 2, ("verified", "refine_bind"): 27,
-                   ("tier3", "call_pre"): 11, ("tier3", "decreases"): 8,
-                   ("tier3", "index_bounds"): 3, ("tier3", "int_overflow"): 43,
+                   ("tier3", "call_pre"): 12, ("tier3", "decreases"): 8,
+                   ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 43,
                    ("tier3", "nat_bind"): 1, ("tier3", "nat_sub"): 6,
-                   ("tier3", "refine_bind"): 11},
+                   ("tier3", "refine_bind"): 8},
     "vera_html_char": {("verified", "requires"): 2, ("verified", "ensures"): 2,
                        ("verified", "div_zero"): 3, ("verified", "int_overflow"): 1,
                        ("tier3", "call_pre"): 2, ("tier3", "decreases"): 1,
@@ -1875,6 +1936,9 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                         ("tier3", "int_overflow"): 4},
     "vera_digit": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                    ("verified", "div_zero"): 1, ("tier3", "int_overflow"): 1},
+    "vera_digits_end": {("verified", "requires"): 1,
+                        ("verified", "int_overflow"): 1, ("tier3", "ensures"): 1,
+                        ("tier3", "decreases"): 1, ("tier3", "nat_sub"): 1},
     "vera_every": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                    ("verified", "int_overflow"): 1, ("tier3", "decreases"): 1,
                    ("tier3", "nat_sub"): 1},
@@ -1900,6 +1964,93 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                       ("tier3", "decreases"): 1},
     "vera_upper_char": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                         ("tier3", "call_pre"): 1},
+    # The regular expressions (#1731): the readers and the search are loops over
+    # positions, whose sums and measures the verifier leaves to the run.
+    "regex_find": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                   ("tier3", "call_pre"): 1},
+    "regex_find_all": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                       ("tier3", "call_pre"): 1, ("tier3", "decreases"): 1,
+                       ("tier3", "int_overflow"): 1},
+    "regex_match": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "regex_replace": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                      ("verified", "int_overflow"): 2, ("tier3", "call_pre"): 4,
+                      ("tier3", "decreases"): 1, ("tier3", "index_bounds"): 1,
+                      ("tier3", "int_overflow"): 3},
+    "vera_regex_class": {("verified", "requires"): 9, ("verified", "ensures"): 5,
+                         ("tier3", "ensures"): 4, ("tier3", "call_pre"): 3,
+                         ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 17,
+                         ("tier3", "nat_sub"): 1},
+    "vera_regex_count": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("verified", "div_zero"): 1, ("verified", "int_overflow"): 3,
+                         ("verified", "nat_sub"): 1, ("tier3", "call_pre"): 1,
+                         ("tier3", "decreases"): 1},
+    "vera_regex_counts": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                          ("verified", "int_overflow"): 3, ("tier3", "call_pre"): 2,
+                          ("tier3", "int_overflow"): 3, ("tier3", "nat_bind"): 1,
+                          ("tier3", "refine_bind"): 1},
+    "vera_regex_empty_alternative": {("verified", "requires"): 1,
+                                     ("verified", "ensures"): 1},
+    "vera_regex_ended": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_escape": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                          ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 3},
+    "vera_regex_group": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("tier3", "int_overflow"): 1},
+    "vera_regex_in": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                      ("verified", "index_bounds"): 2,
+                      ("verified", "int_overflow"): 3, ("tier3", "decreases"): 1,
+                      ("tier3", "int_overflow"): 1},
+    "vera_regex_is_nothing": {("verified", "requires"): 1,
+                              ("verified", "ensures"): 1},
+    "vera_regex_join": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                        ("verified", "nat_bind"): 1, ("tier3", "int_overflow"): 3},
+    "vera_regex_most": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_nothing": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_one": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_parts": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                         ("verified", "int_overflow"): 5, ("verified", "nat_bind"): 1,
+                         ("tier3", "call_pre"): 3, ("tier3", "decreases"): 1,
+                         ("tier3", "int_overflow"): 5, ("tier3", "nat_bind"): 1,
+                         ("tier3", "nat_sub"): 1},
+    "vera_regex_piece": {("verified", "requires"): 1, ("tier3", "ensures"): 1,
+                         ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 5},
+    "vera_regex_program": {("verified", "requires"): 4, ("verified", "ensures"): 4,
+                           ("verified", "int_overflow"): 2,
+                           ("verified", "nat_bind"): 2, ("tier3", "assert"): 1,
+                           ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 21,
+                           ("tier3", "nat_bind"): 6},
+    "vera_regex_quantifier": {("verified", "requires"): 4, ("verified", "ensures"): 4,
+                              ("verified", "int_overflow"): 1,
+                              ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 2,
+                              ("tier3", "nat_bind"): 1},
+    "vera_regex_quantifier_end": {("verified", "requires"): 1,
+                                  ("tier3", "ensures"): 1,
+                                  ("tier3", "int_overflow"): 5},
+    "vera_regex_reach": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                         ("verified", "int_overflow"): 1, ("tier3", "decreases"): 2,
+                         ("tier3", "index_bounds"): 1, ("tier3", "int_overflow"): 15,
+                         ("tier3", "nat_bind"): 1},
+    "vera_regex_read": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                        ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 7,
+                        ("tier3", "nat_sub"): 1},
+    "vera_regex_saved": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("verified", "index_bounds"): 1},
+    "vera_regex_says": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_search": {("verified", "requires"): 5, ("verified", "ensures"): 5,
+                          ("verified", "int_overflow"): 6,
+                          ("verified", "nat_bind"): 1, ("verified", "refine_bind"): 2,
+                          ("tier3", "decreases"): 2, ("tier3", "index_bounds"): 1,
+                          ("tier3", "int_overflow"): 3, ("tier3", "nat_sub"): 1},
+    "vera_regex_shorthand": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                             ("verified", "index_bounds"): 3,
+                             ("verified", "int_overflow"): 4,
+                             ("verified", "nat_bind"): 1, ("tier3", "decreases"): 1,
+                             ("tier3", "int_overflow"): 2, ("tier3", "nat_bind"): 1},
+    "vera_regex_size": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_takes": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_times": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("verified", "div_zero"): 1, ("tier3", "int_overflow"): 15,
+                         ("tier3", "nat_sub"): 1},
+    "vera_regex_unclosed": {("verified", "requires"): 1, ("verified", "ensures"): 1},
 }
 
 

@@ -429,11 +429,11 @@ public fn main(@Unit -> @Unit)
 
 
 @pytest.mark.parametrize("host", [_probe_param(h) for h in ("native", "browser")])
-def test_repro_1736_a_map_the_host_builds_hashes_under_the_key(
+def test_repro_1736_a_map_the_library_builds_hashes_under_the_key(
     host: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The JSON host builds a `JObject`'s map through the module's own
-    `map_from_arrays$ks_vb`, so its entries hash under the instantiation's
+    """`json_parse` builds a `JObject`'s map with the module's own
+    `map_insert`, so its entries hash under the instantiation's
     key like any other."""
     result = _probe_compile(_PROBE_JSON, monkeypatch)
     stored, k0, k1 = _probed(_PROBE_HOSTS[host](result, tmp_path))
@@ -697,7 +697,7 @@ def test_the_native_server_writes_the_response_headers_alike_under_any_key() -> 
     for words in ([*K1], [*K2], None):
         with _native_key([_signed(w) for w in words] if words else None):
             ran = pipeline.run(result, "handle", http_request=HttpRequestData(
-                method="GET", path="/", headers={}, body=""))
+                method=b"GET", path=b"/", fields=[], body=b""))
         response = ran.execution.http_response
         assert response is not None
         headers = response["headers"]
