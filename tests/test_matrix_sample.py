@@ -705,6 +705,7 @@ MARKED_FILES = (
     "test_error_body_cut_1526.py",
     "test_euclidean_division_1978.py",
     "test_evaluated_position_obligations_1480.py",
+    "test_exit_through_clauses_2099.py",
     "test_exn_boundary_cut_1526.py",
     "test_expected_type_fixes_open_1684.py",
     "test_expected_type_premise_1716.py",

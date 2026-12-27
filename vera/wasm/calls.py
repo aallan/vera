@@ -23,6 +23,7 @@ from vera.obligations.table import REASON_NESTED_REFINEMENT, Row
 from vera.prelude import library_operations
 from vera.skip import CodegenInvariantError, CodegenSkip
 from vera.slots import bare_call_denotes_user_fn
+from vera.trap_registry import EXIT_SIGNAL, exit_instructions
 from vera.wasm.helpers import (
     WasmSlotEnv,
     bind_slot_value_from_stack,
@@ -626,6 +627,9 @@ class CallsMixin:
             instructions.append(f"call ${symbol(definition)}")
         elif call.qualifier == "IO":
             self._host_imports_used.add(call.name)
+            if call.name == EXIT_SIGNAL:
+                instructions.extend(exit_instructions())
+                return instructions
             instructions.append(f"call $vera.{call.name}")
             row = host_import(call.name)
             if row is not None and row.byte_result:
@@ -634,9 +638,6 @@ class CallsMixin:
                 instructions.append(f"call ${HOST_BYTE_RESULT}")
         else:
             instructions.append(f"call $vera.{call.name}")
-        # IO.exit never returns — add unreachable to satisfy WASM validation
-        if call.qualifier == "IO" and call.name == "exit":
-            instructions.append("unreachable")
         return instructions
 
     def _resolve_generic_call(self, call: ast.FnCall) -> str | None:

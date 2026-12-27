@@ -171,6 +171,11 @@ pinned by tests:
 - **Exit codes degrade to 0/1.**  `wasi:cli/exit@0.2.0` carries only
   ok/err, so `IO.exit(3)` surfaces as exit status 1 under *any* stock
   wasip2 host, including `vera run --target wasi-p2`.
+- **The host ends the program at `IO.exit`.**  `wasi:cli/exit` does
+  not return, so the host stops the component inside the call and the
+  module's own `unreachable` after it (Chapter 11, Section 11.8.5) is
+  not reached.  A wasip2 host's stop is a trap to the component, so no
+  exception clause intercepts it.
 - **No structured trap frames.**  A trap's backtrace does not cross
   the component boundary as data (check 5 in `WASI.md`).  The
   trap *kind* and message are preserved (contract violations

@@ -2391,8 +2391,7 @@ class TestHostSleepKeyboardInterrupt:
         # The ExecuteResult(exit_code=130) return sits after the
         # handler's (long) rationale comment.  A forward window is
         # safe here: the only `exit_code=130` literal in the whole
-        # file is this handler (the IO.exit handler above uses
-        # `exit_code=exit_exc.code`, not the literal 130).
+        # file is this handler (an exit's own code is a variable).
         assert "exit_code=130" in exec_body[ki_idx:ki_idx + 2500], (
             "execute()'s KeyboardInterrupt handler must return "
             "ExecuteResult(exit_code=130) (conventional SIGINT code)."
