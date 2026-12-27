@@ -2411,12 +2411,11 @@ def build(program: ast.Program, modules: Sequence[ResolvedModule],
     if cells:
         # A cell a function that is not generic names is named from the
         # linked program's text, so a predicate is read as linked here too.
-        from vera.binding import linked_twins
-        from vera.verifier import _with_linked_predicates
+        from vera.binding import linked_twins, with_linked_predicates
         twins = linked_twins(program, linked.program)
         for mod, lmod in zip(modules, linked.modules, strict=True):
             linked_twins(mod.program, lmod.program, twins)
-        cells = {node_id: _with_linked_predicates(cell, twins)
+        cells = {node_id: with_linked_predicates(cell, twins)
                  for node_id, cell in cells.items()}
     seeds: list[Instance] = []
     for inst in seed_targets.values():

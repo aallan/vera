@@ -34,6 +34,7 @@ from vera.callgraph import CallGraph, computation_calls
 from vera.environment import AdtInfo, ConstructorInfo, FunctionInfo, TypeEnv
 from vera.monomorphize import collect_nested_generic_decls
 from vera.binding import DeclId, Linked
+from vera.binding import with_linked_predicates as _with_linked_predicates
 
 if TYPE_CHECKING:
     from vera.disclosure import (
@@ -86,8 +87,6 @@ from vera.types import (
     STRING,
     UNIT,
     AdtType,
-    ConcreteEffectRow,
-    EffectInstance,
     EffectRowType,
     FunctionType,
     PrimitiveType,
@@ -602,44 +601,6 @@ def _refinement_nodes(root: ast.Node) -> Iterator[ast.RefinementType]:
 
 #: A node type :meth:`ContractVerifier._as_written` hands back unchanged.
 _NodeT = _TypeVar("_NodeT", bound=ast.Node)
-
-
-def _with_linked_predicates(ty: Type, twins: Mapping[int, ast.Node]) -> Type:
-    """*ty* with each refinement predicate in it read as its twin in *twins*
-    (:func:`vera.binding.linked_twins`), and *ty* itself where nothing in
-    it has a twin (#1694)."""
-    if isinstance(ty, RefinedType):
-        base = _with_linked_predicates(ty.base, twins)
-        predicate = cast(ast.Expr, twins.get(id(ty.predicate), ty.predicate))
-        if base is ty.base and predicate is ty.predicate:
-            return ty
-        return RefinedType(base, predicate)
-    if isinstance(ty, AdtType):
-        args = tuple(_with_linked_predicates(a, twins) for a in ty.type_args)
-        if all(a is b for a, b in zip(args, ty.type_args)):
-            return ty
-        return AdtType(ty.name, args)
-    if isinstance(ty, FunctionType):
-        params = tuple(_with_linked_predicates(p, twins) for p in ty.params)
-        ret = _with_linked_predicates(ty.return_type, twins)
-        effect = ty.effect
-        if isinstance(effect, ConcreteEffectRow):
-            instances = {
-                inst: tuple(_with_linked_predicates(a, twins)
-                            for a in inst.type_args)
-                for inst in effect.effects
-            }
-            if any(any(a is not b for a, b in zip(args, inst.type_args))
-                   for inst, args in instances.items()):
-                effect = ConcreteEffectRow(
-                    frozenset(EffectInstance(inst.name, args)
-                              for inst, args in instances.items()),
-                    effect.row_var)
-        if (ret is ty.return_type and effect is ty.effect
-                and all(a is b for a, b in zip(params, ty.params))):
-            return ty
-        return FunctionType(params, ret, effect)
-    return ty
 
 
 def construction_type(typed: TypedProgram, expr: ast.Expr) -> Type | None:

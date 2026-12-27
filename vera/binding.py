@@ -51,6 +51,14 @@ from vera import ast
 from vera.module_view import imported_data_types, reachable_paths
 from vera.prelude import PRELUDE_NAMESPACE
 from vera.resolver import ResolvedModule, merged_import_filters, own_module_path
+from vera.types import (
+    AdtType,
+    ConcreteEffectRow,
+    EffectInstance,
+    FunctionType,
+    RefinedType,
+    Type,
+)
 
 #: The owner of the entry file's declarations.  ``<`` cannot begin a module
 #: path segment (§8.1), so no module's path is this one.
@@ -1038,6 +1046,44 @@ def linked_twins(
     for old, new in _rebuilt_nodes(written, linked):
         out[id(old)] = new
     return out
+
+
+def with_linked_predicates(ty: Type, twins: Mapping[int, ast.Node]) -> Type:
+    """*ty* with each refinement predicate in it read as its twin in *twins*
+    (:func:`vera.binding.linked_twins`), and *ty* itself where nothing in
+    it has a twin (#1694)."""
+    if isinstance(ty, RefinedType):
+        base = with_linked_predicates(ty.base, twins)
+        predicate = cast(ast.Expr, twins.get(id(ty.predicate), ty.predicate))
+        if base is ty.base and predicate is ty.predicate:
+            return ty
+        return RefinedType(base, predicate)
+    if isinstance(ty, AdtType):
+        args = tuple(with_linked_predicates(a, twins) for a in ty.type_args)
+        if all(a is b for a, b in zip(args, ty.type_args)):
+            return ty
+        return AdtType(ty.name, args)
+    if isinstance(ty, FunctionType):
+        params = tuple(with_linked_predicates(p, twins) for p in ty.params)
+        ret = with_linked_predicates(ty.return_type, twins)
+        effect = ty.effect
+        if isinstance(effect, ConcreteEffectRow):
+            instances = {
+                inst: tuple(with_linked_predicates(a, twins)
+                            for a in inst.type_args)
+                for inst in effect.effects
+            }
+            if any(any(a is not b for a, b in zip(args, inst.type_args))
+                   for inst, args in instances.items()):
+                effect = ConcreteEffectRow(
+                    frozenset(EffectInstance(inst.name, args)
+                              for inst, args in instances.items()),
+                    effect.row_var)
+        if (ret is ty.return_type and effect is ty.effect
+                and all(a is b for a, b in zip(params, ty.params))):
+            return ty
+        return FunctionType(params, ret, effect)
+    return ty
 
 
 def _rebuilt_nodes(
