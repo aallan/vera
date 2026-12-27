@@ -3830,6 +3830,11 @@ class SmtContext:
         """*term* with each known call's constant replaced by its value."""
         return z3.substitute(term, *self._known_values)
 
+    def reads_unknown(self, term: z3.ExprRef) -> bool:
+        """Whether *term* reads a stand-in that no known value is stated of,
+        so that a model of it says nothing about a run."""
+        return self._mentions_stand_in(self._with_known_values(term))
+
     def _known_wrong(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef], *,
         in_range: bool,

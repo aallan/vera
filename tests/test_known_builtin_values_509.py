@@ -23,7 +23,7 @@ a verdict it does not decide.  The enumeration:
 The oracle is a run.  Each cell is compiled as written and again with the
 call replaced by `assert(false)`, so the test knows which inputs reach the
 call.  A cell is also verified with the fact switched off, which is the
-verdict without #509.  Four properties hold of each:
+verdict without #509.  Five properties hold of each:
 
 1. a proved cell is broken by no run;
 2. a cell undecided without the fact is refused only where every run that
@@ -31,7 +31,8 @@ verdict without #509.  Four properties hold of each:
    stops on every input;
 3. a refusal and a proof made without the fact are both kept, but that a
    proof made in code no run reaches may become the refusal of 2;
-4. a call whose arguments are all known is decided.
+4. a call whose arguments are all known is decided;
+5. `vera test` reports no failure of a function whose claim holds.
 
 A second matrix holds the evaluator's value of every qualifying built-in to
 what a program with the arguments written in it prints.
@@ -391,6 +392,48 @@ def test_a_built_in_s_value_is_what_a_program_returns(name: str) -> None:
 
 
 # =====================================================================
+# `vera test`
+# =====================================================================
+
+#: Input constraints that hold of 0 to 6 at most, by whether every built-in's
+#: call in each has a known value.
+CONSTRAINTS: dict[str, tuple[str, bool]] = {
+    "known_and": ('string_is_char_boundary("é x", 2) && @Nat.0 < 7', True),
+    "known_or": ('string_is_char_boundary("é x", 1) || @Nat.0 < 7', True),
+    "known_bound": ("@Nat.0 < string_length(nat_to_string(1234567))", True),
+    "unknown": ('string_is_char_boundary("ééé", @Nat.0) && @Nat.0 < 7', False),
+    "unknown_or": ('@Nat.0 < 7 || !string_is_char_boundary("ab", @Nat.0)', False),
+    "mixed": ('string_length(nat_to_string(@Nat.0)) == '
+              'string_length(nat_to_string(5)) && @Nat.0 < 7', False),
+}
+
+
+@pytest.mark.parametrize("place", ["requires", "type"])
+@pytest.mark.parametrize("constraint", CONSTRAINTS)
+def test_vera_test_reports_no_failure_of_a_claim_that_holds(
+    constraint: str, place: str,
+) -> None:
+    """The fold keeps each claim from the solver, so a trial decides it."""
+    states, known = CONSTRAINTS[constraint]
+    declared = f"type In = {{ @Nat | {states} }};\n" if place == "type" else ""
+    slot, requires = ("In", "true") if place == "type" else ("Nat", states)
+    source = declared + "".join(
+        f"public fn {name}(@{slot} -> @Int) requires({requires}) "
+        f"ensures(@Int.result < {bound}) effects(pure) {{ array_fold([1], 0, "
+        f"fn(@Int, @Int -> @Int) effects(pure) {{ @{slot}.0 }}) }}\n"
+        for name, bound in (("holds", 7), ("fails", 0)))
+    results = {f.fn_name: f for f in
+               pipeline.contract_test(source, trials=20).result.functions}
+    assert set(results) == {"holds", "fails"}
+    for name, result in results.items():
+        assert (result.category != "skipped") == known, result.reason
+        if known:
+            assert result.trials_run > 0
+            assert result.trials_failed == (
+                result.trials_run if name == "fails" else 0)
+
+
+# =====================================================================
 # Named programs, run on every pull request
 # =====================================================================
 
@@ -638,6 +681,53 @@ def test_repro_two_steps_of_a_state_are_not_proved_equal() -> None:
     assert "verified" not in {
         o.status for o in pipeline.verify(source).obligations
         if o.fn_name == "f" and o.kind == "ensures"}
+
+
+def test_repro_vera_test_reports_no_failure_of_t3() -> None:
+    """Right for every input; the constraint reads an unknown argument, so
+    each is skipped by the conjunct that stops it."""
+    digits = 'string_char_code("0123456789abcdef", '
+    fold = ("array_fold([1], 0, fn(@Int, @Int -> @Int) effects(pure) {{ {} }})")
+    source = (
+        f"type Letter = {{ @Nat | @Nat.0 < 16 && {digits}@Nat.0) >= 97 }};\n"
+        "public fn by_type(@Letter -> @Int) requires(true) "
+        "ensures(@Int.result >= 10) effects(pure) { "
+        + fold.format("@Letter.0") + " }\n"
+        f"public fn by_mod(@Nat -> @Int) requires({digits}@Nat.0 % 16) >= 97) "
+        "ensures(@Int.result >= 10) effects(pure) { "
+        + fold.format("@Nat.0 % 16") + " }\n"
+        "public fn by_or(@Nat -> @Int) requires(@Nat.0 >= 16 || "
+        f"{digits}@Nat.0) >= 97) ensures(@Int.result >= 10) effects(pure) {{ "
+        + fold.format("@Nat.0") + " }\n")
+    results = pipeline.contract_test(source).result.functions
+    assert [(f.category, f.trials_failed) for f in results] == [
+        ("skipped", 0)] * 3
+    assert all("string_char_code" in f.reason for f in results)
+
+
+def test_repro_the_tester_skips_a_constraint_that_reads_a_stand_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The guard, with a term where there is none today: an unknown call as
+    a constant with no fact, which a solver gives any value it likes."""
+    import z3
+
+    real = SmtContext._known_call
+
+    def loose(self: SmtContext, call: Any, env: Any, arguments: Any) -> Any:
+        term = real(self, call, env, arguments)
+        if term is None and call.name == "nat_to_string":
+            term = z3.Const("unstated", z3.StringSort())
+            self._taint(term)
+        return term
+
+    monkeypatch.setattr(SmtContext, "_known_call", loose)
+    source = _one("array_fold([1], 0, fn(@Int, @Int -> @Int) effects(pure) "
+                  "{ @Nat.0 })", "Nat", "Int", 'nat_to_string(@Nat.0) == "2"',
+                  "@Int.result == 2")
+    (result,) = pipeline.contract_test(source).result.functions
+    assert (result.category, result.trials_run) == ("skipped", 0)
+    assert "nat_to_string" in result.reason
 
 
 # =====================================================================

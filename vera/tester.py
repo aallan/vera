@@ -2068,6 +2068,10 @@ def _untranslatable_input_constraints(
     built-in without an explicit translation branch, every quantifier), and a
     hand-maintained list would have been incomplete the day it was written.
 
+    A constraint whose term reads a stand-in with no known value is one of
+    them (#509): the solver would choose that value freely, so an input it
+    produces may still violate the constraint.
+
     An empty list means every constraint translated — the generator can honour
     the whole precondition, and the trials it runs mean what they say.
     """
@@ -2077,14 +2081,19 @@ def _untranslatable_input_constraints(
         # already covers this function and names the types.
         return []
 
+    smt = env.smt
+
+    def stated(expr: ast.Expr, slots: SlotEnv) -> bool:
+        term = smt.translate_expr(expr, slots)
+        return term is not None and not smt.reads_unknown(term)
+
     blockers: list[str] = []
     for param_te, var in zip(decl.params, env.z3_vars):
         parts = naming.refinement_binder_parts(param_te, env.scope)
         if parts is None or parts.base_is_refinement:
             continue
-        if env.smt.translate_expr(
-            parts.predicate, SlotEnv().push(parts.binder_name, var),
-        ) is None:
+        if not stated(
+                parts.predicate, SlotEnv().push(parts.binder_name, var)):
             blockers.append(ast.format_expr(parts.predicate))
 
     for contract in decl.contracts:
@@ -2093,7 +2102,7 @@ def _untranslatable_input_constraints(
         for conjunct in _conjuncts(contract.expr):
             if isinstance(conjunct, ast.BoolLit) and conjunct.value:
                 continue  # trivial `true` constrains nothing by design
-            if env.smt.translate_expr(conjunct, env.slot_env) is None:
+            if not stated(conjunct, env.slot_env):
                 blockers.append(ast.format_expr(conjunct))
     return blockers
 
