@@ -3997,20 +3997,17 @@ class SmtContext:
         # UTF-8 *bytes*, but Z3's Length over z3.String counts Unicode *code
         # points* — they disagree on every multibyte character (e.g. "é" is 1
         # code point but 2 bytes), so z3.Length proved false contracts at Tier 1.
-        # A string LITERAL has a known exact byte length, so model it precisely;
-        # for any non-literal argument no byte-length operator exists in Z3's
-        # string theory, so defer to Tier 3 (return None), matching the
-        # numeric-cast / quantifier / decimal precedent.
+        # A string LITERAL's length is the number the built-in returns for it
+        # (`vera.evaluate`), a plain numeral that no refutation is withheld
+        # over; one with no value there (a lone surrogate, or a text past the
+        # evaluator's limit) has no term.  For any other argument no
+        # byte-length operator exists in Z3's string theory, so there is no
+        # term here, and `_known_call` answers where the argument is known.
         if call.name == "string_length" and len(call.args) == 1:
             arg_node = call.args[0]
             if isinstance(arg_node, ast.StringLit):
-                try:
-                    byte_len = len(arg_node.value.encode("utf-8"))
-                except UnicodeEncodeError:
-                    # A lone surrogate (U+D800..U+DFFF) is not UTF-8-encodable;
-                    # its byte length is undefined, so defer to Tier 3.
-                    return None
-                return z3.IntVal(byte_len)
+                length = evaluate.value("string_length", (arg_node.value,))
+                return None if length is None else z3.IntVal(length)
             return None
 
         # Built-ins: string_contains / string_starts_with / string_ends_with
@@ -7553,7 +7550,7 @@ def _translate_string_lit(
     # surrogate, which also has no UTF-8 encoding; see string_length in
     # `_translate_call`) has no term, and defers to Tier 3 (None) rather
     # than be reasoned over as the escape text the binding would store.
-    # (string_length models a literal by its UTF-8 byte count, so the
+    # (string_length of a literal is a number the evaluator gives, so the
     # alphabet limit does not reach it, but it guards the surrogate.)
     term = literals.string_term(expr.value)
     if term is not None:
