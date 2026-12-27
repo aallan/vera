@@ -24,7 +24,11 @@ from typing import NamedTuple
 import pytest
 
 from tests import pipeline
-from tests.codegen_helpers import _compile_ok, skip_map_inserts  # noqa: F401
+from tests.codegen_helpers import (  # noqa: F401
+    _compile_ok,
+    skip_map_inserts,
+    wat_fn_names,
+)
 from tests.test_serve import (
     BODY_ECHO,
     HEADER_ECHO,
@@ -520,8 +524,9 @@ public fn handle(@Request -> @Response)
 """, file="h.vera")
     assert compiled.ok, [d.description for d in compiled.diagnostics]
     assert [d.error_code for d in compiled.warnings] == ["E602"]
-    assert "(func $g " not in compiled.wat
-    assert "(func $:vera_request " in compiled.wat
+    names = wat_fn_names(compiled.wat)
+    assert "g" not in names
+    assert "vera_request" in names
 
 
 #: What verifying the library proves of `serve.vera`, for each of its
