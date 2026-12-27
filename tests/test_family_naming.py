@@ -41,6 +41,7 @@ import pytest
 
 from vera.codegen.compilability import MAX_CELL_FAMILY_SYMBOL
 from vera.codegen import CompileResult, execute
+from vera.monomorphize import mangle_type_name
 from vera.parser import parse_to_ast
 from vera.runtime import STATE_EXPORT, runtime_export
 from tests import pipeline
@@ -499,19 +500,12 @@ public fn probe(@Unit -> @Int)
 """
 
 
-def test_bare_fn_type_cell_still_takes_the_fallback_and_runs(
+def test_bare_fn_type_cell_is_named_by_the_type_and_runs(
     tmp_path: Path,
 ) -> None:
-    """What is LEFT for ``family_fallback_name`` after #1219, pinned.
-
-    #1219 removed the mangle-safety gate, not the fallback: a type
-    expression whose resolution IS a bare function type has no cell type to
-    name at all, so ``family_name`` returns the fallback and the cell keeps
-    its alias-opaque spelling — ``F``, never ``fn(Int -> Int)
-    effects(pure)``.  The other survivor is an unresolvable type expression
-    (a removed alias, an alias applied at the wrong arity), which renders
-    ``?``; keeping the spelling there stops two unrelated broken cells from
-    merging onto one ``?`` family.
+    """``State<F>`` under an alias of a bare function type is the cell of
+    that type (#2105), as ``State<Option<F>>`` was from #1219.  It was named
+    ``F``, so a second alias of the type named a second cell.
 
     The cell's one family carries the program: `apply_fn` of the closure
     the cell's `get` reads takes its signature from the read's checked
@@ -526,12 +520,12 @@ def test_bare_fn_type_cell_still_takes_the_fallback_and_runs(
     """
     result = _compile_ok(_BARE_FN_CELL, tmp_path)
     assert _families(result.wat) == {
-        "state_F",
+        "state_" + mangle_type_name("fn(Int -> Int) effects(pure)"),
     }, result.wat[:400]
     assert execute(result).value == 42
     kept = _compile_source(_BARE_FN_CELL_KEPT, tmp_path, name="kept")
     assert _families(kept.wat) == {
-        "state_F",
+        "state_" + mangle_type_name("fn(Int -> Int) effects(pure)"),
     }, kept.wat[:400]
 
 
@@ -1063,7 +1057,6 @@ def test_predicate_symbol_length_is_linear_in_the_predicate() -> None:
     quadratic renderer fails this at any cap, it just fails LOUDLY at a
     different depth.
     """
-    from vera.monomorphize import mangle_type_name
     from vera.types import INT, RefinedType, structural_type_key
 
     def mangled_len(n: int) -> int:

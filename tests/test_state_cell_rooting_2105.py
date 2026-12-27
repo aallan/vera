@@ -799,17 +799,18 @@ public fn main(@Unit -> @Unit)
 
 def test_repro_2105_each_cells_export_names_its_type(tmp_path: Path) -> None:
     """Spec §12.4.2's table: a plain alias shares the cell of its type, a
-    refinement is its base and predicate, an alias of a function type is its
-    own name, and an imported module's declaration carries its module.  The
-    two aliases `F` have two cells, so `main`'s survives the call of
-    `own`."""
+    refinement is its base and predicate, an alias of a function type is the
+    function type, and an imported module's data type carries its module.
+    The two aliases `F` name two types, so `main`'s cell survives the call
+    of `own`."""
     (tmp_path / "box.vera").write_text(_BOX_MODULE, encoding="utf-8")
     main = tmp_path / "main.vera"
     main.write_text(_NAMES, encoding="utf-8")
     ran = pipeline.run(main)
     assert (ran.trap, ran.stdout) == (None, "6 4 yess7 104")
     assert set(ran.execution.state) == {
-        "Int", "{Int|@Int.0 > 0}", "F", "mod$box$Box", "mod$box$F"}
+        "Int", "{Int|@Int.0 > 0}", "fn(Int -> Int) effects(pure)",
+        "mod$box$Box", "fn(Int -> String) effects(pure)"}
 
 
 # =====================================================================

@@ -433,16 +433,28 @@ def test_family_and_base_agree_about_having_no_family_at_all() -> None:
     """Both halves fall back on exactly the same type expressions, so a
     consumer can never get an identity for a cell whose representation it
     cannot name, or the reverse."""
-    for name in ("Float", "FnAlias"):
-        assert _fam(name) == "FALLBACK"
-        assert _fam_base(name) == "FALLBACK"
+    assert _fam("Float") == "FALLBACK"
+    assert _fam_base("Float") == "FALLBACK"
+
+
+def test_family_name_of_a_function_type_is_the_type() -> None:
+    """#2105: two aliases of one function type are one cell, so neither's
+    own name is the family's; a function type that differs in its result or
+    its effects is another."""
+    named = "fn(Int -> Int) effects(pure)"
+    assert _fam("FnAlias") == _fam_base("FnAlias") == named
+    names = set()
+    for text in ("fn(Int -> Int) effects(pure)", "fn(Int -> Nat) effects(pure)",
+                 "fn(Int -> Int) effects(<IO>)"):
+        fn_te, env = _probe(f"@{text}")
+        names.add(family_name(fn_te, env, "FALLBACK"))
+        assert family_name(fn_te, env, "FALLBACK") == text
+    assert named in names and len(names) == 3
 
 
 def test_family_name_falls_back_when_there_is_no_nameable_family() -> None:
     assert family_name(None, _env(), "FALLBACK") == "FALLBACK"
     assert _fam("Float") == "FALLBACK"  # removed alias -> unresolvable
-    fn_te, env = _probe("@fn(Int -> Int) effects(pure)")
-    assert family_name(fn_te, env, "FALLBACK") == "FALLBACK"
 
 
 # =====================================================================

@@ -323,10 +323,10 @@ The export's name is `vera.state.` and the compiler's name for the cell's type:
 | Cell type | Name | Example |
 |-----------|------|---------|
 | A type with no alias, refinement or imported declaration in it | The type as Vera writes it | `State<Option<Int>>` exports `vera.state.Option<Int>` |
-| An alias of any type but a function type | The name of the type it resolves to, whose cell it shares | with `type Count = Int`, `State<Count>` exports `vera.state.Int` |
+| An alias | The name of the type it resolves to, whose cell it shares | with `type Count = Int`, `State<Count>` exports `vera.state.Int` |
 | An alias of a refinement | The base type and the predicate, in braces | with `type Pos = { @Int \| @Int.0 > 0 }`, `State<Pos>` exports `vera.state.{Int\|@Int.0 > 0}` |
-| An alias of a function type | The alias's own name | with `type F = fn(Int -> Int) effects(pure)`, `State<F>` exports `vera.state.F` |
-| A `data` type or an alias of a function type that an imported module declares | `mod$`, the module's path and the declaration's name, joined by `$` | the type `Box` of module `box` exports `vera.state.mod$box$Box` |
+| A function type | Its parameters, result and effects | with `type F = fn(Int -> Int) effects(pure)`, `State<F>` exports `vera.state.fn(Int -> Int) effects(pure)` |
+| A `data` type that an imported module declares | `mod$`, the module's path and the declaration's name, joined by `$` | the type `Box` of module `box` exports `vera.state.mod$box$Box` |
 
 A host reads the names from the module's exports and never builds one. What follows `vera.state.` is the key a host reports the cell under, and no host adds to it: `ExecuteResult.state` and the `initial_state` of the reference runtime's `execute()`, and the browser runtime's `getState()`, all use it. An `initial_state` key that names no cell of the module is an error. A cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`) or has no representation (`Unit`, `Never`) is refused at check (`E340`, Chapter 7, Section 7.5.1).
 

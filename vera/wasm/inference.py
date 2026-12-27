@@ -939,8 +939,8 @@ class InferenceMixin:
         expression to its representation (an alias chased, a refinement
         stripped), and :meth:`_resolve_base_type_name` chases the one
         residue that can survive it — :func:`vera.slots.family_fallback_name`
-        returns a syntactic name when the resolution reaches a function or
-        unknown type.  ``_translate_handle_exn`` already wrote exactly this
+        returns a syntactic name when the type expression does not
+        resolve.  ``_translate_handle_exn`` already wrote exactly this
         composition; the return boundary wrote a different one (slot name
         then resolve), which is two derivations of one fact and the shape
         #1213 is about.

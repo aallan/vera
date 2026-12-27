@@ -793,6 +793,7 @@ MARKED_FILES = (
     "test_sort_kinds_1502.py",
     "test_source_boundary_chars_1790.py",
     "test_source_encoding_1728_1666.py",
+    "test_state_cell_identity_2105.py",
     "test_state_cell_lifetime_2096.py",
     "test_state_cell_rooting_2105.py",
     "test_stdin_bytes_1731.py",

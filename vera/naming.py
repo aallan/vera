@@ -28,8 +28,8 @@ about a type's REPRESENTATION rather than about naming anything:
 :func:`~vera.slots.type_expr_slot_name` answers the alias-opaque syntactic
 spelling for the WASM width / erasure walks and the structural-``Eq``
 derivability oracle, and :func:`~vera.slots.family_fallback_name` supplies
-the name a family falls back on when its type expression has no nameable
-family at all.  Nothing else derives a name of its own: codegen's refinement
+the name a family falls back on when its type expression does not
+resolve.  Nothing else derives a name of its own: codegen's refinement
 boundary guard consumed the last copy — :func:`refinement_binder_parts` — in
 #1208 review, and layers only its erasure and E618 decisions on top.
 
@@ -1145,17 +1145,18 @@ def family_name(
     family identity and checker identity are one derivation rather than two
     that agree by coincidence.
 
+    A bare function type is a cell type like any other: two aliases of
+    ``fn(Int -> Int) effects(pure)`` name one cell, as the checker's one
+    effect instance does (#2105).  Named by the alias instead, a handler and
+    a callee that wrote the two had a cell each, and the callee read one
+    nothing had set.
+
     *fallback* is returned when there is no type expression and when the
-    resolution has no nameable family — a top-level function type, or an
-    unresolvable type.  Both are refused DOWNSTREAM, though not at the same
-    gate: the unresolvable one at ``_state_cell_refusal`` /
-    ``_exn_tag_refusal`` (E607 / E612), which never reaches this renderer,
-    while a bare function type maps to ``i32`` and so passes that gate,
-    gets named here, and is refused when its enclosing function is dropped
-    (E616 at the closure read, then E602 / E620).  Either way nothing that
-    reaches a running program rests on the name, so the fallback's
-    only remaining job is to keep two such spellings apart rather than
-    merging them onto one ``fn(…)`` or ``?``; see
+    type expression does not resolve (a removed alias, an alias applied at
+    the wrong arity).  The second is refused where the cell is declared
+    (``_state_cell_refusal`` / ``_exn_tag_refusal``, E607 / E612), so no
+    running program rests on that name; it keeps two such spellings apart
+    rather than merging them onto one ``?``; see
     :func:`~vera.slots.family_fallback_name`.
 
     Until #1219 a third gate stood here: the rendering also had to be
@@ -1171,7 +1172,7 @@ def family_name(
     if te is None:
         return fallback
     ty = resolve_type_expr(te, env)
-    if isinstance(base_type(ty), (FunctionType, UnknownType)):
+    if isinstance(base_type(ty), UnknownType):
         return fallback
     return structural_type_key(ty)
 
@@ -1205,7 +1206,7 @@ def family_base_name(
     if te is None:
         return fallback
     ty = base_type(resolve_type_expr(te, env))
-    if isinstance(ty, (FunctionType, UnknownType)):
+    if isinstance(ty, UnknownType):
         return fallback
     return pretty_type(ty)
 

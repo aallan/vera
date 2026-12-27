@@ -11,8 +11,8 @@ user something no subsystem agrees with.
 What remains here is deliberately NOT naming.
 :func:`type_expr_slot_name` is the alias-opaque syntactic spelling the WASM
 representation walks want, and :func:`family_fallback_name` is what a
-State/Exn cell family falls back on when its type expression names no
-family at all.  Each says why in its own docstring.  The family itself
+State/Exn cell family falls back on when its type expression does not
+resolve.  Each says why in its own docstring.  The family itself
 renders through :func:`vera.naming.family_name` (#1209).
 
 The De Bruijn convention: @T.0 is the *last* (rightmost) parameter of
@@ -424,16 +424,13 @@ def family_fallback_name(te: ast.TypeExpr) -> str:
 
     The family itself resolves — :func:`vera.naming.family_name` names the
     CELL the checker typed, so every spelling that resolves to one cell
-    mangles to one cell and one tag (#1209), including one whose
-    resolution carries a function type (#1219) or a refinement predicate
-    (#1218).  What is left for here is the residue that resolution cannot
-    name: a type expression whose resolution is a BARE function type or
-    ``UnknownType`` (an ``FnType``-bodied alias as ``State<F>``, an
-    arity-mismatched alias application, a removed alias).  Those have no
-    cell type to name, so the family falls back on the alias-OPAQUE
-    syntactic spelling — distinct per spelling, which is the conservative
-    direction: it can only ever split a family the checker already refuses
-    to type, never merge two the checker keeps apart.
+    mangles to one cell and one tag (#1209), including one that resolves to a
+    function type (#2105) or carries one (#1219), or a refinement predicate
+    (#1218).  What is left for here is a type expression that does not
+    resolve (an arity-mismatched alias application, a removed alias).  It has
+    no cell type to name, so the family falls back on the alias-OPAQUE
+    syntactic spelling, distinct per spelling.  Code generation refuses the
+    cell where it is declared, so no running program rests on the name.
 
     Total, because a family must always have a name to mangle.  Derived here
     rather than passed in by each call site: the fallback and the resolution
