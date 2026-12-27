@@ -5,11 +5,42 @@
 -- given, and for what of its answer can be written, is here, once.
 -- vera/typed.py keeps the two in a module whose handle is a handler.
 
+-- Whether @String.0 is a token, one or more of the ASCII letters and digits
+-- and !#$%&'*+-.^_`|~ (RFC 9110 section 5.6.2), as the ranges of their codes:
+-- what a method and a header name are, in a request and in a response.
+private fn vera_token(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(@String.0) > 0 && array_all(string_to_bytes(@String.0), fn(@Byte -> @Bool) effects(pure) { tk_code(byte_to_int(@Byte.0)) })
+}
+where {
+  fn tk_code(@Int -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    @Int.0 >= 94 && @Int.0 <= 122 || @Int.0 >= 65 && @Int.0 <= 90 || @Int.0 >= 48 && @Int.0 <= 57 || @Int.0 >= 35 && @Int.0 <= 39 || @Int.0 == 33 || @Int.0 == 42 || @Int.0 == 43 || @Int.0 == 45 || @Int.0 == 46 || @Int.0 == 124 || @Int.0 == 126
+  }
+}
+
+-- Whether @String.0 holds a control character other than a tab, which a
+-- header value cannot, in a request or in a response (RFC 9110 section 5.5).
+private fn vera_has_control(@String -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  array_any(string_to_bytes(@String.0), fn(@Byte -> @Bool) effects(pure) { byte_to_int(@Byte.0) < 32 && byte_to_int(@Byte.0) != 9 || byte_to_int(@Byte.0) == 127 })
+}
+
 -- The Request a handler is given, from the bytes its host read: the method,
 -- the request target, the header fields as name, value, name, value, and the
--- body.  Or why the handler cannot be given it.
+-- body.  Or why the handler cannot be given it.  A host that passes a name
+-- without its value breaks the contract, which is a trap.
 private fn vera_request(@Array<Byte>, @Array<Byte>, @Array<Array<Byte>>, @Array<Byte> -> @Result<Request, String>)
-  requires(true)
+  requires(array_length(@Array<Array<Byte>>.0) % 2 == 0)
   ensures(true)
   effects(pure)
 {
@@ -17,11 +48,19 @@ private fn vera_request(@Array<Byte>, @Array<Byte>, @Array<Array<Byte>>, @Array<
     Err(@String) -> Err(@String.0),
     Ok(@String) -> match vq_text(@Array<Byte>.1, "the request target") {
       Err(@String) -> Err(@String.0),
-      Ok(@String) -> match vq_headers(@Array<Array<Byte>>.0, 0, map_new()) {
-        Err(@String) -> Err(@String.0),
-        Ok(@Map<String, String>) -> match vq_text(@Array<Byte>.0, "the body") {
-          Err(@String) -> Err(@String.0),
-          Ok(@String) -> Ok(Request(@String.2, @String.1, @Map<String, String>.0, @String.0))
+      Ok(@String) -> if !vera_token(@String.1) then {
+        Err("the method is not a token (RFC 9110 section 9.1)")
+      } else {
+        if vera_has_control(@String.0) || string_contains(@String.0, "\t") then {
+          Err("the request target has a control character (RFC 9112 section 3.2)")
+        } else {
+          match vq_headers(@Array<Array<Byte>>.0, 0, map_new()) {
+            Err(@String) -> Err(@String.0),
+            Ok(@Map<String, String>) -> match vq_text(@Array<Byte>.0, "the body") {
+              Err(@String) -> Err(@String.0),
+              Ok(@String) -> Ok(Request(@String.2, @String.1, @Map<String, String>.0, @String.0))
+            }
+          }
         }
       }
     }
@@ -40,24 +79,39 @@ where {
     }
   }
 
+  -- Why the name at @Nat.0 of the fields is refused.
+  fn vq_no_token(@Nat -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    "the name in header line \(@Nat.0 / 2 + 1) is not a token (RFC 9110 section 5.1)"
+  }
+
   -- The headers, from the field at @Nat.0 on, after those the map holds:
   -- names in lower case, the values of a repeated one joined in order, by
   -- "; " for Cookie (RFC 9113 section 8.2.3) and ", " for any other (RFC
   -- 9110 section 5.2).
   fn vq_headers(@Array<Array<Byte>>, @Nat, @Map<String, String> -> @Result<Map<String, String>, String>)
-    requires(true)
+    requires(array_length(@Array<Array<Byte>>.0) % 2 == 0 && @Nat.0 % 2 == 0 && @Nat.0 <= array_length(@Array<Array<Byte>>.0))
     ensures(true)
-    decreases(if @Nat.0 < array_length(@Array<Array<Byte>>.0) then { array_length(@Array<Array<Byte>>.0) - @Nat.0 } else { 0 })
+    decreases(array_length(@Array<Array<Byte>>.0) - @Nat.0)
     effects(pure)
   {
-    if @Nat.0 < array_length(@Array<Array<Byte>>.0) && array_length(@Array<Array<Byte>>.0) - @Nat.0 > 1 then {
-      match vq_text(@Array<Array<Byte>>.0[@Nat.0], "a header name") {
-        Err(@String) -> Err(@String.0),
-        Ok(@String) -> {
+    if @Nat.0 >= array_length(@Array<Array<Byte>>.0) then {
+      Ok(@Map<String, String>.0)
+    } else {
+      match bytes_to_string(@Array<Array<Byte>>.0[@Nat.0]) {
+        Err(@String) -> Err(vq_no_token(@Nat.0)),
+        Ok(@String) -> if !vera_token(@String.0) then {
+          Err(vq_no_token(@Nat.0))
+        } else {
           let @String = vera_ascii_lower(@String.0);
           match vq_text(@Array<Array<Byte>>.0[@Nat.0 + 1], string_concat("the value of ", @String.0)) {
             Err(@String) -> Err(@String.0),
-            Ok(@String) -> {
+            Ok(@String) -> if vera_has_control(@String.0) then {
+              Err("the value of the header \(@String.1) has a control character (RFC 9110 section 5.5)")
+            } else {
               let @String = match map_get(@Map<String, String>.0, @String.1) {
                 None -> @String.0,
                 Some(@String) -> string_concat(@String.0, string_concat(if @String.2 == "cookie" then { "; " } else { ", " }, @String.1))
@@ -67,8 +121,6 @@ where {
           }
         }
       }
-    } else {
-      Ok(@Map<String, String>.0)
     }
   }
 }
@@ -86,7 +138,11 @@ private fn vera_response(@Response, @Bool -> @Result<Array<String>, String>)
   match @Response.0 {
     Response(@Int, @Map<String, String>, @String) -> match vs_status(@Int.0, string_length(@String.0)) {
       Some(@String) -> Err(@String.0),
-      None -> vs_fields(@Map<String, String>.0, map_keys(@Map<String, String>.0), 0, [], @Int.0, string_length(@String.0), @Bool.0)
+      None -> if vs_two_lengths(map_keys(@Map<String, String>.0)) then {
+        Err("the response has two Content-Length headers (RFC 9110 section 8.6)")
+      } else {
+        vs_fields(@Map<String, String>.0, map_keys(@Map<String, String>.0), 0, [], @Int.0, string_length(@String.0), @Bool.0)
+      }
     }
   }
 }
@@ -107,6 +163,15 @@ where {
         None
       }
     }
+  }
+
+  -- Whether two of the names, which differ in case, are Content-Length.
+  fn vs_two_lengths(@Array<String> -> @Bool)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    array_length(array_filter(@Array<String>.0, fn(@String -> @Bool) effects(pure) { vera_ascii_lower(@String.0) == "content-length" })) > 1
   }
 
   -- The fields from the name at @Nat.1 on, after those @Array<String>.0
@@ -137,10 +202,10 @@ where {
     effects(pure)
   {
     let @String = vera_ascii_lower(@String.1);
-    if !vs_token(@String.2) then {
+    if !vera_token(@String.2) then {
       Some("the response header name '\(@String.2)' is not a token (RFC 9110 section 5.1)")
     } else {
-      if array_any(string_to_bytes(@String.1), fn(@Byte -> @Bool) effects(pure) { byte_to_int(@Byte.0) < 32 && byte_to_int(@Byte.0) != 9 || byte_to_int(@Byte.0) == 127 }) then {
+      if vera_has_control(@String.1) then {
         Some("the value of the response header \(@String.2) has a control character (RFC 9110 section 5.5)")
       } else {
         if @String.0 == "transfer-encoding" then {
@@ -154,24 +219,6 @@ where {
         }
       }
     }
-  }
-
-  -- One or more of a token's characters: the ASCII letters and digits and
-  -- !#$%&'*+-.^_`|~ (RFC 9110 section 5.6.2), as the ranges of their codes.
-  fn vs_token(@String -> @Bool)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    string_length(@String.0) > 0 && array_all(string_to_bytes(@String.0), fn(@Byte -> @Bool) effects(pure) { vs_token_code(byte_to_int(@Byte.0)) })
-  }
-
-  fn vs_token_code(@Int -> @Bool)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    @Int.0 >= 94 && @Int.0 <= 122 || @Int.0 >= 65 && @Int.0 <= 90 || @Int.0 >= 48 && @Int.0 <= 57 || @Int.0 >= 35 && @Int.0 <= 39 || @Int.0 == 33 || @Int.0 == 42 || @Int.0 == 43 || @Int.0 == 45 || @Int.0 == 46 || @Int.0 == 124 || @Int.0 == 126
   }
 
   -- Whether @String.0 can be the Content-Length: the body's length, or, with

@@ -295,12 +295,12 @@ which is what wasmtime's defaults allow:
 |-------|--------------------|--------------------|
 | Function tables a module defines | 1 | 1 |
 | Linear memories a module defines | 1 | 1 |
-| Entries in a table | 20,000 | 32, and one for each lifted closure, the library's three included |
+| Entries in a table | 20,000 | 32, and one for each lifted closure, the library's included |
 | Bytes a memory may grow to | 4 GiB | at most 2 GiB, where the heap ends |
 | Core instances, tables and memories in a component | unlimited | 2, 1 and 1 |
 | Bytes of a core instance's or component instance's metadata | 1 MiB | a few KiB, growing with the closures and exports |
 
-A program of more than 19,965 closures of its own therefore needs a host with a
+A module of more than 19,968 closures therefore needs a host with a
 higher limit (`wasmtime serve -O pooling-table-elements=N`).
 
 `vera run` cannot execute a server-world artefact (wasmtime-py's

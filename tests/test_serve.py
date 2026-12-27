@@ -27,7 +27,6 @@ import pytest
 
 from tests.codegen_helpers import _compile_ok
 from vera.runtime.server import (
-    BadRequest,
     _chunked_body,
     make_server,
     request_headers,
@@ -354,27 +353,6 @@ class TestRequestHeaders:
         assert status == 400
         assert "header line 2" in body
         assert "RFC 9110 section 5.1" in body
-
-    def test_every_byte_of_a_name_and_a_value(self) -> None:
-        """The two alphabets, whole: RFC 9110 5.6.2's token, and 5.5's field
-        content, whose bytes past ASCII are the module's to read as UTF-8."""
-        token = set(b"!#$%&'*+-.^_`|~0123456789"
-                    b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
-        in_name, in_value = set(), set()
-        for byte in range(256):
-            for line, taken in ((b"x%cx: v\r\n", in_name), (b"x: v%cv\r\n", in_value)):
-                try:
-                    fields = request_headers([line % byte, b"\r\n"])
-                except BadRequest:
-                    continue
-                taken.add(byte)
-                name = b"x%cx" % byte if taken is in_name else b"x"
-                value = b"v" if taken is in_name else b"v%cv" % byte
-                # A name's `:` ends it early, and leaves `x: v` as the value.
-                if (taken, byte) != (in_name, ord(":")):
-                    assert fields == [(name, value)], byte
-        assert in_name == token | {ord(":")}
-        assert in_value == {9, *range(32, 127), *range(128, 256)}
 
     def test_a_value_goes_out_as_it_came_in(self) -> None:
         """Both directions are UTF-8, so a handler that echoes a value sends

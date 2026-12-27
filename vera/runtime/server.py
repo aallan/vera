@@ -166,15 +166,10 @@ class BadRequest(ValueError):
         self.status = status
 
 
-_TOKEN_CLASS = rb"[!#$%&'*+\-.^_`|~0-9A-Za-z]+"
-#: A field name is a token (RFC 9110 sections 5.1 and 5.6.2).
-_TOKEN = re.compile(_TOKEN_CLASS)
-#: What a field value cannot hold: any control character but a tab.
-_CONTROL = re.compile(rb"[\x00-\x08\x0a-\x1f\x7f]")
 #: Method, target and version with one space between them (RFC 9112 section
 #: 3).  The standard library has read the version, or found there is none.
-_REQUEST_LINE = re.compile(
-    b"(" + _TOKEN_CLASS + rb") ([^\x00-\x20\x7f]+)(?: HTTP/[0-9.]+)?")
+#: What bytes a method or a target may hold is `vera_request`'s rule.
+_REQUEST_LINE = re.compile(rb"([^ ]+) ([^ ]+)(?: HTTP/[0-9.]+)?", re.DOTALL)
 _CHUNK_SIZE = re.compile(rb"([0-9A-Fa-f]+)[ \t]*(?:;[^\r\n]*)?\r\n")
 
 
@@ -186,8 +181,13 @@ def request_headers(lines: list[bytes]) -> list[tuple[bytes, bytes]]:
     """The name and value of each header field, from a header section's lines
     as received.
 
-    The lines' syntax alone: a line that is no field is a ``BadRequest``, and
-    so is a second ``Host``.  *lines* keep their line ends, a bare LF counting
+    The framing alone: a line that is not a name, a colon and a value is a
+    ``BadRequest``, and so is a second ``Host``.  What bytes a name and a
+    value may hold is ``vera_request``'s rule.  Whitespace in a name is
+    refused here because the module comes too late for it: the body is
+    framed by the names this returns, so a ``Transfer-Encoding`` with a
+    space before its colon would be passed over, and a trailer section is
+    dropped without reaching the module.  *lines* keep their line ends, a bare LF counting
     as one (RFC 9112 section 2.2), and finish with the empty line.
     """
     fields: list[tuple[bytes, bytes]] = []
@@ -203,16 +203,11 @@ def request_headers(lines: list[bytes]) -> list[tuple[bytes, bytes]]:
                 f"{where} starts with whitespace: a value cannot be folded "
                 "over lines (RFC 9112 section 5.2)")
         name_bytes, colon, value_bytes = text.partition(b":")
-        if not colon or not _TOKEN.fullmatch(name_bytes):
+        if not colon or b" " in name_bytes or b"\t" in name_bytes:
             raise BadRequest(
-                f"{where} is not a name, a colon and a value: a name is one "
-                "or more of the ASCII letters, digits and !#$%&'*+-.^_`|~ "
-                "(RFC 9110 section 5.1)")
+                f"{where} is not a name, a colon and a value, with no "
+                "whitespace in the name (RFC 9112 section 5.1)")
         value_bytes = value_bytes.strip(b" \t")  # RFC 9112 section 5.1
-        if _CONTROL.search(value_bytes):
-            raise BadRequest(
-                f"{where} has a control character in the value of "
-                f"{name_bytes.decode('ascii')} (RFC 9110 section 5.5)")
         if name_bytes.lower() == b"host" and _values(fields, b"host"):
             raise BadRequest(f"{where} is a second Host (RFC 9112 section 3.2)")
         fields.append((name_bytes, value_bytes))

@@ -11,16 +11,19 @@ answer of both servers.  A server with a copy of its own would not move.
 from __future__ import annotations
 
 import ast
+import http.client
 import json
 import re
 import shutil
+import socket
+import time
 from pathlib import Path
 from typing import NamedTuple
 
 import pytest
 
 from tests import pipeline
-from tests.codegen_helpers import _compile_ok
+from tests.codegen_helpers import _compile_ok, skip_map_inserts  # noqa: F401
 from tests.test_serve import (
     BODY_ECHO,
     HEADER_ECHO,
@@ -30,6 +33,8 @@ from tests.test_serve import (
     _Server,
 )
 from vera import prelude
+from vera.codegen import execute
+from vera.codegen.api import HttpRequestData, WasmTrapError
 from vera.codegen.wasi import emit_wasi_component
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +81,18 @@ RULES: dict[str, Rule] = {
         'Err(string_concat(@String.1, " is not UTF-8, which a String cannot hold"))',
         'Ok("changed")', HEADER_ECHO, _get("X-A: ").replace(b"X-A: ", b"X-A: \xe9"),
         (400, None), (200, "x-a=changed")),
+    "a request header name is a token": Rule(
+        "@Int.0 == 126", "false", HEADER_ECHO, _get("X-A~: 1"),
+        (200, "x-a~=1"), (400, None)),
+    "a request header value has no control character": Rule(
+        "byte_to_int(@Byte.0) < 32", "byte_to_int(@Byte.0) < 33", HEADER_ECHO,
+        _get("X-A: a b"), (200, "x-a=a b"), (400, None)),
+    "a method is a token": Rule(
+        "!vera_token(@String.1)", "vera_token(@String.1)", HEADER_ECHO,
+        _get("X-A: 1"), (200, "x-a=1"), (400, None)),
+    "a request target has no control character": Rule(
+        'string_contains(@String.0, "\\t")', 'string_contains(@String.0, "/")',
+        HEADER_ECHO, _get("X-A: 1"), (200, "x-a=1"), (400, None)),
     "a body is UTF-8": Rule(
         'Err(string_concat(@String.1, " is not UTF-8, which a String cannot hold"))',
         'Ok("changed")', BODY_ECHO, _get("Content-Length: 1", method="POST") + b"\xe9",
@@ -177,8 +194,12 @@ def test_repro_the_native_driver_states_no_rule() -> None:
     # A separator, the header it depends on, a UTF-8 test, and the statuses
     # with a rule of their own.  (204 and 304 stay, for the Content-Length
     # the server itself adds: framing.)
+    # A header's name and value are the module's to refuse: no set of a
+    # token's characters, and no test for a control character.
     for rule in (r"'; '", r"', '\\.join", r"(?i)cookie", r"UnicodeDecodeError",
-                 r"decode\('utf-?8", r"\b205\b", r"\b599\b", r"transfer-encoding' ?:"):
+                 r"decode\('utf-?8", r"\b205\b", r"\b599\b", r"transfer-encoding' ?:",
+                 r"!#", r"0-9A-Za-z", r"a-z", r"x1f", r"x20", r"x7f", r"(?i)token",
+                 r"(?i)control", r"isalnum|isprintable|isascii"):
         assert re.search(rule, code) is None, rule
 
 
@@ -294,6 +315,10 @@ def test_the_registry_does_not_list_them() -> None:
     assert _HOST_CALLED <= prelude.library_function_names()
 
 
+# ---------------------------------------------------------------------
+# What the module reads as ASCII, and as a pair
+# ---------------------------------------------------------------------
+
 def test_repro_a_handler_holds_no_unicode_table() -> None:
     """HTTP's names and numbers are ASCII, so no rule reads one through a
     built-in that knows every character: those bring 37 KB of tables."""
@@ -302,3 +327,218 @@ def test_repro_a_handler_holds_no_unicode_table() -> None:
         r"^(?:private|public) fn (\w+)", prelude.library_source("unicode"), re.M))
     assert {"vera_nd", "vera_lower_rows", "string_lower"} <= declared
     assert typed.library & declared == set()
+
+
+_BYTES = {
+    **{f"name {byte:#04x}": (b"X%cX: v" % byte, byte) for byte in range(256)},
+    **{f"value {byte:#04x}": (b"X-A: v%cv" % byte, byte) for byte in range(256)},
+}
+
+
+def _bytes_taken(port: int) -> dict[str, bool]:
+    taken = {}
+    for name, (line, _) in _BYTES.items():
+        status, _ = _raw(port, b"GET / HTTP/1.1\r\nHost: x\r\n" + line
+                         + b"\r\nConnection: close\r\n\r\n")
+        assert status in (200, 400), name
+        taken[name] = status == 200
+    return taken
+
+
+#: RFC 9110 section 5.6.2's token, with the `:` that ends the name early and
+#: leaves a value; and section 5.5's field content that is UTF-8 by itself.
+_TAKEN = {
+    name: (byte in b"!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyz"
+                   b"ABCDEFGHIJKLMNOPQRSTUVWXYZ:")
+    if name.startswith("name") else byte == 9 or 32 <= byte < 127
+    for name, (_, byte) in _BYTES.items()
+}
+
+
+def test_vera_serve_takes_the_bytes_of_a_name_and_a_value() -> None:
+    with _Server(HEADER_ECHO) as srv:
+        assert _bytes_taken(srv.port) == _TAKEN
+
+
+@pytest.mark.skipif(
+    shutil.which("wasmtime") is None, reason="stock wasmtime CLI not installed")
+def test_a_component_takes_the_bytes_of_a_name_and_a_value(tmp_path: Path) -> None:
+    from tests.test_wasi_target import _WasmtimeServe
+
+    component = emit_wasi_component(_compile_ok(HEADER_ECHO), world="server")
+    with _WasmtimeServe(component, tmp_path) as srv:
+        assert _bytes_taken(srv.port) == _TAKEN
+
+
+def test_repro_a_name_without_its_value_is_a_trap() -> None:
+    """A driver passes names and values in pairs.  One that does not has
+    dropped a header, which `vera_request`'s `requires` makes a trap."""
+    request = HttpRequestData(
+        method=b"GET", path=b"/", fields=[(b"x-a", b"1"), (b"x-b",)],  # type: ignore[list-item]
+        body=b"")
+    with pytest.raises(WasmTrapError) as caught:
+        execute(_compile_ok(HEADER_ECHO), fn_name="handle", http_request=request)
+    assert caught.value.kind == "contract_violation"
+    assert "vera_request" in str(caught.value)
+
+
+# ---------------------------------------------------------------------
+# Two header names that differ in case
+# ---------------------------------------------------------------------
+
+def _two(first: tuple[str, str], second: tuple[str, str], body: str) -> str:
+    return f"""public fn handle(@Request -> @Response)
+  requires(true) ensures(true) effects(<HttpServer>)
+{{
+  Response(200, map_insert(map_insert(map_new(), "{first[0]}", "{first[1]}"), "{second[0]}", "{second[1]}"), "{body}")
+}}
+"""
+
+
+#: The method, the two headers and the body, and the status answered.
+_TWO = {
+    "two lengths that agree": (
+        "GET", ("Content-Length", "5"), ("content-length", "5"), "hello", 500),
+    "two lengths that differ": (
+        "HEAD", ("Content-Length", "5"), ("content-length", "9"), "", 500),
+    "two of another header": ("GET", ("X-A", "1"), ("x-a", "2"), "hello", 200),
+}
+
+
+def _two_status(port: int, method: str) -> int:
+    return _raw(port, f"{method} / HTTP/1.1\r\nHost: x\r\nConnection: close"
+                      "\r\n\r\n".encode())[0]
+
+
+@pytest.mark.parametrize("name", _TWO)
+def test_repro_vera_serve_writes_one_content_length(name: str) -> None:
+    method, first, second, body, status = _TWO[name]
+    with _Server(_two(first, second, body)) as srv:
+        assert _two_status(srv.port, method) == status
+
+
+@pytest.mark.skipif(
+    shutil.which("wasmtime") is None, reason="stock wasmtime CLI not installed")
+@pytest.mark.parametrize("name", _TWO)
+def test_repro_a_component_writes_one_content_length(name: str, tmp_path: Path) -> None:
+    from tests.test_wasi_target import _WasmtimeServe
+
+    method, first, second, body, status = _TWO[name]
+    component = emit_wasi_component(
+        _compile_ok(_two(first, second, body)), world="server")
+    with _WasmtimeServe(component, tmp_path) as srv:
+        assert _two_status(srv.port, method) == status
+
+
+# ---------------------------------------------------------------------
+# The adapter's roots
+# ---------------------------------------------------------------------
+
+#: Eight response headers, so the library allocates while it reads them, and
+#: a body made in the handler, so nothing but the `Response` holds it.
+_ROOTED = """public fn handle(@Request -> @Response)
+  requires(true) ensures(true) effects(<HttpServer>)
+{
+  match @Request.0 {
+    Request(@String, @String, @Map<String, String>, @String) -> Response(200, HEADERS, string_concat(@String.0, "!"))
+  }
+}
+"""
+
+
+def _rooted_answer(port: int) -> tuple[int, bytes]:
+    """The answer to a body that comes in two reads, the first shorter than
+    the buffer's first 4 KiB: the buffer grows with bytes in it."""
+    with socket.create_connection(("127.0.0.1", port), timeout=30) as sock:
+        sock.sendall(b"POST / HTTP/1.0\r\nHost: x\r\nContent-Length: 8100\r\n\r\n"
+                     + b"a" * 100)
+        time.sleep(0.5)
+        sock.sendall(b"b" * 8000)
+        response = http.client.HTTPResponse(sock)
+        try:
+            response.begin()
+            return response.status, response.read()
+        except (http.client.HTTPException, OSError):
+            return 0, b""
+
+
+@pytest.mark.skipif(
+    shutil.which("wasmtime") is None, reason="stock wasmtime CLI not installed")
+@pytest.mark.parametrize("root", ["body-grow", "response"])
+def test_repro_each_root_of_the_adapter_is_needed(
+    root: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """With a collection at every allocation, the adapter without the root
+    answers otherwise."""
+    from tests.test_wasi_target import _WasmtimeServe
+
+    headers = "map_new()"
+    for n in range(8):
+        headers = f'map_insert({headers}, "x-header-{n}", "value {n}")'
+    monkeypatch.setenv("VERA_EAGER_GC", "1")
+    compiled = _compile_ok(_ROOTED.replace("HEADERS", headers))
+    monkeypatch.delenv("VERA_EAGER_GC")
+    wat = emit_wasi_component(compiled, world="server")
+    want = (200, b"a" * 100 + b"b" * 8000 + b"!")
+    with _WasmtimeServe(wat, tmp_path, "rooted.wat") as srv:
+        assert _rooted_answer(srv.port) == want
+    unrooted, removed = re.subn(
+        rf"\n *local\.get \S+\n *call \$shadow_push ;; root: {root}(?=\n)", "", wat)
+    assert removed == 1
+    with _WasmtimeServe(unrooted, tmp_path, "unrooted.wat") as srv:
+        assert _rooted_answer(srv.port) != want
+
+
+# ---------------------------------------------------------------------
+# The test fixture that drops functions leaves the library alone
+# ---------------------------------------------------------------------
+
+@pytest.mark.usefixtures("skip_map_inserts")
+def test_the_skip_fixture_drops_the_program_s_functions_alone() -> None:
+    """`skip_map_inserts` (`tests/codegen_helpers.py`) makes code generation
+    drop a function that calls `map_insert`.  `vera_request` calls it, and a
+    handler's module must hold that one whatever the program does."""
+    compiled = pipeline.compile("""public fn g(@Map<Int, Int> -> @Map<Int, Int>)
+  requires(true) ensures(true) effects(pure)
+{ map_insert(@Map<Int, Int>.0, 1, 2) }
+
+public fn handle(@Request -> @Response)
+  requires(true) ensures(true) effects(<HttpServer>)
+{ Response(200, map_new(), "") }
+""", file="h.vera")
+    assert compiled.ok, [d.description for d in compiled.diagnostics]
+    assert [d.error_code for d in compiled.warnings] == ["E602"]
+    assert "(func $g " not in compiled.wat
+    assert "(func $:vera_request " in compiled.wat
+
+
+#: What verifying the library proves of `serve.vera`, for each of its
+#: functions with its helpers.  `tests/test_library_in_module_1731.py` pins
+#: the rest, over a program that has no handler.
+_VERIFIED = {
+    "vera_request": {
+        ("verified", "requires"): 4, ("verified", "ensures"): 4,
+        ("verified", "int_overflow"): 4, ("verified", "div_zero"): 4,
+        ("verified", "call_pre"): 2, ("tier3", "decreases"): 1,
+        ("tier3", "index_bounds"): 2},
+    "vera_response": {
+        ("verified", "requires"): 6, ("verified", "ensures"): 6,
+        ("verified", "index_bounds"): 1, ("verified", "int_overflow"): 2,
+        ("tier3", "decreases"): 1},
+    "vera_token": {("verified", "requires"): 2, ("verified", "ensures"): 2},
+    "vera_has_control": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+}
+
+
+def test_the_library_verifies_with_pinned_totals() -> None:
+    from tests.test_library_in_module_1731 import _helper_owners
+
+    verified = pipeline.verify_library(HEADER_ECHO, file="h.vera")
+    owner = _helper_owners(verified)
+    totals: dict[str, dict[tuple[str, str], int]] = {name: {} for name in _VERIFIED}
+    for record in verified.result.obligations[verified.program_records:]:
+        name = owner.get(record.fn_name, record.fn_name.split("$")[0])
+        if name in totals:
+            key = (str(record.status), str(record.kind))
+            totals[name][key] = totals[name].get(key, 0) + 1
+    assert totals == _VERIFIED

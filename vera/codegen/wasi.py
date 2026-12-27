@@ -2998,7 +2998,11 @@ def _serve_handle(
     Rooting: the arena is below the GC heap, so what stays in it needs no
     root.  The body buffer is shadow-pushed where it grows, through the
     module's own push (#1719), and ``resp`` across ``vera_response``,
-    which roots its parameter only until its last call.  A pointer handed
+    which roots its parameter only until its last call: from there on the
+    library allocates with the headers alone rooted, and the body is
+    written after it returns.  The stack is cut back to ``$sp0`` before
+    that push, so that root is the adapter's own and not what ``handle``'s
+    epilogue happens to leave.  A pointer handed
     straight on needs none: ``vera_request``'s and ``handle``'s own GC
     prologues root the buffer and the ``Request``.
     """
@@ -3204,6 +3208,9 @@ def _serve_handle(
     call $vera_handle
     local.set $resp
     ;; ---- the library's fields to write, or its refusal ----
+    ;; What the handler left on the shadow stack goes; the root is this one.
+    local.get $sp0
+    global.set $gc_sp
     local.get $resp
     call $shadow_push ;; root: response
     local.get $resp

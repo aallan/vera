@@ -626,10 +626,15 @@ def library_private(name: str) -> bool:
     return in_library_namespace(name)
 
 
+def _public_reachers(name: str) -> list[str]:
+    """The public library functions whose call graph reaches *name*."""
+    return sorted(g for g in library_graph()
+                  if not library_private(g) and name in closure(g) - {g})
+
+
 def _public_reacher(name: str) -> str:
     """The first public library function whose call graph reaches *name*."""
-    return sorted(g for g in library_graph()
-                  if not library_private(g) and name in closure(g) - {g})[0]
+    return _public_reachers(name)[0]
 
 
 def _cells() -> Iterator[tuple[str, str]]:
@@ -688,13 +693,16 @@ def _node(wasm: bytes, tmp_path: Path) -> str:
 def test_every_library_function_has_a_use() -> None:
     """A library function the instrument has no use for would escape it:
     each public one has a use, and each private one has one or is reached
-    through a public one that has.  A handler's host calls two no library
-    function calls, whose uses are `tests/test_serve_rules_1731.py`'s."""
+    through a public one that has.  What only a handler's host reaches
+    has its uses in `tests/test_serve_rules_1731.py`."""
     from vera.prelude import HOST_CALLED
     graph = library_graph()
     assert {name for name in graph if not library_private(name)} <= set(USES)
     assert set(USES) <= set(graph)
-    for name in graph.keys() - set(HOST_CALLED):
+    hosts = set().union(*map(closure, HOST_CALLED))
+    for name in graph:
+        if name in hosts and not _public_reachers(name):
+            continue
         if library_private(name) and name not in USES:
             assert _public_reacher(name) in USES, name
 
