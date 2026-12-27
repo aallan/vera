@@ -412,10 +412,10 @@ class ClosuresMixin:
             # desyncs and the enclosing function drops (`unknown func`).
             # Nested composites stay fully qualified (#914 finding 2).
             type_name = naming.slot_ref_key(node, self._alias_env)
-            if scope.resolve(type_name, node.index) is not None:
+            outer_idx = scope.outer_index(type_name, node.index)
+            if outer_idx is None:
                 continue
             # This refers to an outer scope binding
-            outer_idx = node.index - scope.count(type_name)
             key = (type_name, outer_idx)
             if key in seen:
                 continue
