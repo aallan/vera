@@ -29,8 +29,13 @@ functions give each, and the outputs are compared byte for byte with
 Two enumerations run natively, one program each: every pattern of up to three
 tokens from an alphabet chosen so that a place meets several rows of the table,
 and nested repetitions either side of the weight limit, with ties between
-atoms and an atom inside two repetitions.  The cost gates count work, never
-time.
+atoms and an atom inside two repetitions.
+
+The class has a second half: a call whose results are right and whose cost is
+not in step.  The matcher asks who has been at a step only at
+`VeraRegexMeet`, so a join the program writer misses changes no answer.  The
+cost gates count work, never time: some by hand, and 300 generated patterns,
+each with its input growing and with its copies growing.
 """
 
 from __future__ import annotations
@@ -40,6 +45,7 @@ import functools
 import itertools
 import random
 import re
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
@@ -700,17 +706,22 @@ _PATTERN_COSTS: dict[str, tuple[str, float]] = {
 }
 
 
+def _counting(source: str, file: str) -> pipeline.Compiled:
+    """The program with the runtime's work counters compiled in."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("VERA_WORK_COUNTERS", "1")
+        compiled = pipeline.compile(source, file=file)
+    assert compiled.ok, compiled.diagnostics
+    return compiled
+
+
 @functools.cache
 def _cost_module() -> pipeline.Compiled:
     calls = [c[0] for c in _COSTS.values()] + [c[0] for c in _PATTERN_COSTS.values()] + [_HOLDS, _ITSELF]
     source = _COST_HEAD + "".join(
         f"\npublic fn c{i}(@Nat -> @Nat)\n  requires(true)\n  ensures(true)\n  effects(pure)\n"
         f"{{\n  {call}\n}}\n" for i, call in enumerate(calls))
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setenv("VERA_WORK_COUNTERS", "1")
-        compiled = pipeline.compile(source, file="regex_costs.vera")
-    assert compiled.ok, compiled.diagnostics
-    return compiled
+    return _counting(source, "regex_costs.vera")
 
 
 def _work(name: str, n: int) -> tuple[object, dict[str, int]]:
@@ -769,6 +780,164 @@ def test_repro_what_a_call_holds_does_not_grow_with_its_input() -> None:
         assert value == 0 and work["collections"] > 0
         held[n] = work["marked_bytes"] / work["collections"]
     assert held[2000] <= 1.5 * held[500] and held[2000] <= 250_000, held
+
+
+# ---------------------------------------------------------------------------
+# The cost gates, generated
+# ---------------------------------------------------------------------------
+
+#: What a sample is made of.  "Z" is in none, so a pattern that ends in "Z"
+#: matches no sample, and a call with it reads the whole input.
+_SAMPLED = "ab_é😀 \n-.,]^0"
+
+#: Two calls whose input and pattern come on a line, so that one module serves
+#: every cell.  Reading the line costs the same at every size.
+_COST_DRIVER = _HELPERS + _COST_HEAD + "".join(f"""
+public fn {name}(@Nat -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{{
+  let @Array<String> = string_split(result_unwrap_or(IO.read_line(()), ""), " ");
+  if array_length(@Array<String>.0) == 2 then {{
+    {read}({call}(string_repeat(unb(@Array<String>.0[0]), @Nat.0), unb(@Array<String>.0[1])))
+  }} else {{
+    1000000000
+  }}
+}}
+""" for name, read, call in (("matches", "hit", "regex_match"), ("finds", "size", "regex_find_all")))
+
+
+def _sample(node: oracle.Node, rng: random.Random) -> str:
+    """A string *node* matches where its assertions hold."""
+    kind = node[0]
+    if kind == "lit":
+        return str(node[1])
+    if kind == "any":
+        return "a"
+    if kind == "set":
+        held = [c for c in _SAMPLED if any(oracle._holds(x, c) for x in node[2]) != node[1]]
+        return rng.choice(held or ["a"])
+    if kind in ("start", "end", "word"):
+        return ""
+    if kind == "alt":
+        return _sample(rng.choice(node[1:]), rng)
+    if kind == "group":
+        return _sample(node[2], rng)
+    if kind == "cat":
+        return "".join(_sample(x, rng) for x in node[1])
+    _, x, low, high = node
+    copies = rng.randint(low, low + 1 if high is None else high)
+    return "".join(_sample(x, rng) for _ in range(copies))
+
+
+@functools.cache
+def _cost_cells() -> tuple[list[tuple[str, oracle.Node, str]], int]:
+    """Patterns the language has, each with its tree and a sample of it, and
+    how many drawn ones were refused."""
+    rng = random.Random(1731)
+    cells: list[tuple[str, oracle.Node, str]] = []
+    refused = 0
+    while len(cells) < 300:
+        pattern = _pattern(rng, 3)
+        if len(pattern) > 70:
+            continue
+        try:
+            tree, _ = oracle.read(pattern)
+        except oracle.Refused:
+            refused += 1
+            continue
+        cells.append((pattern, tree, _sample(tree, rng) or "a"))
+    return cells, refused
+
+
+def _shapes(tree: oracle.Node) -> set[str]:
+    """The constructs in *tree* that decide where two threads meet."""
+    found: set[str] = set()
+
+    def walk(node: oracle.Node, repeated: int, groups: int) -> None:
+        kind = node[0]
+        if kind == "group":
+            found.add("a group" if groups == 0 else "a group in a group")
+            walk(node[2], repeated, groups + 1)
+        elif kind == "alt":
+            found.add("alternatives" if repeated == 0 else "alternatives in a repetition")
+            walk(node[1], repeated, groups)
+            walk(node[2], repeated, groups)
+        elif kind == "cat":
+            for x in node[1]:
+                walk(x, repeated, groups)
+        elif kind == "rep":
+            _, x, low, high = node
+            found.add("a loop from none" if (low, high) == (0, None) else
+                      "a loop after copies" if high is None else
+                      "copies" if low == high else "optional copies")
+            if repeated:
+                found.add("a repetition in a repetition")
+            if oracle.search(x, "", 0) is not None:
+                found.add("a repetition of what may be empty")
+            walk(x, repeated + 1, groups)
+        elif kind in ("start", "end", "word"):
+            found.add("an assertion")
+
+    walk(tree, 0, 0)
+    return found
+
+
+@functools.cache
+def _cost_driver() -> pipeline.Compiled:
+    return _counting(_COST_DRIVER, "regex_generated_costs.vera")
+
+
+def _bytes(name: str, n: int, s: str, pattern: str) -> int:
+    """The bytes a call allocates and copies on *n* of *s*."""
+    ran = pipeline.run(_cost_driver(), name, [n], stdin=f"{_x(s)} {_x(pattern)}\n", budget_s=60)
+    assert ran.trap is None, (name, n, s, pattern, ran.trap)
+    assert ran.execution.value != 1000000000, (name, pattern, "refused")
+    work = ran.execution.work
+    return int(work["alloc_bytes"] + work["copied_bytes"])
+
+
+_CALLS = {"match": ("matches", "{}"), "every match": ("finds", "{}"), "no match": ("matches", "({})Z")}
+
+
+@pytest.mark.parametrize("cell", range(300))
+@pytest.mark.parametrize("call", list(_CALLS))
+def test_a_generated_call_costs_its_input_once(call: str, cell: int) -> None:
+    """The second doubling of the input adds twice what the first did.
+
+    The input is a sample of the pattern repeated, and one character of it
+    repeated.  2 is linear and 4 is quadratic.
+    """
+    name, form = _CALLS[call]
+    pattern, _, sample = _cost_cells()[0][cell]
+    for s in dict.fromkeys((sample, sample[0])):
+        small, middle, large = (_bytes(name, n, s, form.format(pattern)) for n in (100, 200, 400))
+        assert large - middle <= 2.6 * (middle - small), (pattern, s, small, middle, large)
+
+
+@pytest.mark.parametrize("cell", range(300))
+def test_a_generated_pattern_costs_its_copies_once(cell: int) -> None:
+    """Twice the copies of a pattern is at most twice the work, and the
+    logarithm of the set of steps.
+
+    Threads that come to one step and are not asked who has been there double
+    at every copy, whatever the length of the input, so no growth of the input
+    shows them.
+    """
+    pattern, _, sample = _cost_cells()[0][cell]
+    for s in dict.fromkeys((sample, sample[0])):
+        n = -(-40 // len(s))
+        small, large = (_bytes("matches", n, s, f"({pattern}){{{copies}}}Z") for copies in (6, 12))
+        assert large <= 2.6 * small, (pattern, s, small, large)
+
+
+def test_the_generated_costs_reach_every_shape() -> None:
+    """The cells cannot pass by being refused, or by lacking a meeting."""
+    cells, refused = _cost_cells()
+    assert refused <= 0.05 * (len(cells) + refused), refused
+    counts = Counter(shape for _, tree, _ in cells for shape in _shapes(tree))
+    assert len(counts) == 11 and min(counts.values()) >= 20, counts
 
 
 # ---------------------------------------------------------------------------
