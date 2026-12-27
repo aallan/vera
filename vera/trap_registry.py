@@ -672,7 +672,7 @@ INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
         "the VERA_GC_CHECK_MARKS invariant (a debugging knob)",
     ),
     InternalTrap(
-        "wasm/calls.py:_translate_qualified_call", "compiler_bug", 1,
+        "wasm/calls.py:_translate_operation", "compiler_bug", 1,
         "after `IO.exit`, which never returns",
     ),
     InternalTrap(
@@ -699,7 +699,7 @@ INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
         "a failed blocking write to a standard stream",
     ),
     InternalTrap(
-        "codegen/wasi.py:_serve_handle", "wasi_io_failure", 7,
+        "codegen/wasi.py:_serve_handle", "wasi_io_failure", 6,
         "the server world's request / response stream failures",
     ),
 )
@@ -913,7 +913,7 @@ SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
     ),
     NarrowingSite(
         "codegen/wasi.py:_serve_handle", 1,
-        "an HTTP status, compared with 65535 in i64 before",
+        "an HTTP status, which `vera_response` holds to 200 to 599",
     ),
     NarrowingSite(
         "codegen/functions.py:_compile_fn", 1,
@@ -997,7 +997,7 @@ THROW_SITES: tuple[NativeSite, ...] = (
         kind="uncaught_exception", emitter="codegen/functions.py:_exn_boundary",
     ),
     NativeSite(
-        "wasm/calls.py:_translate_qualified_call", "throw", 1,
+        "wasm/calls.py:_translate_operation", "throw", 1,
         "a qualified `Exn.throw(...)`: caught by the nearest "
         "`handle[Exn<T>]`, or named by the boundary of the entry point it "
         "escapes",

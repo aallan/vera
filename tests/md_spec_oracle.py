@@ -108,11 +108,12 @@ def _closing(tail: str) -> bool:
 
 def fence_open(line: str) -> tuple[str, int, str] | None:
     """Rule 3: ``^(`{3,}|~{3,})ws*(any*?)$``: the fence character, the
-    opener's length and the info text (group 2, trimmed)."""
+    opener's length and the info text (group 2, trimmed).  "An opener of
+    backticks holds no other backtick"."""
     if not line or line[0] not in "`~":
         return None
     end = _run(line, 0, line[0])
-    if end < 3:
+    if end < 3 or (line[0] == "`" and "`" in line[end:]):
         return None
     return line[0], end, trim(line[end:])
 
@@ -165,6 +166,15 @@ def unordered_item(line: str) -> str | None:
     return line[_ws_run(line, 1):]
 
 
+def item_width(line: str) -> int:
+    """"the width of the item's own marker and one space": two for a
+    bullet, the digits, the `.` or `)` and one for a number."""
+    digits = 0
+    while line[digits] in DIGITS:
+        digits += 1
+    return digits + 2
+
+
 def ordered_item(line: str) -> str | None:
     """Rule 8: `^(digit+)[.)]ws+(any*)`."""
     i = 0
@@ -185,18 +195,12 @@ def opens_block(line: str) -> bool:
             or unordered_item(line) is not None or ordered_item(line) is not None)
 
 
-#: "indented by at least the marker's width (two spaces unordered, three
-#: ordered)"
-CONTINUATION = {False: 2, True: 3}
-
-
 # ---------------------------------------------------------------------------
 # Block structure
 # ---------------------------------------------------------------------------
 
 def parse(text: str) -> Node:
-    """`md_parse`: the document.  UNDECIDED: when `Err` is returned; no
-    input refuses, so this is always the document."""
+    """`md_parse`: "Every string is a document"."""
     return ("doc", blocks(text.split("\n")))
 
 
@@ -255,7 +259,7 @@ def blocks(lines: list[str]) -> list[Node]:
             continue
         for ordered, item in ((False, unordered_item), (True, ordered_item)):  # 7, 8
             if item(line) is not None:
-                items, i = _list(lines, i, item, CONTINUATION[ordered])
+                items, i = _list(lines, i, item)
                 out.append(("list", ordered, items))
                 break
         else:                                               # 9
@@ -270,19 +274,32 @@ def blocks(lines: list[str]) -> list[Node]:
     return out
 
 
-def _list(lines: list[str], i: int, item: Any, width: int) -> tuple[list[list[Node]], int]:
+def _list(lines: list[str], i: int, item: Any) -> tuple[list[list[Node]], int]:
     items: list[list[Node]] = []
-    indent = " " * width
     while i < len(lines):
         first = item(lines[i])
         if first is None:
             break
         body = [first]
+        width = item_width(lines[i])
         i += 1
-        # UNDECIDED: what "indented" counts; spaces (every runtime's).
-        while i < len(lines) and lines[i].startswith(indent) and not blank(lines[i]):
-            body.append(lines[i][width:])
-            i += 1
+        while True:
+            j = i
+            while j < len(lines) and blank(lines[j]):
+                j += 1
+            # UNDECIDED: what "indented" counts; spaces (every runtime's).
+            if j == len(lines) or not lines[j].startswith(" " * width):
+                break
+            # "An item whose first line has no text after its marker ends
+            # at a blank line straight after it."
+            if j > i and len(body) == 1 and blank(first):
+                break
+            # "A blank line inside an item loses the same number of leading
+            # spaces, or as many as it has."
+            for line in lines[i:j]:
+                body.append(line[min(width, _run(line, 0, " ")):])
+            body.append(lines[j][width:])
+            i = j + 1
         items.append(blocks(body))
         # "A blank line does not close a list while the next non-blank line
         # is another item of the same kind."
@@ -295,15 +312,24 @@ def _list(lines: list[str], i: int, item: Any, width: int) -> tuple[list[list[No
 
 
 def cells(line: str) -> list[list[Node]]:
-    """A table row's cells.  UNDECIDED: how a row is cut into cells; at
-    every `|` after the row is trimmed and one leading and one trailing `|`
-    removed, each cell trimmed (every runtime's)."""
+    """A table row's cells: cut "at every `|` with no `\\` before it, and
+    `\\` before a `|` writes the `|` in the cell".  UNDECIDED: the edges;
+    the row is trimmed and one leading and one trailing `|` removed, each
+    cell trimmed (every runtime's)."""
     content = trim(line)
     if content.startswith("|"):
         content = content[1:]
-    if content.endswith("|"):
+    if content.endswith("|") and not content.endswith("\\|"):
         content = content[:-1]
-    return [inlines(trim(cell)) for cell in content.split("|")]
+    out = [""]
+    for i, ch in enumerate(content):
+        if ch != "|":
+            out[-1] += ch
+        elif i > 0 and content[i - 1] == "\\":
+            out[-1] = out[-1][:-1] + "|"
+        else:
+            out.append("")
+    return [inlines(trim(cell)) for cell in out]
 
 
 # ---------------------------------------------------------------------------
@@ -440,8 +466,10 @@ def _lines(block: Node) -> list[str]:
         return [render_inlines(block[1])]
     if tag == "heading":        # UNDECIDED: the form; `#`s, a space, the text.
         return ["#" * block[1] + " " + render_inlines(block[2])]
-    if tag == "codeblock":      # UNDECIDED: the form; three backticks always.
-        return ["```" + block[1], *block[2].split("\n"), "```"]
+    if tag == "codeblock":      # "A code block is fenced longer than its content."
+        ch = "~" if "`" in block[1] else "`"
+        fence = ch * max(3, _longest(block[2], ch) + 1)
+        return [fence + (" " if ch == "~" else "") + block[1], *block[2].split("\n"), fence]
     if tag == "quote":
         if not block[1]:        # "a MdBlockQuote with no children renders >"
             return [">"]
@@ -459,12 +487,13 @@ def _lines(block: Node) -> list[str]:
         for n, item in enumerate(block[2], start=1):
             # UNDECIDED: the markers; `-`, and `n.` numbered from 1.
             marker = f"{n}." if block[1] else "-"
-            lines = [line for child in item for line in _lines(child)]
+            lines = _lines(("doc", item))  # "a blank line between theirs"
             if not lines:       # "its marker followed by a space"
                 out.append(marker + " ")
                 continue
             out.append(marker + " " + lines[0])
-            out.extend(" " * (len(marker) + 1) + line for line in lines[1:])
+            # "and nothing before a blank one"
+            out.extend(" " * (len(marker) + 1) + line if line else "" for line in lines[1:])
         return out
     if tag == "break":          # UNDECIDED: the form; `---`.
         return ["---"]
@@ -473,20 +502,28 @@ def _lines(block: Node) -> list[str]:
         if not rows:
             return []
         # UNDECIDED: the form; `| a | b |`, then `| --- |` per header cell.
-        out = ["| " + " | ".join(render_inlines(c) for c in rows[0]) + " |",
+        def cell(c: list[Node]) -> str:     # "A cell's `|` is escaped."
+            return render_inlines(c).replace("|", "\\|")
+
+        out = ["| " + " | ".join(map(cell, rows[0])) + " |",
                "| " + " | ".join("---" for _ in rows[0]) + " |"]
-        out.extend("| " + " | ".join(render_inlines(c) for c in row) + " |" for row in rows[1:])
+        out.extend("| " + " | ".join(map(cell, row)) + " |" for row in rows[1:])
         return out
     raise AssertionError(tag)
 
 
+def _longest(text: str, ch: str) -> int:
+    """The longest run of *ch* in *text*."""
+    longest = run = 0
+    for c in text:
+        run = run + 1 if c == ch else 0
+        longest = max(longest, run)
+    return longest
+
+
 def code_span(code: str) -> str:
     """"A code span is fenced longer than its content"."""
-    longest = run = 0
-    for ch in code:
-        run = run + 1 if ch == "`" else 0
-        longest = max(longest, run)
-    fence = "`" * (longest + 1)
+    fence = "`" * (_longest(code, "`") + 1)
     pad = " " if (code.startswith("`") or code.endswith("`")
                   or (len(code) >= 2 and code[0] == " " and code[-1] == " ")) else ""
     return fence + pad + code + pad + fence

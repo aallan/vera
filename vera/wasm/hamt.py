@@ -79,7 +79,6 @@ from vera.heap_layout import POINTER_BYTES, element_bytes
 from vera.wasm.helpers import (
     alloc_elements,
     gc_shadow_push,
-    gc_shadow_push_slot,
     widen_count,
 )
 
@@ -137,7 +136,6 @@ def _i64(value: int) -> str:
 OPERATIONS: dict[str, str] = {
     "map_new": "", "map_size": "", "map_insert": "kv", "map_get": "kv",
     "map_contains": "k", "map_remove": "k", "map_keys": "k", "map_values": "v",
-    "map_from_arrays": "kv",
     "set_new": "", "set_size": "", "set_add": "e", "set_contains": "e",
     "set_remove": "e", "set_to_array": "e",
 }
@@ -165,15 +163,6 @@ def _parse(name: str) -> tuple[str, dict[str, str]]:
 def tags_of(name: str) -> dict[str, str]:
     """The tags an operation's function name carries, by slot."""
     return _parse(name)[1]
-
-
-#: The functions a host builds and reads a ``Map<String, V>`` through, by
-#: the value's tag, which the module exports: one call builds a map from
-#: the keys and values the host wrote in two arrays, and two read one back.
-#: ``s`` is a ``Request``'s or ``Response``'s headers.
-HOST_MAPS: dict[str, tuple[str, ...]] = {
-    "s": ("map_from_arrays$ks_vs", "map_keys$ks", "map_values$vs"),
-}
 
 
 def _cls(tag: str) -> str:
@@ -1225,44 +1214,6 @@ def _op_enumerate(name: str, tag: str, offset: int) -> tuple[str, tuple[str, ...
     return text, ("hamt$sorted",)
 
 
-def _cell_word(array: str, tag: str) -> list[str]:
-    """The word of cell ``$i`` of the array at *array*, as the cell holds it
-    (a `Float64` key's too, #1898)."""
-    cell = CELL[tag]
-    at = [f"local.get {array}", "local.get $i", f"i32.const {cell}", "i32.mul", "i32.add"]
-    if tag in ("i", "f", "s"):
-        return [*at, "i64.load"]
-    if tag == "y":
-        return [*at, "i32.load8_u", "i64.extend_i32_u"]
-    return [*at, "i32.load", "i64.extend_i32_u"]
-
-
-def _op_from_arrays(name: str, tags: dict[str, str]) -> tuple[str, tuple[str, ...]]:
-    """The map of the keys and values two arrays hold, inserted in order: a
-    host builds a map in one call to this export (a later duplicate key
-    keeps the first one's position and takes its value)."""
-    kt, vt = tags["k"], tags["v"]
-    body = [
-        *_save(), *_push("kp"), *_push("vp"),
-        "call $hamt$new", "local.set $m",
-        *gc_shadow_push_slot("$m", "$slot"),
-        "i32.const 0", "local.set $i",
-        "block $done", "loop $pairs",
-        "local.get $i", "local.get $kn", "i32.ge_u", "br_if $done",
-        *_cell_word("$kp", kt), "local.set $kw",
-        "local.get $m", *_hash_word(kt), "local.get $kw", *_cell_word("$vp", vt),
-        f"call $hamt_insert${_cls(kt)}", "local.set $m",
-        "local.get $slot", "local.get $m", "i32.store",
-        "local.get $i", "i32.const 1", "i32.add", "local.set $i",
-        "br $pairs", "end", "end",
-        *_restore(), "local.get $m",
-    ]
-    text = _func(name, [("kp", "i32"), ("kn", "i32"), ("vp", "i32"), ("vn", "i32")],
-                 ["i32"], [("sp", "i32"), ("m", "i32"), ("slot", "i32"), ("i", "i32"),
-                           ("kw", "i64")], body)
-    return text, ("hamt$new", f"hamt_insert${_cls(kt)}", *_deps_for_key(kt))
-
-
 # =====================================================================
 # The table
 # =====================================================================
@@ -1339,8 +1290,6 @@ def helper(name: str) -> tuple[str, tuple[str, ...]]:
         return _op_enumerate(name, tags["e"], 16)
     if op == "map_values":
         return _op_enumerate(name, tags["v"], 24)
-    if op == "map_from_arrays":
-        return _op_from_arrays(name, tags)
     raise KeyError(name)
 
 

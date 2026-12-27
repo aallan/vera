@@ -167,7 +167,7 @@ An instrument for counting the runtime's work instead of timing it.  Set to `1`,
 | `walked_bytes` | `vera.work.walked_bytes` | the heap's span at each collection, `$heap_ptr - $gc_heap_start`, which its clear phase and its sweep each walk |
 | `marked_bytes` | `vera.work.marked_bytes` | the bytes of the blocks each collection's sweep found marked: what survived it |
 | `free_list_steps` | `vera.work.free_list_steps` | the free blocks `$alloc_with`'s searches of the free list visited |
-| `copied_bytes` | `vera.work.copied_bytes` | the bytes `$copy`, the module's one byte copy, copied: every run of bytes a built-in or the runtime copies unchanged, but not the bytes a built-in transforms as it writes them, such as a reversal, a case change, an encoding or an escape (spec §12.5.2) |
+| `copied_bytes` | `vera.work.copied_bytes` | the bytes `$copy`, the module's one byte copy, copied: every run of bytes a built-in or the runtime copies unchanged, but not the bytes a built-in transforms as it writes them, such as an encoding or an escape (spec §12.5.2) |
 
 ```python
 import os
@@ -188,7 +188,7 @@ A diagnostic knob for debugging the host bindings themselves.  Set to `1`, `true
 VERA_DEBUG_HOST_ERRORS=1 vera run program.vera
 ```
 
-Read by `vera/codegen/api.py::execute`, and by the failure-value boundary in `vera/runtime/boundary.py`, which with it set re-raises the exception a `Result`- or `Option`-returning built-in's host raised instead of returning `Err` or `None` (spec §12.7.4, [#1502](https://github.com/aallan/vera/issues/1502)).  Outside that boundary it affects how a failure is *presented*, never whether one happens; at the boundary it turns a failure value back into the exception it stands for.
+Read by `vera/codegen/api.py::execute`.  It affects how a failure is *presented*, never whether one happens.
 
 **When to use it.**  Every exception escaping the guest invocation arrives as a classified Vera error (an E800 diagnostic with the host's own sentence, the captured `stdout`, and a source backtrace), because a user-level program must never produce a Python traceback regardless of what it does.  That is right for someone running a Vera program and unhelpful for someone who suspects the *binding* is wrong: the sentence survives, the Python frames that say where in the binding it came from do not.  They remain on the exception's `__cause__`, which serves a library caller and not a person reading a terminal.  This knob puts the frames back.
 

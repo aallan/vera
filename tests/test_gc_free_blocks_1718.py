@@ -2,8 +2,8 @@
 
 The sweep links a freed block into the free list through its first payload
 word and leaves the rest of the payload as it was; `$alloc` reuses a free
-block whole, so an object smaller than the block it reuses keeps the
-block's size in its header and the scan reads the old payload behind the
+block whole, so an object smaller than the block it reuses kept the
+block's size in its header and the scan read the old payload behind the
 words it wrote; and Phase 1 recorded every block on the allocation chain as
 an object base, free ones included.  So a word in a live object that equals
 a free block's address (a stale word in a reused block's slack, or an
@@ -292,15 +292,22 @@ def _counted(source: str, eager: bool, monkeypatch: pytest.MonkeyPatch,
 
 
 @contextmanager
-def _without_phase_1b(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _without_phase_1b(
+    monkeypatch: pytest.MonkeyPatch, *, stale_words: bool = True,
+) -> Iterator[None]:
     """Compile with Phase 1b dropped from `$gc_collect`: the base's mark
     phase, under which a cell's program marks the free blocks it names, so
-    the cell shows that its run meets the class."""
-    from vera.codegen.assembly import AssemblyMixin
+    the cell shows that its run meets the class.  The base also handed out
+    a reused block with its old words in it, which is how these programs
+    name free blocks, so `$alloc_with`'s clearing is dropped too, unless
+    *stale_words* is false: an integer names one without them."""
+    from vera.codegen import assembly
 
     with monkeypatch.context() as patch:
-        patch.setattr(AssemblyMixin, "_emit_gc_unbase_free",
+        patch.setattr(assembly.AssemblyMixin, "_emit_gc_unbase_free",
                       staticmethod(lambda: ""), raising=False)
+        if stale_words:
+            patch.setattr(assembly, "_CLEAR_SPAN", "    local.get $ptr\n")
         yield
 
 
@@ -792,9 +799,9 @@ def test_repro_an_integer_equal_to_a_free_block_marks_nothing(
 ) -> None:
     """An `Array<Int>` whose elements are the heap's body addresses, live
     while the program allocates, marks no free block: the base check
-    refuses a free block whatever word names it.  Zeroing a freed block,
-    at the sweep or on reuse, leaves this cell red, as it does the free
-    blocks' links."""
+    refuses a free block whatever word names it.  Zeroing a block when it
+    is handed out, which `$alloc_with` does (#1731), leaves this cell red
+    without that check, as it does the free blocks' links."""
     import re
 
     def run_it() -> Outcome:
@@ -808,7 +815,7 @@ def test_repro_an_integer_equal_to_a_free_block_marks_nothing(
     assert run.value == 3 * 5050 + 4096 + 50, run
     assert run.counts["free_seen"] > 0, run.counts
     assert run.counts["free_marked"] == 0, run.counts
-    with _without_phase_1b(monkeypatch):
+    with _without_phase_1b(monkeypatch, stale_words=False):
         _assert_the_base_marks_free_blocks(run_it())
 
 

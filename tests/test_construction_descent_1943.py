@@ -416,11 +416,11 @@ ROOT = Path(__file__).resolve().parent.parent
 #: The step a path of `_refined_paths` (`vera/obligations/table.py`) takes,
 #: as written there, to the descent's step kind(s) for it.
 TABLE_STEPS = {
-    '(f"Tuple.{i}",)': ("tuple component",),
-    "(carrier.kind,)": tuple(
+    'f"Tuple.{i}"': ("tuple component",),
+    "carrier.kind": tuple(
         kind for spec in carriers.CARRIER_POSITIONS.values()
         for kind, _index, _projection in spec),
-    '(f"{ctor}.{i}",)': ("constructor field",),
+    'f"{ctor}.{i}"': ("constructor field",),
 }
 
 
@@ -441,10 +441,12 @@ def test_every_step_kind_has_a_descent_branch() -> None:
     table, or a carrier added to `vera.carriers`, fails here until the
     descent decides a value written there and the matrix holds its cells."""
     table = ROOT / "vera" / "obligations" / "table.py"
-    paths = _function_source(table, "_Builder", "_refined_paths")
-    steps = {ast.unparse(node.value) for node in ast.walk(paths)
-             if isinstance(node, ast.Assign)
-             and [ast.unparse(t) for t in node.targets] == ["step"]}
+    # The walk reads each step from `_components`, which yields it first.
+    steps = {ast.unparse(node.value.elts[0])
+             for node in ast.walk(
+                 _function_source(table, "_Builder", "_components"))
+             if isinstance(node, ast.Yield)
+             and isinstance(node.value, ast.Tuple)}
     assert steps == {ast.unparse(ast.parse(s, mode="eval").body)
                      for s in TABLE_STEPS}, steps
     kinds = {kind for ks in TABLE_STEPS.values() for kind in ks}

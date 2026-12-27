@@ -799,8 +799,8 @@ def test_cli_hands_the_command_its_stdin_and_environment(tmp_path: Path) -> None
 def test_cli_writes_the_bytes_the_cli_process_writes(tmp_path: Path) -> None:
     """On bytes, as a pipe carries them: a text-mode capture of the process
     would read the carriage return as a newline, so a comparison of decoded
-    text cannot tell the two apart.  Each newline is the platform's line
-    separator in both, and the text a command wrote is still its own."""
+    text cannot tell the two apart.  They are the program's bytes, with a
+    closing newline after the first."""
     program = tmp_path / "bytes.vera"
     program.write_text(
         "public fn main(@Unit -> @Unit)\n"
@@ -819,7 +819,8 @@ def test_cli_writes_the_bytes_the_cli_process_writes(tmp_path: Path) -> None:
     mine = pipeline.cli("run", program)
     assert (mine.returncode, mine.stdout_bytes, mine.stderr_bytes) == (
         process.returncode, process.stdout, process.stderr)
-    assert (mine.stdout, mine.stderr) == ("a\rb\n→\tc\n", "note\n")
+    assert (mine.stdout_bytes, mine.stderr_bytes) == (
+        "a\rb\n→\tc\n".encode(), b"note\n")
 
 
 # =====================================================================

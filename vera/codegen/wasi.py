@@ -70,6 +70,7 @@ from vera.builtins import (
     wasi_refused,
 )
 from vera.codegen.function_table import FunctionTable, extend_core_table
+from vera.prelude import HOST_CALLED
 from vera.trap_registry import TRAP_KINDS, signal_instructions
 
 if TYPE_CHECKING:
@@ -2520,8 +2521,8 @@ def emit_wasi_component(result: CompileResult, world: str = "cli") -> str:
 #   - the serve wrapper ``$serve_handle`` in the adapter, importing
 #     the wasi:http lowers directly (never through the function
 #     table) plus MAIN's exported ``handle``/``alloc``/GC globals and
-#     its own map functions, which build the Request's headers and read
-#     the Response's (#1676: a Map is the module's own code),
+#     the library's ``vera_request`` and ``vera_response``, which hold
+#     every rule for a Request and a Response (spec §9.5.6),
 #   - 32 host-op slots in the function table,
 #   - the wrap-table region accepted, arena placed above it exactly as
 #     the cli world places it above the GC statics.
@@ -2642,23 +2643,13 @@ def _gate_families_server(result: CompileResult) -> None:
     _refuse_unimplemented(declared, WASI_SERVER, "--target wasi-p2 --world server")
 
 
-def _server_adt_layouts(
-    result: CompileResult,
-) -> tuple[ConstructorLayout, ConstructorLayout]:
-    """Fetch + shape-check the Request/Response constructor layouts.
+def _response_layout(result: CompileResult) -> ConstructorLayout:
+    """Fetch + shape-check the Response constructor layout.
 
-    Same tripwires as ``build_request_adt`` / ``decode_response_adt``
-    (vera/runtime/heap.py): if the prelude shapes move, the emitter
-    must fail loudly, not emit a desynced wrapper.
+    Same tripwire as ``call_vera_response`` (vera/runtime/heap.py): if the
+    prelude shape moves, the emitter must fail loudly, not emit a
+    desynced wrapper.
     """
-    req = result.adt_layouts["Request"]["Request"]
-    req_shape = tuple(ty for _, ty in req.field_offsets)
-    if req_shape != ("i32_pair", "i32_pair", "i32", "i32_pair"):
-        raise ValueError(
-            f"unexpected Request layout {req.field_offsets!r}; the "
-            "prelude Request shape and the wasi-p2 server wrapper "
-            "must move together"
-        )
     resp = result.adt_layouts["Response"]["Response"]
     resp_shape = tuple(ty for _, ty in resp.field_offsets)
     if resp_shape != ("i64", "i32", "i32_pair"):
@@ -2667,7 +2658,7 @@ def _server_adt_layouts(
             "prelude Response shape and the wasi-p2 server wrapper "
             "must move together"
         )
-    return req, resp
+    return resp
 
 
 def _parse_server_imports(wat: str) -> dict[str, _OpSpec]:
@@ -2878,66 +2869,76 @@ def _respond_err() -> str:
     )
 
 
+def _respond_bad_request(lay: _Layout) -> str:
+    """Answer 400 with no headers and no body: ``vera_request`` refused the
+    request (spec §9.5.6), so the handler is not called."""
+    flist = lay.slab("flist")
+    return f"""  (func $respond_bad_request (param $outp i32)
+    (local $orsp i32)
+    i32.const 0
+    i32.const 0
+    i32.const {flist}
+    call $l_from_list
+    i32.const {flist + 4}
+    i32.load
+    call $l_new_resp
+    local.set $orsp
+    local.get $orsp
+    i32.const 400
+    call $l_set_status
+    drop
+    local.get $outp
+    i32.const 0
+    local.get $orsp
+    i32.const 0
+    i64.const 0
+    i32.const 0
+    i32.const 0
+    i32.const 0
+    i32.const 0
+    call $l_outparam_set
+  )"""
+
+
 def _serve_handle(
-    lay: _Layout,
-    req: ConstructorLayout,
-    resp: ConstructorLayout,
-    statics_base: int,
+    lay: _Layout, resp: ConstructorLayout, statics_base: int,
 ) -> str:
     """The adapter serve wrapper (design §3.2, validated pseudocode).
 
     Lifted as ``handle(request: own<incoming-request>, response-out:
-    own<response-outparam>)``.  Request/Response field offsets come
-    from ``CompileResult.adt_layouts`` (shape-checked by
-    ``_server_adt_layouts``) — never hardcoded.
+    own<response-outparam>)``.  It reads the wire and writes it, and no
+    rule about either is here: the library's ``vera_request`` makes the
+    ``Request`` of what was read, or refuses it, and ``vera_response``
+    gives the fields to write for the ``Response``, or refuses that
+    (spec §9.5.6).  Response field offsets come from
+    ``CompileResult.adt_layouts`` (``_response_layout``), never
+    hardcoded; a ``Result`` is its tag and then its payload.
 
-    Rooting: mp/pp/w/buf are shadow-pushed across the allocation
-    window, through the module's own push (#1719), and popped together
-    after the Request ADT is built by restoring the ``$gc_sp`` saved
-    before them (the
-    ADT itself needs no push — ``handle``'s own GC prologue roots its
-    parameter, and no allocation happens in between).  The headers
-    are the module's own ``Map<String, String>``, built by one call of
-    its exported ``map_from_arrays$ks_vs`` from two rooted arrays
-    (#1676).  The ``;; root:`` markers are load-bearing for the
-    mutation-validation test (string surgery strips one and the
-    GC-stress test must go RED).
+    The body is read first, since each read of it resets the arena the
+    other three stay in: the method, the path, and the header fields as
+    ``fields.entries`` returns them.  A ``list<tuple<string, list<u8>>>``
+    of ``n`` entries is an ``Array<Array<Byte>>`` of ``2n``, a pointer and
+    a length each, and so is the ``Array<String>`` ``fields.from-list``
+    takes back, so neither is copied.
 
-    After ``vera_handle`` returns, the Response's headers are read
-    through the module's ``map_keys$ks`` and ``map_values$vs``, which
-    allocate, so ``resp`` and the keys array are rooted across them;
-    nothing allocates after that (from-list entries go to the arena),
-    the same argument as host-side ``decode_response_adt``.
+    Rooting: the arena is below the GC heap, so what stays in it needs no
+    root.  The body buffer is shadow-pushed where it grows, through the
+    module's own push (#1719), and ``resp`` across ``vera_response``,
+    which roots its parameter only until its last call: from there on the
+    library allocates with the headers alone rooted, and the body is
+    written after it returns.  The stack is cut back to ``$sp0`` before
+    that push, so that root is the adapter's own and not what ``handle``'s
+    epilogue happens to leave.  A pointer handed
+    straight on needs none: ``vera_request``'s and ``handle``'s own GC
+    prologues root the buffer and the ``Request``.
     """
     s = {k: lay.slab(k) for k in _SERVER_SLAB}
     slash_ptr = statics_base + sum(len(m) for m in _METHOD_NAMES)
-    (m_off, _), (p_off, _), (h_off, _), (b_off, _) = req.field_offsets
-    (s_off, _), (rh_off, _), (rb_off, _) = resp.field_offsets
+    (s_off, _), _, (rb_off, _) = resp.field_offsets
+    head = _METHOD_NAMES.index("HEAD")
     return f"""  (func $serve_handle (param $req i32) (param $outp i32)
     (local $mdisc i32)
-    (local $ms i32)
-    (local $ml i32)
-    (local $mp i32)
-    (local $ps i32)
-    (local $pl i32)
-    (local $pp i32)
     (local $hdrs i32)
-    (local $ents i32)
-    (local $ecnt i32)
-    (local $i i32)
-    (local $e i32)
-    (local $kp0 i32)
-    (local $kl i32)
-    (local $vp0 i32)
-    (local $vl i32)
-    (local $kc i32)
-    (local $vc i32)
-    (local $t i32)
-    (local $ch i32)
-    (local $w i32)
-    (local $hk i32)
-    (local $hv i32)
-    (local $slot i32)
     (local $body i32)
     (local $sh i32)
     (local $buf i32)
@@ -2946,12 +2947,8 @@ def _serve_handle(
     (local $lptr i32)
     (local $llen i32)
     (local $new i32)
-    (local $adt i32)
+    (local $res i32)
     (local $resp i32)
-    (local $status i64)
-    (local $rw i32)
-    (local $ep i32)
-    (local $rcnt i32)
     (local $rfields i32)
     (local $orsp i32)
     (local $ob i32)
@@ -2960,235 +2957,8 @@ def _serve_handle(
     (local $wn i32)
     (local $wleft i32)
     (local $sp0 i32)
-    (local $sp1 i32)
-    call $arena_reset
-    ;; ---- method -> GC string ----
-    local.get $req
-    i32.const {s["mth"]}
-    call $l_method
-    i32.const {s["mth"]}
-    i32.load8_u
-    local.set $mdisc
-    local.get $mdisc
-    i32.const 9
-    i32.eq
-    if (result i32 i32)
-      i32.const {s["mth"] + 4}
-      i32.load
-      i32.const {s["mth"] + 8}
-      i32.load
-    else
-      local.get $mdisc
-      call $method_src
-    end
-    local.set $ml
-    local.set $ms
-    i32.const 0
-    local.set $mp
-    local.get $ml
-    if
-      local.get $ml
-      call $alloc
-      local.set $mp
-      local.get $mp
-      local.get $ms
-      local.get $ml
-      memory.copy
-    end
     global.get $gc_sp
     local.set $sp0
-    local.get $mp
-    call $shadow_push ;; root: method
-    ;; ---- path-with-query -> GC string ----
-    local.get $req
-    i32.const {s["path"]}
-    call $l_pathq
-    i32.const {s["path"]}
-    i32.load8_u
-    if (result i32 i32)
-      i32.const {s["path"] + 4}
-      i32.load
-      i32.const {s["path"] + 8}
-      i32.load
-    else
-      i32.const {slash_ptr}
-      i32.const 1
-    end
-    local.set $pl
-    local.set $ps
-    i32.const 0
-    local.set $pp
-    local.get $pl
-    if
-      local.get $pl
-      call $alloc
-      local.set $pp
-      local.get $pp
-      local.get $ps
-      local.get $pl
-      memory.copy
-    end
-    local.get $pp
-    call $shadow_push ;; root: path
-    ;; ---- headers -> the module's Map<String, String> (#1676) ----
-    local.get $req
-    call $l_headers
-    local.set $hdrs
-    local.get $hdrs
-    i32.const {s["ents"]}
-    call $l_entries
-    i32.const {s["ents"]}
-    i32.load
-    local.set $ents
-    i32.const {s["ents"] + 4}
-    i32.load
-    local.set $ecnt
-    ;; a keys array and a values array of (ptr, len) cells, rooted
-    ;; while each header's strings are copied in
-    local.get $ecnt
-    i64.extend_i32_u
-    i32.const {PAIR_BYTES}
-    call $alloc_n
-    local.set $hk
-    global.get $gc_sp
-    local.set $sp1
-    local.get $hk
-    call $shadow_push
-    local.get $ecnt
-    i64.extend_i32_u
-    i32.const {PAIR_BYTES}
-    call $alloc_n
-    local.set $hv
-    local.get $hv
-    call $shadow_push
-    i32.const 0
-    local.set $i
-    block $hdone
-    loop $hdr
-      local.get $i
-      local.get $ecnt
-      i32.ge_u
-      br_if $hdone
-      local.get $ents
-      local.get $i
-      i32.const 4
-      i32.shl
-      i32.add
-      local.set $e
-      local.get $e
-      i32.load
-      local.set $kp0
-      local.get $e
-      i32.load offset=4
-      local.set $kl
-      local.get $e
-      i32.load offset=8
-      local.set $vp0
-      local.get $e
-      i32.load offset=12
-      local.set $vl
-      ;; ASCII-lowercase key copy -> GC (#305 driver parity: k.lower())
-      i32.const 0
-      local.set $kc
-      local.get $kl
-      if
-        local.get $kl
-        call $alloc
-        local.set $kc
-        i32.const 0
-        local.set $t
-        block $lcdone
-        loop $lc
-          local.get $t
-          local.get $kl
-          i32.ge_u
-          br_if $lcdone
-          local.get $kp0
-          local.get $t
-          i32.add
-          i32.load8_u
-          local.set $ch
-          local.get $ch
-          i32.const 65
-          i32.ge_u
-          if
-            local.get $ch
-            i32.const 90
-            i32.le_u
-            if
-              local.get $ch
-              i32.const 32
-              i32.add
-              local.set $ch
-            end
-          end
-          local.get $kc
-          local.get $t
-          i32.add
-          local.get $ch
-          i32.store8
-          local.get $t
-          i32.const 1
-          i32.add
-          local.set $t
-          br $lc
-        end
-        end
-      end
-      local.get $hk
-      local.get $i
-      i32.const 3
-      i32.shl
-      i32.add
-      local.tee $slot
-      local.get $kc
-      i32.store
-      local.get $slot
-      local.get $kl
-      i32.store offset=4
-      ;; value copy -> GC
-      i32.const 0
-      local.set $vc
-      local.get $vl
-      if
-        local.get $vl
-        call $alloc
-        local.set $vc
-        local.get $vc
-        local.get $vp0
-        local.get $vl
-        memory.copy
-      end
-      local.get $hv
-      local.get $i
-      i32.const 3
-      i32.shl
-      i32.add
-      local.tee $slot
-      local.get $vc
-      i32.store
-      local.get $slot
-      local.get $vl
-      i32.store offset=4
-      local.get $i
-      i32.const 1
-      i32.add
-      local.set $i
-      br $hdr
-    end
-    end
-    ;; one call builds the map: a repeated header keeps its first
-    ;; position and takes its last value (#305 dict(headers) parity)
-    local.get $hk
-    local.get $ecnt
-    local.get $hv
-    local.get $ecnt
-    call $map_from_arrays
-    local.set $w
-    local.get $sp1
-    global.set $gc_sp
-    local.get $w
-    call $shadow_push ;; root: headers
     ;; ---- body -> GC buffer (grow-by-doubling, 16 KiB chunks) ----
     local.get $req
     i32.const {s["consume"]}
@@ -3254,8 +3024,6 @@ def _serve_handle(
         local.get $bcap
         i32.le_u
         br_if $capok
-        global.get $gc_sp
-        local.set $sp1
         local.get $buf
         call $shadow_push ;; root: body-grow
         local.get $bcap
@@ -3263,7 +3031,7 @@ def _serve_handle(
         i32.const 2
         call $alloc_n
         local.set $new
-        local.get $sp1
+        local.get $sp0
         global.set $gc_sp
         local.get $new
         local.get $buf
@@ -3291,134 +3059,108 @@ def _serve_handle(
       br $brd
     end
     end
-    ;; request-side resources dropped before the handler runs — all
-    ;; request data has been copied out (order invariant, §3.2)
     local.get $sh
     call $drop_istream
     local.get $body
     call $drop_inbody
+    ;; ---- method, path-with-query, header fields -> the arena ----
+    call $arena_reset
+    local.get $req
+    i32.const {s["mth"]}
+    call $l_method
+    i32.const {s["mth"]}
+    i32.load8_u
+    local.set $mdisc
+    local.get $req
+    i32.const {s["path"]}
+    call $l_pathq
+    local.get $req
+    call $l_headers
+    local.tee $hdrs
+    i32.const {s["ents"]}
+    call $l_entries
+    ;; request-side resources dropped before the handler runs: all
+    ;; request data has been copied out (order invariant, §3.2)
     local.get $hdrs
     call $drop_fields
     local.get $req
     call $drop_inreq
+    ;; ---- the library's Request, or its refusal ----
+    local.get $mdisc
+    i32.const {len(_METHOD_NAMES)}
+    i32.eq
+    if (result i32 i32)
+      i32.const {s["mth"] + 4}
+      i32.load
+      i32.const {s["mth"] + 8}
+      i32.load
+    else
+      local.get $mdisc
+      call $method_src
+    end
+    i32.const {s["path"]}
+    i32.load8_u
+    if (result i32 i32)
+      i32.const {s["path"] + 4}
+      i32.load
+      i32.const {s["path"] + 8}
+      i32.load
+    else
+      i32.const {slash_ptr}
+      i32.const 1
+    end
+    i32.const {s["ents"]}
+    i32.load
+    i32.const {s["ents"] + 4}
+    i32.load
+    i32.const 1
+    i32.shl
     local.get $buf
-    call $shadow_push ;; root: body
-    ;; ---- Request ADT (offsets from adt_layouts) ----
-    i32.const {req.total_size}
-    call $alloc
-    local.set $adt
-    local.get $adt
-    i32.const {req.tag}
-    i32.store
-    local.get $adt
-    local.get $mp
-    i32.store offset={m_off}
-    local.get $adt
-    local.get $ml
-    i32.store offset={m_off + 4}
-    local.get $adt
-    local.get $pp
-    i32.store offset={p_off}
-    local.get $adt
-    local.get $pl
-    i32.store offset={p_off + 4}
-    local.get $adt
-    local.get $w
-    i32.store offset={h_off}
-    local.get $adt
-    local.get $buf
-    i32.store offset={b_off}
-    local.get $adt
     local.get $bn
-    i32.store offset={b_off + 4}
+    call $vera_request
+    local.set $res
     local.get $sp0
     global.set $gc_sp
+    local.get $res
+    i32.load
+    if
+      local.get $outp
+      call $respond_bad_request
+      return
+    end
     ;; ---- the verified handler ----
-    local.get $adt
+    local.get $res
+    i32.load offset=4
     call $vera_handle
     local.set $resp
-    ;; ---- decode Response {{status i64, headers i32, body pair}} ----
-    local.get $resp
-    i64.load offset={s_off}
-    local.set $status
-    local.get $resp
-    i32.load offset={rh_off}
-    local.set $rw
-    ;; response headers: read through the module's map_keys$ks and
-    ;; map_values$vs (#1676), which allocate, so the response and the
-    ;; keys array stay rooted until the second call returns; the loop
-    ;; below writes only the arena, so it reads both arrays unrooted
-    global.get $gc_sp
-    local.set $sp1
+    ;; ---- the library's fields to write, or its refusal ----
+    ;; What the handler left on the shadow stack goes; the root is this one.
+    local.get $sp0
+    global.set $gc_sp
     local.get $resp
     call $shadow_push ;; root: response
-    local.get $rw
-    call $map_keys
-    local.set $rcnt
-    local.set $hk
-    local.get $hk
-    call $shadow_push ;; root: response header keys
-    local.get $rw
-    call $map_values
-    drop
-    local.set $hv
-    local.get $sp1
+    local.get $resp
+    local.get $mdisc
+    i32.const {head}
+    i32.eq
+    call $vera_response
+    local.set $res
+    local.get $sp0
     global.set $gc_sp
-    ;; -> from-list entries in the arena
-    call $arena_reset
-    global.get $arena_ptr
-    local.set $ep
-    ;; arena bound: a header section past the arena would silently
-    ;; overrun the GC heap — trap instead (same class as the
-    ;; cabi_realloc OOM trap, §4.1)
-    local.get $ep
-    local.get $rcnt
-    i32.const 4
-    i32.shl
-    i32.add
-    i32.const {lay.arena_end}
-    i32.gt_u
+    local.get $res
+    i32.load
     if
-      unreachable
+      local.get $outp
+      call $respond_err
+      return
     end
-    i32.const 0
-    local.set $i
-    block $rdone
-    loop $rslot
-      local.get $i
-      local.get $rcnt
-      i32.ge_u
-      br_if $rdone
-      local.get $ep
-      local.get $i
-      i32.const 4
-      i32.shl
-      i32.add
-      local.tee $e
-      local.get $hk
-      local.get $i
-      i32.const 3
-      i32.shl
-      i32.add
-      i64.load
-      i64.store
-      local.get $e
-      local.get $hv
-      local.get $i
-      i32.const 3
-      i32.shl
-      i32.add
-      i64.load
-      i64.store offset=8
-      local.get $i
-      i32.const 1
-      i32.add
-      local.set $i
-      br $rslot
-    end
-    end
-    local.get $ep
-    local.get $rcnt
+    ;; nothing allocates from here on, so $res and $resp are read unrooted
+    local.get $res
+    i32.load offset=4
+    local.get $res
+    i32.load offset=8
+    i32.const 1
+    i32.shr_u
     i32.const {s["flist"]}
     call $l_from_list
     i32.const {s["flist"]}
@@ -3436,18 +3178,9 @@ def _serve_handle(
     local.get $rfields
     call $l_new_resp
     local.set $orsp
-    ;; status outside u16 would trap in the set-status lift -> pre-
-    ;; check and take the graceful path instead (§4.3)
-    local.get $status
-    i64.const 65535
-    i64.gt_u
-    if
-      local.get $outp
-      call $respond_err
-      return
-    end
     local.get $orsp
-    local.get $status
+    local.get $resp
+    i64.load offset={s_off}
     i32.wrap_i64
     call $l_set_status
     if
@@ -3806,6 +3539,7 @@ def _server_helper_funcs(
         "  )",
         _method_src(statics_base),
         _respond_err(),
+        _respond_bad_request(lay),
     ]
     if "print" in names:
         out.append(_ensure_handle("stdout", "$l_get_stdout"))
@@ -3819,7 +3553,6 @@ def _server_helper_funcs(
 def _server_adapter_fields(
     used: dict[str, _OpSpec],
     lay: _Layout,
-    req: ConstructorLayout,
     resp: ConstructorLayout,
 ) -> list[str]:
     """Emit the server adapter core module's fields."""
@@ -3840,14 +3573,10 @@ def _server_adapter_fields(
         *_GC_IMPORTS,
         '  (import "env" "vera_handle"'
         ' (func $vera_handle (param i32) (result i32)))',
-        # #1676: the module's own map functions, which build the
-        # Request's headers and read the Response's.
-        '  (import "env" "map_from_arrays"'
-        ' (func $map_from_arrays (param i32 i32 i32 i32) (result i32)))',
-        '  (import "env" "map_keys"'
-        ' (func $map_keys (param i32) (result i32 i32)))',
-        '  (import "env" "map_values"'
-        ' (func $map_values (param i32) (result i32 i32)))',
+        '  (import "env" "vera_request" (func $vera_request'
+        ' (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))',
+        '  (import "env" "vera_response"'
+        ' (func $vera_response (param i32 i32) (result i32)))',
     ]
     for key in lowers:
         fields.append(_LOWERS[key][1])
@@ -3870,7 +3599,7 @@ def _server_adapter_fields(
 
     for name in sorted(used, key=lambda n: used[n].slot):
         fields.append(_OP_EMITTERS[name](lay))
-    fields.append(_serve_handle(lay, req, resp, statics_base))
+    fields.append(_serve_handle(lay, resp, statics_base))
     for name in sorted(used, key=lambda n: used[n].slot):
         fields.append(
             lay.table.op_segment(used[name].slot, _op_ident(name)))
@@ -3882,7 +3611,6 @@ def _assemble_server_component(
     main_fields: list[str],
     used: dict[str, _OpSpec],
     lay: _Layout,
-    req: ConstructorLayout,
     resp: ConstructorLayout,
 ) -> str:
     """Assemble the server-world component text (design §1.1)."""
@@ -3921,10 +3649,9 @@ def _assemble_server_component(
     parts.append('  (alias core export $main "vera.alloc" (core func $f_alloc))')
     parts.extend(_GC_ALIASES)
     parts.append('  (alias core export $main "handle" (core func $f_handle))')
-    parts.append(
-        '  (alias core export $main "map_from_arrays$ks_vs" (core func $f_mfa))')
-    parts.append('  (alias core export $main "map_keys$ks" (core func $f_mkeys))')
-    parts.append('  (alias core export $main "map_values$vs" (core func $f_mvals))')
+    for name in HOST_CALLED:
+        parts.append(
+            f'  (alias core export $main "{name}" (core func $f_{name}))')
 
     for key in lowers:
         parts.append(_LOWERS[key][0])
@@ -3938,7 +3665,7 @@ def _assemble_server_component(
     parts.append(f"  (core module ${ADAPTER_MODULE}")
     parts.extend(
         "  " + line if line else line
-        for line in _server_adapter_fields(used, lay, req, resp)
+        for line in _server_adapter_fields(used, lay, resp)
     )
     parts.append("  )")
     parts.append(f"  (core instance $adapter (instantiate ${ADAPTER_MODULE}")
@@ -3949,9 +3676,8 @@ def _assemble_server_component(
     parts.append('      (export "alloc" (func $f_alloc))')
     parts.extend(_GC_ENV)
     parts.append('      (export "vera_handle" (func $f_handle))')
-    parts.append('      (export "map_from_arrays" (func $f_mfa))')
-    parts.append('      (export "map_keys" (func $f_mkeys))')
-    parts.append('      (export "map_values" (func $f_mvals))')
+    for name in HOST_CALLED:
+        parts.append(f'      (export "{name}" (func $f_{name}))')
     parts.append("    ))")
     parts.append('    (with "wasi" (instance')
     for key in lowers:
@@ -3989,7 +3715,7 @@ def _emit_server_component(result: CompileResult) -> str:
 
     validate_handler(result, context="--target wasi-p2 --world server")
     _gate_families_server(result)
-    req, resp = _server_adt_layouts(result)
+    resp = _response_layout(result)
     used = _parse_server_imports(result.wat)
     main_fields, layout = _transform_main_server(result.wat, used)
-    return _assemble_server_component(main_fields, used, layout, req, resp)
+    return _assemble_server_component(main_fields, used, layout, resp)

@@ -1122,20 +1122,18 @@ def _args_expected(order: str, source: str, n: int) -> str:
     return "10" + "".join(f"{v}|" for v in vals) + "."
 
 
-#: A host built-in that takes several strings, each built in its argument
-#: list: (program body of `f`, the value `main(n, p)` returns).
+#: A host operation whose arguments are each built in its argument list: the
+#: statement, and the array of the two texts it binds.
+#: (program body of `f`, its effect, the value `main(n, p)` returns).
 _HOST_ARGS = {
-    "regex_find_all": (
-        "match regex_find_all(nat_to_string(@Nat.0 * 100 + 12), nat_to_string(@Nat.0 - 6)) {\n"
-        "    Ok(@Array<String>) -> string_concat(nat_to_string(array_length(@Array<String>.0)),"
-        " @Array<String>.0[0]),\n"
+    "DB.query": (
+        "match DB.query(string_concat(\"SELECT ?\", \" || '-' || ?\"),"
+        " [Some(nat_to_string(@Nat.0 * 100 + 12)), Some(nat_to_string(@Nat.0 - 6))]) {\n"
+        "    Ok(@Array<Array<Option<String>>>) ->"
+        " option_unwrap_or(@Array<Array<Option<String>>>.0[0][0], \"none\"),\n"
         "    Err(@String) -> @String.0\n  }",
-        lambda n: f"1{n - 6}"),
-    "regex_replace": (
-        "match regex_replace(nat_to_string(@Nat.0 * 100 + 12), nat_to_string(@Nat.0 - 6),"
-        " nat_to_string(@Nat.0 + 2)) {\n"
-        "    Ok(@String) -> @String.0,\n    Err(@String) -> @String.0\n  }",
-        lambda n: str(n * 100 + 12).replace(str(n - 6), str(n + 2))),
+        "<DB>",
+        lambda n: f"{n * 100 + 12}-{n - 6}"),
 }
 
 #: `main`'s `n`; the arguments' digests depend on it.
@@ -1166,11 +1164,12 @@ def test_every_argument_survives_its_callees_prologue(
         order: str, source: str, call: str, chunk: int,
         monkeypatch: pytest.MonkeyPatch) -> None:
     if call == "host":
-        body, value = _HOST_ARGS[order]
+        body, effect, value = _HOST_ARGS[order]
         src = _args_program("SA", "fresh", "tail").replace(
             "  g(nat_to_string((@Nat.0) * 10 + 1), "
             "[@Nat.0, @Nat.0 + 2, @Nat.0 + 4])", "  " + body, 1)
         assert body in src
+        src = src.replace("effects(pure)", f"effects({effect})")
         expected = value(_ARGS_N)
     else:
         src = _args_program(order, source, call)

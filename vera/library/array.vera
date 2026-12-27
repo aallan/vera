@@ -1,8 +1,20 @@
 -- Standard library: the closure-parameter aliases of the array operations, in the
--- reserved Vera namespace.  The operations themselves are built-ins.
+-- reserved Vera namespace, and vera_frame, the read of a work stack the
+-- library's walks share (spec 9.1.2).  The operations themselves are built-ins.
 
 type VeraArrayMapFn<VeraA, VeraB> = fn(VeraA -> VeraB) effects(pure);
 
 type VeraArrayFilterFn<VeraT> = fn(VeraT -> Bool) effects(pure);
 
 type VeraArrayFoldFn<VeraT, VeraU> = fn(VeraU, VeraT -> VeraU) effects(pure);
+
+-- The frame a walk's frame names as the one outside it.  The stack is an
+-- array that only grows, and a frame is named by its index plus one, 0
+-- naming none: a walk asks only when the name is not 0.
+private forall<VeraT> fn vera_frame(@Array<VeraT>, @Nat -> @VeraT)
+  requires(@Nat.0 >= 1 && @Nat.0 <= array_length(@Array<VeraT>.0))
+  ensures(true)
+  effects(pure)
+{
+  @Array<VeraT>.0[@Nat.0 - 1]
+}

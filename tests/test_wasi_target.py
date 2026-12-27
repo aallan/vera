@@ -1502,9 +1502,14 @@ public fn handle(@Request -> @Response)
 
     def test_the_function_table_has_32_host_op_slots(self) -> None:
         """Map family lands at slots 16+; the table must grow from the
-        cli world's (design §1.3)."""
+        cli world's (design §1.3).  The module's own closures follow: the
+        program has none, and the library functions its host calls have
+        some."""
         wat = _emit_server(HTTP_SERVER_EXAMPLE)
-        assert '(table $wasi_tbl (export "vera.wasi_tbl") 32 32 funcref)' in wat
+        size = 32 + len(set(re.findall(r"\(func (\$anon_\d+)", wat)))
+        assert size > 32
+        assert (f'(table $wasi_tbl (export "vera.wasi_tbl") {size} {size} '
+                "funcref)") in wat
 
     def test_no_two_ops_share_a_dispatch_slot(self) -> None:
         """The op table's slots are picked by hand, so nothing but this
@@ -1684,28 +1689,10 @@ public fn main(@Unit -> @Unit)
 
 
 class TestServerLayoutTripwire:
-    """The serve wrapper takes Request/Response offsets from
-    ``adt_layouts`` at emit time with the same shape guard as
-    ``build_request_adt`` — a moved prelude shape must fail loudly,
+    """The serve wrapper takes Response offsets from ``adt_layouts`` at
+    emit time with the same shape guard as ``call_vera_response``: a
+    moved prelude shape must fail loudly,
     never emit a desynced wrapper."""
-
-    def test_doctored_request_layout_is_rejected(self) -> None:
-        import dataclasses
-
-        result = _compile_ok(HTTP_SERVER_EXAMPLE)
-        real = result.adt_layouts["Request"]["Request"]
-        doctored = dataclasses.replace(
-            real,
-            field_offsets=(
-                (4, "i32_pair"), (12, "i32_pair"), (20, "i64"),
-                (28, "i32_pair"),
-            ),
-        )
-        layouts = dict(result.adt_layouts)
-        layouts["Request"] = {"Request": doctored}
-        bad = dataclasses.replace(result, adt_layouts=layouts)
-        with pytest.raises(ValueError, match="Request layout"):
-            emit_wasi_component(bad, world="server")
 
     def test_doctored_response_layout_is_rejected(self) -> None:
         import dataclasses
@@ -1810,7 +1797,7 @@ def _serve_request(
     headers: list[tuple[str, str]], body: str,
 ) -> tuple[int, dict[str, str], str]:
     """One HTTP request via http.client (duplicate headers supported —
-    urllib's add_header dedups, which would mask the later-wins test)."""
+    urllib's add_header dedups, which would mask the repeated-name test)."""
     import http.client
 
     deadline = time.monotonic() + 10
@@ -1846,16 +1833,16 @@ def _host_response(
     result: CompileResult, method: str, path: str,
     headers: list[tuple[str, str]], body: str,
 ) -> dict[str, object]:
-    """The #305 host path for the differential.  Header list -> dict
-    with the driver's semantics (lower-cased keys, later value wins —
-    exactly what ``dict(self.headers.items())`` does in server.py)."""
+    """The #305 host path for the differential, with the header list read
+    as the driver reads one."""
     from vera.codegen.api import HttpRequestData
+    from vera.runtime.server import request_headers
 
-    merged: dict[str, str] = {}
-    for key, value in headers:
-        merged[key.lower()] = value
+    fields = request_headers(
+        [f"{key}: {value}\r\n".encode() for key, value in headers] + [b"\r\n"])
     er = pipeline.run(result, "handle", http_request=HttpRequestData(
-            method=method, path=path, headers=merged, body=body,
+            method=method.encode(), path=path.encode(), fields=fields,
+            body=body.encode(),
         ), capture_stderr=False).execution
     resp = er.http_response
     assert resp is not None
@@ -1896,7 +1883,7 @@ class TestWasmtimeServeSmoke:
     def test_header_matrix_differential(self, tmp_path: Path) -> None:
         """Same handler, host-backed core execution vs the served
         component, over methods x paths x header shapes (mixed-case,
-        absent, DUPLICATE later-wins, multi) x body sizes — status,
+        absent, REPEATED, multi) x body sizes — status,
         handler-set headers, and body must agree."""
         result = _compile_ok(DIFF_HANDLER)
         matrix: list[tuple[str, str, list[tuple[str, str]], str]] = [
@@ -2028,38 +2015,27 @@ class TestWasmtimeServeSmoke:
         assert status == 200
         assert body == big
 
-    def test_request_build_rooting_is_load_bearing(
+    def test_round_trip_with_a_collection_at_every_allocation(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """Mutation-validation of the delicate WAT (TESTING.md rule):
-        with an eager-GC build (collect on every alloc), stripping the
-        method-string shadow_push from the emitted wrapper must break
-        the round-trip — proving the fixture actually exercises the
-        rooting discipline rather than passing by luck."""
+        """The body's buffer grows with bytes in it (past one read of
+        16 KiB), and the library reads eight response headers, while every
+        allocation collects."""
         monkeypatch.setenv("VERA_EAGER_GC", "1")
-        result = _compile_ok(DIFF_HANDLER)
+        headers = "map_new()"
+        for n in range(8):
+            headers = f'map_insert({headers}, "x-header-{n}", "value {n}")'
+        result = _compile_ok(DIFF_HANDLER.replace(
+            'map_insert(map_new(), "content-type", "text/plain")', headers))
         monkeypatch.delenv("VERA_EAGER_GC")
+        payload = "payload " * 8000
         wat = emit_wasi_component(result, world="server")
-        marker = "    local.get $mp\n    call $shadow_push ;; root: method\n"
-        assert marker in wat
-        expected = (200, "GET|/probe|marker|payload")
-        with _WasmtimeServe(wat, tmp_path, "rooted.wat") as srv:
-            status, _, body = _serve_request(
-                srv.port, "GET", "/probe", [("X-Probe", "marker")],
-                "payload",
-            )
-            assert (status, body) == expected, "eager-GC baseline broke"
-        mutated = wat.replace(marker, "", 1)
-        assert mutated != wat
-        with _WasmtimeServe(mutated, tmp_path, "unrooted.wat") as srv:
-            status, _, body = _serve_request(
-                srv.port, "GET", "/probe", [("X-Probe", "marker")],
-                "payload",
-            )
-        assert (status, body) != expected, (
-            "dropping the method root did not break the round-trip — "
-            "the GC-stress fixture no longer exercises rooting"
-        )
+        with _WasmtimeServe(wat, tmp_path) as srv:
+            status, got, body = _serve_request(
+                srv.port, "GET", "/probe", [("X-Probe", "marker")], payload)
+        assert (status, body) == (200, "GET|/probe|marker|" + payload)
+        assert {k: v for k, v in got.items() if k.startswith("x-header-")} == {
+            f"x-header-{n}": f"value {n}" for n in range(8)}
 
 
 # =====================================================================

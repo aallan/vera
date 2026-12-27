@@ -756,24 +756,17 @@ def emit_is_ascii_whitespace(byte_local: int | str, indent: str = "") -> list[st
 
     Reads the byte value from ``byte_local`` (a local's index, or its
     ``$name`` in a generated helper that names its locals) and leaves a
-    0/1 i32 on the operand stack.  The set is spec §9.6.22's:
-    ``{tab(9), LF(10), VT(11), FF(12), CR(13), space(32)}`` (Python's
-    ``str.isspace()`` also takes ``0x1C..0x1F``, which this set does not).  The
-    four contiguous control codes 9..=13 collapse into a single
-    branchless range check ``(byte - 9) < 5``.
+    0/1 i32 on the operand stack.  The set is the one the parsing built-ins
+    pass over (spec §9.6.15): ``{tab(9), LF(10), VT(11), FF(12), CR(13),
+    space(32)}``, the White_Space characters of ASCII.  The four contiguous
+    control codes 9..=13 collapse into a single branchless range check
+    ``(byte - 9) < 5``.
 
-    All three sites that test for ASCII whitespace
-    (``_translate_trim``'s ``_is_ws_inline`` closure, which
-    ``string_strip``, the trims and the library's
-    ``string_is_whitespace`` all reach, and the count and emit passes
-    inside ``_translate_structural_split`` for ``string_words``), and the
-    four parsing built-ins (``vera/wasm/calls_parsing.py`` and the
-    ``parse_float64`` helper in ``vera/wasm/float_parse.py``, #1869),
-    MUST go through this helper rather than re-encoding the byte
-    literals.
-    Open-coded copies will silently diverge — see PR #510 round 2,
-    where ``_translate_strip`` open-coded a narrower set
-    {32, 9, 10, 13} that lacked VT/FF.
+    The parsing built-ins (``vera/wasm/calls_parsing.py`` and the
+    ``parse_float64`` helper in ``vera/wasm/float_parse.py``, #1869) MUST go
+    through this helper rather than re-encoding the byte literals.  What the
+    text built-ins call white space is Unicode's White_Space, which the
+    library reads (``vera_white`` in vera/library/unicode.vera, #509).
 
     The helper does NOT load the byte from memory (callers vary on
     whether they read via ``i32.load8_u`` then ``local.set`` or are

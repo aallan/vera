@@ -156,6 +156,11 @@ _INHERITED_STDIN = (
     "pipeline.cli's in-process stdin never reaches"
 )
 
+_RAW_STDOUT = (
+    "reads the bytes a process writes to a real pipe, which are the "
+    "assertion; pipeline.cli's in-process streams have no descriptor"
+)
+
 #: The drivers that stay, ``"tests/<file>::<helper>"`` (a method as
 #: ``Class.method``) to the reason.
 ALLOWED: Mapping[str, str] = {
@@ -174,6 +179,7 @@ ALLOWED: Mapping[str, str] = {
     "tests/test_json_in_module_1731.py::_wasi": _INHERITED_STDIN,
     "tests/test_markdown_in_module_1731.py::_wasi": _INHERITED_STDIN,
     "tests/test_nonregular_data_rejected_1429.py::_cli": _DEADLINE,
+    "tests/test_output_bytes_1731.py::_piped": _RAW_STDOUT,
     "tests/test_overflow_fails_closed_1417.py::_compiled": _SUBSTITUTED_TABLE,
     "tests/test_readme.py::_try_parse": _LARK_TREE,
     "tests/test_resolver.py::_resolve_ok": _RESOLVER_UNIT,

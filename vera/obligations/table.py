@@ -593,6 +593,9 @@ class _Builder:
         #: handles, each with the evaluation it was met in: the sites its
         #: clauses are inlined at.
         self._handled: dict[int, list[tuple[ast.Expr, Evaluation]]] = {}
+        #: A pair of types, a target's and its source's, to whether a
+        #: refinement differs below it (`_differs_below`).
+        self._differing: dict[tuple[str, str], bool] = {}
         self._unevaluated: list[str] = []
         self._evaluation: list[Evaluation] = [BODY]
         #: ``id`` of a written refinement's predicate to the refinement and
@@ -1783,7 +1786,7 @@ class _Builder:
 
     def _refined_paths(
         self, req: Type | None, sem: Type | None, prefix: tuple[str, ...],
-        seen: frozenset[str] = frozenset(), recursive: bool = True,
+        seen: frozenset[str] = frozenset(),
     ) -> Iterator[tuple[tuple[str, ...], Type]]:
         """Positions below the head where *req* holds a refinement *sem*
         does not, each with the type the position is held to: the
@@ -1793,60 +1796,96 @@ class _Builder:
         is not walked again: the walk would not end.  It is held to its
         data type whole (#1930, spec §2.6.4), the one row standing for
         every level below it, where *sem* does not already state there
-        every refinement *req* does (its first level differs: one walk of
-        it, cut at its own recursive positions, finds a row).  A value of
-        the same type at the position has no row.  With *recursive*
-        False the cut yields nothing, which is that one walk's own cut,
-        and it is a repeated pair of types, the target's and the source's,
-        not the target's alone: a source whose instantiation comes round
-        more slowly than the target's (mutually recursive types that
-        rotate their parameters) differs only where the pair has not
-        repeated yet."""
-        if not isinstance(req, AdtType):
+        every refinement *req* does (`_differs_below`).  A value of the
+        same type at the position has no row.
+
+        A type below which nothing differs is not walked: a walk takes
+        every path through types that name each other, and the paths
+        multiply with each type (#1731).  So every path taken ends in a
+        row."""
+        if not isinstance(req, AdtType) or not self._differs_below(req, sem):
             return
-        key = repr(req) if recursive else f"{req!r} | {sem!r}"
+        key = repr(req)
         if key in seen:
-            if recursive and any(self._refined_paths(
-                    req, sem, (), recursive=False)):
-                yield prefix, req
+            yield prefix, req
             return
-        deeper = seen | {key}
-        sb = _strip(sem) if sem is not None else None
+        for step, comp, scomp in self._components(req, sem):
+            if isinstance(comp, RefinedType) and not _same_refinement(scomp, comp):
+                yield (*prefix, step), comp
+            yield from self._refined_paths(
+                _strip(comp), _strip(scomp), (*prefix, step), seen | {key})
+
+    def _differs_below(self, req: Type | None, sem: Type | None) -> bool:
+        """Whether a position below the head of *req*, at any depth, holds
+        a refinement the source type *sem* does not hold there.
+
+        Each pair of types, the target's and the source's, is visited once.
+        The pair, and not the target alone: a source whose instantiation
+        comes round more slowly than the target's (mutually recursive types
+        that rotate their parameters) differs only where the pair has not
+        repeated yet.  The pairs are finite, as every instance a checked
+        data type reaches is (E129)."""
+        visited: set[tuple[str, str]] = set()
+        if self._difference_reachable(req, sem, visited):
+            return True
+        # Nothing was found from any pair visited, so each has the answer.
+        self._differing.update(dict.fromkeys(visited, False))
+        return False
+
+    def _difference_reachable(
+        self, req: Type | None, sem: Type | None,
+        visited: set[tuple[str, str]],
+    ) -> bool:
+        """One step of `_differs_below`'s walk, *visited* shared by every
+        step of the call.  True is remembered for the pair; False is the
+        caller's to remember, since a pair met again inside its own walk
+        answers False there whatever the walk goes on to find."""
+        if not isinstance(req, AdtType):
+            return False
+        pair = (repr(req), repr(sem))
+        known = self._differing.get(pair)
+        if known is not None:
+            return known
+        if pair in visited:
+            return False
+        visited.add(pair)
+        if any((isinstance(comp, RefinedType)
+                and not _same_refinement(scomp, comp))
+               or self._difference_reachable(
+                   _strip(comp), _strip(scomp), visited)
+               for _step, comp, scomp in self._components(req, sem)):
+            self._differing[pair] = True
+            return True
+        return False
+
+    def _components(
+        self, req: AdtType, sem: Type | None,
+    ) -> Iterator[tuple[str, Type, Type | None]]:
+        """The positions one level below *req*, each with its step, its type
+        and the type the source *sem* has there (``None`` where it has
+        none): a `Tuple`'s components, a container's elements, and every
+        constructor's fields."""
+        source = sem if isinstance(sem, AdtType) else None
         if req.name == "Tuple":
+            have = source.type_args if source is not None else ()
             for i, comp in enumerate(req.type_args):
-                scomp = (sb.type_args[i]
-                         if isinstance(sb, AdtType) and len(sb.type_args) > i
-                         else None)
-                step = (f"Tuple.{i}",)
-                if isinstance(comp, RefinedType) and not _same_refinement(scomp, comp):
-                    yield prefix + step, comp
-                yield from self._refined_paths(
-                    _strip(comp), scomp, prefix + step, deeper, recursive)
+                yield f"Tuple.{i}", comp, (have[i] if i < len(have) else None)
             return
         if req.name in carriers.CARRIER_POSITIONS:
+            elements = {c.kind: c.element_type
+                        for c in carriers.element_carriers(source)}
             for carrier in carriers.element_carriers(req):
-                scar = {c.kind: c for c in carriers.element_carriers(sb)}.get(carrier.kind)
-                sel = scar.element_type if scar else None
-                step = (carrier.kind,)
-                if (isinstance(carrier.element_type, RefinedType)
-                        and not _same_refinement(sel, carrier.element_type)):
-                    yield prefix + step, carrier.element_type
-                yield from self._refined_paths(
-                    _strip(carrier.element_type), sel, prefix + step, deeper,
-                    recursive)
+                yield (carrier.kind, carrier.element_type,
+                       elements.get(carrier.kind))
             return
         for ctor in self.ctors(req.name):
-            fr = self.ftypes(ctor, req)
-            fs = self.ftypes(ctor, sb) if isinstance(sb, AdtType) else None
-            if fr is None:
+            fields = self.ftypes(ctor, req)
+            if fields is None:
                 continue
-            for i, f in enumerate(fr):
-                sf = fs[i] if fs is not None and i < len(fs) else None
-                step = (f"{ctor}.{i}",)
-                if isinstance(f, RefinedType) and not _same_refinement(sf, f):
-                    yield prefix + step, f
-                yield from self._refined_paths(
-                    _strip(f), sf, prefix + step, deeper, recursive)
+            have = (self.ftypes(ctor, source) or ()
+                    if source is not None else ())
+            for i, comp in enumerate(fields):
+                yield f"{ctor}.{i}", comp, (have[i] if i < len(have) else None)
 
     # -- binders --------------------------------------------------------
 

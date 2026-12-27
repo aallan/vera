@@ -15,17 +15,16 @@ import sys
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from io import BytesIO, StringIO
+from io import BytesIO
 from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 import wasmtime
 
-from vera.builtins import HOST_FAMILIES, host_failure, host_import
+from vera.builtins import HOST_FAMILIES, host_import
 from vera.runtime import runtime_export
 from vera.runtime.async_http import register_async
-from vera.runtime.boundary import failure_valued
 from vera.wasm.helpers import WORK_COUNTERS, CellNames
 from vera.runtime.heap import (
     InstanceCaller,
@@ -38,8 +37,8 @@ from vera.runtime.heap import (
     _read_bytes_at,
     _read_string_export,
     _read_wasm_string,
-    build_request_adt,
-    decode_response_adt,
+    call_vera_request,
+    call_vera_response,
 )
 from typing import cast
 
@@ -48,9 +47,10 @@ from vera.runtime.http import register_http
 from vera.runtime.db import register_db
 from vera.runtime.inference import register_inference
 from vera.runtime.random import register_random
-from vera.runtime.regex import register_regex
 from vera.envflags import flag_enabled
+from vera.runtime.output import LiveOutput
 from vera.runtime.state import register_state
+from vera.runtime.text import safe_utf8_decode
 from vera.runtime.traps import (
     WasmTrapError as WasmTrapError,  # re-export: part of execute()'s contract
 )
@@ -111,11 +111,11 @@ class CompileResult:
     # nothing about which type a pointer points at.
     #
     # Consumed by `validate_handler` (`vera/runtime/server.py`), the
-    # guard both serving surfaces share, which marshals a host
-    # `HttpRequestData` into a guest `Request` and decodes the returned
-    # pointer as a `Response` — raw linear-memory work that is only
-    # sound if `handle` really has those types.  Populated in
-    # `compile_program` via `_declared_adt_name`, whose docstring gives
+    # guard both serving surfaces share.  Each passes `handle` a pointer
+    # to a guest `Request` and reads the returned pointer as a
+    # `Response`: raw linear-memory work that is only sound if `handle`
+    # really has those types.  Populated in
+    # `compile_program` via `naming.declared_adt_name`, whose docstring gives
     # the resolution rules (aliases resolved, refinements transparent,
     # `Future<T>` and type arguments deliberately not stripped).
     fn_adt_signatures: dict[
@@ -211,7 +211,9 @@ class ExecuteResult:
     # ADT returns where element-aware formatting would be needed,
     # None for void/Unit functions.
     value: int | float | str | None
-    stdout: str  # Captured IO.print output
+    # What IO.print wrote: the captured bytes, read as UTF-8 by the one
+    # function that does so (`vera.runtime.text.safe_utf8_decode`).
+    stdout: str
     state: dict[str, int | float] = field(default_factory=dict)
     exit_code: int | None = None  # Set by IO.exit
     # stderr is last so the positional constructor shape pre-#463
@@ -233,6 +235,11 @@ class ExecuteResult:
     # {"status": int, "headers": dict[str, str], "body": str}.
     # None for ordinary (non-http_request) executions.
     http_response: dict[str, object] | None = None
+    # Why the module refused the request, so that the handler was not
+    # called, or the handler's response, which cannot be written as
+    # returned; None where it refused neither.
+    http_bad_request: str | None = None
+    http_bad_response: str | None = None
     # #706: the exported ``$heap_ptr`` bump frontier (monotonic
     # high-water mark of bytes ever allocated) read after the program
     # returns.  A Map or Set is a trie in the module's heap (#1676):
@@ -286,12 +293,14 @@ def compile(
 
 @dataclass
 class HttpRequestData:
-    """One HTTP request for a `vera serve` handler call (#305)."""
+    """What `vera serve` read of one HTTP request (#305): bytes, the header
+    fields in the order received.  What the handler is given of it is the
+    module's answer (`vera_request`, `vera/library/serve.vera`)."""
 
-    method: str
-    path: str
-    headers: dict[str, str]
-    body: str
+    method: bytes
+    path: bytes
+    fields: list[tuple[bytes, bytes]]
+    body: bytes
 
 
 def dropped_entry_message(
@@ -412,9 +421,8 @@ class _ExactLinker:
     """Defines on the real linker exactly the module's own imports.
 
     A family's binder may define more of its family than the module
-    imports (``register_regex`` defines all four); this keeps only the ones the
-    module declares and records them, so the module's imports are bound
-    exactly and an unbound one can be named.
+    imports; this keeps only the ones the module declares and records them,
+    so the module's imports are bound exactly and an unbound one can be named.
     """
 
     def __init__(self, linker: wasmtime.Linker, imported: set[str]) -> None:
@@ -426,12 +434,6 @@ class _ExactLinker:
                     func: Callable[..., Any], access_caller: bool = False) -> None:
         if module != "vera" or name not in self._imported or name in self.defined:
             return
-        row = host_import(name)
-        if row is not None and host_failure(row):
-            # #1502: a built-in whose result has a failure value returns it
-            # for any exception its host raises (spec §12.7.4).
-            assert access_caller  # noqa: S101 — every such binding takes the caller
-            func = failure_valued(row.serves, func)
         self._linker.define_func(module, name, ty, func, access_caller=access_caller)
         self.defined.add(name)
 
@@ -460,7 +462,6 @@ def _bind_async(linker: Any, names: set[str], env: HostEnv) -> None:
 #: each import's row names.
 HOST_BINDERS: Mapping[str, Binder] = {
     "io": _bind_own,
-    "regex": lambda linker, names, env: register_regex(linker),
     "wrap": _bind_own,
     "http": lambda linker, names, env: register_http(linker, names),
     "async": _bind_async,
@@ -555,9 +556,10 @@ def execute(
         ``os.environ``.
     capture_stderr : bool
         If *True*, ``IO.stderr`` writes are captured into
-        ``ExecuteResult.stderr`` (an in-memory ``StringIO``) rather
-        than forwarded to ``sys.stderr``.  Default ``False`` —
-        matches the pre-#463 behaviour where there was no stderr.
+        ``ExecuteResult.stderr`` rather than forwarded to
+        ``sys.stderr``, which receives them as ``tee_stdout`` describes
+        for ``sys.stdout``.  Default ``False`` — matches the pre-#463
+        behaviour where there was no stderr.
     tee_stdout : bool
         If *True*, ``IO.print`` writes are *both* appended to the
         in-memory ``output_buf`` (so ``ExecuteResult.stdout`` and
@@ -568,6 +570,16 @@ def execute(
         JSON mode and tests, broken for animations and TUIs).
         ``cmd_run`` text mode opts in so interactive output appears
         in real time (#543).
+
+        The stream receives the program's bytes: they go to its binary
+        layer (``sys.stdout.buffer``) after its text layer is flushed, so
+        neither its encoding nor its newline rule applies to them, and
+        they keep their place among text written to the stream.  A stream
+        with no binary layer (an ``io.StringIO``, a notebook's stdout), or
+        one that is not an ``io.TextIOBase``, is handed the output as
+        text instead, one ``write`` for each of the program's, and what it
+        does with a ``"\\n"`` or with a character its encoding lacks is
+        its own (``vera.runtime.output``, #1731).
     check_int_args : bool
         If *True* (the default), an integer in ``args`` outside its
         parameter type's range (a ``@Nat`` holds ``0 .. 2^63 - 1``, an
@@ -585,8 +597,9 @@ def execute(
     linker = wasmtime.Linker(engine)
     store = wasmtime.Store(engine)
 
-    # Captured output from IO.print
-    output_buf = StringIO()
+    # Captured output from IO.print: the program's bytes, read as text only
+    # for the caller (`_stdout_text`).
+    output_buf = bytearray()
 
     # The standard input given in place of the process's, as bytes.  A str
     # with no UTF-8 bytes (a lone surrogate) is refused here, before the
@@ -608,7 +621,16 @@ def execute(
     # stderr buffer for IO.stderr — only captured when requested
     # (default: fall through to real sys.stderr so CLI-style programs
     # see error output where they expect it).
-    stderr_buf: StringIO | None = StringIO() if capture_stderr else None
+    stderr_buf: bytearray | None = bytearray() if capture_stderr else None
+
+    live_stdout = LiveOutput(lambda: sys.stdout)
+    live_stderr = LiveOutput(lambda: sys.stderr)
+
+    def _stdout_text() -> str:
+        return safe_utf8_decode(output_buf)
+
+    def _stderr_text() -> str:
+        return safe_utf8_decode(stderr_buf) if stderr_buf is not None else ""
 
     # #573: introspection hook for tests verifying GC reclamation of
     # host-side stores.  Populated by reference inside the async
@@ -627,9 +649,9 @@ def execute(
     # IO host functions
     # -----------------------------------------------------------------
     #
-    # IO stays inline in execute() BY DESIGN (#421).  The twelve optional
-    # effect families (Regex/Http/Async/Inference/Random/State among
-    # them) were extracted to vera/runtime/ because
+    # IO stays inline in execute() BY DESIGN (#421).  The optional
+    # effect families (Http, Async, Inference, DB, Random and State)
+    # were extracted to vera/runtime/ because
     # each is a pluggable WASM<->library adapter whose coupling to execute()
     # is minimal: most are stateless and bound for a module that imports their
     # family's rows; the two
@@ -653,25 +675,25 @@ def execute(
 
     # Host function: vera.print(ptr: i32, len: i32) -> ()
     def host_print(caller: wasmtime.Caller, ptr: int, length: int) -> None:
-        # `_read_wasm_string` decodes via `safe_utf8_decode` (errors="replace"),
-        # so an upstream codegen bug producing a corrupt String (ptr, len) pair
-        # surfaces as U+FFFD in the user's output rather than a raw Python
-        # `UnicodeDecodeError` escaping wasmtime's trampoline as a "python
-        # exception" cause (#589 / #592).  A user-level program must never
-        # produce a Python traceback regardless of what it does — the
-        # WasmTrapError contract from #516/#522/#547 holds here too.
-        text = _read_wasm_string(caller, ptr, length)
+        # The String's bytes, unchanged (#1731): the host neither decodes
+        # nor encodes them, and translates no line ending.  A corrupt String
+        # (ptr, len) pair from an upstream codegen bug is therefore no
+        # `UnicodeDecodeError` here, and where the capture is read as text
+        # `safe_utf8_decode` gives U+FFFD (#589 / #592).  A user-level
+        # program must never produce a Python traceback regardless of what
+        # it does — the WasmTrapError contract from #516/#522/#547 holds
+        # here too.
+        data = _read_bytes_at(caller, ptr, length)
         # Always capture into output_buf so ExecuteResult.stdout and
         # WasmTrapError.stdout reflect every byte the program printed
         # (the trap-preservation contract from #522 must hold even
         # when we mirror live to sys.stdout).
-        output_buf.write(text)
+        output_buf.extend(data)
         # tee_stdout (#543) mirrors writes live to sys.stdout with an
         # explicit flush, so animations / progress bars / TUIs see
         # output as it happens instead of one buffered burst at exit.
         if tee_stdout:
-            sys.stdout.write(text)
-            sys.stdout.flush()
+            live_stdout.write(data)
 
     print_type = wasmtime.FuncType(
         [wasmtime.ValType.i32(), wasmtime.ValType.i32()],
@@ -788,14 +810,12 @@ def execute(
     def host_stderr(
         caller: wasmtime.Caller, ptr: int, length: int,
     ) -> None:
-        # Safe-decoded via `_read_wasm_string` for the same reason as
-        # `host_print` — IO.stderr must never crash Python (#589 / #592).
-        text = _read_wasm_string(caller, ptr, length)
+        # The String's bytes, unchanged, as `host_print` moves them.
+        data = _read_bytes_at(caller, ptr, length)
         if stderr_buf is not None:
-            stderr_buf.write(text)
+            stderr_buf.extend(data)
         else:
-            sys.stderr.write(text)
-            sys.stderr.flush()
+            live_stderr.write(data)
 
     stderr_type = wasmtime.FuncType(
         [wasmtime.ValType.i32(), wasmtime.ValType.i32()],
@@ -1192,23 +1212,8 @@ def execute(
     expected = len(func_type.params)
     given = len(call_args)
     if http_request is not None:
-        # #305: build the prelude Request ADT in guest memory and call
-        # the handler with its pointer.  The layout comes from THIS
-        # compilation (result.adt_layouts) — offsets are never
-        # hardcoded.  All intermediate allocations are shadow-rooted
-        # inside build_request_adt; the returned pointer is rooted by
-        # the handler's own GC prologue on entry.
-        req_layout = result.adt_layouts["Request"]["Request"]
-        # InstanceCaller implements the exact caller protocol the heap
-        # helpers use (export lookup + store-context delegation); the
-        # cast is the contained alternative to retyping every helper.
-        ic = cast("wasmtime.Caller", InstanceCaller(store, instance))
-        request_ptr = build_request_adt(
-            ic, req_layout,
-            http_request.method, http_request.path,
-            http_request.headers, http_request.body,
-        )
-        call_args = [request_ptr]
+        # #305: the handler's one argument is the `Request` the module
+        # makes of what the driver read, below.
         given = 1
 
     if raw_args is None and http_request is None and check_int_args:
@@ -1251,9 +1256,35 @@ def execute(
         )
         raise ArgumentRefusal(msg)
 
+    http_response: dict[str, object] | None = None
+    http_bad_request: str | None = None
+    http_bad_response: str | None = None
     try:
         try:
-            raw_result = func(store, *call_args)
+            if http_request is None:
+                raw_result = func(store, *call_args)
+            else:
+                # InstanceCaller implements the exact caller protocol the
+                # heap helpers use (export lookup + store-context
+                # delegation); the cast is the contained alternative to
+                # retyping every helper.
+                ic = cast("wasmtime.Caller", InstanceCaller(store, instance))
+                raw_result = None
+                request = call_vera_request(
+                    ic, http_request.method, http_request.path,
+                    http_request.fields, http_request.body)
+                if isinstance(request, str):
+                    http_bad_request = request
+                else:
+                    raw_result = func(store, request)
+                    assert isinstance(raw_result, int)  # noqa: S101 — a `Response`
+                    response = call_vera_response(
+                        ic, result.adt_layouts["Response"]["Response"],
+                        raw_result, head=http_request.method == b"HEAD")
+                    if isinstance(response, str):
+                        http_bad_response = response
+                    else:
+                        http_response = response
         finally:
             # #841: tear the worker pool down on every exit path.
             # Pending (never-started) futures are cancelled; in-flight
@@ -1273,8 +1304,8 @@ def execute(
         # reclamation happened before exit).
         return ExecuteResult(
             value=None,
-            stdout=output_buf.getvalue(),
-            stderr=stderr_buf.getvalue() if stderr_buf is not None else "",
+            stdout=_stdout_text(),
+            stderr=_stderr_text(),
             state={k: v[-1] for k, v in state_store.items()},
             exit_code=exit_exc.code,
             host_store_sizes={
@@ -1311,8 +1342,8 @@ def execute(
         # propagation safe, so the mapping moves to one place.
         return ExecuteResult(
             value=None,
-            stdout=output_buf.getvalue(),
-            stderr=stderr_buf.getvalue() if stderr_buf is not None else "",
+            stdout=_stdout_text(),
+            stderr=_stderr_text(),
             state={k: v[-1] for k, v in state_store.items()},
             exit_code=130,
             host_store_sizes={
@@ -1329,8 +1360,8 @@ def execute(
             if isinstance(cause, _VeraExit):
                 return ExecuteResult(
                     value=None,
-                    stdout=output_buf.getvalue(),
-                    stderr=stderr_buf.getvalue() if stderr_buf is not None else "",
+                    stdout=_stdout_text(),
+                    stderr=_stderr_text(),
                     state={k: v[-1] for k, v in state_store.items()},
                     exit_code=cause.code,
                     host_store_sizes={
@@ -1414,8 +1445,8 @@ def execute(
         )
         raise WasmTrapError(
             message,
-            stdout=output_buf.getvalue(),
-            stderr=stderr_buf.getvalue() if stderr_buf is not None else "",
+            stdout=_stdout_text(),
+            stderr=_stderr_text(),
             kind=kind,
             frames=frames,
             fix=fix,
@@ -1467,24 +1498,15 @@ def execute(
     else:
         value = int(raw_result)
 
-    http_response: dict[str, object] | None = None
-    if http_request is not None:
-        # #305: decode the handler's Response ADT (read-only — guest
-        # execution has finished, nothing allocates during the read).
-        resp_layout = result.adt_layouts["Response"]["Response"]
-        assert isinstance(raw_result, int)  # noqa: S101 — handler returns i32 ptr
-        http_response = decode_response_adt(
-            cast("wasmtime.Caller", InstanceCaller(store, instance)),
-            resp_layout, raw_result,
-        )
-
     return ExecuteResult(
         value=value,
-        stdout=output_buf.getvalue(),
-        stderr=stderr_buf.getvalue() if stderr_buf is not None else "",
+        stdout=_stdout_text(),
+        stderr=_stderr_text(),
         state={k: v[-1] for k, v in state_store.items()},
         host_store_sizes={k: len(v) for k, v in _host_store_refs.items()},
         peak_heap_bytes=_peak_heap_bytes(),
         work=_work_counts(),
         http_response=http_response,
+        http_bad_request=http_bad_request,
+        http_bad_response=http_bad_response,
     )

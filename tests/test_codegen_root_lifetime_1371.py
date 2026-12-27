@@ -446,7 +446,7 @@ class TestCallResultsAreRootedWhereTheyLand1379:
 
     The `Decimal` built-ins are the module's own functions now (#1731), so
     their epilogues root their results and their cells pin the behaviour, not
-    the landing rule; `host-result-sibling-alloc`, on `regex_replace`, is the
+    the landing rule; `host-result-sibling-alloc`, on `IO.get_env`, is the
     cell whose result a host import lands.  What follows is the evidence as
     it stood while they were host imports.
 
@@ -521,17 +521,16 @@ class TestCallResultsAreRootedWhereTheyLand1379:
 """,
                 1,
             ),
-            # The same shape over a host import: a `Result` the host built,
+            # The same shape over a host import: an `Option` the host built,
             # while the sibling argument allocates.  Wrong at every pad with
             # `_root_landed_value` disabled.
             (
                 """public fn main(@Unit -> @String)
   requires(true)
   ensures(true)
-  effects(pure)
+  effects(<IO>)
 {
-  result_unwrap_or(regex_replace("a-b", "-", "1234567890"),
-                   string_concat("fall", "back"))
+  option_unwrap_or(IO.get_env("VERA_LANDED_1379"), string_concat("fall", "back"))
 }
 """,
                 "a1234567890b",
@@ -683,7 +682,8 @@ public fn main(@Unit -> @Int)
     ) -> None:
         monkeypatch.setenv("VERA_EAGER_GC", "1")
         result = execute(
-            _compile_ok(_with_pad(source, pad)), fn_name="main", args=[])
+            _compile_ok(_with_pad(source, pad)), fn_name="main", args=[],
+            env_vars={"VERA_LANDED_1379": "a1234567890b"})
         assert result.value == expected
 
 
@@ -768,10 +768,10 @@ class TestCrashingCellsRunOutOfProcess1379:
 # The scalar primitives, whose returns are values rather than references.
 _SCALAR_RETURNS = frozenset({"Int", "Nat", "Bool", "Byte", "Float64", "Unit"})
 
-# The wrapper families whose host calls this pin MUST observe.  Derived from
+# The families whose generated functions' calls this pin MUST observe.  Derived from
 # the registry rather than written out, so a heap-returning builtin added to
 # one of them fails here until the fixture exercises it.
-_WRAPPER_FAMILIES = ("regex", "map", "set")
+_WRAPPER_FAMILIES = ("map", "set")
 
 _PUSH_OF = re.compile(r"global\.get \$gc_sp\s+local\.get (\d+)\s+i32\.store")
 # A host import, or one of the module's generated `Map` / `Set` functions
@@ -811,35 +811,12 @@ public fn exercise(@Unit -> @Int)
   ensures(true)
   effects(pure)
 {
-  string_length(result_unwrap_or(regex_replace("a", "a", "bc"), ""))
-  + array_length(result_unwrap_or(regex_find_all("a", "a"), []))
-  + bool_code(result_unwrap_or(regex_match("a", "a"), false))
-  + option_code(result_unwrap_or(regex_find("a", "a"), None))
-  + map_size(map_remove(map_insert(map_new(), "k", 1), "k"))
+  map_size(map_remove(map_insert(map_new(), "k", 1), "k"))
   + opt_int(map_get(map_insert(map_new(), "j", 5), "j"))
   + array_length(map_keys(map_insert(map_new(), "a", 1)))
   + array_length(map_values(map_insert(map_new(), "b", 2)))
   + set_size(set_remove(set_add(set_new(), 1), 1))
   + array_length(set_to_array(set_add(set_new(), 9)))
-}
-
-private fn option_code(@Option<String> -> @Int)
-  requires(true)
-  ensures(@Int.result >= 0)
-  effects(pure)
-{
-  match @Option<String>.0 {
-    Some(@String) -> string_length(@String.0),
-    None -> 0
-  }
-}
-
-private fn bool_code(@Bool -> @Int)
-  requires(true)
-  ensures(@Int.result >= 0)
-  effects(pure)
-{
-  if @Bool.0 then { 1 } else { 0 }
 }
 
 private fn opt_int(@Option<Int> -> @Int)
@@ -921,9 +898,10 @@ class TestEveryHeapReturningHostCallIsRooted1379:
         """Non-vacuity, and a gate on new builtins.
 
         The assertion above holds trivially over a fixture that calls
-        nothing.  The wrapper families are where the per-site pushes lived,
-        and `regex` is the built-ins a host import serves, so every heap-returning builtin in
-        them must appear — a new one fails here until the fixture calls it.
+        nothing.  The `Map` and `Set` families are where the per-site pushes
+        lived, and no host import serves a built-in now (#1731), so every
+        heap-returning builtin in them must appear — a new one fails here
+        until the fixture calls it.
         """
         expected = {
             name for name in _heap_returning_builtins()
@@ -936,7 +914,7 @@ class TestEveryHeapReturningHostCallIsRooted1379:
             f"the fixture does not exercise {sorted(missing)}, so the pin "
             "says nothing about them"
         )
-        assert len(expected) >= 14, (
+        assert len(expected) >= 10, (
             f"only {len(expected)} wrapper-family builtins return a heap "
             "value; the registry derivation has probably broken"
         )
@@ -952,11 +930,9 @@ _NEEDS_ALLOC_EXEMPT = {
     # The scoping wrapper only runs when the lowering it wraps ALREADY
     # pushed, and it raises `CodegenInvariantError` if the flag is unset.
     "vera/wasm/context.py:_scope_shadow_roots",
-    # The text of the generated Map and Set functions (#1676); the two
-    # sites that emit it, `_collection_fn` and `_export_host_string_maps`,
-    # set the flag.
+    # The text of the generated Map and Set functions (#1676); the
+    # site that emits it, `_collection_fn`, sets the flag.
     "vera/wasm/hamt.py:_push",
-    "vera/wasm/hamt.py:_op_from_arrays",
     # #1719: the push one level down.  `gc_shadow_push_slot` is the helper
     # every reserved slot goes through (its callers are swept and set the
     # flag); `_emit_shadow_push` and `_emit_register_wrapper` are the

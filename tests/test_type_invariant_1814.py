@@ -1764,38 +1764,6 @@ def test_a_premise_held_is_omitted_up_to_its_bound_names() -> None:
     assert not same(smt, x >= 0)
 
 
-def test_kills_1928_alpha_equal_reads_inside_an_app_and_tells_bound_names() -> None:
-    """`_alpha_equal` below the top: two terms that are not `eq` but differ
-    only in a quantifier's bound name inside an app are equal; two bound
-    variables at one position, and a bound variable facing an app, are
-    not."""
-    import z3
-
-    from vera.verifier import _alpha_equal
-
-    x = z3.Int("x")
-    i, j = z3.Int("i"), z3.Int("j")
-    a = z3.Array("a", z3.IntSort(), z3.IntSort())
-    qi = z3.ForAll([i], z3.Implies(i >= 0, a[i] >= 0))
-    qj = z3.ForAll([j], z3.Implies(j >= 0, a[j] >= 0))
-    inside_i, inside_j = z3.And(qi, x >= 0), z3.And(qj, x >= 0)
-    assert not inside_i.eq(inside_j)
-    assert _alpha_equal(inside_i, inside_j)
-    assert _alpha_equal(z3.Not(inside_i), z3.Not(inside_j))
-    # The same bound variables in the other order: `a[i] < a[j]` against
-    # `a[j] < a[i]` (de Bruijn indices 1, 0 against 0, 1).
-    assert not _alpha_equal(z3.ForAll([i, j], a[i] < a[j]),
-                            z3.ForAll([i, j], a[j] < a[i]))
-    # A bound variable facing a constant at one position.
-    assert not _alpha_equal(z3.ForAll([i], a[i] >= 0),
-                            z3.ForAll([i], a[0] >= 0))
-    assert not _alpha_equal(z3.ForAll([i], a[0] >= 0),
-                            z3.ForAll([i], a[i] >= 0))
-    # A quantifier facing a formula that is not one, on either side.
-    assert not _alpha_equal(qi, x >= 0)
-    assert not _alpha_equal(x >= 0, qi)
-
-
 _CHAIN = "private data Chain {\n  End,\n  Link(Nat, Chain)\n}\n\n"
 
 #: A recursion over a data type with a `Nat` field (#1928, the generator's
@@ -1895,9 +1863,9 @@ def test_repro_1928_a_call_result_of_a_nat_field_type_keeps_the_ensures() -> Non
 #: row `g(..) + 1` is `verified` only where the guard omits them as held:
 #: a tail one level and two levels down, a generic list's tail (read
 #: through the instantiation), a tuple's component.  `notparam` matches a
-#: call's result, no component of its parameter, whose return type's
-#: ranges (#1963) do not meet the guard's at the tail: its row is not
-#: `verified`.  `ptail` passes a tail whose field is refined, and a
+#: call's result, no component of its parameter; its return type states of
+#: the tail (#1963) the one fact the guard asks (#1731), so its row is
+#: `verified` too.  `ptail` passes a tail whose field is refined, and a
 #: refinement below the head is never omitted (E506), but the arm's binder
 #: of the tail reads the level its type states of it (#1930), which is
 #: what the guard asks: its row is `verified`.
@@ -2012,15 +1980,33 @@ private fn ptail(@PChain -> @Int)
 
 
 def test_kills_1928_a_component_of_the_parameter_passed_on_is_held() -> None:
-    """The held range part of a component decides the row; a value that
-    is no component of the parameter, and a refined component, are not
-    held."""
+    """The held range part of a component decides the row, of a call's
+    result as of the parameter: its return type states the same fact of the
+    tail (#1731)."""
     statuses = _statuses(_COMPONENT_PASSED_ON)
     rows = {fn: [s for kd, s, _c in statuses[fn] if kd == "int_overflow"]
             for fn in ("tail1", "tail2", "gen", "tup", "notparam", "ptail")}
-    for fn in ("tail1", "tail2", "gen", "tup", "ptail"):
+    for fn in ("tail1", "tail2", "gen", "tup", "notparam", "ptail"):
         assert rows[fn] == ["verified"], (fn, rows)
-    assert rows["notparam"] and "verified" not in rows["notparam"], rows
+
+
+def test_a_component_of_a_calls_result_passed_on_runs_as_proved() -> None:
+    """`notparam`'s row, proved since #1731, against runs at the smallest and
+    the largest `Nat` in the tail; an `ensures` that is false of the same
+    call is not proved."""
+    go = _fn("public", "go(@Nat -> @Int)", "true",
+             "notparam(Link(1, Link(@Nat.0, End)))")
+    for leaf in (0, INT_MAX):
+        ran = pipeline.run(_COMPONENT_PASSED_ON + "\n" + go, "go", [leaf],
+                           file=FILE)
+        assert (ran.trap, ran.value) == (None, 1)
+    head, mark, rest = _COMPONENT_PASSED_ON.partition(
+        "private fn notparam(@Chain -> @Int)\n  requires(true)\n")
+    assert mark
+    false = head + mark + rest.replace(
+        "ensures(true)", "ensures(@Int.result == 2)", 1)
+    assert [s for kd, s, _c in _statuses(false)["notparam"]
+            if kd == "ensures"] == ["violated"]
 
 
 #: The recursions above over a `Pos` field: a refinement below the head can
@@ -2256,10 +2242,9 @@ def _assert_the_narrowing_is_not_proved(source: str) -> None:
 
 
 def test_kills_1928_a_nat_field_three_levels_down_is_held_by_the_guard() -> None:
-    """The deepest level the walk unfolds of a named value
-    (`_RECURSIVE_UNFOLDING` levels below the head): the argument is a
-    construction, unfolded whole, so the guard holds the field there and
-    the callee's restating `ensures` does not prove the caller's
+    """The argument is a construction, each of whose levels has to earn what
+    the guard asks (#1731), so the guard holds the field three levels down
+    and the callee's restating `ensures` does not prove the caller's
     narrowing."""
     _assert_the_narrowing_is_not_proved(_restating_program(3))
 
@@ -2284,15 +2269,15 @@ def _boxed_restating_program(depth: int) -> str:
 
 
 def test_kills_1928_a_recursion_is_counted_by_its_own_type() -> None:
-    """A chain inside a `Box`: the construction is unfolded through both
-    types, so the field three levels into the chain is held."""
+    """A chain inside a `Box`: the construction is read through both types,
+    so the field three levels into the chain is held."""
     _assert_the_narrowing_is_not_proved(_boxed_restating_program(3))
 
 
-def _assert_held_below_the_unfolding(source: str) -> None:
+def _assert_held_at_depth(source: str) -> None:
     """The narrowing is not proved, and neither is its subtraction's
-    `int_overflow` row: below the unfolding the callee's restating `ensures`
-    is assumed only under a guard the construction must meet."""
+    `int_overflow` row: the callee's restating `ensures` is assumed only
+    under a guard the construction must meet."""
     _assert_the_narrowing_is_not_proved(source)
     verified = pipeline.verify(source, file=FILE)
     rows = [(o.kind, o.expr_text, o.status) for o in verified.obligations
@@ -2303,24 +2288,22 @@ def _assert_held_below_the_unfolding(source: str) -> None:
 
 
 def test_kills_1928_a_nat_field_four_levels_down_is_held_by_the_guard() -> None:
-    """The level below the deepest the walk unfolds of a named value: the
-    argument is a construction, whose own levels are unfolded whole, so the
-    guard holds the field four levels down.  Counting the construction's
-    levels against the bound leaves the field unguarded, and both rows are
+    """The guard holds the field four levels down a construction.  A guard
+    that stops above it leaves the field unguarded, and both rows are
     `verified` while `k(0)` traps."""
-    _assert_held_below_the_unfolding(_restating_program(4))
+    _assert_held_at_depth(_restating_program(4))
 
 
 def test_kills_1928_a_nat_field_five_levels_down_is_held_by_the_guard() -> None:
-    """One level further: a construction is unfolded at every depth, not
-    to a larger bound."""
-    _assert_held_below_the_unfolding(_restating_program(5))
+    """One level further: a construction is held at every depth, not to a
+    larger bound."""
+    _assert_held_at_depth(_restating_program(5))
 
 
 def test_kills_1928_a_boxed_nat_field_four_levels_down_is_held() -> None:
-    """The four-level chain inside a `Box`: the construction is unfolded
-    through the other type too."""
-    _assert_held_below_the_unfolding(_boxed_restating_program(4))
+    """The four-level chain inside a `Box`: the construction is held through
+    the other type too."""
+    _assert_held_at_depth(_boxed_restating_program(4))
 
 
 _G_RESULT_ZERO = _fn("private", "g(@Chain -> @Int)", "@Int.result == 0", "0")
@@ -2356,22 +2339,20 @@ def _assert_a_literal_chain_meets_the_guard(depth: int) -> None:
 
 
 def test_kills_1928_a_literal_chain_three_deep_meets_the_guard() -> None:
-    """Counting a construction's levels against the bound leaves the opaque
-    part below them unmet, and the row falls to Tier 3."""
+    """Each level earns the fact the guard asks of it (#1731); one that does
+    not leaves the guard unmet, and the row falls to Tier 3."""
     _assert_a_literal_chain_meets_the_guard(3)
 
 
 def test_kills_1928_a_literal_chain_four_deep_meets_the_guard() -> None:
-    """The same one level deeper, past the bound wherever it is counted."""
+    """The same one level deeper."""
     _assert_a_literal_chain_meets_the_guard(4)
 
 
 def test_kills_1928_a_construction_over_a_parameter_meets_the_guard() -> None:
-    """`Link(5, @Chain.0)`: the construction's level is not counted, so the
-    guard cuts the parameter where the caller's premise does and asks the
-    opaque part that premise states.  Counting the construction's level
-    cuts the parameter one level higher in the guard than in the premise,
-    and the row falls to Tier 3."""
+    """`Link(5, @Chain.0)`: the guard asks the one opaque fact of the
+    parameter, and the level the caller's premise states of the parameter
+    earns it (#1731)."""
     source = (_CHAIN + _G_RESULT_ZERO + "\n" + _fn(
         "public", "k2(@Chain -> @Int)", "true",
         "g(Link(5, @Chain.0)) + 9223372036854775807"))
@@ -2395,8 +2376,8 @@ _G_RESTATES_FOUR = _fn(
 
 def test_kills_1928_a_parameter_passed_whole_meets_the_guard() -> None:
     """A parameter passed whole to a callee that restates its field four
-    levels down: the caller's premise holds the same opaque part of the
-    same term the guard asks, so the callee's `ensures` proves the row."""
+    levels down: the guard asks what the caller's premise holds of the same
+    term, so the callee's `ensures` proves the row."""
     source = (_CHAIN + _G_RESTATES_FOUR + "\n" + _fn(
         "public", "k2(@Chain -> @Int)", "true",
         "g(@Chain.0) + 9223372036854775807"))
@@ -2407,8 +2388,8 @@ def test_kills_1928_a_parameter_passed_whole_meets_the_guard() -> None:
 def test_kills_1928_a_component_passed_on_in_a_recursion_meets_the_guard(
 ) -> None:
     """A component of the parameter passed on, in a recursion: the binder
-    the match introduces is stated by its own premise, so the guard below
-    the unfolding is met and the callee's `ensures` proves the row."""
+    the match introduces is stated by its own premise, so the guard is met
+    and the callee's `ensures` proves the row."""
     body = ("match @Chain.0 {\n    End -> 0,\n    Link(@Nat, @Chain) -> "
             "if @Nat.0 > 3 then { walk(@Chain.0) } else "
             "{ g(@Chain.0) + 9223372036854775807 }\n  }")
@@ -2433,18 +2414,17 @@ def test_kills_1928_a_let_bound_construction_passed_on_is_held() -> None:
     so the narrowing and its subtraction are not proved (before this change
     both were `verified` while `k(0)` traps)."""
     restates = _fn("private", "g(@Chain -> @Int)", _deep_read(4), "0")
-    _assert_held_below_the_unfolding(
+    _assert_held_at_depth(
         _let_bound_program(4, "g(@Chain.0)", restates + "\n"))
 
 
-def test_kills_1928_a_value_from_an_if_is_held_below_the_unfolding() -> None:
-    """A chain four deep that an `if` yields is a value the walk can only
-    name (its term is no constructor application), so the walk cuts it
-    after the unfolding.  The guard there asks the opaque part, which the
-    caller does not hold, so the callee's restating `ensures` is not
-    assumed and the narrowing in the branch is not proved.  With nothing
-    stated at the cutoff the guard asks nothing of the field, and the
-    narrowing is `verified` while `k(0)` traps."""
+def test_kills_1928_a_value_from_an_if_is_held_at_depth() -> None:
+    """A chain four deep that an `if` yields.  The guard asks the opaque
+    fact of its tail, which only the levels of the branch's construction
+    earn (#1731), and one of them holds the unchecked field, so the callee's
+    restating `ensures` is not assumed and the narrowing in the branch is not
+    proved.  With nothing asked of the tail, the narrowing is `verified`
+    while `k(0)` traps."""
     built = _literal_chain(3, "Link(@Int.0 - 1, End)")
     restates = _fn("private", "g(@Chain -> @Int)", _deep_read(4), "0")
     use = (f"let @Chain = if @Int.0 < 100 then {{ {built} }} else {{ End }};"
@@ -2475,26 +2455,26 @@ def _compared_status(source: str) -> str:
     return rows[0]
 
 
-def test_kills_1928_a_parameters_deepest_unfolded_level_is_stated() -> None:
-    """The parameter's field three levels down, the deepest the walk unfolds
-    of a value it can only name, is stated, so the equality is refuted and
-    the `ensures` is `verified`.  A bound met at `>=`, or each level counted
-    twice, cuts one level higher and leaves it unproved."""
+def test_kills_1928_a_parameters_third_level_is_stated() -> None:
+    """The parameter's field three levels down is stated, so the equality is
+    refuted and the `ensures` is `verified`."""
     assert _compared_status(_compared_program(3)) == "verified"
 
 
-def test_kills_1928_a_parameter_is_cut_below_its_unfolding() -> None:
-    """One level further the walk states only the opaque part, which says
-    nothing of the field, so the `ensures` is not proved: the unfolding of a
-    named value stops at `_RECURSIVE_UNFOLDING` levels, not deeper."""
-    assert _compared_status(_compared_program(4)) != "verified"
+def test_kills_1928_a_parameter_is_stated_at_every_level() -> None:
+    """One level further, and two: the construction the parameter is compared
+    with names each level, so each is read (#1731).  Until then the walk
+    stopped at the third, and a true `ensures` was refuted here with a chain
+    no program builds."""
+    assert _compared_status(_compared_program(4)) == "verified"
+    assert _compared_status(_compared_program(5)) == "verified"
 
 
-def test_kills_1928_a_parameters_unfolding_counts_its_own_type() -> None:
-    """The chain inside a `Box` parameter: the levels counted are the
-    chain's own, not the `Box` above them, so the field three levels into
-    the chain is stated.  A key every type shares counts the `Box` too."""
+def test_kills_1928_a_boxed_parameter_is_stated_at_every_level() -> None:
+    """The chain inside a `Box` parameter: both types are read a level at a
+    time."""
     assert _compared_status(_compared_program(3, boxed=True)) == "verified"
+    assert _compared_status(_compared_program(4, boxed=True)) == "verified"
 
 
 def test_repro_1928_a_let_bound_construction_matched_four_deep() -> None:
@@ -2502,12 +2482,12 @@ def test_repro_1928_a_let_bound_construction_matched_four_deep() -> None:
     field: the narrowing is not `verified`, and `k(0)` traps.  The inner
     arm's `Nat` binder is read off a value built here, so its fact is
     withheld from the construction's own narrowing (#1897).  Before that
-    rule the row was `verified` two levels down already, so the shape was
-    never the recursive unfolding's class."""
+    rule the row was `verified` two levels down already, so the depth never
+    decided it."""
     reads = "@Nat.0"
     for _ in range(3):
         reads = f"match @Chain.0 {{ End -> 0, Link(@Nat, @Chain) -> {reads} }}"
-    _assert_held_below_the_unfolding(_let_bound_program(
+    _assert_held_at_depth(_let_bound_program(
         4, f"match @Chain.0 {{ End -> 0, Link(@Nat, @Chain) -> {reads} }}"))
 
 

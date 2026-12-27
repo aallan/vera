@@ -67,6 +67,7 @@ from vera.smt import (
     CalleeScope,
     CallNode,
     Counterexample,
+    RangedValue,
     RefutationStore,
     SlotEnv,
     SmtContext,
@@ -74,6 +75,7 @@ from vera.smt import (
     SortKind,
     evaluation_order,
     resolve_timeout_ms,
+    strip_refinements,
 )
 from vera.lowering import tail_resume_arg
 from vera.types import (
@@ -132,16 +134,6 @@ _TRUNCATED_SCAN = "\x00truncated"
 # wrap at these boundaries at runtime (and, per #798, now trap).
 _I64_MIN = -(2**63)
 _I64_MAX = 2**63 - 1
-
-#: #1814: how many times the invariant walk re-enters a recursive type below
-#: its first occurrence in a value it can only name (a construction's own
-#: levels are not counted).  Each unfolded level is a true fact of every
-#: value, and below the bound the walk states the type's ranges as one opaque
-#: part, so a guard there requires what a premise there assumed.  A Z3 recursive
-#: function stating every level was measured instead: a satisfiable query
-#: over it (a refuted goal two elements down a list) took 93 s where this
-#: takes 0.14 s.
-_RECURSIVE_UNFOLDING = 2
 
 #: The E506 reason shared by the two sub-pattern sites whose SCRUTINEE the SMT
 #: layer cannot project (#1251).  Nothing about the predicate or its base is at
@@ -491,28 +483,6 @@ class ArgumentTarget:
     #: instantiation included (the same resolution as *nested*), or None:
     #: what the callee's proof assumed of it is the guard (#1928).
     declared: Type | None
-
-
-def _alpha_equal(a: z3.ExprRef, b: z3.ExprRef) -> bool:
-    """Whether *a* and *b* are the same formula up to the names of their
-    bound variables (#1928).  A bound variable is a de Bruijn index in the
-    body, so two quantifiers agree when their kind, their variables' sorts
-    and their bodies do; everything else agrees by structure."""
-    if a.eq(b):
-        return True
-    if z3.is_quantifier(a) and z3.is_quantifier(b):
-        return (a.is_forall() == b.is_forall()
-                and a.is_lambda() == b.is_lambda()
-                and a.num_vars() == b.num_vars()
-                and all(a.var_sort(i).eq(b.var_sort(i))
-                        for i in range(a.num_vars()))
-                and _alpha_equal(a.body(), b.body()))
-    # A quantifier facing anything else is no app, so it is unequal here.
-    if not (z3.is_app(a) and z3.is_app(b)):
-        return False
-    return (a.decl().eq(b.decl()) and a.num_args() == b.num_args()
-            and all(_alpha_equal(a.arg(i), b.arg(i))
-                    for i in range(a.num_args())))
 
 
 @dataclass(frozen=True)
@@ -2234,6 +2204,7 @@ class ContractVerifier:
                 smt, target.declared, term,
                 standing=False,  # pragma: no mutate — equivalent: *standing* is read only for its truth (`_type_invariant`'s `if standing and ...`), and None is as false as False; measured (full digest SAME with `bool(standing)` logged)
             )
+            self._earn_ranges(smt, target.declared, term)
             # #1928: what the caller's premise states of the argument by
             # representation or construction where the argument is a
             # component of one of its parameters: its range parts alone.  A
@@ -2249,10 +2220,11 @@ class ContractVerifier:
                         standing=False,  # pragma: no mutate — equivalent: *standing* only tags facts for the premise screen, and these are built with a fresh bound name, so no premise it reads shares an id with them; measured (digest SAME with the standing argument left out of the log)
                     ).range_parts(),
                     source=None, term=term, smt=smt) if z3.is_expr(f)]
+            component_keys = frozenset(smt.alpha_key(f) for f in held)
             facts.extend(f for f in premise.range_free()
                          if not self._premise_held(smt, f))
             ranges.extend(f for f in premise.range_parts()
-                          if not self._premise_held(smt, f, held))
+                          if not self._premise_held(smt, f, component_keys))
         return facts, ranges
 
     def _component_type(
@@ -2300,21 +2272,22 @@ class ContractVerifier:
     @staticmethod
     def _premise_held(
         smt: SmtContext, fact: z3.ExprRef,
-        component: Sequence[z3.ExprRef] = (),
+        component: frozenset[int] = frozenset(),
     ) -> bool:
         """Whether *fact*, a part of a call's guard, is one of the caller's
         own standing premises (``SmtContext.standing_premises``, #1928), or
-        one of *component*, the range parts of what the caller's premise
-        states of the argument where it is a component of one of its
-        parameters (:py:meth:`_component_type`).
+        one of *component*, the keys (``SmtContext.alpha_key``) of the range
+        parts of what the caller's premise states of the argument where it
+        is a component of one of its parameters
+        (:py:meth:`_component_type`).
 
         The one place a guard part is omitted: where the caller's proof
         already assumes the same fact, as of its own parameter passed on to
         a parameter the callee assumes the same of, `A and (A implies F)` is
         `A and F` in every query, so the omission loses nothing.  A
         component's range parts are held at every depth (by representation,
-        or by a check at every construction), where the solver holds two
-        levels of them; its refinements are not (a narrowing below the head
+        or by a check at every construction), where the solver holds one
+        level of them; its refinements are not (a narrowing below the head
         can have no check, E506), so the caller passes the range parts alone
         as *component*.  Decided by
         the premise itself, up to the names of its bound variables (each
@@ -2322,8 +2295,8 @@ class ContractVerifier:
         the argument: a fact the caller holds of a different type's premise
         (a `Nat`'s upper bound, guarding an `Int` parameter) is omitted
         alone, and every other part stays."""
-        return any(_alpha_equal(fact, held)
-                   for held in (*smt.standing_premises, *component))
+        return (smt.holds_as_premise(fact)
+                or smt.alpha_key(fact) in component)
 
     def _call_result_facts(
         self,
@@ -3048,6 +3021,10 @@ class ContractVerifier:
         # refinements come with it, through the disclosure gate.
         smt._call_binding_hook = self._call_binding_facts
         smt._call_result_facts_hook = self._call_result_facts
+        # #1731: and let the solver read a construction's own level of the
+        # ranges its type states.  The record of what is related is the
+        # context's own, so safe on the warm (shared) smt too.
+        smt._construction_hook = self._read_ranges
         # #1897: and note a call's result before the callee's facts about
         # it are assumed, so they follow the note (`_note_minted`).
         smt._call_result_note_hook = self._note_minted
@@ -3071,7 +3048,7 @@ class ContractVerifier:
             lambda ctx, ty, term: self._invariant_at(
                 ctx, ty, term,
                 head=True,  # pragma: no mutate — equivalent: `_invariant_at` reads *head* only when *ranged* or *ranges* is given, and this hook passes neither; measured (full digest SAME)
-                seen=frozenset()))
+            ))
         smt._unchecked_producer_hook = self._produces_unchecked
         # #2013: and answer a question an earlier pass of the disclosure
         # fixpoint refuted as it was answered, where that still holds.
@@ -12364,6 +12341,259 @@ class ContractVerifier:
         held, level, _complete = found
         return z3.Implies(held, z3.And(*level) if len(level) > 1 else level[0])
 
+    # The ranges a data type states, as one opaque fact (#1731, spec §6.4.2).
+    #
+    # ``ranges:K(t)`` says that *t* holds every range K states of it, at
+    # every depth.  Its definition is that it holds exactly where one level
+    # of K does, the components of *t* that are data values stated as facts
+    # of the same kind.  The definition is never quantified and never
+    # assumed whole: each half is stated where it can be used,
+    #
+    #   read    ranges:K(t) => level    where the program binds or builds t
+    #                                   (`_read_ranges`);
+    #   earned  level => ranges:K(t)    where a call asks it of a value the
+    #                                   program builds or joins
+    #                                   (`_earn_ranges`);
+    #   widened ranges:S(t) => ranges:T(t)  where T has an `Int` for a `Nat`
+    #                                   of S (`_note_ranges`).
+    #
+    # Each is true of every value at every point, whoever produced it, so it
+    # is stated outright and grants nothing: the greatest predicate that
+    # satisfies the definition satisfies all three, whatever else is known.
+    # A range is learned only where `ranges:K` or a level is assumed, and
+    # the walk that assumes them (`_invariant_at`) does so only of a value
+    # whose producer the program checks (`_established_facts`).
+
+    def _ranges_atom(
+        self, smt: SmtContext, base: AdtType, term: z3.ExprRef,
+        bound: tuple[z3.ExprRef, ...] = (),
+    ) -> z3.ExprRef:
+        """``ranges:K(term)`` for the data type *base*, in a symbol of its
+        own family beside `refines_K`.  *bound* holds the index variables an
+        element's *term* stands under.  Keyed on the type without its
+        refinements, which state no range: `Option<Pos>` and `Option<Int>`
+        state the same ones."""
+        ty = self._without_refinements(base)
+        self._note_ranges(smt, ty, term, bound, read=False)
+        return self._ranges_symbol(smt, ty, term)
+
+    def _ranges_symbol(
+        self, smt: SmtContext, ty: Type, term: z3.ExprRef,
+    ) -> z3.ExprRef:
+        """The application itself, of :py:meth:`_ranges_atom`'s symbol."""
+        return smt.refines_predicate(
+            "ranges:"  # pragma: no mutate — equivalent: the symbol is named by a hash of this string, and a type key is a `repr` that begins with none of this prefix and its mutants, so each names a family apart from the refinements' (keyed on the bare type key); measured (both instruments PASS on each mutant)
+            + self._type_key(ty), term.sort())(term)
+
+    def _ranges_type(
+        self, smt: SmtContext, ty: Type | None, term: z3.ExprRef,
+    ) -> Type | None:
+        """The type *term*, a value of *ty*, is stated in the ranges of, or
+        None where it is no data value or its type states none."""
+        base = self._strip_refinements(ty)
+        if (not isinstance(base, AdtType)
+                or not isinstance(term.sort(), z3.DatatypeSortRef)
+                or not smt.type_is_regular(base)
+                or not self._states_ranges(base)):
+            return None
+        return self._without_refinements(base)
+
+    def _ranges_level(
+        self, smt: SmtContext, ty: Type, term: z3.ExprRef,
+    ) -> z3.ExprRef:
+        """The ranges one level of *ty* states of *term*: the invariant
+        walk's own, so what a premise states of a component and what its
+        binder reads are one walk."""
+        return z3.And(*self._invariant_at(
+            smt, ty, term, ranged={}, refinements=False))
+
+    def _read_ranges(
+        self, smt: SmtContext, ty: Type | None, term: z3.ExprRef,
+    ) -> None:
+        """State the reading half of the definition at *term*, a value of
+        *ty* the program binds or builds."""
+        at = self._ranges_type(smt, ty, term)
+        if at is not None:
+            self._note_ranges(smt, at, term, (), read=True)
+
+    def _note_ranges(
+        self, smt: SmtContext, ty: Type, term: z3.ExprRef,
+        bound: tuple[z3.ExprRef, ...], *, read: bool,
+    ) -> None:
+        """Record that the ranges of *ty* are *read* at *term*, or else
+        written of it as a fact, and state what that lets the solver use, once
+        for each type met at its sort (``SmtContext.range_types``).
+
+        Two types of one sort differ in where one writes `Nat` and the other
+        `Int`, and a value of the first can be read at the second (`let
+        @Option<Int> = @Option<Nat>.0`).  So a value is read at each type,
+        and a fact written of a value at one type follows from the fact at
+        each narrower one.  A type met after a value is related at that value
+        too, so the order they are met in does not matter."""
+        sort = term.sort().get_id()
+        types = smt.range_types.setdefault(sort, {})
+        values = smt.range_values.setdefault(sort, {})
+        key = self._type_key(ty)
+        value = values.setdefault(
+            term.get_id(), RangedValue(term, bound))
+        new_type = key not in types
+        types[key] = ty
+        readings: list[tuple[RangedValue, Type]] = []
+        widenings: list[tuple[RangedValue, Type, Type]] = []
+        if new_type:
+            for met in values.values():
+                if met.read:
+                    readings.append((met, ty))
+                widenings.extend(
+                    (met, ty, types[wide]) for wide in met.written)
+        if read and not value.read:
+            value.read = True
+            readings.extend((value, at) for at in types.values())
+        if not read and key not in value.written:
+            value.written.add(key)
+            widenings.extend((value, at, ty) for at in types.values())
+        for met, at in readings:
+            smt.assume_everywhere(z3.Implies(
+                self._ranges_symbol(smt, at, met.term),
+                self._ranges_level(smt, at, met.term)))
+        for met, narrow, wide_ty in widenings:
+            if narrow is wide_ty or not self._ranges_within(narrow, wide_ty):
+                continue
+            fact = z3.Implies(self._ranges_symbol(smt, narrow, met.term),
+                              self._ranges_symbol(smt, wide_ty, met.term))
+            smt.assume_everywhere(
+                z3.ForAll(list(met.bound), fact) if met.bound else fact)
+
+    def _earn_ranges(
+        self, smt: SmtContext, ty: Type | None, term: z3.ExprRef,
+    ) -> None:
+        """State the earning half of the definition where a call's guard on
+        the argument *term*, of the parameter type *ty*, can need it.
+
+        The guard asks one level of the argument, so ``ranges:K`` of each
+        component.  A value the solver was given whole (a parameter, a
+        call's result, a binder's component of one) holds that already.  One
+        the program builds, or joins from two branches, holds its own parts'
+        ranges, and the component's level earns the fact.  So the walk goes
+        down the constructions, the array literals and the joins the
+        argument is written as, and ends at the values it names; each term
+        is visited once, whatever shares it."""
+        todo = [(self._strip_refinements(ty), z3.simplify(term), False)]
+        while todo:
+            at, value, asked = todo.pop()
+            if not isinstance(at, AdtType):
+                continue
+            mark = (value.get_id(), self._type_key(at), asked)
+            if mark in smt.range_earned:
+                continue
+            smt.range_earned[mark] = value
+            sides = self._join_sides(value)
+            if sides:
+                todo.extend((at, side, asked) for side in sides)
+                continue
+            if at.name == "Array" and len(at.type_args) == 1:
+                # The level of an array is its elements', so an element is
+                # asked what the array is.
+                element = self._strip_refinements(at.type_args[0])
+                _array, written = smt.literal_elements.get(
+                    value.get_id(), (value, ()))
+                todo.extend((element, z3.simplify(e), asked)
+                            for e in written)
+                continue
+            base = self._ranges_type(smt, at, value)
+            if base is None:
+                continue
+            sort = value.sort()
+            index = next((i for i in range(sort.num_constructors())
+                          if value.decl() == sort.constructor(i)), None)
+            if (index is None
+                    and self._is_component_of_a_constant(value)):
+                continue
+            if asked:
+                smt.assume_everywhere(z3.Implies(
+                    self._ranges_level(smt, base, value),
+                    self._ranges_symbol(smt, base, value)))
+            if index is not None:
+                fields = self._payload_field_types(
+                    sort.constructor(index).name(), base)
+                todo.extend(
+                    (self._strip_refinements(field), value.arg(j), True)
+                    for j, field in enumerate(fields or ()))
+
+    @staticmethod
+    def _join_sides(value: z3.ExprRef) -> list[z3.ExprRef]:
+        """The two values *value* is one of, where it is a join of two
+        branches or read out of one by accessors, else none.  Under the
+        join's condition the solver holds *value* equal to its side, so what
+        is stated of each side is stated of it."""
+        read: list[z3.FuncDeclRef] = []
+        node = value
+        while (node.num_args() == 1
+               and node.decl().kind() == z3.Z3_OP_DT_ACCESSOR):
+            read.append(node.decl())
+            node = node.arg(0)
+        if not z3.is_app_of(node, z3.Z3_OP_ITE):
+            return []
+        sides = []
+        for side in (node.arg(1), node.arg(2)):
+            for accessor in reversed(read):
+                side = accessor(side)
+            sides.append(z3.simplify(side))
+        return sides
+
+    @staticmethod
+    def _is_component_of_a_constant(value: z3.ExprRef) -> bool:
+        """Whether *value* is read out of a constant of the context by
+        accessors alone.  The level the solver holds of the constant, or
+        reads at the component between, states ``ranges:K`` of it; of the
+        constant itself it holds the level and not the fact."""
+        node = value
+        while (node.num_args() == 1
+               and node.decl().kind() == z3.Z3_OP_DT_ACCESSOR):
+            node = node.arg(0)
+        return bool(z3.is_const(node)) and node is not value
+
+    def _without_refinements(self, ty: Type) -> Type:
+        """*ty* with every refinement written in it replaced by its base."""
+        base = strip_refinements(ty)
+        if isinstance(base, AdtType) and base.type_args:
+            return AdtType(base.name, tuple(
+                self._without_refinements(a) for a in base.type_args))
+        return base
+
+    def _ranges_within(self, narrow: Type, wide: Type) -> bool:
+        """Whether a value in the ranges *narrow* states is in those *wide*
+        states, for two types of one sort: the same type but for a `Nat`
+        where *wide* has an `Int`."""
+        if narrow == NAT and wide == INT:
+            return True
+        if (isinstance(narrow, AdtType) and isinstance(wide, AdtType)
+                and narrow.name == wide.name
+                and len(narrow.type_args) == len(wide.type_args)):
+            return all(self._ranges_within(n, w) for n, w in zip(
+                narrow.type_args, wide.type_args))
+        return narrow == wide
+
+    def _states_ranges(self, ty: Type) -> bool:
+        """Whether *ty* states the range of an `Int` or a `Nat` at some
+        position :py:meth:`_invariant_at` reaches.  Each type is visited
+        once, so a recursive type ends the walk."""
+        visited: set[str] = set()
+        todo: list[Type | None] = [ty]
+        while todo:
+            base = self._strip_refinements(todo.pop())
+            if base in (INT, NAT):
+                return True
+            if not isinstance(base, AdtType):
+                continue
+            key = self._type_key(base)
+            if key in visited:
+                continue
+            visited.add(key)
+            for ctor in self._adt_constructor_names(base):
+                todo.extend(self._payload_field_types(ctor, base) or ())
+        return False
+
     def _recursive_earnings(
         self, smt: SmtContext, goal: Sequence[z3.ExprRef],
     ) -> list[z3.ExprRef]:
@@ -12442,9 +12672,17 @@ class ContractVerifier:
         refinement walks do not (#1814): an `Int`'s i64 range and a `Nat`'s
         `0 .. 2^63 - 1` (spec §2.2) at the head and at every position inside
         the type, a refinement over a data type at a position inside it, an
-        `Array`'s elements under the bounded index quantifier, and a
-        recursive position unfolded `_RECURSIVE_UNFOLDING` times (a `match`
-        arm's binder reads the levels below from its own declared type).
+        `Array`'s elements under the bounded index quantifier.
+
+        One level at the value (#1731): a position that is itself a data
+        value is stated as one opaque fact, its type's ranges at every depth
+        (:py:meth:`_ranges_atom`), and its own level is read where the
+        program names it (:py:meth:`_read_ranges`).  Stating the levels
+        below here instead multiplies: the number of facts was the product
+        of the constructors at each level, stated again for every argument
+        of every call.  A Z3 recursive function stating every level was
+        measured too: a satisfiable query over it (a refuted goal two
+        elements down a list) took 93 s.
 
         Assumed only of a constant whose value the program checked before any
         reader sees it: a parameter, a predicate's binder, a node's stand-in
@@ -12469,8 +12707,7 @@ class ContractVerifier:
         `Nat`'s `>= 0`, nor a refinement over a data type inside the type."""
         ranged: dict[int, tuple[z3.ExprRef, str]] = {}
         facts = self._invariant_at(
-            smt, ty, term, head=True, seen=frozenset(), ranged=ranged,
-            ranges=ranges)
+            smt, ty, term, head=True, ranged=ranged, ranges=ranges)
         for fact in facts:
             if standing and fact.get_id() in ranged:
                 smt.tag_axiom(fact, AxiomKind.ELEMENT,
@@ -12479,14 +12716,20 @@ class ContractVerifier:
 
     def _invariant_at(
         self, smt: SmtContext, ty: Type | None, term: z3.ExprRef, *,
-        seen: frozenset[str], head: bool = False,
+        below: bool = False, bound: tuple[z3.ExprRef, ...] = (),
+        head: bool = False,
         ranged: dict[int, tuple[z3.ExprRef, str]] | None = None,
-        ranges: set[int] | None = None,
+        ranges: set[int] | None = None, refinements: bool = True,
     ) -> list[z3.ExprRef]:
         """One position of :py:meth:`_type_invariant`'s walk.  With
         *ranged* None the walk states ranges alone: no refinement over a
-        data type, no array's elements.  *ranges* receives the ids of the
-        range parts (:py:meth:`_type_invariant`)."""
+        data type, no array's elements.  With *refinements* False it states
+        every range, an array's elements' too, and no refinement.  *ranges*
+        receives the ids of the range parts (:py:meth:`_type_invariant`).
+        *below* says the position is a component of a value whose level the
+        walk is stating, so a data value here is stated as one fact
+        (:py:meth:`_ranges_atom`); *bound* holds the index variables of the
+        element quantifiers the position stands under."""
         if (ty is None
                 or  # pragma: no mutate — equivalent: a checked program's types are regular (E129 refuses one that is not), and for ty None every branch below returns []; measured (full digest SAME)
                 not smt.type_is_regular(
@@ -12494,7 +12737,8 @@ class ContractVerifier:
                 )):
             return []
         facts: list[z3.ExprRef] = []
-        if ranged is not None and isinstance(ty, RefinedType) and not head:
+        if (refinements and ranged is not None
+                and isinstance(ty, RefinedType) and not head):
             # A refinement over a data type: `_nested_refinement_facts`
             # states a nested refinement over a primitive base only.
             chain = self._refined_chain(ty)
@@ -12531,47 +12775,41 @@ class ContractVerifier:
         if base.name == "Array" and len(base.type_args) == 1:
             if ranged is not None:
                 facts.extend(self._element_invariant(
-                    smt, base.type_args[0], term, seen, ranged, ranges))
+                    smt, base.type_args[0], term, bound, ranged, ranges,
+                    refinements))
             return facts
         if not isinstance(sort, z3.DatatypeSortRef):
             return facts
-        # A recursive position is unfolded a bounded number of times: each
-        # level the walk enters adds its type's key suffixed by its depth
-        # (unique on the path), so the keys with this one's prefix count
-        # the levels of this type above it.
-        key = self._type_key(base)
-        # A position whose term simplifies to a constructor application is
-        # a construction's own level: a construction is finite, so it is
-        # unfolded whole and its levels are not counted.  Counting starts
-        # at a value the walk can only name (a parameter, a stand-in), and
-        # an accessor over a construction is simplified to the value it
-        # names, so the premise and a call's guard cut at the same term.
+        if below:
+            # A component that is a data value: its type's ranges as one
+            # opaque part, recorded as a range, so a call's guard on it is
+            # met only by a caller that holds that same part or the level it
+            # stands for, never by stating nothing.  Not where the type
+            # states no range.  The part holds no array element's range,
+            # which the walk withholds where *ranged* is None: a data type
+            # with an `Array` inside it has no sort, so no term is one.
+            if self._states_ranges(base):
+                atom = self._ranges_atom(smt, base, term, bound)
+                facts.append(atom)
+                if ranges is not None:
+                    ranges.add(atom.get_id())
+            return facts
+        # An accessor over a construction is simplified to the value it
+        # names, so the premise and a call's guard are over the same term.
         ground = z3.simplify(term)
         built = z3.is_app(ground) and any(
             ground.decl() == sort.constructor(i)
             for i in range(sort.num_constructors()))
-        if not built and not ground.eq(term) and ground.sort() == sort:  # pragma: no mutate — equivalent: `z3.simplify` returns a term equal to *term* in the theory of datatypes, so walking on over either states the same formulas to the solver; measured (both instruments PASS on each mutant; without the substitution the rows digest is the same)
+        if not built and ground.sort() == sort:  # pragma: no mutate — equivalent: `z3.simplify` returns a term equal to *term* in the theory of datatypes, so walking on over either states the same formulas to the solver; measured (both instruments PASS on each mutant; without the substitution the rows digest is the same)
             term = ground
-        if not built and sum(1 for k in seen
-                             if k.startswith(key + "#")) > _RECURSIVE_UNFOLDING:
-            # Below the cutoff the type still states its ranges of the
-            # value, so the walk states them as one opaque part of their
-            # own predicate family, recorded as a range: a call's guard
-            # below the unfolding is then met only by a caller that holds
-            # that same part of that same term (a parameter passed whole,
-            # a component passed on), never by stating nothing.
-            pred = smt.refines_predicate(
-                "ranges:"  # pragma: no mutate — equivalent: the symbol is named by a hash of this string, and a type key is a `repr` that begins with none of this prefix and its mutants, so each names a family apart from the refinements' (keyed on the bare type key); measured (both instruments PASS on each mutant)
-                + key, sort)(term)
-            facts.append(pred)
-            if ranges is not None:
-                ranges.add(pred.get_id())
-            return facts
-        deeper = seen if built else seen | {f"{key}#{len(seen)}"}
         count = sort.num_constructors()
         for i in range(count):
             ctor = sort.constructor(i)
             if ctor.arity() == 0:
+                continue
+            if built and ground.decl() != ctor:
+                # What the type states under another constructor holds of a
+                # construction of this one vacuously.
                 continue
             field_types = self._payload_field_types(ctor.name(), base)
             if field_types is None or len(field_types) != ctor.arity():
@@ -12581,9 +12819,10 @@ class ContractVerifier:
                           1 else None)
             for j, field_ty in enumerate(field_types):
                 for fact in self._invariant_at(
-                        smt, field_ty, sort.accessor(i, j)(term),
-                        seen=deeper, ranged=ranged,
-                        ranges=ranges):
+                        smt, field_ty,
+                        ground.arg(j) if built else sort.accessor(i, j)(term),
+                        below=True, bound=bound, ranged=ranged,
+                        ranges=ranges, refinements=refinements):
                     held = (fact if recognizer is None
                             else z3.Implies(recognizer, fact))
                     if ranges is not None and fact.get_id() in ranges:
@@ -12593,8 +12832,9 @@ class ContractVerifier:
 
     def _element_invariant(
         self, smt: SmtContext, element_ty: Type, term: z3.ExprRef,
-        seen: frozenset[str], ranged: dict[int, tuple[z3.ExprRef, str]],
-        ranges: set[int] | None = None,
+        bound: tuple[z3.ExprRef, ...],
+        ranged: dict[int, tuple[z3.ExprRef, str]],
+        ranges: set[int] | None, refinements: bool,
     ) -> list[z3.ExprRef]:
         """An `Array`'s element positions: the bounded index quantifier
         `_element_facts` states for a refined element, over what the
@@ -12619,11 +12859,11 @@ class ContractVerifier:
         element = index_fn(sequence, idx)
         inner: set[int] = set()
         body = [fact for fact in self._invariant_at(
-            smt, element_ty, element, seen=seen, ranged=ranged,
-            ranges=inner)
+            smt, element_ty, element, bound=(*bound, idx), ranged=ranged,
+            ranges=inner, refinements=refinements)
             if self._per_element(fact, element)]
         element_ranges = {fact.get_id() for fact in self._invariant_at(
-            smt, element_ty, element, seen=seen)}
+            smt, element_ty, element, bound=(*bound, idx))}
         in_range = z3.And(idx >= 0, idx < length_fn(sequence))
         out: list[z3.ExprRef] = []
         for part, tag in (
@@ -13600,19 +13840,24 @@ class ContractVerifier:
         the one gate a reader asks (:py:meth:`_established_facts`), as a
         `match` arm's binders read it (:py:meth:`_subpattern_source_facts`).
         A value built here reads nothing: its components are its
-        construction's arguments (#1332)."""
-        if _is_built_here(value_z3):
-            return []
+        construction's arguments (#1332).  The ranges of each component are
+        readable whoever built the value: a definition is no fact of a
+        declared type (:py:meth:`_read_ranges`, #1731)."""
         sort = value_z3.sort()
         field_types = self._instantiated_field_types(
             sort.constructor(idx).name(), self._resolved_type_of(value))
         if (field_types is None
                 or len(field_types) != sort.constructor(idx).arity()):
             return []
+        components = [(field_ty, sort.accessor(idx, i)(value_z3))
+                      for i, field_ty in enumerate(field_types)]
+        for field_ty, component in components:
+            self._read_ranges(smt, field_ty, component)
+        if _is_built_here(value_z3):
+            return []
         facts: list[object] = []
-        for i, field_ty in enumerate(field_types):
-            reading = self._recursive_reading(
-                smt, field_ty, sort.accessor(idx, i)(value_z3))
+        for field_ty, component in components:
+            reading = self._recursive_reading(smt, field_ty, component)
             if reading is not None:
                 facts.append(reading)
         return self._established_facts(
@@ -14651,7 +14896,13 @@ class ContractVerifier:
         but a nested ``match`` on a binder of a ``let``-bound construction is
         a separate call whose scrutinee is already such an accessor
         (``Link_1(Link(5, Link(@Int.0 - 1, End)))``), and
-        :py:func:`_is_built_here` reads through it to the construction."""
+        :py:func:`_is_built_here` reads through it to the construction.
+
+        What is withheld there is a FACT of the declared type.  The ranges of
+        every component the pattern names are readable whoever built the
+        value: a definition says nothing of it (:py:meth:`_read_ranges`,
+        #1731), and a join of a construction with a value the solver was
+        given needs it on the given side."""
         if scrut_term is None:
             return []
         field_types = self._instantiated_field_types(pattern.name, scrut_ty)
@@ -14664,18 +14915,17 @@ class ContractVerifier:
             return []
         if idx is None:
             return []
-        if _is_built_here(scrut_term):
-            # #1332: the scrutinee was BUILT here, so its components are the
-            # concrete arguments of that construction — each still carrying its
-            # own narrowing obligation.  A source fact read off the declared
-            # type would assume exactly what those obligations must prove, and
-            # the accessor axiom reduces it to the obligation's own goal:
-            # `Tuple_0(Tuple(@Int.0, 5)) >= 0` IS `@Int.0 >= 0`.  The fact is
-            # true at run time only because codegen guards the destructure, so
-            # assuming it to prove the guard unreachable is circular.  Nothing
-            # is lost: whatever establishes the construction establishes the
-            # component, and the body reasons about the argument directly.
-            return []
+        # #1332: the scrutinee was BUILT here, so its components are the
+        # concrete arguments of that construction — each still carrying its
+        # own narrowing obligation.  A source fact read off the declared
+        # type would assume exactly what those obligations must prove, and
+        # the accessor axiom reduces it to the obligation's own goal:
+        # `Tuple_0(Tuple(@Int.0, 5)) >= 0` IS `@Int.0 >= 0`.  The fact is
+        # true at run time only because codegen guards the destructure, so
+        # assuming it to prove the guard unreachable is circular.  Nothing
+        # is lost: whatever establishes the construction establishes the
+        # component, and the body reasons about the argument directly.
+        built = _is_built_here(scrut_term)
         facts: list[object] = []
         for i, (sub_pat, field_ty) in enumerate(
                 zip(pattern.sub_patterns, field_types)):
@@ -14688,13 +14938,17 @@ class ContractVerifier:
             # states of it, where it holds that type's `refines_K` (the
             # scrutinee's own type states it of a recursive position),
             # through the same gate as the rest.
-            reading = self._recursive_reading(smt, field_ty, field_term)
-            if reading is not None:
-                facts.append(reading)
+            self._read_ranges(smt, field_ty, field_term)
+            if not built:
+                reading = self._recursive_reading(smt, field_ty, field_term)
+                if reading is not None:
+                    facts.append(reading)
             if isinstance(sub_pat, ast.ConstructorPattern):
-                facts.extend(self._subpattern_source_facts_term(
-                    field_ty, field_term, sub_pat, smt))
-            else:
+                below = self._subpattern_source_facts_term(
+                    field_ty, field_term, sub_pat, smt)
+                if not built:
+                    facts.extend(below)
+            elif not built:
                 fact = self._term_source_fact(smt, field_ty, field_term)
                 if fact is not None:
                     facts.append(fact)

@@ -40,8 +40,45 @@ const RUNTIME_EXPORT_PREFIX = 'vera.';
 function rt(name) {
   return wasm[RUNTIME_EXPORT_PREFIX + name];
 }
-let stdoutBuf = '';    // Captured IO.print output
-let stderrBuf = '';    // Captured IO.stderr output (#463)
+
+/**
+ * What a program wrote with one output operation: the bytes of each write,
+ * unchanged (spec §9.5.1), and the one place they are read as text (#1731).
+ */
+class CapturedOutput {
+  constructor() { this.clear(); }
+
+  clear() {
+    this.chunks = [];
+    this.size = 0;
+    this.read = null; // the text of the chunks, once asked for
+  }
+
+  /** Keep `bytes`, which must be the caller's own copy: linear memory
+   *  changes under a view of it. */
+  write(bytes) {
+    this.chunks.push(bytes);
+    this.size += bytes.length;
+    this.read = null;
+  }
+
+  text() {
+    if (this.read === null) {
+      const all = new Uint8Array(this.size);
+      let at = 0;
+      for (const chunk of this.chunks) {
+        all.set(chunk, at);
+        at += chunk.length;
+      }
+      this.chunks = [all];
+      this.read = decoder.decode(all);
+    }
+    return this.read;
+  }
+}
+
+const stdoutCapture = new CapturedOutput(); // IO.print
+const stderrCapture = new CapturedOutput(); // IO.stderr (#463)
 let lastViolation = ''; // Last contract violation message
 let lastTrap = null; // #1479: { code, message } a named check passed to vera.trap
 
@@ -214,8 +251,8 @@ const encoder = new TextEncoder();
 
 /** The module's runtime export `name`, which the host needs: a module
  * without it is a `RuntimeInvariantError` (the Python host's
- * `vera.runtime.runtime_item`), never the `TypeError` of using `undefined`,
- * which a failure-valued import would return as its failure value (#1502). */
+ * `vera.runtime.runtime_item`), which says so, never the `TypeError` of
+ * using `undefined` (#1502). */
 function rtRequired(name) {
   const item = wasm ? rt(name) : undefined;
   if (item === undefined) {
@@ -236,9 +273,8 @@ function mem() {
  * The buffer of linear memory, with `[offset, offset + n)` inside it: a
  * range outside it is a value the module handed over that the host cannot
  * read or write, the runtime's own defect, and it stops the program as the
- * native host's `out_of_bounds` (`heap._require_readable`), never as a
- * `RangeError` a failure-valued import would return as its failure value
- * (#1502).
+ * native host's `out_of_bounds` (`heap._require_readable`), never as the
+ * `RangeError` of the read (#1502).
  */
 function memIn(offset, n, what) {
   const buffer = mem().buffer;
@@ -254,6 +290,12 @@ function memIn(offset, n, what) {
 function readString(ptr, len) {
   if (len === 0) return '';
   return decoder.decode(new Uint8Array(memIn(ptr, len, 'string read'), ptr, len));
+}
+
+/** Copy `len` bytes out of WASM memory. */
+function readBytes(ptr, len) {
+  if (len === 0) return new Uint8Array(0);
+  return new Uint8Array(memIn(ptr, len, 'byte-range read'), ptr, len).slice();
 }
 
 /** Write raw bytes into WASM memory at the given offset. */
@@ -429,19 +471,6 @@ function allocResultOkUnit() {
   return ptr;
 }
 
-/** Allocate Result.Ok(i32) → heap pointer. Tag=0, value at +4. */
-function allocResultOkI32(value) {
-  // GC-rooting (#706): root the heap-pointer payload across the struct
-  // alloc.  Harmless for the one Bool caller (0 no-ops, 1 is out of heap
-  // range).
-  return gcRooted(value, () => {
-    const ptr = alloc(8);
-    writeI32(ptr, 0);            // tag = Ok
-    writeI32(ptr + 4, value);
-    return ptr;
-  });
-}
-
 /** Allocate Option.Some(String) → heap pointer. Tag=1, str at +4/+8. */
 function allocOptionSomeString(str) {
   const [strPtr, strLen] = allocString(str);
@@ -483,9 +512,9 @@ function allocArrayOfStrings(strings) {
 // IO host functions (mirror api.py lines 290-423)
 // ---------------------------------------------------------------------------
 
-/** vera.print(ptr, len) → capture to stdout buffer. */
+/** vera.print(ptr, len) → capture the bytes for `getStdout`. */
 function hostPrint(ptr, len) {
-  stdoutBuf += readString(ptr, len);
+  stdoutCapture.write(readBytes(ptr, len));
 }
 
 /**
@@ -590,9 +619,9 @@ function hostTime() {
   return BigInt(Date.now());
 }
 
-/** vera.stderr(ptr, len) → capture to stderr buffer. */
+/** vera.stderr(ptr, len) → capture the bytes for `getStderr`. */
 function hostStderr(ptr, len) {
-  stderrBuf += readString(ptr, len);
+  stderrCapture.write(readBytes(ptr, len));
 }
 
 // ---------------------------------------------------------------------------
@@ -641,8 +670,7 @@ class VeraTrap extends Error {
  * The runtime's own state is not what it must be (a missing export, a host
  * handle its table does not hold, a range of memory the host cannot read, a
  * marshalling walk meeting a tag no constructor has): never about the input,
- * so a failure-valued import lets it through and the program stops, as
- * `host_error` with this message or as the trap `kind` it names
+ * so the program stops, as `host_error` with this message or as the trap `kind` it names
  * (`out_of_bounds`).  The Python host's `vera.runtime.RuntimeInvariantError`.
  */
 class RuntimeInvariantError extends Error {
@@ -702,96 +730,6 @@ function classifyTrap(e) {
 }
 
 // ---------------------------------------------------------------------------
-// Regex host functions (mirror api.py host_regex_* — §9.6.15)
-// ---------------------------------------------------------------------------
-
-/** vera.regex_match(inPtr, inLen, patPtr, patLen) → Result<Bool, String>. */
-function hostRegexMatch(inPtr, inLen, patPtr, patLen) {
-  const input = readString(inPtr, inLen);
-  const pattern = readString(patPtr, patLen);
-  try {
-    const re = new RegExp(pattern);
-    const matched = re.test(input);
-    return allocResultOkI32(matched ? 1 : 0);
-  } catch (e) {
-    return allocResultErrString(regexRefusal(e));
-  }
-}
-
-/**
- * The `Err` message for a pattern the engine will not take: `RegExp`'s own
- * `SyntaxError` text, as it was (spec §9.6.20).  Anything else a regex
- * binding throws is not a statement about the pattern: it is rethrown to
- * the failure-value boundary (`failureValued`, #1502), which gives the
- * runtime's own message, or lets a runtime invariant stop the program.
- */
-function regexRefusal(e) {
-  if (!(e instanceof SyntaxError)) throw e;
-  return `invalid regex: ${e.message}`;
-}
-
-/** vera.regex_find(inPtr, inLen, patPtr, patLen) → Result<Option<String>, String>. */
-function hostRegexFind(inPtr, inLen, patPtr, patLen) {
-  const input = readString(inPtr, inLen);
-  const pattern = readString(patPtr, patLen);
-  try {
-    const re = new RegExp(pattern);
-    const m = input.match(re);
-    let optionPtr;
-    if (m) {
-      optionPtr = allocOptionSomeString(m[0]);
-    } else {
-      optionPtr = allocOptionNone();
-    }
-    return allocResultOkI32(optionPtr);
-  } catch (e) {
-    return allocResultErrString(regexRefusal(e));
-  }
-}
-
-/** vera.regex_find_all(inPtr, inLen, patPtr, patLen) → Result<Array<String>, String>. */
-function hostRegexFindAll(inPtr, inLen, patPtr, patLen) {
-  const input = readString(inPtr, inLen);
-  const pattern = readString(patPtr, patLen);
-  try {
-    const re = new RegExp(pattern, 'g');
-    const matches = [];
-    let m;
-    while ((m = re.exec(input)) !== null) {
-      matches.push(m[0]);
-      // Prevent infinite loop on zero-length matches
-      if (m[0].length === 0) re.lastIndex++;
-    }
-    const [backingPtr, count] = allocArrayOfStrings(matches);
-    // GC-rooting (#706): root backingPtr across the Result.Ok alloc.
-    return gcRooted(backingPtr, () => {
-      // Wrap in Result.Ok — layout: tag=0, backing_ptr, count (12 bytes)
-      const ptr = alloc(12);
-      writeI32(ptr, 0);              // tag = Ok
-      writeI32(ptr + 4, backingPtr);
-      writeI32(ptr + 8, count);
-      return ptr;
-    });
-  } catch (e) {
-    return allocResultErrString(regexRefusal(e));
-  }
-}
-
-/** vera.regex_replace(inPtr, inLen, patPtr, patLen, repPtr, repLen) → Result<String, String>. */
-function hostRegexReplace(inPtr, inLen, patPtr, patLen, repPtr, repLen) {
-  const input = readString(inPtr, inLen);
-  const pattern = readString(patPtr, patLen);
-  const replacement = readString(repPtr, repLen);
-  try {
-    const re = new RegExp(pattern);  // no 'g' flag — first match only
-    const result = input.replace(re, replacement);
-    return allocResultOkString(result);
-  } catch (e) {
-    return allocResultErrString(regexRefusal(e));
-  }
-}
-
-// ---------------------------------------------------------------------------
 // Import object builder (dynamic introspection)
 // ---------------------------------------------------------------------------
 
@@ -807,13 +745,6 @@ const IO_BINDINGS = {
   sleep: hostSleep,
   time: hostTime,
   stderr: hostStderr,
-};
-
-const REGEX_BINDINGS = {
-  regex_match: hostRegexMatch,
-  regex_find: hostRegexFind,
-  regex_find_all: hostRegexFindAll,
-  regex_replace: hostRegexReplace,
 };
 
 // #920: WASM value types, as encoded in the type section.
@@ -978,10 +909,6 @@ const HOST_IMPORT_ROWS = new Map([
   ["stderr", "io", ""],
   ["time", "io", ""],
   ["write_bytes", "io", ""],
-  ["regex_find", "regex", ""],
-  ["regex_find_all", "regex", ""],
-  ["regex_match", "regex", ""],
-  ["regex_replace", "regex", ""],
   ["host_decref_handle", "wrap", ""],
   ["http_get", "http", ""],
   ["http_post", "http", ""],
@@ -1018,69 +945,6 @@ function hostImportRow(name) {
     }
   }
   return undefined;
-}
-
-/**
- * The imports that serve a built-in whose result type has a failure value,
- * `Err`: the registry rows `vera.builtins.host_failure` answers for, which
- * `tests/test_host_boundary_1502.py` holds this list to (#1502).
- */
-const FAILURE_VALUED = new Set([
-  "regex_find",
-  "regex_find_all",
-  "regex_match",
-  "regex_replace",
-]);
-
-/**
- * How V8 words a `RangeError` for memory it could not give, the engine's
- * `MemoryError`: a string, an array, a buffer or a BigInt past what it will
- * allocate, or the stack a regular expression backtracks on, which a
- * repeated group over a long text fills ("Maximum call stack size
- * exceeded": no binding here recurses).  Any other `RangeError` (an argument out of range)
- * is not about memory.
- */
-const ALLOCATION_FAILED =
-  /invalid string length|invalid array length|invalid typed array length|allocation failed|out of memory|maximum bigint size|maximum call stack size/i;
-
-/**
- * The failure message for an error `builtin`'s binding threw on its input:
- * the built-in, then what about the input this host could not process: the
- * sentences `vera.runtime.boundary.refusal_message` gives for the same causes.
- */
-function refusalMessage(builtin, e) {
-  let why;
-  if (e instanceof RangeError && ALLOCATION_FAILED.test(String(e.message))) {
-    why = 'it needs more memory than this host can allocate';
-  } else {
-    why = "this host's implementation failed on it";
-  }
-  return `${builtin} cannot process this input on this host: ${why}`;
-}
-
-/**
- * The rule at the host boundary (spec §12.7.4, #1502): `fn`, the binding of
- * a failure-valued import, returning `Err` for any error it
- * throws on its input, around the whole call, with the shadow stack restored
- * to where it stood at the call.  The runtime's own trap types, a nested
- * guest trap or exception and a `RuntimeInvariantError` leave it as they
- * entered.  `vera.runtime.boundary.failure_valued` on the Python host.
- */
-function failureValued(builtin, fn) {
-  return (...args) => {
-    const sp = wasm && rt('gc_sp') ? rt('gc_sp').value : null;
-    try {
-      return fn(...args);
-    } catch (e) {
-      if (e instanceof VeraTrap || e instanceof VeraExit
-          || e instanceof RuntimeInvariantError || e instanceof WebAssembly.RuntimeError
-          || (typeof WebAssembly.Exception === 'function' && e instanceof WebAssembly.Exception)) {
-        throw e;
-      }
-      if (sp !== null) rt('gc_sp').value = sp;
-      return allocResultErrString(refusalMessage(builtin, e));
-    }
-  };
 }
 
 function buildImportObject(module, moduleBytes) {
@@ -1151,11 +1015,6 @@ function buildImportObject(module, moduleBytes) {
       }
       imports.vera[name] = () => { if (stateCells[key].length > 1) stateCells[key].pop(); };
     }
-  }
-
-  // Regex bindings
-  for (const [name, fn] of Object.entries(REGEX_BINDINGS)) {
-    if (needed.has(name)) imports.vera[name] = fn;
   }
 
   // #573: host_decref_handle is called from Phase 2c of $gc_collect for
@@ -1351,9 +1210,6 @@ function buildImportObject(module, moduleBytes) {
         `the browser runtime binds no vera.${name}, an import of the registry's`
         + ` ${row.family} row ${row.name}`);
     }
-    if (FAILURE_VALUED.has(name)) {
-      imports.vera[name] = failureValued(name, imports.vera[name]);
-    }
   }
 
   return imports;
@@ -1447,24 +1303,24 @@ export function call(fnName, ...args) {
   }
 }
 
-/** Return all captured IO.print output. */
+/** Return all captured IO.print output, as text. */
 export function getStdout() {
-  return stdoutBuf;
+  return stdoutCapture.text();
 }
 
 /** Clear captured IO.print output. */
 export function clearStdout() {
-  stdoutBuf = '';
+  stdoutCapture.clear();
 }
 
-/** Return captured IO.stderr output (#463). */
+/** Return captured IO.stderr output, as text (#463). */
 export function getStderr() {
-  return stderrBuf;
+  return stderrCapture.text();
 }
 
 /** Clear captured IO.stderr output. */
 export function clearStderr() {
-  stderrBuf = '';
+  stderrCapture.clear();
 }
 
 /** Return current State<T> top-of-stack values. */
@@ -1491,8 +1347,8 @@ export function getExitCode() {
 
 /** Reset all runtime state for a fresh execution. */
 export function reset() {
-  stdoutBuf = '';
-  stderrBuf = '';
+  stdoutCapture.clear();
+  stderrCapture.clear();
   lastViolation = '';
   lastTrap = null;
   exitCode = null;

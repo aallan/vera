@@ -39,6 +39,9 @@ between a pair of `render_lists` markers in the file that shows it:
   end in ";", ``html.entities.html5`` in Python's standard library, into the
   standard library's ``html_parse`` (``vera/library/html.vera``), which reads
   them (#1731).
+- ``unicode-version``: the version of Unicode the text built-ins read,
+  ``VERSION`` in ``scripts/unicode_tables.py``, into spec chapter 9,
+  SKILL.md and THIRD_PARTY_LICENSES.md (#509).
 - ``element-sizes``: the bytes a (pointer, length) pair element takes in an
   array, ``PAIR_BYTES`` in ``vera/heap_layout.py``, into the browser runtime,
   which lays out the arrays of strings it builds with them as the compiled
@@ -88,6 +91,10 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from unicode_tables import VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "limitations.json"
@@ -1136,6 +1143,41 @@ def type_rule_blocks(
 
 
 # ---------------------------------------------------------------------------
+# The Unicode version
+# ---------------------------------------------------------------------------
+
+#: The documents that name the version of Unicode the text built-ins read,
+#: and the line that does: the spec, SKILL.md, and the heading over the data
+#: files' licence.
+UNICODE_VERSION_TARGETS = {
+    SPEC: "The version is Unicode {}.\n",
+    "SKILL.md": "The version is Unicode {}.\n",
+    "THIRD_PARTY_LICENSES.md": "## Unicode Character Database {}\n",
+}
+
+
+def unicode_version() -> str:
+    """The version `scripts/unicode_tables.py` pins, its one source."""
+    return VERSION
+
+
+def unicode_version_blocks(root: Path, version: str) -> tuple[list[Rendered], list[str]]:
+    """The line that names the version, in each document that does, as it is
+    and as `version` renders it, and every reason it cannot be rendered."""
+    blocks: list[Rendered] = []
+    errors: list[str] = []
+    for path, line in UNICODE_VERSION_TARGETS.items():
+        read = _read(root, path, {"unicode-version"})
+        if isinstance(read, str):
+            errors.append(read)
+            continue
+        text, spans = read
+        blocks.append(Rendered(path, "unicode-version", text[slice(*spans["unicode-version"])],
+                               line.format(version)))
+    return blocks, errors
+
+
+# ---------------------------------------------------------------------------
 # The whole tree
 # ---------------------------------------------------------------------------
 
@@ -1149,6 +1191,8 @@ def _targets(root: Path) -> dict[str, set[str]]:
     targets.setdefault(IO_LIBRARY, set()).add("heap-ceiling")
     targets.setdefault(HTML_LIBRARY, set()).add("named-references")
     targets.setdefault(SPEC, set()).update(SIGNATURE_BLOCKS)
+    for path in UNICODE_VERSION_TARGETS:
+        targets.setdefault(path, set()).add("unicode-version")
     for path in RESERVED_TARGETS:
         targets.setdefault(path, set()).add("reserved-names")
     for path in TYPE_RULE_TARGETS:
@@ -1166,6 +1210,7 @@ def plan(
     host_rows: Sequence[tuple[str, str, str]] | None = None,
     ceiling: int | None = None,
     references: dict[str, str] | None = None,
+    unicode: str | None = None,
     pair: int | None = None,
     known_signatures: dict[str | None, dict[str, str]] | None = None,
     reserved: tuple[Sequence[str], Sequence[str]] | None = None,
@@ -1175,8 +1220,8 @@ def plan(
 ) -> tuple[list[Rendered], list[str]]:
     """Every block in the tree, as it is and as its source renders it, and
     every reason a block cannot be rendered.  `effects`, `host_rows`,
-    `ceiling`, `references`, `pair`, `known_signatures`, `reserved`, `commands`,
-    `rules` and `builtins` stand in for the registries; by default the tree's
+    `ceiling`, `references`, `unicode`, `pair`, `known_signatures`, `reserved`,
+    `commands`, `rules` and `builtins` stand in for the registries; by default the tree's
     own are read."""
     names = list(effects) if effects is not None else effect_names()
     blocks, errors = effect_blocks(root, names)
@@ -1187,6 +1232,8 @@ def plan(
         heap_ceiling_blocks(root, ceiling if ceiling is not None else heap_ceiling()),
         named_reference_blocks(
             root, references if references is not None else named_references()),
+        unicode_version_blocks(
+            root, unicode if unicode is not None else unicode_version()),
         element_size_blocks(
             root, pair if pair is not None else pair_bytes()),
         signature_blocks(

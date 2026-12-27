@@ -139,7 +139,7 @@ public fn handle(@Request, @Int -> @Response)
 """
 
 # A VALID handler whose types are written through `type` aliases.
-# `_declared_adt_name` resolves aliases via `naming.alias_body`, the
+# `naming.declared_adt_name` resolves aliases via `naming.alias_body`, the
 # same spine `_return_type_is_string` uses, so this is the prelude
 # Request/Response and must be ACCEPTED.  Without that branch the guard
 # sees a name the namespace does not declare as an ADT, answers None,
@@ -198,7 +198,7 @@ class TestTheGuardReadsVeraTypes:
 
         The guard resolves aliases through `naming.alias_body`, so a
         handler spelled with them is the same handler.  This is the cell
-        that fails if the alias branch of `_declared_adt_name` is
+        that fails if the alias branch of `naming.declared_adt_name` is
         removed: every refusal cell stays green without it, because
         refusing more is invisible to a suite that only checks refusals
         — a legitimate program silently flips to refused instead.

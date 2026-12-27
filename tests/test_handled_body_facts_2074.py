@@ -44,6 +44,7 @@ import ast as pyast
 import functools
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 import z3
@@ -1085,6 +1086,185 @@ def test_a_stand_ins_facts_are_stated_once_in_a_scope(
         smt._node_stack.pop()
         stated.append(len(smt.solver.assertions()))
     assert stated == [1, 1, 1, 2, 2]
+
+
+def test_a_stand_ins_facts_are_stated_once_at_a_point_it_was_met_at() -> None:
+    """A callee's contract is read at its call and again, at an earlier
+    point, for the row of the call's argument.  The facts are stated at the
+    earlier point too, and every point is remembered: back at the later one
+    they are not stated a third time."""
+    smt = SmtContext()
+    early, late, after = (ast.IntLit(n) for n in (1, 2, 3))
+    smt.set_point_order({id(early): Span(1, 2, 3), id(late): Span(4, 5, 9),
+                         id(after): Span(6, 7, 9)})
+    opaque, env = ast.StringLit("value"), SlotEnv()
+    stated = []
+    for node in (late, late, early, early, late, early, after):
+        smt._node_stack.append(id(node))
+        assert smt._stand_in(opaque, env, ty=NAT) is not None
+        smt._node_stack.pop()
+        stated.append(len(smt.solver.assertions()))
+    assert stated == [1, 1, 2, 2, 2, 2, 2]
+
+
+#: A call whose argument is held to a predicate that calls `width`, whose
+#: `ensures` holds a value with no term.
+_ARGUMENT = """\
+private data Pairish {{
+  MkPairish(String, Int)
+}}
+
+type R = {{ @Pairish | width(@Pairish.0) > {bound} }};
+
+private fn width(@Pairish -> @Int)
+  requires(true)
+  ensures({ensures})
+  effects(pure)
+{{
+  match @Pairish.0 {{
+    MkPairish(@String, @Int) -> string_length(@String.0) + @Int.0
+  }}
+}}
+
+private fn take(@{param} -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  1
+}}
+
+public fn f(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  take({argument})
+}}
+"""
+
+
+def _argument_rows(source: str) -> list[tuple[str, str]]:
+    """The status and code of each refinement row of `f`."""
+    verified = pipeline.verify(source, file=FILE)
+    assert verified.ran, [d.format() for d in verified.checked.errors]
+    return [(str(o.status), o.error_code) for o in verified.obligations
+            if o.fn_name == "f" and o.kind == "refine_bind"]
+
+
+def test_repro_an_argument_reads_what_the_callees_ensures_says() -> None:
+    """The row of an argument is asked at an earlier point than the call's
+    own reading of the callee's contract, so the type of a value with no
+    term in it was not stated there, and a call that meets its predicate was
+    refused: as a component of a `Tuple` and as the argument itself."""
+    says = ("match @Pairish.0 { MkPairish(@String, @Int) -> @Int.result == "
+            "string_length(@String.0) + @Int.0 }")
+    for param, argument in (("R", 'MkPairish("x", 1)'),
+                            ("Tuple<String, R>",
+                             'Tuple("a", MkPairish("x", 1))')):
+        for bound, ensures, row in ((0, says, ("verified", "")),
+                                    (50, says, ("violated", "E505")),
+                                    (0, "true", ("violated", "E505"))):
+            assert _argument_rows(_ARGUMENT.format(
+                bound=bound, ensures=ensures, param=param, argument=argument)
+            ) == [row], (param, bound, ensures)
+
+
+#: `plus` states its result through a value with no term, of type `Pos`,
+#: which `{made}` makes: `mk`'s own refinement has no check (E506).
+_PRODUCED = """\
+type Pos = {{ @Int | @Int.0 > 0 }};
+
+type Wide = {{ @Int | plus(@Int.0) > 0 }};
+
+private fn mk(@String -> @Option<Pos>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  let @Option<Int> = Some(string_length(@String.0) - 3);
+  @Option<Int>.0
+}}
+
+private fn plus(@Int -> @Int)
+  requires(true)
+  ensures(@Int.result == apply_fn(fn(@Int -> @Pos) effects(pure) {{ {made} }}, 1) + @Int.0)
+  effects(pure)
+{{
+  @Int.0 + 1
+}}
+
+private fn take(@Wide -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  1
+}}
+
+public fn f(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{{
+  {body}
+}}
+"""
+
+
+def test_a_disclosed_value_is_withheld_alike_in_either_order() -> None:
+    """What a disclosed callee states is withheld at every point it is met
+    at, whichever came first: the argument's row is a runtime check where
+    the contract was read at the call first (`take(0)` alone) and where it
+    was read at an earlier call first, and never a proof or a refusal.  The
+    same value from a producer with no unchecked row proves it."""
+    made = {"tier3": 'match mk("abcde") { Some(@Pos) -> @Pos.0, None -> 1 }',
+            "verified": "1"}
+    bodies = {"take(0)": 1, "let @Int = plus(0);\n  take(0)": 1,
+              "let @Int = take(0);\n  take(0)": 2}
+    for status, value in made.items():
+        for body, rows in bodies.items():
+            found = _argument_rows(_PRODUCED.format(made=value, body=body))
+            assert [s for s, _code in found] == [status] * rows, (value, body)
+
+
+def test_a_value_the_body_makes_is_met_at_one_point(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A node of the body, an effect operation's call among them, is
+    translated at its own exit wherever it is read, so its stand-in is
+    stated at one point and never at one its value does not exist at.  Only
+    a contract's node, read at each call, is met at several."""
+    met: dict[tuple[str, int], set[Point]] = {}
+    made = SmtContext._stand_in
+
+    def recording(self: SmtContext, node: ast.Node, *args: Any,
+                  **kwargs: Any) -> Any:
+        if self._point_order is not None and id(node) in self._point_order:
+            name = getattr(node, "name", type(node).__name__)
+            met.setdefault((name, id(node)), set()).add(
+                self._current_stamp())
+            kept.append(node)
+        return made(self, node, *args, **kwargs)
+
+    kept: list[ast.Node] = []  # so no node's id is used again
+    monkeypatch.setattr(SmtContext, "_stand_in", recording)
+    for value, effect in (("get(())", "State<Int>"),
+                          ("Random.random_int(1, 5)", "Random"),
+                          ("nat_to_int(IO.time(()))", "IO")):
+        source = (
+            "type Pos = { @Int | @Int.0 > 0 };\n\n"
+            "private fn take(@Tuple<Int, Pos> -> @Int)\n  requires(true)\n"
+            "  ensures(true)\n  effects(pure)\n{\n  1\n}\n\n"
+            "public fn f(@Unit -> @Int)\n  requires(true)\n  ensures(true)\n"
+            f"  effects(<{effect}>)\n{{\n"
+            f"  let @Int = {value};\n"
+            f"  if {value} > 3 then {{ take(Tuple({value}, 2)) }} "
+            f"else {{ take(Tuple(1, {value})) }}\n}}\n")
+        verified = pipeline.verify(source, file=FILE)
+        assert verified.ran, [d.format() for d in verified.checked.errors]
+    names = [name for name, _node in met]
+    assert {"random_int", "time"} <= set(names), names
+    assert all(len(points) == 1 for points in met.values()), met
 
 
 def test_every_way_to_give_a_point_gives_its_last_one() -> None:

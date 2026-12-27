@@ -23,8 +23,7 @@ THE MATRIX.  A generated program per cell (`_program`), crossing:
 * what the target states at the element (3): a refined `Int` (`Small`), a
   `Nat`, a refinement over a data type (`NotRed`);
 * the depth of the offending element (3): the first level, the second (the
-  first below the recursive position), and the third (past
-  `_RECURSIVE_UNFOLDING`'s one level);
+  first below the recursive position), and the third;
 * the source (5): a construction written in place, a slot of the unrefined
   type, a call's result of the unrefined type, and the two forwarding
   controls, a parameter and a call's result already of the target type,
@@ -712,12 +711,6 @@ def _read_known(cell: ReadCell) -> str | None:
     if cell.use == "closure":
         return ("the closure's result is `apply_fn`'s, which the solver "
                 "holds as a stand-in, whatever the closure reads")
-    if cell.component == "notred" and cell.use in (
-            "call", "recursive", "after"):
-        return ("a refinement over a data type inside the type is stated "
-                "of a call's argument by the type's invariant walk, unfolded "
-                "a bounded number of levels from the argument, which reach "
-                "below the levels the caller holds of its parameter")
     return None
 
 
@@ -764,3 +757,17 @@ def test_a_binder_reads_the_level_its_type_states(cell: ReadCell) -> None:
             assert ensures["f"] != "verified", (ensures, source)
         return
     assert ensures["f"] == "verified", (ensures, source)
+    if cell.component == "notred" and cell.use in (
+            "call", "recursive", "after"):
+        # #1731: proved since the walk states one level; a false `ensures`
+        # beside it is still not, so nothing contradicts itself there.
+        clause = f"  ensures({comp.post})\n"
+        head, mark, rest = source.partition("private fn f(")
+        assert mark and clause in rest
+        false = head + mark + rest.replace(
+            clause, clause + "  ensures(false)\n", 1)
+        beside = [o.status for o in pipeline.verify(
+            false, file=FILE).obligations
+            if o.fn_name == "f" and o.kind == "ensures"]
+        assert beside[0] == "verified" and beside[1] != "verified", (
+            beside, false)

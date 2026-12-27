@@ -772,8 +772,8 @@ private fn decimal_from_string(@String -> @Option<Decimal>)
   }
 }
 where {
-  -- The six white-space characters of this grammar (spec 9.7.2): a set of
-  -- its own, not a class string_is_whitespace decides.
+  -- The white space this grammar passes over (spec 9.7.2): the six
+  -- characters of ASCII, not every one string_is_whitespace takes.
   fn ds_space(@Nat -> @Bool)
     requires(true)
     ensures(true)

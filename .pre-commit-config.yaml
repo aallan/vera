@@ -25,8 +25,11 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
+      # The Unicode test file is a copy, byte for byte (#509).
       - id: trailing-whitespace
+        exclude: '^tests/fixtures/unicode/'
       - id: end-of-file-fixer
+        exclude: '^tests/fixtures/unicode/'
       - id: check-yaml
       - id: check-toml
       - id: check-merge-conflict
@@ -204,6 +207,15 @@ repos:
         # A pragma is filed within its own file, so the staged compiler
         # files are all the hook reads (#1838); the CI lint job reads them all.
         files: '^vera/.*\.py$'
+
+      # The tables of the library's text functions are the Unicode Character
+      # Database's (#509): each property's digest, and the block's own form.
+      - id: unicode-tables
+        name: unicode tables
+        entry: .venv/bin/python scripts/unicode_tables.py --check
+        language: system
+        pass_filenames: false
+        files: '^(vera/library/unicode\.vera|scripts/unicode_tables\.py)$'
 
       # Every workflow installs its tools from uv.lock, an exact pin, or a
       # step that says with `# lock-exempt: <reason>` why it resolves afresh.
