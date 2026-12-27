@@ -683,6 +683,18 @@ def test_repro_2105_an_initial_state_key_names_a_cell() -> None:
         execute(module, fn_name="tick", initial_state={"State_Int": 40})
 
 
+@pytest.mark.parametrize("wrong", [1.5, "40", None])
+def test_repro_2105_an_initial_state_value_is_of_the_cells_type(
+        wrong: Any) -> None:
+    """The error names the cell and what it holds."""
+    module = pipeline.compile(_TWO_CELLS).result
+    with pytest.raises(TypeError) as raised:
+        execute(module, fn_name="tick", initial_state={"Int": wrong})
+    assert str(raised.value) == (
+        f"initial_state sets the State cell 'Int' to {wrong!r}, which is "
+        f"{type(wrong).__name__}: the cell holds int")
+
+
 def test_repro_2105_a_handler_restores_the_cell_it_replaced() -> None:
     module = pipeline.compile(_TWO_CELLS).result
     ran = execute(module, fn_name="main", initial_state={"Int": 40})

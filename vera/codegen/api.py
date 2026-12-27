@@ -513,6 +513,11 @@ def execute(
     raw_args : list[str] | None
         Unparsed CLI string arguments to type-parse using ``result.fn_param_types``.
         Takes precedence over ``args`` when provided.
+    initial_state : dict[str, int | float] | None
+        The value each named ``State<T>`` cell starts at, by the name
+        ``ExecuteResult.state`` reports it under (spec §12.4.2).  A key that
+        names no cell raises ``ValueError``, and a value that is not of the
+        cell's type ``TypeError``, both before the program runs.
     stdin : str | bytes | None
         The standard input ``IO.read_stdin_byte`` and ``IO.read_key_byte``
         read, a ``str`` as its UTF-8 bytes (one holding a lone surrogate,
@@ -1039,7 +1044,14 @@ def execute(
             raise ValueError(
                 f"initial_state names {key!r}, which is no State cell of the "
                 f"module: its cells are {sorted(cells)}")
-        cells[key].set_value(store, initial)
+        try:
+            cells[key].set_value(store, initial)
+        except TypeError as exc:
+            holds = type(cells[key].value(store)).__name__
+            raise TypeError(
+                f"initial_state sets the State cell {key!r} to {initial!r}, "
+                f"which is {type(initial).__name__}: the cell holds {holds}"
+            ) from exc
 
     def _final_state() -> dict[str, int | float]:
         """Each State cell's value, by the cell's type."""
