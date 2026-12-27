@@ -776,6 +776,7 @@ MARKED_FILES = (
     "test_recursive_position_matrix_1930.py",
     "test_refutation_stands_2013.py",
     "test_regex_in_module_1731.py",
+    "test_remainder_search_history_2098.py",
     "test_remainder_is_nat_1978.py",
     "test_resolver_1694.py",
     "test_result_reference_type_1517.py",
