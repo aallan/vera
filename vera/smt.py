@@ -620,11 +620,13 @@ class Offered(enum.IntEnum):
 
 #: What refutes a goal: some ``input`` (the counterexample's); every input,
 #: ``always``, where the goal is false whatever anything else is (R4,
-#: `SmtContext._check_refutation`); or every input, in code ``unreached`` by
-#: any run (`SmtContext._known_wrong`, #509).  A diagnostic for the last two
-#: says that no input makes the code right, and for the last that it never
-#: runs.
-Refuted = Literal["input", "always", "unreached"]
+#: `SmtContext._check_refutation`); or every input, though the premises prove
+#: it since they contradict each other (`SmtContext._known_wrong`, #509): in
+#: code ``unreached`` by any run, or in code a run may reach, where what
+#: contradicts a known value is only ``assumed``.  A diagnostic for each but
+#: the first says that no input makes the code right, and for ``unreached``
+#: alone that the code never runs.
+Refuted = Literal["input", "always", "unreached", "assumed"]
 
 
 @dataclass
@@ -1459,6 +1461,8 @@ class SmtContext:
         self._known_texts: dict[int, str] = {}
         #: Each known call's constant, with the value it is stated to have.
         self._known_values: list[tuple[z3.ExprRef, z3.ExprRef]] = []
+        #: The ids of the predicates of `assume`s (`note_assumed`, #509).
+        self._assumed_ids: set[int] = set()
         #: The ast ids of the path conditions that are BRANCH premises: an
         #: `if`'s condition, a `match` arm's pattern and the earlier arms'
         #: negations, a short-circuit operand's premise (:meth:`branch`).
@@ -3882,6 +3886,36 @@ class SmtContext:
             and unread.check(z3.Not(form), *self._unstated) == z3.sat
             for form in ((known,) if builtin_call else (known, goal)))
 
+    def note_assumed(self, fact: z3.ExprRef) -> None:
+        """Record that *fact* is an `assume`'s predicate, which no run
+        checks (`_never_reached`)."""
+        if not z3.is_true(fact):  # one term, which any premise may hold
+            self._assumed_ids.add(fact.get_id())
+            self._id_holders.append(fact)
+
+    def _never_reached(
+        self, goal: z3.ExprRef, assumptions: list[z3.ExprRef], *,
+        in_range: bool,
+    ) -> bool:
+        """Whether no run reaches the point *goal* is asked at, whose
+        premises contradict each other: whether those a run establishes do
+        (#509).
+
+        A branch is entered and an `assert`, a `requires` or an `ensures`
+        passed only where it holds.  An `assume` is checked by nothing, so
+        the code after a false one runs."""
+        def assumed(fact: z3.ExprRef) -> bool:
+            return fact.get_id() in self._assumed_ids or (
+                z3.is_and(fact) and any(map(assumed, fact.children())))
+
+        with self._premises(
+                goal, assumptions, Offered.ESTABLISHED, in_range=in_range):
+            asserted = self.solver.assertions()
+        run = z3.Solver()
+        run.set("timeout", self._timeout_ms)
+        run.add(*(fact for fact in asserted if not assumed(fact)))
+        return bool(run.check() == z3.unsat)
+
     def _may_be_known(self, node: ast.Node) -> bool:
         """Whether *node* is a part a known value is written with."""
         if isinstance(node, ast.FnCall):
@@ -5876,6 +5910,8 @@ class SmtContext:
                     if isinstance(stmt.expr, (ast.AssertExpr, ast.AssumeExpr)):
                         fact = self.translate_expr(stmt.expr.expr, current_env)
                         if fact is not None:
+                            if isinstance(stmt.expr, ast.AssumeExpr):
+                                self.note_assumed(fact)
                             self._path_conditions.append(fact)
                 elif isinstance(stmt, ast.LetDestruct):
                     # #764: model the destructure instead of truncating the
@@ -6519,7 +6555,11 @@ class SmtContext:
                 if self._known_wrong(
                         goal, assumptions, in_range=in_range,
                         builtin_call=builtin_call):
-                    return SmtResult(status="violated", refuted="unreached")
+                    return SmtResult(
+                        status="violated",
+                        refuted=("unreached" if self._never_reached(
+                            goal, assumptions, in_range=in_range)
+                            else "assumed"))
                 return result
             for offered, present in (
                     (Offered.ENDED, self._any_ended()),
@@ -7484,6 +7524,7 @@ class SmtContext:
         self._known_calls.clear()  # #509: with the facts just reset
         self._known_texts.clear()
         self._known_values.clear()
+        self._assumed_ids.clear()
         self._key_terms.clear()  # with the terms their keys name
         self._tainted_ids.clear()
         self._by_ensures_ids.clear()

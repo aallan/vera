@@ -1490,10 +1490,10 @@ _PREMISE_CODES = frozenset({"E538", "E539", "E540"})
 
 
 def _no_input_text(
-    refuted: Literal["always", "unreached"], what: str,
+    refuted: Literal["always", "unreached", "assumed"], what: str,
 ) -> str:
     """The sentences that say no input makes a *what*, a call or a value,
-    right (#509)."""
+    right (#509), and that no run reaches it where that is so."""
     text = f"No input makes this {what} right."
     if refuted == "unreached":
         text += " It stands in code that never runs."
@@ -1501,10 +1501,15 @@ def _no_input_text(
 
 
 def _no_input_fix(
-    refuted: Literal["always", "unreached"], what: str, correct: str,
+    refuted: Literal["always", "unreached", "assumed"], what: str,
+    correct: str,
 ) -> str:
     """The two ways out of a *what* no input makes right: *correct* it, or
-    delete the code that holds it (#509)."""
+    delete the code that holds it (#509).  Where only an `assume` says that
+    the code does not run, it is no dead code to delete."""
+    if refuted == "assumed":
+        return (f"Correct {correct}, and check each `assume` before it: "
+                f"what is assumed contradicts a value the program computes.")
     if refuted == "unreached":
         return (f"Delete the branch that holds this {what}, which never runs, "
                 f"or correct {correct}.")
@@ -8216,7 +8221,10 @@ class ContractVerifier:
         if isinstance(stmt, ast.ExprStmt) and isinstance(
             stmt.expr, (ast.AssertExpr, ast.AssumeExpr)
         ):
-            return smt.translate_expr(stmt.expr.expr, slot_env)
+            fact = smt.translate_expr(stmt.expr.expr, slot_env)
+            if fact is not None and isinstance(stmt.expr, ast.AssumeExpr):
+                smt.note_assumed(fact)
+            return fact
         return None
 
     def _collect_top_level_assert_facts(

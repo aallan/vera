@@ -297,6 +297,59 @@ def test_repro_the_rows_after_an_assert_that_fails() -> None:
     assert 'string_upper("a")' in str(pipeline.run(source, "f", []).trap)
 
 
+@pytest.mark.parametrize("before", [
+    'let @Nat = string_length(@String.0); assume(@Nat.0 > 5);',
+    'assume(string_length(string_lower(@String.0)) > 5);',
+    # Beside a branch that is entered and an `assert` that passes.
+    'let @Nat = string_length(@String.0); assert(@Nat.0 > 2); '
+    'assume(@Nat.0 > 5 && @Nat.0 < 9);',
+])
+def test_repro_code_after_a_false_assumption_is_not_said_never_to_run(
+    before: str,
+) -> None:
+    """The run reaches the call and stops there, so the text neither says
+    that the code never runs nor offers to delete it."""
+    source = _fn(f'let @String = "abc"; {before} '
+                 "string_char_code(@String.0, 4)")
+    (error,) = [e for e in _errors(source) if e.error_code == "E501"]
+    assert "No input makes this call right.\n" in error.description
+    assert "never runs" not in error.description + error.fix
+    trap = str(pipeline.run(source, "f", []).trap)
+    assert "string_char_code" in trap, trap
+
+
+def test_repro_a_dead_branch_after_an_assume_is_still_said_never_to_run() -> None:
+    """The `assume` takes no part: the branch alone contradicts a value."""
+    source = _fn('let @String = "abc"; assume(@Int.0 > 5); '
+                 "if string_length(@String.0) > 5 then "
+                 "{ string_char_code(@String.0, 4) } else { 0 }", "Int")
+    (error,) = _errors(source)
+    assert "It stands in code that never runs." in error.description
+    assert "which never runs" in error.fix
+
+
+def test_repro_the_texts_of_a_call_no_input_makes_right() -> None:
+    """In code no run reaches, and after an `assume` that is false."""
+    call = "string_char_code(@String.0, 4)"
+    dead = _fn(f'let @String = "abc"; if string_length(@String.0) > 5 then '
+               f"{{ {call} }} else {{ 0 }}")
+    assumed = _fn('let @String = "abc"; assume(string_length(@String.0) > 5); '
+                  + call)
+    said = [(e.description.split("\n")[0], e.fix)
+            for source in (dead, assumed) for e in _errors(source)]
+    violates = ("Call to 'string_char_code' in function 'f' violates the "
+                "callee's precondition. No input makes this call right.")
+    assert said == [
+        (violates + " It stands in code that never runs.",
+         "Delete the branch that holds this call, which never runs, or "
+         "correct the call so that the precondition holds."),
+        (violates,
+         "Correct the call so that the precondition holds, and check each "
+         "`assume` before it: what is assumed contradicts a value the "
+         "program computes."),
+    ]
+
+
 def test_repro_a_built_in_call_keeps_the_stricter_rule() -> None:
     """The guard is there, and the call is refused all the same, since it is
     wrong at the values it is given."""
