@@ -170,7 +170,7 @@ class BadRequest(ValueError):
 #: 3).  The standard library has read the version, or found there is none.
 #: What bytes a method or a target may hold is `vera_request`'s rule.
 _REQUEST_LINE = re.compile(rb"([^ ]+) ([^ ]+)(?: HTTP/[0-9.]+)?", re.DOTALL)
-_CHUNK_SIZE = re.compile(rb"([0-9A-Fa-f]+)[ \t]*(?:;[^\r\n]*)?\r\n")
+_HEX_DIGITS = b"0123456789abcdefABCDEF"
 
 
 def _without_line_end(line: bytes) -> bytes:
@@ -233,17 +233,32 @@ def _within_limit(size: int) -> int:
     return size
 
 
+def _chunk_size(line: bytes) -> int | None:
+    """The size a chunk's size line states, and ``None`` for a line that is
+    not one (RFC 9112 section 7.1): hexadecimal digits, spaces or tabs, an
+    extension from a `;` that the server does not read, then CR LF.  It is
+    read by hand, in one pass over the line."""
+    if not line.endswith(b"\r\n"):
+        return None
+    stated, _, extension = line[:-2].partition(b";")
+    digits = stated.rstrip(b" \t")
+    if not digits or digits.strip(_HEX_DIGITS):
+        return None
+    if b"\r" in extension or b"\n" in extension:
+        return None
+    return int(digits, 16)
+
+
 def _chunked_body(stream: io.BufferedIOBase) -> bytes:
     """A chunked body, decoded (RFC 9112 section 7.1).  Its trailer section is
     read as a header section is, and dropped (section 7.1.2)."""
     body = bytearray()
     while True:
-        match = _CHUNK_SIZE.fullmatch(stream.readline(4096))
-        if match is None:
+        size = _chunk_size(stream.readline(4096))
+        if size is None:
             raise BadRequest(
                 "a chunk's size line is not hexadecimal digits and CR LF "
                 "(RFC 9112 section 7.1)")
-        size = int(match[1], 16)
         if size == 0:
             break
         _within_limit(len(body) + size)
