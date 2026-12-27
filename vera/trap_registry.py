@@ -107,14 +107,12 @@ class UnreachableCause:
 #: What the collector's wrapper table holds: every value whose registration
 #: passes one of these wrap kinds (``vera/wasm/calls_containers.py``'s
 #: ``_WRAP_KIND_*``), and nothing else; ``tests/test_named_traps_1479.py``
-#: holds the keys to the kinds every registration — code generation's
-#: ``_emit_wrap_handle`` and the host's ``_wrap_handle`` — is made with.
-#: (``Map`` and ``Set`` values are plain heap objects since #706 and never
-#: enter it.)  The table grows with the heap (#1719), so no cause of the
+#: holds the keys to the kinds every registration, code generation's
+#: ``_emit_wrap_handle``, is made with.  (Every other value is a plain heap
+#: object and never enters it.)  The table grows with the heap (#1719), so no cause of the
 #: generic trap names it: a registration that cannot grow it reports
 #: ``heap_exhausted``, as every other allocation does.
 WRAP_TABLE_VALUES: dict[str, str] = {
-    "_WRAP_KIND_DECIMAL": "`Decimal` values",
     "_WRAP_KIND_FUTURE": "pending async requests",
 }
 
@@ -687,10 +685,6 @@ INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
         "end where control stops, which does not complete (#1870)",
     ),
     InternalTrap(
-        "wasm/calls_handlers.py:_translate_handle_exn", "compiler_bug", 1,
-        "after a `handle[Exn]` whose body and clause both diverge",
-    ),
-    InternalTrap(
         "codegen/core.py:_DROPPED_CLOSURE_BODY", "compiler_bug", 1,
         "the body of a closure whose enclosing function was dropped; its "
         "table slot survives and nothing can construct it",
@@ -705,7 +699,7 @@ INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
         "a failed blocking write to a standard stream",
     ),
     InternalTrap(
-        "codegen/wasi.py:_serve_handle", "wasi_io_failure", 7,
+        "codegen/wasi.py:_serve_handle", "wasi_io_failure", 6,
         "the server world's request / response stream failures",
     ),
 )
@@ -923,7 +917,7 @@ SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
     ),
     NarrowingSite(
         "codegen/wasi.py:_serve_handle", 1,
-        "an HTTP status, compared with 65535 in i64 before",
+        "an HTTP status, which `vera_response` holds to 200 to 599",
     ),
     NarrowingSite(
         "codegen/wasi.py:_op_random_bool", 1,

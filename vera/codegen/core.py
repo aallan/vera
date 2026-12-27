@@ -151,7 +151,6 @@ class DeclarationRecord:
         default_factory=dict)
     collection_helpers: dict[str, str] = dataclasses.field(
         default_factory=dict)
-    collection_exports: set[str] = dataclasses.field(default_factory=set)
     dec_guard_fns: dict[str, int] = dataclasses.field(default_factory=dict)
     dec_rank_helpers: dict[str, str] = dataclasses.field(
         default_factory=dict)
@@ -395,8 +394,8 @@ class CodeGenerator(
         # #1208: the SHARED declaration-index space over aliases AND ADTs, the
         # codegen-side counterpart of ``TypeEnv.next_decl_index``.  An alias
         # body sees only what was declared before it, and "before" has to
-        # order the two registries against EACH OTHER — a `data Decimal`
-        # declared below `type M = Decimal<Int>` is invisible to that body,
+        # order the two registries against EACH OTHER — a `data Box`
+        # declared below `type M = Box<Int>` is invisible to that body,
         # exactly as at check.
         #
         # Three blocks, ordered as the checker sees them: built-ins first
@@ -611,15 +610,12 @@ class CodeGenerator(
         # module assembly — the same propagate-then-emit shape as _adt_eq_helpers.
         self._show_hash_helpers: dict[str, str] = {}
         # #1676: the generated Map and Set functions, merged from each
-        # WasmContext and emitted once at module assembly, and the ones the
-        # module exports for a host to call.
+        # WasmContext and emitted once at module assembly.
         self._collection_helpers: dict[str, str] = {}
-        self._collection_exports: set[str] = set()
         # #573: wrap-table flag — see ``WasmContext`` for the long
         # description.  Set in ``_assemble_module`` whenever a
-        # host-handle type that has migrated to heap-wrap-as-ADT is
-        # in use (currently just Map; Set / Decimal extend the
-        # gating in their own follow-ups).  When true, the WAT
+        # host handle is wrapped as an ADT (a fused async request's,
+        # #841).  When true, the WAT
         # module gets a 64 KiB wrap-table region, the
         # ``$register_wrapper`` helper, and Phase 2c of
         # ``$gc_collect``.
@@ -1162,21 +1158,6 @@ class CodeGenerator(
             setattr(self, f"_{name}", getattr(record, name))
         return held
 
-    def _export_host_string_maps(self) -> None:
-        """Generate and export the functions a host builds and reads a
-        ``Map<String, String>`` through (#1676: ``hamt.HOST_MAPS``)."""
-        from vera.wasm import hamt
-        from vera.wasm.context import WasmContext
-
-        def request_eq() -> None:
-            self._adt_eq_helpers.setdefault(
-                "$eq_String", WasmContext._emit_string_eq_fn())
-
-        for name in hamt.HOST_MAPS["s"]:
-            hamt.register(name, self._collection_helpers, request_eq, self._host_imports_used)
-            self._collection_exports.add(name)
-        self._needs_alloc = True
-
     def _drop_dangling_callers(
         self, functions_wat: list[str], exports: list[str],
     ) -> list[str]:
@@ -1644,7 +1625,6 @@ class CodeGenerator(
             self._coercion_helpers.update(rec.coercion_helpers)
             self._show_hash_helpers.update(rec.show_hash_helpers)
             self._collection_helpers.update(rec.collection_helpers)
-            self._collection_exports |= rec.collection_exports
             self._dec_guard_fns.update(rec.dec_guard_fns)
             self._dec_adt_components.update(rec.dec_adt_components)
             for name, text in rec.dec_rank_helpers.items():
@@ -1836,8 +1816,8 @@ class CodeGenerator(
           ``_register_builtin_adts`` (``Option``, ``Result``, ``Tuple``, …).
         - :func:`~vera.prelude.prelude_adt_names` — every ADT the PRELUDE
           can provide, which is the half the snapshot cannot hold: ``Json``,
-          ``HtmlNode``, ``Request`` and ``Response`` register in Pass 1.2,
-          after this membership is computed, while the checker's ``TypeEnv``
+          ``HtmlNode``, ``Decimal``, ``Request`` and ``Response`` register in
+          Pass 1.2, after this membership is computed, while the checker's ``TypeEnv``
           carries the name in every namespace unconditionally.
 
         Naming a prelude ADT the program never demanded is inert, so this
@@ -2805,13 +2785,6 @@ class CodeGenerator(
                 self._needs_alloc = True
                 break
 
-        # #1676: `vera serve` and the WASI server world build a `Request`'s
-        # headers and read a `Response`'s through the module's own map
-        # functions, which it exports when it holds the prelude's two (a
-        # handler's; a module declaring its own `Request` serves nothing).
-        if {"Request", "Response"} <= self._prelude_injected_adts:
-            self._export_host_string_maps()
-
         # Assemble the module
         wat = self._assemble_module(
             self._resolve_closure_indices(functions_wat))
@@ -2898,9 +2871,10 @@ class CodeGenerator(
                     fn_string_returns.add(decl.name)
                 fn_adt_signatures[decl.name] = (
                     tuple(
-                        self._declared_adt_name(pt) for pt in decl.params
+                        naming.declared_adt_name(pt, self._alias_env)
+                        for pt in decl.params
                     ),
-                    self._declared_adt_name(decl.return_type),
+                    naming.declared_adt_name(decl.return_type, self._alias_env),
                 )
         dropped_fns = self._user_dropped_fns(program, exports)
         return CompileResult(
@@ -2972,51 +2946,6 @@ class CodeGenerator(
     # -----------------------------------------------------------------
     # Type helpers (used by most mixins)
     # -----------------------------------------------------------------
-
-    def _declared_adt_name(self, te: ast.TypeExpr) -> str | None:
-        """The declared-ADT name *te* denotes, or ``None`` if it is not one.
-
-        #1442.  The lowered ABI cannot answer this: ``Bool``, every heap
-        ADT, and every boxed value all lower to ``i32``, so a consumer
-        that needs to know WHICH type a parameter has — the ``vera
-        serve`` / wasi-p2 handler guard, which marshals raw bytes through
-        an ADT's layout — has to ask the Vera type.
-
-        Taken by the same spine as its neighbours,
-        :func:`vera.naming.classify_named` against ``_alias_env``, so a
-        ``type Req = Request`` alias resolves and a name the namespace
-        does not declare as an ADT answers ``None``.  A
-        ``RefinementType`` answers for its base, since ``@Request where
-        p`` is still a ``Request``.
-
-        Two strips that :meth:`_return_type_is_string` takes are
-        deliberately NOT taken here, because this function answers about
-        IDENTITY rather than representation:
-
-        - ``Future<T>`` is representation-transparent but is not ``T``;
-          a handler returning ``Future<Response>`` returns a future.
-        - a generic's type ARGUMENTS are ignored, so ``Box<Int>`` answers
-          ``Box``; the consumer compares against un-parameterised prelude
-          names, and no caller needs more.
-
-        Returning ``None`` rather than a spelling for the non-ADT cases
-        is what makes the consumer fail closed: a type this function
-        cannot identify is never mistaken for the one it was hoping for.
-        """
-        if isinstance(te, ast.RefinementType):
-            return self._declared_adt_name(te.base_type)
-        if not isinstance(te, ast.NamedType):
-            return None
-        sort = naming.classify_named(te, self._alias_env)
-        if sort in (
-            naming.NameSort.ALIAS,
-            naming.NameSort.ALIAS_ARITY_MISMATCH,
-        ):
-            return self._declared_adt_name(
-                naming.alias_body(te, self._alias_env))
-        if sort is naming.NameSort.DECLARED_ADT:
-            return te.name
-        return None
 
     def _return_type_is_string(self, te: ast.TypeExpr) -> bool:
         """True iff the Vera return type resolves to ``String`` (post-alias).
@@ -3098,8 +3027,8 @@ class CodeGenerator(
         shadows win over the built-in reading:
 
         * ``type Option = Int;`` must emit the alias target's i64.  Codegen
-          used to test ``_adt_layouts`` (and ``Array`` / ``Map`` / ``Set`` /
-          ``Decimal``, none of which are ``vera.types.PRIMITIVES``) first and
+          used to test ``_adt_layouts`` (and ``Array`` / ``Map`` / ``Set``,
+          none of which are ``vera.types.PRIMITIVES``) first and
           emitted the ADT pointer's i32 instead — loud where the widths
           differ and the target is a scalar (WASM validation: ``expected i64,
           found i32``) and SILENT where the target is a pair, the single i32
@@ -3160,8 +3089,8 @@ class CodeGenerator(
                 return "i32"  # heap pointer
             if name == "Array":
                 return "i32_pair"
-            if name in ("Map", "Set", "Decimal"):
-                return "i32"  # opaque host handle
+            if name in ("Map", "Set"):
+                return "i32"  # a pointer to its header
             # Future<T> is transparent — same representation as T
             # (#841: a fused Future<Result<String, String>> is a
             # wrapper pointer, which is repr-compatible with the
@@ -3876,4 +3805,4 @@ class CodeGenerator(
 #: container, and `CodeGenerator._type_arg_data_types` never reads a clone's
 #: type argument of that name as the user's type.  `Tuple` and `Future` are
 #: reserved in the data namespace (#1404, #1372).
-_CONTAINER_NAMES = frozenset({"Array", "Set", "Map", "Decimal"})
+_CONTAINER_NAMES = frozenset({"Array", "Set", "Map"})

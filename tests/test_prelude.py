@@ -15,16 +15,22 @@ def test_builtin_constructor_names_are_the_ones_two_stages_register() -> None:
     the built-in types'.  The checker's environment and code generation's
     layouts each register constructors of their own, and between them hold
     every one: the environment lacks `Tuple`, which the checker types by
-    name, and the layouts lack the types injected on demand."""
+    name, and the layouts lack the types injected on demand.  A constructor
+    in the library's namespace (`Decimal`'s, #1731) is one no program names,
+    and is left out."""
     from vera.codegen.core import CodeGenerator
     from vera.environment import TypeEnv
-    from vera.prelude import builtin_constructor_names, reserved_type_names
+    from vera.prelude import (
+        builtin_constructor_names, in_library_namespace, reserved_type_names,
+    )
 
     env = TypeEnv()
     generator = CodeGenerator(pipeline.typed())
     generator._register_builtin_adts()
     laid_out = {name for ctors in generator._adt_layouts.values() for name in ctors}
-    assert builtin_constructor_names() == set(env.constructors) | laid_out
+    named = {name for name in set(env.constructors) | laid_out
+             if not in_library_namespace(name)}
+    assert builtin_constructor_names() == named
     assert {c.parent_type for c in env.constructors.values()} <= reserved_type_names()
 
 

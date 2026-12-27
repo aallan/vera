@@ -12,23 +12,17 @@ those parameters.  Each built-in gets these cells:
   E201 at one argument more and, for a built-in that takes one, one fewer
   (the six nullary built-ins have no call with one fewer);
 - the call compiles, and the host imports the module declares are
-  exactly the ones the registry renders for their names, and the imports
-  that implement a built-in function are those of this built-in's record:
-  one family's, for a `Host` record, and none, for an `Inline` or
-  `Prelude` one;
-- for a `Host` record, the same call in a function code generation drops
-  (E602) declares what no call declares: a module declares the imports its
-  emitted code calls;
+  exactly the ones the registry renders for their names, none of which
+  implements the built-in: every one is written in place or in the library
+  (#1731), and a host import serves an effect operation or the runtime;
 - E151 refuses a declaration of its name, a `Prelude` record's as every
   other's (#1469 reserved the library's function names);
 - its emitter exists on `WasmContext` and takes the arguments its record's
-  convention hands it, at the record's arity;
-- for a `Host` record, the Python host's binding table binds exactly the
-  imports the compiled call declares, each with its declaration's types, and
-  the browser runtime's roster lists their rows.
+  convention hands it, at the record's arity.
 
 The hosts read the registry too: the Python host binds a module's imports
-through the binder of each row's family, and refuses one no row declares or
+through the binder of each row's family, each with its declaration's types,
+and refuses one no row declares or
 no binder defines; the browser runtime's roster is the registry's rendering,
 and every corpus module's imports are among its rows; each WASI world's gate
 refuses a module declaring an import whose row's worlds lack it, so the
@@ -63,12 +57,10 @@ from vera.builtins import (
     BUILTINS,
     CELL,
     HOST_FAMILIES,
-    HOST_IMPORT_BY_NAME,
     HOST_IMPORTS,
     INTRINSICS,
     Binding,
     BuiltinSpec,
-    Host,
     listed_builtins,
     Inline,
     Prelude,
@@ -107,8 +99,6 @@ pytestmark = pytest.mark.matrix(decides=[
     # The other readers, and the hosts' bindings the cells run.
     "vera/introspect.py",
     "vera/builtin_domains.py",
-    "vera/runtime/decimal.py",
-    "vera/runtime/regex.py",
     "vera/runtime/async_http.py",
     "vera/runtime/db.py",
     "vera/runtime/http.py",
@@ -282,7 +272,6 @@ def _declared(wat: str) -> dict[str, str]:
 
 
 _IDS = [spec.name for spec in _ALL]
-_HOSTED = [spec for spec in _ALL if isinstance(spec.lowering, Host)]
 _WITH_ARGS = [spec for spec in _ALL if spec.arity > 0]
 
 
@@ -385,28 +374,9 @@ public fn effects_probe(@String, @Nat -> @Int)
 #: The declarations `every_builtin_source()` makes, line for line and in
 #: order, as the base (313c04db) compiled them, with the row added since
 #: (`hash_key`, #1736: the JSON host builds a `Map<String, Json>`) where the
-#: registry's order puts it, and without the ten maths imports and the four
-#: of HTML, which the module defines (#1731).
+#: registry's order puts it, and without those the module now defines (#1731):
+#: the maths built-ins', HTML's, `Decimal`'s and the regular expressions'.
 _EVERY_BUILTIN_IMPORTS = (
-    '(import "vera" "regex_find" (func $vera.regex_find (param i32 i32 i32 i32) (result i32)))',
-    '(import "vera" "regex_find_all" (func $vera.regex_find_all (param i32 i32 i32 i32) (result i32)))',
-    '(import "vera" "regex_match" (func $vera.regex_match (param i32 i32 i32 i32) (result i32)))',
-    '(import "vera" "regex_replace" (func $vera.regex_replace (param i32 i32 i32 i32 i32 i32) (result i32)))',
-    '(import "vera" "decimal_abs" (func $vera.decimal_abs (param i32) (result i32)))',
-    '(import "vera" "decimal_add" (func $vera.decimal_add (param i32) (param i32) (result i32)))',
-    '(import "vera" "decimal_compare" (func $vera.decimal_compare (param i32) (param i32) (result i32)))',
-    '(import "vera" "decimal_div" (func $vera.decimal_div (param i32) (param i32) (result i32)))',
-    '(import "vera" "decimal_eq" (func $vera.decimal_eq (param i32) (param i32) (result i32)))',
-    '(import "vera" "decimal_from_float" (func $vera.decimal_from_float (param f64) (result i32)))',
-    '(import "vera" "decimal_from_int" (func $vera.decimal_from_int (param i64) (result i32)))',
-    '(import "vera" "decimal_from_string" (func $vera.decimal_from_string (param i32) (param i32) (result i32)))',
-    '(import "vera" "decimal_mul" (func $vera.decimal_mul (param i32) (param i32) (result i32)))',
-    '(import "vera" "decimal_neg" (func $vera.decimal_neg (param i32) (result i32)))',
-    '(import "vera" "decimal_round" (func $vera.decimal_round (param i32) (param i64) (result i32)))',
-    '(import "vera" "decimal_sub" (func $vera.decimal_sub (param i32) (param i32) (result i32)))',
-    '(import "vera" "decimal_to_float" (func $vera.decimal_to_float (param i32) (result f64)))',
-    '(import "vera" "decimal_to_string" (func $vera.decimal_to_string (param i32) (result i32) (result i32)))',
-    '(import "vera" "host_decref_handle" (func $vera.host_decref_handle (param i32) (param i32)))',
     '(import "vera" "hash_key" (func $vera.hash_key (result i64)))',
     '(import "vera" "contract_fail" (func $vera.contract_fail (param i32 i32)))',
     '(import "vera" "trap" (func $vera.trap (param i32 i32 i32)))',
@@ -503,9 +473,9 @@ def _prelude_calls() -> frozenset[str]:
 
 @pytest.mark.parametrize("spec", _ALL, ids=_IDS)
 def test_call_declares_its_registry_imports(spec: BuiltinSpec) -> None:
-    """Each declaration is the registry's line for its name; a `Host` call
-    declares its own family's import, no other call one serving itself, and
-    an import serving another built-in serves one the prelude calls."""
+    """Each declaration is the registry's line for its name; no call
+    declares an import serving itself, and an import serving another
+    built-in serves one the prelude calls."""
     compiled = pipeline.compile(probe_source(spec))
     assert compiled.ok, [d.description for d in compiled.diagnostics]
     assert "probe" in compiled.exports, "the call's function was dropped"
@@ -519,11 +489,7 @@ def test_call_declares_its_registry_imports(spec: BuiltinSpec) -> None:
         assert row is not None
         if row.serves in BUILTINS:
             serving.setdefault(row.serves, set()).add(row.family)
-    own = serving.pop(spec.name, set())
-    if isinstance(spec.lowering, Host):
-        assert own == {spec.lowering.family}
-    else:
-        assert own == set()
+    assert spec.name not in serving
     assert set(serving) <= _prelude_calls(), sorted(serving)
 
 
@@ -535,6 +501,7 @@ def test_call_declares_its_registry_imports(spec: BuiltinSpec) -> None:
 _PRELUDE_VALUES = {
     "Int": "0", "Bool": "false", "String": '""', "Option": "None",
     "Result": 'Err("")', "Array": '[""]', "Float64": "0.0",
+    "Decimal": "decimal_from_int(0)", "Ordering": "Less",
 }
 
 
@@ -585,7 +552,7 @@ class _Arg:
     """A stand-in argument: binding is checked, nothing is called."""
 
 
-def _convention_args(name: str, arity: int, lowering: Inline | Host
+def _convention_args(name: str, arity: int, lowering: Inline
                      ) -> tuple[tuple[Any, ...], dict[str, Any]]:
     args = tuple(_Arg() for _ in range(arity))
     env, call = _Arg(), _Arg()
@@ -598,12 +565,8 @@ def _convention_args(name: str, arity: int, lowering: Inline | Host
         return (*args, env, call), {}
     if b is Binding.CALL:
         return (call, env), {}
-    if b is Binding.CALL_EXTRA:
-        return (call, env, *lowering.extra), {}
     if b is Binding.NONE:
         return (), {}
-    if b is Binding.NAMED:
-        return (name, *args, env), {}
     raise AssertionError(f"no convention {b}")
 
 
@@ -614,29 +577,11 @@ def test_emitter_takes_its_convention(name: str) -> None:
     assert callable(emitter), f"WasmContext has no {intrinsic.lowering.emitter}"
     args, kwargs = _convention_args(name, intrinsic.arity, intrinsic.lowering)
     inspect.signature(emitter).bind(_Arg(), *args, **kwargs)
-    # Only a convention with no extra takes none, and only CALL_EXTRA one.
-    assert bool(intrinsic.lowering.extra) == (
-        intrinsic.lowering.binding is Binding.CALL_EXTRA)
-
-
-def test_a_decimal_operations_literals_are_its_import() -> None:
-    """A unary Decimal operation's literals restate its import's types,
-    which its emitter reads to wrap and unwrap: held equal here."""
-    seen = 0
-    for spec in _HOSTED:
-        low = spec.lowering
-        if low.emitter != "_translate_decimal_unary":
-            continue
-        op, param, result = low.extra
-        row = HOST_IMPORT_BY_NAME[op]
-        assert op == spec.name and row.params == (param,) and row.results == (result,)
-        seen += 1
-    assert seen > 0
 
 
 _AT_THE_CALL = [
     spec for spec in _ALL
-    if isinstance(spec.lowering, (Inline, Host))
+    if isinstance(spec.lowering, Inline)
     and spec.lowering.binding is Binding.ARGS_AT
 ]
 
@@ -675,7 +620,7 @@ def test_a_call_at_another_arity_is_an_ordinary_call(name: str) -> None:
 
 
 # ---------------------------------------------------------------------
-# The hosts that bind a host-imported built-in's imports
+# The hosts that bind a module's imports
 # ---------------------------------------------------------------------
 
 
@@ -712,7 +657,7 @@ def _host_env(own_lines: dict[str, str], state_types: list[Any]) -> Any:
 
     own = {name: (func_type(line), lambda *_a: None) for name, line in own_lines.items()}
     return HostEnv(own=own, state_types=state_types, initial_state=None, state_store={},
-                   env_vars={}, decimal_store={}, future_store={}, host_store_refs={})
+                   env_vars={}, future_store={}, host_store_refs={})
 
 
 _OWN_FAMILIES = frozenset({"io", "contract", "trap", "wrap"})
@@ -736,16 +681,14 @@ def _bound(declared: dict[str, str],
     return linker.defined
 
 
-@pytest.mark.parametrize("spec", _HOSTED, ids=_ids(_HOSTED))
-def test_python_host_binds_the_import(spec: BuiltinSpec) -> None:
-    """The Python host binds exactly the imports a call to the record
-    declares, each through its family's binder in `HOST_BINDERS`, with the
-    types its declaration line writes."""
-    compiled = pipeline.compile(probe_source(spec))
+def test_python_host_binds_every_effect_import_at_its_types() -> None:
+    """The Python host binds exactly the imports a program performing every
+    effect operation declares, each through its family's binder in
+    `HOST_BINDERS`, with the types its declaration line writes."""
+    compiled = pipeline.compile(_EVERY_EFFECT)
     assert compiled.ok, [d.description for d in compiled.diagnostics]
     declared = _declared(compiled.wat)
-    assert any(host_import(n).serves == spec.name for n in declared)
-    bound = _bound(declared)
+    bound = _bound(declared, compiled.result.state_types)
     assert set(bound) == set(declared)
     for name, line in declared.items():
         assert bound[name] == _line_types(line), name
@@ -787,15 +730,14 @@ def test_an_import_no_row_declares_is_refused_naming_it() -> None:
     assert execute(compiled).value == pytest.approx(0.8414709848078965)
 
 
-#: A program whose imports are one host family's (`sin` is the module's own
-#: code since the maths built-ins moved into it, #1731).
-_DECIMAL = """\
-public fn main(-> @Float64)
+#: A program whose imports are one host family's.
+_RANDOM = """\
+public fn main(-> @Int)
   requires(true)
   ensures(true)
-  effects(pure)
+  effects(<Random>)
 {
-  decimal_to_float(decimal_from_int(1))
+  Random.random_int(1, 1)
 }
 """
 
@@ -805,12 +747,12 @@ def test_an_import_no_binder_defines_is_refused_naming_its_row(
     from vera.codegen import api
 
     binders = dict(api.HOST_BINDERS)
-    binders["decimal"] = lambda linker, names, env: None
+    binders["random"] = lambda linker, names, env: None
     monkeypatch.setattr(api, "HOST_BINDERS", binders)
-    with pytest.raises(api.HostBindingError, match=r"binds no vera\.decimal_from_int, an"
-                       r" import of the registry's decimal row decimal_from_int, which"
-                       r" serves decimal_from_int"):
-        api.execute(pipeline.compile(_DECIMAL).result)
+    with pytest.raises(api.HostBindingError, match=r"binds no vera\.random_int, an"
+                       r" import of the registry's random row random_int, which"
+                       r" serves Random\.random_int"):
+        api.execute(pipeline.compile(_RANDOM).result)
 
 
 def _roster() -> list[tuple[str, str, str]]:
@@ -835,15 +777,6 @@ def test_the_roster_is_the_registrys() -> None:
     """The browser runtime's roster lists every row, in the registry's
     order, with its family and instance."""
     assert _roster() == [(row.name, row.family, row.instance) for row in HOST_IMPORTS]
-
-
-@pytest.mark.parametrize("spec", _HOSTED, ids=_ids(_HOSTED))
-def test_browser_runtime_lists_the_import(spec: BuiltinSpec) -> None:
-    rows = {name: (family, instance) for name, family, instance in _roster()}
-    served = [row for row in HOST_IMPORTS if row.serves == spec.name]
-    assert served
-    for row in served:
-        assert rows[row.name][0] == spec.lowering.family, row.name
 
 
 _CORPUS = parseable(sorted(
@@ -966,7 +899,7 @@ def test_wasi_follows_the_rows_worlds(row: Any, world: str) -> None:
         assert set(wasi._parse_server_imports(module.wat)) == {name}
 
 
-#: Modules whose one `Map`, `Set`, `Decimal` or math call is one code
+#: Modules whose one `Map`, `Set` or library call is one code
 #: generation never emits, under an `assume` or in a function it drops
 #: (E602).  At 477f184a the cli world refused each, and with one set of the
 #: imports in use the first three reached its import parser's out-of-sync
@@ -1089,27 +1022,31 @@ def test_the_wasi_tables_are_the_rows_worlds() -> None:
 
 
 def test_the_wasi_refusal_names_the_modules_imports() -> None:
-    """The refusal lists a family's imports as the module declares them,
+    """The refusal lists a family's imports by name,
     families in the registry's order, and names no flag family's (the wrap
-    table's helpers a `Decimal` declares)."""
+    table's helpers a fused request declares)."""
     from vera.codegen.wasi import emit_wasi_component
 
     compiled = pipeline.compile("""\
-public fn main(-> @Float64)
+public fn main(-> @Int)
   requires(true)
   ensures(true)
-  effects(pure)
+  effects(<Http, Async>)
 {
-  match regex_match("a", "a") {
-    Ok(@Bool) -> if @Bool.0 then { decimal_to_float(decimal_from_int(1)) } else { 0.0 },
-    Err(@String) -> 0.0
+  let @Future<Result<String, String>> = async(Http.get("http://127.0.0.1:9/"));
+  match Http.get("http://127.0.0.1:9/") {
+    Ok(@String) -> match await(@Future<Result<String, String>>.0) {
+      Ok(@String) -> 1,
+      Err(@String) -> 2
+    },
+    Err(@String) -> 0
   }
 }
 """).result
     with pytest.raises(ValueError) as refused:
         emit_wasi_component(compiled)
-    assert ("following host families: regex (regex_match);"
-            " decimal (decimal_from_int, decimal_to_float)") in str(refused.value)
+    assert ("following host families: http (http_get);"
+            " async (async_await, async_http_get)") in str(refused.value)
 
 
 # ---------------------------------------------------------------------
@@ -1127,7 +1064,7 @@ def test_compile_result_carries_no_family_set() -> None:
 
 
 def test_the_rendered_blocks_are_the_registrys() -> None:
-    """The browser runtime's roster, handle tag and element sizes, and spec §9's signature
+    """The browser runtime's roster and element sizes, and spec §9's signature
     tables, are what `scripts/render_lists.py` renders from the registry and
     from `vera.heap_layout`."""
     import importlib.util
@@ -1138,9 +1075,9 @@ def test_the_rendered_blocks_are_the_registrys() -> None:
     spec.loader.exec_module(render_lists)
     blocks, errors = render_lists.plan(ROOT)
     assert errors == []
-    ours = [b for b in blocks if b.name in ("host-imports", "handle-tag", "element-sizes")
+    ours = [b for b in blocks if b.name in ("host-imports", "element-sizes")
             or b.name.startswith("signatures-")]
-    assert len(ours) == 3 + len(render_lists.SIGNATURE_BLOCKS)
+    assert len(ours) == 2 + len(render_lists.SIGNATURE_BLOCKS)
     assert [b.name for b in ours if b.current != b.new] == []
 
 
@@ -1208,15 +1145,14 @@ def test_the_dispatch_reads_the_registry(monkeypatch: pytest.MonkeyPatch) -> Non
 def test_the_declarations_render_from_the_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A family's style is the line the module declares: written grouped,
-    `decimal_to_string`'s two results are the same type, in another text.
-    (#1731: the HTML readers whose two results this read are the
-    library's now; `decimal_to_string` is the pure import with two left.)"""
-    monkeypatch.setitem(registry._STYLE, "decimal", registry.Style.GROUPED)  # type: ignore[index]
-    compiled = pipeline.compile(probe_source(BUILTINS["decimal_to_string"]))
+    """A family's style is the line the module declares: written separate,
+    `random_int`'s parameters are the same types, in another text."""
+    monkeypatch.setitem(registry._STYLE, "random", registry.Style.SEPARATE)  # type: ignore[index]
+    compiled = pipeline.compile(_RANDOM)
     assert compiled.ok, [d.description for d in compiled.diagnostics]
-    line = _declared(compiled.wat)["decimal_to_string"]
-    assert line.endswith("(func $vera.decimal_to_string (param i32) (result i32 i32)))")
+    line = _declared(compiled.wat)["random_int"]
+    assert line.endswith("(func $vera.random_int (param i64) (param i64)"
+                         " (result i64)))")
 
 
 def test_one_set_holds_the_imports_the_emitted_code_calls() -> None:
@@ -1227,12 +1163,12 @@ def test_one_set_holds_the_imports_the_emitted_code_calls() -> None:
     source = (ROOT / "vera" / "codegen" / "compilability.py").read_text(encoding="utf-8")
     assert not re.findall(r"^\s*_[A-Z]+_BUILTINS\s*=", source, re.MULTILINE)
     assert not re.findall(r"_host_imports_used\.(?:add|update)\(", source)
-    generator = pipeline.compile(probe_source(BUILTINS["regex_match"])).generator
+    generator = pipeline.compile(_RANDOM).generator
     assert generator is not None
     per_family = [a for a in vars(generator)
                   if re.fullmatch(r"_[a-z]+_(ops_used|imports)", a)]
     assert per_family == []
-    assert "regex_match" in generator._host_imports_used
+    assert "random_int" in generator._host_imports_used
 
 
 def test_builtins_json_reads_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:

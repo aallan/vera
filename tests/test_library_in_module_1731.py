@@ -454,6 +454,36 @@ USES: dict[str, tuple[str, int]] = {
         " else { 8 } } else { 0 }", 8),
     "string_capitalize": (
         'if string_capitalize("aBC") == "Abc" then { 9 } else { 0 }', 9),
+    # The text functions (#509), each at a character outside ASCII, so a
+    # reading of ASCII alone prints 0; a sigma that ends a word has a lower
+    # case of its own, and a flag is two characters and one cluster.
+    "string_upper": ('if string_upper("aß") == "ASS" then { 41 } else { 0 }', 41),
+    "string_lower": ('if string_lower("ΑΣ") == "ας" then { 42 } else { 0 }', 42),
+    "string_strip": (
+        'if string_strip("\\u{3000}a \\u{00A0}") == "a" then { 43 } else { 0 }', 43),
+    "string_trim_start": (
+        'if string_trim_start("\\u{3000}a ") == "a " then { 44 } else { 0 }', 44),
+    "string_trim_end": (
+        'if string_trim_end(" a\\u{3000}") == " a" then { 45 } else { 0 }', 45),
+    "string_words": ('array_length(string_words("a\\u{3000}b c"))', 3),
+    "string_graphemes": (
+        'array_length(string_graphemes("a\\r\\n\\u{1F1EC}\\u{1F1E7}"))', 3),
+    # The regular expressions (#1731), each at a match a search that takes
+    # the first or the longest alternative alone would put elsewhere.
+    "regex_match": (
+        'match regex_match("xaab", "a{2}b$") {'
+        ' Ok(@Bool) -> if @Bool.0 then { 46 } else { 0 }, Err(@String) -> 0 }', 46),
+    "regex_find": (
+        'match regex_find("xaab", "x{2}|a+b") {'
+        ' Ok(@Option<String>) -> string_length(option_unwrap_or(@Option<String>.0, "")),'
+        ' Err(@String) -> 0 }', 3),
+    "regex_find_all": (
+        'match regex_find_all("a1b22c333", "[0-9]+") {'
+        ' Ok(@Array<String>) -> array_length(@Array<String>.0), Err(@String) -> 0 }', 3),
+    "regex_replace": (
+        'match regex_replace("ab-cd", "([a-z])([a-z])", "\\\\2\\\\1") {'
+        ' Ok(@String) -> if @String.0 == "ba-cd" then { 47 } else { 0 },'
+        ' Err(@String) -> 0 }', 47),
     # The character boundary and the functions by character (#509): a
     # character of two bytes, so a byte reading prints another number.
     "string_is_char_boundary": (
@@ -489,6 +519,52 @@ USES: dict[str, tuple[str, int]] = {
     "acos": ("if acos(0.5) == 1.0471975511965979 then { 18 } else { 0 }", 18),
     "atan": ("if atan(8.0) == 1.446441332248135 then { 19 } else { 0 }", 19),
     "atan2": ("if atan2(1.0, 2.0) == 0.4636476090008061 then { 20 } else { 0 }", 20),
+    # `Decimal` (#1731, spec section 9.7.2): each printed text by hand, but
+    # where the function's own answer is no `Decimal`.
+    "decimal_from_int": (
+        'if decimal_to_string(decimal_from_int(-1234)) == "-1234" then { 31 } else { 0 }',
+        31),
+    "decimal_from_float": (
+        'if decimal_to_string(decimal_from_float(0.1)) == "0.1" then { 32 } else { 0 }',
+        32),
+    "decimal_to_string": (
+        'if decimal_to_string(decimal_round(decimal_from_float(2.5), 3)) == "2.500" then { 33 } else { 0 }',
+        33),
+    "decimal_add": (
+        'if decimal_to_string(decimal_add(decimal_from_int(7), decimal_from_float(0.25))) == "7.25" then { 34 } else { 0 }',
+        34),
+    "decimal_sub": (
+        'if decimal_to_string(decimal_sub(decimal_from_int(7), decimal_from_float(0.25))) == "6.75" then { 35 } else { 0 }',
+        35),
+    "decimal_mul": (
+        'if decimal_to_string(decimal_mul(decimal_from_int(-3), decimal_from_float(1.5))) == "-4.5" then { 36 } else { 0 }',
+        36),
+    "decimal_neg": (
+        'if decimal_to_string(decimal_neg(decimal_from_int(8))) == "-8" then { 37 } else { 0 }',
+        37),
+    "decimal_abs": (
+        'if decimal_to_string(decimal_abs(decimal_from_int(-9))) == "9" then { 38 } else { 0 }',
+        38),
+    "decimal_round": (
+        'if decimal_to_string(decimal_round(decimal_from_float(0.125), 2)) == "0.13" then { 39 } else { 0 }',
+        39),
+    "decimal_div": (
+        "match decimal_div(decimal_from_int(1), decimal_from_int(8)) {"
+        ' Some(@Decimal) -> if decimal_to_string(@Decimal.0) == "0.125"'
+        " then { 40 } else { 0 }, None -> 0 }", 40),
+    "decimal_from_string": (
+        'match decimal_from_string("-1.50e2") {'
+        ' Some(@Decimal) -> if decimal_to_string(@Decimal.0) == "-150"'
+        " then { 41 } else { 0 }, None -> 0 }", 41),
+    "decimal_to_float": (
+        "if decimal_to_float(decimal_from_float(0.25)) == 0.25"
+        " then { 42 } else { 0 }", 42),
+    "decimal_compare": (
+        "match decimal_compare(decimal_from_int(2), decimal_from_float(1.5)) {"
+        " Less -> 0, Equal -> 0, Greater -> 43 }", 43),
+    "decimal_eq": (
+        "if decimal_eq(decimal_from_int(2), decimal_from_float(2.0))"
+        " then { 44 } else { 0 }", 44),
     # The operations the library defines, called as operations.  A path
     # under a directory that does not exist fails on every host, the
     # browser's included, so the cell writes nothing and reads nothing.
@@ -554,7 +630,11 @@ def program(expr: str, digest: int, way: str, head: str = _HEAD) -> str:
 
 
 def _callers(name: str) -> list[str]:
-    return sorted(g for g, calls in library_graph().items() if name in calls)
+    """The library functions that call *name* and that a program's call can
+    reach: not the two only a handler's host calls."""
+    from vera.prelude import HOST_CALLED
+    return sorted(g for g, calls in library_graph().items()
+                  if name in calls and g not in HOST_CALLED)
 
 
 def library_private(name: str) -> bool:
@@ -565,10 +645,15 @@ def library_private(name: str) -> bool:
     return in_library_namespace(name)
 
 
+def _public_reachers(name: str) -> list[str]:
+    """The public library functions whose call graph reaches *name*."""
+    return sorted(g for g in library_graph()
+                  if not library_private(g) and name in closure(g) - {g})
+
+
 def _public_reacher(name: str) -> str:
     """The first public library function whose call graph reaches *name*."""
-    return sorted(g for g in library_graph()
-                  if not library_private(g) and name in closure(g) - {g})[0]
+    return _public_reachers(name)[0]
 
 
 def _cells() -> Iterator[tuple[str, str]]:
@@ -593,13 +678,13 @@ CELLS = list(_cells())
 
 
 def _cell_program(name: str, way: str) -> tuple[str, int]:
-    """The program of a cell, and what it prints.  A library-private
-    function's `via_library` cell runs its own use where it has one (a
-    public call that reaches it), and its first public reacher's where it
-    has none."""
+    """The program of a cell, and what it prints.  A public function's
+    `via_library` cell is its first caller's.  A library-private function's
+    runs its own use where it has one (a public call that reaches it), and
+    its first public reacher's where it has none."""
     if way == "via_library" and not library_private(name):
         name = _callers(name)[0]
-    elif way == "via_library" and name not in USES:
+    if way == "via_library" and name not in USES:
         name = _public_reacher(name)
     expr, digest = USES[name]
     return program(expr, digest, way if way != "via_library" else "direct",
@@ -627,11 +712,16 @@ def _node(wasm: bytes, tmp_path: Path) -> str:
 def test_every_library_function_has_a_use() -> None:
     """A library function the instrument has no use for would escape it:
     each public one has a use, and each private one has one or is reached
-    through a public one that has."""
+    through a public one that has.  What only a handler's host reaches
+    has its uses in `tests/test_serve_rules_1731.py`."""
+    from vera.prelude import HOST_CALLED
     graph = library_graph()
     assert {name for name in graph if not library_private(name)} <= set(USES)
     assert set(USES) <= set(graph)
+    hosts = set().union(*map(closure, HOST_CALLED))
     for name in graph:
+        if name in hosts and not _public_reachers(name):
+            continue
         if library_private(name) and name not in USES:
             assert _public_reacher(name) in USES, name
 
@@ -1023,6 +1113,8 @@ def called_library(wat: str) -> set[str]:
 
     library = {n for n in bodies if base(n) in graph}
     seen = {n for n in bodies if n not in library} | (table & bodies.keys())
+    # What a handler's host calls is what the module exports of the library.
+    seen |= {f"$:{n}" for n in re.findall(r'\(export "(vera_\w+)"', wat)} & library
     pending = list(seen)
     while pending:
         for target in bodies.get(pending.pop(), ()):
@@ -1414,8 +1506,8 @@ def _corpus() -> list[Path]:
 def test_corpus_module_holds_what_its_code_calls(path: Path) -> None:
     """Over every corpus program code generation accepts: no library call
     is left without its function, the module holds exactly the typed
-    program's set, and its own code calls every library function it
-    holds."""
+    program's set, and its own code, or a handler's host, calls every
+    library function it holds."""
     if path.name in _negative_fixtures():
         pytest.skip("a negative fixture: refused by design")
     compiled = pipeline.compile(path)
@@ -1486,15 +1578,17 @@ def test_repro_a_work_stack_s_frame_is_read_by_one_library_function() -> None:
     array and read one back by its index plus one.  That read was a `where`
     helper in each of seven walks, each with a made-up frame for a bound it
     did not state; it is `vera_frame`, whose `requires` states the bound."""
-    from vera.prelude import _library_fns
+    from vera.prelude import LIBRARY_FILES, _library_file
 
     def fns(decl: ast.FnDecl):
         yield decl
         for helper in decl.where_fns or ():
             yield from fns(helper)
 
-    named = [fn for top in _library_fns() for fn in fns(top)
-             if fn.name.endswith("_frame")]
+    named = [fn for file in LIBRARY_FILES
+             for tld in _library_file(file).declarations
+             if isinstance(tld.decl, ast.FnDecl)
+             for fn in fns(tld.decl) if fn.name.endswith("_frame")]
     assert [fn.name for fn in named] == ["vera_frame"]
     assert not any(isinstance(c, ast.Requires) and isinstance(c.expr, ast.BoolLit)
                    for c in named[0].contracts)
@@ -1587,10 +1681,9 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # the verifier leaves to the run, and cut it with `string_slice`.
     "string_is_char_boundary": {("verified", "requires"): 1,
                                 ("verified", "ensures"): 1, ("tier3", "call_pre"): 1},
-    "string_chars": {("verified", "requires"): 3, ("verified", "ensures"): 3,
-                     ("tier3", "call_pre"): 1, ("tier3", "decreases"): 2,
-                     ("tier3", "int_overflow"): 3, ("verified", "int_overflow"): 1,
-                     ("tier3", "nat_sub"): 1},
+    "string_chars": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                     ("verified", "int_overflow"): 1, ("tier3", "call_pre"): 1,
+                     ("tier3", "decreases"): 1, ("tier3", "nat_sub"): 1},
     # #1731: the work stack's cell json_parse and json_stringify share, a
     # function in the library's reserved namespace (spec section 9.1.2).
     "vera_json_cell": {("verified", "requires"): 1, ("verified", "ensures"): 1},
@@ -1639,18 +1732,18 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                            ("verified", "index_bounds"): 1,
                            ("verified", "int_overflow"): 6, ("tier3", "decreases"): 3,
                            ("tier3", "index_bounds"): 2},
-    "html_parse": {("verified", "requires"): 33, ("verified", "ensures"): 33,
-                   ("verified", "call_pre"): 3, ("verified", "div_zero"): 2,
+    "html_parse": {("verified", "requires"): 32, ("verified", "ensures"): 32,
+                   ("verified", "call_pre"): 3, ("verified", "div_zero"): 1,
                    ("verified", "int_overflow"): 24, ("verified", "nat_bind"): 4,
                    ("verified", "nat_sub"): 2, ("verified", "refine_bind"): 27,
                    ("tier3", "call_pre"): 12, ("tier3", "decreases"): 8,
-                   ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 44,
+                   ("tier3", "index_bounds"): 2, ("tier3", "int_overflow"): 43,
                    ("tier3", "nat_bind"): 1, ("tier3", "nat_sub"): 6,
                    ("tier3", "refine_bind"): 8},
-    "vera_html_char": {("verified", "requires"): 3, ("verified", "ensures"): 3,
-                       ("verified", "div_zero"): 8, ("verified", "int_overflow"): 4,
-                       ("verified", "nat_bind"): 1, ("tier3", "call_pre"): 2,
-                       ("tier3", "decreases"): 2, ("tier3", "int_overflow"): 5},
+    "vera_html_char": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                       ("verified", "div_zero"): 3, ("verified", "int_overflow"): 1,
+                       ("tier3", "call_pre"): 2, ("tier3", "decreases"): 1,
+                       ("tier3", "int_overflow"): 1},
     "vera_html_class": {("verified", "requires"): 1, ("verified", "ensures"): 1},
     "vera_html_comment_end": {("verified", "requires"): 2, ("verified", "ensures"): 2,
                               ("verified", "int_overflow"): 1,
@@ -1745,6 +1838,219 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     "vera_rem_pio2": {("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 1, ("verified", "div_zero"): 14, ("verified", "ensures"): 5, ("verified", "int_overflow"): 7, ("verified", "requires"): 5},
     "vera_scalbn": {("tier3", "call_pre"): 2, ("verified", "div_zero"): 7, ("verified", "ensures"): 2, ("verified", "int_overflow"): 9, ("verified", "requires"): 2},
     "vera_trig_finish": {("verified", "div_zero"): 2, ("verified", "ensures"): 1, ("verified", "int_overflow"): 2, ("verified", "requires"): 1},
+    # #1731: the natural numbers of any length and `Decimal` over them (spec
+    # section 9.7.2).  A loop over a number's limbs counts down from the
+    # array's length, which the verifier does not bound, so its measure is
+    # checked where it runs, as are a limb read's narrowing to a `Nat` below
+    # the limb's bound and the sums of two exponents.
+    "decimal_abs": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_add": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_compare": {("verified", "ensures"): 2, ("verified", "requires"): 2},
+    "decimal_div": {("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 9, ("tier3", "nat_bind"): 1, ("tier3", "nat_sub"): 1, ("verified", "ensures"): 2, ("verified", "requires"): 2},
+    "decimal_eq": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_from_float": {("tier3", "int_overflow"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_from_int": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_from_string": {("tier3", "call_pre"): 4, ("tier3", "decreases"): 4, ("tier3", "int_overflow"): 7, ("tier3", "nat_bind"): 1, ("verified", "ensures"): 7, ("verified", "int_overflow"): 10, ("verified", "nat_bind"): 4, ("verified", "nat_sub"): 1, ("verified", "requires"): 7},
+    "decimal_mul": {("tier3", "int_overflow"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_neg": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_round": {("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 5, ("verified", "call_pre"): 1, ("verified", "ensures"): 2, ("verified", "nat_bind"): 1, ("verified", "requires"): 2},
+    "decimal_sub": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_to_float": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "decimal_to_string": {("tier3", "call_pre"): 5, ("tier3", "int_overflow"): 2, ("verified", "ensures"): 1, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 3, ("verified", "requires"): 1},
+    "vera_decimal_adjusted": {("tier3", "int_overflow"): 2, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_coefficient": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_digits": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_drop": {("tier3", "call_pre"): 1, ("tier3", "div_zero"): 1, ("tier3", "nat_bind"): 1, ("verified", "div_zero"): 3, ("verified", "ensures"): 1, ("verified", "int_overflow"): 2, ("verified", "requires"): 1},
+    "vera_decimal_exponent": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_in_range": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_make": {("tier3", "call_pre"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_negative": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_sign": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_decimal_written_at": {("tier3", "int_overflow"): 1, ("tier3", "nat_bind"): 1, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_nat_add": {("tier3", "decreases"): 1, ("tier3", "int_overflow"): 2, ("verified", "div_zero"): 2, ("verified", "ensures"): 2, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 3, ("verified", "requires"): 2},
+    "vera_nat_compare": {("tier3", "decreases"): 1, ("tier3", "nat_bind"): 2, ("verified", "ensures"): 2, ("verified", "int_overflow"): 3, ("verified", "nat_bind"): 2, ("verified", "requires"): 2},
+    "vera_nat_digits": {("tier3", "decreases"): 1, ("tier3", "int_overflow"): 2, ("verified", "div_zero"): 1, ("verified", "ensures"): 2, ("verified", "int_overflow"): 2, ("verified", "nat_bind"): 1, ("verified", "requires"): 2},
+    "vera_nat_divide": {("tier3", "call_pre"): 3, ("tier3", "decreases"): 2, ("tier3", "div_zero"): 1, ("tier3", "int_overflow"): 3, ("tier3", "nat_bind"): 3, ("tier3", "refine_bind"): 1, ("verified", "div_zero"): 1, ("verified", "ensures"): 3, ("verified", "int_overflow"): 7, ("verified", "nat_bind"): 4, ("verified", "requires"): 3},
+    "vera_nat_divide_small": {("tier3", "decreases"): 1, ("tier3", "int_overflow"): 2, ("tier3", "nat_bind"): 1, ("verified", "call_pre"): 2, ("verified", "div_zero"): 2, ("verified", "ensures"): 2, ("verified", "int_overflow"): 2, ("verified", "nat_bind"): 2, ("verified", "requires"): 2},
+    "vera_nat_drop": {("tier3", "call_pre"): 2, ("verified", "div_zero"): 4, ("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_nat_limb": {("verified", "ensures"): 1, ("verified", "index_bounds"): 1, ("verified", "requires"): 1},
+    "vera_nat_multiply": {("tier3", "decreases"): 2, ("tier3", "int_overflow"): 4, ("tier3", "nat_bind"): 1, ("tier3", "refine_bind"): 2, ("verified", "div_zero"): 4, ("verified", "ensures"): 3, ("verified", "int_overflow"): 7, ("verified", "nat_bind"): 5, ("verified", "nat_sub"): 1, ("verified", "requires"): 3},
+    "vera_nat_power_of_ten": {("verified", "ensures"): 1, ("verified", "requires"): 1},
+    "vera_nat_read": {("tier3", "call_pre"): 1, ("tier3", "decreases"): 1, ("verified", "ensures"): 2, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 1, ("verified", "requires"): 2},
+    "vera_nat_scale": {("tier3", "decreases"): 1, ("tier3", "int_overflow"): 2, ("tier3", "nat_bind"): 1, ("verified", "div_zero"): 2, ("verified", "ensures"): 2, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 2, ("verified", "requires"): 2},
+    "vera_nat_shift": {("tier3", "call_pre"): 2, ("tier3", "decreases"): 1, ("verified", "div_zero"): 5, ("verified", "ensures"): 2, ("verified", "requires"): 2},
+    "vera_nat_subtract": {("tier3", "decreases"): 1, ("tier3", "int_overflow"): 2, ("tier3", "nat_bind"): 2, ("verified", "div_zero"): 1, ("verified", "ensures"): 2, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 2, ("verified", "nat_sub"): 1, ("verified", "requires"): 2},
+    "vera_nat_text": {("tier3", "decreases"): 1, ("tier3", "nat_bind"): 1, ("verified", "call_pre"): 1, ("verified", "ensures"): 2, ("verified", "int_overflow"): 3, ("verified", "nat_bind"): 2, ("verified", "requires"): 2},
+    "vera_nat_top": {("verified", "ensures"): 1, ("verified", "index_bounds"): 1, ("verified", "int_overflow"): 1, ("verified", "requires"): 1},
+    "vera_nat_trailing_zeros": {("tier3", "decreases"): 2, ("tier3", "int_overflow"): 4, ("verified", "div_zero"): 2, ("verified", "ensures"): 3, ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 2, ("verified", "requires"): 3},
+    "vera_nat_trim": {("tier3", "decreases"): 1, ("tier3", "nat_bind"): 1, ("verified", "ensures"): 2, ("verified", "int_overflow"): 2, ("verified", "nat_bind"): 2, ("verified", "requires"): 2},
+    # #509: the text functions, and what they share.  Every loop's measure is
+    # the bytes left, which the verifier leaves to the run, as it does the
+    # boundaries of each `string_slice` and what a table's digits add up to.
+    # The predicates, and the tables, which are constants, have nothing to
+    # check.
+    **{name: {("verified", "requires"): 1, ("verified", "ensures"): 1} for name in (
+        "vera_alphabetic", "vera_ascii_case", "vera_case_classes",
+        "vera_case_ignorable", "vera_case_of", "vera_grapheme_classes",
+        "vera_is_alpha", "vera_is_digit", "vera_is_space",
+        "vera_lower_rows", "vera_lower_text", "vera_nd", "vera_title_rows",
+        "vera_title_text", "vera_upper_rows", "vera_upper_text")},
+    "string_capitalize": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                          ("tier3", "call_pre"): 2},
+    "string_graphemes": {("verified", "requires"): 6, ("verified", "ensures"): 6,
+                         ("verified", "div_zero"): 7, ("verified", "int_overflow"): 5,
+                         ("tier3", "call_pre"): 2, ("tier3", "decreases"): 1,
+                         ("tier3", "int_overflow"): 1, ("tier3", "nat_sub"): 1},
+    "string_is_lower": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                        ("verified", "div_zero"): 1},
+    "string_strip": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                     ("tier3", "call_pre"): 1},
+    "string_trim_end": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                        ("tier3", "call_pre"): 1},
+    "string_trim_start": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                          ("tier3", "call_pre"): 1},
+    "string_upper": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                     ("verified", "int_overflow"): 1, ("tier3", "call_pre"): 2,
+                     ("tier3", "decreases"): 1, ("tier3", "nat_sub"): 1},
+    "string_words": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                     ("tier3", "call_pre"): 1, ("tier3", "decreases"): 1,
+                     ("tier3", "int_overflow"): 2},
+    "vera_ascii_end": {("verified", "requires"): 1, ("tier3", "ensures"): 1,
+                       ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 3},
+    "vera_ascii_lower": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                         ("verified", "int_overflow"): 1, ("tier3", "decreases"): 1,
+                         ("tier3", "int_overflow"): 1, ("tier3", "nat_sub"): 1},
+    "vera_ascii_upper": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("tier3", "int_overflow"): 1},
+    "vera_char_end": {("verified", "requires"): 1, ("tier3", "ensures"): 1,
+                      ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 3},
+    "vera_char_start": {("verified", "requires"): 1, ("verified", "int_overflow"): 3,
+                        ("verified", "nat_bind"): 2, ("tier3", "ensures"): 1,
+                        ("tier3", "decreases"): 1, ("tier3", "nat_bind"): 1},
+    "vera_class_in": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                      ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 2,
+                      ("tier3", "nat_bind"): 1},
+    "vera_code_point": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                        ("verified", "div_zero"): 5, ("verified", "int_overflow"): 3,
+                        ("verified", "nat_bind"): 1, ("tier3", "decreases"): 1,
+                        ("tier3", "int_overflow"): 4},
+    "vera_digit": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                   ("verified", "div_zero"): 1, ("tier3", "int_overflow"): 1},
+    "vera_digits_end": {("verified", "requires"): 1,
+                        ("verified", "int_overflow"): 1, ("tier3", "ensures"): 1,
+                        ("tier3", "decreases"): 1, ("tier3", "nat_sub"): 1},
+    "vera_every": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                   ("verified", "int_overflow"): 1, ("tier3", "decreases"): 1,
+                   ("tier3", "nat_sub"): 1},
+    "vera_in_set": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                    ("verified", "div_zero"): 1, ("tier3", "call_pre"): 1},
+    "vera_lower_from": {("verified", "requires"): 5, ("verified", "ensures"): 5,
+                        ("verified", "int_overflow"): 2, ("tier3", "call_pre"): 2,
+                        ("tier3", "decreases"): 3, ("tier3", "nat_sub"): 2},
+    "vera_mapped": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                    ("verified", "div_zero"): 1, ("verified", "int_overflow"): 1,
+                    ("verified", "nat_bind"): 1, ("verified", "nat_sub"): 2,
+                    ("tier3", "call_pre"): 2, ("tier3", "int_overflow"): 5},
+    "vera_number": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                    ("tier3", "int_overflow"): 9},
+    "vera_rows_to": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                     ("verified", "call_pre"): 3, ("verified", "div_zero"): 2,
+                     ("verified", "int_overflow"): 1, ("verified", "nat_sub"): 1,
+                     ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 2},
+    "vera_space_edge": {("verified", "requires"): 1, ("verified", "int_overflow"): 1,
+                        ("tier3", "ensures"): 1, ("tier3", "decreases"): 1,
+                        ("tier3", "nat_sub"): 1},
+    "vera_text_end": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                      ("tier3", "decreases"): 1},
+    "vera_upper_char": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                        ("tier3", "call_pre"): 1},
+    # The regular expressions (#1731): the readers and the search are loops over
+    # positions, whose sums and measures the verifier leaves to the run.
+    "regex_find": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                   ("tier3", "call_pre"): 1},
+    "regex_find_all": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                       ("tier3", "call_pre"): 1, ("tier3", "decreases"): 1,
+                       ("tier3", "int_overflow"): 1},
+    "regex_match": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "regex_replace": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                      ("verified", "int_overflow"): 2, ("tier3", "call_pre"): 4,
+                      ("tier3", "decreases"): 1, ("tier3", "index_bounds"): 1,
+                      ("tier3", "int_overflow"): 3},
+    "vera_regex_class": {("verified", "requires"): 9, ("verified", "ensures"): 5,
+                         ("tier3", "ensures"): 4, ("tier3", "call_pre"): 3,
+                         ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 17,
+                         ("tier3", "nat_sub"): 1},
+    "vera_regex_count": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("verified", "div_zero"): 1, ("verified", "int_overflow"): 3,
+                         ("verified", "nat_sub"): 1, ("tier3", "call_pre"): 1,
+                         ("tier3", "decreases"): 1},
+    "vera_regex_counts": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                          ("verified", "int_overflow"): 3, ("tier3", "call_pre"): 2,
+                          ("tier3", "int_overflow"): 3, ("tier3", "nat_bind"): 1,
+                          ("tier3", "refine_bind"): 1},
+    "vera_regex_empty_alternative": {("verified", "requires"): 1,
+                                     ("verified", "ensures"): 1},
+    "vera_regex_ended": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_escape": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                          ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 3},
+    "vera_regex_group": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("tier3", "int_overflow"): 1},
+    "vera_regex_in": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                      ("verified", "index_bounds"): 2,
+                      ("verified", "int_overflow"): 3, ("tier3", "decreases"): 1,
+                      ("tier3", "int_overflow"): 1},
+    "vera_regex_is_nothing": {("verified", "requires"): 1,
+                              ("verified", "ensures"): 1},
+    "vera_regex_join": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                        ("verified", "nat_bind"): 1, ("tier3", "int_overflow"): 3},
+    "vera_regex_most": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_nothing": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_one": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_parts": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                         ("verified", "int_overflow"): 5, ("verified", "nat_bind"): 1,
+                         ("tier3", "call_pre"): 3, ("tier3", "decreases"): 1,
+                         ("tier3", "int_overflow"): 5, ("tier3", "nat_bind"): 1,
+                         ("tier3", "nat_sub"): 1},
+    "vera_regex_piece": {("verified", "requires"): 1, ("tier3", "ensures"): 1,
+                         ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 5},
+    "vera_regex_program": {("verified", "requires"): 4, ("verified", "ensures"): 4,
+                           ("verified", "int_overflow"): 2,
+                           ("verified", "nat_bind"): 2, ("tier3", "assert"): 1,
+                           ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 21,
+                           ("tier3", "nat_bind"): 6},
+    "vera_regex_quantifier": {("verified", "requires"): 4, ("verified", "ensures"): 4,
+                              ("verified", "int_overflow"): 1,
+                              ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 2,
+                              ("tier3", "nat_bind"): 1},
+    "vera_regex_quantifier_end": {("verified", "requires"): 1,
+                                  ("tier3", "ensures"): 1,
+                                  ("tier3", "int_overflow"): 5},
+    "vera_regex_reach": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                         ("verified", "int_overflow"): 1, ("tier3", "decreases"): 2,
+                         ("tier3", "index_bounds"): 1, ("tier3", "int_overflow"): 15,
+                         ("tier3", "nat_bind"): 1},
+    "vera_regex_read": {("verified", "requires"): 3, ("verified", "ensures"): 3,
+                        ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 7,
+                        ("tier3", "nat_sub"): 1},
+    "vera_regex_saved": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("verified", "index_bounds"): 1},
+    "vera_regex_says": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_search": {("verified", "requires"): 5, ("verified", "ensures"): 5,
+                          ("verified", "int_overflow"): 6,
+                          ("verified", "nat_bind"): 1, ("verified", "refine_bind"): 2,
+                          ("tier3", "decreases"): 2, ("tier3", "index_bounds"): 1,
+                          ("tier3", "int_overflow"): 3, ("tier3", "nat_sub"): 1},
+    "vera_regex_shorthand": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                             ("verified", "index_bounds"): 3,
+                             ("verified", "int_overflow"): 4,
+                             ("verified", "nat_bind"): 1, ("tier3", "decreases"): 1,
+                             ("tier3", "int_overflow"): 2, ("tier3", "nat_bind"): 1},
+    "vera_regex_size": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_takes": {("verified", "requires"): 1, ("verified", "ensures"): 1},
+    "vera_regex_times": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+                         ("verified", "div_zero"): 1, ("tier3", "int_overflow"): 15,
+                         ("tier3", "nat_sub"): 1},
+    "vera_regex_unclosed": {("verified", "requires"): 1, ("verified", "ensures"): 1},
 }
 
 

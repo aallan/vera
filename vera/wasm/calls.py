@@ -54,10 +54,10 @@ class CallsMixin:
     Individual built-in families live in sibling mixins:
 
     - ``CallsArraysMixin``      (calls_arrays.py)
-    - ``CallsContainersMixin``  (calls_containers.py) — Map/Set/Decimal
+    - ``CallsContainersMixin``  (calls_containers.py) — Map/Set
     - ``CallsEncodingMixin``    (calls_encoding.py)   — Base64/URL
     - ``CallsHandlersMixin``    (calls_handlers.py)   — Show/Hash/handle
-    - ``CallsMarkupMixin``      (calls_markup.py)     — HTML/Regex/async
+    - ``CallsMarkupMixin``      (calls_markup.py)     — async/await
     - ``CallsMathMixin``        (calls_math.py)
     - ``CallsParsingMixin``     (calls_parsing.py)
     - ``CallsStringsMixin``     (calls_strings.py)
@@ -364,12 +364,8 @@ class CallsMixin:
             return emit(*call.args, env, call)
         if binding is Binding.CALL:
             return emit(call, env)
-        if binding is Binding.CALL_EXTRA:
-            return emit(call, env, *lowering.extra)
         if binding is Binding.NONE:
             return emit()
-        if binding is Binding.NAMED:
-            return emit(call.name, *call.args, env)
         raise AssertionError(f"{call.name}: no argument convention {binding}")
 
     #: The prefix of the names a domain call's evaluated arguments are bound

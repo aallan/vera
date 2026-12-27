@@ -11,11 +11,10 @@ A built-in function is one :class:`BuiltinSpec` in :data:`BUILTINS`:
   here (:data:`LIBRARY_SINCE`), since a declaration has no place for it;
 - its **since**, the version that first registered it;
 - its **lowering**, how code generation lowers a call to it: ``Inline``, by an
-  emitter of ``WasmContext`` that writes the computation in place; ``Host``,
-  by an emitter that calls one of the host imports in :data:`HOST_IMPORTS`;
-  or ``Prelude``, as the Vera body in the library's source
+  emitter of ``WasmContext`` that writes the computation in place, or
+  ``Prelude``, as the Vera body in the library's source
   (``vera/library/*.vera``), compiled like any declaration where the program
-  reaches it;
+  reaches it.  No built-in is computed by a host (#1731);
 - its **domain**, for a built-in whose translation traps outside a range the
   verifier can state (``vera/builtin_domains.py`` parses it).
 
@@ -27,10 +26,9 @@ declares and what a host binds.
 :data:`HOST_IMPORTS` lists every ``(import "vera" ...)`` declaration code
 generation can emit, in the order a module declares them: the families in
 :data:`HOST_FAMILIES`' order, and the rows of a family in the order they are
-listed here.  That order is load-bearing.  The io, regex and decimal
-rows are listed by name, while the http, async, db, random and
-math rows keep the order the modules have always declared them in, which is
-not sorted.  A per-instance row (a ``State`` cell by its type) is one row,
+listed here.  That order is load-bearing.  The io rows are listed by name,
+while the http, async, db and random rows keep the order the modules have
+always declared them in, which is not sorted.  A per-instance row (a ``State`` cell by its type) is one row,
 declared once for each instance a module uses.
 
 What a call's emitter is handed is its record's :class:`Binding`, the
@@ -93,12 +91,8 @@ class Binding(enum.Enum):
     """``emitter(*call.args, env, call)``."""
     CALL = "call"
     """``emitter(call, env)``."""
-    CALL_EXTRA = "call_extra"
-    """``emitter(call, env, *extra)``."""
     NONE = "none"
     """``emitter()``."""
-    NAMED = "named"
-    """``emitter(name, *call.args, env)``: one emitter for several names."""
 
 
 @dataclass(frozen=True)
@@ -120,21 +114,10 @@ class Inline:
 
     emitter: str
     binding: Binding = Binding.ARGS
-    extra: tuple[str, ...] = ()
     #: The type variables a value of which the emitter holds in a local, as
     #: a generic's body reads `@T.n` (#1870): instantiated at a zero-size
     #: type, which has no local, the call is refused (E206).
     reads: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class Host:
-    """Lowered by an emitter to a call of a host import of *family*."""
-
-    emitter: str
-    family: str
-    binding: Binding = Binding.ARGS
-    extra: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -156,7 +139,7 @@ class Prelude:
     file: str
 
 
-Lowering = Inline | Host | Prelude
+Lowering = Inline | Prelude
 
 
 @dataclass(frozen=True)
@@ -217,7 +200,7 @@ class Intrinsic:
 
     name: str
     arity: int
-    lowering: Inline | Host
+    lowering: Inline
 
 
 # =====================================================================
@@ -227,7 +210,6 @@ class Intrinsic:
 T, U, A, B, K, V = (TypeVar(n) for n in ("T", "U", "A", "B", "K", "V"))
 
 _HTML = AdtType("HtmlNode", ())
-_DECIMAL = AdtType("Decimal", ())
 _ORDERING = AdtType("Ordering", ())
 _URL_PARTS = AdtType("UrlParts", ())
 _ASYNC = ConcreteEffectRow(frozenset({EffectInstance("Async", ())}), row_var=None)
@@ -305,11 +287,6 @@ _FROM_CHAR_CODE_DOMAIN = Domain(requires="@Nat.0 < 128")
 # `float_clamp`, so a NaN bound is outside it.
 _CLAMP_DOMAIN = Domain(requires="@Int.1 <= @Int.0")
 _FLOAT_CLAMP_DOMAIN = Domain(requires="@Float64.1 <= @Float64.0")
-# A `Decimal` is finite (#1978): the clause is checked before the host is
-# called, so neither host is handed a NaN or an infinity.
-_DECIMAL_FROM_FLOAT_DOMAIN = Domain(
-    requires="!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)",
-)
 
 
 # A result whose byte size the arguments decide (#1502): the size is the
@@ -452,46 +429,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
     _fn("set_to_array", (_set(T),), _array(T),
         forall=("T",), constraints=_SET_T, since="0.0.95",
         lowering=Inline("_translate_set_to_array", Binding.CALL)),
-    # --- Decimal: construction, conversion, arithmetic, comparison,
-    # rounding.  A unary operation's literals are its import's parameter
-    # and result types, which its emitter reads to wrap and unwrap -------
-    _fn("decimal_from_int", (INT,), _DECIMAL, since="0.0.97",
-        lowering=Host("_translate_decimal_unary", "decimal", Binding.CALL_EXTRA,
-                      ("decimal_from_int", "i64", "i32"))),
-    _fn("decimal_from_float", (FLOAT64,), _DECIMAL, since="0.0.97",
-        lowering=Host("_translate_decimal_from_float", "decimal",
-                      Binding.CALL),
-        domain=_DECIMAL_FROM_FLOAT_DOMAIN),
-    _fn("decimal_from_string", (STRING,), _option(_DECIMAL), since="0.0.97",
-        lowering=Host("_translate_decimal_from_string", "decimal", Binding.CALL)),
-    _fn("decimal_to_string", (_DECIMAL,), STRING, since="0.0.97",
-        lowering=Host("_translate_decimal_to_string", "decimal", Binding.CALL)),
-    _fn("decimal_to_float", (_DECIMAL,), FLOAT64, since="0.0.97",
-        lowering=Host("_translate_decimal_unary", "decimal", Binding.CALL_EXTRA,
-                      ("decimal_to_float", "i32", "f64"))),
-    _fn("decimal_add", (_DECIMAL, _DECIMAL), _DECIMAL, since="0.0.97",
-        lowering=Host("_translate_decimal_binary", "decimal", Binding.CALL_EXTRA,
-                      ("decimal_add",))),
-    _fn("decimal_sub", (_DECIMAL, _DECIMAL), _DECIMAL, since="0.0.97",
-        lowering=Host("_translate_decimal_binary", "decimal", Binding.CALL_EXTRA,
-                      ("decimal_sub",))),
-    _fn("decimal_mul", (_DECIMAL, _DECIMAL), _DECIMAL, since="0.0.97",
-        lowering=Host("_translate_decimal_binary", "decimal", Binding.CALL_EXTRA,
-                      ("decimal_mul",))),
-    _fn("decimal_div", (_DECIMAL, _DECIMAL), _option(_DECIMAL), since="0.0.97",
-        lowering=Host("_translate_decimal_div", "decimal", Binding.CALL)),
-    _fn("decimal_neg", (_DECIMAL,), _DECIMAL, since="0.0.97",
-        lowering=Host("_translate_decimal_unary", "decimal", Binding.CALL_EXTRA,
-                      ("decimal_neg", "i32", "i32"))),
-    _fn("decimal_compare", (_DECIMAL, _DECIMAL), _ORDERING, since="0.0.97",
-        lowering=Host("_translate_decimal_compare", "decimal", Binding.CALL)),
-    _fn("decimal_eq", (_DECIMAL, _DECIMAL), BOOL, since="0.0.97",
-        lowering=Host("_translate_decimal_eq", "decimal", Binding.CALL)),
-    _fn("decimal_round", (_DECIMAL, INT), _DECIMAL, since="0.0.97",
-        lowering=Host("_translate_decimal_round", "decimal", Binding.CALL)),
-    _fn("decimal_abs", (_DECIMAL,), _DECIMAL, since="0.0.97",
-        lowering=Host("_translate_decimal_unary", "decimal", Binding.CALL_EXTRA,
-                      ("decimal_abs", "i32", "i32"))),
     # --- Strings ----------------------------------------------------------
     _fn("string_length", (STRING,), NAT,
         since="0.0.50", lowering=Inline("_translate_string_length")),
@@ -542,15 +479,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.81", lowering=Inline("_translate_url_parse")),
     _fn("url_join", (_URL_PARTS,), STRING,
         since="0.0.81", lowering=Inline("_translate_url_join")),
-    # --- Regex (§9.6.15): host imports ------------------------------------
-    _fn("regex_match", (STRING, STRING), _result(BOOL, STRING),
-        since="0.0.86", lowering=Host("_translate_regex_match", "regex")),
-    _fn("regex_find", (STRING, STRING), _result(_option(STRING), STRING),
-        since="0.0.86", lowering=Host("_translate_regex_find", "regex")),
-    _fn("regex_find_all", (STRING, STRING), _result(_array(STRING), STRING),
-        since="0.0.86", lowering=Host("_translate_regex_find_all", "regex")),
-    _fn("regex_replace", (STRING, STRING, STRING), _result(STRING, STRING),
-        since="0.0.86", lowering=Host("_translate_regex_replace", "regex")),
     # --- Async: `effects(<Async>)`; a fused `async(Http.get/post)` and its
     # `await` call the async rows below (#841) ---------------------------
     _fn("async", (T,), _future(T),
@@ -570,8 +498,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.64", lowering=Inline("_translate_byte_to_string")),
     _fn("float_to_string", (FLOAT64,), STRING,
         since="0.0.64", lowering=Inline("_translate_float_to_string")),
-    _fn("string_strip", (STRING,), STRING,
-        since="0.0.50", lowering=Inline("_translate_strip")),
     # --- String search and transformation ----------------------------------
     _fn("string_contains", (STRING, STRING), BOOL,
         since="0.0.73", lowering=Inline("_translate_string_contains")),
@@ -581,10 +507,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.73", lowering=Inline("_translate_ends_with")),
     _fn("string_index_of", (STRING, STRING), _option(NAT),
         since="0.0.73", lowering=Inline("_translate_index_of")),
-    _fn("string_upper", (STRING,), STRING,
-        since="0.0.73", lowering=Inline("_translate_to_upper")),
-    _fn("string_lower", (STRING,), STRING,
-        since="0.0.73", lowering=Inline("_translate_to_lower")),
     _fn("string_replace", (STRING, STRING, STRING), STRING,
         since="0.0.73", lowering=Inline("_translate_replace")),
     _fn("string_split", (STRING, STRING), _array(STRING),
@@ -595,8 +517,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
     # splits `string_split` cannot express with one delimiter ----------
     _fn("string_lines", (STRING,), _array(STRING),
         since="0.0.118", lowering=Inline("_translate_string_lines")),
-    _fn("string_words", (STRING,), _array(STRING),
-        since="0.0.118", lowering=Inline("_translate_string_words")),
     _fn("string_pad_start", (STRING, NAT, STRING), STRING,
         since="0.0.118",
         lowering=Inline("_translate_string_pad_start"),
@@ -605,10 +525,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.118",
         lowering=Inline("_translate_string_pad_end"),
         domain=_STRING_PAD_DOMAIN),
-    _fn("string_trim_start", (STRING,), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_trim_start")),
-    _fn("string_trim_end", (STRING,), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_trim_end")),
     # --- Numeric ------------------------------------------------------------
     _fn("abs", (INT,), NAT,
         since="0.0.70", lowering=Inline("_translate_abs", Binding.ARGS_AT)),
@@ -738,6 +654,13 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "string_is_upper": "0.2.12",
     "string_is_lower": "0.2.12",
     "string_capitalize": "0.2.12",
+    "string_graphemes": "0.2.12",
+    "string_strip": "0.0.50",
+    "string_upper": "0.0.73",
+    "string_lower": "0.0.73",
+    "string_words": "0.0.118",
+    "string_trim_start": "0.0.118",
+    "string_trim_end": "0.0.118",
     # --- Logarithms and trigonometry (`math.vera`, #467, #1731): FDLIBM 5.3
     # ported to Vera, so every host computes the same bits ----------------
     "log": "0.0.116",
@@ -750,6 +673,26 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "acos": "0.0.116",
     "atan": "0.0.116",
     "atan2": "0.0.116",
+    # --- Decimal (`decimal.vera`, #1731) ----------------------------------
+    "decimal_from_int": "0.0.97",
+    "decimal_from_float": "0.0.97",
+    "decimal_from_string": "0.0.97",
+    "decimal_to_string": "0.0.97",
+    "decimal_to_float": "0.0.97",
+    "decimal_add": "0.0.97",
+    "decimal_sub": "0.0.97",
+    "decimal_mul": "0.0.97",
+    "decimal_div": "0.0.97",
+    "decimal_neg": "0.0.97",
+    "decimal_abs": "0.0.97",
+    "decimal_round": "0.0.97",
+    "decimal_compare": "0.0.97",
+    "decimal_eq": "0.0.97",
+    # --- Regular expressions (`regex.vera`, #1731) ------------------------
+    "regex_match": "0.0.86",
+    "regex_find": "0.0.86",
+    "regex_find_all": "0.0.86",
+    "regex_replace": "0.0.86",
 }
 
 
@@ -948,8 +891,6 @@ _BOTH = (WASI_CLI, WASI_SERVER)
 #: The families, in the order a module declares their imports.
 HOST_FAMILIES: tuple[HostFamily, ...] = (
     HostFamily("io", Style.GROUPED, Gate.NAMES),
-    HostFamily("regex", Style.GROUPED, Gate.NAMES),
-    HostFamily("decimal", Style.SEPARATE, Gate.NAMES),
     HostFamily("wrap", Style.SEPARATE, Gate.FLAG),
     HostFamily("http", Style.GROUPED, Gate.NAMES),
     HostFamily("async", Style.GROUPED, Gate.NAMES),
@@ -972,19 +913,6 @@ def _io(name: str, params: tuple[str, ...], results: tuple[str, ...],
                       needs_alloc=alloc,
                       wasi=_BOTH if server else (WASI_CLI,),
                       byte_result=byte_result)
-
-
-def _regex(name: str, params: tuple[str, ...]) -> HostImport:
-    return HostImport(name, "regex", params, ("i32",), serves=name,
-                      needs_alloc=True)
-
-
-def _handle(family: str, name: str, params: tuple[str, ...],
-            results: tuple[str, ...]) -> HostImport:
-    """A Decimal import: its value lives on the GC heap behind a wrapper
-    the wrap table reclaims (#573)."""
-    return HostImport(name, family, params, results, serves=name,
-                      needs_alloc=True, needs_memory=True, needs_wrap_table=True)
 
 
 def _heap(family: str, name: str, params: tuple[str, ...],
@@ -1020,26 +948,6 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
     _io("stderr", _I32_PAIR, (), server=True),
     _io("time", (), ("i64",), server=True),
     _io("write_bytes", ("i32", "i32", "i32", "i32"), ("i32",), alloc=True),
-    # --- Regex (§9.6.15) ------------------------------------------------------
-    _regex("regex_find", ("i32", "i32", "i32", "i32")),
-    _regex("regex_find_all", ("i32", "i32", "i32", "i32")),
-    _regex("regex_match", ("i32", "i32", "i32", "i32")),
-    _regex("regex_replace", ("i32", "i32", "i32", "i32", "i32", "i32")),
-    # --- Decimal: a handle into the host's store (#573 phase 3) -------------
-    _handle("decimal", "decimal_abs", ("i32",), ("i32",)),
-    _handle("decimal", "decimal_add", _I32_PAIR, ("i32",)),
-    _handle("decimal", "decimal_compare", _I32_PAIR, ("i32",)),
-    _handle("decimal", "decimal_div", _I32_PAIR, ("i32",)),
-    _handle("decimal", "decimal_eq", _I32_PAIR, ("i32",)),
-    _handle("decimal", "decimal_from_float", ("f64",), ("i32",)),
-    _handle("decimal", "decimal_from_int", ("i64",), ("i32",)),
-    _handle("decimal", "decimal_from_string", _I32_PAIR, ("i32",)),
-    _handle("decimal", "decimal_mul", _I32_PAIR, ("i32",)),
-    _handle("decimal", "decimal_neg", ("i32",), ("i32",)),
-    _handle("decimal", "decimal_round", ("i32", "i64"), ("i32",)),
-    _handle("decimal", "decimal_sub", _I32_PAIR, ("i32",)),
-    _handle("decimal", "decimal_to_float", ("i32",), ("f64",)),
-    _handle("decimal", "decimal_to_string", ("i32",), _I32_PAIR),
     # --- The wrap table's destructor (#573): declared when any wrapper
     # is, and called by `$gc_collect`'s phase 2c ----------------------------
     HostImport("host_decref_handle", "wrap", ("i32", "i32")),
@@ -1098,37 +1006,6 @@ def host_import(name: str) -> HostImport | None:
     if row is not None:
         return row
     return next((r for r in _CELL_ROWS if name.startswith(r.name + "_")), None)
-
-
-class Failure(enum.Enum):
-    """The failure value of a host-backed built-in's result type (#1502)."""
-
-    ERR = "Err"
-    """``Result<T, String>``: ``Err`` with a message."""
-    NONE = "None"
-    """``Option<T>``: ``None``."""
-
-
-def host_failure(row: HostImport) -> Failure | None:
-    """The failure value of the built-in *row* serves, or None.
-
-    A host import that serves a built-in whose result type has a failure
-    value returns it for any exception its host raises on an input the
-    signature accepts (spec §12.7.4): the wrapper the Python host binds it
-    under (``vera.runtime.boundary``) and the browser runtime's
-    ``FAILURE_VALUED`` read this.  Derived from the signature, so a new
-    host built-in returning a ``Result`` or an ``Option`` joins without an
-    edit.  Effect operations are not built-ins and are not covered.
-    """
-    spec = _WRITTEN.get(row.serves)  # a `Host` record is a written one
-    if spec is None or not isinstance(spec.lowering, Host):
-        return None
-    ret = spec.signature.ret
-    if isinstance(ret, AdtType) and ret.name == "Result":
-        return Failure.ERR
-    if isinstance(ret, AdtType) and ret.name == "Option":
-        return Failure.NONE
-    return None
 
 
 def wasi_refused(world: str) -> tuple[str, ...]:
@@ -1205,23 +1082,6 @@ def _validate() -> None:
             raise ValueError(
                 f"host import {row.name}: placeholders {sorted(slots)} outside"
                 f" a State cell's row")
-    # The written records: a library function's lowering is never `Host`.
-    for spec in _WRITTEN.values():
-        low = spec.lowering
-        if isinstance(low, Host):
-            served = [r for r in HOST_IMPORTS if r.serves == spec.name]
-            if low.family not in families or not served or any(
-                    r.family != low.family for r in served):  # pragma: no cover
-                raise ValueError(
-                    f"built-in {spec.name}: no {low.family!r} host import serves it")
-    for row in HOST_IMPORTS:
-        builtin = _WRITTEN.get(row.serves)
-        ret = builtin.signature.ret if builtin is not None else None
-        if (host_failure(row) is Failure.ERR and isinstance(ret, AdtType)
-                and ret.type_args[1] != STRING):  # pragma: no cover — table typo
-            raise ValueError(
-                f"host import {row.name}: a Result whose error is not a String"
-                " has no failure value the host can build")
 
 
 _validate()

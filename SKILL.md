@@ -128,7 +128,7 @@ Terminal Vera programs (animation via `IO.sleep` + cursor control via ANSI) need
 
 ### WASI Preview 2 compilation
 
-`vera compile --target wasi-p2` emits a binary WebAssembly *component* that runs under any stock wasip2 host with no Vera bindings: `wasmtime run file.wasm` runs it.  A program with a `handle[Exn<E>]` needs `wasmtime run -W exceptions=y file.wasm`, and the same option on `wasmtime serve`.  The target covers the **IO and Random host families only**; a program using any other host family (Http, Decimal, Regex, Inference, State, Async, DB) is rejected with a diagnostic naming the family.  JSON, Markdown, HTML and the maths functions are not host families: they are the module's own code, so a program that uses them runs.  `Map` and `Set` are not host families: the module carries their operations, so both worlds run every instance code generation builds; a `Map` or `Set` with an `Array` key, value or element is refused at check (`E135`).  `vera run --target wasi-p2 file.vera` executes the component under the built-in wasip2 host with the usual output/trap reporting.  Divergences inherent to WASI 0.2 (exit codes collapse to 0/1; no structured trap frames) are documented in [spec chapter 13](spec/13-wasi.md).  `--world server` packages a `handle(Request -> Response)` program (the `<HttpServer>` effect) as a `wasi:http/incoming-handler` component that stock `wasmtime serve` runs. Headers work via in-guest String maps; of the IO operations that world implements `IO.print`, `IO.stderr`, `IO.time` and `IO.sleep`, and rejects stdin (`IO.read_line`, `IO.read_char`), the filesystem (`IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`), `IO.args`, `IO.get_env` and `IO.exit` (spec §13.7).
+`vera compile --target wasi-p2` emits a binary WebAssembly *component* that runs under any stock wasip2 host with no Vera bindings: `wasmtime run file.wasm` runs it.  A program with a `handle[Exn<E>]` needs `wasmtime run -W exceptions=y file.wasm`, and the same option on `wasmtime serve`.  The target covers the **IO and Random host families only**; a program using any other host family (Http, Inference, State, Async, DB) is rejected with a diagnostic naming the family.  JSON, Markdown, HTML, `Decimal`, the regular expressions and the maths functions are not host families: they are the module's own code, so a program that uses them runs.  `Map` and `Set` are not host families: the module carries their operations, so both worlds run every instance code generation builds; a `Map` or `Set` with an `Array` key, value or element is refused at check (`E135`).  `vera run --target wasi-p2 file.vera` executes the component under the built-in wasip2 host with the usual output/trap reporting.  Divergences inherent to WASI 0.2 (exit codes collapse to 0/1; no structured trap frames) are documented in [spec chapter 13](spec/13-wasi.md).  `--world server` packages a `handle(Request -> Response)` program (the `<HttpServer>` effect) as a `wasi:http/incoming-handler` component that stock `wasmtime serve` runs. Headers work via in-guest String maps; of the IO operations that world implements `IO.print`, `IO.stderr`, `IO.time` and `IO.sleep`, and rejects stdin (`IO.read_line`, `IO.read_char`), the filesystem (`IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`), `IO.args`, `IO.get_env` and `IO.exit` (spec §13.7).
 
 To run the WASM directly in Node.js:
 
@@ -742,7 +742,7 @@ Inside the closure body, `@Int.0` is the closure's own parameter (index 0 = most
 
 ### Capturing outer bindings
 
-**Closures can capture any outer binding**: primitives (`Int`, `Nat`, `Bool`, `Byte`, `Float64`), pair types (`String`, `Array<T>`), single-pointer ADTs (`Option<T>`, `Result<T, E>`, user-defined `data` types), and the opaque-handle ADTs (`Map<K, V>`, `Set<T>`, `Decimal`).
+**Closures can capture any outer binding**: primitives (`Int`, `Nat`, `Bool`, `Byte`, `Float64`), pair types (`String`, `Array<T>`), single-pointer ADTs (`Option<T>`, `Result<T, E>`, user-defined `data` types, `Decimal`), and the containers (`Map<K, V>`, `Set<T>`).
 
 Outer bindings are available at higher De Bruijn indices: the closure's own parameters are pushed on top of the slot stack, so outer `@T` bindings shift up by the number of inner `@T` parameters.
 
@@ -798,7 +798,7 @@ array_fold(
 -- 0+1+3 + 2+3 + 3+3 = 15
 ```
 
-The same applies to `String` captures.  ADT captures (`Option<T>`, `Result<T, E>`, user `data` types, `Json`, `HtmlNode`, `MdBlock`, opaque handles `Map<K, V>` / `Set<T>` / `Decimal`) work too; they are single-i32 pointers that the closure-struct layout handles directly.
+The same applies to `String` captures.  ADT captures (`Option<T>`, `Result<T, E>`, user `data` types, `Json`, `HtmlNode`, `MdBlock`, `Decimal`, `Map<K, V>`, `Set<T>`) work too; they are single-i32 pointers that the closure-struct layout handles directly.
 
 ### When to use recursion instead
 
@@ -846,7 +846,7 @@ All built-in functions follow predictable naming patterns. When guessing a funct
 | `domain_is_predicate` | Boolean predicates | `float_is_nan`, `string_is_digit` |
 | Prefix-less | Math universals and float constants only | `abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `pow`, `sign`, `clamp`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `log10`, `pi`, `e`, `nan`, `infinity` |
 
-**String operations always use `string_` prefix**: `string_contains`, `string_starts_with`, `string_split`, `string_join`, `string_strip`, `string_upper`, `string_lower`, `string_replace`, `string_index_of`, `string_char_code`, `string_from_char_code`, `string_chars`, `string_lines`, `string_words`, `string_reverse`, `string_trim_start`, `string_trim_end`, `string_pad_start`, `string_pad_end`, `string_capitalize`, and the predicates `string_is_digit`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_whitespace`, `string_is_upper`, `string_is_lower`. **Predicates use `domain_is_`**: `float_is_nan`, `string_is_digit`. **JSON typed accessors use `json_as_` and `json_get_` prefixes**: `json_as_string`/`number`/`bool`/`int`/`array`/`object` for Layer-1 coercions; `json_get_string`/`number`/`bool`/`int`/`array` for Layer-2 compound field accessors. **Type conversions use `source_to_target`**, each side a domain: `int_to_float` (not `to_float`), `float_to_int`, `int_to_nat`, `int_to_string` (not `to_string`). Math functions (`abs`, `min`, `max`, etc.) and float constants (`nan`, `infinity`) need no prefix, because they are universally understood mathematical names. **The parsers are `parse_type`**: `parse_int`, `parse_nat`, `parse_float64` and `parse_bool`, each returning a `Result`. `async` and `await`, the two functions of the `Async` effect, have no domain either. The domains are `array`, `base64`, `bool`, `byte`, `bytes`, `decimal`, `float`, `html`, `int`, `json`, `map`, `md`, `nat`, `option`, `regex`, `result`, `set`, `string` and `url`. **Names use American spelling** (`string_capitalize`), as Python does.
+**String operations always use `string_` prefix**: `string_contains`, `string_starts_with`, `string_split`, `string_join`, `string_strip`, `string_upper`, `string_lower`, `string_replace`, `string_index_of`, `string_char_code`, `string_from_char_code`, `string_chars`, `string_graphemes`, `string_lines`, `string_words`, `string_reverse`, `string_trim_start`, `string_trim_end`, `string_pad_start`, `string_pad_end`, `string_capitalize`, and the predicates `string_is_digit`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_whitespace`, `string_is_upper`, `string_is_lower`. **Predicates use `domain_is_`**: `float_is_nan`, `string_is_digit`. **JSON typed accessors use `json_as_` and `json_get_` prefixes**: `json_as_string`/`number`/`bool`/`int`/`array`/`object` for Layer-1 coercions; `json_get_string`/`number`/`bool`/`int`/`array` for Layer-2 compound field accessors. **Type conversions use `source_to_target`**, each side a domain: `int_to_float` (not `to_float`), `float_to_int`, `int_to_nat`, `int_to_string` (not `to_string`). Math functions (`abs`, `min`, `max`, etc.) and float constants (`nan`, `infinity`) need no prefix, because they are universally understood mathematical names. **The parsers are `parse_type`**: `parse_int`, `parse_nat`, `parse_float64` and `parse_bool`, each returning a `Result`. `async` and `await`, the two functions of the `Async` effect, have no domain either. The domains are `array`, `base64`, `bool`, `byte`, `bytes`, `decimal`, `float`, `html`, `int`, `json`, `map`, `md`, `nat`, `option`, `regex`, `result`, `set`, `string` and `url`. **Names use American spelling** (`string_capitalize`), as Python does.
 
 **If `vera check` reports an unresolved function name, apply these patterns to derive the correct name before giving up.** The convention is strict and consistent, so the right name is always derivable. Do not invent names that do not follow the pattern; they will not exist.
 
@@ -951,12 +951,12 @@ set_to_array(@Set<String>.0)                        -- returns Array<String>
 
 ### Decimal operations
 
-`Decimal` provides exact decimal arithmetic for financial and precision-sensitive applications. It is an opaque type (i32 handle) backed by the runtime's decimal implementation. All operations are pure.
+`Decimal` provides exact decimal arithmetic for financial and precision-sensitive applications. It is a sign, a number of any length and an exponent, and it is opaque: a program makes and reads one with the functions below, and never matches on it. All operations are pure, and give the same answer on every target.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="Decimal built-in examples, bare calls" -->
 ```vera
 decimal_from_int(42)                                -- returns Decimal (exact conversion)
-decimal_from_float(3.14)                            -- returns Decimal (via str conversion); requires a finite argument
+decimal_from_float(3.14)                            -- returns Decimal (the shortest decimal that reads back as it); requires a finite argument
 decimal_add(@Decimal.0, @Decimal.1)                 -- returns Decimal (addition, exact)
 decimal_sub(@Decimal.0, @Decimal.1)                 -- returns Decimal (subtraction, exact)
 decimal_mul(@Decimal.0, @Decimal.1)                 -- returns Decimal (multiplication, exact)
@@ -971,7 +971,7 @@ decimal_to_float(@Decimal.0)                        -- returns Float64 (potentia
 
 `decimal_from_string` and `decimal_div` return `Option<Decimal>`; use `option_unwrap_or` or `match` to extract the value. `decimal_compare` returns `Ordering`; use `match` to dispatch on `Less`, `Equal`, `Greater`.
 
-Addition, subtraction, multiplication, negation and absolute value keep every digit: `10^28 + 1` is `10000000000000000000000000001`. Division alone rounds, to 28 significant digits with a tie away from zero, as `round` and `decimal_round` take one (`10000000000000000000000000005 / 10` is `1000000000000000000000000001`), so `1 / 3` is `0.3333333333333333333333333333`; round a result for display with `decimal_round`. A result whose adjusted exponent is outside `±999999999999999999`, or with more digits than the runtime can hold (a sum of `1E+100000000000000000` and `1` is written at exponent `0`), stops the program with a `host_error` naming the operation (spec §9.7.2).
+Addition, subtraction, multiplication, negation and absolute value keep every digit: `10^28 + 1` is `10000000000000000000000000001`. Division alone rounds, to 28 significant digits with a tie away from zero, as `round` and `decimal_round` take one (`10000000000000000000000000005 / 10` is `1000000000000000000000000001`), so `1 / 3` is `0.3333333333333333333333333333`; round a result for display with `decimal_round`. A result whose adjusted exponent is outside `±999999999999999999`, or with more digits than memory holds (a sum of `1E+100000000000000000` and `1` is written at exponent `0`), stops the program: the range as a contract violation that states it, the digits as `heap_exhausted` (spec §9.7.2).
 
 ### JSON operations
 
@@ -1130,14 +1130,14 @@ string_index_of(@String.0, @String.1)    -- returns Option<Nat> (first occurrenc
 
 <!-- vera:skip-parse category="FRAGMENT" reason="String transformation built-in examples, bare calls" -->
 ```vera
-string_upper(@String.0)                         -- returns String (ASCII uppercase)
-string_lower(@String.0)                         -- returns String (ASCII lowercase)
+string_upper(@String.0)                         -- returns String (every character's upper case)
+string_lower(@String.0)                         -- returns String (every character's lower case)
 string_replace(@String.0, @String.1, @String.2) -- returns String (replace all)
 string_split(@String.0, @String.1)              -- returns Array<String> (split by delimiter)
 string_join(@Array<String>.0, @String.0)        -- returns String (join with separator)
 ```
 
-`string_upper` and `string_lower` convert ASCII letters only (a-z ↔ A-Z). `string_replace` substitutes all non-overlapping occurrences; an empty needle returns the original string unchanged. `string_split` returns an array of segments; an empty delimiter returns a single-element array. `string_join` concatenates array elements with the separator between each pair.
+`string_upper` and `string_lower` map every script by Unicode's full mappings, read no locale, and may change the length: `string_upper("Straße")` is `"STRASSE"`, and `string_lower("ΟΔΟΣ")` is `"οδος"` (a `Σ` that ends a word is `ς`). Take a position from the mapped string, never from the one it was made from. `string_replace` substitutes all non-overlapping occurrences; an empty needle returns the original string unchanged. `string_split` returns an array of segments; an empty delimiter returns a single-element array. `string_join` concatenates array elements with the separator between each pair.
 
 #### String utilities and character classification
 
@@ -1145,37 +1145,46 @@ string_join(@Array<String>.0, @String.0)        -- returns String (join with sep
 ```vera
 -- Splits (bridge to the array combinators)
 string_chars(@String.0)                            -- returns Array<String> (one character each)
+string_graphemes(@String.0)                        -- returns Array<String> (what a reader sees as one character)
 string_lines(@String.0)                            -- returns Array<String> (\n, \r\n, \r)
-string_words(@String.0)                            -- returns Array<String> (whitespace runs)
+string_words(@String.0)                            -- returns Array<String> (split at runs of white space)
 
 -- Transformations
 string_reverse(@String.0)                          -- returns String (characters reversed)
-string_trim_start(@String.0)                       -- returns String (lstrip whitespace)
-string_trim_end(@String.0)                         -- returns String (rstrip whitespace)
+string_trim_start(@String.0)                       -- returns String (without its leading white space)
+string_trim_end(@String.0)                         -- returns String (without its trailing white space)
 string_pad_start(@String.0, @Nat.0, @String.1)     -- returns String (left-pad to length by one ASCII character)
 string_pad_end(@String.0, @Nat.0, @String.1)       -- returns String (right-pad to length by one ASCII character)
 
--- Capitalization: the first character upper case, the rest lower case
+-- Capitalization: the first character title case, the rest lower case
 string_capitalize(@String.0)                       -- returns String
 
--- Classifiers (every byte; false for empty)
-string_is_digit(@String.0)                         -- returns Bool ('0'..'9')
-string_is_alpha(@String.0)                         -- returns Bool ('A'..'Z', 'a'..'z')
-string_is_alphanumeric(@String.0)                  -- returns Bool
-string_is_whitespace(@String.0)                    -- returns Bool (tab, LF, VT, FF, CR, space)
-string_is_upper(@String.0)                         -- returns Bool (a letter, none lower case)
-string_is_lower(@String.0)                         -- returns Bool (a letter, none upper case)
+-- Classifiers (every character; false for empty)
+string_is_digit(@String.0)                         -- returns Bool (decimal digits of any script)
+string_is_alpha(@String.0)                         -- returns Bool (Alphabetic)
+string_is_alphanumeric(@String.0)                  -- returns Bool (either of the two)
+string_is_whitespace(@String.0)                    -- returns Bool (White_Space)
+string_is_upper(@String.0)                         -- returns Bool (an upper-case letter, none lower or title case)
+string_is_lower(@String.0)                         -- returns Bool (a lower-case letter, none upper or title case)
 ```
 
-`string_chars` is the canonical bridge from `String` to `Array<String>`; combine it with `array_map`, `array_filter`, `array_fold` to thread per-character logic through the array combinators (a character is a code point of one to four bytes; `string_to_bytes` gives the bytes). `string_lines` follows Python's `splitlines()` (trailing `\n` does not add an empty segment). `string_words` follows Python's `split()` with no args (runs collapse, empty segments discarded).
+`string_chars` is the canonical bridge from `String` to `Array<String>`; combine it with `array_map`, `array_filter`, `array_fold` to thread per-character logic through the array combinators (a character is a code point of one to four bytes; `string_to_bytes` gives the bytes). `string_graphemes` splits into extended grapheme clusters (Unicode Standard Annex #29), so a letter with its accents, a flag or a family of emoji is one element: `array_length(string_chars("e\u{301}"))` is 2 and `array_length(string_graphemes("e\u{301}"))` is 1. `string_lines` splits at `\n`, `\r\n` and `\r` alone, and a trailing one does not add an empty segment. `string_words` splits at runs of white space and discards empty segments.
 
 The fill of `string_pad_start` and `string_pad_end` is one ASCII character: `string_pad_start("7", 3, "0")` is `"007"`, and a fill of two characters, an empty fill and a fill such as `"é"` are refused (E501 for a literal). If the input is already at least `n` bytes, the input is returned unchanged.
 
 **A result's size is a precondition.** No heap holds 2^31 bytes, so `string_repeat(s, n)` requires `string_length(s) * n < 2147483648`, `string_pad_start` and `string_pad_end` require `n < 2147483648` beside their one-character `fill`, and `array_range(start, end)` (eight bytes an element) requires `end - start < 268435456`. Each is obligated at the call like `clamp`'s `lo <= hi`: a literal count is decided, a parameter count nothing bounds is E501 (`string_repeat("-", @Nat.0)` needs `requires(@Nat.0 < 2147483648)` on the caller, `array_range(0, @Int.0)` needs `requires(@Int.0 < 268435456)`), and a string the verifier cannot state is E532 and checked at run time. A call outside it stops with a contract violation; no count is ever reduced modulo 2^32.
 
-`string_capitalize` upper-cases the first character and lower-cases the rest: `string_capitalize("aBC dEF")` is `"Abc def"`. The first four classifiers are true when the string is non-empty and **every** byte is in the class, so `string_is_digit("1abc")` is `false`. `string_is_upper` is true when the string has an upper-case letter and no lower-case one, so `string_is_upper("A1")` is `true`; `string_is_lower` is its mirror. Every classifier returns `false` for the empty string. All are ASCII-only, with no Unicode awareness.
+`string_capitalize` puts the first character in title case and the rest in lower case: `string_capitalize("aBC dEF")` is `"Abc def"`. The first four classifiers are true when the string is non-empty and **every** character is in the class, so `string_is_digit("1abc")` is `false`. `string_is_upper` is true when the string has an upper-case letter and no lower-case or title-case one, so `string_is_upper("A1")` is `true`; `string_is_lower` is its mirror. Every classifier returns `false` for the empty string.
 
-String functions use the heap allocator (`$alloc`). Memory is managed automatically by a conservative mark-sweep garbage collector; there is no manual allocation or deallocation. All four parse functions return `Result<T, String>`: `parse_nat`, `parse_int`, `parse_float64`, and `parse_bool`. They return `Ok(value)` on valid input and `Err(msg)` on empty or invalid input. Each strips the whitespace `string_is_whitespace` tests (space, tab, `\n`, `\v`, `\f`, `\r`) from both ends, and then reads its grammar exactly (spec §9.6.15): `parse_int` reads `[+-]? digit+`; `parse_nat` reads the same, a `-` only before a zero (`parse_nat("+7")` is `7`, `parse_nat("-0")` is `0`, `parse_nat("-1")` is an `Err`); `parse_float64` reads `-? digit+ ("." digit+)? ([eE] [+-]? digit+)?`, so `"1e-7"` and `"2.5E+3"` parse while `"+1.0"`, `".5"` and `"5."` are errors, and returns the `Float64` nearest the decimal (rounded once, a tie to even), so `parse_float64(float_to_string(x))` is `x` for every finite `x`; a decimal whose nearest `Float64`, by that one rounding, is not finite (from `2^1024 - 2^970` up in magnitude) is `Err("out of range")`, so a decimal a little above the largest `Float64` that still rounds to it parses as it. `parse_bool` is strict: only `"true"` and `"false"` (lowercase) are valid. `base64_encode` encodes a string to standard Base64 (RFC 4648); `base64_decode` returns `Result<String, String>`, failing on invalid length or characters, or on decoded bytes that are not UTF-8 (`Err("invalid UTF-8 at byte N")`). `url_encode` percent-encodes a string for use in URLs (RFC 3986), leaving unreserved characters (`A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, `~`) unchanged; `url_decode` returns `Result<String, String>`, failing on a malformed `%XX` sequence (`Err("invalid percent-encoding")`), or on decoded bytes that are not UTF-8 (`Err("invalid UTF-8 after percent-decoding")`); a malformed sequence is reported first, and `+` is itself, not a space. `url_parse` decomposes a URL into its RFC 3986 components, returning `Result<UrlParts, String>` where `UrlParts(scheme, authority, path, query, fragment)` is a built-in ADT with five String fields; it returns `Err("missing scheme")` if no `:` is found. `url_join` reassembles a `UrlParts` value into a URL string. `UrlParts` is in every program, so match on it directly (`UrlParts(@String, @String, @String, @String, @String) -> ...`) with no local declaration.
+The classes, the case mappings, the clusters and the white space `string_strip`, the trims and `string_words` take are Unicode's, in one version for every target (spec §9.6.22).
+
+<!-- render_lists:begin unicode-version -->
+The version is Unicode 18.0.0.
+<!-- render_lists:end unicode-version -->
+
+Nothing normalizes: `"é"` as one character and as `e` with U+0301 are two different strings. `string_is_digit(s)` does **not** mean `parse_nat(s)` succeeds, since the parsers read `0` to `9` alone and `string_is_digit("٣")` is `true`: match on the parse's `Result`. To compare text by its ASCII letters alone, as an HTTP header's name is compared, do not use `string_lower`, which also maps other letters into ASCII (`string_lower("\u{212A}")`, the Kelvin sign, is `"k"`).
+
+String functions use the heap allocator (`$alloc`). Memory is managed automatically by a conservative mark-sweep garbage collector; there is no manual allocation or deallocation. All four parse functions return `Result<T, String>`: `parse_nat`, `parse_int`, `parse_float64`, and `parse_bool`. They return `Ok(value)` on valid input and `Err(msg)` on empty or invalid input. Each strips ASCII white space (space, tab, `\n`, `\v`, `\f`, `\r`, and no other character) from both ends, and then reads its grammar exactly (spec §9.6.15): `parse_int` reads `[+-]? digit+`; `parse_nat` reads the same, a `-` only before a zero (`parse_nat("+7")` is `7`, `parse_nat("-0")` is `0`, `parse_nat("-1")` is an `Err`); `parse_float64` reads `-? digit+ ("." digit+)? ([eE] [+-]? digit+)?`, so `"1e-7"` and `"2.5E+3"` parse while `"+1.0"`, `".5"` and `"5."` are errors, and returns the `Float64` nearest the decimal (rounded once, a tie to even), so `parse_float64(float_to_string(x))` is `x` for every finite `x`; a decimal whose nearest `Float64`, by that one rounding, is not finite (from `2^1024 - 2^970` up in magnitude) is `Err("out of range")`, so a decimal a little above the largest `Float64` that still rounds to it parses as it. `parse_bool` is strict: only `"true"` and `"false"` (lowercase) are valid. `base64_encode` encodes a string to standard Base64 (RFC 4648); `base64_decode` returns `Result<String, String>`, failing on invalid length or characters, or on decoded bytes that are not UTF-8 (`Err("invalid UTF-8 at byte N")`). `url_encode` percent-encodes a string for use in URLs (RFC 3986), leaving unreserved characters (`A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, `~`) unchanged; `url_decode` returns `Result<String, String>`, failing on a malformed `%XX` sequence (`Err("invalid percent-encoding")`), or on decoded bytes that are not UTF-8 (`Err("invalid UTF-8 after percent-decoding")`); a malformed sequence is reported first, and `+` is itself, not a space. `url_parse` decomposes a URL into its RFC 3986 components, returning `Result<UrlParts, String>` where `UrlParts(scheme, authority, path, query, fragment)` is a built-in ADT with five String fields; it returns `Err("missing scheme")` if no `:` is found. `url_join` reassembles a `UrlParts` value into a URL string. `UrlParts` is in every program, so match on it directly (`UrlParts(@String, @String, @String, @String, @String) -> ...`) with no local declaration.
 
 #### Bytes
 
@@ -1294,9 +1303,18 @@ regex_find_all(@String.0, @String.1)             -- returns Result<Array<String>
 regex_replace(@String.0, @String.1, @String.2)   -- returns Result<String, String>
 ```
 
-All four regex functions take the input string as the first argument and the regex pattern as the second. `regex_replace` takes a third argument for the replacement string. All return `Result` types: `Err(msg)` for invalid patterns, `Ok(value)` on success. A pattern or replacement the runtime's engine will not take (a huge repetition count, a replacement naming a missing group such as `\g<foo>`) is an `Err` too, never a trap. Every built-in that returns a `Result` or an `Option` returns its failure value for an input its host cannot process (spec §12.7.4). A `Result`-returning one (the regex functions, `html_parse`, `md_parse`) returns `Err(msg)`, the message naming the function. An `Option`-returning one (`decimal_from_string`, `decimal_div`) returns `None`, which carries no message. Two things still stop the program: a refusal the spec names, such as `decimal_div`'s range and digits refusals, which are a `host_error` (spec §9.7.2), and a defect in the runtime itself. With `VERA_DEBUG_HOST_ERRORS=1` set, the host's own exception is raised in place of either failure value.
+All four take the input string first and the pattern second; `regex_replace` takes the replacement third. A pattern or a replacement the language below does not have is `Err(msg)`, the message naming the byte and what to write; there is no trap and no pattern that takes exponential time. A call's time is the input's length times the ways the pattern has open at each character: over letters `[a-z]+@` has two open and `[a-z]{1,64}@` has 65, so write a count only where the count matters. The functions are the module's own code, so every target gives the same result (spec §9.6.20).
 
-`regex_match` tests whether the pattern matches anywhere in the input (substring match, not full-string). `regex_find` returns the first matching substring wrapped in `Option`. `regex_find_all` returns all non-overlapping matches as an `Array<String>`, always the full match strings (group 0), even when the pattern contains capture groups. `regex_replace` replaces only the **first** match.
+**The pattern language** is small and is not Python's or JavaScript's:
+
+- `a`, `é`, `.` (any character but a line feed), `[a-z_]`, `[^a-z]`, `(...)` (always a numbered group), `x|y`, `^`, `$`, `\b`, `\B`.
+- `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, all greedy, counts to 1000 (nested counts multiply, and the product is held to 1000 too).
+- `\d`, `\w` and `\s` and their capitals, which are **ASCII** sets: `é` is not `\w`.
+- `\` before one of `\ . ^ $ | ? * + ( ) [ ] { }` is that character; inside a class, before one of `\ ] [ ^ -`, wherever it stands: `[\w.\-]`, never `[\w.-]`. In a Vera string literal each `\` is written `\\`.
+
+**Refused** (each `Err` says what to write instead): lazy `*?` and possessive `*+` quantifiers, `(?:...)`, `(?i)` and every other `(?`, lookaround, backreferences, `\n` or `\t` in the pattern (write the character: `"\n"` in the Vera string), an escape that is not needed (`\-` outside a class, `[\.]`), an unescaped `]`, `{` or `}` outside a class, an unescaped `-`, `^` or `[` inside one, `{0,1}` for `?`, and an empty pattern or alternative. `^` and `$` match only at the input's start and end, never at a line's.
+
+`regex_match` tests whether the pattern matches anywhere in the input (substring match, not full-string). `regex_find` returns the first matching substring wrapped in `Option`. `regex_find_all` returns all non-overlapping matches as an `Array<String>`, always the full match strings (group 0), even when the pattern contains capture groups; an empty match beside the match before it is not one. `regex_replace` replaces only the **first** match; in its replacement `\\0` is the match, `\\1` to `\\9` a group (empty when the group took no part) and `\\\\` a backslash, as written in a Vera string literal, and `$` is an ordinary character.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="Regex Result matching example, bare expression" -->
 ```vera
@@ -1307,7 +1325,7 @@ match @Result<Bool, String>.0 {
 }
 ```
 
-All regex functions are pure and implemented as host imports (Python `re` / JavaScript `RegExp`).
+All regex functions are pure and available without imports.
 
 ### Numeric operations
 
@@ -1382,12 +1400,12 @@ infinity()                         -- returns Float64 (positive infinity)
 
 **Redefining a built-in is an error (E151)**: a function whose name matches a built-in (e.g. `abs`, `array_length`, `clamp`, `int_to_string`) is rejected at `vera check`. Built-ins are always in scope as the single canonical definition, so a second one is both redundant (one canonical form) and, for the verifier-modelled built-ins, silently unsound: the verifier would reason with the built-in's model while codegen runs your body. Call the built-in directly (no import needed), or give your function a distinct name (e.g. `magnitude`) for different behaviour. The prelude's own functions (`option_map`, `option_and_then`, `option_unwrap_or`, `result_map`, `result_unwrap_or`, `json_*`, `html_attr`) are reserved the same way, in every file and for a `where` helper too: the prelude is a module whose names are reserved, so `fn json_get(...)` is refused and renaming it (`json_get_custom`) is the fix.
 
-**Declaring a data type with a built-in type's name is an error (E158)**: `data Array { ... }`, `data Map { ... }`, `data Set { ... }`, `data Decimal { ... }`, `data Future { ... }` and `data Tuple { ... }` are rejected at `vera check`, with any number of type parameters, at the entry file and inside a module alike. The compiler recognises `Future` and `Tuple` *by name* throughout code generation (how a value is rendered, compared and laid out), so a declaration of one could not be told apart from the built-in: under a `data Tuple`, `show(MkShadow(7))` would print `(7)`, dropping the constructor name. A declaration of `Array`, `Map`, `Set` or `Decimal` with the built-in's number of type parameters is the same type as the built-in to the type checker, so a built-in value would be accepted where the declaration's is expected and read through the wrong layout: `show(decimal_from_int(5))` beside a `data Decimal { MkShadow(Int) }` would print the declaration's constructor. It is the same rule that reserves built-in function names (E151) and built-in effect names (E152). For `Future` and `Tuple` it also covers a **constructor** name inside any ADT (`data Box { Tuple(Bool) }` is also E158, because code generation flattens constructor layouts by name and the user's would displace the built-in carrier's); a constructor may still be called `Array`, `Map`, `Set` or `Decimal`. The prelude's data types (`Option`, `Result`, `Ordering`, `UrlParts`, `Json`, `HtmlNode`, `MdBlock`, `MdInline`, `Request`, `Response`) and the built-in type names are reserved at every binder that declares a type name: a `data` declaration, a `type` alias (`type Decimal = Int;`) and a type parameter (`forall<Array>`) of one of those names are each E158, in the entry file and in a module. A constructor may still share a prelude constructor's name (`data Box { Less(Bool) }` is legal). Rename the declaration (`data Money`, not `data Decimal`), or use the built-in directly.
+**Declaring a data type with a built-in type's name is an error (E158)**: `data Array { ... }`, `data Map { ... }`, `data Set { ... }`, `data Future { ... }` and `data Tuple { ... }` are rejected at `vera check`, with any number of type parameters, at the entry file and inside a module alike. The compiler recognises `Future` and `Tuple` *by name* throughout code generation (how a value is rendered, compared and laid out), so a declaration of one could not be told apart from the built-in: under a `data Tuple`, `show(MkShadow(7))` would print `(7)`, dropping the constructor name. A declaration of `Array`, `Map` or `Set` with the built-in's number of type parameters is the same type as the built-in to the type checker, so a built-in value would be accepted where the declaration's is expected and read through the wrong layout. It is the same rule that reserves built-in function names (E151) and built-in effect names (E152). For `Future` and `Tuple` it also covers a **constructor** name inside any ADT (`data Box { Tuple(Bool) }` is also E158, because code generation flattens constructor layouts by name and the user's would displace the built-in carrier's); a constructor may still be called `Array`, `Map`, `Set` or `Decimal`. The prelude's data types (`Option`, `Result`, `Ordering`, `UrlParts`, `Json`, `HtmlNode`, `Decimal`, `MdBlock`, `MdInline`, `Request`, `Response`) and the built-in type names are reserved at every binder that declares a type name: a `data` declaration, a `type` alias (`type Decimal = Int;`) and a type parameter (`forall<Array>`) of one of those names are each E158, in the entry file and in a module. A constructor may still share a prelude constructor's name (`data Box { Less(Bool) }` is legal). Rename the declaration (`data Money`, not `data Decimal`), or use the built-in directly.
 
 The reserved names, in full, from `vera.prelude` (the one source):
 
 <!-- render_lists:begin reserved-names -->
-- A function or a `where` helper (`E151`): `acos`, `asin`, `atan`, `atan2`, `base64_decode`, `cos`, `html_attr`, `html_parse`, `html_query`, `html_text`, `html_to_string`, `io_read_char`, `io_read_file`, `io_read_line`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_parse`, `json_stringify`, `json_type`, `log`, `log10`, `log2`, `md_extract_code_blocks`, `md_has_code_block`, `md_has_heading`, `md_parse`, `md_render`, `option_and_then`, `option_map`, `option_unwrap_or`, `result_map`, `result_unwrap_or`, `sin`, `string_capitalize`, `string_chars`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_char_boundary`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`, `string_reverse`, `tan`, `url_decode`.
+- A function or a `where` helper (`E151`): `acos`, `asin`, `atan`, `atan2`, `base64_decode`, `cos`, `decimal_abs`, `decimal_add`, `decimal_compare`, `decimal_div`, `decimal_eq`, `decimal_from_float`, `decimal_from_int`, `decimal_from_string`, `decimal_mul`, `decimal_neg`, `decimal_round`, `decimal_sub`, `decimal_to_float`, `decimal_to_string`, `html_attr`, `html_parse`, `html_query`, `html_text`, `html_to_string`, `io_read_char`, `io_read_file`, `io_read_line`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_parse`, `json_stringify`, `json_type`, `log`, `log10`, `log2`, `md_extract_code_blocks`, `md_has_code_block`, `md_has_heading`, `md_parse`, `md_render`, `option_and_then`, `option_map`, `option_unwrap_or`, `regex_find`, `regex_find_all`, `regex_match`, `regex_replace`, `result_map`, `result_unwrap_or`, `sin`, `string_capitalize`, `string_chars`, `string_graphemes`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_char_boundary`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`, `string_lower`, `string_reverse`, `string_strip`, `string_trim_end`, `string_trim_start`, `string_upper`, `string_words`, `tan`, `url_decode`.
 - A `data` declaration, a `type` alias or a type parameter (`E158`): `Array`, `Decimal`, `Future`, `HtmlNode`, `Json`, `Map`, `MdBlock`, `MdInline`, `Option`, `Ordering`, `Request`, `Response`, `Result`, `Set`, `Tuple`, `UrlParts`.
 <!-- render_lists:end reserved-names -->
 
@@ -1721,7 +1739,7 @@ public fn handle(@Request -> @Response)
 }
 ```
 
-Request fields: method, path, headers (`Map<String, String>`), body. In the match arm above the String bindings are method (`@String.2`, oldest), path (`@String.1`), body (`@String.0`, most recent). Response fields: status (`Int`), headers, body. Each request runs on a fresh instance (State cannot leak between requests); a runtime contract violation answers 500 with the trap diagnostic. It is native-only (no browser serving).
+Request fields: method, path, headers (`Map<String, String>`, names in lower case, a repeated header's values joined by `", "`, or `"; "` for `cookie`), body. A request that is not well formed, or not UTF-8, is answered 400 and never reaches the handler. In the match arm above the String bindings are method (`@String.2`, oldest), path (`@String.1`), body (`@String.0`, most recent). Response fields: status (`Int`), headers, body. Each request runs on a fresh instance (State cannot leak between requests); a runtime contract violation answers 500 with the trap diagnostic, and so does a response that cannot be written as returned: a status outside 200 to 599, a body with a 204, 205 or 304, or a control character in a header value. It is native-only (no browser serving).
 
 ### Http effect
 
@@ -2156,7 +2174,7 @@ let @String = string_concat(string_from_char_code(27), "[H");
 let @String = "\u{1B}[H";
 ```
 
-Raw UTF-8 bytes in string literals are supported: the lexer reads the source as UTF-8 and stores the bytes unchanged. `"██ hello ██"` compiles and prints each block character as its three UTF-8 bytes. `string_length`, indexing, and the classifiers operate on bytes, not grapheme clusters.
+Raw UTF-8 bytes in string literals are supported: the lexer reads the source as UTF-8 and stores the bytes unchanged. `"██ hello ██"` compiles and prints each block character as its three UTF-8 bytes. `string_length` and every position count bytes; the classifiers and the case functions read characters, and `string_graphemes` gives the grapheme clusters.
 
 See: spec Chapter 8 for the full module system specification.
 
@@ -2518,7 +2536,7 @@ set_add(set_new(), 1)
 
 ### Declaring a data type with a built-in type's name
 
-WRONG: `Array`, `Map`, `Set`, `Decimal`, `Future` and `Tuple` are reserved built-in type names:
+WRONG: `Array`, `Map`, `Set`, `Future`, `Tuple` and every data type of the standard library (`Option`, `Json`, `Decimal`) are reserved names:
 <!-- vera:skip-check category="WRONG" code="E158" reason="a data declaration named Decimal is E158" -->
 ```vera
 private data Decimal {

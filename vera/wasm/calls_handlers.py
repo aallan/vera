@@ -11,6 +11,8 @@ import re
 from typing import Callable, ClassVar, NoReturn
 
 from vera import ast, naming, narrowing
+from vera.abilities import SHOWN_BY
+from vera.binding import symbol
 from vera.lowering import (
     CLAUSE_NOT_SINGLE_SHOT,
     CLAUSE_RESUME_IN_WITH,
@@ -147,15 +149,6 @@ class CallsHandlersMixin:
         # String → identity: show("hello") == "hello"
         if vera_type == "String":
             return self.translate_expr(arg, env)
-
-        # Decimal → decimal_to_string host import.  #1321/#1331: unless this
-        # namespace declares its own `Decimal`, which is an ADT with a tag
-        # and fields, not an opaque host handle the host can stringify.
-        if vera_type == "Decimal" and not self._declares_adt(vera_type):
-            desugared = self._built(ast.FnCall(
-                name="decimal_to_string", args=(arg,), span=arg.span,
-            ), STRING)
-            return self._translate_call(desugared, env)
 
         # Dispatch to the existing `*_to_string` built-ins
         builtin = self._SHOW_DISPATCH.get(vera_type)
@@ -798,10 +791,11 @@ class CallsHandlersMixin:
         if base == "Unit":
             # value_instrs leaves nothing useful; drop it and emit "unit".
             return self._const_string("unit")
-        # A handle the host renders, unless this namespace declares its own
-        # `Decimal` (#1321/#1331).
-        if base == "Decimal" and not self._declares_adt(ptype):
-            return self._decimal_to_string_core(value_instrs)
+        # A type of the library's that a function of the library's writes
+        # (`Decimal`).  Its name is reserved, so it is no declaration's.
+        writer = SHOWN_BY.get(base)
+        if writer is not None:
+            return self._library_text(writer, value_instrs)
 
         # #1321/#1331: a DECLARED `data Array` is not the container — it is
         # this namespace's own one-word ADT, and falling through to
@@ -822,6 +816,23 @@ class CallsHandlersMixin:
 
         # ADT / Tuple / Option / Result — heap pointer, tag-dispatched.
         return self._show_adt(base, ptype, value_instrs, _seen)
+
+    def _library_text(self, writer: str, value_instrs: list[str]) -> list[str]:
+        """The String the library function *writer* makes of the value
+        *value_instrs* leaves, rooted here, as every fresh String a caller
+        holds is."""
+        self.needs_alloc = True
+        ptr = self.alloc_local("i32")
+        length = self.alloc_local("i32")
+        return [
+            *value_instrs,
+            f"call ${symbol(writer)}",
+            f"local.set {length}",
+            f"local.set {ptr}",
+            *gc_shadow_push(ptr),
+            f"local.get {ptr}",
+            f"local.get {length}",
+        ]
 
     def _show_adt(
         self,
@@ -2410,20 +2421,10 @@ class CallsHandlersMixin:
         # own (#1525).
         result_wt = self._expr_width(expr)
 
-        # #1276: `result_wt is None` means one of TWO things, and the two want
-        # opposite lowerings.  **Unit** — the handler completes carrying no
-        # value, and a result-less `block` is exactly right.  **Divergence** —
-        # every path out of the clause AND out of the handled body is a
-        # `throw`, so the block never completes at all; a result-less block
-        # then lands in a context expecting a value and the module is rejected
-        # at load (`expected i64 but nothing on stack`) from check-green,
-        # verify-green source.  Distinguishing them is the whole fix: the
-        # divergent shape keeps its result-less block (it truly leaves nothing)
-        # and gains an `unreachable` terminator, which makes the stack
-        # polymorphic for whatever the context wanted.  The instruction is
-        # emitted where control provably never arrives, so it cannot trap a
-        # program that runs.
-        diverges = result_wt is None and self._handle_exn_always_throws(expr)
+        # A handler with no width completes carrying nothing (`Unit`), or never
+        # completes (`Never`): either leaves a result-less block, and what
+        # `translate_expr` ends every expression of type `Never` with tells
+        # the validator that control stops after it (`_end_never`, #1276).
 
         # Save/inject throw as an effect op for the body
         # Saved by reference, replaced with a fresh copy, restored in a
@@ -2560,99 +2561,4 @@ class CallsHandlersMixin:
         instructions.extend(f"  {i}" for i in thrown.load)
         instructions.extend(f"  {i}" for i in handler_instrs)
         instructions.append("end")
-        if diverges:  # #1276 — see the `diverges` derivation above
-            instructions.append("unreachable")
-
         return instructions
-
-    def _handle_exn_always_throws(self, expr: ast.HandleExpr) -> bool:
-        """Does EVERY path out of this ``handle[Exn]`` end in a ``throw`` (#1276)?
-
-        True exactly when the handled body diverges (so the handler is entered
-        or the throw escapes) and every clause body diverges too (so being
-        entered does not help).  Both halves are required: a completing clause
-        is the ordinary shape, and its inferred type is the block's result.
-
-        Deliberately conservative — an unrecognized shape answers ``False`` and
-        keeps the pre-existing lowering — because the answer authorizes an
-        ``unreachable``, and a wrong ``True`` would trap a program that runs.
-
-        A non-``Exn`` handler is one such shape, and it arrives here:
-        ``_expr_always_throws`` routes EVERY nested ``HandleExpr`` to this
-        method, so a ``handle[State<T>]`` was analysed as an Exn one and its
-        body evaluated with ``throw_installed=True`` — a claim that a bare
-        ``throw`` there IS this handler's operation, which a handler
-        installing ``get``/``put`` does not make true.  Nothing reached a
-        wrong ``True`` (a lowerable State clause body carries a tail
-        ``resume(...)``, for which ``_expr_always_throws`` is ``False``, so
-        the ``all(...)`` leg failed first), but that rested on the
-        clause-lowering shape rule rather than on this predicate.  Asking the
-        question the method's name asks puts the stated invariant back
-        (PR #1283 review).
-        """
-        if (not isinstance(expr.effect, ast.EffectRef)
-                or expr.effect.name != "Exn"):
-            return False
-        return bool(expr.clauses) and self._expr_always_throws(
-            expr.body, throw_installed=True,
-        ) and all(
-            # A clause body is translated with the ENCLOSING scope's ops
-            # restored (this handler's `throw` is injected over the handled
-            # body only), so a `throw` there denotes an outer handler's op or
-            # the declaration's own effect row — which is what makes the
-            # rethrow shape divergent rather than a call to some `throw`.
-            self._expr_always_throws(
-                clause.body,
-                throw_installed=(self._bare_call_denotes_op("throw")
-                                 and "throw" in self._effect_ops),
-            )
-            for clause in expr.clauses
-        )
-
-    def _expr_always_throws(
-        self, expr: ast.Expr, *, throw_installed: bool,
-    ) -> bool:
-        """Does every path through *expr* leave via a ``throw`` (#1276)?
-
-        The narrow structural cases that can carry a divergent tail: a block
-        (its trailing expression), both arms of an ``if``, every arm of a
-        ``match``, a nested ``handle[Exn]`` that itself always throws, and the
-        ``throw`` call at the leaf.  Everything else answers ``False``.
-
-        ``throw_installed`` says whether a bare ``throw`` at this point IS the
-        effect operation.  Inside a ``handle[Exn<E>]``'s handled body it always
-        is — the injection at the translation site is unconditional — while
-        elsewhere the enclosing ``_effect_ops`` decides, filtered by the
-        bare-call ownership predicate (#1284) exactly as the lowering filters
-        it, so a program that declares its own ``fn throw`` is read the same
-        way the lowering reads it.
-        """
-        if isinstance(expr, ast.Block):
-            return self._expr_always_throws(
-                expr.expr, throw_installed=throw_installed,
-            )
-        if isinstance(expr, ast.IfExpr):
-            return self._expr_always_throws(
-                expr.then_branch, throw_installed=throw_installed,
-            ) and self._expr_always_throws(
-                expr.else_branch, throw_installed=throw_installed,
-            )
-        if isinstance(expr, ast.MatchExpr):
-            return bool(expr.arms) and all(
-                self._expr_always_throws(
-                    arm.body, throw_installed=throw_installed,
-                )
-                for arm in expr.arms
-            )
-        if isinstance(expr, ast.HandleExpr):
-            return self._handle_exn_always_throws(expr)
-        if isinstance(expr, ast.FnCall):
-            return expr.name == "throw" and throw_installed
-        if isinstance(expr, ast.QualifiedCall):
-            # The `Exn.throw(v)` spelling delegates to the bare dispatcher
-            # (#1269), so it diverges under the same condition.
-            return (
-                expr.qualifier == "Exn" and expr.name == "throw"
-                and throw_installed
-            )
-        return False

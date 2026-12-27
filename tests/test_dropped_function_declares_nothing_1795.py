@@ -54,28 +54,35 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/closures.py",
 ])
 
-_C = "  requires(true)\n  ensures(true)\n  effects(pure)\n"
 
 
+#: Every function and closure here declares `<Http>`, for the payload that
+#: calls a host import: only an effect operation declares one (#1731), and
+#: `--target wasi-p2` refuses this one, so a component is built only when
+#: the dropped function's import left with it.  A row declares nothing in
+#: the module by itself.
 def _fn(head: str, body: str, *, requires: str = "true",
         ensures: str = "true", tail: str = "") -> str:
     indented = "\n".join(f"  {line}" if line else line
                          for line in body.splitlines())
     return (f"{head}\n  requires({requires})\n  ensures({ensures})\n"
-            f"  effects(pure)\n{{\n{indented}\n}}\n{tail}")
+            f"  effects(<Http>)\n{{\n{indented}\n}}\n{tail}")
 
 
 #: What every program declares beside `f`: what the payloads name, and the
 #: survivors `h` (a closure, lifted after any of `f`'s) and `main`.
+#: `f`'s first parameter is a `Map`, a type naming declares nothing: a data
+#: type the program names is the program's own declaration, whose
+#: registration declares the allocator whether or not `f` is dropped.
 _SHARED = (
-    "type Mk = fn(Int -> Int) effects(pure);\n\n"
+    "type Mk = fn(Int -> Int) effects(<Http>);\n\n"
     "private data Pt { Pt(Int, Int) }\n\n"
     "private data L { Nil, Cons(Int, L) }\n\n"
     + _fn("private forall<T> fn ident(@T -> @T)", "@T.0") + "\n")
 
 _SURVIVORS = (
     _fn("public fn h(@Int -> @Int)",
-        "let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 * 2 };\n"
+        "let @Mk = fn(@Int -> @Int) effects(<Http>) { @Int.0 * 2 };\n"
         "apply_fn(@Mk.0, @Int.0)")
     + "\n" + _fn("public fn main(-> @Int)", "7"))
 
@@ -86,8 +93,8 @@ _DROPPER = "let @Int = hash(None);"
 _HELPER = (
     "where {\n"
     "  fn helper(@Int -> @Int)\n"
-    "    requires(true)\n    ensures(true)\n    effects(pure)\n"
-    "  {\n    let @Bool = match regex_find(\"a\", \"a\") { Ok(@Option<String>) -> true, Err(@String) -> false };\n    @Int.0 + 1\n  }\n}\n")
+    "    requires(true)\n    ensures(true)\n    effects(<Http>)\n"
+    "  {\n    let @Bool = match Http.post(\"u\", \"b\") { Ok(@String) -> true, Err(@String) -> false };\n    @Int.0 + 1\n  }\n}\n")
 
 
 #: A `where` block holding `down`, guarded by a `decreases` measure over a
@@ -99,7 +106,7 @@ _DOWN_ORDERING = (
     "where {\n"
     "  fn down(@Ordering, @Nat -> @Int)\n"
     "    requires(true)\n    ensures(true)\n"
-    "    decreases(@Nat.0, @Ordering.0)\n    effects(pure)\n"
+    "    decreases(@Nat.0, @Ordering.0)\n    effects(<Http>)\n"
     "  {\n"
     "    match @Ordering.0 {\n"
     "      Greater -> if @Nat.0 == 0 then { 0 } else {"
@@ -111,7 +118,7 @@ _DOWN_LIST = (
     "where {\n"
     "  fn down(@L, @Nat -> @Int)\n"
     "    requires(true)\n    ensures(true)\n"
-    "    decreases(@L.0)\n    effects(pure)\n"
+    "    decreases(@L.0)\n    effects(<Http>)\n"
     "  {\n"
     "    match @L.0 {\n"
     "      Nil -> nat_to_int(@Nat.0),\n"
@@ -122,7 +129,7 @@ _DOWN_LIST = (
 #: What `f`'s code declares: its `requires`, the statements ahead of its
 #: result (or its first closure's), and a `where` block.
 _PAYLOADS: dict[str, tuple[str, str, str]] = {
-    "host_import": ("true", "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };", ""),
+    "host_import": ("true", "let @Bool = match Http.get(\"u\") { Ok(@String) -> true, Err(@String) -> false };", ""),
     "contract_flag": ("@Int.0 > 0", "", ""),
     "trap_flag": ("true", "let @Nat = @Int.0;", ""),
     "state_cell": ("true", (
@@ -142,7 +149,7 @@ _PAYLOADS: dict[str, tuple[str, str, str]] = {
     "collection_helper": (
         "true", "let @Int = map_size(map_insert(map_new(), @Int.0, 1));", ""),
     "closure": ("true", (
-        "let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 + 1 };\n"
+        "let @Mk = fn(@Int -> @Int) effects(<Http>) { @Int.0 + 1 };\n"
         "let @Int = apply_fn(@Mk.0, @Int.0);"), ""),
     "clone": ("true", "let @Int = ident(@Int.0);", ""),
     "where_helper": ("true", "let @Int = helper(@Int.0);", _HELPER),
@@ -174,20 +181,20 @@ def _program(route: str, payload: str, *, drop: bool) -> str:
         if drop:
             ensures = "hash(None) == 0"
     elif route == "caller":
-        body = lead + "g(@Decimal.0, @Int.0)"
-        g = _fn("private fn g(@Decimal, @Int -> @Int)",
+        body = lead + "g(@Map<Int, Int>.0, @Int.0)"
+        g = _fn("private fn g(@Map<Int, Int>, @Int -> @Int)",
                 (f"{_DROPPER}\n@Int.1" if drop else "@Int.0")) + "\n"
     else:
-        first = ("let @Mk = fn(@Int -> @Int) effects(pure) {\n"
+        first = ("let @Mk = fn(@Int -> @Int) effects(<Http>) {\n"
                  + _indent(lead + "@Int.0") + "\n};\n")
         if drop:
             body = first + (
-                "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
+                "let @Mk = fn(@Int -> @Int) effects(<Http>) {\n"
                 f"  {_DROPPER}\n  @Int.1\n}};\n"
                 "apply_fn(@Mk.1, apply_fn(@Mk.0, @Int.0))")
         else:
             body = first + "apply_fn(@Mk.0, @Int.0)"
-    f = _fn("public fn f(@Decimal, @Int -> @Int)", body,
+    f = _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", body,
             requires=requires, ensures=ensures, tail=where)
     return _SHARED + g + f + "\n" + _SURVIVORS
 
@@ -269,7 +276,7 @@ def _owned_program(shape: str, payload: str, *, drop: bool,
     if shape == "helper_instantiates_clone":
         owned = _fn("private forall<T> fn own(@T, @Int -> @Int)",
                     lead + "@Int.0", requires=requires, tail=where)
-        f = _fn("public fn f(@Decimal, @Int -> @Int)",
+        f = _fn("public fn f(@Map<Int, Int>, @Int -> @Int)",
                 dropper + "via(@Int.0)",
                 tail=_where(_fn("fn via(@Int -> @Int)",
                                 "own(true, @Int.0)")))
@@ -278,15 +285,15 @@ def _owned_program(shape: str, payload: str, *, drop: bool,
                     "w(@Int.0)",
                     tail=_where(_fn("fn w(@Int -> @Int)", lead + "@Int.0",
                                     requires=requires, tail=where)))
-        f = _fn("public fn f(@Decimal, @Int -> @Int)",
+        f = _fn("public fn f(@Map<Int, Int>, @Int -> @Int)",
                 dropper + "own(true, @Int.0)")
     else:
         owned = ""
         leaf = _fn("fn leaf(@Int -> @Int)", lead + "@Int.0",
                    requires=requires, tail=where)
-        middle = _fn("fn middle(@Decimal, @Int -> @Int)",
+        middle = _fn("fn middle(@Map<Int, Int>, @Int -> @Int)",
                      dropper + "leaf(@Int.0)", tail=_where(leaf))
-        f = _fn("public fn f(@Decimal, @Int -> @Int)", "@Int.0",
+        f = _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", "@Int.0",
                 tail="" if omit else _where(middle))
         return _SHARED + f + "\n" + _SURVIVORS
     return _SHARED + owned + "\n" + ("" if omit else f + "\n") + _SURVIVORS
@@ -330,14 +337,14 @@ def _wasi(tmp_path: Path, source: str) -> pipeline.CliResult:
 #: The issue's program, its `g` dropped by a `hash` of a `None`: the
 #: array of closures the issue dropped it with compiles since.
 _ISSUE = (
-    _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    _fn("private fn g(@Map<Int, Int>, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
-        "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
+        "let @Bool = match Http.get(\"u\") { Ok(@String) -> true, Err(@String) -> false };\n"
         "handle[State<Int>](@Int = @Int.0) {\n"
         "  get(@Unit) -> { resume(@Int.0) },\n"
         "  put(@Int) -> { resume(()) }\n"
-        "} in {\n  g(@Decimal.0, get(()))\n}"))
+        "} in {\n  g(@Map<Int, Int>.0, get(()))\n}"))
     + "\npublic fn main(-> @Unit)\n  requires(true)\n  ensures(true)\n"
     "  effects(<IO>)\n{\n  IO.print(\"ok\\n\")\n}\n")
 
@@ -345,32 +352,32 @@ _ISSUE = (
 def test_repro_a_caller_of_a_dropped_function_declares_nothing(
         tmp_path: Path) -> None:
     """The issue's program: `f`, dropped as `g`'s caller (E620), declares
-    neither `regex_match` nor the `State<Int>` cell, and the WASI target builds the
-    module."""
+    neither `http_get` nor the `State<Int>` cell, and the WASI target builds
+    the module."""
     compiled = pipeline.compile(_ISSUE)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert {"E602", "E620"} <= {d.error_code for d in compiled.warnings}
     assert compiled.exports == ["main"]
-    assert '"regex_match"' not in compiled.wat
+    assert '"http_get"' not in compiled.wat
     assert "state_" not in compiled.wat
     assert pipeline.run(compiled, "main").stdout == "ok\n"
     wasi = _wasi(tmp_path, _ISSUE)
     assert wasi.returncode == 0, wasi.stderr
 
 
-#: The first comment's route: `f`'s first closure lifts, calling `regex_match` and
-#: using a `State<Int>` cell, and its second fails (E602).
+#: The first comment's route: `f`'s first closure lifts, calling `Http.get`
+#: and using a `State<Int>` cell, and its second fails (E602).
 _LATER_CLOSURE_FAILS = (
-    "type Mk = fn(Int -> Int) effects(pure);\n\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
-        "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
-        "  let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
+    "type Mk = fn(Int -> Int) effects(<Http>);\n\n"
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
+        "let @Mk = fn(@Int -> @Int) effects(<Http>) {\n"
+        "  let @Bool = match Http.get(\"u\") { Ok(@String) -> true, Err(@String) -> false };\n"
         "  handle[State<Int>](@Int = @Int.0) {\n"
         "    get(@Unit) -> { resume(@Int.0) },\n"
         "    put(@Int) -> { resume(()) }\n"
         "  } in {\n    get(())\n  }\n"
         "};\n"
-        f"let @Mk = fn(@Int -> @Int) effects(pure) {{\n  {_DROPPER}\n"
+        f"let @Mk = fn(@Int -> @Int) effects(<Http>) {{\n  {_DROPPER}\n"
         "  @Int.1\n};\n"
         "apply_fn(@Mk.1, apply_fn(@Mk.0, @Int.0))"))
     + "\n" + _fn("public fn main(-> @Int)", "7"))
@@ -378,13 +385,13 @@ _LATER_CLOSURE_FAILS = (
 
 def test_repro_a_closure_that_lifted_before_one_failed_declares_nothing(
         tmp_path: Path) -> None:
-    """The closure that lifted before its sibling failed takes its `regex_match`
+    """The closure that lifted before its sibling failed takes its `http_get`
     and its cell with it when `f` is dropped."""
     compiled = pipeline.compile(_LATER_CLOSURE_FAILS)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert compiled.exports == ["main"]
     assert "f" in compiled.result.dropped_fns
-    assert '"regex_match"' not in compiled.wat
+    assert '"http_get"' not in compiled.wat
     assert "state_" not in compiled.wat
     assert "$anon_" not in compiled.wat
     wasi = _wasi(tmp_path, _LATER_CLOSURE_FAILS)
@@ -395,7 +402,7 @@ def test_repro_a_closure_that_lifted_before_one_failed_declares_nothing(
 #: only function that instantiates `ident`.
 _CLONE = (
     _fn("private forall<T> fn ident(@T -> @T)", "@T.0") + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", "ident(@Int.0)",
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", "ident(@Int.0)",
           ensures="hash(None) == 0")
     + "\n" + _fn("public fn main(-> @Int)", "7"))
 
@@ -412,10 +419,10 @@ def test_repro_a_dropped_function_leaves_no_clone() -> None:
 #: The third comment's program, as it was reported: every closure lifts,
 #: and the postcondition drops `f` after them (E602).
 _AFTER_THE_LIFT = (
-    "type Mk = fn(Int -> Option<Int>) effects(pure);\n\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
-        "let @Mk = fn(@Int -> @Option<Int>) effects(pure) {\n"
-        "  let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
+    "type Mk = fn(Int -> Option<Int>) effects(<Http>);\n\n"
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
+        "let @Mk = fn(@Int -> @Option<Int>) effects(<Http>) {\n"
+        "  let @Bool = match Http.get(\"u\") { Ok(@String) -> true, Err(@String) -> false };\n"
         "  Some(@Int.0)\n"
         "};\n"
         "match apply_fn(@Mk.0, @Int.0) {\n"
@@ -428,12 +435,12 @@ _AFTER_THE_LIFT = (
 def test_repro_a_function_dropped_after_its_closures_lifted_keeps_none(
         tmp_path: Path) -> None:
     """The module is `main` alone: no closure, no table, no allocator and
-    no `regex_match`, and the WASI target builds it."""
+    no `http_get`, and the WASI target builds it."""
     compiled = pipeline.compile(_AFTER_THE_LIFT)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert [d.error_code for d in compiled.warnings] == ["E602"]
     assert compiled.exports == ["main"]
-    for absent in ("$anon_", "(table", "(elem", "$alloc", '"regex_match"',
+    for absent in ("$anon_", "(table", "(elem", "$alloc", '"http_get"',
                    "closure_sig"):
         assert absent not in compiled.wat, absent
     wasi = _wasi(tmp_path, _AFTER_THE_LIFT)
@@ -449,11 +456,11 @@ def test_repro_a_function_dropped_after_its_closures_lifted_keeps_none(
 #: (E620) after both compiled.
 _BEFORE_A_SURVIVOR = (
     _SHARED
-    + _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    + _fn("private fn g(@Map<Int, Int>, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
-        "let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 + 1 };\n"
-        "g(@Decimal.0, apply_fn(@Mk.0, @Int.0))"))
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
+        "let @Mk = fn(@Int -> @Int) effects(<Http>) { @Int.0 + 1 };\n"
+        "g(@Map<Int, Int>.0, apply_fn(@Mk.0, @Int.0))"))
     + "\n" + _SURVIVORS)
 
 
@@ -470,7 +477,7 @@ def test_repro_a_later_closure_takes_the_dropped_one_s_slot() -> None:
     assert pipeline.run(compiled, "h", [5]).execution.value == 10
     # A trap in the closure names `h`'s closure's lines, not `f`'s.
     h_closure = 1 + _BEFORE_A_SURVIVOR.splitlines().index(
-        "  let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 * 2 };")
+        "  let @Mk = fn(@Int -> @Int) effects(<Http>) { @Int.0 * 2 };")
     _file, first, _last = compiled.result.fn_source_map["anon_0"]
     assert first == h_closure
     assert "anon_1" not in compiled.result.fn_source_map
@@ -479,14 +486,14 @@ def test_repro_a_later_closure_takes_the_dropped_one_s_slot() -> None:
 #: A survivor applying a closure parameter, beside a dropped `f` whose
 #: closure is the program's only one.
 _CARRIER_ONLY = (
-    "type Mk = fn(Int -> Int) effects(pure);\n\n"
-    + _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    "type Mk = fn(Int -> Int) effects(<Http>);\n\n"
+    + _fn("private fn g(@Map<Int, Int>, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
-        "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
-        "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
-        "  let @Bool = match regex_find(\"a\", \"a\") { Ok(@Option<String>) -> true, Err(@String) -> false };\n  @Int.0 + 1\n};\n"
-        "g(@Decimal.0, apply_fn(@Mk.0, @Int.0))"))
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
+        "let @Bool = match Http.get(\"u\") { Ok(@String) -> true, Err(@String) -> false };\n"
+        "let @Mk = fn(@Int -> @Int) effects(<Http>) {\n"
+        "  let @Bool = match Http.post(\"u\", \"b\") { Ok(@String) -> true, Err(@String) -> false };\n  @Int.0 + 1\n};\n"
+        "g(@Map<Int, Int>.0, apply_fn(@Mk.0, @Int.0))"))
     + "\n"
     + _fn("public fn k(@Mk, @Int -> @Int)", "apply_fn(@Mk.0, @Int.0)")
     + "\n" + _fn("public fn main(-> @Int)", "7"))
@@ -494,11 +501,11 @@ _CARRIER_ONLY = (
 
 #: The same, `f` dropped by its postcondition after its closure lifted.
 _CARRIER_BESIDE_A_POSTCONDITION_DROP = (
-    "type Mk = fn(Int -> Int) effects(pure);\n\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
-        "let @Bool = match regex_match(\"a\", \"a\") { Ok(@Bool) -> @Bool.0, Err(@String) -> false };\n"
-        "let @Mk = fn(@Int -> @Int) effects(pure) {\n"
-        "  let @Bool = match regex_find(\"a\", \"a\") { Ok(@Option<String>) -> true, Err(@String) -> false };\n  @Int.0 + 1\n};\n"
+    "type Mk = fn(Int -> Int) effects(<Http>);\n\n"
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
+        "let @Bool = match Http.get(\"u\") { Ok(@String) -> true, Err(@String) -> false };\n"
+        "let @Mk = fn(@Int -> @Int) effects(<Http>) {\n"
+        "  let @Bool = match Http.post(\"u\", \"b\") { Ok(@String) -> true, Err(@String) -> false };\n  @Int.0 + 1\n};\n"
         "apply_fn(@Mk.0, @Int.0)"), ensures="hash(None) == 0")
     + "\n"
     + _fn("public fn k(@Mk, @Int -> @Int)", "apply_fn(@Mk.0, @Int.0)")
@@ -512,35 +519,35 @@ def test_repro_a_survivor_s_indirect_call_keeps_the_table_as_stubs(
         source: str) -> None:
     """The drop pass judged `k`'s `call_indirect` with `f`'s closure in the
     table, as it did when the closure stayed, so the table stays, its slot
-    a stub that declares nothing: `k` is kept, and neither `regex_match` nor `regex_find`
-    is declared."""
+    a stub that declares nothing: `k` is kept, and neither `http_get` nor
+    `http_post` is declared."""
     compiled = pipeline.compile(source)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert compiled.exports == ["k", "main"]
     assert "(table 1 funcref)" in compiled.wat
     assert "(func $anon_0 unreachable)" in compiled.wat
-    assert '"regex_match"' not in compiled.wat
-    assert '"regex_find"' not in compiled.wat
+    assert '"http_get"' not in compiled.wat
+    assert '"http_post"' not in compiled.wat
     assert pipeline.run(compiled, "main").execution.value == 7
 
 
 #: `f`'s `where` helper compiles on its own, after `f`, which is dropped
 #: (E620) once every function has.
 _HELPER_OF_A_CALLER = (
-    _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    _fn("private fn g(@Map<Int, Int>, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)",
-          "g(@Decimal.0, helper(@Int.0))", tail=_HELPER)
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)",
+          "g(@Map<Int, Int>.0, helper(@Int.0))", tail=_HELPER)
     + "\n" + _fn("public fn main(-> @Int)", "7"))
 
 
 def test_repro_a_dropped_function_s_where_helper_leaves_with_it() -> None:
-    """The helper, and the `cos` it calls, go with `f`."""
+    """The helper, and the `Http.post` it calls, go with `f`."""
     compiled = pipeline.compile(_HELPER_OF_A_CALLER)
     assert compiled.ok, [d.format() for d in compiled.diagnostics]
     assert compiled.exports == ["main"]
     assert "helper" not in compiled.wat
-    assert '"regex_find"' not in compiled.wat
+    assert '"http_post"' not in compiled.wat
 
 
 # ---------------------------------------------------------------------
@@ -567,16 +574,16 @@ _SPELLINGS = {
 #: `f` (E620): `h`'s closure moves from slot 1 to 0, its type from
 #: `$closure_sig_1` to `$closure_sig_0`.
 _MOVES_UP = (
-    "type Mk = fn(Int -> Int) effects(pure);\n\n"
-    "type Pr = fn(Int -> Bool) effects(pure);\n\n"
-    + _fn("private fn g(@Decimal, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
+    "type Mk = fn(Int -> Int) effects(<Http>);\n\n"
+    "type Pr = fn(Int -> Bool) effects(<Http>);\n\n"
+    + _fn("private fn g(@Map<Int, Int>, @Int -> @Int)", f"{_DROPPER}\n@Int.1")
     + "\n"
-    + _fn("public fn f(@Decimal, @Int -> @Int)", (
-        "let @Pr = fn(@Int -> @Bool) effects(pure) { @Int.0 > 1 };\n"
-        "if apply_fn(@Pr.0, @Int.0) then { g(@Decimal.0, 1) } else { 0 }"))
+    + _fn("public fn f(@Map<Int, Int>, @Int -> @Int)", (
+        "let @Pr = fn(@Int -> @Bool) effects(<Http>) { @Int.0 > 1 };\n"
+        "if apply_fn(@Pr.0, @Int.0) then { g(@Map<Int, Int>.0, 1) } else { 0 }"))
     + "\n"
     + _fn("public fn h(@Int -> @Int)",
-          "let @Mk = fn(@Int -> @Int) effects(pure) { @Int.0 * 2 };\n"
+          "let @Mk = fn(@Int -> @Int) effects(<Http>) { @Int.0 * 2 };\n"
           "apply_fn(@Mk.0, @Int.0)")
     + "\n")
 

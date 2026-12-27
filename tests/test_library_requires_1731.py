@@ -51,6 +51,7 @@ from vera.prelude import (
     library_declaration,
     library_operations,
 )
+from vera.smt import SmtContext
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/builtin_domains.py",
@@ -86,6 +87,11 @@ CALLS: dict[str, Call] = {
     "html_to_string": Call(
         "html_to_string(tree({v}))", "string_length({c}) >= 0",
         "{v} == 0", 0, 1),
+    "decimal_from_float": Call(
+        "decimal_eq(decimal_from_float(if {v} == 0 then {{ 1.5 }}"
+        " else {{ nan() }}), decimal_from_int(0))",
+        "{c} || true", "{v} == 0", 0, 1,
+        own="own_decimal_from_float(if {v} == 0 then {{ 1.5 }} else {{ nan() }})"),
 }
 
 HELPERS = """
@@ -559,3 +565,59 @@ def test_repro_vera_test_reads_it_as_a_programs_own(premise: str) -> None:
     assert outcomes[0] == outcomes[1]
     assert outcomes[0] == (("failed", False) if premise == "true"
                            else ("verified", True))
+
+
+#: A call nested in the argument its own clause names twice: a library
+#: function's, and a built-in's whose clause its record holds.
+_NESTED = {
+    "md_has_heading": (
+        "@MdBlock", "1",
+        "if md_has_heading(@MdBlock.0, {0}) then {{ 1 }} else {{ 2 }}"),
+    "string_char_code": (
+        "@String", "0", "nat_to_int(string_char_code(@String.0, {0}))"),
+    "array_range": ("@Bool", "3", "array_length(array_range(0, {0}))"),
+}
+
+
+def test_repro_a_nested_call_does_not_double_the_checks(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clause names the argument twice, and the argument holds another
+    such call: at eight levels the clauses are checked a few times a level
+    for each level, where each level doubled them."""
+    for name, (param, value, wrap) in _NESTED.items():
+        for _ in range(8):
+            value = wrap.format(value)
+        count = 0
+        check = SmtContext._check_builtin_clause
+
+        def counted(self: SmtContext, *args: object) -> None:
+            nonlocal count
+            count += 1
+            assert count <= 200, name
+            check(self, *args)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as patch:
+            patch.setattr(SmtContext, "_check_builtin_clause", counted)
+            verified = pipeline.verify(
+                f"private fn f({param} -> @Int)\n  requires(true)\n"
+                f"  ensures(true)\n  effects(pure)\n{{\n  {value}\n}}\n")
+        assert len([o for o in verified.obligations
+                    if o.kind == "call_pre"]) == 8, name
+
+
+def test_repro_an_argument_the_clause_does_not_name_is_not_asked_for() -> None:
+    """The verifier reads no value of a closure's parameter: the level, which
+    is all the clause names, is proved all the same."""
+    verified = pipeline.verify("""\
+public fn f(@Array<MdBlock> -> @Array<Bool>)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  array_map(@Array<MdBlock>.0, fn(@MdBlock -> @Bool) effects(pure) {
+    md_has_heading(@MdBlock.0, 3)
+  })
+}
+""")
+    assert [o.status for o in verified.obligations
+            if o.kind == "call_pre"] == ["verified"]

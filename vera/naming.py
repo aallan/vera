@@ -499,8 +499,7 @@ class NameSort(enum.Enum):
 
     BUILTIN = "builtin"
     """Nothing this namespace declares — so whatever the name means globally:
-    a built-in container (``Array`` / ``Map`` / ``Set`` / ``Tuple``), the
-    opaque ``Decimal``, a removed alias, or an unknown name that resolves to
+    a built-in container (``Array`` / ``Map`` / ``Set`` / ``Tuple``), a removed alias, or an unknown name that resolves to
     an opaque ADT.  Which of those it is a REPRESENTATION question, and the
     caller answers it; the spine's job ends at "not declared here"."""
 
@@ -582,6 +581,39 @@ def alias_body(
     return body
 
 
+def declared_adt_name(te: ast.TypeExpr, env: AliasEnv) -> str | None:
+    """The declared-ADT name *te* denotes in *env*, or ``None`` if it is not
+    one.
+
+    #1442.  The lowered ABI cannot answer this: ``Bool``, every heap ADT, and
+    every boxed value all lower to ``i32``, so a consumer that needs to know
+    WHICH type a parameter has has to ask the Vera type.  Two ask whether
+    ``handle`` is a handler, a ``Request -> Response``: the typed program,
+    which holds the functions a handler's host calls, and the guard of the
+    two serving surfaces (``vera.runtime.server.validate_handler``).
+
+    Taken by :func:`classify_named`, so a ``type Req = Request`` alias
+    resolves and a name the namespace does not declare as an ADT answers
+    ``None``.  A ``RefinementType`` answers for its base, since ``@Request
+    where p`` is still a ``Request``.
+
+    It answers about IDENTITY rather than representation: ``Future<T>`` is
+    representation-transparent but is not ``T``, and a generic's type
+    ARGUMENTS are ignored, so ``Box<Int>`` answers ``Box``.  Returning
+    ``None`` rather than a spelling for the non-ADT cases is what makes a
+    consumer fail closed: a type this function cannot identify is never
+    mistaken for the one it was hoping for.
+    """
+    if isinstance(te, ast.RefinementType):
+        return declared_adt_name(te.base_type, env)
+    if not isinstance(te, ast.NamedType):
+        return None
+    sort = classify_named(te, env)
+    if sort in (NameSort.ALIAS, NameSort.ALIAS_ARITY_MISMATCH):
+        return declared_adt_name(alias_body(te, env), env)
+    return te.name if sort is NameSort.DECLARED_ADT else None
+
+
 def resolve_type_expr(te: ast.TypeExpr, env: AliasEnv) -> Type:
     """Resolve *te* to the semantic :class:`~vera.types.Type` the checker's
     ``_resolve_type`` would produce for it.
@@ -590,7 +622,7 @@ def resolve_type_expr(te: ast.TypeExpr, env: AliasEnv) -> Type:
     alias resolution, refinements preserved as :class:`RefinedType`, an
     unresolvable type expression as :class:`UnknownType` (renders ``?``).
     Total: it reports no diagnostics and raises nothing, where the checker
-    would additionally emit E133 / E134 / E135 and return the same type.
+    would additionally emit E133 / E135 and return the same type.
     """
     return _resolve(te, env, env.type_params, None)
 
@@ -632,8 +664,7 @@ def _resolve_named(
     branch, produce the :class:`~vera.types.Type` the checker would.
 
     Type parameter (SHADOWS everything) -> primitive -> alias (arity-checked,
-    substituted) -> DECLARED ADT -> ``Decimal`` (opaque, arguments dropped)
-    -> removed alias (``?``) -> opaque ADT.  The checker's built-in-container
+    substituted) -> DECLARED ADT -> removed alias (``?``) -> opaque ADT.  The checker's built-in-container
     branch (``Array``/``Tuple``/``Map``/``Set``) is absorbed by the last one:
     it builds ``AdtType(name, args)`` from the same resolved arguments, and
     its extra work is E135 diagnostics, which naming does not emit.
@@ -668,8 +699,6 @@ def _resolve_named(
             return substitute(body, dict(zip(params, args)))
         return body
     if sort is NameSort.BUILTIN:
-        if name == "Decimal":
-            return AdtType("Decimal", ())  # checker: E134 when args supplied
         # The reading the name the program WROTE has: a declaration's link
         # name (`vera.binding.link`, #1694) reads as its source name would,
         # so a module's `data Float` it cannot see is the removed alias

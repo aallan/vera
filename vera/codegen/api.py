@@ -23,12 +23,10 @@ from typing import TYPE_CHECKING, Any
 
 import wasmtime
 
-from vera.builtins import HOST_FAMILIES, host_failure, host_import
+from vera.builtins import HOST_FAMILIES, host_import
 from vera.runtime import runtime_export
 from vera.runtime.async_http import register_async
-from vera.runtime.boundary import failure_valued
 from vera.wasm.helpers import WORK_COUNTERS, CellNames
-from vera.runtime.decimal import register_decimal
 from vera.runtime.heap import (
     InstanceCaller,
     _alloc_array_of_strings,
@@ -40,8 +38,8 @@ from vera.runtime.heap import (
     _read_bytes_at,
     _read_string_export,
     _read_wasm_string,
-    build_request_adt,
-    decode_response_adt,
+    call_vera_request,
+    call_vera_response,
 )
 from typing import cast
 
@@ -50,7 +48,6 @@ from vera.runtime.http import register_http
 from vera.runtime.db import register_db
 from vera.runtime.inference import register_inference
 from vera.runtime.random import register_random
-from vera.runtime.regex import register_regex
 from vera.envflags import flag_enabled
 from vera.runtime.state import register_state
 from vera.runtime.traps import (
@@ -64,8 +61,6 @@ from vera.runtime.traps import (
 )
 
 if TYPE_CHECKING:
-    from decimal import Decimal as PyDecimal
-
     from vera.errors import Diagnostic
     from vera.trap_registry import EmittedCheck
     from vera.typed import TypedProgram
@@ -115,11 +110,11 @@ class CompileResult:
     # nothing about which type a pointer points at.
     #
     # Consumed by `validate_handler` (`vera/runtime/server.py`), the
-    # guard both serving surfaces share, which marshals a host
-    # `HttpRequestData` into a guest `Request` and decodes the returned
-    # pointer as a `Response` — raw linear-memory work that is only
-    # sound if `handle` really has those types.  Populated in
-    # `compile_program` via `_declared_adt_name`, whose docstring gives
+    # guard both serving surfaces share.  Each passes `handle` a pointer
+    # to a guest `Request` and reads the returned pointer as a
+    # `Response`: raw linear-memory work that is only sound if `handle`
+    # really has those types.  Populated in
+    # `compile_program` via `naming.declared_adt_name`, whose docstring gives
     # the resolution rules (aliases resolved, refinements transparent,
     # `Future<T>` and type arguments deliberately not stripped).
     fn_adt_signatures: dict[
@@ -226,7 +221,7 @@ class ExecuteResult:
     # #573: post-execution snapshot of host-side store sizes so
     # tests can verify GC reclamation actually happened.  Populated
     # only when the corresponding store was created (i.e. when the
-    # program used Map/Set/Decimal at all).  Sizes here are taken
+    # program made a fused async request, #841).  Sizes here are taken
     # *after* the program returns but *before* the linker is
     # dropped, so the dict reflects the steady-state population
     # (any wrappers the GC reclaimed via Phase 2c are already
@@ -237,6 +232,11 @@ class ExecuteResult:
     # {"status": int, "headers": dict[str, str], "body": str}.
     # None for ordinary (non-http_request) executions.
     http_response: dict[str, object] | None = None
+    # Why the module refused the request, so that the handler was not
+    # called, or the handler's response, which cannot be written as
+    # returned; None where it refused neither.
+    http_bad_request: str | None = None
+    http_bad_response: str | None = None
     # #706: the exported ``$heap_ptr`` bump frontier (monotonic
     # high-water mark of bytes ever allocated) read after the program
     # returns.  A Map or Set is a trie in the module's heap (#1676):
@@ -285,12 +285,14 @@ def compile(
 
 @dataclass
 class HttpRequestData:
-    """One HTTP request for a `vera serve` handler call (#305)."""
+    """What `vera serve` read of one HTTP request (#305): bytes, the header
+    fields in the order received.  What the handler is given of it is the
+    module's answer (`vera_request`, `vera/library/serve.vera`)."""
 
-    method: str
-    path: str
-    headers: dict[str, str]
-    body: str
+    method: bytes
+    path: bytes
+    fields: list[tuple[bytes, bytes]]
+    body: bytes
 
 
 def dropped_entry_message(
@@ -402,7 +404,6 @@ class HostEnv:
     initial_state: dict[str, int | float] | None
     state_store: dict[str, list[int | float]]
     env_vars: dict[str, str] | None
-    decimal_store: dict[int, PyDecimal]
     future_store: dict[int, "Future[tuple[bool, str]]"]
     host_store_refs: dict[str, dict[int, object]]
     executor: ThreadPoolExecutor | None = None
@@ -412,9 +413,8 @@ class _ExactLinker:
     """Defines on the real linker exactly the module's own imports.
 
     A family's binder may define more of its family than the module
-    imports (``register_regex`` defines all four); this keeps only the ones the
-    module declares and records them, so the module's imports are bound
-    exactly and an unbound one can be named.
+    imports; this keeps only the ones the module declares and records them,
+    so the module's imports are bound exactly and an unbound one can be named.
     """
 
     def __init__(self, linker: wasmtime.Linker, imported: set[str]) -> None:
@@ -426,13 +426,6 @@ class _ExactLinker:
                     func: Callable[..., Any], access_caller: bool = False) -> None:
         if module != "vera" or name not in self._imported or name in self.defined:
             return
-        row = host_import(name)
-        failure = host_failure(row) if row is not None else None
-        if row is not None and failure is not None:
-            # #1502: a built-in whose result has a failure value returns it
-            # for any exception its host raises (spec §12.7.4).
-            assert access_caller  # noqa: S101 — every such binding takes the caller
-            func = failure_valued(row.serves, failure, func)
         self._linker.define_func(module, name, ty, func, access_caller=access_caller)
         self.defined.add(name)
 
@@ -479,9 +472,6 @@ def _bind_hash_key(linker: Any, names: set[str], env: HostEnv) -> None:
 #: each import's row names.
 HOST_BINDERS: Mapping[str, Binder] = {
     "io": _bind_own,
-    "regex": lambda linker, names, env: register_regex(linker),
-    "decimal": lambda linker, names, env: register_decimal(
-        linker, names, env.decimal_store, env.host_store_refs),
     "wrap": _bind_own,
     "http": lambda linker, names, env: register_http(linker, names),
     "async": _bind_async,
@@ -633,11 +623,11 @@ def execute(
     stderr_buf: StringIO | None = StringIO() if capture_stderr else None
 
     # #573: introspection hook for tests verifying GC reclamation of
-    # host-side stores.  Populated by reference inside the
-    # Map / Set / Decimal binders below; we read its
-    # entries' ``len()`` after the program returns and ship them
-    # in ``ExecuteResult.host_store_sizes``.  Empty for programs
-    # that never used Map / Set / Decimal.
+    # host-side stores.  Populated by reference inside the async
+    # binder below (its futures, #841); we read its entries' ``len()``
+    # after the program returns and ship them in
+    # ``ExecuteResult.host_store_sizes``.  Empty for a program with no
+    # fused async request.
     _host_store_refs: dict[str, dict[int, object]] = {}
 
     # -----------------------------------------------------------------
@@ -649,13 +639,13 @@ def execute(
     # IO host functions
     # -----------------------------------------------------------------
     #
-    # IO stays inline in execute() BY DESIGN (#421).  The twelve optional
-    # effect families (Decimal/Regex/Http/Inference/Random/State among
-    # them) were extracted to vera/runtime/ because
+    # IO stays inline in execute() BY DESIGN (#421).  The optional
+    # effect families (Http, Async, Inference, DB, Random and State)
+    # were extracted to vera/runtime/ because
     # each is a pluggable WASM<->library adapter whose coupling to execute()
     # is minimal: most are stateless and bound for a module that imports their
     # family's rows; the two
-    # stateful ones (Decimal, State) thread a single Python-side store,
+    # stateful ones (Async, State) thread a single Python-side store,
     # passed as one explicit parameter, that execute() reads back.  IO is
     # different in DEGREE -- it is execute()'s OBSERVATION
     # CHANNEL.  Its callbacks write into state that *becomes the return
@@ -1024,10 +1014,8 @@ def execute(
 
     # The stores the family binders populate, created here so the shared
     # `host_decref_handle` below closes over them and ExecuteResult reads
-    # them back: State's cell stacks, Decimal's value store (#421) and the
-    # fused-async futures (#841).
+    # them back: State's cell stacks and the fused-async futures (#841).
     state_store: dict[str, list[int | float]] = {}
-    _decimal_store: dict[int, PyDecimal] = {}
     _future_store: dict[int, "Future[tuple[bool, str]]"] = {}
 
     # The module's own imports, by the family of the registry row each is
@@ -1035,24 +1023,19 @@ def execute(
     imports = [(imp.module, imp.name or "") for imp in module.imports]
     families = imported_families(imports)
 
-    # #573: Phase 2c destructor host import.  Decimal keeps a value-typed
-    # Python store and registers its wrappers with the wrap table, and so
-    # does a fused-async future; a Map or Set is a plain heap object of the
-    # module's own (#1676) and never enters it.  It is bound when the
-    # module declares it, which any wrapper family's use does; the body
-    # only evicts Decimal handles and cancels futures.
+    # #573: Phase 2c destructor host import.  A fused-async future keeps
+    # an entry in a Python store and registers its wrapper with the wrap
+    # table; every other value is a plain heap object of the module's own
+    # and never enters it.  It is bound when the module declares it, which
+    # a wrapped handle's use does; the body cancels and evicts the future.
     def host_decref_handle(
         _caller: wasmtime.Caller, kind: int, handle: int,
     ) -> None:
-        # Only Decimal (kind=3) keeps a Python store to evict.  Other
-        # kinds but the future's: silent no-op.
-        if kind == 3 and "decimal" in families:
-            _decimal_store.pop(handle, None)
         # #841: Future (kind=4) — an unawaited future whose wrapper
         # became unreachable.  Cancel it if it hasn't started (a
         # running fetch just completes into a dropped Future) and
         # evict the store entry.
-        elif kind == 4 and "async" in families:
+        if kind == 4 and "async" in families:
             fut = _future_store.pop(handle, None)
             if fut is not None:
                 fut.cancel()
@@ -1071,7 +1054,7 @@ def execute(
     env = HostEnv(
         own=own, state_types=result.state_types,
         initial_state=initial_state, state_store=state_store,
-        env_vars=env_vars, decimal_store=_decimal_store,
+        env_vars=env_vars,
         future_store=_future_store, host_store_refs=_host_store_refs,
     )
     bind_host_imports(linker, imports, env)
@@ -1217,23 +1200,8 @@ def execute(
     expected = len(func_type.params)
     given = len(call_args)
     if http_request is not None:
-        # #305: build the prelude Request ADT in guest memory and call
-        # the handler with its pointer.  The layout comes from THIS
-        # compilation (result.adt_layouts) — offsets are never
-        # hardcoded.  All intermediate allocations are shadow-rooted
-        # inside build_request_adt; the returned pointer is rooted by
-        # the handler's own GC prologue on entry.
-        req_layout = result.adt_layouts["Request"]["Request"]
-        # InstanceCaller implements the exact caller protocol the heap
-        # helpers use (export lookup + store-context delegation); the
-        # cast is the contained alternative to retyping every helper.
-        ic = cast("wasmtime.Caller", InstanceCaller(store, instance))
-        request_ptr = build_request_adt(
-            ic, req_layout,
-            http_request.method, http_request.path,
-            http_request.headers, http_request.body,
-        )
-        call_args = [request_ptr]
+        # #305: the handler's one argument is the `Request` the module
+        # makes of what the driver read, below.
         given = 1
 
     if raw_args is None and http_request is None and check_int_args:
@@ -1276,9 +1244,35 @@ def execute(
         )
         raise ArgumentRefusal(msg)
 
+    http_response: dict[str, object] | None = None
+    http_bad_request: str | None = None
+    http_bad_response: str | None = None
     try:
         try:
-            raw_result = func(store, *call_args)
+            if http_request is None:
+                raw_result = func(store, *call_args)
+            else:
+                # InstanceCaller implements the exact caller protocol the
+                # heap helpers use (export lookup + store-context
+                # delegation); the cast is the contained alternative to
+                # retyping every helper.
+                ic = cast("wasmtime.Caller", InstanceCaller(store, instance))
+                raw_result = None
+                request = call_vera_request(
+                    ic, http_request.method, http_request.path,
+                    http_request.fields, http_request.body)
+                if isinstance(request, str):
+                    http_bad_request = request
+                else:
+                    raw_result = func(store, request)
+                    assert isinstance(raw_result, int)  # noqa: S101 — a `Response`
+                    response = call_vera_response(
+                        ic, result.adt_layouts["Response"]["Response"],
+                        raw_result, head=http_request.method == b"HEAD")
+                    if isinstance(response, str):
+                        http_bad_response = response
+                    else:
+                        http_response = response
         finally:
             # #841: tear the worker pool down on every exit path.
             # Pending (never-started) futures are cancelled; in-flight
@@ -1492,17 +1486,6 @@ def execute(
     else:
         value = int(raw_result)
 
-    http_response: dict[str, object] | None = None
-    if http_request is not None:
-        # #305: decode the handler's Response ADT (read-only — guest
-        # execution has finished, nothing allocates during the read).
-        resp_layout = result.adt_layouts["Response"]["Response"]
-        assert isinstance(raw_result, int)  # noqa: S101 — handler returns i32 ptr
-        http_response = decode_response_adt(
-            cast("wasmtime.Caller", InstanceCaller(store, instance)),
-            resp_layout, raw_result,
-        )
-
     return ExecuteResult(
         value=value,
         stdout=output_buf.getvalue(),
@@ -1512,4 +1495,6 @@ def execute(
         peak_heap_bytes=_peak_heap_bytes(),
         work=_work_counts(),
         http_response=http_response,
+        http_bad_request=http_bad_request,
+        http_bad_response=http_bad_response,
     )

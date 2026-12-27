@@ -1,3 +1,6 @@
 # Vera source is LF-only (spec 1.8 rule 10); keep it LF on every platform
 # so a Windows checkout does not trip the corpus canonical-form gate.
 *.vera text eol=lf
+# A copy of a file of the Unicode Character Database: its bytes are the
+# standard's, whatever the platform.
+tests/fixtures/unicode/* -text

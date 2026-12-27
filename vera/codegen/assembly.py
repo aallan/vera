@@ -31,6 +31,8 @@ from vera.builtins import (
 )
 from vera.codegen.function_table import FunctionTable
 from vera.envflags import flag_enabled
+from vera.binding import symbol
+from vera.prelude import HOST_CALLED
 from vera.runtime import runtime_export
 from vera.monomorphize import mangle_type_name
 from vera.skip import CodegenInvariantError
@@ -380,7 +382,70 @@ def _emit_extend() -> str:
     )
 
 
-#: `$alloc`'s reuse of the free block at ``$node`` (payload ``$node_size``
+#: The bytes past a block's first word from which `_CLEAR_SPAN` clears them
+#: with ``memory.fill`` and not eight at a time.
+_CLEAR_BY_FILL = 128
+
+#: `$alloc_with`'s one exit: the block at ``$ptr``, reused or bumped, whose
+#: span is ``$total`` bytes from its header, cleared past the header, the
+#: slack included, and returned.  The promise (spec §12.5.2) is that a block
+#: is handed out zero, whoever wrote there before: an earlier block, or
+#: whatever uses the memory above ``$heap_ptr`` between allocations (the
+#: collector's bitmap, the walk of ``$dec_size_<T>``).  So a word a builder
+#: leaves unwritten (a constructor's or a closure's alignment gap, the slack)
+#: never holds an old address, which the conservative scan would follow, and
+#: no other code clears for the allocator.  A block ``$extend`` grows in
+#: place was handed out once, and its spare capacity is never read.  The
+#: first word is 4 past an 8-aligned address, so the ``$total - 8`` bytes
+#: after it start 8-aligned.
+_CLEAR_SPAN = f"""\
+    local.get $ptr
+    i32.const 0
+    i32.store
+    local.get $total
+    i32.const 8
+    i32.sub
+    local.tee $total
+    if
+      local.get $total
+      i32.const {_CLEAR_BY_FILL}
+      i32.ge_u
+      if
+        local.get $ptr
+        local.get $total
+        return_call $alloc_clear_long
+      end
+      loop $clear
+        local.get $ptr
+        local.get $total
+        i32.const 8
+        i32.sub
+        local.tee $total
+        i32.add
+        i64.const 0
+        i64.store offset=4
+        local.get $total
+        br_if $clear
+      end
+    end
+    local.get $ptr
+"""
+
+#: `_CLEAR_SPAN`'s end for a long block: ``$n`` bytes past the first word.
+#: Tail-called, so the short blocks' path keeps nothing across a call.
+_ALLOC_CLEAR_LONG = """\
+  (func $alloc_clear_long (param $ptr i32) (param $n i32) (result i32)
+    local.get $ptr
+    i32.const 4
+    i32.add
+    i32.const 0
+    local.get $n
+    memory.fill
+    local.get $ptr
+  )
+"""
+
+#: `$alloc_with`'s reuse of the free block at ``$node`` (payload ``$node_size``
 #: bytes, ``$prev`` the node before it on the free list, 0 when it is the
 #: head) for a request of ``$size`` bytes (#2016).  A block occupies
 #: ``align_up(size + 4, 8)`` bytes from its header, so the free block's
@@ -412,11 +477,6 @@ def _emit_extend() -> str:
 #: being 16.  A block handed OUT has the opposite header, the size its
 #: request asked for rounded up to a word, so no load of the mark scan
 #: starts past the request.
-#: The slack bytes a last word can take may be stale: a word they complete
-#: into another block's address keeps that block alive if it is allocated
-#: (any conservative scan of any word can), and marks nothing if it is free
-#: (Phase 1b), as on a bump allocation's slack and, before #2016, on every
-#: stale word of a reused block's whole span.
 #:
 #: Where a walk starts: ``$gc_fl_prev``, the node before the block the last
 #: walk took (the rest, or the taken block's successor, follows it now) or
@@ -823,8 +883,8 @@ class AssemblyMixin:
             # the corresponding sweep pass.
             #
             # It holds the values `vera.trap_registry.WRAP_TABLE_VALUES`
-            # lists — `Decimal` values and pending async requests; `Map`
-            # and `Set` values are plain heap objects since #706.
+            # lists: pending async requests.  Every other value is a
+            # plain heap object.
             gc_wraptable_size = GC_WRAPTABLE_SIZE
             wrap_enabled = self._needs_wrap_table
             wraptable_overhead = gc_wraptable_size if wrap_enabled else 0
@@ -949,13 +1009,6 @@ class AssemblyMixin:
             parts.extend(self._emit_shadow_push())
             if wrap_enabled:
                 parts.append(self._emit_register_wrapper())
-                # #573: export $register_wrapper so a host that wraps a
-                # handle itself (the `Some` of a `decimal_div`) registers it,
-                # and the sweep reclaims the handle's store entry.
-                parts.append(
-                    f'  (export "{runtime_export("register_wrapper")}" '
-                    '(func $register_wrapper))'
-                )
             parts.append(self._emit_gc_base_bitmap_helpers())
             parts.append(self._emit_gc_root_helpers())
             parts.append(self._emit_gc_collect())
@@ -1051,12 +1104,14 @@ class AssemblyMixin:
         for _name, sh_wat in sorted(self._show_hash_helpers.items()):
             parts.append(sh_wat)
 
-        # #1676: the generated Map and Set functions, and the exports of the
-        # ones a host builds or reads a map through.
+        # #1676: the generated Map and Set functions.
         for _name, coll_wat in sorted(self._collection_helpers.items()):
             parts.append(coll_wat)
-        for name in sorted(self._collection_exports):
-            parts.append(f'  (export "{name}" (func ${name}))')
+        # The library functions a handler's host calls (spec 9.5.6), under
+        # their own names: `CompileResult.exports` is the program's alone.
+        for name in HOST_CALLED:
+            if name in self._typed.library:
+                parts.append(f'  (export "{name}" (func ${symbol(name)}))')
 
         if byte_result is not None:
             parts.append(byte_result)
@@ -1297,6 +1352,8 @@ class AssemblyMixin:
             + work_count("alloc_calls", ["i32.const 1"], "    ")
             + work_count("alloc_bytes", ["local.get $total"], "    ")
             + "\n"
+            "    ;; Every way to a block leaves $got with it\n"
+            "    block $got (result i32)\n"
             "    ;; --- Try free list (next fit, #2016) ---\n"
             "    ;; The walk starts after $gc_fl_prev, the node before\n"
             "    ;; where the last walk took a block or ran out (0: the\n"
@@ -1338,7 +1395,7 @@ class AssemblyMixin:
             "        local.get $node_size\n"
             "        local.get $size\n"
             "        call $alloc_take\n"
-            "        return\n"
+            "        br $got\n"
             "      end\n"
             "      ;; Advance: prev = node, node = node.next\n"
             "      local.get $node\n"
@@ -1403,7 +1460,7 @@ class AssemblyMixin:
             "            local.get $node_size\n"
             "            local.get $size\n"
             "            call $alloc_take\n"
-            "            return\n"
+            "            br $got\n"
             "          end\n"
             "          ;; $start was the last block the walk skipped\n"
             "          local.get $node\n"
@@ -1452,7 +1509,7 @@ class AssemblyMixin:
             "          local.get $node_size\n"
             "          local.get $size\n"
             "          call $alloc_take\n"
-            "          return\n"
+            "          br $got\n"
             "        end\n"
             "        local.get $node\n"
             "        local.set $prev\n"
@@ -1536,17 +1593,21 @@ class AssemblyMixin:
             "    local.get $total\n"
             "    i32.add\n"
             "    global.set $heap_ptr\n"
-            "    ;; Return payload pointer (past header)\n"
+            "    ;; The payload pointer (past header)\n"
             "    local.get $ptr\n"
             "    i32.const 4\n"
             "    i32.add\n"
-            "  )\n"
+            "    end\n"
+            "    local.set $ptr\n"
+            + _CLEAR_SPAN
+            + "  )\n"
             "  (func $alloc (param $size i32) (result i32)\n"
             "    local.get $size\n"
             "    i32.const 1\n"
             "    return_call $alloc_with\n"
             "  )\n"
             + _ALLOC_N
+            + _ALLOC_CLEAR_LONG
             + _ALLOC_TAKE
             + "\n"
             + _GC_HEAP_NEED
@@ -1613,9 +1674,8 @@ class AssemblyMixin:
             f"      i32.const {-chunk}\n"
             "      i32.and\n"
             "      local.tee $next\n"
-            "      i32.const 0\n"
-            "      i32.store\n"
-            "      local.get $next\n"
+            "      ;; Its link, the word before, is 0: a block is handed\n"
+            "      ;; out zero (_CLEAR_SPAN)\n"
             "      local.get $block\n"
             "      i32.store offset=4\n"
             "      local.get $chunk\n"
@@ -1648,7 +1708,7 @@ class AssemblyMixin:
 
             offset 0: header (i32) — the wrapper ADT's header address,
                       its body pointer less 4
-            offset 4: kind   (i32) — 3=Decimal, 4=Future
+            offset 4: kind   (i32) — 4=Future
             offset 8: handle (i32) — index into the host-side store, with
                       bit 31 set
             offset 12: reserved (zero)
@@ -1676,8 +1736,9 @@ class AssemblyMixin:
         3. When the survivors fill more than half of the table, it
            allocates a heap block twice the table's size, copies the
            entries (counted again, since the ``$alloc`` may itself have
-           collected), zeroes the rest of the block, and moves the three
-           globals to it.  An old heap block is referenced by nothing and
+           collected), and moves the three globals to it.  The block past
+           the entries is zero, as every block is handed out
+           (``_CLEAR_SPAN``).  An old heap block is referenced by nothing and
            the next sweep frees it; the layout's region is left unused.
         4. It pops the root, restoring the ``$gc_sp`` it saved.
 
@@ -1747,15 +1808,6 @@ class AssemblyMixin:
             "        global.get $gc_wrap_base\n"
             "        local.get $used\n"
             "        call $copy\n"
-            "        ;; Zero the rest: a reused block holds stale words.\n"
-            "        local.get $new\n"
-            "        local.get $used\n"
-            "        i32.add\n"
-            "        i32.const 0\n"
-            "        local.get $cap\n"
-            "        local.get $used\n"
-            "        i32.sub\n"
-            "        memory.fill\n"
             "        local.get $new\n"
             "        global.set $gc_wrap_base\n"
             "        local.get $new\n"
@@ -1853,7 +1905,7 @@ class AssemblyMixin:
             "    end\n"
             "    ;; #573: each wrap-table entry is 16 bytes:\n"
             "    ;;   [0] header  — the wrapper's header address\n"
-            "    ;;   [4] kind    — 3=Decimal, 4=Future\n"
+            "    ;;   [4] kind    — 4=Future\n"
             "    ;;   [8] handle  — host-side store index, bit 31 set\n"
             "    ;;   [12] reserved\n"
             "    ;; Compact in place: write pointer trails read.\n"
@@ -2423,7 +2475,6 @@ class AssemblyMixin:
             "    (local $obj_ptr i32)\n"
             "    (local $free_head i32)\n"
             "    (local $bm_bytes i32)\n"
-            "    (local $bm_i i32)\n"
             "    (local $rs_end i32)\n"
             "    (local $run i32)\n"
             "    (local $end i32)\n"
@@ -2464,26 +2515,10 @@ class AssemblyMixin:
             "    i64.sub\n"
             "    i32.wrap_i64\n"
             "    local.set $bm_bytes\n"
+            "    global.get $gc_bm_base\n"
             "    i32.const 0\n"
-            "    local.set $bm_i\n"
-            "    block $bz_done\n"
-            "    loop $bz_loop\n"
-            "      local.get $bm_i\n"
-            "      local.get $bm_bytes\n"
-            "      i32.ge_u\n"
-            "      br_if $bz_done\n"
-            "      global.get $gc_bm_base\n"
-            "      local.get $bm_i\n"
-            "      i32.add\n"
-            "      i32.const 0\n"
-            "      i32.store8\n"
-            "      local.get $bm_i\n"
-            "      i32.const 1\n"
-            "      i32.add\n"
-            "      local.set $bm_i\n"
-            "      br $bz_loop\n"
-            "    end\n"
-            "    end\n"
+            "    local.get $bm_bytes\n"
+            "    memory.fill\n"
             "\n"
             "    ;; === Phase 1: Clear all mark bits ===\n"
             "    global.get $gc_heap_start\n"

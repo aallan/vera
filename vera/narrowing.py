@@ -25,9 +25,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from vera import ast
-from vera.types import (INT, NAT, NEVER, AdtType, FunctionType,
+from vera.types import (INT, NAT, AdtType, FunctionType,
                         PrimitiveType, RefinedType, TypeVar, UnknownType,
-                        base_type, effects_equal)
+                        base_type, effects_equal, yields_no_value)
 
 if TYPE_CHECKING:
     from vera.types import Type
@@ -417,7 +417,7 @@ def established_type(
         ty = type_of(leaf)
         if ty is None or _holds_unknown(ty):
             return None
-        if ty == NEVER:
+        if yields_no_value(ty):
             continue
         if is_literal(leaf):
             literals.append((leaf, ty))
@@ -859,70 +859,45 @@ def differing_tree(
 
     A recursive data type is walked to a fixpoint: an inner node with the
     same (source, target) pair as an enclosing one is ``"again"``, and a
-    node is kept only when some `Nat` position is reachable from it.
+    node is built only when some `Nat` position is reachable from it.  The
+    pairs one is reachable from are found first, each pair visited once
+    (:func:`_narrowing_pairs`): the tree has a node for every path, and the
+    paths through types that name each other multiply with each type
+    (#1731).
     """
-    raw = _differ(source, target, field_types, constructors_of, ())
-    if raw is None:
-        return None
-    live: set[tuple["Type", "Type"]] = set()
-    nodes = list(_tree_nodes(raw))
-    changed = True
-    while changed:
-        changed = False
-        for node in nodes:
-            if node.pair in live:
-                continue
-            if node.kind == "nat" or any(
-                    child.pair in live for _c, _i, child in node.parts):
-                live.add(node.pair)
-                changed = True
-    return _keep_live(raw, live)
+    live = _narrowing_pairs(source, target, field_types, constructors_of)
+    return _differ(source, target, field_types, constructors_of, live, ())
 
 
-def _differ(
-    s: "Type",
-    r: "Type",
+def _differing_pair(
+    s: "Type", r: "Type",
+) -> tuple["AdtType", "AdtType"] | None:
+    """The (source, target) pair :func:`differing_tree` descends into: two
+    instances of one data type that are not the same type."""
+    sb = base_type(s)
+    if (isinstance(r, AdtType) and isinstance(sb, AdtType)
+            and sb.name == r.name
+            and len(sb.type_args) == len(r.type_args) and sb != r):
+        return sb, r
+    return None
+
+
+def _pair_components(
+    sb: "AdtType",
+    r: "AdtType",
     field_types: Callable[[str, "Type | None"], "tuple[Type, ...] | None"],
     constructors_of: Callable[[str], tuple[str, ...]],
-    open_pairs: tuple[tuple["Type", "Type"], ...],
-) -> Coercion | None:
-    if isinstance(r, RefinedType):
-        return None
-    sb = base_type(s)
-    if r == NAT:
-        return Coercion(s, r, "nat") if sb == INT else None
-    if not (isinstance(r, AdtType) and isinstance(sb, AdtType)
-            and sb.name == r.name
-            and len(sb.type_args) == len(r.type_args)):
-        return None
-    if sb == r:
-        return None
-    pair = (sb, r)
-    if pair in open_pairs:
-        return Coercion(sb, r, "again")
-    inner = open_pairs + (pair,)
-
-    def child(a: "Type", b: "Type") -> Coercion | None:
-        return _differ(a, b, field_types, constructors_of, inner)
-
-    parts: list[tuple[str, int, Coercion]] = []
-    if r.name in _COLLECTION_HEADS:
-        if r.name == "Map":
-            for label, i in (("key", 0), ("value", 1)):
-                c = child(sb.type_args[i], r.type_args[i])
-                if c is not None:
-                    parts.append((label, i, c))
-        else:
-            c = child(sb.type_args[0], r.type_args[0])
-            if c is not None:
-                parts.append(("", 0, c))
-        kind = r.name.lower()
+) -> Iterator[tuple[str, int, "Type", "Type"]]:
+    """The components one level below a pair, as :class:`Coercion`'s
+    ``parts`` name them, each with its source type and its target type."""
+    if r.name == "Map":
+        yield "key", 0, sb.type_args[0], r.type_args[0]
+        yield "value", 1, sb.type_args[1], r.type_args[1]
+    elif r.name in _COLLECTION_HEADS:
+        yield "", 0, sb.type_args[0], r.type_args[0]
     elif r.name == "Tuple":
         for i, (a, b) in enumerate(zip(sb.type_args, r.type_args)):
-            c = child(a, b)
-            if c is not None:
-                parts.append(("Tuple", i, c))
-        kind = "tuple"
+            yield "Tuple", i, a, b
     else:
         for ctor in constructors_of(r.name):
             fs = field_types(ctor, sb)
@@ -930,31 +905,77 @@ def _differ(
             if fs is None or fr is None or len(fs) != len(fr):
                 continue
             for i, (a, b) in enumerate(zip(fs, fr)):
-                c = child(a, b)
-                if c is not None:
-                    parts.append((ctor, i, c))
-        kind = "data"
-    if not parts:
+                yield ctor, i, a, b
+
+
+def _narrows_at(s: "Type", r: "Type") -> bool:
+    """Whether the position itself is one: a `Nat` whose source is an
+    `Int`."""
+    return r == NAT and base_type(s) == INT
+
+
+def _narrowing_pairs(
+    source: "Type",
+    target: "Type",
+    field_types: Callable[[str, "Type | None"], "tuple[Type, ...] | None"],
+    constructors_of: Callable[[str], tuple[str, ...]],
+) -> set[tuple["AdtType", "AdtType"]]:
+    """The pairs a `Nat` position is reachable from, among those reachable
+    from *source* and *target*.  Each pair is visited once, and the answer
+    is carried back along the edges that lead to it."""
+    above: dict[tuple[AdtType, AdtType], list[tuple[AdtType, AdtType]]] = {}
+    live: set[tuple[AdtType, AdtType]] = set()
+    first = _differing_pair(source, target)
+    pending = [] if first is None else [first]
+    above.update((pair, []) for pair in pending)
+    found: list[tuple[AdtType, AdtType]] = []
+    while pending:
+        pair = pending.pop()
+        for _c, _i, a, b in _pair_components(
+                *pair, field_types, constructors_of):
+            if _narrows_at(a, b):
+                found.append(pair)
+                continue
+            below = _differing_pair(a, b)
+            if below is None:
+                continue
+            if below not in above:
+                above[below] = []
+                pending.append(below)
+            above[below].append(pair)
+    while found:
+        pair = found.pop()
+        if pair not in live:
+            live.add(pair)
+            found.extend(above[pair])
+    return live
+
+
+def _differ(
+    s: "Type",
+    r: "Type",
+    field_types: Callable[[str, "Type | None"], "tuple[Type, ...] | None"],
+    constructors_of: Callable[[str], tuple[str, ...]],
+    live: set[tuple["AdtType", "AdtType"]],
+    open_pairs: tuple[tuple["AdtType", "AdtType"], ...],
+) -> Coercion | None:
+    if _narrows_at(s, r):
+        return Coercion(s, r, "nat")
+    pair = _differing_pair(s, r)
+    if pair is None or pair not in live:
         return None
-    return Coercion(sb, r, kind, tuple(parts))
-
-
-def _tree_nodes(node: Coercion) -> Iterator[Coercion]:
-    yield node
-    for _c, _i, child in node.parts:
-        yield from _tree_nodes(child)
-
-
-def _keep_live(node: Coercion,
-               live: set[tuple["Type", "Type"]]) -> Coercion | None:
-    if node.pair not in live:
-        return None
-    if node.kind in ("nat", "again"):
-        return node
+    sb, rb = pair
+    if pair in open_pairs:
+        return Coercion(sb, rb, "again")
     parts = tuple(
-        (c, i, kept) for c, i, child in node.parts
-        if (kept := _keep_live(child, live)) is not None)
-    return Coercion(node.source, node.target, node.kind, parts) if parts else None
+        (label, i, node)
+        for label, i, a, b in _pair_components(
+            sb, rb, field_types, constructors_of)
+        if (node := _differ(a, b, field_types, constructors_of, live,
+                            (*open_pairs, pair))) is not None)
+    kind = (rb.name.lower() if rb.name in _COLLECTION_HEADS
+            or rb.name == "Tuple" else "data")
+    return Coercion(sb, rb, kind, parts)
 
 
 def without_paths(tree: Coercion | None,

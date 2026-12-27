@@ -37,6 +37,7 @@ from vera.environment import (
     FunctionInfo,
     OpInfo,
 )
+from vera.prelude import in_library_namespace
 from vera.types import (
     is_unknown_like,
     BUILTIN_TYPEVAR_MARKER,
@@ -45,7 +46,6 @@ from vera.types import (
     ConcreteEffectRow,
     EffectInstance,
     FunctionType,
-    NEVER,
     PureEffectRow,
     RefinedType,
     Type,
@@ -70,6 +70,7 @@ from vera.types import (
     written_effect,
     written_effect_instance,
     written_type,
+    yields_no_value,
 )
 
 
@@ -2513,7 +2514,7 @@ class CallsMixin:
         # yields a value (`Never`) asks for none.
         if op_info.parent_effect in ("Hash", "Show"):
             for arg, arg_ty in zip(args, arg_types):
-                if (arg_ty is not None and base_type(arg_ty) != NEVER
+                if (arg_ty is not None and not yields_no_value(arg_ty)
                         and not satisfies(op_info.parent_effect, arg_ty,
                                           self.env)):
                     self._refuse_ability_operand(
@@ -2877,6 +2878,12 @@ class CallsMixin:
         candidates: list[tuple[tuple[str, ...], ConstructorInfo]],
     ) -> str:
         """The fix for a constructor name that denotes no declaration here."""
+        if in_library_namespace(name):
+            return ("Use a constructor of a data type the program can name: "
+                    "a name beginning with 'Vera' followed by an uppercase "
+                    "letter or digit is the library's own (Chapter 8, "
+                    "Section 8.4.1), and a program neither declares nor "
+                    "names one.")
         if not candidates:
             return (f"Declare '{name}' as a constructor of a 'data' type in "
                     f"this file, or import the data type that declares it "

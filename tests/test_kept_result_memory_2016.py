@@ -53,6 +53,7 @@ where the module's heap starts modulo 64 KiB, not on the call
 from __future__ import annotations
 
 import functools
+from fractions import Fraction
 from typing import NamedTuple
 
 import pytest
@@ -66,9 +67,12 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/float_print.py",
     "vera/wasm/calls_strings.py",
     "vera/codegen/assembly.py",
+    "vera/library/decimal.vera",
     "vera/library/html.vera",
     "vera/library/markdown.vera",
+    "vera/library/regex.vera",
     "vera/library/string.vera",
+    "vera/library/unicode.vera",
 ])
 
 
@@ -91,11 +95,11 @@ _MD = 'let @MdBlock = MdCodeBlock("vera", "a");'
 # Why a cell drops what it drops (the ordinary collector counts it):
 _LAMBDA = 16  # the function literal the call is handed, one closure a call
 _SORTED = 16  # `hamt$sorted`: two buffers of 4 bytes an entry (input-sized)
-_COPY = 8     # string_lines / string_words copy their input (input-sized)
+_COPY = 8     # string_lines copies its input (input-sized)
 _PRELUDE = 16  # a prelude accessor's intermediate `Option<Json>`
 _DIGITS = 24  # the integer renderer's 20-byte digit buffer
-# `string_chars`, `string_reverse`, `string_capitalize` and `base64_decode`
-# are Vera code in the library (#509), and drop what they build on the way.
+# `string_chars`, `string_reverse` and `base64_decode` are Vera code in the
+# library (#509), and drop what they build on the way.
 # `string_chars("a-b")` drops the one-element array its first `array_append`
 # made (16), moved once when the array first grows; it keeps an extendable
 # array block of capacity 4 (40) and three 1-byte strings (8 each), so its
@@ -105,13 +109,23 @@ _CHARS = 16
 # block (80) and `array_reverse`'s array (32), all dropped once `string_join`
 # has built the 8-byte result.
 _REVERSE = 112
-# `string_capitalize("a-b")`: `string_chars` (80), `array_slice` of the
-# first character (16), `string_join` of it (8) and `string_upper` of that
-# (8), `array_slice` of the rest (24), `string_join` of it (8) and
-# `string_lower` of that (8); `string_concat` builds the 16-byte result.
-# At 0282b860, two `string_slice` calls and their case-mapped copies, 8
-# each (32).
-_CAPITALIZE = 152
+# What reads a character's class or case is Vera code in the library too
+# (vera/library/unicode.vera, #509).  `string_upper` and `string_lower`
+# build their result by `string_concat`, so they keep a 16-byte block where
+# the emitters they replaced kept 8.  Each run of ASCII is a `string_slice`
+# (8), which `vera_ascii_lower` gives back as it is when it holds no capital;
+# `vera_ascii_upper` maps it (96: its bytes, their mapped copy, the function
+# literals and the `Ok` of `bytes_to_string`).
+_UPPER = 104
+_LOWER = 8
+# `string_words("a b")` drops the one-element array its first `array_append`
+# made (16), and keeps the extendable block it moved to (40) and two 1-byte
+# strings (8 each); `string_graphemes("a-b")` drops and keeps what
+# `string_chars` does.
+_WORDS = 16
+# `string_capitalize("a-b")`: the first character's slice and its upper case,
+# and the lower case of the rest.
+_CAPITALIZE = 96
 # `base64_decode("YWJj")`: `base64_decode_bytes`'s `Ok` and its byte array
 # (32), dropped once `bytes_to_string` has built the kept result.
 _BASE64_DECODE = 32
@@ -155,12 +169,19 @@ _MD_WALK = 0
 _HTML_TO_STRING = 224
 _HTML_QUERY = 152
 _HTML_TEXT = 72
+# The four regular expression functions are Vera code in the library (#1731):
+# the pattern's tree, its program and the machine's threads, trails and
+# visited set are dropped when the call returns.  Each is linear in the
+# input (`tests/test_regex_in_module_1731.py`).
+_REGEX = 1008
+_REGEX_FIND_ALL = 1312
+_REGEX_REPLACE = 1200
 # `html_parse("<p>a</p>")` is Vera code there too: it keeps the tree, 196
 # bytes with the cell's own 12 (the `Ok` 16, the document 24, its `None` 16
 # and its array of one 16, the element 32, its name 8, its empty map 24 and
-# its array of one 16, the text 24 and its string 8), and drops 736: its
+# its array of one 16, the text 24 and its string 8), and drops 688: its
 # frames, the state each token returns and the pieces of the text it joins.
-_HTML_PARSE = 736
+_HTML_PARSE = 688
 
 CELLS: dict[str, Cell] = {
     "array_append": Cell("Array<Int>", _A, "array_append(@Array<Int>.0, 3)", 48),
@@ -197,19 +218,27 @@ CELLS: dict[str, Cell] = {
                        "set_remove(@Set<Int>.0, 1)", 36),
     "set_to_array": Cell("Array<Int>", "let @Set<Int> = set_add(set_new(), 1);",
                          "set_to_array(@Set<Int>.0)", 32, _SORTED),
-    "decimal_from_int": Cell("Decimal", "", "decimal_from_int(15)", 28),
-    "decimal_from_float": Cell("Decimal", "", "decimal_from_float(1.5)", 28),
-    "decimal_from_string": Cell("Option<Decimal>", "", 'decimal_from_string("1.5")', 44),
-    "decimal_to_string": Cell("String", _D, "decimal_to_string(@Decimal.0)", 24),
-    "decimal_add": Cell("Decimal", _D, "decimal_add(@Decimal.0, @Decimal.0)", 28),
-    "decimal_sub": Cell("Decimal", _D, "decimal_sub(@Decimal.0, @Decimal.0)", 28),
-    "decimal_mul": Cell("Decimal", _D, "decimal_mul(@Decimal.0, @Decimal.0)", 28),
-    "decimal_div": Cell("Option<Decimal>", _D, "decimal_div(@Decimal.0, @Decimal.0)", 44),
-    "decimal_neg": Cell("Decimal", _D, "decimal_neg(@Decimal.0)", 28),
-    "decimal_compare": Cell("Ordering", _D, "decimal_compare(@Decimal.0, @Decimal.0)", 20),
+    # #1731: a `Decimal` is the library's constructor block, 32 (its sign,
+    # its digit array and its exponent), and a digit array of its own, 16 for
+    # one limb; `decimal_neg` and `decimal_abs` share their operand's array,
+    # and the zero `decimal_sub` gives has none.  An `Option` adds its box
+    # (16), and an `Ordering` is a constructor's 16.  The host's `Decimal`
+    # was a 16-byte handle, its digits outside the heap, where this file did
+    # not see them.  What a cell drops is the text or the limbs its working
+    # goes through, whose size follows the operands (input-sized).
+    "decimal_from_int": Cell("Decimal", "", "decimal_from_int(15)", 60, 168),
+    "decimal_from_float": Cell("Decimal", "", "decimal_from_float(1.5)", 60, 184),
+    "decimal_from_string": Cell("Option<Decimal>", "", 'decimal_from_string("1.5")', 76, 96),
+    "decimal_to_string": Cell("String", _D, "decimal_to_string(@Decimal.0)", 32, 56),
+    "decimal_add": Cell("Decimal", _D, "decimal_add(@Decimal.0, @Decimal.0)", 60),
+    "decimal_sub": Cell("Decimal", _D, "decimal_sub(@Decimal.0, @Decimal.0)", 44, 48),
+    "decimal_mul": Cell("Decimal", _D, "decimal_mul(@Decimal.0, @Decimal.0)", 60, 32),
+    "decimal_div": Cell("Option<Decimal>", _D, "decimal_div(@Decimal.0, @Decimal.0)", 76, 1008),
+    "decimal_neg": Cell("Decimal", _D, "decimal_neg(@Decimal.0)", 44),
+    "decimal_compare": Cell("Ordering", _D, "decimal_compare(@Decimal.0, @Decimal.0)", 28),
     "decimal_round": Cell("Decimal", "let @Decimal = decimal_from_float(1.25);",
-                          "decimal_round(@Decimal.0, 1)", 28),
-    "decimal_abs": Cell("Decimal", _D, "decimal_abs(@Decimal.0)", 28),
+                          "decimal_round(@Decimal.0, 1)", 60, 144),
+    "decimal_abs": Cell("Decimal", _D, "decimal_abs(@Decimal.0)", 44),
     "option_map": Cell("Option<Int>", "let @Option<Int> = Some(1);",
                        "option_map(@Option<Int>.0, "
                        "fn(@Int -> @Int) effects(pure) { @Int.0 + 1 })", 36, _LAMBDA),
@@ -289,10 +318,14 @@ CELLS: dict[str, Cell] = {
                        'html_query(@HtmlNode.0, "p")', 36, _HTML_QUERY),
     "html_text": Cell("String", _H, "html_text(@HtmlNode.0)", 24, _HTML_TEXT),
     "html_attr": Cell("Option<String>", _H, 'html_attr(@HtmlNode.0, "k")', 28),
-    "regex_match": Cell("Result<Bool, String>", "", 'regex_match("ab", "a")', 28),
-    "regex_find": Cell("Result<Option<String>, String>", "", 'regex_find("ab", "a")', 52),
-    "regex_find_all": Cell("Result<Array<String>, String>", "", 'regex_find_all("ab", "a")', 52),
-    "regex_replace": Cell("Result<String, String>", "", 'regex_replace("ab", "a", "c")', 36),
+    # A constructor's block holding a `String` or an array is the module's 24
+    # bytes, its fields rounded up to 8, where a host's was 16.
+    "regex_match": Cell("Result<Bool, String>", "", 'regex_match("ab", "a")', 28, _REGEX),
+    "regex_find": Cell("Result<Option<String>, String>", "", 'regex_find("ab", "a")', 60, _REGEX),
+    "regex_find_all": Cell("Result<Array<String>, String>", "", 'regex_find_all("ab", "a")', 60,
+                           _REGEX_FIND_ALL),
+    "regex_replace": Cell("Result<String, String>", "", 'regex_replace("ab", "a", "c")', 44,
+                          _REGEX_REPLACE),
     "int_to_string": Cell("String", "", "int_to_string(-12345)", 32, _DIGITS),
     "bool_to_string": Cell("String", "", "bool_to_string(true)", 16),
     "nat_to_string": Cell("String", "", "nat_to_string(7)", 24, _DIGITS),
@@ -303,8 +336,8 @@ CELLS: dict[str, Cell] = {
     "float_to_string": Cell("String", "", "float_to_string(1.5)", 24),
     "string_strip": Cell("String", 'let @String = " a ";', "string_strip(@String.0)", 24),
     "string_index_of": Cell("Option<Nat>", _S, 'string_index_of(@String.0, "b")', 36),
-    "string_upper": Cell("String", _S, "string_upper(@String.0)", 24),
-    "string_lower": Cell("String", _S, "string_lower(@String.0)", 24),
+    "string_upper": Cell("String", _S, "string_upper(@String.0)", 32, _UPPER),
+    "string_lower": Cell("String", _S, "string_lower(@String.0)", 32, _LOWER),
     "string_replace": Cell("String", _S, 'string_replace(@String.0, "-", "+")', 24),
     "string_split": Cell("Array<String>", _S, 'string_split(@String.0, "-")', 56),
     "string_join": Cell("String", 'let @Array<String> = ["a", "b"];',
@@ -313,7 +346,8 @@ CELLS: dict[str, Cell] = {
     "string_lines": Cell("Array<String>", 'let @String = "a\\nb";', "string_lines(@String.0)",
                          56, _COPY),
     "string_words": Cell("Array<String>", 'let @String = "a b";', "string_words(@String.0)",
-                         56, _COPY),
+                         72, _WORDS),
+    "string_graphemes": Cell("Array<String>", _S, "string_graphemes(@String.0)", 80, _CHARS),
     "string_pad_start": Cell("String", _S, 'string_pad_start(@String.0, 5, "*")', 32),
     "string_pad_end": Cell("String", _S, 'string_pad_end(@String.0, 5, "*")', 32),
     "string_reverse": Cell("String", _S, "string_reverse(@String.0)", 24, _REVERSE),
@@ -410,13 +444,23 @@ class AllocatorHeld(Exception):
 # The cells the allocator, not the call, holds over their bound: each is a
 # strict expected failure at the bytes a kept result it measures, whose
 # reason names the mechanism and the measure.
-_ALLOCATOR_HELD: dict[tuple[str, str], tuple[int, str]] = {
+_ALLOCATOR_HELD: dict[tuple[str, str], tuple[int | Fraction, str]] = {
     ("json_parse", "eager"): (60, (
         "first fit places each call's 16-byte boxes in the 24-byte holes its "
         "dropped boxes leave, and the 8-byte rest it cuts lies between live "
         "blocks where only a 1-byte request fits, so one stays stranded per "
         "kept result: 60 bytes a result against a bound of 52 "
         "(the allocator's, reproduced on main without JSON)")),
+    # The live bytes of these, by the `marked_bytes` counter, are the bound
+    # exactly; the rest is the holes first fit leaves.
+    **{(name, "eager"): (held, (
+        f"the holes first fit leaves between live blocks, as `json_parse`'s: "
+        f"{float(held)} bytes a result against a bound of {bound}, which the "
+        "marked bytes meet"))
+       for name, held, bound in (
+           ("decimal_from_int", Fraction(68), 60),
+           ("decimal_from_string", Fraction(84), 76),
+           ("decimal_div", Fraction(388, 5), 76))},
 }
 
 
