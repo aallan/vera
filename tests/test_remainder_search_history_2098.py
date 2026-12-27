@@ -309,6 +309,33 @@ def test_a_question_at_one_point_is_a_premise_of_no_later_one() -> None:
     assert (len(solver.assertions()), solver.num_scopes()) == (held, scopes)
 
 
+def test_a_question_at_a_point_holds_every_application() -> None:
+    """A query of two applications is asked with the operands of both held,
+    and with the value of each one the term reads.  `a % 2.0` and `b % 3.0`
+    are both 1.0 at `a = 1.0` and `b = 7.0`, and at each other point here
+    one of them is not."""
+    a, b = z3.FP("a", z3.Float64()), z3.FP("b", z3.Float64())
+    one, two, three = (z3.FPVal(v, z3.Float64()) for v in (1.0, 2.0, 3.0))
+    rem = z3.Function(smt.FLOAT_REM_SYMBOL, *[z3.Float64()] * 3)
+    of_a, of_b = rem(a, two), rem(b, three)
+    r1, fact1 = smt.float_rem_term(a, two, of_a)
+    r2, fact2 = smt.float_rem_term(b, three, of_b)
+    solver = z3.Solver()
+    solver.add(fact1, fact2, z3.Not(z3.Or(r1 != one, r2 != one)))
+
+    def point(at_a: float, at_b: float) -> list[smt._Met]:
+        # `a` is below its divisor, where the term is `a` itself.
+        return [smt._Met(of_a, at_a, 2.0, False),
+                smt._Met(of_b, at_b, 3.0, True)]
+
+    for away in (point(1.0, 8.0), point(0.5, 7.0)):
+        assert smt._model_at_a_met_point(solver, [away]) == (z3.unknown, None)
+    found, model = smt._model_at_a_met_point(solver, [point(1.0, 7.0)])
+    assert found == z3.sat and model is not None
+    assert [smt._fp_float(model.eval(t)) for t in (a, b, r1, r2)] == [
+        1.0, 7.0, _exact_remainder(1.0, 2.0), _exact_remainder(7.0, 3.0)]
+
+
 def test_a_search_that_decides_asks_at_no_point(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
