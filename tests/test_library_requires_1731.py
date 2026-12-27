@@ -593,11 +593,11 @@ def test_repro_a_nested_call_does_not_double_the_checks(
         count = 0
         check = SmtContext._check_builtin_clause
 
-        def counted(self: SmtContext, *args: object) -> None:
+        def counted(self: SmtContext, *args: object) -> object:
             nonlocal count
             count += 1
             assert count <= 200, name
-            check(self, *args)  # type: ignore[arg-type]
+            return check(self, *args)  # type: ignore[arg-type]
 
         with monkeypatch.context() as patch:
             patch.setattr(SmtContext, "_check_builtin_clause", counted)

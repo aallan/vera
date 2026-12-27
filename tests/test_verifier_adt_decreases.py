@@ -884,8 +884,13 @@ private fn sum(@List<Int> -> @Int)
         # #509: `string_utilities.vera` gains `characters_and_clusters` and
         # `case_in_every_script`, each with its `requires` and its `ensures`
         # proved: +4 T1: 498/103/601 -> 502/103/605.
-        assert t1 == 502, f"Expected 502 T1, got {t1}"
-        assert t3 == 103, f"Expected 103 T3, got {t3}"
+        # #509: a built-in's call on known values has its value, so the
+        # non-empty-string preconditions of `http.vera`, `inference.vera`
+        # and `async_http_fanout.vera`, each called with a literal, and
+        # `string_ops.vera`'s `string_slice` are proved: +4 T1, -4 T3:
+        # 502/103/605 -> 506/99/605.
+        assert t1 == 506, f"Expected 506 T1, got {t1}"
+        assert t3 == 99, f"Expected 99 T3, got {t3}"
         assert total == 605, f"Expected 605 total, got {total}"
         # Zero is the load-bearing value, not a vacuous one: every corpus
         # narrowing is now covered by an emitted guard, so any reappearance

@@ -1,0 +1,762 @@
+"""The class instrument for #509's known values: what the verifier states of a
+pure built-in's call on known arguments is what the program computes.
+
+`SmtContext._known_call` states one constant for a built-in and the VALUES
+of its arguments, equal to what the compiled built-in returns for them
+(`vera.evaluate`, spec §6.4.2).  The class is every way that fact could reach
+a verdict it does not decide.  The enumeration:
+
+- which call asks (:data:`CALLS`): a precondition alone, an `assert`, a call
+  inside another, a refinement's predicate, an `ensures`;
+- which argument, known or not (:data:`INDICES`): a constant, a parameter,
+  arithmetic on one, a user function's result, the text's own length;
+- how the text arrives (:data:`ARRIVALS`): written there, by a `let`, as a
+  helper's argument, from another built-in;
+- what surrounds the call (:data:`SURROUNDINGS`): nothing, a `match` arm that
+  runs and one that never does, an `if` or a `requires` the solver has no
+  term for, plain arithmetic, a callee's `ensures`, a handler, a closure;
+- the text (:data:`TEXTS`): one to four bytes a character, empty, a NUL, and
+  a character past what the solver's strings hold;
+- the setting: no `VERA_*` flag, and a collection at every allocation;
+- long arguments (:data:`LONG`), whose allocation collects by itself.
+
+The oracle is a run.  Each cell is compiled as written and again with the
+call replaced by `assert(false)`, so the test knows which inputs reach the
+call.  A cell is also verified with the fact switched off, which is the
+verdict without #509.  Four properties hold of each:
+
+1. a proved cell is broken by no run;
+2. a cell undecided without the fact is refused only where every run that
+   reaches the call stops, or where no run reaches it and the call alone
+   stops on every input;
+3. a refusal and a proof made without the fact are both kept, but that a
+   proof made in code no run reaches may become the refusal of 2;
+4. a call whose arguments are all known is decided.
+
+A second matrix holds the evaluator's value of every qualifying built-in to
+what a program with the arguments written in it prints.
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Any
+
+import pytest
+
+from tests import pipeline
+from vera import evaluate
+from vera.codegen import CompileResult
+from vera.environment import TypeEnv
+from vera.smt import SmtContext
+
+pytestmark = pytest.mark.matrix(decides=["vera/smt.py", "vera/evaluate.py"])
+
+# =====================================================================
+# The cells
+# =====================================================================
+
+HELPERS = '''\
+type Short = { @String | string_length(@String.0) <= 2 };
+private fn ok(@Nat -> @Bool) requires(true) ensures(true) effects(pure) { @Nat.0 == 2 }
+private fn two(@Nat -> @Nat) requires(true) ensures(true) effects(pure) { 2 }
+private fn chk(@Nat -> @Bool) requires(true) ensures(nat_to_string(@Nat.0) == "2") effects(pure) { assert(@Nat.0 == 2); true }
+private fn less(@Nat -> @Nat) requires(true) ensures(true) effects(pure) { if @Nat.0 == 0 then { 0 } else { @Nat.0 - 1 } }
+'''
+
+#: Each call by its result type, the call on a text and an index, a value of
+#: the type, and the `ensures` of the function it is the result of.
+CALLS: dict[str, tuple[str, str, str, str]] = {
+    "slice": ("String", "string_slice({s}, 0, {i})", '""', "true"),
+    "code": ("Int", "string_char_code({s}, {i})", "0", "true"),
+    "assert": ("Bool", "{{ assert(string_is_char_boundary({s}, {i})); true }}",
+               "true", "true"),
+    "nested": ("Int", "{{ assert(string_length(string_slice({s}, 0, {i})) <= 2);"
+               " 1 }}", "0", "true"),
+    "refined": ("Bool", "{{ let @Short = string_slice({s}, 0, {i}); true }}",
+                "true", "true"),
+    "ensures": ("Nat", "string_length(string_slice({s}, 0, {i}))", "0",
+                "@Nat.result <= 2"),
+}
+
+#: Each index, and whether its value is known where the text's is.
+INDICES: dict[str, tuple[str, bool]] = {
+    "0": ("0", True), "1": ("1", True), "2": ("2", True),
+    "length": ("string_length({s})", True),
+    "sum": ("string_length({s}) - string_length({s}) + 1", True),
+    "n": ("@Nat.0", False), "n+4": ("@Nat.0 + 4", False),
+    "n%2": ("@Nat.0 % 2", False), "user": ("two(@Nat.0)", False),
+    "less": ("less(string_length({s}))", False),
+}
+
+#: Each arrival by a prelude of the body, how the call names the text, and
+#: whether its value is known there.
+ARRIVALS: dict[str, tuple[str, str, bool]] = {
+    "direct": ("", '"{t}"', True),
+    "let": ('let @String = "{t}"; ', "@String.0", True),
+    "built_in": ("", 'string_concat("{t}", "")', True),
+    "helper": ("", "@String.0", False),
+}
+
+#: Each surrounding by the function's `requires` and its body around the
+#: call, and whether the call is judged as it would be alone.
+SURROUNDINGS: dict[str, tuple[str, str]] = {
+    "none": ("true", "{e}"),
+    "arm": ("true", 'match nat_to_string(@Nat.0) {{ "2" -> {e}, _ -> {d} }}'),
+    "dead_arm": ("true", 'match nat_to_string(@Nat.0) '
+                 '{{ "hello" -> {e}, _ -> {d} }}'),
+    "known_dead": ("true", 'if string_upper("a") == "B" '
+                   'then {{ {e} }} else {{ {d} }}'),
+    "opaque_if": ("true", 'if nat_to_string(@Nat.0) == "2" '
+                  'then {{ {e} }} else {{ {d} }}'),
+    "requires_user": ("ok(@Nat.0)", "{e}"),
+    "requires_built_in": ('nat_to_string(@Nat.0) == "2"', "{e}"),
+    "requires_plain": ("@Nat.0 == 2", "{e}"),
+    "callee": ("true", "let @Bool = if @Nat.0 == 2 then {{ chk(@Nat.0) }} "
+               "else {{ false }}; if @Bool.0 then {{ {e} }} else {{ {d} }}"),
+    "handler": ("true", "handle[State<Nat>](@Nat = 0) {{ get(@Unit) -> "
+                "{{ resume(@Nat.0) }}, put(@Nat) -> {{ resume(()) }} "
+                "with @Nat = @Nat.0 }} in {{ {e} }}"),
+    "closure": ("true", "apply_fn(fn(@Unit -> @{ty}) effects(pure) "
+                "{{ {e} }}, ())"),
+}
+
+#: The texts, as a literal writes each: ASCII, characters of two, three and
+#: four bytes, one past U+2FFFF, a NUL, and the empty text.
+TEXTS = ["abcd", "é x", "€x", "\U0001F600x", "\U00030000x", "a\\0b", ""]
+WIDE = "\U00030000x"
+
+INPUTS = range(6)
+
+Cell = tuple[str, str, str, str, str]  # call, index, arrival, surrounding, text
+
+
+def _function(k: int, cell: Cell, *, reach: bool = False) -> str:
+    """The cell as one line of the program, `f<k>` over a `@Nat`; with
+    *reach*, a failing assertion stands where the call does."""
+    call, index, arrival, surrounding, text = cell
+    ty, form, default, ensures = CALLS[call]
+    prelude, named, _ = ARRIVALS[arrival]
+    name = named.format(t=text)
+    e = (f"{{ assert(false); {default} }}" if reach
+         else form.format(s=name, i=INDICES[index][0].format(s=name)))
+    helper = ""
+    if arrival == "helper":
+        helper = (f"private fn h{k}(@String, @Nat -> @{ty}) requires(true) "
+                  f"ensures(true) effects(pure) {{ {e} }} ")
+        e = f'h{k}("{text}", @Nat.0)'
+    requires, around = SURROUNDINGS[surrounding]
+    body = prelude.format(t=text) + around.format(e=e, d=default, ty=ty)
+    return (f"{helper}public fn f{k}(@Nat -> @{ty}) requires({requires}) "
+            f"ensures({ensures}) effects(pure) {{ {body} }}\n")
+
+
+def _program(cells: list[Cell], *, reach: bool = False) -> str:
+    return HELPERS + "".join(
+        _function(k, c, reach=reach) for k, c in enumerate(cells))
+
+
+@contextmanager
+def _without_the_fact() -> Iterator[None]:
+    """Verify as though no built-in's call had a known value."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SmtContext, "_known_call", lambda *a, **k: None)
+        yield
+
+
+def _verdicts(source: str, count: int) -> list[str]:
+    """Each cell's verdict: `violated` where a row of its line is, `tier3`
+    where one is undecided, `verified` where each is proved.  The row of the
+    function's own `requires` is its callers' to keep, and is not one."""
+    first = HELPERS.count("\n") + 1
+    lines: dict[int, list[str]] = {first + k: [] for k in range(count)}
+    envelope = pipeline.verify(source).envelope()
+    assert "obligations" in envelope, envelope["diagnostics"][:2]
+    for o in envelope["obligations"]:
+        if (o["location"]["line"] in lines and o["description"] != "true"
+                and o["kind"] != "requires"):
+            lines[o["location"]["line"]].append(o["status"])
+    return ["violated" if "violated" in rows else
+            "verified" if all(r == "verified" for r in rows) else "tier3"
+            for rows in lines.values()]
+
+
+def _stops(module: CompileResult, fn: str, argument: int) -> str | None:
+    """How `fn(argument)` stops, or None where it returns."""
+    trap = pipeline.run(module, fn, [argument]).trap
+    return None if trap is None else str(trap)
+
+
+def _runs(cells: list[Cell]) -> list[list[bool]]:
+    """For each cell, whether each input that reaches the call returns."""
+    real = pipeline.compile(_program(cells)).result
+    marked = pipeline.compile(_program(cells, reach=True)).result
+    results: list[list[bool]] = []
+    for k in range(len(cells)):
+        outcomes = []
+        for n in INPUTS:
+            stop = _stops(marked, f"f{k}", n)
+            refused = (stop is not None and "recondition" in stop
+                       and re.search(rf"\bf{k}\b", stop) is not None)
+            if stop is not None and not refused:
+                outcomes.append(_stops(real, f"f{k}", n) is None)
+        results.append(outcomes)
+    return results
+
+
+def _known(cell: Cell) -> bool:
+    """Whether every row of the cell reads known calls alone.  :data:`WIDE`
+    is known where it is written in the call, since the solver's strings
+    hold no term for it; the `ensures` row reads the function's result,
+    which its surroundings choose."""
+    call, index, arrival, surrounding, text = cell
+    return (INDICES[index][1] and ARRIVALS[arrival][2]
+            and surrounding not in ("handler", "closure")
+            and (call != "ensures" or surrounding == "none")
+            and (text != WIDE or (arrival == "direct"
+                                  and call in ("slice", "code", "assert"))))
+
+
+def _broken(cells: list[Cell]) -> list[str]:
+    """Each property a cell of *cells* breaks, by name, and the last a
+    wrong call in code that never runs must not be proved."""
+    source = _program(cells)
+    with_fact = _verdicts(source, len(cells))
+    with _without_the_fact():
+        without = _verdicts(source, len(cells))
+    broken: list[str] = []
+    for cell, new, old, runs in zip(
+            cells, with_fact, without, _runs(cells), strict=True):
+        dead = cell[3] in ("dead_arm", "known_dead")
+        assert dead == (not runs), (cell, runs)
+        # A claim about the function's result is no claim about the call.
+        wrong_call = cell[0] != "ensures"
+        fails = not any(runs)
+        if dead:
+            alone = pipeline.compile(
+                _program([(*cell[:3], "none", cell[4])])).result
+            fails = all(_stops(alone, "f0", n) for n in INPUTS)
+        said = f"{cell}: {old} -> {new}, runs {runs}"
+        if new == "verified" and not all(runs):
+            broken.append(f"proved, and a run stops: {said}")
+        if new == "violated" != old and not fails:
+            broken.append(f"refused, and a run returns: {said}")
+        if old == "violated" != new:
+            broken.append(f"a refusal was lost: {said}")
+        if old == "verified" != new and not (dead and new == "violated"):
+            broken.append(f"a proof was lost: {said}")
+        if _known(cell) and new == "tier3":
+            broken.append(f"known, and undecided: {said}")
+        if dead and fails and wrong_call and new == "verified":
+            broken.append(f"wrong for every value, and proved: {said}")
+    return broken
+
+
+@pytest.mark.parametrize("setting", ["plain", "eager_gc"])
+@pytest.mark.parametrize("arrival", ARRIVALS)
+@pytest.mark.parametrize("call", CALLS)
+def test_a_known_call_s_verdict_is_a_run_s(
+    call: str, arrival: str, setting: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    if setting == "eager_gc":
+        monkeypatch.setenv("VERA_EAGER_GC", "1")
+    assert not _broken([(call, index, arrival, "none", text)
+                        for index in INDICES for text in TEXTS])
+
+
+@pytest.mark.parametrize("arrival", ["direct", "let"])
+@pytest.mark.parametrize(
+    "surrounding", [s for s in SURROUNDINGS if s != "none"])
+@pytest.mark.parametrize("call", CALLS)
+def test_a_known_call_s_surroundings_keep_its_verdict(
+    call: str, surrounding: str, arrival: str,
+) -> None:
+    assert not _broken([(call, index, arrival, surrounding, text)
+                        for index in INDICES for text in ("abcd", "é x", "")])
+
+
+# =====================================================================
+# Long arguments
+# =====================================================================
+
+A, B = "a", "b"
+
+#: Claims over two texts of the given sizes, by the built-in each reads: a
+#: true one, and one that is false.
+LONG: dict[str, tuple[str, str]] = {
+    "concat": ("string_starts_with(string_concat({a}, {b}), {a})",
+               "string_starts_with(string_concat({a}, {b}), {b})"),
+    "concat_length": ("string_length(string_concat({a}, {b})) == {n}",
+                      "string_length(string_concat({a}, {b})) == {n} + 1"),
+    "replace": ("string_replace({a}, {b}, \"\") == {a}",
+                "string_replace({a}, {a}, {b}) == {a}"),
+    "reverse": ("string_ends_with(string_reverse(string_concat({a}, {b})), {a})",
+                "string_ends_with(string_reverse(string_concat({a}, {b})), {b})"),
+    "boundary": ("string_is_char_boundary(string_concat({a}, {b}), {n} - 1)",
+                 "!string_is_char_boundary(string_concat({a}, {b}), {n} - 1)"),
+}
+SIZES = [(24, 24), (1_000, 32_000), (32_000, 1_000), (20_000, 20_000)]
+
+
+@pytest.mark.parametrize("setting", ["plain", "eager_gc"])
+@pytest.mark.parametrize("sizes", SIZES, ids=lambda s: f"{s[0]}+{s[1]}")
+@pytest.mark.parametrize("claim", LONG)
+def test_a_long_argument_is_read_whole(
+    claim: str, sizes: tuple[int, int], setting: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Handing a long argument over allocates, and may collect."""
+    if setting == "eager_gc":
+        monkeypatch.setenv("VERA_EAGER_GC", "1")
+    evaluate._run.cache_clear()
+    evaluate._module.cache_clear()
+    first, second = sizes
+    texts = {"a": f'"{A * first}"', "b": f'"{B * second}"', "n": first + second}
+    source = "".join(
+        f"public fn {name}(@Unit -> @Bool) requires(true) ensures(true) "
+        f"effects(pure) {{ assert({form.format(**texts)}); true }}\n"
+        for name, form in zip(("holds", "fails"), LONG[claim], strict=True))
+    rows = {o.fn_name: o.status for o in pipeline.verify(source).obligations
+            if o.kind == "assert"}
+    assert rows == {"holds": "verified", "fails": "violated"}
+    if first + second < 100:  # an eager run of a long one takes a minute
+        module = pipeline.compile(source).result
+        assert pipeline.run(module, "holds").value == 1
+        assert pipeline.run(module, "fails").trap is not None
+
+
+# =====================================================================
+# Every built-in that qualifies
+# =====================================================================
+
+QUALIFYING = sorted(n for n in TypeEnv().functions if evaluate.signature(n))
+
+#: Argument values of each type, chosen so no two built-ins agree on all.
+VALUES: dict[str, tuple[Any, ...]] = {
+    "Bool": (True, False), "Byte": (0, 65, 255), "Nat": (0, 2, 5, 65),
+    "Int": (0, 1, -3, 66), "String": ("", "x", "aB é", "É1", " \t"),
+}
+
+
+def _written(value: Any, ty: str) -> str:
+    if ty == "Bool":
+        return str(value).lower()
+    if ty == "String":
+        return '"' + value.replace("\t", "\\t") + '"'
+    return f"0 - {-value}" if value < 0 else str(value)
+
+
+def _argument_lists(name: str) -> list[tuple[Any, ...]]:
+    """Each argument over its type's values, the others at each of two."""
+    known = evaluate.signature(name)
+    assert known is not None
+    lists: list[tuple[Any, ...]] = []
+    for at, ty in enumerate(known[0]):
+        for value in VALUES[ty]:
+            for other in (0, 1):
+                row = tuple(value if i == at else VALUES[t][other]
+                            for i, t in enumerate(known[0]))
+                if row not in lists:
+                    lists.append(row)
+    return lists
+
+
+@pytest.mark.parametrize("name", QUALIFYING)
+def test_a_built_in_s_value_is_what_a_program_returns(name: str) -> None:
+    known = evaluate.signature(name)
+    assert known is not None
+    parameters, returns = known
+    rows = _argument_lists(name)
+    lines = []
+    for k, row in enumerate(rows):
+        lets = "".join(
+            f"let @{t} = {_written(v, t)}; "
+            for v, t in zip(row, parameters, strict=True))
+        slots = ", ".join(
+            f"@{t}.{parameters[i + 1:].count(t)}"
+            for i, t in enumerate(parameters))
+        lines.append(
+            f"public fn f{k}(@Unit -> @{returns}) requires(true) "
+            f"ensures(true) effects(pure) {{ {lets}{name}({slots}) }}\n")
+    module = pipeline.compile("".join(lines)).result
+    answered = 0
+    for k, row in enumerate(rows):
+        ran = pipeline.run(module, f"f{k}")
+        returned = None if ran.trap is not None else ran.value
+        stated = evaluate.value(name, row)
+        assert stated == returned, (name, row)
+        answered += stated is not None
+    assert answered, "no argument list has a value"
+
+
+# =====================================================================
+# Named programs, run on every pull request
+# =====================================================================
+
+
+def _one(body: str, ty: str = "Unit", returns: str = "Bool",
+         requires: str = "true", ensures: str = "true") -> str:
+    return (f"public fn f(@{ty} -> @{returns}) requires({requires}) "
+            f"ensures({ensures}) effects(pure) {{ {body} }}\n")
+
+
+def _rows(source: str) -> list[tuple[str, str, str | None]]:
+    """The rows that state something, by kind, status and code."""
+    return [(o.kind, o.status, o.error_code or None)
+            for o in pipeline.verify(source).obligations
+            if o.expr_text != "true"]
+
+
+def test_repro_a_slice_of_a_literal_is_decided() -> None:
+    cut = _one('string_slice("é x", 0, 1)', returns="String")
+    whole = _one('string_slice("é x", 0, 2)', returns="String")
+    assert _rows(cut) == [("call_pre", "violated", "E501")]
+    assert _rows(whole) == [("call_pre", "verified", None)]
+    assert pipeline.run(cut, "f", []).trap is not None
+    assert pipeline.run(whole, "f", []).value == "é"
+
+
+NON_EMPTY = "type NonEmpty = { @String | string_length(@String.0) > 0 };\n"
+
+
+def test_repro_a_refinement_a_known_value_breaks_is_refused() -> None:
+    for value, row in (
+            ('""', ("refine_bind", "violated", "E505")),
+            ('string_strip("  ")', ("refine_bind", "violated", "E505")),
+            ('string_strip(" x ")', ("refine_bind", "verified", None))):
+        source = NON_EMPTY + _one(f"let @NonEmpty = {value}; true")
+        assert _rows(source) == [row], value
+
+
+def test_repro_a_known_value_reaches_through_a_let_and_a_call() -> None:
+    source = _one(
+        'let @String = string_upper("é"); let @Nat = string_length(@String.0); '
+        'assert(string_slice(@String.0, 0, @Nat.0) == "É"); true')
+    assert _rows(source) and {s for _, s, _ in _rows(source)} == {"verified"}
+
+
+@pytest.mark.parametrize("setting", ["plain", "eager_gc"])
+@pytest.mark.parametrize("sizes", [(24, 24), (1_000, 32_000)])
+def test_repro_an_argument_is_not_freed_as_the_next_is_handed_over(
+    sizes: tuple[int, int], setting: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With unrooted arguments the false claim was proved and the true one
+    refused: at 33,000 bytes with no setting, at 48 with a collection at
+    every allocation."""
+    if setting == "eager_gc":
+        monkeypatch.setenv("VERA_EAGER_GC", "1")
+    evaluate._run.cache_clear()
+    evaluate._module.cache_clear()
+    first, second = A * sizes[0], B * sizes[1]
+    claim = (f'string_starts_with(string_concat("{first}", "{second}"), '
+             f'"{first}")')
+    assert _rows(_one(f"assert(!{claim}); true")) == [
+        ("assert", "violated", "E507")]
+    assert _rows(_one(f"assert({claim}); true")) == [
+        ("assert", "verified", None)]
+
+
+@pytest.mark.parametrize("argument", [
+    "if true then { 42 } else { 7 }",
+    "pick(42)",
+])
+def test_repro_an_argument_the_spec_does_not_list_is_not_known(
+    argument: str,
+) -> None:
+    """Spec §6.4.2 lists what is known.  An `if` is not in the list, though
+    its term folds to a number, nor is a user function's result."""
+    source = (
+        "private fn pick(@Nat -> @Nat) requires(true) "
+        "ensures(@Nat.result == @Nat.0) effects(pure) { @Nat.0 }\n"
+        + _one(f'nat_to_string({argument}) == "42"', ensures="@Bool.result"))
+    assert ("ensures", "tier3", "E522") in _rows(source)
+    assert pipeline.run(source, "f", []).value == 1
+
+
+def test_repro_two_calls_that_differ_in_an_argument_are_two_values() -> None:
+    """One node read at two values, and two nodes at one value."""
+    source = (
+        "private fn holds(@Nat -> @Bool) requires(true) "
+        "ensures(@Bool.result == (@Nat.0 == 1)) effects(pure) "
+        "{ @Nat.0 == 1 }\n" + _one(
+            'let @Nat = 1; let @String = nat_to_string(@Nat.0); '
+            'let @Nat = 2; let @String = nat_to_string(@Nat.0); '
+            'assert(@String.0 == "2" && @String.1 == "1"); '
+            'assert(@String.0 != @String.1); '
+            'assert(nat_to_string(2) == @String.0); true'))
+    assert [r for r in _rows(source) if r[0] == "assert"] == [
+        ("assert", "verified", None)] * 3
+
+
+def test_repro_a_call_s_two_readings_are_two_values() -> None:
+    """A callee's `ensures` is one node, read once for each call's
+    argument."""
+    source = (
+        "private fn same(@Nat, @String -> @Bool) requires(true) "
+        "ensures(@Bool.result == (nat_to_string(@Nat.0) == @String.0)) "
+        "effects(pure) { nat_to_string(@Nat.0) == @String.0 }\n" + _one(
+            'assert(same(1, "1")); assert(same(2, "2")); '
+            'assert(!same(2, "1")); true'))
+    rows = [r for r in _rows(source) if r[0] == "assert"]
+    assert rows == [("assert", "verified", None)] * 3
+
+
+def test_repro_a_known_value_is_the_same_in_any_order_of_verification() -> None:
+    """No row depends on what was asked before it."""
+    pair = [_one('assert(string_upper("a") == "A"); true'),
+            _one('assert(string_upper("b") == "A"); true')]
+    first = [_rows(p) for p in pair]
+    assert first == [[("assert", "verified", None)],
+                     [("assert", "violated", "E507")]]
+    assert [_rows(p) for p in reversed(pair)] == first[::-1]
+
+
+def test_repro_a_value_past_a_limit_is_checked_when_it_runs() -> None:
+    limit = evaluate.MAX_ARGUMENT_BYTES
+    form = "assert(string_length(string_upper({})) == {}); true"
+    inside = _one(form.format(f'"{A * limit}"', limit))
+    past = _one(form.format(f'"{A * (limit + 1)}"', limit + 1))
+    assert _rows(inside) == [("assert", "verified", None)]
+    assert _rows(past) == [("assert", "tier3", "E535")]
+
+
+def test_repro_a_user_function_s_result_is_what_its_contract_says() -> None:
+    source = ("private fn two(@Unit -> @Nat) requires(true) ensures(true) "
+              "effects(pure) { 2 }\n"
+              + _one('string_slice("é x", 0, two(()))', returns="String"))
+    assert _rows(source) == [("call_pre", "tier3", "E532")]
+
+
+#: Programs whose arguments are not known.  The fact is about none of them,
+#: so each has the rows it has without it, and no error where it says so.
+UNKNOWN: dict[str, tuple[str, bool]] = {
+    "match_arm": (_one(  # c4: right, as the arm runs for "2" alone
+        'match nat_to_string(@Nat.0) { "2" -> string_slice("é x", 0, @Nat.0), '
+        '_ -> "" }', "Nat", "String"), True),
+    "requires_user": (  # a29
+        "private fn ok(@Nat -> @Bool) requires(true) ensures(true) "
+        "effects(pure) { @Nat.0 == 2 }\n" + _one(
+            'string_slice("é x", 0, @Nat.0)', "Nat", "String", "ok(@Nat.0)"),
+        True),
+    "requires_built_in": (_one(  # a02
+        'string_slice("é x", 0, @Nat.0)', "Nat", "String",
+        'nat_to_string(@Nat.0) == "2"'), True),
+    "state": (  # s5: false, as the two steps return 0 and 1
+        "private fn step(@Unit -> @Nat) requires(true) "
+        "ensures(@Nat.result == old(State<Nat>)) effects(<State<Nat>>) "
+        "{ let @Nat = get(()); put(@Nat.0 + 1); @Nat.0 }\n"
+        "public fn f(@Unit -> @Bool) requires(true) ensures(@Bool.result) "
+        "effects(<State<Nat>>) { put(0); let @Nat = step(()); "
+        "let @Nat = step(()); if @Nat.0 < 2 && @Nat.1 < 2 then { "
+        'string_char_code("ab", @Nat.0) == string_char_code("ab", @Nat.1) } '
+        "else { true } }\n", True),
+    "ensures_no_check": (  # b04
+        "private fn mk(@Int -> @String) requires(true) "
+        "ensures(string_length(@String.result) < 4) effects(pure) "
+        '{ if @Int.0 == 1 then { "no" } else { "yes" } }\n'
+        "public fn greet(@Int -> @String) requires(true) "
+        'ensures(@String.result == "yes") effects(pure) { mk(@Int.0) }\n'
+        + _one('greet(1) == "yes"', ensures="@Bool.result"), False),
+    "tuple_no_check": (  # b05
+        'type Yes = { @String | @String.0 == "yes" };\n'
+        "private fn mk(@Int -> @String) requires(true) "
+        "ensures(string_length(@String.result) < 4) effects(pure) "
+        '{ if @Int.0 == 1 then { "no" } else { "yes" } }\n'
+        "private fn take(@Tuple<Int, Yes> -> @Bool) requires(true) "
+        "ensures(@Bool.result) effects(pure) "
+        "{ let Tuple<@Int, @Yes> = @Tuple<Int, Yes>.0; @Yes.0 == \"yes\" }\n"
+        + _one("take(Tuple(1, mk(1)))"), False),
+    "narrowed_argument": (  # b07
+        "private fn low(@String, @Int -> @Int) requires(true) "
+        "ensures(@Int.result <= @Int.0) "
+        "ensures(@Int.result <= string_length(@String.0)) effects(pure) "
+        "{ if @Int.0 <= string_length(@String.0) then { @Int.0 } "
+        "else { string_length(@String.0) } }\n"
+        "public fn f(@String, @Int -> @String) requires(true) ensures(true) "
+        "effects(pure) { string_slice(@String.0, 0, low(@String.0, @Int.0)) }\n",
+        False),
+    "json": (  # n5
+        "public fn avg(@Json -> @Int) requires(json_array_length(@Json.0) > 0) "
+        "ensures(true) effects(pure) { 100 / json_array_length(@Json.0) }\n"
+        "public fn same(@Json -> @Bool) requires(true) ensures(@Bool.result) "
+        "effects(pure) { json_array_length(@Json.0) == "
+        "json_array_length(@Json.0) }\n"
+        "public fn bound(@String, @Nat -> @Bool) "
+        "requires(string_is_char_boundary(@String.0, @Nat.0)) "
+        "ensures(@Bool.result) effects(pure) "
+        "{ string_is_char_boundary(@String.0, @Nat.0) }\n", True),
+    "json_branch": (_one(  # n7
+        "if json_array_length(@Json.0) > 0 then "
+        "{ 100 / json_array_length(@Json.0) } else { 0 }", "Json", "Int"),
+        True),
+    "refined_parameter": (  # x1
+        'type Edge = { @Nat | string_is_char_boundary("éx", @Nat.0) };\n'
+        + _one('string_slice("éx", 0, @Edge.0)', "Edge", "String"), True),
+    "refined_json": (  # x6
+        "type Full = { @Json | json_array_length(@Json.0) > 0 };\n"
+        + _one("json_array_length(@Full.0)", "Full", "Int"), True),
+    "refined_text": (  # x8
+        "type Cut1 = { @String | string_is_char_boundary(@String.0, 1) };\n"
+        + _one("string_slice(@Cut1.0, 0, 1)", "Cut1", "String"), True),
+    "refined_in_option": (  # x9
+        'type Edge = { @Nat | string_is_char_boundary("éx", @Nat.0) };\n'
+        + _one("match @Option<Edge>.0 { Some(@Edge) -> 1, None -> 0 }",
+               "Option<Edge>", "Nat"), True),
+    "refined_result": (  # y1
+        "type Cut1 = { @String | string_is_char_boundary(@String.0, 1) };\n"
+        + _one("@String.0", "String", "Cut1"), True),
+    "long_text_in_a_type": (  # y2
+        f'type Edge = {{ @Nat | string_is_char_boundary("{A * 2_000}", '
+        "@Nat.0) };\n" + _one("@Nat.0", "Nat", "Edge"), True),
+    "json_result": (_one(  # u2
+        "json_array_length(@Json.0)", "Json", "Int",
+        ensures="@Int.result == json_array_length(@Json.0)"), True),
+}
+
+
+@pytest.fixture(params=UNKNOWN)
+def unknown_repro(request: pytest.FixtureRequest) -> tuple[str, bool]:
+    return UNKNOWN[request.param]
+
+
+def test_repro_a_program_with_no_known_argument_keeps_its_rows(
+    unknown_repro: tuple[str, bool],
+) -> None:
+    source, no_error = unknown_repro
+    rows = _rows(source)
+    with _without_the_fact():
+        assert _rows(source) == rows
+    assert rows
+    if no_error:
+        assert "violated" not in {status for _, status, _ in rows}
+
+
+def test_repro_two_steps_of_a_state_are_not_proved_equal() -> None:
+    source, _ = UNKNOWN["state"]
+    assert pipeline.run(source, "f", []).trap is not None
+    assert "verified" not in {
+        o.status for o in pipeline.verify(source).obligations
+        if o.fn_name == "f" and o.kind == "ensures"}
+
+
+# =====================================================================
+# A call no value makes right
+# =====================================================================
+
+ALWAYS = "No input makes this {} right."
+NEVER_RUNS = "It stands in code that never runs."
+
+
+def _error(source: str) -> Any:
+    (error,) = pipeline.verify(source).errors
+    return error
+
+
+def test_repro_a_call_no_value_makes_right_says_so() -> None:
+    """The parameter decides whether the branch runs, so the verifier cannot
+    say that it never does."""
+    error = _error(_one(
+        'match nat_to_string(@Nat.0) { "hello" -> string_slice("é x", 0, 1), '
+        '_ -> "" }', "Nat", "String"))
+    assert error.error_code == "E501"
+    assert error.description.startswith(
+        "Call to 'string_slice' in function 'f' violates the callee's "
+        "precondition. No input makes this call right.\n")
+    assert NEVER_RUNS not in error.description
+    assert error.fix == (
+        "Correct the call so that the precondition holds, or delete the "
+        "branch that holds this call if it is never meant to run.")
+
+
+@pytest.mark.parametrize("body", [
+    'if string_upper("a") == "B" then { string_slice("é x", 0, 1) } '
+    'else { "" }',
+    'let @String = string_lower("ÉX"); if @String.0 == "B" then '
+    '{ string_slice(@String.0, 0, 1) } else { "" }',
+    'if string_upper("a") == "A" then { "" } else '
+    '{ string_slice("é x", 0, 1) }',
+    'if string_upper("a") == "B" then { nat_to_string(string_char_code("", 0)) '
+    '} else { "" }',
+])
+def test_repro_a_wrong_call_in_a_dead_branch_is_not_silent(body: str) -> None:
+    """The premises there contradict each other, and prove every goal."""
+    source = _one(body, returns="String")
+    error = _error(source)
+    assert error.error_code == "E501"
+    assert f" {ALWAYS.format('call')} {NEVER_RUNS}\n" in error.description
+    assert "Counterexample" not in error.description
+    assert error.fix == (
+        "Delete the branch that holds this call, which never runs, or "
+        "correct the call so that the precondition holds.")
+    assert pipeline.run(source, "f", []).trap is None
+
+
+DEAD = 'if string_upper("a") == "B" then {{ {} }} else {{ 0 }}'
+
+
+@pytest.mark.parametrize("call", [
+    'string_char_code("abcd", @Nat.0 + 4)',
+    "assert(@Nat.0 > 5); string_char_code(\"abcd\", @Nat.0)",
+    'let @Nat = past(@Nat.0); string_char_code("abcd", @Nat.0)',
+])
+def test_repro_a_call_wrong_for_every_input_of_a_dead_branch_is_refused(
+    call: str,
+) -> None:
+    """No known value makes these wrong: a parameter's range does, or a fact
+    the branch itself establishes.  The premises are read without the known
+    call that shows the branch dead."""
+    source = ("private fn past(@Nat -> @Nat) requires(true) "
+              "ensures(@Nat.result > 4) effects(pure) { 5 }\n"
+              + _one(DEAD.format(call), "Nat", "Nat"))
+    error = _error(source)
+    assert error.error_code == "E501"
+    assert NEVER_RUNS in error.description
+
+
+@pytest.mark.parametrize("call", [
+    'string_char_code("abcd", 3)',
+    'string_length(string_slice("é x", 0, 2))',
+    'if @Nat.0 < 4 then { string_char_code("abcd", @Nat.0) } else { 0 }',
+    'if @Nat.0 < 0 then { string_char_code("abcd", @Nat.0 + 4) } else { 0 }',
+    'if false then { string_char_code("abcd", @Nat.0 + 4) } else { 0 }',
+])
+def test_repro_a_right_call_in_a_dead_branch_is_proved(call: str) -> None:
+    """Also one a plain condition already shows never to run, which proves
+    every goal with or without a known call around it."""
+    rows = _rows(_one(DEAD.format(call), "Nat", "Nat"))
+    assert [r for r in rows if r[0] == "call_pre"] == [
+        ("call_pre", "verified", None)]
+
+
+@pytest.mark.parametrize(("body", "dead"), [
+    ("let @NonEmpty = {}; true", False),
+    ('if string_upper("a") == "B" then {{ let @NonEmpty = {}; true }} '
+     "else {{ true }}", True),
+])
+@pytest.mark.parametrize("value", ['""', 'string_strip(" ")'])
+def test_repro_a_value_no_input_makes_right_says_so(
+    value: str, body: str, dead: bool,
+) -> None:
+    error = _error(NON_EMPTY + _one(body.format(value)))
+    assert error.error_code == "E505"
+    assert ALWAYS.format("value") in error.description
+    assert (NEVER_RUNS in error.description) == dead
+    assert "delete the branch" in error.fix.lower()
+    assert "orrect the value so that the predicate holds" in error.fix
+
+
+def test_repro_a_component_no_input_makes_right_says_so() -> None:
+    error = _error(NON_EMPTY + _one(
+        'let @Option<NonEmpty> = Some(string_strip(" ")); true'))
+    assert error.error_code == "E505"
+    assert ALWAYS.format("value") in error.description
+
+
+def test_repro_a_call_some_input_breaks_keeps_its_counterexample() -> None:
+    error = _error(_one('string_from_char_code(@Nat.0)', "Nat", "String"))
+    assert error.error_code == "E501"
+    assert "may violate" in error.description
+    assert "Counterexample" in error.description
+    assert ALWAYS.format("call") not in error.description
+    assert error.fix.startswith("Guard the call")

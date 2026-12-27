@@ -682,14 +682,14 @@ public fn decoded(@Unit -> @Bool)
 def test_repro_509_the_reported_instances() -> None:
     """The calls the report names.  The two that made a string of a byte no
     character is now stop at their declared `requires`, the verifier
-    refusing the code it can show is not ASCII; `string_reverse` and
+    refusing both; `string_reverse` and
     `string_chars` work by character; `base64_decode` holds its bytes to
     `bytes_to_string`."""
     verified = pipeline.verify(_REPRO, file="repro_509.vera")
     statuses = {(o.fn_name, o.error_code, o.status)
                 for o in verified.obligations if o.kind == "call_pre"}
     assert ("from_code", "E501", "violated") in statuses
-    assert ("cut", "E532", "tier3") in statuses
+    assert ("cut", "E501", "violated") in statuses
     compiled = pipeline.compile(_REPRO, file="repro_509.vera")
     assert compiled.ok, [d.description for d in compiled.diagnostics][:3]
     for fn, builtin in (("from_code", "string_from_char_code"),
