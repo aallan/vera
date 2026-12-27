@@ -1,18 +1,18 @@
 """Container type translation mixin for WasmContext.
 
 Handles Map<K,V> and Set<E>, persistent hash tries in the module's own
-code (#1676), and the opaque-handle Decimal type, a host import.
+code (#1676), and the wrapper of a handle the host keeps, a pending
+async request's (#573, #841).
 
 A Map or Set operation lowers to a call of the function ``vera.wasm.hamt``
 generates for it at its key, value or element representation, named as its
 instance (``map_insert$ks_vi`` for a String key and an Int value) and
 emitted once per module on demand.  An update returns a new header, rooted
 where it LANDS by the call-result rule in ``WasmContext._root_landed_value``
-(#1379), as every call result is.  Decimal keeps the value-typed host store
-and the #573 wrap/unwrap scheme: its call-sites wrap a raw handle in an ADT
-(tag at offset 0, handle at offset 4), register it with
-``$register_wrapper``, and unwrap via ``i32.load offset=4`` before the host
-call.
+(#1379), as every call result is.  A fused async request keeps the #573
+wrap/unwrap scheme: its call-site wraps a raw handle in an ADT (tag at
+offset 0, handle at offset 4), registers it with ``$register_wrapper``, and
+``await`` unwraps it via ``i32.load offset=4`` before the host call.
 """
 
 from __future__ import annotations
@@ -26,9 +26,9 @@ from vera.wasm.helpers import WasmSlotEnv, gc_shadow_push
 # #573: kind discriminators passed to ``host_decref_handle`` and
 # stored in the wrap-table side index.  Must stay in sync with the
 # Python dispatcher in ``vera/codegen/api.py`` and the JS dispatcher
-# in ``vera/browser/runtime.mjs``.  Kinds 1 and 2 were Map's and Set's,
-# which are plain heap blocks (#706, #1676); the numbers stay retired.
-_WRAP_KIND_DECIMAL = 3
+# in ``vera/browser/runtime.mjs``.  Kinds 1, 2 and 3 were Map's, Set's and
+# Decimal's, which are plain heap blocks (#706, #1676, #1731); the numbers
+# stay retired.
 _WRAP_KIND_FUTURE = 4  # #841: fused-async pending future
 
 # #573: wrapper-ADT tag values stored at wrapper body offset 0.  Not
@@ -37,7 +37,6 @@ _WRAP_KIND_FUTURE = 4  # #841: fused-async pending future
 # debugging aid (a heap dump will show e.g. MAP_HANDLE_TAG at the
 # body's first word).  Chosen well outside the user-ADT tag range
 # (which starts at 0 and increments per constructor).
-_DECIMAL_HANDLE_TAG = 0xFEEDC003
 # #841: unlike the other tags, the Future tag is also load-bearing for
 # discrimination — the await lowering in ``calls_markup.py`` probes a
 # Future<Result<String, String>> value's first word against this tag to
@@ -46,7 +45,6 @@ _DECIMAL_HANDLE_TAG = 0xFEEDC003
 _FUTURE_HANDLE_TAG = 0xFEEDC004
 
 _KIND_TO_TAG: dict[int, int] = {
-    _WRAP_KIND_DECIMAL: _DECIMAL_HANDLE_TAG,
     _WRAP_KIND_FUTURE: _FUTURE_HANDLE_TAG,
 }
 
@@ -60,10 +58,10 @@ _WRAPPER_BODY_SIZE = 12
 
 
 class CallsContainersMixin:
-    """Methods for translating Map, Set, and Decimal built-in functions."""
+    """Methods for translating Map and Set, and a host handle's wrapper."""
 
     # -----------------------------------------------------------------
-    # Decimal handle wrap / unwrap helpers (#573).
+    # Host handle wrap / unwrap helpers (#573).
     # -----------------------------------------------------------------
 
     def _emit_wrap_handle(
@@ -81,7 +79,7 @@ class CallsContainersMixin:
         handle)`` when the wrapper becomes unreachable.
 
         ``kind`` is one of the ``_WRAP_KIND_*`` constants; any other is
-        refused here, before an instruction is emitted.  Both kinds hold a
+        refused here, before an instruction is emitted.  A kind holds a
         handle into a host-side store and no heap pointer, so the
         collector needs nothing from a wrapper but the destructor call;
         ``tests/test_wrap_kinds_1989.py`` reads every route that builds a
@@ -127,10 +125,9 @@ class CallsContainersMixin:
             f"i32.const {HANDLE_TAG:#x}",
             "i32.or",
             "i32.store offset=4",
-            # Write 0 at +8 (bucket_ptr).  No wrap kind uses a bucket
-            # here: Decimal is value-typed and the #841 Future handle
-            # indexes a host-side store — nothing for the GC scan to
-            # anchor.
+            # Write 0 at +8 (bucket_ptr).  No wrap kind uses a bucket:
+            # the #841 Future handle indexes a host-side store — nothing
+            # for the GC scan to anchor.
             f"local.get {wrapper_temp}",
             "i32.const 0",
             "i32.store offset=8",
@@ -142,14 +139,9 @@ class CallsContainersMixin:
         ]
         # #573: shadow-push the wrapper so any subsequent
         # allocation within the same function frame can't sweep
-        # it.  Without this, code like
-        # ``decimal_add(decimal_from_int(a), decimal_from_int(b))``
-        # is unsafe — the inner ``decimal_from_int`` returns a
-        # wrapper which sits on the operand stack while the
-        # second ``decimal_from_int`` invokes ``$alloc``; if GC
-        # fires there, the first wrapper is unmarked (it's on
-        # the operand stack and in a WASM local but neither is
-        # GC-visible) and Phase 2c evicts its host-store entry.
+        # it: a wrapper on the operand stack, or in a WASM local,
+        # is one the collector cannot see, and Phase 2c would evict
+        # the host-store entry of a request still in use.
         # The function epilogue's ``gc_sp`` restore clears
         # these per-call pushes, so the shadow stack doesn't
         # grow unbounded across iterations of an enclosing
@@ -181,215 +173,6 @@ class CallsContainersMixin:
             f"i32.const 0x{HANDLE_MASK:X}",
             "i32.and",
         ]
-
-    def _register_decimal_import(self, op: str) -> str:
-        """Register a Decimal host import and return the WASM call name.
-
-        The declaration is the registry's row for *op* (`vera.builtins`).
-        """
-        self._host_imports_used.add(op)
-        return f"$vera.{op}"
-
-    def _emit_wrap_decimal_result(self) -> list[str]:
-        """Wrap a Decimal raw handle on the operand stack into a
-        wrapper-ADT pointer (#573 phase 3).
-
-        Convenience for Decimal-returning ops; allocates the
-        ``handle_tmp`` and ``wrapper_tmp`` locals and emits the
-        wrap sequence.  Caller must have just left the raw handle
-        on the operand stack (e.g. from a host-import call).
-        """
-        self.needs_alloc = True
-        handle_tmp = self.alloc_local("i32")
-        wrapper_tmp = self.alloc_local("i32")
-        ins: list[str] = [f"local.set {handle_tmp}"]
-        ins.extend(
-            self._emit_wrap_handle(
-                _WRAP_KIND_DECIMAL, handle_tmp, wrapper_tmp,
-            )
-        )
-        return ins
-
-    def _translate_decimal_unary(
-        self, call: "ast.FnCall", env: WasmSlotEnv,
-        op: str, param_type: str, result_type: str,
-    ) -> list[str] | None:
-        """Translate a unary Decimal operation (#573 phase 3).
-
-        Three flavours by ``param_type`` / ``result_type``:
-
-        * ``decimal_from_int`` — input is a primitive (i64), output is
-          Decimal.  WRAP result.  (``decimal_from_float`` has its own,
-          ``_translate_decimal_from_float``, which runs after the call
-          has checked its declared domain.)
-        * ``decimal_neg`` — input and output are both Decimal.
-          UNWRAP input, WRAP result.
-        * ``decimal_to_float`` — input Decimal, output f64.
-          UNWRAP input only.
-        """
-        arg_instrs = self.translate_expr(call.args[0], env)
-        if arg_instrs is None:
-            return None
-        wasm_name = self._register_decimal_import(op)
-        ins: list[str] = list(arg_instrs)
-        # Input: unwrap if Decimal (i32 with handle semantics).
-        if param_type == "i32":
-            ins.extend(self._emit_unwrap_handle())
-        ins.append(f"call {wasm_name}")
-        # Result: wrap if Decimal.  ``decimal_to_float`` produces
-        # f64 (not Decimal) and is the only i32-input / non-i32-
-        # output op; ``decimal_from_int`` has non-i32 input and i32
-        # (Decimal) output.
-        if result_type == "i32":
-            ins.extend(self._emit_wrap_decimal_result())
-        return ins
-
-    def _translate_decimal_from_float(
-        self, call: "ast.FnCall", env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """decimal_from_float(f) → Decimal, under its declared domain: a
-        finite ``f`` (spec §9.7.2, #1978), which the call checks before
-        this runs (`_lower_domain_call`), so no host is handed a NaN or an
-        infinity.  The conversion is the unary host call, its result
-        wrapped.
-        """
-        arg_instrs = self.translate_expr(call.args[0], env)
-        if arg_instrs is None:
-            return None
-        wasm_name = self._register_decimal_import("decimal_from_float")
-        return [
-            *arg_instrs,
-            f"call {wasm_name}",
-            *self._emit_wrap_decimal_result(),
-        ]
-
-    def _translate_decimal_binary(
-        self, call: "ast.FnCall", env: WasmSlotEnv,
-        op: str,
-    ) -> list[str] | None:
-        """Translate a binary Decimal op (Decimal, Decimal → Decimal).
-
-        Both inputs and the output are Decimal: UNWRAP both,
-        WRAP result.  Used for ``decimal_add`` / ``decimal_sub``
-        / ``decimal_mul``.
-        """
-        a_instrs = self.translate_expr(call.args[0], env)
-        b_instrs = self.translate_expr(call.args[1], env)
-        if a_instrs is None or b_instrs is None:
-            return None
-        wasm_name = self._register_decimal_import(op)
-        ins: list[str] = list(a_instrs)
-        ins.extend(self._emit_unwrap_handle())
-        ins.extend(b_instrs)
-        ins.extend(self._emit_unwrap_handle())
-        ins.append(f"call {wasm_name}")
-        ins.extend(self._emit_wrap_decimal_result())
-        return ins
-
-    def _translate_decimal_from_string(
-        self, call: "ast.FnCall", env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """decimal_from_string(s) → Option<Decimal> (i32 heap ptr).
-
-        Input is a String (i32_pair) — no unwrap needed.  Result
-        is an Option ADT whose Some payload is wrapped *host-
-        side* (see ``host_decimal_from_string`` in
-        ``vera/codegen/api.py``), so no further wrapping here.
-        """
-        arg_instrs = self.translate_expr(call.args[0], env)
-        if arg_instrs is None:
-            return None
-        wasm_name = self._register_decimal_import("decimal_from_string")
-        self.needs_alloc = True
-        return arg_instrs + [f"call {wasm_name}"]
-
-    def _translate_decimal_to_string(
-        self, call: "ast.FnCall", env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """decimal_to_string(d) → String (#573: unwrap input only)."""
-        arg_instrs = self.translate_expr(call.args[0], env)
-        if arg_instrs is None:
-            return None
-        return self._decimal_to_string_core(arg_instrs)
-
-    def _decimal_to_string_core(self, value: list[str]) -> list[str]:
-        """The text of the `Decimal` *value* leaves on the stack."""
-        wasm_name = self._register_decimal_import("decimal_to_string")
-        self.needs_alloc = True
-        # Decimal keeps the wrapper/handle scheme: unwrap the wrapper to
-        # the raw decimal-store handle before the host call.
-        return [*value, *self._emit_unwrap_handle(), f"call {wasm_name}"]
-
-    def _translate_decimal_div(
-        self, call: "ast.FnCall", env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """decimal_div(a, b) → Option<Decimal> (#573: unwrap inputs).
-
-        Result wrapping happens host-side (see ``host_decimal_div``
-        in ``vera/codegen/api.py``); the Some payload is a
-        wrapper pointer when present.
-        """
-        a_instrs = self.translate_expr(call.args[0], env)
-        b_instrs = self.translate_expr(call.args[1], env)
-        if a_instrs is None or b_instrs is None:
-            return None
-        wasm_name = self._register_decimal_import("decimal_div")
-        self.needs_alloc = True
-        ins: list[str] = list(a_instrs)
-        ins.extend(self._emit_unwrap_handle())
-        ins.extend(b_instrs)
-        ins.extend(self._emit_unwrap_handle())
-        ins.append(f"call {wasm_name}")
-        return ins
-
-    def _translate_decimal_compare(
-        self, call: "ast.FnCall", env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """decimal_compare(a, b) → Ordering (#573: unwrap inputs)."""
-        a_instrs = self.translate_expr(call.args[0], env)
-        b_instrs = self.translate_expr(call.args[1], env)
-        if a_instrs is None or b_instrs is None:
-            return None
-        wasm_name = self._register_decimal_import("decimal_compare")
-        self.needs_alloc = True
-        ins: list[str] = list(a_instrs)
-        ins.extend(self._emit_unwrap_handle())
-        ins.extend(b_instrs)
-        ins.extend(self._emit_unwrap_handle())
-        ins.append(f"call {wasm_name}")
-        return ins
-
-    def _translate_decimal_eq(
-        self, call: "ast.FnCall", env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """decimal_eq(a, b) → Bool (#573: unwrap inputs)."""
-        a_instrs = self.translate_expr(call.args[0], env)
-        b_instrs = self.translate_expr(call.args[1], env)
-        if a_instrs is None or b_instrs is None:
-            return None
-        wasm_name = self._register_decimal_import("decimal_eq")
-        ins: list[str] = list(a_instrs)
-        ins.extend(self._emit_unwrap_handle())
-        ins.extend(b_instrs)
-        ins.extend(self._emit_unwrap_handle())
-        ins.append(f"call {wasm_name}")
-        return ins
-
-    def _translate_decimal_round(
-        self, call: "ast.FnCall", env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """decimal_round(d, places) → Decimal (#573: unwrap d, wrap result)."""
-        d_instrs = self.translate_expr(call.args[0], env)
-        p_instrs = self.translate_expr(call.args[1], env)
-        if d_instrs is None or p_instrs is None:
-            return None
-        wasm_name = self._register_decimal_import("decimal_round")
-        ins: list[str] = list(d_instrs)
-        ins.extend(self._emit_unwrap_handle())
-        ins.extend(p_instrs)
-        ins.append(f"call {wasm_name}")
-        ins.extend(self._emit_wrap_decimal_result())
-        return ins
 
     # ── Map<K, V> and Set<T>: generated functions (#1676) ─────────
 

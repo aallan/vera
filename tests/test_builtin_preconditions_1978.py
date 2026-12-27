@@ -5,7 +5,8 @@ The rule (spec §9.6.10 and §9.7.2): `clamp(v, lo, hi)` and
 `<=`, false when a bound is NaN), and `decimal_from_float(f)` requires a
 finite `f`.  Each is the built-in's declared `requires` (`Domain` in
 `vera/builtins.py`, the mechanism `string_char_code` is the first member
-of, #1480): obligated at each call, proved there, refused (E501) where it
+of, #1480, for the first two, and `decimal_from_float`'s own, in the
+library, #1731): obligated at each call, proved there, refused (E501) where it
 may not hold, and checked at run time, where the check reports a contract
 violation naming the built-in.  Before this a reversed interval returned
 `hi` (`clamp(5, 10, 0)` was 0), a NaN bound returned NaN, and
@@ -54,7 +55,9 @@ import pytest
 
 from tests import pipeline
 from tests.node_helpers import harness_command, needs_node as _needs_node
+from vera import ast, prelude
 from vera.builtins import BUILTINS
+from vera.formatter import format_expr_canonical
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/builtins.py",
@@ -74,11 +77,15 @@ MIN_SUB = 5e-324
 
 
 def _pre(name: str) -> str:
-    """The built-in's declared clause, as its record writes it: the
-    message names it, and the oracles below state it independently."""
+    """The built-in's declared clause, as its record or its library
+    declaration writes it: the message names it, and the oracles below
+    state it independently."""
     domain = BUILTINS[name].domain
-    assert domain is not None, name
-    return domain.requires
+    if domain is not None:
+        return domain.requires
+    (decl,) = (fn for fn in prelude._library_fns() if fn.name == name)
+    (clause,) = (c for c in decl.contracts if isinstance(c, ast.Requires))
+    return format_expr_canonical(clause.expr)
 
 
 CLAMP_PRE = _pre("clamp")
@@ -257,11 +264,19 @@ def _param_module() -> pipeline.Compiled:
     return compiled
 
 
+def _violation(builtin: str) -> str:
+    """How the message of a failed check begins: a record's domain is
+    checked at the call, of a built-in, and a library function's `requires`
+    in the function."""
+    kind = "built-in " if BUILTINS[builtin].domain is not None else ""
+    return f"Precondition violation in {kind}{builtin}("
+
+
 def _assert_trapped(ran: pipeline.Ran, builtin: str, pre: str) -> None:
     assert ran.trap is not None, ran.value
     assert ran.trap.kind == "contract_violation", ran.trap.kind
     message = str(ran.trap)
-    assert f"Precondition violation in built-in {builtin}(" in message, message
+    assert _violation(builtin) in message, message
     assert f"requires({pre}) failed" in message, message
 
 
@@ -530,7 +545,7 @@ def test_a_refused_call_traps_under_the_browser_runtime(
     wasm.write_bytes(compiled.wasm_bytes)
     out = _node(wasm)
     assert out.get("trapKind") == "contract_violation", out
-    assert f"Precondition violation in built-in {builtin}(" in str(out.get("error")), out
+    assert _violation(builtin) in str(out.get("error")), out
     assert out.get("stdout") == ""
 
 
@@ -778,8 +793,9 @@ public fn df(@Unit -> @Float64)
 
 def test_repro_an_undecided_call_is_checked_at_run_time_and_reconciled() -> None:
     """Over a value the verifier cannot state the obligation is Tier 3
-    (E532), and the check the call holds is its runtime half: the join
-    finds each, with neither E541 nor W004."""
+    (E532), and the check the call holds, or the library function it
+    calls, is its runtime half: the join finds each, with neither E541 nor
+    W004."""
     verified = pipeline.verify(_OPAQUE_SRC, file="precond_opaque.vera",
                                reconcile=True)
     pre = sorted((o.fn_name, f"{o.status}/{o.error_code}")
@@ -790,9 +806,11 @@ def test_repro_an_undecided_call_is_checked_at_run_time_and_reconciled() -> None
     assert not [d for d in verified.diagnostics
                 if d.error_code in ("E541", "W004")]
     compiled = pipeline.compile(_OPAQUE_SRC, file="precond_opaque.vera")
-    for fn in ("cl", "fc", "df"):
+    for fn in ("cl", "fc"):
         assert len(compiled.checks(
             emitter="wasm/calls.py:_domain_contract_trap", function=fn)) == 1, fn
+    assert len([c for c in compiled.checks(function="decimal_from_float")
+                if "requires" in c.obligations]) == 1
 
 
 def test_repro_the_model_assumes_no_order() -> None:

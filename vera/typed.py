@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from vera import ast
 from vera.builtin_domains import clause_calls
 from vera.errors import span_bounds, span_text
+from vera.abilities import SHOWN_BY
 from vera.prelude import library_operations
 from vera.types import (
     AdtType,
@@ -173,6 +174,11 @@ def _calls_in(node: object, into: _Scope | Template,
                     into.library.extend(
                         callee for callee in clause_calls(item.name)
                         if callee in library)
+                    if item.name == "show":
+                        # `show` calls the function that writes a type of
+                        # the library's, wherever the value shown holds one.
+                        into.library.extend(
+                            fn for fn in SHOWN_BY.values() if fn in library)
             elif lowered and isinstance(item, ast.QualifiedCall):
                 # An operation the library defines is a call of the function
                 # that defines it (spec 9.1.2): `IO.read_file` reaches
@@ -927,7 +933,7 @@ def _operation_refusals(node: ast.Node, types: Mapping[int, Type],
     operation is written (E242, E243, E244), and a generic need not name the
     ability in a ``where`` clause, so the rest are judged here (#1732)."""
     from vera.abilities import ABILITIES, ability_types_text, satisfies
-    from vera.types import NEVER
+    from vera.types import yields_no_value
 
     operands: tuple[ast.Expr, ...]
     if isinstance(node, ast.FnCall):
@@ -946,7 +952,7 @@ def _operation_refusals(node: ast.Node, types: Mapping[int, Type],
             continue
         ty = substitute(written, dict(sigma))
         # An operand that never yields a value asks for no operation.
-        if base_type(ty) == NEVER or satisfies(ability, ty, env):
+        if yields_no_value(ty) or satisfies(ability, ty, env):
             continue
         var = next((v for v in _variables_in(written) if v in sigma
                     and not satisfies(ability, sigma[v], env)), None)

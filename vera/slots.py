@@ -77,10 +77,6 @@ def bare_call_denotes_user_fn(
     * the three bare-``FnCall`` inference sites in :mod:`vera.wasm.inference`
       and :mod:`vera.wasm.context`, so a shadowed name is typed from the
       function table rather than from the operation's result registry;
-    * ``_handle_exn_always_throws`` in :mod:`vera.wasm.calls_handlers`, whose
-      ``throw_installed`` question is the same one for ``Exn``'s operation:
-      a bare ``throw`` in a clause body is the op only where no declaration
-      owns the name;
     * :class:`~vera.monomorphize.Monomorphizer`'s discovery walk, over
       ``MonoContext.fn_names``, so the clone it discovers for a ``get(())``
       in a value position is the clone the rewrite emits.  That table is

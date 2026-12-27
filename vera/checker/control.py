@@ -25,6 +25,7 @@ from vera.lowering import (
     state_cell_type_lowerable,
     state_clause_refusal,
 )
+from vera.prelude import is_opaque
 from vera.slots import (
     family_fallback_name,
     type_expr_slot_name,
@@ -34,7 +35,6 @@ from vera.types import (
     BYTE,
     INT,
     NAT,
-    NEVER,
     STRING,
     UNIT,
     AdtType,
@@ -61,6 +61,7 @@ from vera.types import (
     state_cell_decl_equal,
     substitute,
     types_equal,
+    yields_no_value,
 )
 
 
@@ -228,7 +229,7 @@ class _HeadMisfit:
 # to a lookup that cannot tell the two apart.  A user `data Array { ... }`
 # registers the name, and is then ruled on as the declared ADT it is.
 _CONSTRUCTORLESS_BUILTIN_TYPES = frozenset(
-    {"Array", "Map", "Set", "Tuple", "Decimal"}
+    {"Array", "Map", "Set", "Tuple"}
 )
 
 # #1320: what each literal pattern form can be compared against — the
@@ -282,12 +283,6 @@ def _no_call(_call: ast.Expr) -> str | None:
     constant, and the checker's types for one are a table only artifact
     collection fills."""
     return None
-
-
-def _always_throws(ty: Type) -> bool:
-    """Whether a handler's body of type *ty* always throws (`Never`), so
-    the handler's value is its clause's."""
-    return isinstance(ty, PrimitiveType) and ty.name == "Never"
 
 
 def _no_guarded_subtraction(_sub: ast.Expr) -> bool:
@@ -358,7 +353,7 @@ def _constrains(ty: Type, joined_base: Type) -> bool:
         return isinstance(joined_base, TypeVar) and base.name == joined_base.name
     if isinstance(base, UnknownType):
         return False
-    return not (isinstance(base, PrimitiveType) and base.name == "Never")
+    return not yields_no_value(base)
 
 
 def _shared_facts(
@@ -646,16 +641,16 @@ class ControlFlowMixin:
         the values before it give, *onto*: a `match`'s arms (spec §4.9) and
         an array literal's elements with nothing expected of the literal
         (spec §4.12.1), one value at a time (`_join`, #1668); `None` where
-        no type holds the two.  A value that does not complete (`Never`)
-        takes no part.  Where the values so far leave a position open and
+        no type holds the two.  A value that does not complete (`Never`),
+        or of a type the check does not know, takes no part.  Where the values so far leave a position open and
         this one leaves none, it is this value's type, with any part it
         leaves unknown given by them; otherwise it is theirs, with each
         position they leave open given by this value (`_join_either`).
         The facts the join states are `_value_join`'s, read over every
         value at once."""
-        if types_equal(onto, NEVER):
+        if isinstance(onto, UnknownType) or yields_no_value(onto):
             return ty
-        if types_equal(ty, NEVER):
+        if isinstance(ty, UnknownType) or yields_no_value(ty):
             return onto
         if contains_typevar(onto) and not contains_typevar(ty):
             outcome = self._join_parts(onto, ty)
@@ -696,9 +691,9 @@ class ControlFlowMixin:
             return then_ty
 
         # Never propagation
-        if types_equal(then_ty, NEVER):
+        if yields_no_value(then_ty):
             return else_ty
-        if types_equal(else_ty, NEVER):
+        if yields_no_value(else_ty):
             return then_ty
 
         # Branches must have compatible types.  The `if` has the type the
@@ -914,9 +909,13 @@ class ControlFlowMixin:
             # #1513: a type this file does not import is judged by its own
             # declaration, as its constructors are resolved by it.  A tuple
             # type is its one constructor, `Tuple`, over its components.
-            if (raw_ty.name != "Tuple"
-                    and self._match_data_type(raw_ty.name) is None):
-                return  # unknown ADT, can't check
+            info = self._match_data_type(raw_ty.name)
+            if raw_ty.name != "Tuple" and (
+                    info is None or not self._takes_apart(info)):
+                # An unknown data type, or one no pattern but a catch-all
+                # matches: each arm that names a constructor or a literal
+                # has its own error.
+                return
             # #1697: every pattern is read to its full depth, so a case
             # missing inside a constructor's fields is missing as one at
             # the top is, and the message names it (`W(Green)`).
@@ -994,6 +993,12 @@ class ControlFlowMixin:
         return (self.env.data_types.get(name)
                 or self._stranger_data_type(name))
 
+    def _takes_apart(self, info: AdtInfo) -> bool:
+        """Whether this file can name *info*'s constructors: a library type
+        whose constructors are the library's own (`vera.prelude.is_opaque`)
+        is taken apart in the library alone."""
+        return self._prelude_namespace or not is_opaque(info.constructors)
+
     def _pattern_domain(
         self, ty: Type, *, after_error: bool,
     ) -> patterns.Domain[Type] | None:
@@ -1006,7 +1011,8 @@ class ControlFlowMixin:
         its components; `Bool`'s, `true` and `false`.  Every other type has
         an open domain, which only a catch-all covers, as a scrutinee of it
         needs one (E313): every other primitive, a built-in with no
-        constructors, and a function type.  A position typed `Unknown` is
+        constructors, a library type whose constructors no program names
+        (`_takes_apart`), and a function type.  A position typed `Unknown` is
         not judged (``None``), as a scrutinee typed `Unknown` is not
         (#1671): a diagnostic stands behind every `Unknown` (#1862), so the
         arms draw no E311 beside it.  A type variable is open, unless an
@@ -1027,7 +1033,8 @@ class ControlFlowMixin:
         if isinstance(raw, AdtType):
             info = self._match_data_type(raw.name)
             if info is not None:
-                return self._declared_constructors(info, raw)
+                return (self._declared_constructors(info, raw)
+                        if self._takes_apart(info) else patterns.Open())
             if raw.name == "Tuple":
                 if raw.type_args:
                     return patterns.Constructors(
@@ -1184,7 +1191,7 @@ class ControlFlowMixin:
           distinction between "not registered" (an unresolved import's
           type: stay quiet, as the exhaustiveness pass does) and
           "registered as a constructor-less built-in" (`Array`, `Map`,
-          `Set`, `Tuple`, `Decimal`: rule on it).
+          `Set`, `Tuple`: rule on it).
 
         A refinement wrapper is stripped: `{ @Int | ... }` is matched by
         exactly the patterns `Int` is.
@@ -1192,7 +1199,7 @@ class ControlFlowMixin:
         if expected is None:
             return None
         scrut = base_type(expected)  # refinements do not change matchability
-        if isinstance(scrut, UnknownType) or types_equal(scrut, NEVER):
+        if isinstance(scrut, UnknownType) or yields_no_value(scrut):
             return None
         if isinstance(scrut, PrimitiveType):
             return scrut
@@ -1366,7 +1373,7 @@ class ControlFlowMixin:
         if isinstance(scrut, AdtType):
             info = (self.env.data_types.get(scrut.name)
                     or self._stranger_data_type(scrut.name))
-            if info is not None and info.constructors:
+            if info is not None and self._takes_apart(info):
                 ctors = ", ".join(sorted(info.constructors))
                 alternatives.insert(0, f"a constructor of its type ({ctors})")
         shown = f"`{written}` scrutinee" if written else "scrutinee of this type"
@@ -1769,7 +1776,8 @@ class ControlFlowMixin:
                     )
                     return
             if named is not None:
-                ctors = list(named.constructors.values())
+                ctors = (list(named.constructors.values())
+                         if self._takes_apart(named) else [])
                 ci = ctors[0] if len(ctors) == 1 else None
         components: tuple[Type, ...] | None = None
         if scrut is not None:
@@ -2152,7 +2160,8 @@ class ControlFlowMixin:
             ctor, fields = "Tuple", base.type_args
         else:
             info = self._match_data_type(base.name)
-            if info is None or len(info.constructors) != 1:
+            if (info is None or len(info.constructors) != 1
+                    or not self._takes_apart(info)):
                 return None
             (ci,) = info.constructors.values()
             ctor, fields = ci.name, self._constructor_fields(ci, ty)
@@ -2686,7 +2695,7 @@ class ControlFlowMixin:
             # that re-throws (`Never`) or that the check refused states
             # nothing, and the join leaves the body's type; a body that
             # always throws gives the clause's.
-            if joined is None or _always_throws(joined):
+            if joined is None or yields_no_value(joined):
                 joined = clause_type
             elif (merged := self._join_either(clause_type, joined)) is not None:
                 joined = self._value_join(merged, arms)

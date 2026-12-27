@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 
 from vera.types import (
     INT, NAT, BOOL, STRING, NEVER, AdtType, FunctionType, RefinedType, TypeVar, UnknownType,
@@ -442,6 +443,30 @@ class TestBaseType:
         inner = RefinedType(INT, _DUMMY_PRED)
         outer = RefinedType(inner, _DUMMY_PRED)
         assert base_type(outer) is INT
+
+
+class TestYieldsNoValue:
+    """The one answer to whether an expression yields a value, asked of its
+    type (#2072)."""
+
+    @pytest.mark.parametrize("ty,expected", [
+        (vt.NEVER, True),
+        (vt.PrimitiveType("Never"), True),
+        # A refinement of it is met by no value either.
+        (vt.RefinedType(vt.NEVER, ast.BoolLit(value=True)), True),
+        (vt.UNIT, False),
+        (vt.INT, False),
+        (vt.RefinedType(vt.INT, ast.BoolLit(value=True)), False),
+        # A type of which `Never` is a part has values: `None`, `[]`.
+        (vt.AdtType("Option", (vt.NEVER,)), False),
+        # `types_equal` answers yes of a type the check does not know.
+        (vt.UnknownType(), False),
+        (vt.TypeVar("T"), False),
+    ], ids=["never", "by_name", "refined_never", "unit", "int", "refined_int",
+            "option_of_never", "unknown", "variable"])
+    def test_only_never_yields_none(
+            self, ty: vt.Type, expected: bool) -> None:
+        assert vt.yields_no_value(ty) is expected
 
 
 class TestWasmRepresentation:

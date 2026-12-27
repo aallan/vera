@@ -32,10 +32,6 @@ between a pair of `render_lists` markers in the file that shows it:
   registry's ``HOST_IMPORTS`` (``vera/builtins.py``), into the browser
   runtime's roster (``vera/browser/runtime.mjs``), which its import object
   holds every module's imports to.
-- ``handle-tag``: the bit a wrapper ADT sets on the host handle it stores,
-  ``HANDLE_TAG`` in ``vera/heap_layout.py``, into the browser runtime
-  (``vera/browser/runtime.mjs``), which tags a handle it wraps with it as the
-  compiled module and the Python host do.
 - ``heap-ceiling``: the address the heap stays below, ``HEAP_CEILING`` in
   ``vera/heap_layout.py``, into the standard library's ``IO.read_line``
   (``vera/library/io.vera``), whose read it bounds (#1731).
@@ -735,41 +731,6 @@ def roster_blocks(
 
 
 # ---------------------------------------------------------------------------
-# The wrapper handle's tag bit
-# ---------------------------------------------------------------------------
-
-
-def handle_tag() -> int:
-    """The bit a wrapper ADT sets on the host handle it stores, from the
-    module that is its one source.  The caller puts the tree's root first on
-    `sys.path`."""
-    from vera.heap_layout import HANDLE_TAG
-
-    return HANDLE_TAG
-
-
-def render_handle_tag(tag: int) -> str:
-    """The browser runtime's constant, as it belongs between its markers."""
-    return (
-        "// The bit a wrapper ADT sets on the host handle it stores (#578), so the\n"
-        "// collector's conservative scan never reads the handle as a heap address:\n"
-        "// HANDLE_TAG in vera/heap_layout.py.  scripts/render_lists.py writes this block.\n"
-        f"const HANDLE_TAG = {tag:#x};\n"
-    )
-
-
-def handle_tag_blocks(root: Path, tag: int) -> tuple[list[Rendered], list[str]]:
-    """The browser runtime's tag as it is and as `tag` renders it, and every
-    reason it cannot be rendered."""
-    read = _read(root, ROSTER, {"handle-tag"})
-    if isinstance(read, str):
-        return [], [read]
-    text, spans = read
-    start, end = spans["handle-tag"]
-    return [Rendered(ROSTER, "handle-tag", text[start:end], render_handle_tag(tag))], []
-
-
-# ---------------------------------------------------------------------------
 # The heap's ceiling
 # ---------------------------------------------------------------------------
 
@@ -1184,7 +1145,7 @@ def _targets(root: Path) -> dict[str, set[str]]:
     for path in GRAMMARS:
         targets[path].update(BUILTIN_BLOCKS)
     targets.setdefault(ROSTER, set()).update(
-        {"host-imports", "handle-tag", "element-sizes"})
+        {"host-imports", "element-sizes"})
     targets.setdefault(IO_LIBRARY, set()).add("heap-ceiling")
     targets.setdefault(HTML_LIBRARY, set()).add("named-references")
     targets.setdefault(SPEC, set()).update(SIGNATURE_BLOCKS)
@@ -1203,7 +1164,6 @@ def _targets(root: Path) -> dict[str, set[str]]:
 def plan(
     root: Path, *, effects: Sequence[str] | None = None,
     host_rows: Sequence[tuple[str, str, str]] | None = None,
-    tag: int | None = None,
     ceiling: int | None = None,
     references: dict[str, str] | None = None,
     pair: int | None = None,
@@ -1214,7 +1174,7 @@ def plan(
     builtins: dict[str, list[str]] | None = None,
 ) -> tuple[list[Rendered], list[str]]:
     """Every block in the tree, as it is and as its source renders it, and
-    every reason a block cannot be rendered.  `effects`, `host_rows`, `tag`,
+    every reason a block cannot be rendered.  `effects`, `host_rows`,
     `ceiling`, `references`, `pair`, `known_signatures`, `reserved`, `commands`,
     `rules` and `builtins` stand in for the registries; by default the tree's
     own are read."""
@@ -1224,7 +1184,6 @@ def plan(
         builtin_name_blocks(root, builtins if builtins is not None else builtin_names()),
         limitation_blocks(root),
         roster_blocks(root, host_rows if host_rows is not None else host_import_rows()),
-        handle_tag_blocks(root, tag if tag is not None else handle_tag()),
         heap_ceiling_blocks(root, ceiling if ceiling is not None else heap_ceiling()),
         named_reference_blocks(
             root, references if references is not None else named_references()),

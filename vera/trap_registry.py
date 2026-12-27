@@ -107,14 +107,12 @@ class UnreachableCause:
 #: What the collector's wrapper table holds: every value whose registration
 #: passes one of these wrap kinds (``vera/wasm/calls_containers.py``'s
 #: ``_WRAP_KIND_*``), and nothing else; ``tests/test_named_traps_1479.py``
-#: holds the keys to the kinds every registration — code generation's
-#: ``_emit_wrap_handle`` and the host's ``_wrap_handle`` — is made with.
-#: (``Map`` and ``Set`` values are plain heap objects since #706 and never
-#: enter it.)  The table grows with the heap (#1719), so no cause of the
+#: holds the keys to the kinds every registration, code generation's
+#: ``_emit_wrap_handle``, is made with.  (Every other value is a plain heap
+#: object and never enters it.)  The table grows with the heap (#1719), so no cause of the
 #: generic trap names it: a registration that cannot grow it reports
 #: ``heap_exhausted``, as every other allocation does.
 WRAP_TABLE_VALUES: dict[str, str] = {
-    "_WRAP_KIND_DECIMAL": "`Decimal` values",
     "_WRAP_KIND_FUTURE": "pending async requests",
 }
 
@@ -685,10 +683,6 @@ INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
         "wasm/context.py:_end_never", "compiler_bug", 1,
         "after an expression of type `Never` whose code does not already "
         "end where control stops, which does not complete (#1870)",
-    ),
-    InternalTrap(
-        "wasm/calls_handlers.py:_translate_handle_exn", "compiler_bug", 1,
-        "after a `handle[Exn]` whose body and clause both diverge",
     ),
     InternalTrap(
         "codegen/core.py:_DROPPED_CLOSURE_BODY", "compiler_bug", 1,
