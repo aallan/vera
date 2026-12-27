@@ -63,6 +63,7 @@ from vera.slots import (
 from vera.tail_position import compute_tail_call_sites
 from vera.smt import (
     BOOL_OPS,
+    SCREEN_TIMEOUT_MS,
     AxiomKind,
     CalleeScope,
     Counterexample,
@@ -114,7 +115,7 @@ from vera.types import (
 #: that needs MBQI, answers `unknown` whatever it is given, and measured
 #: +90.5 s over the corpus with 10 s of it per recursive-ADT function.  Stage
 #: 2 is where the budget goes instead.
-_PREMISE_CHECK_TIMEOUT_MS = 250
+_PREMISE_CHECK_TIMEOUT_MS = SCREEN_TIMEOUT_MS
 
 #: Node budget for the quantifier scan of one premise.  A term too large to
 #: scan is treated as quantified, which keeps it out of stage 2's subset --

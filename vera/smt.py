@@ -517,6 +517,13 @@ class Point(NamedTuple):
     until: int
 
 
+#: The solver budget in milliseconds, capped by the run's own, of a question
+#: whose undecided answer is safe: whether a body's premises have a model
+#: (`verifier._PREMISE_CHECK_TIMEOUT_MS`), and whether a join has an exit
+#: (`SmtContext._no_run_takes_another_arm`).  A contradiction that propagates
+#: is refuted in single-digit milliseconds.
+SCREEN_TIMEOUT_MS = 250
+
 #: A number past every node of a body.
 _END = sys.maxsize
 #: Before a body, and read at every point: what a driver learns between
@@ -1409,6 +1416,9 @@ class SmtContext:
         #: rests (R4); a fact the verifier pushes beside them — a
         #: top-level `assert`'s, checked at run time — is not.
         self._branch_premise_ids: set[int] = set()
+        #: The joins, by identity, that no run gets past though the type
+        #: does not say so (`_completed` decides, `_never_returns` reads).
+        self._no_run_past: set[int] = set()
         #: Every branch condition nothing states (`stated`), each true where
         #: the run enters its branch; `_attempt_refutation` reads them.
         self._unstated: list[z3.BoolRef] = []
@@ -3453,13 +3463,14 @@ class SmtContext:
         with self.branch(else_runs):
             else_ = self.translate_expr(expr.else_branch, env)
 
-        ends = [self._ends_the_run(branch)
+        ends = [self._never_returns(branch)
                 for branch in (expr.then_branch, expr.else_branch)]
-        if all(ends):
-            return None
         if any(ends):
-            thrown, value = (cond, else_) if ends[0] else (z3.Not(cond), then)
-            return value if self._completed(expr, [thrown]) else None
+            thrown = [taken for taken, end in
+                      zip((cond, z3.Not(cond)), ends) if end]
+            if not self._completed(expr, thrown, returning=not all(ends)):
+                return None
+            return else_ if ends[0] else then
         if then is None or else_ is None:
             return None
         if not _sorts_agree(then, else_):
@@ -3482,21 +3493,44 @@ class SmtContext:
             return None
         return z3.If(cond, then, else_)
 
-    def _ends_the_run(self, arm: ast.Expr) -> bool:
-        """Whether *arm*, a branch of an `if` or an arm of a `match`, yields
-        no value, by the type the checker recorded for it
-        (`types.yields_no_value`): a `throw`, an `IO.exit`, a block or a join
-        that ends in one.  An arm that yields a value this translation cannot
-        state is not one, and leaves the join untranslated."""
+    def _has_type_never(self, expr: ast.Expr) -> bool:
+        """Whether the checker recorded a type for *expr* that says it yields
+        no value (`types.yields_no_value`)."""
         hook = self._recorded_type_hook
-        found = hook(arm) if hook is not None else None
+        found = hook(expr) if hook is not None else None
         return found is not None and yields_no_value(found)
+
+    def _never_returns(self, expr: ast.Expr) -> bool:
+        """Whether no run gets past *expr*, already translated: THE decision,
+        for an arm of a join and for every expression inside one.
+
+        Three things say so.  Its type is `Never`: a `throw`, an `IO.exit`,
+        a block or a join that ends in one.  It is a join that `_completed`
+        found no run past, whatever its type.  Or it is a block, and
+        something the block always evaluates never returns.  What follows
+        such an expression is asked as what follows a `throw` is: nothing is
+        learned from its not having returned.
+
+        An arm that yields a value this translation cannot state is not one,
+        and leaves the join untranslated."""
+        if id(expr) in self._no_run_past or self._has_type_never(expr):
+            return True
+        if not isinstance(expr, ast.Block):
+            return False
+        evaluated = [stmt.expr if isinstance(stmt, ast.ExprStmt)
+                     else stmt.value for stmt in expr.statements
+                     if isinstance(stmt, (ast.ExprStmt, ast.LetStmt,
+                                          ast.LetDestruct))]
+        return any(self._never_returns(part)
+                   for part in (*evaluated, expr.expr))
 
     def _completed(
         self, expr: ast.IfExpr | ast.MatchExpr, thrown: list[z3.ExprRef],
+        *, returning: bool,
     ) -> bool:
-        """Learn, at the exit of the join *expr*, that no arm that ends the
-        run was taken, each one's condition given in *thrown* (#2072).
+        """Learn, at the exit of the join *expr*, that no arm that never
+        returns was taken, each one's condition given in *thrown* (#2072).
+        *returning* says that some other arm may return.
 
         The join's value is the other arms' alone, and this is what makes it
         so: a run has the value only past the join, and past it these
@@ -3507,21 +3541,60 @@ class SmtContext:
         there the fact ends with that body, and neither the clause, the code
         after the `handle` nor the `ensures` reads it.  With no `handle`
         around the join the `ensures` does, and a run that threw never
-        reaches one.  A join whose every arm ends the run has no exit, so it
-        does not ask: it has no value and learns nothing.
+        reaches one.
 
-        False, and nothing learned, where the fact cannot be held so: the
-        join has no point in the body (a contract's), or a condition reads a
-        stand-in.  A refutation past such a join would rest on the stand-in
-        letting the run through, and its value is not the solver's to choose
-        (#1696, R4), so the join stays a stand-in of its type."""
-        if self._point_of(expr) is None or any(
-                self._reads_a_stand_in(taken) for taken in thrown):
+        False, and nothing learned, where no run is past the join: every arm
+        never returns, or no arm that may return can run
+        (`_no_run_takes_another_arm`).  The join then never returns either,
+        and is recorded as such (`_never_returns`).  Its fact would say of
+        every run that it is not there, a contradiction where nothing around
+        the join is in doubt, and the premise screen (#1451) would report
+        the function's own premises as contradicting (#2083).  Decided once
+        for the function: the walks translate a join again, some without
+        what an `assert` before it established, and what no run gets past
+        on the path to it no run gets past in any of them.
+
+        False too where the fact cannot be held: the join has no point in
+        the body (a contract's), or a condition reads a stand-in.  A
+        refutation past such a join would rest on the stand-in letting the
+        run through, and its value is not the solver's to choose (#1696,
+        R4), so the join stays a stand-in of its type."""
+        if self._point_of(expr) is None or id(expr) in self._no_run_past:
+            return False
+        if not returning:
+            self._no_run_past.add(id(expr))
+            return False
+        if any(self._reads_a_stand_in(taken) for taken in thrown):
+            return False
+        if self._no_run_takes_another_arm(thrown):
+            self._no_run_past.add(id(expr))
             return False
         with self.stamped_at(expr, entry=False):
             for taken in thrown:
                 self.assume(self._guard_fact(z3.Not(taken)))
         return True
+
+    def _no_run_takes_another_arm(self, thrown: list[z3.ExprRef]) -> bool:
+        """Whether the facts established at the exit of the join under
+        translation, on the path to it, leave no run that took an arm other
+        than those whose conditions are *thrown*.
+
+        Asked of the solver, so it does not matter what decides the arm: a
+        literal, a `requires`, an earlier `assert` or join, a constructor.
+        The facts of the returning arms are among those read, so an arm
+        whose own call never returns is left out too.  A call's facts are
+        read under its arguments' whole premise (`in_range`), as a goal that
+        any later query may rest on must be.  An undecided answer is False:
+        the join is then read as one that may return."""
+        with self._premises(
+                z3.Or(*thrown), [z3.Not(taken) for taken in thrown],
+                Offered.ESTABLISHED, in_range=True):
+            self.solver.set(
+                "timeout", min(SCREEN_TIMEOUT_MS, self._timeout_ms))
+            try:
+                return bool(self.solver.check() == z3.unsat)
+            finally:
+                self.solver.set("timeout", self._timeout_ms)
 
     def _translate_handle(
         self, expr: ast.HandleExpr, env: SlotEnv,
@@ -5681,11 +5754,11 @@ class SmtContext:
         # stamped at its body's entry, which is after every row of the arms
         # before it in evaluation order: those rows do not read them.
         #
-        # The last arm is the default, and an arm that ends the run is no arm
-        # of the value (#2072): it is read for what it checks and learns, and
-        # its condition is false past the join, whether or not the other
+        # The last arm is the default, and an arm that never returns is no
+        # arm of the value (#2072): it is read for what it checks and learns,
+        # and its condition is false past the join, whether or not the other
         # arms' value has a term (a `()` has none).
-        ends = [self._ends_the_run(arm.body) for arm in arms]
+        ends = [False] * len(arms)
         result: z3.ExprRef | None = None
         stated = True
         for index in reversed(range(len(arms))):
@@ -5696,21 +5769,24 @@ class SmtContext:
                 expr, scrutinee, readings, index, env)
             if not entered:
                 return None
+            ends[index] = self._never_returns(arms[index].body)
             if ends[index]:
                 continue
             if body is None:
-                if not any(ends):
-                    return None
+                if not any(self._has_type_never(node) for arm in arms
+                           for node in fold.walk(arm.body)
+                           if isinstance(node, ast.Expr)):
+                    return None  # no arm can be one that never returns
                 stated = False
             elif stated:
                 result = body if result is None else z3.If(cond, body, result)
-        if all(ends):
-            return None
         if any(ends) and not (
-                all(readings[i].exact for i, end in enumerate(ends) if end)
+                (all(ends) or all(
+                    readings[i].exact for i, end in enumerate(ends) if end))
                 and self._completed(expr, [
                     self.arm_condition(readings, i)
-                    for i, end in enumerate(ends) if end])):
+                    for i, end in enumerate(ends) if end],
+                    returning=not all(ends))):
             return None
         return result if stated else None
 
@@ -7088,6 +7164,7 @@ class SmtContext:
         self._names.clear()
         self._tainted_ids.clear()
         self._branch_premise_ids.clear()
+        self._no_run_past.clear()
         self._unstated.clear()
         self._id_holders.clear()
         self._path_conditions.clear()
