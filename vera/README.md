@@ -560,7 +560,7 @@ ensures joins the assumptions about the call's result.
 | `==`, `!=`, `<`, `>`, `<=`, `>=` | Z3 comparison |
 | `&&`, `\|\|`, `==>` | `z3.And`, `z3.Or`, `z3.Implies` |
 | `!`, `-` (unary) | `z3.Not`, negation |
-| `if c then t else e` | `z3.If(c, t, e)` |
+| `if c then t else e` | `z3.If(c, t, e)`; the other branch's term where one is of type `Never`, with the fact that it was not taken learned at the `if`'s exit (`SmtContext._completed`, #2072) |
 | `array_length(arr)` | Uninterpreted function, constrained `>= 0` and below `heap_layout.length_limit` of the element size the array's sort fixes, one byte (`MIN_ELEMENT_BYTES`) where it fixes none (`SmtContext._get_length_fn`, `_element_bytes_of`, #1502) |
 | `abs(x)` | `z3.If(x >= 0, x, -x)` |
 | `min(a, b)` | `z3.If(a <= b, a, b)` |
@@ -568,7 +568,7 @@ ensures joins the assumptions about the call's result.
 | `nat_to_int(x)` | Identity (both IntSort) |
 | `byte_to_int(x)` | Identity (both IntSort) |
 | `let @T = v; body` | Push `v` onto `SlotEnv`, translate body |
-| `match ... { arms }` | Nested `z3.If` chain with recognizer conditions |
+| `match ... { arms }` | Nested `z3.If` chain with recognizer conditions, an arm of type `Never` left out as an `if`'s is |
 | A constructor (`None`, `Some(v)`, `Cons(a, b)`) | The constructor of the Z3 datatype of its checked type |
 | `decreases(e)` | Verified via `e_callee < e_caller` (Nat) or rank function (ADT) |
 | `handle` whose every clause resumes once, in tail position | The body's value, each operation's result a stand-in of its type |
