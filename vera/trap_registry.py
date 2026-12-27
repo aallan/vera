@@ -1026,13 +1026,7 @@ KNOWN_TRAP_DEFECTS: tuple[NativeSite, ...] = ()
 THROW_SITES: tuple[NativeSite, ...] = (
     NativeSite(
         "wasm/calls.py:_translate_call", "throw", 1,
-        "a bare `throw(...)`: caught by the nearest `handle[Exn<T>]`, or "
-        "named by the boundary of the entry point it escapes",
-        kind="uncaught_exception", emitter="codegen/functions.py:_exn_boundary",
-    ),
-    NativeSite(
-        "wasm/calls.py:_translate_qualified_call", "throw", 1,
-        "a qualified `Exn.throw(...)`: caught by the nearest "
+        "`throw(...)` and `Exn.throw(...)`: caught by the nearest "
         "`handle[Exn<T>]`, or named by the boundary of the entry point it "
         "escapes",
         kind="uncaught_exception", emitter="codegen/functions.py:_exn_boundary",

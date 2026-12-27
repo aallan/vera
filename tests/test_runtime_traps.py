@@ -2364,7 +2364,7 @@ class TestHostSleepKeyboardInterrupt:
                 r"^\s*except\b[^:]*\bKeyboardInterrupt\b", code_only,
                 re.MULTILINE)
         ]
-        call_site = code_only.index("raw_result = func(store, *call_args)")
+        call_site = code_only.index("raw_result = call_export(ic, func, call_args)")
         assert len(handlers) == 1 and handlers[0] > call_site, (
             "vera/codegen/api.py must catch KeyboardInterrupt exactly once, "
             "after execute()'s call of the program (#599); found "
@@ -2776,7 +2776,6 @@ class TestRuntimePackageImportHygiene421:
         modules = [
             "heap", "traps", "random",
             "http", "inference",
-            "state",
         ]
         for mod in modules:
             result = subprocess.run(
