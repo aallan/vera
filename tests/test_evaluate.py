@@ -205,6 +205,56 @@ def test_no_setting_reaches_the_evaluator(
         False)]
 
 
+#: Proved, refused, and left to the run because the call passes a limit.  The
+#: reverse of 4,000 bytes is far inside the fuel limit, and past it where
+#: every allocation collects.
+_ROWS = """\
+public fn proved(@Unit -> @Bool)
+  requires(true)
+  ensures(@Bool.result)
+  effects(pure)
+{
+  string_reverse("%s") == "%s"
+}
+
+public fn refused(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_slice("é x", 0, 1)
+}
+
+public fn past_a_limit(@Unit -> @Bool)
+  requires(true)
+  ensures(@Bool.result)
+  effects(pure)
+{
+  string_length(string_repeat("a", 65537)) == 65537
+}
+""" % ("ab" * 2_000, "ba" * 2_000)
+
+
+@pytest.mark.parametrize("setting", sorted(SETTINGS))
+def test_a_program_has_the_same_rows_under_each_setting(
+    setting: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The solver's own budget is a setting a verdict may rest on, so it is
+    passed: what is left is what the evaluator lets through."""
+    monkeypatch.setenv(setting, SETTINGS[setting])
+    evaluate._module.cache_clear()
+    rows = [(o.fn_name, o.kind, o.status)
+            for o in pipeline.verify(_ROWS, timeout_ms=10_000).obligations
+            if o.expr_text != "true"]
+    evaluate._module.cache_clear()
+    assert rows == [
+        ("proved", "ensures", "verified"),
+        ("refused", "call_pre", "violated"),
+        ("past_a_limit", "ensures", "tier3"),
+        ("past_a_limit", "call_pre", "verified"),
+    ]
+
+
 def test_flags_are_read_again_after_the_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
