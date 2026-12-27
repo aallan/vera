@@ -27,6 +27,11 @@ from tests.codegen_helpers import (
     _run_state,
 )
 
+#: The declarations of the `Int` and `Bool` cells (spec §11.7.2).
+_INT_CELL = '(global $state_Int (export "vera.state.Int") (mut i64) (i64.const 0))'
+_BOOL_CELL = '(global $state_Bool (export "vera.state.Bool") (mut i32) (i32.const 0))'
+
+
 
 class TestHandledBodySlotIdentity973:
     """#973 (PR #975 review): the checker no longer binds handler state into
@@ -111,7 +116,7 @@ public fn increment(@Unit -> @Unit)
 """
         exec_result = _run_state(source, fn="increment")
         assert exec_result.value is None  # Unit return
-        assert exec_result.state["State_Int"] == 1
+        assert exec_result.state["Int"] == 1
 
     def test_increment_example_file(self) -> None:
         """examples/increment.vera compiles and executes."""
@@ -123,7 +128,7 @@ public fn increment(@Unit -> @Unit)
         assert result.ok
         assert "increment" in result.exports
         exec_result = execute(result, fn_name="increment")
-        assert exec_result.state["State_Int"] == 1
+        assert exec_result.state["Int"] == 1
 
     def test_state_bool_get_default(self) -> None:
         """Bool state defaults to 0 (false)."""
@@ -193,23 +198,24 @@ public fn f(@Unit -> @Unit)
 }
 """
         exec_result = _run_state(source, fn="f")
-        assert exec_result.state["State_Int"] == 42
+        assert exec_result.state["Int"] == 42
         assert exec_result.stdout == "done"
 
-    def test_state_wat_has_imports(self) -> None:
-        """WAT output contains State import declarations."""
+    def test_state_wat_exports_the_cell(self) -> None:
+        """WAT output declares the cell as an exported global, and imports
+        nothing for it (#2105)."""
         source = """\
 public fn f(-> @Int)
   requires(true) ensures(true) effects(<State<Int>>)
 { get(()) }
 """
         result = _compile_ok(source)
-        assert 'import "vera" "state_get_Int"' in result.wat
-        assert 'import "vera" "state_put_Int"' in result.wat
+        assert _INT_CELL in result.wat
+        assert 'import "vera" "state' not in result.wat
 
     def test_multiple_state_types(self) -> None:
-        """Multiple State types declare the imports their code calls: a
-        row's cell nothing calls declares none (#1744), and one a
+        """Multiple State types declare the cells their code uses: a
+        row's cell nothing uses is not declared (#1744), and one a
         postcondition reads is declared beside the one the body writes."""
         source = """\
 public fn f(@Int -> @Unit)
@@ -220,17 +226,13 @@ public fn f(@Int -> @Unit)
 }
 """
         result = _compile_ok(source)
-        assert 'import "vera" "state_get_Int"' in result.wat
-        assert 'import "vera" "state_put_Int"' in result.wat
-        assert 'import "vera" "state_get_Bool"' not in result.wat
-        assert len(result.state_types) == 1
+        assert _INT_CELL in result.wat
+        assert _BOOL_CELL not in result.wat
         reads_bool = source.replace(
             "ensures(true)", "ensures(new(State<Bool>) == old(State<Bool>))")
         result = _compile_ok(reads_bool)
-        assert 'import "vera" "state_get_Int"' in result.wat
-        assert 'import "vera" "state_get_Bool"' in result.wat
-        assert 'import "vera" "state_put_Bool"' in result.wat
-        assert len(result.state_types) == 2
+        assert _INT_CELL in result.wat
+        assert _BOOL_CELL in result.wat
 
     def test_put_void_no_drop(self) -> None:
         """put(x) in ExprStmt does not emit a drop instruction."""
@@ -247,7 +249,7 @@ public fn f(@Unit -> @Unit)
         fn_start = result.wat.index("(func $:f")
         fn_body = result.wat[fn_start:]
         # put call should be present, drop should not follow it
-        assert "call $vera.state_put_Int" in fn_body
+        assert "global.set $state_Int" in fn_body
         assert "drop" not in fn_body
 
     def test_state_initial_value(self) -> None:
@@ -258,20 +260,19 @@ public fn f(-> @Int)
 { get(()) }
 """
         exec_result = _run_state(
-            source, fn="f", initial_state={"State_Int": 10}
+            source, fn="f", initial_state={"Int": 10}
         )
         assert exec_result.value == 10
 
-    def test_pure_no_state_imports(self) -> None:
-        """Pure functions don't produce State imports."""
+    def test_pure_no_state_cells(self) -> None:
+        """Pure functions don't produce State cells."""
         source = """\
 public fn f(-> @Int)
   requires(true) ensures(true) effects(pure)
 { 42 }
 """
         result = _compile_ok(source)
-        assert "state_get" not in result.wat
-        assert "state_put" not in result.wat
+        assert "$state_" not in result.wat
 
 
 # =====================================================================
@@ -428,8 +429,10 @@ public fn test(@Unit -> @Bool)
 """
         assert _run(src, "test") == 1  # true = 1
 
-    def test_handle_state_wat_has_imports(self) -> None:
-        """WAT output contains state host imports."""
+    def test_handle_state_wat_saves_and_restores_the_cell(self) -> None:
+        """A handler reads the enclosing cell once, and sets the global to
+        its own value and back again on each of its two ways out (#2105);
+        the body's `get` is the other read."""
         src = """\
 public fn test(@Unit -> @Int)
   requires(true) ensures(true) effects(pure)
@@ -444,10 +447,10 @@ public fn test(@Unit -> @Int)
 """
         result = _compile_ok(src)
         assert result.wat is not None
-        assert '(import "vera" "state_get_Int"' in result.wat
-        assert '(import "vera" "state_put_Int"' in result.wat
-        assert '(import "vera" "state_push_Int"' in result.wat
-        assert '(import "vera" "state_pop_Int"' in result.wat
+        assert _INT_CELL in result.wat
+        assert 'import "vera" "state' not in result.wat
+        assert result.wat.count("global.get $state_Int\n") == 2
+        assert result.wat.count("global.set $state_Int\n") == 3
 
     def test_nested_same_type_state_handlers(self) -> None:
         """Nested handle[State<Int>] of the same type have independent cells (#417)."""
@@ -499,7 +502,7 @@ public fn test(@Unit -> @Int)
     def test_nested_state_outer_readable_after_inner(self) -> None:
         """After inner handler exits, outer handler value is restored (#417).
 
-        The inner handler returns an Int (not Unit) so state_pop_Int is called
+        The inner handler returns an Int (not Unit) so the cell is restored
         with a live WASM value on the stack — verifying it is truly stack-neutral.
         The outer block captures the inner result via let, then reads outer state.
         """
@@ -2318,8 +2321,8 @@ public fn main(@Unit -> @Int)
 
     def test_b2_state_handler_over_option_get_and_put(self) -> None:
         """B2: `handle[State<Option<Int>>]` exercising get + put — the
-        handler-body `state_push`/`get`/`put`/`pop` calls must use the
-        SAME escaped full name as the `(import …)` decls (pre-fix the
+        handler-body cell instructions must use the
+        SAME escaped full name as the cell's declaration (pre-fix the
         body used the base name `Option`, the import the full
         `Option<Int>` → `unknown func $vera.state_push_Option`)."""
         src = """\
@@ -2422,7 +2425,7 @@ public fn main(@Unit -> @Int)
         allocate a pre-execution snapshot local and run, not crash codegen.
 
         Pre-fix `_extract_state_type_name` returned the BASE name (`Option`),
-        which missed the canonical-keyed `_state_types` entry (`Option<Int>`),
+        which missed the canonical-keyed cell (`Option<Int>`),
         so no snapshot local was allocated and the `old` read raised an
         uncaught `CodegenInvariantError` (`old(State<T>) has no saved
         pre-execution state local`) at run."""
@@ -2529,9 +2532,9 @@ public fn main(@Unit -> @Int)
         )
         wat = result.wat or ""
         # The two nested composites must NOT collapse to the same mangled
-        # import name.  Pre-fix both were `state_get_Option_LTuple_R`.
-        assert "state_get_Option_LTuple_LInt_CInt_R_R" in wat, wat[:400]
-        assert "state_get_Option_LTuple_LBool_CBool_R_R" in wat, wat[:400]
+        # cell.  Pre-fix both were `Option_LTuple_R`.
+        assert "(global $state_Option_LTuple_LInt_CInt_R_R " in wat, wat[:400]
+        assert "(global $state_Option_LTuple_LBool_CBool_R_R " in wat, wat[:400]
         # use_int_pair reads the stored Some(Tuple(3, 4)) -> first field 3;
         # use_bool_pair returns 100 -> total 103.
         assert _run(src, fn="main") == 103
@@ -2627,9 +2630,9 @@ _SHADOW_PUT = """put(@Int -> @Int)
     ("shadow_fn", "shadowed", "intrinsic"),
     [
         pytest.param(
-            _SHADOW_GET, "get", "$vera.state_put_Int", id="user_get"),
+            _SHADOW_GET, "get", "global.set $state_Int", id="user_get"),
         pytest.param(
-            _SHADOW_PUT, "put", "$vera.state_get_Int", id="user_put"),
+            _SHADOW_PUT, "put", "global.get $state_Int", id="user_put"),
     ],
 )
 def test_a_user_fn_shadows_one_state_op_without_disturbing_its_sibling(
@@ -2649,19 +2652,20 @@ def test_a_user_fn_shadows_one_state_op_without_disturbing_its_sibling(
     """
     wat = _compile_ok(_SHADOWED_OP_ROW % shadow_fn).wat or ""
     # Scoped to `probe`'s own body: the module legitimately declares the
-    # `Bool` imports for `main`'s handler, so a whole-module search would
+    # `Bool` cell for `main`'s handler, so a whole-module search would
     # confirm nothing about which family `probe` calls.
     body = re.search(r"\(func \$:probe\b.*?\n  \)", wat, re.S)
     assert body is not None, f"no $probe function in the emitted WAT:\n{wat[:400]}"
     calls = [
         line.strip() for line in body.group(0).splitlines()
-        if "call " in line
+        if "call " in line or "$state_" in line
     ]
     assert any(c.endswith(f"$:{shadowed}") for c in calls), (
         f"the user-defined `{shadowed}` is not called from probe — the "
         f"declared row re-registered the shadowed op: {calls}"
     )
-    assert not any(f"$vera.state_{shadowed}_" in c for c in calls), (
+    access = {"get": "global.get", "put": "global.set"}[shadowed]
+    assert not any(f"{access} $state_" in c for c in calls), (
         f"a State intrinsic for `{shadowed}` was emitted despite the user "
         f"function shadowing it: {calls}"
     )

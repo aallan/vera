@@ -60,7 +60,7 @@ from vera.codegen import compilability
 from vera.codegen.core import CodeGenerator
 from vera.environment import TypeEnv
 from vera.smt import SlotEnv, SmtContext
-from vera.wasm.helpers import CellNames
+from vera.wasm.helpers import StateCell
 
 pytestmark = pytest.mark.matrix(decides=["vera/fold.py", "vera/binders.py"])
 
@@ -1158,7 +1158,7 @@ public fn main(@Unit -> @Int)
 def test_a_handler_declares_its_body_families_before_its_clauses() -> None:
     """A handler whose clause and body each hold a handler of a family
     nothing declared before: the body's family is declared first.  The
-    same imports are declared either way; the hand walk declared the
+    same cells are declared either way; the hand walk declared the
     clause's first.  The first program is #1744's second member, whose
     block declares the result its arms leave; both run."""
     for source, families in (
@@ -1166,7 +1166,7 @@ def test_a_handler_declares_its_body_families_before_its_clauses() -> None:
             (_STATE_IN_CLAUSE_AND_BODY, ["Int", "Nat", "Bool"])):
         compiled = pipeline.compile(source)
         assert compiled.ok, [d.description for d in compiled.diagnostics]
-        declared = re.findall(r'\(import "vera" "state_get_(\w+)"', compiled.wat)
+        declared = re.findall(r"\(global \$state_(\w+) \(export", compiled.wat)
         assert declared == families, declared
     assert pipeline.run(_EXN_STATE_IN_CLAUSE_AND_BODY, "main").execution.value == 3
     assert pipeline.run(_STATE_IN_CLAUSE_AND_BODY, "main").execution.value == 13
@@ -1420,13 +1420,13 @@ def _handle_expr(cell: str = "Int") -> ast.HandleExpr:
 
 
 def _walked(node_of: Callable[[ast.HandleExpr], ast.Node]) -> tuple[
-        list[tuple[CellNames, str]], list[str]]:
+        list[StateCell], list[str]]:
     """What the handler walk does with a handler at one position: the
     cells it declares with a `State<Int>` handler there (none, #1744), and
     the cells it refuses with a `State<String>` there (#1210)."""
     cg = _make_cg()
     cg._scan_expr_for_handlers(node_of(_handle_expr("Int")))
-    declared = list(cg._state_types)
+    declared = list(cg._state_cells)
     cg._scan_expr_for_handlers(node_of(_handle_expr("String")))
     refused = [te.name for te, _reason in cg._unregistrable_state_cells
                if isinstance(te, ast.NamedType)]
@@ -1499,7 +1499,7 @@ class TestBoundaryGuardDerivationIsShared:
     others — tuple components on the way in, tuple components on the way out,
     and closure signatures — each of which lowered predicates nothing
     registered, and each of which was a check-green program that died at
-    whole-module WAT with `unknown func $vera.state_push_Nat`.
+    whole-module WAT with the cell undeclared.
 
     A behavioural test can only pin the shapes someone thought to write; the
     reason round 5's fix was incomplete is that three shapes went unwritten.

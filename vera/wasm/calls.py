@@ -153,42 +153,24 @@ class CallsMixin:
             return self.translate_expr(call.args[0], env)
 
         # Check if this is an effect operation (e.g. get/put/throw)
-        if denotes_op and call.name in self._effect_ops:
-            target_name, _is_void = self._effect_ops[call.name]
+        if denotes_op and call.name in self._effect_op_cells:
             instructions: list[str] = []
-            # #747: the effect-op-argument @Int -> @Nat narrowing is in
-            # general unguarded here — `_effect_ops` carries only the
-            # dispatch target, not the op's formal types (#754 tracks the
-            # general registry).  The builtin State `put` is the exception
-            # (#1203, PR #1202 adversarial round): the cell it writes is
-            # recorded beside the dispatch target, so the same nat
-            # guard the clause-inlined path emits wraps the argument on
-            # the bare path too — a handler with no `put` clause, a `put`
-            # inside another clause's body, and a delegated bare `put`
-            # (handler in the caller) all previously stored a negative
-            # silently.
+            # #1203: the registry names the cell the operation writes, so the
+            # same nat guard the clause-inlined path emits wraps a `put`'s
+            # argument on the bare path too — a handler with no `put` clause,
+            # a `put` inside another clause's body, and a delegated bare
+            # `put` (handler in the caller) all previously stored a negative
+            # silently.  The cell is read as the canonical pair (#1218), so
+            # no decision here is keyed on a mangled name.
             #
-            # The cell's REPRESENTATION name, read from `_effect_op_cells`
-            # (#1218).  This used to SLICE the family back out of the
-            # dispatch target (`target_name[len("$vera.state_put_"):]`) and
-            # hand the MANGLED result to `_resolve_base_type_name`, which
-            # expects a canonical one — a second derivation of the family
-            # that worked only because `Nat`/`Int`/`Byte` mangle to
-            # themselves.  A refined `Nat` cell does not (its family carries
-            # the predicate), so the slice would have matched nothing and
-            # switched this guard off silently, while the verifier went on
-            # recording the obligation as `tier3_runtime`.
             # ONE normalisation for all three sibling decisions (PR #1238
             # review).  The Nat/Int guards resolved `cell.base` and the Byte
             # width coercion did not, so a base that still needs alias
             # resolution — which `family_fallback_name`'s residue can produce
             # — would fire the guards and skip the coercion, putting an
             # `i64.const` into an i32 cell.
-            cell = self._effect_op_cells.get(call.name)
-            is_state_put = (
-                call.name == "put" and len(call.args) == 1
-                and cell is not None
-            )
+            cell = self._effect_op_cells[call.name]
+            is_state_put = call.name == "put" and len(call.args) == 1
             # `throw`'s payload is the OTHER cell-carrying write boundary
             # (#1269).  The `Exn<E>` tag is declared at the payload's
             # representation width — i32 for a `@Byte` payload, refined or
@@ -198,10 +180,7 @@ class CallsMixin:
             # different op — and, since #1268, the same narrowing GUARDS
             # below: the payload is a write boundary in the full sense, not
             # only in its width.
-            is_exn_throw = (
-                call.name == "throw" and len(call.args) == 1
-                and cell is not None
-            )
+            is_exn_throw = call.name == "throw" and len(call.args) == 1
             for arg in call.args:
                 arg_instrs = self.translate_expr(arg, env)
                 if arg_instrs is None:
@@ -226,7 +205,7 @@ class CallsMixin:
             # took the sign guard alone on this route): its `refine_bind`
             # row lowers to the predicate guard, its `nat_bind` row to the
             # sign guard, and the table lists one or the other.
-            if (is_state_put or is_exn_throw) and cell is not None:
+            if is_state_put or is_exn_throw:
                 refine = self._row(call.args[0], "refine_bind")
                 if self._checked(refine):
                     assert refine is not None  # noqa: S101 — `_checked`
@@ -266,14 +245,16 @@ class CallsMixin:
             # bare-routable set is exactly those three is asserted, not
             # remembered — see `test_guard_completeness`; a fourth op gaining
             # a bare route turns it red rather than passing unguarded.
-            # throw uses WASM throw instruction, not call.  Either names its
-            # cell, which the op records for its declaration (#1744).
+            # `throw` throws the payload's tag, and `get` and `put` read and
+            # write the cell's global.  Each records what it uses for its
+            # declaration (#1744).
             if call.name == "throw":
                 self._use_tag(cell)
-                instructions.append(f"throw {target_name}")
+                instructions.append(f"throw {cell.tag}")
             else:
-                self._use_cell(cell)
-                instructions.append(f"call {target_name}")
+                access = "set" if call.name == "put" else "get"
+                instructions.append(
+                    f"global.{access} {self._use_cell(cell).symbol}")
             return instructions
 
         # Resolve call target — rewrite generic calls to mangled names
@@ -516,7 +497,7 @@ class CallsMixin:
         """Translate a qualified call (e.g. IO.print) to host import call."""
         if (call.qualifier == "State" and call.name in ("get", "put")
                 and (call.name in self._state_clause_ops
-                     or call.name in self._effect_ops)):
+                     or call.name in self._effect_op_cells)):
             # The builtin State ops route through the UNQUALIFIED
             # dispatcher, which owns the clause-inline registry, the
             # #1203 argument guards, and the #865 Byte coercion — the
@@ -544,7 +525,7 @@ class CallsMixin:
                 env, denotes_op=True,
             )
         if (call.qualifier == "Exn" and call.name == "throw"
-                and "throw" in self._effect_ops):
+                and "throw" in self._effect_op_cells):
             # `Exn.throw(x)` delegates for exactly the reason `State.put(x)`
             # does: the payload's #1212 Byte marking lives on the bare
             # dispatcher (#1269), and a qualified spelling that skipped it
@@ -560,9 +541,8 @@ class CallsMixin:
             )
         instructions: list[str] = []
         # #754: the op's DECLARED formals, from the registry built off the
-        # same table the checker typed this call against.  `_effect_ops`
-        # carries only a dispatch target, so before this an operation
-        # argument was the one narrowing site with no formal to guard
+        # same table the checker typed this call against.  Before this an
+        # operation argument was the one narrowing site with no formal to guard
         # against: `IO.sleep(@Int.0)` handed the host a negative on a
         # program the verifier had obligated.  The bare route reaches the
         # unqualified loop above, whose `get`/`put`/`throw` formals come
@@ -576,21 +556,6 @@ class CallsMixin:
             # #1695: the argument's `nat_bind` row, at an operation's `@Nat`
             # formal, is the one decision.
             instructions.extend(self._guard_nat_narrowing(arg_instrs, arg))
-        # User-defined effect ops (e.g. Exn.throw, State.get/put) — delegate to
-        # the effect_ops table, exactly as the unqualified _translate_call path does.
-        # Guard: skip for host-import built-ins (Http, Inference, IO) whose op names
-        # are handled by the branches below. Http.get and Http.post share the names
-        # "get"/"post" with possible user effect ops; the qualifier check prevents
-        # misrouting Http.get into _effect_ops when inside a handle[State<T>] body
-        # where _effect_ops["get"] is populated.
-        _host_import_qualifiers = {"Http", "Inference", "IO", "Random", "DB"}
-        if call.qualifier not in _host_import_qualifiers and call.name in self._effect_ops:
-            target_name, _is_void = self._effect_ops[call.name]
-            if call.name == "throw":
-                instructions.append(f"throw {target_name}")
-            else:
-                instructions.append(f"call {target_name}")
-            return instructions
         # Http operations use prefixed names to avoid collision
         if call.qualifier == "Http":
             wasm_name = f"http_{call.name}"

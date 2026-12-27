@@ -3,7 +3,7 @@
 ``old(State<T>)`` has been family-keyed since #1205/#1209 — the snapshot map
 and the read both go through ``_state_effect_family``, so
 ``old(State<Bool>)`` reaches the Bool cell whatever else the row declares.
-``new(State<T>)`` instead read the name-keyed ``_effect_ops["get"]``, which
+``new(State<T>)`` instead read the name-keyed op registry's ``get``, which
 holds whichever family the row registered FIRST.  Under a single-``State``
 row the two keyings coincide, which is why every existing program agreed;
 under a multi-``State`` row they do not, and the two sides of one ``ensures``
@@ -11,7 +11,7 @@ clause were reading different cells.
 
 The failure was not quiet.  ``effects(<State<Int>, State<Bool>>)`` with
 ``ensures(new(State<Bool>) == true)`` is check-green and verify-green, emits
-``state_get_Int``'s i64 into the Bool comparison's ``i32.eq``, and dies at
+the ``Int`` cell's i64 into the Bool comparison's ``i32.eq``, and dies at
 load with wasmtime's raw ``type mismatch``.  But the type mismatch is the
 symptom of a wrong cell, not the defect: where both cells share a width the
 module loads and silently answers about the other one, which is what the
@@ -31,7 +31,7 @@ from __future__ import annotations
 import pytest
 
 from tests.checker_helpers import _check_err, _check_ok, _errors
-from tests.codegen_helpers import _compile, _run, wat_calls
+from tests.codegen_helpers import _compile, _run, wat_cell, wat_fn_body
 from tests.verifier_helpers import _verify_ok
 
 
@@ -66,7 +66,7 @@ public fn main(@Unit -> @Int)
 
 
 def test_new_reads_the_family_the_contract_names_not_the_rows_first() -> None:
-    """pre_fix: `call $vera.state_get_Int` (i64) into the Bool `i32.eq`,
+    """pre_fix: the `Int` cell's read (i64) into the Bool `i32.eq`,
     and `vera run` died at load with `type mismatch: expected i32, found
     i64` — from source both `vera check` and `vera verify` accept."""
     _check_ok(_BOOL_SECOND)
@@ -76,9 +76,9 @@ def test_new_reads_the_family_the_contract_names_not_the_rows_first() -> None:
 
 def test_new_emits_the_named_familys_getter() -> None:
     """The dispatch target itself, so a case that happened to agree on
-    values still fails when the wrong import is called."""
+    values still fails when the wrong cell is read."""
     result = _compile(_BOOL_SECOND)
-    assert wat_calls(result.wat, "vera.state_get_Bool")
+    assert wat_cell(wat_fn_body(result.wat, "probe"), "get", "Bool")
 
 
 # --- the same defect where BOTH cells are i64 (loads, wrong answer) ----
@@ -126,7 +126,7 @@ def test_new_same_width_cells_read_the_named_one() -> None:
     _verify_ok(_NAT_SECOND)
     assert _run(_NAT_SECOND) == 7
     result = _compile(_NAT_SECOND)
-    assert wat_calls(result.wat, "vera.state_get_Nat")
+    assert wat_cell(wat_fn_body(result.wat, "probe"), "get", "Nat")
 
 
 # --- old() and new() on the two sides of one clause -------------------
@@ -202,7 +202,7 @@ def test_single_state_new_is_unchanged() -> None:
     _verify_ok(_SINGLE)
     assert _run(_SINGLE) == 7
     result = _compile(_SINGLE)
-    assert wat_calls(result.wat, "vera.state_get_Int")
+    assert wat_cell(wat_fn_body(result.wat, "probe"), "get", "Int")
 
 
 _SINGLE_ALIAS = """

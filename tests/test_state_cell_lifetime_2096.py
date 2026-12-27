@@ -2,8 +2,9 @@
 its handled body runs (spec §12.4.2), however control leaves the body.
 
 A `throw` that left a `handle[State<T>]` for an `Exn` handler outside it
-skipped the handler's `state_pop_T`, so the cell stayed on its stack, and an
-enclosing `State<T>` handler then read and wrote the leftover cell.
+skipped the handler's `state_pop_T` (a host import until #2105), so the cell
+stayed on its stack, and an enclosing `State<T>` handler then read and wrote
+the leftover cell.
 
 The matrix crosses four dimensions:
 

@@ -9,8 +9,8 @@ against the handler-declaration scope (§7.5.2).
 
 Codegen used to disagree.  ``_translate_state_clause_op`` cleared the clause
 registry before inlining a clause body — enough to stop a clause re-entering
-itself — but left ``_effect_ops`` pointing at the handler's OWN host-cell
-imports.  With two nested handlers over different cell families, a bare op in
+itself — but left the op registry pointing at the handler's OWN
+cell.  With two nested handlers over different cell families, a bare op in
 the inner handler's clause body read and wrote the INNER cell while the
 checker had typed it against the outer one: check-green, verify-clean, valid
 WASM, silently wrong value.
@@ -370,9 +370,9 @@ def test_every_case_distinguishes_the_two_semantics() -> None:
 # declares `effects(<State<Int>>)` and contains no enclosing handler, so the
 # bare `put(1000)` in the Nat handler's put clause is the DECLARED row's op
 # and reaches the host cell `main`'s handler established.  This is the only
-# route that consults the restored `_effect_ops` registry — every case above
+# route that consults the restored `_effect_op_cells` registry — every case above
 # has an enclosing HANDLER, so it resolves through `_state_clause_ops`
-# instead, leaving the `_effect_ops = dict(entry.decl_effect_ops)` restore
+# instead, leaving the `dict(entry.decl_effect_op_cells)` restore
 # untested.  Values are the same derivation as `_PUT_IN_PUT_CLAUSE`:
 #   put(3) -> Nat cell 3, clause body's put(1000) -> the caller's Int cell
 # => 3 * 100000 + 1000 = 301000 (inner routing: 1000 * 100000 + 111).
@@ -410,7 +410,7 @@ public fn main(@Unit -> @Int)
 # State effect at all, so there is nothing for the clause-body op to resolve
 # to and the CHECKER rejects it (E122) before codegen ever sees it.  The
 # complement of the case above — together they cover both dispositions of an
-# empty `decl_effect_ops`.
+# empty `decl_effect_op_cells`.
 _OUTERMOST_CLAUSE_OP = """
 private fn probe(@Unit -> @Int)
   requires(true)
@@ -430,7 +430,7 @@ private fn probe(@Unit -> @Int)
 def test_clause_body_op_reaches_the_declared_effect_row() -> None:
     """A clause-body op with no enclosing HANDLER binds the declared row.
 
-    Reverting the `_effect_ops` half of the #1211 restore (leaving only the
+    Reverting the `_effect_op_cells` half of the #1211 restore (leaving only the
     clause-registry clear) sends the clause body's `put` back to the
     handler's OWN Nat cell — which produced 100000111 before the #1233 gate
     and is a loud E602 skip after it — while every enclosing-handler case
@@ -820,7 +820,7 @@ def test_same_family_clause_body_op_is_refused(source: str) -> None:
     """Same-family nesting is refused, not a silently hybrid lowering (#1233).
 
     The clause TRANSFORM half routes outward correctly; the CELL half cannot,
-    because `state_put_Int` addresses only the innermost `Int` cell.  The
+    because `put` addresses only the innermost `Int` cell.  The
     checker refuses the operation where it is written (E339), and no stage
     after the check runs on a program it refuses; code generation's own gate
     (E699) is the backstop.  Without the refusal each of these programs

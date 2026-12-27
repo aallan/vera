@@ -80,9 +80,7 @@ def _native(result: CompileResult) -> Ending:
         return Ending(ran.trap.stdout, kind=ran.trap.kind,
                       message=str(ran.trap))
     return Ending(ran.stdout, ran.exit_code,
-                  state=tuple(sorted(
-                      (name.removeprefix("State_"), value)
-                      for name, value in ran.execution.state.items())))
+                  state=tuple(sorted(ran.execution.state.items())))
 
 
 def _browser(result: CompileResult, tmp_path: Path) -> Ending:
@@ -419,14 +417,15 @@ def _module(*landing: str, clause: str = "catch_all_ref") -> str:
         f"        try_table (result i64) (catch $exn_Int $x) ({clause} $unwind)",
         "          block $inner", "          end", "          i64.const 1",
         "        end",
-        "        call $vera.state_pop_Int", "        br $done", "      end",
+        "        local.get $saved", "        global.set $state_Int",
+        "        br $done", "      end",
         *(f"      {line}" for line in landing),
         "    end", "  )"])
 
 
 @pytest.mark.parametrize("landing", [
     ("throw_ref",),
-    ("call $vera.state_pop_Int", "throw_ref"),
+    ("local.get $saved", "global.set $state_Int", "throw_ref"),
 ])
 def test_the_scan_passes_a_clause_that_throws_on(
         landing: tuple[str, ...]) -> None:
@@ -435,7 +434,7 @@ def test_the_scan_passes_a_clause_that_throws_on(
 
 @pytest.mark.parametrize("landing", [
     ("drop", "i64.const 0"),
-    ("call $vera.state_pop_Int", "drop", "i64.const 0"),
+    ("local.get $saved", "global.set $state_Int", "drop", "i64.const 0"),
     ("br $done", "throw_ref"),
     ("if", "throw_ref", "end"),
     ("return",),

@@ -10,7 +10,8 @@ The wasmtime host layer, extracted from `vera/codegen/api.py` (#421):
   functions (#1676).
 - one module per **optional effect family**, each exposing a single
   `register_<family>(linker, ...)` that defines and registers its
-  wasmtime host callbacks: `random`, `http`, `inference`, `state`.
+  wasmtime host callbacks: `random`, `http`, `async_http`,
+  `inference`, `db`.
 
 The IO host bindings are deliberately NOT here: IO is execute()'s
 observation channel (its buffers become `ExecuteResult` fields), not a
@@ -27,6 +28,10 @@ boundary rationale.
 #: allocator, never over it.  Code generation writes these names and every
 #: host reads them through :func:`runtime_export`.
 RUNTIME_EXPORT_PREFIX = "vera."
+
+#: What the runtime's name for a `State<T>` cell's exported global starts
+#: with: the cell's type follows, as Vera writes it (spec §12.4.2).
+STATE_EXPORT = "state."
 
 
 def runtime_export(name: str) -> str:

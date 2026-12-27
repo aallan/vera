@@ -287,7 +287,7 @@ class TestExecuteStateField734:
             "effects(<State<Int>>) { let @Int = get(()); put(@Int.0 + 1); () }"
         )
         r = execute(result, fn_name="increment")  # @Unit param takes no arg
-        assert r.state["State_Int"] == 1
+        assert r.state["Int"] == 1
         assert r.value is None  # Unit return, alongside the state mutation
 
     def test_initial_state_round_trips(self) -> None:
@@ -299,7 +299,7 @@ class TestExecuteStateField734:
             "public fn f(-> @Int) requires(true) ensures(true) "
             "effects(<State<Int>>) { get(()) }"
         )
-        r = execute(result, fn_name="f", initial_state={"State_Int": 10})
+        r = execute(result, fn_name="f", initial_state={"Int": 10})
         assert r.value == 10
 
     def test_state_empty_when_pure(self) -> None:
@@ -489,10 +489,10 @@ class TestExecutePositionalShape734:
     def test_positional_constructor_compat(self) -> None:
         """The (value, stdout, state, exit_code) positional shape still works."""
         # The four-positional shape the dataclass comment promises.
-        r = ExecuteResult(7, "out", {"State_Int": 1}, 3)
+        r = ExecuteResult(7, "out", {"Int": 1}, 3)
         assert r.value == 7
         assert r.stdout == "out"
-        assert r.state == {"State_Int": 1}
+        assert r.state == {"Int": 1}
         assert r.exit_code == 3
         assert r.stderr == ""  # 5th field, defaulted
 

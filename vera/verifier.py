@@ -9587,11 +9587,9 @@ class ContractVerifier:
             # payload, so it is the one op whose refined arm is guarded
             # too (`refined_guarded` below).  Everything else is still
             # the #754 unguarded class and discloses E504/E506: a
-            # user-effect op of any name, whose dispatch carries only a
-            # target (`_effect_ops`) and so reaches no cell a guard could
-            # be keyed on.  A `resume` value is obligated from the
-            # HandleExpr arm
-            # instead, where the clause's effect identity is known;
+            # user-effect op of any name, which reaches no cell
+            # (`_effect_op_cells`) a guard could be keyed on.  A `resume`
+            # value is obligated from the HandleExpr arm instead, where the clause's effect identity is known;
             # `resume` resolves to no operation here, so the two cannot
             # both fire.
             op = None

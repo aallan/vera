@@ -486,8 +486,7 @@ def mangle_type_name(type_name: str) -> str:
     canonical source form a refinement predicate renders as (#1218), and
     any character a string literal inside such a predicate spells —
     non-ASCII included.  Output is ``[A-Za-z0-9_]`` only, which is
-    inside the WAT ``idchar`` set, inside the SMT-LIB simple-symbol set, and
-    unchanged by the browser runtime's ``/^state_get_(.+)$/`` split.
+    inside the WAT ``idchar`` set and inside the SMT-LIB simple-symbol set.
 
     Injectivity (now over EVERY canonical rendering, not just
     :meth:`Monomorphizer._format_type_name`'s): the output is a

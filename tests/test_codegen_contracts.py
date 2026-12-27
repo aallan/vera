@@ -369,7 +369,7 @@ public fn bad_put(@Int -> @Unit)
         result = _compile_ok(source)
         with pytest.raises(RuntimeError, match="Postcondition violation"):
             execute(result, fn_name="bad_put", args=[0],
-                    initial_state={"State_Int": 5})
+                    initial_state={"Int": 5})
 
 
 # =====================================================================
@@ -412,7 +412,7 @@ public fn increment(@Unit -> @Unit)
         result = _compile_ok(src)
         exec_result = execute(
             result, fn_name="increment",
-            initial_state={"State_Int": 10},
+            initial_state={"Int": 10},
         )
         # Should complete without trap
         assert exec_result.value is None  # Unit return
@@ -434,7 +434,7 @@ public fn bad_increment(@Unit -> @Unit)
         with pytest.raises((wasmtime.WasmtimeError, wasmtime.Trap, RuntimeError)):
             execute(
                 result, fn_name="bad_increment",
-                initial_state={"State_Int": 5},
+                initial_state={"Int": 5},
             )
 
     def test_trivial_ensures_no_snapshot(self) -> None:
@@ -452,19 +452,19 @@ public fn inc(@Unit -> @Unit)
         result = _compile_ok(src)
         wat = result.wat
         assert "inc" in result.exports
-        # Body should call state_get for the let binding,
+        # Body should read the cell for the let binding,
         # but no snapshot local.set before the body
         lines = wat.split("\n")
         # Find the function body — there should be exactly one
-        # state_get call (the let binding), not two (snapshot + let)
-        state_get_count = sum(
-            1 for line in lines if "call $vera.state_get_Int" in line
+        # read of the cell (the let binding), not two (snapshot + let)
+        reads = sum(
+            1 for line in lines if "global.get $state_Int" in line
         )
         # Only the body's get() call — no snapshot
-        assert state_get_count == 1
+        assert reads == 1
 
     def test_old_new_wat_structure(self) -> None:
-        """WAT contains state_get snapshot before body and new() in postcondition."""
+        """WAT reads the cell for the snapshot before body and new() in postcondition."""
         src = """
 public fn increment(@Unit -> @Unit)
   requires(true)
@@ -479,11 +479,11 @@ public fn increment(@Unit -> @Unit)
         result = _compile_ok(src)
         wat = result.wat
         lines = wat.split("\n")
-        state_get_count = sum(
-            1 for line in lines if "call $vera.state_get_Int" in line
+        reads = sum(
+            1 for line in lines if "global.get $state_Int" in line
         )
-        # 3 calls: snapshot (old), body get(), postcondition new()
-        assert state_get_count == 3
+        # 3 reads: snapshot (old), body get(), postcondition new()
+        assert reads == 3
 
     def test_new_reads_current_state(self) -> None:
         """new(State<T>) reads the current value, not the snapshot."""
@@ -502,7 +502,7 @@ public fn add_five(@Unit -> @Unit)
         result = _compile_ok(src)
         exec_result = execute(
             result, fn_name="add_five",
-            initial_state={"State_Int": 100},
+            initial_state={"Int": 100},
         )
         assert exec_result.value is None  # Unit, no trap
 

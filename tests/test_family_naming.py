@@ -42,13 +42,13 @@ import pytest
 from vera.codegen.compilability import MAX_CELL_FAMILY_SYMBOL
 from vera.codegen import CompileResult, execute
 from vera.parser import parse_to_ast
+from vera.runtime import STATE_EXPORT, runtime_export
 from tests import pipeline
 from tests.pipeline import checks
 
 _ROOT = Path(__file__).resolve().parent.parent
 
-_STATE_GET_RE = re.compile(r'\(import "vera" "(state_get_[A-Za-z0-9_$?]*)"')
-_STATE_IMPORT_RE = re.compile(r'\(import "vera" "(state_[a-z]+_[A-Za-z0-9_$?]*)"')
+_STATE_CELL_RE = re.compile(r"\(global \$(state_[A-Za-z0-9_$?]*) \(export")
 _EXN_TAG_RE = re.compile(r"\(tag \$(exn_[A-Za-z0-9_$?]*)")
 
 
@@ -89,8 +89,8 @@ def _compile_ok(source: str, tmp_path: Path, name: str = "m") -> CompileResult:
 
 
 def _families(wat: str) -> set[str]:
-    """Every State import and Exn tag family symbol emitted in *wat*."""
-    return set(_STATE_IMPORT_RE.findall(wat)) | set(_EXN_TAG_RE.findall(wat))
+    """Every State cell and Exn tag family symbol emitted in *wat*."""
+    return set(_STATE_CELL_RE.findall(wat)) | set(_EXN_TAG_RE.findall(wat))
 
 
 # =====================================================================
@@ -220,25 +220,22 @@ def test_mixed_spelling_exn_string_payload_moves_its_pair(
 
 
 # =====================================================================
-# (2) One collapsed family, one set of host imports
+# (2) One collapsed family, one global
 # =====================================================================
 
 
-def test_one_import_per_collapsed_family(tmp_path: Path) -> None:
+def test_one_global_per_collapsed_family(tmp_path: Path) -> None:
     """The mixed-spelling program declares the ``Option<Int>`` family ONCE.
 
-    Every host binding is synthesised per registered family (wasmtime in
-    ``vera/runtime/state.py``, the browser bundle by regex over the import
-    names), so a family that splits fans the import surface out too — the
-    #808 hazard.  Counting the ``state_get_`` imports, not just checking the
-    set, catches a duplicate registration under one name as well.
+    Every family is one global the module exports, so a family that splits
+    gives the hosts two cells for one.  Counting the globals, not just
+    checking the set, catches a duplicate declaration under one name as well.
     """
     result = _compile_ok(_MIXED_STATE_COMPOSITE, tmp_path)
-    gets = _STATE_GET_RE.findall(result.wat)
-    assert gets == ["state_get_Option_LInt_R"], result.wat[:600]
+    gets = _STATE_CELL_RE.findall(result.wat)
+    assert gets == ["state_Option_LInt_R"], result.wat[:600]
     assert _families(result.wat) == {
-        "state_get_Option_LInt_R", "state_put_Option_LInt_R",
-        "state_push_Option_LInt_R", "state_pop_Option_LInt_R",
+        "state_Option_LInt_R",
     }
 
 
@@ -292,7 +289,7 @@ def test_cross_module_composite_alias_collapses(tmp_path: Path) -> None:
     result = _compile_path(tmp_path / "main.vera")
     hard = [d for d in result.diagnostics if d.severity == "error"]
     assert not hard, [(d.error_code, d.description[:90]) for d in hard]
-    assert _STATE_GET_RE.findall(result.wat) == ["state_get_Option_LInt_R"]
+    assert _STATE_CELL_RE.findall(result.wat) == ["state_Option_LInt_R"]
     assert execute(result).value == 7
 
 
@@ -329,14 +326,14 @@ def test_two_aliases_of_different_types_keep_two_families(
     """Collapsing is RESOLUTION, not erasure of the type argument.
 
     ``Option<Int>`` and ``Option<Bool>`` are two checker instances, so they
-    must stay two cells: two import families, and the outer cell still
+    must stay two cells: two globals, and the outer cell still
     holding 4 after the inner handler wrote to its own.  A family renderer
     that dropped type arguments (the pre-#914 one-level bug) would pass the
     positive tests above and fail here.
     """
     result = _compile_ok(_TWO_DISTINCT_CELLS, tmp_path)
-    assert set(_STATE_GET_RE.findall(result.wat)) == {
-        "state_get_Option_LInt_R", "state_get_Option_LBool_R",
+    assert set(_STATE_CELL_RE.findall(result.wat)) == {
+        "state_Option_LInt_R", "state_Option_LBool_R",
     }, result.wat[:600]
     assert execute(result).value == 4
 
@@ -435,8 +432,8 @@ def test_fn_type_composite_cell_takes_its_resolved_family(
     parentheses, ``_U2d__R`` the arrow.
     """
     result = _compile_ok(_NESTED_FN_CELL, tmp_path)
-    assert _STATE_GET_RE.findall(result.wat) == [
-        "state_get_Option_Lfn_U28_Int_S_U2d__R_SInt_U29__Seffects"
+    assert _STATE_CELL_RE.findall(result.wat) == [
+        "state_Option_Lfn_U28_Int_S_U2d__R_SInt_U29__Seffects"
         "_U28_pure_U29__R"
     ]
     assert execute(result).value == 0
@@ -453,7 +450,7 @@ def test_mixed_spelling_fn_type_cell_is_one_cell(tmp_path: Path) -> None:
     SITES do.  Neither outcome is a zero default.
     """
     result = _compile_ok(_MIXED_FN_CELL, tmp_path)
-    assert len(set(_STATE_GET_RE.findall(result.wat))) == 1, result.wat[:600]
+    assert len(set(_STATE_CELL_RE.findall(result.wat))) == 1, result.wat[:600]
     assert execute(result).value == 5
 
 
@@ -521,7 +518,7 @@ def test_bare_fn_type_cell_still_takes_the_fallback_and_runs(
     function type (#1516, #1525), where it was refused (E616) and the
     enclosing function dropped.  A handler of the same cell whose body
     never reads the closure declares the cell under the same spelling: its
-    push, put and pop call it (#1744).
+    instructions name it (#1744).
 
     Promoted from ``tests/probes/state_handlers/alias_families/
     p7_fn_alias_state_arg.vera``, which asked this question and was deleted
@@ -529,12 +526,12 @@ def test_bare_fn_type_cell_still_takes_the_fallback_and_runs(
     """
     result = _compile_ok(_BARE_FN_CELL, tmp_path)
     assert _families(result.wat) == {
-        "state_get_F", "state_put_F", "state_push_F", "state_pop_F",
+        "state_F",
     }, result.wat[:400]
     assert execute(result).value == 42
     kept = _compile_source(_BARE_FN_CELL_KEPT, tmp_path, name="kept")
     assert _families(kept.wat) == {
-        "state_get_F", "state_put_F", "state_push_F", "state_pop_F",
+        "state_F",
     }, kept.wat[:400]
 
 
@@ -552,7 +549,7 @@ def test_two_refinements_of_one_base_in_argument_position_stay_apart(
     Two families here is the assertion that the move happened.
     """
     result = _compile_ok(_TWO_REFINED_ARG_CELLS, tmp_path)
-    families = set(_STATE_GET_RE.findall(result.wat))
+    families = set(_STATE_CELL_RE.findall(result.wat))
     assert len(families) == 2, families
 
 
@@ -565,24 +562,19 @@ def test_two_refinements_of_one_base_in_argument_position_stay_apart(
 # NONE of these — that is what says it reaches alias spellings only.
 _STABLE_SYMBOLS: tuple[tuple[str, frozenset[str]], ...] = (
     ("examples/increment.vera", frozenset({
-        "state_get_Int", "state_put_Int", "state_push_Int", "state_pop_Int"})),
+        "state_Int"})),
     ("examples/effect_handler.vera", frozenset({
-        "state_get_Int", "state_put_Int", "state_push_Int", "state_pop_Int",
-        "exn_Int"})),
+        "state_Int", "exn_Int"})),
     ("tests/conformance/ch07_state_composite.vera", frozenset({
-        "state_get_Option_LInt_R", "state_put_Option_LInt_R",
-        "state_push_Option_LInt_R", "state_pop_Option_LInt_R",
-        "state_get_Tuple_LInt_CInt_R", "state_put_Tuple_LInt_CInt_R",
-        "state_push_Tuple_LInt_CInt_R", "state_pop_Tuple_LInt_CInt_R"})),
+        "state_Option_LInt_R", "state_Tuple_LInt_CInt_R"})),
     ("tests/conformance/ch07_exn_composite.vera", frozenset({
         "exn_Option_LInt_R", "exn_Tuple_LInt_CInt_R"})),
     ("tests/conformance/ch07_exn_string.vera", frozenset({"exn_String"})),
     ("tests/conformance/ch07_state_old_composite.vera", frozenset({
-        "state_get_Option_LInt_R", "state_put_Option_LInt_R",
-        "state_push_Option_LInt_R", "state_pop_Option_LInt_R"})),
+        "state_Option_LInt_R"})),
     # The #1205 scalar-alias collapse, unchanged by the composite one.
     ("tests/conformance/ch07_state_alias.vera", frozenset({
-        "state_get_Nat", "state_put_Nat", "state_push_Nat", "state_pop_Nat"})),
+        "state_Nat"})),
 )
 
 
@@ -592,9 +584,8 @@ _STABLE_SYMBOLS: tuple[tuple[str, frozenset[str]], ...] = (
 def test_family_symbols_are_stable(rel: str, expected: frozenset[str]) -> None:
     """The emitted family symbols of a corpus program, pinned exactly.
 
-    These are the ABI: a host binds ``state_get_<family>`` by name, so a
-    renderer change that renames a family silently breaks every host that
-    already provides it.  Asserting the exact set (not a subset) catches a
+    A cell's export is named from its family, so a renderer change that
+    renames a family renames what every embedder reads.  Asserting the exact set (not a subset) catches a
     rename, an extra family, and a dropped one alike.
     """
     result = _compile_path(_ROOT / rel)
@@ -609,7 +600,7 @@ def test_family_symbols_are_stable(rel: str, expected: frozenset[str]) -> None:
 
 # The whole `.vera` corpus (examples, conformance, the PR #1202 probe corpus)
 # was captured before and after: `vera check --json` for every program,
-# `vera run` for every probe, and the emitted `state_*` / `exn_*` symbols for
+# `vera run` for every probe, and the emitted State and Exn symbols for
 # everything that compiles.  SIX shapes differ, in two classes:
 #
 #   (a) two spellings of one cell now SHARE it, so the program computes a
@@ -629,31 +620,25 @@ _C8_DIVERGENT: tuple[
 ] = (
     (
         "ch07_state_composite_alias_cross_spelling.vera", None, 7, frozenset({
-            "state_get_Option_LInt_R", "state_put_Option_LInt_R",
-            "state_push_Option_LInt_R", "state_pop_Option_LInt_R"}),
+            "state_Option_LInt_R"}),
         "(a)+(b) `State<MaybeInt>` handler around a `State<Option<Int>>` "
-        "callee: EIGHT symbols (two families) collapse to four, and the "
+        "callee: two cells collapse to one, and the "
         "program goes -1 -> 7 — the callee's write is now visible",
     ),
     (
         "ch07_state_composite_alias.vera", "roundtrip", 3, frozenset({
-            "state_get_Option_LInt_R", "state_put_Option_LInt_R",
-            "state_push_Option_LInt_R", "state_pop_Option_LInt_R"}),
-        "(b) `state_*_MaybeInt` -> `state_*_Option_LInt_R`; single spelling, "
+            "state_Option_LInt_R"}),
+        "(b) `state_MaybeInt` -> `state_Option_LInt_R`; single spelling, "
         "so the value is unchanged",
     ),
     (
         "ch07_state_composite_alias.vera", "put_then_read", 42, frozenset({
-            "state_get_Option_LInt_R", "state_put_Option_LInt_R",
-            "state_push_Option_LInt_R", "state_pop_Option_LInt_R"}),
+            "state_Option_LInt_R"}),
         "(b) the same rename with a `match get(())` scrutinee",
     ),
     (
         "ch08_state_alias_per_module.vera", None, 16, frozenset({
-            "state_get_Nat", "state_put_Nat",
-            "state_push_Nat", "state_pop_Nat",
-            "state_get_Option_LInt_R", "state_put_Option_LInt_R",
-            "state_push_Option_LInt_R", "state_pop_Option_LInt_R"}),
+            "state_Nat", "state_Option_LInt_R"}),
         "(b) two modules declare `Hid<T>` differently — the module's `= T` "
         "stays the `Nat` family, the importer's `= Option<T>` renames from "
         "`Hid<Int>` to `Option<Int>`: each resolved in ITS OWN namespace",
@@ -861,8 +846,8 @@ def test_nested_refinements_of_one_base_route_to_their_own_cells(
     that the program runs.  None of the six values is a zero default.
     """
     result = _compile_ok(source, tmp_path)
-    assert len(_families(result.wat)) == 8, (
-        f"{why}: two cells means two four-import families, got "
+    assert len(_families(result.wat)) == 2, (
+        f"{why}: two cells means two globals, got "
         f"{sorted(_families(result.wat))}"
     )
     ran = execute(result)
@@ -1103,9 +1088,9 @@ def test_a_predicate_past_the_cap_is_refused_loudly(tmp_path: Path) -> None:
     The renderer makes the symbol linear, so reaching the cap now needs a
     predicate of roughly the cap's own size — but "roughly" is not "never",
     and an unloadable module is the one outcome that must be impossible.
-    `_register_state_cell` refuses the cell exactly as it refuses one with
+    `_state_cell_refusal` refuses the cell exactly as it refuses one with
     no WASM representation (E607), and the enclosing function is dropped
-    loudly rather than compiled against an import that cannot be named.
+    loudly rather than compiled with an export that cannot be named.
 
     200 conjuncts is chosen over something larger because the PARSER
     recursion-errors on a left-nested chain around 500, so the band where
@@ -1129,14 +1114,14 @@ def test_the_cap_refusal_reaches_the_browser_target_too(
 
     The bug this backstops was a DIVERGENCE — wasmtime could not parse the
     module the browser host ran happily — so a cap enforced anywhere but at
-    emission would reproduce it one cap later.  Refusing at family
-    registration means the oversized import is never written, and the
-    browser bundle's own import synthesis has nothing to bind.
+    emission would reproduce it one cap later.  Refusing before the cell is
+    lowered means the oversized global is never written, and the browser
+    has no cell to read.
 
     So this actually emits the bundle and reads it (PR #1238 review): a test
     named for the second host that only re-read the first host's artefact
     would record coverage that does not exist.  The module the browser is
-    handed carries no `state_*` import at all, which is what makes the two
+    handed exports no cell at all, which is what makes the two
     hosts agree by construction rather than by a second cap.
     """
     from vera.browser.emit import emit_browser_bundle
@@ -1148,16 +1133,11 @@ def test_the_cap_refusal_reaches_the_browser_target_too(
     out_dir = tmp_path / "bundle"
     emit_browser_bundle(result.wasm_bytes, out_dir)
     module = (out_dir / "module.wasm").read_bytes()
-    # The runtime binds `state_*` by splitting import NAMES out of the
-    # module's own import section, so an absent import is an absent binding.
-    assert b"state_get_" not in module, "an oversized cell reached the bundle"
-    assert b"state_push_" not in module
-    runtime = (out_dir / "runtime.mjs").read_text(encoding="utf-8")
-    assert "state_get_" in runtime, (
-        "the runtime's import synthesis should still be present — this test "
-        "is about the module carrying nothing for it to bind, not about the "
-        "runtime losing the feature"
-    )
+    # The runtime reads a cell by its export, so no export is no cell.
+    export = runtime_export(STATE_EXPORT).encode()
+    assert export not in module, "an oversized cell reached the bundle"
+    small = _compile_source(_conjunct_program(1), tmp_path, name="small")
+    assert export in small.wasm_bytes, "a cell's export is not named this way"
 
 
 def test_every_expression_kind_has_a_formatter_arm() -> None:
@@ -1614,5 +1594,5 @@ def test_arm_block_spelling_alone_makes_two_cells(tmp_path: Path) -> None:
     outward read lands on the right one.
     """
     result = _compile_ok(_MERGE_GATE, tmp_path)
-    assert len(_families(result.wat)) == 8, sorted(_families(result.wat))
+    assert len(_families(result.wat)) == 2, sorted(_families(result.wat))
     assert execute(result).value == 4004

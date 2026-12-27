@@ -955,7 +955,7 @@ class InferenceMixin:
 
         The one derivation behind ``old(State<T>)`` and ``new(State<T>)``:
         the snapshot map (``_collect_old_types``) and the import registry
-        (``_state_types``) are keyed by the family, so a read that named the
+        (``_state_cells``) are keyed by the family, so a read that named the
         reference any other way misses a registered entry and the
         ``old(State<T>)`` lowering raises (#914 finding 1).  Naming it here,
         once, is what keeps the three call sites from re-deriving it three

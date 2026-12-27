@@ -613,7 +613,7 @@ class ContractsMixin:
         pre-scan's copy did not exist at all — a `handle[State<Nat>]` written
         in the refinement of a tuple COMPONENT was lowered as a guard here and
         registered by nobody, so a check-green program died at whole-module
-        WAT with `unknown func $vera.state_push_Nat`.  A component that is not
+        WAT with the cell undeclared.  A component that is not
         described by a yielded `_ComponentGuardSite` is one no guard is
         emitted for; that equivalence is the invariant, and it now holds by
         construction rather than by three functions agreeing.
@@ -816,7 +816,7 @@ class ContractsMixin:
         epilogue, so a `handle[State<T>]` or a host-imported builtin written
         in `P` is LOWERED here — `type Big = { @Int | nat_to_int(
         handle[State<Nat>] … ) > 0 && @Int.0 > 5 }` used as a parameter type
-        died at whole-module WAT with `unknown func $vera.state_push_Nat`,
+        died at whole-module WAT with the cell undeclared,
         from a check-green program.  The predicate is reached through the
         ALIAS table rather than structurally from the signature's `TypeExpr`,
         which is why no amount of walking the AST from the body finds it.
@@ -1192,15 +1192,16 @@ class ContractsMixin:
         """Emit instructions to snapshot state at function entry for old().
 
         Walks ensures clauses to find old(State<T>) references.
-        For each unique State<T>, calls the host state_get import and
-        saves the result to a temp local. Registers the mapping on ctx
-        so translate_expr can resolve OldExpr later.
+        For each unique State<T>, reads the cell's global and saves the
+        value to a temp local. Registers the mapping on ctx so
+        translate_expr can resolve OldExpr later.
 
-        Returns WASM instructions (call + local.set) to insert after
-        preconditions and before the function body.  The snapshot calls the
-        cell's `state_get`, so it records the cell on *ctx*, whose record
-        declares it (#1744); its local's width is the cell's own, derived
-        from the type the `old()` names.
+        Returns WASM instructions to insert after preconditions and before
+        the function body.  The snapshot reads the cell, so it records the
+        cell on *ctx*, whose record declares it (#1744).  A `put` in the body
+        replaces the cell's own reference to the value, so the snapshot of a
+        cell that holds a heap pointer is pushed onto the shadow stack where
+        it is taken (#2105); the function's epilogue pops it.
         """
         old_types = self._find_old_state_types(decl)
         if not old_types:
@@ -1211,21 +1212,15 @@ class ContractsMixin:
 
         for type_name in sorted(old_types):
             type_arg = old_types[type_name]
-            # The WASM type for this State<T>: the cell's width, the one
-            # `_declare_state_cell` declares its imports at.
-            wasm_t = self._type_expr_to_wasm_type(type_arg)
-            if wasm_t is None or wasm_t == "unsupported":
-                continue
-            # Allocate a temp local for the snapshot
-            local_idx = ctx.alloc_local(wasm_t)
-            # Emit: call $vera.state_get_<Type> ; local.set <idx>.
-            # #914: mangle so a composite State<T> old()-read matches the
-            # mangled import identifier emitted by `assembly.py`.
-            instrs.append(f"call $vera.state_get_{mangle_type_name(type_name)}")
-            instrs.append(f"local.set {local_idx}")
-            ctx._use_cell(CellNames(
+            cell = ctx._use_cell(CellNames(
                 family=type_name, base=self._family_base_te(type_arg),
                 type_expr=type_arg))
+            local_idx = ctx.alloc_local(cell.wasm_type)
+            instrs.append(f"global.get {cell.symbol}")
+            instrs.append(f"local.set {local_idx}")
+            if cell.pointer:
+                ctx.needs_alloc = True
+                instrs.extend(gc_shadow_push(local_idx))
             old_locals[type_name] = local_idx
 
         if old_locals:

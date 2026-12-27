@@ -1718,10 +1718,8 @@ class TestBrowserState:
         assert node_result["value"] == py_result.value
 
     def test_state_composite_type_arg_parity(self, tmp_path: Path) -> None:
-        """#914: `State<Option<Int>>` — the mangled `state_*` import names
-        (`state_get_Option_LInt_R` etc.) are discovered and paired into one
-        cell by the Node runtime's import regex exactly as the Python host
-        does, so a composite State roundtrips identically in both runtimes."""
+        """#914: a composite `State<Option<Int>>` roundtrips identically
+        in both runtimes."""
         source = """\
 public fn main(@Unit -> @Int)
   requires(true)
@@ -1827,7 +1825,7 @@ public fn read_default(@Unit -> @Int)
 
     def test_state_adt_default_read_parity(self, tmp_path: Path) -> None:
         """#920: a user-ADT `State<Box>` READ before any `put`.  A bare ADT
-        name mangles to itself (`state_get_Box`, no ``Float`` substring), so the
+        name mangles to itself (`Box`, no ``Float`` substring), so the
         pre-#920 browser default seeded it with ``BigInt(0)`` — which threw on
         the i32 heap-pointer import exactly like ``State<Option<Int>>``.  Guards
         the whole pointer-typed-`State` class (not just generic composites)

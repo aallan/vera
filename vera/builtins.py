@@ -28,8 +28,7 @@ generation can emit, in the order a module declares them: the families in
 :data:`HOST_FAMILIES`' order, and the rows of a family in the order they are
 listed here.  That order is load-bearing.  The io rows are listed by name,
 while the http, async, db and random rows keep the order the modules have
-always declared them in, which is not sorted.  A per-instance row (a ``State`` cell by its type) is one row,
-declared once for each instance a module uses.
+always declared them in, which is not sorted.
 
 What a call's emitter is handed is its record's :class:`Binding`, the
 argument convention that emitter takes.
@@ -826,8 +825,6 @@ class Gate(enum.Enum):
     """The module used it: code generation recorded its name."""
     FLAG = "flag"
     """A flag of code generation holds: every row of the family."""
-    CELL = "cell"
-    """Once for each ``State`` cell the module uses."""
 
 
 @dataclass(frozen=True)
@@ -843,13 +840,9 @@ class HostImport:
 
     name: str
     family: str
-    #: WAT value types.  In a ``State`` row, ``"C"`` stands for the cell's
-    #: type.
+    #: WAT value types.
     params: tuple[str, ...] = ()
     results: tuple[str, ...] = ()
-    #: ``"cell"`` for a ``State`` row, declared once per cell under the
-    #: cell's family (``state_get_Int``), or ``""``.
-    instance: str = ""
     #: The built-in or effect operation the import implements; empty for
     #: the runtime's own imports.
     serves: str = ""
@@ -900,7 +893,6 @@ HOST_FAMILIES: tuple[HostFamily, ...] = (
     HostFamily("hash", Style.GROUPED, Gate.NAMES),
     HostFamily("contract", Style.GROUPED, Gate.FLAG),
     HostFamily("trap", Style.GROUPED, Gate.FLAG),
-    HostFamily("state", Style.GROUPED, Gate.CELL),
 )
 
 
@@ -975,11 +967,6 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
     # --- The two signals a failing check calls before it traps (#1479) -----
     HostImport(CONTRACT_SIGNAL, "contract", ("i32", "i32"), wasi=_BOTH),
     HostImport(TRAP_SIGNAL, "trap", line=TRAP_IMPORT_WAT, wasi=_BOTH),
-    # --- State<T>: four imports per cell, its family mangled (#914) ---------
-    HostImport("state_get", "state", (), ("C",), "cell", serves="State.get"),
-    HostImport("state_put", "state", ("C",), (), "cell", serves="State.put"),
-    HostImport("state_push", "state", (), (), "cell"),
-    HostImport("state_pop", "state", (), (), "cell"),
 )
 
 #: The rows by name.
@@ -992,20 +979,9 @@ def family_rows(family: str) -> Iterator[HostImport]:
     return (row for row in HOST_IMPORTS if row.family == family)
 
 
-#: The ``instance`` of a ``State`` row: named by :func:`cell_lines`.
-CELL = "cell"
-
-_CELL_ROWS = tuple(row for row in HOST_IMPORTS if row.instance == CELL)
-
-
 def host_import(name: str) -> HostImport | None:
-    """The row a declared import *name* is an instance of, or None: the
-    row's own name, or a ``State`` cell's, the row's name and the cell's
-    family (``state_get_Int``)."""
-    row = HOST_IMPORT_BY_NAME.get(name)
-    if row is not None:
-        return row
-    return next((r for r in _CELL_ROWS if name.startswith(r.name + "_")), None)
+    """The row that declares import *name*, or None."""
+    return HOST_IMPORT_BY_NAME.get(name)
 
 
 def wasi_refused(world: str) -> tuple[str, ...]:
@@ -1031,7 +1007,7 @@ def _func(name: str, params: tuple[str, ...], results: tuple[str, ...],
 def import_line(name: str) -> str:
     """The declaration of import *name*, a row's name."""
     row = HOST_IMPORT_BY_NAME.get(name)
-    if row is None or row.instance == CELL:
+    if row is None:
         raise KeyError(f"no host import declares {name!r}")
     if row.line:
         return row.line
@@ -1043,19 +1019,6 @@ def declaration_lines(family: str, names: Collection[str]) -> list[str]:
     """The declarations of *family*'s imports among *names*, in the
     family's row order."""
     return [import_line(row.name) for row in family_rows(family) if row.name in names]
-
-
-def cell_lines(family_symbol: str, wasm_type: str) -> list[str]:
-    """The four declarations of a ``State`` cell, its family mangled."""
-    lines: list[str] = []
-    for row in family_rows("state"):
-        name = f"{row.name}_{family_symbol}"
-        params = tuple(wasm_type if p == "C" else p for p in row.params)
-        results = tuple(wasm_type if r == "C" else r for r in row.results)
-        lines.append(
-            f'  (import "vera" "{name}" '
-            f"{_func(name, params, results, _STYLE[row.family])})")
-    return lines
 
 
 def _validate() -> None:
@@ -1076,12 +1039,6 @@ def _validate() -> None:
     for row in HOST_IMPORTS:
         if not set(row.wasi) <= set(_BOTH):  # pragma: no cover — table typo
             raise ValueError(f"host import {row.name}: unknown WASI world in {row.wasi}")
-    for row in HOST_IMPORTS:
-        slots = {t for t in (*row.params, *row.results) if t.isupper()}
-        if slots - ({"C"} if row.instance == CELL else set()):  # pragma: no cover
-            raise ValueError(
-                f"host import {row.name}: placeholders {sorted(slots)} outside"
-                f" a State cell's row")
 
 
 _validate()

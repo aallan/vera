@@ -2287,11 +2287,10 @@ class TestMangleInjectivity:
         """Every canonical rendering mangles to ``[A-Za-z0-9_]`` only (#1219).
 
         The mangler's output alphabet is the WAT ``idchar`` set intersected
-        with the SMT-LIB simple-symbol set intersected with what a JS
-        ``.match(/^state_get_(.+)$/)`` hands back unchanged — i.e. plain
+        with the SMT-LIB simple-symbol set, i.e. plain
         identifier characters.  Pre-#1219 the escape covered only the
         ``Head<arg, arg>`` grammar, so a family whose resolution rendered a
-        function type emitted ``$vera.state_get_Option_Lfn(Int -> Int)…`` and
+        function type emitted ``$state_Option_Lfn(Int -> Int)…`` and
         the WAT parser rejected the module; ``naming.family_name`` gated on
         :func:`vera.naming.is_ref_spellable` to avoid ever producing one.
         With the mangler total, the gate can go.
@@ -2319,7 +2318,7 @@ class TestMangleInjectivity:
         Each cluster is a pair the *checker* keeps apart and whose mangled
         family names must therefore differ.  A collision here is a wrong-cell
         write (#1218's failure mode one level down): two `State<T>` cells the
-        checker typed as two would share one host import.
+        checker typed as two would share one global.
         """
         from vera.monomorphize import mangle_type_name
 

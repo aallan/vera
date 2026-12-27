@@ -55,7 +55,6 @@ from vera.prelude import in_library_namespace
 from vera.builtins import (
     ABILITY_INTRINSICS,
     BUILTINS,
-    CELL,
     HOST_FAMILIES,
     HOST_IMPORTS,
     INTRINSICS,
@@ -104,7 +103,6 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/runtime/http.py",
     "vera/runtime/inference.py",
     "vera/runtime/random.py",
-    "vera/runtime/state.py",
     "vera/browser/runtime.mjs",
     "vera/codegen/api.py",
     "vera/codegen/wasi.py",
@@ -387,7 +385,8 @@ _EVERY_BUILTIN_IMPORTS = (
 #: `write_bytes`, #1711; `read_key_byte` and `read_stdin_byte`, #1731)
 #: where the registry's order puts them, and without `read_file`,
 #: `write_file`, `read_char` and `read_line`, which the module defines over
-#: those four (#1731).
+#: those four (#1731), and a `State` cell's four, a global of the module's
+#: own (#2105).
 _EVERY_EFFECT_IMPORTS = (
     '(import "vera" "args" (func $vera.args (result i32 i32)))',
     '(import "vera" "exit" (func $vera.exit (param i64)))',
@@ -414,10 +413,6 @@ _EVERY_EFFECT_IMPORTS = (
     '(import "vera" "random_bool" (func $vera.random_bool (result i32)))',
     '(import "vera" "contract_fail" (func $vera.contract_fail (param i32 i32)))',
     '(import "vera" "trap" (func $vera.trap (param i32 i32 i32)))',
-    '(import "vera" "state_get_Int" (func $vera.state_get_Int (result i64)))',
-    '(import "vera" "state_put_Int" (func $vera.state_put_Int (param i64)))',
-    '(import "vera" "state_push_Int" (func $vera.state_push_Int))',
-    '(import "vera" "state_pop_Int" (func $vera.state_pop_Int))',
 )
 
 
@@ -449,9 +444,8 @@ def test_the_goldens_declare_every_row() -> None:
         found = _IMPORT_LINE.match(line)
         assert found is not None, line
         name = found.group(1)
-        row = host_import(name) or next(
-            r for r in HOST_IMPORTS
-            if r.instance == CELL and name.startswith(r.name + "_"))
+        row = host_import(name)
+        assert row is not None, name
         rows.add(row.name)
     assert rows == {row.name for row in HOST_IMPORTS}
 
@@ -644,7 +638,7 @@ def _line_types(line: str) -> tuple[list[str], list[str]]:
     return params, results
 
 
-def _host_env(own_lines: dict[str, str], state_types: list[Any]) -> Any:
+def _host_env(own_lines: dict[str, str]) -> Any:
     """A `HostEnv` whose own bindings stand in for `execute()`'s closures,
     each typed as the module declares it."""
     import wasmtime
@@ -657,22 +651,20 @@ def _host_env(own_lines: dict[str, str], state_types: list[Any]) -> Any:
                                  [getattr(wasmtime.ValType, r)() for r in results])
 
     own = {name: (func_type(line), lambda *_a: None) for name, line in own_lines.items()}
-    return HostEnv(own=own, state_types=state_types, initial_state=None, state_store={},
-                   env_vars={}, future_store={}, host_store_refs={})
+    return HostEnv(own=own, env_vars={}, future_store={}, host_store_refs={})
 
 
 _OWN_FAMILIES = frozenset({"io", "contract", "trap", "wrap"})
 
 
-def _bound(declared: dict[str, str],
-           state_types: list[Any] | None = None) -> dict[str, tuple[list[str], list[str]]]:
+def _bound(declared: dict[str, str]) -> dict[str, tuple[list[str], list[str]]]:
     """What `bind_host_imports` defines for a module that declares
     *declared*, `execute()`'s own bindings stood in for."""
     from vera.codegen.api import bind_host_imports
 
     own = {n: line for n, line in declared.items()
            if (row := host_import(n)) is not None and row.family in _OWN_FAMILIES}
-    env = _host_env(own, state_types or [])
+    env = _host_env(own)
     linker: Any = _RecordingLinker()
     try:
         bind_host_imports(linker, [("vera", n) for n in declared], env)
@@ -689,7 +681,7 @@ def test_python_host_binds_every_effect_import_at_its_types() -> None:
     compiled = pipeline.compile(_EVERY_EFFECT)
     assert compiled.ok, [d.description for d in compiled.diagnostics]
     declared = _declared(compiled.wat)
-    bound = _bound(declared, compiled.result.state_types)
+    bound = _bound(declared)
     assert set(bound) == set(declared)
     for name, line in declared.items():
         assert bound[name] == _line_types(line), name
@@ -756,28 +748,18 @@ def test_an_import_no_binder_defines_is_refused_naming_its_row(
         api.execute(pipeline.compile(_RANDOM).result)
 
 
-def _roster() -> list[tuple[str, str, str]]:
-    """The browser runtime's roster: each row's name, family and instance."""
+def _roster() -> list[tuple[str, str]]:
+    """The browser runtime's roster: each row's name and family."""
     text = (ROOT / "vera" / "browser" / "runtime.mjs").read_text(encoding="utf-8")
     block = text.split("// render_lists:begin host-imports\n")[1].split(
         "// render_lists:end host-imports\n")[0]
-    return re.findall(r'^  \["([^"]+)", "([^"]+)", "([^"]*)"\],$', block, re.MULTILINE)
-
-
-def _roster_row(name: str, rows: dict[str, tuple[str, str]]) -> str | None:
-    """The roster row a declared import is an instance of, as the runtime's
-    `hostImportRow` reads it."""
-    base = name.split("$")[0]
-    if base in rows:
-        return base
-    return next((row for row, (_family, instance) in rows.items()
-                 if instance == CELL and name.startswith(row + "_")), None)
+    return re.findall(r'^  \["([^"]+)", "([^"]+)"\],$', block, re.MULTILINE)
 
 
 def test_the_roster_is_the_registrys() -> None:
     """The browser runtime's roster lists every row, in the registry's
-    order, with its family and instance."""
-    assert _roster() == [(row.name, row.family, row.instance) for row in HOST_IMPORTS]
+    order, with its family."""
+    assert _roster() == [(row.name, row.family) for row in HOST_IMPORTS]
 
 
 _CORPUS = parseable(sorted(
@@ -793,10 +775,8 @@ def test_a_corpus_modules_imports_are_roster_rows(path: Path) -> None:
     if compiled._result is None or not compiled.result.ok:
         pytest.skip("the program does not compile (a negative fixture)")
     declared = _declared(compiled.result.wat)
-    rows = {name: (family, instance) for name, family, instance in _roster()}
-    for name in declared:
-        assert _roster_row(name, rows) is not None, name
-    assert set(_bound(declared, compiled.result.state_types)) == set(declared)
+    assert set(declared) <= dict(_roster()).keys()
+    assert set(_bound(declared)) == set(declared)
 
 
 @needs_node
@@ -829,11 +809,11 @@ def test_the_browser_refuses_an_import_it_leaves_unbound(tmp_path: Path) -> None
 
     browser = HARNESS.parent
     runtime = (browser / "runtime.mjs").read_text(encoding="utf-8")
-    roster_end = ("].map(([name, family, instance]) => [name, { name, family, instance }]));\n"
+    roster_end = ("].map(([name, family]) => [name, { name, family }]));\n"
                   "// render_lists:end host-imports\n")
     assert runtime.count(roster_end) == 1
     (tmp_path / "runtime.mjs").write_text(
-        runtime.replace(roster_end, '  ["stand_in", "math", ""],\n' + roster_end),
+        runtime.replace(roster_end, '  ["stand_in", "math"],\n' + roster_end),
         encoding="utf-8")
     shutil.copy(HARNESS, tmp_path / HARNESS.name)
     compiled = pipeline.compile(_SIN).result
@@ -858,30 +838,19 @@ class _Module:
 
     def __init__(self, lines: list[str]) -> None:
         self.wat = "\n".join(lines) + "\n"
-        self.state_types: list[Any] = []
-
-
-def _planted(row: Any) -> tuple[str, str]:
-    """An import of *row* and its declaration: the row's own name, or its
-    `State` cell's at `Int`."""
-    if row.instance == CELL:
-        name = f"{row.name}_Int"
-        return name, next(line for line in registry.cell_lines("Int", "i64")
-                          if f'"{name}"' in line)
-    return row.name, import_line(row.name)
 
 
 @pytest.mark.parametrize("world", [registry.WASI_CLI, registry.WASI_SERVER])
 @pytest.mark.parametrize("row", HOST_IMPORTS, ids=[row.name for row in HOST_IMPORTS])
 def test_wasi_follows_the_rows_worlds(row: Any, world: str) -> None:
     """Each world's gate refuses a module declaring an import of a row whose
-    worlds lack it, naming the import (a flag family's and a cell's among
+    worlds lack it, naming the import (a flag family's among
     them), and admits one whose row's worlds hold it, which the world's
     import parser then reads: no row reaches the parser's out-of-sync
     error."""
     from vera.codegen import wasi
 
-    name, line = _planted(row)
+    name, line = row.name, import_line(row.name)
     module: Any = _Module([line])
     cli = world == registry.WASI_CLI
     gate = wasi._gate_families if cli else wasi._gate_families_server
@@ -1342,7 +1311,7 @@ public fn main(@Unit -> @Int)
     [
         pytest.param(_APPLY_FN, 16, "call_indirect", id="apply_fn"),
         pytest.param(_STATE_CLAUSES, 42, "i64.mul", id="state_clause_and_resume"),
-        pytest.param(_STATE_OPS, 42, "call $vera.state_put_Int", id="effect_op_put_get"),
+        pytest.param(_STATE_OPS, 42, "global.set $state_Int", id="effect_op_put_get"),
         pytest.param(_THROW, 42, "throw $exn_Int", id="effect_op_throw"),
         pytest.param(_GENERIC, 7, "call $:pick$Int", id="generic_rewrite"),
     ],
@@ -1537,4 +1506,3 @@ def test_a_host_effects_operations_each_have_a_row(effect: str) -> None:
 def test_the_host_families_are_the_imports_families() -> None:
     assert [f for f in _families() if any(r.family == f for r in HOST_IMPORTS)] == list(
         _families())
-    assert all(row.instance in ("", CELL) for row in HOST_IMPORTS)
