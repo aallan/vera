@@ -1,6 +1,6 @@
--- Chapter 9: Regular Expression Matching (§9.6.15)
+-- Chapter 9: Regular Expression Matching (§9.6.20)
 -- Tests: regex_match, regex_find, regex_find_all, regex_replace
--- Level: run (requires WASM execution with host bindings)
+-- Level: run
 public fn main(@Unit -> @Unit)
   requires(true)
   ensures(true)

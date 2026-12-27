@@ -896,6 +896,10 @@ DELIBERATE: dict[tuple[str, str], str] = {
         "while it runs, so it is rendered before any table exists"),
     ("vera/naming.py", "slot_name"): (
         "a slot's name, rendered by `_resolve` for the same reason"),
+    ("vera/naming.py", "declared_adt_name"): (
+        "the data type a handler's signature names: the typed program asks "
+        "it to judge its `handle` (`vera.typed.Handler`), before it has a "
+        "type table"),
     ("vera/obligations/table.py", "_Builder._construction_components"): (
         "the obligation table's projection of a requirement the checker "
         "recorded onto a construction's children, by the typed program's "
@@ -925,8 +929,6 @@ KNOWN: dict[tuple[str, str], str] = {
         "a refinement guard's `Tuple`, through the alias table"),
     ("vera/codegen/contracts.py", "ContractsMixin._resolve_type_alias"): (
         "an alias's body, for the refinement guards"),
-    ("vera/codegen/core.py", "CodeGenerator._declared_adt_name"): (
-        "the data type a handler's signature names, for `vera serve`"),
     ("vera/codegen/core.py", "CodeGenerator._type_expr_to_wasm_type"): (
         "a written type's WASM width: signatures, closures, contracts, "
         "registration, compilability"),

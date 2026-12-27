@@ -220,6 +220,7 @@ public fn everything(@Json, @HtmlNode, @Decimal, @Request -> @Response)
   ensures(true)
   effects(pure)
 {
+  let @Result<Bool, String> = regex_match("a", "a");
   Response(200, map_new(), "")
 }
 """

@@ -1998,8 +1998,9 @@ _NC = "  requires(true)\n  ensures(true)\n  effects(pure)\n"
 
 
 def prelude_generics() -> dict[str, ast.FnDecl]:
-    """The prelude's generic functions, as the prelude declares them."""
-    from vera.prelude import inject_prelude
+    """The prelude's generic functions a program can call, as the prelude
+    declares them: not those in the library's reserved namespace (E154)."""
+    from vera.prelude import in_library_namespace, inject_prelude
 
     program = vera_pipeline.parse(
         "public fn main(@Unit -> @Int)\n" + _NC + "{\n  1\n}\n").program
@@ -2007,6 +2008,7 @@ def prelude_generics() -> dict[str, ast.FnDecl]:
     return {
         tld.decl.name: tld.decl for tld in program.declarations
         if isinstance(tld.decl, ast.FnDecl) and tld.decl.forall_vars
+        and not in_library_namespace(tld.decl.name)
     }
 
 

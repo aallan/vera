@@ -472,12 +472,14 @@ public fn aone(@Int -> @Int)
     def test_every_reserved_name_is_held_back(self, tmp_path: Path) -> None:
         """MEASURED over the LIVE reservation, once per name the prelude
         provides: two modules declaring it differently are each refused at
-        check (E158), never qualified apart.
+        check, never qualified apart.  E158 refuses a name a program can
+        write, and E154 a name in the library's reserved namespace, which
+        the library's own data types have.
 
         Parameterless over the LIVE set, so a prelude ADT added later is
         covered without this cell being edited.
         """
-        from vera.prelude import prelude_adt_names
+        from vera.prelude import in_library_namespace, prelude_adt_names
 
         reserved = sorted(prelude_adt_names())
         assert reserved, "the prelude declares no ADTs — the set is empty"
@@ -517,8 +519,9 @@ public fn bone(@Int -> @Int)
                 tmp_path / f"reserved-{name}",
                 {"liba.vera": liba, "libb.vera": libb, "main.vera": _ENTRY},
             )
-            assert ("E158", "liba.vera") in refusals, (name, refusals)
-            assert ("E158", "libb.vera") in refusals, (name, refusals)
+            code = "E154" if in_library_namespace(name) else "E158"
+            assert (code, "liba.vera") in refusals, (name, refusals)
+            assert (code, "libb.vera") in refusals, (name, refusals)
             checked += 1
         assert checked == len(reserved)
 

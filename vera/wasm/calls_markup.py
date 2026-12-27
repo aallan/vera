@@ -1,13 +1,7 @@
-"""Regex and async translation mixin for WasmContext.
+"""Async translation mixin for WasmContext.
 
-Handles: Regex (match, find, find_all, replace), and async/await (#841:
-fused concurrent lowering for ``async(Http.get/post(...))``, identity
-otherwise).
-
-A regex operation is a thin wrapper around a host import: the matching
-lives in the Python runtime (api.py + runtime/) and the JS runtime
-(runtime.mjs).  JSON, Markdown and HTML are not here: they are the standard
-library's Vera code (``vera/library/``), compiled into the module.
+Handles ``async`` and ``await`` (#841): the fused concurrent lowering for
+``async(Http.get/post(...))``, and the identity otherwise.
 """
 
 from __future__ import annotations
@@ -20,91 +14,7 @@ from vera.wasm.helpers import WasmSlotEnv
 
 
 class CallsMarkupMixin:
-    """Methods for translating Regex and async built-ins."""
-
-    # ---- Regex host-import builtins -------------------------------------
-
-    def _translate_regex_match(
-        self, input_arg: ast.Expr, pattern_arg: ast.Expr,
-        env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """regex_match(input, pattern) → Result<Bool, String> via host import.
-
-        Two string args → (i32, i32, i32, i32) → call $vera.regex_match → i32.
-        """
-        in_instrs = self.translate_expr(input_arg, env)
-        pat_instrs = self.translate_expr(pattern_arg, env)
-        if in_instrs is None or pat_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("regex_match")
-        ins: list[str] = []
-        ins.extend(in_instrs)
-        ins.extend(pat_instrs)
-        ins.append("call $vera.regex_match")
-        return ins
-
-    def _translate_regex_find(
-        self, input_arg: ast.Expr, pattern_arg: ast.Expr,
-        env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """regex_find(input, pattern) → Result<Option<String>, String>.
-
-        Two string args → (i32, i32, i32, i32) → call $vera.regex_find → i32.
-        """
-        in_instrs = self.translate_expr(input_arg, env)
-        pat_instrs = self.translate_expr(pattern_arg, env)
-        if in_instrs is None or pat_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("regex_find")
-        ins: list[str] = []
-        ins.extend(in_instrs)
-        ins.extend(pat_instrs)
-        ins.append("call $vera.regex_find")
-        return ins
-
-    def _translate_regex_find_all(
-        self, input_arg: ast.Expr, pattern_arg: ast.Expr,
-        env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """regex_find_all(input, pattern) → Result<Array<String>, String>.
-
-        Two string args → (i32, i32, i32, i32) → call → i32.
-        """
-        in_instrs = self.translate_expr(input_arg, env)
-        pat_instrs = self.translate_expr(pattern_arg, env)
-        if in_instrs is None or pat_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("regex_find_all")
-        ins: list[str] = []
-        ins.extend(in_instrs)
-        ins.extend(pat_instrs)
-        ins.append("call $vera.regex_find_all")
-        return ins
-
-    def _translate_regex_replace(
-        self, input_arg: ast.Expr, pattern_arg: ast.Expr,
-        replacement_arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """regex_replace(input, pattern, replacement) → Result<String, String>.
-
-        Three string args → (i32, i32, i32, i32, i32, i32) → call → i32.
-        """
-        in_instrs = self.translate_expr(input_arg, env)
-        pat_instrs = self.translate_expr(pattern_arg, env)
-        rep_instrs = self.translate_expr(replacement_arg, env)
-        if in_instrs is None or pat_instrs is None or rep_instrs is None:
-            return None
-        self.needs_alloc = True
-        self._host_imports_used.add("regex_replace")
-        ins: list[str] = []
-        ins.extend(in_instrs)
-        ins.extend(pat_instrs)
-        ins.extend(rep_instrs)
-        ins.append("call $vera.regex_replace")
-        return ins
+    """Methods for translating the async built-ins."""
 
     # ---- Async builtins (#841) ----------------------------------------
 

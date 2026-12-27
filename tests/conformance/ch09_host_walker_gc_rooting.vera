@@ -82,8 +82,12 @@ public fn test_md_parse_many_headings(@Unit -> @Int)
 {
   let @String = string_repeat("# heading\n\nparagraph text\n\n", 200);
   match md_parse(@String.0) {
-    Ok(_) -> 0,
-    Err(_) -> 1
+    MdDocument(@Array<MdBlock>) -> if array_length(@Array<MdBlock>.0) == 400 then {
+      0
+    } else {
+      1
+    },
+    _ -> 1
   }
 }
 

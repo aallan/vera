@@ -178,7 +178,12 @@ def blank_block_comments(source: str) -> tuple[str, int | None]:
     and raises E020 from its own scan.  Kept because the blanking pass
     already knows the answer, and a caller that blanks without diagnosing
     would otherwise have no way to notice.
+
+    A source with no ``{-`` holds no block comment and is returned as it
+    is, without the scan.
     """
+    if "{-" not in source:
+        return source, None
     spans = scan_comments(source)
     chars = list(source)
     unterminated: int | None = None
@@ -278,8 +283,11 @@ def annotation_labels(source: str) -> tuple[AnnotationLabel, ...]:
 
     Unterminated ones are skipped: they are already an E021 parse error,
     and their extent runs to end of input, so treating one as a label
-    would attach the rest of the file to a binding.
+    would attach the rest of the file to a binding.  A source with no
+    ``/*`` holds none, and is not scanned.
     """
+    if "/*" not in source:
+        return ()
     labels: list[AnnotationLabel] = []
 
     for span in scan_comments(source):
@@ -307,8 +315,12 @@ def find_comment_problems(source: str) -> list[CommentProblem]:
     unexpected ``/`` — because the grammar only ever sees the wreckage
     a malformed comment leaves behind.  Detecting them during the scan
     that already knows where every comment starts and ends lets the
-    parser name the real problem and point at the delimiter.
+    parser name the real problem and point at the delimiter.  Each is a
+    fault of a block or an annotation comment, so a source with neither
+    opener has none, and is not scanned.
     """
+    if "{-" not in source and "/*" not in source:
+        return []
     problems: list[CommentProblem] = []
 
     for span in scan_comments(source):
