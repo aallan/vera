@@ -288,6 +288,33 @@ def test_repro_a_match_arm_answers_the_same_in_either_order() -> None:
         assert "precondition" in _trap(source, "main_go", 50)
 
 
+_BEFORE_A_JOIN = """\
+public fn main_go(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(<Exn<Int>>)
+{{
+  {body}
+}}
+"""
+
+
+@pytest.mark.parametrize("body", [
+    "let @Int = 100 / @Int.0; "
+    "let @Int = if @Int.1 == 0 then { throw(0) } else { 1 }; 3",
+    "100 / @Int.0 + (if @Int.0 == 0 then { throw(0) } else { 1 })",
+    "100 / @Int.0 + (match @Int.0 { 0 -> throw(0), _ -> 1 })",
+], ids=["statement", "if_operand", "match_operand"])
+def test_repro_a_row_before_a_join_is_not_proved_by_its_throwing_arm(
+        body: str) -> None:
+    """That the arm was not taken is learned at the join's exit (#2072):
+    the division before it has run by then, on 0."""
+    source = _BEFORE_A_JOIN.format(body=body)
+    assert [o.status for o in _verify(source).obligations
+            if o.kind == "div_zero"] == ["violated"]
+    assert "division by zero" in _trap(source, "main_go", 0)
+
+
 # =====================================================================
 # A fact the callee states of its argument's range (`k`), with `g`'s
 # postcondition, bounds the parameter: learned at the call AFTER the
@@ -1040,6 +1067,9 @@ POINT_SITES: dict[tuple[str, str, str, int], tuple[str, str]] = {
     ("smt.py", "_translate_arm", "stamped_at", 0): (
         "a translated arm's facts, at its body's entry",
         "test_repro_a_match_arm_answers_the_same_in_either_order"),
+    ("smt.py", "_completed", "stamped_at", 0): (
+        "that no arm that ends the run was taken (#2072), at the join's exit",
+        "test_repro_a_row_before_a_join_is_not_proved_by_its_throwing_arm"),
     ("verifier.py", "_enter_match_arm", "stamped_at", 0): (
         "the facts a walk publishes for an arm, at its body's entry",
         "test_repro_a_subpattern_nat_is_not_proved_by_a_later_call"),
