@@ -19,7 +19,7 @@ the one place they are written.  A new parser or a third `Async` function
 fails here until the spec names it.
 
 The names this change removed, with no alias, are `REMOVED`, the one
-list of them: the refusal tests in `test_string_classifiers_509.py` read
+list of them: the refusal tests in `test_unicode_text_509.py` read
 it, and so does the scan at the end of this file, which holds every
 tracked file outside the records of history to naming none of them.
 """
@@ -141,7 +141,7 @@ def test_the_rule_accepts(name: str) -> None:
 _MAY_NAME = (
     "CHANGELOG.md", "HISTORY.md", "changelog.d/",
     "tests/test_builtin_names_509.py",
-    "tests/test_string_classifiers_509.py",
+    "tests/test_unicode_text_509.py",
 )
 
 _NAMED = re.compile(r"(?<!not `)\b(" + "|".join(REMOVED) + r")\b")

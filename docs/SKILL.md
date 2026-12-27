@@ -128,7 +128,7 @@ Terminal Vera programs (animation via `IO.sleep` + cursor control via ANSI) need
 
 ### WASI Preview 2 compilation
 
-`vera compile --target wasi-p2` emits a binary WebAssembly *component* that runs under any stock wasip2 host with no Vera bindings: `wasmtime run file.wasm` runs it.  A program with a `handle[Exn<E>]` needs `wasmtime run -W exceptions=y file.wasm`, and the same option on `wasmtime serve`.  The target covers the **IO and Random host families only**; a program using any other host family (Http, Regex, Inference, State, Async, DB) is rejected with a diagnostic naming the family.  JSON, Markdown, HTML, `Decimal` and the maths functions are not host families: they are the module's own code, so a program that uses them runs.  `Map` and `Set` are not host families: the module carries their operations, so both worlds run every instance code generation builds; a `Map` or `Set` with an `Array` key, value or element is refused at check (`E135`).  `vera run --target wasi-p2 file.vera` executes the component under the built-in wasip2 host with the usual output/trap reporting.  Divergences inherent to WASI 0.2 (exit codes collapse to 0/1; no structured trap frames) are documented in [spec chapter 13](https://github.com/aallan/vera/blob/main/spec/13-wasi.md).  `--world server` packages a `handle(Request -> Response)` program (the `<HttpServer>` effect) as a `wasi:http/incoming-handler` component that stock `wasmtime serve` runs. Headers work via in-guest String maps; of the IO operations that world implements `IO.print`, `IO.stderr`, `IO.time` and `IO.sleep`, and rejects stdin (`IO.read_line`, `IO.read_char`), the filesystem (`IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`), `IO.args`, `IO.get_env` and `IO.exit` (spec §13.7).
+`vera compile --target wasi-p2` emits a binary WebAssembly *component* that runs under any stock wasip2 host with no Vera bindings: `wasmtime run file.wasm` runs it.  A program with a `handle[Exn<E>]` needs `wasmtime run -W exceptions=y file.wasm`, and the same option on `wasmtime serve`.  The target covers the **IO and Random host families only**; a program using any other host family (Http, Inference, State, Async, DB) is rejected with a diagnostic naming the family.  JSON, Markdown, HTML, `Decimal`, the regular expressions and the maths functions are not host families: they are the module's own code, so a program that uses them runs.  `Map` and `Set` are not host families: the module carries their operations, so both worlds run every instance code generation builds; a `Map` or `Set` with an `Array` key, value or element is refused at check (`E135`).  `vera run --target wasi-p2 file.vera` executes the component under the built-in wasip2 host with the usual output/trap reporting.  Divergences inherent to WASI 0.2 (exit codes collapse to 0/1; no structured trap frames) are documented in [spec chapter 13](https://github.com/aallan/vera/blob/main/spec/13-wasi.md).  `--world server` packages a `handle(Request -> Response)` program (the `<HttpServer>` effect) as a `wasi:http/incoming-handler` component that stock `wasmtime serve` runs. Headers work via in-guest String maps; of the IO operations that world implements `IO.print`, `IO.stderr`, `IO.time` and `IO.sleep`, and rejects stdin (`IO.read_line`, `IO.read_char`), the filesystem (`IO.read_file`, `IO.write_file`, `IO.read_bytes`, `IO.write_bytes`), `IO.args`, `IO.get_env` and `IO.exit` (spec §13.7).
 
 To run the WASM directly in Node.js:
 
@@ -827,7 +827,7 @@ All built-in functions follow predictable naming patterns. When guessing a funct
 | `domain_is_predicate` | Boolean predicates | `float_is_nan`, `string_is_digit` |
 | Prefix-less | Math universals and float constants only | `abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `pow`, `sign`, `clamp`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `log`, `log2`, `log10`, `pi`, `e`, `nan`, `infinity` |
 
-**String operations always use `string_` prefix**: `string_contains`, `string_starts_with`, `string_split`, `string_join`, `string_strip`, `string_upper`, `string_lower`, `string_replace`, `string_index_of`, `string_char_code`, `string_from_char_code`, `string_chars`, `string_lines`, `string_words`, `string_reverse`, `string_trim_start`, `string_trim_end`, `string_pad_start`, `string_pad_end`, `string_capitalize`, and the predicates `string_is_digit`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_whitespace`, `string_is_upper`, `string_is_lower`. **Predicates use `domain_is_`**: `float_is_nan`, `string_is_digit`. **JSON typed accessors use `json_as_` and `json_get_` prefixes**: `json_as_string`/`number`/`bool`/`int`/`array`/`object` for Layer-1 coercions; `json_get_string`/`number`/`bool`/`int`/`array` for Layer-2 compound field accessors. **Type conversions use `source_to_target`**, each side a domain: `int_to_float` (not `to_float`), `float_to_int`, `int_to_nat`, `int_to_string` (not `to_string`). Math functions (`abs`, `min`, `max`, etc.) and float constants (`nan`, `infinity`) need no prefix, because they are universally understood mathematical names. **The parsers are `parse_type`**: `parse_int`, `parse_nat`, `parse_float64` and `parse_bool`, each returning a `Result`. `async` and `await`, the two functions of the `Async` effect, have no domain either. The domains are `array`, `base64`, `bool`, `byte`, `bytes`, `decimal`, `float`, `html`, `int`, `json`, `map`, `md`, `nat`, `option`, `regex`, `result`, `set`, `string` and `url`. **Names use American spelling** (`string_capitalize`), as Python does.
+**String operations always use `string_` prefix**: `string_contains`, `string_starts_with`, `string_split`, `string_join`, `string_strip`, `string_upper`, `string_lower`, `string_replace`, `string_index_of`, `string_char_code`, `string_from_char_code`, `string_chars`, `string_graphemes`, `string_lines`, `string_words`, `string_reverse`, `string_trim_start`, `string_trim_end`, `string_pad_start`, `string_pad_end`, `string_capitalize`, and the predicates `string_is_digit`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_whitespace`, `string_is_upper`, `string_is_lower`. **Predicates use `domain_is_`**: `float_is_nan`, `string_is_digit`. **JSON typed accessors use `json_as_` and `json_get_` prefixes**: `json_as_string`/`number`/`bool`/`int`/`array`/`object` for Layer-1 coercions; `json_get_string`/`number`/`bool`/`int`/`array` for Layer-2 compound field accessors. **Type conversions use `source_to_target`**, each side a domain: `int_to_float` (not `to_float`), `float_to_int`, `int_to_nat`, `int_to_string` (not `to_string`). Math functions (`abs`, `min`, `max`, etc.) and float constants (`nan`, `infinity`) need no prefix, because they are universally understood mathematical names. **The parsers are `parse_type`**: `parse_int`, `parse_nat`, `parse_float64` and `parse_bool`, each returning a `Result`. `async` and `await`, the two functions of the `Async` effect, have no domain either. The domains are `array`, `base64`, `bool`, `byte`, `bytes`, `decimal`, `float`, `html`, `int`, `json`, `map`, `md`, `nat`, `option`, `regex`, `result`, `set`, `string` and `url`. **Names use American spelling** (`string_capitalize`), as Python does.
 
 **If `vera check` reports an unresolved function name, apply these patterns to derive the correct name before giving up.** The convention is strict and consistent, so the right name is always derivable. Do not invent names that do not follow the pattern; they will not exist.
 
@@ -1046,7 +1046,7 @@ url_encode(@String.0)                   -- returns String (RFC 3986 percent-enco
 url_decode(@String.0)                   -- returns Result<String, String> (Err unless the bytes are UTF-8)
 url_parse(@String.0)                    -- returns Result<UrlParts, String> (RFC 3986 decomposition)
 url_join(@UrlParts.0)                   -- returns String (reassemble URL from UrlParts)
-md_parse(@String.0)                     -- returns Result<MdBlock, String> (parse Markdown)
+md_parse(@String.0)                     -- returns MdBlock (parse Markdown)
 md_render(@MdBlock.0)                   -- returns String (render to canonical Markdown)
 md_has_heading(@MdBlock.0, @Nat.0)      -- returns Bool (check if heading of level exists)
 md_has_code_block(@MdBlock.0, @String.0) -- returns Bool (check if code block of language exists)
@@ -1096,51 +1096,58 @@ string_index_of(@String.0, @String.1)    -- returns Option<Nat> (first occurrenc
 #### String transformation
 
 ```vera
-string_upper(@String.0)                         -- returns String (ASCII uppercase)
-string_lower(@String.0)                         -- returns String (ASCII lowercase)
+string_upper(@String.0)                         -- returns String (every character's upper case)
+string_lower(@String.0)                         -- returns String (every character's lower case)
 string_replace(@String.0, @String.1, @String.2) -- returns String (replace all)
 string_split(@String.0, @String.1)              -- returns Array<String> (split by delimiter)
 string_join(@Array<String>.0, @String.0)        -- returns String (join with separator)
 ```
 
-`string_upper` and `string_lower` convert ASCII letters only (a-z ↔ A-Z). `string_replace` substitutes all non-overlapping occurrences; an empty needle returns the original string unchanged. `string_split` returns an array of segments; an empty delimiter returns a single-element array. `string_join` concatenates array elements with the separator between each pair.
+`string_upper` and `string_lower` map every script by Unicode's full mappings, read no locale, and may change the length: `string_upper("Straße")` is `"STRASSE"`, and `string_lower("ΟΔΟΣ")` is `"οδος"` (a `Σ` that ends a word is `ς`). Take a position from the mapped string, never from the one it was made from. `string_replace` substitutes all non-overlapping occurrences; an empty needle returns the original string unchanged. `string_split` returns an array of segments; an empty delimiter returns a single-element array. `string_join` concatenates array elements with the separator between each pair.
 
 #### String utilities and character classification
 
 ```vera
 -- Splits (bridge to the array combinators)
 string_chars(@String.0)                            -- returns Array<String> (one character each)
+string_graphemes(@String.0)                        -- returns Array<String> (what a reader sees as one character)
 string_lines(@String.0)                            -- returns Array<String> (\n, \r\n, \r)
-string_words(@String.0)                            -- returns Array<String> (whitespace runs)
+string_words(@String.0)                            -- returns Array<String> (split at runs of white space)
 
 -- Transformations
 string_reverse(@String.0)                          -- returns String (characters reversed)
-string_trim_start(@String.0)                       -- returns String (lstrip whitespace)
-string_trim_end(@String.0)                         -- returns String (rstrip whitespace)
+string_trim_start(@String.0)                       -- returns String (without its leading white space)
+string_trim_end(@String.0)                         -- returns String (without its trailing white space)
 string_pad_start(@String.0, @Nat.0, @String.1)     -- returns String (left-pad to length by one ASCII character)
 string_pad_end(@String.0, @Nat.0, @String.1)       -- returns String (right-pad to length by one ASCII character)
 
--- Capitalization: the first character upper case, the rest lower case
+-- Capitalization: the first character title case, the rest lower case
 string_capitalize(@String.0)                       -- returns String
 
--- Classifiers (every byte; false for empty)
-string_is_digit(@String.0)                         -- returns Bool ('0'..'9')
-string_is_alpha(@String.0)                         -- returns Bool ('A'..'Z', 'a'..'z')
-string_is_alphanumeric(@String.0)                  -- returns Bool
-string_is_whitespace(@String.0)                    -- returns Bool (tab, LF, VT, FF, CR, space)
-string_is_upper(@String.0)                         -- returns Bool (a letter, none lower case)
-string_is_lower(@String.0)                         -- returns Bool (a letter, none upper case)
+-- Classifiers (every character; false for empty)
+string_is_digit(@String.0)                         -- returns Bool (decimal digits of any script)
+string_is_alpha(@String.0)                         -- returns Bool (Alphabetic)
+string_is_alphanumeric(@String.0)                  -- returns Bool (either of the two)
+string_is_whitespace(@String.0)                    -- returns Bool (White_Space)
+string_is_upper(@String.0)                         -- returns Bool (an upper-case letter, none lower or title case)
+string_is_lower(@String.0)                         -- returns Bool (a lower-case letter, none upper or title case)
 ```
 
-`string_chars` is the canonical bridge from `String` to `Array<String>`; combine it with `array_map`, `array_filter`, `array_fold` to thread per-character logic through the array combinators (a character is a code point of one to four bytes; `string_to_bytes` gives the bytes). `string_lines` follows Python's `splitlines()` (trailing `\n` does not add an empty segment). `string_words` follows Python's `split()` with no args (runs collapse, empty segments discarded).
+`string_chars` is the canonical bridge from `String` to `Array<String>`; combine it with `array_map`, `array_filter`, `array_fold` to thread per-character logic through the array combinators (a character is a code point of one to four bytes; `string_to_bytes` gives the bytes). `string_graphemes` splits into extended grapheme clusters (Unicode Standard Annex #29), so a letter with its accents, a flag or a family of emoji is one element: `array_length(string_chars("e\u{301}"))` is 2 and `array_length(string_graphemes("e\u{301}"))` is 1. `string_lines` splits at `\n`, `\r\n` and `\r` alone, and a trailing one does not add an empty segment. `string_words` splits at runs of white space and discards empty segments.
 
 The fill of `string_pad_start` and `string_pad_end` is one ASCII character: `string_pad_start("7", 3, "0")` is `"007"`, and a fill of two characters, an empty fill and a fill such as `"é"` are refused (E501 for a literal). If the input is already at least `n` bytes, the input is returned unchanged.
 
 **A result's size is a precondition.** No heap holds 2^31 bytes, so `string_repeat(s, n)` requires `string_length(s) * n < 2147483648`, `string_pad_start` and `string_pad_end` require `n < 2147483648` beside their one-character `fill`, and `array_range(start, end)` (eight bytes an element) requires `end - start < 268435456`. Each is obligated at the call like `clamp`'s `lo <= hi`: a literal count is decided, a parameter count nothing bounds is E501 (`string_repeat("-", @Nat.0)` needs `requires(@Nat.0 < 2147483648)` on the caller, `array_range(0, @Int.0)` needs `requires(@Int.0 < 268435456)`), and a string the verifier cannot state is E532 and checked at run time. A call outside it stops with a contract violation; no count is ever reduced modulo 2^32.
 
-`string_capitalize` upper-cases the first character and lower-cases the rest: `string_capitalize("aBC dEF")` is `"Abc def"`. The first four classifiers are true when the string is non-empty and **every** byte is in the class, so `string_is_digit("1abc")` is `false`. `string_is_upper` is true when the string has an upper-case letter and no lower-case one, so `string_is_upper("A1")` is `true`; `string_is_lower` is its mirror. Every classifier returns `false` for the empty string. All are ASCII-only, with no Unicode awareness.
+`string_capitalize` puts the first character in title case and the rest in lower case: `string_capitalize("aBC dEF")` is `"Abc def"`. The first four classifiers are true when the string is non-empty and **every** character is in the class, so `string_is_digit("1abc")` is `false`. `string_is_upper` is true when the string has an upper-case letter and no lower-case or title-case one, so `string_is_upper("A1")` is `true`; `string_is_lower` is its mirror. Every classifier returns `false` for the empty string.
 
-String functions use the heap allocator (`$alloc`). Memory is managed automatically by a conservative mark-sweep garbage collector; there is no manual allocation or deallocation. All four parse functions return `Result<T, String>`: `parse_nat`, `parse_int`, `parse_float64`, and `parse_bool`. They return `Ok(value)` on valid input and `Err(msg)` on empty or invalid input. Each strips the whitespace `string_is_whitespace` tests (space, tab, `\n`, `\v`, `\f`, `\r`) from both ends, and then reads its grammar exactly (spec §9.6.15): `parse_int` reads `[+-]? digit+`; `parse_nat` reads the same, a `-` only before a zero (`parse_nat("+7")` is `7`, `parse_nat("-0")` is `0`, `parse_nat("-1")` is an `Err`); `parse_float64` reads `-? digit+ ("." digit+)? ([eE] [+-]? digit+)?`, so `"1e-7"` and `"2.5E+3"` parse while `"+1.0"`, `".5"` and `"5."` are errors, and returns the `Float64` nearest the decimal (rounded once, a tie to even), so `parse_float64(float_to_string(x))` is `x` for every finite `x`; a decimal whose nearest `Float64`, by that one rounding, is not finite (from `2^1024 - 2^970` up in magnitude) is `Err("out of range")`, so a decimal a little above the largest `Float64` that still rounds to it parses as it. `parse_bool` is strict: only `"true"` and `"false"` (lowercase) are valid. `base64_encode` encodes a string to standard Base64 (RFC 4648); `base64_decode` returns `Result<String, String>`, failing on invalid length or characters, or on decoded bytes that are not UTF-8 (`Err("invalid UTF-8 at byte N")`). `url_encode` percent-encodes a string for use in URLs (RFC 3986), leaving unreserved characters (`A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, `~`) unchanged; `url_decode` returns `Result<String, String>`, failing on a malformed `%XX` sequence (`Err("invalid percent-encoding")`), or on decoded bytes that are not UTF-8 (`Err("invalid UTF-8 after percent-decoding")`); a malformed sequence is reported first, and `+` is itself, not a space. `url_parse` decomposes a URL into its RFC 3986 components, returning `Result<UrlParts, String>` where `UrlParts(scheme, authority, path, query, fragment)` is a built-in ADT with five String fields; it returns `Err("missing scheme")` if no `:` is found. `url_join` reassembles a `UrlParts` value into a URL string. `UrlParts` is in every program, so match on it directly (`UrlParts(@String, @String, @String, @String, @String) -> ...`) with no local declaration.
+The classes, the case mappings, the clusters and the white space `string_strip`, the trims and `string_words` take are Unicode's, in one version for every target (spec §9.6.22).
+
+The version is Unicode 18.0.0.
+
+Nothing normalizes: `"é"` as one character and as `e` with U+0301 are two different strings. `string_is_digit(s)` does **not** mean `parse_nat(s)` succeeds, since the parsers read `0` to `9` alone and `string_is_digit("٣")` is `true`: match on the parse's `Result`. To compare text by its ASCII letters alone, as an HTTP header's name is compared, do not use `string_lower`, which also maps other letters into ASCII (`string_lower("\u{212A}")`, the Kelvin sign, is `"k"`).
+
+String functions use the heap allocator (`$alloc`). Memory is managed automatically by a conservative mark-sweep garbage collector; there is no manual allocation or deallocation. All four parse functions return `Result<T, String>`: `parse_nat`, `parse_int`, `parse_float64`, and `parse_bool`. They return `Ok(value)` on valid input and `Err(msg)` on empty or invalid input. Each strips ASCII white space (space, tab, `\n`, `\v`, `\f`, `\r`, and no other character) from both ends, and then reads its grammar exactly (spec §9.6.15): `parse_int` reads `[+-]? digit+`; `parse_nat` reads the same, a `-` only before a zero (`parse_nat("+7")` is `7`, `parse_nat("-0")` is `0`, `parse_nat("-1")` is an `Err`); `parse_float64` reads `-? digit+ ("." digit+)? ([eE] [+-]? digit+)?`, so `"1e-7"` and `"2.5E+3"` parse while `"+1.0"`, `".5"` and `"5."` are errors, and returns the `Float64` nearest the decimal (rounded once, a tie to even), so `parse_float64(float_to_string(x))` is `x` for every finite `x`; a decimal whose nearest `Float64`, by that one rounding, is not finite (from `2^1024 - 2^970` up in magnitude) is `Err("out of range")`, so a decimal a little above the largest `Float64` that still rounds to it parses as it. `parse_bool` is strict: only `"true"` and `"false"` (lowercase) are valid. `base64_encode` encodes a string to standard Base64 (RFC 4648); `base64_decode` returns `Result<String, String>`, failing on invalid length or characters, or on decoded bytes that are not UTF-8 (`Err("invalid UTF-8 at byte N")`). `url_encode` percent-encodes a string for use in URLs (RFC 3986), leaving unreserved characters (`A-Z`, `a-z`, `0-9`, `-`, `_`, `.`, `~`) unchanged; `url_decode` returns `Result<String, String>`, failing on a malformed `%XX` sequence (`Err("invalid percent-encoding")`), or on decoded bytes that are not UTF-8 (`Err("invalid UTF-8 after percent-decoding")`); a malformed sequence is reported first, and `+` is itself, not a space. `url_parse` decomposes a URL into its RFC 3986 components, returning `Result<UrlParts, String>` where `UrlParts(scheme, authority, path, query, fragment)` is a built-in ADT with five String fields; it returns `Err("missing scheme")` if no `:` is found. `url_join` reassembles a `UrlParts` value into a URL string. `UrlParts` is in every program, so match on it directly (`UrlParts(@String, @String, @String, @String, @String) -> ...`) with no local declaration.
 
 #### Bytes
 
@@ -1176,14 +1183,14 @@ public fn main(@Unit -> @Unit)
 ### Markdown operations
 
 ```vera
-md_parse(@String.0)                     -- returns Result<MdBlock, String>
+md_parse(@String.0)                     -- returns MdBlock
 md_render(@MdBlock.0)                   -- returns String
 md_has_heading(@MdBlock.0, @Nat.0)      -- returns Bool
 md_has_code_block(@MdBlock.0, @String.0) -- returns Bool
 md_extract_code_blocks(@MdBlock.0, @String.0) -- returns Array<String>
 ```
 
-`md_parse` parses a Markdown string into a typed `MdBlock` document tree. Returns `Ok(MdDocument(...))` on success. `md_render` converts an `MdBlock` back to canonical Markdown text. `md_has_heading` checks whether the document contains a heading at the given level, which its `requires` holds to 1–6: `vera verify` refuses a call whose level can be out of range (`E501`). Where it cannot tell, as for a closure's parameter, it warns (`E532`) and the level is checked at run time. Guard a computed level with `if @Nat.0 >= 1 && @Nat.0 <= 6 then { ... } else { ... }`. `md_has_code_block` checks for a fenced code block with the given language tag (use `""` for untagged blocks). `md_extract_code_blocks` returns an array of code content strings for all blocks matching the language.
+`md_parse` parses a Markdown string into a typed `MdBlock` document tree. Every string is a document, so it returns the `MdDocument(...)` itself, not a `Result`: use it directly, with no `match` on `Ok`. `md_render` converts an `MdBlock` back to canonical Markdown text. `md_has_heading` checks whether the document contains a heading at the given level, which its `requires` holds to 1–6: `vera verify` refuses a call whose level can be out of range (`E501`). Where it cannot tell, as for a closure's parameter, it warns (`E532`) and the level is checked at run time. Guard a computed level with `if @Nat.0 >= 1 && @Nat.0 <= 6 then { ... } else { ... }`. `md_has_code_block` checks for a fenced code block with the given language tag (use `""` for untagged blocks). `md_extract_code_blocks` returns an array of code content strings for all blocks matching the language.
 
 Two built-in ADTs represent the Markdown document structure:
 
@@ -1254,9 +1261,18 @@ regex_find_all(@String.0, @String.1)             -- returns Result<Array<String>
 regex_replace(@String.0, @String.1, @String.2)   -- returns Result<String, String>
 ```
 
-All four regex functions take the input string as the first argument and the regex pattern as the second. `regex_replace` takes a third argument for the replacement string. All return `Result` types: `Err(msg)` for invalid patterns, `Ok(value)` on success. A pattern or replacement the runtime's engine will not take (a huge repetition count, a replacement naming a missing group such as `\g<foo>`) is an `Err` too, never a trap. Every built-in that returns a `Result` or an `Option` returns its failure value for an input its host cannot process (spec §12.7.4). A `Result`-returning one (the regex functions, `html_parse`, `md_parse`) returns `Err(msg)`, the message naming the function. An `Option`-returning one (`decimal_from_string`, `decimal_div`) returns `None`, which carries no message. Two things still stop the program: a refusal the spec names, such as `decimal_div`'s range and digits refusals, which are a `host_error` (spec §9.7.2), and a defect in the runtime itself. With `VERA_DEBUG_HOST_ERRORS=1` set, the host's own exception is raised in place of either failure value.
+All four take the input string first and the pattern second; `regex_replace` takes the replacement third. A pattern or a replacement the language below does not have is `Err(msg)`, the message naming the byte and what to write; there is no trap and no pattern that takes exponential time. A call's time is the input's length times the ways the pattern has open at each character: over letters `[a-z]+@` has two open and `[a-z]{1,64}@` has 65, so write a count only where the count matters. The functions are the module's own code, so every target gives the same result (spec §9.6.20).
 
-`regex_match` tests whether the pattern matches anywhere in the input (substring match, not full-string). `regex_find` returns the first matching substring wrapped in `Option`. `regex_find_all` returns all non-overlapping matches as an `Array<String>`, always the full match strings (group 0), even when the pattern contains capture groups. `regex_replace` replaces only the **first** match.
+**The pattern language** is small and is not Python's or JavaScript's:
+
+- `a`, `é`, `.` (any character but a line feed), `[a-z_]`, `[^a-z]`, `(...)` (always a numbered group), `x|y`, `^`, `$`, `\b`, `\B`.
+- `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, all greedy, counts to 1000 (nested counts multiply, and the product is held to 1000 too).
+- `\d`, `\w` and `\s` and their capitals, which are **ASCII** sets: `é` is not `\w`.
+- `\` before one of `\ . ^ $ | ? * + ( ) [ ] { }` is that character; inside a class, before one of `\ ] [ ^ -`, wherever it stands: `[\w.\-]`, never `[\w.-]`. In a Vera string literal each `\` is written `\\`.
+
+**Refused** (each `Err` says what to write instead): lazy `*?` and possessive `*+` quantifiers, `(?:...)`, `(?i)` and every other `(?`, lookaround, backreferences, `\n` or `\t` in the pattern (write the character: `"\n"` in the Vera string), an escape that is not needed (`\-` outside a class, `[\.]`), an unescaped `]`, `{` or `}` outside a class, an unescaped `-`, `^` or `[` inside one, `{0,1}` for `?`, and an empty pattern or alternative. `^` and `$` match only at the input's start and end, never at a line's.
+
+`regex_match` tests whether the pattern matches anywhere in the input (substring match, not full-string). `regex_find` returns the first matching substring wrapped in `Option`. `regex_find_all` returns all non-overlapping matches as an `Array<String>`, always the full match strings (group 0), even when the pattern contains capture groups; an empty match beside the match before it is not one. `regex_replace` replaces only the **first** match; in its replacement `\\0` is the match, `\\1` to `\\9` a group (empty when the group took no part) and `\\\\` a backslash, as written in a Vera string literal, and `$` is an ordinary character.
 
 ```vera
 let @Result<Bool, String> = regex_match("hello123", "\\d+");
@@ -1266,7 +1282,7 @@ match @Result<Bool, String>.0 {
 }
 ```
 
-All regex functions are pure and implemented as host imports (Python `re` / JavaScript `RegExp`).
+All regex functions are pure and available without imports.
 
 ### Numeric operations
 
@@ -1341,7 +1357,7 @@ infinity()                         -- returns Float64 (positive infinity)
 
 The reserved names, in full, from `vera.prelude` (the one source):
 
-- A function or a `where` helper (`E151`): `acos`, `asin`, `atan`, `atan2`, `base64_decode`, `cos`, `decimal_abs`, `decimal_add`, `decimal_compare`, `decimal_div`, `decimal_eq`, `decimal_from_float`, `decimal_from_int`, `decimal_from_string`, `decimal_mul`, `decimal_neg`, `decimal_round`, `decimal_sub`, `decimal_to_float`, `decimal_to_string`, `html_attr`, `html_parse`, `html_query`, `html_text`, `html_to_string`, `io_read_char`, `io_read_file`, `io_read_line`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_parse`, `json_stringify`, `json_type`, `log`, `log10`, `log2`, `md_extract_code_blocks`, `md_has_code_block`, `md_has_heading`, `md_parse`, `md_render`, `option_and_then`, `option_map`, `option_unwrap_or`, `result_map`, `result_unwrap_or`, `sin`, `string_capitalize`, `string_chars`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_char_boundary`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`, `string_reverse`, `tan`, `url_decode`.
+- A function or a `where` helper (`E151`): `acos`, `asin`, `atan`, `atan2`, `base64_decode`, `cos`, `decimal_abs`, `decimal_add`, `decimal_compare`, `decimal_div`, `decimal_eq`, `decimal_from_float`, `decimal_from_int`, `decimal_from_string`, `decimal_mul`, `decimal_neg`, `decimal_round`, `decimal_sub`, `decimal_to_float`, `decimal_to_string`, `html_attr`, `html_parse`, `html_query`, `html_text`, `html_to_string`, `io_read_char`, `io_read_file`, `io_read_line`, `io_write_file`, `json_array_get`, `json_array_length`, `json_as_array`, `json_as_bool`, `json_as_int`, `json_as_number`, `json_as_object`, `json_as_string`, `json_get`, `json_get_array`, `json_get_bool`, `json_get_int`, `json_get_number`, `json_get_string`, `json_has_field`, `json_keys`, `json_parse`, `json_stringify`, `json_type`, `log`, `log10`, `log2`, `md_extract_code_blocks`, `md_has_code_block`, `md_has_heading`, `md_parse`, `md_render`, `option_and_then`, `option_map`, `option_unwrap_or`, `regex_find`, `regex_find_all`, `regex_match`, `regex_replace`, `result_map`, `result_unwrap_or`, `sin`, `string_capitalize`, `string_chars`, `string_graphemes`, `string_is_alpha`, `string_is_alphanumeric`, `string_is_char_boundary`, `string_is_digit`, `string_is_lower`, `string_is_upper`, `string_is_whitespace`, `string_lower`, `string_reverse`, `string_strip`, `string_trim_end`, `string_trim_start`, `string_upper`, `string_words`, `tan`, `url_decode`.
 - A `data` declaration, a `type` alias or a type parameter (`E158`): `Array`, `Decimal`, `Future`, `HtmlNode`, `Json`, `Map`, `MdBlock`, `MdInline`, `Option`, `Ordering`, `Request`, `Response`, `Result`, `Set`, `Tuple`, `UrlParts`.
 
 **Names beginning `vera_` belong to the library (E154)**: do not name a function, a `where` helper or an effect or ability operation `vera_...`, and do not call one; the library's internal functions live there, a program cannot reach them by name, and the rule is the function-name form of the reserved `Vera` type prefix (`veranda_count` and `vera` are ordinary names).
@@ -1664,7 +1680,7 @@ public fn handle(@Request -> @Response)
 }
 ```
 
-Request fields: method, path, headers (`Map<String, String>`), body. In the match arm above the String bindings are method (`@String.2`, oldest), path (`@String.1`), body (`@String.0`, most recent). Response fields: status (`Int`), headers, body. Each request runs on a fresh instance (State cannot leak between requests); a runtime contract violation answers 500 with the trap diagnostic. It is native-only (no browser serving).
+Request fields: method, path, headers (`Map<String, String>`, names in lower case, a repeated header's values joined by `", "`, or `"; "` for `cookie`), body. A request that is not well formed, or not UTF-8, is answered 400 and never reaches the handler. In the match arm above the String bindings are method (`@String.2`, oldest), path (`@String.1`), body (`@String.0`, most recent). Response fields: status (`Int`), headers, body. Each request runs on a fresh instance (State cannot leak between requests); a runtime contract violation answers 500 with the trap diagnostic, and so does a response that cannot be written as returned: a status outside 200 to 599, a body with a 204, 205 or 304, or a control character in a header value. It is native-only (no browser serving).
 
 ### Http effect
 
@@ -2082,7 +2098,7 @@ let @String = string_concat(string_from_char_code(27), "[H");
 let @String = "\u{1B}[H";
 ```
 
-Raw UTF-8 bytes in string literals are supported: the lexer reads the source as UTF-8 and stores the bytes unchanged. `"██ hello ██"` compiles and prints each block character as its three UTF-8 bytes. `string_length`, indexing, and the classifiers operate on bytes, not grapheme clusters.
+Raw UTF-8 bytes in string literals are supported: the lexer reads the source as UTF-8 and stores the bytes unchanged. `"██ hello ██"` compiles and prints each block character as its three UTF-8 bytes. `string_length` and every position count bytes; the classifiers and the case functions read characters, and `string_graphemes` gives the grapheme clusters.
 
 See: spec Chapter 8 for the full module system specification.
 

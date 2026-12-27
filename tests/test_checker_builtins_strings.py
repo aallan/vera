@@ -850,7 +850,7 @@ class TestMarkdownBuiltins:
 
     def test_md_parse_ok(self) -> None:
         _check_ok("""
-private fn f(@String -> @Result<MdBlock, String>)
+private fn f(@String -> @MdBlock)
   requires(true) ensures(true) effects(pure)
 { md_parse(@String.0) }
 """)

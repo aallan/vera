@@ -70,7 +70,9 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/library/decimal.vera",
     "vera/library/html.vera",
     "vera/library/markdown.vera",
+    "vera/library/regex.vera",
     "vera/library/string.vera",
+    "vera/library/unicode.vera",
 ])
 
 
@@ -93,11 +95,11 @@ _MD = 'let @MdBlock = MdCodeBlock("vera", "a");'
 # Why a cell drops what it drops (the ordinary collector counts it):
 _LAMBDA = 16  # the function literal the call is handed, one closure a call
 _SORTED = 16  # `hamt$sorted`: two buffers of 4 bytes an entry (input-sized)
-_COPY = 8     # string_lines / string_words copy their input (input-sized)
+_COPY = 8     # string_lines copies its input (input-sized)
 _PRELUDE = 16  # a prelude accessor's intermediate `Option<Json>`
 _DIGITS = 24  # the integer renderer's 20-byte digit buffer
-# `string_chars`, `string_reverse`, `string_capitalize` and `base64_decode`
-# are Vera code in the library (#509), and drop what they build on the way.
+# `string_chars`, `string_reverse` and `base64_decode` are Vera code in the
+# library (#509), and drop what they build on the way.
 # `string_chars("a-b")` drops the one-element array its first `array_append`
 # made (16), moved once when the array first grows; it keeps an extendable
 # array block of capacity 4 (40) and three 1-byte strings (8 each), so its
@@ -107,13 +109,23 @@ _CHARS = 16
 # block (80) and `array_reverse`'s array (32), all dropped once `string_join`
 # has built the 8-byte result.
 _REVERSE = 112
-# `string_capitalize("a-b")`: `string_chars` (80), `array_slice` of the
-# first character (16), `string_join` of it (8) and `string_upper` of that
-# (8), `array_slice` of the rest (24), `string_join` of it (8) and
-# `string_lower` of that (8); `string_concat` builds the 16-byte result.
-# At 0282b860, two `string_slice` calls and their case-mapped copies, 8
-# each (32).
-_CAPITALIZE = 152
+# What reads a character's class or case is Vera code in the library too
+# (vera/library/unicode.vera, #509).  `string_upper` and `string_lower`
+# build their result by `string_concat`, so they keep a 16-byte block where
+# the emitters they replaced kept 8.  Each run of ASCII is a `string_slice`
+# (8), which `vera_ascii_lower` gives back as it is when it holds no capital;
+# `vera_ascii_upper` maps it (96: its bytes, their mapped copy, the function
+# literals and the `Ok` of `bytes_to_string`).
+_UPPER = 104
+_LOWER = 8
+# `string_words("a b")` drops the one-element array its first `array_append`
+# made (16), and keeps the extendable block it moved to (40) and two 1-byte
+# strings (8 each); `string_graphemes("a-b")` drops and keeps what
+# `string_chars` does.
+_WORDS = 16
+# `string_capitalize("a-b")`: the first character's slice and its upper case,
+# and the lower case of the rest.
+_CAPITALIZE = 96
 # `base64_decode("YWJj")`: `base64_decode_bytes`'s `Ok` and its byte array
 # (32), dropped once `bytes_to_string` has built the kept result.
 _BASE64_DECODE = 32
@@ -137,14 +149,14 @@ _JSON_PARSE = 168
 _JSON_STRINGIFY = 120
 # The five Markdown built-ins are Vera code in the library too (#1731), and
 # keep their pending work in frames on the heap, so a call drops more than it
-# keeps.  `md_parse("# a")` allocates 420 bytes a call under the work
-# counters and keeps 132: the 288 it drops are its line offsets, its frames
+# keeps.  `md_parse("# a")` allocates 404 bytes a call under the work
+# counters and keeps 116: the 288 it drops are its line offsets, its frames
 # and the tuples each step returns.
 _MD_PARSE = 288
-# `md_render(MdCodeBlock("vera", "a"))` allocates 792 bytes a call and keeps
-# 40, the exact-size copy of its text; the 752 it drops are its frames, its
-# state and the text it extends.
-_MD_RENDER = 752
+# `md_render(MdCodeBlock("vera", "a"))` allocates 816 bytes a call and keeps
+# 40, the exact-size copy of its text; the 776 it drops are its frames, its
+# state, the fence it builds a backtick at a time and the text it extends.
+_MD_RENDER = 776
 # `md_has_heading`, `md_has_code_block` and `md_extract_code_blocks` answer a
 # lone leaf block without a walk, and so drop nothing of their own.
 _MD_WALK = 0
@@ -157,12 +169,19 @@ _MD_WALK = 0
 _HTML_TO_STRING = 224
 _HTML_QUERY = 152
 _HTML_TEXT = 72
+# The four regular expression functions are Vera code in the library (#1731):
+# the pattern's tree, its program and the machine's threads, trails and
+# visited set are dropped when the call returns.  Each is linear in the
+# input (`tests/test_regex_in_module_1731.py`).
+_REGEX = 1008
+_REGEX_FIND_ALL = 1312
+_REGEX_REPLACE = 1200
 # `html_parse("<p>a</p>")` is Vera code there too: it keeps the tree, 196
 # bytes with the cell's own 12 (the `Ok` 16, the document 24, its `None` 16
 # and its array of one 16, the element 32, its name 8, its empty map 24 and
-# its array of one 16, the text 24 and its string 8), and drops 736: its
+# its array of one 16, the text 24 and its string 8), and drops 688: its
 # frames, the state each token returns and the pieces of the text it joins.
-_HTML_PARSE = 736
+_HTML_PARSE = 688
 
 CELLS: dict[str, Cell] = {
     "array_append": Cell("Array<Int>", _A, "array_append(@Array<Int>.0, 3)", 48),
@@ -255,7 +274,7 @@ CELLS: dict[str, Cell] = {
     "url_parse": Cell("Result<UrlParts, String>", "", 'url_parse("https://e.com/p?q=1#f")', 92),
     "url_join": Cell("String", 'let @UrlParts = UrlParts("https", "e.com", "/p", "q=1", "f");',
                      "url_join(@UrlParts.0)", 48),
-    "md_parse": Cell("Result<MdBlock, String>", "", 'md_parse("# a")', 132, _MD_PARSE),
+    "md_parse": Cell("MdBlock", "", 'md_parse("# a")', 116, _MD_PARSE),
     "md_render": Cell("String", _MD, "md_render(@MdBlock.0)", 40, _MD_RENDER),
     # The array of one text (16) beside the two cells: the text is the
     # block's own string, not a copy.
@@ -299,10 +318,14 @@ CELLS: dict[str, Cell] = {
                        'html_query(@HtmlNode.0, "p")', 36, _HTML_QUERY),
     "html_text": Cell("String", _H, "html_text(@HtmlNode.0)", 24, _HTML_TEXT),
     "html_attr": Cell("Option<String>", _H, 'html_attr(@HtmlNode.0, "k")', 28),
-    "regex_match": Cell("Result<Bool, String>", "", 'regex_match("ab", "a")', 28),
-    "regex_find": Cell("Result<Option<String>, String>", "", 'regex_find("ab", "a")', 52),
-    "regex_find_all": Cell("Result<Array<String>, String>", "", 'regex_find_all("ab", "a")', 52),
-    "regex_replace": Cell("Result<String, String>", "", 'regex_replace("ab", "a", "c")', 36),
+    # A constructor's block holding a `String` or an array is the module's 24
+    # bytes, its fields rounded up to 8, where a host's was 16.
+    "regex_match": Cell("Result<Bool, String>", "", 'regex_match("ab", "a")', 28, _REGEX),
+    "regex_find": Cell("Result<Option<String>, String>", "", 'regex_find("ab", "a")', 60, _REGEX),
+    "regex_find_all": Cell("Result<Array<String>, String>", "", 'regex_find_all("ab", "a")', 60,
+                           _REGEX_FIND_ALL),
+    "regex_replace": Cell("Result<String, String>", "", 'regex_replace("ab", "a", "c")', 44,
+                          _REGEX_REPLACE),
     "int_to_string": Cell("String", "", "int_to_string(-12345)", 32, _DIGITS),
     "bool_to_string": Cell("String", "", "bool_to_string(true)", 16),
     "nat_to_string": Cell("String", "", "nat_to_string(7)", 24, _DIGITS),
@@ -313,8 +336,8 @@ CELLS: dict[str, Cell] = {
     "float_to_string": Cell("String", "", "float_to_string(1.5)", 24),
     "string_strip": Cell("String", 'let @String = " a ";', "string_strip(@String.0)", 24),
     "string_index_of": Cell("Option<Nat>", _S, 'string_index_of(@String.0, "b")', 36),
-    "string_upper": Cell("String", _S, "string_upper(@String.0)", 24),
-    "string_lower": Cell("String", _S, "string_lower(@String.0)", 24),
+    "string_upper": Cell("String", _S, "string_upper(@String.0)", 32, _UPPER),
+    "string_lower": Cell("String", _S, "string_lower(@String.0)", 32, _LOWER),
     "string_replace": Cell("String", _S, 'string_replace(@String.0, "-", "+")', 24),
     "string_split": Cell("Array<String>", _S, 'string_split(@String.0, "-")', 56),
     "string_join": Cell("String", 'let @Array<String> = ["a", "b"];',
@@ -323,7 +346,8 @@ CELLS: dict[str, Cell] = {
     "string_lines": Cell("Array<String>", 'let @String = "a\\nb";', "string_lines(@String.0)",
                          56, _COPY),
     "string_words": Cell("Array<String>", 'let @String = "a b";', "string_words(@String.0)",
-                         56, _COPY),
+                         72, _WORDS),
+    "string_graphemes": Cell("Array<String>", _S, "string_graphemes(@String.0)", 80, _CHARS),
     "string_pad_start": Cell("String", _S, 'string_pad_start(@String.0, 5, "*")', 32),
     "string_pad_end": Cell("String", _S, 'string_pad_end(@String.0, 5, "*")', 32),
     "string_reverse": Cell("String", _S, "string_reverse(@String.0)", 24, _REVERSE),

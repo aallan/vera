@@ -53,13 +53,13 @@ type VeraMdOut = Tuple<Array<MdInline>, Nat, String, Nat>;
 -- next, and the frame outside.
 type VeraMdWalk = Tuple<Array<Array<MdBlock>>, Nat, Nat, Nat>;
 
-private fn md_parse(@String -> @Result<MdBlock, String>)
+private fn md_parse(@String -> @MdBlock)
   requires(true)
   ensures(true)
   effects(pure)
 {
   let @Array<String> = string_split(@String.0, "\n");
-  Ok(MdDocument(mp_go(@Array<String>.0, [], Tuple(0, 0, mp_zeros(array_length(@Array<String>.0), []), 0, [], 0, [], 0), 4611686018427387904)))
+  MdDocument(mp_go(@Array<String>.0, [], Tuple(0, 0, mp_zeros(array_length(@Array<String>.0), []), 0, [], 0, [], 0), 4611686018427387904))
 }
 where {
   -- The loops that pass a container's frames to one another take @Int.0, a
@@ -200,7 +200,8 @@ where {
     }
   }
 
-  -- The length of a fence opener's run (rule 3), or 0.
+  -- The length of a fence opener's run (rule 3), or 0: an opener of
+  -- backticks holds no backtick after its run.
   fn mp_fence(@String, @Nat -> @Nat)
     requires(true)
     ensures(true)
@@ -209,13 +210,27 @@ where {
     let @Nat = vera_byte_at(@String.0, @Nat.0);
     if @Nat.0 == 96 || @Nat.0 == 126 then {
       let @Nat = mp_run(@String.0, @Nat.1, @Nat.0);
-      if @Nat.0 >= @Nat.2 + 3 then {
+      if @Nat.0 >= @Nat.2 + 3 && (@Nat.1 == 126 || !mp_holds(@String.0, @Nat.0, 96)) then {
         @Nat.0 - @Nat.2
       } else {
         0
       }
     } else {
       0
+    }
+  }
+
+  -- Whether the byte @Nat.0 is in @String.0 from @Nat.1 on.
+  fn mp_holds(@String, @Nat, @Nat -> @Bool)
+    requires(true)
+    ensures(true)
+    decreases(string_length(@String.0) - @Nat.1)
+    effects(pure)
+  {
+    if @Nat.1 < string_length(@String.0) then {
+      string_char_code(@String.0, @Nat.1) == @Nat.0 || mp_holds(@String.0, @Nat.1 + 1, @Nat.0)
+    } else {
+      false
     }
   }
 
@@ -434,19 +449,6 @@ where {
     array_slice(@Array<MdBlock>.0, 0, array_length(@Array<MdBlock>.0))
   }
 
-  -- The frame @Nat.0 names: the frame at its index less one.
-  fn mp_frame(@Array<VeraMdFrame>, @Nat -> @VeraMdFrame)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<VeraMdFrame>.0) then {
-      @Array<VeraMdFrame>.0[@Nat.0 - 1]
-    } else {
-      Tuple(0, 0, [], 0, [], 0, [], 0)
-    }
-  }
-
   -- The open container's next line, or the container closed: a document
   -- is the result, a quote or an item goes into the frame outside it.
   fn mp_go(@Array<String>, @Array<VeraMdFrame>, @VeraMdFrame, @Int -> @Array<MdBlock>)
@@ -461,7 +463,7 @@ where {
           let @Tuple<Array<VeraMdFrame>, VeraMdFrame> = if @Nat.2 < array_length(@Array<Nat>.0) then {
             mp_step(@Array<String>.0, @Array<VeraMdFrame>.0, @VeraMdFrame.0)
           } else {
-            mp_close(@Array<String>.0, @Array<VeraMdFrame>.0, mp_frame(@Array<VeraMdFrame>.0, @Nat.0), @Nat.4, mp_exact(@Array<MdBlock>.0))
+            mp_close(@Array<String>.0, @Array<VeraMdFrame>.0, vera_frame(@Array<VeraMdFrame>.0, @Nat.0), @Nat.4, mp_exact(@Array<MdBlock>.0))
           };
           match @Tuple<Array<VeraMdFrame>, VeraMdFrame>.0 {
             Tuple(@Array<VeraMdFrame>, @VeraMdFrame) -> mp_go(@Array<String>.0, @Array<VeraMdFrame>.0, @VeraMdFrame.0, @Int.0 - 1)
@@ -588,33 +590,41 @@ where {
     }
   }
 
-  -- An item's continuation lines from the line @Nat.1, each indented by
-  -- at least @Nat.0 spaces and not blank, read @Nat.0 bytes further in,
-  -- after @Array<Nat>.0.
-  fn mp_cont(@Array<String>, @Nat, @Array<Nat>, @Nat, @Nat, @Array<Nat> -> @Array<Nat>)
+  -- An item's lines from the line @Nat.2 on, where each starts, after
+  -- @Array<Nat>.0, the first @Nat.0 of which are the item's: a line that is
+  -- not blank is the item's when it is indented by at least @Nat.1 spaces,
+  -- and a blank line when such a line follows it.  Each is read after that
+  -- many spaces, or after as many as a blank line has.
+  fn mp_cont(@Array<String>, @Nat, @Array<Nat>, @Nat, @Nat, @Array<Nat>, @Nat -> @Array<Nat>)
     requires(true)
     ensures(true)
-    decreases(array_length(@Array<Nat>.1) - @Nat.1)
+    decreases(array_length(@Array<Nat>.1) - @Nat.2)
     effects(pure)
   {
-    if @Nat.1 < array_length(@Array<Nat>.1) then {
-      let @String = mp_ln(@Array<String>.0, @Nat.2 + @Nat.1);
-      let @Nat = mp_off(@Array<Nat>.1, @Nat.1);
-      if mi_run(@String.0, @Nat.0 + @Nat.1, @Nat.0, 32) >= @Nat.0 + @Nat.1 && !mp_blank(@String.0, @Nat.0) then {
-        mp_cont(@Array<String>.0, @Nat.3, @Array<Nat>.1, @Nat.2 + 1, @Nat.1, array_append(@Array<Nat>.0, @Nat.0 + @Nat.1))
+    if @Nat.2 < array_length(@Array<Nat>.1) then {
+      let @String = mp_ln(@Array<String>.0, @Nat.3 + @Nat.2);
+      let @Nat = mp_off(@Array<Nat>.1, @Nat.2);
+      let @Nat = mi_run(@String.0, @Nat.0 + @Nat.2, @Nat.0, 32);
+      if mp_blank(@String.0, @Nat.1) then {
+        mp_cont(@Array<String>.0, @Nat.5, @Array<Nat>.1, @Nat.4 + 1, @Nat.3, array_append(@Array<Nat>.0, @Nat.0), @Nat.2)
       } else {
-        @Array<Nat>.0
+        if @Nat.0 >= @Nat.1 + @Nat.3 then {
+          mp_cont(@Array<String>.0, @Nat.5, @Array<Nat>.1, @Nat.4 + 1, @Nat.3, array_append(@Array<Nat>.0, @Nat.0), array_length(@Array<Nat>.0) + 1)
+        } else {
+          array_slice(@Array<Nat>.0, 0, @Nat.2)
+        }
       }
     } else {
-      @Array<Nat>.0
+      array_slice(@Array<Nat>.0, 0, @Nat.0)
     }
   }
 
   -- The list item whose first line is @Nat.0 of the container @VeraMdFrame.0
   -- opens, the list's items so far @Array<Array<MdBlock>>.0, of the kind
   -- @Bool.0: the container is kept with the line after the item, and the
-  -- item's frame is the open one.  A continuation line loses the marker's
-  -- width: two unordered, three ordered.
+  -- item's frame is the open one.  A line after the first loses the width
+  -- of the item's own marker and one space.  An item with no text after its
+  -- marker ends at a blank line straight after it.
   fn mp_item_open(@Array<String>, @Array<VeraMdFrame>, @VeraMdFrame, @Bool, @Array<Array<MdBlock>>, @Nat -> @Tuple<Array<VeraMdFrame>, VeraMdFrame>)
     requires(true)
     ensures(true)
@@ -626,11 +636,15 @@ where {
         let @Nat = mp_off(@Array<Nat>.0, @Nat.5);
         let @Nat = mp_item(@String.0, @Nat.0, @Bool.0);
         let @Nat = if @Bool.0 then {
-          3
+          mp_digits(@String.0, @Nat.1) - @Nat.1 + 2
         } else {
           2
         };
-        let @Array<Nat> = mp_cont(@Array<String>.0, @Nat.6, @Array<Nat>.0, @Nat.8 + 1, @Nat.0, [@Nat.1]);
+        let @Array<Nat> = if mp_blank(@String.0, @Nat.1) && mp_blank(mp_ln(@Array<String>.0, @Nat.6 + @Nat.8 + 1), mp_off(@Array<Nat>.0, @Nat.8 + 1)) then {
+          [@Nat.1]
+        } else {
+          mp_cont(@Array<String>.0, @Nat.6, @Array<Nat>.0, @Nat.8 + 1, @Nat.0, [@Nat.1], 1)
+        };
         let @Nat = if @Bool.0 then {
           2
         } else {
@@ -785,7 +799,8 @@ where {
   }
 
   -- A row's cells: the row trimmed, one leading and one trailing `|`
-  -- removed, cut at every `|`, each cell trimmed.
+  -- removed, cut at every `|` with no `\` before it, each cell trimmed.  A
+  -- `\` before a `|` writes the `|` in the cell.
   fn mp_cells(@String -> @Array<Array<MdInline>>)
     requires(true)
     ensures(true)
@@ -797,23 +812,32 @@ where {
     } else {
       0
     };
-    let @Nat = if string_length(@String.0) > @Nat.0 && vera_byte_at(@String.0, string_length(@String.0) - 1) == 124 then {
+    let @Nat = if string_length(@String.0) > @Nat.0 && string_ends_with(@String.0, "|") && !string_ends_with(@String.0, "\\|") then {
       string_length(@String.0) - 1
     } else {
       string_length(@String.0)
     };
-    mp_cell_list(string_split(string_slice(@String.0, @Nat.1, @Nat.0), "|"), [])
+    mp_cell_list(string_split(string_slice(@String.0, @Nat.1, @Nat.0), "|"), 0, [], [])
   }
 
-  fn mp_cell_list(@Array<String>, @Array<Array<MdInline>> -> @Array<Array<MdInline>>)
+  -- The cells of the pieces of a row between its `|`s, from the piece
+  -- @Nat.0 on, after @Array<Array<MdInline>>.0: a piece that ends with `\`
+  -- goes on, past a `|`, in the next, and @Array<String>.0 holds the pieces
+  -- of the cell being read.
+  fn mp_cell_list(@Array<String>, @Nat, @Array<String>, @Array<Array<MdInline>> -> @Array<Array<MdInline>>)
     requires(true)
     ensures(true)
-    decreases(array_length(@Array<String>.0) - array_length(@Array<Array<MdInline>>.0))
+    decreases(array_length(@Array<String>.1) - @Nat.0)
     effects(pure)
   {
-    let @Nat = array_length(@Array<Array<MdInline>>.0);
-    if @Nat.0 < array_length(@Array<String>.0) then {
-      mp_cell_list(@Array<String>.0, array_append(@Array<Array<MdInline>>.0, mp_inlines(mp_trim(@Array<String>.0[@Nat.0]))))
+    if @Nat.0 < array_length(@Array<String>.1) then {
+      let @String = @Array<String>.1[@Nat.0];
+      let @Nat = string_length(@String.0);
+      if @Nat.0 >= 1 && string_ends_with(@String.0, "\\") && @Nat.1 + 1 < array_length(@Array<String>.1) then {
+        mp_cell_list(@Array<String>.1, @Nat.1 + 1, array_append(@Array<String>.0, string_slice(@String.0, 0, @Nat.0 - 1)), @Array<Array<MdInline>>.0)
+      } else {
+        mp_cell_list(@Array<String>.1, @Nat.1 + 1, [], array_append(@Array<Array<MdInline>>.0, mp_inlines(mp_trim(string_join(array_append(@Array<String>.0, @String.0), "|")))))
+      }
     } else {
       array_slice(@Array<Array<MdInline>>.0, 0, array_length(@Array<Array<MdInline>>.0))
     }
@@ -1184,23 +1208,10 @@ private fn md_render(@MdBlock -> @String)
 where {
   -- The loops take @Int.0, a bound on the steps left, as md_parse's do.
 
-  -- The frame @Nat.0 names: the frame at its index less one.
-  fn mr_frame(@Array<VeraMdRender>, @Nat -> @VeraMdRender)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<VeraMdRender>.0) then {
-      @Array<VeraMdRender>.0[@Nat.0 - 1]
-    } else {
-      Tuple(0, [], 0, [], 0, false, false, 0, 0, 0)
-    }
-  }
-
   -- The open container's next block, or the container closed.  A
-  -- document or a quote owes a separator before a block when it has
-  -- written a line: a blank line, or a bare `>`, written only if a line
-  -- follows before the container closes.
+  -- document, a quote or an item owes a separator before a block when it
+  -- has written a line: a blank line, or a bare `>`, written only if a
+  -- line follows before the container or the item closes.
   fn mr_go(@Array<VeraMdRender>, @VeraMdRender, @VeraMdState, @Int -> @String)
     requires(true)
     ensures(true)
@@ -1211,7 +1222,7 @@ where {
       match @VeraMdRender.0 {
         Tuple(@Nat, @Array<MdBlock>, @Nat, @Array<Array<MdBlock>>, @Nat, @Bool, @Bool, @Nat, @Nat, @Nat) -> if @Nat.4 < array_length(@Array<MdBlock>.0) || @Nat.0 > 0 then {
           let @Tuple<Array<VeraMdRender>, VeraMdRender, VeraMdState> = if @Nat.4 < array_length(@Array<MdBlock>.0) then {
-            let @VeraMdState = if @Nat.5 < 2 && @Bool.0 then {
+            let @VeraMdState = if @Bool.0 then {
               mr_owe(@VeraMdState.0, @Nat.1 + 1)
             } else {
               @VeraMdState.0
@@ -1278,7 +1289,7 @@ where {
           @VeraMdState.0
         };
         if @Nat.5 == 2 && @Nat.3 + 1 < array_length(@Array<Array<MdBlock>>.0) then {
-          Tuple(@Array<VeraMdRender>.0, Tuple(2, @Array<Array<MdBlock>>.0[@Nat.3 + 1], 0, @Array<Array<MdBlock>>.0, @Nat.3 + 1, @Bool.2, false, @Nat.2, @Nat.1, @Nat.0), mr_fresh(@VeraMdState.0, mr_below(@Nat.2)))
+          Tuple(@Array<VeraMdRender>.0, Tuple(2, @Array<Array<MdBlock>>.0[@Nat.3 + 1], 0, @Array<Array<MdBlock>>.0, @Nat.3 + 1, @Bool.2, false, @Nat.2, @Nat.1, @Nat.0), mr_left(@VeraMdState.0, @Nat.1, mr_below(@Nat.2)))
         } else {
           mr_pop(@Array<VeraMdRender>.0, Tuple(@Nat.5, @Array<MdBlock>.0, @Nat.4, @Array<Array<MdBlock>>.0, @Nat.3, @Bool.2, @Bool.1 || @Bool.0, @Nat.2, @Nat.1, @Nat.0), @VeraMdState.0)
         }
@@ -1296,7 +1307,7 @@ where {
   {
     match @VeraMdRender.0 {
       Tuple(@Nat, @Array<MdBlock>, @Nat, @Array<Array<MdBlock>>, @Nat, @Bool, @Bool, @Nat, @Nat, @Nat) -> {
-        let @VeraMdRender = mr_frame(@Array<VeraMdRender>.0, @Nat.0);
+        let @VeraMdRender = vera_frame(@Array<VeraMdRender>.0, @Nat.0);
         Tuple(@Array<VeraMdRender>.0, mr_join(@VeraMdRender.0, @Bool.0), mr_left(@VeraMdState.0, @Nat.1, mr_p(@VeraMdRender.0)))
       }
     }
@@ -1385,9 +1396,9 @@ where {
     }
   }
 
-  -- The state, when the frame of depth @Nat.1 closes into one whose lines
-  -- have @Nat.0 quotes and items around them: the separator it owed is
-  -- not written.
+  -- The state, when the frame of depth @Nat.1 closes, or an item of it,
+  -- and the lines after it have @Nat.0 quotes and items around them: the
+  -- separator it owed is not written.
   fn mr_left(@VeraMdState, @Nat, @Nat -> @VeraMdState)
     requires(true)
     ensures(true)
@@ -1470,8 +1481,9 @@ where {
   }
 
   -- The prefixes of the frames from @VeraMdRender.0 out, inner first, after
-  -- @Array<String>.0: a quote's `> `, or `>` when it is the innermost and
-  -- the line is empty (@Bool.0); an item's marker or spaces; nothing for a
+  -- @Array<String>.0: a quote's `> `, or `>` when nothing follows it on the
+  -- line (@Bool.0: the line is empty); an item's marker or spaces, or
+  -- nothing in place of spaces when nothing follows them; nothing for a
   -- document, or a frame deeper than @Nat.1.
   fn mr_pieces(@Array<VeraMdRender>, @VeraMdRender, @Nat, @Nat, @Bool, @Array<String>, @Int -> @Array<String>)
     requires(true)
@@ -1492,7 +1504,7 @@ where {
                 array_append(@Array<String>.0, "> ")
               }
             } else {
-              if @Nat.5 == 2 then {
+              if @Nat.5 == 2 && (@Nat.2 > @Nat.6 || !(@Bool.2 && array_length(@Array<String>.0) == 0)) then {
                 array_append(@Array<String>.0, mr_marker(@Bool.1, @Nat.3, @Nat.2 > @Nat.6))
               } else {
                 @Array<String>.0
@@ -1502,7 +1514,7 @@ where {
           if @Nat.0 == 0 then {
             @Array<String>.0
           } else {
-            mr_pieces(@Array<VeraMdRender>.0, mr_frame(@Array<VeraMdRender>.0, @Nat.0), @Nat.7, @Nat.6, @Bool.2, @Array<String>.0, @Int.0 - 1)
+            mr_pieces(@Array<VeraMdRender>.0, vera_frame(@Array<VeraMdRender>.0, @Nat.0), @Nat.7, @Nat.6, @Bool.2, @Array<String>.0, @Int.0 - 1)
           }
         }
       }
@@ -1526,31 +1538,19 @@ where {
     if @Bool.0 then {
       @String.0
     } else {
-      mr_spaces(string_length(@String.0), "")
+      mr_times(string_length(@String.0), " ", "")
     }
   }
 
-  fn mr_spaces(@Nat, @String -> @String)
+  -- The text @String.1, @Nat.0 times, after @String.0.
+  fn mr_times(@Nat, @String, @String -> @String)
     requires(true)
     ensures(true)
     decreases(@Nat.0)
     effects(pure)
   {
     if @Nat.0 > 0 then {
-      mr_spaces(@Nat.0 - 1, string_concat(@String.0, " "))
-    } else {
-      @String.0
-    }
-  }
-
-  fn mr_hashes(@Nat, @String -> @String)
-    requires(true)
-    ensures(true)
-    decreases(@Nat.0)
-    effects(pure)
-  {
-    if @Nat.0 > 0 then {
-      mr_hashes(@Nat.0 - 1, string_concat(@String.0, "#"))
+      mr_times(@Nat.0 - 1, @String.1, string_concat(@String.0, @String.1))
     } else {
       @String.0
     }
@@ -1564,8 +1564,12 @@ where {
   {
     match @MdBlock.0 {
       MdParagraph(@Array<MdInline>) -> [mr_inlines(@Array<MdInline>.0)],
-      MdHeading(@Nat, @Array<MdInline>) -> [string_join([mr_hashes(@Nat.0, ""), " ", mr_inlines(@Array<MdInline>.0)], "")],
-      MdCodeBlock(@String, @String) -> array_append(array_concat([string_concat("```", @String.1)], string_split(@String.0, "\n")), "```"),
+      MdHeading(@Nat, @Array<MdInline>) -> [string_join([mr_times(@Nat.0, "#", ""), " ", mr_inlines(@Array<MdInline>.0)], "")],
+      MdCodeBlock(@String, @String) -> if string_contains(@String.1, "`") then {
+        mr_fenced(mr_fence(@String.0, "~"), string_concat(" ", @String.1), @String.0)
+      } else {
+        mr_fenced(mr_fence(@String.0, "`"), @String.1, @String.0)
+      },
       MdThematicBreak -> ["---"],
       MdTable(@Array<Array<Array<MdInline>>>) -> if array_length(@Array<Array<Array<MdInline>>>.0) == 0 then {
         []
@@ -1574,6 +1578,32 @@ where {
       },
       _ -> []
     }
+  }
+
+  -- A code block's fence of the character @String.0: three, or one more
+  -- than its longest run in the code @String.1 when that is more.
+  fn mr_fence(@String, @String -> @String)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    let @Nat = mr_longest(@String.1, vera_byte_at(@String.0, 0), 0, 0, 0);
+    let @Nat = if @Nat.0 < 3 then {
+      3
+    } else {
+      @Nat.0 + 1
+    };
+    mr_times(@Nat.0, @String.0, "")
+  }
+
+  -- The code @String.0 between two fences @String.2, the opener's followed
+  -- by the tag @String.1.
+  fn mr_fenced(@String, @String, @String -> @Array<String>)
+    requires(true)
+    ensures(true)
+    effects(pure)
+  {
+    array_append(array_concat([string_concat(@String.2, @String.1)], string_split(@String.0, "\n")), @String.2)
   }
 
   -- A table's rows from @Nat.0, after the header and its rule.
@@ -1590,7 +1620,8 @@ where {
     }
   }
 
-  -- A row: `| `, the cells joined by ` | `, and ` |`.
+  -- A row: `| `, the cells joined by ` | `, and ` |`, each `|` in a cell
+  -- written `\|`.
   fn mr_row(@Array<Array<MdInline>> -> @String)
     requires(true)
     ensures(true)
@@ -1606,7 +1637,7 @@ where {
     effects(pure)
   {
     if @Nat.0 < array_length(@Array<Array<MdInline>>.0) then {
-      mr_cells(@Array<Array<MdInline>>.0, @Nat.0 + 1, array_append(@Array<String>.0, mr_inlines(@Array<Array<MdInline>>.0[@Nat.0])))
+      mr_cells(@Array<Array<MdInline>>.0, @Nat.0 + 1, array_append(@Array<String>.0, string_replace(mr_inlines(@Array<Array<MdInline>>.0[@Nat.0]), "|", "\\|")))
     } else {
       @Array<String>.0
     }
@@ -1636,19 +1667,6 @@ where {
     mo_go([], Tuple(@Array<MdInline>.0, 0, "", 0), "", 4611686018427387904)
   }
 
-  -- The frame @Nat.0 names: the frame at its index less one.
-  fn mo_frame(@Array<VeraMdOut>, @Nat -> @VeraMdOut)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<VeraMdOut>.0) then {
-      @Array<VeraMdOut>.0[@Nat.0 - 1]
-    } else {
-      Tuple([], 0, "", 0)
-    }
-  }
-
   -- The open inline's next inline written after @String.0, or the inline
   -- closed with the text that closes it.
   fn mo_go(@Array<VeraMdOut>, @VeraMdOut, @String, @Int -> @String)
@@ -1674,7 +1692,7 @@ where {
           if @Nat.0 == 0 then {
             @String.0
           } else {
-            mo_go(@Array<VeraMdOut>.0, mo_frame(@Array<VeraMdOut>.0, @Nat.0), @String.0, @Int.0 - 1)
+            mo_go(@Array<VeraMdOut>.0, vera_frame(@Array<VeraMdOut>.0, @Nat.0), @String.0, @Int.0 - 1)
           }
         }
       }
@@ -1688,7 +1706,7 @@ where {
     ensures(true)
     effects(pure)
   {
-    let @String = mr_backticks(mr_longest(@String.0, 0, 0, 0) + 1, "");
+    let @String = mr_times(mr_longest(@String.0, 96, 0, 0, 0) + 1, "`", "");
     let @Nat = string_length(@String.1);
     let @String = if @Nat.0 > 0 && (string_char_code(@String.1, 0) == 96 || string_char_code(@String.1, @Nat.0 - 1) == 96 || @Nat.0 >= 2 && string_char_code(@String.1, 0) == 32 && string_char_code(@String.1, @Nat.0 - 1) == 32) then {
       " "
@@ -1698,29 +1716,16 @@ where {
     string_join([@String.1, @String.0, @String.2, @String.0, @String.1], "")
   }
 
-  fn mr_backticks(@Nat, @String -> @String)
-    requires(true)
-    ensures(true)
-    decreases(@Nat.0)
-    effects(pure)
-  {
-    if @Nat.0 > 0 then {
-      mr_backticks(@Nat.0 - 1, string_concat(@String.0, "`"))
-    } else {
-      @String.0
-    }
-  }
-
-  -- The longest run of backticks in @String.0 from @Nat.2: @Nat.1 the run
-  -- that ends there, @Nat.0 the longest before it.
-  fn mr_longest(@String, @Nat, @Nat, @Nat -> @Nat)
+  -- The longest run of the byte @Nat.3 in @String.0 from @Nat.2: @Nat.1 the
+  -- run that ends there, @Nat.0 the longest before it.
+  fn mr_longest(@String, @Nat, @Nat, @Nat, @Nat -> @Nat)
     requires(true)
     ensures(true)
     decreases(string_length(@String.0) - @Nat.2)
     effects(pure)
   {
     if @Nat.2 < string_length(@String.0) then {
-      let @Nat = if string_char_code(@String.0, @Nat.2) == 96 then {
+      let @Nat = if string_char_code(@String.0, @Nat.2) == @Nat.3 then {
         @Nat.1 + 1
       } else {
         0
@@ -1730,7 +1735,7 @@ where {
       } else {
         @Nat.1
       };
-      mr_longest(@String.0, @Nat.4 + 1, @Nat.1, @Nat.0)
+      mr_longest(@String.0, @Nat.5, @Nat.4 + 1, @Nat.1, @Nat.0)
     } else {
       @Nat.0
     }
@@ -1751,19 +1756,6 @@ private fn md_has_heading(@MdBlock, @Nat -> @Bool)
   }
 }
 where {
-  -- The frame @Nat.0 names: the frame at its index less one.
-  fn mh_frame(@Array<VeraMdWalk>, @Nat -> @VeraMdWalk)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<VeraMdWalk>.0) then {
-      @Array<VeraMdWalk>.0[@Nat.0 - 1]
-    } else {
-      Tuple([], 0, 0, 0)
-    }
-  }
-
   -- Whether the open container's next block, or one after it or inside
   -- one (a document's, a quote's or a list item's), is a heading of the
   -- level @Nat.0.  @Int.0 bounds the steps left, as md_parse's does.
@@ -1797,7 +1789,7 @@ where {
           if @Nat.0 == 0 then {
             false
           } else {
-            mh_go(@Array<VeraMdWalk>.0, mh_frame(@Array<VeraMdWalk>.0, @Nat.0), @Nat.3, @Int.0 - 1)
+            mh_go(@Array<VeraMdWalk>.0, vera_frame(@Array<VeraMdWalk>.0, @Nat.0), @Nat.3, @Int.0 - 1)
           }
         }
       }
@@ -1835,19 +1827,6 @@ private fn md_extract_code_blocks(@MdBlock, @String -> @Array<String>)
   }
 }
 where {
-  -- The frame @Nat.0 names: the frame at its index less one.
-  fn me_frame(@Array<VeraMdWalk>, @Nat -> @VeraMdWalk)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<VeraMdWalk>.0) then {
-      @Array<VeraMdWalk>.0[@Nat.0 - 1]
-    } else {
-      Tuple([], 0, 0, 0)
-    }
-  }
-
   -- The code of every code block tagged @String.0 from the open
   -- container's next block on, and inside one (a document's, a quote's or
   -- a list item's blocks), in order, after @Array<String>.0.  @Int.0
@@ -1882,7 +1861,7 @@ where {
           if @Nat.0 == 0 then {
             @Array<String>.0
           } else {
-            me_go(@Array<VeraMdWalk>.0, me_frame(@Array<VeraMdWalk>.0, @Nat.0), @String.0, @Array<String>.0, @Int.0 - 1)
+            me_go(@Array<VeraMdWalk>.0, vera_frame(@Array<VeraMdWalk>.0, @Nat.0), @String.0, @Array<String>.0, @Int.0 - 1)
           }
         }
       }

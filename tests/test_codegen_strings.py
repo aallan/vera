@@ -753,9 +753,10 @@ class TestCharClassification:
     non-empty and every character is in the class, false for ``""``;
     ``string_is_upper`` and ``string_is_lower`` ask for at least one
     cased letter and none of the other case.  ``string_capitalize``
-    upper-cases the first character and lower-cases the rest.  The
-    generated matrix against Python's ``str`` methods is
-    ``tests/test_string_classifiers_509.py``; these are the named cases.
+    gives the first character its title case and the rest their lower
+    case.  The classes are Unicode's: the matrix over them, on every
+    target, is ``tests/test_unicode_text_509.py``; these are named ASCII
+    cases.
     """
 
     def test_no_host_imports_for_inline_builtins(self) -> None:
@@ -809,7 +810,7 @@ public fn main(-> @Int)
             assert self._holds("string_is_digit", json.dumps(s)) == expected, s
 
     def test_is_alpha(self) -> None:
-        """string_is_alpha: every character an ASCII letter."""
+        """string_is_alpha: every character a letter."""
         for s, expected in [("a", 1), ("Zy", 1), ("0", 0), ("a!", 0), ("", 0)]:
             assert self._holds("string_is_alpha", json.dumps(s)) == expected, s
 
@@ -871,12 +872,10 @@ class TestStringUtilities:
     """#470 — string_chars, lines, words, pad_start, pad_end, reverse,
     trim_start, trim_end.
 
-    All inline WAT.  The Array<String>-returning ones (chars, lines,
-    words) allocate each slice independently via ``$alloc`` rather
-    than slicing into a shared backing buffer; the GC mark phase
-    rejects interior pointers, so per-slice allocation is required
-    for elements to stay reachable across collections triggered
-    after the function returns.
+    ``string_lines`` and the pads are inline WAT, the rest library
+    functions written in Vera.  Each element of an Array<String> is its
+    own allocation: the GC mark phase rejects interior pointers, so an
+    element that pointed into a shared buffer would not keep it alive.
     """
 
     def test_string_reverse(self) -> None:
@@ -916,9 +915,8 @@ public fn main(-> @Unit)
         assert _run_io(src) == "  hi"
 
     def test_string_trim_vt_ff_full_set(self) -> None:
-        """Full Python isspace() ASCII set is recognised by both trim
-        ends — exercises the same predicate _translate_trim shares
-        with string_is_whitespace and string_strip.  VT (0x0B) and FF (0x0C)
+        """Both trims take each of ASCII's white space, the characters
+        string_is_whitespace and string_strip take.  VT (0x0B) and FF (0x0C)
         are spelled with unicode escapes since Vera's lexer doesn't
         recognise \\v / \\f as simple escapes.
         """
