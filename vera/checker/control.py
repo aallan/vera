@@ -2805,7 +2805,7 @@ class ControlFlowMixin:
             rationale=(
                 "A handler resumes the handled body from its clauses, which "
                 "needs each operation's continuation.  Code generation builds "
-                "that for State<T>, through the host's cell imports, and for "
+                "that for State<T>, through a global of the module, and for "
                 "Exn<E>, through WebAssembly exception handling, and for no "
                 f"other effect: {why}."
             ),
@@ -3000,9 +3000,9 @@ class ControlFlowMixin:
         lowered, and each used to pass check and verify and then skip the
         function at compile (E602, and its callers after it, E620):
 
-        * **The cell is shadowed** (#1233).  The host intrinsics address only
-          the INNERMOST pushed cell of a State family, so when a cell of the
-          operation's own family was pushed between its cell and the point
+        * **The cell is shadowed** (#1233).  A family's global holds only
+          its INNERMOST cell, so when a handler of the
+          operation's own family was entered between its cell and the point
           where the clause is inlined — ``handle[State<Int>]`` nested in
           ``handle[State<Int>]``, a ``handle[State<Int>]`` in a function
           declaring ``effects(<State<Int>>)``, or deeper, through another

@@ -99,7 +99,7 @@ def contract_exprs(
 # =====================================================================
 
 #: The effects a ``handle`` expression is lowered for: ``State<T>`` through
-#: the host's cell imports, ``Exn<E>`` through WebAssembly exception handling.
+#: a global of the module, ``Exn<E>`` through WebAssembly exception handling.
 HANDLED_EFFECTS: frozenset[str] = frozenset({"State", "Exn"})
 
 
@@ -123,9 +123,9 @@ def handled_body_runs_to_its_end(effect: ast.EffectRefNode) -> bool:
 
     ``State``'s does.  ``_translate_handle_state``
     (``vera/wasm/calls_handlers.py``) emits the body's instructions in line,
-    with each ``get`` and ``put`` a host call and its clause's body inlined
-    at the operation, whatever the clause holds, in a ``try_table`` whose one
-    catch pops the cell and throws the exception on (#2096): no catch lands
+    with each ``get`` and ``put`` an access of the cell's global and its
+    clause's body inlined at the operation, whatever the clause holds, in a
+    ``try_table`` whose one catch restores the enclosing cell and throws the exception on (#2096): no catch lands
     on the code after the ``handle``, so the one way there is through the
     body's end.  A ``throw`` in it unwinds past the whole ``handle`` to an
     outer one.

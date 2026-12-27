@@ -72,7 +72,7 @@ def bare_call_denotes_user_fn(
     * ``_translate_call`` in :mod:`vera.wasm.calls` — the bare dispatch, over
       codegen's ``_scoped_fns`` (``_fn_sigs`` narrowed to the compiling
       declaration's lexical scope, #1299): a user-owned name skips the
-      clause-inline registry, the host-cell intrinsics, and the #1233
+      clause-inline registry, the cell intrinsics, and the #1233
       addressability gate, and lowers as the ordinary call it is;
     * the three bare-``FnCall`` inference sites in :mod:`vera.wasm.inference`
       and :mod:`vera.wasm.context`, so a shadowed name is typed from the

@@ -594,7 +594,7 @@ class Formatter:
         # `vera fmt`, whose whole job is to pick, and wrong for
         # `vera.types.structural_type_key`, where the rendering NAMES a
         # State cell: two predicates rendering alike is two cells sharing
-        # one host cell behind a check that typed them apart (#1218's
+        # one global behind a check that typed them apart (#1218's
         # failure mode, through the renderer that fixed it).  The converse
         # holds for a piped call: the `piped` flag is spelling, outside node
         # equality, so the checker holds the two spellings of a call to be

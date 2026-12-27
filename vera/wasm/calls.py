@@ -142,7 +142,7 @@ class CallsMixin:
 
             # #976 option C: a get/put under a handle with registered clauses
             # inlines the clause body at the call site (intrinsic-hybrid
-            # semantics) instead of the bare host-cell call below.
+            # semantics) instead of the bare access of the cell below.
             if call.name in self._state_clause_ops:
                 return self._translate_state_clause_op(call, env)
         # Inside an inlined State clause, resume(v)'s value IS the op's

@@ -700,7 +700,7 @@ def structural_effect_key(eff: EffectRowType) -> str:
             # spelling both rendered bare `E`, so an open
             # `effects(<E>)` under `forall<E>` tied with a closed
             # `effects(<E>)` over a declared `effect E`.  This key names a
-            # cell, so a tie is two cells sharing one host cell — the same
+            # cell, so a tie is two cells sharing one global — the same
             # class as the elisions the key exists to avoid, one level out.
             parts.append(f"'{eff.row_var}")
         return f"effects(<{', '.join(parts)}>)"

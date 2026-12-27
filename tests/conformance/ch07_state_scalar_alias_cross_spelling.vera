@@ -1,7 +1,7 @@
 -- Conformance: a scalar alias and its base name one cell (Chapter 7,
 -- Section 7.5).  Tests: a helper declares `<State<Count>>` with
 -- `type Count = Nat` while the handler spells `handle[State<Nat>]` — the
--- family resolves, so both sites reach the same host cell across the
+-- family resolves, so both sites reach the same cell across the
 -- function boundary and the helper's writes are visible to the handler's
 -- reads (#1205/#1209).
 type Count = Nat;
