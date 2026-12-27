@@ -1,5 +1,5 @@
 """Tests for vera.codegen — io (IO operations, the Markdown built-ins the library defines
-in the module, and the host-imported Regex built-ins).
+in the module, as the Regex built-ins are).
 
 Split from tests/test_codegen.py (#419). Shared helpers live in tests/codegen_helpers.py.
 """
@@ -520,11 +520,8 @@ class TestMarkdown:
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("# Hello");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> IO.print("ok"),
-    Err(@String) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("# Hello");
+  IO.print("ok")
 }
 """
         assert _run_io(source, fn="main") == "ok"
@@ -534,14 +531,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("# Title");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @Bool = md_has_heading(@MdBlock.0, 1);
-      if @Bool.0 then { IO.print("yes") } else { IO.print("no") }
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("# Title");
+  let @Bool = md_has_heading(@MdBlock.0, 1);
+  if @Bool.0 then { IO.print("yes") } else { IO.print("no") }
 }
 """
         assert _run_io(source, fn="main") == "yes"
@@ -551,14 +543,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("# Title");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @Bool = md_has_heading(@MdBlock.0, 2);
-      if @Bool.0 then { IO.print("yes") } else { IO.print("no") }
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("# Title");
+  let @Bool = md_has_heading(@MdBlock.0, 2);
+  if @Bool.0 then { IO.print("yes") } else { IO.print("no") }
 }
 """
         assert _run_io(source, fn="main") == "no"
@@ -568,14 +555,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("```python\\ncode\\n```");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @Bool = md_has_code_block(@MdBlock.0, "python");
-      if @Bool.0 then { IO.print("yes") } else { IO.print("no") }
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("```python\\ncode\\n```");
+  let @Bool = md_has_code_block(@MdBlock.0, "python");
+  if @Bool.0 then { IO.print("yes") } else { IO.print("no") }
 }
 """
         assert _run_io(source, fn="main") == "yes"
@@ -585,14 +567,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("```python\\ncode\\n```");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @Bool = md_has_code_block(@MdBlock.0, "rust");
-      if @Bool.0 then { IO.print("yes") } else { IO.print("no") }
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("```python\\ncode\\n```");
+  let @Bool = md_has_code_block(@MdBlock.0, "rust");
+  if @Bool.0 then { IO.print("yes") } else { IO.print("no") }
 }
 """
         assert _run_io(source, fn="main") == "no"
@@ -602,14 +579,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("# Hello");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @String = md_render(@MdBlock.0);
-      IO.print(@String.0)
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("# Hello");
+  let @String = md_render(@MdBlock.0);
+  IO.print(@String.0)
 }
 """
         assert _run_io(source, fn="main") == "# Hello"
@@ -619,16 +591,11 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("```python\\nprint(1)\\n```\\n\\n```python\\nprint(2)\\n```");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @Array<String> = md_extract_code_blocks(@MdBlock.0, "python");
-      IO.print(int_to_string(array_length(@Array<String>.0)));
-      IO.print(@Array<String>.0[0]);
-      IO.print(@Array<String>.0[1])
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("```python\\nprint(1)\\n```\\n\\n```python\\nprint(2)\\n```");
+  let @Array<String> = md_extract_code_blocks(@MdBlock.0, "python");
+  IO.print(int_to_string(array_length(@Array<String>.0)));
+  IO.print(@Array<String>.0[0]);
+  IO.print(@Array<String>.0[1])
 }
 """
         assert _run_io(source, fn="main") == "2print(1)print(2)"
@@ -638,14 +605,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("# Just a heading");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @Array<String> = md_extract_code_blocks(@MdBlock.0, "python");
-      IO.print(int_to_string(array_length(@Array<String>.0)))
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("# Just a heading");
+  let @Array<String> = md_extract_code_blocks(@MdBlock.0, "python");
+  IO.print(int_to_string(array_length(@Array<String>.0)))
 }
 """
         assert _run_io(source, fn="main") == "0"

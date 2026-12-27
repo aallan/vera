@@ -401,10 +401,15 @@ class TestABuiltInAdtName:
     built-in value."""
 
     def test_every_name_is_accounted_for(self) -> None:
-        from vera.prelude import BUILTIN_TYPE_NAMES
+        """Every built-in data type a program can write has a cell or a
+        reason.  A data type the library declares for its own use has
+        neither: its name is in the reserved namespace, so no program
+        declares it, holds a value of it or shows one (E154)."""
+        from vera.prelude import BUILTIN_TYPE_NAMES, in_library_namespace
 
-        names = (set(_builtin_type_names()) - set(BUILTIN_TYPE_NAMES)
-                 - set(_CONTAINER_NAMES))
+        names = {name for name in _builtin_type_names()
+                 if not in_library_namespace(name)}
+        names -= set(BUILTIN_TYPE_NAMES) | set(_CONTAINER_NAMES)
         assert set(_ADT_VALUES) | set(_NO_SHOWN_VALUE) == names
         assert not set(_ADT_VALUES) & set(_NO_SHOWN_VALUE)
 

@@ -9,9 +9,8 @@ zeros apart (`{ @Float64 | 1.0 / @Float64.0 < 0.0 }`) a slot of that type
 then held a value its predicate rejects, with every gate green.
 
 The class is every store that reaches the trie's entry: a `Set` element
-(`set_add`), a `Map` key (`map_insert`), and a host's `map_from_arrays`;
-from a slot already at the refined type, a parameter, and a literal written
-in place; of `-0.0`, `0.0` and NaN; under a predicate that divides by the
+(`set_add`) and a `Map` key (`map_insert`); from a slot already at the
+refined type, a parameter, and a literal written in place; of `-0.0`, `0.0` and NaN; under a predicate that divides by the
 value and one that compares it.  Each cell verifies clean (its premise: the
 gates are green) and asserts the sign the run reads back.  The `0.0` and NaN
 cells are controls: they held before the fix and hold an over-correction (a
@@ -26,13 +25,11 @@ from __future__ import annotations
 import json
 import math
 import re
-import struct
 import subprocess
 from functools import lru_cache
 from pathlib import Path
 
 import pytest
-import wasmtime
 
 from tests import pipeline
 from tests.node_helpers import harness_command, needs_node as _needs_node
@@ -164,83 +161,6 @@ def test_a_store_keeps_the_value_it_was_given(cell: tuple[str, str, str, str]) -
     assert _native(program) == VALUES[value][1] + "\n"
 
 
-# A host's `map_from_arrays`: no program calls it, so the cell builds the
-# instance a host would export at a `Float64` key and calls it directly.
-
-_MAP_HOST = """\
-public fn go(@Float64 -> @Int)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  map_size(map_insert(map_new(), @Float64.0, 1))
-}
-"""
-
-#: The two functions the cell exports from the module: a host's builder at
-#: a `Float64` key and an `Int` value, and the key enumeration.
-_FROM_ARRAYS = "map_from_arrays$kf_vi"
-_KEYS = "map_keys$kf"
-
-
-def _with_exports(wat: str) -> str:
-    """*wat* with the two functions and every helper they call that it does
-    not carry already, each exported under its own name."""
-    from vera.wasm import hamt
-
-    added: list[str] = []
-    for name in (_FROM_ARRAYS, _KEYS):
-        for needed in hamt.closure(name):
-            if re.search(r"\(func \$" + re.escape(needed) + r"[\s)]", wat + "\n".join(added)):
-                continue
-            added.append(hamt.helper(needed)[0])
-    exports = [f'  (export "{n}" (func ${n}))' for n in (_FROM_ARRAYS, _KEYS)]
-    body = wat.rstrip()
-    assert body.endswith(")")
-    return body[:-1] + "\n" + "\n".join(added + exports) + "\n)\n"
-
-
-def _from_arrays_read_back(value: float) -> float:
-    """The key `map_keys` reads back from a map a host built from one key,
-    *value*, with `map_from_arrays`."""
-    wat = _with_exports(_compiled(_MAP_HOST).wat)
-    engine = wasmtime.Engine()
-    store = wasmtime.Store(engine)
-    module = wasmtime.Module(engine, wat)
-    linker = wasmtime.Linker(engine)
-    for imported in module.imports:
-        def refuse(*args: object, _name: str = imported.name) -> None:
-            raise AssertionError(f"the module called the host import {_name} {args}")
-        assert isinstance(imported.type, wasmtime.FuncType), imported.name
-        linker.define_func(imported.module, imported.name, imported.type, refuse)
-    exports = linker.instantiate(store, module).exports(store)
-    alloc, build, keys = exports["vera.alloc"], exports[_FROM_ARRAYS], exports[_KEYS]
-    memory = exports["vera.memory"]
-    assert isinstance(alloc, wasmtime.Func)
-    assert isinstance(build, wasmtime.Func)
-    assert isinstance(keys, wasmtime.Func)
-    assert isinstance(memory, wasmtime.Memory)
-    # One block holds both arrays, so the builder's root of the keys array
-    # roots the values array too.
-    block = alloc(store, 16)
-    assert isinstance(block, int)
-    memory.write(store, struct.pack("<dq", value, 1), block)
-    built = build(store, block, 1, block + 8, 1)
-    ptr, n = keys(store, built)
-    assert n == 1
-    return float(struct.unpack("<d", memory.read(store, ptr, ptr + 8))[0])
-
-
-@pytest.mark.parametrize("value", list(VALUES))
-def test_a_host_built_map_keeps_the_key_it_was_given(value: str) -> None:
-    given = {"neg_zero": -0.0, "zero": 0.0, "nan": math.nan}[value]
-    back = _from_arrays_read_back(given)
-    if value == "nan":
-        assert math.isnan(back)
-    else:
-        assert (back, math.copysign(1.0, back)) == (given, math.copysign(1.0, given))
-
-
 # =====================================================================
 # The reported instance, and the lookup rule the fix keeps
 # =====================================================================
@@ -296,11 +216,6 @@ def test_repro_1898_the_issue_program_verifies_and_reads_back_negative_zero() ->
 @_needs_node
 def test_repro_1898_the_browser_reads_back_negative_zero(tmp_path: Path) -> None:
     assert _browser(_REPRO, tmp_path) == "-inf -inf\n"
-
-
-def test_repro_1898_a_host_built_map_reads_back_negative_zero() -> None:
-    back = _from_arrays_read_back(-0.0)
-    assert math.copysign(1.0, back) == -1.0
 
 
 _LOOKUP = """\

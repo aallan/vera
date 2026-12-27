@@ -33,9 +33,11 @@ tags.  The cells:
 
 The round trip is a generator: trees built from the ADT, written as Vera
 literals into one program, each rendered, parsed and rendered again on the
-three runtimes.  Every tree is a fixed point but the five shapes spec
-§9.7.3 puts outside it; every tree the subset can write back parses to
-itself; the spec's exceptions to each are pinned by name.
+three runtimes.  Every tree is a fixed point but the two shapes spec §9.7.3 puts
+outside it; every tree the subset can write back parses to itself; the
+spec's exceptions to each are pinned by name.  The rules a block needs to
+be read back as itself have an instrument of their own,
+`tests/test_markdown_round_trip_1731.py`.
 
 Nesting is bounded only by the heap (spec §9.7.3): the depth cells nest
 each construct 20,000 deep, as a document parsed and as a tree built, and
@@ -192,10 +194,7 @@ private fn reparsed(@String -> @String)
   ensures(true)
   effects(<Diverge>)
 {
-  match md_parse(@String.0) {
-    Ok(@MdBlock) -> s2(@MdBlock.0),
-    Err(@String) -> string_concat("ERR ", @String.0)
-  }
+  s2(md_parse(@String.0))
 }
 
 -- md_has_code_block and md_extract_code_blocks for the tag @String.0.
@@ -227,10 +226,7 @@ private fn one(@String -> @String)
 {
   match base64_decode(@String.0) {
     Err(@String) -> string_concat("BAD ", @String.0),
-    Ok(@String) -> match md_parse(@String.0) {
-      Ok(@MdBlock) -> report(@MdBlock.0),
-      Err(@String) -> string_concat("ERR ", @String.0)
-    }
+    Ok(@String) -> report(md_parse(@String.0))
   }
 }
 
@@ -553,18 +549,15 @@ def _text(rng: random.Random) -> str:
     return " ".join(rng.choice(_WORDS) for _ in range(rng.randint(1, 3)))
 
 
-#: Code-span contents, and the ones whose fence is three backticks or more.
 _SPANS = ("x", "a`b", "``", "`x`", " x ", "a  b", "é", "a``b")
-_LONG_FENCE = frozenset({"``", "a``b"})
 
 
-def _inlines(rng: random.Random, depth: int, banned: frozenset[str] = frozenset(),
-             *, line_start: bool = False) -> list[oracle.Node]:
+def _inlines(rng: random.Random, depth: int,
+             banned: frozenset[str] = frozenset()) -> list[oracle.Node]:
     """A run of inlines the subset can write back: a space between two
     nodes where either is a text (so no two texts are adjacent and none
-    starts or ends with whitespace), no emphasis directly inside emphasis,
-    no link inside a link, and, at the start of a line, no span whose
-    fence would open a fenced code block (spec §9.7.3's first exception)."""
+    starts or ends with whitespace), no emphasis directly inside emphasis
+    and no link inside a link."""
     kinds = [k for k in ("text", "code", "emph", "strong", "link", "image")
              if k not in banned and (depth < 2 or k in ("text", "code"))]
     out: list[oracle.Node] = []
@@ -574,8 +567,7 @@ def _inlines(rng: random.Random, depth: int, banned: frozenset[str] = frozenset(
         if kind == "text":
             node = ("text", _text(rng))
         elif kind == "code":
-            spans = [s for s in _SPANS if not (line_start and not out and s in _LONG_FENCE)]
-            node = ("code", rng.choice(spans))
+            node = ("code", rng.choice(_SPANS))
         elif kind in ("emph", "strong"):
             node = (kind, _inlines(rng, depth + 1, banned | {"emph", "strong"}))
         elif kind == "link":
@@ -600,17 +592,15 @@ def _merge(nodes: list[oracle.Node]) -> list[oracle.Node]:
     return out
 
 
-def _blocks(rng: random.Random, depth: int, *, in_item: bool = False) -> list[oracle.Node]:
+def _blocks(rng: random.Random, depth: int) -> list[oracle.Node]:
     kinds = ["para", "heading", "codeblock", "break", "table"]
     if depth < 2:
         kinds += ["quote", "list"]
     out: list[oracle.Node] = []
-    # An item holds one block: two are not written back (see
-    # `test_repro_an_item_with_two_blocks_is_not_written_back`).
-    for _ in range(1 if in_item else rng.randint(1, 3)):
+    for _ in range(rng.randint(1, 3)):
         kind = rng.choice(kinds)
         if kind == "para":
-            out.append(("para", _inlines(rng, 0, line_start=True)))
+            out.append(("para", _inlines(rng, 0)))
         elif kind == "heading":
             out.append(("heading", rng.randint(1, 6), _inlines(rng, 0)))
         elif kind == "codeblock":
@@ -626,10 +616,8 @@ def _blocks(rng: random.Random, depth: int, *, in_item: bool = False) -> list[or
             out.append(("quote", _blocks(rng, depth + 1)))
         else:
             out.append(("list", rng.random() < 0.5,
-                        [_blocks(rng, depth + 1, in_item=True) for _ in range(rng.randint(1, 4))]))
-    # Two lists of one kind, or a paragraph after a quote or a list, read
-    # back as one block: the document separates them with a blank line
-    # only.  Keep adjacent blocks of different reading.
+                        [_blocks(rng, depth + 1) for _ in range(rng.randint(1, 4))]))
+    # Two lists of one kind side by side read back as one (spec §9.7.3).
     fixed: list[oracle.Node] = []
     for b in out:
         if fixed and _merges(fixed[-1], b):
@@ -670,39 +658,20 @@ def _trees() -> dict[str, oracle.Node]:
     return trees
 
 
-#: Trees spec §9.7.3 does not place: its rules give each a text that reads
-#: back as another tree, and render again to other bytes, though the round
-#: trip is stated for "every block the subset can write back".  The spec
-#: names each among the shapes outside the fixed point.  Each holds the
-#: text both earlier runtimes rendered.
-_SPEC_GAPS: dict[str, tuple[oracle.Node, str]] = {
-    # An item's second block goes under its first with no separator, and a
-    # blank line would end the item.
-    "gap-item-with-two-blocks": (
-        ("doc", [("list", False, [[("para", [("text", "a")]), ("para", [("text", "b")])]])]),
-        "- a\n  b"),
-    # Item 10's indent is four columns; the continuation strips three.
-    "gap-tenth-item-over-two-lines": (
-        ("doc", [("list", True, [[("para", [("text", "a")])]] * 9
-                 + [[("codeblock", "", "x\ny")]])]),
-        "1. a\n2. a\n3. a\n4. a\n5. a\n6. a\n7. a\n8. a\n9. a\n10. ```\n    x\n    y\n    ```"),
-    # The fence is always three backticks, so a body line of three closes it.
-    "gap-code-holding-a-fence": (
-        ("doc", [("codeblock", "", "a\n```\nb")]), "```\na\n```\nb\n```"),
-    # A cell's `|` is written as it is and splits the cell.
-    "gap-cell-holding-a-pipe": (
-        ("doc", [("table", [[[("text", "a|b")]]])]), "| a|b |\n| --- |"),
-}
-
-#: The two families spec §9.7.3 puts outside the round trip, by name.
+#: The shapes spec §9.7.3 puts outside the round trip, by name.
 _EXCEPTIONS = {
-    # "a span needing three or more backticks, at the start of a line"
-    "exception-span-opens-a-fence": ("doc", [("para", [("code", "a``b")])]),
-    # "an empty span, whose rendering reads back as literal text"
+    # "text that is itself markup"
+    "exception-text-that-is-markup": ("doc", [("para", [("text", "# a")])]),
+    "exception-text-with-another-form": ("doc", [("para", [("text", "+ a")])]),
+    # "an empty code span, whose rendering reads back as literal text"
     "exception-empty-span": ("doc", [("para", [("code", "")])]),
     # "an MdList with no items or an MdTable with no rows renders to no lines"
     "exception-empty-list": ("doc", [("list", False, [])]),
     "exception-empty-table": ("doc", [("table", [])]),
+    # "two lists of one kind side by side, which read back as one list"
+    "exception-lists-side-by-side": ("doc", [
+        ("list", False, [[("para", [("text", "a")])]]),
+        ("list", False, [[("para", [("text", "b")])]])]),
 }
 
 
@@ -798,10 +767,7 @@ private fn again(@String -> @String)
   ensures(true)
   effects(pure)
 {{
-  match md_parse(@String.0) {{
-    Ok(@MdBlock) -> md_render(@MdBlock.0),
-    Err(@String) -> @String.0
-  }}
+  md_render(md_parse(@String.0))
 }}
 
 private fn each(@Nat, @Nat -> @Unit)
@@ -829,7 +795,7 @@ public fn main(@Unit -> @Unit)
 
 
 def _all_trees() -> dict[str, oracle.Node]:
-    return {**_trees(), **_EXCEPTIONS, **{n: t for n, (t, _) in _SPEC_GAPS.items()},
+    return {**_trees(), **_EXCEPTIONS,
             **{f"host-tree-{i:03d}": t for i, t in enumerate(HOST_TEST_TREES)}}
 
 
@@ -872,18 +838,9 @@ def test_round_trip_cell(name: str, round_trips: dict[str, dict[str, str]]) -> N
     assert set(round_trips[name].values()) == {_round_trip_expected(tree)}, name
 
 
-#: The five shapes spec §9.7.3 puts outside the fixed point.  The first: a
-#: paragraph opening with a span fenced by three backticks renders a fence
-#: opener, which re-parses as an unclosed code block whose info text is the
-#: rest of the line, and an empty code block renders a blank body line:
-#: `'```a``b```'` re-renders as `'```a``b```\n\n```'`.  Both earlier
-#: runtimes did the same.  Each fails the comparison below, the
-#: AssertionError the xfail names, and passes it the day a rule places it.
-_NOT_A_FIXED_POINT = {
-    "exception-span-opens-a-fence", *_SPEC_GAPS,
-    # The same span, from the host tests: MdParagraph([MdCode("a``b")]).
-    "host-tree-024",
-}
+#: "Two of the four shapes above are outside it too": the comparison below
+#: fails on each, the AssertionError the xfail names.
+_NOT_A_FIXED_POINT = {"exception-lists-side-by-side", "exception-text-with-another-form"}
 
 
 @pytest.mark.parametrize("name", [
@@ -894,27 +851,16 @@ _NOT_A_FIXED_POINT = {
     for n in sorted(_all_trees())])
 def test_render_is_a_fixed_point(name: str, round_trips: dict[str, dict[str, str]]) -> None:
     """"re-parsing and re-rendering its output returns the same bytes",
-    but for the five shapes the spec names: compared on the module's own
+    but for the two shapes the spec names: compared on the module's own
     output."""
     lines = round_trips[name]["native"].split("\n")
     assert lines[1] == lines[-1], name
 
 
-@pytest.mark.parametrize("name", sorted(_SPEC_GAPS))
-def test_repro_a_spec_gap_is_rendered_as_before(
-        name: str, round_trips: dict[str, dict[str, str]]) -> None:
-    """Each `_SPEC_GAPS` tree renders to the text both earlier runtimes
-    wrote, which does not read back as the tree.  Written here by hand, so
-    a change to the rule shows as a failure, not as an oracle edit."""
-    lines = round_trips[name]["native"].split("\n")
-    assert base64.b64decode(lines[1]).decode("utf-8") == _SPEC_GAPS[name][1], name
-    assert lines[2] != lines[0], name
-
-
 @pytest.mark.parametrize("name", sorted(_trees()))
 def test_a_tree_the_subset_writes_back_parses_to_itself(
         name: str, round_trips: dict[str, dict[str, str]]) -> None:
-    """`md_parse(md_render(b)) == Ok(b)`, compared as trees: the reparsed
+    """`md_parse(md_render(b)) == b`, compared as trees: the reparsed
     tree the module printed against the tree the program built."""
     lines = round_trips[name]["native"].split("\n")
     assert lines[2] == lines[0], name
@@ -923,7 +869,7 @@ def test_a_tree_the_subset_writes_back_parses_to_itself(
 @pytest.mark.parametrize("name", sorted(_EXCEPTIONS))
 def test_the_spec_s_exceptions_do_not_round_trip(
         name: str, round_trips: dict[str, dict[str, str]]) -> None:
-    """The two families the spec names are lost, identically on every
+    """The shapes the spec names are lost, identically on every
     runtime (the round-trip cell holds them to the oracle)."""
     lines = round_trips[name]["native"].split("\n")
     assert lines[2] != lines[0], name
@@ -954,9 +900,9 @@ private fn each(@Nat -> @Unit)
     ()
   } else {
     match base64_decode(result_unwrap_or(IO.read_line(()), "")) {
-      Ok(@String) -> match md_parse(@String.0) {
-        Ok(@MdBlock) -> IO.print(string_join([base64_encode(s2(@MdBlock.0)), base64_encode(md_render(@MdBlock.0))], " ")),
-        Err(@String) -> IO.print(@String.0)
+      Ok(@String) -> {
+        let @MdBlock = md_parse(@String.0);
+        IO.print(string_join([base64_encode(s2(@MdBlock.0)), base64_encode(md_render(@MdBlock.0))], " "))
       },
       Err(@String) -> IO.print(@String.0)
     };
@@ -1007,6 +953,17 @@ _KILLERS = {
     "continuation-three-levels": ("- a\n  - b\n    - c",
                                   "D(U((P(T1:a)U((P(T1:b)U((P(T1:c))))))))"),
     "two-blank-lines-keep-the-list": ("- a\n\n\n- b", "D(U((P(T1:a))(P(T1:b))))"),
+    # An item's continuation across a blank line, and its marker's width.
+    "blank-line-in-an-item": ("- a\n\n  b", "D(U((P(T1:a)P(T1:b))))"),
+    "blank-line-then-less-indented-ends": ("- a\n\n b", "D(U((P(T1:a)))P(T2: b))"),
+    "blank-line-in-an-item-s-code": ("- ```\n  a\n\n   \n  b\n  ```",
+                                     "D(U((K0:6:a\n\n \nb)))"),
+    "empty-item-ends-at-a-blank-line": ("- \n\n  b", "D(U(())P(T3:  b))"),
+    "tenth-item-loses-four": ("10. a\n    - b", "D(O((P(T1:a)U((P(T1:b))))))"),
+    "tenth-item-needs-four": ("10. a\n   b", "D(O((P(T1:a)))P(T4:   b))"),
+    "backtick-opener-holds-no-backtick": ("```a``b```", "D(P(C4:a``b))"),
+    "tilde-opener-holds-a-backtick": ("~~~ a`b\nx\n~~~", "D(K3:a`b1:x)"),
+    "cell-pipe-escaped": ("| a\\|b | c\\|\n| --- |", "D(X(((T3:a|b)(T2:c|))))"),
     "blank-then-other-kind-ends": ("- a\n\n1. b", "D(U((P(T1:a)))O((P(T1:b))))"),
     # Inline delimiter rules.
     "text-run-maximal": ("a*b", "D(P(T3:a*b))"),
@@ -1205,10 +1162,7 @@ private fn report(@MdBlock, @String -> @String)
 {
   let @String = md_render(@MdBlock.0);
   let @String = if @String.1 == "doc" then {
-    match md_parse(@String.0) {
-      Ok(@MdBlock) -> md_render(@MdBlock.0),
-      Err(@String) -> @String.0
-    }
+    md_render(md_parse(@String.0))
   } else {
     "-"
   };
@@ -1240,10 +1194,7 @@ private fn one(@String -> @String)
     };
     report(@MdBlock.0, "tree")
   } else {
-    match md_parse(@String.0) {
-      Ok(@MdBlock) -> report(@MdBlock.0, "doc"),
-      Err(@String) -> @String.0
-    }
+    report(md_parse(@String.0), "doc")
   }
 }
 
@@ -1296,9 +1247,9 @@ def _depth_cases(n: int) -> dict[str, tuple[str, str]]:
     quote_doc = "\n".join([">" * n + " # x"] + [">" * n + " " + f for f in fence])
     quote_out = "\n".join([q + "# x", "> " * (n - 1) + ">"] + [q + f for f in fence])
     item_doc = "\n".join(["- " * n + "# x"] + ["  " * n + f for f in fence])
-    item_out = "\n".join([ul + "# x"] + ["  " * n + f for f in fence])
+    item_out = "\n".join([ul + "# x", ""] + ["  " * n + f for f in fence])
     ordered_doc = "\n".join(["1. " * n + "# x"] + ["   " * n + f for f in fence])
-    ordered_out = "\n".join([ol + "# x"] + ["   " * n + f for f in fence])
+    ordered_out = "\n".join([ol + "# x", ""] + ["   " * n + f for f in fence])
     link = "[" * n + "x" + "](u)" * n
     return {
         "doc-quotes": (quote_doc, rep("doc", quote_out, True, True)),
@@ -1491,10 +1442,7 @@ public fn main(@Unit -> @Unit)
   effects(<IO>)
 {
   match base64_decode(result_unwrap_or(IO.read_line(()), "")) {
-    Ok(@String) -> match md_parse(@String.0) {
-      Ok(@MdBlock) -> IO.print(nat_to_string(string_length(md_render(@MdBlock.0)))),
-      Err(@String) -> IO.print(@String.0)
-    },
+    Ok(@String) -> IO.print(nat_to_string(string_length(md_render(md_parse(@String.0))))),
     Err(@String) -> IO.print(@String.0)
   }
 }
