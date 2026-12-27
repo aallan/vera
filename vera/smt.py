@@ -1426,6 +1426,9 @@ class SmtContext:
         self._call_demotions: list[CallDemotion] = []
         # #1480: discharged checks for a callee whose check sits at the call
         # site (a built-in's declared domain) — see `CallDischarge`.
+        #: The terms of the arguments of the call whose built-in clause is
+        #: being translated, by argument node (`_translate_clause`).
+        self._clause_arguments: dict[int, z3.ExprRef | None] = {}
         self._call_discharges: list[CallDischarge] = []
         self._fresh_counter: int = 0
         # Path conditions accumulated from if/match branches so that
@@ -2774,7 +2777,12 @@ class SmtContext:
         innermost ordered node while it is translated, so a fact learned
         under it is stamped with its point and a query made under it is
         made at its point (#1925).
+
+        An argument of the call whose clause is being read is the term it
+        was translated to before the clause (`_check_builtin_clause`).
         """
+        if id(expr) in self._clause_arguments:
+            return self._clause_arguments[id(expr)]
         ordered = (self._point_order is not None
                    and id(expr) in self._point_order)
         expanding = not ordered and bool(self._node_stack)
@@ -3999,7 +4007,13 @@ class SmtContext:
         The clause is :func:`vera.builtin_domains.call_contract`'s, with the
         call's actual arguments substituted for its parameters and the
         result translated in the CALLER's scope — so a literal string's byte
-        length is exact (#802) and a slot's facts are the caller's.  The
+        length is exact (#802) and a slot's facts are the caller's.  Each
+        argument the clause names is translated once, before it, as a user
+        callee's arguments are, and every reference to its parameter reads
+        that term: translated where it is named, an argument named twice
+        that calls such a built-in itself doubled the checks at each level
+        of nesting (#1731).  An argument the clause does not name is not
+        asked for, so one with no term does not demote the call.  The
         outcome goes to the same three lists every call-site precondition
         uses: a discharge (recorded, since the check is inline here), a
         violation (E501, on any outcome but a proof — as a user callee's),
@@ -4011,7 +4025,7 @@ class SmtContext:
             contract.requires.expr, contract.params, call.args,
             contract.aliases, contract.forall_vars,
         )
-        goal = (self.translate_expr(predicate, env)
+        goal = (self._translate_clause(predicate, call.args, env)
                 if predicate is not None else None)
         if goal is None or goal.sort() != z3.BoolSort():
             self._record_call_demotion_for(
@@ -4050,6 +4064,23 @@ class SmtContext:
                     None, predicate, call, goal, env,
                     result.counterexample),
             ))
+
+    def _translate_clause(
+        self, predicate: ast.Expr, args: tuple[ast.Expr, ...], env: SlotEnv,
+    ) -> z3.ExprRef | None:
+        """*predicate*, a built-in's clause over the call's *args*, with each
+        argument it names translated once.  The substitution puts the
+        argument's own node at every reference, so the node says which term
+        a reference reads."""
+        named = {id(node) for node in fold.walk(predicate)}
+        terms = {id(arg): self.translate_expr(arg, env)
+                 for arg in args if id(arg) in named}
+        outer = self._clause_arguments
+        self._clause_arguments = {**outer, **terms}
+        try:
+            return self.translate_expr(predicate, env)
+        finally:
+            self._clause_arguments = outer
 
     def _zero_size_params(self, callee_info: Any) -> tuple[bool, ...]:
         """Which of *callee_info*'s formals have NO runtime representation (#1214).

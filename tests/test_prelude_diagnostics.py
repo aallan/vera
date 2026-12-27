@@ -34,7 +34,7 @@ import pytest
 
 from vera import ast
 from vera.cli import cmd_compile
-from vera.prelude import PRELUDE_FILE
+from vera.prelude import PRELUDE_FILE, reserved_type_names
 
 from tests.codegen_helpers import _compile, _compile_example, _compile_ok
 
@@ -252,3 +252,40 @@ class TestUserFunctionWarnings:
             f"Expected the user's own declaration line to be quoted; "
             f"got {diag.source_line!r}"
         )
+
+
+def _arguments_refused(name: str, declaration: str = "") -> list[tuple[str, str]]:
+    """The fix and the rationale of each E135 for ``@<name><Int>``."""
+    checked = pipeline.check(
+        f"{declaration}private fn f(@{name}<Int> -> @Int)\n"
+        "  requires(true)\n  ensures(true)\n  effects(pure)\n{\n  1\n}\n")
+    return [(d.fix, d.rationale) for d in checked.diagnostics
+            if d.error_code == "E135"]
+
+
+def test_repro_type_arguments_on_a_type_every_program_has() -> None:
+    """`Decimal<Int>` was called the program's own declaration, with the
+    advice to rename it: no declaration can take the name (E158), so the
+    one thing to do is to write the type without arguments."""
+    refused = {name: _arguments_refused(name)
+               for name in sorted(reserved_type_names())}
+    none_taken = {name for name, found in refused.items() if found}
+    assert none_taken >= {"Decimal", "HtmlNode", "Json", "MdBlock",
+                          "MdInline", "Ordering", "Request", "Response",
+                          "UrlParts"}
+    for name in none_taken:
+        ((fix, rationale),) = refused[name]
+        assert fix == f"Write '{name}' with no type arguments."
+        assert rationale == (
+            f"'{name}' is a type every program has, and it takes no type "
+            f"arguments, so there is nothing for the type arguments written "
+            f"here to stand for.")
+
+
+def test_type_arguments_on_a_type_the_program_declares() -> None:
+    ((fix, rationale),) = _arguments_refused(
+        "Mine", "private data Mine {\n  MkMine(Int)\n}\n\n")
+    assert fix == ("Write 'Mine' with no type arguments, or give its "
+                   "declaration a type parameter for each.")
+    assert rationale.startswith(
+        "The declaration of 'Mine' writes no type parameters after its name")

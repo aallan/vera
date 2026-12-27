@@ -26,6 +26,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from vera import ast
+from vera.heads import FnHead, Head, read_heads
 
 if TYPE_CHECKING:  # pragma: no cover — vera.builtins reads this module
     from vera.builtins import BuiltinSpec, Signature
@@ -34,10 +35,10 @@ if TYPE_CHECKING:  # pragma: no cover — vera.builtins reads this module
 
 
 # #851 — synthetic origin filename for prelude-injected declarations.
-# Injected FnDecls carry spans that index into the concatenated prelude
-# source buffer (returned by :func:`inject_prelude`), NOT into the
+# Injected FnDecls carry spans that index into the library's joined
+# source text (returned by :func:`inject_prelude`), NOT into the
 # user's file.  Diagnostics about prelude declarations must cite this
-# synthetic file and resolve source lines against that buffer, so a
+# synthetic file and resolve source lines against that text, so a
 # prelude line number is never rendered against user source (#851's
 # misattribution defect).
 PRELUDE_FILE = "<prelude>"
@@ -62,15 +63,17 @@ PRELUDE_NAMESPACE: tuple[str, ...] = (PRELUDE_FILE,)
 # (``vera fmt``): the ONE place a library declaration is written.  This
 # module reads them; nothing else writes a prelude declaration.
 #
-# Every file is a block injected whole.  ``core``, ``option``, ``result``,
-# ``array``, ``string`` and ``io`` go into every program; ``json``, ``html``, ``request`` and
-# ``response`` only into a program (or a module it imports) that uses them:
-# a ``Json`` value allocates, and its accessors call ``map_get`` and the
-# like.  Which blocks a program takes is the only part of the prelude
+# Every file is a block injected whole: the ones of :data:`EVERY_PROGRAM`
+# into every program, any other only into a program (or a module it imports)
+# that uses it.  Which blocks a program takes is the only part of the prelude
 # decided per program (:func:`prelude_declarations`), and it is a choice
 # among the files, not source generated for the program.  Which of the
 # functions they declare the compiled module holds is the typed program's
 # (:attr:`vera.typed.TypedProgram.library`).
+#
+# A command reads the heads of every file (:mod:`vera.heads`: the names, the
+# signatures, the contracts, the data types), and the bodies of the files its
+# program takes, and no others.  :class:`_LibraryFile` holds both.
 #
 # The type parameters and the closure-parameter aliases the combinators
 # use are in the reserved ``Vera`` namespace (#869, #1184, #1221): a
@@ -83,11 +86,18 @@ PRELUDE_NAMESPACE: tuple[str, ...] = (PRELUDE_FILE,)
 LIBRARY_DIR = Path(__file__).parent / "library"
 
 #: The library's files, by name, in the order they are injected: the
-#: order of the source buffer the injected declarations' spans index into.
+#: order of the text their declarations' spans index into
+#: (:func:`_library_text`).
 LIBRARY_FILES: tuple[str, ...] = (
     "core", "option", "result", "array", "string", "unicode", "io", "math",
     "json", "html", "markdown", "decimal", "regex", "request", "response",
 )
+
+#: The files every program is compiled with.  A program takes any other when
+#: it, or a module it imports, uses it (:func:`prelude_declarations`).
+EVERY_PROGRAM = frozenset({
+    "core", "option", "result", "array", "string", "io"})
+
 
 @functools.lru_cache(maxsize=None)
 def library_source(name: str) -> str:
@@ -99,69 +109,73 @@ def library_source(name: str) -> str:
     return read_source(LIBRARY_DIR / f"{name}.vera")
 
 
-def _library_buffer(names: Iterable[str]) -> str:
-    """The library files *names*, in :data:`LIBRARY_FILES` order, joined
-    into the one buffer their declarations' spans index into."""
-    return "\n".join(map(library_source, names))
+def _library_text() -> str:
+    """Every library file, in :data:`LIBRARY_FILES` order, joined into the
+    one text a library declaration's span indexes into.  It is the whole
+    library whichever files a program takes, so a declaration has one
+    position in every program, and no two files share a line."""
+    return "\n".join(map(library_source, LIBRARY_FILES))
+
+
+class _LibraryFile:
+    """The library file *name*, read as far as it has been asked for: its
+    heads, and its declarations with their bodies.  Both are placed at the
+    file's lines of :func:`_library_text`.
+
+    One of each file in a process (:func:`_library_file`), whichever program
+    first asks, and every caller is handed the same trees.  That is sound
+    because a tree is never changed after it is built: every AST node is a
+    frozen dataclass holding tuples, and the passes that read the prelude
+    build new nodes rather than write onto these (the one write a later pass
+    makes onto a node, a ``node_id``, is made only to a node that has none,
+    and :func:`vera.transform.transform` numbers every node here)."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def _placed(self) -> str:
+        """The file's text, below as many empty lines as the files before it
+        and the line that joins each to the next take."""
+        before = LIBRARY_FILES[:LIBRARY_FILES.index(self.name)]
+        return "\n" * sum(
+            library_source(name).count("\n") + 1 for name in before
+        ) + library_source(self.name)
+
+    @functools.cached_property
+    def heads(self) -> tuple[Head, ...]:
+        """What the file declares, without a function's body."""
+        return read_heads(self._placed(), self.name)
+
+    @functools.cached_property
+    def declarations(self) -> tuple[ast.TopLevelDecl, ...]:
+        """The file's declarations whole, for a program that takes it."""
+        return _parse_source(self._placed()).declarations
 
 
 @functools.lru_cache(maxsize=None)
-def _parsed_library(buffer: str) -> ast.Program:
-    """The library buffer *buffer* (:func:`_library_buffer`), parsed: the
-    one place the library's parse is held.
-
-    Keyed by the buffer's text, the library's content as this process read
-    it, so each choice of files is parsed once per process, whichever
-    program first asks for it.  A choice of files is the unit, not a file,
-    because a declaration's span indexes into the buffer its files were
-    joined into, and code generation writes spans into the module.
-
-    Every caller is handed the same tree.  That is sound because the tree
-    is never changed after it is built: every AST node is a frozen
-    dataclass holding tuples, and the passes that read the prelude build
-    new nodes rather than write onto these (the one write a later pass
-    makes onto a node, a ``node_id``, is made only to a node that has
-    none, and :func:`vera.transform.transform` numbers every node here).
-    :func:`clear_parsed_library` empties the cache."""
-    return _parse_source(buffer)
+def _library_file(name: str) -> _LibraryFile:
+    """The library file *name* (:data:`LIBRARY_FILES`): the one place what
+    is read of it is held.  :func:`clear_parsed_library` empties it."""
+    return _LibraryFile(name)
 
 
 def clear_parsed_library() -> None:
-    """Empty the cache of parsed library buffers (:func:`_parsed_library`),
-    so the next program parses its buffer afresh.  For tests."""
-    _parsed_library.cache_clear()
+    """Forget what was read of every library file (:func:`_library_file`),
+    so the next program reads it afresh.  For tests."""
+    _library_file.cache_clear()
 
 
-def _library_program() -> ast.Program:
-    """Every library file, parsed as one buffer (:func:`_parsed_library`).
-    Only the names, the data types and the type variables are read off
-    it; a program is compiled with the files it demands
-    (:func:`prelude_declarations`)."""
-    return _parsed_library(_library_buffer(LIBRARY_FILES))
-
-
-def _library_fns() -> Iterator[ast.FnDecl]:
-    """Every function the library declares, in file order."""
-    for tld in _library_program().declarations:
-        if isinstance(tld.decl, ast.FnDecl):
-            yield tld.decl
-
-
-def _file_of(decl: ast.Decl) -> str:
-    """The library file (a name in :data:`LIBRARY_FILES`) that declares
-    *decl*, a declaration of :func:`_library_program`: the file whose lines
-    of the joined buffer hold its first line."""
-    if decl.span is None:  # pragma: no cover — a parsed declaration has one
-        raise ValueError(f"library declaration {decl!r} has no position")
-    found = LIBRARY_FILES[0]
-    line = 1
+def _library_heads() -> Iterator[Head]:
+    """Everything the library declares, in file order, without bodies."""
     for name in LIBRARY_FILES:
-        if line > decl.span.line:
-            break
-        found = name
-        # The buffer joins the files with one "\n".
-        line += library_source(name).count("\n") + 1
-    return found
+        yield from _library_file(name).heads
+
+
+def _library_fns() -> Iterator[FnHead]:
+    """Every function the library declares, in file order."""
+    for head in _library_heads():
+        if isinstance(head, FnHead):
+            yield head
 
 
 @functools.lru_cache(maxsize=1)
@@ -171,8 +185,9 @@ def library_function_names() -> frozenset[str]:
     Each is a real Vera ``FnDecl`` injected by :func:`inject_prelude`.  Read
     by :func:`reserved_function_names`, which reserves them (#1469): no
     program declaration may take one (E151).  Read too by the resolver
-    pass, which binds a call of one to the prelude's declaration.  Derived by parsing the library's files, so a function
-    joins by being written there.  The iterative array built-ins
+    pass, which binds a call of one to the prelude's declaration.  Derived
+    by reading the library's files, so a function joins by being written
+    there.  The iterative array built-ins
     (``array_map`` / ``array_filter`` / ``array_fold``) are not here: they
     are code-generation-modelled built-ins like ``abs``.
     """
@@ -352,9 +367,8 @@ def _file_names(name: str) -> frozenset[str]:
     checking it into every program made a trivial program's compile nine
     times slower."""
     return frozenset(
-        tld.decl.name for tld in _library_program().declarations
-        if isinstance(tld.decl, (ast.FnDecl, ast.DataDecl))
-        and _file_of(tld.decl) == name)
+        head.name for head in _library_file(name).heads
+        if isinstance(head, (FnHead, ast.DataDecl)))
 
 
 _HTTP_SERVER_NAMES = frozenset({"Request", "Response", "HttpServer"})
@@ -504,16 +518,22 @@ def prelude_forall_vars_read() -> Mapping[str, frozenset[str]]:
     zero-size type where its body reads the variable) asks which it reads.
     The answer is the one a declaration gets
     (``vera.registration._forall_vars_read``), over the prelude's own
-    declaration, so the two cannot disagree.  Cached: the files are the
-    package's.
+    declaration, so the two cannot disagree.  This reads bodies, of the
+    files that declare a generic built-in, and ``TypeEnv`` asks it for
+    every program: those files are among :data:`EVERY_PROGRAM`.  Cached:
+    the files are the package's.
     """
     from vera.registration import _forall_vars_read
 
+    generic = {fn.name: fn.file for fn in _library_fns()
+               if fn.forall_vars and _is_builtin(fn)}
     read: dict[str, frozenset[str]] = {}
-    for decl in _library_fns():
-        if decl.forall_vars:
-            read[decl.name] = frozenset(
-                _registry_var(v) for v in _forall_vars_read(decl))
+    for name in dict.fromkeys(generic.values()):
+        for tld in _library_file(name).declarations:
+            if (isinstance(tld.decl, ast.FnDecl)
+                    and tld.decl.name in generic):
+                read[tld.decl.name] = frozenset(
+                    _registry_var(v) for v in _forall_vars_read(tld.decl))
     return MappingProxyType(read)
 
 
@@ -533,10 +553,10 @@ _OPERATION_EFFECT = "IO"
 _OPERATION_PREFIX = "io_"
 
 
-def _defines_operation(fn: ast.FnDecl) -> bool:
+def _defines_operation(fn: FnHead) -> bool:
     """Whether the library function *fn* is the definition of an effect
     operation (:func:`library_operations`) rather than a built-in."""
-    return (_file_of(fn) == _OPERATION_FILE
+    return (fn.file == _OPERATION_FILE
             and fn.name.startswith(_OPERATION_PREFIX))
 
 
@@ -577,7 +597,7 @@ def _library_type_names() -> AliasEnv:
     data types and the built-in data types."""
     from vera.naming import AliasEnv, alias_env_of_decls
 
-    decls = [tld.decl for tld in _library_program().declarations]
+    decls = list(_library_heads())
     aliases = alias_env_of_decls(
         d for d in decls if isinstance(d, ast.TypeAliasDecl))
     return AliasEnv(
@@ -658,15 +678,15 @@ def _library_signatures() -> Mapping[str, Signature]:
     return MappingProxyType(out)
 
 
-def library_declaration(name: str) -> tuple[ast.FnDecl, AliasEnv]:
-    """The library's declaration of the function *name*, and the type names
+def library_declaration(name: str) -> tuple[FnHead, AliasEnv]:
+    """The head of the library function *name*, and the type names
     its text is read in: what a reader of its contract needs
     (:func:`vera.builtin_domains.call_contract`)."""
     return (next(fn for fn in _library_fns() if fn.name == name),
             _library_type_names())
 
 
-def _is_builtin(fn: ast.FnDecl) -> bool:
+def _is_builtin(fn: FnHead) -> bool:
     """Whether the library function *fn* is a built-in a program calls by
     name (spec §9.1.2).  Two kinds of top-level library function are not:
     the definition of an effect operation (:func:`_defines_operation`),
@@ -704,7 +724,7 @@ def library_builtins() -> tuple[BuiltinSpec, ...]:
     signatures = _library_signatures()
     return tuple(
         BuiltinSpec(fn.name, signatures[fn.name], since=LIBRARY_SINCE[fn.name],
-                    lowering=Prelude(_file_of(fn)))
+                    lowering=Prelude(fn.file))
         for fn in fns)
 
 
@@ -712,10 +732,9 @@ def library_builtins() -> tuple[BuiltinSpec, ...]:
 def prelude_data_decls() -> Mapping[str, ast.DataDecl]:
     """The prelude's own ``data`` declarations, by name (#1277).
 
-    Derived by PARSING the library's files :func:`inject_prelude`
-    concatenates, with the same parser, so a new prelude ADT joins by
-    being written — no second list to keep in step, and no regex
-    approximating the grammar.  Cached: the files are the package's.
+    Derived by reading the library's files with the grammar's own parser,
+    so a new prelude ADT joins by being written — no second list to keep in
+    step, and no regex approximating the grammar.  Cached: the files are the package's.
 
     Read through :func:`prelude_adt_names`, the one set of the prelude's
     type names that codegen's ADT-membership floor and the reserved type
@@ -727,9 +746,8 @@ def prelude_data_decls() -> Mapping[str, ast.DataDecl]:
     merely undocumented.
     """
     return MappingProxyType({
-        tld.decl.name: tld.decl
-        for tld in _library_program().declarations
-        if isinstance(tld.decl, ast.DataDecl)
+        head.name: head for head in _library_heads()
+        if isinstance(head, ast.DataDecl)
     })
 
 
@@ -827,11 +845,10 @@ def prelude_declarations(
     # in for one, and none is skipped: the prelude is a module whose names
     # are its own.
     #
-    # The Json, HTML, Markdown, maths, Decimal and regular expression files,
-    # and each HttpServer type's (#305), only when the program or a module it
-    # imports uses them (a Json value triggers heap allocation; the accessors
-    # call map_get and the like).
-    # A module's demand is per type (PR #1508 review).
+    # A file outside EVERY_PROGRAM is taken when the program or a module it
+    # imports names a function or a data type the file declares.  The blocks
+    # here ask by names of their own: a constructor's, or an effect's (#305).
+    # A module's HttpServer demand is per type (PR #1508 review).
     entry_http = _source_mentions_http_server(program)
     demanded = {
         "json": (_source_mentions_json(program)
@@ -841,22 +858,23 @@ def prelude_declarations(
         "markdown": (_mentions(program, _MD_NAMES)
                      or _modules_demand(modules, _MD_NAMES)),
         **{
-            name: (_mentions(program, _file_names(name))
-                   or _modules_demand(modules, _file_names(name)))
-            for name in ("math", "decimal", "regex", "unicode")
-        },
-        **{
             http_type.lower(): entry_http or _modules_demand(
                 modules, _HTTP_SERVER_TYPE_NAMES[http_type])
             for http_type in _HTTP_SERVER_TYPE_NAMES
         },
     }
-    full_source = _library_buffer(
-        name for name in LIBRARY_FILES if demanded.get(name, True))
-    parsed = _parsed_library(full_source)
-    new_decls = [
+
+    def takes(name: str) -> bool:
+        if name in EVERY_PROGRAM:
+            return True
+        if name in demanded:
+            return demanded[name]
+        return (_mentions(program, _file_names(name))
+                or _modules_demand(modules, _file_names(name)))
+
+    return tuple(
         ast.TopLevelDecl(visibility="private", decl=tld.decl, span=None,
                          node_id=tld.node_id)
-        for tld in parsed.declarations
-    ]
-    return tuple(new_decls), full_source
+        for name in LIBRARY_FILES if takes(name)
+        for tld in _library_file(name).declarations
+    ), _library_text()

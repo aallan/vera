@@ -2153,7 +2153,7 @@ class TypeChecker(
         # The prelude checked as a program of its own (`check_prelude_bodies`)
         # is the prelude: it is bound with no second copy beside it.  Its
         # declarations are the ones the prelude's cache hands every check
-        # (`vera.prelude._parsed_library`), so a second copy would be these
+        # (`vera.prelude._LibraryFile`), so a second copy would be these
         # same nodes, each call bound twice by its identity.  No call under
         # it binds to a prelude declaration rather than its own.
         prelude, source = ((), "") if self._prelude_namespace else (

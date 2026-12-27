@@ -1151,3 +1151,54 @@ public fn main(@Unit -> @Unit)
     want = "9" * (k - 1) + "8" + "0" * (k - 1) + "1"
     for host, out in _hosts(source, "decimal_wide.vera", nines + "\n", 1, tmp_path).items():
         assert out == [want], host
+
+
+def test_what_recurses_without_a_loop() -> None:
+    """A tail call compiles to a loop's jump, so a depth grows only where a
+    recursive call is a plain one: the zeros a shift pads with, which halve
+    at each call, and the two walks of one limb's nine digits (spec
+    §9.7.2, Cost)."""
+    wat = pipeline.compile(_program_of_every_operation()).wat
+    bodies = dict(re.findall(
+        r"\n  \(func \$(\S+)(.*?)(?=\n  \(func |\Z)", wat, re.DOTALL))
+    plain = {name: set(re.findall(r"(?<!return_)\bcall \$([^\s)]+)", body))
+             for name, body in bodies.items()}
+    every = {name: set(re.findall(r"\b(?:return_)?call \$([^\s)]+)", body))
+             for name, body in bodies.items()}
+
+    def reached(name: str) -> set[str]:
+        seen: set[str] = set()
+        todo = [name]
+        while todo:
+            for callee in every.get(todo.pop(), set()) - seen:
+                seen.add(callee)
+                todo.append(callee)
+        return seen
+
+    below = {name: reached(name) for name in bodies}
+    recursive = {(name.rpartition("$")[2], callee.rpartition("$")[2])
+                 for name, callees in plain.items() for callee in callees
+                 if callee in below and name in below[callee]}
+    assert recursive == {("vn_zeros", "vn_zeros"),
+                         ("vn_limb_digits", "vn_limb_digits"),
+                         ("vn_limb_zeros", "vn_limb_zeros")}
+
+
+def _program_of_every_operation() -> str:
+    return """\
+public fn f(@String, @Decimal, @Decimal, @Int -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Decimal = decimal_add(@Decimal.0, decimal_mul(@Decimal.1, decimal_sub(@Decimal.0, decimal_neg(@Decimal.1))));
+  let @Decimal = decimal_round(decimal_abs(@Decimal.0), @Int.0);
+  let @Option<Decimal> = decimal_div(@Decimal.0, @Decimal.1);
+  let @Option<Decimal> = decimal_from_string(@String.0);
+  let @Bool = decimal_eq(@Decimal.0, decimal_from_int(3));
+  let @Ordering = decimal_compare(@Decimal.0, @Decimal.1);
+  let @Decimal = decimal_add(@Decimal.0, decimal_from_float(1.5));
+  let @Float64 = decimal_to_float(@Decimal.0);
+  decimal_to_string(@Decimal.0)
+}
+"""
