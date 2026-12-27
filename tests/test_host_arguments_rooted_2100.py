@@ -11,8 +11,8 @@ of them.  Two things could free one:
 - the call itself.  A function that allocates nothing in its own frame does
   not root its parameters, since its caller's frame does (spec §12.5.4), so
   a collection inside a function it calls freed them.  One argument is
-  enough.  A served `Request` was popped before the call in the same way, by
-  the native driver and by the WASI adapter.
+  enough.  A server's handler was called in the same way with a `Request`
+  nothing rooted, by the native driver and by the WASI adapter.
 
 Either way the function read text that was not its argument, and the run
 exited 0.
@@ -24,6 +24,11 @@ and the caller.  Every argument has its own letter and its own first and last
 byte, and every cell compares every argument whole, through a function that
 returns that argument, one that returns it after a collection, and one that
 returns them all in order.  Nothing here is commutative.
+
+A server also calls two functions of the library: one makes the `Request` of
+the bytes it read and one reads the handler's `Response` (spec §9.5.6).  The
+cells of the last matrix send a request whose parts all differ and compare the
+whole answer, on both servers.
 """
 
 from __future__ import annotations
@@ -389,10 +394,23 @@ def test_a_string_with_no_utf8_bytes_is_refused_before_the_call() -> None:
 # The `Request` a server gives its handler
 # =====================================================================
 
+#: Allocates 1,000 blocks and keeps them while it does.  A swept block's
+#: bytes stay as they were until another takes its place, so a handler that
+#: lost its `Request` may still read it whole: these take every free place.
+FILL = """
+private fn fill(@Unit -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_length(string_join(array_map(array_range(0, 1000), fn(@Int -> @String) effects(pure) { string_repeat("q", 100) }), ""))
+}
+"""
+
 #: A handler that allocates nothing in its own frame: every value it holds
 #: is a scalar.  It never returns a `Response`, which is what a frame that
 #: roots nothing takes; what it read of its request is on stderr.
-HANDLER = CHURN + """
+HANDLER = FILL + """
 private fn tell(@Request -> @Unit)
   requires(true)
   ensures(true)
@@ -416,22 +434,50 @@ public fn handle(@Request -> @Response)
   ensures(true)
   effects(<HttpServer, IO, Exn<Nat>>)
 {
-  let @Nat = churn(());
+  let @Nat = fill(());
   tell(@Request.0);
   throw(@Nat.0)
 }
 """
 
-READ = "<POST|/a/path|the body>"
+#: The bytes of each part of a request.  The long ones are past the first
+#: collection together, and the body alone fills the WASI adapter's buffer
+#: several times over.
+REQUESTS = {"short": 8, "long": 6000}
 
 
+def _request(size: str) -> dict[str, str]:
+    """A request's parts, each of its own letter and its own first and last
+    byte."""
+    length = REQUESTS[size]
+    parts = {name: first + first.lower() * (length - 2) + last
+             for name, first, last in (("path", "P", "0"), ("one", "O", "1"),
+                                       ("two", "T", "2"), ("body", "B", "3"))}
+    if size == "long":
+        parts["body"] *= 7
+    parts["path"] = "/" + parts["path"]
+    return parts
+
+
+def _http_request(parts: dict[str, str]) -> HttpRequestData:
+    return HttpRequestData(
+        method=b"POST", path=parts["path"].encode(),
+        fields=[(b"X-One", parts["one"].encode()), (b"X-Two", parts["two"].encode())],
+        body=parts["body"].encode())
+
+
+@pytest.mark.parametrize("size", list(REQUESTS))
 @pytest.mark.parametrize("setting", SETTINGS)
-def test_repro_a_request_is_rooted_until_the_handler_returns(setting: str) -> None:
+def test_repro_a_request_is_rooted_until_the_handler_returns(
+    setting: str, size: str,
+) -> None:
     """`vera serve`'s driver."""
-    ran = pipeline.run(_compiled(HANDLER, setting), "handle", http_request=HttpRequestData(
-        method="POST", path="/a/path", headers={"x-one": "1"}, body="the body"))
+    parts = _request(size)
+    ran = pipeline.run(
+        _compiled(HANDLER, setting), "handle", http_request=_http_request(parts))
     assert ran.trap is not None and ran.trap.kind == "uncaught_exception"
-    assert ran.stderr == READ
+    expected = f"<POST|{parts['path']}|{parts['body']}>"
+    assert ran.stderr == expected, _said(ran.stderr, expected)
 
 
 @_needs_wasmtime_cli
@@ -440,15 +486,18 @@ def test_repro_a_served_components_request_is_rooted_until_the_handler_returns(
     setting: str, tmp_path: Path,
 ) -> None:
     """The WASI server component's adapter, under `wasmtime serve`."""
+    parts = _request("short")
     component = emit_wasi_component(_compiled(HANDLER, setting), world="server")
     with _WasmtimeServe(component, tmp_path, flags=("-W", "exceptions=y")) as server:
         status, _, _ = _serve_request(
-            server.port, "POST", "/a/path", [("x-one", "1")], "the body")
+            server.port, "POST", parts["path"],
+            [("X-One", parts["one"]), ("X-Two", parts["two"])], parts["body"])
         log = server.settled_log()
     assert status == 500
     # `wasmtime serve` puts a prefix before what a component writes.
     assert "Adapter!trap_kind_uncaught_exception" in log
-    assert [piece for piece in ("POST", "/a/path", "the body") if piece not in log] == []
+    assert [piece for piece in ("POST", parts["path"], parts["body"])
+            if piece not in log] == []
 
 
 def test_repro_the_adapter_holds_the_request_across_the_handler() -> None:
@@ -456,12 +505,61 @@ def test_repro_the_adapter_holds_the_request_across_the_handler() -> None:
     `wasmtime` command: the adapter pushes the `Request` and restores
     `$gc_sp` only once the handler has returned."""
     component = emit_wasi_component(_compiled(HANDLER, "plain"), world="server")
-    lines = [line.partition(";;")[0].strip() for line in component.splitlines()]
+    lines = [line for line in (
+        line.partition(";;")[0].strip() for line in component.splitlines()) if line]
     call = lines.index("call $vera_handle")
-    assert lines[call - 3:call] == [
-        "local.get $adt", "call $shadow_push", "local.get $adt"]
+    request = ["local.get $res", "i32.load offset=4"]
+    assert lines[call - 5:call] == [*request, "call $shadow_push", *request]
     assert lines[call + 1:call + 4] == [
         "local.set $resp", "local.get $sp0", "global.set $gc_sp"]
+
+
+#: A handler that answers with every part of its request, in a `Response`
+#: with two headers and a body.
+ECHO = """
+public fn handle(@Request -> @Response)
+  requires(true)
+  ensures(true)
+  effects(<HttpServer>)
+{
+  match @Request.0 {
+    Request(@String, @String, @Map<String, String>, @String) -> Response(200, map_insert(map_insert(map_new(), "x-method", @String.2), "x-one", option_unwrap_or(map_get(@Map<String, String>.0, "x-one"), "none")), string_join([@String.1, option_unwrap_or(map_get(@Map<String, String>.0, "x-two"), "none"), @String.0], "|"))
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("size", list(REQUESTS))
+@pytest.mark.parametrize("setting", SETTINGS)
+@pytest.mark.parametrize("server", [
+    "native", pytest.param("wasi", marks=_needs_wasmtime_cli)])
+def test_every_part_of_a_request_and_its_response_arrives_whole(
+    server: str, setting: str, size: str, tmp_path: Path,
+) -> None:
+    """The bytes a server hands the library's `vera_request`, each written
+    while the ones before it are held, and the `Response` it hands
+    `vera_response`, whose body it reads once that has allocated and
+    returned."""
+    parts = _request(size)
+    body = "|".join((parts["path"], parts["two"], parts["body"]))
+    module = _compiled(ECHO, setting)
+    if server == "native":
+        ran = pipeline.run(module, "handle", http_request=_http_request(parts))
+        assert ran.trap is None, ran.trap
+        response = ran.execution.http_response
+        assert response is not None
+        status, headers, answer = (
+            response["status"], response["headers"], str(response["body"]))
+    else:
+        with _WasmtimeServe(
+                emit_wasi_component(module, world="server"), tmp_path) as served:
+            status, headers, answer = _serve_request(
+                served.port, "POST", parts["path"],
+                [("X-One", parts["one"]), ("X-Two", parts["two"])], parts["body"])
+    assert status == 200
+    assert answer == body, _said(answer, body)
+    assert {name: value for name, value in headers.items()
+            if name.startswith("x-")} == {"x-method": "POST", "x-one": parts["one"]}
 
 
 # =====================================================================

@@ -298,6 +298,22 @@ class TestHostMirrored:
         with pytest.raises(SC.MeasureError, match="host import"):
             SC.host_mirrored(tmp_path)
 
+    @pytest.mark.parametrize(("union", "met"), [
+        ("Inline | Prelude", True), ("Inline | Host | Prelude", False)])
+    def test_a_registry_that_cannot_lower_through_a_host_is_the_target_met(
+        self, union: str, met: bool, tmp_path: Path,
+    ) -> None:
+        """No record lowers through a host import, and none can (#1731)."""
+        _write(tmp_path / "vera" / "builtins.py",
+               f"Lowering = {union}\nBUILTINS = _table(_fn('abs', (INT,), NAT, since='0.0.70',"
+               " lowering=Inline('_translate_abs')))\n")
+        _write(tmp_path / "vera" / "codegen" / "wasi.py", "Y = 2\n")
+        if met:
+            assert SC.host_mirrored(tmp_path) == (0, 0)
+        else:
+            with pytest.raises(SC.MeasureError, match="host import"):
+                SC.host_mirrored(tmp_path)
+
     # The registry once `Map` and `Set` left the hosts (#1676): no
     # `_MAP_OPS`, and the WASI part is the hosted built-ins whose row names a
     # WASI world.  `md_parse`'s row names one; `log`'s and the effect
@@ -332,17 +348,16 @@ class TestHostMirrored:
         a quantity the measure stopped counting when `_MAP_OPS` went."""
         assert SC.host_mirrored_text(39, 0) == "39 × 2, plus none"
         assert SC.host_mirrored_text(53, 10) == "53 × 2, plus WASI's 10"
-        root = Path(__file__).resolve().parent.parent
-        assert SC.host_mirrored_text(*SC.host_mirrored(root)).endswith(", plus none")
+        assert SC.host_mirrored_text(0, 0) == "0"
 
-    def test_the_tree_reads_the_registrys_count(self) -> None:
-        """The row read from the source is the registry's own count of the
-        built-ins it lowers through a host import."""
-        from vera.builtins import BUILTINS, Host
+    def test_the_tree_hosts_no_built_in(self) -> None:
+        """The row read from the source is the registry's own: every
+        built-in is written in place or in the library (#1731)."""
+        from vera.builtins import BUILTINS, Inline, Prelude
 
         root = Path(__file__).resolve().parent.parent
-        hosted = [s for s in BUILTINS.values() if isinstance(s.lowering, Host)]
-        assert SC.host_mirrored(root)[0] == len(hosted)
+        assert {type(s.lowering) for s in BUILTINS.values()} == {Inline, Prelude}
+        assert SC.host_mirrored(root) == (0, 0)
 
 
 class TestSyncGates:

@@ -1988,7 +1988,9 @@ def test_an_index_of_a_typed_collection_is_synthesized_once(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """`[@Array<Nat>.0[0]]` and `Tuple(@Array<Nat>.0[0], 1)` at a typed
     binding: the collection fixes the element type, so the index is not
-    checked a second time against the context."""
+    checked a second time against the context.  The count is of the
+    program's own index: the library's functions index arrays too
+    (`vera_frame`), and the checker reads those in every program."""
     from vera.checker.expressions import ExpressionsMixin
 
     calls: list[str] = []
@@ -1996,7 +1998,8 @@ def test_an_index_of_a_typed_collection_is_synthesized_once(
 
     def counting(self: ExpressionsMixin, expr: typing.Any,
                  **kwargs: typing.Any) -> typing.Any:
-        calls.append("index")
+        if not self._prelude_namespace:
+            calls.append("index")
         return original(self, expr, **kwargs)
 
     monkeypatch.setattr(ExpressionsMixin, "_check_index", counting)

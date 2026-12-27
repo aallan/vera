@@ -179,13 +179,14 @@ def _non_string(t: Type) -> list[Arg] | None:
 
 
 #: A data type a parser builds, by the helper that parses a text into one
-#: (a text it refuses gives the helper's fallback).
+#: (a text it refuses gives the helper's fallback); `md_parse` refuses none,
+#: so it is its own.
 _PARSED: dict[str, tuple[str, str]] = {
-    "MdBlock": ("md_of", "md_parse"),
+    "MdBlock": ("md_parse", "md_parse"),
     "HtmlNode": ("html_of", "html_parse"),
     "Json": ("json_of", "json_parse"),
 }
-_FALLBACK = {"MdBlock": "MdParagraph([])", "HtmlNode": "HtmlText(\"\")",
+_FALLBACK = {"HtmlNode": "HtmlText(\"\")",
              "Json": "JString(\"é\")"}
 
 #: A call: the argument expressions, and their values (None where the
@@ -404,7 +405,8 @@ def _parsed_helpers(calls: str) -> str:
         f"{{\n  match {parser}(@String.0) {{\n"
         f"    Ok(@{t}) -> @{t}.0,\n"
         f"    Err(@String) -> {_FALLBACK[t]}\n  }}\n}}\n\n"
-        for t, (helper, parser) in _PARSED.items() if f"{helper}(" in calls)
+        for t, (helper, parser) in _PARSED.items()
+        if helper != parser and f"{helper}(" in calls)
 
 
 #: Calls per program: every call interns its texts, and a module whose

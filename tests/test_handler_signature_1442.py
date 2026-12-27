@@ -59,6 +59,7 @@ from vera.runtime.heap import (
     _require_readable,
 )
 from vera.runtime.server import make_server, validate_handler
+from vera.typed import Handler
 
 
 # A String return forces a `memory` export and pulls in no host imports,
@@ -139,7 +140,7 @@ public fn handle(@Request, @Int -> @Response)
 """
 
 # A VALID handler whose types are written through `type` aliases.
-# `_declared_adt_name` resolves aliases via `naming.alias_body`, the
+# `naming.declared_adt_name` resolves aliases via `naming.alias_body`, the
 # same spine `_return_type_is_string` uses, so this is the prelude
 # Request/Response and must be ACCEPTED.  Without that branch the guard
 # sees a name the namespace does not declare as an ADT, answers None,
@@ -198,7 +199,7 @@ class TestTheGuardReadsVeraTypes:
 
         The guard resolves aliases through `naming.alias_body`, so a
         handler spelled with them is the same handler.  This is the cell
-        that fails if the alias branch of `_declared_adt_name` is
+        that fails if the alias branch of `naming.declared_adt_name` is
         removed: every refusal cell stays green without it, because
         refusing more is invisible to a suite that only checks refusals
         — a legitimate program silently flips to refused instead.
@@ -216,7 +217,15 @@ class TestTheGuardReadsVeraTypes:
         signature is the resolved prelude pair.
         """
         result = _compile_ok(ALIASED_HANDLER)
-        assert result.fn_adt_signatures["handle"] == (("Request",), "Response")
+        assert result.handler == Handler(("Request",), "Response")
+
+    def test_a_type_parameter_is_not_the_alias_it_shadows(self) -> None:
+        """`forall<Req>` makes `@Req` a type variable, whatever `type Req`
+        names outside the function."""
+        typed = pipeline.typed(ALIASED_HANDLER.replace(
+            "public fn handle", "public forall<Req> fn handle"))
+        assert typed.handler == Handler((None,), "Response")
+        assert "vera_request" not in typed.library
 
     def test_the_layouts_really_are_present_in_the_refused_programs(
         self,
@@ -246,10 +255,6 @@ class TestOwnershipAware:
         the prelude's type names are reserved (#1469, E158)."""
         checked = pipeline.check(SHADOWED_REQUEST)
         assert "E158" in [d.error_code for d in checked.errors]
-
-    def test_the_prelude_set_records_who_supplied_each_adt(self) -> None:
-        both = _compile_ok(VALID)
-        assert {"Request", "Response"} <= both.prelude_injected_adts
 
 
 class TestTheRefusalNamesTheRemedy:
@@ -289,31 +294,19 @@ class TestTheRefusalNamesTheRemedy:
             )
 
 
-class TestAnExportedHandlerWithNoSignature:
-    """The one refusal that is not about the program.
+class TestAResultWithNoHandler:
+    """The guard fails closed on a result that records no handler."""
 
-    `handle` in `exports` with no entry in `fn_adt_signatures` cannot
-    happen for a program codegen accepted -- the map is built from the
-    same declarations codegen compiles.  If it ever does, the guard must
-    still refuse (it cannot check what it cannot see), but it must not
-    route through the arity branch and tell the author their handler
-    "takes 0 parameter(s)", which is both false and unactionable.
-    """
+    def test_it_is_refused(self) -> None:
+        result = replace(_compile_ok(VALID), handler=None)
+        assert "handle" in result.exports
+        with pytest.raises(ValueError, match="must export a public 'handle'"):
+            validate_handler(result)
 
-    def test_it_is_reported_as_an_internal_error(self) -> None:
-        result = _compile_ok(VALID)
-        # Exported, but with the recorded signature removed.
-        stripped = replace(
-            result,
-            fn_adt_signatures={
-                k: v for k, v in result.fn_adt_signatures.items()
-                if k != "handle"
-            },
-        )
-        assert "handle" in stripped.exports
-        with pytest.raises(ValueError, match="internal error") as exc:
-            validate_handler(stripped)
-        assert "0 parameter(s)" not in str(exc.value)
+    def test_a_handler_the_module_does_not_export_is_refused(self) -> None:
+        result = replace(_compile_ok(VALID), exports=[])
+        with pytest.raises(ValueError, match="must export a public 'handle'"):
+            validate_handler(result)
 
 
 class TestTheWasiValidatorRefusesToo:

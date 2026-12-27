@@ -270,10 +270,10 @@ public fn main(@Unit -> @Int)
 
     def test_json_object_maps_round_trip_at_scale(self) -> None:
         """JSON's internal ``Map<String, Json>`` for each JObject is the
-        module's own map, which the host builds through the exported
-        ``map_from_arrays$ks_vb`` (#1676).  Parse 5 000 transient JObjects
+        module's own map, which the library's ``json_parse`` builds with
+        ``map_insert``.  Parse 5 000 transient JObjects
         in an iterative ``array_fold`` and read a field back out of each,
-        round-tripping every one through the host's build and the
+        round-tripping every one through that build and the
         generated ``map_get`` (reached through ``json_get_int``) at scale
         without corruption.
 
@@ -284,8 +284,7 @@ public fn main(@Unit -> @Int)
         ``peak_heap_bytes`` ratio cannot separate the two (that signal
         needs a live set that stays fixed while the steps grow, which the
         Map/Set chains here hold).  Reclamation of these JObject maps is
-        covered there — ``map_from_arrays`` builds them with the same
-        path-copying insert — and their value reachability by
+        covered there — the same path-copying insert builds them — and their value reachability by
         ``TestMapHostStoreGCReachability695`` under ``VERA_EAGER_GC=1``.
         """
         src = """
