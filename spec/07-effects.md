@@ -421,11 +421,14 @@ The `Random` effect models non-deterministic value generation. Functions that dr
 
 | Operation | Signature | Description |
 |-----------|-----------|-------------|
-| `random_int` | `Int, Int -> Int` | Random integer in inclusive range `[low, high]` (caller ensures `low <= high`) |
-| `random_float` | `Unit -> Float64` | Uniform random in `[0.0, 1.0)` |
-| `random_bool` | `Unit -> Bool` | Coin flip |
+| `random_bits` | `Unit -> Int` | 64 random bits, as the `Int` they are: any `Int`, each as likely as every other |
+| `random_int` | `Int, Int -> Int` | An integer drawn uniformly from the inclusive range `[low, high]`; `requires(@Int.1 <= @Int.0)`, that is `low <= high` |
+| `random_float` | `Unit -> Float64` | A multiple of `2^-53` drawn uniformly from `[0.0, 1.0)` |
+| `random_bool` | `Unit -> Bool` | A coin flip |
 
-Like `IO`, `Random` is built-in: no `effect Random { ... }` declaration is needed (and one is `E152`). Random results are unconstrained in Z3 (no useful axioms beyond the explicit range bound on `random_int`); contracts that depend on specific random values fall to runtime checking. Operations are host-backed (see Chapter 12, Section 12.4.5). No determinism or seeding API is offered; handler-based seeding via `handle[Random]` is not supported.
+A host implements `random_bits` alone. The other three are defined over it in the standard library (Chapter 9, Section 9.1.2), so what value some bits make is decided in the compiled module and is the same on every host. Chapter 12, Section 12.4.5 states the algorithm of each. `random_int` is a callee like any other: a call owes its precondition, which is proved, refused (`E501`) or checked at run time (`E532`) as Chapter 6, Section 6.4.2 says.
+
+Like `IO`, `Random` is built-in: no `effect Random { ... }` declaration is needed (and one is `E152`). Random results are unconstrained in Z3: the verifier assumes nothing of one, not even that `random_int` is between its bounds, so a contract that depends on a random value falls to runtime checking. No determinism or seeding API is offered; handler-based seeding via `handle[Random]` is not supported.
 
 ### 7.7.5 `HttpServer`
 

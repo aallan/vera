@@ -1070,7 +1070,7 @@ _CONF_DIR = Path(__file__).parent / "conformance"
 # byte-equivalence differential over them would be flaky, not wrong.
 _NONDETERMINISTIC_OPS = frozenset({
     "read_stdin_byte", "read_key_byte", "read_bytes", "write_bytes",
-    "random_int", "random_float", "random_bool", "time",
+    "random_bits", "time",
 })
 
 

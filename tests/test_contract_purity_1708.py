@@ -231,6 +231,8 @@ def _base_neighbour(kind: str, form: str) -> tuple[tuple[str, str], ...]:
     if form in _PROVED_NEIGHBOUR_FORMS:
         statuses = tuple(("assert", "verified") if s == ("assert", "tier3") else s
                          for s in statuses)
+    if form == "Random.random_int":  # its own clause, over literals (#1502)
+        statuses = (*statuses, ("call_pre", "verified"))
     if form == "a call":
         statuses = (*statuses, ("ensures", "verified"), ("requires", "verified"))
     return tuple(sorted(statuses))

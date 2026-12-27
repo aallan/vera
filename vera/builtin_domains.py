@@ -40,6 +40,9 @@ domain.  `call_contract` is the one answer to "what does a call of this
 built-in owe", for either kind, and the verifier obligates its clause at
 every call.  Only where the check runs differs: a record's clause is
 compiled at the call, a library function's in the function it calls.
+`contract_owed` asks the same of a call node, and answers for an effect
+operation the library defines too (`Random.random_int`, #1502): it owes the
+`requires` of the function that defines it.
 
 A built-in whose trap is a native instruction the verifier already obligates
 under a kind of its own is NOT here: `float_to_int` (and `floor`, `ceil`,
@@ -188,7 +191,7 @@ def call_contract(name: str) -> CallContract | None:
     its library declaration's own `requires`.  None for a built-in that owes
     nothing (`requires(true)` included) and for a name no built-in has.
 
-    A library built-in writes its precondition as one clause, `&&` joining
+    A library function writes its precondition as one clause, `&&` joining
     its parts: a second would be a second obligation at the call, which the
     records of a call do not tell apart from the first."""
     spec = BUILTINS.get(name)
@@ -196,6 +199,28 @@ def call_contract(name: str) -> CallContract | None:
         return None
     if not isinstance(spec.lowering, Prelude):
         return domain_contract(name)
+    return _library_contract(name)
+
+
+def contract_owed(call: ast.Expr) -> CallContract | None:
+    """The clause *call* owes as a call of a built-in: a bare call's by the
+    built-in's name (:func:`call_contract`), and a qualified call's, an
+    effect operation the library defines, by the function that defines it
+    (:func:`vera.prelude.library_operations`).  None for any other call."""
+    if isinstance(call, ast.FnCall):
+        return call_contract(call.name)
+    if isinstance(call, ast.QualifiedCall):
+        from vera.prelude import library_operations
+
+        definition = library_operations().get((call.qualifier, call.name))
+        return None if definition is None else _library_contract(definition)
+    return None
+
+
+@lru_cache(maxsize=None)
+def _library_contract(name: str) -> CallContract | None:
+    """The clause of the library function *name*'s own `requires`, or None
+    where it writes none but `requires(true)`."""
     from vera.prelude import library_declaration
 
     decl, aliases = library_declaration(name)

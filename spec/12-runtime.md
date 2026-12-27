@@ -43,16 +43,13 @@ The module imports host functions from the runtime for two distinct reasons. The
 | `vera.sleep` | `(i64) -> ()` | Program uses `IO.sleep` |
 | `vera.time` | `() -> (i64)` | Program uses `IO.time` |
 | `vera.stderr` | `(i32, i32) -> ()` | Program uses `IO.stderr` |
-| `vera.random_int` | `(i64, i64) -> (i64)` | Program uses `Random.random_int` |
-| `vera.random_float` | `() -> (f64)` | Program uses `Random.random_float` |
-| `vera.random_bool` | `() -> (i32)` | Program uses `Random.random_bool` |
+| `vera.random_bits` | `() -> (i64)` | Program uses a `Random` operation (Section 12.4.5), or hashes a `String` key in a `Map` or `Set` (Section 12.4.7) |
 | `vera.state_get_{T}` | `() -> {wasm_t}` | Program uses `State<T>.get` |
 | `vera.state_put_{T}` | `({wasm_t}) -> ()` | Program uses `State<T>.put` |
 | `vera.state_push_{T}` | `() -> ()` | Program uses `State<T>` |
 | `vera.state_pop_{T}` | `() -> ()` | Program uses `State<T>` |
 | `vera.contract_fail` | `(i32, i32) -> ()` | Program has runtime contracts |
 | `vera.trap` | `(i32, i32, i32) -> ()` | Program has a named runtime check (Section 12.4.6), or allocates |
-| `vera.hash_key` | `() -> (i64)` | Program hashes a `String` key in a `Map` or `Set` (Section 12.4.7) |
 | `vera.regex_find` | `(i32, i32, i32, i32) -> (i32)` | Program uses `regex_find` |
 | `vera.regex_find_all` | `(i32, i32, i32, i32) -> (i32)` | Program uses `regex_find_all` |
 | `vera.regex_match` | `(i32, i32, i32, i32) -> (i32)` | Program uses `regex_match` |
@@ -67,7 +64,7 @@ The module imports host functions from the runtime for two distinct reasons. The
 | `vera.db_query` | `(i32, i32, i32, i32) -> (i32)` | Program uses `DB.query` |
 | `vera.db_execute` | `(i32, i32, i32, i32) -> (i32)` | Program uses `DB.execute` |
 
-Imports are only emitted when the program uses the corresponding host-backed feature: either an effect operation (`IO.*`, `Http.*`, `State.*`, `Random.*`, …) or a pure host-backed built-in (`vera.regex_match`, …). A pure program that uses only inlined built-ins and the module's own library code (`pi()`, `sign`, `clamp`, `sin`, `log`, arithmetic operators, `Decimal`, `Map` and `Set` operations) imports no effect operation and no host-backed built-in; the only imports it can carry are the two trap signals, `vera.contract_fail` and `vera.trap`, each only when a runtime check calls it (an arithmetic operator the verifier cannot prove in range, for instance, has an overflow check that signals through `vera.trap`), and `vera.hash_key`, when it hashes a `String` key in a `Map` or `Set`.
+Imports are only emitted when the program uses the corresponding host-backed feature: either an effect operation (`IO.*`, `Http.*`, `State.*`, `Random.*`, …) or a pure host-backed built-in (`vera.regex_match`, …). A pure program that uses only inlined built-ins and the module's own library code (`pi()`, `sign`, `clamp`, `sin`, `log`, arithmetic operators, `Decimal`, `Map` and `Set` operations) imports no effect operation and no host-backed built-in; the only imports it can carry are the two trap signals, `vera.contract_fail` and `vera.trap`, each only when a runtime check calls it (an arithmetic operator the verifier cannot prove in range, for instance, has an overflow check that signals through `vera.trap`), and `vera.random_bits`, when it hashes a `String` key in a `Map` or `Set`.
 
 ### 12.2.3 Linear Memory
 
@@ -117,7 +114,7 @@ The linker resolves all imports before instantiation. If the module imports a ho
 The linker registers host functions before instantiation:
 1. IO host functions, registered for each IO operation the module imports (`vera.print`, `vera.read_stdin_byte`, `vera.read_key_byte`, `vera.read_bytes`, `vera.write_bytes`, `vera.args`, `vera.exit`, `vera.get_env`, `vera.sleep`, `vera.time`, `vera.stderr`).
 2. `vera.state_get_{T}` / `vera.state_put_{T}` / `vera.state_push_{T}` / `vera.state_pop_{T}`, registered for each concrete `State<T>` type used by the program.
-3. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; Regex; `Http`, the fused `Async` requests, `Inference` and `DB`; the wrapper table's handle imports; and `vera.hash_key`. Each binder defines only the imports of its family the module declares.
+3. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; Regex; `Http`, the fused `Async` requests, `Inference` and `DB`; and the wrapper table's handle imports. Each binder defines only the imports of its family the module declares.
 
 ### 12.3.3 Entry Point Resolution
 
@@ -362,39 +359,40 @@ The five Markdown functions (`md_parse`, `md_render`, `md_has_heading`, `md_has_
 
 ### 12.4.5 Random Operations
 
-The `Random` effect provides three host-backed operations for non-deterministic value generation. None allocate or return heap data, so modules that use only `Random` (alongside e.g. arithmetic) do not need `$alloc` exported.
+The host supplies random bits and nothing else. What integer, float or boolean some bits make is defined in the standard library (`vera/library/random.vera`; Chapter 9, Section 9.1.2) and compiled into the module, so every host makes the same value of the same bits. None of these operations allocates or returns heap data, so modules that use only `Random` (alongside e.g. arithmetic) do not need `$alloc` exported.
 
-#### 12.4.5.1 Random.random\_int
+A **word** below is one result of `vera.random_bits`. Its **low `k` bits** are the remainder of the word by `2^k`, a number from `0` to `2^k - 1`.
 
-**Import:** `(import "vera" "random_int" (func $vera.random_int (param i64 i64) (result i64)))`
+#### 12.4.5.1 Random.random\_bits
 
-**Parameters:**
-- `low` (i64): inclusive lower bound.
-- `high` (i64): inclusive upper bound.
-
-**Returns:** `i64`, an integer drawn uniformly from `[low, high]`.
-
-**Behaviour:** The Python runtime calls `random.randint(low, high)`; the browser runtime computes `floor(Math.random() * (high - low + 1)) + low`. Caller is required by contract (`requires(@Int.0 <= @Int.1)`) to ensure `low <= high`; the host does not double-check.
-
-#### 12.4.5.2 Random.random\_float
-
-**Import:** `(import "vera" "random_float" (func $vera.random_float (result f64)))`
+**Import:** `(import "vera" "random_bits" (func $vera.random_bits (result i64)))`
 
 **Parameters:** none (the `Unit` argument at the Vera level is erased at the WASM boundary).
 
-**Returns:** `f64`, a value in `[0.0, 1.0)`.
+**Returns:** `i64`, 64 fresh random bits at each call.
 
-**Behaviour:** The Python runtime calls `random.random()`; the browser runtime calls `Math.random()`.
+**Behaviour:** The Python runtime returns eight bytes of `os.urandom`; the browser runtime fills a `BigInt64Array` of one element with `crypto.getRandomValues`; a WASI component's adapter returns `wasi:random/random.get-random-u64` (Chapter 13, Section 13.4). Each is its platform's cryptographic source. A host MUST return bits that are uniform and independent from one call to the next. The import is emitted when the program uses any `Random` operation, and when it hashes a `String` key in a `Map` or `Set` (Section 12.4.7).
 
-#### 12.4.5.3 Random.random\_bool
+#### 12.4.5.2 Random.random\_int
 
-**Import:** `(import "vera" "random_bool" (func $vera.random_bool (result i32)))`
+No import. `Random.random_int(low, high)` is the library function `random_int`, which declares `requires(@Int.1 <= @Int.0)` (`low <= high`) and `ensures(@Int.result >= @Int.1 && @Int.result <= @Int.0)`. A call whose bounds are the wrong way round stops the program with the precondition's own message, on every host.
 
-**Parameters:** none (Unit erased).
+**Behaviour:** The value is uniform over the `n = high - low + 1` integers of the range, by rejection:
 
-**Returns:** `i32`: `0` or `1`, each with probability ≈ 0.5.
+1. When `n` is at least `2^63`, words are drawn until one, read as an `Int`, is between `low` and `high`. That word is the result.
+2. Otherwise the low 63 bits of each word drawn, `w`, are tested against the greatest multiple of `n` that is at most `2^63`. The first `w` below it gives the result, `low + (w mod n)`. A `w` at or above it is rejected, because the values it would give would be more likely than the rest.
 
-**Behaviour:** Both runtimes derive the bit from a uniform draw (`random.random() < 0.5` and `Math.random() < 0.5` respectively). No determinism or seeding API is offered.
+Each word is accepted with a chance of at least one half, whatever the bounds. The function is total, so a draw reads at most 128 words and is `low` if it rejects them all. With a uniform source that happens with a chance of at most `2^-128`; with a source that returns one rejected word for ever, it is how the call ends.
+
+#### 12.4.5.3 Random.random\_float
+
+No import. `Random.random_float(())` is the library function `random_float`: the low 53 bits of one word, divided by `2^53`. Every multiple of `2^-53` in `[0.0, 1.0)` is as likely as every other, and the division is exact.
+
+#### 12.4.5.4 Random.random\_bool
+
+No import. `Random.random_bool(())` is the library function `random_bool`: `true` when the low bit of one word is `1`.
+
+No determinism or seeding API is offered.
 
 ### 12.4.6 Named Traps
 
@@ -412,13 +410,7 @@ As with `contract_fail`, the WASM code always follows a `call $vera.trap` with `
 
 ### 12.4.7 The String Hash's Key
 
-**Import:** `(import "vera" "hash_key" (func $vera.hash_key (result i64)))`
-
-**Parameters:** none.
-
-**Returns:** `i64`, a fresh random word at each call.
-
-**Behaviour:** The Python runtime returns eight bytes of `os.urandom`; the browser runtime fills a `BigInt64Array` of one element with `crypto.getRandomValues`; a WASI component's adapter returns `wasi:random/random.get-random-u64` (Chapter 13, Section 13.4).  The module calls it twice, on its first `String` hash, and keeps the two words as the 128-bit key its `Map` and `Set` hash `String` keys under for the rest of the instantiation (Chapter 9, Section 9.4.3).  The import is emitted when the program hashes a `String` key in a `Map` or `Set`, including the maps a host builds through the module's exports (an HTML element's attributes and a request's headers) and the objects `json_parse` builds in the module.
+No import of its own. The module calls `vera.random_bits` (Section 12.4.5.1) twice, on its first `String` hash, and keeps the two words as the 128-bit key its `Map` and `Set` hash `String` keys under for the rest of the instantiation (Chapter 9, Section 9.4.3).  It does so when the program hashes a `String` key in a `Map` or `Set`, including the maps a host builds through the module's exports (an HTML element's attributes and a request's headers) and the objects `json_parse` builds in the module.
 
 ## 12.5 Memory Model
 

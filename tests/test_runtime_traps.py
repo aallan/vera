@@ -2908,15 +2908,16 @@ class _BindingFault(Exception):
 
 
 #: What the binding says, which is the instruction the user needs.
-_BINDING_SAYS = "random_int: the host's own sentence"
+_BINDING_SAYS = "random_bits: the host's own sentence"
 
 
 def _raise_from_random_int(monkeypatch: pytest.MonkeyPatch, exc: BaseException) -> None:
-    """`Random.random_int`'s binding raises *exc* from the call it makes."""
-    def refuse(_low: int, _high: int) -> int:
+    """`Random.random_bits`'s binding, which `Random.random_int` draws
+    through, raises *exc* from the call it makes."""
+    def refuse() -> int:
         raise exc
 
-    monkeypatch.setattr("random.randint", refuse)
+    monkeypatch.setattr("vera.runtime.random.random_word", refuse)
 
 
 class TestHostCallbackErrorSurface1302:
@@ -2946,7 +2947,7 @@ class TestHostCallbackErrorSurface1302:
     both now reach the user in the same shape.
     """
 
-    # `Random.random_int`'s binding is the route: an exception it raises
+    # `Random.random_bits`'s binding is the route: an exception it raises
     # escapes the guest invocation as an ordinary Python exception.  The
     # classifier's reach is not limited to this route: it converts anything
     # escaping the guest invocation, and the unit tests below drive it
@@ -3185,7 +3186,7 @@ class TestHostCallbackBaseExceptionBoundary1302:
     conversion sits on.
 
     Both raise from inside a real host callback rather than from a
-    synthetic harness, by monkeypatching the function the ``random_int``
+    synthetic harness, by monkeypatching the function the ``random_bits``
     binding calls per call, so the exception travels the true path: through
     wasmtime's trampoline and out of ``func(store, *call_args)``.
     """

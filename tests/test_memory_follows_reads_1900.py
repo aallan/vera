@@ -234,12 +234,12 @@ def test_repro_the_scan_reads_each_token_whole() -> None:
 
 
 def test_repro_a_host_row_that_reads_no_memory_declares_none() -> None:
-    """`Random.random_int` passes and returns scalars: its row asks for no
-    memory, and a module whose only host contact it is declares none."""
+    """`Random.random_bits` returns a scalar: its row asks for no memory, and
+    a module whose only host contact it is declares none."""
     result = _compiled(
         "public fn main(@Unit -> @Int)\n  requires(true)\n  ensures(true)\n"
-        "  effects(<Random>)\n{\n  Random.random_int(1, 6)\n}\n")
-    assert '"random_int"' in result.wat
+        "  effects(<Random>)\n{\n  Random.random_bits(())\n}\n")
+    assert '"random_bits"' in result.wat
     assert "(memory" not in result.wat
     wasmtime.Module.validate(_engine(), result.wasm_bytes)
 

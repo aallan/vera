@@ -382,7 +382,7 @@ public fn effects_probe(@String, @Nat -> @Int)
 
 #: The declarations `every_builtin_source()` makes, line for line and in
 #: order, as the base (313c04db) compiled them, with the row added since
-#: (`hash_key`, #1736: the JSON host builds a `Map<String, Json>`) where the
+#: (`random_bits`, #1736: the JSON host builds a `Map<String, Json>`) where the
 #: registry's order puts it, and without those the module now defines (#1731):
 #: the maths built-ins', HTML's and `Decimal`'s.
 _EVERY_BUILTIN_IMPORTS = (
@@ -390,7 +390,7 @@ _EVERY_BUILTIN_IMPORTS = (
     '(import "vera" "regex_find_all" (func $vera.regex_find_all (param i32 i32 i32 i32) (result i32)))',
     '(import "vera" "regex_match" (func $vera.regex_match (param i32 i32 i32 i32) (result i32)))',
     '(import "vera" "regex_replace" (func $vera.regex_replace (param i32 i32 i32 i32 i32 i32) (result i32)))',
-    '(import "vera" "hash_key" (func $vera.hash_key (result i64)))',
+    '(import "vera" "random_bits" (func $vera.random_bits (result i64)))',
     '(import "vera" "contract_fail" (func $vera.contract_fail (param i32 i32)))',
     '(import "vera" "trap" (func $vera.trap (param i32 i32 i32)))',
 )
@@ -400,7 +400,8 @@ _EVERY_BUILTIN_IMPORTS = (
 #: `write_bytes`, #1711; `read_key_byte` and `read_stdin_byte`, #1731)
 #: where the registry's order puts them, and without `read_file`,
 #: `write_file`, `read_char` and `read_line`, which the module defines over
-#: those four (#1731).
+#: those four (#1731), and with `random_bits` alone for the three `Random`
+#: operations the module defines over it (#1502).
 _EVERY_EFFECT_IMPORTS = (
     '(import "vera" "args" (func $vera.args (result i32 i32)))',
     '(import "vera" "exit" (func $vera.exit (param i64)))',
@@ -422,9 +423,7 @@ _EVERY_EFFECT_IMPORTS = (
     '(import "vera" "inference_complete" (func $vera.inference_complete (param i32 i32) (result i32)))',
     '(import "vera" "db_query" (func $vera.db_query (param i32 i32 i32 i32) (result i32)))',
     '(import "vera" "db_execute" (func $vera.db_execute (param i32 i32 i32 i32) (result i32)))',
-    '(import "vera" "random_int" (func $vera.random_int (param i64 i64) (result i64)))',
-    '(import "vera" "random_float" (func $vera.random_float (result f64)))',
-    '(import "vera" "random_bool" (func $vera.random_bool (result i32)))',
+    '(import "vera" "random_bits" (func $vera.random_bits (result i64)))',
     '(import "vera" "contract_fail" (func $vera.contract_fail (param i32 i32)))',
     '(import "vera" "trap" (func $vera.trap (param i32 i32 i32)))',
     '(import "vera" "state_get_Int" (func $vera.state_get_Int (result i64)))',

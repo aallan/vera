@@ -920,7 +920,6 @@ HOST_FAMILIES: tuple[HostFamily, ...] = (
     HostFamily("inference", Style.GROUPED, Gate.NAMES),
     HostFamily("db", Style.GROUPED, Gate.NAMES),
     HostFamily("random", Style.GROUPED, Gate.NAMES),
-    HostFamily("hash", Style.GROUPED, Gate.NAMES),
     HostFamily("contract", Style.GROUPED, Gate.FLAG),
     HostFamily("trap", Style.GROUPED, Gate.FLAG),
     HostFamily("state", Style.GROUPED, Gate.CELL),
@@ -998,13 +997,10 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
           "Inference.complete"),
     _heap("db", "db_query", ("i32", "i32", "i32", "i32"), ("i32",), "DB.query"),
     _heap("db", "db_execute", ("i32", "i32", "i32", "i32"), ("i32",), "DB.execute"),
-    # --- Random effect operations (#465): scalars, nothing allocated --------
-    _scalar("random", "random_int", ("i64", "i64"), ("i64",), "Random.random_int", wasi=_BOTH),
-    _scalar("random", "random_float", (), ("f64",), "Random.random_float", wasi=_BOTH),
-    _scalar("random", "random_bool", (), ("i32",), "Random.random_bool", wasi=_BOTH),
-    # --- The key a `Map`'s or `Set`'s `String` hash draws, one 64-bit word
-    # a call, twice per instantiation (#1736) ----------------------------------
-    HostImport("hash_key", "hash", (), ("i64",), wasi=_BOTH),
+    # --- 64 random bits a call (#1502): the library defines the other
+    # `Random` operations over them, and a `Map`'s or `Set`'s `String` hash
+    # draws its key from them, two words per instantiation (#1736) ------------
+    _scalar("random", "random_bits", (), ("i64",), "Random.random_bits", wasi=_BOTH),
     # --- The two signals a failing check calls before it traps (#1479) -----
     HostImport(CONTRACT_SIGNAL, "contract", ("i32", "i32"), wasi=_BOTH),
     HostImport(TRAP_SIGNAL, "trap", line=TRAP_IMPORT_WAT, wasi=_BOTH),

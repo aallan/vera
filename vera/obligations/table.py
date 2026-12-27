@@ -54,6 +54,7 @@ from vera import ast, binding, carriers, fold, naming, narrowing
 from vera.builtin_domains import builtin_domain_names
 from vera.lowering import quantifier_predicate_refusals, tail_resume_arg
 from vera.obligations.core import ObligationKind, expr_text_for
+from vera.prelude import library_operations
 from vera.tail_position import compute_tail_call_sites, self_tail_calls
 from vera.types import (
     FLOAT64,
@@ -1464,6 +1465,11 @@ class _Builder:
             self.add("assert", e)
         elif isinstance(e, (ast.FnCall, ast.ModuleCall)):
             self.call_rows(e)
+        elif isinstance(e, ast.QualifiedCall) and (
+                definition := library_operations().get((e.qualifier, e.name))):
+            # An operation the library defines is a call of the function
+            # that defines it (spec §9.1.2).
+            self._callee_rows(e, self.fn_decls.get(definition))
         elif (isinstance(e, ast.QualifiedCall) and e.qualifier == "State"
                 and e.name in ("get", "put")):
             self._register_op_call(e)
@@ -1601,6 +1607,26 @@ class _Builder:
             self._handled.setdefault(id(self._handler_stack[-1]), []).append(
                 (e, self._evaluation[-1]))
 
+    def _callee_rows(
+        self, e: ast.FnCall | ast.ModuleCall | ast.QualifiedCall,
+        callee: ast.FnDecl | None,
+    ) -> None:
+        """The rows of a call of the declared function *callee*: a
+        ``call_pre`` for each `requires` it writes, answered by the check in
+        its prologue.  None for a function the module does not hold (a call
+        inside an `assume`, which is never lowered)."""
+        if callee is None:
+            return
+        # a refined formal's check is the callee's entry guard
+        for arg, p in zip(e.args, callee.params):
+            if self._boundary_formal(self.sem(p)):
+                self._boundary.setdefault(id(arg), p)
+                for leaf in narrowing.value_leaves(arg):
+                    self._boundary.setdefault(id(leaf), p)
+        for c in callee.contracts:
+            if isinstance(c, ast.Requires) and not self._trivial(c):
+                self.add("call_pre", e, answer=c)
+
     def call_rows(self, e: ast.FnCall | ast.ModuleCall) -> None:
         name = e.name
         is_builtin = name not in self.fn_decls
@@ -1622,15 +1648,7 @@ class _Builder:
         if inst is not None and inst.clone is not None:
             callee = inst.clone
         if callee is not None:
-            # a refined formal's check is the callee's entry guard
-            for arg, p in zip(e.args, callee.params):
-                if self._boundary_formal(self.sem(p)):
-                    self._boundary.setdefault(id(arg), p)
-                    for leaf in narrowing.value_leaves(arg):
-                        self._boundary.setdefault(id(leaf), p)
-            for c in callee.contracts:
-                if isinstance(c, ast.Requires) and not self._trivial(c):
-                    self.add("call_pre", e, answer=c)
+            self._callee_rows(e, callee)
             return
         if isinstance(e, ast.FnCall) and name == "apply_fn" and e.args:
             closure = e.args[0]

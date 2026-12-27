@@ -125,7 +125,7 @@ Host data larger than the arena (for example an argv list over
 | `IO.exit` | `wasi:cli/exit` (Section 13.6) |
 | `IO.sleep` | `wasi:clocks/monotonic-clock` + `wasi:io/poll.subscribe-duration` |
 | `IO.time` | `wasi:clocks/wall-clock.now` |
-| `Random.random_int` / `random_float` / `random_bool` | `wasi:random/random.get-random-u64` (rejection-sampled for unbiased ranges) |
+| `Random.random_bits` | `wasi:random/random.get-random-u64` (the module defines `Random.random_int`, `random_float` and `random_bool` over it: Chapter 12, Section 12.4.5) |
 
 The runtime trap channels (`contract_fail`, `trap`; Section 11.8.5)
 are also implemented by the adapter: a contract-violation message, or a
@@ -141,7 +141,7 @@ the program's.  Under another host the mark shows only as the message
 starting on a line of its own.
 
 The key a `Map` or `Set` hashes its `String` keys under (Section 9.4.3)
-comes from the adapter as well: two words of
+comes from the same place: two words of
 `wasi:random/random.get-random-u64`, drawn on the module's first `String`
 hash.  A component whose module hashes a `String` key imports
 `wasi:random`, which stock `wasmtime run` and `wasmtime serve` provide, and

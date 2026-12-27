@@ -1463,6 +1463,7 @@
     "spec_ref": "Section 7.2",
     "features": [
       "random_effect",
+      "random_bits",
       "random_int",
       "random_float",
       "random_bool"

@@ -809,10 +809,6 @@ SAFE_NATIVE_SITES: tuple[NativeSite, ...] = (
         "divides by the growth rule's constant denominator "
         "(`GC_FREE_FRACTION`), which is not zero",
     ),
-    NativeSite(
-        "codegen/wasi.py:_op_random_int", "i64.rem_u", 2,
-        "a zero range (the full 2^64 span) returns before either remainder",
-    ),
 )
 
 #: The emitter of a built-in's domain check, by the trap kind its record
@@ -918,10 +914,6 @@ SAFE_NARROWING_SITES: tuple[NarrowingSite, ...] = (
     NarrowingSite(
         "codegen/wasi.py:_serve_handle", 1,
         "an HTTP status, compared with 65535 in i64 before",
-    ),
-    NarrowingSite(
-        "codegen/wasi.py:_op_random_bool", 1,
-        "a random word's low bit, masked with `i64.and 1` before",
     ),
     NarrowingSite(
         "codegen/functions.py:_compile_fn", 1,

@@ -609,12 +609,8 @@ public fn main(-> @Unit)
         assert node["stdout"] == "ERR"
 
     def test_random_int_in_range(self, tmp_path: Path) -> None:
-        """Random.random_int(low, high) is in inclusive range under Math.random.
-
-        Browser runtime backs all three Random ops onto Math.random.
-        Doesn't depend on a seed (no hook for one in the JS impl);
-        covers the i64 ↔ BigInt boundary by returning the value
-        and asserting on parsed stdout.
+        """Random.random_int(low, high) is in its inclusive range, from the
+        browser runtime's own `crypto.getRandomValues` bits.
         """
         source = '''\
 public fn main(-> @Unit)
@@ -632,7 +628,7 @@ public fn main(-> @Unit)
             assert 20 <= v <= 25, f"out of range: {v}"
 
     def test_random_float_in_unit_interval(self, tmp_path: Path) -> None:
-        """Random.random_float() returns f64 in [0.0, 1.0) via Math.random."""
+        """Random.random_float() returns f64 in [0.0, 1.0)."""
         source = '''\
 public fn main(-> @Unit)
   requires(true) ensures(true) effects(<IO, Random>)

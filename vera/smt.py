@@ -29,7 +29,7 @@ from vera import ast, fold, naming, narrowing, patterns
 from vera.monomorphize import mangle_type_name
 from vera import carriers
 from vera.regularity import RegularityIndex, adt_names_in
-from vera.builtin_domains import CallContract, call_contract
+from vera.builtin_domains import CallContract, call_contract, contract_owed
 from vera.lowering import compare_desugar, handled_body_runs_to_its_end
 from vera.slots import substitute_parameters
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
@@ -627,12 +627,17 @@ class SmtResult:
     counterexample: Counterexample | None = None
 
 
+#: A call that can owe a precondition at its site: of a function, by either
+#: spelling, or of an effect operation the library defines (#1502).
+CallNode = ast.FnCall | ast.ModuleCall | ast.QualifiedCall
+
+
 @dataclass
 class CallViolation:
     """Records a call site where a callee's precondition may not hold."""
 
     callee_name: str
-    call_node: ast.FnCall | ast.ModuleCall
+    call_node: CallNode
     precondition: ast.Requires
     counterexample: Counterexample | None = None
     #: A precondition in the caller's entry terms that the solver confirmed
@@ -778,7 +783,7 @@ class CallDemotion:
     """
 
     callee_name: str
-    call_node: ast.FnCall | ast.ModuleCall
+    call_node: CallNode
     precondition: ast.Requires
     #: The precondition holds, but only from a fact whose last point is past
     #: (`SmtResult`'s ``ended``, #2074).
@@ -798,7 +803,7 @@ class CallDischarge:
     """
 
     callee_name: str
-    call_node: ast.FnCall | ast.ModuleCall
+    call_node: CallNode
     precondition: ast.Requires
 
 
@@ -2185,7 +2190,7 @@ class SmtContext:
     def _record_call_demotion_for(
         self,
         callee_name: str,
-        call_node: ast.FnCall | ast.ModuleCall,
+        call_node: CallNode,
         contract: ast.Requires,
         *,
         ended: bool = False,
@@ -3825,7 +3830,7 @@ class SmtContext:
         )
 
     def check_call_site(
-        self, call: ast.FnCall | ast.ModuleCall, env: SlotEnv,
+        self, call: CallNode, env: SlotEnv,
     ) -> None:
         """Obligate *call*'s precondition at this site, in *env* (#1480 review).
 
@@ -3841,9 +3846,11 @@ class SmtContext:
         The outcome goes to the three lists every call-site precondition uses,
         with their dedup, so a call both reach is one record: a built-in's
         declared clause (`_check_builtin_clause`), or a user callee's
-        `requires` (`_check_callee_precondition`).  A call with neither — any
-        other built-in, an effect operation — obligates nothing here; its
-        arguments are the walk's to reach.
+        `requires` (`_check_callee_precondition`).  An effect operation the
+        library defines owes its definition's clause (#1502), and only this
+        check asks for it: translation gives the operation no term.  A call
+        with neither — any other built-in or operation — obligates nothing
+        here; its arguments are the walk's to reach.
 
         Every check made here is one #1480 records, so none of them refuses
         on a value the verifier cannot state (§6.4.2): over a placeholder
@@ -3858,6 +3865,11 @@ class SmtContext:
         the walk enters without its values.
         """
         info: Any
+        if isinstance(call, ast.QualifiedCall):
+            contract = contract_owed(call)
+            if contract is not None:
+                self._check_builtin_clause(contract, call, env)
+            return
         if not isinstance(call, ast.FnCall):
             return
         if self._resolves_to_builtin(call.name):
@@ -3940,7 +3952,7 @@ class SmtContext:
 
     def _violation_clause(
         self, callee_info: Any, precondition: ast.Expr | None,
-        call_node: ast.FnCall | ast.ModuleCall, goal: z3.ExprRef,
+        call_node: CallNode, goal: z3.ExprRef,
         env: SlotEnv | None, counterexample: Counterexample | None,
     ) -> str | None:
         """The E501 fix's clause for a refuted call (#1858), asked of
@@ -3954,7 +3966,8 @@ class SmtContext:
                     counterexample)
 
     def _check_builtin_clause(
-        self, contract: CallContract, call: ast.FnCall, env: SlotEnv,
+        self, contract: CallContract, call: ast.FnCall | ast.QualifiedCall,
+        env: SlotEnv,
     ) -> None:
         """Obligate *contract*, the clause a call of this built-in owes, at
         this call site (#1480).
@@ -3976,6 +3989,8 @@ class SmtContext:
         """
         if len(call.args) != len(contract.params):
             return
+        callee_name = (f"{call.qualifier}.{call.name}"
+                       if isinstance(call, ast.QualifiedCall) else call.name)
         predicate = substitute_parameters(
             contract.requires.expr, contract.params, call.args,
             contract.aliases, contract.forall_vars,
@@ -3984,7 +3999,7 @@ class SmtContext:
                 if predicate is not None else None)
         if goal is None or goal.sort() != z3.BoolSort():
             self._record_call_demotion_for(
-                call.name, call, contract.requires)
+                callee_name, call, contract.requires)
             return
         result = self.check_valid(goal, [])
         if result.status == "verified":
@@ -3992,7 +4007,7 @@ class SmtContext:
                        and _same_call_site(ok.call_node, call)
                        for ok in self._call_discharges):
                 self._call_discharges.append(CallDischarge(
-                    callee_name=call.name, call_node=call,
+                    callee_name=callee_name, call_node=call,
                     precondition=contract.requires,
                 ))
             return
@@ -4005,14 +4020,14 @@ class SmtContext:
             # guarantee, and an `assume` about the value still discharges
             # it.
             self._record_call_demotion_for(
-                call.name, call, contract.requires,
+                callee_name, call, contract.requires,
                 ended=result.status == "ended")
             return
         if not any(v.precondition is contract.requires
                    and _same_call_site(v.call_node, call)
                    for v in self._call_violations):
             self._call_violations.append(CallViolation(
-                callee_name=call.name, call_node=call,
+                callee_name=callee_name, call_node=call,
                 precondition=contract.requires,
                 counterexample=result.counterexample,
                 clause=self._violation_clause(

@@ -610,21 +610,14 @@ class CallsMixin:
             self._host_imports_used.add(wasm_name)
             self.needs_alloc = True
             instructions.append(f"call $vera.{wasm_name}")
-        elif call.qualifier == "Random":
-            # #465 — op names already begin with `random_`, so the
-            # WASM import keeps the same name (`vera.random_int`,
-            # `vera.random_float`, `vera.random_bool`).  None of the
-            # Random ops allocate or return heap data, so $alloc is
-            # not required.
-            self._host_imports_used.add(call.name)
-            instructions.append(f"call $vera.{call.name}")
         elif (definition := library_operations().get(
                 (call.qualifier, call.name))) is not None:
             # An operation the library defines (`IO.read_file`): a call of
             # the function that defines it, which the typed program reached
             # (spec 9.1.2).  No host implements it.
             instructions.append(f"call ${symbol(definition)}")
-        elif call.qualifier == "IO":
+        elif call.qualifier in ("IO", "Random"):
+            # The import is named as the operation (`vera.random_bits`).
             self._host_imports_used.add(call.name)
             instructions.append(f"call $vera.{call.name}")
             row = host_import(call.name)
