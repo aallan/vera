@@ -1077,7 +1077,7 @@ url_encode(@String.0)                   -- returns String (RFC 3986 percent-enco
 url_decode(@String.0)                   -- returns Result<String, String> (Err unless the bytes are UTF-8)
 url_parse(@String.0)                    -- returns Result<UrlParts, String> (RFC 3986 decomposition)
 url_join(@UrlParts.0)                   -- returns String (reassemble URL from UrlParts)
-md_parse(@String.0)                     -- returns Result<MdBlock, String> (parse Markdown)
+md_parse(@String.0)                     -- returns MdBlock (parse Markdown)
 md_render(@MdBlock.0)                   -- returns String (render to canonical Markdown)
 md_has_heading(@MdBlock.0, @Nat.0)      -- returns Bool (check if heading of level exists)
 md_has_code_block(@MdBlock.0, @String.0) -- returns Bool (check if code block of language exists)
@@ -1222,14 +1222,14 @@ public fn main(@Unit -> @Unit)
 
 <!-- vera:skip-parse category="FRAGMENT" reason="md_parse / md_render signatures, bare calls" -->
 ```vera
-md_parse(@String.0)                     -- returns Result<MdBlock, String>
+md_parse(@String.0)                     -- returns MdBlock
 md_render(@MdBlock.0)                   -- returns String
 md_has_heading(@MdBlock.0, @Nat.0)      -- returns Bool
 md_has_code_block(@MdBlock.0, @String.0) -- returns Bool
 md_extract_code_blocks(@MdBlock.0, @String.0) -- returns Array<String>
 ```
 
-`md_parse` parses a Markdown string into a typed `MdBlock` document tree. Returns `Ok(MdDocument(...))` on success. `md_render` converts an `MdBlock` back to canonical Markdown text. `md_has_heading` checks whether the document contains a heading at the given level, which its `requires` holds to 1–6: `vera verify` refuses a call whose level can be out of range (`E501`). Where it cannot tell, as for a closure's parameter, it warns (`E532`) and the level is checked at run time. Guard a computed level with `if @Nat.0 >= 1 && @Nat.0 <= 6 then { ... } else { ... }`. `md_has_code_block` checks for a fenced code block with the given language tag (use `""` for untagged blocks). `md_extract_code_blocks` returns an array of code content strings for all blocks matching the language.
+`md_parse` parses a Markdown string into a typed `MdBlock` document tree. Every string is a document, so it returns the `MdDocument(...)` itself, not a `Result`: use it directly, with no `match` on `Ok`. `md_render` converts an `MdBlock` back to canonical Markdown text. `md_has_heading` checks whether the document contains a heading at the given level, which its `requires` holds to 1–6: `vera verify` refuses a call whose level can be out of range (`E501`). Where it cannot tell, as for a closure's parameter, it warns (`E532`) and the level is checked at run time. Guard a computed level with `if @Nat.0 >= 1 && @Nat.0 <= 6 then { ... } else { ... }`. `md_has_code_block` checks for a fenced code block with the given language tag (use `""` for untagged blocks). `md_extract_code_blocks` returns an array of code content strings for all blocks matching the language.
 
 Two built-in ADTs represent the Markdown document structure:
 

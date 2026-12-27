@@ -2928,13 +2928,13 @@ public data MdBlock {
 
 <!-- vera:skip-parse category="FRAGMENT" reason="md_parse signature (no body)" -->
 ```
-public fn md_parse(@String -> @Result<MdBlock, String>)
+public fn md_parse(@String -> @MdBlock)
   requires(true)
   ensures(true)
   effects(pure)
 ```
 
-Parses a Markdown string into an `MdDocument`. Returns `Err` if parsing fails. This is pure. It transforms one value to another with no side effects.
+Parses a Markdown string into an `MdDocument`. Every string is a document: a line no other construct claims is a paragraph's, so no input is refused and the result is the block itself, not a `Result`. This is pure. It transforms one value to another with no side effects.
 
 **Nesting** is bounded only by the heap, in `md_parse`, `md_render` and the three accessors below alike. A document of any depth that fits in memory parses, renders and answers each accessor, and one that does not stops the program with `heap_exhausted` (Chapter 12, Section 12.5.2); each function keeps the containers and spans still open in a list on the heap, so depth costs no call stack.
 
@@ -2954,17 +2954,19 @@ Trimming, wherever these rules call for it, removes *whitespace* from both ends,
 |---|---|---|
 | 1 | blank line, skipped | the whole line is *whitespace* |
 | 2 | `MdHeading` | `^(#{1,6})ws+(any*?)(?:ws+#+ws*)?$` ; level is the run of `#`, content is group 2 trimmed |
-| 3 | `MdCodeBlock` | ``^(`{3,}\|~{3,})ws*(any*?)$`` ; it closes on `^<same char>{n,}ws*$` for the opener's length `n`, or at the end of input |
+| 3 | `MdCodeBlock` | ``^(`{3,}\|~{3,})ws*(any*?)$`` ; it closes on `^<same char>{n,}ws*$` for the opener's length `n`, or at the end of input. An opener of backticks holds no other backtick: ```` ```a``b``` ```` is a paragraph holding a code span |
 | 4 | `MdThematicBreak` | `^(?:---+\|\*\*\*+\|___+)ws*$` ; three or more of one character, with no interior *whitespace*, so `* * *` is a list, not a break |
 | 5 | `MdBlockQuote` | `^>ws?(any*)` ; a following line with no marker continues the quote unless it opens a block (2, 3, 4, 5, 7 or 8) |
-| 6 | `MdTable` | `^\|(any+)\|?ws*$` on the line AND `^\|[ws:]*-[-ws:\|]*\|?ws*$` on the next; body rows continue while the row pattern matches. A row without that separator line beneath it is not a table |
+| 6 | `MdTable` | `^\|(any+)\|?ws*$` on the line AND `^\|[ws:]*-[-ws:\|]*\|?ws*$` on the next; body rows continue while the row pattern matches. A row without that separator line beneath it is not a table. A row is cut into cells at every `\|` with no `\` before it, and `\` before a `\|` writes the `\|` in the cell |
 | 7 | `MdList` (unordered) | `^[-*+]ws+(any*)` ; `-`, `*` and `+` are the same marker |
 | 8 | `MdList` (ordered) | `^(digit+)[.)]ws+(any*)` ; `.` and `)` are the same marker |
 | 9 | `MdParagraph` | anything else, taking lines until a blank one or one matching 2, 3, 4, 5, 7 or 8 |
 
 Rule 9's stopping set is exactly the patterns of the constructs that claim a line, which is what makes the walk terminate: a line no construct claims is a line the paragraph takes. (Rule 6 is absent from it because a table needs its second line, so its first line alone belongs to the paragraph.)
 
-**A list item's continuation loses a fixed width.** A line under an item, indented by at least the marker's width (two spaces unordered, three ordered), belongs to that item with exactly that many characters removed, not with all its leading whitespace removed. The excess is what distinguishes a third nesting level from a second: under `- a`, the line `  - b` is an item of a nested list and `    - c` is an item nested inside *that*.
+**A list item's continuation loses its marker's width.** A line under an item, indented by at least the width of the item's own marker and one space (two unordered, three for `1.`, four for `10.`), belongs to that item with exactly that many characters removed, not with all its leading whitespace removed. The excess is what distinguishes a third nesting level from a second: under `- a`, the line `  - b` is an item of a nested list and `    - c` is an item nested inside *that*.
+
+**A blank line does not close an item** while the next non-blank line is indented by at least that width. `- a`, blank, `  b` is one item holding two paragraphs. A blank line inside an item loses the same number of leading spaces, or as many as it has. An item whose first line has no text after its marker ends at a blank line straight after it.
 
 **A blank line does not close a list** while the next non-blank line is another item of the same kind. `- a`, blank, `- b` is one list of two items.
 
@@ -2984,24 +2986,18 @@ public fn md_render(@MdBlock -> @String)
   effects(pure)
 ```
 
-Renders an `MdBlock` to a canonical Markdown string. Always succeeds. For every block the subset can write back, the round-trip property `md_parse(md_render(b)) == Ok(b)` MUST hold: rendering then re-parsing preserves structure. Two families are outside it, both because the subset has no text for them: the two code-span shapes named below, and a container with nothing in it to write (an `MdList` with no items or an `MdTable` with no rows renders to no lines, so it re-parses to no block). (An empty `MdBlockQuote` and an empty list *item* are inside the property: each has a form, given below.) Every runtime produces the same string (§12.9.3).
+Renders an `MdBlock` to a canonical Markdown string. Always succeeds. For every block the subset can write back, the round-trip property `md_parse(md_render(b)) == b` MUST hold: rendering then re-parsing preserves structure. Four shapes are outside it, each because the subset has no text for it: text that is itself markup, such as `MdText("# a")` or a text holding a line feed, which reads back as that markup because the subset has no escape for it outside a table cell; an empty code span, whose rendering reads back as literal text; a container with nothing in it to write (an `MdList` with no items or an `MdTable` with no rows renders to no lines, so it re-parses to no block); and two lists of one kind side by side, which read back as one list because a blank line does not close a list and the markers of a kind are one marker. (An empty `MdBlockQuote` and an empty list *item* are inside the property: each has a form, given below.) Every runtime produces the same string (§12.9.3).
 
-Four rules carry that property. The first two follow from the ADT having no line-break node (see the design note above); the last two from a container needing to be readable back as one block:
+Six rules carry that property. The first two follow from the ADT having no line-break node (see the design note above); the rest from each block and cell needing to be readable back as itself:
 
 - **A paragraph is one line.** Its inline content is rendered without internal newlines. A parser collapses a paragraph's soft line breaks to spaces on the way in, so nothing survives to be re-emitted.
-- **A container prefixes every line of every child.** A block quote writes `>` and a space before each rendered line, and a bare `>` for a blank one; a list item writes its marker before the first line and an equal-width indent before the rest. Prefixing only a child's first line would leave a fenced block's body, or a nested block's continuation, outside its container, and the next `md_parse` would read it as a sibling.
-- **A container separates its children.** A block quote writes a bare `>` between adjacent children, as a document writes a blank line between its own. Without it two quoted paragraphs render as two adjacent quoted lines, which re-parse as one paragraph. An empty child still occupies its line: a `MdBlockQuote` with no children renders `>`, and a list item with no blocks renders its marker followed by a space, which is what the item patterns read back; a bare `-` is a paragraph. Rendering either as nothing deletes it, and in an ordered list renumbers every item after it. A container with nothing to render at all (a list with no items, a table with no rows) contributes no lines **and** no separator, because a separator standing for an absent block is a blank line the next parse cannot attribute to anything.
+- **A container prefixes every line of every child.** A block quote writes `>` and a space before each rendered line, and a bare `>` for a blank one; a list item writes its marker before the first line and an equal-width indent before the rest, and nothing before a blank one. Prefixing only a child's first line would leave a fenced block's body, or a nested block's continuation, outside its container, and the next `md_parse` would read it as a sibling.
+- **A container separates its children.** A block quote writes a bare `>` between adjacent children, as a document and a list item write a blank line between theirs. Without it two quoted paragraphs render as two adjacent quoted lines, which re-parse as one paragraph. An empty child still occupies its line: a `MdBlockQuote` with no children renders `>`, and a list item with no blocks renders its marker followed by a space, which is what the item patterns read back; a bare `-` is a paragraph. Rendering either as nothing deletes it, and in an ordered list renumbers every item after it. A container with nothing to render at all (a list with no items, a table with no rows) contributes no lines **and** no separator, because a separator standing for an absent block is a blank line the next parse cannot attribute to anything.
 - **A code span is fenced longer than its content.** The fence is one backtick more than the longest backtick run inside the span, with a single padding space on each side when the content itself starts or ends with a backtick, or when it both starts and ends with a space; a parser strips one such pair, so the pad is what it removes instead of the content's own spaces. A fixed-width fence terminates on a run inside the content.
+- **A code block is fenced longer than its content.** The fence is three backticks, or one more than the longest backtick run inside the code when that is more. When the language tag holds a backtick, which an opener of backticks cannot, the fence is of `~` by the same rule, with a space before the tag.
+- **A cell's `|` is escaped.** Each `|` in a cell's text is written `\|`.
 
-Together these MUST make `md_render` a fixed point: re-parsing and re-rendering its output returns the same bytes. A block with no text renders to no lines, which re-renders to no lines. Five shapes of a block a program builds are outside the fixed point, because these rules give each a rendering that reads back as another block, which renders to other bytes; every runtime renders each the same way:
-
-- a paragraph that opens with a code span needing three or more backticks, whose line is a fenced-code-block opener: `MdParagraph([MdCode("a``b")])` renders ```` ```a``b``` ````, which reads back as a code block with that line's rest as its language and renders again with a blank body line and a closing fence;
-- a code block whose code holds a line of three or more backticks, which closes the three-backtick fence written around it;
-- a list item holding two paragraphs: the second is written under the first with no separator, and reads back as the first's continuation;
-- an item of an ordered list from the tenth on whose block runs over two lines: its marker and space are four characters wide, and the continuation loses three;
-- a table cell holding `|`, which is written as it is and splits the cell.
-
-Two code-span shapes are outside the **round-trip** property. They are the two that property defers to above, and they are lost identically on every runtime rather than differently, because the subset has no escape syntax to write them another way: a span needing three or more backticks, at the start of a line, where that run is a fenced-code-block opener (the first of the five shapes outside the fixed point, above); and an empty span, whose rendering reads back as literal text and renders again to the same bytes.
+Together these MUST make `md_render` a fixed point: re-parsing and re-rendering its output returns the same bytes. A block with no text renders to no lines, which re-renders to no lines, and an empty code span renders to the same bytes again. Two of the four shapes above are outside it too: two lists of one kind side by side, which read back as one list and render with no blank line between the items the two met at; and text that is itself markup, where the block it reads back as has another canonical form, as `MdText("+ a")` reads back as a list and renders as `- a`.
 
 The rules are visible from a value a program builds, which is where they
 bite: a parser cannot produce an empty list item or a space-bounded code

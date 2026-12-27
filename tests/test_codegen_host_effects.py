@@ -1128,7 +1128,7 @@ class TestPostconditionHostImportPropagation823:
         src = (
             "public fn g(-> @Bool) requires(true) "
             'ensures(match md_parse("# H") '
-            "{ Ok(@MdBlock) -> true, Err(@String) -> true }) "
+            "{ MdDocument(@Array<MdBlock>) -> true, _ -> false }) "
             "effects(pure) { true }"
         )
         assert _run(src, "g") == 1

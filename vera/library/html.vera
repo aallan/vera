@@ -554,19 +554,6 @@ where {
     }
   }
 
-  -- The frame @Nat.0 names: the frame at its index less one.
-  fn hw_frame(@Array<VeraHtmlWalk>, @Nat -> @VeraHtmlWalk)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<VeraHtmlWalk>.0) then {
-      @Array<VeraHtmlWalk>.0[@Nat.0 - 1]
-    } else {
-      Tuple([], 0, 0, 0)
-    }
-  }
-
   -- The steps from the open node's next child on.  @Int.0 bounds the
   -- steps left, as md_parse's does: each call writes one step.
   fn hw_go(@Array<VeraHtmlWalk>, @VeraHtmlWalk, @Array<VeraHtmlStep>, @Int -> @Array<VeraHtmlStep>)
@@ -600,7 +587,7 @@ where {
               if @Nat.1 == 0 then {
                 @Array<VeraHtmlStep>.0
               } else {
-                hw_go(@Array<VeraHtmlWalk>.0, hw_frame(@Array<VeraHtmlWalk>.0, @Nat.1), @Array<VeraHtmlStep>.0, @Int.0 - 1)
+                hw_go(@Array<VeraHtmlWalk>.0, vera_frame(@Array<VeraHtmlWalk>.0, @Nat.1), @Array<VeraHtmlStep>.0, @Int.0 - 1)
               }
             }
           }
@@ -1006,19 +993,6 @@ where {
     }
   }
 
-  -- The frame @Nat.0 names: the frame at its index less one.
-  fn hp_frame(@Array<VeraHtmlFrame>, @Nat -> @VeraHtmlFrame)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    if @Nat.0 >= 1 && @Nat.0 - 1 < array_length(@Array<VeraHtmlFrame>.0) then {
-      @Array<VeraHtmlFrame>.0[@Nat.0 - 1]
-    } else {
-      Tuple("", map_new(), [], 0, 0, 0)
-    }
-  }
-
   -- The frame with the node after its children.
   fn hp_add(@VeraHtmlFrame, @HtmlNode -> @VeraHtmlFrame)
     requires(true)
@@ -1236,7 +1210,7 @@ where {
               if @String.2 != @String.0 then {
                 Err(hp_err(@String.1, @Nat.5, string_join([" does not close <", @String.0, ">, the open element"], "")))
               } else {
-                Ok(Tuple(@Array<VeraHtmlFrame>.0, hp_add(hp_frame(@Array<VeraHtmlFrame>.0, @Nat.1), HtmlElement(@String.0, @Map<String, String>.0, @Array<HtmlNode>.0)), @Option<String>.0, @Nat.3 + 1))
+                Ok(Tuple(@Array<VeraHtmlFrame>.0, hp_add(vera_frame(@Array<VeraHtmlFrame>.0, @Nat.1), HtmlElement(@String.0, @Map<String, String>.0, @Array<HtmlNode>.0)), @Option<String>.0, @Nat.3 + 1))
               }
             }
           }
