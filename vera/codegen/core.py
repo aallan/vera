@@ -679,24 +679,6 @@ class CodeGenerator(
         # backtrace.
         self._prelude_fn_names: set[str] = set()
 
-        # #1442 — the ADT names `inject_prelude` actually LAID DOWN for
-        # this program, as opposed to the ones it can supply.  The two
-        # differ: an injection is demand-driven (a block arrives only
-        # when the program mentions it) and shadowable (an entry-file
-        # `data Request` suppresses the prelude's, per spec 8.4.1), so
-        # membership of `_adt_layouts` answers neither "did the prelude
-        # supply this?" nor "whose type is this?".  Recorded by
-        # OBSERVING the post-injection walk in Pass 1.2 rather than by
-        # re-deriving `inject_prelude`'s demand predicates: a second copy
-        # of "does this program want Request?" is a second thing to keep
-        # in step.
-        #
-        # Consumed by `validate_handler` (`vera/runtime/server.py`),
-        # which must establish that a `handle(@Request -> @Response)` is
-        # typed by the PRELUDE's Request/Response before it marshals raw
-        # bytes through their layouts.
-        self._prelude_injected_adts: set[str] = set()
-
         # #851 — the concatenated prelude source buffer that injected
         # declarations' spans index into.  Captured from
         # `inject_prelude()` in Pass 1.2 so `_warning` / `_error` can
@@ -2230,10 +2212,6 @@ class CodeGenerator(
             # orders aliases and ADTs against each other.
             if isinstance(tld.decl, (ast.TypeAliasDecl, ast.DataDecl)):
                 self._stamp_decl_order(tld.decl.name, prelude=True)
-            if isinstance(tld.decl, ast.DataDecl):
-                # #1442 — the same observation, for the same reason, one
-                # question earlier: WHICH prelude ADTs this program got.
-                self._prelude_injected_adts.add(tld.decl.name)
             if isinstance(tld.decl, ast.TypeAliasDecl):
                 self._prelude_type_aliases[tld.decl.name] = tld.decl.type_expr
                 if tld.decl.type_params:
@@ -2855,27 +2833,11 @@ class CodeGenerator(
         # String and Array<T>.  Alias-resolved via `_resolve_named_type`
         # so `type Name = String` participates.
         fn_string_returns: set[str] = set()
-        # #1442 — the Vera-level signature, beside the lowered one.
-        # `fn_param_types` above records what each parameter LOWERS to,
-        # which conflates every heap type into `i32`; this records what
-        # each parameter and return IS, for consumers that marshal bytes
-        # through a specific ADT's layout.  Same walk, same reason as
-        # `fn_string_returns`: the answer is a property of the declared
-        # type, and `_fn_sigs` has already thrown it away.
-        fn_adt_signatures: dict[str, tuple[tuple[str | None, ...], str | None]]
-        fn_adt_signatures = {}
         for tld in program.declarations:
             decl = tld.decl
             if isinstance(decl, ast.FnDecl):
                 if self._return_type_is_string(decl.return_type):
                     fn_string_returns.add(decl.name)
-                fn_adt_signatures[decl.name] = (
-                    tuple(
-                        naming.declared_adt_name(pt, self._alias_env)
-                        for pt in decl.params
-                    ),
-                    naming.declared_adt_name(decl.return_type, self._alias_env),
-                )
         dropped_fns = self._user_dropped_fns(program, exports)
         return CompileResult(
             wat=wat,
@@ -2887,8 +2849,7 @@ class CodeGenerator(
             fn_param_nat=fn_param_nat,
             fn_param_byte=fn_param_byte,
             fn_string_returns=fn_string_returns,
-            fn_adt_signatures=fn_adt_signatures,
-            prelude_injected_adts=set(self._prelude_injected_adts),
+            handler=self._typed.handler,
             adt_layouts={
                 name: dict(ctors)
                 for name, ctors in self._adt_layouts.items()

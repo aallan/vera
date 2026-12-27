@@ -898,8 +898,8 @@ DELIBERATE: dict[tuple[str, str], str] = {
         "a slot's name, rendered by `_resolve` for the same reason"),
     ("vera/naming.py", "declared_adt_name"): (
         "the data type a handler's signature names: the typed program asks "
-        "it to choose the library functions it holds, before it has a type "
-        "table, and `vera serve`'s guard asks it of the compiled module"),
+        "it to judge its `handle` (`vera.typed.Handler`), before it has a "
+        "type table"),
     ("vera/obligations/table.py", "_Builder._construction_components"): (
         "the obligation table's projection of a requirement the checker "
         "recorded onto a construction's children, by the typed program's "
