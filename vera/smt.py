@@ -1459,8 +1459,11 @@ class SmtContext:
         #: Read here, not back out of the solver, which spells a string one
         #: character at a time.
         self._known_texts: dict[int, str] = {}
-        #: Each known call's constant, with the value it is stated to have.
+        #: Each known call's constant, with the value it is stated to have
+        #: where a query reads it (`known_facts`).
         self._known_values: list[tuple[z3.ExprRef, z3.ExprRef]] = []
+        #: The ids of those stated in the base context (`assume`).
+        self._known_in_base: set[int] = set()
         #: The ids of the predicates of `assume`s (`note_assumed`, #509).
         self._assumed_ids: set[int] = set()
         #: The ast ids of the path conditions that are BRANCH premises: an
@@ -3737,8 +3740,9 @@ class SmtContext:
         value (`vera.evaluate.value`).
 
         One constant for each built-in and argument VALUES, stated equal to
-        what the compiled built-in returns for them.  The fact is true at
-        every point of every run, so nothing guards it.  The constant is
+        what the compiled built-in returns for them in each query that reads
+        it (`known_facts`).  The fact is true at every point of every run, so
+        nothing guards it.  The constant is
         tainted: it proves a goal as any fact does, and a goal that reads it
         is refused only where it is false whatever anything else is (R4,
         `_check_refutation`).  Two calls that differ in an argument never
@@ -3765,9 +3769,9 @@ class SmtContext:
     def _state_known(
         self, name: str, values: tuple[evaluate.Value, ...],
     ) -> z3.ExprRef | None:
-        """State the value of *name* called on *values*, and return the
-        constant that stands for it; None where it has none, or one the
-        solver's strings cannot hold."""
+        """The constant that stands for *name* called on *values*, recorded
+        with its value; None where it has none, or one the solver's strings
+        cannot hold."""
         result = evaluate.value(name, values)
         if result is None:
             return None
@@ -3785,7 +3789,6 @@ class SmtContext:
         digest = hashlib.sha256(repr(values).encode("utf-8")).hexdigest()
         const = z3.Const(f"known:{name}:{digest}", stated.sort())
         self._taint(const)
-        self.assume_everywhere(const == stated)
         self._known_values.append((const, stated))
         if isinstance(result, str):
             self.note_text(const, result)
@@ -3829,6 +3832,24 @@ class SmtContext:
         if z3.is_true(value) or z3.is_false(value):
             return bool(z3.is_true(value))
         return None
+
+    def known_facts(self, terms: Sequence[z3.ExprRef]) -> list[z3.ExprRef]:
+        """What is stated of the known calls *terms* read, less what the
+        base context states already.
+
+        THE one way a known value reaches the solver: with the first
+        assertion that reads its constant, in the base context (`assume`) or
+        in a query (`_premises`).  The fact is an equation of that constant
+        and a value, so a query that does not read the constant has the same
+        answer without it.  Each text a program holds, stated to every
+        query, made the cost of verifying it the product of the two."""
+        unstated = {const.get_id(): const == value
+                    for const, value in self._known_values
+                    if const.get_id() not in self._known_in_base}
+        if not unstated:
+            return []
+        read = self._ids_in(list(terms), set(unstated))
+        return [fact for at, fact in unstated.items() if at in read]
 
     def _with_known_values(self, term: z3.ExprRef) -> z3.ExprRef:
         """*term* with each known call's constant replaced by its value."""
@@ -6230,6 +6251,9 @@ class SmtContext:
         stamped at the entry wherever it is learned, and every query reads
         from the entry, so a fact stamped there needs no tracker."""
         fact = self.over_projections(fact)
+        for known in self.known_facts([fact]):
+            self._known_in_base.add(known.arg(0).get_id())
+            self.solver.add(known)
         stamp = ENTRY if everywhere else self._current_stamp()
         if stamp == ENTRY:
             self.solver.add(fact)
@@ -7182,7 +7206,8 @@ class SmtContext:
         the path conditions, the withheld facts *offered*, and the
         recorded facts of every placeholder the query reads, and the call
         bindings' range premise fixed by the query's kind, *in_range*
-        (`check_valid`'s, #1928).
+        (`check_valid`'s, #1928).  With them, what is known of each
+        built-in's call that they or the *goal* read (`known_facts`).
 
         Of the facts learned in the body, only those learned before the
         query's point (`_query_limit`) are read: their trackers enabled, and
@@ -7194,6 +7219,7 @@ class SmtContext:
                             else z3.Not(self._range_premise))
             for t in self._enabled_trackers(offered):
                 self.solver.add(t)
+            read = [goal, *assumptions, *self._path_conditions]
             for a in assumptions:
                 self.solver.add(a)
             for pc in self._path_conditions:
@@ -7204,6 +7230,7 @@ class SmtContext:
                 if not self._held_enabled(nf, stamp, limit, offered):
                     continue  # not held at the query's point
                 self.solver.add(nf)
+                read.append(nf)
             if offered >= Offered.DISCLOSED:
                 for tf, stamp in self._tainted_facts:
                     owners = self._withheld_owners.get(tf.get_id())
@@ -7212,9 +7239,12 @@ class SmtContext:
                     if not self._held_enabled(tf, stamp, limit, offered):
                         continue  # not held at the query's point
                     self.solver.add(tf)
+                    read.append(tf)
             for vf in self._facts_of_values_read(
                     goal, assumptions, offered):
                 self.solver.add(vf)
+                read.append(vf)
+            self.solver.add(*self.known_facts(read))
             yield
         finally:
             self.solver.pop()
@@ -7524,6 +7554,7 @@ class SmtContext:
         self._known_calls.clear()  # #509: with the facts just reset
         self._known_texts.clear()
         self._known_values.clear()
+        self._known_in_base.clear()
         self._assumed_ids.clear()
         self._key_terms.clear()  # with the terms their keys name
         self._tainted_ids.clear()

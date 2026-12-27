@@ -2188,7 +2188,7 @@ def _generate_inputs_and_search(
             parts.predicate, SlotEnv().push(parts.binder_name, var),
         )
         if membership is not None:
-            smt.solver.add(membership)
+            smt.assume_everywhere(membership)
 
     # 4. Translate requires() clauses to Z3 constraints
     for contract in decl.contracts:
@@ -2198,7 +2198,7 @@ def _generate_inputs_and_search(
             continue  # skip trivial requires(true)
         z3_expr = smt.translate_expr(contract.expr, slot_env)
         if z3_expr is not None:
-            smt.solver.add(z3_expr)
+            smt.assume_everywhere(z3_expr)
         # Untranslatable clauses never reach here: `_classify_functions` skips
         # the function first, naming the conjunct (#1229).  Dropping one
         # silently is what let the generator manufacture inputs the

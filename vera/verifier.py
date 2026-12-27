@@ -6674,9 +6674,14 @@ class ContractVerifier:
         ):
             return
 
+        # What is known of a built-in's call an `assume` reads (#509) is a
+        # premise the verifier derived, not the author's.
+        premises = [*assumed, *smt.known_facts(
+            [cast("z3.ExprRef", fact) for fact in assumed])]
+
         # Stage 1: the whole premise set, quantified facts included, at the
         # short budget.  A contradiction that propagates is refuted here.
-        stage1 = self._full_premises_satisfiable(smt, assumed)
+        stage1 = self._full_premises_satisfiable(smt, premises)
         if stage1 is True:
             # A model, exhibited: the premises are ESTABLISHED, and stage 2
             # could only rediscover the same one — at the full discharge
@@ -6687,11 +6692,11 @@ class ContractVerifier:
             # Stage 2: the quantifier-free SUBSET, at the discharge budget.
             # A refutation on a subset is a refutation on the whole, and
             # dropping the rank axioms is what makes that budget affordable.
-            stage2 = self._quantifier_free_premises_satisfiable(smt, assumed)
+            stage2 = self._quantifier_free_premises_satisfiable(smt, premises)
             if stage2 is False:
                 refuted = True
             elif stage2 is True and self._premise_halves_disjoint(
-                smt, assumed,
+                smt, premises,
             ):
                 # A model of the subset, and nothing dropped constrains a
                 # symbol the subset mentions, so it extends to a model of the

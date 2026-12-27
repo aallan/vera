@@ -749,6 +749,124 @@ def test_repro_the_tester_skips_a_constraint_that_reads_a_stand_in(
     assert "nat_to_string" in result.reason
 
 
+def test_repro_the_tester_generates_from_a_known_value() -> None:
+    """A constraint that reads a known call, in a type's predicate and in a
+    `requires`: every input it generates meets it."""
+    fold = ("array_fold([1], 0, fn(@Int, @Int -> @Int) effects(pure) "
+            "{{ {} }})")
+    length = 'string_length(string_upper("abc"))'
+    source = (
+        f"type Three = {{ @Int | @Int.0 == {length} }};\n"
+        "public fn by_type(@Three -> @Int) requires(true) "
+        "ensures(@Int.result == 3) effects(pure) { "
+        + fold.format("@Three.0") + " }\n"
+        f"public fn by_clause(@Int -> @Int) requires(@Int.0 == {length}) "
+        "ensures(@Int.result == 3) effects(pure) { "
+        + fold.format("@Int.2") + " }\n")
+    results = pipeline.contract_test(source).result.functions
+    assert [(f.category, f.trials_failed) for f in results] == [
+        ("tested", 0)] * 2
+    assert all(f.trials_run for f in results)
+
+
+def _facts_in_each_query(
+    source: str, monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[set[str], set[str]]]:
+    """For each query of a verification, the known calls whose value it is
+    given, and those the rest of it reads, by their constants' names."""
+    import z3
+
+    queries: list[tuple[set[str], set[str]]] = []
+    check = z3.Solver.check
+
+    def known(term: Any) -> set[str]:
+        if term.num_args() == 0:
+            name = term.decl().name()
+            return {name} if name.startswith("known:") else set()
+        return {n for kid in term.children() for n in known(kid)}
+
+    def counted(self: Any, *extra: Any) -> Any:
+        stated: set[str] = set()
+        read: set[str] = set()
+        for term in (*self.assertions(), *extra):
+            if (z3.is_eq(term) and known(term.arg(0))
+                    and term.arg(0).num_args() == 0
+                    and not known(term.arg(1))):
+                stated |= known(term.arg(0))
+            else:
+                read |= known(term)
+        queries.append((stated, read))
+        return check(self, *extra)
+
+    monkeypatch.setattr(z3.Solver, "check", counted)
+    assert not pipeline.verify(source).errors
+    return queries
+
+
+def test_repro_a_query_is_given_the_known_values_it_reads_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each text was stated to every query, so what a program's texts cost
+    grew with the queries times the texts.  Counted, not timed."""
+    source = _one("".join(
+        f'assert(string_length(string_repeat("a", {n})) == {n}); '
+        for n in range(3, 23)) + "true")
+    queries = _facts_in_each_query(source, monkeypatch)
+    assert len(queries) > 20
+    assert any(read for _, read in queries)
+    for stated, read in queries:
+        assert stated <= read
+        assert not any("string_repeat" in name for name in stated)
+
+
+@pytest.mark.parametrize("claim", [
+    # By the goal, by a branch, by a fact before it, and by a clause.
+    _one('string_upper("a") == "A"', ensures="@Bool.result"),
+    _one('if string_upper("a") == "A" then { true } else { false }',
+         ensures="@Bool.result"),
+    _one('assert(@String.0 == string_upper("a")); @String.0 == "A"',
+         "String", ensures="@Bool.result"),
+    _one('@String.0 == "A"', "String", requires='@String.0 == string_upper("a")',
+         ensures="@Bool.result"),
+    # By what a narrowed value's type states.
+    'type A = { @String | @String.0 == string_upper("a") };\n' + _one(
+        'let @A = @String.0; @A.0 == "A"', "String", ensures="@Bool.result"),
+])
+def test_repro_each_place_a_query_reads_a_known_value_states_it(
+    claim: str,
+) -> None:
+    assert ("ensures", "verified", None) in _rows(claim)
+
+
+def test_repro_an_assume_a_known_value_contradicts_proves_nothing() -> None:
+    """The screen of the premises is given the values they read: the false
+    `assume` would otherwise prove the division."""
+    source = _one('assume(string_length(string_upper("abc")) > 5); '
+                  "100 / @Int.0", "Int", "Int")
+    result = pipeline.verify(source)
+    assert "E539" in [d.error_code for d in result.diagnostics]
+    assert "verified" not in {
+        o.status for o in result.obligations if o.expr_text != "true"}
+
+
+@pytest.mark.parametrize(("hold", "status"), [
+    (lambda smt, fact: smt.assume(fact), "verified"),
+    (lambda smt, fact: smt.assume_narrowed([fact], {0}), "verified"),
+    (lambda smt, fact: smt.withhold(fact), "disclosed"),
+])
+def test_repro_a_fact_held_apart_brings_the_known_value_it_reads(
+    hold: Any, status: str,
+) -> None:
+    """The lists a query reads beside its path, each asked directly."""
+    import z3
+
+    smt = SmtContext()
+    known, value = z3.Int("known:a call"), z3.Int("value")
+    smt._known_values.append((known, z3.IntVal(3)))
+    hold(smt, value == known)
+    assert smt.check_valid(value == 3, []).status == status
+
+
 # =====================================================================
 # A call no value makes right
 # =====================================================================
