@@ -54,6 +54,7 @@ import itertools
 import json
 import random
 import unicodedata
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
@@ -108,6 +109,19 @@ public fn main(@Unit -> @Unit)
 }
 """
 
+#: How the driver prints a list: its length, a colon, then each element in
+#: base64 with a comma between.  The length is there because the elements
+#: alone print an empty list and a list of one empty string as the same text.
+_LIST = """\
+private fn list(@Array<String> -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_concat(nat_to_string(array_length(@Array<String>.0)), string_concat(":", string_join(array_map(@Array<String>.0, fn(@String -> @String) effects(pure) { base64_encode(@String.0) }), ",")))
+}
+"""
+
 DRIVER = """\
 private fn bit(@Bool -> @String)
   requires(true)
@@ -117,13 +131,7 @@ private fn bit(@Bool -> @String)
   if @Bool.0 then { "Y" } else { "N" }
 }
 
-private fn list(@Array<String> -> @String)
-  requires(true)
-  ensures(true)
-  effects(pure)
-{
-  string_join(array_map(@Array<String>.0, fn(@String -> @String) effects(pure) { base64_encode(@String.0) }), ",")
-}
+""" + _LIST + """\
 
 private fn row(@String -> @String)
   requires(true)
@@ -141,12 +149,26 @@ def _b64(text: str) -> str:
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
+def _held(parts: Iterable[str]) -> str:
+    """What the driver's `list` prints for *parts*."""
+    encoded = list(map(_b64, parts))
+    return f"{len(encoded)}:" + ",".join(encoded)
+
+
+def _parts(held: str) -> list[str]:
+    """The list the driver's `list` printed as *held*."""
+    count, _, encoded = held.partition(":")
+    parts = [base64.b64decode(part).decode("utf-8") for part in encoded.split(",")] if int(count) else []
+    assert _held(parts) == held, held
+    return parts
+
+
 def expected(text: str) -> str:
     """The row the driver prints for *text*."""
     return " ".join([
         *("Y" if getattr(oracle, f)(text) else "N" for f in BOOLS),
         *(_b64(getattr(oracle, f)(text)) for f in TEXTS),
-        *(",".join(map(_b64, getattr(oracle, f)(text))) for f in LISTS)])
+        *(_held(getattr(oracle, f)(text)) for f in LISTS)])
 
 
 def _wrong(text: str, got: str) -> list[str]:
@@ -451,8 +473,7 @@ def _text(function: str, text: str) -> str:
 
 
 def _clusters(text: str) -> list[str]:
-    held = _row_of(text)["string_graphemes"]
-    return [base64.b64decode(part).decode("utf-8") for part in held.split(",")]
+    return _parts(_row_of(text)["string_graphemes"])
 
 
 def test_repro_case_outside_ascii() -> None:
@@ -480,7 +501,7 @@ def test_repro_white_space_outside_ascii() -> None:
     assert _text("string_strip", text) == "a\u3000b"
     assert _text("string_trim_start", text) == "a\u3000b\u2028"
     assert _text("string_trim_end", text) == "\u00a0a\u3000b"
-    assert _row_of(text)["string_words"] == ",".join(map(_b64, "ab"))
+    assert _row_of(text)["string_words"] == _held("ab")
     assert _row_of("\u200b")["string_is_whitespace"] == "N"
 
 
@@ -542,7 +563,7 @@ def test_repro_the_standards_test_of_the_cluster_rules() -> None:
     rows = _native(DRIVER, "unicode_driver.vera", _stdin(list(map(_b64, texts))), len(texts))
     at = FUNCTIONS.index("string_graphemes")
     wrong = [(ascii(want), row.split(" ")[at]) for want, row in zip(lines, rows, strict=True)
-             if row.split(" ")[at] != ",".join(map(_b64, want))]
+             if row.split(" ")[at] != _held(want)]
     assert not wrong, wrong[:5]
     # And the oracle, which the other strings and the other hosts are held to.
     assert [tuple(oracle.string_graphemes(t)) for t in texts] == list(lines)
@@ -608,7 +629,32 @@ def test_repro_gb12_gb13_flags() -> None:
 
 def test_repro_gb999_the_rest() -> None:
     assert _clusters("ab漢字") == ["a", "b", "漢", "字"]
-    assert _row_of("")["string_graphemes"] == ""
+    assert _clusters("") == []
+
+
+_LISTS = _LIST + """\
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print(string_concat(list([]), "\\n"));
+  IO.print(string_concat(list([""]), "\\n"));
+  IO.print(string_concat(list(["", ""]), "\\n"))
+}
+"""
+
+
+def test_repro_an_empty_list_prints_as_no_other_list() -> None:
+    """The driver prints the length of a list before its elements.  The
+    elements alone print no elements and one empty element as the same text,
+    and a function that returned `[""]` for `[]` would pass."""
+    lists: list[list[str]] = [[], [""], ["", ""]]
+    printed = _native(_LISTS, "unicode_lists.vera", "", len(lists))
+    assert printed == [_held(parts) for parts in lists]
+    assert len(set(printed)) == len(lists)
+    assert [_parts(held) for held in printed] == lists
+    assert _row_of("")["string_graphemes"] == _row_of(" ")["string_words"] == _held([])
 
 
 _LAWS = """\
@@ -676,10 +722,10 @@ def test_repro_a_long_run_neither_grows_the_stack_nor_scans_again() -> None:
     a pictograph's cluster, and white space."""
     n = 40_000
     texts = {"Α" + "\u0301" * n + "Σ" + "\u0345" * n: ("string_lower", _b64("α" + "\u0301" * n + "ς" + "\u0345" * n)),
-             "🇬" * n: ("string_graphemes", ",".join([_b64("🇬🇬")] * (n // 2))),
-             "👩" + "\u0301" * n + "\u200d👩": ("string_graphemes", _b64("👩" + "\u0301" * n + "\u200d👩")),
+             "🇬" * n: ("string_graphemes", _held(["🇬🇬"] * (n // 2))),
+             "👩" + "\u0301" * n + "\u200d👩": ("string_graphemes", _held(["👩" + "\u0301" * n + "\u200d👩"])),
              "\u3000" * n + "a": ("string_strip", _b64("a")),
-             " " * n: ("string_words", "")}
+             " " * n: ("string_words", _held([]))}
     for text, (function, want) in texts.items():
         assert _row_of(text)[function] == want, (function, ascii(text[:3]))
 
