@@ -796,6 +796,7 @@ MARKED_FILES = (
     "test_string_is_utf8_509.py",
     "test_tail_call_guards_1849.py",
     "test_termination_rule.py",
+    "test_throwing_arm_joins_2072.py",
     "test_trial_argument_labels_1757.py",
     "test_type_arguments_1732.py",
     "test_type_invariant_1814.py",
