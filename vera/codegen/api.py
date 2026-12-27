@@ -9,7 +9,6 @@ See spec/11-compilation.md for the compilation specification.
 
 from __future__ import annotations
 
-import functools
 import io
 import os
 import struct
@@ -24,10 +23,9 @@ from typing import TYPE_CHECKING, Any
 
 import wasmtime
 
-from vera.builtins import HOST_FAMILIES, host_failure, host_import
+from vera.builtins import HOST_FAMILIES, host_import
 from vera.runtime import runtime_export
 from vera.runtime.async_http import register_async
-from vera.runtime.boundary import failure_valued
 from vera.wasm.helpers import WORK_COUNTERS, CellNames
 from vera.runtime.heap import (
     HostArgument,
@@ -41,9 +39,9 @@ from vera.runtime.heap import (
     _read_bytes_at,
     _read_string_export,
     _read_wasm_string,
-    build_request_adt,
     call_export,
-    decode_response_adt,
+    call_vera_request,
+    call_vera_response,
 )
 from typing import cast
 
@@ -52,7 +50,6 @@ from vera.runtime.http import register_http
 from vera.runtime.db import register_db
 from vera.runtime.inference import register_inference
 from vera.runtime.random import register_random
-from vera.runtime.regex import register_regex
 from vera.envflags import flag_enabled
 from vera.runtime.state import register_state
 from vera.runtime.traps import (
@@ -68,7 +65,7 @@ from vera.runtime.traps import (
 if TYPE_CHECKING:
     from vera.errors import Diagnostic
     from vera.trap_registry import EmittedCheck
-    from vera.typed import TypedProgram
+    from vera.typed import Handler, TypedProgram
 
 
 # =====================================================================
@@ -106,36 +103,12 @@ class CompileResult:
     # are deliberately *not* in this set — the (ptr, len) representation
     # is the same shape but the bytes-at-ptr aren't UTF-8.
     fn_string_returns: set[str] = field(default_factory=set)
-    # #1442 — the VERA-level signature: per function, the declared-ADT
-    # name of each parameter and of the return, or None where that
-    # position is not a declared ADT (a primitive, a String, an Array,
-    # a bare type variable).  `fn_param_types` above is the LOWERED
-    # signature and cannot stand in for this one: Bool, every heap ADT
-    # and every boxed value share the `i32` shape, so the ABI says
-    # nothing about which type a pointer points at.
-    #
-    # Consumed by `validate_handler` (`vera/runtime/server.py`), the
-    # guard both serving surfaces share, which marshals a host
-    # `HttpRequestData` into a guest `Request` and decodes the returned
-    # pointer as a `Response` — raw linear-memory work that is only
-    # sound if `handle` really has those types.  Populated in
-    # `compile_program` via `_declared_adt_name`, whose docstring gives
-    # the resolution rules (aliases resolved, refinements transparent,
-    # `Future<T>` and type arguments deliberately not stripped).
-    fn_adt_signatures: dict[
-        str, tuple[tuple[str | None, ...], str | None]
-    ] = field(default_factory=dict)
-    # #1442 — the ADT names the prelude INJECTION supplied for this
-    # program.  Not the same question as `name in adt_layouts`: an
-    # injection is demand-driven and an entry-file declaration of the
-    # same name shadows it (spec 8.4.1), so the layout map holds one
-    # slot per NAME with no record of whose declaration filled it.
-    # Consumers that must distinguish the prelude's `Request` from a
-    # user type spelled `Request` ask this set — the ownership-aware
-    # half of the handler guard.  Note this covers `inject_prelude`'s
-    # blocks, not the `_register_builtin_adts` set (Option, Result,
-    # Tuple, Ordering, ...), which is registered before injection runs.
-    prelude_injected_adts: set[str] = field(default_factory=set)
+    # The program's `handle`, and whether a host can serve it, as the typed
+    # program judged it (`vera.typed.Handler`).  `validate_handler`
+    # (`vera/runtime/server.py`), the guard both serving surfaces share,
+    # reads it: each hands `handle` a pointer to a guest `Request` and reads
+    # the pointer it returns as a `Response`.
+    handler: "Handler | None" = None
     # #305: constructor layouts by ADT name, exported so the `vera
     # serve` driver can marshal the prelude Request/Response ADTs with
     # the exact offsets this compilation computed (never hardcoded).
@@ -237,6 +210,11 @@ class ExecuteResult:
     # {"status": int, "headers": dict[str, str], "body": str}.
     # None for ordinary (non-http_request) executions.
     http_response: dict[str, object] | None = None
+    # Why the module refused the request, so that the handler was not
+    # called, or the handler's response, which cannot be written as
+    # returned; None where it refused neither.
+    http_bad_request: str | None = None
+    http_bad_response: str | None = None
     # #706: the exported ``$heap_ptr`` bump frontier (monotonic
     # high-water mark of bytes ever allocated) read after the program
     # returns.  A Map or Set is a trie in the module's heap (#1676):
@@ -285,12 +263,14 @@ def compile(
 
 @dataclass
 class HttpRequestData:
-    """One HTTP request for a `vera serve` handler call (#305)."""
+    """What `vera serve` read of one HTTP request (#305): bytes, the header
+    fields in the order received.  What the handler is given of it is the
+    module's answer (`vera_request`, `vera/library/serve.vera`)."""
 
-    method: str
-    path: str
-    headers: dict[str, str]
-    body: str
+    method: bytes
+    path: bytes
+    fields: list[tuple[bytes, bytes]]
+    body: bytes
 
 
 def dropped_entry_message(
@@ -411,9 +391,8 @@ class _ExactLinker:
     """Defines on the real linker exactly the module's own imports.
 
     A family's binder may define more of its family than the module
-    imports (``register_regex`` defines all four); this keeps only the ones the
-    module declares and records them, so the module's imports are bound
-    exactly and an unbound one can be named.
+    imports; this keeps only the ones the module declares and records them,
+    so the module's imports are bound exactly and an unbound one can be named.
     """
 
     def __init__(self, linker: wasmtime.Linker, imported: set[str]) -> None:
@@ -425,12 +404,6 @@ class _ExactLinker:
                     func: Callable[..., Any], access_caller: bool = False) -> None:
         if module != "vera" or name not in self._imported or name in self.defined:
             return
-        row = host_import(name)
-        if row is not None and host_failure(row):
-            # #1502: a built-in whose result has a failure value returns it
-            # for any exception its host raises (spec §12.7.4).
-            assert access_caller  # noqa: S101 — every such binding takes the caller
-            func = failure_valued(row.serves, func)
         self._linker.define_func(module, name, ty, func, access_caller=access_caller)
         self.defined.add(name)
 
@@ -477,7 +450,6 @@ def _bind_hash_key(linker: Any, names: set[str], env: HostEnv) -> None:
 #: each import's row names.
 HOST_BINDERS: Mapping[str, Binder] = {
     "io": _bind_own,
-    "regex": lambda linker, names, env: register_regex(linker),
     "wrap": _bind_own,
     "http": lambda linker, names, env: register_http(linker, names),
     "async": _bind_async,
@@ -645,9 +617,9 @@ def execute(
     # IO host functions
     # -----------------------------------------------------------------
     #
-    # IO stays inline in execute() BY DESIGN (#421).  The twelve optional
-    # effect families (Regex/Http/Async/Inference/Random/State among
-    # them) were extracted to vera/runtime/ because
+    # IO stays inline in execute() BY DESIGN (#421).  The optional
+    # effect families (Http, Async, Inference, DB, Random and State)
+    # were extracted to vera/runtime/ because
     # each is a pluggable WASM<->library adapter whose coupling to execute()
     # is minimal: most are stateless and bound for a module that imports their
     # family's rows; the two
@@ -1126,11 +1098,6 @@ def execute(
             f"Available: {exports_str}"
         )
 
-    # InstanceCaller implements the exact caller protocol the heap helpers
-    # use (export lookup + store-context delegation); the cast is the
-    # contained alternative to retyping every helper.
-    ic = cast("wasmtime.Caller", InstanceCaller(store, instance))
-
     # What the function is called with: `call_export` builds each argument
     # that lives in the module's heap, and roots it, when it makes the call.
     call_args: Sequence[HostArgument] = args or []
@@ -1190,16 +1157,8 @@ def execute(
     expected = len(func_type.params)
     given = sum(2 if isinstance(arg, bytes) else 1 for arg in call_args)
     if http_request is not None:
-        # #305: build the prelude Request ADT in guest memory and call
-        # the handler with its pointer.  The layout comes from THIS
-        # compilation (result.adt_layouts) — offsets are never
-        # hardcoded.
-        call_args = [functools.partial(
-            build_request_adt,
-            layout=result.adt_layouts["Request"]["Request"],
-            method=http_request.method, path=http_request.path,
-            headers=http_request.headers, body=http_request.body,
-        )]
+        # #305: the handler's one argument is the `Request` the module
+        # makes of what the driver read, below.
         given = 1
 
     if raw_args is None and http_request is None and check_int_args:
@@ -1242,9 +1201,34 @@ def execute(
         )
         raise ArgumentRefusal(msg)
 
+    http_response: dict[str, object] | None = None
+    http_bad_request: str | None = None
+    http_bad_response: str | None = None
     try:
         try:
-            raw_result = call_export(ic, func, call_args)
+            # InstanceCaller implements the exact caller protocol the heap
+            # helpers use (export lookup + store-context delegation); the
+            # cast is the contained alternative to retyping every helper.
+            ic = cast("wasmtime.Caller", InstanceCaller(store, instance))
+            if http_request is None:
+                raw_result = call_export(ic, func, call_args)
+            else:
+                raw_result = None
+                request = call_vera_request(
+                    ic, http_request.method, http_request.path,
+                    http_request.fields, http_request.body)
+                if isinstance(request, str):
+                    http_bad_request = request
+                else:
+                    raw_result = call_export(ic, func, [request])
+                    assert isinstance(raw_result, int)  # noqa: S101 — a `Response`
+                    response = call_vera_response(
+                        ic, result.adt_layouts["Response"]["Response"],
+                        raw_result, head=http_request.method == b"HEAD")
+                    if isinstance(response, str):
+                        http_bad_response = response
+                    else:
+                        http_response = response
         finally:
             # #841: tear the worker pool down on every exit path.
             # Pending (never-started) futures are cancelled; in-flight
@@ -1458,14 +1442,6 @@ def execute(
     else:
         value = int(raw_result)
 
-    http_response: dict[str, object] | None = None
-    if http_request is not None:
-        # #305: decode the handler's Response ADT (read-only — guest
-        # execution has finished, nothing allocates during the read).
-        resp_layout = result.adt_layouts["Response"]["Response"]
-        assert isinstance(raw_result, int)  # noqa: S101 — handler returns i32 ptr
-        http_response = decode_response_adt(ic, resp_layout, raw_result)
-
     return ExecuteResult(
         value=value,
         stdout=output_buf.getvalue(),
@@ -1475,4 +1451,6 @@ def execute(
         peak_heap_bytes=_peak_heap_bytes(),
         work=_work_counts(),
         http_response=http_response,
+        http_bad_request=http_bad_request,
+        http_bad_response=http_bad_response,
     )
