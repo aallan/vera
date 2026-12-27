@@ -517,9 +517,10 @@ def _refine_binds(source: str, fn: str) -> list[tuple[str, str]]:
 
 
 def test_repro_1930_a_valid_construction_returned_earns_its_type() -> None:
-    """The find: `mk`'s return is proved (refused, `E505`, at main), and
-    the run returns the second link."""
-    assert _refine_binds(RETURNED, "mk") == [("verified", "")]
+    """The find: `mk`'s return is proved (refused, `E505`, at main), its
+    first link and its tail each by its own row, and the run returns the
+    second link."""
+    assert _refine_binds(RETURNED, "mk") == [("verified", "")] * 2
     assert pipeline.run(RETURNED, "go", [50], file=FILE).value == 5
 
 
@@ -535,8 +536,7 @@ def test_repro_1930_a_valid_construction_bound_earns_its_type() -> None:
 @pytest.mark.parametrize("depth", [1, 2, 3])
 def test_an_offending_construction_earns_nothing(depth: int) -> None:
     """What the rule forbids: an element out of `Small` at depth 1, 2 or 3
-    (past the one level `_RECURSIVE_UNFOLDING` adds) leaves a row at the
-    `let` refused or disclosed, never all proved; the links above it are
+    leaves a row at the `let` refused or disclosed, never all proved; the links above it are
     earned no further than they hold."""
     elements = ["1", "5", "7"]
     elements[depth - 1] = "50"

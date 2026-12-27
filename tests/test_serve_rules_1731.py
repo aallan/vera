@@ -17,6 +17,7 @@ import re
 import shutil
 import socket
 import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
@@ -134,27 +135,38 @@ def _seen(port: int, rule: Rule) -> tuple[int, str | None]:
     return status, None if status in (400, 500) else "" if head else body
 
 
-def _change(monkeypatch: pytest.MonkeyPatch, rule: Rule) -> None:
+@pytest.fixture
+def change(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[Rule], None]]:
+    """Compile what follows with a rule changed in the library's source.  A
+    library file is read once in a process, so what was read is forgotten
+    after the change, and again once the change is undone, or a later test
+    would compile with the changed library."""
     source = prelude.library_source
 
-    def changed(name: str) -> str:
-        text = source(name)
-        if name != "serve":
-            return text
-        assert rule.old in text, "the library no longer states the rule so"
-        return text.replace(rule.old, rule.new)
+    def apply(rule: Rule) -> None:
+        def changed(name: str) -> str:
+            text = source(name)
+            if name != "serve":
+                return text
+            assert rule.old in text, "the library no longer states the rule so"
+            return text.replace(rule.old, rule.new)
 
-    monkeypatch.setattr(prelude, "library_source", changed)
+        monkeypatch.setattr(prelude, "library_source", changed)
+        prelude.clear_parsed_library()
+
+    yield apply
+    monkeypatch.undo()
+    prelude.clear_parsed_library()
 
 
 @pytest.mark.parametrize("name", RULES)
 def test_vera_serve_has_no_rule_of_its_own(
-    name: str, monkeypatch: pytest.MonkeyPatch,
+    name: str, change: Callable[[Rule], None],
 ) -> None:
     rule = RULES[name]
     with _Server(rule.handler) as srv:
         assert _seen(srv.port, rule) == rule.before
-    _change(monkeypatch, rule)
+    change(rule)
     with _Server(rule.handler) as srv:
         assert _seen(srv.port, rule) == rule.after
 
@@ -163,14 +175,14 @@ def test_vera_serve_has_no_rule_of_its_own(
     shutil.which("wasmtime") is None, reason="stock wasmtime CLI not installed")
 @pytest.mark.parametrize("name", RULES)
 def test_the_adapter_has_no_rule_of_its_own(
-    name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    name: str, change: Callable[[Rule], None], tmp_path: Path,
 ) -> None:
     from tests.test_wasi_target import _WasmtimeServe
 
     rule = RULES[name]
-    for wat, want, change in (("a.wat", rule.before, False), ("b.wat", rule.after, True)):
-        if change:
-            _change(monkeypatch, rule)
+    for wat, want, changed in (("a.wat", rule.before, False), ("b.wat", rule.after, True)):
+        if changed:
+            change(rule)
         component = emit_wasi_component(_compile_ok(rule.handler), world="server")
         with _WasmtimeServe(component, tmp_path, wat) as srv:
             assert _seen(srv.port, rule) == want

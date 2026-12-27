@@ -16,7 +16,6 @@ from vera.slots import (
 )
 from vera.types import (
     NAT,
-    NEVER,
     AdtType,
     FunctionType,
     RefinedType,
@@ -25,6 +24,7 @@ from vera.types import (
     erases_to_unit,
     value_type_name,
     value_width,
+    yields_no_value,
 )
 from vera.types import TypeVar as TypeVariable
 from vera.wasm.helpers import _INLINE_I32_TYPES, _strip_future, state_type_arg
@@ -188,7 +188,7 @@ class InferenceMixin:
             return None
         if erases_to_unit(ty):
             return "unit"
-        if base_type(ty) == NEVER:
+        if yields_no_value(ty):
             return "never"
         return None
 

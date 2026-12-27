@@ -1037,11 +1037,8 @@ POINT_SITES: dict[tuple[str, str, str, int], tuple[str, str]] = {
         "a translated call's precondition check: what it learns, at the "
         "call's run point",
         "test_repro_an_argument_row_is_not_proved_by_its_calls_precondition"),
-    ("smt.py", "_translate_match", "stamped_at", 0): (
-        "the default arm's facts, at its body's entry",
-        "test_repro_a_match_arm_answers_the_same_in_either_order"),
-    ("smt.py", "_translate_match", "stamped_at", 1): (
-        "an earlier arm's facts, at its body's entry",
+    ("smt.py", "_translate_arm", "stamped_at", 0): (
+        "a translated arm's facts, at its body's entry",
         "test_repro_a_match_arm_answers_the_same_in_either_order"),
     ("verifier.py", "_enter_match_arm", "stamped_at", 0): (
         "the facts a walk publishes for an arm, at its body's entry",

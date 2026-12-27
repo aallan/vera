@@ -20,7 +20,7 @@ from vera.lowering import (
     effect_row_entry_refusal,
 )
 from vera.checker.registration import builtin_effect_names
-from vera.prelude import in_library_namespace
+from vera.prelude import in_library_namespace, reserved_type_names
 from vera.types import (
     BUILTIN_TYPE_ARGUMENTS,
     INT,
@@ -379,31 +379,31 @@ class ResolutionMixin:
         where the declaration has none and *te* is written with some."""
         if params or not te.type_args:
             return self._takes_arguments(te, len(params), params)
-        # #1372 fix round: a declared ADT applied to type arguments it does
-        # not declare.  Refused HERE, at check, because a declaration shadows
-        # every built-in reading of its name (§8.4.1) — so under `private
-        # data Array { MkArr(Int) }` the head of `Array<Array>` is that
-        # declaration, which takes no arguments, and there is no container
-        # left for the arguments to belong to.
+        # #1372 fix round: a data type applied to type arguments it does not
+        # declare is refused HERE, at check.  The type is the program's own,
+        # or one every program has: no declaration takes a name of the
+        # second kind (E158), so there is never another type of the name the
+        # reader may have meant.
         name = te.name
+        if name in reserved_type_names():
+            owner = (f"'{name}' is a type every program has, and it takes "
+                     f"no type arguments")
+            fix = f"Write '{name}' with no type arguments."
+        else:
+            owner = (f"The declaration of '{name}' writes no type parameters "
+                     f"after its name")
+            fix = (f"Write '{name}' with no type arguments, or give its "
+                   f"declaration a type parameter for each.")
         self._error(
             te,
             f"'{name}' is declared with no type parameters, so it "
             f"cannot be applied to type arguments.",
             rationale=(
-                f"A `data` declaration shadows every built-in "
-                f"reading of its name (Chapter 8, Section 8.4.1), so "
-                f"'{name}' here is this namespace's own declaration "
-                f"and not any built-in container of that name.  It "
-                f"declares no type parameters, so there is nothing "
-                f"for the type arguments to bind to."
+                f"{owner}, so there is nothing for the type arguments "
+                f"written here to stand for."
             ),
-            fix=(
-                f"Write '{name}' with no type arguments, or rename "
-                f"the declaration if you meant the built-in type of "
-                f"that name — a declaration in scope always wins."
-            ),
-            spec_ref='Chapter 8, Section 8.4.1 "Visibility Rules"',
+            fix=fix,
+            spec_ref='Chapter 2, Section 2.10 "Type Names"',
             error_code="E135",
         )
         return False

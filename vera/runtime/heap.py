@@ -262,9 +262,8 @@ class _ShadowGuard:
         # collector (assembly.py exports both whenever ``$gc_collect``
         # is emitted, and every host walker requires the GC); a module
         # without them is the state of the module, not the input, so
-        # ``runtime_item`` raises a ``RuntimeInvariantError`` that a
-        # failure-valued import lets through and the program stops
-        # (#1502).
+        # ``runtime_item`` raises a ``RuntimeInvariantError`` and the
+        # program stops (#1502).
         sp_global = runtime_item(caller, "gc_sp")
         push = runtime_item(caller, "gc_push")
         assert isinstance(sp_global, wasmtime.Global)  # noqa: S101
@@ -445,32 +444,10 @@ def _alloc_array_of_strings(
             _write_i32(caller, backing_ptr + i * PAIR_BYTES + 4, str_len)
     return (backing_ptr, count)
 
-def _alloc_result_ok_i32(
-    caller: wasmtime.Caller, value: int,
-) -> int:
-    """Allocate Result.Ok(i32) — wraps a heap pointer in Ok."""
-    # GC-rooting (folded into #706): ``value`` is a heap pointer held
-    # only in this Python local across the struct alloc below; root it
-    # so a GC there can't sweep the payload the caller just built (the
-    # Option of a regex match).  Harmless for the one
-    # Bool caller — 0 no-ops, 1 is out of heap range.
-    with _ShadowGuard(caller) as guard:
-        if value != 0:
-            guard.push(value)
-        # Layout: tag(i32)=0 at +0, value(i32) at +4
-        adt_ptr = _call_alloc(caller, 8)
-        _write_i32(caller, adt_ptr, 0)       # tag = Ok
-        _write_i32(caller, adt_ptr + 4, value)
-    return adt_ptr
-
-
 # ---------------------------------------------------------------------------
 # Shared collection marshalling helpers (#421)
 #
-# i64/f64 read+write plus the Option/Array allocation wrappers shared by the
-# regex host family.  Relocated from a
-# conditional block inside execute(); all are caller-parameterised, so they
-# move to module scope unchanged.
+# i64/f64 read+write plus the Option allocation wrappers.
 # ---------------------------------------------------------------------------
 
 def _write_i64(

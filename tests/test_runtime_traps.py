@@ -2771,7 +2771,7 @@ class TestRuntimePackageImportHygiene421:
 
         modules = [
             "heap", "traps", "random",
-            "regex", "http", "inference",
+            "http", "inference",
             "state",
         ]
         for mod in modules:

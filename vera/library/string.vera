@@ -1,9 +1,9 @@
 -- Standard library: the character boundary, string_chars, string_reverse,
 -- base64_decode and url_decode (spec 9.6.13, 9.6.16, 9.6.17, 9.6.22), and
 -- the functions of the library's own that its files share (spec 9.1.2):
--- vera_byte_at, vera_char_end, vera_code_point and vera_utf8, which read and
--- write text, vera_digit and vera_number, which read a constant table, and
--- vera_ascii_lower and vera_ascii_upper.
+-- vera_byte_at, vera_char_end, vera_digits_end, vera_code_point and
+-- vera_utf8, which read and write text, vera_digit and vera_number, which read
+-- a constant table, and vera_ascii_lower and vera_ascii_upper.
 --
 -- A character boundary is written once, in string_is_char_boundary: every
 -- built-in that takes a position requires one there (string_slice's
@@ -53,6 +53,22 @@ private fn vera_char_end(@String, @Nat -> @Nat)
     @Nat.0
   } else {
     vera_char_end(@String.0, @Nat.0 + 1)
+  }
+}
+
+-- The byte after the ASCII digits of @String.0 that begin at @Nat.0, which is
+-- @Nat.0 itself where none does.
+private fn vera_digits_end(@String, @Nat -> @Nat)
+  requires(true)
+  ensures(@Nat.result >= @Nat.0)
+  decreases(string_length(@String.0) - @Nat.0)
+  effects(pure)
+{
+  let @Nat = vera_byte_at(@String.0, @Nat.0);
+  if @Nat.0 >= 48 && @Nat.0 <= 57 && @Nat.1 < string_length(@String.0) then {
+    vera_digits_end(@String.0, @Nat.1 + 1)
+  } else {
+    @Nat.1
   }
 }
 
