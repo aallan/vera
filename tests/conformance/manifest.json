@@ -2840,7 +2840,7 @@
     "chapter": 9,
     "title": "Regular expression matching",
     "level": "run",
-    "spec_ref": "Section 9.6.15",
+    "spec_ref": "Section 9.6.20",
     "expected_stdout": "match_found: okmatch_none: okfind: 123find_none: okfind_all: 3replace: hello veraerr: ok\n",
     "expected_exit": 0,
     "features": [

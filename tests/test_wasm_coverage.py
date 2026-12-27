@@ -3215,14 +3215,9 @@ class TestMarkdownCoverage:
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("*emphasis*");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @String = md_render(@MdBlock.0);
-      IO.print(@String.0)
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("*emphasis*");
+  let @String = md_render(@MdBlock.0);
+  IO.print(@String.0)
 }
 """
         assert _run_io(source, fn="main") == "*emphasis*"
@@ -3233,14 +3228,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("**bold**");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @String = md_render(@MdBlock.0);
-      IO.print(@String.0)
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("**bold**");
+  let @String = md_render(@MdBlock.0);
+  IO.print(@String.0)
 }
 """
         assert _run_io(source, fn="main") == "**bold**"
@@ -3251,14 +3241,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("use `code` here");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @String = md_render(@MdBlock.0);
-      IO.print(@String.0)
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("use `code` here");
+  let @String = md_render(@MdBlock.0);
+  IO.print(@String.0)
 }
 """
         assert _run_io(source, fn="main") == "use `code` here"
@@ -3269,14 +3254,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("[click](https://example.com)");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @String = md_render(@MdBlock.0);
-      IO.print(@String.0)
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("[click](https://example.com)");
+  let @String = md_render(@MdBlock.0);
+  IO.print(@String.0)
 }
 """
         assert _run_io(source, fn="main") == "[click](https://example.com)"
@@ -3287,14 +3267,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("![alt](img.png)");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @String = md_render(@MdBlock.0);
-      IO.print(@String.0)
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("![alt](img.png)");
+  let @String = md_render(@MdBlock.0);
+  IO.print(@String.0)
 }
 """
         assert _run_io(source, fn="main") == "![alt](img.png)"
@@ -3305,14 +3280,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("> quoted text");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @String = md_render(@MdBlock.0);
-      IO.print(@String.0)
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("> quoted text");
+  let @String = md_render(@MdBlock.0);
+  IO.print(@String.0)
 }
 """
         out = _run_io(source, fn="main")
@@ -3324,14 +3294,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("- one\\n- two");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @String = md_render(@MdBlock.0);
-      IO.print(@String.0)
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("- one\\n- two");
+  let @String = md_render(@MdBlock.0);
+  IO.print(@String.0)
 }
 """
         out = _run_io(source, fn="main")
@@ -3344,14 +3309,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("1. first\\n2. second");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @String = md_render(@MdBlock.0);
-      IO.print(@String.0)
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("1. first\\n2. second");
+  let @String = md_render(@MdBlock.0);
+  IO.print(@String.0)
 }
 """
         out = _run_io(source, fn="main")
@@ -3364,14 +3324,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("above\\n\\n---\\n\\nbelow");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @String = md_render(@MdBlock.0);
-      IO.print(@String.0)
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("above\\n\\n---\\n\\nbelow");
+  let @String = md_render(@MdBlock.0);
+  IO.print(@String.0)
 }
 """
         out = _run_io(source, fn="main")
@@ -3383,14 +3338,9 @@ public fn main(@Unit -> @Unit)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("| A | B |\\n|---|---|\\n| 1 | 2 |");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @String = md_render(@MdBlock.0);
-      IO.print(@String.0)
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("| A | B |\\n|---|---|\\n| 1 | 2 |");
+  let @String = md_render(@MdBlock.0);
+  IO.print(@String.0)
 }
 """
         out = _run_io(source, fn="main")

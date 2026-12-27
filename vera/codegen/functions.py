@@ -1260,10 +1260,8 @@ class FunctionCompilationMixin:
         # #924: recursive show/hash helper functions generated while lowering
         # this body (deduped by name across the whole module at assembly).
         self._show_hash_helpers.update(ctx._show_hash_helpers)
-        # #1676: the Map and Set functions this body calls, and the ones a
-        # host calls, which the module exports.
+        # #1676: the Map and Set functions this body calls.
         self._collection_helpers.update(ctx._collection_helpers)
-        self._collection_exports |= ctx._collection_exports
 
         # #517: the work a surviving `return_call` must not skip.  No check
         # follows one (the table's rule chose the tail calls, and the

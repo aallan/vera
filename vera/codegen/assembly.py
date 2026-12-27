@@ -31,6 +31,8 @@ from vera.builtins import (
 )
 from vera.codegen.function_table import FunctionTable
 from vera.envflags import flag_enabled
+from vera.binding import symbol
+from vera.prelude import HOST_CALLED
 from vera.runtime import runtime_export
 from vera.monomorphize import mangle_type_name
 from vera.skip import CodegenInvariantError
@@ -1102,12 +1104,14 @@ class AssemblyMixin:
         for _name, sh_wat in sorted(self._show_hash_helpers.items()):
             parts.append(sh_wat)
 
-        # #1676: the generated Map and Set functions, and the exports of the
-        # ones a host builds or reads a map through.
+        # #1676: the generated Map and Set functions.
         for _name, coll_wat in sorted(self._collection_helpers.items()):
             parts.append(coll_wat)
-        for name in sorted(self._collection_exports):
-            parts.append(f'  (export "{name}" (func ${name}))')
+        # The library functions a handler's host calls (spec 9.5.6), under
+        # their own names: `CompileResult.exports` is the program's alone.
+        for name in HOST_CALLED:
+            if name in self._typed.library:
+                parts.append(f'  (export "{name}" (func ${symbol(name)}))')
 
         if byte_result is not None:
             parts.append(byte_result)
