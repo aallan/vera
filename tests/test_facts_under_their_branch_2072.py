@@ -152,7 +152,7 @@ def test_repro_two_branches_facts_do_not_meet_in_a_later_query() -> None:
 
 def test_repro_two_branches_facts_do_not_contradict_the_premises() -> None:
     """The premise screen reads the whole context, so facts of two branches
-    held bare refused a program whose every run is sound (E539)."""
+    held bare demoted a function whose every run is sound (E539)."""
     source = _TWO_PROMISES.replace("<bool>", "true").replace(
         "<measure>", "@Nat.0 - 1")
     verified = pipeline.verify(source, file=FILE)
@@ -481,9 +481,10 @@ def test_repro_an_inline_throw_after_an_inexact_arm() -> None:
         _INEXACT_INLINE, "main", [], file=FILE).trap is not None
 
 
-def _row_of(source: str, kind: str, text: str) -> str:
+def _row_of(source: str, kind: str, text: str,
+            budget_s: float | None = None) -> str:
     """The status of `f`'s one *kind* row over *text*."""
-    verified = pipeline.verify(source, file=FILE)
+    verified = pipeline.verify(source, file=FILE, budget_s=budget_s)
     assert verified.checked.ok, [
         d.format() for d in verified.checked.diagnostics]
     [status] = [o.status for o in verified.obligations
@@ -715,6 +716,127 @@ def test_repro_a_value_with_no_term_beside_a_match_is_not_a_refutation(
     head, body = source.split("public fn f(")
     source = head + "public fn f(" + body.replace("<Exn", "<Random, Exn")
     assert _row_of(source, "refine_bind", "@Int.0") == "tier3"
+
+
+#: A `Float64` remainder is first asked over an approximation, and its
+#: definition is brought in by a search after the query (#1978).
+_REMAINDER = """\
+type Got = { @Int | true };
+type Even = { @Float64 | @Float64.0 % 2.0 == 0.0 };
+
+private data Held {
+  Held(Map<Int, Int>),
+  Empty
+}
+
+private fn mk(@Bool -> @Held)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  if @Bool.0 then { Held(map_new()) } else { Empty }
+}
+
+private fn only_four(@Float64 -> @Int)
+  requires(true)
+  ensures(@Float64.0 == 4.0)
+  effects(<Exn<Int>>)
+{
+  if @Float64.0 == 4.0 then { 0 } else { throw(1) }
+}
+
+public fn f(@Bool, @Bool, @Bool, @Float64 -> @Int)
+  requires(<requires>)
+  ensures(<ensures>)
+  effects(<Exn<Int>>)
+{
+  let @Got = <match>;
+  <goal>
+}
+"""
+
+#: What asks for an even value after the `match`: the statement or the
+#: `ensures`, and the row's kind and text.
+_EVEN = "@Float64.0 % 2.0 == 0.0"
+_REMAINDER_GOALS = {
+    "ensures": (_EVEN, "0", "ensures", _EVEN),
+    "assert": ("true", f"assert({_EVEN}); 0", "assert", f"assert({_EVEN})"),
+    "bind": ("true", "let @Even = @Float64.0; 0", "refine_bind", "@Float64.0"),
+}
+
+
+def _remainder(
+        kind: str, goal: str, leaves: list[bool], requires: str = "true",
+) -> str:
+    """`f` with a `match` whose marked *leaves* teach that `@Float64.0` is
+    4.0, and a *goal* after it that the value is even."""
+    ensures, statement, _, _ = _REMAINDER_GOALS[goal]
+    match = _nested(kind, [
+        "only_four(@Float64.0)" if teaches else "0" for teaches in leaves])
+    return (_REMAINDER.replace("<requires>", requires)
+            .replace("<ensures>", ensures).replace("<match>", match)
+            .replace("<goal>", statement))
+
+
+#: The budget of one verification in the remainder cells.  The `Float64`
+#: remainder search asks the solver up to eight more times for each
+#: refutation it tries (`refined_check`), each time within the query budget,
+#: and the model the solver returns decides how many times that is (#2013).
+#: On the Linux runner one verification of the cell at depth 2 that binds
+#: after a `match` with no sort ran past the default 120 s.  The Windows
+#: runner ran that whole cell in 44 s.
+_REMAINDER_BUDGET_S = 600
+
+
+def _remainder_row(source: str, goal: str) -> str:
+    _, _, kind, text = _REMAINDER_GOALS[goal]
+    return _row_of(source, kind, text, budget_s=_REMAINDER_BUDGET_S)
+
+
+def _remainder_runs(source: str, flag: bool, value: float) -> bool:
+    return pipeline.run(
+        source, "f", [int(flag)] * 3 + [value], file=FILE).trap is None
+
+
+def test_repro_a_remainder_is_not_proved_by_a_branch_not_entered() -> None:
+    """The first arm teaches nothing, and `f(5.0)` through it breaks the
+    `ensures`.  With the second arm held entered, the remainder search left
+    no refutation, and that was read as a proof."""
+    source = _remainder("literal", "ensures", [False, True])
+    assert not _remainder_runs(source, True, 5.0)
+    assert _remainder_row(source, "ensures") == "tier3"
+
+
+def test_repro_a_remainder_the_premises_prove_is_still_proved() -> None:
+    """The same `match` before a remainder that holds whichever arm runs."""
+    source = _remainder(
+        "literal", "ensures", [False, True], requires="@Float64.0 == 4.0")
+    assert _remainder_row(source, "ensures") == "verified"
+
+
+@pytest.mark.parametrize("silent", ["none", "first", "last"])
+@pytest.mark.parametrize("goal", list(_REMAINDER_GOALS))
+@pytest.mark.parametrize("kind", list(_UNREAD_MATCHES))
+@pytest.mark.parametrize("depth", [1, 2])
+def test_a_remainder_rests_on_no_branch_nothing_states(
+        depth: int, kind: str, goal: str, silent: str) -> None:
+    """A remainder every leaf teaches is not refused, and one a leaf does
+    not teach is not proved, since a run through that leaf breaks it; one
+    the premises prove is proved with the same `match` before it."""
+    leaves = [True] * 2 ** depth
+    if silent != "none":
+        leaves[0 if silent == "first" else -1] = False
+    source = _remainder(kind, goal, leaves)
+    status = _remainder_row(source, goal)
+    if silent == "none":
+        assert status == "tier3"
+        assert _remainder_runs(source, True, 4.0)
+    else:
+        assert status in {"tier3", "violated"}
+        assert not _remainder_runs(source, silent == "first", 5.0)
+    assert _remainder_row(
+        _remainder(kind, goal, leaves, requires="@Float64.0 == 4.0"),
+        goal) == "verified"
 
 
 _DISAGREE = _UNREAD.replace("""\
