@@ -16,7 +16,7 @@ import sys
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
-from io import BytesIO, StringIO
+from io import BytesIO
 from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
@@ -51,7 +51,9 @@ from vera.runtime.inference import register_inference
 from vera.runtime.random import register_random
 from vera.runtime.regex import register_regex
 from vera.envflags import flag_enabled
+from vera.runtime.output import LiveOutput
 from vera.runtime.state import register_state
+from vera.runtime.text import safe_utf8_decode
 from vera.runtime.traps import (
     WasmTrapError as WasmTrapError,  # re-export: part of execute()'s contract
 )
@@ -212,7 +214,9 @@ class ExecuteResult:
     # ADT returns where element-aware formatting would be needed,
     # None for void/Unit functions.
     value: int | float | str | None
-    stdout: str  # Captured IO.print output
+    # What IO.print wrote: the captured bytes, read as UTF-8 by the one
+    # function that does so (`vera.runtime.text.safe_utf8_decode`).
+    stdout: str
     state: dict[str, int | float] = field(default_factory=dict)
     exit_code: int | None = None  # Set by IO.exit
     # stderr is last so the positional constructor shape pre-#463
@@ -570,9 +574,10 @@ def execute(
         ``os.environ``.
     capture_stderr : bool
         If *True*, ``IO.stderr`` writes are captured into
-        ``ExecuteResult.stderr`` (an in-memory ``StringIO``) rather
-        than forwarded to ``sys.stderr``.  Default ``False`` —
-        matches the pre-#463 behaviour where there was no stderr.
+        ``ExecuteResult.stderr`` rather than forwarded to
+        ``sys.stderr``, which receives them as ``tee_stdout`` describes
+        for ``sys.stdout``.  Default ``False`` — matches the pre-#463
+        behaviour where there was no stderr.
     tee_stdout : bool
         If *True*, ``IO.print`` writes are *both* appended to the
         in-memory ``output_buf`` (so ``ExecuteResult.stdout`` and
@@ -583,6 +588,16 @@ def execute(
         JSON mode and tests, broken for animations and TUIs).
         ``cmd_run`` text mode opts in so interactive output appears
         in real time (#543).
+
+        The stream receives the program's bytes: they go to its binary
+        layer (``sys.stdout.buffer``) after its text layer is flushed, so
+        neither its encoding nor its newline rule applies to them, and
+        they keep their place among text written to the stream.  A stream
+        with no binary layer (an ``io.StringIO``, a notebook's stdout), or
+        one that is not an ``io.TextIOBase``, is handed the output as
+        text instead, one ``write`` for each of the program's, and what it
+        does with a ``"\\n"`` or with a character its encoding lacks is
+        its own (``vera.runtime.output``, #1731).
     check_int_args : bool
         If *True* (the default), an integer in ``args`` outside its
         parameter type's range (a ``@Nat`` holds ``0 .. 2^63 - 1``, an
@@ -600,8 +615,9 @@ def execute(
     linker = wasmtime.Linker(engine)
     store = wasmtime.Store(engine)
 
-    # Captured output from IO.print
-    output_buf = StringIO()
+    # Captured output from IO.print: the program's bytes, read as text only
+    # for the caller (`_stdout_text`).
+    output_buf = bytearray()
 
     # The standard input given in place of the process's, as bytes.  A str
     # with no UTF-8 bytes (a lone surrogate) is refused here, before the
@@ -623,7 +639,16 @@ def execute(
     # stderr buffer for IO.stderr — only captured when requested
     # (default: fall through to real sys.stderr so CLI-style programs
     # see error output where they expect it).
-    stderr_buf: StringIO | None = StringIO() if capture_stderr else None
+    stderr_buf: bytearray | None = bytearray() if capture_stderr else None
+
+    live_stdout = LiveOutput(lambda: sys.stdout)
+    live_stderr = LiveOutput(lambda: sys.stderr)
+
+    def _stdout_text() -> str:
+        return safe_utf8_decode(output_buf)
+
+    def _stderr_text() -> str:
+        return safe_utf8_decode(stderr_buf) if stderr_buf is not None else ""
 
     # #573: introspection hook for tests verifying GC reclamation of
     # host-side stores.  Populated by reference inside the async
@@ -668,25 +693,25 @@ def execute(
 
     # Host function: vera.print(ptr: i32, len: i32) -> ()
     def host_print(caller: wasmtime.Caller, ptr: int, length: int) -> None:
-        # `_read_wasm_string` decodes via `safe_utf8_decode` (errors="replace"),
-        # so an upstream codegen bug producing a corrupt String (ptr, len) pair
-        # surfaces as U+FFFD in the user's output rather than a raw Python
-        # `UnicodeDecodeError` escaping wasmtime's trampoline as a "python
-        # exception" cause (#589 / #592).  A user-level program must never
-        # produce a Python traceback regardless of what it does — the
-        # WasmTrapError contract from #516/#522/#547 holds here too.
-        text = _read_wasm_string(caller, ptr, length)
+        # The String's bytes, unchanged (#1731): the host neither decodes
+        # nor encodes them, and translates no line ending.  A corrupt String
+        # (ptr, len) pair from an upstream codegen bug is therefore no
+        # `UnicodeDecodeError` here, and where the capture is read as text
+        # `safe_utf8_decode` gives U+FFFD (#589 / #592).  A user-level
+        # program must never produce a Python traceback regardless of what
+        # it does — the WasmTrapError contract from #516/#522/#547 holds
+        # here too.
+        data = _read_bytes_at(caller, ptr, length)
         # Always capture into output_buf so ExecuteResult.stdout and
         # WasmTrapError.stdout reflect every byte the program printed
         # (the trap-preservation contract from #522 must hold even
         # when we mirror live to sys.stdout).
-        output_buf.write(text)
+        output_buf.extend(data)
         # tee_stdout (#543) mirrors writes live to sys.stdout with an
         # explicit flush, so animations / progress bars / TUIs see
         # output as it happens instead of one buffered burst at exit.
         if tee_stdout:
-            sys.stdout.write(text)
-            sys.stdout.flush()
+            live_stdout.write(data)
 
     print_type = wasmtime.FuncType(
         [wasmtime.ValType.i32(), wasmtime.ValType.i32()],
@@ -799,14 +824,12 @@ def execute(
     def host_stderr(
         caller: wasmtime.Caller, ptr: int, length: int,
     ) -> None:
-        # Safe-decoded via `_read_wasm_string` for the same reason as
-        # `host_print` — IO.stderr must never crash Python (#589 / #592).
-        text = _read_wasm_string(caller, ptr, length)
+        # The String's bytes, unchanged, as `host_print` moves them.
+        data = _read_bytes_at(caller, ptr, length)
         if stderr_buf is not None:
-            stderr_buf.write(text)
+            stderr_buf.extend(data)
         else:
-            sys.stderr.write(text)
-            sys.stderr.flush()
+            live_stderr.write(data)
 
     stderr_type = wasmtime.FuncType(
         [wasmtime.ValType.i32(), wasmtime.ValType.i32()],
@@ -1284,8 +1307,8 @@ def execute(
         # reclamation happened before exit).
         return ExecuteResult(
             value=None,
-            stdout=output_buf.getvalue(),
-            stderr=stderr_buf.getvalue() if stderr_buf is not None else "",
+            stdout=_stdout_text(),
+            stderr=_stderr_text(),
             state={k: v[-1] for k, v in state_store.items()},
             exit_code=exit_exc.code,
             host_store_sizes={
@@ -1322,8 +1345,8 @@ def execute(
         # propagation safe, so the mapping moves to one place.
         return ExecuteResult(
             value=None,
-            stdout=output_buf.getvalue(),
-            stderr=stderr_buf.getvalue() if stderr_buf is not None else "",
+            stdout=_stdout_text(),
+            stderr=_stderr_text(),
             state={k: v[-1] for k, v in state_store.items()},
             exit_code=130,
             host_store_sizes={
@@ -1340,8 +1363,8 @@ def execute(
             if isinstance(cause, _VeraExit):
                 return ExecuteResult(
                     value=None,
-                    stdout=output_buf.getvalue(),
-                    stderr=stderr_buf.getvalue() if stderr_buf is not None else "",
+                    stdout=_stdout_text(),
+                    stderr=_stderr_text(),
                     state={k: v[-1] for k, v in state_store.items()},
                     exit_code=cause.code,
                     host_store_sizes={
@@ -1425,8 +1448,8 @@ def execute(
         )
         raise WasmTrapError(
             message,
-            stdout=output_buf.getvalue(),
-            stderr=stderr_buf.getvalue() if stderr_buf is not None else "",
+            stdout=_stdout_text(),
+            stderr=_stderr_text(),
             kind=kind,
             frames=frames,
             fix=fix,
@@ -1491,8 +1514,8 @@ def execute(
 
     return ExecuteResult(
         value=value,
-        stdout=output_buf.getvalue(),
-        stderr=stderr_buf.getvalue() if stderr_buf is not None else "",
+        stdout=_stdout_text(),
+        stderr=_stderr_text(),
         state={k: v[-1] for k, v in state_store.items()},
         host_store_sizes={k: len(v) for k, v in _host_store_refs.items()},
         peak_heap_bytes=_peak_heap_bytes(),

@@ -40,8 +40,45 @@ const RUNTIME_EXPORT_PREFIX = 'vera.';
 function rt(name) {
   return wasm[RUNTIME_EXPORT_PREFIX + name];
 }
-let stdoutBuf = '';    // Captured IO.print output
-let stderrBuf = '';    // Captured IO.stderr output (#463)
+
+/**
+ * What a program wrote with one output operation: the bytes of each write,
+ * unchanged (spec §9.5.1), and the one place they are read as text (#1731).
+ */
+class CapturedOutput {
+  constructor() { this.clear(); }
+
+  clear() {
+    this.chunks = [];
+    this.size = 0;
+    this.read = null; // the text of the chunks, once asked for
+  }
+
+  /** Keep `bytes`, which must be the caller's own copy: linear memory
+   *  changes under a view of it. */
+  write(bytes) {
+    this.chunks.push(bytes);
+    this.size += bytes.length;
+    this.read = null;
+  }
+
+  text() {
+    if (this.read === null) {
+      const all = new Uint8Array(this.size);
+      let at = 0;
+      for (const chunk of this.chunks) {
+        all.set(chunk, at);
+        at += chunk.length;
+      }
+      this.chunks = [all];
+      this.read = decoder.decode(all);
+    }
+    return this.read;
+  }
+}
+
+const stdoutCapture = new CapturedOutput(); // IO.print
+const stderrCapture = new CapturedOutput(); // IO.stderr (#463)
 let lastViolation = ''; // Last contract violation message
 let lastTrap = null; // #1479: { code, message } a named check passed to vera.trap
 
@@ -254,6 +291,12 @@ function memIn(offset, n, what) {
 function readString(ptr, len) {
   if (len === 0) return '';
   return decoder.decode(new Uint8Array(memIn(ptr, len, 'string read'), ptr, len));
+}
+
+/** Copy `len` bytes out of WASM memory. */
+function readBytes(ptr, len) {
+  if (len === 0) return new Uint8Array(0);
+  return new Uint8Array(memIn(ptr, len, 'byte-range read'), ptr, len).slice();
 }
 
 /** Write raw bytes into WASM memory at the given offset. */
@@ -483,9 +526,9 @@ function allocArrayOfStrings(strings) {
 // IO host functions (mirror api.py lines 290-423)
 // ---------------------------------------------------------------------------
 
-/** vera.print(ptr, len) → capture to stdout buffer. */
+/** vera.print(ptr, len) → capture the bytes for `getStdout`. */
 function hostPrint(ptr, len) {
-  stdoutBuf += readString(ptr, len);
+  stdoutCapture.write(readBytes(ptr, len));
 }
 
 /**
@@ -590,9 +633,9 @@ function hostTime() {
   return BigInt(Date.now());
 }
 
-/** vera.stderr(ptr, len) → capture to stderr buffer. */
+/** vera.stderr(ptr, len) → capture the bytes for `getStderr`. */
 function hostStderr(ptr, len) {
-  stderrBuf += readString(ptr, len);
+  stderrCapture.write(readBytes(ptr, len));
 }
 
 // ---------------------------------------------------------------------------
@@ -1499,24 +1542,24 @@ export function call(fnName, ...args) {
   }
 }
 
-/** Return all captured IO.print output. */
+/** Return all captured IO.print output, as text. */
 export function getStdout() {
-  return stdoutBuf;
+  return stdoutCapture.text();
 }
 
 /** Clear captured IO.print output. */
 export function clearStdout() {
-  stdoutBuf = '';
+  stdoutCapture.clear();
 }
 
-/** Return captured IO.stderr output (#463). */
+/** Return captured IO.stderr output, as text (#463). */
 export function getStderr() {
-  return stderrBuf;
+  return stderrCapture.text();
 }
 
 /** Clear captured IO.stderr output. */
 export function clearStderr() {
-  stderrBuf = '';
+  stderrCapture.clear();
 }
 
 /** Return current State<T> top-of-stack values. */
@@ -1543,8 +1586,8 @@ export function getExitCode() {
 
 /** Reset all runtime state for a fresh execution. */
 export function reset() {
-  stdoutBuf = '';
-  stderrBuf = '';
+  stdoutCapture.clear();
+  stderrCapture.clear();
   lastViolation = '';
   lastTrap = null;
   exitCode = null;

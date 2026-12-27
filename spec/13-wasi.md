@@ -117,7 +117,7 @@ Host data larger than the arena (for example an argv list over
 
 | Vera operation | WASI 0.2 backing |
 |---|---|
-| `IO.print` / `IO.stderr` | `wasi:cli/stdout`, `wasi:cli/stderr` + `wasi:io/streams` (chunked at the 4096-byte `blocking-write-and-flush` cap) |
+| `IO.print` / `IO.stderr` | `wasi:cli/stdout`, `wasi:cli/stderr` + `wasi:io/streams` (the string's bytes as they are, chunked at the 4096-byte `blocking-write-and-flush` cap) |
 | `IO.read_stdin_byte` / `IO.read_key_byte` | `wasi:cli/stdin` + `wasi:io/streams` (one `blocking-read` of one byte per call; the module defines `IO.read_line` and `IO.read_char` over them: Chapter 9, Section 9.5.1) |
 | `IO.read_file` / `IO.write_file` / `IO.read_bytes` / `IO.write_bytes` | `wasi:filesystem/types` + `wasi:filesystem/preopens` (paths resolve against the first preopened directory; the adapter implements `IO.read_bytes` and `IO.write_bytes`, which move the bytes as they are, and the module defines `IO.read_file` and `IO.write_file` over them: Chapter 9, Section 9.5.1) |
 | `IO.args` | `wasi:cli/environment.get-arguments` (skips `argv[0]`) |

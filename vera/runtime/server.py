@@ -12,7 +12,8 @@ Request handling is sequential (v1, per the #305 plan): stdlib
 including a runtime contract violation — maps to a 500 whose JSON body
 carries the trap diagnostic (``trap_kind``, message, frames), the same
 envelope shape ``vera run --json`` uses.  Handler ``IO.print`` output
-is forwarded to the server console.
+is forwarded to the server console, as its bytes
+(``vera/runtime/output.py``).
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ import json
 import sys
 
 from vera.codegen.api import CompileResult, HttpRequestData, execute
+from vera.runtime.output import write_output
 from vera.runtime.traps import WasmTrapError
 
 
@@ -193,11 +195,10 @@ def make_server(
                 self._respond(500, {"content-type": "application/json"},
                               payload)
                 if trap.stdout:
-                    sys.stdout.write(trap.stdout)
+                    write_output(sys.stdout, trap.stdout.encode("utf-8"))
                 return
             if er.stdout:
-                sys.stdout.write(er.stdout)
-                sys.stdout.flush()
+                write_output(sys.stdout, er.stdout.encode("utf-8"))
             resp = er.http_response
             assert resp is not None  # noqa: S101 — set for http_request calls
             from typing import cast

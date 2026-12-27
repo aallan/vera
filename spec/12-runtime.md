@@ -146,10 +146,9 @@ The IO effect provides eleven host function bindings. Each is imported only when
 
 **Behaviour:**
 1. Read `len` bytes from linear memory starting at offset `ptr`.
-2. Decode the bytes as UTF-8.
-3. Write the decoded string to standard output.
+2. Write those bytes to standard output, unchanged (Chapter 9, Section 9.5.1). The host does not decode or encode them, and translates no line ending.
 
-The output is captured in a buffer so the caller can inspect it programmatically (e.g., in tests). The `ExecuteResult` returned by `execute()` includes a `stdout` field containing all captured output.
+The bytes are captured in a buffer so the caller can inspect them programmatically (e.g., in tests). The `ExecuteResult` returned by `execute()` includes a `stdout` field, the text of all the captured bytes (Section 12.6.4).
 
 #### 12.4.1.2 IO.read\_line and IO.read\_stdin\_byte
 
@@ -250,8 +249,8 @@ Precision is host-dependent. The Python runtime uses `time.sleep(ms / 1000.0)`. 
 - `len` (i32): length of the message in bytes.
 
 **Behaviour:**
-1. Decode `len` bytes from `ptr` as UTF-8.
-2. Write the decoded text to the runtime's stderr sink: by default the host's `sys.stderr` (Python) or `console.error`-equivalent buffer (browser). Tests can opt in to capture via `execute(capture_stderr=True)`, which routes writes to `ExecuteResult.stderr`.
+1. Read `len` bytes from linear memory starting at offset `ptr`.
+2. Write those bytes, unchanged, to the runtime's stderr sink: by default the host's standard error (Python) or a capture buffer (browser). Tests can opt in to capture via `execute(capture_stderr=True)`, which routes writes to `ExecuteResult.stderr`.
 
 No line terminator is added; callers include `\n` if they want one. Mirrors `IO.print` but for the stderr stream.
 
@@ -600,11 +599,15 @@ The raw WASM return value is extracted and returned as a Python `int` or `float`
 
 ### 12.6.4 Stdout and Stderr Capture
 
-All `IO.print` calls during execution write to an in-memory buffer. The buffer contents are returned in `ExecuteResult.stdout`. This allows programmatic inspection of output without interfering with the host process's stdout. `execute(tee_stdout=True)` also mirrors each write live to the host's stdout as it happens.
+All `IO.print` calls during execution write their bytes to an in-memory buffer. The buffer contents are returned as text in `ExecuteResult.stdout`. This allows programmatic inspection of output without interfering with the host process's stdout. `execute(tee_stdout=True)` also mirrors each write live to the host's stdout as it happens.
+
+A captured text is one reading of the captured bytes, made when the caller asks for it: their UTF-8 decoding, in which a byte that is not part of a well-formed sequence would read as U+FFFD. A `String` holds no such byte, so the text is the program's strings, end to end. `ExecuteResult`, a trap's kept output, the `--json` envelope and the browser's `getStdout()` and `getStderr()` all give that reading.
+
+A stream receives the bytes themselves. A Python text stream is flushed and the bytes are written to the binary layer beneath it, so neither its encoding nor its newline rule applies to them, and they keep their place among text written to the same stream. A text-only stream, one with no binary layer or one that is not an `io.TextIOBase`, is handed the text instead, and its own rules decide what it does with it.
 
 `IO.stderr` has a parallel capture path, which is opt-in. By default, `IO.stderr` writes go directly to the host's `sys.stderr` (Python) or equivalent browser sink. Callers that want to capture stderr for inspection pass `execute(capture_stderr=True)`, which routes writes into an in-memory buffer exposed as `ExecuteResult.stderr`. When the flag is `False` (the default), `ExecuteResult.stderr` is an empty string.
 
-`vera run` calls `execute(capture_stderr=True, tee_stdout=True)`. `IO.print` output streams to the terminal as the program writes it, and the CLI ends it with a newline if the last write lacked one. The function's return value is printed only when the program printed nothing: a function that prints `hello` and returns `42` shows `hello` alone, one that only returns `42` shows `42`, and a `Unit` result prints nothing. `IO.stderr` output is captured and written to stderr once the call returns, ending with a newline if it lacked one. `vera run --json` turns off the live mirror and always reports both the return value and the output, as `value` and `stdout`; it adds `stderr` when the program wrote any.
+`vera run` calls `execute(capture_stderr=True, tee_stdout=True)`. `IO.print` output streams to the terminal as the program writes it, and the CLI ends it with a newline if the last write lacked one. The function's return value is printed only when the program printed nothing: a function that prints `hello` and returns `42` shows `hello` alone, one that only returns `42` shows `42`, and a `Unit` result prints nothing. `IO.stderr` output is captured and its bytes are written to stderr once the call returns, ending with a newline if it lacked one. The closing newline and the printed return value are written as bytes too, so on success the standard output of `vera run` is the same bytes on every platform, each newline a `\n`. `vera run --json` turns off the live mirror and always reports both the return value and the output, as `value` and `stdout`; it adds `stderr` when the program wrote any.
 
 ## 12.7 Error Handling
 
@@ -697,7 +700,7 @@ The browser runtime provides browser-appropriate implementations of IO operation
 
 | Operation | Browser Behaviour | Reference (Python) Behaviour |
 |-----------|-------------------|------------------------------|
-| `IO.print` | Appends to internal buffer, flushed via `getStdout()` | Writes to stdout capture buffer |
+| `IO.print` | Appends the bytes to an internal buffer, read as text by `getStdout()` | Appends the bytes to the stdout capture buffer |
 | `IO.read_stdin_byte` (and `IO.read_line`, which the module defines over it) | The next byte of the given input (`stdin` lines, each followed by `\n`, or raw bytes); when none was given, `prompt()` reads a line, sent as its UTF-8 bytes and a `\n`, and a cancelled prompt is the end of input | The next byte of the `stdin` parameter or of the process's standard input, one `os.read` of one byte, or on a Windows console one read of one byte through CPython's console reader |
 | `IO.read_key_byte` (and `IO.read_char`) | The next byte of the given input, `Err("EOF")` once it is spent; with no input given, returns `Result.Err`, since reading a key needs JSPI suspend/resume and the browser runtime does not implement it | Unix TTY: cbreak entered with `TCSANOW`, one `os.read` of one byte, the mode restored in a `finally`. cbreak, not raw, so `ISIG` stays on and Ctrl-C still raises `SIGINT` (exit 130) instead of arriving as a byte; Ctrl-D (`\x04`) reaches the read as a literal in cbreak and is the end of input. Windows console: `msvcrt.getwch()`, the key's UTF-8 bytes returned one per call, its other bytes held until they are. Redirected or piped stdin (either platform): one byte, where a `\x04` in the stream is an ordinary byte and only an empty read is the end of input |
 | `IO.read_bytes`, `IO.write_bytes` | Return `Result.Err("File I/O not available in browser")`, and so do `IO.read_file` and `IO.write_file`, which the module defines over them | Read and write the filesystem |
@@ -706,7 +709,7 @@ The browser runtime provides browser-appropriate implementations of IO operation
 | `IO.get_env` | Returns `Option.None` (configurable map) | Reads from `os.environ` |
 | `IO.sleep` | Busy-waits on `performance.now()` (main-thread blocking) | `time.sleep(ms / 1000.0)` |
 | `IO.time` | `Date.now()` as BigInt | `int(time.time() * 1000)` |
-| `IO.stderr` | Appends to internal buffer, flushed via `getStderr()` | Writes to `sys.stderr` or capture buffer |
+| `IO.stderr` | Appends the bytes to an internal buffer, read as text by `getStderr()` | Writes the bytes to standard error or to the capture buffer |
 | `async(Http.get/post(...))` (#841) | Eager: the request fires synchronously (XHR) at the `async(...)` point; `await` returns the buffered outcome | Concurrent: the request runs on a host worker thread; `await` blocks for it |
 | `vera serve` / `<HttpServer>` handlers (#305) | Not available: the browser runtime does not host an HTTP accept loop | `vera serve` drives the accept loop with instance-per-request isolation |
 | `Inference.complete` (§9.5.5) | Returns an explanatory `Result.Err` from every call: an API key in client-side JavaScript is readable from page source and network traffic; reach a provider through a server-side endpoint called with `Http` | Calls the configured provider over HTTPS |
