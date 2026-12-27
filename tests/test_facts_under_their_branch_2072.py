@@ -481,9 +481,10 @@ def test_repro_an_inline_throw_after_an_inexact_arm() -> None:
         _INEXACT_INLINE, "main", [], file=FILE).trap is not None
 
 
-def _row_of(source: str, kind: str, text: str) -> str:
+def _row_of(source: str, kind: str, text: str,
+            budget_s: float | None = None) -> str:
     """The status of `f`'s one *kind* row over *text*."""
-    verified = pipeline.verify(source, file=FILE)
+    verified = pipeline.verify(source, file=FILE, budget_s=budget_s)
     assert verified.checked.ok, [
         d.format() for d in verified.checked.diagnostics]
     [status] = [o.status for o in verified.obligations
@@ -777,9 +778,19 @@ def _remainder(
             .replace("<goal>", statement))
 
 
+#: The budget of one verification in the remainder cells.  The `Float64`
+#: remainder search asks the solver up to eight more times for each
+#: refutation it tries (`refined_check`), each time within the query budget,
+#: and the model the solver returns decides how many times that is (#2013).
+#: On the Linux runner one verification of the cell at depth 2 that binds
+#: after a `match` with no sort ran past the default 120 s.  The Windows
+#: runner ran that whole cell in 44 s.
+_REMAINDER_BUDGET_S = 600
+
+
 def _remainder_row(source: str, goal: str) -> str:
     _, _, kind, text = _REMAINDER_GOALS[goal]
-    return _row_of(source, kind, text)
+    return _row_of(source, kind, text, budget_s=_REMAINDER_BUDGET_S)
 
 
 def _remainder_runs(source: str, flag: bool, value: float) -> bool:
