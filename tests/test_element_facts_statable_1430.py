@@ -545,23 +545,29 @@ def test_two_contradictory_refinements_do_not_share_a_predicate(
         "  requires(true)\n  ensures(true)\n  effects(pure)\n"
         "{\n  wants_negative(@Chain<PosInt>.0)\n}\n"
     )
-    envelope = _verify(tmp_path, source, "same-generic-opposite")
-    assert envelope["ok"] is False, envelope
+    p = tmp_path / "same-generic-opposite.vera"
+    p.write_text(source, encoding="utf-8")
+    verified = pipeline.verify(p)
+    assert not verified.ok
     # The argument's component row is refuted; the callee's sub-pattern
     # binder `Link(@NegInt, …)` is a checked row recorded as guarded Tier 3
     # since #1695 (base: a W004 at it).  The argument has a row at its first
     # link, refuted, and, since #1930, one at its tail, which is `End` for
     # some positive chains and so is disclosed (spec §2.6.4; #2072).
+    path_of = {row.id: row.path for row in verified.result.table.rows}
     refine = sorted(
-        (o["location"]["line"], o["status"])
-        for o in envelope["obligations"] if o["kind"] == "refine_bind"
+        (o.line, tuple(path_of[r] for r in o.rows), o.status)
+        for o in verified.obligations if o.kind == "refine_bind"
     )
     assert refine == [
-        (12, "tier3"), (22, "tier3_unguarded"), (22, "violated")], (
+        (12, ((),), "tier3"),
+        (22, (("Chain$Link.0",),), "violated"),
+        (22, (("Chain$Link.1",),), "tier3_unguarded"),
+    ], (
         "a positive chain discharged a negative refinement: "
         f"{refine}"
     )
-    assert "E505" in {d.get("error_code") for d in envelope["diagnostics"]}
+    assert "E505" in {d.error_code for d in verified.diagnostics}
 
 
 # --------------------------------------------------------------------------

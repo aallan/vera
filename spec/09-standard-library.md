@@ -1596,7 +1596,7 @@ public fn string_upper(@String -> @String)
   requires(true) ensures(true) effects(pure)
 ```
 
-Returns its input with each character replaced by its upper case: the full `Uppercase_Mapping` of the Unicode Character Database (Section 9.6.22), which is one to three characters. A character with no upper case is itself. No locale is read, so `i` is always `I`. The result can be longer or shorter than the input, in characters and in bytes: `string_upper("ß")` is `"SS"`.
+Returns its input with each character replaced by its upper case: the full `Uppercase_Mapping` of the Unicode Character Database (Section 9.6.22), which is one to three characters. A character with no upper case is itself. No locale is read, so `i` is always `I`. The result has at least as many characters as the input: `string_upper("ß")` is `"SS"`. It can have fewer bytes: `string_upper("ı")` is `"I"`, one byte where `"ı"` (U+0131) is two.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_upper calls with their results in comments" -->
 ```vera
