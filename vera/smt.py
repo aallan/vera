@@ -468,6 +468,46 @@ def float_rem_band(
     return z3.Implies(in_band, rem == value)
 
 
+class _Met(NamedTuple):
+    """An application of ``vera_f64_rem`` at the arguments a model gave it.
+    The values are Python's: a term made during the search would move the
+    ids Z3 gives the search's own, and with them its path."""
+
+    app: z3.ExprRef
+    a: float
+    b: float
+    #: Whether `float_rem_term` reads the symbol there.
+    reads: bool
+
+
+def _model_at_a_met_point(
+    solver: z3.Solver, met: Sequence[Sequence[_Met]],
+) -> tuple[z3.CheckSatResult, z3.ModelRef | None]:
+    """The answer of a search that ran out (`refined_check`): `sat` with a
+    model of *solver*'s assertions at one of the points it *met*, else
+    `unknown`.
+
+    Each application's arguments are held at the values a model gave them,
+    and its value at the operator's own there (#2098).  So a model found
+    agrees with the definition, and is one of the query with premises to
+    spare.  No model there says nothing of the query, so nothing but `sat` is
+    read of the answer, and each point is asked in a scope of its own."""
+    for point in met:
+        solver.push()
+        try:
+            for app, at_a, at_b, reads in point:
+                a, b = (
+                    z3.FPVal(v, app.sort(), ctx=app.ctx) for v in (at_a, at_b))
+                solver.add(app.arg(0) == a, app.arg(1) == b)
+                if reads:
+                    solver.add(app == float_euclidean_rem(a, b))
+            if solver.check() == z3.sat:
+                return z3.sat, solver.model()
+        finally:
+            solver.pop()
+    return z3.unknown, None
+
+
 def refined_check(
     solver: z3.Solver, result: z3.CheckSatResult,
     apps: Sequence[z3.ExprRef] | None = None,
@@ -483,8 +523,10 @@ def refined_check(
     (`float_rem_band`), true of the operator, is added to the solver's
     current scope, and the solver asked again: `unsat` then is a proof,
     since every fact added is true.  Only a model that agrees everywhere it
-    reads the symbol is returned `sat`; past `_FLOAT_REM_ROUNDS` rounds the
-    answer is `unknown`.
+    reads the symbol is returned `sat`.  Where the solver cannot say, or past
+    `_FLOAT_REM_ROUNDS` rounds, the solver is asked for a model at the
+    arguments met on the way, with the true value at each
+    (`_model_at_a_met_point`): the answer is `unknown` where there is none.
 
     *apps* is every application the solver's assertions hold
     (`float_rem_apps`), for a caller that asks many times of one solver
@@ -501,14 +543,18 @@ def refined_check(
         apps = float_rem_apps(solver.assertions())
     if not apps:
         return z3.sat, model
+    met: list[list[_Met]] = []
     for _ in range(_FLOAT_REM_ROUNDS):
         wrong: list[z3.BoolRef] = []
+        point: list[_Met] = []
         for app in apps:
             a = model.eval(app.arg(0), model_completion=True)
             b = model.eval(app.arg(1), model_completion=True)
             va, vb = _fp_float(a), _fp_float(b)
-            if not (math.isfinite(va) and math.isfinite(vb) and vb != 0
-                    and abs(va) >= abs(vb)):
+            reads = (math.isfinite(va) and math.isfinite(vb) and vb != 0
+                     and abs(va) >= abs(vb))
+            point.append(_Met(app, va, vb, reads))
+            if not reads:
                 continue  # `float_rem_term` reads another branch there
             want = z3.simplify(float_euclidean_rem(a, b))
             got = model.eval(app, model_completion=True)
@@ -519,12 +565,15 @@ def refined_check(
                          else app.decl()(a, b) == want)
         if not wrong:
             return z3.sat, model
+        met.append(point)
         solver.add(*wrong)
         result = solver.check()
-        if result != z3.sat:
+        if result == z3.unsat:
             return result, None
+        if result != z3.sat:
+            break
         model = solver.model()
-    return z3.unknown, None
+    return _model_at_a_met_point(solver, met)
 
 
 class Point(NamedTuple):

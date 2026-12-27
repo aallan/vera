@@ -32,6 +32,7 @@ import json
 import subprocess
 import sys
 from collections.abc import Callable
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -224,6 +225,102 @@ def test_a_search_of_several_rounds_is_among_the_programs() -> None:
     history could lead elsewhere."""
     [[checks, answer], *_] = _all_shown("none")["issue"]["searches"]
     assert checks > 0 and answer == "sat"
+
+
+# =====================================================================
+# The search's own question: the operands the solver met
+# =====================================================================
+
+def test_repro_an_input_the_search_meets_is_a_refusal() -> None:
+    """A false claim whose search meets inputs that break it.  The solver
+    guessed another remainder there, and the search asked only whether the
+    guess was right, so it ran out of rounds."""
+    source = ZERO.replace(
+        "@Float64.0 == 2.0", "@Float64.0 == 3.0 && @Float64.1 >= 3.0").replace(
+        "@Float64.result == 0.0", "@Float64.result + 3.0 == @Float64.1")
+    out = VerificationSession().verify_source(source, file="c.vera")
+    [row] = [o for o in out.obligations if o.kind == "ensures"]
+    assert row.status == "violated", row.error_code
+    assert [d.error_code for d in out.diagnostics] == ["E500"]
+
+
+def _remainder_query(
+    claim: Callable[[z3.FPRef, z3.FPRef, z3.FPRef], z3.BoolRef],
+    *premises: Callable[[z3.FPRef, z3.FPRef], z3.BoolRef],
+) -> tuple[z3.Solver, z3.FPRef, z3.FPRef]:
+    """The question whether *claim* of `a`, `b` and `a % b` is false of some
+    operands the *premises* allow."""
+    a, b = z3.FP("a", z3.Float64()), z3.FP("b", z3.Float64())
+    rem = z3.Function(smt.FLOAT_REM_SYMBOL, *[z3.Float64()] * 3)(a, b)
+    term, fact = smt.float_rem_term(a, b, rem)
+    solver = z3.Solver()
+    solver.add(fact, z3.Not(claim(a, b, term)), *(p(a, b) for p in premises))
+    return solver, a, b
+
+
+def _exact_remainder(a: float, b: float) -> float:
+    """Spec 4.4's remainder of finite operands, from exact rationals."""
+    big = abs(Fraction(b))
+    exact = Fraction(a) - (Fraction(a) // big) * big
+    return float(exact)
+
+
+def test_a_model_found_at_the_met_operands_is_true_of_the_operator() -> None:
+    """The model returned breaks the claim with the operator's own value,
+    worked out here from exact rationals."""
+    solver, a, b = _remainder_query(
+        lambda a, b, r: r == z3.FPVal(1.0, z3.Float64()),
+        lambda a, b: z3.And(b >= 3.0, b <= 4.0, a >= 10.0, a <= 20.0))
+    found, model = smt.refined_check(solver, solver.check())
+    assert found == z3.sat and model is not None
+    at_a, at_b = (smt._fp_float(model.eval(t)) for t in (a, b))
+    assert 10.0 <= at_a <= 20.0 and 3.0 <= at_b <= 4.0
+    [app] = smt.float_rem_apps(solver.assertions())
+    read = smt._fp_float(model.eval(app))
+    assert read == _exact_remainder(at_a, at_b) != 1.0
+
+
+def _undecided_search() -> tuple[z3.Solver, z3.FPRef, z3.FPRef]:
+    """The question whether `a % 2.0` is ever 1.5 for `a` from 4 to 7: it is
+    at 5.5 alone."""
+    one = z3.FPVal(1.5, z3.Float64())
+    return _remainder_query(
+        lambda a, b, r: r != one,
+        lambda a, b: z3.And(b == z3.FPVal(2.0, b.sort()), a >= 4.0, a <= 7.0))
+
+
+def test_a_question_at_one_point_is_a_premise_of_no_later_one() -> None:
+    """The points are asked one by one: a point that contradicts the query
+    leaves the solver as it was, the next is asked without it, and where none
+    refutes the answer is `unknown`, never a proof."""
+    solver, a, b = _undecided_search()
+    [app] = smt.float_rem_apps(solver.assertions())
+    held, scopes = len(solver.assertions()), solver.num_scopes()
+
+    def point(at: float) -> list[smt._Met]:
+        return [smt._Met(app, at, 2.0, True)]
+
+    away = [point(5.0), point(6.0)]
+    assert smt._model_at_a_met_point(solver, away) == (z3.unknown, None)
+    assert (len(solver.assertions()), solver.num_scopes()) == (held, scopes)
+    found, model = smt._model_at_a_met_point(solver, [*away, point(5.5)])
+    assert found == z3.sat and model is not None
+    assert smt._fp_float(model.eval(a)) == 5.5
+    assert (len(solver.assertions()), solver.num_scopes()) == (held, scopes)
+
+
+def test_a_search_that_decides_asks_at_no_point(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The points are asked about only by a search that would answer
+    `unknown`, so no answer it gave without them changes."""
+    asked: list[Any] = []
+    monkeypatch.setattr(
+        smt, "_model_at_a_met_point",
+        lambda solver, met: asked.append(met) or (z3.unknown, None))
+    out = VerificationSession().verify_source(ZERO, file="c.vera")
+    assert [o.status for o in out.obligations] == ["verified", "violated"]
+    assert asked == []
 
 
 # =====================================================================
