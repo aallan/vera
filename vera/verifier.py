@@ -1479,9 +1479,9 @@ _PREMISE_CODES = frozenset({"E538", "E539", "E540"})
 def _site_span(node: ast.Node) -> ast.Span | None:
     """Where an obligation about *node*, and a diagnostic about it, stands:
     a piped call's stage, where the call is written (#1641), else the
-    node's span (the obligation table's rows stand at the same place)."""
-    stage = getattr(node, "stage_span", None)
-    return stage if stage is not None else node.span
+    node's span (the obligation table's rows stand at the same place).
+    The rule is :func:`vera.ast.report_span`'s."""
+    return ast.report_span(node, about_the_call=True)
 
 
 def _narrowed_at(

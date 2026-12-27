@@ -735,8 +735,7 @@ class _Builder:
         if guard.check and self._unevaluated:
             guard = unguarded(self._unevaluated[-1])
         # A piped call's row stands at its stage, where it is written (#1641).
-        stage = getattr(node, "stage_span", None)
-        span = stage if stage is not None else node.span
+        span = ast.report_span(node, about_the_call=True)
         row = Row(
             id=len(self.rows), node=node, kind=kind, fn=self.fn,
             target=target, guard=guard, path=path, whole=whole,
