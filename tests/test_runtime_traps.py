@@ -2477,8 +2477,8 @@ public fn main(@Unit -> @Unit)
         # output preserved across the trap, per the #522 contract).
         assert "before sleep" in exec_result.stdout, (
             "Pre-sleep IO.print output should be preserved in "
-            "ExecuteResult.stdout even when the program exits via "
-            "_VeraExit(130) (#522 trap-preservation contract)."
+            "ExecuteResult.stdout even when an interrupt ends the program "
+            "with exit code 130 (#522 trap-preservation contract)."
         )
         # The IO.print("after sleep") should NOT have executed.
         assert "after sleep" not in exec_result.stdout, (
