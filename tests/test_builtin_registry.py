@@ -502,6 +502,7 @@ _PRELUDE_VALUES = {
     "Int": "0", "Bool": "false", "String": '""', "Option": "None",
     "Result": 'Err("")', "Array": '[""]', "Float64": "0.0",
     "Decimal": "decimal_from_int(0)", "Ordering": "Less",
+    "MdBlock": "MdThematicBreak",
 }
 
 
