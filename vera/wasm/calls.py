@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
+
 from vera import ast
 from vera.binding import body_symbol, symbol
 from vera.builtin_domains import (
     DomainContract,
     builtin_domain_names,
+    call_name,
     clause_types,
     domain_contract,
+    operation_domains,
     violation_message,
 )
 from vera.builtins import (
-    BUILTINS,
     HOST_BYTE_RESULT,
     INTRINSICS,
     Binding,
@@ -106,7 +109,17 @@ class CallsMixin:
             intrinsic = INTRINSICS.get(call.name)
             if intrinsic is not None and len(call.args) == intrinsic.arity:
                 if call.name in builtin_domain_names():
-                    return self._lower_domain_call(intrinsic, call, env)
+                    def translation(
+                            args: tuple[ast.Expr, ...], inner: WasmSlotEnv,
+                    ) -> list[str] | None:
+                        lowered = ast.FnCall(
+                            name=call.name, args=args, span=call.span)
+                        result_ty = self._type_of(call)
+                        if result_ty is not None:
+                            self._built(lowered, result_ty)
+                        return self._lower_intrinsic(intrinsic, lowered, inner)
+
+                    return self._lower_domain_call(call, env, translation)
                 return self._lower_intrinsic(intrinsic, call, env)
 
         # Check if this is a closure application: apply_fn(closure, args...)
@@ -380,11 +393,14 @@ class CallsMixin:
                           ast.BoolLit, ast.UnitLit, ast.SlotRef)
 
     def _lower_domain_call(
-        self, intrinsic: Intrinsic, call: ast.FnCall, env: WasmSlotEnv,
+        self, call: ast.FnCall | ast.QualifiedCall, env: WasmSlotEnv,
+        translation: Callable[
+            [tuple[ast.Expr, ...], WasmSlotEnv], list[str] | None],
     ) -> list[str] | None:
-        """Lower a call of a built-in that declares a domain: the declared
-        `requires`, compiled over the call's arguments, then the built-in's
-        own translation over the same values (DESIGN principle 5, #1502).
+        """Lower a call of a built-in, or of an operation a host implements,
+        that declares a domain: the declared `requires`, compiled over the
+        call's arguments, then *translation*, the call's own, over the same
+        values (DESIGN principle 5, #1502).
 
         Each argument is evaluated once, in order, in the environment it was
         written in, behind its own `@Nat` narrowing (the binding of an
@@ -395,7 +411,7 @@ class CallsMixin:
         clause (`vera.builtin_domains`) is then translated over those locals
         bound as the built-in's parameters, exactly as a function's
         `requires` is translated over its parameters at entry, and a false
-        clause reports the precondition and traps.  The built-in's emitter
+        clause reports the precondition and traps.  *translation*
         is handed the same locals, under names no program spells, so no
         argument is evaluated twice and nothing the clause states is checked
         a second time.
@@ -404,18 +420,19 @@ class CallsMixin:
         at this call, as a function's `requires` is: a wrong proof traps
         rather than returning a wrong value.
         """
-        contract = domain_contract(call.name)
+        name = call_name(call)
+        contract = domain_contract(name)
         if contract is None:  # pragma: no cover — the caller's filter
             raise CodegenInvariantError(
-                f"{call.name} is dispatched as a domain call and declares "
+                f"{name} is dispatched as a domain call and declares "
                 "no domain", call)
-        params = BUILTINS[call.name].signature.params
         instructions: list[str] = []
         inner = env
         clause_env = WasmSlotEnv()
         refs: list[ast.Expr] = []
         for i, (arg, param_te, param_ty) in enumerate(
-                zip(call.args, contract.params, params, strict=True)):
+                zip(call.args, contract.params, contract.domain.types,
+                    strict=True)):
             if self._holds_nothing(arg) == "never":
                 # The argument ends control where it is evaluated (its code
                 # leaves `translate_expr` ended so, `_end_never`): the call,
@@ -428,7 +445,7 @@ class CallsMixin:
             width = self._expr_width(arg)
             if ty is None or width is None:
                 raise CodegenInvariantError(
-                    f"an argument of {call.name} the check did not type", arg)
+                    f"an argument of {name} the check did not type", arg)
             value = self.translate_expr(arg, env)
             if value is None:
                 return None
@@ -448,22 +465,18 @@ class CallsMixin:
                             span=arg.span), ty))
             if not isinstance(param_te, ast.NamedType):  # pragma: no cover
                 raise CodegenInvariantError(
-                    f"a parameter of {call.name}'s domain is not a named "
+                    f"a parameter of {name}'s domain is not a named "
                     "type", call)
             clause_env = clause_env.push(
                 param_te.name, binding.slot_local, param_ty)
         instructions.extend(self._domain_check(call, contract, clause_env))
-        lowered = ast.FnCall(name=call.name, args=tuple(refs), span=call.span)
-        result_ty = self._type_of(call)
-        if result_ty is not None:
-            self._built(lowered, result_ty)
-        body = self._lower_intrinsic(intrinsic, lowered, inner)
+        body = translation(tuple(refs), inner)
         if body is None:
             return None
         return instructions + body
 
     def _domain_check(
-        self, call: ast.FnCall, contract: DomainContract,
+        self, call: ast.FnCall | ast.QualifiedCall, contract: DomainContract,
         clause_env: WasmSlotEnv,
     ) -> list[str]:
         """The declared clause of *call*'s built-in, translated over
@@ -480,14 +493,14 @@ class CallsMixin:
         row = self._row(call, "call_pre")
         if not self._checked(row):
             raise CodegenInvariantError(
-                f"a call of {call.name}, whose domain is declared, has no "
+                f"a call of {call_name(call)}, whose domain is declared, has no "
                 "checked `call_pre` row in the obligation table (#1695)", call)
         assert row is not None  # noqa: S101 — `_checked`
-        self._built_types.update(clause_types(call.name))
+        self._built_types.update(clause_types(call_name(call)))
         cond = self.translate_expr(contract.requires.expr, clause_env)
         if cond is None:  # pragma: no cover — a record's clause
             raise CodegenInvariantError(
-                f"the domain of {call.name} does not compile at a call: "
+                f"the domain of {call_name(call)} does not compile at a call: "
                 f"requires({contract.domain.requires})", call)
         if contract.domain.kind == "string_index_out_of_bounds":
             trap = self._domain_index_trap(call, row)
@@ -495,7 +508,9 @@ class CallsMixin:
             trap = self._domain_contract_trap(call, row)
         return [*cond, "i32.eqz", "if", *(f"  {i}" for i in trap), "end"]
 
-    def _domain_contract_trap(self, call: ast.FnCall, row: Row) -> list[str]:
+    def _domain_contract_trap(
+        self, call: ast.FnCall | ast.QualifiedCall, row: Row,
+    ) -> list[str]:
         """The trap of a failed domain check, through the contract channel
         (#1978): the built-in's signature and clause, and the clause at the
         call (`vera.builtin_domains.violation_message`)."""
@@ -503,7 +518,9 @@ class CallsMixin:
             "wasm/calls.py:_domain_contract_trap", row=row, at=call,
             message=violation_message(call, self._at_line(call)))
 
-    def _domain_index_trap(self, call: ast.FnCall, row: Row) -> list[str]:
+    def _domain_index_trap(
+        self, call: ast.FnCall | ast.QualifiedCall, row: Row,
+    ) -> list[str]:
         """The trap of a failed `string_char_code` domain check: the index
         kind, naming the call and the bound its index must fall under."""
         s, i = call.args
@@ -559,6 +576,21 @@ class CallsMixin:
                            node_id=call.node_id),
                 env, denotes_op=True,
             )
+        if call_name(call) in operation_domains():
+            # #1502: the row's `requires`, checked before the host is handed
+            # the argument, by the one emitter a built-in's domain has.
+            return self._lower_domain_call(
+                call, env,
+                lambda args, inner: self._translate_operation(
+                    call, args, inner))
+        return self._translate_operation(call, call.args, env)
+
+    def _translate_operation(
+        self, call: ast.QualifiedCall, args: Sequence[ast.Expr],
+        env: WasmSlotEnv,
+    ) -> list[str] | None:
+        """The operation *call* performs, over *args*: the call's own
+        arguments, or the locals its domain's check left them in."""
         instructions: list[str] = []
         # #754: the op's DECLARED formals, from the registry built off the
         # same table the checker typed this call against.  `_effect_ops`
@@ -570,7 +602,7 @@ class CallsMixin:
         # from the CELL (a property of the handler, not of the declaration);
         # every other op has no bare route at all (E217), so the two loops
         # together cover every reachable operation argument.
-        for arg in call.args:
+        for arg in args:
             arg_instrs = self.translate_expr(arg, env)
             if arg_instrs is None:
                 return None

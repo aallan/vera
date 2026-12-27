@@ -51,7 +51,11 @@ from dataclasses import dataclass, field, replace
 from typing import Any, TYPE_CHECKING
 
 from vera import ast, binding, carriers, fold, naming, narrowing
-from vera.builtin_domains import builtin_domain_names
+from vera.builtin_domains import (
+    builtin_domain_names,
+    call_name,
+    operation_domains,
+)
 from vera.lowering import quantifier_predicate_refusals, tail_resume_arg
 from vera.obligations.core import ObligationKind, expr_text_for
 from vera.prelude import library_operations
@@ -1470,6 +1474,9 @@ class _Builder:
             # An operation the library defines is a call of the function
             # that defines it (spec §9.1.2).
             self._callee_rows(e, self.fn_decls.get(definition))
+        elif (isinstance(e, ast.QualifiedCall)
+                and call_name(e) in operation_domains()):
+            self.add("call_pre", e)
         elif (isinstance(e, ast.QualifiedCall) and e.qualifier == "State"
                 and e.name in ("get", "put")):
             self._register_op_call(e)

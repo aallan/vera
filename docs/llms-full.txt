@@ -1521,7 +1521,7 @@ The IO effect is built-in, so no declaration is needed. It provides these operat
 | `IO.read_bytes` | `String -> Result<Array<Byte>, String>` | Read a file's bytes, unchanged (no UTF-8 decoding, no newline translation) |
 | `IO.write_bytes` | `String, Array<Byte> -> Result<Unit, String>` | Write bytes to a file, unchanged |
 | `IO.args` | `Unit -> Array<String>` | Get command-line arguments |
-| `IO.exit` | `Int -> Never` | Exit with status code |
+| `IO.exit` | `Int -> Never` | Exit with a status; requires `0 <= status <= 255` (`E501` where it can be outside) |
 | `IO.get_env` | `String -> Option<String>` | Read environment variable |
 | `IO.sleep` | `Nat -> Unit` | Pause execution for N milliseconds |
 | `IO.time` | `Unit -> Nat` | Current Unix time in milliseconds |

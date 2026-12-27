@@ -391,7 +391,7 @@ The `IO` effect is built-in and provides these operations for interacting with t
 | `read_bytes` | `String -> Result<Array<Byte>, String>` | Read entire file as its bytes, unchanged |
 | `write_bytes` | `String, Array<Byte> -> Result<Unit, String>` | Write bytes to file, unchanged |
 | `args` | `Unit -> Array<String>` | Get command-line arguments |
-| `exit` | `Int -> Never` | Exit process with status code |
+| `exit` | `Int -> Never` | Exit process with a status from 0 to 255; `requires(0 <= @Int.0 && @Int.0 <= 255)` |
 | `get_env` | `String -> Option<String>` | Look up environment variable |
 | `sleep` | `Nat -> Unit` | Pause execution for N milliseconds |
 | `time` | `Unit -> Nat` | Current Unix time in milliseconds |

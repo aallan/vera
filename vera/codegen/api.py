@@ -248,6 +248,11 @@ class ExecuteResult:
     work: dict[str, int] = field(default_factory=dict)
 
 
+#: The longest single `time.sleep` an `IO.sleep` makes: the greatest signed
+#: 32-bit count of milliseconds (24 days), which every platform's clock holds.
+SLEEP_STEP_MS = (1 << 31) - 1
+
+
 class _VeraExit(Exception):
     """Sentinel exception raised by IO.exit to abort WASM execution."""
 
@@ -751,8 +756,12 @@ def execute(
     # clean exit code 130 (#599).  Pre-45 this needed a per-import
     # `_VeraExit(130)` launder; see that handler for the full history.
     def host_sleep(_caller: wasmtime.Caller, ms: int) -> None:
-        if ms > 0:
-            time.sleep(ms / 1000.0)
+        # In steps: a `Nat` of milliseconds can be more than Python's clock
+        # counts, and `time.sleep` raises on a duration it cannot (#1502).
+        while ms > 0:
+            step = min(ms, SLEEP_STEP_MS)
+            time.sleep(step / 1000.0)
+            ms -= step
 
     sleep_type = wasmtime.FuncType(
         [wasmtime.ValType.i64()],

@@ -891,6 +891,12 @@ class HostImport:
     #: :data:`HOST_BYTE_RESULT` makes the operation's ``Result<Byte,
     #: String>`` from (#1731).
     byte_result: bool = False
+    #: The precondition of the operation the import serves (``serves``),
+    #: as a built-in's record states its own (:attr:`BuiltinSpec.domain`):
+    #: proved, refused or checked at each call, before the host is handed
+    #: the argument (#1502).  An operation the standard library defines
+    #: writes its `requires` there and has no row.
+    domain: Domain | None = None
 
 
 #: The module function every call of a :attr:`HostImport.byte_result`
@@ -928,13 +934,13 @@ HOST_FAMILIES: tuple[HostFamily, ...] = (
 
 def _io(name: str, params: tuple[str, ...], results: tuple[str, ...],
         *, alloc: bool = False, server: bool = False,
-        byte_result: bool = False) -> HostImport:
+        byte_result: bool = False, domain: Domain | None = None) -> HostImport:
     """An IO operation: the cli world's adapter implements every one, and
     the server world's the four a request handler can use."""
     return HostImport(name, "io", params, results, serves=f"IO.{name}",
                       needs_alloc=alloc,
                       wasi=_BOTH if server else (WASI_CLI,),
-                      byte_result=byte_result)
+                      byte_result=byte_result, domain=domain)
 
 
 def _regex(name: str, params: tuple[str, ...]) -> HostImport:
@@ -963,7 +969,9 @@ _I32_PAIR = ("i32", "i32")
 HOST_IMPORTS: tuple[HostImport, ...] = (
     # --- IO effect operations (#463, #618) ------------------------------
     _io("args", (), _I32_PAIR, alloc=True),
-    _io("exit", ("i64",), ()),
+    # An exit status is what every process host can report exactly: POSIX
+    # gives a waiting parent the low 8 bits (spec §12.4.1.6).
+    _io("exit", ("i64",), (), domain=Domain("0 <= @Int.0 && @Int.0 <= 255")),
     _io("get_env", _I32_PAIR, ("i32",), alloc=True),
     _io("print", _I32_PAIR, (), server=True),
     _io("read_bytes", _I32_PAIR, ("i32",), alloc=True),

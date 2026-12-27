@@ -191,7 +191,9 @@ No import. `IO.write_file(p, s)` is the library function `io_write_file`, compil
 **Import:** `(import "vera" "exit" (func $vera.exit (param i64)))`
 
 **Parameters:**
-- `code` (i64): the exit code.
+- `code` (i64): the exit status, from 0 to 255.
+
+**Precondition:** `requires(0 <= @Int.0 && @Int.0 <= 255)`. POSIX gives a parent that waits for a process the low 8 bits of its status and no more, so 0 to 255 is the range every process host can report exactly: a wider status reads as another one, and `IO.exit(256)` would report success. A call owes the clause as a call of any function owes its precondition (Chapter 6, Section 6.4.2): it is proved, refused (`E501`) or checked at run time (`E532`). The check runs in the module, before the import is called, so no host is handed a status outside the range.
 
 **Behaviour:**
 1. Record the exit code.
@@ -224,9 +226,9 @@ The `execute()` function catches this exception and returns an `ExecuteResult` w
 
 **Behaviour:**
 1. If `ms <= 0`, return immediately.
-2. Otherwise, block the current thread for approximately `ms` milliseconds before returning.
+2. Otherwise, block the current thread for approximately `ms` milliseconds before returning. Every `Nat` is a duration: a host whose clock counts fewer milliseconds than `ms` sleeps in steps, and does not stop the program.
 
-Precision is host-dependent. The Python runtime uses `time.sleep(ms / 1000.0)`. The browser runtime busy-waits on `performance.now()` because `Atomics.wait` is not available on the main thread, so long sleeps block rendering and should be avoided in the browser.
+Precision is host-dependent. The Python runtime uses `time.sleep`, in steps of at most `2^31 - 1` milliseconds. The browser runtime busy-waits on `performance.now()` because `Atomics.wait` is not available on the main thread, so long sleeps block rendering and should be avoided in the browser.
 
 #### 12.4.1.9 IO.time
 
@@ -696,7 +698,7 @@ The browser runtime provides browser-appropriate implementations of IO operation
 | `IO.args` | Returns configurable array (default empty) | Returns CLI arguments |
 | `IO.exit` | Throws `VeraExit` error with exit code | Raises `_VeraExit` exception |
 | `IO.get_env` | Returns `Option.None` (configurable map) | Reads from `os.environ` |
-| `IO.sleep` | Busy-waits on `performance.now()` (main-thread blocking) | `time.sleep(ms / 1000.0)` |
+| `IO.sleep` | Busy-waits on `performance.now()` (main-thread blocking) | `time.sleep`, in steps |
 | `IO.time` | `Date.now()` as BigInt | `int(time.time() * 1000)` |
 | `IO.stderr` | Appends to internal buffer, flushed via `getStderr()` | Writes to `sys.stderr` or capture buffer |
 | `async(Http.get/post(...))` (#841) | Eager: the request fires synchronously (XHR) at the `async(...)` point; `await` returns the buffered outcome | Concurrent: the request runs on a host worker thread; `await` blocks for it |

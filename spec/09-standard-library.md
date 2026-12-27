@@ -385,7 +385,7 @@ The `IO` effect has no type parameters. All IO operations are invoked as qualifi
 | `read_bytes` | `String -> Result<Array<Byte>, String>` | Read a file's bytes as they are, with no decoding or newline translation; returns `Ok(bytes)` or `Err(message)` |
 | `write_bytes` | `String, Array<Byte> -> Result<Unit, String>` | Write bytes to a file as they are; returns `Ok(())` or `Err(message)` |
 | `args` | `Unit -> Array<String>` | Command-line arguments |
-| `exit` | `Int -> Never` | Terminate with exit code (never returns) |
+| `exit` | `Int -> Never` | Terminate with a status from 0 to 255 (never returns); `requires(0 <= @Int.0 && @Int.0 <= 255)` (Chapter 12, Section 12.4.1.6) |
 | `get_env` | `String -> Option<String>` | Look up environment variable; returns `Some(value)` or `None` |
 | `sleep` | `Nat -> Unit` | Pause execution for N milliseconds |
 | `time` | `Unit -> Nat` | Current Unix time in milliseconds |
