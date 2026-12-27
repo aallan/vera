@@ -40,6 +40,11 @@ TRAP_SIGNAL = "trap"
 #: ``contract_violation`` and its message is the contract's own text.
 CONTRACT_SIGNAL = "contract_fail"
 
+#: The import ``IO.exit`` calls, with the exit code.  It is a signal as the
+#: two above are: the host records the code and returns, and the module's
+#: own ``unreachable`` ends the program (:func:`exit_instructions`).
+EXIT_SIGNAL = "exit"
+
 
 @dataclass(frozen=True)
 class TrapKind:
@@ -575,6 +580,31 @@ def signal_instructions(
     ]
 
 
+def exit_instructions() -> list[str]:
+    """The instructions that end a program at ``IO.exit``, its code on the
+    stack: the signal, then the trap.
+
+    The ONE place that decides how a program ends and which endings a clause
+    of the module may intercept (spec §11.8.5, #2099).  Every host and every
+    emitter of a ``try_table`` follows two rules:
+
+    - the module ends the program, by a trap.  No clause of any kind catches
+      a trap, on any host.  A host records what it is told and returns, and
+      never throws to stop the program: a JavaScript engine offers what an
+      import throws to every ``catch_all`` and ``catch_all_ref`` clause on
+      the stack, and wasmtime offers it to none.  Under WASI 0.2 the host
+      stops the component inside ``wasi:cli/exit``, which is a trap too;
+    - a clause keeps only an exception it names by its tag.  A
+      ``catch_all`` drops what it catches, so none is emitted.  Clean-up
+      that must run on every exception goes under a ``catch_all_ref``
+      whose landing runs straight to a ``throw_ref``.
+
+    ``tests/test_exit_through_clauses_2099.py`` holds every corpus module to
+    both.
+    """
+    return [f"call $vera.{EXIT_SIGNAL}", "unreachable"]
+
+
 #: While a module is assembled, every recorded check carries this WAT block
 #: comment on the instruction that IS the check — a signal's ``call``, a
 #: native division — naming the record entry it came from.  The per-module
@@ -670,10 +700,6 @@ INTERNAL_TRAPS: tuple[InternalTrap, ...] = (
     InternalTrap(
         "codegen/assembly.py:_emit_gc_assert_base", "compiler_bug", 1,
         "the VERA_GC_CHECK_MARKS invariant (a debugging knob)",
-    ),
-    InternalTrap(
-        "wasm/calls.py:_translate_qualified_call", "compiler_bug", 1,
-        "after `IO.exit`, which never returns",
     ),
     InternalTrap(
         "codegen/wasi.py:_op_exit", "compiler_bug", 1,

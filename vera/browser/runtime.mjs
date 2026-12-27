@@ -526,18 +526,14 @@ function hostArgs() {
   return allocArrayOfStrings(cliArgs);
 }
 
-/** Sentinel error for IO.exit — mirrors _VeraExit in api.py. */
-class VeraExit extends Error {
-  constructor(code) {
-    super(`IO.exit(${code})`);
-    this.name = 'VeraExit';
-    this.code = Number(code);
-  }
-}
-
-/** vera.exit(code) → throw VeraExit. */
+/**
+ * vera.exit(code) → record the exit code; WASM executes unreachable.
+ * It never throws to stop the program: V8 offers what an import throws to
+ * the module's own clauses (#2099, spec §11.8.5; `exit_instructions` in
+ * vera/trap_registry.py).
+ */
 function hostExit(code) {
-  throw new VeraExit(code);
+  exitCode = Number(code);
 }
 
 /** vera.get_env(namePtr, nameLen) → Option<String> heap ptr. */
@@ -1303,10 +1299,8 @@ export function call(fnName, ...args) {
   try {
     return fn(...args);
   } catch (e) {
-    if (e instanceof VeraExit) {
-      exitCode = e.code;
-      return undefined;
-    }
+    // The trap that follows a recorded exit code is that exit.
+    if (exitCode !== null) return undefined;
     // #1479: everything leaves here named — kind, message and Fix.
     throw classifyTrap(e);
   }
@@ -1378,5 +1372,5 @@ export function getExports() {
     .filter(k => !k.startsWith(RUNTIME_EXPORT_PREFIX));
 }
 
-export { VeraExit, VeraTrap };
+export { VeraTrap };
 export default init;
