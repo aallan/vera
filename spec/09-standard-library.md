@@ -2084,9 +2084,16 @@ Matching is **leftmost-first**. Of all the spans the pattern matches, the one ch
 
 The chosen way gives each group its *value*: the span its last copy matched, or no value when the chosen way passes through the group no times. Group 0 is the whole span.
 
-The definition states the result and does not prescribe a search. For an input of `n` bytes and a pattern whose counted repetitions, written out, have size `s`, a call takes time at most proportional to `(n + 1) × s × (d + 1)`, times the logarithm of `s × (d + 1)`, and memory proportional to `s × (d + 1)` and, for `regex_find_all`, to the spans it reports, where `d` is the depth to which repetitions whose `x` can match the empty span are nested in the pattern (0 when there are none).
+The definition states the result and does not prescribe a search. For an input of `n` bytes and a pattern whose counted repetitions, written out, have size `s`, matching takes time at most proportional to `(n + 1) × s × (d + 1)`, times the logarithm of `s × (d + 1)`, where `d` is the depth to which repetitions whose `x` can match the empty span are nested in the pattern (0 when there are none). Its working memory is proportional to `s × (d + 1)`.
 
-For a fixed pattern the time is linear in the input. The bound is a product: a match can begin at every position, so a character of the input costs what the ways open at it cost. Over a run of letters `[a-z]+@` has two ways open at each, and `[a-z]{1,64}@` has 65. A pattern of `k` letters `a` has up to `k` open over a run of `a`, so a pattern as long as its input can take time proportional to the square of its length. Over a million letters `a`, on an Apple M4 Pro, the reference implementation's native target takes 0.6 s of processor time for `^(a+)+$` with a `b` after them, and 11 s for `[a-z]{1,64}@`.
+Two functions need more than that:
+
+- `regex_find_all` also holds the spans it has found so far, which are never more than `n + 1`. They can be more than it reports: over a run of `a` with a `b` after it, `a*b|a` finds each `a` alone until the `b` makes the whole input one span.
+- `regex_replace` also reads its replacement once, whether or not the pattern matches, and builds its result. For a replacement of `r` bytes and a result of `t` bytes, this adds time and memory proportional to `n + r + t`. When the pattern matches, `t` is the length of the input outside the chosen span plus the length of the expanded replacement, in which each `\` and digit counts the whole of its group's value. So `t` can grow as the product of `n` and `r`.
+
+The text that `regex_find` and `regex_find_all` return is at most `n` bytes.
+
+For a fixed pattern the time matching takes is linear in the input. The bound is a product: a match can begin at every position, so a character of the input costs what the ways open at it cost. Over a run of letters `[a-z]+@` has two ways open at each, and `[a-z]{1,64}@` has 65. A pattern of `k` letters `a` has up to `k` open over a run of `a`, so a pattern as long as its input can take time proportional to the square of its length. Over a million letters `a`, on an Apple M4 Pro, the reference implementation's native target takes 0.6 s of processor time for `^(a+)+$` with a `b` after them, and 11 s for `[a-z]{1,64}@`.
 
 #### Limits
 

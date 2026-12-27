@@ -1261,7 +1261,7 @@ regex_find_all(@String.0, @String.1)             -- returns Result<Array<String>
 regex_replace(@String.0, @String.1, @String.2)   -- returns Result<String, String>
 ```
 
-All four take the input string first and the pattern second; `regex_replace` takes the replacement third. A pattern or a replacement the language below does not have is `Err(msg)`, the message naming the byte and what to write; there is no trap and no pattern that takes exponential time. A call's time is the input's length times the ways the pattern has open at each character: over letters `[a-z]+@` has two open and `[a-z]{1,64}@` has 65, so write a count only where the count matters. The functions are the module's own code, so every target gives the same result (spec §9.6.20).
+All four take the input string first and the pattern second; `regex_replace` takes the replacement third. A pattern or a replacement the language below does not have is `Err(msg)`, the message naming the byte and what to write; there is no trap and no pattern that takes exponential time. Matching takes time proportional to the input's length times the ways the pattern has open at each character: over letters `[a-z]+@` has two open and `[a-z]{1,64}@` has 65, so write a count only where the count matters. `regex_replace` adds the length of its replacement and of its result, and each `\0` to `\9` in the replacement copies the whole of what it names. The functions are the module's own code, so every target gives the same result (spec §9.6.20).
 
 **The pattern language** is small and is not Python's or JavaScript's:
 

@@ -653,9 +653,9 @@ private fn width(@Result<String, String> -> @Nat)
 }
 """
 
-#: A call over an input that grows with @Nat.0, the answer at a size, and the
-#: bytes it may allocate for each byte of input: about half as much again as
-#: it did when it was written.
+#: A call over an input or a replacement that grows with @Nat.0, the answer at
+#: a size, and the bytes it may allocate for each one @Nat.0 counts: about half
+#: as much again as it did when it was written.
 _COSTS: dict[str, tuple[str, Callable[[int], int], int]] = {
     # A backtracking search takes 2^n steps to refuse these two.
     "nested": ('hit(regex_match(string_concat(string_repeat("a", @Nat.0), "b"), "^(a+)+$"))',
@@ -677,6 +677,24 @@ _COSTS: dict[str, tuple[str, Callable[[int], int], int]] = {
     "words": ('size(regex_find_all(string_repeat("ab ", @Nat.0 / 3), "\\\\w+"))', lambda n: n // 3, 900),
     "replace": ('width(regex_replace(string_repeat("a", @Nat.0), "([a-c]+)", "<\\\\1>"))',
                 lambda n: n + 2, 900),
+    # The first match alone is replaced, however many there are.
+    "replace, many matches": ('width(regex_replace(string_repeat("a", @Nat.0), "a", "xy"))',
+                              lambda n: n + 1, 5),
+    # The replacement is read once, whether or not the pattern matches, and the
+    # result is built once: a reader or a builder that copied what it had at
+    # each part would cost n * n.
+    "replacement text, no match": ('width(regex_replace("b", "a", string_repeat("x", @Nat.0)))', lambda n: 1, 3),
+    "replacement text": ('width(regex_replace("a", "a", string_repeat("x", @Nat.0)))', lambda n: n, 5),
+    "replacement parts, no match": ('width(regex_replace("b", "a", string_repeat("\\\\0", @Nat.0)))',
+                                    lambda n: 1, 130),
+    "replacement parts": ('width(regex_replace("a", "a", string_repeat("\\\\0", @Nat.0)))', lambda n: n, 210),
+    "replacement backslashes": ('width(regex_replace("a", "a", string_repeat("\\\\\\\\", @Nat.0)))',
+                                lambda n: n, 200),
+    "replacement parts, no value": ('width(regex_replace("a", "a|(b)", string_repeat("\\\\1", @Nat.0)))',
+                                    lambda n: 0, 220),
+    # Each part copies the group's 1,000 bytes, so the result is 1,000 * n.
+    "a long value, many parts": ('width(regex_replace(string_repeat("a", 1000), "(a+)", '
+                                 'string_repeat("\\\\1", @Nat.0)))', lambda n: 1000 * n, 3_200),
     # 65 and 1,001 threads are live at each position of these two.
     "a class counted": ('hit(regex_match(string_repeat("a", @Nat.0), "[a-z]{1,64}@"))', lambda n: 0, 13_800),
     "a character counted": ('hit(regex_match(string_repeat("a", @Nat.0), "a{0,1000}b"))', lambda n: 0, 176_000),
@@ -740,7 +758,7 @@ def _cost(name: str, n: int) -> tuple[object, int, int]:
 
 @pytest.mark.parametrize("name", list(_COSTS))
 def test_repro_a_call_costs_its_input_once(name: str) -> None:
-    """Linear in the input: twice the input, twice the work."""
+    """Linear in what grows: twice the input or the replacement, twice the work."""
     _, answer, bound = _COSTS[name]
     small, large = _cost(name, 6000), _cost(name, 12000)
     assert (small[0], large[0]) == (answer(6000), answer(12000))
