@@ -1272,21 +1272,27 @@ def test_1441_a_callees_where_helper_is_not_part_of_its_interface(
     `callee_component` hashes a callee's params, return type, contracts and
     type parameters — not its `where` helpers.  That is only safe if a
     caller learns nothing from them, so the premise is measured rather than
-    assumed: a caller that tries to conclude `== 1` from `f`'s postcondition
-    `== lim(())` is REFUTED on the original text, before any edit, because
-    `lim` is opaque across the call boundary.  Editing `lim` therefore moves
-    nothing the caller reads, and replaying it is correct.
+    assumed, on the original text and before any edit.  `lim` is opaque
+    across the call boundary: to the caller `f`'s postcondition `== lim(())`
+    holds a value it has no reading of, and a claim that rests on such a
+    value is neither proved nor refuted (#2097).  So the caller gets one
+    verdict, a runtime check, for the claim `lim`'s contract would prove
+    (`== 1`) and for the claim it would refute (`== 2`).  A caller that read
+    the helper would prove the first and refuse the second.  Editing `lim`
+    therefore moves nothing the caller reads, and replaying it is correct.
     """
     path = tmp_path / "p.vera"
-    seeing = _OPAQUE_HELPER.replace("CALLER_CLAIM", "@Int.result == 1", 1)
-    codes, obligations = _summary(
-        VerificationSession().verify_source(seeing, file=str(path)))
-    assert "E500" in codes, (
-        "a caller CAN see a callee's where-helper contract, so the helper is "
-        f"part of the interface and the closure must reach it — {codes}"
-    )
-    assert [o for o in obligations
-            if (o[0], o[2], o[3]) == ("h", "ensures", "violated")], obligations
+    for claim in ("@Int.result == 1", "@Int.result == 2"):
+        seeing = _OPAQUE_HELPER.replace("CALLER_CLAIM", claim, 1)
+        codes, obligations = _summary(
+            VerificationSession().verify_source(seeing, file=str(path)))
+        verdicts = [o[3] for o in obligations
+                    if (o[0], o[2]) == ("h", "ensures")]
+        assert (codes, verdicts) == ([], ["tier3"]), (
+            "a caller CAN see a callee's where-helper contract, so the helper "
+            "is part of the interface and the closure must reach it — "
+            f"{claim}: {codes} {obligations}"
+        )
 
     blind = _OPAQUE_HELPER.replace("CALLER_CLAIM", "true", 1)
     edited = blind.replace(

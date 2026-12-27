@@ -323,6 +323,17 @@ class Scope:
         """How many binders named *name* are in scope."""
         return sum(1 for binder in self._newest_first() if binder.name == name)
 
+    def outer_index(self, name: str, index: int) -> int | None:
+        """The index ``@name.index`` has in what encloses this scope, or
+        ``None`` where a binder in this scope is the one it names.
+
+        A walk that starts at a node with an empty scope holds only the
+        binders the node declares, so this says which of the node's
+        references are free and what each one names outside it."""
+        if self.resolve(name, index) is not None:
+            return None
+        return index - self.count(name)
+
     def binders(self) -> tuple[Binder, ...]:
         """Every binder in scope, oldest first."""
         return tuple(reversed(list(self._newest_first())))

@@ -108,7 +108,8 @@ import pytest
 from tests import pipeline
 
 pytestmark = pytest.mark.matrix(
-    decides=["vera/verifier.py", "vera/obligations/table.py"])
+    decides=["vera/carriers.py", "vera/verifier.py",
+             "vera/obligations/table.py"])
 
 FILE = "below_head_matrix_1542.vera"
 
@@ -175,7 +176,36 @@ SHAPES = {
     "nested": Shape("Tuple<Option<{C}>, Int>", "Tuple(Some({e}), 0)",
                     "Tuple(Some(@{C}), _) -> obs(@{C}.0), "
                     "Tuple(None, _) -> 0"),
+    "future": Shape("Future<{C}>", "async({e})",
+                    "@Future<{C}> -> obs(await(@Future<{C}>.0))"),
+    "tuple_future": Shape(
+        "Tuple<Future<{C}>, Int>", "Tuple(async({e}), 0)",
+        "Tuple(@Future<{C}>, _) -> obs(await(@Future<{C}>.0))"),
+    "option_future": Shape(
+        "Option<Future<{C}>>", "Some(async({e}))",
+        "Some(@Future<{C}>) -> obs(await(@Future<{C}>.0)), None -> 0"),
+    "future_option": Shape(
+        "Future<Option<{C}>>", "async(Some({e}))",
+        "@Future<Option<{C}>> -> match await(@Future<Option<{C}>>.0) {{ "
+        "Some(@{C}) -> obs(@{C}.0), None -> 0 }}"),
+    "future_future": Shape(
+        "Future<Future<{C}>>", "async(async({e}))",
+        "@Future<Future<{C}>> -> "
+        "obs(await(await(@Future<Future<{C}>>.0)))"),
 }
+
+#: The shapes a `Future` is part of.  The solver has no term for a call of
+#: `async`, so a component read back from one (through a slot, a pattern or a
+#: refined head's own predicate) is disclosed or checked and not proved: P4
+#: asks only that nothing is refused there.  A component `async` is given
+#: where the position states its type is decided, and
+#: `test_a_value_written_in_place_is_decided` holds that.
+FUTURE_SHAPES = frozenset(
+    name for name, shape in SHAPES.items() if "async(" in shape.build)
+#: Those whose construction is itself a call of `async`, not a constructor's
+#: application around one.
+ASYNC_HEADS = frozenset(
+    name for name in FUTURE_SHAPES if SHAPES[name].build.startswith("async("))
 
 POSITIONS = ("let", "call", "destructure", "mbind", "subpattern", "array",
              "map_insert", "map_key", "set_add")
@@ -323,7 +353,14 @@ def _program(cell: Cell, variant: str = "open") -> tuple[str, str]:
         _fn("inner", inner_param, "@Int", "\n  ".join(body)),
         _fn("go", "@Int", "@Int", f"inner({go_arg})", public=True),
     ]
-    return "\n\n".join(parts) + "\n", position_line
+    return _performing("\n\n".join(parts) + "\n"), position_line
+
+
+def _performing(source: str) -> str:
+    """*source* with the effect `async` and `await` have, where it calls
+    them."""
+    return (source.replace("effects(pure)", "effects(<Async>)")
+            if "async(" in source else source)
 
 
 CELLS = [Cell(*c) for c in itertools.product(
@@ -415,9 +452,9 @@ def _reconciles_apart(cell: Cell) -> bool:
     (at a `match` binder or a sub-pattern binder) reported `W004`, the
     binder's checked row with no record, until the settle gave a row no step
     decided its record (#1542): that row is `tier3` now, and those cells
-    hold."""
+    hold.  A join of `async` calls is not one: a call has no leaf row."""
     return (cell.head == "alias" and cell.position == "mbind"
-            and cell.source == "join")
+            and cell.source == "join" and cell.shape not in ASYNC_HEADS)
 
 
 def _nat_unrecorded(cell: Cell, variant: str = "open") -> bool:
@@ -426,22 +463,26 @@ def _nat_unrecorded(cell: Cell, variant: str = "open") -> bool:
     argument.  A construction written in place at a `match` or sub-pattern
     binder is not one: its component's row is recorded and checked where it
     is built (the binder's own row was #1946's `W004` until #1542's settle
-    gave it its record)."""
+    gave it its record).  A call of `async` is one there: it is no
+    construction whose component the alias head hands anything.  Joined at a
+    destructuring it has its row, as a component beside it does."""
     if (cell.head != "alias" or cell.component != "nat" or variant != "open"
             or _front(cell) is not None):
         return False
-    stored = cell.position in ("array", "map_insert")
-    return ((cell.position in ("mbind", "subpattern")
-             and cell.source != "inplace")
-            or (cell.position == "destructure" and cell.source != "inplace")
-            or (stored and (cell.source in ("call", "param", "letbound")
-                            or cell.shape != "tuple")
-                # An array literal's element written in place, or a join,
-                # is checked against the element type its binding expects
-                # (spec §4.12.1, #1948): its `Nat` component has its row.
-                and not (cell.position == "array"
-                         and cell.source in ("call", "param", "letbound",
-                                             "inplace", "join"))))
+    if cell.position == "map_insert":
+        # A join's leaf and a `Tuple`'s component are held to the type the
+        # insert hands them; a value that arrives whole, and a construction
+        # that is the inserted value itself, are not.
+        return cell.source in ("call", "param", "letbound") or (
+            cell.source == "inplace"
+            and not SHAPES[cell.shape].build.startswith("Tuple("))
+    if (cell.position == "destructure" and cell.source == "join"
+            and cell.shape in ASYNC_HEADS | {"tuple_future"}):
+        return False
+    # An array literal's element is checked against the element type its
+    # binding expects (spec §4.12.1, #1948): its `Nat` component has its row.
+    return (cell.position in ("mbind", "subpattern", "destructure")
+            and (cell.source != "inplace" or cell.shape in ASYNC_HEADS))
 
 
 class TrackedOutcome(AssertionError):
@@ -560,14 +601,16 @@ def _alias_xfail(cell: Cell, variant: str = "open") -> list[Any]:
 #: refinement's check at the construction written at the position (the
 #: hand-down's) or at `take`'s refined parameter (the call control's).
 NAT_GUARD = ("nat_guard", "Negative value bound into a @Nat slot")
-CONSTRUCTOR = {"tuple": "Tuple", "option": "Some", "data": "W",
-               "nested": "Some"}
+STORE = {shape: f"{ctor}(…) construction" for shape, ctor in {
+    "tuple": "Tuple", "option": "Some", "data": "W", "nested": "Some",
+    "future_option": "Some"}.items()}
 
 
 def _target_traps(cell: Cell) -> frozenset[tuple[str, str]]:
     """The (kind, first message line) of each trap the target narrowing at
     *cell*'s position raises at the violating argument."""
     comp = COMPONENTS[cell.component]
+    where = STORE.get(cell.shape, "async value")
     refined = (HELD if cell.head == "alias"
                else SHAPES[cell.shape].form.format(C=comp.name))
     traps = set()
@@ -578,8 +621,7 @@ def _target_traps(cell: Cell) -> frozenset[tuple[str, str]]:
         traps.add(NAT_GUARD)
     elif cell.source in ("inplace", "join"):
         traps.add(("contract_violation",
-                   f"Refinement violation in {CONSTRUCTOR[cell.shape]}(…) "
-                   "construction"))
+                   f"Refinement violation in {where}"))
     return frozenset(traps)
 
 
@@ -653,6 +695,10 @@ def test_at_the_satisfying_argument(cell: Cell) -> None:
 
 
 def _p4_param(cell: Cell, variant: str) -> Any:
+    if cell.shape in FUTURE_SHAPES:
+        return pytest.param(
+            cell, variant, id=f"{cell.id}-{variant}",
+            marks=_alias_xfail(cell) if _reconciles_apart(cell) else [])
     marks = ([_expect_failure(_hand_down_reason(cell))]
              if variant == "literal" and cell.id in HAND_DOWN_DISCLOSES
              else _alias_xfail(cell, variant))
@@ -673,6 +719,19 @@ def test_a_provable_component_is_proved(cell: Cell, variant: str) -> None:
                  _head_texts(cell, variant))
     why = _describe(verified, rows)
     reported = {d.error_code for d in (*verified.errors, *verified.warnings)}
+    if cell.shape in FUTURE_SHAPES:
+        # Nothing is refused, and what is not proved is disclosed or checked.
+        statuses = {o.status for o in verified.obligations
+                    if o.line == _line(source, position)}
+        assert not {d.error_code for d in verified.errors} - {"E541"}, why
+        assert "violated" not in statuses, why
+        # The tracked outcome is E541 alone, or beside the disclosure: any
+        # other code fails the cell and is not read as the expected one.
+        _tracked(_reconciles_apart(cell) and "E541" in reported
+                 and reported <= {"E541", "E506"}, why)
+        assert reported <= {"E506"}, why
+        assert not reported or statuses & {"tier3", "tier3_unguarded"}, why
+        return
     tracked = _p4_tracked(cell, variant)
     _tracked(bool(tracked) and bool(reported) and reported <= tracked, why)
     assert not verified.errors, why
@@ -716,7 +775,9 @@ COMPONENT_PATTERN = {"tuple": "Tuple(@Int, _)", "option": "Some(@Int)",
 ARM_CELLS = [
     (position, fact, source, shape, twin)
     for (position, fact), source, shape, twin in itertools.product(
-        ARM_FACTS, ("param", "letbound"), SHAPES, (False, True))]
+        ARM_FACTS, ("param", "letbound"),
+        [shape for shape in SHAPES if shape not in FUTURE_SHAPES],
+        (False, True))]
 
 
 def _arm_program(position: str, fact: str, source: str, shape: str,
@@ -843,6 +904,7 @@ INPLACE_STEPS: dict[str, tuple[str, str, str]] = {
     "map_value": ("Map<Int, {T}>", "map_insert(map_new(), 1, {e})",
                   "map value"),
     "set": ("Set<{T}>", "set_add(set_new(), {e})", "set element"),
+    "future": ("Future<{T}>", "async({e})", "future value"),
 }
 
 
@@ -926,7 +988,7 @@ def _inplace_program(path: tuple[str, ...], comp: str, value: str,
     parts.append(_fn("go", "@Int", "@Int",
                      f"if {req} then {{ f(@Int.0) }} else {{ 0 }}",
                      public=True))
-    return "\n\n".join(parts) + "\n", line
+    return _performing("\n\n".join(parts) + "\n"), line
 
 
 @pytest.mark.parametrize(
