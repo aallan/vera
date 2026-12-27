@@ -6371,7 +6371,9 @@ class SmtContext:
             premises = self.solver.assertions() if keep_premises else None
             self.solver.add(z3.Not(goal))
             result = self.solver.check()
-            if result == z3.sat and self._unstated:
+            # Whether the query below holds every unstated branch entered.
+            entered = result == z3.sat and bool(self._unstated)
+            if entered:
                 # #2072: the model may say that a branch whose condition
                 # nothing states was not entered, and so escape what the
                 # branch teaches, where the run enters it: one arm of every
@@ -6380,7 +6382,8 @@ class SmtContext:
                 # as one question: held one at a time, a second branch left
                 # out stands for the first.  What does not survive is
                 # undecided, and the model read below is the one that did.
-                # These are premises of no proof.
+                # These are premises of no proof, here or where the
+                # remainder search below leaves no model.
                 self.solver.add(*self._unstated)
                 result = self.solver.check()
                 if result == z3.unsat:
@@ -6409,6 +6412,16 @@ class SmtContext:
                 ce = self._reproduced_counterexample()
 
         if result == z3.unsat:
+            if entered:
+                # The remainder search left no model with every unstated
+                # branch entered, so the goal is proved only if it leaves
+                # none without that either.
+                with self._premises(
+                        goal, assumptions, offered, in_range=in_range):
+                    self.solver.add(z3.Not(goal))
+                    result = self._refined_in_fresh_context()[0]
+                if result != z3.unsat:
+                    return SmtResult(status="opaque"), None
             return SmtResult(status="verified"), None
         if result != z3.sat or model is None:
             # A goal whose refutation rests on a stand-in is undecided short
