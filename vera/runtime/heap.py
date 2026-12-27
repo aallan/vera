@@ -11,7 +11,8 @@ functions.  Extracted from `execute()` in `vera/codegen/api.py` (#421).
 from __future__ import annotations
 
 import struct
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any
 
 import wasmtime
 
@@ -166,10 +167,9 @@ def _require_readable(
 
     What unites them is not the call site but the OFFSET's provenance:
     every one is handed a value read out of guest memory rather than
-    returned by an allocator.  The two ``data_ptr`` sites that are not
-    on this list — ``_ShadowGuard.push`` and the String-argument
-    marshaller in ``vera/codegen/api.py`` — are writes at
-    allocator-supplied offsets, which is why they are not in the family.
+    returned by an allocator.  A write at an offset the allocator has
+    just returned goes through :func:`_write_bytes`, whose
+    ``Memory.write`` checks its own bounds.
 
     Raising ``wasmtime.WasmtimeError`` with the ``out of bounds memory
     access`` reason puts the failure on the path ``execute()`` already
@@ -235,8 +235,9 @@ def _read_bytes_at(
 # freed memory.  Same #570/#515/#593 bug class but on the host side.
 #
 # ``_ShadowGuard`` provides exception-safe push/pop discipline.
-# Used by every host builder of a value in several blocks: an array of
-# strings, a ``Request`` and its headers, a ``Result`` around either.
+# Used by every host builder of a value in several blocks (an array of
+# strings, a ``Request`` and its headers, a ``Result`` around either), and
+# by ``call_export``, the one way a host hands the module a value it built.
 #
 # Design: ``__enter__`` snapshots the current ``$gc_sp``;
 # ``__exit__`` resets ``$gc_sp`` to that snapshot, atomically
@@ -409,17 +410,24 @@ def _decode_attrs(
     return dict(_map_items(caller, map_ptr))
 
 
+def _alloc_bytes(
+    caller: wasmtime.Caller, data: bytes,
+) -> tuple[int, int]:
+    """Allocate *data* in WASM memory; returns (ptr, len), which is (0, 0)
+    for no bytes.  The block is not rooted: the caller roots it before its
+    next allocation."""
+    length = len(data)
+    if length == 0:
+        return (0, 0)
+    ptr = _call_alloc(caller, length)
+    _write_bytes(caller, ptr, data)
+    return (ptr, length)
+
 def _alloc_string(
     caller: wasmtime.Caller, s: str,
 ) -> tuple[int, int]:
     """Allocate a string in WASM memory; returns (ptr, len)."""
-    encoded = s.encode("utf-8")
-    length = len(encoded)
-    if length == 0:
-        return (0, 0)
-    ptr = _call_alloc(caller, length)
-    _write_bytes(caller, ptr, encoded)
-    return (ptr, length)
+    return _alloc_bytes(caller, s.encode("utf-8"))
 
 def _alloc_result_ok_string(
     caller: wasmtime.Caller, s: str,
@@ -451,11 +459,7 @@ def _alloc_result_ok_bytes(
     copy; the empty array is ``(0, 0)``.  The ADT is a ``Result<String,
     String>``'s: tag at +0, ptr at +4, len at +8 (#1711).
     """
-    length = len(data)
-    arr_ptr = 0
-    if length:
-        arr_ptr = _call_alloc(caller, length)
-        _write_bytes(caller, arr_ptr, data)
+    arr_ptr, length = _alloc_bytes(caller, data)
     # GC-rooting: ``arr_ptr`` lives only in this Python local across the
     # struct ``_call_alloc``; root it, as _alloc_result_ok_string does.
     with _ShadowGuard(caller) as guard:
@@ -793,6 +797,43 @@ class InstanceCaller:
         return getattr(self._store, attr)
 
 
+#: An argument of an exported function as the host has it: a number passes
+#: as it is, ``bytes`` are a ``String``'s UTF-8 and pass as the ``(ptr,
+#: len)`` of a block that holds them, and a function builds a value in the
+#: module's heap and returns its pointer.
+HostArgument = int | float | bytes | Callable[[wasmtime.Caller], int]
+
+
+def call_export(
+    caller: wasmtime.Caller, func: wasmtime.Func,
+    arguments: Sequence[HostArgument],
+) -> Any:
+    """Call the module's exported *func*, building in its heap each argument
+    that is not a number, and return what it returns.
+
+    The host is the calling frame of an exported function, so it does what a
+    compiled caller does (spec §12.5.4): it roots each argument it allocates
+    before the next allocation, and holds them all until the call returns.
+    The function does not do it for the host: one that allocates nothing in
+    its own frame never roots its parameters, whatever the functions it
+    calls allocate (#2100).
+    """
+    if all(isinstance(argument, (int, float)) for argument in arguments):
+        # Nothing to root, and a module with no heap has no shadow stack.
+        return func(caller, *arguments)
+    values: list[int | float] = []
+    with _ShadowGuard(caller) as guard:
+        for argument in arguments:
+            if isinstance(argument, bytes):
+                ptr, length = _alloc_bytes(caller, argument)
+                values += [guard.push(ptr), length]
+            elif isinstance(argument, (int, float)):
+                values.append(argument)
+            else:
+                values.append(guard.push(argument(caller)))
+        return func(caller, *values)
+
+
 def build_request_adt(
     caller: wasmtime.Caller,
     layout: object,
@@ -814,9 +855,8 @@ def build_request_adt(
     the string allocations, the Map wrapper, and the ADT body itself
     each get a ``guard.push`` so a GC triggered by a later allocation
     in the sequence cannot sweep an earlier one.  The guard's exit
-    restores ``gc_sp``; the returned pointer is then rooted by the
-    handler function's own GC prologue when passed as its parameter
-    (no allocation happens in between).
+    restores ``gc_sp``, so the returned pointer is the caller's to root:
+    :func:`call_export` holds it until the handler returns.
     """
     field_offsets = layout.field_offsets  # type: ignore[attr-defined]
     total_size = layout.total_size  # type: ignore[attr-defined]

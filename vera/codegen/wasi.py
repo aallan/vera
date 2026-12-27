@@ -2968,9 +2968,10 @@ def _serve_handle(
     Rooting: mp/pp/w/buf are shadow-pushed across the allocation
     window, through the module's own push (#1719), and popped together
     after the Request ADT is built by restoring the ``$gc_sp`` saved
-    before them (the
-    ADT itself needs no push — ``handle``'s own GC prologue roots its
-    parameter, and no allocation happens in between).  The headers
+    before them.  The ADT is then pushed, and stays rooted until
+    ``handle`` returns: the adapter is its calling frame, and a function
+    that allocates nothing in its own frame roots no parameter (spec
+    §12.5.4, #2100).  The headers
     are the module's own ``Map<String, String>``, built by one call of
     its exported ``map_from_arrays$ks_vs`` from two rooted arrays
     (#1676).  The ``;; root:`` markers are load-bearing for the
@@ -3409,8 +3410,12 @@ def _serve_handle(
     global.set $gc_sp
     ;; ---- the verified handler ----
     local.get $adt
+    call $shadow_push ;; root: request
+    local.get $adt
     call $vera_handle
     local.set $resp
+    local.get $sp0
+    global.set $gc_sp
     ;; ---- decode Response {{status i64, headers i32, body pair}} ----
     local.get $resp
     i64.load offset={s_off}

@@ -426,11 +426,7 @@ class TestTheDecodersAreBoundsChecked:
         in #1731.)
 
         Enumerated from the code (`memory.data_ptr` followed by a raw
-        slice) rather than from memory, so the claim is checkable.  The
-        two remaining `data_ptr` sites in the tree are WRITES into
-        just-allocated regions at allocator-supplied offsets
-        (`_ShadowGuard.push`, the String-argument marshaller in
-        `codegen/api.py`) and are not part of this family.
+        slice) rather than from memory, so the claim is checkable.
         """
         size, caller = self._memory_and_caller()
         for reader, width, name in [
