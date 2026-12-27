@@ -1024,9 +1024,9 @@ class _Instantiation:
     fixed_by_a_sibling: bool = False
     #: Whether the argument is a value the verifier's construction descent
     #: decides where it is stored (a `map_insert` key or value, a `set_add`
-    #: element, as an array literal's element is, #1943): it is held to the
-    #: declared `Nat` whatever instance the call is at, so a value the
-    #: solver refutes is refused there.
+    #: element, the value `async` is given, as an array literal's element is,
+    #: #1943): it is held to the declared `Nat` whatever instance the call is
+    #: at, so a value the solver refutes is refused there.
     decided_at_the_store: bool = False
 
 
@@ -1049,7 +1049,8 @@ _BUILTIN_AT_NAT: dict[tuple[str, int], _Instantiation] = {
     ("async", 0): _Instantiation(_fn(
         "@Int -> @Int",
         "let @Future<Nat> = async(ARG);\n"
-        "  let @Int = await(@Future<Nat>.0);\n  @Int.0", effects="<Async>")),
+        "  let @Int = await(@Future<Nat>.0);\n  @Int.0", effects="<Async>"),
+        decided_at_the_store=True),
     ("map_insert", 1): _Instantiation(_fn(
         "@Int -> @Int",
         'let @Map<Nat, String> = map_insert(map_new(), ARG, "v");\n'
