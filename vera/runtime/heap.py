@@ -1,8 +1,8 @@
 """WASM heap marshalling helpers for the Vera runtime.
 
 Memory read/write, shadow-stack GC rooting, wrapper-ADT handle tagging,
-building and reading a map through the module's own exports, and
-Result/Option/Array allocation -- all
+calling the two library functions a handler's host calls
+(`vera.prelude.HOST_CALLED`), and Result/Option/Array allocation -- all
 parameterised by the `wasmtime.Caller` (memory is reached via
 `runtime_item(caller, "memory")`, which reads `caller[runtime_export("memory")]`), so they are plain module-level
 functions.  Extracted from `execute()` in `vera/codegen/api.py` (#421).
