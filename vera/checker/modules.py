@@ -709,10 +709,9 @@ class ModulesMixin:
         them with none of its imports in scope sent every such name to the
         checker's last resort, which made an opaque placeholder of it.  The
         placeholder usually spelled the imported type exactly, and that hid
-        the gap — but not always: a module importing a user ``data
-        Decimal<T>`` registered ``unwrap(@Decimal<Int>)`` as the BUILT-IN
-        ``Decimal``, whose branch drops type arguments, and the importer
-        then refused a valid call (E202) that checked clean with the module
+        the gap — but not always: a module importing a user data type of
+        a built-in's name read it as the BUILT-IN, whose branch dropped
+        the type arguments, and the importer then refused a valid call (E202) that checked clean with the module
         as the entry.  So each registration is given the data types its
         module imports first, from the one derivation of what a namespace
         imports (:func:`vera.module_view.imported_data_types`), taken from

@@ -305,6 +305,7 @@ vera/
 ├── CONTRIBUTING.md                # Contributor guidelines
 ├── CHANGELOG.md                   # Version history
 ├── LICENSE                        # MIT licence
+├── THIRD_PARTY_LICENSES.md        # Notices of the work Vera derives from or copies
 ├── spec/                          # Language specification, a file per chapter
 ├── vera/                          # Reference compiler (Python)
 │   ├── grammar.lark               #   Lark LALR(1) grammar
@@ -356,7 +357,7 @@ If you use Vera in your research, please cite:
 
 ## Licence
 
-Vera is licensed under the [MIT License](LICENSE).
+Vera is licensed under the [MIT License](LICENSE). The notices of FDLIBM and the Unicode Character Database, the sources of some of its files, are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 Every dependency Vera redistributes is under a permissive licence compatible with MIT. `scripts/check_licenses.py` enforces this for the Python side on every commit that changes `pyproject.toml` and in CI, checking installed packages transitively; the npm packages the VS Code extension bundles are listed here, and no gate checks them.
 

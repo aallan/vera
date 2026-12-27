@@ -772,9 +772,8 @@ class InferenceMixin:
         its ``(ptr, len)`` pair as a pointer.  A name this namespace writes
         always carries the declaration's arity (the checker refuses any
         other, E135), so the count separates the two exactly when they
-        differ.  When they agree — a built-in ``Decimal`` beside
-        ``data Decimal`` — the checker gives both one type, and so does
-        this.  A bare spelling is the declaration's, as the #772 bare head
+        differ.  When they agree, the checker gives both one type, and so
+        does this.  A bare spelling is the declaration's, as the #772 bare head
         of a generic declaration's value is.  *arity* is the argument count
         of a caller that has the name without its arguments.
         """
@@ -1038,7 +1037,7 @@ class InferenceMixin:
 
         The result-value type of a ``SlotRef`` or ``ResultRef``: ``"i64"`` for
         Int/Nat, ``"f64"`` for Float64, ``"i32"`` for Bool/Byte and pointer-
-        represented types (ADTs, Decimal/Map/Set handles, closure pointers),
+        represented types (ADTs, Map and Set headers, closure pointers),
         ``"i32_pair"`` for the two-word String/Array representation, or ``None``
         for Unit / unknown.
 
@@ -1074,7 +1073,7 @@ class InferenceMixin:
         # built-in reading of the name — a heap pointer, whatever the
         # container of that name would have been.  The `_adt_type_names`
         # test at the bottom of this chain used to sit BELOW the pair,
-        # Future and Map/Set/Decimal arms, so only the names no built-in
+        # Future and Map/Set arms, so only the names no built-in
         # claimed ever reached it.
         if self._declares_adt(resolved):
             return "i32"
@@ -1109,8 +1108,8 @@ class InferenceMixin:
         # everywhere rather than relying on that guard staying put.
         if self._declares_adt(resolved):
             return "i32"
-        # Opaque handle types — i32 handles managed by host runtime
-        if base in ("Decimal", "Map", "Set"):
+        # A Map or a Set: a pointer to its header.
+        if base in ("Map", "Set"):
             return "i32"
         # Function type aliases → i32 (closure pointer).  Resolved through the
         # shared transitive resolver so an alias chain (`type MyFn = InnerFn;`,
@@ -1219,11 +1218,11 @@ class InferenceMixin:
         if name.startswith("Future<") and name.endswith(">"):
             inner = name[7:-1]
             return self._slot_name_to_wasm_type(inner, _seen)
-        # Map/Set/Decimal are opaque host-import handles (i32).  A clone is
+        # A Map or a Set is a pointer to its header (i32).  A clone is
         # named after a container's bare head (#772), so `option_unwrap_or$Set`
-        # binds a bare `Set`: it is the same handle.
+        # binds a bare `Set`: it is the same pointer.
         if (name.startswith("Map<") or name.startswith("Set<")
-                or name in ("Map", "Set", "Decimal")):
+                or name in ("Map", "Set")):
             return "i32"
         base = name.split("<")[0] if "<" in name else name
         # Function type aliases are closure pointers (i32) — resolved

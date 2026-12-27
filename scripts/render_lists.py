@@ -32,10 +32,6 @@ between a pair of `render_lists` markers in the file that shows it:
   registry's ``HOST_IMPORTS`` (``vera/builtins.py``), into the browser
   runtime's roster (``vera/browser/runtime.mjs``), which its import object
   holds every module's imports to.
-- ``handle-tag``: the bit a wrapper ADT sets on the host handle it stores,
-  ``HANDLE_TAG`` in ``vera/heap_layout.py``, into the browser runtime
-  (``vera/browser/runtime.mjs``), which tags a handle it wraps with it as the
-  compiled module and the Python host do.
 - ``heap-ceiling``: the address the heap stays below, ``HEAP_CEILING`` in
   ``vera/heap_layout.py``, into the standard library's ``IO.read_line``
   (``vera/library/io.vera``), whose read it bounds (#1731).
@@ -43,6 +39,9 @@ between a pair of `render_lists` markers in the file that shows it:
   end in ";", ``html.entities.html5`` in Python's standard library, into the
   standard library's ``html_parse`` (``vera/library/html.vera``), which reads
   them (#1731).
+- ``unicode-version``: the version of Unicode the text built-ins read,
+  ``VERSION`` in ``scripts/unicode_tables.py``, into spec chapter 9,
+  SKILL.md and THIRD_PARTY_LICENSES.md (#509).
 - ``element-sizes``: the bytes a (pointer, length) pair element takes in an
   array, ``PAIR_BYTES`` in ``vera/heap_layout.py``, into the browser runtime,
   which lays out the arrays of strings it builds with them as the compiled
@@ -92,6 +91,10 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from unicode_tables import VERSION
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = "limitations.json"
@@ -735,41 +738,6 @@ def roster_blocks(
 
 
 # ---------------------------------------------------------------------------
-# The wrapper handle's tag bit
-# ---------------------------------------------------------------------------
-
-
-def handle_tag() -> int:
-    """The bit a wrapper ADT sets on the host handle it stores, from the
-    module that is its one source.  The caller puts the tree's root first on
-    `sys.path`."""
-    from vera.heap_layout import HANDLE_TAG
-
-    return HANDLE_TAG
-
-
-def render_handle_tag(tag: int) -> str:
-    """The browser runtime's constant, as it belongs between its markers."""
-    return (
-        "// The bit a wrapper ADT sets on the host handle it stores (#578), so the\n"
-        "// collector's conservative scan never reads the handle as a heap address:\n"
-        "// HANDLE_TAG in vera/heap_layout.py.  scripts/render_lists.py writes this block.\n"
-        f"const HANDLE_TAG = {tag:#x};\n"
-    )
-
-
-def handle_tag_blocks(root: Path, tag: int) -> tuple[list[Rendered], list[str]]:
-    """The browser runtime's tag as it is and as `tag` renders it, and every
-    reason it cannot be rendered."""
-    read = _read(root, ROSTER, {"handle-tag"})
-    if isinstance(read, str):
-        return [], [read]
-    text, spans = read
-    start, end = spans["handle-tag"]
-    return [Rendered(ROSTER, "handle-tag", text[start:end], render_handle_tag(tag))], []
-
-
-# ---------------------------------------------------------------------------
 # The heap's ceiling
 # ---------------------------------------------------------------------------
 
@@ -1175,6 +1143,41 @@ def type_rule_blocks(
 
 
 # ---------------------------------------------------------------------------
+# The Unicode version
+# ---------------------------------------------------------------------------
+
+#: The documents that name the version of Unicode the text built-ins read,
+#: and the line that does: the spec, SKILL.md, and the heading over the data
+#: files' licence.
+UNICODE_VERSION_TARGETS = {
+    SPEC: "The version is Unicode {}.\n",
+    "SKILL.md": "The version is Unicode {}.\n",
+    "THIRD_PARTY_LICENSES.md": "## Unicode Character Database {}\n",
+}
+
+
+def unicode_version() -> str:
+    """The version `scripts/unicode_tables.py` pins, its one source."""
+    return VERSION
+
+
+def unicode_version_blocks(root: Path, version: str) -> tuple[list[Rendered], list[str]]:
+    """The line that names the version, in each document that does, as it is
+    and as `version` renders it, and every reason it cannot be rendered."""
+    blocks: list[Rendered] = []
+    errors: list[str] = []
+    for path, line in UNICODE_VERSION_TARGETS.items():
+        read = _read(root, path, {"unicode-version"})
+        if isinstance(read, str):
+            errors.append(read)
+            continue
+        text, spans = read
+        blocks.append(Rendered(path, "unicode-version", text[slice(*spans["unicode-version"])],
+                               line.format(version)))
+    return blocks, errors
+
+
+# ---------------------------------------------------------------------------
 # The whole tree
 # ---------------------------------------------------------------------------
 
@@ -1184,10 +1187,12 @@ def _targets(root: Path) -> dict[str, set[str]]:
     for path in GRAMMARS:
         targets[path].update(BUILTIN_BLOCKS)
     targets.setdefault(ROSTER, set()).update(
-        {"host-imports", "handle-tag", "element-sizes"})
+        {"host-imports", "element-sizes"})
     targets.setdefault(IO_LIBRARY, set()).add("heap-ceiling")
     targets.setdefault(HTML_LIBRARY, set()).add("named-references")
     targets.setdefault(SPEC, set()).update(SIGNATURE_BLOCKS)
+    for path in UNICODE_VERSION_TARGETS:
+        targets.setdefault(path, set()).add("unicode-version")
     for path in RESERVED_TARGETS:
         targets.setdefault(path, set()).add("reserved-names")
     for path in TYPE_RULE_TARGETS:
@@ -1203,9 +1208,9 @@ def _targets(root: Path) -> dict[str, set[str]]:
 def plan(
     root: Path, *, effects: Sequence[str] | None = None,
     host_rows: Sequence[tuple[str, str, str]] | None = None,
-    tag: int | None = None,
     ceiling: int | None = None,
     references: dict[str, str] | None = None,
+    unicode: str | None = None,
     pair: int | None = None,
     known_signatures: dict[str | None, dict[str, str]] | None = None,
     reserved: tuple[Sequence[str], Sequence[str]] | None = None,
@@ -1214,9 +1219,9 @@ def plan(
     builtins: dict[str, list[str]] | None = None,
 ) -> tuple[list[Rendered], list[str]]:
     """Every block in the tree, as it is and as its source renders it, and
-    every reason a block cannot be rendered.  `effects`, `host_rows`, `tag`,
-    `ceiling`, `references`, `pair`, `known_signatures`, `reserved`, `commands`,
-    `rules` and `builtins` stand in for the registries; by default the tree's
+    every reason a block cannot be rendered.  `effects`, `host_rows`,
+    `ceiling`, `references`, `unicode`, `pair`, `known_signatures`, `reserved`,
+    `commands`, `rules` and `builtins` stand in for the registries; by default the tree's
     own are read."""
     names = list(effects) if effects is not None else effect_names()
     blocks, errors = effect_blocks(root, names)
@@ -1224,10 +1229,11 @@ def plan(
         builtin_name_blocks(root, builtins if builtins is not None else builtin_names()),
         limitation_blocks(root),
         roster_blocks(root, host_rows if host_rows is not None else host_import_rows()),
-        handle_tag_blocks(root, tag if tag is not None else handle_tag()),
         heap_ceiling_blocks(root, ceiling if ceiling is not None else heap_ceiling()),
         named_reference_blocks(
             root, references if references is not None else named_references()),
+        unicode_version_blocks(
+            root, unicode if unicode is not None else unicode_version()),
         element_size_blocks(
             root, pair if pair is not None else pair_bytes()),
         signature_blocks(

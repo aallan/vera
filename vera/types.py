@@ -756,8 +756,7 @@ def value_width(t: Type | None) -> str | None:
 
     `Int` and `Nat` are an ``i64``, `Float64` an ``f64``, `Bool` and `Byte`
     an ``i32``; `String` and `Array<T>` a ``(ptr, len)`` pair, ``i32_pair``;
-    every other data type, the host handles of `Map`, `Set` and `Decimal`
-    among them, an ``i32`` pointer, and so is a function value, a closure;
+    every other data type, `Map` and `Set` among them, an ``i32`` pointer, and so is a function value, a closure;
     `Future<T>` is held as `T` is (#841), and a refinement as its base.
     `Unit` and `Never` hold nothing.  A type variable has no width of its
     own: only a generic's template holds one, and code generation lays a

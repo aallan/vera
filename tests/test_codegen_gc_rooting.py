@@ -1061,14 +1061,12 @@ public fn main(-> @Int)
         monkeypatch.setenv("VERA_EAGER_GC", "1")
         assert _run(src) == 300
 
-    def test_decimal_from_string_wrapper_survives_eager_gc(
+    def test_decimal_from_string_survives_eager_gc(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """``decimal_from_string`` builds a Decimal wrapper, then wraps it
-        in ``Option.Some`` via ``_alloc_option_some_i32``; the helper roots
-        the wrapper across the struct alloc.  300x under eager GC the
-        Decimal reads back as "3.14" — pre-fix the wrapper could be swept /
-        Phase-2c-decref'd before the ``Some`` payload stored it."""
+        """``decimal_from_string`` builds a Decimal and its digits, then the
+        ``Option.Some`` that holds it: 300x under eager GC the Decimal
+        reads back as "3.14"."""
         src = """
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)

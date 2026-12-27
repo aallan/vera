@@ -15,8 +15,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parent.parent
 
 #: The licence files both archives carry: Vera's own, and the notices of the
-#: work its files are derived from (FDLIBM's, for `vera/library/math.vera`),
-#: which `pyproject.toml`'s `license-files` names.
+#: work its files are derived from or copy (FDLIBM's, for
+#: `vera/library/math.vera`, and the Unicode Character Database's, for
+#: `vera/library/unicode.vera` and a test fixture), which `pyproject.toml`'s `license-files` names.
 LICENCE_FILES = ("LICENSE", "THIRD_PARTY_LICENSES.md")
 
 

@@ -54,7 +54,7 @@ where {
       match vq_text(@Array<Array<Byte>>.0[@Nat.0], "a header name") {
         Err(@String) -> Err(@String.0),
         Ok(@String) -> {
-          let @String = string_lower(@String.0);
+          let @String = vera_ascii_lower(@String.0);
           match vq_text(@Array<Array<Byte>>.0[@Nat.0 + 1], string_concat("the value of ", @String.0)) {
             Err(@String) -> Err(@String.0),
             Ok(@String) -> {
@@ -136,7 +136,7 @@ where {
     ensures(true)
     effects(pure)
   {
-    let @String = string_lower(@String.1);
+    let @String = vera_ascii_lower(@String.1);
     if !vs_token(@String.2) then {
       Some("the response header name '\(@String.2)' is not a token (RFC 9110 section 5.1)")
     } else {
@@ -186,7 +186,7 @@ where {
       false
     } else {
       if @Nat.0 == 0 && (@Bool.0 || @Int.0 == 304) then {
-        string_is_digit(@String.0)
+        string_length(@String.0) > 0 && array_all(string_to_bytes(@String.0), fn(@Byte -> @Bool) effects(pure) { byte_to_int(@Byte.0) >= 48 && byte_to_int(@Byte.0) <= 57 })
       } else {
         @String.0 == "\(@Nat.0)"
       }

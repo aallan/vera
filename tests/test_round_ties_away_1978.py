@@ -51,7 +51,7 @@ from tests.node_helpers import harness_command, needs_node as _needs_node
 pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/calls_math.py",
     "vera/verifier.py",
-    "vera/runtime/decimal.py",
+    "vera/library/decimal.vera",
     "vera/browser/runtime.mjs",
 ])
 

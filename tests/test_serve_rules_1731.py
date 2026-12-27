@@ -68,8 +68,8 @@ RULES: dict[str, Rule] = {
     # A component's host gives names in lower case, so a rule left out would
     # not show there; one that changes the case does.
     "a header name's case": Rule(
-        "string_lower(@String.0);\n          match vq_text",
-        "string_upper(@String.0);\n          match vq_text",
+        "vera_ascii_lower(@String.0);\n          match vq_text",
+        "vera_ascii_upper(@String.0);\n          match vq_text",
         HEADER_ECHO.replace('"x-"', '"X-"'), _get("x-a: 1"),
         (200, ""), (200, "X-A=1")),
     "a header value is UTF-8": Rule(
@@ -103,7 +103,7 @@ RULES: dict[str, Rule] = {
         '@String.0 == "\\(@Nat.0)"', "false", RESPONSE_FROM_THE_CLIENT,
         _write(200, "hello", "5"), (200, "hello"), (500, None)),
     "a HEAD response may have a GET's Content-Length": Rule(
-        "string_is_digit(@String.0)", "false", RESPONSE_FROM_THE_CLIENT,
+        "byte_to_int(@Byte.0) <= 57", "byte_to_int(@Byte.0) <= 56", RESPONSE_FROM_THE_CLIENT,
         _write(200, "", "9", "HEAD"), (200, ""), (500, None)),
     "a 204 has no Content-Length": Rule(
         "if @Int.0 == 204 then", "if @Int.0 == 200 then", RESPONSE_FROM_THE_CLIENT,
@@ -292,3 +292,13 @@ def test_the_registry_does_not_list_them() -> None:
 
     assert not _HOST_CALLED & BUILTINS.keys()
     assert _HOST_CALLED <= prelude.library_function_names()
+
+
+def test_repro_a_handler_holds_no_unicode_table() -> None:
+    """HTTP's names and numbers are ASCII, so no rule reads one through a
+    built-in that knows every character: those bring 37 KB of tables."""
+    typed = pipeline.typed(HEADER_ECHO, file="h.vera")
+    declared = set(re.findall(
+        r"^(?:private|public) fn (\w+)", prelude.library_source("unicode"), re.M))
+    assert {"vera_nd", "vera_lower_rows", "string_lower"} <= declared
+    assert typed.library & declared == set()

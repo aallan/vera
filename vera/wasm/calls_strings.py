@@ -2,15 +2,14 @@
 
 Handles: string_length, string_concat, string_slice, string_char_code,
 string_from_char_code, string_repeat, string_contains, string_starts_with,
-string_ends_with, string_strip, string_upper, string_lower, string_index_of,
-string_replace, string_split, string_join, plus to-string conversions
+string_ends_with, string_index_of, string_replace, string_split, string_join,
+string_lines, string_pad_start and string_pad_end, plus to-string conversions
 (int_to_string, bool_to_string, byte_to_string, float_to_string).
 
-Also handles #470 utilities (string_lines, string_words, string_pad_start,
-string_pad_end, string_trim_start, string_trim_end).  The character
-boundary, string_chars, string_reverse, the string classifiers and
-string_capitalize are library functions written in Vera
-(vera/library/string.vera, #509).
+The rest are library functions written in Vera: the character boundary,
+string_chars and string_reverse in vera/library/string.vera, and what reads a
+character's class or case, string_strip, the trims, string_words and
+string_graphemes among them, in vera/library/unicode.vera (#509).
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ from vera.wasm.helpers import (
     WasmSlotEnv,
     alloc_elements,
     copy_bytes,
-    emit_is_ascii_whitespace,
     extend_value,
     gc_shadow_push,
     repeat_bytes,
@@ -718,26 +716,6 @@ class CallsStringsMixin:
             f"local.get {length}",
         ]
 
-    def _translate_strip(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """Translate strip(s) → String (i32_pair).
-
-        ``string_strip(s)`` is exactly the composition of
-        ``string_trim_start`` and ``string_trim_end``, so this
-        delegates to ``_translate_trim`` with both flags set.
-        Routing through one shared implementation guarantees the
-        whitespace predicate (the six bytes spec §9.6.22 names —
-        tab(9), LF(10), VT(11), FF(12), CR(13), space(32)) stays in
-        sync between strip and the two one-sided trim functions.
-        Previously this method open-coded a narrower set
-        ({tab, LF, CR, space}) that diverged from ``_translate_trim``
-        once VT/FF were added in the #470 series.  Allocates a new
-        buffer and copies the trimmed content (so no interior
-        pointer is returned).
-        """
-        return self._translate_trim(arg, env, trim_start=True, trim_end=True)
-
     # -----------------------------------------------------------------
     # String search builtins
     # -----------------------------------------------------------------
@@ -1047,171 +1025,6 @@ class CallsStringsMixin:
     # -----------------------------------------------------------------
     # String transformation builtins
     # -----------------------------------------------------------------
-
-    def _translate_to_upper(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """Translate to_upper(s) → String (i32_pair).
-
-        Allocates a new buffer of the same size and converts ASCII
-        lowercase letters (97–122) to uppercase by subtracting 32.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-
-        self.needs_alloc = True
-
-        ptr = self.alloc_local("i32")
-        slen = self.alloc_local("i32")
-        dst = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
-        byte = self.alloc_local("i32")
-
-        ins: list[str] = []
-
-        ins.extend(arg_instrs)
-        ins.append(f"local.set {slen}")
-        ins.append(f"local.set {ptr}")
-
-        # Allocate same-size buffer
-        ins.append(f"local.get {slen}")
-        ins.append("call $alloc")
-        ins.append(f"local.set {dst}")
-        ins.extend(gc_shadow_push(dst))
-
-        # Transform loop
-        ins.append("i32.const 0")
-        ins.append(f"local.set {idx}")
-        ins.append("block $brk_tu")
-        ins.append("  loop $lp_tu")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    local.get {slen}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_tu")
-        # Load byte
-        ins.append(f"    local.get {ptr}")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append(f"    local.set {byte}")
-        # Check: 97 <= byte <= 122 (lowercase ASCII)
-        ins.append(f"    local.get {byte}")
-        ins.append("    i32.const 97")
-        ins.append("    i32.ge_u")
-        ins.append(f"    local.get {byte}")
-        ins.append("    i32.const 122")
-        ins.append("    i32.le_u")
-        ins.append("    i32.and")
-        ins.append("    if")
-        # Store byte - 32
-        ins.append(f"      local.get {dst}")
-        ins.append(f"      local.get {idx}")
-        ins.append("      i32.add")
-        ins.append(f"      local.get {byte}")
-        ins.append("      i32.const 32")
-        ins.append("      i32.sub")
-        ins.append("      i32.store8 offset=0")
-        ins.append("    else")
-        # Store byte as-is
-        ins.append(f"      local.get {dst}")
-        ins.append(f"      local.get {idx}")
-        ins.append("      i32.add")
-        ins.append(f"      local.get {byte}")
-        ins.append("      i32.store8 offset=0")
-        ins.append("    end")
-        # idx++
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {idx}")
-        ins.append("    br $lp_tu")
-        ins.append("  end")
-        ins.append("end")
-
-        # Result: (dst, slen)
-        ins.append(f"local.get {dst}")
-        ins.append(f"local.get {slen}")
-        return ins
-
-    def _translate_to_lower(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """Translate to_lower(s) → String (i32_pair).
-
-        Allocates a new buffer of the same size and converts ASCII
-        uppercase letters (65–90) to lowercase by adding 32.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-
-        self.needs_alloc = True
-
-        ptr = self.alloc_local("i32")
-        slen = self.alloc_local("i32")
-        dst = self.alloc_local("i32")
-        idx = self.alloc_local("i32")
-        byte = self.alloc_local("i32")
-
-        ins: list[str] = []
-
-        ins.extend(arg_instrs)
-        ins.append(f"local.set {slen}")
-        ins.append(f"local.set {ptr}")
-
-        ins.append(f"local.get {slen}")
-        ins.append("call $alloc")
-        ins.append(f"local.set {dst}")
-        ins.extend(gc_shadow_push(dst))
-
-        ins.append("i32.const 0")
-        ins.append(f"local.set {idx}")
-        ins.append("block $brk_tl")
-        ins.append("  loop $lp_tl")
-        ins.append(f"    local.get {idx}")
-        ins.append(f"    local.get {slen}")
-        ins.append("    i32.ge_u")
-        ins.append("    br_if $brk_tl")
-        ins.append(f"    local.get {ptr}")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.add")
-        ins.append("    i32.load8_u offset=0")
-        ins.append(f"    local.set {byte}")
-        # Check: 65 <= byte <= 90 (uppercase ASCII)
-        ins.append(f"    local.get {byte}")
-        ins.append("    i32.const 65")
-        ins.append("    i32.ge_u")
-        ins.append(f"    local.get {byte}")
-        ins.append("    i32.const 90")
-        ins.append("    i32.le_u")
-        ins.append("    i32.and")
-        ins.append("    if")
-        ins.append(f"      local.get {dst}")
-        ins.append(f"      local.get {idx}")
-        ins.append("      i32.add")
-        ins.append(f"      local.get {byte}")
-        ins.append("      i32.const 32")
-        ins.append("      i32.add")
-        ins.append("      i32.store8 offset=0")
-        ins.append("    else")
-        ins.append(f"      local.get {dst}")
-        ins.append(f"      local.get {idx}")
-        ins.append("      i32.add")
-        ins.append(f"      local.get {byte}")
-        ins.append("      i32.store8 offset=0")
-        ins.append("    end")
-        ins.append(f"    local.get {idx}")
-        ins.append("    i32.const 1")
-        ins.append("    i32.add")
-        ins.append(f"    local.set {idx}")
-        ins.append("    br $lp_tl")
-        ins.append("  end")
-        ins.append("end")
-
-        ins.append(f"local.get {dst}")
-        ins.append(f"local.get {slen}")
-        return ins
 
     def _translate_index_of(
         self,
@@ -2107,143 +1920,6 @@ class CallsStringsMixin:
         return ins
 
     # ==================================================================
-    # #470 — string_trim_start / string_trim_end.  One-sided variants
-    # of string_strip.  ASCII whitespace only.
-    # ==================================================================
-
-    def _translate_string_trim_start(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """string_trim_start(s): drop leading whitespace."""
-        return self._translate_trim(arg, env, trim_start=True, trim_end=False)
-
-    def _translate_string_trim_end(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """string_trim_end(s): drop trailing whitespace."""
-        return self._translate_trim(arg, env, trim_start=False, trim_end=True)
-
-    def _translate_trim(
-        self,
-        arg: ast.Expr,
-        env: WasmSlotEnv,
-        *,
-        trim_start: bool,
-        trim_end: bool,
-    ) -> list[str] | None:
-        """Shared trim scaffold — adjusts start/end pointers then
-        copies the trimmed slice to a fresh buffer.
-        """
-        arg_instrs = self.translate_expr(arg, env)
-        if arg_instrs is None:
-            return None
-        self.needs_alloc = True
-
-        ptr = self.alloc_local("i32")
-        slen = self.alloc_local("i32")
-        start = self.alloc_local("i32")
-        end = self.alloc_local("i32")
-        byte = self.alloc_local("i32")
-        new_len = self.alloc_local("i32")
-        dst = self.alloc_local("i32")
-
-        ins: list[str] = []
-        ins.extend(arg_instrs)
-        ins.append(f"local.set {slen}")
-        ins.append(f"local.set {ptr}")
-        # Root the source string across the destination $alloc below.
-        # Without this, if the input is a heap-allocated string (e.g.
-        # the result of string_concat or another non-literal producer),
-        # GC triggered by the alloc could free it and leave the copy
-        # loop reading from a freed buffer — Vera's WASM locals are
-        # not GC roots, only the shadow stack is.  Per the byte-literal
-        # / GC-root review heuristics, any pointer read after a
-        # ``call $alloc`` must be on the shadow stack first.
-        ins.extend(gc_shadow_push(ptr))
-
-        ins.append("i32.const 0")
-        ins.append(f"local.set {start}")
-        ins.append(f"local.get {slen}")
-        ins.append(f"local.set {end}")
-
-        def _is_ws_inline() -> list[str]:
-            """Caller has just emitted ``i32.load8_u offset=0`` (byte
-            on stack); we ``local.set`` it then run the canonical
-            ASCII-whitespace predicate.  See
-            ``emit_is_ascii_whitespace`` in helpers.py for the
-            single-source-of-truth predicate emitter.
-            """
-            return [
-                f"    local.set {byte}",
-                *emit_is_ascii_whitespace(byte, indent="    "),
-            ]
-
-        if trim_start:
-            ins.append("block $brk_ls")
-            ins.append("  loop $lp_ls")
-            ins.append(f"    local.get {start}")
-            ins.append(f"    local.get {end}")
-            ins.append("    i32.ge_u")
-            ins.append("    br_if $brk_ls")
-            ins.append(f"    local.get {ptr}")
-            ins.append(f"    local.get {start}")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.extend(_is_ws_inline())
-            ins.append("    i32.eqz")
-            ins.append("    br_if $brk_ls")
-            ins.append(f"    local.get {start}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.add")
-            ins.append(f"    local.set {start}")
-            ins.append("    br $lp_ls")
-            ins.append("  end")
-            ins.append("end")
-
-        if trim_end:
-            ins.append("block $brk_le")
-            ins.append("  loop $lp_le")
-            ins.append(f"    local.get {end}")
-            ins.append(f"    local.get {start}")
-            ins.append("    i32.le_u")
-            ins.append("    br_if $brk_le")
-            ins.append(f"    local.get {ptr}")
-            ins.append(f"    local.get {end}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.sub")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.extend(_is_ws_inline())
-            ins.append("    i32.eqz")
-            ins.append("    br_if $brk_le")
-            ins.append(f"    local.get {end}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.sub")
-            ins.append(f"    local.set {end}")
-            ins.append("    br $lp_le")
-            ins.append("  end")
-            ins.append("end")
-
-        ins.append(f"local.get {end}")
-        ins.append(f"local.get {start}")
-        ins.append("i32.sub")
-        ins.append(f"local.set {new_len}")
-
-        ins.append(f"local.get {new_len}")
-        ins.append("call $alloc")
-        ins.append(f"local.set {dst}")
-        ins.extend(gc_shadow_push(dst))
-
-        ins.extend(copy_bytes(
-            [f"local.get {dst}"],
-            [f"local.get {ptr}", f"local.get {start}", "i32.add"],
-            [f"local.get {new_len}"]))
-
-        ins.append(f"local.get {dst}")
-        ins.append(f"local.get {new_len}")
-        return ins
-
-    # ==================================================================
     # #470 — string_pad_start / string_pad_end.  Pad the input string
     # to a target length by prepending (start) or appending (end) the
     # fill, one ASCII character (#509, the declared domain).  Target
@@ -2393,68 +2069,19 @@ class CallsStringsMixin:
         return ins
 
     # ==================================================================
-    # #470 — Array<String>-returning splits: string_lines and
-    # string_words (string_chars is the library's, #509).
+    # #470 — string_lines: split on \n, \r\n and \r, and on nothing else.
+    # A trailing terminator does not make an empty final segment, and the
+    # empty string has none.
     #
-    # Shared shape: allocate one "outer" buffer of count * 8 bytes,
-    # then walk s and for each segment k allocate a fresh slice
-    # buffer, copy the bytes into it, and store
-    # outer[k] = (slice_ptr_k, len_k).
-    #
-    # Per-slice allocation (rather than slicing into a single shared
-    # data buffer) is required for GC correctness: the mark phase
-    # rejects interior pointers via the alignment check
-    # ``(val - gc_heap_start) % 8 == 4`` in ``_emit_gc_collect``
-    # (vera/codegen/assembly.py), so a ``shared_buf + offset``
-    # element cannot keep the underlying buffer alive across a
-    # collection triggered after this function returns.  Memory cost
-    # is O(slen + count) — same as a shared-buffer scheme, since the
-    # bytes are copied exactly once total — at the price of one
-    # ``$alloc`` per segment instead of one ``$alloc`` overall.
-    #
-    # The two differ only in: (a) how they count segments in the
-    # first pass, and (b) how they advance through the data in the
-    # second pass.  ``_translate_structural_split`` factors out the
-    # per-slice alloc+copy+store via a closure ``_emit_slice``.
-    #
-    # string_lines — split on \n, \r\n, \r.  Python's splitlines()
-    # string_lines — split on \n, \r\n, \r.  Python's splitlines()
-    # semantics: trailing newline does NOT produce an empty final
-    # element; empty input produces an empty array.
-    #
-    # Pass 1: count lines by walking the byte stream and counting
-    # terminators, treating \r\n as one terminator.
-    # Pass 2: walk again emitting (data_ptr + start, end - start) for
-    # each line.
+    # Two passes over the bytes: the first counts the segments, so the
+    # result's buffer (count * 8 bytes) is allocated once, and the second
+    # writes each segment's (pointer, length) into it.
     # ==================================================================
 
     def _translate_string_lines(
         self, arg: ast.Expr, env: WasmSlotEnv,
     ) -> list[str] | None:
-        """string_lines(s)."""
-        return self._translate_structural_split(
-            arg, env, mode="lines",
-        )
-
-    def _translate_string_words(
-        self, arg: ast.Expr, env: WasmSlotEnv,
-    ) -> list[str] | None:
-        """string_words(s)."""
-        return self._translate_structural_split(
-            arg, env, mode="words",
-        )
-
-    def _translate_structural_split(
-        self, arg: ast.Expr, env: WasmSlotEnv, *, mode: str,
-    ) -> list[str] | None:
-        """Shared scaffold for string_lines / string_words.
-
-        Both do a two-pass count-then-emit walk.  The *predicate* for
-        "this byte is a segment boundary" differs (line-terminator
-        set vs any-whitespace set) and the *empty-segment handling*
-        differs (lines preserves empty segments from consecutive
-        terminators; words discards them), but the loop skeleton is
-        identical.
+        """string_lines(s).
 
         GC note: each segment gets its own ``$alloc`` rather than
         slicing into a shared backing buffer.  The GC mark phase's
@@ -2486,7 +2113,6 @@ class CallsStringsMixin:
         slot = self.alloc_local("i32")
         slice_ptr = self.alloc_local("i32")
         write_idx = self.alloc_local("i32")
-        in_word = self.alloc_local("i32")
 
         def _emit_slice(indent: str) -> list[str]:
             """Emit alloc+copy+store-into-outer for one segment.
@@ -2542,162 +2168,108 @@ class CallsStringsMixin:
         ins.append("i32.const 0")
         ins.append(f"local.set {i}")
 
-        if mode == "lines":
-            # Count: number of terminator runs (\n, \r\n, or \r).
-            # splitlines semantics: trailing terminator does not add
-            # an empty final segment.  So count = (sum of terminator
-            # events) + (1 if slen > 0 and last byte was not a
-            # terminator else 0).  Implemented by checking if final
-            # segment has non-zero length at the end.
-            #
-            # Simpler: walk bytes, every time we hit a terminator
-            # increment count; at the end if i != seg_start, count++
-            # (for the trailing non-terminator content).
-            ins.append("i32.const 0")
-            ins.append(f"local.set {seg_start}")
-            ins.append("block $brk_ct")
-            ins.append("  loop $lp_ct")
-            ins.append(f"    local.get {i}")
-            ins.append(f"    local.get {slen}")
-            ins.append("    i32.ge_u")
-            ins.append("    br_if $brk_ct")
-            ins.append(f"    local.get {ptr_s}")
-            ins.append(f"    local.get {i}")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.append(f"    local.set {byte}")
-            # if byte == '\n': count++, seg_start = i+1, i++
-            ins.append(f"    local.get {byte}")
-            ins.append("    i32.const 10")
-            ins.append("    i32.eq")
-            ins.append("    if")
-            ins.append(f"      local.get {count}")
-            ins.append("      i32.const 1")
-            ins.append("      i32.add")
-            ins.append(f"      local.set {count}")
-            ins.append(f"      local.get {i}")
-            ins.append("      i32.const 1")
-            ins.append("      i32.add")
-            ins.append(f"      local.set {seg_start}")
-            ins.append(f"      local.get {i}")
-            ins.append("      i32.const 1")
-            ins.append("      i32.add")
-            ins.append(f"      local.set {i}")
-            ins.append("      br $lp_ct")
-            ins.append("    end")
-            # if byte == '\r': count++, seg_start = i+1 (or i+2 if
-            # followed by '\n'), advance i accordingly
-            ins.append(f"    local.get {byte}")
-            ins.append("    i32.const 13")
-            ins.append("    i32.eq")
-            ins.append("    if")
-            ins.append(f"      local.get {count}")
-            ins.append("      i32.const 1")
-            ins.append("      i32.add")
-            ins.append(f"      local.set {count}")
-            # Peek next byte if available
-            ins.append(f"      local.get {i}")
-            ins.append("      i32.const 1")
-            ins.append("      i32.add")
-            ins.append(f"      local.get {slen}")
-            ins.append("      i32.lt_u")
-            ins.append("      if (result i32)")
-            ins.append(f"        local.get {ptr_s}")
-            ins.append(f"        local.get {i}")
-            ins.append("        i32.const 1")
-            ins.append("        i32.add")
-            ins.append("        i32.add")
-            ins.append("        i32.load8_u offset=0")
-            ins.append("        i32.const 10")
-            ins.append("        i32.eq")
-            ins.append("      else")
-            ins.append("        i32.const 0")
-            ins.append("      end")
-            ins.append("      if (result i32)")
-            ins.append(f"        local.get {i}")
-            ins.append("        i32.const 2")
-            ins.append("        i32.add")
-            ins.append("      else")
-            ins.append(f"        local.get {i}")
-            ins.append("        i32.const 1")
-            ins.append("        i32.add")
-            ins.append("      end")
-            ins.append(f"      local.set {seg_start}")
-            ins.append(f"      local.get {seg_start}")
-            ins.append(f"      local.set {i}")
-            ins.append("      br $lp_ct")
-            ins.append("    end")
-            # Regular byte: i++
-            ins.append(f"    local.get {i}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.add")
-            ins.append(f"    local.set {i}")
-            ins.append("    br $lp_ct")
-            ins.append("  end")
-            ins.append("end")
-            # Trailing non-terminator content? count++ if seg_start < slen
-            ins.append(f"local.get {seg_start}")
-            ins.append(f"local.get {slen}")
-            ins.append("i32.lt_u")
-            ins.append("if")
-            ins.append(f"  local.get {count}")
-            ins.append("  i32.const 1")
-            ins.append("  i32.add")
-            ins.append(f"  local.set {count}")
-            ins.append("end")
-
-        else:
-            # words mode: count runs of non-whitespace.  A run begins
-            # when we transition from ws to non-ws; at the end, if
-            # in_word is true, count it.
-            # in_word = 0
-            ins.append("i32.const 0")
-            ins.append(f"local.set {in_word}")
-            ins.append("block $brk_cw")
-            ins.append("  loop $lp_cw")
-            ins.append(f"    local.get {i}")
-            ins.append(f"    local.get {slen}")
-            ins.append("    i32.ge_u")
-            ins.append("    br_if $brk_cw")
-            ins.append(f"    local.get {ptr_s}")
-            ins.append(f"    local.get {i}")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.append(f"    local.set {byte}")
-            # is_ws(byte) → stack: canonical ASCII whitespace
-            # predicate.  See emit_is_ascii_whitespace in helpers.py.
-            ins.extend(emit_is_ascii_whitespace(byte, indent="    "))
-            ins.append("    if")  # is ws
-            ins.append(f"      local.get {in_word}")
-            ins.append("      if")
-            # end of a word
-            ins.append(f"        local.get {count}")
-            ins.append("        i32.const 1")
-            ins.append("        i32.add")
-            ins.append(f"        local.set {count}")
-            ins.append("        i32.const 0")
-            ins.append(f"        local.set {in_word}")
-            ins.append("      end")
-            ins.append("    else")
-            # non-ws byte
-            ins.append("      i32.const 1")
-            ins.append(f"      local.set {in_word}")
-            ins.append("    end")
-            ins.append(f"    local.get {i}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.add")
-            ins.append(f"    local.set {i}")
-            ins.append("    br $lp_cw")
-            ins.append("  end")
-            ins.append("end")
-            # trailing word?
-            ins.append(f"local.get {in_word}")
-            ins.append("if")
-            ins.append(f"  local.get {count}")
-            ins.append("  i32.const 1")
-            ins.append("  i32.add")
-            ins.append(f"  local.set {count}")
-            ins.append("end")
+        # Count: number of terminator runs (\n, \r\n, or \r).
+        # splitlines semantics: trailing terminator does not add
+        # an empty final segment.  So count = (sum of terminator
+        # events) + (1 if slen > 0 and last byte was not a
+        # terminator else 0).  Implemented by checking if final
+        # segment has non-zero length at the end.
+        #
+        # Simpler: walk bytes, every time we hit a terminator
+        # increment count; at the end if i != seg_start, count++
+        # (for the trailing non-terminator content).
+        ins.append("i32.const 0")
+        ins.append(f"local.set {seg_start}")
+        ins.append("block $brk_ct")
+        ins.append("  loop $lp_ct")
+        ins.append(f"    local.get {i}")
+        ins.append(f"    local.get {slen}")
+        ins.append("    i32.ge_u")
+        ins.append("    br_if $brk_ct")
+        ins.append(f"    local.get {ptr_s}")
+        ins.append(f"    local.get {i}")
+        ins.append("    i32.add")
+        ins.append("    i32.load8_u offset=0")
+        ins.append(f"    local.set {byte}")
+        # if byte == '\n': count++, seg_start = i+1, i++
+        ins.append(f"    local.get {byte}")
+        ins.append("    i32.const 10")
+        ins.append("    i32.eq")
+        ins.append("    if")
+        ins.append(f"      local.get {count}")
+        ins.append("      i32.const 1")
+        ins.append("      i32.add")
+        ins.append(f"      local.set {count}")
+        ins.append(f"      local.get {i}")
+        ins.append("      i32.const 1")
+        ins.append("      i32.add")
+        ins.append(f"      local.set {seg_start}")
+        ins.append(f"      local.get {i}")
+        ins.append("      i32.const 1")
+        ins.append("      i32.add")
+        ins.append(f"      local.set {i}")
+        ins.append("      br $lp_ct")
+        ins.append("    end")
+        # if byte == '\r': count++, seg_start = i+1 (or i+2 if
+        # followed by '\n'), advance i accordingly
+        ins.append(f"    local.get {byte}")
+        ins.append("    i32.const 13")
+        ins.append("    i32.eq")
+        ins.append("    if")
+        ins.append(f"      local.get {count}")
+        ins.append("      i32.const 1")
+        ins.append("      i32.add")
+        ins.append(f"      local.set {count}")
+        # Peek next byte if available
+        ins.append(f"      local.get {i}")
+        ins.append("      i32.const 1")
+        ins.append("      i32.add")
+        ins.append(f"      local.get {slen}")
+        ins.append("      i32.lt_u")
+        ins.append("      if (result i32)")
+        ins.append(f"        local.get {ptr_s}")
+        ins.append(f"        local.get {i}")
+        ins.append("        i32.const 1")
+        ins.append("        i32.add")
+        ins.append("        i32.add")
+        ins.append("        i32.load8_u offset=0")
+        ins.append("        i32.const 10")
+        ins.append("        i32.eq")
+        ins.append("      else")
+        ins.append("        i32.const 0")
+        ins.append("      end")
+        ins.append("      if (result i32)")
+        ins.append(f"        local.get {i}")
+        ins.append("        i32.const 2")
+        ins.append("        i32.add")
+        ins.append("      else")
+        ins.append(f"        local.get {i}")
+        ins.append("        i32.const 1")
+        ins.append("        i32.add")
+        ins.append("      end")
+        ins.append(f"      local.set {seg_start}")
+        ins.append(f"      local.get {seg_start}")
+        ins.append(f"      local.set {i}")
+        ins.append("      br $lp_ct")
+        ins.append("    end")
+        # Regular byte: i++
+        ins.append(f"    local.get {i}")
+        ins.append("    i32.const 1")
+        ins.append("    i32.add")
+        ins.append(f"    local.set {i}")
+        ins.append("    br $lp_ct")
+        ins.append("  end")
+        ins.append("end")
+        # Trailing non-terminator content? count++ if seg_start < slen
+        ins.append(f"local.get {seg_start}")
+        ins.append(f"local.get {slen}")
+        ins.append("i32.lt_u")
+        ins.append("if")
+        ins.append(f"  local.get {count}")
+        ins.append("  i32.const 1")
+        ins.append("  i32.add")
+        ins.append(f"  local.set {count}")
+        ins.append("end")
 
         # Allocate outer array buffer (count * 8 bytes)
         ins.extend(alloc_elements(
@@ -2713,198 +2285,125 @@ class CallsStringsMixin:
         ins.append("i32.const 0")
         ins.append(f"local.set {write_idx}")
 
-        if mode == "lines":
-            ins.append("block $brk_et")
-            ins.append("  loop $lp_et")
-            ins.append(f"    local.get {i}")
-            ins.append(f"    local.get {slen}")
-            ins.append("    i32.ge_u")
-            ins.append("    br_if $brk_et")
-            ins.append(f"    local.get {ptr_s}")
-            ins.append(f"    local.get {i}")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.append(f"    local.set {byte}")
-            # byte == '\n'?
-            ins.append(f"    local.get {byte}")
-            ins.append("    i32.const 10")
-            ins.append("    i32.eq")
-            ins.append("    if")
-            # Site 1 (LF): emit slice for [seg_start, i), then advance.
-            ins.append(f"      local.get {outer}")
-            ins.append(f"      local.get {write_idx}")
-            ins.append(f"      i32.const {PAIR_BYTES}")
-            ins.append("      i32.mul")
-            ins.append("      i32.add")
-            ins.append(f"      local.set {slot}")
-            # seg_len = i - seg_start
-            ins.append(f"      local.get {i}")
-            ins.append(f"      local.get {seg_start}")
-            ins.append("      i32.sub")
-            ins.append(f"      local.set {seg_len}")
-            ins.extend(_emit_slice("      "))
-            ins.append(f"      local.get {write_idx}")
-            ins.append("      i32.const 1")
-            ins.append("      i32.add")
-            ins.append(f"      local.set {write_idx}")
-            ins.append(f"      local.get {i}")
-            ins.append("      i32.const 1")
-            ins.append("      i32.add")
-            ins.append(f"      local.set {seg_start}")
-            ins.append(f"      local.get {seg_start}")
-            ins.append(f"      local.set {i}")
-            ins.append("      br $lp_et")
-            ins.append("    end")
-            # byte == '\r'?
-            ins.append(f"    local.get {byte}")
-            ins.append("    i32.const 13")
-            ins.append("    i32.eq")
-            ins.append("    if")
-            # Site 2 (CR): emit slice for [seg_start, i).
-            ins.append(f"      local.get {outer}")
-            ins.append(f"      local.get {write_idx}")
-            ins.append(f"      i32.const {PAIR_BYTES}")
-            ins.append("      i32.mul")
-            ins.append("      i32.add")
-            ins.append(f"      local.set {slot}")
-            ins.append(f"      local.get {i}")
-            ins.append(f"      local.get {seg_start}")
-            ins.append("      i32.sub")
-            ins.append(f"      local.set {seg_len}")
-            ins.extend(_emit_slice("      "))
-            ins.append(f"      local.get {write_idx}")
-            ins.append("      i32.const 1")
-            ins.append("      i32.add")
-            ins.append(f"      local.set {write_idx}")
-            # Determine next seg_start (skip \r\n if applicable)
-            ins.append(f"      local.get {i}")
-            ins.append("      i32.const 1")
-            ins.append("      i32.add")
-            ins.append(f"      local.get {slen}")
-            ins.append("      i32.lt_u")
-            ins.append("      if (result i32)")
-            ins.append(f"        local.get {ptr_s}")
-            ins.append(f"        local.get {i}")
-            ins.append("        i32.const 1")
-            ins.append("        i32.add")
-            ins.append("        i32.add")
-            ins.append("        i32.load8_u offset=0")
-            ins.append("        i32.const 10")
-            ins.append("        i32.eq")
-            ins.append("      else")
-            ins.append("        i32.const 0")
-            ins.append("      end")
-            ins.append("      if (result i32)")
-            ins.append(f"        local.get {i}")
-            ins.append("        i32.const 2")
-            ins.append("        i32.add")
-            ins.append("      else")
-            ins.append(f"        local.get {i}")
-            ins.append("        i32.const 1")
-            ins.append("        i32.add")
-            ins.append("      end")
-            ins.append(f"      local.set {seg_start}")
-            ins.append(f"      local.get {seg_start}")
-            ins.append(f"      local.set {i}")
-            ins.append("      br $lp_et")
-            ins.append("    end")
-            ins.append(f"    local.get {i}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.add")
-            ins.append(f"    local.set {i}")
-            ins.append("    br $lp_et")
-            ins.append("  end")
-            ins.append("end")
-            # Site 3 (lines trailing content): emit slice for
-            # [seg_start, slen) if any content remains.
-            ins.append(f"local.get {seg_start}")
-            ins.append(f"local.get {slen}")
-            ins.append("i32.lt_u")
-            ins.append("if")
-            ins.append(f"  local.get {outer}")
-            ins.append(f"  local.get {write_idx}")
-            ins.append(f"  i32.const {PAIR_BYTES}")
-            ins.append("  i32.mul")
-            ins.append("  i32.add")
-            ins.append(f"  local.set {slot}")
-            ins.append(f"  local.get {slen}")
-            ins.append(f"  local.get {seg_start}")
-            ins.append("  i32.sub")
-            ins.append(f"  local.set {seg_len}")
-            ins.extend(_emit_slice("  "))
-            ins.append("end")
-        else:
-            # words
-            ins.append("i32.const 0")
-            ins.append(f"local.set {in_word}")
-            ins.append("block $brk_ew")
-            ins.append("  loop $lp_ew")
-            ins.append(f"    local.get {i}")
-            ins.append(f"    local.get {slen}")
-            ins.append("    i32.ge_u")
-            ins.append("    br_if $brk_ew")
-            ins.append(f"    local.get {ptr_s}")
-            ins.append(f"    local.get {i}")
-            ins.append("    i32.add")
-            ins.append("    i32.load8_u offset=0")
-            ins.append(f"    local.set {byte}")
-            # is_ws(byte): canonical ASCII whitespace predicate.
-            ins.extend(emit_is_ascii_whitespace(byte, indent="    "))
-            ins.append("    if")  # ws
-            ins.append(f"      local.get {in_word}")
-            ins.append("      if")
-            # Site 4 (words mid-string): emit slice for [seg_start, i).
-            ins.append(f"        local.get {outer}")
-            ins.append(f"        local.get {write_idx}")
-            ins.append(f"        i32.const {PAIR_BYTES}")
-            ins.append("        i32.mul")
-            ins.append("        i32.add")
-            ins.append(f"        local.set {slot}")
-            ins.append(f"        local.get {i}")
-            ins.append(f"        local.get {seg_start}")
-            ins.append("        i32.sub")
-            ins.append(f"        local.set {seg_len}")
-            ins.extend(_emit_slice("        "))
-            ins.append(f"        local.get {write_idx}")
-            ins.append("        i32.const 1")
-            ins.append("        i32.add")
-            ins.append(f"        local.set {write_idx}")
-            ins.append("        i32.const 0")
-            ins.append(f"        local.set {in_word}")
-            ins.append("      end")
-            ins.append("    else")
-            # non-ws
-            ins.append(f"      local.get {in_word}")
-            ins.append("      i32.eqz")
-            ins.append("      if")
-            ins.append(f"        local.get {i}")
-            ins.append(f"        local.set {seg_start}")
-            ins.append("        i32.const 1")
-            ins.append(f"        local.set {in_word}")
-            ins.append("      end")
-            ins.append("    end")
-            ins.append(f"    local.get {i}")
-            ins.append("    i32.const 1")
-            ins.append("    i32.add")
-            ins.append(f"    local.set {i}")
-            ins.append("    br $lp_ew")
-            ins.append("  end")
-            ins.append("end")
-            # Site 5 (words trailing word): emit slice for [seg_start, slen).
-            ins.append(f"local.get {in_word}")
-            ins.append("if")
-            ins.append(f"  local.get {outer}")
-            ins.append(f"  local.get {write_idx}")
-            ins.append(f"  i32.const {PAIR_BYTES}")
-            ins.append("  i32.mul")
-            ins.append("  i32.add")
-            ins.append(f"  local.set {slot}")
-            ins.append(f"  local.get {slen}")
-            ins.append(f"  local.get {seg_start}")
-            ins.append("  i32.sub")
-            ins.append(f"  local.set {seg_len}")
-            ins.extend(_emit_slice("  "))
-            ins.append("end")
+        ins.append("block $brk_et")
+        ins.append("  loop $lp_et")
+        ins.append(f"    local.get {i}")
+        ins.append(f"    local.get {slen}")
+        ins.append("    i32.ge_u")
+        ins.append("    br_if $brk_et")
+        ins.append(f"    local.get {ptr_s}")
+        ins.append(f"    local.get {i}")
+        ins.append("    i32.add")
+        ins.append("    i32.load8_u offset=0")
+        ins.append(f"    local.set {byte}")
+        # byte == '\n'?
+        ins.append(f"    local.get {byte}")
+        ins.append("    i32.const 10")
+        ins.append("    i32.eq")
+        ins.append("    if")
+        # At LF: emit slice for [seg_start, i), then advance.
+        ins.append(f"      local.get {outer}")
+        ins.append(f"      local.get {write_idx}")
+        ins.append(f"      i32.const {PAIR_BYTES}")
+        ins.append("      i32.mul")
+        ins.append("      i32.add")
+        ins.append(f"      local.set {slot}")
+        # seg_len = i - seg_start
+        ins.append(f"      local.get {i}")
+        ins.append(f"      local.get {seg_start}")
+        ins.append("      i32.sub")
+        ins.append(f"      local.set {seg_len}")
+        ins.extend(_emit_slice("      "))
+        ins.append(f"      local.get {write_idx}")
+        ins.append("      i32.const 1")
+        ins.append("      i32.add")
+        ins.append(f"      local.set {write_idx}")
+        ins.append(f"      local.get {i}")
+        ins.append("      i32.const 1")
+        ins.append("      i32.add")
+        ins.append(f"      local.set {seg_start}")
+        ins.append(f"      local.get {seg_start}")
+        ins.append(f"      local.set {i}")
+        ins.append("      br $lp_et")
+        ins.append("    end")
+        # byte == '\r'?
+        ins.append(f"    local.get {byte}")
+        ins.append("    i32.const 13")
+        ins.append("    i32.eq")
+        ins.append("    if")
+        # At CR: emit slice for [seg_start, i).
+        ins.append(f"      local.get {outer}")
+        ins.append(f"      local.get {write_idx}")
+        ins.append(f"      i32.const {PAIR_BYTES}")
+        ins.append("      i32.mul")
+        ins.append("      i32.add")
+        ins.append(f"      local.set {slot}")
+        ins.append(f"      local.get {i}")
+        ins.append(f"      local.get {seg_start}")
+        ins.append("      i32.sub")
+        ins.append(f"      local.set {seg_len}")
+        ins.extend(_emit_slice("      "))
+        ins.append(f"      local.get {write_idx}")
+        ins.append("      i32.const 1")
+        ins.append("      i32.add")
+        ins.append(f"      local.set {write_idx}")
+        # Determine next seg_start (skip \r\n if applicable)
+        ins.append(f"      local.get {i}")
+        ins.append("      i32.const 1")
+        ins.append("      i32.add")
+        ins.append(f"      local.get {slen}")
+        ins.append("      i32.lt_u")
+        ins.append("      if (result i32)")
+        ins.append(f"        local.get {ptr_s}")
+        ins.append(f"        local.get {i}")
+        ins.append("        i32.const 1")
+        ins.append("        i32.add")
+        ins.append("        i32.add")
+        ins.append("        i32.load8_u offset=0")
+        ins.append("        i32.const 10")
+        ins.append("        i32.eq")
+        ins.append("      else")
+        ins.append("        i32.const 0")
+        ins.append("      end")
+        ins.append("      if (result i32)")
+        ins.append(f"        local.get {i}")
+        ins.append("        i32.const 2")
+        ins.append("        i32.add")
+        ins.append("      else")
+        ins.append(f"        local.get {i}")
+        ins.append("        i32.const 1")
+        ins.append("        i32.add")
+        ins.append("      end")
+        ins.append(f"      local.set {seg_start}")
+        ins.append(f"      local.get {seg_start}")
+        ins.append(f"      local.set {i}")
+        ins.append("      br $lp_et")
+        ins.append("    end")
+        ins.append(f"    local.get {i}")
+        ins.append("    i32.const 1")
+        ins.append("    i32.add")
+        ins.append(f"    local.set {i}")
+        ins.append("    br $lp_et")
+        ins.append("  end")
+        ins.append("end")
+        # The trailing content: emit slice for
+        # [seg_start, slen) if any content remains.
+        ins.append(f"local.get {seg_start}")
+        ins.append(f"local.get {slen}")
+        ins.append("i32.lt_u")
+        ins.append("if")
+        ins.append(f"  local.get {outer}")
+        ins.append(f"  local.get {write_idx}")
+        ins.append(f"  i32.const {PAIR_BYTES}")
+        ins.append("  i32.mul")
+        ins.append("  i32.add")
+        ins.append(f"  local.set {slot}")
+        ins.append(f"  local.get {slen}")
+        ins.append(f"  local.get {seg_start}")
+        ins.append("  i32.sub")
+        ins.append(f"  local.set {seg_len}")
+        ins.extend(_emit_slice("  "))
+        ins.append("end")
 
         ins.append(f"local.get {outer}")
         ins.append(f"local.get {count}")

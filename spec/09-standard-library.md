@@ -10,7 +10,7 @@ The standard library comprises:
 - **Built-in collections**: `Array<T>` for fixed-size homogeneous sequences, `Set<T>` for unique elements, and `Map<K, V>` for key-value mappings, each of the two enumerated in insertion order.
 - **Built-in effects**: `IO` for output, `State<T>` for mutable state, `Http` for network I/O (`get` and `post`), `Async` for concurrency, `Inference` for LLM calls, `HttpServer` for verified HTTP handling, and `DB` for SQL database access (see §9.5 for each).
 - **Built-in functions**: `array_length`, `array_append`, `array_range`, and `array_concat` for arrays, numeric operations (`abs`, `min`, `max`, `floor`, `ceil`, `round`, `sqrt`, `pow`), type conversions (`int_to_float`, `float_to_int`, `nat_to_int`, `int_to_nat`, `byte_to_int`, `int_to_byte`), Float64 predicates (`float_is_nan`, `float_is_infinite`, `nan`, `infinity`), string search (`string_contains`, `string_starts_with`, `string_ends_with`, `string_index_of`), string transformation (`string_strip`, `string_upper`, `string_lower`, `string_replace`, `string_split`, `string_join`, `string_char_code`, `string_from_char_code`), regular expressions (`regex_match`, `regex_find`, `regex_find_all`, `regex_replace`), plus functions for vector similarity, which are specified but not implemented (§9.6.19).
-- **Decimal type**: `Decimal` for exact decimal arithmetic via host imports (see §9.7.2). Exact in both the Python runtime (`decimal.Decimal`) and the browser runtime (scaled-BigInt engine), which mirror each other operation-for-operation over finite decimal values.
+- **Decimal type**: `Decimal` for exact decimal arithmetic, a data type and functions written in the standard library's Vera source (see §9.7.2).
 - **Json type**: `Json` ADT for structured data interchange: parse, query, and serialize JSON via the built-in functions §9.7.1 lists.
 - **Markdown type**: `MdBlock` and `MdInline` ADTs for agent-oriented document structure: parse, render, and query Markdown with pure functions written in the standard library's Vera source (see §9.7.3).
 - **Html type**: `HtmlNode` ADT for parsing and querying HTML documents: parse, serialize, query, and extract text via the built-in functions §9.7.4 lists.
@@ -53,11 +53,12 @@ Every Vera program implicitly has access to a **standard prelude** that provides
 - **`UrlParts`**: `UrlParts(String, String, String, String, String)` constructor (RFC 3986 decomposition).
 - **`Json`**: `JNull`, `JBool(Bool)`, `JNumber(Float64)`, `JString(String)`, `JArray(Array<Json>)`, `JObject(Map<String, Json>)` constructors (Section 9.7.1).
 - **`HtmlNode`**: `HtmlElement(String, Map<String, String>, Array<HtmlNode>)`, `HtmlText(String)`, `HtmlComment(String)`, `HtmlDocument(Option<String>, Array<HtmlNode>)` constructors (Section 9.7.4).
+- **`Decimal`**: a data type whose constructor is the library's own (Section 8.4.1), so a program makes and reads one with the `decimal_*` functions (Section 9.7.2).
 - **`Request`** and **`Response`**: `Request(String, String, Map<String, String>, String)` and `Response(Int, Map<String, String>, String)` constructors, the `HttpServer` handler types (Section 9.5.6).
 
 In addition, Option/Result combinators (`option_unwrap_or`, `option_map`, `option_and_then`, `result_unwrap_or`, `result_map`) and array operations (`array_slice`, `array_map`, `array_filter`, `array_fold`) are automatically available.
 
-The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `io`, `math`, `json`, `html`, `markdown`, `request`, `response`, `serve`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions, the `serve` file only when both `Request` and `Response` are, and the `markdown` and `math` files only when one of them names their functions (`MdBlock` and `MdInline` are built-in types); the rest are part of every program.
+The prelude's declarations are Vera source shipped with the compiler, one file per group in the package's `library/` directory (`core`, `option`, `result`, `array`, `string`, `unicode`, `io`, `math`, `json`, `html`, `markdown`, `decimal`, `request`, `response`, `serve`), each in canonical form (Chapter 1, Section 1.8).  The `Json`, `HtmlNode`, `Decimal`, `Request` and `Response` files are part of a program only when it, or a module it imports, names their types, constructors or functions, the `serve` file only when both `Request` and `Response` are, and the `markdown`, `math` and `unicode` files only when one of them names their functions (`MdBlock` and `MdInline` are built-in types); the rest are part of every program.
 
 An operation of the `IO` effect may be defined in the library rather than by a host: the function `io_op` in `io.vera` is the definition of the operation `IO.op`.  Its declaration is where the operation's signature is written; a qualified call `IO.op(...)` is a call of it, reached as a call of any library function is; and it is not a built-in a program calls by its own name (a call `io_op(...)` is refused as a call of an unknown function, E200, and a declaration of that name as a redefinition, E151).  `IO.read_file` and `IO.write_file` are defined so (Section 9.5.1).
 
@@ -704,11 +705,11 @@ type error but a read at an address that was never a `Response`.
 
 The rules for what a `Request` holds and for which `Response` can be written are two functions of the library, in `serve.vera`, in its reserved namespace (§9.1.2).  A module whose public `handle` takes a `Request` and returns a `Response` holds both and exports them, and each host makes the same three calls:
 
-1. `vera_request` takes the bytes the host read: the method, the path, the header names and values, and the body.  It returns the `Request`, or the reason for a **400**.  It states the UTF-8 rule, the lower case of a name and the joining of repeated names.
+1. `vera_request` takes the bytes the host read: the method, the path, the header names and values, and the body.  It returns the `Request`, or the reason for a **400**.  It states what bytes a method, a target, a name and a value can hold, the UTF-8 rule, the lower case of a name and the joining of repeated names.  A host passes the names and values in pairs, which is its `requires`: a name without its value is a trap.
 2. `handle` takes that `Request`.
 3. `vera_response` takes the `Response` and whether the request was a `HEAD`.  It returns the headers to write, or the reason for a **500**.  It states the rules for responses below.
 
-A host states none of these again.  Reading the request off the wire is the host's: its lines, its framing and the limit on its body.
+A host states none of these again.  Reading the request off the wire is the host's: its lines, its framing and the limit on its body.  The names and numbers these rules read are ASCII, as HTTP's are, so they use no Unicode table.
 
 - **Text.**  The path, each header value and the body are the bytes sent, read as UTF-8.  Bytes that are not UTF-8 are refused with **400**, since a `String` cannot hold them (§2.2).
 - **Headers.**  A name is a token (RFC 9110 §5.1) and arrives in lower case, and the whitespace round a value is not part of it (RFC 9112 §5.1).  The values of a repeated name are joined in the order received (RFC 9110 §5.2), at the name's first position, by `", "`, or by `"; "` for `Cookie`, as RFC 9113 §8.2.3 joins cookie fields.  `vera serve` answers **400** to a line that is not a name, a colon and a value, which whitespace before the colon also makes it (RFC 9112 §5.1), a line that starts with whitespace, folded values included (RFC 9112 §5.2), a control character other than a tab in a value (RFC 9110 §5.5), a header section that ends before its empty line (RFC 9112 §8), a second `Host`, and an HTTP/1.1 request with none (RFC 9112 §3.2).
@@ -717,7 +718,7 @@ A host states none of these again.  Reading the request off the wire is the host
   - a status that is not 200 to 599 (RFC 9110 §15), since a 1xx is not a final answer;
   - a header name that is not a token, a control character other than a tab in a header value, or a `Transfer-Encoding`, since a value built from what a client sent could otherwise end the header and write the rest of the response;
   - a body with a 204, a 205 or a 304, which have none (RFC 9110 §6.4.1, §15.3.6);
-  - a `Content-Length` of the handler's own that is not the body's length, or any with a 204 (RFC 9110 §8.6).
+  - a `Content-Length` of the handler's own that is not the body's length, or any with a 204, or two whose names differ in case (RFC 9110 §8.6).  Any other header whose name is there twice, in two cases, is written twice.
 
   The answer to a `HEAD` has the headers alone, with the `Content-Length` of the body the handler returned (RFC 9110 §9.3.2).  Where that body is empty, the handler may give a `HEAD` response the `Content-Length` a `GET` would have, and so it may a 304.
 
@@ -1541,14 +1542,15 @@ public fn string_strip(@String -> @String)
   requires(true) ensures(true) effects(pure)
 ```
 
-Returns a new string with leading and trailing ASCII whitespace removed. Whitespace bytes are: space (32), tab (9), carriage return (13), and newline (10). Interior whitespace is preserved.
+Returns its input without the white space at its start and at its end: every leading and trailing character with the property `White_Space` (Section 9.6.22). White space between other characters is kept.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_strip calls with their results in comments" -->
 ```vera
-string_strip("  hello  ")   -- "hello"
-string_strip("\thello\n")    -- "hello"
-string_strip("hello")        -- "hello" (no change)
-string_strip("  ")           -- "" (empty)
+string_strip("  hello  ")      -- "hello"
+string_strip("\thello\n")      -- "hello"
+string_strip("\u{A0}hi\u{3000}") -- "hi"
+string_strip("hello")          -- "hello" (no change)
+string_strip("  ")             -- "" (empty)
 ```
 
 #### string\_slice
@@ -1594,13 +1596,15 @@ public fn string_upper(@String -> @String)
   requires(true) ensures(true) effects(pure)
 ```
 
-Returns a new string with all ASCII lowercase letters (a–z, bytes 97–122) converted to uppercase (A–Z, bytes 65–90). Non-ASCII bytes and non-letter bytes are unchanged.
+Returns its input with each character replaced by its upper case: the full `Uppercase_Mapping` of the Unicode Character Database (Section 9.6.22), which is one to three characters. A character with no upper case is itself. No locale is read, so `i` is always `I`. The result can be longer or shorter than the input, in characters and in bytes: `string_upper("ß")` is `"SS"`.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_upper calls with their results in comments" -->
 ```vera
-string_upper("hello")   -- "HELLO"
-string_upper("Hello!")   -- "HELLO!"
-string_upper("123")      -- "123"
+string_upper("hello")     -- "HELLO"
+string_upper("Hello!")    -- "HELLO!"
+string_upper("123")       -- "123"
+string_upper("Straße")    -- "STRASSE"
+string_upper("καλημέρα")  -- "ΚΑΛΗΜΈΡΑ"
 ```
 
 #### string_lower
@@ -1611,13 +1615,20 @@ public fn string_lower(@String -> @String)
   requires(true) ensures(true) effects(pure)
 ```
 
-Returns a new string with all ASCII uppercase letters (A–Z, bytes 65–90) converted to lowercase (a–z, bytes 97–122). Non-ASCII bytes and non-letter bytes are unchanged.
+Returns its input with each character replaced by its lower case: the full `Lowercase_Mapping` (Section 9.6.22). A character with no lower case is itself, and no locale is read. One mapping depends on the text around the character: `Σ` (U+03A3) is `ς` (U+03C2) at the end of a word and `σ` (U+03C3) elsewhere. It is at the end of a word when both hold, the condition Unicode names `Final_Sigma`:
+
+- a cased character stands before it, with nothing but case-ignorable characters between them; and
+- no cased character stands after it with nothing but case-ignorable characters between them.
+
+A *cased* character has the property `Uppercase` or `Lowercase` or the general category `Lt`; a *case-ignorable* one has the property `Case_Ignorable`. A character can be both: it is then passed over with the other case-ignorable characters, and is not itself the cased character looked for. So `ΑΣ` before a U+0345, which is both, still ends in `ς`, and the lower case of a string is not always the lower cases of its parts, joined.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_lower calls with their results in comments" -->
 ```vera
-string_lower("HELLO")   -- "hello"
-string_lower("Hello!")   -- "hello!"
-string_lower("123")      -- "123"
+string_lower("HELLO")     -- "hello"
+string_lower("Hello!")    -- "hello!"
+string_lower("123")       -- "123"
+string_lower("ΟΔΟΣ ΣΟΦΟΣ") -- "οδος σοφος"
+string_lower("Σ")         -- "σ"
 ```
 
 #### string_replace
@@ -1708,7 +1719,7 @@ string_repeat("", 100)                   -- "" (empty)
 
 ### 9.6.15 Parsing Functions
 
-Parsing functions convert strings to typed values, returning `Result<T, String>` to represent success or failure. All strip leading and trailing ASCII whitespace before parsing: the six bytes `string_is_whitespace` tests (§9.6.22), tab (`0x09`), `\n` (`0x0A`), `\v` (`0x0B`), `\f` (`0x0C`), `\r` (`0x0D`) and space (`0x20`), and no other. What remains must match the function's grammar, stated below with `digit` for one ASCII `0`–`9`, `?` for an optional part and `+` for one or more; whitespace inside it is a character outside the grammar. The text is held to the grammar before its value is held to the type, so a numeral with a stray character is the grammar's error whatever its size. All are pure, total and Tier 3 for verification ([#1869](https://github.com/aallan/vera/issues/1869)).
+Parsing functions convert strings to typed values, returning `Result<T, String>` to represent success or failure. All strip leading and trailing white space before parsing, and here it is ASCII's alone: tab (`0x09`), `\n` (`0x0A`), `\v` (`0x0B`), `\f` (`0x0C`), `\r` (`0x0D`) and space (`0x20`), and no other character. This is the grammar's own set, not `string_strip`'s: `parse_int("\u{A0}7")` is an error, and `parse_int(string_strip("\u{A0}7"))` is `Ok(7)`. What remains must match the function's grammar, stated below with `digit` for one ASCII `0`–`9`, `?` for an optional part and `+` for one or more; whitespace inside it is a character outside the grammar. The text is held to the grammar before its value is held to the type, so a numeral with a stray character is the grammar's error whatever its size. All are pure, total and Tier 3 for verification ([#1869](https://github.com/aallan/vera/issues/1869)).
 
 The `Result` type used by parsing functions is the standard ADT:
 
@@ -2213,13 +2224,19 @@ The callback-based combinators (`array_mapi`, `array_find`, `array_any`, `array_
 
 ### 9.6.22 String Utilities and Character Classification
 
-Vera provides eight additional string utilities, six string classifiers and `string_capitalize`. None is a host function, so each executes identically under the Python (`wasmtime`) and browser (Node.js / web) runtimes: six of the utilities are inline WAT, and `string_chars`, `string_reverse` and the other seven are library functions written in Vera (Section 9.1.2, the file `string`). A call reaches a host import only to report a trap (Chapter 11, Section 11.8.5): an allocation no heap can hold signals `heap_exhausted` through `vera.trap`, and a call of `string_pad_start` or `string_pad_end` outside its declared precondition reports through `vera.contract_fail`.
+Vera provides nine additional string utilities, six string classifiers and `string_capitalize`. None is a host function, so each gives one answer on every target. `string_lines`, `string_pad_start` and `string_pad_end` are inline WAT; the rest are library functions written in Vera (Section 9.1.2, the files `string` and `unicode`), as `string_strip`, `string_upper` and `string_lower` (Section 9.6.14) are. A call reaches a host import only to report a trap (Chapter 11, Section 11.8.5): an allocation no heap can hold signals `heap_exhausted` through `vera.trap`, and a call of `string_pad_start` or `string_pad_end` outside its declared precondition reports through `vera.contract_fail`.
 
-`string_chars` and `string_reverse` work by character (a code point), as every `String` is UTF-8 (Section 2.2). The rest use **ASCII byte semantics**: a classifier tests every byte of the input string; `string_capitalize` changes ASCII letters only; structural splits work at the byte level. Unicode-aware classifiers and case mapping are not provided.
+**Unicode.** What a character is, its class, its case and where a grapheme cluster ends are read from the Unicode Character Database, in the one version every function of the language reads, on every target and whatever the host's own tables say. A later version is a change of the language, made in a release. No function normalises: `"é"` written as one character and as `e` and U+0301 are two strings, and each function answers for the characters it is given. No function reads a locale. Positions and lengths stay byte offsets (Section 9.6.13).
+
+<!-- render_lists:begin unicode-version -->
+The version is Unicode 18.0.0.
+<!-- render_lists:end unicode-version -->
+
+The formats this chapter defines name their own characters, and do not follow these properties: the parsing functions (Section 9.6.15), `decimal_from_string` (Section 9.7.2), JSON (Section 9.7.1), HTML (Section 9.7.4), Markdown (Section 9.7.3) and the regular expressions. HTML's names are compared by their ASCII letters alone.
 
 #### String splits: bridges to the array combinators
 
-<!-- vera:skip-parse category="FRAGMENT" reason="string_chars/lines/words signatures (no bodies)" -->
+<!-- vera:skip-parse category="FRAGMENT" reason="string_chars/lines/words/graphemes signatures (no bodies)" -->
 ```vera
 public fn string_chars(@String -> @Array<String>)
   requires(true) ensures(true) effects(pure)
@@ -2229,13 +2246,16 @@ public fn string_lines(@String -> @Array<String>)
 
 public fn string_words(@String -> @Array<String>)
   requires(true) ensures(true) effects(pure)
+
+public fn string_graphemes(@String -> @Array<String>)
+  requires(true) ensures(true) effects(pure)
 ```
 
-`string_chars` returns one string per character of the input, in order: the input cut at every character boundary (§9.6.13), so each element is one character: one code point, one to four bytes, not a grapheme cluster. It is written in Vera in the standard library, by `string_is_char_boundary`, and its elements joined give the input back. This is the canonical bridge from string to array: combine with `array_map`, `array_filter`, `array_fold`, etc. to thread per-character logic through the array combinators. For the bytes of a string, use `string_to_bytes` (§9.6.11).
+`string_chars` returns one string per character of the input, in order: the input cut at every character boundary (§9.6.13), so each element is one character: one code point, one to four bytes, not a grapheme cluster (`string_graphemes`, below). It is written in Vera in the standard library, by `string_is_char_boundary`, and its elements joined give the input back. This is the canonical bridge from string to array: combine with `array_map`, `array_filter`, `array_fold`, etc. to thread per-character logic through the array combinators. For the bytes of a string, use `string_to_bytes` (§9.6.11).
 
-`string_lines` follows Python's `str.splitlines()`: splits on `\n`, `\r\n`, and `\r` line terminators. A trailing line terminator does **not** produce an empty trailing segment.
+`string_lines` splits on `\n`, `\r\n`, and `\r` line terminators, and on nothing else. A trailing line terminator does **not** produce an empty trailing segment, as in Python's `str.splitlines()`, which splits at eight further characters.
 
-`string_words` follows Python's `str.split()` with no arguments: splits on runs of ASCII whitespace (the set `string_is_whitespace` tests: space, tab, `\n`, `\v`, `\f`, `\r`), and discards empty segments. `string_words("  ")` returns the empty array.
+`string_words` splits on runs of white space, the characters `string_is_whitespace` tests, and discards empty segments, as Python's `str.split()` with no arguments does. (Python's also splits at U+001C to U+001F, which are not `White_Space`.) `string_words("  ")` returns the empty array.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_chars, string_lines, string_words calls with their results in comments" -->
 ```vera
@@ -2247,7 +2267,35 @@ string_words("  foo  bar ")   -- ["foo", "bar"]
 string_words("   ")           -- []
 ```
 
-All three return a fresh `@Array<String>` whose elements are each independently allocated and copied. (The implementation does not share a backing buffer between elements: the GC mark phase rejects interior pointers (see `_emit_gc_collect` in `vera/codegen/assembly.py`), so a shared-buffer scheme cannot keep the elements rooted across a collection triggered after the function returns.)
+`string_graphemes` cuts its input into extended grapheme clusters, what a reader takes for one character, by the rules of Unicode Standard Annex #29 without tailoring. Its elements joined give the input back, and each holds one character or more. The empty string gives the empty array. Between two neighbouring characters there is no boundary when one of these rules, tried in order, says so; the first that applies decides, and where none does there is a boundary:
+
+| Rule | Between | |
+|---|---|---|
+| GB3 | `CR` and `LF` | no boundary |
+| GB4, GB5 | after, or before, a `Control`, `CR` or `LF` | boundary |
+| GB6 | `L` and one of `L`, `V`, `LV`, `LVT` | no boundary |
+| GB7 | `LV` or `V`, and `V` or `T` | no boundary |
+| GB8 | `LVT` or `T`, and `T` | no boundary |
+| GB9, GB9a | before an `Extend`, a `ZWJ` or a `SpacingMark` | no boundary |
+| GB9b | after a `Prepend` | no boundary |
+| GB9c | before a character whose `Indic_Conjunct_Break` is `Consonant`, when a `Linker` stands before it with nothing but `Extend`s of that property between them | no boundary |
+| GB11 | `ZWJ` and an `Extended_Pictographic`, when another stands before the `ZWJ` with nothing but `Extend`s between them | no boundary |
+| GB12, GB13 | two `Regional_Indicator`s, when the number of them that stand together before the second is odd | no boundary |
+
+The names are values of the property `Grapheme_Cluster_Break` where the row names no other.
+
+<!-- vera:skip-parse category="FRAGMENT" reason="bare string_words, string_chars and string_graphemes calls with their results in comments" -->
+```vera
+string_words("a\u{A0}b\u{3000}c")   -- ["a", "b", "c"]
+array_length(string_chars("e\u{301}"))       -- 2
+array_length(string_graphemes("e\u{301}"))   -- 1
+array_length(string_graphemes("👩‍👩‍👧🇬🇧"))      -- 2
+string_graphemes("a\r\nb")          -- ["a", "\r\n", "b"]
+```
+
+`string_chars` and `string_reverse` work by character. To reverse what a reader sees, reverse the clusters: `string_join(array_reverse(string_graphemes(s)), "")`.
+
+All four return a fresh `@Array<String>` whose elements are each independently allocated and copied. (The implementation does not share a backing buffer between elements: the GC mark phase rejects interior pointers (see `_emit_gc_collect` in `vera/codegen/assembly.py`), so a shared-buffer scheme cannot keep the elements rooted across a collection triggered after the function returns.)
 
 #### String transformations
 
@@ -2265,7 +2313,7 @@ public fn string_trim_end(@String -> @String)
 
 `string_reverse` reverses the order of the input's characters, each character's bytes kept in their order: `string_join(array_reverse(string_chars(s)), "")`, written so in the standard library. The empty string round-trips.
 
-`string_trim_start` strips leading ASCII whitespace (the set `string_is_whitespace` tests: space, tab, `\n`, `\v`, `\f`, `\r`); `string_trim_end` strips trailing whitespace. Each preserves the opposite end exactly. The all-whitespace input returns the empty string.
+`string_trim_start` strips leading white space, the characters `string_is_whitespace` tests; `string_trim_end` strips trailing white space. Each preserves the opposite end exactly. An input of white space alone returns the empty string.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_reverse, string_trim_start, string_trim_end calls with their results in comments" -->
 ```vera
@@ -2311,17 +2359,19 @@ public fn string_capitalize(@String -> @String)
   requires(true) ensures(true) effects(pure)
 ```
 
-`string_capitalize` returns its input with the first character upper-cased and every other character lower-cased, as `string_upper` and `string_lower` (§9.6.14) map them: only the ASCII letters change. The empty string is returned empty.
+`string_capitalize` returns its input with the first character replaced by its title case and every other character by its lower case. The title case of a character is its full `Titlecase_Mapping`, which is its upper case for all but a few: `ǆ` is `ǅ`, `ß` is `Ss`, and a Georgian letter is itself. The lower case is `string_lower`'s, each `Σ` read in the whole string. The empty string is returned empty.
 
 <!-- vera:skip-parse category="FRAGMENT" reason="bare string_capitalize calls with their results in comments" -->
 ```vera
 string_capitalize("alice")    -- "Alice"
 string_capitalize("aBC dEF")  -- "Abc def"
 string_capitalize("5XYZ")     -- "5xyz"
+string_capitalize("éCOLE")    -- "École"
+string_capitalize("ΑΣ")       -- "Ας"
 string_capitalize("")         -- ""
 ```
 
-For whole-string ASCII case conversion, see `string_upper` / `string_lower` in §9.6.14. Unicode-aware variants are not provided.
+For whole-string case conversion, see `string_upper` and `string_lower` in Section 9.6.14.
 
 #### Character classifiers
 
@@ -2335,30 +2385,44 @@ public fn string_is_upper(@String -> @Bool)         requires(true) ensures(true)
 public fn string_is_lower(@String -> @Bool)         requires(true) ensures(true) effects(pure)
 ```
 
-Each classifier inspects **every byte** of the input string and returns a `@Bool`. The first four are true when the string is non-empty and every byte is in the class:
+Each classifier reads **every character** of the input string and returns a `@Bool`. The first four are true when the string is non-empty and every character is in the class, which is a property of the Unicode Character Database:
 
-| Predicate | True when every byte is |
+| Predicate | True when every character has |
 |---|---|
-| `string_is_digit` | `0x30..0x39` (`'0'..'9'`) |
-| `string_is_alpha` | `0x41..0x5A` or `0x61..0x7A` (`'A'..'Z'`, `'a'..'z'`) |
-| `string_is_alphanumeric` | in the class of `string_is_alpha` or of `string_is_digit` |
-| `string_is_whitespace` | `0x09` (tab), `0x0A` (`\n`), `0x0B` (`\v`), `0x0C` (`\f`), `0x0D` (`\r`) or `0x20` (space) |
+| `string_is_digit` | the general category `Nd`, a decimal digit of any script |
+| `string_is_alpha` | the property `Alphabetic` |
+| `string_is_alphanumeric` | the property `Alphabetic` or the general category `Nd` |
+| `string_is_whitespace` | the property `White_Space` |
 
-`string_is_upper` is true when the string holds at least one upper-case letter (`0x41..0x5A`) and no lower-case letter (`0x61..0x7A`); every other byte is ignored, so `string_is_upper("A1")` is true. `string_is_lower` is the same with the cases exchanged. Every classifier returns `false` for the empty string.
+`string_is_upper` is true when the string holds at least one character with the property `Uppercase`, and none that is `Lowercase` or a title-case letter (general category `Lt`); every other character is ignored, so `string_is_upper("A1")` is true. `string_is_lower` is true when it holds at least one with the property `Lowercase`, and none that is `Uppercase` or title-case. Every classifier returns `false` for the empty string. Of ASCII, the digits are `0` to `9`, the letters `A` to `Z` and `a` to `z`, and the white space tab, `\n`, `\v`, `\f`, `\r` and space.
 
-<!-- vera:skip-parse category="FRAGMENT" reason="bare string_is_digit, string_is_alpha, string_is_upper and string_is_whitespace calls with their results in comments" -->
+Three things a program must not take from these:
+
+- `string_is_digit(s)` does not promise that `parse_nat(s)` succeeds. The parsing functions read `0` to `9` alone, and `string_is_digit("٣")` is true. Decide by the parse.
+- A combining accent is not `Alphabetic`, so `string_is_alpha("e\u{301}")` is false where `string_is_alpha("é")` is true.
+- Having a case is not having a mapping. `ª` is `Lowercase` and has no upper case, so `string_is_upper(string_upper("ª"))` is false.
+
+<!-- vera:skip-parse category="FRAGMENT" reason="bare classifier calls with their results in comments" -->
 ```vera
-string_is_digit("2025")   -- true
-string_is_digit("1abc")   -- false
-string_is_digit("")       -- false
-string_is_alpha("Hello")  -- true
-string_is_alpha("A9")     -- false
-string_is_upper("A1")     -- true
-string_is_upper("Ab")     -- false
-string_is_whitespace(" \t")  -- true
+string_is_digit("2025")      -- true
+string_is_digit("٢٠٢٥")      -- true
+string_is_digit("½")         -- false
+string_is_digit("1abc")      -- false
+string_is_digit("")          -- false
+string_is_alpha("Straße")    -- true
+string_is_alpha("A9")        -- false
+string_is_upper("A1")        -- true
+string_is_upper("ÉA")        -- true
+string_is_upper("Ab")        -- false
+string_is_whitespace(" \t\u{A0}")  -- true
+string_is_whitespace("\u{200B}")  -- false
 ```
 
-**Verification:** all fifteen functions have Tier-1-verifiable signatures. The six utilities compiled to WebAssembly (`string_lines`, `string_words`, the trims and the pads) fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations; the nine library functions (`string_chars`, `string_reverse`, the classifiers and `string_capitalize`) are verified as the library is (Section 9.1.2), and a program reads each through its signature. Thirteen of them declare `requires(true)` and `ensures(true)`: those contracts are total, so Tier 3 reduces to runtime trap-freedom, and every input is accepted. `string_pad_start` and `string_pad_end` declare a precondition, a `fill` of one ASCII character and `n < 2^31`, which is obligated at each call and checked when the call runs (see Padding above); an input outside it is refused.
+**Laws of the case mappings.** `string_upper` and `string_lower` are each idempotent. `string_upper(string_concat(a, b))` is `string_concat(string_upper(a), string_upper(b))`; for `string_lower` that fails where a `Σ` meets the join. Neither undoes the other, and neither compares text without regard to case: `string_lower("ß")` and `string_lower("SS")` differ.
+
+**Cost.** Each function of the file `unicode` takes time proportional to the length of its input and calls itself only in tail position, so no input's length grows the stack. ASCII text reads no table. A program that calls none of them carries none of their code or tables, and a program that calls one carries that one's.
+
+**Verification:** `string_lines` and the pads fall to Tier 3 (runtime) verification because the SMT encoding does not model byte-level string operations; the library functions are verified as the library is (Section 9.1.2), and a program reads each through its signature. The verifier evaluates none of them on a literal, so `string_upper("a") == "A"` is checked at run time. All but `string_pad_start` and `string_pad_end` declare `requires(true)` and `ensures(true)`: those contracts are total, so Tier 3 reduces to runtime trap-freedom, and every input is accepted. `string_pad_start` and `string_pad_end` declare a precondition, a `fill` of one ASCII character and `n < 2^31`, which is obligated at each call and checked when the call runs (see Padding above); an input outside it is refused.
 
 ### 9.6.23 JSON Typed Accessors
 
@@ -2587,7 +2651,7 @@ type ApiResponse = { @Json | json_has_field(@Json.0, "status") };
 
 `Decimal` provides exact decimal arithmetic for financial and precision-sensitive applications.
 
-Decimal is an opaque built-in type implemented via host imports, following the same pattern as `Map<K, V>` and `Set<T>`. The runtime maintains `decimal.Decimal` values (Python) or exact scaled-BigInt values (JavaScript); WASM code interacts with decimals through `i32` handles. All operations are pure.
+`Decimal` is a data type of the standard library, defined with its operations in the library's Vera source (Section 9.1.2). A program names the type and calls the functions below; its constructor is in the reserved `Vera` namespace (Section 8.4.1), so a program can neither build a `Decimal` nor take one apart except through them. A `Decimal` is a sign, a coefficient (a natural number with any number of digits) and an exponent (an `Int`), and its value is the coefficient times ten to the exponent, negated where the sign is. The exponent is part of what a `Decimal` is, not only of its value: `1.0` and `1` are equal values that print differently, and each operation below states its result's exponent. A zero keeps its sign. All operations are pure.
 
 **Construction and conversion:**
 
@@ -2595,15 +2659,17 @@ Decimal is an opaque built-in type implemented via host imports, following the s
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `decimal_from_int(n)` | `Int -> Decimal` | Exact conversion from integer |
-| `decimal_from_float(f)` | `Float64 -> Decimal` | Conversion via Python's `str(v)` float repr (may not be exact); requires a finite `f` |
+| `decimal_from_float(f)` | `Float64 -> Decimal` | The float's shortest decimal (below); requires a finite `f` |
 | `decimal_from_string(s)` | `String -> Option<Decimal>` | Parse a decimal string per the grammar below; `None` on failure |
 | `decimal_to_string(d)` | `Decimal -> String` | String representation |
 | `decimal_to_float(d)` | `Decimal -> Float64` | Potentially lossy conversion to float |
 <!-- render_lists:end signatures-decimal-construct -->
 
-**`decimal_from_float(f)`** requires a finite `f`: its declared `requires` is `!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)`, obligated at each call as a user function's is (§6.4.2): `vera verify` proves it at the call, reports `E501` where a counterexample exists (`decimal_from_float(nan())`, or a parameter nothing bounds), and reports `E532`, a warning, where it cannot decide it. The check is compiled into every call, whether or not the verifier ran or proved it, and a call that reaches run time with a NaN or an infinity stops with a contract violation naming the built-in and the precondition (Section 11.8.5), before the host is called. So no `Decimal` is a NaN or an infinity, which is what `decimal_from_string` holds too, and every `Decimal` operation below is over finite values.
+**`decimal_from_float(f)`** requires a finite `f`: its declared `requires` is `!float_is_nan(@Float64.0) && !float_is_infinite(@Float64.0)`, obligated at each call as a user function's is (§6.4.2): `vera verify` proves it at the call, reports `E501` where a counterexample exists (`decimal_from_float(nan())`, or a parameter nothing bounds), and reports `E532`, a warning, where it cannot decide it. The check is compiled into every call, whether or not the verifier ran or proved it, and a call that reaches run time with a NaN or an infinity stops with a contract violation naming the function and the precondition (Section 11.8.5). So no `Decimal` is a NaN or an infinity, which is what `decimal_from_string` holds too, and every `Decimal` operation below is over finite values.
 
-**`decimal_from_string` grammar:** both runtimes accept exactly the language `[+-]? ( digits ( "." digits? )? | "." digits ) ( ("e" | "E") [+-]? digits )?` where `digits` is one or more ASCII `0`–`9`, applied after ignoring surrounding whitespace (the six code points `string_is_whitespace` tests, `0x09`, `0x0A`, `0x0B`, `0x0C`, `0x0D` and `0x20`, and no others; they are stated here because the two host libraries' own trim functions disagree about the rest in both directions), and the exponent token (when present) MUST satisfy `|exp| <= 999999`, the default context's exponent floor, chosen to keep operand magnitudes bounded and the exponent-token check exact. Only finite decimals are accepted: special values (`NaN`, `sNaN`, `Infinity`), digit-group underscores (`1_000`), non-ASCII digits, and out-of-range exponent tokens are all rejected with `None`, even where a host decimal library would accept them. The accepted domain is defined by this grammar rather than inherited from whatever the host library parses (DESIGN.md: explicit over implicit). The Python host pre-validates with this grammar before constructing a `decimal.Decimal`, and the browser runtime's parser recognises the same language, checking the exponent token as a string before any numeric conversion (an unbounded token would otherwise round silently above 2^53). The token's bound is read from its digits, so a token of any length is accepted or refused by its value (`1e` followed by 5,000 zeros is `1`). This `|exp| <= 999999` bound constrains **input literals** only; exact arithmetic on accepted operands can grow the exponent past it, as squaring the largest accepted literal shows, and such results are computed and rendered identically in both runtimes, up to the range of exponents a `Decimal` holds (**Bounds**, below).
+Its value is the value of the shortest decimal that reads back as `f`, the digits `float_to_string` prints (§9.6.11), and its exponent is placed by one rule: where the exponent of that decimal's first digit is between `-4` and `15`, the value is written positionally with at least one fractional digit, so its exponent is that of its last nonzero digit or `-1`, whichever is smaller; otherwise it is written as its digits alone, its exponent that of its last nonzero digit. So `decimal_from_float(100.0)` prints `100.0`, `decimal_from_float(0.0001)` prints `0.0001`, `decimal_from_float(0.000015)` prints `0.000015`, `decimal_from_float(10000000000000000.0)` prints `1E+16`, and `decimal_from_float(-0.0)` is a negative zero that prints `0.0`. The exponent carries through arithmetic as any other does (`decimal_add(decimal_from_float(100.0), decimal_from_int(1))` prints `101.0`).
+
+**`decimal_from_string` grammar:** it accepts exactly the language `[+-]? ( digits ( "." digits? )? | "." digits ) ( ("e" | "E") [+-]? digits )?` where `digits` is one or more ASCII `0`–`9`, applied after ignoring surrounding whitespace, which here is six code points and no others: `0x09`, `0x0A`, `0x0B`, `0x0C`, `0x0D` and `0x20`. They are this grammar's own set, as its digits are, and not a character class of §9.6.22: what `string_is_whitespace` answers does not decide what a decimal's text may hold. The exponent token, when present, MUST satisfy `|exp| <= 999999`, which keeps a literal's magnitude bounded. Only finite decimals are accepted: special values (`NaN`, `sNaN`, `Infinity`), digit-group underscores (`1_000`), non-ASCII digits, and out-of-range exponent tokens are all rejected with `None`. The accepted domain is this grammar and nothing else (DESIGN.md: explicit over implicit). The token's bound is read from its digits' value, so a token of any length is accepted or refused by its value (`1e` followed by 5,000 zeros is `1`). This `|exp| <= 999999` bound constrains **input literals** only; exact arithmetic on accepted operands can carry the exponent past it, as squaring the largest accepted literal shows, up to the range of exponents a `Decimal` holds (**Bounds**, below).
 
 <!-- vera:run fn="square_of_the_largest_literal" stdout="1E+1999998" -->
 ```
@@ -2621,11 +2687,11 @@ public fn square_of_the_largest_literal(@Unit -> @String)
 }
 ```
 
-Returns `1E+1999998` on both runtimes. `decimal_from_string` yields an
+Returns `1E+1999998`. `decimal_from_string` yields an
 `Option<Decimal>`, so the operand is unwrapped before it reaches
 `decimal_mul`, which takes two `Decimal`\ s.
 
-**A zero prints without a sign** ([#1978](https://github.com/aallan/vera/issues/1978)). `decimal_to_string` of a negative zero is the text of the zero of the same exponent: `decimal_from_string("-0")` prints `"0"`, `decimal_from_string("-0.00")` prints `"0.00"`, `decimal_from_float(-0.0)` prints `"0.0"`, and the product of `-1` and `0` prints `"0"`. The zero's scale still prints. Only the text drops the sign: the value keeps it, so `decimal_to_float` of a negative zero is `-0.0`.
+**`decimal_to_string`** writes the value as General Decimal Arithmetic's to-scientific-string does: every digit of the coefficient, positionally where the exponent is at most `0` and the exponent of the first digit is at least `-6`, and otherwise as one digit, the rest after a point, and `E` with the first digit's exponent and its sign (`1E+28`, `1.5E-7`). **A zero prints without a sign** ([#1978](https://github.com/aallan/vera/issues/1978)). `decimal_to_string` of a negative zero is the text of the zero of the same exponent: `decimal_from_string("-0")` prints `"0"`, `decimal_from_string("-0.00")` prints `"0.00"`, `decimal_from_float(-0.0)` prints `"0.0"`, and the product of `-1` and `0` prints `"0"`. The zero's scale still prints. Only the text drops the sign: the value keeps it, so `decimal_to_float` of a negative zero is `-0.0`.
 
 **Arithmetic:**
 
@@ -2641,7 +2707,7 @@ Returns `1E+1999998` on both runtimes. `decimal_from_string` yields an
 | `decimal_round(d, n)` | `Decimal, Int -> Decimal` | Round to `n` decimal places, a tie away from zero (below) |
 <!-- render_lists:end signatures-decimal-arithmetic -->
 
-**Exact arithmetic; division alone rounds** ([#1978](https://github.com/aallan/vera/issues/1978)). `decimal_add`, `decimal_sub`, `decimal_mul`, `decimal_neg` and `decimal_abs` return the exact result, every digit of it: `10^28 + 1` is `10000000000000000000000000001`, and the product of two 28-digit values has all 55 or 56 of its digits. A sum or a difference is written at the smaller of the two operands' exponents, a product at their sum, and a negation or an absolute value at its operand's. `decimal_div` alone rounds: its result is the quotient to 28 significant digits, and a quotient exactly halfway between two 28-digit values goes to the one farther from zero, the tie rule `round` and `decimal_round` take (below), so the language has one: `10000000000000000000000000005` divided by `10` is `1000000000000000000000000001`, divided by `-10` is `-1000000000000000000000000001`, and `19999999999999999999999999999` divided by `2` is `1.000000000000000000000000000E+28`, the tie carrying into a new digit. A quotient that is exact in fewer digits is written with the exponent nearest the difference of the operands' exponents that holds it (`2.00` divided by `4` is `0.50`). So `1` divided by `3` is `0.3333333333333333333333333333`, and that times `3` is exactly `0.9999999999999999999999999999`: the rounding is the division's, which no finite decimal avoids.
+**Exact arithmetic; division alone rounds** ([#1978](https://github.com/aallan/vera/issues/1978)). `decimal_add`, `decimal_sub`, `decimal_mul`, `decimal_neg` and `decimal_abs` return the exact result, every digit of it: `10^28 + 1` is `10000000000000000000000000001`, and the product of two 28-digit values has all 55 or 56 of its digits. A sum or a difference is written at the smaller of the two operands' exponents, a product at their sum, and a negation or an absolute value at its operand's. The sign of a zero result is stated, because `decimal_to_float` shows it: a sum that is zero is a negative zero only where both operands are negative zeros (a difference `a - b` as the sum of `a` and `b` with its sign turned), a product's sign is negative where exactly one operand's is, and the negation or the absolute value of either zero is a positive zero. `decimal_div` alone rounds: its result is the quotient to 28 significant digits, and a quotient exactly halfway between two 28-digit values goes to the one farther from zero, the tie rule `round` and `decimal_round` take (below), so the language has one: `10000000000000000000000000005` divided by `10` is `1000000000000000000000000001`, divided by `-10` is `-1000000000000000000000000001`, and `19999999999999999999999999999` divided by `2` is `1.000000000000000000000000000E+28`, the tie carrying into a new digit. A quotient that is exact in fewer digits is written with the exponent nearest the difference of the operands' exponents that holds it (`2.00` divided by `4` is `0.50`). So `1` divided by `3` is `0.3333333333333333333333333333`, and that times `3` is exactly `0.9999999999999999999999999999`: the rounding is the division's, which no finite decimal avoids.
 
 <!-- vera:run fn="ten_to_the_28_plus_one" stdout="10000000000000000000000000001" -->
 ```
@@ -2658,11 +2724,11 @@ public fn ten_to_the_28_plus_one(@Unit -> @String)
 }
 ```
 
-The conversions and comparisons are exact as well: `decimal_from_int` and `decimal_from_string` construct the value written, `decimal_from_float` the value of the float's shortest decimal, `decimal_to_string` writes every digit, and `decimal_compare` and `decimal_eq` compare the exact values. `decimal_to_float` is a conversion that rounds, once, to the nearest `Float64`, a value halfway between two going to the one whose last bit is even; it is a zero or an infinity exactly where that rounding gives one, of the value's sign. So a value below the smallest positive `Float64` is not always zero: `3E-324` rounds to `5e-324`, while `2E-324` and `2^-1075`, halfway between zero and `5e-324`, round to zero; and a value past the largest is not always an infinity: an infinity is the result from `2^1024 - 2^970` up in magnitude, halfway between the largest `Float64` and `2^1024`, and the largest `Float64` below it (the bound `parse_float64` states, §9.6.15).
+The conversions and comparisons are exact as well: `decimal_from_int` and `decimal_from_string` construct the value written, `decimal_from_float` the value of the float's shortest decimal (above), `decimal_to_string` writes every digit, and `decimal_compare` and `decimal_eq` compare the exact values, so `decimal_from_string("1.0")` and `decimal_from_string("1")` compare `Equal` and are `decimal_eq`. `decimal_to_float` is a conversion that rounds, once, to the nearest `Float64`, a value halfway between two going to the one whose last bit is even; it is a zero or an infinity exactly where that rounding gives one, of the value's sign. So a value below the smallest positive `Float64` is not always zero: `3E-324` rounds to `5e-324`, while `2E-324` and `2^-1075`, halfway between zero and `5e-324`, round to zero; and a value past the largest is not always an infinity: an infinity is the result from `2^1024 - 2^970` up in magnitude, halfway between the largest `Float64` and `2^1024`, and the largest `Float64` below it (the bound `parse_float64` states, §9.6.15).
 
-**Bounds.** A `Decimal` holds a value whose adjusted exponent, the exponent of its first digit (a zero's own exponent), lies between `-999999999999999999` and `999999999999999999`, the range of the Python runtime's decimal library. An operation whose result lies outside it stops the program (for division, the result is the rounded quotient: one whose exact value is just below `10^-999999999999999999` and whose 28 digits round up to it is returned, `1E-999999999999999999` divided by `1.00000000000000000000000000001` being `1.000000000000000000000000000E-999999999999999999`) with a `host_error` naming the operation and the range, the same text on both runtimes: `decimal_mul: the result's exponent is outside the range a Decimal holds (its adjusted exponent must be between -999999999999999999 and 999999999999999999, spec §9.7.2)`. Exactness has no bound in digits besides what a runtime can hold, and a result with more digits than that stops the program with a `host_error` that says so (`decimal_add: the exact result has more digits than this host can hold (spec §9.7.2)`), the same text on both runtimes. Where that happens differs between them: the browser runtime holds a coefficient in a JavaScript BigInt, whose size the engine bounds (2^30 bits in V8, about 323 million digits), and the Python runtime is bounded by the memory it can allocate. Because a sum is written at the smaller exponent, the sum of two values far apart in magnitude has as many digits as the distance between them: `1E+100000000000000000` plus `1` stops so, and so does the sum of `9.9E+999999999999999999` and the zero `0`. Both refusals stop the program whatever the operation's result type: `decimal_div` returns an `Option`, and its range refusal is not `None`. `None` from `decimal_div` and `decimal_from_string` means division by zero and text outside the grammar, and any other failure of the host on the input (Chapter 12, Section 12.7.4).
+**Bounds.** A `Decimal` holds a value whose adjusted exponent, the exponent of its first digit (a zero's own exponent), lies between `-999999999999999999` and `999999999999999999`, a bound that keeps every exponent an operation computes, the sum of two exponents a product needs included, inside the range of an `Int`. An operation whose result lies outside it stops the program with a contract violation (Section 11.8.5) that states the range, placed as Section 9.1.2 places a failure in the library: at the program's function whose call reached it. The range is one precondition, which every operation's result passes, so the violation states it in the same words whichever operation was called. For division, the result is the rounded quotient: one whose exact value is just below `10^-999999999999999999` and whose 28 digits round up to it is returned, `1E-999999999999999999` divided by `1.00000000000000000000000000001` being `1.000000000000000000000000000E-999999999999999999`. Exactness has no bound in digits: a coefficient has as many digits as the program's memory holds, and a result with more than that stops the program as any value that finds no memory does (`heap_exhausted`, Section 12.4.6), the same under every target. Because a sum is written at the smaller exponent, the sum of two values far apart in magnitude has as many digits as the distance between them: `1E+100000000000000000` plus `1` stops so, and so does the sum of `9.9E+999999999999999999` and the zero `0`. Both stop the program whatever the operation's result type: `decimal_div` returns an `Option`, and its range refusal is not `None`. `None` from `decimal_div` means division by zero, and from `decimal_from_string` text outside the grammar, and nothing else.
 
-**`decimal_round(d, n)`** returns the multiple of `10^-n` nearest to `d`, exactly, and a value exactly halfway between two such multiples rounds away from zero, the rule `round` follows (§9.6.9) and `decimal_div` follows at its 28th digit (above): `decimal_round` of `2.5` to `0` places is `3`, of `-2.5` is `-3`, of `0.125` to `2` places is `0.13`. A negative `n` rounds to that power of ten: `15` to `-1` places is `20` and `1250` to `-2` places is `1300`. The result holds `n` places, its exponent `-n`, when `n >= 0` (`1.5` to `3` places is `1.500`) and none, its exponent `0`, when `n < 0` (`20`, not `2E+1`), except where it would then take more than 28 digits, counted from its first nonzero digit (from the units digit for a zero), in which case the same value keeps the exponent it has: the operand's, or `-n` where it rounded (`1E+30` to `2` places is `1E+30`, and `0` to `40` places is `0`). The result prints as any `Decimal` of that value and exponent prints (`decimal_to_string`), so `0.00000001` to `8` places prints `1E-8`, as `decimal_from_string("0.00000001")` does. Every `Int` is a place count it takes, and the rounding itself is never limited to 28 digits, so the result is the exactly rounded value for every `n`; where that value is past the range a `Decimal` holds, which only a rounding up to `10^1000000000000000000` reaches, it stops the program as any result there does (**Bounds**, above): `9.9E+999999999999999999` to `-999999999999999998` places is itself, and to `-999999999999999999` places it would be `1E+1000000000000000000`, and stops. A zero result keeps the sign of `d`, which `decimal_to_string` does not print (`-0.4` to `0` places prints `0`).
+**`decimal_round(d, n)`** returns the multiple of `10^-n` nearest to `d`, exactly, and a value exactly halfway between two such multiples rounds away from zero, the rule `round` follows (§9.6.9) and `decimal_div` follows at its 28th digit (above): `decimal_round` of `2.5` to `0` places is `3`, of `-2.5` is `-3`, of `0.125` to `2` places is `0.13`. A negative `n` rounds to that power of ten: `15` to `-1` places is `20` and `1250` to `-2` places is `1300`. The result holds `n` places, its exponent `-n`, when `n >= 0` (`1.5` to `3` places is `1.500`) and none, its exponent `0`, when `n < 0` (`20`, not `2E+1`), except where it would then take more than 28 digits, counted from its first nonzero digit (from the units digit for a zero), in which case the same value keeps the operand's exponent where the result is the operand's value, and takes `-n` where rounding changed it (`1E+30` to `2` places is `1E+30`, `0` to `40` places is `0`, and `-9045.884547569222070466385482544540` to `29` places is `-9045.884547569222070466385482544540`). The result prints as any `Decimal` of that value and exponent prints (`decimal_to_string`), so `0.00000001` to `8` places prints `1E-8`, as `decimal_from_string("0.00000001")` does. Every `Int` is a place count it takes, and the rounding itself is never limited to 28 digits, so the result is the exactly rounded value for every `n`; where that value is past the range a `Decimal` holds, which only a rounding up to `10^1000000000000000000` reaches, it stops the program as any result there does (**Bounds**, above): `9.9E+999999999999999999` to `-999999999999999998` places is itself, and to `-999999999999999999` places it would be `1E+1000000000000000000`, and stops. A zero result keeps the sign of `d`, which `decimal_to_string` does not print (`-0.4` to `0` places prints `0`).
 
 **Comparison:**
 
@@ -2672,6 +2738,10 @@ The conversions and comparisons are exact as well: `decimal_from_int` and `decim
 | `decimal_compare(a, b)` | `Decimal, Decimal -> Ordering` | Returns `Less`, `Equal`, or `Greater` |
 | `decimal_eq(a, b)` | `Decimal, Decimal -> Bool` | Equality test |
 <!-- render_lists:end signatures-decimal-comparison -->
+
+**Abilities.** `Decimal` is `Show`, by `decimal_to_string` (§9.8): `show(d)` is its text, and `show` of a value that holds one writes that text inside it (`Some(1.50)`). An interpolation takes no `Decimal` itself (**E148**, §4.13.1) and takes its `show`: `"total \(show(@Decimal.0))"`. `Decimal` is not `Eq`, `Ord` or `Hash`: `==` (**E243**), `compare` (**E242**) and `hash` (**E244**) on one are refused, because equal values can have different exponents, and `decimal_eq` and `decimal_compare` are the comparisons, of values. For the same reason a `Decimal` is not a `Map` key or a `Set` element (**E135**, §9.4.3); key by a `String` or an `Int` the program derives from the value.
+
+**Cost.** Every operation takes time and memory proportional to the digits of its operands and result, except `decimal_mul`, whose time is proportional to the product of its operands' digit counts. No operation's depth of recursion grows with a value's size. `--target wasi-p2` and the browser target hold `Decimal` as every target does.
 
 **Example:**
 
@@ -2685,8 +2755,6 @@ private fn decimal_demo(-> @Int)
   if decimal_eq(@Decimal.0, decimal_from_int(103)) then { 1 } else { 0 }
 }
 ```
-
-**Runtime parity:** Both runtimes provide the arithmetic, comparison and refusals above over finite decimal values. The Python runtime uses `decimal.Decimal`, the exact operations at the library's largest precision and division in a 28-digit context, both with the exponent range above; the browser runtime uses a scaled-BigInt engine, its exponent a BigInt too, that gives the same results operation-for-operation: construction (`decimal_from_int`; `decimal_from_float` including Python's float-repr formatting, so `decimal_from_float(100.0)` renders `"100.0"` in both runtimes and the implied exponent carries through arithmetic; `decimal_from_string` under the grammar above), addition, subtraction, multiplication, negation and absolute value (exact), division (28 significant digits, a tie away from zero, ideal-exponent trailing-zero trimming), rounding (`decimal_round` above, exact for every `places` in both runtimes, a tie away from zero, and refused past the range in both), comparison, equality, the canonical string form and the two refusals all agree byte-for-byte across the two runtimes, which the compile-once, compare-stdout-byte-exact parity tests in `tests/test_browser.py` (`TestBrowserDecimalExact856`) and the matrix in `tests/test_decimal_exact_1978.py` enforce; the one difference is where each runtime runs out of room for digits (**Bounds**, above). `--target wasi-p2` hosts no `Decimal`: a program using one is refused there (`E908`). `decimal_compare` and `decimal_eq` share one exact numeric comparison in each runtime, so `decimal_from_string("1.0")` and `decimal_from_string("1")` compare `Equal` **and** `eq` in both. No `Decimal` is a NaN or an infinity: `decimal_from_float` refuses a non-finite argument before either host sees it (above), and `decimal_from_string` rejects the special values.
 
 ### 9.7.3 Markdown
 

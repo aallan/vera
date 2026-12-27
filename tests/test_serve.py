@@ -573,6 +573,8 @@ WRITTEN_TABLE: dict[tuple[str, int, str, str], bool] = {
     ("HEAD", 200, "hello", "5"): True,
     ("HEAD", 200, "", "9"): True,
     ("GET", 304, "", "9"): True,
+    ("HEAD", 200, "", "\u0663"): False,
+    ("GET", 304, "", "\u0663"): False,
     ("GET", 200, "hello", "3"): False,
     ("GET", 200, "hello", "9"): False,
     ("GET", 200, "", "9"): False,

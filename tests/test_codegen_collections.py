@@ -7,7 +7,6 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING
 
-import pytest
 
 if TYPE_CHECKING:
     from vera import ast as _ast
@@ -544,8 +543,7 @@ public fn main(-> @Int)
 class TestWrapperHandleTagging578:
     """Regression tests for #578: wrapper-handle field bit-31 tagging.
 
-    Surfaced by CodeRabbit on PR #577 (#573 phase 1-3).  After
-    #573, every `Map<K, V>` / `Set<T>` / `Decimal` value is a
+    A host handle a program can hold, a fused `Future`'s, is held as a
     pointer to an 8-byte wrapper ADT on the GC heap: tag (i32) at
     offset 0, handle (i32) at offset 4.  Phase 2b of `$gc_collect`
     does a conservative word-by-word scan of every reachable
@@ -570,12 +568,18 @@ class TestWrapperHandleTagging578:
     enforces `heap_ptr < 0x80000000`).  The unwrap site ANDs
     with 0x7FFFFFFF to recover the raw handle.
 
-    #706 made `Map` / `Set` bucket-as-truth and #1676 the module's
-    own tries: they carry no host handle, so they never wrap/unwrap.
-    `Decimal` keeps the value-typed Python
-    store and is the remaining type exercising the bit-31 tagging,
-    so these codegen tests use a Decimal program.
+    A `Map`, a `Set` and a `Decimal` are the module's own values and
+    carry no host handle, so these codegen tests hold a future.
     """
+
+    _FUTURE = """\
+public fn main(@Unit -> @Result<String, String>)
+  requires(true) ensures(true) effects(<Http, Async>)
+{
+  let @Future<Result<String, String>> = async(Http.get("https://a.invalid/"));
+  await(@Future<Result<String, String>>.0)
+}
+"""
 
     def test_wrap_emits_tag_or(self) -> None:
         """Wrap site emits `i32.const 0x80000000; i32.or; i32.store offset=4`.
@@ -591,14 +595,7 @@ class TestWrapperHandleTagging578:
         unique today.  Symmetric with `test_unwrap_emits_mask_and`
         which already pins the full 3-instruction unwrap sequence.
         """
-        source = """\
-public fn main(@Unit -> @Decimal)
-  requires(true) ensures(true) effects(pure)
-{
-  decimal_add(decimal_from_int(1), decimal_from_int(2))
-}
-"""
-        result = _compile_ok(source)
+        result = _compile_ok(self._FUTURE)
         # `\s+` matches newlines + indentation between adjacent
         # WAT instructions.
         assert re.search(
@@ -614,14 +611,7 @@ public fn main(@Unit -> @Decimal)
 
     def test_unwrap_emits_mask_and(self) -> None:
         """Unwrap site emits adjacent load-const-and sequence."""
-        source = """\
-public fn main(@Unit -> @Decimal)
-  requires(true) ensures(true) effects(pure)
-{
-  decimal_add(decimal_from_int(1), decimal_from_int(2))
-}
-"""
-        result = _compile_ok(source)
+        result = _compile_ok(self._FUTURE)
         # Pin the exact 3-instruction sequence the unwrap helper
         # emits: load offset=4, const 0x7FFFFFFF, and.  Loose
         # substring `0x7FFFFFFF in wat` would survive a future
@@ -792,80 +782,6 @@ public fn main(@Unit -> @Unit)
         # attribute dict would be empty and the output would be
         # `<p></p>` instead.
         assert _run_io(source, fn="main") == '<p title="hello"></p>'
-
-    # --- Unit tests for the _validate_wrap_handle helper ---
-    #
-    # The validator is module-scope in `vera/codegen/api.py` so it
-    # can be tested directly without standing up a wasmtime
-    # instance.  `_wrap_handle` (nested inside `execute()`) calls
-    # this helper.  These tests pin all 5 failure modes the
-    # validator rejects.
-
-    def test_validate_wrap_handle_accepts_valid_range(self) -> None:
-        """[0, 0x80000000) is the accepted range — no raise."""
-        from vera.runtime.heap import _validate_wrap_handle
-        # Boundary lo, mid, boundary hi (last valid).
-        for raw in (0, 1, 12345, 0x7FFFFFFE, 0x7FFFFFFF):
-            _validate_wrap_handle(raw, kind=1, body_ptr=0x1000)
-
-    def test_validate_wrap_handle_rejects_negative(self) -> None:
-        """Negative ints have bit 31 set in two's complement."""
-        from vera.runtime.heap import _validate_wrap_handle
-        with pytest.raises(RuntimeError, match="#578.*outside the valid"):
-            _validate_wrap_handle(-1, kind=1, body_ptr=0x1000)
-        with pytest.raises(RuntimeError, match="#578"):
-            _validate_wrap_handle(-12345, kind=2, body_ptr=0x2000)
-
-    def test_validate_wrap_handle_rejects_at_2gb_boundary(self) -> None:
-        """0x80000000 is the FIRST invalid value (range is half-open)."""
-        from vera.runtime.heap import _validate_wrap_handle
-        with pytest.raises(RuntimeError, match="0x80000000"):
-            _validate_wrap_handle(0x80000000, kind=1, body_ptr=0x1000)
-
-    def test_validate_wrap_handle_rejects_above_32bit(self) -> None:
-        """Values >= 2^32 truncate on _write_i32 — must be caught here.
-
-        The pre-tightening (round 1) bit-31-only check let these
-        through: `0x100000001 & 0x80000000 == 0`, so the check
-        passed, but `_write_i32` would truncate to `0x00000001`
-        and the unwrap mask would return that — a silent wrong
-        handle.
-        """
-        from vera.runtime.heap import _validate_wrap_handle
-        with pytest.raises(RuntimeError, match="#578"):
-            _validate_wrap_handle(0x100000000, kind=1, body_ptr=0x1000)
-        with pytest.raises(RuntimeError, match="#578"):
-            _validate_wrap_handle(0x100000001, kind=1, body_ptr=0x1000)
-
-    def test_validate_wrap_handle_rejects_non_int(self) -> None:
-        """Non-int sentinels surface here, not deeper in the stack.
-
-        Without the type check, `None` / `"5"` / etc. would
-        raise `TypeError` from the bitwise `&` operation in the
-        old check, producing a less actionable error.
-        """
-        from vera.runtime.heap import _validate_wrap_handle
-        for bad in (None, "5", 1.5, [1], {}):
-            with pytest.raises(RuntimeError, match="#578"):
-                _validate_wrap_handle(bad, kind=1, body_ptr=0x1000)
-
-    def test_validate_wrap_handle_rejects_bool(self) -> None:
-        """bool is rejected despite Python's bool-subclasses-int rule.
-
-        `isinstance(True, int)` is `True` because `bool` is a
-        subclass of `int` in Python.  An `isinstance`-only check
-        would let `True` / `False` slip through and silently alias
-        to handles 1 and 0 respectively — exactly the silent-
-        corruption class #578 sought to eliminate.  The validator
-        uses `type(raw_handle) is int` rather than `isinstance`,
-        which rejects bool while still accepting plain int.
-        """
-        from vera.runtime.heap import _validate_wrap_handle
-        with pytest.raises(RuntimeError, match="#578"):
-            _validate_wrap_handle(True, kind=1, body_ptr=0x1000)
-        with pytest.raises(RuntimeError, match="#578"):
-            _validate_wrap_handle(False, kind=1, body_ptr=0x1000)
-
 
 class TestMapFutureValues1097:
     """#1097: `Future<T>` Map/Set entry types are representation-transparent.

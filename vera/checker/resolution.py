@@ -534,29 +534,6 @@ class ResolutionMixin:
                 return UnresolvedAdtType(identity, args)
             return AdtType(identity, args)
 
-        # Decimal is a non-parameterised built-in opaque type
-        if name == "Decimal":
-            # #1563: written with arguments under a refused `data Decimal`,
-            # the name was written against the declaration, whose E158 is
-            # the one error it owes; it resolves as the built-in, as
-            # `vera.naming` renders it.
-            if te.type_args and name not in self._refused_type_names:
-                self._error(
-                    te, "Decimal does not accept type arguments.",
-                    rationale=(
-                        "`Decimal` is a non-parameterised, opaque "
-                        "built-in type, so it takes no type "
-                        "arguments.  Writing it with a `<...>` "
-                        "argument list applies it as if it were a "
-                        "generic type, which the type system does "
-                        "not permit."
-                    ),
-                    fix="Write `Decimal` with no type arguments.",
-                    spec_ref='Chapter 9, Section 9.7.2 "Decimal"',
-                    error_code="E134",
-                )
-            return AdtType(name, ())
-
         # Array, Tuple, Map, Set (built-in parameterised types)
         if name in BUILTIN_TYPE_ARGUMENTS:
             args = tuple(self._resolve_type(a) for a in te.type_args or ())
@@ -1119,7 +1096,7 @@ class ResolutionMixin:
         """Resolve a slot name's type ARGUMENTS for their diagnostics.
 
         The naming composition that used to live in the checker got E133 /
-        E134 / E135 / removed-alias reporting for free, because it rendered
+        E135 / removed-alias reporting for free, because it rendered
         each argument by RESOLVING it — and at a slot REFERENCE
         (``@Option<Box>.0`` for a parameterised ``Box``) that incidental
         report is the only one there is.  :mod:`vera.naming` is total and

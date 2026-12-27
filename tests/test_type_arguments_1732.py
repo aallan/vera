@@ -333,7 +333,7 @@ COUNTS: dict[str, tuple[frozenset[int], str]] = {
     "Listed": (frozenset({1}), "E133"),
     "None0": (frozenset({0}), "E135"),
     "Json": (frozenset({0}), "E135"),
-    "Decimal": (frozenset({0}), "E134"),
+    "Decimal": (frozenset({0}), "E135"),
     "Int": (frozenset({0}), "E133"),
 }
 

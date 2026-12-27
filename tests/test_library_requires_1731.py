@@ -86,6 +86,11 @@ CALLS: dict[str, Call] = {
     "html_to_string": Call(
         "html_to_string(tree({v}))", "string_length({c}) >= 0",
         "{v} == 0", 0, 1),
+    "decimal_from_float": Call(
+        "decimal_eq(decimal_from_float(if {v} == 0 then {{ 1.5 }}"
+        " else {{ nan() }}), decimal_from_int(0))",
+        "{c} || true", "{v} == 0", 0, 1,
+        own="own_decimal_from_float(if {v} == 0 then {{ 1.5 }} else {{ nan() }})"),
 }
 
 HELPERS = """
