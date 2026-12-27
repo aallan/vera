@@ -1374,12 +1374,9 @@ class TestScanIoOpsPositions:
 
     def test_indexexpr_collection_recursion(self) -> None:
         # An IO call's array indexed directly is dropped (E602), so the
-        # collection holds a pure host built-in's call, inside its
-        # expression: none returns an array.
-        assert "regex_match" in _declared_imports(
-            'array_range(0, if result_unwrap_or(regex_match(@String.0, "a"), false) '
-            "then { 2 } else { 1 })[0]",
-            "@String", "Int", "effects(pure)")
+        # collection holds the call inside its expression.
+        assert "time" in _declared_imports(
+            "array_range(0, nat_to_int(IO.time(())))[0]", "", "Int", "effects(<IO>)")
 
     def test_indexexpr_index_recursion(self) -> None:
         assert "time" in _declared_imports(

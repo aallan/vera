@@ -1,8 +1,8 @@
 """WASM heap marshalling helpers for the Vera runtime.
 
 Memory read/write, shadow-stack GC rooting, wrapper-ADT handle tagging,
-building and reading a map through the module's own exports, and
-Result/Option/Array allocation -- all
+calling the two library functions a handler's host calls
+(`vera.prelude.HOST_CALLED`), and Result/Option/Array allocation -- all
 parameterised by the `wasmtime.Caller` (memory is reached via
 `runtime_item(caller, "memory")`, which reads `caller[runtime_export("memory")]`), so they are plain module-level
 functions.  Extracted from `execute()` in `vera/codegen/api.py` (#421).
@@ -11,13 +11,12 @@ functions.  Extracted from `execute()` in `vera/codegen/api.py` (#421).
 from __future__ import annotations
 
 import struct
-from collections.abc import Iterable
 
 import wasmtime
 
 from vera.heap_layout import PAIR_BYTES, POINTER_BYTES
 from vera.runtime.text import safe_utf8_decode
-from vera.runtime import RuntimeInvariantError, runtime_item
+from vera.runtime import runtime_item
 
 
 def _slice_and_decode(
@@ -155,8 +154,8 @@ def _require_readable(
     The ONE bounds check for every raw host reader (#1442), and the same
     one :func:`_read_wasm_string` grew under #1145 — for the same
     reason.  Its callers are :func:`_read_i32_at` and
-    :func:`_read_bytes_at` (the ``decode_response_adt`` path),
-    and :func:`_read_i32` (reached from :func:`_map_items`).  Each
+    :func:`_read_bytes_at` (the ``call_vera_response`` path),
+    and :func:`_read_i32`.  Each
     slices a raw ``ctypes`` pointer, which bounds-checks nothing: an
     offset past the end reads into wasmtime's guard page and takes the
     HOST down with ``SIGBUS``, not the guest with a trap.  A negative
@@ -198,7 +197,7 @@ def _read_i32_at(caller: wasmtime.Caller, offset: int) -> int:
 
     Module-factory-level counterpart to ``_write_i32`` (line ~944).
     Shared by every helper that needs to inspect linear memory (e.g.
-    ``_map_items`` below).
+    ``_read_string_at`` below).
 
     Bounds-checked via :func:`_require_readable` before the raw slice
     (#1442) — see there for why the check cannot live in the ctypes read.
@@ -236,7 +235,7 @@ def _read_bytes_at(
 #
 # ``_ShadowGuard`` provides exception-safe push/pop discipline.
 # Used by every host builder of a value in several blocks: an array of
-# strings, a ``Request`` and its headers, a ``Result`` around either.
+# strings, the bytes of a request, a ``Result`` around either.
 #
 # Design: ``__enter__`` snapshots the current ``$gc_sp``;
 # ``__exit__`` resets ``$gc_sp`` to that snapshot, atomically
@@ -263,9 +262,8 @@ class _ShadowGuard:
         # collector (assembly.py exports both whenever ``$gc_collect``
         # is emitted, and every host walker requires the GC); a module
         # without them is the state of the module, not the input, so
-        # ``runtime_item`` raises a ``RuntimeInvariantError`` that a
-        # failure-valued import lets through and the program stops
-        # (#1502).
+        # ``runtime_item`` raises a ``RuntimeInvariantError`` and the
+        # program stops (#1502).
         sp_global = runtime_item(caller, "gc_sp")
         push = runtime_item(caller, "gc_push")
         assert isinstance(sp_global, wasmtime.Global)  # noqa: S101
@@ -312,114 +310,23 @@ class _ShadowGuard:
             self._caller, self._initial_sp,
         )
 
-# ------------------------------------------------------------------
-# #1676: a host builds and reads a `Map<String, V>` through the module
-# ------------------------------------------------------------------
-#
-# A map is the module's own persistent trie (``vera/wasm/hamt.py``), so a
-# host never reads or writes its blocks.  It builds one with one call of
-# the module's ``map_from_arrays$ks_v<t>`` export, from a keys array and a
-# values array it writes, and reads one back with ``map_keys$ks`` and
-# ``map_values$v<t>``, which return arrays in the map's order (insertion
-# order: a repeated key keeps its first position and takes its last
-# value).  ``<t>`` is ``s``, a ``String``.  The module exports the three
-# whenever it holds a ``Request`` or ``Response``
-# (``vera.wasm.hamt.HOST_MAPS``).
-
-def _map_export(caller: wasmtime.Caller, name: str) -> wasmtime.Func:
-    try:
-        fn = caller[name]
-    except KeyError:
-        fn = None
-    if not isinstance(fn, wasmtime.Func):
-        raise RuntimeInvariantError(
-            f"#1676: the module exports no {name}, the function a host "
-            "builds or reads a map through")
-    return fn
 
 
-def _alloc_map(caller: wasmtime.Caller, value_tag: str,
-               keys_ptr: int, vals_ptr: int, count: int) -> int:
-    """The map of the *count* keys at *keys_ptr* (``(ptr, len)`` cells) and
-    values at *vals_ptr*, in order: one call of the module's
-    ``map_from_arrays$ks_v<value_tag>``, which roots both arrays."""
-    built = _map_export(caller, f"map_from_arrays$ks_v{value_tag}")(
-        caller, keys_ptr, count, vals_ptr, count)
-    assert isinstance(built, int)  # noqa: S101
-    return built
-
-
-def _alloc_string_map(
-    caller: wasmtime.Caller, items: "Iterable[tuple[str, str]]",
-) -> int:
-    """A ``Map<String, String>`` of *items*, in their order."""
-    pairs = list(items)
-    count = len(pairs)
-    if count == 0:
-        return _alloc_map(caller, "s", 0, 0, 0)
-    with _ShadowGuard(caller) as guard:
-        keys_ptr = _call_alloc(caller, count * PAIR_BYTES)
-        guard.push(keys_ptr)
-        vals_ptr = _call_alloc(caller, count * PAIR_BYTES)
-        guard.push(vals_ptr)
-        for i, (key, value) in enumerate(pairs):
-            # Each string lands in its rooted array before the next
-            # allocation can collect it.
-            kp, kl = _alloc_string(caller, key)
-            _write_i32(caller, keys_ptr + PAIR_BYTES * i, kp)
-            _write_i32(caller, keys_ptr + PAIR_BYTES * i + 4, kl)
-            vp, vl = _alloc_string(caller, value)
-            _write_i32(caller, vals_ptr + PAIR_BYTES * i, vp)
-            _write_i32(caller, vals_ptr + PAIR_BYTES * i + 4, vl)
-        return _alloc_map(caller, "s", keys_ptr, vals_ptr, count)
-
-
-def _map_items(
-    caller: wasmtime.Caller, map_ptr: int,
-) -> "list[tuple[str, str]]":
-    """The entries of the ``Map<String, String>`` at *map_ptr*, in its
-    order.  Each export allocates, so the map, and the keys array the first
-    returns, stay rooted across both calls; whatever else reaches the map is
-    its caller's to root."""
-    with _ShadowGuard(caller) as guard:
-        guard.push(map_ptr)
-        keys_ptr, count = _map_export(caller, "map_keys$ks")(caller, map_ptr)
-        guard.push(keys_ptr)
-        keys = [
-            _read_wasm_string(
-                caller, _read_i32(caller, keys_ptr + PAIR_BYTES * i),
-                _read_i32(caller, keys_ptr + PAIR_BYTES * i + 4))
-            for i in range(count)
-        ]
-        vals_ptr, _ = _map_export(caller, "map_values$vs")(caller, map_ptr)
-        values = [
-            _read_wasm_string(
-                caller, _read_i32(caller, vals_ptr + PAIR_BYTES * i),
-                _read_i32(caller, vals_ptr + PAIR_BYTES * i + 4))
-            for i in range(count)
-        ]
-    return list(zip(keys, values, strict=True))
-
-
-def _decode_attrs(
-    caller: wasmtime.Caller, map_ptr: int,
-) -> dict[object, object]:
-    """The entries of a ``Map<String, String>`` (a request's headers), in
-    its order."""
-    return dict(_map_items(caller, map_ptr))
+def _alloc_bytes(caller: wasmtime.Caller, data: bytes) -> tuple[int, int]:
+    """Allocate an ``Array<Byte>``, or a ``String``, of *data*, which are one
+    layout; returns (ptr, len)."""
+    if not data:
+        return (0, 0)
+    ptr = _call_alloc(caller, len(data))
+    _write_bytes(caller, ptr, data)
+    return (ptr, len(data))
 
 
 def _alloc_string(
     caller: wasmtime.Caller, s: str,
 ) -> tuple[int, int]:
     """Allocate a string in WASM memory; returns (ptr, len)."""
-    encoded = s.encode("utf-8")
-    length = len(encoded)
-    if length == 0:
-        return (0, 0)
-    ptr = _call_alloc(caller, length)
-    _write_bytes(caller, ptr, encoded)
-    return (ptr, length)
+    return _alloc_bytes(caller, s.encode("utf-8"))
 
 def _alloc_result_ok_string(
     caller: wasmtime.Caller, s: str,
@@ -451,11 +358,7 @@ def _alloc_result_ok_bytes(
     copy; the empty array is ``(0, 0)``.  The ADT is a ``Result<String,
     String>``'s: tag at +0, ptr at +4, len at +8 (#1711).
     """
-    length = len(data)
-    arr_ptr = 0
-    if length:
-        arr_ptr = _call_alloc(caller, length)
-        _write_bytes(caller, arr_ptr, data)
+    arr_ptr, length = _alloc_bytes(caller, data)
     # GC-rooting: ``arr_ptr`` lives only in this Python local across the
     # struct ``_call_alloc``; root it, as _alloc_result_ok_string does.
     with _ShadowGuard(caller) as guard:
@@ -541,32 +444,10 @@ def _alloc_array_of_strings(
             _write_i32(caller, backing_ptr + i * PAIR_BYTES + 4, str_len)
     return (backing_ptr, count)
 
-def _alloc_result_ok_i32(
-    caller: wasmtime.Caller, value: int,
-) -> int:
-    """Allocate Result.Ok(i32) — wraps a heap pointer in Ok."""
-    # GC-rooting (folded into #706): ``value`` is a heap pointer held
-    # only in this Python local across the struct alloc below; root it
-    # so a GC there can't sweep the payload the caller just built (the
-    # Option of a regex match).  Harmless for the one
-    # Bool caller — 0 no-ops, 1 is out of heap range.
-    with _ShadowGuard(caller) as guard:
-        if value != 0:
-            guard.push(value)
-        # Layout: tag(i32)=0 at +0, value(i32) at +4
-        adt_ptr = _call_alloc(caller, 8)
-        _write_i32(caller, adt_ptr, 0)       # tag = Ok
-        _write_i32(caller, adt_ptr + 4, value)
-    return adt_ptr
-
-
 # ---------------------------------------------------------------------------
 # Shared collection marshalling helpers (#421)
 #
-# i64/f64 read+write plus the Option/Array allocation wrappers shared by the
-# regex host family.  Relocated from a
-# conditional block inside execute(); all are caller-parameterised, so they
-# move to module scope unchanged.
+# i64/f64 read+write plus the Option allocation wrappers.
 # ---------------------------------------------------------------------------
 
 def _write_i64(
@@ -589,8 +470,8 @@ def _read_i32(caller: wasmtime.Caller, offset: int) -> int:
     """Read a little-endian i32 from WASM memory.
 
     Bounds-checked through :func:`_require_readable` (#1442).  Reached
-    from :func:`_map_items`, which follows pointers read out of the arrays
-    a module's map exports return — so every offset here derives from
+    from the decoder of a statement's parameters, which follows pointers read
+    out of the array it is given, so every offset here derives from
     guest memory contents rather than from an allocator, which is exactly
     the shape that must not be trusted to a raw slice.
     """
@@ -793,97 +674,83 @@ class InstanceCaller:
         return getattr(self._store, attr)
 
 
-def build_request_adt(
-    caller: wasmtime.Caller,
-    layout: object,
-    method: str,
-    path: str,
-    headers: dict[str, str],
-    body: str,
-) -> int:
-    """Build a prelude ``Request(method, path, headers, body)`` ADT.
+def _call_library(
+    caller: wasmtime.Caller, name: str, *args: int,
+) -> tuple[bool, int]:
+    """Call *name*, one of the library functions a handler's host calls
+    (``vera.prelude.HOST_CALLED``): whether its ``Result`` is ``Ok``, and
+    where its payload is."""
+    result = caller[name](caller, *args)  # type: ignore[operator]
+    assert isinstance(result, int)  # noqa: S101
+    return _read_i32_at(caller, result) == 0, result + 4
 
-    ``layout`` is the compiled module's ``ConstructorLayout`` for the
-    ``Request`` constructor (field order: method ``i32_pair``, path
-    ``i32_pair``, headers ``Map<String, String>`` wrapper ``i32``,
-    body ``i32_pair``).  Offsets come from the layout — never
-    hardcoded — so a future layout-algorithm change cannot desync the
-    driver from the guest.
 
-    Every intermediate allocation is shadow-rooted (#570/#692 class):
-    the string allocations, the Map wrapper, and the ADT body itself
-    each get a ``guard.push`` so a GC triggered by a later allocation
-    in the sequence cannot sweep an earlier one.  The guard's exit
-    restores ``gc_sp``; the returned pointer is then rooted by the
-    handler function's own GC prologue when passed as its parameter
-    (no allocation happens in between).
-    """
-    field_offsets = layout.field_offsets  # type: ignore[attr-defined]
-    total_size = layout.total_size  # type: ignore[attr-defined]
-    tag = layout.tag  # type: ignore[attr-defined]
-    (m_off, m_ty), (p_off, p_ty), (h_off, h_ty), (b_off, b_ty) = (
-        field_offsets
-    )
-    if (m_ty, p_ty, h_ty, b_ty) != ("i32_pair", "i32_pair", "i32", "i32_pair"):
-        raise ValueError(
-            f"#305: unexpected Request layout {field_offsets!r}; the "
-            "prelude Request shape and this builder must move together"
-        )
+def _read_string_at(caller: wasmtime.Caller, cell: int) -> str:
+    """The ``String`` whose (ptr, len) pair is at *cell*."""
+    return _read_wasm_string(
+        caller, _read_i32_at(caller, cell), _read_i32_at(caller, cell + 4))
+
+
+def call_vera_request(
+    caller: wasmtime.Caller, method: bytes, path: bytes,
+    fields: "list[tuple[bytes, bytes]]", body: bytes,
+) -> int | str:
+    """The ``Request`` the module makes of what the driver read, as its
+    pointer, or why it refuses it (``vera_request``).
+
+    Each block is rooted while the next is allocated.  Nothing allocates
+    between this return and the handler's prologue, which roots the
+    pointer."""
+    parts = [part for field in fields for part in field]
     with _ShadowGuard(caller) as guard:
-        m_ptr, m_len = _alloc_string(caller, method)
-        if m_ptr:
-            guard.push(m_ptr)
-        p_ptr, p_len = _alloc_string(caller, path)
-        if p_ptr:
-            guard.push(p_ptr)
-        h_ptr = _alloc_string_map(caller, headers.items())
-        guard.push(h_ptr)
-        b_ptr, b_len = _alloc_string(caller, body)
-        if b_ptr:
-            guard.push(b_ptr)
-        adt_ptr = _call_alloc(caller, total_size)
-        guard.push(adt_ptr)
-        _write_i32(caller, adt_ptr + 0, tag)
-        _write_i32(caller, adt_ptr + m_off, m_ptr)
-        _write_i32(caller, adt_ptr + m_off + 4, m_len)
-        _write_i32(caller, adt_ptr + p_off, p_ptr)
-        _write_i32(caller, adt_ptr + p_off + 4, p_len)
-        _write_i32(caller, adt_ptr + h_off, h_ptr)
-        _write_i32(caller, adt_ptr + b_off, b_ptr)
-        _write_i32(caller, adt_ptr + b_off + 4, b_len)
-    return adt_ptr
+        cells = _call_alloc(caller, PAIR_BYTES * len(parts)) if parts else 0
+        guard.push(cells)
+        for i, part in enumerate(parts):
+            ptr, length = _alloc_bytes(caller, part)
+            _write_i32(caller, cells + PAIR_BYTES * i, ptr)
+            _write_i32(caller, cells + PAIR_BYTES * i + 4, length)
+
+        def held(data: bytes) -> tuple[int, int]:
+            ptr, length = _alloc_bytes(caller, data)
+            guard.push(ptr)
+            return ptr, length
+
+        ok, payload = _call_library(
+            caller, "vera_request", *held(method), *held(path),
+            cells, len(parts), *held(body))
+    if ok:
+        return _read_i32_at(caller, payload)
+    return _read_string_at(caller, payload)
 
 
-def decode_response_adt(
-    caller: wasmtime.Caller, layout: object, response_ptr: int,
-) -> dict[str, object]:
-    """Decode a prelude ``Response(status, headers, body)`` ADT.
+def call_vera_response(
+    caller: wasmtime.Caller, layout: object, response_ptr: int, *, head: bool,
+) -> dict[str, object] | str:
+    """A handler's ``Response``, as ``{"status": int, "headers": dict[str,
+    str], "body": str}``, or why it cannot be written (``vera_response``).
 
-    The headers are read through the module's map functions, which
-    allocate, so the response is rooted while they run.  Returns
-    ``{"status": int, "headers": dict[str, str], "body": str}``.
+    ``layout`` is the compiled module's ``ConstructorLayout`` for
+    ``Response``, never hardcoded.  The response is rooted across the call,
+    which allocates; nothing allocates after it.
     """
     field_offsets = layout.field_offsets  # type: ignore[attr-defined]
-    (s_off, s_ty), (h_off, h_ty), (b_off, b_ty) = field_offsets
+    (s_off, s_ty), (_, h_ty), (b_off, b_ty) = field_offsets
     if (s_ty, h_ty, b_ty) != ("i64", "i32", "i32_pair"):
         raise ValueError(
             f"#305: unexpected Response layout {field_offsets!r}; the "
             "prelude Response shape and this decoder must move together"
         )
-    status_bytes = _read_bytes_at(caller, response_ptr + s_off, 8)
-    status = struct.unpack("<q", status_bytes)[0]
-    headers_ptr = _read_i32_at(caller, response_ptr + h_off)
-    headers: dict[str, str] = {}
-    if headers_ptr:
-        # The module's map functions allocate the arrays they return, so
-        # the response is rooted while they run (#1676).
-        with _ShadowGuard(caller) as guard:
-            guard.push(response_ptr)
-            headers = {
-                str(k): str(v)
-                for k, v in _decode_attrs(caller, headers_ptr).items()
-            }
-    body_ptr = _read_i32_at(caller, response_ptr + b_off)
-    body_len = _read_i32_at(caller, response_ptr + b_off + 4)
-    body = _read_wasm_string(caller, body_ptr, body_len)
-    return {"status": status, "headers": headers, "body": body}
+    with _ShadowGuard(caller) as guard:
+        guard.push(response_ptr)
+        ok, payload = _call_library(
+            caller, "vera_response", response_ptr, int(head))
+    if not ok:
+        return _read_string_at(caller, payload)
+    first, count = _read_i32_at(caller, payload), _read_i32_at(caller, payload + 4)
+    flat = [_read_string_at(caller, first + PAIR_BYTES * i) for i in range(count)]
+    return {
+        "status": struct.unpack(
+            "<q", _read_bytes_at(caller, response_ptr + s_off, 8))[0],
+        "headers": dict(zip(flat[::2], flat[1::2], strict=True)),
+        "body": _read_string_at(caller, response_ptr + b_off),
+    }

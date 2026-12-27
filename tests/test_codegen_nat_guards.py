@@ -945,14 +945,9 @@ public fn main(@Unit -> @String)
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("# Title");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      let @Bool = md_has_heading(@MdBlock.0, 0 - 5);
-      if @Bool.0 then { IO.print("yes") } else { IO.print("no") }
-    },
-    Err(_) -> IO.print("err")
-  }
+  let @MdBlock = md_parse("# Title");
+  let @Bool = md_has_heading(@MdBlock.0, 0 - 5);
+  if @Bool.0 then { IO.print("yes") } else { IO.print("no") }
 }
 """)
         with pytest.raises(

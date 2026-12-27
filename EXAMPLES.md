@@ -251,20 +251,15 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<IO>)
 {
-  let @Result<MdBlock, String> = md_parse("# Hello\n\n```vera\n42\n```");
-  match @Result<MdBlock, String>.0 {
-    Ok(@MdBlock) -> {
-      if md_has_heading(@MdBlock.0, 1) then {
-        IO.print("Has title")
-      } else {
-        IO.print("No title")
-      };
-      let @Array<String> = md_extract_code_blocks(@MdBlock.0, "vera");
-      IO.print("Code blocks: \(array_length(@Array<String>.0))");
-      ()
-    },
-    Err(@String) -> { IO.print(@String.0); () }
+  let @MdBlock = md_parse("# Hello\n\n```vera\n42\n```");
+  if md_has_heading(@MdBlock.0, 1) then {
+    IO.print("Has title")
+  } else {
+    IO.print("No title")
   };
+  let @Array<String> = md_extract_code_blocks(@MdBlock.0, "vera");
+  IO.print("Code blocks: \(array_length(@Array<String>.0))");
+  ();
   ()
 }
 ```
