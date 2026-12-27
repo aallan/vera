@@ -350,6 +350,46 @@ class ArgumentRefusal(RuntimeError):
     from an internal error by this class (#1490)."""
 
 
+class ResultRefusal(RuntimeError):
+    """`execute(limits=...)` refuses to read the ``String`` a function
+    returned: it is longer than the limit, it is not well-formed UTF-8, or
+    it is not in the module's memory."""
+
+
+@dataclass(frozen=True)
+class RunLimits:
+    """What one call of :func:`execute` may use, and how its text is read.
+
+    Counted in units no clock and no machine changes, so whether a call is
+    inside them is a fact of the call.  A run that uses more *fuel*, or
+    needs more than *memory_bytes* of linear memory, traps.  A returned
+    ``String`` over *text_bytes*, or one that is not well-formed UTF-8,
+    raises :class:`ResultRefusal` in place of the lossy text a run with no
+    limits shows: a caller that sets limits believes the value it gets."""
+
+    fuel: int
+    memory_bytes: int
+    text_bytes: int
+
+
+def _limited_text(
+    memory: object, store: wasmtime.Store, ptr: int, length: int,
+    limit: int,
+) -> str:
+    """The returned ``String`` at (*ptr*, *length*), read strictly
+    (:class:`RunLimits`)."""
+    if length > limit:
+        raise ResultRefusal(
+            f"the result is {length} bytes of text, over the limit of {limit}")
+    if (not isinstance(memory, wasmtime.Memory) or length < 0 or ptr < 0
+            or ptr + length > memory.data_len(store)):
+        raise ResultRefusal("the result is not in the module's memory")
+    try:
+        return bytes(memory.read(store, ptr, ptr + length)).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ResultRefusal("the result is not well-formed UTF-8") from exc
+
+
 def _check_int_argument(raw: str, value: int, type_name: str) -> None:
     """Refuse a raw integer argument outside its parameter type's range.
 
@@ -545,6 +585,7 @@ def execute(
     tee_stdout: bool = False,
     http_request: "HttpRequestData | None" = None,
     check_int_args: bool = True,
+    limits: RunLimits | None = None,
 ) -> ExecuteResult:
     """Execute a function from a compiled WASM module.
 
@@ -592,16 +633,24 @@ def execute(
         ``@Int`` the i64 range, a ``@Byte`` ``0 .. 255``) is refused before
         the call, as a raw argument always is.  *False* hands it over as an
         untrusted host would, to exercise a function's own entry guard.
+    limits : RunLimits | None
+        What the run may use, and that a returned ``String`` is read
+        strictly (:class:`RunLimits`).  *None* sets no limit.
     """
     if not result.ok:
         raise RuntimeError("Cannot execute: compilation had errors")
 
     config = wasmtime.Config()
     config.wasm_exceptions = True
+    if limits is not None:
+        config.consume_fuel = True
     engine = wasmtime.Engine(config)
     module = wasmtime.Module(engine, result.wat)
     linker = wasmtime.Linker(engine)
     store = wasmtime.Store(engine)
+    if limits is not None:
+        store.set_fuel(limits.fuel)
+        store.set_limits(memory_size=limits.memory_bytes)
 
     # Captured output from IO.print
     output_buf = StringIO()
@@ -1432,7 +1481,10 @@ def execute(
         ):
             ptr, length = raw_result[0], raw_result[1]
             memory_export = instance.exports(store).get(runtime_export("memory"))
-            if isinstance(memory_export, wasmtime.Memory):
+            if limits is not None:
+                value = _limited_text(
+                    memory_export, store, ptr, length, limits.text_bytes)
+            elif isinstance(memory_export, wasmtime.Memory):
                 # `_read_string_export` decodes via `safe_utf8_decode`
                 # (errors="replace") rather than the previous try/except →
                 # pointer-fallback pattern (#589 / #592): the old fallback
