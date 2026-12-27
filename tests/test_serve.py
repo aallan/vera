@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import http.client
 import io
+import itertools
 import json
+import re
 import shutil
 import socket
 import threading
@@ -27,6 +29,7 @@ import pytest
 
 from tests.codegen_helpers import _compile_ok
 from vera.runtime.server import (
+    _chunk_size,
     _chunked_body,
     make_server,
     request_headers,
@@ -681,3 +684,25 @@ class TestNothingChangedInSilence:
                 else:
                     assert _response_statuses(srv.port) == {
                         name: status for name, (_, _, status) in RESPONSE_TABLE.items()}
+
+
+#: The grammar of a chunk's size line (RFC 9112 section 7.1), as an
+#: expression.  It is the oracle the server's reading is held to.
+_CHUNK_SIZE_LINE = re.compile(rb"([0-9A-Fa-f]+)[ \t]*(?:;[^\r\n]*)?\r\n")
+
+
+def test_a_chunk_size_line_is_read_as_its_grammar_states() -> None:
+    """Every line of up to five pieces reads as the grammar reads it, each
+    piece being one of the byte strings the grammar tells apart."""
+    pieces = [b"0", b"1f", b"A", b"g", b" ", b"\t", b";", b"x", b"\r", b"\n", b"\r\n"]
+    lines = {b"".join(line) for size in range(6)
+             for line in itertools.product(pieces, repeat=size)}
+    wrong = []
+    for line in lines:
+        match = _CHUNK_SIZE_LINE.fullmatch(line)
+        want = None if match is None else int(match[1], 16)
+        if _chunk_size(line) != want:
+            wrong.append(line)
+    assert not wrong, sorted(wrong)[:10]
+    assert _chunk_size(b"1f \t;name=value\r\n") == 31
+    assert _chunk_size(b"0\r\n") == 0
