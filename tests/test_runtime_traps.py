@@ -2341,32 +2341,37 @@ class TestHostSleepKeyboardInterrupt:
     def test_keyboard_interrupt_handled_centrally_not_per_import(
         self,
     ) -> None:
-        """Structural assertion for the #599 relocation: the per-import
-        ``_VeraExit(130)`` guards are gone and the single centralized
-        ``except KeyboardInterrupt`` handler lives at the ``execute()``
-        call site.  Survives refactors that move host-import bodies into
-        helpers, as long as the SIGINT mapping stays centralized.
+        """Structural assertion for the #599 relocation: the executable
+        code of ``vera/codegen/api.py`` holds exactly one ``except
+        KeyboardInterrupt``, the central handler after ``execute()``'s
+        call of the program, so no host import body catches a Ctrl-C.
+        Survives refactors that move host-import bodies into helpers, as
+        long as the SIGINT mapping stays centralized.
         """
         from pathlib import Path
         api_src = (
             Path(__file__).parent.parent / "vera/codegen/api.py"
         ).read_text(encoding="utf-8")
 
-        # The four per-host-import launder guards must be gone.  Their
-        # signature was the `raise _VeraExit(130)` statement in
-        # executable code.  Strip full-line comments first so the
-        # surviving history-describing mentions (which legitimately
-        # quote the old `raise _VeraExit(130)` form) don't trip the
-        # assertion — only an actual `raise` statement should fail it.
+        # Full-line comments are stripped first: several name the handler
+        # without being one.
         code_only = "\n".join(
             ln for ln in api_src.splitlines()
             if not ln.lstrip().startswith("#")
         )
-        assert "raise _VeraExit(130)" not in code_only, (
-            "The per-host-import `raise _VeraExit(130)` guards must be "
-            "removed (#599) — KeyboardInterrupt now propagates to the "
-            "centralized handler in execute() instead of being "
-            "laundered into _VeraExit at each blocking call."
+        handlers = [
+            m.start() for m in re.finditer(
+                r"^\s*except\b[^:]*\bKeyboardInterrupt\b", code_only,
+                re.MULTILINE)
+        ]
+        call_site = code_only.index("raw_result = func(store, *call_args)")
+        assert len(handlers) == 1 and handlers[0] > call_site, (
+            "vera/codegen/api.py must catch KeyboardInterrupt exactly once, "
+            "after execute()'s call of the program (#599); found "
+            f"{len(handlers)} handler(s), "
+            f"{sum(at < call_site for at in handlers)} of them before that "
+            "call, where the host imports are.  A host import must let a "
+            "Ctrl-C propagate to the central handler."
         )
 
         # host_sleep must no longer wrap time.sleep in a try/except.
