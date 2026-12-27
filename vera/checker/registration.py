@@ -611,15 +611,17 @@ class RegistrationMixin:
 
         ``prelude_occupies`` settles the RATIONALE, because the prelude
         does not populate every namespace.  It declares reserved type
-        ALIASES and type PARAMETERS (``VeraOptionMapFn``,
-        ``VeraA``/``VeraB``/…), so the type/alias rail can state
+        ALIASES, type PARAMETERS (``VeraOptionMapFn``,
+        ``VeraA``/``VeraB``/…) and data types of its own
+        (``VeraRegexNode``), so the type/alias rail can state
         the concrete consequence — ``inject_prelude`` skips a declaration
         whose name the program already spells, the user's declaration
         re-types the prelude's own signatures, and the program checks
-        green then fails WebAssembly validation at run.  It declares one
-        CONSTRUCTOR, ``Decimal``'s, which is reserved so that no program
-        builds or matches the value it holds (``vera.prelude.is_opaque``),
-        and that rail says so.  It declares no effect and no ability:
+        green then fails WebAssembly validation at run.  It declares
+        CONSTRUCTORS, ``Decimal``'s and those of its own data types, which
+        are reserved so that no program builds or matches a value one
+        holds (``vera.prelude.is_opaque``), and that rail says so.  It
+        declares no effect and no ability:
         there is nothing there to re-type, and the reason is the forward one #1260 was decided
         on (DESIGN.md principle 6): the namespace is reserved ahead of
         use so the prelude can grow internals into it without breaking

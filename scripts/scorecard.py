@@ -154,7 +154,9 @@ MEASURES: tuple[Measure, ...] = (
     Measure("host_mirrored", "Host built-ins hand-mirrored across hosts",
             "53 × 2, plus WASI", TREE,
             "the built-ins whose record in the built-in registry,"
-            " `vera/builtins.py`, lowers through a host import (`Host`; before the"
+            " `vera/builtins.py`, lowers through a host import (`Host`, a lowering"
+            " the registry had until the last of them, the regular expressions,"
+            " became the library's own code (#1731); before the"
             " registry, the host-import family sets of"
             " `vera/codegen/compilability.py`), each written by hand in the Python"
             " host and in `vera/browser/runtime.mjs`, and the ones"
@@ -473,6 +475,14 @@ def _hosted_records(registry: Path) -> set[str]:
     return names
 
 
+def _lowerings(registry: Path) -> set[str]:
+    """The kinds of lowering the registry has: the names its `Lowering`
+    union joins, or the empty set where it has no such union."""
+    return next(({n.id for n in ast.walk(value) if isinstance(n, ast.Name)}
+                 for name, value in _assignments(_parse(registry)) if name == "Lowering"),
+                set())
+
+
 def _wasi_written_records(registry: Path, hosted: set[str]) -> int | None:
     """The built-ins among *hosted* whose `HOST_IMPORTS` row in the registry
     names a WASI world (``wasi=``), which `vera/codegen/wasi.py`'s adapter
@@ -509,11 +519,16 @@ def host_mirrored(root: Path) -> tuple[int, int]:
     (since #1676 moved `Map` and `Set` into generated code), the hosted
     built-ins whose registry row names a WASI world.  A tree with neither
     is an error, not a zero: zero is the target, and the row must not read
-    as met because its source moved.
+    as met because its source moved.  It is met, and is zero, where the
+    registry's own `Lowering` union has no `Host` in it: no record can
+    lower through a host import.
     """
     registry = root / "vera" / "builtins.py"
     if registry.exists():
         hosted = _hosted_records(registry)
+        lowerings = _lowerings(registry)
+        if not hosted and lowerings and "Host" not in lowerings:
+            return 0, 0
         if not hosted:
             raise MeasureError(
                 "vera/builtins.py has no record lowered through a host import"
@@ -555,7 +570,10 @@ def host_mirrored(root: Path) -> tuple[int, int]:
 
 def host_mirrored_text(built_ins: int, wasi: int) -> str:
     """The host-mirrored row as the scorecard prints it: the hosted
-    built-ins, twice, and WASI's own copies of them, "none" at zero."""
+    built-ins, twice, and WASI's own copies of them, "none" at zero; no
+    hosted built-in at all is "0"."""
+    if built_ins == 0:
+        return "0"
     rest = "none" if wasi == 0 else f"WASI's {wasi:,}"
     return f"{built_ins:,} × 2, plus {rest}"
 
