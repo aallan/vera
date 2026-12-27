@@ -119,38 +119,10 @@ private fn vera_html_char(@String, @Nat -> @String)
   if @Nat.0 >= 32 && @Nat.0 <= 126 then {
     string_slice(@String.0, @Nat.1, @Nat.1 + 1)
   } else {
-    let @Nat = if @Nat.0 < 128 then {
-      @Nat.0
-    } else {
-      if @Nat.0 < 224 then {
-        vc_more(@String.0, @Nat.1 + 1, 1, @Nat.0 % 32)
-      } else {
-        if @Nat.0 < 240 then {
-          vc_more(@String.0, @Nat.1 + 1, 2, @Nat.0 % 16)
-        } else {
-          vc_more(@String.0, @Nat.1 + 1, 3, @Nat.0 % 8)
-        }
-      }
-    };
-    string_join(["\\u{", vc_hex(@Nat.0, ""), "}"], "")
+    string_join(["\\u{", vc_hex(vera_code_point(@String.0, @Nat.1), ""), "}"], "")
   }
 }
 where {
-  -- The code point @Nat.0 with the six bits of each of the @Nat.1 bytes from
-  -- @Nat.2 after it.
-  fn vc_more(@String, @Nat, @Nat, @Nat -> @Nat)
-    requires(true)
-    ensures(true)
-    decreases(@Nat.1)
-    effects(pure)
-  {
-    if @Nat.1 == 0 then {
-      @Nat.0
-    } else {
-      vc_more(@String.0, @Nat.2 + 1, @Nat.1 - 1, @Nat.0 % 65536 * 64 + vera_byte_at(@String.0, @Nat.2) % 64)
-    }
-  }
-
   -- @Nat.0 in hexadecimal, before the digits @String.0.
   fn vc_hex(@Nat, @String -> @String)
     requires(true)
@@ -205,7 +177,7 @@ private fn vera_html_content(@String -> @Nat)
   ensures(true)
   effects(pure)
 {
-  match string_lower(@String.0) {
+  match vera_ascii_lower(@String.0) {
     "script" -> 1,
     "style" -> 1,
     "xmp" -> 1,
@@ -722,18 +694,10 @@ where {
   {
     let @String = named_starts(());
     if @Nat.0 * 3 + 2 < string_length(@String.0) then {
-      hp_digit(@String.0, @Nat.0 * 3) * 4096 + hp_digit(@String.0, @Nat.0 * 3 + 1) * 64 + hp_digit(@String.0, @Nat.0 * 3 + 2)
+      vera_digit(@String.0, @Nat.0 * 3) * 4096 + vera_digit(@String.0, @Nat.0 * 3 + 1) * 64 + vera_digit(@String.0, @Nat.0 * 3 + 2)
     } else {
       0
     }
-  }
-
-  fn hp_digit(@String, @Nat -> @Nat)
-    requires(true)
-    ensures(true)
-    effects(pure)
-  {
-    (vera_byte_at(@String.0, @Nat.0) + 16) % 64
   }
 
   -- The name in the document @String.0 from @Nat.1 to its ";" against the
@@ -996,7 +960,7 @@ where {
     effects(pure)
   {
     let @Nat = vera_html_span(@String.0, 2, @Nat.0);
-    let @String = string_lower(string_slice(@String.0, @Nat.1, @Nat.0));
+    let @String = vera_ascii_lower(string_slice(@String.0, @Nat.1, @Nat.0));
     if map_contains(@Map<String, String>.0, @String.0) then {
       Err(hp_err(string_join(["the attribute ", @String.0, " appears twice in the tag"], ""), @Nat.2, ""))
     } else {
@@ -1153,7 +1117,7 @@ where {
     effects(pure)
   {
     let @Nat = vera_html_span(@String.0, 1, @Nat.0 + 1);
-    let @String = string_lower(string_slice(@String.0, @Nat.1 + 1, @Nat.0));
+    let @String = vera_ascii_lower(string_slice(@String.0, @Nat.1 + 1, @Nat.0));
     match hp_attributes(@String.1, @Nat.1, map_new(), @Nat.0) {
       Err(@String) -> Err(@String.0),
       Ok(@Tuple<Map<String, String>, Bool, Nat>) -> match @Tuple<Map<String, String>, Bool, Nat>.0 {
@@ -1256,7 +1220,7 @@ where {
       Err(hp_err("\"</\"", @Nat.0, " does not begin an end tag"))
     } else {
       let @Nat = vera_html_span(@String.0, 1, @Nat.0 + 2);
-      let @String = string_lower(string_slice(@String.0, @Nat.1 + 2, @Nat.0));
+      let @String = vera_ascii_lower(string_slice(@String.0, @Nat.1 + 2, @Nat.0));
       let @Nat = vera_html_span(@String.1, 9, @Nat.0);
       if vera_byte_at(@String.1, @Nat.0) != 62 then {
         Err(hp_unexpected(@String.1, @Nat.2, @Nat.0))
@@ -1495,7 +1459,7 @@ where {
     ensures(true)
     effects(pure)
   {
-    let @String = string_lower(@String.0);
+    let @String = vera_ascii_lower(@String.0);
     let @Nat = vera_html_content(@String.0);
     if @Nat.0 == 1 || @Nat.0 == 2 then {
       match hn_texts(@Array<HtmlNode>.0, [], 0) {

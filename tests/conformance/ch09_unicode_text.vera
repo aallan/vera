@@ -1,0 +1,63 @@
+-- Conformance: Unicode in the text built-ins (Chapter 9)
+-- Tests: string_upper, string_lower, string_capitalize, string_is_digit,
+--        string_is_alpha, string_is_alphanumeric, string_is_whitespace,
+--        string_is_upper, string_is_lower, string_strip, string_trim_start,
+--        string_trim_end, string_words, string_graphemes.
+--
+-- Every class, case mapping and cluster is read from one version of the
+-- Unicode Character Database, on every target.
+private fn answers(@Array<Bool> -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_join(array_map(@Array<Bool>.0, fn(@Bool -> @String) effects(pure) { bool_to_string(@Bool.0) }), " ")
+}
+
+-- Each cluster in brackets, so a mark standing alone shows.
+private fn clusters(@String -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  string_join(array_map(string_graphemes(@String.0), fn(@String -> @String) effects(pure) { string_concat(string_concat("[", @String.0), "]") }), "")
+}
+
+private fn say(@String, @String -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print("\(@String.1) \(@String.0)\n")
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  -- A mapping can be of more than one character; a sigma that ends a word
+  -- has a lower case of its own, whatever case-ignorable marks follow it.
+  say("upper", string_upper("Straße, ŉ καλημέρα"));
+  say("lower", string_lower("ÉCOLE ΟΔΟΣ ΣΟΦΟΣ, Σ"));
+  say("sigma", answers([string_lower("ᾼΣ") == "ᾳς", string_lower("ͅΣ") == "ͅσ", string_lower("ΑΣͅ") == "αςͅ", string_lower("ΑΣͅΑ") == "ασͅα"]));
+  -- The first character's title case, which is not always its upper case.
+  say("capitalize", string_join(array_map(["éCOLE", "ßA", "ǆB", "ΑΣ"], fn(@String -> @String) effects(pure) { string_capitalize(@String.0) }), " "));
+  -- A decimal digit of any script; not a fraction, not a mixed string.
+  say("digit", answers([string_is_digit("٢٠٢٥"), string_is_digit("½"), string_is_digit("1٣x")]));
+  say("alpha", answers([string_is_alpha("Straße漢字"), string_is_alpha("é"), string_is_alpha("é"), string_is_alpha("é!")]));
+  say("alphanumeric", answers([string_is_alphanumeric("é٣"), string_is_alphanumeric("é ٣")]));
+  say("whitespace", answers([string_is_whitespace(" \u{00A0}\u{2028}\u{3000}"), string_is_whitespace("\u{200B}")]));
+  -- A title-case letter is neither.
+  say("upper case", answers([string_is_upper("É漢1"), string_is_upper("Éa"), string_is_upper("ǅ"), string_is_upper("漢")]));
+  say("lower case", answers([string_is_lower("ß漢1"), string_is_lower("ßA"), string_is_lower("ǅ"), string_is_lower("ª")]));
+  say("strip", answers([string_strip("\u{00A0}a\u{3000}b\u{2028}") == "a\u{3000}b"]));
+  say("trims", answers([string_trim_start("\u{2003}a\u{2003}") == "a\u{2003}", string_trim_end("\u{2003}a\u{2003}") == "\u{2003}a"]));
+  let @Array<String> = string_words("\u{00A0}un\u{3000}deux \u{0085}trois");
+  say("words", show(@Array<String>.0));
+  -- A line end, a letter and its accent, a syllable, a conjunct, a family,
+  -- and flags, which pair from the first.
+  say("line ends", int_to_string(array_length(string_graphemes("a\r\n\n"))));
+  say("clusters", clusters("é각क्ष👩\u{200D}👩\u{200D}👧🇬🇧🇫🇷🇩"));
+  say("none", int_to_string(array_length(string_graphemes(""))))
+}

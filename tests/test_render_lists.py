@@ -30,6 +30,8 @@ from typing import Any
 
 import pytest
 
+from tests.unicode_spec_oracle import tables
+
 ROOT = Path(__file__).resolve().parent.parent
 _SCRIPT = ROOT / "scripts" / "render_lists.py"
 
@@ -246,6 +248,9 @@ _TYPE_RULES = "".join(
     f"<!-- render_lists:end {block} -->\n"
     for block in ("ability-types", "key-types"))
 
+_UNICODE_VERSION = ("<!-- render_lists:begin unicode-version -->\nstale\n"
+                    "<!-- render_lists:end unicode-version -->\n")
+
 #: The roster and the signature tables, each block stale.
 _REGISTRY_FILES = {
     RL.ROSTER: (
@@ -258,10 +263,12 @@ _REGISTRY_FILES = {
         "// render_lists:end element-sizes\n"
         "export function f() {}\n"
     ),
-    RL.SPEC: _signature_tables() + _TYPE_RULES,
+    RL.SPEC: _signature_tables() + _TYPE_RULES + _UNICODE_VERSION,
+    "THIRD_PARTY_LICENSES.md": "# Notices\n\n" + _UNICODE_VERSION,
     **{path: ("# A document\n\n<!-- render_lists:begin reserved-names -->\n"
               "- stale\n<!-- render_lists:end reserved-names -->\n"
-              + (_TYPE_RULES if path in RL.TYPE_RULE_TARGETS else ""))
+              + (_TYPE_RULES if path in RL.TYPE_RULE_TARGETS else "")
+              + (_UNICODE_VERSION if path in RL.UNICODE_VERSION_TARGETS else ""))
        for path in RL.RESERVED_TARGETS},
     RL.COMMANDS_TARGET: ("# The toolchain\n\n<!-- render_lists:begin command-options -->\n"
                          "| stale |\n<!-- render_lists:end command-options -->\n"),
@@ -593,6 +600,7 @@ class TestEffects:
         _write(root / "vera" / "prelude.py", _PLANTED_PRELUDE)
         _write(root / "vera" / "environment.py", _PLANTED_ENVIRONMENT)
         _write(root / "vera" / "abilities.py", _PLANTED_ABILITIES)
+        _write(root / "scripts" / "unicode_tables.py", 'VERSION = "99.0.0"\n')
         env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
         env["PYTHONIOENCODING"] = "utf-8"
 
@@ -1150,11 +1158,12 @@ class TestCheckAndWrite:
         # The roster and the element size in the browser runtime are two
         # blocks; the command options, the heap's ceiling
         # and the named references one each; each grammar has the three
-        # built-in lists, and each document of the type rules shows two.
+        # built-in lists, each document of the type rules shows two, and
+        # three documents name the Unicode version.
         expected = (len(RL.EFFECT_TARGETS) + len(data.tables) + 2
                     + len(RL.GRAMMARS) * len(RL.BUILTIN_BLOCKS)
                     + len(RL.SIGNATURE_BLOCKS) + len(RL.RESERVED_TARGETS) + 3
-                    + 2 * len(RL.TYPE_RULE_TARGETS))
+                    + 2 * len(RL.TYPE_RULE_TARGETS) + len(RL.UNICODE_VERSION_TARGETS))
         assert len({(b.path, b.name) for b in blocks}) == len(blocks) == expected
 
 
@@ -1234,6 +1243,27 @@ class TestRegistryBlocks:
         table = RL.named_references()
         assert table == {n: v for n, v in html5.items() if n.endswith(";")}
         assert table["amp;"] == "&" and "amp" in html5 and "amp" not in table
+
+    def test_the_unicode_version_renders_from_its_source_and_moves_alone(
+            self, tmp_path: Path) -> None:
+        """The spec, SKILL.md and the licence notice name the version they
+        are given (the tree's own is the one `scripts/unicode_tables.py`
+        pins), and a different one changes the three lines and no other
+        block."""
+        root = _tree(tmp_path)
+        before, errors = RL.plan(root, unicode="18.0.0")
+        assert errors == []
+        rendered = _rendered(before)
+        assert {path: rendered[(path, "unicode-version")] for path in RL.UNICODE_VERSION_TARGETS} == {
+            RL.SPEC: "The version is Unicode 18.0.0.\n",
+            "SKILL.md": "The version is Unicode 18.0.0.\n",
+            "THIRD_PARTY_LICENSES.md": "## Unicode Character Database 18.0.0\n"}
+        after, _ = RL.plan(root, unicode="19.0.0")
+        moved = [b.name for b, c in zip(before, after) if b.new != c.new]
+        assert moved == ["unicode-version"] * 3
+
+    def test_the_tree_unicode_version_is_the_tables(self) -> None:
+        assert RL.unicode_version() == tables().VERSION
 
     def test_the_type_rules_render_from_their_source_and_move_alone(
             self, tmp_path: Path) -> None:

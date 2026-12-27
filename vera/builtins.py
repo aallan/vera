@@ -520,8 +520,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.64", lowering=Inline("_translate_byte_to_string")),
     _fn("float_to_string", (FLOAT64,), STRING,
         since="0.0.64", lowering=Inline("_translate_float_to_string")),
-    _fn("string_strip", (STRING,), STRING,
-        since="0.0.50", lowering=Inline("_translate_strip")),
     # --- String search and transformation ----------------------------------
     _fn("string_contains", (STRING, STRING), BOOL,
         since="0.0.73", lowering=Inline("_translate_string_contains")),
@@ -531,10 +529,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.73", lowering=Inline("_translate_ends_with")),
     _fn("string_index_of", (STRING, STRING), _option(NAT),
         since="0.0.73", lowering=Inline("_translate_index_of")),
-    _fn("string_upper", (STRING,), STRING,
-        since="0.0.73", lowering=Inline("_translate_to_upper")),
-    _fn("string_lower", (STRING,), STRING,
-        since="0.0.73", lowering=Inline("_translate_to_lower")),
     _fn("string_replace", (STRING, STRING, STRING), STRING,
         since="0.0.73", lowering=Inline("_translate_replace")),
     _fn("string_split", (STRING, STRING), _array(STRING),
@@ -545,8 +539,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
     # splits `string_split` cannot express with one delimiter ----------
     _fn("string_lines", (STRING,), _array(STRING),
         since="0.0.118", lowering=Inline("_translate_string_lines")),
-    _fn("string_words", (STRING,), _array(STRING),
-        since="0.0.118", lowering=Inline("_translate_string_words")),
     _fn("string_pad_start", (STRING, NAT, STRING), STRING,
         since="0.0.118",
         lowering=Inline("_translate_string_pad_start"),
@@ -555,10 +547,6 @@ _WRITTEN: Mapping[str, BuiltinSpec] = _table(
         since="0.0.118",
         lowering=Inline("_translate_string_pad_end"),
         domain=_STRING_PAD_DOMAIN),
-    _fn("string_trim_start", (STRING,), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_trim_start")),
-    _fn("string_trim_end", (STRING,), STRING,
-        since="0.0.118", lowering=Inline("_translate_string_trim_end")),
     # --- Numeric ------------------------------------------------------------
     _fn("abs", (INT,), NAT,
         since="0.0.70", lowering=Inline("_translate_abs", Binding.ARGS_AT)),
@@ -688,6 +676,13 @@ LIBRARY_SINCE: Mapping[str, str] = {
     "string_is_upper": "0.2.12",
     "string_is_lower": "0.2.12",
     "string_capitalize": "0.2.12",
+    "string_graphemes": "0.2.12",
+    "string_strip": "0.0.50",
+    "string_upper": "0.0.73",
+    "string_lower": "0.0.73",
+    "string_words": "0.0.118",
+    "string_trim_start": "0.0.118",
+    "string_trim_end": "0.0.118",
     # --- Logarithms and trigonometry (`math.vera`, #467, #1731): FDLIBM 5.3
     # ported to Vera, so every host computes the same bits ----------------
     "log": "0.0.116",
