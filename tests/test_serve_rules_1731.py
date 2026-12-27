@@ -278,6 +278,29 @@ def test_a_handler_holds_them(signature: str, before: str) -> None:
     assert _held(signature, before) == _HOST_CALLED
 
 
+def _alias_chain(base: str, returns: str, body: str) -> str:
+    """A `handle` whose parameter is *base* behind 2,000 aliases, which is
+    more than Python's stack holds one frame each of."""
+    aliases = "".join(f"type A{n} = A{n - 1};\n" for n in range(1, 2001))
+    return f"""type A0 = {base};
+{aliases}public fn handle(@A2000 -> @{returns})
+  requires(true) ensures(true) effects(pure)
+{{ {body} }}
+"""
+
+
+@pytest.mark.parametrize(("base", "returns", "body", "held"), [
+    ("Int", "Int", "1", set()),
+    ("Request", "Response", 'Response(200, map_new(), "")', _HOST_CALLED),
+    ("{ @Request | true }", "Response", 'Response(200, map_new(), "")', _HOST_CALLED),
+])
+def test_repro_the_check_reads_a_handler_behind_a_long_alias_chain(
+    base: str, returns: str, body: str, held: set[str],
+) -> None:
+    typed = pipeline.typed(_alias_chain(base, returns, body), file="h.vera")
+    assert _HOST_CALLED & typed.library == held
+
+
 def test_the_module_exports_them_and_the_program_does_not() -> None:
     result = _compile_ok(HEADER_ECHO)
     exported = set(re.findall(r'\(export "([^"]+)"', result.wat))

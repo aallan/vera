@@ -603,15 +603,21 @@ def declared_adt_name(te: ast.TypeExpr, env: AliasEnv) -> str | None:
     ``None`` rather than a spelling for the non-ADT cases is what makes a
     consumer fail closed: a type this function cannot identify is never
     mistaken for the one it was hoping for.
+
+    A loop, since the check asks this and the length of an alias chain is
+    the program's to choose (see :func:`_resolve_alias`).  It ends because
+    the check refuses an alias cycle (E132) before anything asks.
     """
-    if isinstance(te, ast.RefinementType):
-        return declared_adt_name(te.base_type, env)
-    if not isinstance(te, ast.NamedType):
-        return None
-    sort = classify_named(te, env)
-    if sort in (NameSort.ALIAS, NameSort.ALIAS_ARITY_MISMATCH):
-        return declared_adt_name(alias_body(te, env), env)
-    return te.name if sort is NameSort.DECLARED_ADT else None
+    while True:
+        if isinstance(te, ast.RefinementType):
+            te = te.base_type
+            continue
+        if not isinstance(te, ast.NamedType):
+            return None
+        sort = classify_named(te, env)
+        if sort not in (NameSort.ALIAS, NameSort.ALIAS_ARITY_MISMATCH):
+            return te.name if sort is NameSort.DECLARED_ADT else None
+        te = alias_body(te, env)
 
 
 def resolve_type_expr(te: ast.TypeExpr, env: AliasEnv) -> Type:
