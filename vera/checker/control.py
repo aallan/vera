@@ -2639,7 +2639,7 @@ class ControlFlowMixin:
         # #973: the handled body does NOT get a state slot.  State is reached
         # only through the typed get(())/put(...) operations — spec §7.5 scopes
         # state to handler CLAUSES, and both backends agree (codegen routes
-        # state through host-side cells and gives the body no local; the
+        # state through the cell's global and gives the body no local; the
         # verifier consumes no body-scope state ref).  Binding state here
         # implied a scope the backends never provide, so a body @T.n slot read
         # passed check + verify then crashed compile with a dangling-slot E699.

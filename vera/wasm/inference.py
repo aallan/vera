@@ -903,12 +903,12 @@ class InferenceMixin:
         return naming.slot_name_or_none(te, self._alias_env)
 
     def _family_name(self, te: ast.TypeExpr) -> str:
-        """The ``State<T>``/``Exn<E>`` host-import/tag FAMILY name for a
+        """The ``State<T>``/``Exn<E>`` cell/tag FAMILY name for a
         type argument (#1209) — :func:`vera.naming.family_name` over this
         context's alias environment, so the family names the CELL the
         checker typed.  Every spelling that resolves to one cell (a scalar
         alias, #1205; a composite or parameterised alias, #1209) is one
-        import and one tag; only :func:`vera.slots.family_fallback_name`'s
+        cell and one tag; only :func:`vera.slots.family_fallback_name`'s
         residue stays syntactic.  The env is the DECLARING module's
         (``set_alias_env``), so a name means what it meant where it was
         written."""
@@ -954,8 +954,8 @@ class InferenceMixin:
         """The cell FAMILY named by a ``State<T>`` effect REFERENCE (#1209).
 
         The one derivation behind ``old(State<T>)`` and ``new(State<T>)``:
-        the snapshot map (``_collect_old_types``) and the import registry
-        (``_state_cells``) are keyed by the family, so a read that named the
+        the snapshot map (``_collect_old_types``) and the module's cells
+        (``_cells_used``) are keyed by the family, so a read that named the
         reference any other way misses a registered entry and the
         ``old(State<T>)`` lowering raises (#914 finding 1).  Naming it here,
         once, is what keeps the three call sites from re-deriving it three

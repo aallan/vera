@@ -233,7 +233,7 @@ public fn main(@Unit -> @Int)
 
 def test_new_through_an_alias_resolves_the_same_family_old_does() -> None:
     """`_state_effect_family` resolves `State<Count>` to the `Nat` family
-    (#1205), which is the key both the import registry and the snapshot map
+    (#1205), which is the key both the module's cells and the snapshot map
     use — so routing `new()` through it must not lose the alias hop."""
     _check_ok(_SINGLE_ALIAS)
     _verify_ok(_SINGLE_ALIAS)

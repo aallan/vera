@@ -4524,7 +4524,7 @@ public fn main(@Unit -> @Unit)
 
     def test_reindex_state_handler_body(self) -> None:
         """A ``State<T>``-handled body carries NO state slot binding in
-        codegen (state lives in host-side cells; ``_translate_handle_state``
+        codegen (state lives in the cell's global; ``_translate_handle_state``
         translates the body with the env unchanged) — the reindex walker
         must not count one.  A walker that mirrors the CHECKER's extra
         body-scope state binding shifts ``@A.0`` to a dangling index (E699)

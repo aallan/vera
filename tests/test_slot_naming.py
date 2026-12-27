@@ -410,7 +410,7 @@ def test_family_name_keeps_a_refinement_apart_from_its_base() -> None:
     predicate.  The checker keeps `State<Pos>` and `State<Int>` apart —
     `EffectInstance` holds the `RefinedType` and E125 refuses to pass one
     where the other is required — so collapsing them to `Int` gave two
-    checker cells one host cell."""
+    checker cells one cell."""
     assert _fam("Pos") != "Int"
     assert _fam("Pos").startswith("{Int|")
     assert _fam("Pos") != _fam("Neg")

@@ -369,7 +369,7 @@ def test_every_case_distinguishes_the_two_semantics() -> None:
 # The clause-body op resolves to the function's DECLARED effect row: `inner`
 # declares `effects(<State<Int>>)` and contains no enclosing handler, so the
 # bare `put(1000)` in the Nat handler's put clause is the DECLARED row's op
-# and reaches the host cell `main`'s handler established.  This is the only
+# and reaches the cell `main`'s handler established.  This is the only
 # route that consults the restored `_effect_op_cells` registry — every case above
 # has an enclosing HANDLER, so it resolves through `_state_clause_ops`
 # instead, leaving the `dict(entry.decl_effect_op_cells)` restore

@@ -424,7 +424,7 @@ def family_fallback_name(te: ast.TypeExpr) -> str:
 
     The family itself resolves — :func:`vera.naming.family_name` names the
     CELL the checker typed, so every spelling that resolves to one cell
-    mangles to one import and one tag (#1209), including one whose
+    mangles to one cell and one tag (#1209), including one whose
     resolution carries a function type (#1219) or a refinement predicate
     (#1218).  What is left for here is the residue that resolution cannot
     name: a type expression whose resolution is a BARE function type or

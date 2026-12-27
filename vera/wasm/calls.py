@@ -71,7 +71,8 @@ class CallsMixin:
         """Translate a function call to WASM call instruction.
 
         If the call name matches an effect operation (e.g. get/put for
-        State<T>), redirects to the corresponding host import.
+        State<T>), translates the operation instead: the cell's global for
+        ``get`` and ``put``, the payload's tag for ``throw``.
 
         *tail* marks a call in tail position that is not itself a key of
         ``_tail_call_sites``: a module-qualified call by the module's own
@@ -119,7 +120,7 @@ class CallsMixin:
         # op NAME and say which cell that name reaches; they do NOT say
         # whether this call is the operation at all, and reading them as if
         # they did is the defect: a program declaring `fn get` had its
-        # ordinary calls lowered to the host cell intrinsic under any
+        # ordinary calls lowered to the cell's own operation under any
         # enclosing `handle[State<T>]` — a silently wrong value, a module
         # WASM validation rejected, or a spurious [E602] naming a State
         # operation the source never contained.  The checker resolved every

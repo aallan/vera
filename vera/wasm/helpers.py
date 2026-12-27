@@ -140,7 +140,7 @@ class CellNames:
     """A State cell's IDENTITY and its REPRESENTATION, carried together.
 
     *family* is :func:`vera.naming.family_name` — what the checker's cell
-    type renders to, what the host symbol is mangled from, and the ONLY
+    type renders to, what the cell's symbol is mangled from, and the ONLY
     thing two cells are ever compared on.  *base* is
     :func:`vera.naming.family_base_name` — the same type with its
     refinements stripped, which decides the WASM value type, pointer-ness,

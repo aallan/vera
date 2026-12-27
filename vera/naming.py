@@ -1126,7 +1126,7 @@ def family_name(
     The checker keeps ``State<Pos>``, ``State<Neg>`` and ``State<Int>``
     apart over one base — ``EffectInstance`` holds the ``RefinedType``, and
     E125 rejects passing one where another is required — so collapsing them
-    to ``Int`` gave three checker cells one host cell, and a callee bound to
+    to ``Int`` gave three checker cells one cell, and a callee bound to
     the outer one wrote whichever was innermost.  This is the IDENTITY
     question; a cell's REPRESENTATION (i32 / i64 / f64 / pair, which #1203
     write guard applies) is the base's, and that is

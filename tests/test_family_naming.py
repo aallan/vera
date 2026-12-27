@@ -6,7 +6,7 @@ The checker resolves an effect instance's type arguments in full
 ``EffectInstance``: one handler handles both spellings, and a call across
 them type-checks.  Codegen used to name the family from the SOURCE spelling
 for anything that did not resolve to a scalar (the #1205 gate), so those two
-spellings minted two host cells — one per checker, two per codegen, a silent
+spellings minted two cells — one per checker, two per codegen, a silent
 state split behind a green check.
 
 :func:`vera.naming.family_name` is now the one family renderer for every
@@ -707,7 +707,7 @@ def test_moved_set_is_exactly_this_size() -> None:
 # The checker keeps `State<Pos>`, `State<Neg>` and `State<Int>` apart over
 # one base — `EffectInstance` holds the `RefinedType`, and E125 refuses to
 # pass one where another is required.  Codegen collapsed all three to the
-# `Int` family, so three checker cells shared one host cell and a callee
+# `Int` family, so three checker cells shared one cell and a callee
 # bound to the OUTER one wrote whichever was innermost.  Each program below
 # has a value oracle whose wrong answer is the collapsed one.
 _REFINED_ALIASES = """\
@@ -1446,7 +1446,7 @@ def test_cell_key_discriminates_every_shape_the_checker_does(
     `RefinedType` equality is dataclass equality over the predicate AST, and
     E125 enforces it across functions — so any pair the AST separates is a
     pair the checker separates, and a key that merges them gives two cells
-    one host cell.  Asserting `key_eq == ast_eq` rather than `key_eq is
+    one cell.  Asserting `key_eq == ast_eq` rather than `key_eq is
     False` is what makes this a differential: it fails equally if the key
     ever over-separates.
 

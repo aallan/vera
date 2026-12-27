@@ -1,7 +1,8 @@
-"""#1210: State/Exn host-import registration must cover the whole handler.
+"""#1210: State/Exn registration must cover the whole handler.
 
-Codegen registers a `State<T>` host-cell import quadruple and an `Exn<E>`
-WASM tag by walking each function for `handle` expressions.  The walk
+Codegen registered a `State<T>` cell (four host imports, until #2105 made it
+a global of the module) and an `Exn<E>` WASM tag by walking each function
+for `handle` expressions.  The walk
 descended a `HandleExpr`'s BODY only — not its clause bodies, not a clause's
 `with` state-update expression, and not the handler's own state-init
 expression.  A family reached only through one of those went unregistered

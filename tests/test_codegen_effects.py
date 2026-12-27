@@ -281,8 +281,8 @@ public fn f(-> @Int)
 
 
 class TestEffectHandlers:
-    """Tests for handle[State<T>] compilation — State handlers via
-    host imports, state initialization, get/put in handler body."""
+    """Tests for handle[State<T>] compilation — State handlers over
+    the cell's global, state initialization, get/put in handler body."""
 
     _STATE_HANDLER = """\
     get(@Unit) -> { resume(@Int.0) },

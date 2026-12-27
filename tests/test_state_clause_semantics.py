@@ -146,7 +146,7 @@ public fn test(@Unit -> @Int)
     def test_captured_pointer_read_after_alloc(self) -> None:
         # The override reads the CAPTURED pre-store box (@Box.0) AFTER an
         # allocation (MkBox(100) evaluates first) — the pre-store box is no
-        # longer reachable from the host cell at that point, so this pins
+        # longer reachable from the cell at that point, so this pins
         # the capture local staying valid across clause-body allocation.
         src = """\
 private data Box { MkBox(Int) }
