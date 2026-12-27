@@ -49,6 +49,11 @@ from tests import pipeline
 from tests import regex_spec_oracle as oracle
 from tests.node_helpers import needs_node
 from tests.test_html_in_module_1731 import _hosts, _native, _stdin
+from tests.test_library_where_helpers_1731 import (
+    LIBRARY,
+    _declaration_span,
+    edited_library,
+)
 
 pytestmark = pytest.mark.matrix(decides=[
     "vera/library/regex.vera",
@@ -648,25 +653,38 @@ private fn width(@Result<String, String> -> @Nat)
 _COSTS: dict[str, tuple[str, Callable[[int], int], int]] = {
     # A backtracking search takes 2^n steps to refuse these two.
     "nested": ('hit(regex_match(string_concat(string_repeat("a", @Nat.0), "b"), "^(a+)+$"))',
-               lambda n: 0, 1_600),
+               lambda n: 0, 800),
     "optional": ('hit(regex_match(string_repeat("a", @Nat.0), '
                  'string_join([string_repeat("a?", 10), string_repeat("a", 10), "c"], "")))',
-                 lambda n: 0, 12_500),
-    "alternation": ('hit(regex_match(string_repeat("ab", @Nat.0 / 2), "(a|b)*c"))', lambda n: 0, 2_100),
+                 lambda n: 0, 5_800),
+    "alternation": ('hit(regex_match(string_repeat("ab", @Nat.0 / 2), "(a|b)*c"))', lambda n: 0, 1_200),
+    # Two ways through each copy: threads that did not meet after it would
+    # double at every copy.
+    "alternatives alike": ('hit(regex_match(string_repeat("a", @Nat.0), "(a|a){10}c"))', lambda n: 0, 6_000),
     # Each search of `find_all` reads to the end of the input before it knows
     # the "b" is not there: a search for each match would cost n * n.
-    "every match, one pass": ('size(regex_find_all(string_repeat("a", @Nat.0), "a*b|a"))', lambda n: n, 3_300),
-    "every match, nested": ('size(regex_find_all(string_repeat("a", @Nat.0), "(a*)*b|a*"))', lambda n: 1, 7_300),
+    "every match, one pass": ('size(regex_find_all(string_repeat("a", @Nat.0), "a*b|a"))', lambda n: n, 1_900),
+    "every match, nested": ('size(regex_find_all(string_repeat("a", @Nat.0), "(a*)*b|a*"))', lambda n: 1, 3_600),
     # The matches of a thread a better one replaces are garbage, once each.
     "replaced matches": ('size(regex_find_all(string_concat(string_repeat("a", @Nat.0), "b"), "a*b|a"))',
-                         lambda n: 1, 3_300),
-    "words": ('size(regex_find_all(string_repeat("ab ", @Nat.0 / 3), "\\\\w+"))', lambda n: n // 3, 1_200),
+                         lambda n: 1, 1_900),
+    "words": ('size(regex_find_all(string_repeat("ab ", @Nat.0 / 3), "\\\\w+"))', lambda n: n // 3, 900),
     "replace": ('width(regex_replace(string_repeat("a", @Nat.0), "([a-c]+)", "<\\\\1>"))',
-                lambda n: n + 2, 1_500),
+                lambda n: n + 2, 900),
+    # 65 and 1,001 threads are live at each position of these two.
+    "a class counted": ('hit(regex_match(string_repeat("a", @Nat.0), "[a-z]{1,64}@"))', lambda n: 0, 13_800),
+    "a character counted": ('hit(regex_match(string_repeat("a", @Nat.0), "a{0,1000}b"))', lambda n: 0, 176_000),
+    # A pattern as long as the input: two threads are live at a position, and
+    # no step but theirs is looked at.
+    "a literal, two threads": ('hit(regex_match(string_concat("z", string_repeat("a", @Nat.0)), '
+                               'string_concat("z", string_repeat("a", @Nat.0))))', lambda n: 1, 900),
 }
 
 #: A pattern of 100 copies, which reads its whole input and does not match.
 _HOLDS = 'hit(regex_match(string_repeat("a", @Nat.0), "(a|b){100}c"))'
+
+#: A pattern of one character repeated, as long as its input.
+_ITSELF = 'hit(regex_match(string_repeat("a", @Nat.0), string_repeat("a", @Nat.0)))'
 
 #: A pattern that grows: how much more a pattern of twice the size may cost.
 #: The section bounds a call by n * s * (d + 1): the counted atoms are d = 0,
@@ -684,7 +702,7 @@ _PATTERN_COSTS: dict[str, tuple[str, float]] = {
 
 @functools.cache
 def _cost_module() -> pipeline.Compiled:
-    calls = [c[0] for c in _COSTS.values()] + [c[0] for c in _PATTERN_COSTS.values()] + [_HOLDS]
+    calls = [c[0] for c in _COSTS.values()] + [c[0] for c in _PATTERN_COSTS.values()] + [_HOLDS, _ITSELF]
     source = _COST_HEAD + "".join(
         f"\npublic fn c{i}(@Nat -> @Nat)\n  requires(true)\n  ensures(true)\n  effects(pure)\n"
         f"{{\n  {call}\n}}\n" for i, call in enumerate(calls))
@@ -697,7 +715,7 @@ def _cost_module() -> pipeline.Compiled:
 
 def _work(name: str, n: int) -> tuple[object, dict[str, int]]:
     """What the call returns, and the work it does."""
-    index = [*_COSTS, *_PATTERN_COSTS, "holds"].index(name)
+    index = [*_COSTS, *_PATTERN_COSTS, "holds", "itself"].index(name)
     ran = pipeline.run(_cost_module(), f"c{index}", [n], budget_s=300)
     assert ran.trap is None, ran.trap
     return ran.execution.value, ran.execution.work
@@ -728,6 +746,18 @@ def test_repro_a_call_costs_its_pattern_as_the_section_says(name: str) -> None:
     assert large[1] <= ratio * small[1], (name, small[1], large[1])
 
 
+def test_repro_a_character_repeated_costs_its_live_threads() -> None:
+    """A literal of `n` times one character against itself.
+
+    A match may start at each position, so the k-th has k threads live: the
+    call costs n * n / 2, and a gate holds what each thread's step takes.
+    """
+    for n in (1000, 2000):
+        value, allocated, _ = _cost("itself", n)
+        assert value == 1
+        assert allocated <= 160 * (n * n / 2), (n, allocated / (n * n / 2))
+
+
 def test_repro_what_a_call_holds_does_not_grow_with_its_input() -> None:
     """The section bounds a call's memory by its pattern, never by its input.
 
@@ -739,3 +769,57 @@ def test_repro_what_a_call_holds_does_not_grow_with_its_input() -> None:
         assert value == 0 and work["collections"] > 0
         held[n] = work["marked_bytes"] / work["collections"]
     assert held[2000] <= 1.5 * held[500] and held[2000] <= 250_000, held
+
+
+# ---------------------------------------------------------------------------
+# What the library's loops rest on
+# ---------------------------------------------------------------------------
+
+#: A count, a size or a position the library computes: the function that
+#: computes it, its text there, a wrong one, and what the trap says: the
+#: function whose contract refuses the wrong one, or the assertion that does.
+_WRONG: dict[str, tuple[str, str, str, str]] = {
+    "threads to follow": ("vera_regex_search",
+                          r"\b\d \* (array_length\(@Array<VeraRegexStep>\.0\) \* @VeraRegexWidth\.0) \+ \d",
+                          r"0 * \1", "'vera_regex_reach'"),
+    "tasks to take": ("vera_regex_program", r"\b8 \* ", "0 * ", "$rp_write'"),
+    "steps of alternatives": ("vera_regex_join", r"(@Nat\.7 \+ @Nat\.4) \+ \d", r"\1 + 9",
+                              "assert(array_length(@Array<VeraRegexStep>.0) == vera_regex_size(@VeraRegexNode.0) + 1)"),
+    "after a quantifier": ("vera_regex_quantifier_end", r"@Nat\.1 \+ 1(?=\n  \} else)", "@Nat.1",
+                           "vera_regex_quantifier_end("),
+    "after a piece": ("vera_regex_piece", r"(shorthand\(119\)\), @Nat\.2) \+ 2", r"\1", "vera_regex_piece("),
+    "after an item": ("vera_regex_class", r"(@Array<Nat>\.0, @Nat\.0) \+ 2", r"\1", "$rc_item("),
+    "after a class": ("vera_regex_class", r"(@Array<Nat>\.0\), @Nat\.1) \+ 1", r"\1 % 5", "$rc_items("),
+}
+
+_WRONG_CALLER = """
+public fn found(@Unit -> @Nat)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match regex_find_all("aab xab ab", "\\\\b(a|[\\\\wc-d]b)+") {
+    Ok(@Array<String>) -> array_length(@Array<String>.0),
+    Err(@String) -> 1000
+  }
+}
+"""
+
+
+@pytest.mark.parametrize("name", list(_WRONG))
+def test_repro_a_wrong_count_in_the_library_traps(name: str) -> None:
+    """What a loop of the library rests on is a contract, not a comment.
+
+    With the count wrong the program stops at the contract that states it: it
+    does not go on with part of the threads, the program or the texts.
+    """
+    assert pipeline.run(pipeline.compile(_WRONG_CALLER, file="wrong.vera"), "found").execution.value == 2
+    function, right, wrong, holds = _WRONG[name]
+    text = (LIBRARY / "regex.vera").read_text(encoding="utf-8")
+    start, end = _declaration_span(text, function)
+    declaration, count = re.subn(right, wrong, text[start:end])
+    assert count == 1, (name, count)
+    with edited_library({function: declaration}, f"regex_{list(_WRONG).index(name)}"):
+        ran = pipeline.run(pipeline.compile(_WRONG_CALLER, file="wrong.vera"), "found")
+    assert ran.trap is not None, ran.execution.value
+    assert ran.trap.kind in ("contract_violation", "assertion_failed") and holds in str(ran.trap), ran.trap

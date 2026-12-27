@@ -171,11 +171,11 @@ _HTML_QUERY = 152
 _HTML_TEXT = 72
 # The four regular expression functions are Vera code in the library (#1731):
 # the pattern's tree, its program and the machine's threads, trails and
-# visited array are dropped when the call returns.  Each is linear in the
+# visited set are dropped when the call returns.  Each is linear in the
 # input (`tests/test_regex_in_module_1731.py`).
-_REGEX = 1200
-_REGEX_FIND_ALL = 1768
-_REGEX_REPLACE = 1392
+_REGEX = 1008
+_REGEX_FIND_ALL = 1312
+_REGEX_REPLACE = 1200
 # `html_parse("<p>a</p>")` is Vera code there too: it keeps the tree, 196
 # bytes with the cell's own 12 (the `Ok` 16, the document 24, its `None` 16
 # and its array of one 16, the element 32, its name 8, its empty map 24 and

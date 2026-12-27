@@ -666,13 +666,13 @@ CELLS = list(_cells())
 
 
 def _cell_program(name: str, way: str) -> tuple[str, int]:
-    """The program of a cell, and what it prints.  A library-private
-    function's `via_library` cell runs its own use where it has one (a
-    public call that reaches it), and its first public reacher's where it
-    has none."""
+    """The program of a cell, and what it prints.  A public function's
+    `via_library` cell is its first caller's.  A library-private function's
+    runs its own use where it has one (a public call that reaches it), and
+    its first public reacher's where it has none."""
     if way == "via_library" and not library_private(name):
         name = _callers(name)[0]
-    elif way == "via_library" and name not in USES:
+    if way == "via_library" and name not in USES:
         name = _public_reacher(name)
     expr, digest = USES[name]
     return program(expr, digest, way if way != "via_library" else "direct",
@@ -1891,6 +1891,9 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                         ("tier3", "int_overflow"): 4},
     "vera_digit": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                    ("verified", "div_zero"): 1, ("tier3", "int_overflow"): 1},
+    "vera_digits_end": {("verified", "requires"): 1,
+                        ("verified", "int_overflow"): 1, ("tier3", "ensures"): 1,
+                        ("tier3", "decreases"): 1, ("tier3", "nat_sub"): 1},
     "vera_every": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                    ("verified", "int_overflow"): 1, ("tier3", "decreases"): 1,
                    ("tier3", "nat_sub"): 1},
@@ -1920,8 +1923,7 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
     # positions, whose sums and measures the verifier leaves to the run.
     "regex_find": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                    ("tier3", "call_pre"): 1},
-    "regex_find_all": {("verified", "requires"): 2, ("verified", "ensures"): 2,
-                       ("verified", "int_overflow"): 1, ("verified", "nat_bind"): 1,
+    "regex_find_all": {("verified", "requires"): 3, ("verified", "ensures"): 3,
                        ("tier3", "call_pre"): 1, ("tier3", "decreases"): 1,
                        ("tier3", "int_overflow"): 1},
     "regex_match": {("verified", "requires"): 1, ("verified", "ensures"): 1},
@@ -1929,10 +1931,9 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                       ("verified", "int_overflow"): 2, ("tier3", "call_pre"): 4,
                       ("tier3", "decreases"): 1, ("tier3", "index_bounds"): 1,
                       ("tier3", "int_overflow"): 3},
-    "vera_regex_class": {("verified", "requires"): 10, ("verified", "ensures"): 10,
-                         ("verified", "index_bounds"): 1,
-                         ("verified", "int_overflow"): 2, ("tier3", "call_pre"): 3,
-                         ("tier3", "decreases"): 2, ("tier3", "int_overflow"): 17,
+    "vera_regex_class": {("verified", "requires"): 9, ("verified", "ensures"): 5,
+                         ("tier3", "ensures"): 4, ("tier3", "call_pre"): 3,
+                         ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 17,
                          ("tier3", "nat_sub"): 1},
     "vera_regex_count": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                          ("verified", "div_zero"): 1, ("verified", "int_overflow"): 3,
@@ -1942,9 +1943,6 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                           ("verified", "int_overflow"): 3, ("tier3", "call_pre"): 2,
                           ("tier3", "int_overflow"): 3, ("tier3", "nat_bind"): 1,
                           ("tier3", "refine_bind"): 1},
-    "vera_regex_digits": {("verified", "requires"): 1,
-                          ("verified", "int_overflow"): 1, ("tier3", "ensures"): 1,
-                          ("tier3", "decreases"): 1, ("tier3", "nat_sub"): 1},
     "vera_regex_empty_alternative": {("verified", "requires"): 1,
                                      ("verified", "ensures"): 1},
     "vera_regex_ended": {("verified", "requires"): 1, ("verified", "ensures"): 1},
@@ -1968,44 +1966,45 @@ LIBRARY_VERIFIED: dict[str, dict[tuple[str, str], int]] = {
                          ("tier3", "call_pre"): 3, ("tier3", "decreases"): 1,
                          ("tier3", "int_overflow"): 5, ("tier3", "nat_bind"): 1,
                          ("tier3", "nat_sub"): 1},
-    "vera_regex_piece": {("verified", "requires"): 1, ("verified", "ensures"): 1,
+    "vera_regex_piece": {("verified", "requires"): 1, ("tier3", "ensures"): 1,
                          ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 5},
-    "vera_regex_program": {("verified", "requires"): 5, ("verified", "ensures"): 5,
-                           ("verified", "int_overflow"): 15,
-                           ("verified", "nat_bind"): 15, ("tier3", "decreases"): 1,
-                           ("tier3", "int_overflow"): 16, ("tier3", "nat_bind"): 3,
-                           ("tier3", "nat_sub"): 1},
+    "vera_regex_program": {("verified", "requires"): 4, ("verified", "ensures"): 4,
+                           ("verified", "int_overflow"): 2,
+                           ("verified", "nat_bind"): 2, ("tier3", "assert"): 1,
+                           ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 21,
+                           ("tier3", "nat_bind"): 6},
     "vera_regex_quantifier": {("verified", "requires"): 4, ("verified", "ensures"): 4,
                               ("verified", "int_overflow"): 1,
                               ("tier3", "call_pre"): 1, ("tier3", "int_overflow"): 2,
                               ("tier3", "nat_bind"): 1},
     "vera_regex_quantifier_end": {("verified", "requires"): 1,
-                                  ("verified", "ensures"): 1,
+                                  ("tier3", "ensures"): 1,
                                   ("tier3", "int_overflow"): 5},
-    "vera_regex_reach": {("verified", "requires"): 4, ("verified", "ensures"): 4,
-                         ("verified", "int_overflow"): 5, ("tier3", "decreases"): 2,
-                         ("tier3", "index_bounds"): 1, ("tier3", "int_overflow"): 9,
-                         ("tier3", "nat_bind"): 5},
+    "vera_regex_reach": {("verified", "requires"): 2, ("verified", "ensures"): 2,
+                         ("verified", "int_overflow"): 1, ("tier3", "decreases"): 2,
+                         ("tier3", "index_bounds"): 1, ("tier3", "int_overflow"): 15,
+                         ("tier3", "nat_bind"): 1},
     "vera_regex_read": {("verified", "requires"): 3, ("verified", "ensures"): 3,
                         ("tier3", "decreases"): 1, ("tier3", "int_overflow"): 7,
                         ("tier3", "nat_sub"): 1},
     "vera_regex_saved": {("verified", "requires"): 1, ("verified", "ensures"): 1,
                          ("verified", "index_bounds"): 1},
     "vera_regex_says": {("verified", "requires"): 1, ("verified", "ensures"): 1},
-    "vera_regex_search": {("verified", "requires"): 6, ("verified", "ensures"): 6,
+    "vera_regex_search": {("verified", "requires"): 5, ("verified", "ensures"): 5,
                           ("verified", "int_overflow"): 6,
                           ("verified", "nat_bind"): 1, ("verified", "refine_bind"): 2,
-                          ("tier3", "decreases"): 2, ("tier3", "index_bounds"): 2,
-                          ("tier3", "int_overflow"): 4, ("tier3", "nat_sub"): 1},
+                          ("tier3", "decreases"): 2, ("tier3", "index_bounds"): 1,
+                          ("tier3", "int_overflow"): 3, ("tier3", "nat_sub"): 1},
     "vera_regex_shorthand": {("verified", "requires"): 2, ("verified", "ensures"): 2,
                              ("verified", "index_bounds"): 3,
                              ("verified", "int_overflow"): 4,
                              ("verified", "nat_bind"): 1, ("tier3", "decreases"): 1,
                              ("tier3", "int_overflow"): 2, ("tier3", "nat_bind"): 1},
+    "vera_regex_size": {("verified", "requires"): 1, ("verified", "ensures"): 1},
     "vera_regex_takes": {("verified", "requires"): 1, ("verified", "ensures"): 1},
     "vera_regex_times": {("verified", "requires"): 1, ("verified", "ensures"): 1,
-                         ("verified", "div_zero"): 1, ("verified", "nat_sub"): 1,
-                         ("tier3", "int_overflow"): 13},
+                         ("verified", "div_zero"): 1, ("tier3", "int_overflow"): 15,
+                         ("tier3", "nat_sub"): 1},
     "vera_regex_unclosed": {("verified", "requires"): 1, ("verified", "ensures"): 1},
 }
 

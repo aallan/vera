@@ -1303,16 +1303,16 @@ regex_find_all(@String.0, @String.1)             -- returns Result<Array<String>
 regex_replace(@String.0, @String.1, @String.2)   -- returns Result<String, String>
 ```
 
-All four take the input string first and the pattern second; `regex_replace` takes the replacement third. A pattern or a replacement the language below does not have is `Err(msg)`, the message naming the byte and what to write; there is no trap and no pattern that takes exponential time. The functions are the module's own code, so every target gives the same result (spec §9.6.20).
+All four take the input string first and the pattern second; `regex_replace` takes the replacement third. A pattern or a replacement the language below does not have is `Err(msg)`, the message naming the byte and what to write; there is no trap and no pattern that takes exponential time. A call's time is the input's length times the ways the pattern has open at each character: over letters `[a-z]+@` has two open and `[a-z]{1,64}@` has 65, so write a count only where the count matters. The functions are the module's own code, so every target gives the same result (spec §9.6.20).
 
 **The pattern language** is small and is not Python's or JavaScript's:
 
 - `a`, `é`, `.` (any character but a line feed), `[a-z_]`, `[^a-z]`, `(...)` (always a numbered group), `x|y`, `^`, `$`, `\b`, `\B`.
 - `*`, `+`, `?`, `{n}`, `{n,}`, `{n,m}`, all greedy, counts to 1000 (nested counts multiply, and the product is held to 1000 too).
 - `\d`, `\w` and `\s` and their capitals, which are **ASCII** sets: `é` is not `\w`.
-- `\` before one of `\ . ^ $ | ? * + ( ) [ ] { }` is that character. In a Vera string literal each `\` is written `\\`.
+- `\` before one of `\ . ^ $ | ? * + ( ) [ ] { }` is that character; inside a class, before one of `\ ] [ ^ -`, wherever it stands: `[\w.\-]`, never `[\w.-]`. In a Vera string literal each `\` is written `\\`.
 
-**Refused** (each `Err` says what to write instead): lazy `*?` and possessive `*+` quantifiers, `(?:...)`, `(?i)` and every other `(?`, lookaround, backreferences, `\n` or `\t` in the pattern (write the character: `"\n"` in the Vera string), an escape that is not needed (`\-`, `[\.]`), an unescaped `]`, `{` or `}`, `{0,1}` for `?`, and an empty pattern or alternative. `^` and `$` match only at the input's start and end, never at a line's.
+**Refused** (each `Err` says what to write instead): lazy `*?` and possessive `*+` quantifiers, `(?:...)`, `(?i)` and every other `(?`, lookaround, backreferences, `\n` or `\t` in the pattern (write the character: `"\n"` in the Vera string), an escape that is not needed (`\-` outside a class, `[\.]`), an unescaped `]`, `{` or `}` outside a class, an unescaped `-`, `^` or `[` inside one, `{0,1}` for `?`, and an empty pattern or alternative. `^` and `$` match only at the input's start and end, never at a line's.
 
 `regex_match` tests whether the pattern matches anywhere in the input (substring match, not full-string). `regex_find` returns the first matching substring wrapped in `Option`. `regex_find_all` returns all non-overlapping matches as an `Array<String>`, always the full match strings (group 0), even when the pattern contains capture groups; an empty match beside the match before it is not one. `regex_replace` replaces only the **first** match; in its replacement `\\0` is the match, `\\1` to `\\9` a group (empty when the group took no part) and `\\\\` a backslash, as written in a Vera string literal, and `$` is an ordinary character.
 

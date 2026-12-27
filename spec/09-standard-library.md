@@ -2045,7 +2045,7 @@ class_char  = CLASS_LITERAL | "\" CLASS_META
 
 Each construct has one spelling, so the grammar also refuses the spellings it does not list:
 
-- A metacharacter that stands for itself is escaped, and only a metacharacter is escaped: outside a class the fourteen `META` characters, inside a class the five `CLASS_META` characters. `]`, `{` and `}` are escaped wherever they stand for themselves; `.`, `*` or `$` inside a class needs no escape and takes none.
+- A metacharacter that stands for itself is escaped, and only a metacharacter is escaped: outside a class the fourteen `META` characters, inside a class the five `CLASS_META` characters. Outside a class that includes a `]`, `{` or `}` that could only stand for itself. Inside a class it includes a `-`, `^` or `[` wherever it stands, the first and the last place included: `[\w.\-]` and not `[\w.-]`. `.`, `*`, `$`, `{` or `}` inside a class needs no escape and takes none.
 - A character a Vera string can hold is written as itself. A line feed in a pattern is the line feed the string literal `"\n"` puts there; the pattern language has no `\n`, `\t`, `\x`, `\u` or `\N` escapes of its own.
 - A repetition with a short form is written in it: `?` and not `{0,1}`, `*` and not `{0,}`, `+` and not `{1,}`, and `x` and not `x{1}`. `{n,n}` is written `{n}`. `{0}` and `{0,0}`, which match nothing, are refused.
 - A pattern and each side of `|` hold at least one piece, and a group holds a pattern: the empty pattern, `a|`, `|a` and `()` are refused.
@@ -2084,7 +2084,9 @@ Matching is **leftmost-first**. Of all the spans the pattern matches, the one ch
 
 The chosen way gives each group its *value*: the span its last copy matched, or no value when the chosen way passes through the group no times. Group 0 is the whole span.
 
-The definition states the result and does not prescribe a search. For an input of `n` bytes and a pattern whose counted repetitions, written out, have size `s`, a call takes time at most proportional to `n × s × (d + 1)` and memory proportional to `s × (d + 1)` and, for `regex_find_all`, to the spans it reports, where `d` is the depth to which repetitions whose `x` can match the empty span are nested in the pattern (0 when there are none). No pattern makes a call take time that grows faster than linearly in its input.
+The definition states the result and does not prescribe a search. For an input of `n` bytes and a pattern whose counted repetitions, written out, have size `s`, a call takes time at most proportional to `(n + 1) × s × (d + 1)`, times the logarithm of `s × (d + 1)`, and memory proportional to `s × (d + 1)` and, for `regex_find_all`, to the spans it reports, where `d` is the depth to which repetitions whose `x` can match the empty span are nested in the pattern (0 when there are none).
+
+For a fixed pattern the time is linear in the input. The bound is a product: a match can begin at every position, so a character of the input costs what the ways open at it cost. Over a run of letters `[a-z]+@` has two ways open at each, and `[a-z]{1,64}@` has 65. A pattern of `k` letters `a` has up to `k` open over a run of `a`, so a pattern as long as its input can take time proportional to the square of its length. Over a million letters `a`, on an Apple M4 Pro, the reference implementation's native target takes 0.6 s of processor time for `^(a+)+$` with a `b` after them, and 11 s for `[a-z]{1,64}@`.
 
 #### Limits
 
