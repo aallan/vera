@@ -163,7 +163,7 @@ private data Color {
 
 Rules:
 
-1. The type name MUST begin with an uppercase letter, and MUST NOT be a built-in type name (`Array`, `Map`, `Set`, `Decimal`, `Future`, `Tuple` or a primitive type name; E158).
+1. The type name MUST begin with an uppercase letter, and MUST NOT be a built-in type name (`Array`, `Map`, `Set`, `Future`, `Tuple` or a primitive type name) or the name of a prelude data type (§8.4.1; E158).
 2. Constructor names MUST begin with an uppercase letter.
 3. Constructor names MUST be unique within the data declaration (E184), and across the file's `data` declarations (E159; §8.5.5).
 4. ADTs may be recursive (a constructor may reference the type being defined), but the recursion MUST be **regular**. In a declaration `N<P…>`, every occurrence of `N`, or of any type mutually recursive with it, MUST supply each type argument as either a **bare parameter of `N`**, or a type that does **not mention any parameter of `N`** at all. An argument that wraps a parameter inside another type constructor is rejected with **E129**.
@@ -436,7 +436,7 @@ A type name, wherever a type is written (a parameter or result type, a construct
 - a primitive type (§2.2);
 - a type alias declared in the same module;
 - a `data` declaration of the same module, a built-in or prelude data type (`Option`, `Result`, `Ordering`, `Future`, …), or a public data type the module imports (§8.3);
-- one of the built-in types `Array`, `Map`, `Set`, `Tuple` and `Decimal`.
+- one of the built-in types `Array`, `Map`, `Set` and `Tuple`.
 
 A declaration further down the same file is in scope: a signature may name a type declared after it. Here `area` names `Shape`, which is declared below it:
 
@@ -461,4 +461,4 @@ public data Shape {
 
 Any other name is a compile error (`E136`), reported at each place it is written. That includes a data type another module declares but this module does not import: a value of the type can reach a module through a function it imports and be passed along, but the type's name is in scope only where an import admits it (§8.6.4).
 
-A type is written with the number of type arguments it takes: a data type and an alias as many as its declaration has type parameters, `Option`, `Future`, `Array` and `Set` one, `Result` and `Map` two, and `Tuple` one for each component, at least one. A type parameter and a primitive type take none. Any other number is a compile error where the type is written (**E133**), whether or not anything uses the declaration that writes it; type arguments given to `Decimal` (**E134**) or to a data type declared with no type parameters (**E135**) are refused there too. `@Array`, `@Array<Int, Int>` and `@Result<Int>` name no type.
+A type is written with the number of type arguments it takes: a data type and an alias as many as its declaration has type parameters, `Option`, `Future`, `Array` and `Set` one, `Result` and `Map` two, and `Tuple` one for each component, at least one. A type parameter and a primitive type take none. Any other number is a compile error where the type is written (**E133**), whether or not anything uses the declaration that writes it; type arguments given to a data type declared with no type parameters (**E135**) are refused there too. `@Array`, `@Array<Int, Int>` and `@Result<Int>` name no type.

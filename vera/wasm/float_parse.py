@@ -1,7 +1,7 @@
 """The generated function `parse_float64` calls (spec §9.6.15, #1869).
 
 It reads the grammar ``-? digit+ ("." digit+)? ([eE] [+-]? digit+)?``
-between the whitespace `string_is_whitespace` tests, and answers the `Float64`
+between ASCII white space, and answers the `Float64`
 nearest the exact value of the decimal, rounded once, a tie to the even
 significand.  A decimal whose nearest `Float64` is not finite is out of
 range; one that rounds to zero is a zero with the decimal's sign.

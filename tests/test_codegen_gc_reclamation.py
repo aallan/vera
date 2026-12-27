@@ -8,9 +8,6 @@ import re
 
 import pytest
 
-from vera.codegen import (
-    execute,
-)
 
 from tests.codegen_helpers import (
     _assert_chain_reclaims,
@@ -219,26 +216,26 @@ class TestHostHandleReclamation573:
 
     A Map or Set is the module's own persistent trie (#1676): an update
     copies a path and the transients are reclaimed by ordinary mark-sweep
-    (no Phase 2c destructor).  Decimal alone uses a Python store,
-    reclaimed via ``host_decref_handle``.
+    (no Phase 2c destructor), and so is a Decimal since the module
+    holds its digits itself (#1731).
 
     Covers:
 
     * **chain reclaims transients** — a 1K/100K-step ``array_fold``
       chain over a fixed live set of 64 keys keeps only the final Map /
       Set reachable; ``peak_heap_bytes`` grows far less than the steps
-      (a leak grows with them).  The Decimal chain still asserts a
-      bounded host-store residual.
+      (a leak grows with them), and a Decimal chain keeps its running
+      sum.
     * **value correct after pressure** — repeated lookups against the
       live final value across heavy GC cadence prove reclamation never
       evicts live entries.
     * **JObject map at scale** — the JSON parser's internal
       ``Map<String, Json>`` is built and read through the module's own
       map functions thousands of times without corruption.
-    * **wrap-table machinery** — a Decimal module emits the
-      ``host_decref_handle`` import, ``$register_wrapper`` (with its #579
-      compaction slow path), and export; a JSON or HTML module, whose
-      host builds no wrapper, emits none of it.
+    * **wrap-table machinery** — a module that fuses a request emits the
+      ``host_decref_handle`` import and ``$register_wrapper`` (with its
+      #579 compaction slow path); a JSON, HTML or Decimal module, which
+      wraps no handle, emits none of it.
     """
 
     def test_map_chain_reclaims_transients(self) -> None:
@@ -383,7 +380,7 @@ public fn main(@Unit -> @Int)
     def test_set_value_correct_after_gc_pressure(self) -> None:
         """Functional integrity for Set under GC pressure.
 
-        Symmetric to the Map / Decimal lookup-after-pressure tests:
+        Symmetric to the Map lookup-after-pressure test:
         if the Set destructor mechanism had a bug evicting live
         wrappers, ``set_contains`` would return false for elements
         that ARE in the live Set, or trap on a missing host-store
@@ -416,68 +413,31 @@ public fn main(@Unit -> @Int)
         assert _run(src) == 1000
 
     def test_decimal_chain_reclaims_transients(self) -> None:
-        """A 5 000-iteration ``array_fold`` over ``decimal_add``
-        reclaims transients (#573 phase 3).
-
-        Each iteration constructs a new Decimal handle via
-        ``decimal_add`` (host_decimal_add allocates a fresh
-        PyDecimal in ``_decimal_store``); the closure return is
-        consumed by the next iteration.  Pre-fix store size was
-        ~5 000+ (each intermediate plus per-iteration
-        ``decimal_from_int(@Int.0)`` for the second arg).  Post-
-        fix Phase 2c walks the wrap table and fires
-        ``host_decref_handle(DECIMAL, handle)`` for every
-        unmarked wrapper.
-
-        Smaller iteration count than the Map test because
-        ``decimal_add`` is more expensive per iteration (Python
-        ``Decimal`` arithmetic vs. dict insertion).
-        """
-        src = """
-public fn main(@Unit -> @Bool)
+        """A long ``array_fold`` over ``decimal_add`` keeps only the
+        running sum reachable; each intermediate, and each iteration's
+        ``decimal_from_int(@Int.0)``, is reclaimed (#573 phase 3, by
+        ordinary mark-sweep since #1731)."""
+        def chain(n: int) -> str:
+            return f"""
+public fn main(@Unit -> @Int)
   requires(true) ensures(true) effects(pure)
-{
+{{
   let @Decimal = array_fold(
-    array_range(0, 5000),
+    array_range(0, {n}),
     decimal_from_int(0),
-    fn(@Decimal, @Int -> @Decimal) effects(pure) {
+    fn(@Decimal, @Int -> @Decimal) effects(pure) {{
       decimal_add(@Decimal.0, decimal_from_int(@Int.0))
-    }
+    }}
   );
-  --Sum 0 + 1 + ... + 4999 = 12 497 500.
-  decimal_eq(@Decimal.0, decimal_from_int(12497500))
-}
+  float_to_int(decimal_to_float(@Decimal.0))
+}}
 """
-        result = _compile_ok(src)
-        exec_result = execute(result)
-        assert exec_result.value == 1, (
-            f"Decimal sum should equal 12 497 500; "
-            f"got {exec_result.value}"
-        )
-        store_size = exec_result.host_store_sizes.get("decimal", 0)
-        # The store holds the wrappers made since the last collection,
-        # so it rises and falls with where that collection fell: from
-        # 1 000 to 20 000 iterations it stayed under the wrap table's
-        # 4 096 entries (a full table collects), at any heap start
-        # (#1719 moved it).  Pre-fix it grew with the iterations.
-        from vera.codegen.assembly import (
-            GC_WRAPTABLE_ENTRY_SIZE, GC_WRAPTABLE_SIZE,
-        )
-        entries = GC_WRAPTABLE_SIZE // GC_WRAPTABLE_ENTRY_SIZE
-        assert store_size < entries, (
-            f"#573 phase 3 regression: _decimal_store has "
-            f"{store_size} entries after 5 000 decimal_add "
-            f"iterations.  Pre-fix this was monotonic at "
-            f"~10 000+; post-fix Phase 2c reclaims unreachable "
-            f"Decimal wrappers via `kind == 3` in "
-            f"host_decref_handle.  A size of {entries} or more "
-            f"indicates reclamation isn't keeping pace with allocation."
-        )
+        _assert_chain_reclaims(chain, 1000, 100000, 499500, 4999950000)
 
     def test_json_only_module_carries_no_wrap_table(self) -> None:
         """A module that uses only ``json_parse`` carries none of the
         wrap-table machinery (no ``host_decref_handle`` import, no
-        ``$register_wrapper``, no export), and runs.
+        ``$register_wrapper``), and runs.
 
         #573 finding 5 gave JSON and HTML modules the table because their
         hosts reached for the ``register_wrapper`` export at instantiation;
@@ -499,7 +459,6 @@ public fn main(@Unit -> @Int)
         wat = _compile_ok(src).wat
         assert 'import "vera" "host_decref_handle"' not in wat
         assert "$register_wrapper" not in wat
-        assert '(export "register_wrapper"' not in wat
         assert _run(src) == 1
 
     def test_html_only_module_carries_no_wrap_table(self) -> None:
@@ -518,7 +477,21 @@ public fn main(@Unit -> @Int)
         wat = _compile_ok(src).wat
         assert 'import "vera" "host_decref_handle"' not in wat
         assert "$register_wrapper" not in wat
-        assert '(export "register_wrapper"' not in wat
+        assert _run(src) == 1
+
+    def test_decimal_only_module_carries_no_wrap_table(self) -> None:
+        """A ``Decimal`` is a heap object of the module's own (#1731), so a
+        module of them wraps no handle."""
+        src = """
+public fn main(@Unit -> @Int)
+  requires(true) ensures(true) effects(pure)
+{
+  string_length(decimal_to_string(decimal_from_int(1)))
+}
+"""
+        wat = _compile_ok(src).wat
+        assert 'import "vera" "host_decref_handle"' not in wat
+        assert "$register_wrapper" not in wat
         assert _run(src) == 1
 
     def test_register_wrapper_has_compaction_slow_path(self) -> None:
@@ -546,10 +519,13 @@ public fn main(@Unit -> @Int)
         test catches it.
         """
         src = """
-public fn main(@Unit -> @Int)
-  requires(true) ensures(true) effects(pure)
+public fn main(@Unit -> @Bool)
+  requires(true) ensures(true) effects(<Http, Async>)
 {
-  string_length(decimal_to_string(decimal_from_int(1)))
+  match await(async(Http.get("ftp://wide.invalid/x"))) {
+    Ok(@String) -> true,
+    Err(@String) -> false
+  }
 }
 """
         wat = _compile_ok(src).wat
@@ -625,9 +601,8 @@ public fn main(@Unit -> @Int)
         """Functional integrity for Decimal under GC pressure.
 
         Same shape as ``test_map_value_lookup_after_gc_pressure``:
-        if the Decimal destructor mechanism had a bug that evicted
-        live wrappers, ``decimal_eq`` would either return false or
-        trap on a missing host-store entry.
+        if a collection reclaimed a live coefficient, ``decimal_eq``
+        would return false or trap.
         """
         src = """
 public fn main(@Unit -> @Bool)

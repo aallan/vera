@@ -29,7 +29,7 @@ from vera import ast, fold, naming, narrowing, patterns
 from vera.monomorphize import mangle_type_name
 from vera import carriers
 from vera.regularity import RegularityIndex, adt_names_in
-from vera.builtin_domains import builtin_domain_names, domain_contract
+from vera.builtin_domains import CallContract, call_contract
 from vera.lowering import compare_desugar, handled_body_runs_to_its_end
 from vera.slots import substitute_parameters
 from vera.naming import EMPTY_ALIAS_ENV, AliasEnv
@@ -46,6 +46,7 @@ from vera.types import (
     TypeVar,
     base_type,
     erases_to_unit,
+    yields_no_value,
     BOOL,
     FLOAT64,
     INT,
@@ -1426,6 +1427,9 @@ class SmtContext:
         self._call_demotions: list[CallDemotion] = []
         # #1480: discharged checks for a callee whose check sits at the call
         # site (a built-in's declared domain) — see `CallDischarge`.
+        #: The terms of the arguments of the call whose built-in clause is
+        #: being translated, by argument node (`_translate_clause`).
+        self._clause_arguments: dict[int, z3.ExprRef | None] = {}
         self._call_discharges: list[CallDischarge] = []
         self._fresh_counter: int = 0
         # Path conditions accumulated from if/match branches so that
@@ -2774,7 +2778,12 @@ class SmtContext:
         innermost ordered node while it is translated, so a fact learned
         under it is stamped with its point and a query made under it is
         made at its point (#1925).
+
+        An argument of the call whose clause is being read is the term it
+        was translated to before the clause (`_check_builtin_clause`).
         """
+        if id(expr) in self._clause_arguments:
+            return self._clause_arguments[id(expr)]
         ordered = (self._point_order is not None
                    and id(expr) in self._point_order)
         expanding = not ordered and bool(self._node_stack)
@@ -3444,6 +3453,13 @@ class SmtContext:
         with self.branch(else_runs):
             else_ = self.translate_expr(expr.else_branch, env)
 
+        ends = [self._ends_the_run(branch)
+                for branch in (expr.then_branch, expr.else_branch)]
+        if all(ends):
+            return None
+        if any(ends):
+            thrown, value = (cond, else_) if ends[0] else (z3.Not(cond), then)
+            return value if self._completed(expr, [thrown]) else None
         if then is None or else_ is None:
             return None
         if not _sorts_agree(then, else_):
@@ -3465,6 +3481,47 @@ class SmtContext:
             # crash removed, not a soundness guarantee added.
             return None
         return z3.If(cond, then, else_)
+
+    def _ends_the_run(self, arm: ast.Expr) -> bool:
+        """Whether *arm*, a branch of an `if` or an arm of a `match`, yields
+        no value, by the type the checker recorded for it
+        (`types.yields_no_value`): a `throw`, an `IO.exit`, a block or a join
+        that ends in one.  An arm that yields a value this translation cannot
+        state is not one, and leaves the join untranslated."""
+        hook = self._recorded_type_hook
+        found = hook(arm) if hook is not None else None
+        return found is not None and yields_no_value(found)
+
+    def _completed(
+        self, expr: ast.IfExpr | ast.MatchExpr, thrown: list[z3.ExprRef],
+    ) -> bool:
+        """Learn, at the exit of the join *expr*, that no arm that ends the
+        run was taken, each one's condition given in *thrown* (#2072).
+
+        The join's value is the other arms' alone, and this is what makes it
+        so: a run has the value only past the join, and past it these
+        conditions are false.  The fact is held as any other learned there
+        is: under the branches and the call bindings around it
+        (`_guard_fact`), from the join's exit to the last point that may read
+        it.  A `throw` leaves the handled body it is in for the clause, so
+        there the fact ends with that body, and neither the clause, the code
+        after the `handle` nor the `ensures` reads it.  With no `handle`
+        around the join the `ensures` does, and a run that threw never
+        reaches one.  A join whose every arm ends the run has no exit, so it
+        does not ask: it has no value and learns nothing.
+
+        False, and nothing learned, where the fact cannot be held so: the
+        join has no point in the body (a contract's), or a condition reads a
+        stand-in.  A refutation past such a join would rest on the stand-in
+        letting the run through, and its value is not the solver's to choose
+        (#1696, R4), so the join stays a stand-in of its type."""
+        if self._point_of(expr) is None or any(
+                self._reads_a_stand_in(taken) for taken in thrown):
+            return False
+        with self.stamped_at(expr, entry=False):
+            for taken in thrown:
+                self.assume(self._guard_fact(z3.Not(taken)))
+        return True
 
     def _translate_handle(
         self, expr: ast.HandleExpr, env: SlotEnv,
@@ -3624,13 +3681,13 @@ class SmtContext:
             # `Ordering`'s sort whatever the function names (#1414).
             return self._translate_compare(call, env)
 
-        # #1480: a built-in whose compiled translation traps outside a
-        # declared domain has that domain checked here, at every call, the
+        # #1480, #1731: a built-in's declared precondition, its record's or
+        # its library declaration's, is checked here, at every call, the
         # way a user callee's `requires` is.  The value is translated below
         # exactly as before: the check adds an obligation, not a model.
-        if (call.name in builtin_domain_names()
-                and self._resolves_to_builtin(call.name)):
-            self._check_builtin_domain(call, env)
+        contract = call_contract(call.name)
+        if contract is not None and self._resolves_to_builtin(call.name):
+            self._check_builtin_clause(contract, call, env)
 
         # Built-in: array_length(), and map_size() and set_size() below.  A
         # size is `>= 0` of every value at every point, so the fact is not
@@ -3784,7 +3841,7 @@ class SmtContext:
         # `lo <= hi` the order still decides a zero's sign (`lo = 0.0`,
         # `hi = -0.0` satisfies it, and max-then-min gives -0.0 where
         # min-then-max gives 0.0).  The domain is obligated above
-        # (`_check_builtin_domain`, #1978) and NOT assumed here: outside it the
+        # (`_check_builtin_clause`, #1978) and NOT assumed here: outside it the
         # call traps, and this term is the value of no run.  Uses the faithful
         # WASM min/max helpers, NOT z3.fpMin/fpMax which diverge on NaN/±0.
         if call.name == "float_clamp" and len(call.args) == 3:
@@ -3877,7 +3934,7 @@ class SmtContext:
 
         The outcome goes to the three lists every call-site precondition uses,
         with their dedup, so a call both reach is one record: a built-in's
-        declared domain (`_check_builtin_domain`), or a user callee's
+        declared clause (`_check_builtin_clause`), or a user callee's
         `requires` (`_check_callee_precondition`).  A call with neither — any
         other built-in, an effect operation — obligates nothing here; its
         arguments are the walk's to reach.
@@ -3898,8 +3955,9 @@ class SmtContext:
         if not isinstance(call, ast.FnCall):
             return
         if self._resolves_to_builtin(call.name):
-            if call.name in builtin_domain_names():
-                self._check_builtin_domain(call, env)
+            contract = call_contract(call.name)
+            if contract is not None:
+                self._check_builtin_clause(contract, call, env)
             return
         if self._fn_lookup is None:  # pragma: no cover — resolved above
             return
@@ -3989,26 +4047,34 @@ class SmtContext:
         return hook(self, callee_info, precondition, call_node, goal, env,
                     counterexample)
 
-    def _check_builtin_domain(self, call: ast.FnCall, env: SlotEnv) -> None:
-        """Obligate *call*'s declared domain at this call site (#1480).
+    def _check_builtin_clause(
+        self, contract: CallContract, call: ast.FnCall, env: SlotEnv,
+    ) -> None:
+        """Obligate *contract*, the clause a call of this built-in owes, at
+        this call site (#1480).
 
-        The domain is :mod:`vera.builtin_domains`' `requires`, with the
+        The clause is :func:`vera.builtin_domains.call_contract`'s, with the
         call's actual arguments substituted for its parameters and the
         result translated in the CALLER's scope — so a literal string's byte
-        length is exact (#802) and a slot's facts are the caller's.  The
+        length is exact (#802) and a slot's facts are the caller's.  Each
+        argument the clause names is translated once, before it, as a user
+        callee's arguments are, and every reference to its parameter reads
+        that term: translated where it is named, an argument named twice
+        that calls such a built-in itself doubled the checks at each level
+        of nesting (#1731).  An argument the clause does not name is not
+        asked for, so one with no term does not demote the call.  The
         outcome goes to the same three lists every call-site precondition
         uses: a discharge (recorded, since the check is inline here), a
         violation (E501, on any outcome but a proof — as a user callee's),
-        or a demotion when the domain cannot be stated (E532).
+        or a demotion when the clause cannot be stated (E532).
         """
-        contract = domain_contract(call.name)
-        if contract is None or len(call.args) != len(contract.params):
+        if len(call.args) != len(contract.params):
             return
         predicate = substitute_parameters(
             contract.requires.expr, contract.params, call.args,
-            naming.EMPTY_ALIAS_ENV, None,
+            contract.aliases, contract.forall_vars,
         )
-        goal = (self.translate_expr(predicate, env)
+        goal = (self._translate_clause(predicate, call.args, env)
                 if predicate is not None else None)
         if goal is None or goal.sort() != z3.BoolSort():
             self._record_call_demotion_for(
@@ -4047,6 +4113,23 @@ class SmtContext:
                     None, predicate, call, goal, env,
                     result.counterexample),
             ))
+
+    def _translate_clause(
+        self, predicate: ast.Expr, args: tuple[ast.Expr, ...], env: SlotEnv,
+    ) -> z3.ExprRef | None:
+        """*predicate*, a built-in's clause over the call's *args*, with each
+        argument it names translated once.  The substitution puts the
+        argument's own node at every reference, so the node says which term
+        a reference reads."""
+        named = {id(node) for node in fold.walk(predicate)}
+        terms = {id(arg): self.translate_expr(arg, env)
+                 for arg in args if id(arg) in named}
+        outer = self._clause_arguments
+        self._clause_arguments = {**outer, **terms}
+        try:
+            return self.translate_expr(predicate, env)
+        finally:
+            self._clause_arguments = outer
 
     def _zero_size_params(self, callee_info: Any) -> tuple[bool, ...]:
         """Which of *callee_info*'s formals have NO runtime representation (#1214).
@@ -5594,33 +5677,42 @@ class SmtContext:
         readings = [self._pattern_condition(scrutinee, arm.pattern)
                     for arm in arms]
 
-        # Translate last arm body (default case)
         # #1925: the arms are translated last first, so an arm's facts are
         # stamped at its body's entry, which is after every row of the arms
         # before it in evaluation order: those rows do not read them.
-        entered, result = self._translate_arm(
-            expr, scrutinee, readings, len(arms) - 1, env)
-        if not entered:
-            return None
-
-        if result is None:
-            return None
-
-        # Wrap preceding arms in z3.If(condition, body, previous)
-        for index in reversed(range(len(arms) - 1)):
-            cond = readings[index].condition
-            if cond is None or not readings[index].exact:
+        #
+        # The last arm is the default, and an arm that ends the run is no arm
+        # of the value (#2072): it is read for what it checks and learns, and
+        # its condition is false past the join, whether or not the other
+        # arms' value has a term (a `()` has none).
+        ends = [self._ends_the_run(arm.body) for arm in arms]
+        result: z3.ExprRef | None = None
+        stated = True
+        for index in reversed(range(len(arms))):
+            cond, exact = readings[index].condition, readings[index].exact
+            if index < len(arms) - 1 and (cond is None or not exact):
                 return None
-            entered, arm_body = self._translate_arm(
+            entered, body = self._translate_arm(
                 expr, scrutinee, readings, index, env)
-            if not entered:  # pragma: no cover
+            if not entered:
                 return None
-
-            if arm_body is None:  # pragma: no cover
-                return None
-            result = z3.If(cond, arm_body, result)
-
-        return result
+            if ends[index]:
+                continue
+            if body is None:
+                if not any(ends):
+                    return None
+                stated = False
+            elif stated:
+                result = body if result is None else z3.If(cond, body, result)
+        if all(ends):
+            return None
+        if any(ends) and not (
+                all(readings[i].exact for i, end in enumerate(ends) if end)
+                and self._completed(expr, [
+                    self.arm_condition(readings, i)
+                    for i, end in enumerate(ends) if end])):
+            return None
+        return result if stated else None
 
     def _translate_arm(
         self, expr: ast.MatchExpr, scrutinee: z3.ExprRef,
@@ -6427,7 +6519,9 @@ class SmtContext:
             premises = self.solver.assertions() if keep_premises else None
             self.solver.add(z3.Not(goal))
             result = self.solver.check()
-            if result == z3.sat and self._unstated:
+            # Whether the query below holds every unstated branch entered.
+            entered = result == z3.sat and bool(self._unstated)
+            if entered:
                 # #2072: the model may say that a branch whose condition
                 # nothing states was not entered, and so escape what the
                 # branch teaches, where the run enters it: one arm of every
@@ -6436,7 +6530,8 @@ class SmtContext:
                 # as one question: held one at a time, a second branch left
                 # out stands for the first.  What does not survive is
                 # undecided, and the model read below is the one that did.
-                # These are premises of no proof.
+                # These are premises of no proof, here or where the
+                # remainder search below leaves no model.
                 self.solver.add(*self._unstated)
                 result = self.solver.check()
                 if result == z3.unsat:
@@ -6465,6 +6560,16 @@ class SmtContext:
                 ce = self._reproduced_counterexample()
 
         if result == z3.unsat:
+            if entered:
+                # The remainder search left no model with every unstated
+                # branch entered, so the goal is proved only if it leaves
+                # none without that either.
+                with self._premises(
+                        goal, assumptions, offered, in_range=in_range):
+                    self.solver.add(z3.Not(goal))
+                    result = self._refined_in_fresh_context()[0]
+                if result != z3.unsat:
+                    return SmtResult(status="opaque"), None
             return SmtResult(status="verified"), None
         if result != z3.sat or model is None:
             # A goal whose refutation rests on a stand-in is undecided short
@@ -6690,14 +6795,19 @@ class SmtContext:
         beside the premises — is not such a place: the run checks it, and
         whether the refutation needs the stand-in's value is what
         `_chosen_for_a_stand_in` asks of the model."""
-        if self._opaque_tainted and (
-            self._mentions_stand_in(goal)
-            or any(self._mentions_stand_in(pc) for pc in self._path_conditions
-                   if pc.get_id() in self._branch_premise_ids)
-        ):
+        return self._reads_a_stand_in(goal) or (
+            self._opaque_tainted
+            and any(self._mentions_stand_in(pc) for pc in self._path_conditions
+                    if pc.get_id() in self._branch_premise_ids))
+
+    def _reads_a_stand_in(self, term: z3.ExprRef) -> bool:
+        """Whether *term* itself reads a term no refutation may rest on
+        (`_mentions_stand_in`), or a placeholder a walk bound
+        (`_placeholder_hook`)."""
+        if self._opaque_tainted and self._mentions_stand_in(term):
             return True
         hook = self._placeholder_hook
-        return hook is not None and bool(hook(goal))
+        return hook is not None and bool(hook(term))
 
     def _chosen_for_a_stand_in(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],

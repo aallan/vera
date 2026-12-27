@@ -1374,12 +1374,12 @@ class TestScanIoOpsPositions:
 
     def test_indexexpr_collection_recursion(self) -> None:
         # An IO call's array indexed directly is dropped (E602), so the
-        # collection holds a pure host built-in's call.  (#1731: no pure
-        # host built-in returns an array since `html_query` became the
-        # library's, so the call is inside the collection's expression.)
-        assert "decimal_to_string" in _declared_imports(
-            'string_split(decimal_to_string(decimal_from_int(@Int.0)), ".")[0]',
-            "@Int", "String", "effects(pure)")
+        # collection holds a pure host built-in's call, inside its
+        # expression: none returns an array.
+        assert "regex_match" in _declared_imports(
+            'array_range(0, if result_unwrap_or(regex_match(@String.0, "a"), false) '
+            "then { 2 } else { 1 })[0]",
+            "@String", "Int", "effects(pure)")
 
     def test_indexexpr_index_recursion(self) -> None:
         assert "time" in _declared_imports(

@@ -440,9 +440,15 @@ class TestCallResultsAreRootedWhereTheyLand1379:
     cannot see it, so whatever is evaluated NEXT can allocate over it.  A Vera
     function's epilogue re-roots its return into the caller's shadow stack, so
     user calls were covered; a HOST import has no epilogue and was not.  In
-    the emitted WAT the gap is literal: `call $vera.decimal_from_string`
+    the emitted WAT the gap was literal: `call $vera.decimal_from_string`
     followed directly by the sibling argument's `call $alloc`, with no push
     between.
+
+    The `Decimal` built-ins are the module's own functions now (#1731), so
+    their epilogues root their results and their cells pin the behaviour, not
+    the landing rule; `host-result-sibling-alloc`, on `regex_replace`, is the
+    cell whose result a host import lands.  What follows is the evidence as
+    it stood while they were host imports.
 
     Four Decimal builtins returned host-allocated heap results with a bare
     `call` and no root — `decimal_from_string` and `decimal_div` (an
@@ -515,8 +521,23 @@ class TestCallResultsAreRootedWhereTheyLand1379:
 """,
                 1,
             ),
+            # The same shape over a host import: a `Result` the host built,
+            # while the sibling argument allocates.  Wrong at every pad with
+            # `_root_landed_value` disabled.
+            (
+                """public fn main(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  result_unwrap_or(regex_replace("a-b", "-", "1234567890"),
+                   string_concat("fall", "back"))
+}
+""",
+                "a1234567890b",
+            ),
             # The same for `decimal_div`, whose Option is built by a
-            # different host import.
+            # different built-in.
             (
                 """public fn main(@Unit -> @Int)
   requires(true)
@@ -649,7 +670,8 @@ public fn main(@Unit -> @Int)
                 2,
             ),
         ],
-        ids=["decimal-from-string-1379", "decimal-div-1379",
+        ids=["decimal-from-string-1379", "host-result-sibling-alloc",
+             "decimal-div-1379",
              "decimal-to-string-pair", "nested-host-calls",
              "control-user-fn-result", "control-decimal-compare",
              "control-set-add-chain"],
@@ -749,7 +771,7 @@ _SCALAR_RETURNS = frozenset({"Int", "Nat", "Bool", "Byte", "Float64", "Unit"})
 # The wrapper families whose host calls this pin MUST observe.  Derived from
 # the registry rather than written out, so a heap-returning builtin added to
 # one of them fails here until the fixture exercises it.
-_WRAPPER_FAMILIES = ("decimal", "map", "set")
+_WRAPPER_FAMILIES = ("regex", "map", "set")
 
 _PUSH_OF = re.compile(r"global\.get \$gc_sp\s+local\.get (\d+)\s+i32\.store")
 # A host import, or one of the module's generated `Map` / `Set` functions
@@ -765,7 +787,8 @@ def _heap_returning_builtins() -> set[str]:
 
     From `TypeEnv`, not a hand list: a hand list is exactly what the six
     per-site `_emit_root_result` pushes were, and what let the Decimal
-    siblings beside them go unrooted for as long as they did.
+    siblings beside them (host imports until #1731) go unrooted for as long
+    as they did.
     """
     out: set[str] = set()
     for name, info in TypeEnv().functions.items():
@@ -788,12 +811,10 @@ public fn exercise(@Unit -> @Int)
   ensures(true)
   effects(pure)
 {
-  string_length(decimal_to_string(decimal_round(decimal_abs(decimal_neg(
-    decimal_mul(decimal_sub(decimal_add(decimal_from_int(7),
-      decimal_from_float(2.5)), decimal_from_int(1)), decimal_from_int(3)))), 2)))
-  + option_map_len(decimal_from_string("1.5"))
-  + option_map_len(decimal_div(decimal_from_int(8), decimal_from_int(2)))
-  + ordering_code(decimal_compare(decimal_from_int(1), decimal_from_int(2)))
+  string_length(result_unwrap_or(regex_replace("a", "a", "bc"), ""))
+  + array_length(result_unwrap_or(regex_find_all("a", "a"), []))
+  + bool_code(result_unwrap_or(regex_match("a", "a"), false))
+  + option_code(result_unwrap_or(regex_find("a", "a"), None))
   + map_size(map_remove(map_insert(map_new(), "k", 1), "k"))
   + opt_int(map_get(map_insert(map_new(), "j", 5), "j"))
   + array_length(map_keys(map_insert(map_new(), "a", 1)))
@@ -802,23 +823,23 @@ public fn exercise(@Unit -> @Int)
   + array_length(set_to_array(set_add(set_new(), 9)))
 }
 
-private fn option_map_len(@Option<Decimal> -> @Int)
+private fn option_code(@Option<String> -> @Int)
   requires(true)
   ensures(@Int.result >= 0)
   effects(pure)
 {
-  match @Option<Decimal>.0 {
-    Some(@Decimal) -> string_length(decimal_to_string(@Decimal.0)),
+  match @Option<String>.0 {
+    Some(@String) -> string_length(@String.0),
     None -> 0
   }
 }
 
-private fn ordering_code(@Ordering -> @Int)
+private fn bool_code(@Bool -> @Int)
   requires(true)
   ensures(@Int.result >= 0)
   effects(pure)
 {
-  match @Ordering.0 { Less -> 1, Equal -> 2, Greater -> 3 }
+  if @Bool.0 then { 1 } else { 0 }
 }
 
 private fn opt_int(@Option<Int> -> @Int)
@@ -835,11 +856,7 @@ def _audit_host_call_rooting(wat: str) -> tuple[set[str], list[tuple[str, str]]]
     """Every heap-returning host call in *wat*, and those left unrooted.
 
     A call site is rooted when its result is captured into a local and that
-    local is shadow-pushed within the window before the next allocation —
-    OR, for the #573 wrap/unwrap builtins, when the raw HANDLE the host
-    returned is consumed by a `$register_wrapper` sequence whose wrapper
-    pointer is pushed instead.  That second case is not an exemption: the
-    handle is not a heap pointer, and rooting it would root the wrong thing.
+    local is shadow-pushed within the window before the next allocation.
     """
     names = _heap_returning_builtins()
     lines = [line.strip() for line in wat.splitlines()]
@@ -856,22 +873,9 @@ def _audit_host_call_rooting(wat: str) -> tuple[set[str], list[tuple[str, str]]]
         # The rule is that the result is rooted BEFORE anything can collect
         # it, so a push emitted after an intervening `call $alloc` is the
         # defect this pins and an untruncated window would accept it.
-        #
-        # The #573 wrap/unwrap builtins need the boundary one allocation
-        # later: the host returned a raw HANDLE, and the `$alloc` right after
-        # the call IS the wrapping — it is what BUILDS the value to be
-        # rooted, not something that can collect it.  So when the window
-        # wraps, the boundary is the first allocation AFTER
-        # `$register_wrapper`.  Truncating at the wrap's own `$alloc`
-        # reported all twelve Decimal call sites as unrooted.
-        wrap_at = next(
-            (n for n, e in enumerate(window)
-             if e.startswith("call $register_wrapper")), None)
-        first = 0 if wrap_at is None else wrap_at + 1
-        for stop in range(first, len(window)):
-            if window[stop].startswith("call $alloc"):
-                window = window[:stop]
-                break
+        stop = next((n for n, e in enumerate(window)
+                     if e.startswith("call $alloc")), None)
+        window = window[:stop]
         captured: list[int] = []
         for entry in window:
             set_match = re.fullmatch(r"local\.set (\d+)", entry)
@@ -887,8 +891,6 @@ def _audit_host_call_rooting(wat: str) -> tuple[set[str], list[tuple[str, str]]]
         pushed = {int(x) for x in _PUSH_OF.findall(text)}
         if ptr_local in pushed:
             continue
-        if "call $register_wrapper" in text and pushed:
-            continue
         unrooted.append((name, f"local {ptr_local} is never pushed"))
     return observed, unrooted
 
@@ -903,8 +905,7 @@ class TestEveryHeapReturningHostCallIsRooted1379:
     is covered without anyone remembering to add a cell.
 
     Validated by mutation: with `_root_landed_value` disabled it reports
-    seven unrooted sites (`decimal_from_string`, four `map_new`, two
-    `set_new`); with the rule on, zero.
+    the unrooted sites; with the rule on, none.
     """
 
     def test_no_heap_returning_host_call_is_left_unrooted(self) -> None:
@@ -920,8 +921,8 @@ class TestEveryHeapReturningHostCallIsRooted1379:
         """Non-vacuity, and a gate on new builtins.
 
         The assertion above holds trivially over a fixture that calls
-        nothing.  The wrapper families are where the per-site pushes lived
-        and where the Decimal gap was, so every heap-returning builtin in
+        nothing.  The wrapper families are where the per-site pushes lived,
+        and `regex` is the built-ins a host import serves, so every heap-returning builtin in
         them must appear — a new one fails here until the fixture calls it.
         """
         expected = {
@@ -935,7 +936,7 @@ class TestEveryHeapReturningHostCallIsRooted1379:
             f"the fixture does not exercise {sorted(missing)}, so the pin "
             "says nothing about them"
         )
-        assert len(expected) >= 20, (
+        assert len(expected) >= 14, (
             f"only {len(expected)} wrapper-family builtins return a heap "
             "value; the registry derivation has probably broken"
         )

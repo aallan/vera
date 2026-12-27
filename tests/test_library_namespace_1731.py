@@ -789,7 +789,7 @@ def test_repro_a_registry_row_under_the_prefix_is_not_listed() -> None:
 
 
 _DOMAIN_CACHES = ("builtin_domains", "builtin_domain_names", "domain_contract",
-                  "clause_types", "clause_calls")
+                  "call_contract", "clause_types", "clause_calls")
 
 
 @pytest.mark.parametrize("requires, refused", [

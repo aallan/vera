@@ -1,8 +1,8 @@
 """Parser built-in translation mixin for WasmContext.
 
 Handles: parse_nat, parse_int, parse_bool, parse_float64, each to the
-grammar spec §9.6.15 states (#1869).  All four strip the whitespace
-`string_is_whitespace` tests from both ends (through
+grammar spec §9.6.15 states (#1869).  All four strip ASCII white space
+from both ends (the one predicate,
 :func:`~vera.wasm.helpers.emit_is_ascii_whitespace`) and return a
 ``Result<T, String>`` ADT, the error messages from ``string_pool``.
 

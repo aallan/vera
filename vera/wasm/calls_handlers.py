@@ -11,6 +11,8 @@ import re
 from typing import Callable, ClassVar, NoReturn
 
 from vera import ast, naming, narrowing
+from vera.abilities import SHOWN_BY
+from vera.binding import symbol
 from vera.lowering import (
     CLAUSE_NOT_SINGLE_SHOT,
     CLAUSE_RESUME_IN_WITH,
@@ -147,15 +149,6 @@ class CallsHandlersMixin:
         # String → identity: show("hello") == "hello"
         if vera_type == "String":
             return self.translate_expr(arg, env)
-
-        # Decimal → decimal_to_string host import.  #1321/#1331: unless this
-        # namespace declares its own `Decimal`, which is an ADT with a tag
-        # and fields, not an opaque host handle the host can stringify.
-        if vera_type == "Decimal" and not self._declares_adt(vera_type):
-            desugared = self._built(ast.FnCall(
-                name="decimal_to_string", args=(arg,), span=arg.span,
-            ), STRING)
-            return self._translate_call(desugared, env)
 
         # Dispatch to the existing `*_to_string` built-ins
         builtin = self._SHOW_DISPATCH.get(vera_type)
@@ -798,10 +791,11 @@ class CallsHandlersMixin:
         if base == "Unit":
             # value_instrs leaves nothing useful; drop it and emit "unit".
             return self._const_string("unit")
-        # A handle the host renders, unless this namespace declares its own
-        # `Decimal` (#1321/#1331).
-        if base == "Decimal" and not self._declares_adt(ptype):
-            return self._decimal_to_string_core(value_instrs)
+        # A type of the library's that a function of the library's writes
+        # (`Decimal`).  Its name is reserved, so it is no declaration's.
+        writer = SHOWN_BY.get(base)
+        if writer is not None:
+            return self._library_text(writer, value_instrs)
 
         # #1321/#1331: a DECLARED `data Array` is not the container — it is
         # this namespace's own one-word ADT, and falling through to
@@ -822,6 +816,23 @@ class CallsHandlersMixin:
 
         # ADT / Tuple / Option / Result — heap pointer, tag-dispatched.
         return self._show_adt(base, ptype, value_instrs, _seen)
+
+    def _library_text(self, writer: str, value_instrs: list[str]) -> list[str]:
+        """The String the library function *writer* makes of the value
+        *value_instrs* leaves, rooted here, as every fresh String a caller
+        holds is."""
+        self.needs_alloc = True
+        ptr = self.alloc_local("i32")
+        length = self.alloc_local("i32")
+        return [
+            *value_instrs,
+            f"call ${symbol(writer)}",
+            f"local.set {length}",
+            f"local.set {ptr}",
+            *gc_shadow_push(ptr),
+            f"local.get {ptr}",
+            f"local.get {length}",
+        ]
 
     def _show_adt(
         self,

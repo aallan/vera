@@ -28,7 +28,6 @@ from vera.runtime import runtime_export
 from vera.runtime.async_http import register_async
 from vera.runtime.boundary import failure_valued
 from vera.wasm.helpers import WORK_COUNTERS, CellNames
-from vera.runtime.decimal import register_decimal
 from vera.runtime.heap import (
     InstanceCaller,
     _alloc_array_of_strings,
@@ -64,8 +63,6 @@ from vera.runtime.traps import (
 )
 
 if TYPE_CHECKING:
-    from decimal import Decimal as PyDecimal
-
     from vera.errors import Diagnostic
     from vera.trap_registry import EmittedCheck
     from vera.typed import TypedProgram
@@ -226,7 +223,7 @@ class ExecuteResult:
     # #573: post-execution snapshot of host-side store sizes so
     # tests can verify GC reclamation actually happened.  Populated
     # only when the corresponding store was created (i.e. when the
-    # program used Map/Set/Decimal at all).  Sizes here are taken
+    # program made a fused async request, #841).  Sizes here are taken
     # *after* the program returns but *before* the linker is
     # dropped, so the dict reflects the steady-state population
     # (any wrappers the GC reclaimed via Phase 2c are already
@@ -402,7 +399,6 @@ class HostEnv:
     initial_state: dict[str, int | float] | None
     state_store: dict[str, list[int | float]]
     env_vars: dict[str, str] | None
-    decimal_store: dict[int, PyDecimal]
     future_store: dict[int, "Future[tuple[bool, str]]"]
     host_store_refs: dict[str, dict[int, object]]
     executor: ThreadPoolExecutor | None = None
@@ -427,12 +423,11 @@ class _ExactLinker:
         if module != "vera" or name not in self._imported or name in self.defined:
             return
         row = host_import(name)
-        failure = host_failure(row) if row is not None else None
-        if row is not None and failure is not None:
+        if row is not None and host_failure(row):
             # #1502: a built-in whose result has a failure value returns it
             # for any exception its host raises (spec §12.7.4).
             assert access_caller  # noqa: S101 — every such binding takes the caller
-            func = failure_valued(row.serves, failure, func)
+            func = failure_valued(row.serves, func)
         self._linker.define_func(module, name, ty, func, access_caller=access_caller)
         self.defined.add(name)
 
@@ -480,8 +475,6 @@ def _bind_hash_key(linker: Any, names: set[str], env: HostEnv) -> None:
 HOST_BINDERS: Mapping[str, Binder] = {
     "io": _bind_own,
     "regex": lambda linker, names, env: register_regex(linker),
-    "decimal": lambda linker, names, env: register_decimal(
-        linker, names, env.decimal_store, env.host_store_refs),
     "wrap": _bind_own,
     "http": lambda linker, names, env: register_http(linker, names),
     "async": _bind_async,
@@ -633,11 +626,11 @@ def execute(
     stderr_buf: StringIO | None = StringIO() if capture_stderr else None
 
     # #573: introspection hook for tests verifying GC reclamation of
-    # host-side stores.  Populated by reference inside the
-    # Map / Set / Decimal binders below; we read its
-    # entries' ``len()`` after the program returns and ship them
-    # in ``ExecuteResult.host_store_sizes``.  Empty for programs
-    # that never used Map / Set / Decimal.
+    # host-side stores.  Populated by reference inside the async
+    # binder below (its futures, #841); we read its entries' ``len()``
+    # after the program returns and ship them in
+    # ``ExecuteResult.host_store_sizes``.  Empty for a program with no
+    # fused async request.
     _host_store_refs: dict[str, dict[int, object]] = {}
 
     # -----------------------------------------------------------------
@@ -650,12 +643,12 @@ def execute(
     # -----------------------------------------------------------------
     #
     # IO stays inline in execute() BY DESIGN (#421).  The twelve optional
-    # effect families (Decimal/Regex/Http/Inference/Random/State among
+    # effect families (Regex/Http/Async/Inference/Random/State among
     # them) were extracted to vera/runtime/ because
     # each is a pluggable WASM<->library adapter whose coupling to execute()
     # is minimal: most are stateless and bound for a module that imports their
     # family's rows; the two
-    # stateful ones (Decimal, State) thread a single Python-side store,
+    # stateful ones (Async, State) thread a single Python-side store,
     # passed as one explicit parameter, that execute() reads back.  IO is
     # different in DEGREE -- it is execute()'s OBSERVATION
     # CHANNEL.  Its callbacks write into state that *becomes the return
@@ -1024,10 +1017,8 @@ def execute(
 
     # The stores the family binders populate, created here so the shared
     # `host_decref_handle` below closes over them and ExecuteResult reads
-    # them back: State's cell stacks, Decimal's value store (#421) and the
-    # fused-async futures (#841).
+    # them back: State's cell stacks and the fused-async futures (#841).
     state_store: dict[str, list[int | float]] = {}
-    _decimal_store: dict[int, PyDecimal] = {}
     _future_store: dict[int, "Future[tuple[bool, str]]"] = {}
 
     # The module's own imports, by the family of the registry row each is
@@ -1035,24 +1026,19 @@ def execute(
     imports = [(imp.module, imp.name or "") for imp in module.imports]
     families = imported_families(imports)
 
-    # #573: Phase 2c destructor host import.  Decimal keeps a value-typed
-    # Python store and registers its wrappers with the wrap table, and so
-    # does a fused-async future; a Map or Set is a plain heap object of the
-    # module's own (#1676) and never enters it.  It is bound when the
-    # module declares it, which any wrapper family's use does; the body
-    # only evicts Decimal handles and cancels futures.
+    # #573: Phase 2c destructor host import.  A fused-async future keeps
+    # an entry in a Python store and registers its wrapper with the wrap
+    # table; every other value is a plain heap object of the module's own
+    # and never enters it.  It is bound when the module declares it, which
+    # a wrapped handle's use does; the body cancels and evicts the future.
     def host_decref_handle(
         _caller: wasmtime.Caller, kind: int, handle: int,
     ) -> None:
-        # Only Decimal (kind=3) keeps a Python store to evict.  Other
-        # kinds but the future's: silent no-op.
-        if kind == 3 and "decimal" in families:
-            _decimal_store.pop(handle, None)
         # #841: Future (kind=4) — an unawaited future whose wrapper
         # became unreachable.  Cancel it if it hasn't started (a
         # running fetch just completes into a dropped Future) and
         # evict the store entry.
-        elif kind == 4 and "async" in families:
+        if kind == 4 and "async" in families:
             fut = _future_store.pop(handle, None)
             if fut is not None:
                 fut.cancel()
@@ -1071,7 +1057,7 @@ def execute(
     env = HostEnv(
         own=own, state_types=result.state_types,
         initial_state=initial_state, state_store=state_store,
-        env_vars=env_vars, decimal_store=_decimal_store,
+        env_vars=env_vars,
         future_store=_future_store, host_store_refs=_host_store_refs,
     )
     bind_host_imports(linker, imports, env)
