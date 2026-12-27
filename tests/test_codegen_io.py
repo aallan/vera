@@ -1,5 +1,5 @@
 """Tests for vera.codegen — io (IO operations, the Markdown built-ins the library defines
-in the module, and the host-imported Regex built-ins).
+in the module, as the Regex built-ins are).
 
 Split from tests/test_codegen.py (#419). Shared helpers live in tests/codegen_helpers.py.
 """

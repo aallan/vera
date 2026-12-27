@@ -1032,10 +1032,8 @@ public fn main(-> @Int)
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """``regex_find`` wraps a freshly-built ``Option<String>`` in
-        ``Result.Ok``; ``_alloc_result_ok_i32`` roots the payload across
-        the struct alloc.  300x under eager GC the matched substring reads
-        back intact — pre-fix the Option block was swept during the
-        ``Result.Ok`` alloc."""
+        ``Result.Ok``: 300x under eager GC the matched substring reads
+        back intact."""
         src = """
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)
@@ -1091,10 +1089,8 @@ public fn main(-> @Int)
     def test_regex_find_err_payload_survives_eager_gc(
         self, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """``regex_find`` with an invalid pattern returns ``Result.Err``
-        via ``_alloc_result_err_string``; 300x under eager GC the error
-        string reads back intact (the Err-path string builder roots its
-        payload across the struct alloc)."""
+        """``regex_find`` with an invalid pattern returns ``Result.Err``:
+        300x under eager GC the message it built reads back intact."""
         src = """
 public fn main(-> @Int)
   requires(true) ensures(true) effects(pure)

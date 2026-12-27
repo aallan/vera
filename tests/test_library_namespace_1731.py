@@ -885,3 +885,27 @@ def test_repro_a_failure_in_the_library_function_is_the_program_s_call(
 def test_repro_a_failure_in_the_library_function_names_the_built_in(
         tmp_path: Path) -> None:
     assert "json_stringify" in str(_failure(tmp_path)["description"])
+
+
+#: A program that declares a data type the library's regex.vera declares, in
+#: each position that binds a type name.
+_LIBRARY_TYPE = {
+    "data": "private data VeraRegexStep { Mk(Nat) }\n",
+    "alias": "type VeraRegexStep = Int;\n",
+    "type parameter": f"private forall<VeraRegexStep> fn f(@VeraRegexStep -> @VeraRegexStep)\n{C}"
+                      "{\n  @VeraRegexStep.0\n}\n",
+}
+
+
+@pytest.mark.parametrize("position", list(_LIBRARY_TYPE))
+def test_repro_a_data_type_the_library_declares_is_refused_once(position: str) -> None:
+    """A name in the namespace is E154 whether or not the library declares
+    it (spec §8.4.1): the regular expressions' data types are the first it
+    declares there, and are not among the prelude's reserved names (E158),
+    which a program may mention and `scripts/render_lists.py` lists."""
+    from vera.prelude import prelude_adt_names, reserved_type_names
+
+    assert "VeraRegexStep" in prelude_adt_names()
+    assert "VeraRegexStep" not in reserved_type_names()
+    checked = vera_pipeline.check(_LIBRARY_TYPE[position])
+    assert [d.error_code for d in checked.errors] == ["E154"], checked.errors

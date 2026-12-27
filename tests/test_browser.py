@@ -2587,7 +2587,6 @@ public fn main(-> @Int)
 #   * ``rebuildWithout`` (the shared ``map_remove`` / ``set_remove`` rebuild)
 #   * ``set_to_array``
 #   * several ``decParse`` / ``decRoundPlaces`` / ``decDiv`` branches
-#   * the ``Result.Err`` arms of the Regex host bindings
 #
 # Every case compiles ONE ``.wasm`` and runs it under both runtimes, so a
 # failure isolates ``runtime.mjs`` rather than codegen.
@@ -2849,91 +2848,9 @@ class TestBrowserJsonRoundTrip349:
 
 
 class TestBrowserHostErrorPaths349:
-    """``Result.Err`` arms of the Regex / Json / IO host bindings (#349).
-
-    Each of these ``catch`` blocks and browser stubs was dead in the
-    coverage report.  The Err *message* text differs between the two
-    hosts (Python ``re`` / ``json`` vs JS ``RegExp`` / ``JSON``), so the
-    parity cases assert only on which arm was taken — never on the
-    message.
+    """The ``Result.Err`` stub of an IO host binding (#349), dead in the
+    coverage report.
     """
-
-    _PRELUDE = """
-private fn find_no_match(@Unit -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  match regex_find("abc", "z+") {
-    Ok(@Option<String>) -> match @Option<String>.0 {
-      Some(@String) -> "some",
-      None -> "nomatch"
-    },
-    Err(@String) -> "err"
-  }
-}
-
-private fn find_bad_pattern(@Unit -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  match regex_find("abc", "[") {
-    Ok(@Option<String>) -> "ok",
-    Err(@String) -> "err"
-  }
-}
-
-private fn find_all_bad_pattern(@Unit -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  match regex_find_all("abc", "[") {
-    Ok(@Array<String>) -> "ok",
-    Err(@String) -> "err"
-  }
-}
-
-private fn replace_bad_pattern(@Unit -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  match regex_replace("abc", "[", "x") {
-    Ok(@String) -> "ok",
-    Err(@String) -> "err"
-  }
-}
-
-private fn parse_bad_json(@Unit -> @String)
-  requires(true) ensures(true) effects(pure)
-{
-  match json_parse("{not json") {
-    Ok(@Json) -> "ok",
-    Err(@String) -> "err"
-  }
-}
-"""
-
-    def test_regex_and_json_err_arms(self, tmp_path: Path) -> None:
-        """An unterminated character class ``[`` is rejected by both
-        ``re.compile`` and ``new RegExp``, so all three Regex bindings
-        take their ``invalid regex:`` catch; ``json_parse`` of malformed
-        text takes its ``JSON.parse`` catch.  ``regex_find`` with a
-        non-matching pattern also pins the ``allocOptionNone`` arm,
-        which is a separate uncovered branch from the error path.
-        """
-        src = self._PRELUDE + """
-public fn main(@Unit -> @Unit)
-  requires(true) ensures(true) effects(<IO>)
-{
-  let @String = find_no_match(());
-  let @String = string_concat(@String.0,
-    string_concat("|", find_bad_pattern(())));
-  let @String = string_concat(@String.0,
-    string_concat("|", find_all_bad_pattern(())));
-  let @String = string_concat(@String.0,
-    string_concat("|", replace_bad_pattern(())));
-  let @String = string_concat(@String.0,
-    string_concat("|", parse_bad_json(())));
-  IO.print(@String.0)
-}
-"""
-        out = _parity_stdout(src, tmp_path, "err_arms")
-        assert out == "nomatch|err|err|err|err"
 
     def test_read_file_is_err_stub_in_browser(self, tmp_path: Path) -> None:
         """``IO.read_file`` is the module's, over ``IO.read_bytes``,

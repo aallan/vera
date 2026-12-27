@@ -23,10 +23,9 @@ from typing import TYPE_CHECKING, Any
 
 import wasmtime
 
-from vera.builtins import HOST_FAMILIES, host_failure, host_import
+from vera.builtins import HOST_FAMILIES, host_import
 from vera.runtime import runtime_export
 from vera.runtime.async_http import register_async
-from vera.runtime.boundary import failure_valued
 from vera.wasm.helpers import WORK_COUNTERS, CellNames
 from vera.runtime.heap import (
     InstanceCaller,
@@ -49,7 +48,6 @@ from vera.runtime.http import register_http
 from vera.runtime.db import register_db
 from vera.runtime.inference import register_inference
 from vera.runtime.random import register_random
-from vera.runtime.regex import register_regex
 from vera.envflags import flag_enabled
 from vera.runtime.state import register_state
 from vera.runtime.traps import (
@@ -408,9 +406,8 @@ class _ExactLinker:
     """Defines on the real linker exactly the module's own imports.
 
     A family's binder may define more of its family than the module
-    imports (``register_regex`` defines all four); this keeps only the ones the
-    module declares and records them, so the module's imports are bound
-    exactly and an unbound one can be named.
+    imports; this keeps only the ones the module declares and records them,
+    so the module's imports are bound exactly and an unbound one can be named.
     """
 
     def __init__(self, linker: wasmtime.Linker, imported: set[str]) -> None:
@@ -422,12 +419,6 @@ class _ExactLinker:
                     func: Callable[..., Any], access_caller: bool = False) -> None:
         if module != "vera" or name not in self._imported or name in self.defined:
             return
-        row = host_import(name)
-        if row is not None and host_failure(row):
-            # #1502: a built-in whose result has a failure value returns it
-            # for any exception its host raises (spec §12.7.4).
-            assert access_caller  # noqa: S101 — every such binding takes the caller
-            func = failure_valued(row.serves, func)
         self._linker.define_func(module, name, ty, func, access_caller=access_caller)
         self.defined.add(name)
 
@@ -474,7 +465,6 @@ def _bind_hash_key(linker: Any, names: set[str], env: HostEnv) -> None:
 #: each import's row names.
 HOST_BINDERS: Mapping[str, Binder] = {
     "io": _bind_own,
-    "regex": lambda linker, names, env: register_regex(linker),
     "wrap": _bind_own,
     "http": lambda linker, names, env: register_http(linker, names),
     "async": _bind_async,
@@ -642,9 +632,9 @@ def execute(
     # IO host functions
     # -----------------------------------------------------------------
     #
-    # IO stays inline in execute() BY DESIGN (#421).  The twelve optional
-    # effect families (Regex/Http/Async/Inference/Random/State among
-    # them) were extracted to vera/runtime/ because
+    # IO stays inline in execute() BY DESIGN (#421).  The optional
+    # effect families (Http, Async, Inference, DB, Random and State)
+    # were extracted to vera/runtime/ because
     # each is a pluggable WASM<->library adapter whose coupling to execute()
     # is minimal: most are stateless and bound for a module that imports their
     # family's rows; the two

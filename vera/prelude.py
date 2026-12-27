@@ -90,7 +90,7 @@ LIBRARY_DIR = Path(__file__).parent / "library"
 #: (:func:`_library_text`).
 LIBRARY_FILES: tuple[str, ...] = (
     "core", "option", "result", "array", "string", "unicode", "io", "math",
-    "json", "html", "markdown", "decimal", "request", "response",
+    "json", "html", "markdown", "decimal", "regex", "request", "response",
 )
 
 #: The files every program is compiled with.  A program takes any other when
@@ -297,9 +297,11 @@ def reserved_type_names() -> frozenset[str]:
     """The type names no declaration may take: the prelude's data types,
     the built-in data types and the built-in type names (#1469).  A
     ``data`` declaration, a ``type`` alias or a type parameter of one of
-    these names is refused at check (E158)."""
-    return (prelude_adt_names() | frozenset(BUILTIN_ADT_NAMES)
-            | frozenset(BUILTIN_TYPE_NAMES))
+    these names is refused at check (E158).  A library data type in the
+    reserved namespace is not here, as a function there is not in
+    :func:`reserved_function_names`: E154 refuses any name there."""
+    return (frozenset(n for n in prelude_adt_names() if not in_library_namespace(n))
+            | frozenset(BUILTIN_ADT_NAMES) | frozenset(BUILTIN_TYPE_NAMES))
 
 
 @functools.lru_cache(maxsize=1)
@@ -359,10 +361,11 @@ def _file_names(name: str) -> frozenset[str]:
     """The functions and data types the library file *name* declares, its
     `vera_` helpers among them, read off the file, so a declaration joins by
     being written there.  No other library file names one of the maths
-    file's, the `Decimal` file's or the Unicode file's, so a program is
-    compiled with one only when it, or a module it imports, does (#1731,
-    #509): the maths file is about 1,500 lines, and checking it into every
-    program made a trivial program's compile nine times slower."""
+    file's, the `Decimal` file's, the regular expressions' or the Unicode
+    file's, so a program is compiled with one only when it, or a module it
+    imports, does (#1731, #509): the maths file is about 1,500 lines, and
+    checking it into every program made a trivial program's compile nine
+    times slower."""
     return frozenset(
         head.name for head in _library_file(name).heads
         if isinstance(head, (FnHead, ast.DataDecl)))
@@ -752,9 +755,9 @@ def prelude_data_decls() -> Mapping[str, ast.DataDecl]:
 def prelude_adt_names() -> frozenset[str]:
     """Every ADT name the prelude can provide (#1277).
 
-    The checker registers all of them in every ``TypeEnv``
-    unconditionally (:mod:`vera.environment`), so they are data types in
-    every namespace whatever a program declares — and codegen's
+    The checker registers every one a program can write in every
+    ``TypeEnv`` unconditionally (:mod:`vera.environment`), so they are data
+    types in every namespace whatever a program declares — and codegen's
     per-namespace ADT membership (#1253) has to say the same, or the two
     sides disagree about what a NAME MEANS.  Its Pass-0.5 built-in
     snapshot covers only ``_register_builtin_adts``, which is taken
@@ -764,8 +767,13 @@ def prelude_adt_names() -> frozenset[str]:
     Unconditional, deliberately: whether a given program DEMANDS a block
     is `inject_prelude`'s question, and membership must not condition on
     it where the checker does not.  No declaration can take one of these
-    names (:func:`reserved_type_names`, E158, #1469), so a name here never
-    describes a user's layout.  Cached like :func:`prelude_data_decls`
+    names, so a name here never describes a user's layout: E158 refuses a
+    name a program can write (:func:`reserved_type_names`, #1469), and E154
+    refuses a name in the library's reserved namespace
+    (:func:`in_library_namespace`).  A data type the library declares for
+    its own use has such a name.  The checker registers it only in a
+    program that takes its file, and no program can mention it.  Cached
+    like :func:`prelude_data_decls`
     beneath it, and for the same reason: the files are the package's, so
     the answer is constant; ``_adt_members_in_scope`` reads it once per namespace.
     """
