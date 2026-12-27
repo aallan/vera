@@ -206,7 +206,7 @@ def _code(path: str) -> str:
 def test_repro_the_native_driver_states_no_rule() -> None:
     code = _code("vera/runtime/server.py")
     # `validate_handler` joins the parts of its diagnostic so.
-    code = code.replace("'; '.join(wrong)", "")
+    code = code.replace("'; '.join(result.handler.faults)", "")
     # A separator, the header it depends on, a UTF-8 test, and the statuses
     # with a rule of their own.  (204 and 304 stay, for the Content-Length
     # the server itself adds: framing.)
@@ -248,7 +248,19 @@ _NOT_HANDLERS = {
     "no handler": "public fn f(@Request -> @Response)",
     "a private handler": "private fn handle(@Request -> @Response)",
     "another signature": "public fn handle(@Request, @Int -> @Response)",
+    "another parameter": "public fn handle(@Int -> @Response)",
 }
+
+#: A handler with a type parameter nothing uses.  Spec 9.5.6 asks for one
+#: parameter and a return, and says nothing of type parameters.
+_GENERIC = """public forall<T> fn handle(@Request -> @Response)
+  requires(true) ensures(true) effects(<HttpServer>)
+{
+  match @Request.0 {
+    Request(@String, @String, @Map<String, String>, @String) -> Response(200, map_new(), @String.1)
+  }
+}
+"""
 
 
 def _held(signature: str, before: str = "") -> set[str]:
@@ -272,10 +284,44 @@ def test_only_a_handler_holds_them(name: str) -> None:
     ("public fn handle(@Request -> @Response)", ""),
     ("public fn handle(@Req -> @Resp)", "type Req = Request;\ntype Resp = Response;"),
     ("public fn handle(@Same<Request> -> @Response)", "type Same<T> = T;"),
+    ("public forall<T> fn handle(@Request -> @Response)", ""),
 ])
 def test_a_handler_holds_them(signature: str, before: str) -> None:
     """The handler `validate_handler` takes, an alias read through."""
     assert _held(signature, before) == _HOST_CALLED
+
+
+def test_repro_vera_serve_serves_a_generic_handler() -> None:
+    with _Server(_GENERIC) as srv:
+        assert _raw(srv.port, _get()) == (200, "/")
+
+
+@pytest.mark.skipif(
+    shutil.which("wasmtime") is None, reason="stock wasmtime CLI not installed")
+def test_repro_a_component_serves_a_generic_handler(tmp_path: Path) -> None:
+    from tests.test_wasi_target import _WasmtimeServe
+
+    component = emit_wasi_component(_compile_ok(_GENERIC), world="server")
+    with _WasmtimeServe(component, tmp_path) as srv:
+        assert _raw(srv.port, _get()) == (200, "/")
+
+
+def test_repro_one_rule_decides_which_function_is_the_handler(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The library functions the module holds, `vera serve` and the
+    component all follow `vera.typed.Handler`: a fault put there moves the
+    three, so none has a rule of its own."""
+    from vera.runtime.server import make_server
+    from vera.typed import Handler
+
+    monkeypatch.setattr(Handler, "faults", ("it is refused by this test",))
+    result = _compile_ok(HEADER_ECHO)
+    assert _HOST_CALLED.isdisjoint(wat_fn_names(result.wat))
+    with pytest.raises(ValueError, match="refused by this test"):
+        make_server(result, host="127.0.0.1", port=0)
+    with pytest.raises(ValueError, match="refused by this test"):
+        emit_wasi_component(result, world="server")
 
 
 def _alias_chain(base: str, returns: str, body: str) -> str:

@@ -587,10 +587,9 @@ def declared_adt_name(te: ast.TypeExpr, env: AliasEnv) -> str | None:
 
     #1442.  The lowered ABI cannot answer this: ``Bool``, every heap ADT, and
     every boxed value all lower to ``i32``, so a consumer that needs to know
-    WHICH type a parameter has has to ask the Vera type.  Two ask whether
-    ``handle`` is a handler, a ``Request -> Response``: the typed program,
-    which holds the functions a handler's host calls, and the guard of the
-    two serving surfaces (``vera.runtime.server.validate_handler``).
+    WHICH type a parameter has has to ask the Vera type.  The typed program
+    asks it of ``handle``, to judge whether a host can serve it
+    (:class:`vera.typed.Handler`).
 
     Taken by :func:`classify_named`, so a ``type Req = Request`` alias
     resolves and a name the namespace does not declare as an ADT answers
