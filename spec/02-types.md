@@ -267,7 +267,7 @@ Refinement predicates MUST be drawn from the following decidable logic fragment:
 - Parenthesised sub-expressions
 
 **Not allowed in predicates (static verification):**
-- Any other function call.  `string_length` is one over any argument but a string literal: it counts bytes, which the solver's string length does not, so `{ @String | string_length(@String.0) > 0 }` is checked at run time (Tier 3).  `map_contains` and `set_contains` are others
+- Any other function call.  `string_length` is one over any argument but a known string (§6.4.2): it counts bytes, which the solver's string length does not, so `{ @String | string_length(@String.0) > 0 }` is checked at run time (Tier 3).  `map_contains` and `set_contains` are others
 - Non-linear arithmetic (e.g., `@Int.0 * @Int.1`)
 - Quantifiers (`forall`, `exists`)
 - Array element access

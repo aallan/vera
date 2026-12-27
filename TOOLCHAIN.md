@@ -206,7 +206,7 @@ you expected to be tested was not.
 The generator only runs when it can honour *every* input constraint, so
 "satisfy each function's `requires`" is a promise rather than a best effort.
 Where a `requires` conjunct, or a refined parameter's predicate, is outside
-the SMT layer's decidable fragment (`string_length` over a non-literal is the
+the SMT layer's decidable fragment (`string_length` over a parameter is the
 common one: Vera counts UTF-8 bytes and Z3's string theory has no byte-length
 operator), the constraint would reach the solver as nothing at all, the inputs
 could violate it, and the function's own entry guard would trap. That trap is a
