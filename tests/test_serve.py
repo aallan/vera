@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from tests.codegen_helpers import _compile_ok
+from tests.test_wasi_target import STATE_HANDLER
 from vera.runtime.server import (
     _chunk_size,
     _chunked_body,
@@ -163,6 +164,15 @@ public fn handle(@Request -> @Response)
             "state leaked across requests — instance-per-request "
             "isolation is broken"
         )
+
+    def test_a_pointer_cell_holds_its_value_in_a_handler(self) -> None:
+        """The request's path, kept in a `State<Option<String>>` cell over
+        allocations past the first collection (#2105), comes back whole."""
+        with _Server(STATE_HANDLER) as srv:
+            answers = [_request(srv.url(path))
+                       for path in ("/first", "/second/path")]
+        assert [(status, body) for status, _headers, body in answers] == [
+            (200, "kept /first"), (200, "kept /second/path")]
 
     def test_round_trip_under_eager_gc(
         self, monkeypatch: pytest.MonkeyPatch,

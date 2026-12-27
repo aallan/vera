@@ -640,8 +640,6 @@ def _gate_families(result: CompileResult) -> None:
         f"{family} ({', '.join(declared[family])})"
         for family in _CLI_REFUSED if family in declared
     ]
-    if cells := re.findall(r'\(export "vera\.state\.([^"]+)"', result.wat):
-        offending.append(f"state ({', '.join(cells)})")
     if offending:
         raise ValueError(
             "--target wasi-p2 does not support the following host "
@@ -2688,8 +2686,6 @@ def _gate_families_server(result: CompileResult) -> None:
         f"{family} ({', '.join(declared[family])})"
         for family in _SERVER_REFUSED if family in declared
     ]
-    if cells := re.findall(r'\(export "vera\.state\.([^"]+)"', result.wat):
-        offending.append(f"state ({', '.join(cells)})")
     if offending:
         raise ValueError(
             "--target wasi-p2 --world server does not support the "

@@ -88,6 +88,67 @@ public fn main(-> @Int)
 """
 
 
+#: A scalar cell under a declared row and a pointer cell, in one program.
+STATE_CELLS = """\
+private fn tick(@Unit -> @Unit)
+  requires(true)
+  ensures(new(State<Int>) == old(State<Int>) + 1)
+  effects(<State<Int>>)
+{
+  put(get(()) + 1)
+}
+
+public fn main(-> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  let @Int = handle[State<Int>](@Int = 5) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    tick(());
+    get(())
+  };
+  handle[State<Option<String>>](@Option<String> = None) {
+    get(@Unit) -> { resume(@Option<String>.0) },
+    put(@Option<String>) -> { resume(()) }
+  } in {
+    put(Some(string_concat("ke", "pt ")));
+    let @String = string_repeat("z", 40000);
+    let @String = string_repeat("y", 40000);
+    match get(()) {
+      Some(@String) -> IO.print(string_concat(@String.0, int_to_string(@Int.0))),
+      None -> IO.print("none")
+    }
+  }
+}
+"""
+
+#: The request's path, kept in a pointer cell while the handler allocates.
+STATE_HANDLER = """\
+public fn handle(@Request -> @Response)
+  requires(true) ensures(true) effects(<HttpServer>)
+{
+  match @Request.0 {
+    Request(@String, @String, @Map<String, String>, @String) ->
+      handle[State<Option<String>>](@Option<String> = None) {
+        get(@Unit) -> { resume(@Option<String>.0) },
+        put(@Option<String>) -> { resume(()) }
+      } in {
+        put(Some(string_concat("kept ", @String.1)));
+        let @String = string_repeat("z", 40000);
+        let @String = string_repeat("y", 40000);
+        match get(()) {
+          Some(@String) -> Response(200, map_new(), @String.0),
+          None -> Response(500, map_new(), "none")
+        }
+      }
+  }
+}
+"""
+
+
 def _emit(source: str) -> str:
     return emit_wasi_component(_compile_ok(source))
 
@@ -238,17 +299,15 @@ public fn main(-> @Float64)
 """)
         Component(_engine(), emit_wasi_component(result))
 
-    def test_state_program_is_rejected_naming_state(self) -> None:
-        result = _compile_ok("""\
-public fn main(-> @Int)
-  requires(true) ensures(true) effects(<State<Int>>)
-{
-  State.put(7);
-  State.get(())
-}
-""")
-        with pytest.raises(ValueError, match="state"):
-            emit_wasi_component(result)
+    @pytest.mark.parametrize("eager", ["", "1"], ids=["plain", "eager"])
+    def test_a_state_program_runs(
+            self, eager: str, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A `State<T>` cell is a global of the module (#2105), so a
+        program with a scalar and a pointer cell is a component: `tick`
+        moves the count from 5 to 6, and the string put before the
+        allocations is the one read after them."""
+        monkeypatch.setenv("VERA_EAGER_GC", eager)
+        assert _run_component(_compile_ok(STATE_CELLS))[1] == "kept 6"
 
     def test_entry_point_is_required(self) -> None:
         result = _compile_ok("""\
@@ -1911,6 +1970,20 @@ class TestWasmtimeServeSmoke:
                     assert s_headers.get(key.lower()) == value, (
                         method, path, key,
                     )
+
+    def test_a_pointer_cell_holds_its_value_in_a_served_handler(
+        self, tmp_path: Path,
+    ) -> None:
+        """The request's path, kept in a `State<Option<String>>` cell over
+        allocations past the first collection (#2105), comes back whole.  A
+        handler's block uses the exceptions proposal."""
+        wat = _emit_server(STATE_HANDLER)
+        with _WasmtimeServe(wat, tmp_path,
+                            flags=("-W", "exceptions=y")) as srv:
+            for path in ("/first", "/second/path"):
+                status, _, body = _serve_request(
+                    srv.port, "GET", path, [], "")
+                assert (status, body) == (200, f"kept {path}")
 
     def test_map_order_differential(self, tmp_path: Path) -> None:
         """Position-preserving update + survivor order + size +

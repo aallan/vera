@@ -37,8 +37,7 @@ makes code generation refuse: E602).  Each cell asserts that the module
 declares exactly
 the cells and tags its code uses, the kept function's being its handlers'
 (the premise), that `vera run` runs `main` and the kept function to its
-value, and that `--target wasi-p2` builds the module exactly when it
-declares no cell, refusing it naming the cell otherwise.  `vera run` and
+value, and that `--target wasi-p2` builds the module.  `vera run` and
 the WASI build run in process, through `tests/pipeline.py`'s `cli`: a
 module that does not load is an exit status there.
 
@@ -205,9 +204,8 @@ def _wasi(tmp_path: Path, path: Path) -> pipeline.CliResult:
 def test_the_module_declares_what_its_code_uses(
         shape: str, position: str, dropped: bool, tmp_path: Path,
         request: pytest.FixtureRequest) -> None:
-    """The module declares the cells and tags its code calls, `vera run`
-    runs it, and the WASI target builds it exactly when it declares no
-    cell."""
+    """The module declares the cells and tags its code uses, `vera run`
+    runs it, and the WASI target builds it."""
     if dropped:
         request.getfixturevalue("skip_map_inserts")
     source = _program(shape, position, dropped)
@@ -231,11 +229,7 @@ def test_the_module_declares_what_its_code_uses(
         assert (ran_f.returncode, ran_f.stdout.strip()) == (
             0, str(value if returned is None else returned)), ran_f.stderr
     wasi = _wasi(tmp_path, path)
-    if declared:
-        assert wasi.returncode == 1, wasi.stdout
-        assert "state (Int)" in wasi.stderr, wasi.stderr
-    else:
-        assert wasi.returncode == 0, wasi.stderr
+    assert wasi.returncode == 0, wasi.stderr
 
 
 # ---------------------------------------------------------------------
