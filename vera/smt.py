@@ -14,6 +14,7 @@ import enum
 import hashlib
 
 import contextlib
+import itertools
 import math
 import os
 import struct
@@ -47,6 +48,7 @@ from vera.types import (
     TypeVar,
     base_type,
     erases_to_unit,
+    may_not_return,
     yields_no_value,
     BOOL,
     FLOAT64,
@@ -1447,9 +1449,16 @@ class SmtContext:
         #: rests (R4); a fact the verifier pushes beside them — a
         #: top-level `assert`'s, checked at run time — is not.
         self._branch_premise_ids: set[int] = set()
-        #: The joins, by identity, that no run gets past though the type
-        #: does not say so (`_completed` decides, `_never_returns` reads).
+        #: The joins and calls, by identity, that no run gets past though the
+        #: type does not say so (`_completed` and `_call_never_returns`
+        #: decide, `_never_returns` reads).
         self._no_run_past: set[int] = set()
+        #: The calls among them of which nothing is stated: it would leave the
+        #: function no run (`_would_contradict`).
+        self._not_stated: set[int] = set()
+        #: Whether a query is made at the exit of the node under translation,
+        #: with the facts held there (`_leaves_no_run`).
+        self._at_exit = False
         #: Every branch condition nothing states (`stated`), each true where
         #: the run enters its branch; `_attempt_refutation` reads them.
         self._unstated: list[z3.BoolRef] = []
@@ -2974,7 +2983,8 @@ class SmtContext:
         if self._node_stack and self._point_order is not None:
             span = self._point_order[self._node_stack[-1]]
             return (span.point(span.exit),
-                    bool(self._expanding) and not self._at_run)
+                    self._at_exit
+                    or (bool(self._expanding) and not self._at_run))
         return (AFTER_BODY, True) if self._row_limit is None else self._row_limit
 
     @staticmethod
@@ -3536,24 +3546,22 @@ class SmtContext:
         for an arm of a join and for every expression inside one.
 
         Three things say so.  Its type is `Never`: a `throw`, an `IO.exit`,
-        a block or a join that ends in one.  It is a join that `_completed`
-        found no run past, whatever its type.  Or it is a block, and
-        something the block always evaluates never returns.  What follows
-        such an expression is asked as what follows a `throw` is: nothing is
-        learned from its not having returned.
+        a block or a join that ends in one.  It is a join or a call that no
+        run was found past (`_no_run_past`), whatever its type.  Or something
+        it always evaluates never returns (`_always_evaluated`).  What
+        follows such an expression is asked as what follows a `throw` is:
+        nothing is learned from its not having returned.
 
         An arm that yields a value this translation cannot state is not one,
         and leaves the join untranslated."""
-        if id(expr) in self._no_run_past or self._has_type_never(expr):
-            return True
-        if not isinstance(expr, ast.Block):
-            return False
-        evaluated = [stmt.expr if isinstance(stmt, ast.ExprStmt)
-                     else stmt.value for stmt in expr.statements
-                     if isinstance(stmt, (ast.ExprStmt, ast.LetStmt,
-                                          ast.LetDestruct))]
-        return any(self._never_returns(part)
-                   for part in (*evaluated, expr.expr))
+        stack: list[ast.Node] = [expr]
+        while stack:
+            node = stack.pop()
+            if id(node) in self._no_run_past or (
+                    isinstance(node, ast.Expr) and self._has_type_never(node)):
+                return True
+            stack.extend(_always_evaluated(node))
+        return False
 
     def _completed(
         self, expr: ast.IfExpr | ast.MatchExpr, thrown: list[z3.ExprRef],
@@ -3613,19 +3621,79 @@ class SmtContext:
         Asked of the solver, so it does not matter what decides the arm: a
         literal, a `requires`, an earlier `assert` or join, a constructor.
         The facts of the returning arms are among those read, so an arm
-        whose own call never returns is left out too.  A call's facts are
-        read under its arguments' whole premise (`in_range`), as a goal that
-        any later query may rest on must be.  An undecided answer is False:
-        the join is then read as one that may return."""
-        with self._premises(
-                z3.Or(*thrown), [z3.Not(taken) for taken in thrown],
-                Offered.ESTABLISHED, in_range=True):
-            self.solver.set(
-                "timeout", min(SCREEN_TIMEOUT_MS, self._timeout_ms))
-            try:
+        whose own call never returns is left out too (`_leaves_no_run`)."""
+        return self._leaves_no_run([z3.Not(taken) for taken in thrown])
+
+    def _call_never_returns(
+        self, callee_info: Any, call_node: ast.FnCall | ast.ModuleCall,
+        facts: list[z3.ExprRef],
+    ) -> bool:
+        """Whether no run gets past the call *call_node*, *facts* being what
+        its callee promises of a run that does (#2083), and if so records it
+        for `_never_returns`: a guard that throws where `@Int.0 > 0`, before a
+        call that returns only there.
+
+        Asked only of a callee whose row lets it not return
+        (`types.may_not_return`).  Any other returns, so promises that leave
+        it no run contradict the function's premises, and the premise screen
+        says so (E539, spec §6.8.2).  A call in a contract has no point in
+        the body and is not asked about."""
+        if self._never_returns(call_node):
+            return True
+        if (self._point_of(call_node) is None
+                or not may_not_return(callee_info.effect)
+                or not self._leaves_no_run(facts)):
+            return False
+        self._no_run_past.add(id(call_node))
+        return True
+
+    def _would_contradict(
+        self, callee_info: Any, call_node: ast.FnCall | ast.ModuleCall,
+        facts: list[z3.ExprRef],
+    ) -> bool:
+        """Whether stating *facts* of a call that never returns would leave
+        the function no run at all, so that they are not stated (#2083).
+
+        Each is held under the branches around the call (`_guard_fact`).
+        Where a run can avoid the call by one of those, the facts say that it
+        does, which is true and is no contradiction, and the code beside and
+        after the call in its arm is unreachable by them.  Where none can, they
+        would contradict what is established of the runs before the call.
+        Decided once, for the reason a join is (`_completed`)."""
+        if not self._call_never_returns(callee_info, call_node, facts):
+            return False
+        if id(call_node) not in self._not_stated and self._leaves_no_run(
+                facts, by_any_branch=True):
+            self._not_stated.add(id(call_node))
+        return id(call_node) in self._not_stated
+
+    def _leaves_no_run(
+        self, facts: list[z3.ExprRef], *, by_any_branch: bool = False,
+    ) -> bool:
+        """THE question whether an expression has an exit, for a join and a
+        call alike: whether what is established at the exit of the node under
+        translation, on the path to it, has no model with *facts*, which hold
+        of every run past it.  An undecided answer is False.  With
+        *by_any_branch* the branches around the node are left open, so a run
+        that takes another is one.
+
+        A call's facts are read under its arguments' whole premise
+        (`in_range`), as a goal that any later query may rest on must be."""
+        saved = self._at_exit, self._path_conditions
+        self._at_exit = True
+        if by_any_branch:
+            self._path_conditions = list(itertools.takewhile(
+                lambda pc: pc.get_id() not in self._branch_premise_ids,
+                self._path_conditions))
+        try:
+            with self._premises(z3.And(*facts), facts,
+                                Offered.ESTABLISHED, in_range=True):
+                self.solver.set(
+                    "timeout", min(SCREEN_TIMEOUT_MS, self._timeout_ms))
                 return bool(self.solver.check() == z3.unsat)
-            finally:
-                self.solver.set("timeout", self._timeout_ms)
+        finally:
+            self.solver.set("timeout", self._timeout_ms)
+            self._at_exit, self._path_conditions = saved
 
     def _translate_handle(
         self, expr: ast.HandleExpr, env: SlotEnv,
@@ -4977,11 +5045,20 @@ class SmtContext:
         result unestablished (``_call_result_note_hook``, asked before any
         of them is read) each is held apart, in the form it would be
         assumed in, owned by the narrowings the result is made from, and a
-        proof that needs one is disclosed rather than proved."""
+        proof that needs one is disclosed rather than proved.
+
+        A fact that would leave the function no run is not stated
+        (`_would_contradict`): the call never returns."""
         if self._call_result_note_hook is not None:
             self._call_result_note_hook(call_node, ret_var, self)
         owners = self.narrowed_ids_in(ret_var)
         held = owners if owners & self._unestablished_ids else None
+
+        stated: list[z3.ExprRef] = []
+
+        def contradicts(fact: z3.ExprRef) -> bool:
+            stated.append(self._guard_fact(fact))
+            return self._would_contradict(callee_info, call_node, stated)
 
         def take(fact: z3.ExprRef) -> None:
             # What the callee promises of the result is not stated whole
@@ -4989,12 +5066,12 @@ class SmtContext:
             # the result (R4, #2097).
             if self._mentions_stand_in(fact):
                 self._taint(ret_var, by_ensures=True)
-            if held is None:
-                self.assume(self._guard_fact(fact))
-            else:
+            if held is not None:
                 self.withhold_narrowed([self._guard_fact(fact)], held)
                 if self._narrowed_withheld_hook is not None:
                     self._narrowed_withheld_hook()
+            elif not contradicts(fact):
+                self.assume(self._guard_fact(fact))
 
         # Assume callee postconditions about the return variable
         saved_result = self._result_var
@@ -5068,7 +5145,8 @@ class SmtContext:
             kept_from = len(self._narrowed_facts)
             for fact in self._call_result_facts_hook(
                     callee_info, call_node, ret_var, self):
-                self.assume(self._guard_fact(fact))
+                if not contradicts(fact):
+                    self.assume(self._guard_fact(fact))
             # The hook's gate keeps them where the result's own narrowing is
             # checked and withholds them where the result is noted
             # unestablished, as it read them either way; held as the
@@ -7340,6 +7418,7 @@ class SmtContext:
         self._by_ensures_ids.clear()
         self._branch_premise_ids.clear()
         self._no_run_past.clear()
+        self._not_stated.clear()
         self._unstated.clear()
         self._id_holders.clear()
         self._path_conditions.clear()
@@ -7458,6 +7537,22 @@ def _resumes_in_tail_position(clause: ast.HandlerClause) -> bool:
     return (isinstance(body, ast.Block) and not body.statements
             and isinstance(body.expr, ast.FnCall)
             and body.expr.name == "resume" and len(body.expr.args) == 1)
+
+
+def _always_evaluated(node: ast.Node) -> tuple[ast.Node, ...]:
+    """The parts of *node* that every run past it has evaluated to their end:
+    all but a branch of an `if`, an arm of a `match`, the right operand of
+    `&&`, `||` or `==>`, a closure's body, a handler's clause, and a handled
+    body that a `throw` leaves for its clause (`_may_stop_early`)."""
+    if isinstance(node, ast.IfExpr):
+        return (node.condition,)
+    if isinstance(node, ast.MatchExpr):
+        return (node.scrutinee,)
+    if isinstance(node, ast.BinaryExpr) and node.op in BOOL_OPS:
+        return (node.left,)
+    early = {id(child) for child in _may_stop_early(node)}
+    return tuple(child for child in fold.children(node)
+                 if id(child) not in early)
 
 
 def _identity(node: ast.Node) -> Any:

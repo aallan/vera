@@ -1,4 +1,4 @@
-"""Class instrument for part of #2083: a join that no run gets past.
+"""Class instrument for part of #2083: a join or a call no run gets past.
 
 An `if` or a `match` whose every arm that may return cannot run never
 returns, as a `throw` never does.  The verifier learned at its exit that the
@@ -16,6 +16,13 @@ with a goal that is true and one that is false.
   false one ``violated``.
 - An obligation after the join has the verdict it has after a `throw`.
 - The program is run, and no row that a run breaks is ``verified``.
+
+A call never returns either where what its callee promises of a run that does
+is false of every run that reaches the call.  The same rule reads it
+(`SmtContext._never_returns`), and the second matrix spans it: every way a
+call can never return (`CALLS`), direct and through one more function, every
+place the call can stand (`HOLDERS`), and every place an obligation can stand
+round it.
 """
 
 from __future__ import annotations
@@ -86,6 +93,12 @@ def _rows(verified: pipeline.Verified, kind: str) -> list[str]:
 
 def _codes(verified: pipeline.Verified) -> set[str | None]:
     return {d.error_code for d in verified.diagnostics}
+
+
+def _contradicts(verified: pipeline.Verified, name: str = "f") -> bool:
+    """Whether *name*'s own premises were reported as contradicting."""
+    return any(d.error_code == "E539" and f"'{name}'" in d.description
+               for d in verified.diagnostics)
 
 
 # =====================================================================
@@ -230,11 +243,20 @@ def test_repro_a_handled_dead_join_teaches_nothing_after_its_handle() -> None:
 
 
 def test_repro_contradicting_premises_are_still_reported() -> None:
-    """E539 keeps its meaning: here a callee's `ensures` contradicts the
-    function's own `requires`, with a join that no run gets past beside
-    it."""
+    """E539 keeps its meaning: `sure` is pure, so it returns, and its
+    `ensures` contradicts the function's own `requires`.  A join that no run
+    gets past stands beside it."""
     source = _program(
-        "let @Int = above(0 - @Nat.0); if true then { throw(1) } else { 0 }")
+        "let @Int = sure(0 - @Nat.0); if true then { throw(1) } else { 0 }"
+    ).replace("public fn f(", """private fn sure(@Int -> @Int)
+  requires(true)
+  ensures(@Int.0 > 3)
+  effects(pure)
+{
+  5
+}
+
+public fn f(""")
     assert "E539" in _codes(_verified(source))
 
 
@@ -362,3 +384,216 @@ def test_the_ensures_after_a_join_no_run_gets_past(
         assert _rows(verified, "ensures") == _rows(control, "ensures"), goal
         assert _rows(verified, "ensures") == [
             "verified" if goal == "@Nat.0 > 0" else "violated"]
+
+
+# =====================================================================
+# A call that never returns
+# =====================================================================
+
+#: Each callee, and a second that calls it.
+_CALLEES = "".join(f"""\
+private fn {name}(@Int -> @{result})
+  requires(true)
+  ensures({ensures})
+  effects(<{row}>)
+{{
+  {body}
+}}
+
+private fn via_{name}(@Int -> @{result})
+  requires(true)
+  ensures({ensures})
+  effects(<{row}>)
+{{
+  {name}(@Int.0)
+}}
+
+""" for name, result, ensures, row, body in (
+    ("never", "Int", "false", "Exn<Int>", "throw(@Int.0)"),
+    ("leave", "Int", "false", "IO", "IO.exit(3)"),
+    ("spin", "Int", "false", "Diverge", "1 + spin(@Int.0)"),
+    ("over", "Int", "@Int.result == @Int.0 && @Int.0 > 3", "Exn<Int>",
+     "if @Int.0 > 3 then { @Int.0 } else { throw(8) }"),
+    ("clash", "Pos", "@Pos.result < 0", "Exn<Int>", "throw(@Int.0)"),
+    ("lie", "Int", "@Int.0 > 3", "Exn<Int>", "@Int.0"),
+    ("keep", "Int", "@Int.result == @Int.0", "Exn<Int>", "@Int.0"),
+))
+
+
+def _call_program(body: str, ensures: str = "true") -> str:
+    return (_program(body, ensures)
+            .replace("effects(<Exn<Int>, IO>)",
+                     "effects(<Exn<Int>, IO, Diverge>)")
+            .replace("public fn f(", _CALLEES + "public fn f("))
+
+
+_GUARD = "if @Int.0 > 3 then { throw(9) } else { () };"
+
+#: What makes the call one no run gets past: the statements before it, and
+#: the call.  `lie` returns where its `ensures` says it does not, so its own
+#: `ensures` is refused and the run traps there.
+CALLS = {
+    "ensures_false": ("", "<via>never(@Int.0)"),
+    "exit": ("", "<via>leave(@Int.0)"),
+    "diverge": ("", "<via>spin(@Int.0)"),
+    "earlier_guard": (_GUARD, "<via>over(@Int.0)"),
+    "requires": ("", "<via>over(0 - @Nat.0)"),
+    "refined_return": ("", "<via>clash(@Int.0)"),
+    "false_ensures": (_GUARD, "<via>lie(@Int.0)"),
+    "argument": ("", "keep(<via>never(@Int.0))"),
+    "operand": ("", "1 + <via>never(@Int.0)"),
+}
+
+HOLDERS = {
+    "bare": "<body>",
+    "if_arm": "if @Bool.0 then { <body> } else { 7 }",
+    "match_arm": "match @Bool.0 { false -> 7, true -> { <body> } }",
+    "forced_arm": "if @Nat.0 > 0 then { <body> } else { 7 }",
+    "both_arms": "if @Bool.0 then { <body> } else { <call> }",
+    "exn_handler": "handle[Exn<Int>] { throw(@Int) -> { 7 } } "
+                   "in { <body> }",
+    "state_handler": "handle[State<Nat>](@Nat = 0) { "
+                     "get(@Unit) -> { resume(@Nat.0) }, "
+                     "put(@Nat) -> { resume(()) } } in { <body> }",
+}
+
+#: The holders a run gets past without the call's returning: by the other
+#: arm, or by the clause that catches the `throw`.
+AVOIDS = ("if_arm", "match_arm")
+
+CALL_POSITIONS = ("before", "arm", "beyond", "after")
+
+#: The first two pass `_GUARD`, on each side of the holder's branch.
+CALL_INPUTS = ([0, 1, -4], [1, 1, -4], [1, 2, 9])
+
+
+def _call_body(way: str, via: str, holder: str, position: str,
+               obligation: str, call: str | None = None) -> str:
+    before, spelled = CALLS[way]
+    call = spelled.replace("<via>", via) if call is None else call
+    at = {p: obligation if p == position else "" for p in CALL_POSITIONS}
+    body = f"{at['arm']} let @Int = {call}; {at['beyond']} 5"
+    if holder == "bare":
+        return f"{at['before']} {before} {body.removesuffix(' 5')} " \
+               f"{at['after']} 4"
+    held = HOLDERS[holder].replace("<body>", body).replace("<call>", call)
+    return (f"{at['before']} {before} let @Int = {held}; {at['after']} 4")
+
+
+def _past(way: str, holder: str) -> bool:
+    """Whether some run reaches the code after the holder."""
+    return holder in AVOIDS or (
+        holder == "exn_handler" and way not in (
+            "exit", "diverge", "false_ensures"))
+
+
+@pytest.mark.parametrize("position", CALL_POSITIONS)
+@pytest.mark.parametrize("holder", HOLDERS)
+@pytest.mark.parametrize("via", ["", "via_"], ids=["direct", "through"])
+@pytest.mark.parametrize("way", CALLS)
+def test_a_call_no_run_gets_past(
+        way: str, via: str, holder: str, position: str) -> None:
+    for name, (true, false, kind, trap_kind) in KINDS.items():
+        for goal, holds in ((true, True), (false, False)):
+            cell = (name, holds)
+            source = _call_program(
+                _call_body(way, via, holder, position, goal))
+            verified = _verified(source)
+            assert not _contradicts(verified), cell
+            rows = _rows(verified, kind)
+            assert rows, cell
+            reached = position in ("before", "arm") or (
+                position == "after" and _past(way, holder))
+            if reached or (position == "after" and holder == "exn_handler"):
+                assert rows == ["verified" if holds else "violated"], cell
+            elif position == "after":
+                control = _rows(_verified(_call_program(_call_body(
+                    way, via, holder, position, goal, "throw(0)"))), kind)
+                assert rows == control, cell
+            broken = any(
+                t is not None and t.kind == trap_kind
+                and "postcondition" not in str(t).lower()
+                for t in (pipeline.run(source, "f", args, file=FILE).trap
+                          for args in CALL_INPUTS))
+            if broken:
+                assert "verified" not in rows, cell
+            assert broken == (not holds and reached), cell
+
+
+@pytest.mark.parametrize("holder", HOLDERS)
+@pytest.mark.parametrize("via", ["", "via_"], ids=["direct", "through"])
+@pytest.mark.parametrize("way", CALLS)
+def test_the_ensures_after_a_call_no_run_gets_past(
+        way: str, via: str, holder: str) -> None:
+    for goal, want in (("@Nat.0 > 0", "verified"), ("@Nat.0 > 1", "violated")):
+        verified = _verified(_call_program(
+            _call_body(way, via, holder, "", ""), goal))
+        assert not _contradicts(verified), goal
+        assert _rows(verified, "ensures") == [want], goal
+
+
+@pytest.mark.parametrize("holder", AVOIDS)
+@pytest.mark.parametrize("via", ["", "via_"], ids=["direct", "through"])
+@pytest.mark.parametrize("way", CALLS)
+def test_a_join_past_a_call_that_never_returns(
+        way: str, via: str, holder: str) -> None:
+    """The arm that holds the call was not taken, and no more is learned."""
+    held = _call_body(way, via, holder, "", "").removesuffix(" 4") + "@Int.0"
+    for goal, want in (("@Int.result == 7 && !@Bool.0", "verified"),
+                       ("@Int.result == 7 && @Bool.0", "violated"),
+                       ("@Int.result == 5", "violated")):
+        verified = _verified(_call_program(held, goal))
+        assert _rows(verified, "ensures") == [want], goal
+
+
+def test_repro_a_function_that_only_makes_such_a_call_is_clean() -> None:
+    """Each `via_` function's one call never returns where its own `ensures`
+    is `false`."""
+    verified = _verified(_call_program("0"))
+    assert not [d for d in verified.diagnostics if d.error_code == "E539"]
+
+
+def test_repro_a_call_a_guard_leaves_no_run_past() -> None:
+    """Every row of `f` was `tier3_unguarded`: the guard throws where
+    `over` returns."""
+    source = _call_program(_GUARD + " over(@Int.0)")
+    verified = _verified(source)
+    assert not _contradicts(verified)
+    assert {o.status for o in verified.obligations
+            if o.fn_name == "f"} == {"verified"}
+    for value in (-4, 9):
+        assert pipeline.run(
+            source, "f", [0, 1, value], file=FILE).trap is not None
+
+
+def test_repro_the_walks_read_the_calls_one_verdict() -> None:
+    """A walk over the bindings does not hold what the `assert` established,
+    and there the call could return."""
+    for known in ("assert", "assume"):
+        verified = _verified(_call_program(
+            f"{known}(@Int.0 <= 3); let @Int = over(@Int.0); "
+            "100 / (@Nat.0 - 1); 4"))
+        assert not _contradicts(verified), known
+        assert _rows(verified, "div_zero") == ["violated"], known
+
+
+def test_repro_a_call_a_branch_avoids_still_says_so() -> None:
+    """What the callee promises holds under the branch, so the code after the
+    call in its arm is unreachable, and is proved as it was."""
+    for call in ("over(@Int.0)", "never(@Int.0)"):
+        source = _call_program(
+            f"if @Int.0 <= 0 then {{ let @Int = {call}; 100 / @Int.1 }} "
+            "else { 7 }", "@Int.0 > 0")
+        verified = _verified(source)
+        assert not _contradicts(verified)
+        assert _rows(verified, "div_zero") == ["verified"], call
+        assert _rows(verified, "ensures") == ["verified"], call
+        assert pipeline.run(source, "f", [0, 1, 0],
+                            file=FILE).trap.kind != "divide_by_zero"
+
+
+def test_repro_a_call_a_run_gets_past_still_teaches() -> None:
+    """The mutant killer: a rule that calls this call one that never returns
+    leaves the division refused."""
+    verified = _verified(_call_program("over(@Int.0); 100 / @Int.0"))
+    assert _rows(verified, "div_zero") == ["verified"]
