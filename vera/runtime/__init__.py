@@ -30,7 +30,7 @@ boundary rationale.
 RUNTIME_EXPORT_PREFIX = "vera."
 
 #: What the runtime's name for a `State<T>` cell's exported global starts
-#: with: the cell's type follows, as Vera writes it (spec §12.4.2).
+#: with: the name of the cell's type follows (spec §12.4.2).
 STATE_EXPORT = "state."
 
 

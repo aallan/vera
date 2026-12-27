@@ -213,8 +213,8 @@ class StateCell:
 
     @property
     def export(self) -> str:
-        """The global's export name, whose suffix is the type's own text and
-        the key each host reports the cell under (spec §12.4.2)."""
+        """The global's export name, whose suffix is the family and the key
+        each host reports the cell under (spec §12.4.2)."""
         return runtime_export(STATE_EXPORT + self.family)
 
 

@@ -26,7 +26,7 @@ Every compilable `public` top-level function is exported by name; a `private` fu
 
 Functions the backend cannot compile are dropped with an E6xx warning and do not appear in the module's exports: an unsupported parameter or return type, body expression, effect, or `State`/`Exn` type argument, or a call to a function that was itself dropped (E620). `Array<T>` parameters and return values are supported, as `(ptr, len)` pairs. Functions with `String` parameters are supported: the compiler emits a bump allocator and the host CLI allocates string arguments in linear memory before calling the function.
 
-A module also exports what its hosts need of the runtime, under names that start with `vera.`, which no Vera identifier can spell: its memory, allocator and shadow stack (Sections 12.2.3 and 12.5.4), and the global of each `State<T>` cell it uses, `vera.state.` and the cell's type (Section 12.4.2).
+A module also exports what its hosts need of the runtime, under names that start with `vera.`, which no Vera identifier can spell: its memory, allocator and shadow stack (Sections 12.2.3 and 12.5.4), and the global of each `State<T>` cell it uses, `vera.state.` and the name of the cell's type (Section 12.4.2).
 
 ### 12.2.2 Imports
 
@@ -318,7 +318,17 @@ A byte held from a console key is returned before the console is read again, by 
 | `State<Float64>` | `f64` | `0.0` |
 | `State<T>`, `T` a compound type (`Option<Int>`, `Tuple<Int, Int>`), a `data` type, a `Map` or a function type | `i32` (heap pointer) | `0` |
 
-The export's name is `vera.state.` and the cell's resolved type as Vera writes it: `State<Option<Int>>` exports `vera.state.Option<Int>`, and an alias exports the name of the type it resolves to. That type is the key a host reports the cell under, and no host adds to it: `ExecuteResult.state` and the `initial_state` of the reference runtime's `execute()`, and the browser runtime's `getState()`, all use `Int` and `Option<Int>`. An `initial_state` key that names no cell of the module is an error. A cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`) or has no representation (`Unit`, `Never`) is refused at check (`E340`, Chapter 7, Section 7.5.1).
+The export's name is `vera.state.` and the compiler's name for the cell's type:
+
+| Cell type | Name | Example |
+|-----------|------|---------|
+| A type with no alias, refinement or imported declaration in it | The type as Vera writes it | `State<Option<Int>>` exports `vera.state.Option<Int>` |
+| An alias of any type but a function type | The name of the type it resolves to, whose cell it shares | with `type Count = Int`, `State<Count>` exports `vera.state.Int` |
+| An alias of a refinement | The base type and the predicate, in braces | with `type Pos = { @Int \| @Int.0 > 0 }`, `State<Pos>` exports `vera.state.{Int\|@Int.0 > 0}` |
+| An alias of a function type | The alias's own name | with `type F = fn(Int -> Int) effects(pure)`, `State<F>` exports `vera.state.F` |
+| A `data` type or an alias of a function type that an imported module declares | `mod$`, the module's path and the declaration's name, joined by `$` | the type `Box` of module `box` exports `vera.state.mod$box$Box` |
+
+A host reads the names from the module's exports and never builds one. What follows `vera.state.` is the key a host reports the cell under, and no host adds to it: `ExecuteResult.state` and the `initial_state` of the reference runtime's `execute()`, and the browser runtime's `getState()`, all use it. An `initial_state` key that names no cell of the module is an error. A cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`) or has no representation (`Unit`, `Never`) is refused at check (`E340`, Chapter 7, Section 7.5.1).
 
 **Handlers:** A `handle[State<T>]` saves the global's value on entry, sets the global to its own initial value, and puts the saved value back on each way out of its body (Chapter 11, Section 11.11.1). A nested handler of the same type therefore has its own cell, and after a call whose every cell was handled each global holds what it held before it. A cell keeps another value after a call in two cases: the function called declares `State<T>` itself, and the program ended at `IO.exit` or at a trap inside a handler.
 

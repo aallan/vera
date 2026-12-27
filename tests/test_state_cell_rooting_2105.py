@@ -711,6 +711,95 @@ public fn main(@Unit -> @Int)
     assert len(ran.execution.state) == 1
 
 
+#: A module with a private type, and an alias of a function type that shares
+#: its name with `main`'s.
+_BOX_MODULE = """\
+module box;
+
+private data Box {
+  B(String)
+}
+
+type F = fn(Int -> String) effects(pure);
+
+private fn shout(@Unit -> @F)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  fn(@Int -> @String) effects(pure) { string_concat("s", int_to_string(@Int.0)) }
+}
+
+public fn own(@Unit -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @String = handle[State<Box>](@Box = B("yes")) { get(@Unit) -> { resume(@Box.0) } } in {
+    match get(()) { B(@String) -> @String.0 }
+  };
+  let @String = handle[State<F>](@F = shout(())) { get(@Unit) -> { resume(@F.0) } } in {
+    apply_fn(get(()), 7)
+  };
+  string_concat(@String.1, @String.0)
+}
+"""
+
+_NAMES = """\
+import box(own);
+
+type Count = Int;
+
+type F = fn(Int -> Int) effects(pure);
+
+type Pos = { @Int | @Int.0 > 0 };
+
+private fn adder(@Int -> @F)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  fn(@Int -> @Int) effects(pure) { @Int.0 + @Int.1 }
+}
+
+private fn bump(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<State<Int>>)
+{
+  put(get(()) + 1)
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  let @Int = handle[State<Count>](@Count = 5) { get(@Unit) -> { resume(@Count.0) } } in { bump(()); get(()) };
+  let @Int = handle[State<Pos>](@Pos = 4) { get(@Unit) -> { resume(@Pos.0) } } in { get(()) };
+  handle[State<F>](@F = adder(100)) { get(@Unit) -> { resume(@F.0) } } in {
+    let @String = own(());
+    IO.print("\\(@Int.1) \\(@Int.0) \\(@String.0) \\(apply_fn(get(()), 4))")
+  }
+}
+"""
+
+
+def test_repro_2105_each_cells_export_names_its_type(tmp_path: Path) -> None:
+    """Spec §12.4.2's table: a plain alias shares the cell of its type, a
+    refinement is its base and predicate, an alias of a function type is its
+    own name, and an imported module's declaration carries its module.  The
+    two aliases `F` have two cells, so `main`'s survives the call of
+    `own`."""
+    (tmp_path / "box.vera").write_text(_BOX_MODULE, encoding="utf-8")
+    main = tmp_path / "main.vera"
+    main.write_text(_NAMES, encoding="utf-8")
+    ran = pipeline.run(main)
+    assert (ran.trap, ran.stdout) == (None, "6 4 yess7 104")
+    assert set(ran.execution.state) == {
+        "Int", "{Int|@Int.0 > 0}", "F", "mod$box$Box", "mod$box$F"}
+
+
 # =====================================================================
 # A module an earlier release compiled
 # =====================================================================
