@@ -22,10 +22,14 @@ neither of which is a default, and each place reads the one a wrong cell
 would not hold.  A read of a freed block can print any length, so every
 string and array a program reads is measured before it is printed.
 
-With the cell in the host, 288 of the 810 native cells printed another value
-or trapped (6d73eac1).  The rest were right: the scalar types, the small
-allocations, which collect nothing, and a cell that keeps its initial value
-(`init`), whose maker's own root lasts as long as the handler.
+With the cell in the host, 400 of the 1344 native cells printed another
+value or trapped (6d73eac1).  With the cell in the module and no root for a
+`get` clause's `resume` value, 40 did (d80bd764): `with_resumed`, for each
+type that is a pointer.  The rest were right on both: the scalar types, the
+small allocations, which collect nothing, and four places.  A cell that keeps
+its initial value (`init`) has its maker's own root for as long as the handler
+runs, and a value an operation or a handler gave (`result`, `replaced`,
+`payload`) is rooted where it lands.
 """
 
 from __future__ import annotations
@@ -142,6 +146,23 @@ TYPES: dict[str, Value] = {
     "alias": _option("MaybeText", f"Some({_HELLO})", f"Some({_WORLD})",
                      "Some(@String) -> short(@String.0)", _TEXTS,
                      "type MaybeText = Option<String>;\n\n"),
+    # A write of this cell runs a predicate that allocates.
+    "refined_option": _option(
+        "Held", f"Some({_HELLO})", f"Some({_WORLD})",
+        "Some(@String) -> short(@String.0)", _TEXTS, """\
+type Held = { @Option<String> | holds(@Option<String>.0) };
+
+private fn holds(@Option<String> -> @Bool)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  let @Spent = churn(());
+  let @Spent = churn(());
+  match @Option<String>.0 { Some(@String) -> string_length(@String.0) == 5, None -> false }
+}
+
+"""),
     "option_string": _option(
         "Option<String>", f"Some({_HELLO})", f"Some({_WORLD})",
         "Some(@String) -> short(@String.0)", _TEXTS),
@@ -217,9 +238,10 @@ def _fn(name: str, sig: str, row: str, body: str, clauses: str = "") -> str:
 
 
 def _handle(v: Value, init: str, body: str, *, get: str = "", put: str = "",
-            update: str = "") -> str:
+            update: str = "", resume: str = "", get_update: str = "") -> str:
     return (f"handle[State<{v.type}>](@{v.type} = {init}) {{ "
-            f"get(@Unit) -> {{ {get}resume(@{v.type}.0) }}, "
+            f"get(@Unit) -> {{ {get}resume({resume or f'@{v.type}.0'}) }}"
+            f"{get_update}, "
             f"put(@{v.type}) -> {{ {put}resume(()) }}{update} }} "
             f"in {{ {body} }}")
 
@@ -243,9 +265,8 @@ def _init_expression(v: Value, a: str, b: str) -> Place:
     """The initial value is read from the enclosing cell, which then takes
     another."""
     init = f"{{ let @{v.type} = get(()); put({b}); {_SPEND} @{v.type}.0 }}"
-    fill = _fn("fill", "@Unit -> @Unit", f"<State<{v.type}>>", f"put({a})")
     inner = _handle(v, init, f"{_SPEND} show(get(()))")
-    return (fill, _handle(
+    return (_fill(v, a), _handle(
         v, b, f"fill(()); let @String = {inner}; "
         "IO.print(string_concat(@String.0, show(get(()))))"),
         v.shows_first + v.shows_second)
@@ -277,6 +298,60 @@ def _with(v: Value, a: str, b: str) -> Place:
         v.shows_first)
 
 
+def _fill(v: Value, a: str) -> str:
+    """A callee that puts *a*, whose own roots are gone when it returns."""
+    return _fn("fill", "@Unit -> @Unit", f"<State<{v.type}>>", f"put({a})")
+
+
+def _with_resumed(v: Value, a: str, b: str) -> Place:
+    """The `get` clause resumes with a value no cell holds, and its `with`
+    runs after that (spec §7.5.2)."""
+    return ("", _handle(
+        v, b, _SHOW, resume=a,
+        get_update=f" with @{v.type} = {{ {_SPEND} {b} }}"),
+        v.shows_first)
+
+
+def _with_kept(v: Value, a: str, b: str) -> Place:
+    """The `put` clause stores the value the cell held before the `put`,
+    which is in no cell while the `with` expression runs."""
+    return (_fill(v, a), _handle(
+        v, b, f"fill(()); put({b}); {_SPEND} {_SHOW}",
+        update=f" with @{v.type} = {{ {_SPEND} @{v.type}.0 }}"),
+        v.shows_first)
+
+
+def _beside(v: Value) -> str:
+    return _fn("beside", f"@{v.type}, @Spent -> @String", "pure",
+               f"show(@{v.type}.0)")
+
+
+def _result(v: Value, a: str, b: str) -> Place:
+    """The handler's result, whose cell is gone, waits for a sibling."""
+    handled = _handle(v, b, "fill(()); get(())")
+    return (_fill(v, a) + _beside(v),
+            f"IO.print(beside({handled}, {{ {_SPEND} churn(()) }}))",
+            v.shows_first)
+
+
+def _replaced(v: Value, a: str, b: str) -> Place:
+    """What a `get` gave waits for a sibling that replaces the cell."""
+    return (_fill(v, a) + _beside(v), _handle(
+        v, b, f"fill(()); IO.print(beside(get(()), "
+        f"{{ put({b}); {_SPEND} churn(()) }}))"), v.shows_first)
+
+
+def _payload(v: Value, a: str, b: str) -> Place:
+    """The exception that leaves the handler carries the cell's value."""
+    throws = _fn("throws", "@Unit -> @Spent",
+                 f"<State<{v.type}>, Exn<{v.type}>>", "throw(get(()))")
+    inner = _handle(v, b, 'fill(()); let @Spent = throws(()); "none thrown"')
+    return (_fill(v, a) + throws,
+            f"IO.print(handle[Exn<{v.type}>] {{ throw(@{v.type}) -> "
+            f"{{ {_SPEND} show(@{v.type}.0) }} }} in {{ {inner} }})",
+            v.shows_first)
+
+
 def _nested(v: Value, a: str, b: str) -> Place:
     inner = _handle(v, b, f"{_SPEND} put({b}); {_SPEND} show(get(()))")
     return ("", _handle(
@@ -302,8 +377,7 @@ def _old(v: Value, a: str, b: str) -> Place:
             f"  ensures(show(old(State<{v.type}>)) == \"{v.shows_first}\")\n"
             f"  ensures(show(new(State<{v.type}>)) == \"{v.shows_second}\")\n"
             f"  effects(<State<{v.type}>>)\n{{\n  put({b}); {_SPEND} churn(())\n}}\n\n")
-    fill = _fn("fill", "@Unit -> @Unit", f"<State<{v.type}>>", f"put({a})")
-    return (swap + fill,
+    return (swap + _fill(v, a),
             _handle(v, b, f"fill(()); let @Spent = swap(()); {_SHOW}"),
             v.shows_second)
 
@@ -311,7 +385,9 @@ def _old(v: Value, a: str, b: str) -> Place:
 PLACES = {
     "put_get": _put_get, "init": _init, "init_expression": _init_expression,
     "callee": _callee, "clause": _clause, "with": _with, "nested": _nested,
-    "throw": _throw, "old": _old,
+    "throw": _throw, "old": _old, "with_resumed": _with_resumed,
+    "with_kept": _with_kept, "result": _result, "replaced": _replaced,
+    "payload": _payload,
 }
 MAKERS = ("own", "returned")
 #: The heap's name to the size `churn` allocates and whether every
@@ -442,6 +518,68 @@ def test_repro_2105_a_cell_keeps_its_value_while_a_clause_allocates(
 def test_repro_2105_a_cell_keeps_what_a_with_expression_stored(
         monkeypatch: pytest.MonkeyPatch) -> None:
     _holds("with", monkeypatch)
+
+
+def test_repro_2105_a_resume_value_outlives_its_clauses_with_expression(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The operation's result is computed before `with` runs (spec §7.5.2),
+    and nothing else holds a value the clause made.  d80bd764 prints `none`,
+    and `updated` where every allocation collects."""
+    source = _CHURN.replace("SIZE", "40000").replace("BLOCKS", "0") + """\
+private fn show(@Option<String> -> @String)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Option<String>.0 { Some(@String) -> short(@String.0), None -> "none" }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  handle[State<Option<String>>](@Option<String> = Some(string_concat("a", "b"))) {
+    get(@Unit) -> { resume(Some(string_concat("resu", "med"))) } with @Option<String> = {
+      let @Nat = string_length(string_repeat("z", 40000)) + string_length(string_repeat("y", 24)) + string_length(string_repeat("x", 5));
+      Some(string_concat("up", "dated"))
+    },
+    put(@Option<String>) -> { resume(()) }
+  } in {
+    IO.print(show(get(())))
+  }
+}
+"""
+    printed = [_prints(source, monkeypatch, eager=eager)
+               for eager in (False, True)]
+    assert printed == ["resumed", "resumed"]
+
+
+def test_repro_2105_a_resume_value_of_each_type_outlives_the_with(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    got = {}
+    for ty in ("data", "tuple", "option_int", "option_string"):
+        source, printed = _program(ty, "with_resumed")
+        got[ty] = (_prints(source, monkeypatch), printed)
+    assert {ty: ran for ty, (ran, _) in got.items()} == {
+        ty: printed for ty, (_, printed) in got.items()}
+
+
+def test_repro_2105_a_resume_value_outlives_the_guard_of_the_with(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `with` allocates nothing of its own: the refinement predicate
+    its store is checked against does."""
+    source, printed = _program("refined_option", "with_resumed")
+    spent = f"{{ {_SPEND} {TYPES['refined_option'].second} }}"
+    assert source.count(spent) == 1
+    source = source.replace(spent, TYPES["refined_option"].second)
+    assert _prints(source, monkeypatch) == printed
+
+
+def test_repro_2105_a_with_expression_keeps_the_value_a_put_replaced(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clause's captured state is the one reference to it."""
+    _holds("with_kept", monkeypatch)
 
 
 def test_repro_2105_an_enclosing_cell_keeps_its_value_under_a_nested_one(

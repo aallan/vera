@@ -1939,7 +1939,8 @@ class CallsHandlersMixin:
         # locals are pushed onto the shadow stack, so an allocating clause
         # body (or `with` expr) cannot free them: after the intrinsic store
         # the captured PRE-store value is in no cell, so its local is its
-        # only reference.
+        # only reference.  A `get` clause's `resume` value is pushed below,
+        # where the body leaves it, for the same reason.
         instructions: list[str] = []
 
         # put's argument — the op param, bound under the clause PATTERN's
@@ -2080,6 +2081,20 @@ class CallsHandlersMixin:
         # whose row the table lists at the argument (#1542), then the sign.
         with self._evaluating(site):
             if call.name == "get":
+                if cell.pointer:
+                    # The value is the operation's result, and it stays on
+                    # the operand stack while its own guard and the `with`
+                    # expression run (spec §7.5.2).  The checker types the
+                    # `resume` that left it `Unit`, so the scope that ends
+                    # the clause body re-roots nothing (#2105).
+                    result_local = self.alloc_local(cell.wasm_type)
+                    self.needs_alloc = True
+                    body_instrs = [
+                        *body_instrs,
+                        f"local.set {result_local}",
+                        *gc_shadow_push(result_local),
+                        f"local.get {result_local}",
+                    ]
                 resume_arg = self._tail_resume_arg(clause.body)
                 if resume_arg is not None:
                     body_instrs = self._emit_state_write_refine_guard(
