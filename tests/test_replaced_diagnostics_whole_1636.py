@@ -4341,8 +4341,8 @@ def test_e503_e505_a_binder_after_a_wildcard(tmp_path: Path) -> None:
                          "in 'f' may violate the refinement predicate `@Int.0 "
                          '> 0`.\n'
                          '  Counterexample:\n'
-                         '      @Option<P>.0 = Some(MkP(0, -9223372036854768089, '
-                         '-9223372036854754570))',
+                         '      @Option<P>.0 = Some(MkP(0, -9223372036854754570, '
+                         '-9223372036854768089))',
           'location': {'line': 13, 'column': 23, 'file': 'main.vera'},
           'source_line': '    Some(MkP(_, @Nat, @Pos)) -> nat_to_int(@Nat.0) + '
                          '@Pos.0,',

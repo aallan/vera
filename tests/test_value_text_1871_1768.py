@@ -988,7 +988,7 @@ def test_repro_the_emitters_no_template_rebinds_for_say_whose_names() -> None:
         "@Option<Int>", "@Option<Int>.0 == Some(0)"), "E505")
     assert _header(payload) == _RENAMED_HEADER, payload
     assert _block(payload) == ["@Option<Int>.0 = Some(0)"], payload
-    assert "the refinement `Option<{@Int | ...}>` writes on a component" in payload, payload
+    assert "the refinement `{@Int | ...}` writes on a component" in payload, payload
     for code, body in (
             ("E507", "let @Int = 0;\n  assert(@Int.0 == 1);\n  0"),
             ("E527", "let @Int = 5;\n  [1, 2][@Int.0]")):

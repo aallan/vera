@@ -59,7 +59,6 @@ from vera.types import (
     FLOAT64,
     INT,
     NAT,
-    NEVER,
     AdtType,
     FunctionType,
     PrimitiveType,
@@ -68,6 +67,7 @@ from vera.types import (
     base_type,
     contains_typevar,
     pretty_type,
+    yields_no_value,
 )
 
 if TYPE_CHECKING:
@@ -181,6 +181,9 @@ class Row:
     target: Type | None
     guard: Guard
     path: tuple[str, ...] = ()
+    #: For a component's row at a value: the type the value is held to,
+    #: which *path* starts from (*target* is what it states at the end).
+    whole: Type | None = None
     evaluation: Evaluation = BODY
     #: For a binder row: the value the binder takes apart.
     source: Source | None = None
@@ -585,6 +588,9 @@ class _Builder:
         #: handles, each with the evaluation it was met in: the sites its
         #: clauses are inlined at.
         self._handled: dict[int, list[tuple[ast.Expr, Evaluation]]] = {}
+        #: A pair of types, a target's and its source's, to whether a
+        #: refinement differs below it (`_differs_below`).
+        self._differing: dict[tuple[str, str], bool] = {}
         self._unevaluated: list[str] = []
         self._evaluation: list[Evaluation] = [BODY]
         #: ``id`` of a written refinement's predicate to the refinement and
@@ -643,6 +649,13 @@ class _Builder:
             and row.guard.check and row.evaluation == evaluation
             for row in self.rows)
 
+    def _yields_nothing(self, e: ast.Expr) -> bool:
+        """Whether the checker's type for *e* says it yields no value
+        (`types.yields_no_value`); an expression with no type is taken to
+        yield one, so its rows are kept."""
+        ty = self.sem(e)
+        return ty is not None and yields_no_value(ty)
+
     def narrows_nat_join(self, e: ast.Expr) -> bool:
         """A join narrows where any value leaf does: the checker types the
         join at the expected type and masks a narrowing arm.  A leaf the
@@ -651,7 +664,7 @@ class _Builder:
         `Never` narrows nothing either: there is no value to prove a fact
         of or to guard."""
         return any(self.narrows_nat(leaf) for leaf in narrowing.value_leaves(e)
-                   if self.sem(leaf) != NEVER)
+                   if not self._yields_nothing(leaf))
 
     def ftypes(self, ctor: str, ty: Type | None) -> tuple[Type, ...] | None:
         return self.typed.field_types_at(ctor, ty)
@@ -710,6 +723,7 @@ class _Builder:
         source: Source | None = None, answer: ast.Node | None = None,
         answer_path: tuple[str, ...] = (),
         answer_row: int | None = None, handed: bool = False,
+        whole: Type | None = None,
     ) -> int:
         """List one row; returns its id.  *answer* names the node whose
         row at *answer_path* answers this one (resolved once every row is
@@ -721,7 +735,7 @@ class _Builder:
         span = stage if stage is not None else node.span
         row = Row(
             id=len(self.rows), node=node, kind=kind, fn=self.fn,
-            target=target, guard=guard, path=path,
+            target=target, guard=guard, path=path, whole=whole,
             evaluation=self._evaluation[-1] if evaluation is None else evaluation,
             source=source, answered_by=answer_row, handed=handed,
             content_key=(self.fn, kind, _expr_text(node),
@@ -1081,13 +1095,14 @@ class _Builder:
         # A leaf of type `Never` (a `throw`) yields no value, so it is no
         # row; a body that yields none has no return row at all.
         if isinstance(ret_ty, RefinedType):
-            if self.sem(body) != NEVER:
+            if not self._yields_nothing(body):
                 self.add("refine_bind", body, target=ret_ty,
                          guard=self._refinement_guardable(ret_ty),
                          evaluation=RETURN)
         elif _is_nat(ret_ty):
             for leaf in return_leaves(body):
-                if self.sem(leaf) != NEVER and self.narrows_nat(leaf):
+                if (not self._yields_nothing(leaf)
+                        and self.narrows_nat(leaf)):
                     self.add("nat_bind", leaf, target=NAT, evaluation=RETURN)
         self._component_entry_rows(te, _strip(ret_ty), (), evaluation=RETURN)
 
@@ -1471,7 +1486,7 @@ class _Builder:
         if req is None or sem is None or key in self.done:
             return
         self.done.add(key)
-        if sem == NEVER:
+        if yields_no_value(sem):
             # A `throw` (or a join of them) yields no value: nothing to
             # prove a fact of, nothing to guard.
             return
@@ -1485,7 +1500,7 @@ class _Builder:
             if under_join:
                 return
             leaves = [leaf for leaf in narrowing.value_leaves(e)
-                      if self.sem(leaf) != NEVER]
+                      if not self._yields_nothing(leaf)]
             if isinstance(req, RefinedType):
                 if any(not _same_refinement(self.sem(leaf), req)
                        for leaf in leaves):
@@ -1696,8 +1711,8 @@ class _Builder:
                      if not tuple_path or not isinstance(rty, RefinedType)
                      else self._guard_at(e, rty) if decomposed and not store
                      else unguarded(REASON_TUPLE_UNDECOMPOSED))
-            self.add("refine_bind", e, target=rty, path=p, guard=guard,
-                     answer=boundary, answer_path=p)
+            self.add("refine_bind", e, target=rty, path=p, whole=_strip(req),
+                     guard=guard, answer=boundary, answer_path=p)
 
     def _tree_rows(
         self, tree: narrowing.Coercion, node: ast.Node, *,
@@ -1746,7 +1761,7 @@ class _Builder:
 
     def _refined_paths(
         self, req: Type | None, sem: Type | None, prefix: tuple[str, ...],
-        seen: frozenset[str] = frozenset(), recursive: bool = True,
+        seen: frozenset[str] = frozenset(),
     ) -> Iterator[tuple[tuple[str, ...], Type]]:
         """Positions below the head where *req* holds a refinement *sem*
         does not, each with the type the position is held to: the
@@ -1756,60 +1771,96 @@ class _Builder:
         is not walked again: the walk would not end.  It is held to its
         data type whole (#1930, spec §2.6.4), the one row standing for
         every level below it, where *sem* does not already state there
-        every refinement *req* does (its first level differs: one walk of
-        it, cut at its own recursive positions, finds a row).  A value of
-        the same type at the position has no row.  With *recursive*
-        False the cut yields nothing, which is that one walk's own cut,
-        and it is a repeated pair of types, the target's and the source's,
-        not the target's alone: a source whose instantiation comes round
-        more slowly than the target's (mutually recursive types that
-        rotate their parameters) differs only where the pair has not
-        repeated yet."""
-        if not isinstance(req, AdtType):
+        every refinement *req* does (`_differs_below`).  A value of the
+        same type at the position has no row.
+
+        A type below which nothing differs is not walked: a walk takes
+        every path through types that name each other, and the paths
+        multiply with each type (#1731).  So every path taken ends in a
+        row."""
+        if not isinstance(req, AdtType) or not self._differs_below(req, sem):
             return
-        key = repr(req) if recursive else f"{req!r} | {sem!r}"
+        key = repr(req)
         if key in seen:
-            if recursive and any(self._refined_paths(
-                    req, sem, (), recursive=False)):
-                yield prefix, req
+            yield prefix, req
             return
-        deeper = seen | {key}
-        sb = _strip(sem) if sem is not None else None
+        for step, comp, scomp in self._components(req, sem):
+            if isinstance(comp, RefinedType) and not _same_refinement(scomp, comp):
+                yield (*prefix, step), comp
+            yield from self._refined_paths(
+                _strip(comp), _strip(scomp), (*prefix, step), seen | {key})
+
+    def _differs_below(self, req: Type | None, sem: Type | None) -> bool:
+        """Whether a position below the head of *req*, at any depth, holds
+        a refinement the source type *sem* does not hold there.
+
+        Each pair of types, the target's and the source's, is visited once.
+        The pair, and not the target alone: a source whose instantiation
+        comes round more slowly than the target's (mutually recursive types
+        that rotate their parameters) differs only where the pair has not
+        repeated yet.  The pairs are finite, as every instance a checked
+        data type reaches is (E129)."""
+        visited: set[tuple[str, str]] = set()
+        if self._difference_reachable(req, sem, visited):
+            return True
+        # Nothing was found from any pair visited, so each has the answer.
+        self._differing.update(dict.fromkeys(visited, False))
+        return False
+
+    def _difference_reachable(
+        self, req: Type | None, sem: Type | None,
+        visited: set[tuple[str, str]],
+    ) -> bool:
+        """One step of `_differs_below`'s walk, *visited* shared by every
+        step of the call.  True is remembered for the pair; False is the
+        caller's to remember, since a pair met again inside its own walk
+        answers False there whatever the walk goes on to find."""
+        if not isinstance(req, AdtType):
+            return False
+        pair = (repr(req), repr(sem))
+        known = self._differing.get(pair)
+        if known is not None:
+            return known
+        if pair in visited:
+            return False
+        visited.add(pair)
+        if any((isinstance(comp, RefinedType)
+                and not _same_refinement(scomp, comp))
+               or self._difference_reachable(
+                   _strip(comp), _strip(scomp), visited)
+               for _step, comp, scomp in self._components(req, sem)):
+            self._differing[pair] = True
+            return True
+        return False
+
+    def _components(
+        self, req: AdtType, sem: Type | None,
+    ) -> Iterator[tuple[str, Type, Type | None]]:
+        """The positions one level below *req*, each with its step, its type
+        and the type the source *sem* has there (``None`` where it has
+        none): a `Tuple`'s components, a container's elements, and every
+        constructor's fields."""
+        source = sem if isinstance(sem, AdtType) else None
         if req.name == "Tuple":
+            have = source.type_args if source is not None else ()
             for i, comp in enumerate(req.type_args):
-                scomp = (sb.type_args[i]
-                         if isinstance(sb, AdtType) and len(sb.type_args) > i
-                         else None)
-                step = (f"Tuple.{i}",)
-                if isinstance(comp, RefinedType) and not _same_refinement(scomp, comp):
-                    yield prefix + step, comp
-                yield from self._refined_paths(
-                    _strip(comp), scomp, prefix + step, deeper, recursive)
+                yield f"Tuple.{i}", comp, (have[i] if i < len(have) else None)
             return
         if req.name in carriers.CARRIER_POSITIONS:
+            elements = {c.kind: c.element_type
+                        for c in carriers.element_carriers(source)}
             for carrier in carriers.element_carriers(req):
-                scar = {c.kind: c for c in carriers.element_carriers(sb)}.get(carrier.kind)
-                sel = scar.element_type if scar else None
-                step = (carrier.kind,)
-                if (isinstance(carrier.element_type, RefinedType)
-                        and not _same_refinement(sel, carrier.element_type)):
-                    yield prefix + step, carrier.element_type
-                yield from self._refined_paths(
-                    _strip(carrier.element_type), sel, prefix + step, deeper,
-                    recursive)
+                yield (carrier.kind, carrier.element_type,
+                       elements.get(carrier.kind))
             return
         for ctor in self.ctors(req.name):
-            fr = self.ftypes(ctor, req)
-            fs = self.ftypes(ctor, sb) if isinstance(sb, AdtType) else None
-            if fr is None:
+            fields = self.ftypes(ctor, req)
+            if fields is None:
                 continue
-            for i, f in enumerate(fr):
-                sf = fs[i] if fs is not None and i < len(fs) else None
-                step = (f"{ctor}.{i}",)
-                if isinstance(f, RefinedType) and not _same_refinement(sf, f):
-                    yield prefix + step, f
-                yield from self._refined_paths(
-                    _strip(f), sf, prefix + step, deeper, recursive)
+            have = (self.ftypes(ctor, source) or ()
+                    if source is not None else ())
+            for i, comp in enumerate(fields):
+                yield f"{ctor}.{i}", comp, (have[i] if i < len(have) else None)
 
     # -- binders --------------------------------------------------------
 

@@ -46,6 +46,7 @@ from vera.types import (
     TypeVar,
     base_type,
     erases_to_unit,
+    yields_no_value,
     BOOL,
     FLOAT64,
     INT,
@@ -913,7 +914,11 @@ _CMP_OPS: dict[ast.BinOp, str] = {
     ast.BinOp.GE: ">=",
 }
 
-_BOOL_OPS: set[ast.BinOp] = {ast.BinOp.AND, ast.BinOp.OR, ast.BinOp.IMPLIES}
+BOOL_OPS: set[ast.BinOp] = {ast.BinOp.AND, ast.BinOp.OR, ast.BinOp.IMPLIES}
+
+#: What the name of a branch's condition begins with where nothing states
+#: the condition (`SmtContext.stated`).
+_UNSTATED = "_unstated_condition_"
 
 #: The primitive bases whose refinement predicates the solver may state over
 #: a term: each has an SMT sort and the base's own semantics (`Nat`'s `>= 0`
@@ -1259,6 +1264,21 @@ def _validated_budget(value: int | str, source: str) -> int:
 Z3_MAX_TIMEOUT_MS = 2**32 - 1
 
 
+@dataclass
+class RangedValue:
+    """A data value whose type's ranges are stated of it as one fact, or
+    read at it (#1731, ``ContractVerifier._note_ranges``)."""
+
+    #: The value, held so its id is not reused while the record stands.
+    term: z3.ExprRef
+    #: The index variables of the element quantifiers it stands under.
+    bound: tuple[z3.ExprRef, ...]
+    #: Whether its own level can be read out of the fact.
+    read: bool = False
+    #: The keys of the types the fact is written of it at.
+    written: set[str] = field(default_factory=set)
+
+
 class SmtContext:
     """Z3 solver context with AST-to-Z3 expression translation."""
 
@@ -1338,6 +1358,28 @@ class SmtContext:
         #: a call's guard omits a fact this holds (`A and (A implies F)` is
         #: `A and F`).
         self.standing_premises: tuple[z3.ExprRef, ...] = ()
+        #: The premises `_standing_keys` was built from, and their keys
+        #: (`holds_as_premise`).
+        self._standing_keys: tuple[
+            tuple[z3.ExprRef, ...], frozenset[int]] = ((), frozenset())
+        #: Each term `alpha_key` has read, by id, held beside its key so the
+        #: id is not freed and reused while the key stands; and the number
+        #: of each form that holds a quantifier.
+        self._alpha_keys: dict[int, tuple[z3.ExprRef, int]] = {}
+        self._alpha_forms: dict[tuple[object, ...], int] = {}
+        #: By sort: the data types whose ranges are stated of a value of it,
+        #: and those values by id (#1731, ``ContractVerifier._note_ranges``).
+        self.range_types: dict[int, dict[str, Type]] = {}
+        self.range_values: dict[int, dict[int, RangedValue]] = {}
+        #: The values a call's argument was followed through to the ranges
+        #: it earns, by id, type and whether they were asked of it
+        #: (``ContractVerifier._earn_ranges``), each held beside its id.
+        self.range_earned: dict[tuple[int, str, bool], z3.ExprRef] = {}
+        #: The elements an array literal was written with, by the id of the
+        #: constant that stands for it, held beside its id: the axioms that
+        #: relate the two are not read back out of the solver.
+        self.literal_elements: dict[
+            int, tuple[z3.ExprRef, tuple[z3.ExprRef, ...]]] = {}
         #: The function's parameters, each constant with its declared type
         #: (#1928): a call's guard also omits what the caller's premise
         #: states of a component of one, read off the parameter's type.
@@ -1351,8 +1393,9 @@ class SmtContext:
         # (`_named`), so a second key at one span takes a suffix rather than
         # the first key's constant; a call's result and a literal's constant
         # are named through the same table.
+        # Each is held with every point its type's facts are stated at.
         self._stand_ins: dict[
-            tuple[Any, ...], tuple[z3.ExprRef, Point]] = {}
+            tuple[Any, ...], tuple[z3.ExprRef, list[Point]]] = {}
         self._names: dict[str, dict[Any, str]] = {}
         #: The ast ids of the terms a refutation may not rest on (#1696, R4):
         #: every stand-in, a call result or literal built on one, and a
@@ -1360,12 +1403,15 @@ class SmtContext:
         self._tainted_ids: set[int] = set()
         #: The ast ids of the path conditions that are BRANCH premises: an
         #: `if`'s condition, a `match` arm's pattern and the earlier arms'
-        #: negations, a short-circuit operand's premise (`_branch_premise`).
+        #: negations, a short-circuit operand's premise (:meth:`branch`).
         #: An obligation under one of these runs only where the premise
         #: says, so a premise that reads a stand-in is a place a refutation
         #: rests (R4); a fact the verifier pushes beside them — a
         #: top-level `assert`'s, checked at run time — is not.
         self._branch_premise_ids: set[int] = set()
+        #: Every branch condition nothing states (`stated`), each true where
+        #: the run enters its branch; `_attempt_refutation` reads them.
+        self._unstated: list[z3.BoolRef] = []
         #: The terms behind both id sets, held so that Z3 cannot collect
         #: one and give its id to a later term (CodeRabbit, PR #1833).
         self._id_holders: list[z3.ExprRef] = []
@@ -1459,18 +1505,6 @@ class SmtContext:
         # nothing about the projection — a callee's `ensures` and the
         # function's own `requires` lost what they state about a payload.
         self._guarded_values: list[tuple[z3.ExprRef, z3.ExprRef]] = []
-        # #1480 review: what `_path_conditions` lacks for an UNDER-
-        # approximation of the point the translation has reached, one entry
-        # per branch the translation entered where it lacks something.  A
-        # `match` arm's own condition is pushed without the negation of the
-        # earlier arms' (and a nested pattern's is its outer constructor
-        # alone, #1562), so the path conditions over-approximate where an arm
-        # runs: right for a premise, wrong for the antecedent of a fact about
-        # what the arm's bind established.  An entry is the missing
-        # conjunct, or None where no under-approximation exists: an arm whose
-        # own condition is inexact.  A default arm's path already holds the
-        # negation of every earlier arm's.  Read by `_arm_guarded_binders`.
-        self._reach_extras: list[z3.ExprRef | None] = []
         # Optional hook (injected by the verifier) answering whether a term
         # is, or embeds, a placeholder one of its walks bound for a `let`, a
         # destructure or a `match` binder whose value does not translate —
@@ -1526,6 +1560,11 @@ class SmtContext:
         # ([z3 fact], [z3 range fact]).  None when no verifier is driving
         # (pure-SMT tests).
         self._call_binding_hook: Any = None
+        # Optional hook (injected by the verifier) told of each construction
+        # the program writes, so that the ranges its type states can be read
+        # of it (#1731, ``ContractVerifier._read_ranges``).  Signature
+        # (smt, type, term).  None when no verifier is driving.
+        self._construction_hook: Any = None
         # Optional hook (injected by the verifier) returning what a call's
         # declared return type says about its result beyond its head
         # refinement (#1706): the refinements written INSIDE it, an
@@ -2045,11 +2084,10 @@ class SmtContext:
         For a translation that re-reads code another walk has already
         obligated under the right facts: the recursive-call walk re-reads a
         function's body to find its calls, and the arguments of a tail call
-        it found, without the path conditions the body walk held.  Whatever
-        it finds at a call is a repeat at best and a check under the wrong
-        facts at worst, so every violation, demotion and discharge recorded
-        inside the block is dropped on exit.  Outcomes already pending when
-        the block is entered are kept.
+        it found.  Whatever it finds at a call is a repeat, so every
+        violation, demotion and discharge recorded inside the block is
+        dropped on exit.  Outcomes already pending when the block is entered
+        are kept.
         """
         marks = (len(self._call_violations), len(self._call_demotions),
                  len(self._call_discharges))
@@ -2060,64 +2098,108 @@ class SmtContext:
             del self._call_demotions[marks[1]:]
             del self._call_discharges[marks[2]:]
 
-    def right_operand_premise(
-        self, op: ast.BinOp, left: z3.ExprRef | None,
-    ) -> z3.ExprRef:
-        """What holds wherever the right operand of `left op right` is
-        evaluated, `op` being `&&`, `||` or `==>` (§4.6, #1501): the left
-        operand for `&&` and `==>`, and its negation for `||`.
-
-        A left operand that does not translate is stood for by a fresh
-        Boolean.  Nothing states its value, so an obligation in the right
-        operand is asked as it would be with no premise, and a fact learned there
-        (a callee's assumed `ensures`, a guarded binder's predicate) holds
-        only where the stand-in does: assumed bare, it would hold on the runs
-        where the left operand decides and the right one never runs.
-        """
-        if left is None:
-            return z3.Bool(self._fresh_name("unstated_operand"))
-        return z3.Not(left) if op == ast.BinOp.OR else left
-
-    def short_circuit_premise(
-        self, expr: ast.BinaryExpr, env: SlotEnv,
-    ) -> z3.ExprRef | None:
-        """The premise of *expr*'s right operand, for a walk that descends
-        the operands itself, or None when *expr* is no `&&`, `||` or `==>`.
-
-        The left operand is translated here only to state the premise: the
-        walk's own descent of it obligates what it evaluates, so no
-        call-site outcome of this translation is kept.
-        """
-        if expr.op not in _BOOL_OPS:
-            return None
-        with self.call_outcomes_discarded():
-            left = self.translate_expr(expr.left, env)
-        return self.right_operand_premise(expr.op, left)
-
     @contextlib.contextmanager
-    def premise(self, fact: z3.ExprRef | None) -> Iterator[None]:
-        """Hold *fact* on the path conditions for the block, as an `if` arm
-        holds its condition, and restore them on exit; None holds nothing."""
+    def branch(self, condition: z3.ExprRef | None) -> Iterator[None]:
+        """Enter code a run can skip, a branch of an `if`, an arm of a
+        `match` or the right operand of `&&`, `||` or `==>`: *condition*, when
+        a run enters it, is a path condition for the block.
+
+        The one way in, for the translation and for every walk the verifier
+        makes, because `_path_conditions` is the one record of where a fact
+        learned below holds (`_guard_fact`): a branch entered another way
+        gives what it learns to the code beside it and after it (#2072).  So
+        None, a condition with no term, holds one nothing states
+        (`stated`) and never holds nothing.
+
+        A branch premise is one a refutation rests on where it reads a
+        stand-in (#1696, R4; `_branch_premise_ids`).  What a block
+        establishes for its own rest (an `assert`, a `let`'s predicate) is a
+        path condition that is not one, and is no way into a branch."""
+        condition = self.stated(condition)
         depth = len(self._path_conditions)
-        if fact is not None:
-            self.branch_premise(fact)
+        self._path_conditions.append(condition)
+        self._branch_premise_ids.add(condition.get_id())
+        self._id_holders.append(condition)
         try:
             yield
         finally:
             del self._path_conditions[depth:]
 
-    def branch_premise(self, condition: z3.ExprRef) -> None:
-        """Push *condition* as a branch premise: a path condition under
-        which the obligations of a branch, an arm or a short-circuit
-        operand are asked, and which a refutation rests on where it reads
-        a stand-in (#1696, R4; `_branch_premise_ids`).  The translation
-        and the verifier's walks push every such condition through here,
-        and pop it as they do any path condition; a fact a block
-        establishes (an `assert`, a `let`'s predicate) is a path condition
-        that is not a branch premise."""
-        self._path_conditions.append(condition)
-        self._branch_premise_ids.add(condition.get_id())
-        self._id_holders.append(condition)
+    def stated(self, condition: z3.ExprRef | None) -> z3.ExprRef:
+        """*condition*, or where it has no term a fresh Boolean that says
+        the run enters the branch.
+
+        Nothing states the Boolean's value, so inside the branch, where it
+        is a premise, a goal is asked as it would be with none, and proved
+        or refuted alike.  A fact learned there holds only where the Boolean
+        does, which outside the branch nothing says, so it proves nothing
+        there.  Nor may a refutation rest on the branch's not being entered:
+        `_attempt_refutation` asks it with every one of these true."""
+        if condition is not None:
+            return condition
+        self._fresh_counter += 1
+        entered = z3.Bool(f"{_UNSTATED}{self._fresh_counter}")
+        self._unstated.append(entered)
+        return entered
+
+    def side_conditions(
+        self, condition: z3.ExprRef | None,
+    ) -> tuple[z3.ExprRef, z3.ExprRef]:
+        """When each side of an `if` runs, `then` first: *condition* and its
+        negation.
+
+        Where it has no term, each side has a `stated` condition of its own,
+        since a refutation is asked with every side entered, and the negation
+        of the first would say that `else` is not.  The second also holds
+        wherever the first does not, since one side runs, so what both
+        sides teach is proved after the `if`, as it is where the condition
+        has a term."""
+        if condition is not None:
+            return condition, z3.Not(condition)
+        then_runs = self.stated(None)
+        return then_runs, z3.Or(self.stated(None), z3.Not(then_runs))
+
+    def right_operand_condition(
+        self, op: ast.BinOp, left: z3.ExprRef | None,
+    ) -> z3.ExprRef:
+        """When the right operand of `left op right` is evaluated, `op`
+        being `&&`, `||` or `==>` (§4.6, #1501): where the left operand holds
+        for `&&` and `==>`, and where it does not for `||`."""
+        if left is None:
+            return self.stated(None)
+        return z3.Not(left) if op == ast.BinOp.OR else left
+
+    def right_operand_condition_in(
+        self, expr: ast.BinaryExpr, env: SlotEnv,
+    ) -> z3.ExprRef:
+        """:meth:`right_operand_condition` for a walk that descends *expr*'s
+        operands itself.  The left operand is translated here only to state
+        the condition: the walk's own descent of it obligates what it
+        evaluates, so no call-site outcome of this translation is kept."""
+        with self.call_outcomes_discarded():
+            left = self.translate_expr(expr.left, env)
+        return self.right_operand_condition(expr.op, left)
+
+    def arm_condition(
+        self, readings: Sequence[PatternCondition], index: int,
+    ) -> z3.ExprRef:
+        """When arm *index* of a `match` runs, its patterns read as
+        *readings*, in order: its own pattern matches and no earlier one did,
+        because the compiled `match` tries its arms in order.
+
+        Only an exact earlier condition is negated: an inexact one holds of
+        values its arm does not take, and its negation would leave out runs
+        that reach this arm.  Where that, or this arm's own pattern, leaves
+        something unsaid, the rest is stood for (`stated`) beside what is
+        known: the known part alone holds on runs that take another arm."""
+        own, earlier = readings[index], readings[:index]
+        parts = [z3.Not(r.condition) for r in earlier
+                 if r.exact and r.condition is not None]
+        if own.condition is not None:
+            parts.append(own.condition)
+        if not own.exact or not all(r.exact for r in earlier):
+            parts.append(self.stated(None))
+        return parts[0] if len(parts) == 1 else z3.And(*parts)
 
     def _record_call_demotion(
         self,
@@ -2960,8 +3042,8 @@ class SmtContext:
         assumed under it.  The value is still `And`, `Or` or `Implies`.
         """
         left = self.translate_expr(expr.left, env)
-        if expr.op in _BOOL_OPS:
-            with self.premise(self.right_operand_premise(expr.op, left)):
+        if expr.op in BOOL_OPS:
+            with self.branch(self.right_operand_condition(expr.op, left)):
                 right = self.translate_expr(expr.right, env)
         else:
             right = self.translate_expr(expr.right, env)
@@ -3305,6 +3387,8 @@ class SmtContext:
             "_lit", expr, tuple(e.get_id() for e in element_z3s))
         lit_const = z3.Const(lit_name, array_sort)
         self._vars[lit_name] = lit_const
+        self.literal_elements[lit_const.get_id()] = (
+            lit_const, tuple(element_z3s))
         if any(self._mentions_stand_in(e) for e in element_z3s):
             # An element the translation had no term for is a stand-in, and
             # the literal is built on it: a refutation over the literal's
@@ -3361,15 +3445,21 @@ class SmtContext:
             return None
 
         # Translate then-branch with cond as path condition
-        self.branch_premise(cond)
-        then = self.translate_expr(expr.then_branch, env)
-        self._path_conditions.pop()
+        then_runs, else_runs = self.side_conditions(cond)
+        with self.branch(then_runs):
+            then = self.translate_expr(expr.then_branch, env)
 
         # Translate else-branch with Not(cond) as path condition
-        self.branch_premise(z3.Not(cond))
-        else_ = self.translate_expr(expr.else_branch, env)
-        self._path_conditions.pop()
+        with self.branch(else_runs):
+            else_ = self.translate_expr(expr.else_branch, env)
 
+        ends = [self._ends_the_run(branch)
+                for branch in (expr.then_branch, expr.else_branch)]
+        if all(ends):
+            return None
+        if any(ends):
+            thrown, value = (cond, else_) if ends[0] else (z3.Not(cond), then)
+            return value if self._completed(expr, [thrown]) else None
         if then is None or else_ is None:
             return None
         if not _sorts_agree(then, else_):
@@ -3391,6 +3481,47 @@ class SmtContext:
             # crash removed, not a soundness guarantee added.
             return None
         return z3.If(cond, then, else_)
+
+    def _ends_the_run(self, arm: ast.Expr) -> bool:
+        """Whether *arm*, a branch of an `if` or an arm of a `match`, yields
+        no value, by the type the checker recorded for it
+        (`types.yields_no_value`): a `throw`, an `IO.exit`, a block or a join
+        that ends in one.  An arm that yields a value this translation cannot
+        state is not one, and leaves the join untranslated."""
+        hook = self._recorded_type_hook
+        found = hook(arm) if hook is not None else None
+        return found is not None and yields_no_value(found)
+
+    def _completed(
+        self, expr: ast.IfExpr | ast.MatchExpr, thrown: list[z3.ExprRef],
+    ) -> bool:
+        """Learn, at the exit of the join *expr*, that no arm that ends the
+        run was taken, each one's condition given in *thrown* (#2072).
+
+        The join's value is the other arms' alone, and this is what makes it
+        so: a run has the value only past the join, and past it these
+        conditions are false.  The fact is held as any other learned there
+        is: under the branches and the call bindings around it
+        (`_guard_fact`), from the join's exit to the last point that may read
+        it.  A `throw` leaves the handled body it is in for the clause, so
+        there the fact ends with that body, and neither the clause, the code
+        after the `handle` nor the `ensures` reads it.  With no `handle`
+        around the join the `ensures` does, and a run that threw never
+        reaches one.  A join whose every arm ends the run has no exit, so it
+        does not ask: it has no value and learns nothing.
+
+        False, and nothing learned, where the fact cannot be held so: the
+        join has no point in the body (a contract's), or a condition reads a
+        stand-in.  A refutation past such a join would rest on the stand-in
+        letting the run through, and its value is not the solver's to choose
+        (#1696, R4), so the join stays a stand-in of its type."""
+        if self._point_of(expr) is None or any(
+                self._reads_a_stand_in(taken) for taken in thrown):
+            return False
+        with self.stamped_at(expr, entry=False):
+            for taken in thrown:
+                self.assume(self._guard_fact(z3.Not(taken)))
+        return True
 
     def _translate_handle(
         self, expr: ast.HandleExpr, env: SlotEnv,
@@ -4602,6 +4733,62 @@ class SmtContext:
             return None
         return facts[0] if len(facts) == 1 else z3.And(*facts)
 
+    def alpha_key(self, term: z3.ExprRef) -> int:
+        """A number two terms share exactly when they are the same formula
+        up to the names of their bound variables (#1928, #1731).
+
+        Z3 holds one term for each formula, so a term with no quantifier in
+        it is numbered by its own id.  A quantifier's bound variables are de
+        Bruijn indices in its body, and the names beside them are what keeps
+        two of the same meaning apart, so a term that holds a quantifier is
+        numbered by its form: the quantifier's kind and its variables'
+        sorts, or the application's symbol, over the numbers of the parts.
+        Those numbers are negative, so none is an id.
+
+        Each subterm is read once until :py:meth:`reset`, so asking whether a
+        fact is one of many costs the fact and not the many."""
+        keys = self._alpha_keys
+        stack = [term]
+        while stack:
+            cur = stack[-1]
+            cur_id = cur.get_id()
+            if cur_id in keys:
+                stack.pop()
+                continue
+            quantified = z3.is_quantifier(cur)
+            parts = [cur.body()] if quantified else cur.children()
+            ids = [part.get_id() for part in parts]
+            missing = [part for part, i in zip(parts, ids) if i not in keys]
+            if missing:
+                stack.extend(missing)
+                continue
+            stack.pop()
+            below = tuple(keys[i][1] for i in ids)
+            form: tuple[object, ...]
+            if quantified:
+                form = (cur.is_forall(), cur.is_lambda(),
+                        tuple(cur.var_sort(i).get_id()
+                              for i in range(cur.num_vars())), below)
+            elif below == tuple(ids):
+                keys[cur_id] = (cur, cur_id)
+                continue
+            else:
+                form = (cur.decl().get_id(), below)
+            keys[cur_id] = (cur, self._alpha_forms.setdefault(
+                form, -1 - len(self._alpha_forms)))
+        return keys[term.get_id()][1]
+
+    def holds_as_premise(self, fact: z3.ExprRef) -> bool:
+        """Whether *fact* is one of :attr:`standing_premises`, up to the
+        names of its bound variables.  The premises are numbered once, not
+        once a question."""
+        premises, keys = self._standing_keys
+        if premises is not self.standing_premises:
+            premises = self.standing_premises
+            keys = frozenset(self.alpha_key(f) for f in premises)
+            self._standing_keys = (premises, keys)
+        return self.alpha_key(fact) in keys
+
     def _statable_part(self, fact: z3.ExprRef) -> z3.ExprRef | None:
         """*fact* without the conjuncts that mention a stand-in, or None when
         nothing of it is left (#1696).
@@ -4815,15 +5002,19 @@ class SmtContext:
                base_only)
         stamp = self._current_stamp()
         found = self._stand_ins.get(key)
-        if found is not None and stamp.at <= found[1].until:
+        if found is not None and any(
+                stated.at <= stamp.at <= stated.until for stated in found[1]):
             return found[0]
-        # Met first, or met again past the last point its facts hold at
-        # (#2074): a contract's node read under the same arguments in a
-        # handled body and after the `handle`.  The value exists there too,
-        # so what its type states of it is stated again, at this point; one
-        # key is one name (`_named`), so it is the same constant.
+        # Met first, or met again at a point none of its facts holds at: past
+        # the last point of each (#2074: a contract's node read under the same
+        # arguments in a handled body and after the `handle`), or before the
+        # first (a call's own reading of its callee's contract comes before
+        # the row of its argument, which is asked at an earlier point).  The
+        # value exists there too, so what its type states of it is stated
+        # again, at this point; one key is one name (`_named`), so it is the
+        # same constant.  Every point is kept, so none is stated at twice.
         const = z3.Const(self._named(f"_opaque_{tag}", node, key), sort)
-        self._stand_ins[key] = (const, stamp)
+        self._stand_ins.setdefault(key, (const, []))[1].append(stamp)
         self._taint(const)
         facts = (self._base_facts(
                      const,
@@ -4844,9 +5035,12 @@ class SmtContext:
             # the second attempt only.  The ranges hold the base's fact: a
             # `Nat`'s are its `>= 0` and its ceiling (`_invariant_at`).
             stated_ids = {f.get_id() for f in self._ranges(const, ty)}
-            for f in facts:
-                if f.get_id() not in stated_ids:
-                    self.withhold(f)  # #1925: at the stand-in's point
+            # Each is held from this point (#1925), and not through `withhold`,
+            # which reads a fact held twice from its later point alone: the
+            # stand-in's type is true of it at every point it is stated at,
+            # so a row is offered the same facts whichever point came first.
+            self._tainted_facts.extend(
+                (f, stamp) for f in facts if f.get_id() not in stated_ids)
             facts = [f for f in facts if f.get_id() in stated_ids]
         for stated in facts:
             self.assume(stated)
@@ -4953,17 +5147,15 @@ class SmtContext:
         `taken ⟹ (fresh == term ∧ P(fresh))` to a query that reads it, and
         the bind's own obligation is over *term*, which never reads the
         fresh value, so the predicate never proves the guard it stands
-        behind.  Only where the translation knows where it stands
-        (`reach_conditions`), as an arm's binders are bound.
+        behind.
         """
         hook = self._guarded_binder_hook
-        reach = self.reach_conditions()
-        if hook is None or reach is None:
+        if hook is None:
             return term
         # The bind's fact holds where the bind runs: under the path to it
         # and the bindings of the calls being modelled (`_guard_fact`'s
         # rule), never on a path the bind is not on.
-        reach = [*reach, *self._call_bindings]
+        reach = [*self._path_conditions, *self._call_bindings]
         pattern = ast.BindingPattern(type_expr=te, span=te.span)
         guarded = hook(value, term, pattern, self, reach)
         return cast("z3.ExprRef", guarded.get(term.get_id(), term))
@@ -4978,8 +5170,7 @@ class SmtContext:
         gives a `let` its own, the destructure read as the constructor
         pattern it is."""
         hook = self._guarded_binder_hook
-        reach = self.reach_conditions()
-        if hook is None or reach is None:  # pragma: no mutate — equivalent: the verifier sets the hook on every context whose translation knows where it stands, so one is never present without the other
+        if hook is None:  # pragma: no mutate — equivalent: the verifier sets the hook on every context whose destructures it translates
             return components
         # A destructure binds its value's one constructor (E311 refuses one
         # over a type with several), the one the caller projected, by the
@@ -4996,7 +5187,7 @@ class SmtContext:
             span=stmt.span,  # pragma: no mutate — equivalent: as above, no reader of the pattern reads its span
         )
         guarded: dict[int, z3.ExprRef] = hook(
-            stmt.value, term, pattern, self, reach)
+            stmt.value, term, pattern, self, [*self._path_conditions])
         return [guarded.get(c.get_id(), c) for c in components]
 
     def _named(self, base: str, node: ast.Node, key: Any) -> str:
@@ -5407,14 +5598,14 @@ class SmtContext:
 
     def _arm_source_facts(
         self, scrutinee_ast: ast.Expr, scrutinee_z3: z3.ExprRef,
-        pattern: ast.Pattern, guard: z3.ExprRef | None,
+        pattern: ast.Pattern,
     ) -> list[z3.ExprRef]:
         """Source-type facts to assume while translating *pattern*'s arm body —
         via the verifier-injected ``_subpattern_fact_hook`` — so a call
         precondition inside the arm sees a refined sub-pattern binding's
         invariant (CR PR-review).  Empty when no hook is set (pure-SMT tests)
-        or the pattern is not a constructor pattern.  *guard* is the
-        condition the arm is taken under (None for an irrefutable one)."""
+        or the pattern is not a constructor pattern.  Called inside the
+        arm (:meth:`branch`)."""
         if (self._subpattern_fact_hook is None
                 or not isinstance(pattern, ast.ConstructorPattern)):
             return []
@@ -5434,10 +5625,7 @@ class SmtContext:
         # (PR #1933 review), a withheld one on the second, as #1706 closed
         # for the facts the arm returns.  Held without the path, it was
         # read in the other branch of an `if` and after it (#1925).
-        self._hold_published(
-            kept_from, withheld_from,
-            lambda fact: self._guard_fact(
-                fact if guard is None else z3.Implies(guard, fact)))
+        self._hold_published(kept_from, withheld_from, self._guard_fact)
         return list(facts) if facts else []
 
     def _assume_destructure_readings(
@@ -5486,166 +5674,99 @@ class SmtContext:
         if not arms:  # pragma: no cover
             return None
 
-        # Collect preceding arm conditions for the default case
         readings = [self._pattern_condition(scrutinee, arm.pattern)
                     for arm in arms]
-        conds = [r.condition for r in readings]
-        exact = [r.exact for r in readings]
-        # The default arm runs where no earlier arm matched, which only an
-        # exact condition's negation under-states: an inexact one's would
-        # leave out runs that reach the default arm.
-        preceding_conds: list[z3.ExprRef] = [
-            r.condition for r in readings[:-1]
-            if r.exact and r.condition is not None]
 
-        # Translate last arm body (default case)
-        last_env = self._bind_pattern(
-            scrutinee, arms[-1].pattern, env,
-            self._arm_guarded_binders(
-                expr, scrutinee, len(arms) - 1, conds, exact))
-        if last_env is None:
-            return None
-
-        # Default arm: none of the preceding patterns matched
-        for pc in preceding_conds:
-            self.branch_premise(z3.Not(pc))
         # #1925: the arms are translated last first, so an arm's facts are
         # stamped at its body's entry, which is after every row of the arms
         # before it in evaluation order: those rows do not read them.
-        with self.stamped_at(arms[-1].body, entry=True):
-            last_facts = self._arm_source_facts(
-                expr.scrutinee, scrutinee, arms[-1].pattern,
-                z3.And(*[z3.Not(pc) for pc in preceding_conds])
-                if preceding_conds else None)
-            for f in last_facts:
-                # Global implication: the fact holds whenever THIS (default)
-                # arm is taken — the path to the `match` reached and no
-                # preceding pattern matched, both in the path conditions
-                # `_guard_fact` reads — so the refined-RETURN goal (checked
-                # after this match translates, once path conditions have
-                # popped) can use `arm-taken => fact`, not only the in-arm
-                # precondition checks that read `_path_conditions` live (CR
-                # PR-review), and a row on a path that does not take the
-                # arm cannot (#1925).
-                self.assume(self._guard_fact(f))
-        # Pushed after every one is assumed, so no fact is guarded by
-        # itself (`_guard_fact` reads the path conditions).
-        self._path_conditions.extend(last_facts)
-        result = self.translate_expr(arms[-1].body, last_env)
-        for _ in last_facts:
-            self._path_conditions.pop()
-        for _ in preceding_conds:
-            self._path_conditions.pop()
-
-        if result is None:
+        #
+        # The last arm is the default, and an arm that ends the run is no arm
+        # of the value (#2072): it is read for what it checks and learns, and
+        # its condition is false past the join, whether or not the other
+        # arms' value has a term (a `()` has none).
+        ends = [self._ends_the_run(arm.body) for arm in arms]
+        result: z3.ExprRef | None = None
+        stated = True
+        for index in reversed(range(len(arms))):
+            cond, exact = readings[index].condition, readings[index].exact
+            if index < len(arms) - 1 and (cond is None or not exact):
+                return None
+            entered, body = self._translate_arm(
+                expr, scrutinee, readings, index, env)
+            if not entered:
+                return None
+            if ends[index]:
+                continue
+            if body is None:
+                if not any(ends):
+                    return None
+                stated = False
+            elif stated:
+                result = body if result is None else z3.If(cond, body, result)
+        if all(ends):
             return None
+        if any(ends) and not (
+                all(readings[i].exact for i, end in enumerate(ends) if end)
+                and self._completed(expr, [
+                    self.arm_condition(readings, i)
+                    for i, end in enumerate(ends) if end])):
+            return None
+        return result if stated else None
 
-        # Wrap preceding arms in z3.If(condition, body, previous)
-        for index in reversed(range(len(arms) - 1)):
-            arm = arms[index]
-            cond = conds[index]
-            if cond is None or not exact[index]:
-                return None
-            arm_env = self._bind_pattern(
-                scrutinee, arm.pattern, env,
-                self._arm_guarded_binders(
-                    expr, scrutinee, index, conds, exact))
-            if arm_env is None:  # pragma: no cover
-                return None
-
-            # The arm runs only where no earlier arm matched (#1696, R3;
-            # #1571's twin): a fact learned in it, a callee's `ensures`, is
-            # assumed under the earlier arms' negations as under its own
-            # pattern, and a precondition in it is checked under them.  Only
-            # an exact earlier condition is negated, as for the default arm:
-            # the arms translate last to first, so an inexact earlier one
-            # is met after this arm, and its negation would exclude runs
-            # that reach it (CodeRabbit, PR #1833).
-            earlier = [z3.Not(c) for c, e in zip(conds[:index], exact[:index])
-                       if c is not None and e]
-            self.branch_premise(z3.And(*earlier, cond) if earlier else cond)
-            self._reach_extras.append(self._arm_reach(conds, index))
-            with self.stamped_at(arm.body, entry=True):  # #1925, as above
-                arm_facts = self._arm_source_facts(
-                    expr.scrutinee, scrutinee, arm.pattern, cond)
-                for f in arm_facts:
-                    # Global implication `arm-matched => fact` (see the
-                    # default-arm note), the arm's condition and the path
-                    # to the `match` among the path conditions, so the
-                    # refined-return goal sees it after the path conditions
-                    # pop, while the live `_path_conditions` push covers
-                    # in-arm precondition checks.
+    def _translate_arm(
+        self, expr: ast.MatchExpr, scrutinee: z3.ExprRef,
+        readings: Sequence[PatternCondition], index: int, env: SlotEnv,
+    ) -> tuple[bool, z3.ExprRef | None]:
+        """Arm *index*'s body, translated where the arm runs
+        (`arm_condition`) with the pattern's binders and the facts it
+        establishes, and whether the pattern could be bound at all."""
+        arm = expr.arms[index]
+        condition = self.arm_condition(readings, index)
+        arm_env = self._bind_pattern(
+            scrutinee, arm.pattern, env,
+            self._arm_guarded_binders(
+                expr, scrutinee, index, readings[index], condition))
+        if arm_env is None:
+            return False, None
+        with self.branch(condition):
+            with self.stamped_at(arm.body, entry=True):  # #1925
+                facts = self._arm_source_facts(
+                    expr.scrutinee, scrutinee, arm.pattern)
+                for f in facts:
+                    # Global implication: the fact holds wherever THIS arm
+                    # is taken, the arm's condition and the path to the
+                    # `match` both in the path conditions `_guard_fact`
+                    # reads, so the refined-RETURN goal (checked after this
+                    # match translates, once path conditions have popped)
+                    # can use `arm-taken => fact`, not only the in-arm
+                    # precondition checks that read `_path_conditions` live
+                    # (CR PR-review), and a row on a path that does not take
+                    # the arm cannot (#1925).
                     self.assume(self._guard_fact(f))
-            self._path_conditions.extend(arm_facts)
-            arm_body = self.translate_expr(arm.body, arm_env)
-            for _ in arm_facts:
-                self._path_conditions.pop()
-            self._reach_extras.pop()
-            self._path_conditions.pop()
-
-            if arm_body is None:  # pragma: no cover
-                return None
-            result = z3.If(cond, arm_body, result)
-
-        return result
+            # Pushed after every one is assumed, so no fact is guarded by
+            # itself (`_guard_fact` reads the path conditions).
+            self._path_conditions.extend(facts)
+            return True, self.translate_expr(arm.body, arm_env)
 
     def _arm_guarded_binders(
         self, expr: ast.MatchExpr, scrutinee: z3.ExprRef, index: int,
-        conds: list[z3.ExprRef | None], exact: list[bool],
+        own: PatternCondition, condition: z3.ExprRef,
     ) -> dict[int, z3.ExprRef] | None:
         """The fresh values arm *index* binds its guarded refined binders to
         (#1480 review; `ContractVerifier._guarded_binder_values`).
 
-        The condition its bind runs under is the path to the `match`, no
-        earlier arm matching (the If-chain below tries them in order), and
-        its own pattern.  Called before the arm's own conditions are pushed.
+        Its bind runs on the path to the `match` where the arm does,
+        *condition* (`arm_condition`).  Called before the arm is entered.
 
-        Only for a pattern whose condition is exact (*exact*): an inexact
-        condition holds of values where this arm's bind never runs, and the
-        fact would put `P` on a value the program never guards:
-        `ensures(@Int.result > 0)` over `Some(None) -> 0 - 7` was proved
-        when a nested pattern's condition was its outer constructor alone.
-        An inexact earlier condition over-approximates the values its arm
-        takes, so its negation only narrows *taken* and is safe either way.
+        Only for a pattern whose own condition is exact (*own*): the binder
+        of any other is left the projection, with no fact.
         """
-        if self._guarded_binder_hook is None:
+        if self._guarded_binder_hook is None or not own.exact:
             return None
-        if not exact[index]:
-            return None
-        # Under the enclosing branches the TRANSLATION entered as well: a
-        # fact about the payload that held wherever an enclosing arm's
-        # condition does, rather than where that arm runs, put `P` on the
-        # payload on runs where an earlier enclosing arm returned it (#1480
-        # review).  The path conditions and `_reach_extras` together
-        # under-approximate the point reached; where no under-approximation
-        # exists, the binder is left the projection, with no fact.
-        reach = self.reach_conditions()
-        if reach is None:
-            return None
-        taken = [*reach, *(z3.Not(c) for c in conds[:index] if c is not None)]
-        if conds[index] is not None:
-            taken.append(conds[index])
         return cast("dict[int, z3.ExprRef]", self._guarded_binder_hook(
-            expr.scrutinee, scrutinee, expr.arms[index].pattern, self, taken))
-
-    def _arm_reach(
-        self, conds: list[z3.ExprRef | None], index: int,
-    ) -> z3.ExprRef:
-        """What a non-default arm's pushed condition, which is exact (the
-        translation declines an arm whose condition is not), lacks for an
-        under-approximation of the arm running: no earlier arm matched."""
-        return z3.And(*[z3.Not(c) for c in conds[:index] if c is not None])
-
-    def reach_conditions(self) -> list[z3.ExprRef] | None:
-        """The path conditions and `_reach_extras` together: an under-
-        approximation of the point the translation has reached, or None where
-        a branch it entered has none.  The verifier's own walks push only
-        premises and their arms' own conditions, and a fact read in their
-        scope is read in that scope (#1480 review)."""
-        if any(e is None for e in self._reach_extras):
-            return None
-        return [*self._path_conditions,
-                *(e for e in self._reach_extras if e is not None)]
+            expr.scrutinee, scrutinee, expr.arms[index].pattern, self,
+            [*self._path_conditions, condition]))
 
     def record_guarded_value(
         self, fresh: z3.ExprRef, projection: z3.ExprRef,
@@ -5882,7 +6003,13 @@ class SmtContext:
         ctor = sort.constructor(idx)
         if not _ctor_accepts(ctor, z3_args):
             return None
-        return ctor(*z3_args)
+        built = ctor(*z3_args)
+        if (self._construction_hook is not None
+                and self._constructed_type_hook is not None):
+            # A constructor of no fields has no level to read.
+            self._construction_hook(
+                self, self._constructed_type_hook(expr), built)
+        return built
 
     def _type_expr_to_slot_name(self, te: ast.TypeExpr) -> str | None:
         """The slot-binding name of *te*, as the checker binds it (#1208).
@@ -5967,7 +6094,10 @@ class SmtContext:
         added (`Offered`: the ended ones, then the disclosed ones too), and a
         goal that then holds is reported ``ended`` or ``disclosed`` — Tier 3,
         never Tier 1.  Withheld facts may contradict one another or the
-        path, which can only turn a goal into Tier 3.
+        path, which can only turn a goal into Tier 3.  A refutation that
+        does not stand beside them is ``opaque`` in the same way: a withheld
+        fact learned in a branch nothing says is entered proves nothing
+        after it, and the program is not refused for that (#2072).
         Asking in that order is what distinguishes "proved" from "proved from
         something we admitted we could not establish", which asserting them
         into the base context makes indistinguishable.
@@ -6000,10 +6130,14 @@ class SmtContext:
             for offered, present in (
                     (Offered.ENDED, self._any_ended()),
                     (Offered.DISCLOSED, bool(self._tainted_facts))):
-                if present and self._check_refutation(
-                        goal, assumptions, in_range=in_range,
-                        offered=offered).status == "verified":
+                if not present:
+                    continue
+                again = self._check_refutation(
+                    goal, assumptions, in_range=in_range, offered=offered)
+                if again.status == "verified":
                     return SmtResult(status=offered.name.lower())
+                if (again.status, result.status) == ("opaque", "violated"):
+                    result = again
         finally:
             self._own_excluded = saved
         return result
@@ -6385,6 +6519,23 @@ class SmtContext:
             premises = self.solver.assertions() if keep_premises else None
             self.solver.add(z3.Not(goal))
             result = self.solver.check()
+            # Whether the query below holds every unstated branch entered.
+            entered = result == z3.sat and bool(self._unstated)
+            if entered:
+                # #2072: the model may say that a branch whose condition
+                # nothing states was not entered, and so escape what the
+                # branch teaches, where the run enters it: one arm of every
+                # `match` runs, and which one is what nothing says.  So the
+                # refutation is asked again with every such branch entered,
+                # as one question: held one at a time, a second branch left
+                # out stands for the first.  What does not survive is
+                # undecided, and the model read below is the one that did.
+                # These are premises of no proof, here or where the
+                # remainder search below leaves no model.
+                self.solver.add(*self._unstated)
+                result = self.solver.check()
+                if result == z3.unsat:
+                    return SmtResult(status="opaque"), None
             # Extract the model BEFORE popping: a Z3 model is only valid
             # while the assertions that produced it remain on the solver
             # stack.  Popping first leaves model() describing the base
@@ -6409,6 +6560,16 @@ class SmtContext:
                 ce = self._reproduced_counterexample()
 
         if result == z3.unsat:
+            if entered:
+                # The remainder search left no model with every unstated
+                # branch entered, so the goal is proved only if it leaves
+                # none without that either.
+                with self._premises(
+                        goal, assumptions, offered, in_range=in_range):
+                    self.solver.add(z3.Not(goal))
+                    result = self._refined_in_fresh_context()[0]
+                if result != z3.unsat:
+                    return SmtResult(status="opaque"), None
             return SmtResult(status="verified"), None
         if result != z3.sat or model is None:
             # A goal whose refutation rests on a stand-in is undecided short
@@ -6555,7 +6716,9 @@ class SmtContext:
 
     def _is_stand_in_const(self, const: z3.ExprRef) -> bool:
         """Whether the constant *const* is a stand-in no refutation may rest
-        on (#1696, R4): a registered one, or ``_opaque_``-named."""
+        on (#1696, R4): a registered one, or an ``_opaque_``-named one.  A
+        branch's unstated condition (`stated`) is not one: every refutation
+        is asked with all of them true (`_attempt_refutation`)."""
         return (const.get_id() in self._tainted_ids
                 or const.decl().name().startswith("_opaque_"))
 
@@ -6625,21 +6788,26 @@ class SmtContext:
         """Whether a refutation of *goal* rests on a stand-in by where it
         stands (#1696, R4): the goal reads a term no refutation may rest on,
         the obligation sits under a branch premise that does (the branch
-        runs only where the stand-in says; `_branch_premise`), or the goal
+        runs only where the stand-in says; `branch`), or the goal
         holds a placeholder one of the verifier's walks bound
         (`_placeholder_hook`).  A fact that reads a stand-in — an
         assumption, a top-level `assert`'s predicate the verifier pushes
         beside the premises — is not such a place: the run checks it, and
         whether the refutation needs the stand-in's value is what
         `_chosen_for_a_stand_in` asks of the model."""
-        if self._opaque_tainted and (
-            self._mentions_stand_in(goal)
-            or any(self._mentions_stand_in(pc) for pc in self._path_conditions
-                   if pc.get_id() in self._branch_premise_ids)
-        ):
+        return self._reads_a_stand_in(goal) or (
+            self._opaque_tainted
+            and any(self._mentions_stand_in(pc) for pc in self._path_conditions
+                    if pc.get_id() in self._branch_premise_ids))
+
+    def _reads_a_stand_in(self, term: z3.ExprRef) -> bool:
+        """Whether *term* itself reads a term no refutation may rest on
+        (`_mentions_stand_in`), or a placeholder a walk bound
+        (`_placeholder_hook`)."""
+        if self._opaque_tainted and self._mentions_stand_in(term):
             return True
         hook = self._placeholder_hook
-        return hook is not None and bool(hook(goal))
+        return hook is not None and bool(hook(term))
 
     def _chosen_for_a_stand_in(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
@@ -6695,6 +6863,8 @@ class SmtContext:
             return shown, frozenset()
         with self._premises(
                 goal, assumptions, offered, in_range=in_range):
+            # Another refutation is one of a run too (#2072).
+            self.solver.add(*self._unstated)
             for const, value in free:
                 self.solver.push()
                 try:
@@ -6918,6 +7088,7 @@ class SmtContext:
         self._names.clear()
         self._tainted_ids.clear()
         self._branch_premise_ids.clear()
+        self._unstated.clear()
         self._id_holders.clear()
         self._path_conditions.clear()
         self._call_bindings.clear()  # #1706: empty between calls already
@@ -6941,7 +7112,6 @@ class SmtContext:
         self._expanding = 0
         self._at_run = False
         self._guarded_values.clear()  # and the guarded binders' projections
-        self._reach_extras.clear()
         self._disclosed_terms.clear()  # #1406: ditto — see the docstring
         self._disclosed_term_sites.clear()  # and the citations riding on them
         self._premise_keys.clear()  # #2013: one body's terms
@@ -6949,6 +7119,13 @@ class SmtContext:
         self._sort_texts.clear()  # declared again keeps its id
         self.entry_scope = None  # #1858: the previous function's entry
         self.standing_premises = ()  # #1928: and its parameters' premises
+        self._standing_keys = ((), frozenset())  # with their numbers, which
+        self._alpha_keys.clear()  # hold the terms they number
+        self._alpha_forms.clear()
+        self.range_types.clear()  # #1731: and what their facts relate
+        self.range_values.clear()
+        self.range_earned.clear()
+        self.literal_elements.clear()
         self.standing_parameters = ()  # and the parameters themselves
         self._length_fns = {
             z3.IntSort(): z3.Function("length", z3.IntSort(), z3.IntSort()),
