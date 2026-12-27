@@ -167,7 +167,7 @@
     <text class="f num" x="64" y="746.5" text-anchor="middle" fill="#cc9966">7</text>
     <text class="f title" x="86" y="747">Execute</text>
     <text class="m mod" x="540" y="746" text-anchor="end">runtime/ · wasmtime</text>
-    <text class="f desc" x="86" y="766">Host binds the vera.* imports (IO, State, Http, …) · vera run · test · serve</text>
+    <text class="f desc" x="86" y="766">Host binds the vera.* imports (IO, Http, Random, …) · vera run · test · serve</text>
   </g>
 
   <!-- alternate-target chips -->

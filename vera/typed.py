@@ -930,7 +930,7 @@ _ABILITY_RATIONALE = (
     "holds each constraint against the type it is instantiated at, at the "
     "call whose arguments choose it.")
 _CELL_RATIONALE = (
-    "A State<T> cell's value crosses host imports that carry one word, so a "
+    "A State<T> cell is one global of the module, which holds one word, so a "
     "cell whose value is a (ptr, len) pair (String, Array<T>) or has no "
     "representation (Unit, Never) is not lowered.  A cell typed by a type "
     "parameter is judged at each type it is instantiated at, at the call "
@@ -1067,8 +1067,8 @@ def _cell_refusals(node: ast.HandleExpr, record: HandlerCell,
                 f"representation to throw", "an Exn payload carries")]
         return []
     if generic_cell and not state_cell_type_lowerable(cell):
-        why = ("its value is a (ptr, len) pair, and a cell's host imports "
-               "carry one word" if is_pair_represented(cell)
+        why = ("its value is a (ptr, len) pair, and a cell holds one word"
+               if is_pair_represented(cell)
                else f"{shown} has no runtime representation to store")
         return [_Refusal(
             "E607",

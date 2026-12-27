@@ -81,7 +81,7 @@ def contract_exprs(
     lexicographic measure is several expressions) where the other kinds carry
     `expr`, so the `getattr(c, "expr")` shortcut this replaced silently
     skipped it and a `handle[State<Nat>]` in a `decreases` measure emitted
-    `state_push_Nat` against an import that was never declared.
+    calls on a `Nat` cell the module never declared.
 
     The expressions are each clause's children in `vera.fold`, which reads
     the clause's fields, so a contract kind added to `vera/ast.py` has its
@@ -144,11 +144,10 @@ def handled_body_runs_to_its_end(effect: ast.EffectRefNode) -> bool:
 # Rule 2: the State cell and the Exn payload (#1512)
 # =====================================================================
 
-#: A `State<T>` cell's value crosses four host imports — `state_get_X
-#: (result W)`, `state_put_X (param W)` and the two scope markers — whose
-#: signatures carry ONE word.  So a `(ptr, len)` pair cannot be a cell however
-#: well the write guard could bind it: the value has no way through the
-#: import, which is a property of the cell's ABI rather than of the guard.
+#: A `State<T>` cell is one mutable global of the module, which holds ONE
+#: word (spec §11.7.2).  So a `(ptr, len)` pair cannot be a cell however well
+#: the write guard could bind it: that is a property of where the cell lives
+#: rather than of the guard.
 
 
 def state_cell_lowerable(*, representable: bool, pair: bool) -> bool:
@@ -620,7 +619,7 @@ def shadowing_cell(target: Cell, pushed: Sequence[Cell]) -> Cell | None:
     """The first cell of *pushed* — the cells pushed since the scope the
     operation resolves in — that may be *target*'s family, or ``None``.
 
-    Code generation's host intrinsics address only the innermost cell of a
+    A `get` and a `put` address only the innermost cell of a
     family, so an operation whose cell is shadowed would read or write the
     wrong one.  Asked by the checker's E339 walk with semantic types and by
     ``_reject_unaddressable_clause_op`` (``vera/wasm/calls_handlers.py``)

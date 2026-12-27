@@ -57,7 +57,7 @@
     <rect class="card" x="36" y="150" width="194" height="48" rx="10"/>
     <rect x="36.5" y="150.5" width="4" height="47" rx="2" fill="#8b6cad"/>
     <text class="m t" x="52" y="171">define_func("vera", …)</text>
-    <text class="f d" x="52" y="187">register IO, State, … host bindings</text>
+    <text class="f d" x="52" y="187">register IO, Http, … host bindings</text>
   </g>
   <line class="edge" x1="230" y1="174" x2="250" y2="174" marker-end="url(#arr)"/>
   <g>

@@ -2298,12 +2298,11 @@ def test_e607_a_state_cell_at_a_string(tmp_path: Path) -> None:
           'description': 'The call \'f("abc")\' instantiates \'f\' at T = '
                          'String, where its State<T> cell is a State<String>, '
                          'which code generation cannot lower: its value is a '
-                         "(ptr, len) pair, and a cell's host imports carry one "
-                         'word.',
+                         '(ptr, len) pair, and a cell holds one word.',
           'location': {'line': 19, 'column': 3, 'file': 'main.vera'},
           'source_line': '  f("abc")',
-          'rationale': "A State<T> cell's value crosses host imports that "
-                       'carry one word, so a cell whose value is a (ptr, len) '
+          'rationale': 'A State<T> cell is one global of the module, which '
+                       'holds one word, so a cell whose value is a (ptr, len) '
                        'pair (String, Array<T>) or has no representation '
                        '(Unit, Never) is not lowered.  A cell typed by a type '
                        'parameter is judged at each type it is instantiated '

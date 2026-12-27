@@ -264,9 +264,9 @@ class CompilabilityMixin:
                 representable=wt is not None and wt != "unsupported",
                 pair=wt == "i32_pair"):
             # THE rule (`vera.lowering.state_cell_lowerable`), read by the
-            # checker and the verifier too: a cell's value crosses host
-            # imports that carry one word, so a `(ptr, len)` pair has no way
-            # through whatever the write guard could bind.  The checker
+            # checker and the verifier too: a cell is one global, which holds
+            # one word, so a `(ptr, len)` pair is no cell whatever the write
+            # guard could bind.  The checker
             # refuses a cell written in the source (E340, #1512); what
             # reaches here is a `State<T>` clone instantiated at such a type
             # (#1679).  Sharing the rule is what stops the obligation stream
@@ -311,9 +311,9 @@ class CompilabilityMixin:
                 node,
                 f"Function '{fn_name}' uses State with {reason} — skipped.",
                 rationale=(
-                    "A State<T> cell family becomes the module and field "
-                    "string of its four WASM imports, and the binary format "
-                    "caps a name string at 100,000 bytes; the compiler "
+                    "A State<T> cell family names the global the module "
+                    "exports for the cell, and the binary format caps a name "
+                    "string at 100,000 bytes; the compiler "
                     f"refuses past {MAX_CELL_FAMILY_SYMBOL:,} characters so "
                     "the module is never emitted in a form a host cannot "
                     "load.  A refined cell type carries its predicate into "
@@ -330,7 +330,7 @@ class CompilabilityMixin:
             f"Function '{fn_name}' uses State with "
             "unsupported type — skipped.",
             rationale=(
-                "A State<T> cell's value crosses host imports that carry one "
+                "A State<T> cell is one global of the module, which holds one "
                 "word, so a cell whose value is a (ptr, len) pair (String, "
                 "Array<T>) or has no representation (Unit, Never) is not "
                 "lowered; scalar, compound, data and Map cells are.  The "

@@ -2890,8 +2890,8 @@ class ControlFlowMixin:
             return
         if effect == "State" and not state_cell_type_lowerable(cell):
             if is_pair_represented(cell):
-                what = ("its value is a (ptr, len) pair, and a cell's host "
-                        "imports carry one word")
+                what = ("its value is a (ptr, len) pair, and a cell holds "
+                        "one word")
                 box, ctor = (("Text", "T") if shown == "String"
                              else ("Wrapped", "W"))
                 fix = (
@@ -2913,10 +2913,10 @@ class ControlFlowMixin:
                 f"Code generation cannot lower a State<{shown}> cell: "
                 f"{what}.",
                 rationale=(
-                    "A State<T> cell's value crosses four host imports whose "
-                    "signatures carry one word, so a cell whose value is a "
-                    "(ptr, len) pair — String, Array<T> — or has no "
-                    "representation — Unit, Never — cannot be stored.  "
+                    "A State<T> cell is one global of the module, which holds "
+                    "one word, so a cell whose value is a (ptr, len) pair — "
+                    "String, Array<T> — or has no representation — Unit, "
+                    "Never — cannot be stored.  "
                     "Scalar, compound, data and Map cells are lowered."
                 ),
                 fix=fix,
@@ -3069,9 +3069,9 @@ class ControlFlowMixin:
                             "the ENCLOSING context's (spec §7.5.2), so it "
                             "reaches a State<" + cell.base + "> cell outside "
                             "this handler.  Code generation lowers it where "
-                            "the clause is inlined, and its State intrinsics "
-                            "address only the innermost cell of one State "
-                            "type.  A cell named by a type parameter is that "
+                            "the clause is inlined, where get and put reach "
+                            "only the innermost cell of one State type.  A "
+                            "cell named by a type parameter is that "
                             "family at the instantiations that bind it so — "
                             "here " + at + " — and the checker does not hold "
                             "the instantiations a program makes, so the "
@@ -3097,8 +3097,8 @@ class ControlFlowMixin:
                             "the ENCLOSING context's (spec §7.5.2), so it reaches "
                             "a State<" + cell.base + "> cell outside this "
                             "handler.  Code generation lowers it where the "
-                            "clause is inlined, and its State intrinsics address "
-                            "only the innermost cell of one State type — here a "
+                            "clause is inlined, where get and put reach only "
+                            "the innermost cell of one State type — here a "
                             "State<" + cell.base + "> cell nested inside the "
                             "one the operation means.  Outward cell addressing "
                             "is not implemented yet (#1233)."
