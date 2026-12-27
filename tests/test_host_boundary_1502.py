@@ -20,16 +20,23 @@ from __future__ import annotations
 
 import functools
 import json
-import re
 import subprocess
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
 
 from tests import pipeline
+from tests.broken_module import (
+    WITHOUT_ALLOCATOR,
+    Edit,
+    broken,
+    dropped,
+    forged_args,
+    replaced,
+)
 from tests.node_helpers import HAS_EXNREF, NEEDS_NODE_REASON, harness_command
+from vera.codegen.api import CompileResult
 
 pytestmark = [
     pytest.mark.matrix(decides=[
@@ -94,29 +101,6 @@ public fn env(@Unit -> @Unit)
 """
 
 
-def _edit(pattern: str, replacement: str) -> Callable[[str], str]:
-    """The module text with the first match of *pattern* replaced; a module
-    without one is the test's own error."""
-    def edit(wat: str) -> str:
-        edited, n = re.subn(pattern, replacement, wat, count=1)
-        assert n == 1, f"the module has no {pattern!r}"
-        return edited
-    return edit
-
-
-def _drop(line: str) -> Callable[[str], str]:
-    """The module text without *line*."""
-    return _edit(re.escape(line), "")
-
-
-def _forged_args(call: str, *args: int) -> Callable[[str], str]:
-    """The module text with the i32 arguments of the first ``call`` replaced
-    by *args*."""
-    pushes = "".join(f"    i32.const {a}\n" for a in args)
-    return _edit(re.escape(f"    call {call}\n"),
-                 "    drop\n" * len(args) + pushes + f"    call {call}\n")
-
-
 @dataclass(frozen=True)
 class Outcome:
     """What a run ended with."""
@@ -134,7 +118,7 @@ class Invariant:
     #: The function of `_INVARIANT_SRC` that calls the import.
     fn: str
     #: The module text, broken.
-    edit: Callable[[str], str]
+    edit: Edit
     #: The trap kind the program stops with, on both hosts.
     kind: str
     #: Text the message holds on both hosts (empty: the kind's own).
@@ -145,17 +129,17 @@ INVARIANTS: dict[str, Invariant] = {
     # `IO.args` roots the array it builds through the module's `$gc_push` on
     # both hosts.
     "missing $gc_push (IO.args)": Invariant(
-        "args", _drop('  (export "vera.gc_push" (func $gc_push))\n'), "host_error", "gc_push"),
+        "args", dropped('  (export "vera.gc_push" (func $gc_push))\n'), "host_error", "gc_push"),
     "missing allocator (IO.args)": Invariant(
-        "args", _drop('  (export "vera.alloc" (func $alloc))\n'), "host_error", "vera.alloc"),
+        "args", WITHOUT_ALLOCATOR, "host_error", "vera.alloc"),
     # The host pushes through the module's own `$gc_push` (#1719), which
     # stores at `$gc_sp`: a negative one is an address past the end of
     # memory, and the store traps there.
     "negative shadow-stack pointer (IO.args)": Invariant(
-        "args", _edit(r'(\(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )\d+', r"\g<1>-8"),
+        "args", replaced(r'(\(export "vera\.gc_sp"\) \(mut i32\) \(i32\.const )\d+', r"\g<1>-8"),
         "out_of_bounds", ""),
     "name past the end of memory (IO.get_env)": Invariant(
-        "env", _forged_args("$vera.get_env", 2147483000, 100), "out_of_bounds", ""),
+        "env", forged_args("$vera.get_env", 2147483000, 100), "out_of_bounds", ""),
 }
 
 #: The command line `IO.args` returns: two strings, so the array is rooted.
@@ -163,31 +147,26 @@ _ARGS = ["one", "two"]
 
 
 @functools.lru_cache(maxsize=None)
-def _invariant_module(name: str | None) -> tuple[object, bytes]:
-    """The module with invariant *name* broken, or whole for None: its
-    result for the native host and its bytes for the browser."""
-    import dataclasses
-
-    import wasmtime
-
+def _invariant_module(name: str | None) -> CompileResult:
+    """The module with invariant *name* broken, or whole for None."""
     compiled = pipeline.compile(_INVARIANT_SRC, file="invariant.vera")
     assert compiled.ok, compiled.diagnostics
-    wat = compiled.wat if name is None else INVARIANTS[name].edit(compiled.wat)
-    wasm = wasmtime.wat2wasm(wat)
-    return dataclasses.replace(compiled.result, wat=wat, wasm_bytes=wasm), wasm
+    if name is None:
+        return compiled.result
+    return broken(compiled.result, INVARIANTS[name].edit)
 
 
 def _outcome(name: str | None, fn: str, host: str, tmp_path: Path) -> Outcome:
-    module, wasm = _invariant_module(name)
+    module = _invariant_module(name)
     if host == "native":
-        ran = pipeline.run(module, fn, cli_args=_ARGS,  # type: ignore[arg-type]
+        ran = pipeline.run(module, fn, cli_args=_ARGS,
                            env_vars={"VERA_BOUNDARY_TEST": "set"})
         return (Outcome(ran.trap.stdout, True, ran.trap.kind, str(ran.trap))
                 if ran.trap is not None else Outcome(ran.stdout))
     if not HAS_EXNREF:
         pytest.skip(NEEDS_NODE_REASON)
     path = tmp_path / "invariant.wasm"
-    path.write_bytes(wasm)
+    path.write_bytes(module.wasm_bytes)
     proc = subprocess.run(
         harness_command(path, "--fn", fn, "--args", ",".join(_ARGS),
                         "--env", "VERA_BOUNDARY_TEST=set"),
