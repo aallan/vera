@@ -46,6 +46,7 @@ from vera.types import (
     TypeVar,
     base_type,
     erases_to_unit,
+    yields_no_value,
     BOOL,
     FLOAT64,
     INT,
@@ -3457,6 +3458,13 @@ class SmtContext:
         with self.branch(else_runs):
             else_ = self.translate_expr(expr.else_branch, env)
 
+        ends = [self._ends_the_run(branch)
+                for branch in (expr.then_branch, expr.else_branch)]
+        if all(ends):
+            return None
+        if any(ends):
+            thrown, value = (cond, else_) if ends[0] else (z3.Not(cond), then)
+            return value if self._completed(expr, [thrown]) else None
         if then is None or else_ is None:
             return None
         if not _sorts_agree(then, else_):
@@ -3478,6 +3486,47 @@ class SmtContext:
             # crash removed, not a soundness guarantee added.
             return None
         return z3.If(cond, then, else_)
+
+    def _ends_the_run(self, arm: ast.Expr) -> bool:
+        """Whether *arm*, a branch of an `if` or an arm of a `match`, yields
+        no value, by the type the checker recorded for it
+        (`types.yields_no_value`): a `throw`, an `IO.exit`, a block or a join
+        that ends in one.  An arm that yields a value this translation cannot
+        state is not one, and leaves the join untranslated."""
+        hook = self._recorded_type_hook
+        found = hook(arm) if hook is not None else None
+        return found is not None and yields_no_value(found)
+
+    def _completed(
+        self, expr: ast.IfExpr | ast.MatchExpr, thrown: list[z3.ExprRef],
+    ) -> bool:
+        """Learn, at the exit of the join *expr*, that no arm that ends the
+        run was taken, each one's condition given in *thrown* (#2072).
+
+        The join's value is the other arms' alone, and this is what makes it
+        so: a run has the value only past the join, and past it these
+        conditions are false.  The fact is held as any other learned there
+        is: under the branches and the call bindings around it
+        (`_guard_fact`), from the join's exit to the last point that may read
+        it.  A `throw` leaves the handled body it is in for the clause, so
+        there the fact ends with that body, and neither the clause, the code
+        after the `handle` nor the `ensures` reads it.  With no `handle`
+        around the join the `ensures` does, and a run that threw never
+        reaches one.  A join whose every arm ends the run has no exit, so it
+        does not ask: it has no value and learns nothing.
+
+        False, and nothing learned, where the fact cannot be held so: the
+        join has no point in the body (a contract's), or a condition reads a
+        stand-in.  A refutation past such a join would rest on the stand-in
+        letting the run through, and its value is not the solver's to choose
+        (#1696, R4), so the join stays a stand-in of its type."""
+        if self._point_of(expr) is None or any(
+                self._reads_a_stand_in(taken) for taken in thrown):
+            return False
+        with self.stamped_at(expr, entry=False):
+            for taken in thrown:
+                self.assume(self._guard_fact(z3.Not(taken)))
+        return True
 
     def _translate_handle(
         self, expr: ast.HandleExpr, env: SlotEnv,
@@ -5643,33 +5692,42 @@ class SmtContext:
         readings = [self._pattern_condition(scrutinee, arm.pattern)
                     for arm in arms]
 
-        # Translate last arm body (default case)
         # #1925: the arms are translated last first, so an arm's facts are
         # stamped at its body's entry, which is after every row of the arms
         # before it in evaluation order: those rows do not read them.
-        entered, result = self._translate_arm(
-            expr, scrutinee, readings, len(arms) - 1, env)
-        if not entered:
-            return None
-
-        if result is None:
-            return None
-
-        # Wrap preceding arms in z3.If(condition, body, previous)
-        for index in reversed(range(len(arms) - 1)):
-            cond = readings[index].condition
-            if cond is None or not readings[index].exact:
+        #
+        # The last arm is the default, and an arm that ends the run is no arm
+        # of the value (#2072): it is read for what it checks and learns, and
+        # its condition is false past the join, whether or not the other
+        # arms' value has a term (a `()` has none).
+        ends = [self._ends_the_run(arm.body) for arm in arms]
+        result: z3.ExprRef | None = None
+        stated = True
+        for index in reversed(range(len(arms))):
+            cond, exact = readings[index].condition, readings[index].exact
+            if index < len(arms) - 1 and (cond is None or not exact):
                 return None
-            entered, arm_body = self._translate_arm(
+            entered, body = self._translate_arm(
                 expr, scrutinee, readings, index, env)
-            if not entered:  # pragma: no cover
+            if not entered:
                 return None
-
-            if arm_body is None:  # pragma: no cover
-                return None
-            result = z3.If(cond, arm_body, result)
-
-        return result
+            if ends[index]:
+                continue
+            if body is None:
+                if not any(ends):
+                    return None
+                stated = False
+            elif stated:
+                result = body if result is None else z3.If(cond, body, result)
+        if all(ends):
+            return None
+        if any(ends) and not (
+                all(readings[i].exact for i, end in enumerate(ends) if end)
+                and self._completed(expr, [
+                    self.arm_condition(readings, i)
+                    for i, end in enumerate(ends) if end])):
+            return None
+        return result if stated else None
 
     def _translate_arm(
         self, expr: ast.MatchExpr, scrutinee: z3.ExprRef,
@@ -6476,7 +6534,9 @@ class SmtContext:
             premises = self.solver.assertions() if keep_premises else None
             self.solver.add(z3.Not(goal))
             result = self.solver.check()
-            if result == z3.sat and self._unstated:
+            # Whether the query below holds every unstated branch entered.
+            entered = result == z3.sat and bool(self._unstated)
+            if entered:
                 # #2072: the model may say that a branch whose condition
                 # nothing states was not entered, and so escape what the
                 # branch teaches, where the run enters it: one arm of every
@@ -6485,7 +6545,8 @@ class SmtContext:
                 # as one question: held one at a time, a second branch left
                 # out stands for the first.  What does not survive is
                 # undecided, and the model read below is the one that did.
-                # These are premises of no proof.
+                # These are premises of no proof, here or where the
+                # remainder search below leaves no model.
                 self.solver.add(*self._unstated)
                 result = self.solver.check()
                 if result == z3.unsat:
@@ -6514,6 +6575,16 @@ class SmtContext:
                 ce = self._reproduced_counterexample()
 
         if result == z3.unsat:
+            if entered:
+                # The remainder search left no model with every unstated
+                # branch entered, so the goal is proved only if it leaves
+                # none without that either.
+                with self._premises(
+                        goal, assumptions, offered, in_range=in_range):
+                    self.solver.add(z3.Not(goal))
+                    result = self._refined_in_fresh_context()[0]
+                if result != z3.unsat:
+                    return SmtResult(status="opaque"), None
             return SmtResult(status="verified"), None
         if result != z3.sat or model is None:
             # A goal whose refutation rests on a stand-in is undecided short
@@ -6739,14 +6810,19 @@ class SmtContext:
         beside the premises — is not such a place: the run checks it, and
         whether the refutation needs the stand-in's value is what
         `_chosen_for_a_stand_in` asks of the model."""
-        if self._opaque_tainted and (
-            self._mentions_stand_in(goal)
-            or any(self._mentions_stand_in(pc) for pc in self._path_conditions
-                   if pc.get_id() in self._branch_premise_ids)
-        ):
+        return self._reads_a_stand_in(goal) or (
+            self._opaque_tainted
+            and any(self._mentions_stand_in(pc) for pc in self._path_conditions
+                    if pc.get_id() in self._branch_premise_ids))
+
+    def _reads_a_stand_in(self, term: z3.ExprRef) -> bool:
+        """Whether *term* itself reads a term no refutation may rest on
+        (`_mentions_stand_in`), or a placeholder a walk bound
+        (`_placeholder_hook`)."""
+        if self._opaque_tainted and self._mentions_stand_in(term):
             return True
         hook = self._placeholder_hook
-        return hook is not None and bool(hook(goal))
+        return hook is not None and bool(hook(term))
 
     def _chosen_for_a_stand_in(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],

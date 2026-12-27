@@ -223,7 +223,10 @@ _BASE_NEIGHBOUR: dict[str, tuple[tuple[str, str], ...]] = {
 #: The forms whose performed value the neighbour's `assert` is proved of
 #: (#1696's rule): `IO.time`'s result is a `Nat`, so its stand-in is
 #: non-negative, and the three `match`es yield `true` in both arms.
-_PROVED_NEIGHBOUR_FORMS = {"IO.time", "Http.get", "DB.execute", "Inference.complete"}
+#: `Exn.throw`'s `if` yields `true` in one arm and throws in the other, so
+#: its value is the yielding arm's (#2072); at the base it was a Tier 3.
+_PROVED_NEIGHBOUR_FORMS = {
+    "IO.time", "Http.get", "DB.execute", "Inference.complete", "Exn.throw"}
 
 
 def _base_neighbour(kind: str, form: str) -> tuple[tuple[str, str], ...]:
@@ -752,7 +755,13 @@ def test_a_value_bound_under_the_handler_before_the_predicate(
     checked = pipeline.check(source)
     assert not checked.diagnostics, (
         [(d.error_code, d.description) for d in checked.diagnostics], source)
-    assert _statuses(source) == (True, tuple(sorted(_BASE_AROUND[kind]))), source
+    expected = _BASE_AROUND[kind]
+    if effect == "Exn":
+        # #2072: the `if`'s other arm throws, so the value bound is the
+        # yielding arm's `true`, and the `assert` of it is proved.
+        expected = tuple(("assert", "verified") if s == ("assert", "tier3") else s
+                         for s in expected)
+    assert _statuses(source) == (True, tuple(sorted(expected))), source
 
 
 # =====================================================================
