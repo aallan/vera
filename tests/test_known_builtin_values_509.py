@@ -219,6 +219,31 @@ def _known(cell: Cell) -> bool:
                                   and call in ("slice", "code", "assert"))))
 
 
+def _stops_alone(cell: Cell) -> bool:
+    """Whether the cell's call stops on every input where nothing surrounds
+    it."""
+    module = pipeline.compile(_program([(*cell[:3], "none", cell[4])])).result
+    return all(_stops(module, "f0", n) for n in INPUTS)
+
+
+def _must_refuse(cell: Cell) -> bool:
+    """Whether a cell no run reaches holds a goal the rule refuses all the
+    same (spec §6.4.2; `tests/test_known_values_unreached_509.py` holds the
+    rule itself): in a branch a known call shows is never entered, a
+    built-in's call that is wrong, and in one the verifier cannot show that
+    of, any goal that is.  A claim about the function's result is no claim
+    about the call."""
+    call = cell[0]
+    if call == "ensures":
+        return False
+    if cell[3] == "known_dead":
+        if call == "assert":
+            return False
+        if call in ("nested", "refined"):
+            return _stops_alone(("slice", *cell[1:]))
+    return _stops_alone(cell)
+
+
 def _broken(cells: list[Cell]) -> list[str]:
     """Each property a cell of *cells* breaks, by name, and the last a
     wrong call in code that never runs must not be proved."""
@@ -231,13 +256,7 @@ def _broken(cells: list[Cell]) -> list[str]:
             cells, with_fact, without, _runs(cells), strict=True):
         dead = cell[3] in ("dead_arm", "known_dead")
         assert dead == (not runs), (cell, runs)
-        # A claim about the function's result is no claim about the call.
-        wrong_call = cell[0] != "ensures"
-        fails = not any(runs)
-        if dead:
-            alone = pipeline.compile(
-                _program([(*cell[:3], "none", cell[4])])).result
-            fails = all(_stops(alone, "f0", n) for n in INPUTS)
+        fails = _stops_alone(cell) if dead else not any(runs)
         said = f"{cell}: {old} -> {new}, runs {runs}"
         if new == "verified" and not all(runs):
             broken.append(f"proved, and a run stops: {said}")
@@ -249,7 +268,7 @@ def _broken(cells: list[Cell]) -> list[str]:
             broken.append(f"a proof was lost: {said}")
         if _known(cell) and new == "tier3":
             broken.append(f"known, and undecided: {said}")
-        if dead and fails and wrong_call and new == "verified":
+        if dead and new == "verified" and _must_refuse(cell):
             broken.append(f"wrong for every value, and proved: {said}")
     return broken
 
@@ -819,16 +838,17 @@ def test_repro_a_right_call_in_a_dead_branch_is_proved(call: str) -> None:
         ("call_pre", "verified", None)]
 
 
-@pytest.mark.parametrize(("body", "dead"), [
-    ("let @NonEmpty = {}; true", False),
-    ('if string_upper("a") == "B" then {{ let @NonEmpty = {}; true }} '
-     "else {{ true }}", True),
+@pytest.mark.parametrize(("source", "dead"), [
+    (NON_EMPTY + _one('let @NonEmpty = ""; true'), False),
+    (NON_EMPTY + _one('let @NonEmpty = string_strip(" "); true'), False),
+    ("type Pos = { @Int | @Int.0 > 0 };\n" + _one(
+        'if string_upper("a") == "B" && @Int.0 < 0 then '
+        "{ let @Pos = @Int.0; true } else { true }", "Int"), True),
 ])
-@pytest.mark.parametrize("value", ['""', 'string_strip(" ")'])
 def test_repro_a_value_no_input_makes_right_says_so(
-    value: str, body: str, dead: bool,
+    source: str, dead: bool,
 ) -> None:
-    error = _error(NON_EMPTY + _one(body.format(value)))
+    error = _error(source)
     assert error.error_code == "E505"
     assert ALWAYS.format("value") in error.description
     assert (NEVER_RUNS in error.description) == dead

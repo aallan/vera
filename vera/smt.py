@@ -3837,29 +3837,37 @@ class SmtContext:
 
     def _known_wrong(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef], *,
-        in_range: bool,
+        in_range: bool, builtin_call: bool,
     ) -> bool:
-        """Whether *goal*, which the premises prove, is wrong for every value
-        all the same, so that the proof is the premises contradicting each
-        other: the goal stands in code no run reaches (#509).
+        """Whether *goal*, which the premises prove, is refused all the same:
+        THE one place that is asked (#509, spec §6.4.2).
 
-        A goal no value makes right is refused even in code that never runs
-        (spec §6.4.2), so this proof is not taken for one.  It is wrong where
-        the known values alone make it false, or where the premises refute
-        it, as R4 asks (`_check_refutation`), with nothing stated of the
-        known calls they read: what the verifier would answer if it could
-        not see that the code never runs.
+        A known call's value can prove a goal; it cannot excuse a wrong one
+        by making its code unreachable.  So the goal is refused where the
+        premises refute it, as R4 asks (`_check_refutation`), with nothing
+        stated of the known calls they read: what the verifier would answer
+        if it could not see that the code never runs.  They must refute it
+        as it is written and with the known values put in.  A goal right for
+        some value its call could have is one a guard on that call makes
+        right, and one right at the value it does have is not wrong.
 
-        Asked only where the goal, or a branch it stands in, reads a known
-        call.  Without one the premises are what they always were, and the
-        proof stands as it did."""
+        The precondition of a built-in's call (*builtin_call*) is held to
+        more: a call that is wrong at its known arguments is refused
+        whatever guards it, so the known values alone may make it false, and
+        the premises are asked of it with those values put in.
+
+        Asked only where a premise reads a known call, a branch the goal
+        stands in or a fact before it, or where a built-in's call does.
+        Without one the premises are what they always were, and the proof
+        stands as it did."""
         if not self._known_values:
             return False
         known = self._with_known_values(goal)
-        if not known.eq(goal) and z3.is_false(z3.simplify(known)):
+        if (builtin_call and not known.eq(goal)
+                and z3.is_false(z3.simplify(known))):
             return True
-        if all(self._with_known_values(pc).eq(pc)
-               for pc in self._path_conditions):
+        if all(self._with_known_values(premise).eq(premise)
+               for premise in (*assumptions, *self._path_conditions)):
             return False
         with self._premises(
                 goal, assumptions, Offered.ESTABLISHED, in_range=in_range):
@@ -3869,9 +3877,10 @@ class SmtContext:
         unread = z3.Solver()
         unread.set("timeout", self._timeout_ms)
         unread.add(*(a for a in asserted if a.get_id() not in ids))
-        if unread.check(known) != z3.unsat:
-            return False
-        return bool(unread.check(z3.Not(known), *self._unstated) == z3.sat)
+        return all(
+            unread.check(form) == z3.unsat
+            and unread.check(z3.Not(form), *self._unstated) == z3.sat
+            for form in ((known,) if builtin_call else (known, goal)))
 
     def _may_be_known(self, node: ast.Node) -> bool:
         """Whether *node* is a part a known value is written with."""
@@ -4310,7 +4319,7 @@ class SmtContext:
             self._record_call_demotion_for(
                 call.name, call, contract.requires)
             return terms
-        result = self.check_valid(goal, [])
+        result = self.check_valid(goal, [], builtin_call=True)
         if result.status == "verified":
             if not any(ok.precondition is contract.requires
                        and _same_call_site(ok.call_node, call)
@@ -6443,6 +6452,7 @@ class SmtContext:
         *,
         own: object = None,
         in_range: bool = False,
+        builtin_call: bool = False,
     ) -> SmtResult:
         """Check if assumptions ⟹ goal is valid.
 
@@ -6454,8 +6464,9 @@ class SmtContext:
         Uses refutation: assert assumptions and ¬goal.
         Also includes any accumulated ``_path_conditions`` from
         if/match branches so branch-guarded preconditions verify.
-        - unsat → goal always holds (verified), unless known values alone
-          make it false (`_known_wrong`: violated, in code no run reaches)
+        - unsat → goal always holds (verified), unless it is wrong all the
+          same in code a known value makes unreachable (`_known_wrong`:
+          violated)
         - sat → counterexample found (violated), unless the query rests on a
           stand-in and the goal holds for some value of it (opaque, #1696)
         - unknown → solver timeout or incomplete (unknown)
@@ -6484,6 +6495,9 @@ class SmtContext:
         whole premise, ranges and a `Nat` inside the type included
         (``_range_premise``): a callee's postcondition proved from its
         parameter's range is not evidence of the argument's.
+
+        *builtin_call*: the goal is the precondition of a built-in's call,
+        which `_known_wrong` holds to more than any other.
         """
         saved = self._own_excluded
         if own is not None:
@@ -6503,7 +6517,8 @@ class SmtContext:
                 offered=Offered.ESTABLISHED)
             if result.status == "verified":
                 if self._known_wrong(
-                        goal, assumptions, in_range=in_range):
+                        goal, assumptions, in_range=in_range,
+                        builtin_call=builtin_call):
                     return SmtResult(status="violated", refuted="unreached")
                 return result
             for offered, present in (
