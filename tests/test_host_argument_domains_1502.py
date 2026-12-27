@@ -295,11 +295,12 @@ CLAUSE = "0 <= @Int.0 && @Int.0 <= 255"
 #: `f` whose parameter is `@Int.0` there.
 POSITIONS = {
     "statement": "  IO.exit({n});\n  0",
-    "branch": "  if string_length(\"a\") == 2 then {{ 0 }} else {{ IO.exit({n}) }}",
+    "branch": "  if @Int.0 == 7 then {{ 0 }} else {{ IO.exit({n}) }}",
     "let": "  let @Bool = IO.exit({n});\n  0",
     "operand": "  if 1 == IO.exit({n}) then {{ 0 }} else {{ 1 }}",
     "argument": "  nat_to_int(IO.exit({n}))",
-    "match arm": "  match Some(true) {{ Some(@Bool) -> IO.exit({n}), None -> 0 }}",
+    "match arm": ("  match (if @Int.0 == 7 then {{ None }} else {{ Some(true) }}) "
+                  "{{ Some(@Bool) -> IO.exit({n}), None -> 0 }}"),
     "handled body": (
         "  handle[State<Bool>](@Bool = true) {{\n"
         "    get(@Unit) -> {{ resume(@Bool.0) }},\n"
