@@ -990,11 +990,11 @@ KNOWN_NARROWING_DEFECTS: tuple[NarrowingSite, ...] = ()
 #: from it would be read as one of the others (`vera test --distrust`).
 KNOWN_TRAP_DEFECTS: tuple[NativeSite, ...] = ()
 
-#: Every ``throw`` code generation emits.  A thrown exception that no
-#: ``handle[Exn<T>]`` catches leaves the entry point it was called through,
-#: and the engine alone would report only that an exception was thrown; so
-#: every export whose effect row declares ``Exn<T>`` is called through the
-#: boundary :data:`TRAP_EMITTERS` lists, which names it
+#: Every ``throw`` and ``throw_ref`` code generation emits.  A thrown
+#: exception that no ``handle[Exn<T>]`` catches leaves the entry point it was
+#: called through, and the engine alone would report only that an exception
+#: was thrown; so every export whose effect row declares ``Exn<T>`` is called
+#: through the boundary :data:`TRAP_EMITTERS` lists, which names it
 #: ``uncaught_exception``.  A new ``throw`` is a failure of the static scan
 #: until it is entered here.
 THROW_SITES: tuple[NativeSite, ...] = (
@@ -1009,6 +1009,14 @@ THROW_SITES: tuple[NativeSite, ...] = (
         "a qualified `Exn.throw(...)`: caught by the nearest "
         "`handle[Exn<T>]`, or named by the boundary of the entry point it "
         "escapes",
+        kind="uncaught_exception", emitter="codegen/functions.py:_exn_boundary",
+    ),
+    NativeSite(
+        "wasm/calls_handlers.py:_translate_handle_state", "throw_ref", 1,
+        "a `handle[State<T>]` throwing on the exception that left its body, "
+        "once its cell is popped (#2096): caught by the nearest "
+        "`handle[Exn<T>]`, or named by the boundary of the entry point it "
+        "escapes; its operand is the reference just caught, never null",
         kind="uncaught_exception", emitter="codegen/functions.py:_exn_boundary",
     ),
 )

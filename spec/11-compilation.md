@@ -530,7 +530,7 @@ call_indirect (type $closure_sig_N)    ;; indirect call
 
 ## 11.11 Effect Handler Compilation
 
-The `handle[Effect<T>]` expression compiles effect handlers to WASM. `State<T>` handlers use host imports (Section 11.7.2) and `Exn<E>` handlers use WASM exception handling (Section 11.11.4). A handler for any other effect is refused at check (`E340`).
+The `handle[Effect<T>]` expression compiles effect handlers to WASM. `State<T>` handlers use host imports (Section 11.7.2), with WASM exception handling around the handled body (Section 11.11.1), and `Exn<E>` handlers use WASM exception handling (Section 11.11.4). A handler for any other effect is refused at check (`E340`).
 
 ### 11.11.1 State Handler Compilation
 
@@ -539,7 +539,9 @@ A `handle[State<T>](@T = init) { clauses } in { body }` expression compiles to:
 1. **Push a cell**: compile the `init` expression, then call `$vera.state_push_T`, which gives this handler its own cell
 2. **Initialise state**: call `$vera.state_put_T` with the `init` value
 3. **Compile body**: with `get`/`put` mapped to `$vera.state_get_T`/`$vera.state_put_T` host imports, and each operation's clause inlined at its call (Section 11.11.2)
-4. **Pop the cell**: call `$vera.state_pop_T`; the handle expression evaluates to the body's final expression
+4. **Pop the cell**: call `$vera.state_pop_T` on each way out of the body. At the body's end, the handle expression evaluates to the body's final expression. An exception that leaves the body is caught by a `try_table` around it, whose one clause is `catch_all_ref`: the handler pops its cell and throws the same exception on with `throw_ref`
+
+The handler alone removes its cell, so an `Exn<E>` handler that catches the exception further out does nothing for it, and neither does the host. The body is always wrapped, whether or not it can throw. A trap and `IO.exit` are not ways out of the body: they end the program.
 
 ```wat
 ;; handle[State<Int>](@Int = 42) { ... } in { put(get(()) + 1); get(()) }
@@ -547,12 +549,21 @@ A `handle[State<T>](@T = init) { clauses } in { body }` expression compiles to:
 i64.const 42                ;; init expr
 call $vera.state_push_Int   ;; this handler's cell
 call $vera.state_put_Int    ;; initialize state
-call $vera.state_get_Int    ;; get(())
-i64.const 1
-i64.add
-call $vera.state_put_Int    ;; put(get(()) + 1)
-call $vera.state_get_Int    ;; get(()) — body result
-call $vera.state_pop_Int    ;; drop this handler's cell
+block $done (result i64)
+  block $unwind (result exnref)
+    try_table (result i64) (catch_all_ref $unwind)
+      call $vera.state_get_Int    ;; get(())
+      i64.const 1
+      i64.add
+      call $vera.state_put_Int    ;; put(get(()) + 1)
+      call $vera.state_get_Int    ;; get(()) — body result
+    end
+    call $vera.state_pop_Int      ;; the body ended: drop this handler's cell
+    br $done
+  end
+  call $vera.state_pop_Int        ;; an exception left the body: drop it too
+  throw_ref                       ;; and throw the exception on
+end
 ```
 
 ### 11.11.2 Handler Clause Compilation
