@@ -124,10 +124,11 @@ def handled_body_runs_to_its_end(effect: ast.EffectRefNode) -> bool:
     ``State``'s does.  ``_translate_handle_state``
     (``vera/wasm/calls_handlers.py``) emits the body's instructions in line,
     with each ``get`` and ``put`` a host call and its clause's body inlined
-    at the operation, whatever the clause holds, and the cell's
-    ``state_pop`` after the last of them: no block lands past the body, so
-    the one way to the code after the ``handle`` is through the body's end.
-    A ``throw`` in it unwinds past the whole ``handle`` to an outer one.
+    at the operation, whatever the clause holds, in a ``try_table`` whose one
+    catch pops the cell and throws the exception on (#2096): no catch lands
+    on the code after the ``handle``, so the one way there is through the
+    body's end.  A ``throw`` in it unwinds past the whole ``handle`` to an
+    outer one.
 
     ``Exn``'s does not.  ``_translate_handle_exn`` emits the body in a
     ``try_table`` whose catch lands on the clause, from any ``throw`` in it,

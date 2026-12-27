@@ -1,0 +1,140 @@
+-- Conformance: a State handler's cell is removed however its body is left (Chapter 7, Section 7.5; Chapter 12, Section 12.4.2)
+-- Tests: throw out of handle[State<T>] in the body, in a callee's own handler, past two handlers, from a clause, on scalar and heap cells
+private data Box {
+  MkBox(Int)
+}
+
+private fn unbox(@Box -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  match @Box.0 {
+    MkBox(@Int) -> @Int.0
+  }
+}
+
+private fn refuse(@Int -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<Exn<Int>>)
+{
+  throw(@Int.0)
+}
+
+-- The throw leaves this function's own handler, whose cell held the amount.
+private fn withdraw(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(<Exn<Int>>)
+{
+  handle[State<Int>](@Int = 0) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    put(@Int.0);
+    if get(()) > 50 then {
+      throw(0 - 1)
+    } else {
+      get(())
+    }
+  }
+}
+
+private fn attempt(@Int -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[Exn<Int>] {
+    throw(@Int) -> { @Int.0 }
+  } in {
+    withdraw(@Int.0)
+  }
+}
+
+-- One throw leaves two handlers of the caller's cell type.
+private fn leave_two(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[Exn<Int>] {
+    throw(@Int) -> { @Int.0 }
+  } in {
+    handle[State<Int>](@Int = 5) {
+      get(@Unit) -> { resume(@Int.0) },
+      put(@Int) -> { resume(()) }
+    } in {
+      handle[State<Int>](@Int = 6) {
+        get(@Unit) -> { resume(@Int.0) },
+        put(@Int) -> { resume(()) }
+      } in {
+        throw(2)
+      }
+    }
+  }
+}
+
+-- The throw is in the handler's own clause.
+private fn leave_clause(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[Exn<Int>] {
+    throw(@Int) -> { @Int.0 }
+  } in {
+    handle[State<Int>](@Int = 7) {
+      get(@Unit) -> { refuse(3); resume(@Int.0) },
+      put(@Int) -> { resume(()) }
+    } in {
+      get(())
+    }
+  }
+}
+
+private fn leave_box(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[Exn<Int>] {
+    throw(@Int) -> { @Int.0 }
+  } in {
+    handle[State<Box>](@Box = MkBox(8)) {
+      get(@Unit) -> { resume(@Box.0) },
+      put(@Box) -> { resume(()) }
+    } in {
+      throw(4)
+    }
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  handle[State<Int>](@Int = 1000) {
+    get(@Unit) -> { resume(@Int.0) },
+    put(@Int) -> { resume(()) }
+  } in {
+    let @Int = attempt(10);
+    IO.print("\(@Int.0) leaves \(get(()))\n");
+    let @Int = attempt(75);
+    IO.print("\(@Int.0) leaves \(get(()))\n");
+    let @Int = leave_two(());
+    IO.print("\(@Int.0) leaves \(get(()))\n");
+    put(2000);
+    let @Int = leave_clause(());
+    IO.print("\(@Int.0) leaves \(get(()))\n")
+  };
+  handle[State<Box>](@Box = MkBox(3000)) {
+    get(@Unit) -> { resume(@Box.0) },
+    put(@Box) -> { resume(()) }
+  } in {
+    let @Int = leave_box(());
+    IO.print("\(@Int.0) leaves \(unbox(get(())))\n")
+  }
+}
