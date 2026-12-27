@@ -2609,7 +2609,7 @@ def _assert_call_env_matches(
         name = term.decl().name()
         key = next(k for k, s in smt._names[
             f"_call_f_{expr.span.line}_{expr.span.column}"].items()
-            if s == name)
+            if s == name).args
         got: list[int | None] = []
         assert len(expr.args) == max(kept) + 1, expr.args
         for arg in (expr.args[i] for i in kept):
