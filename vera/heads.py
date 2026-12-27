@@ -105,7 +105,10 @@ def _skip() -> _Skip:
     return _Skip(
         frozenset(before), hole,
         re.compile(rf"{ignored}|(?:{patterns['STRING_LIT']})|(?P<brace>[{{}}])"),
-        re.compile(rf"(?:{ignored})*{patterns['LBRACE']}"))
+        # Possessive: what is ignored is read once and never given back, so
+        # a brace in a comment is not the block's, and a `where` that opens
+        # no block is refused in one pass.
+        re.compile(rf"(?:{ignored})*+{patterns['LBRACE']}"))
 
 
 def _closing(text: str, start: int, file: str) -> int:

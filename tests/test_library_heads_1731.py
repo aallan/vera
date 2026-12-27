@@ -25,6 +25,7 @@ import ast as python_ast
 import json
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from dataclasses import fields
 from pathlib import Path
@@ -217,6 +218,25 @@ def test_a_malformed_head_is_a_parse_error(text: str) -> None:
 def test_a_where_that_opens_no_block_is_an_error() -> None:
     with pytest.raises(ValueError, match="opens no block"):
         read_heads(f"fn f(-> @Int) {_HEAD} {{ 1 }} where fn g", "probe")
+
+
+def test_repro_a_brace_in_a_comment_opens_no_block() -> None:
+    """What stands between a `where` and its block is read once: a brace in
+    a comment there is not the block's."""
+    with pytest.raises(ValueError, match="opens no block"):
+        read_heads(
+            f"fn f(-> @Int) {_HEAD} {{ 1 }} where -- {{ 2 }}\nfn g", "probe")
+
+
+def test_repro_a_long_gap_after_a_where_is_read_once() -> None:
+    """A `where` with a long run of spaces after it and no block is refused
+    at once.  Read with a repetition the match could re-enter, each space
+    doubled the work: 28 of them took seconds."""
+    source = f"fn f(-> @Int) {_HEAD} {{ 1 }} where{' ' * 28}fn g"
+    began = time.perf_counter()
+    with pytest.raises(ValueError, match="opens no block"):
+        read_heads(source, "probe")
+    assert time.perf_counter() - began < 2.0
 
 
 def test_a_head_has_no_body() -> None:
