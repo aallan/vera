@@ -47,6 +47,7 @@ from vera.types import (
     base_type,
     fresh_typevar_origin,
     strip_builtin_typevar_marker,
+    structural_type_key,
     substitute,
 )
 
@@ -127,6 +128,10 @@ class Template:
     library: list[str] = field(default_factory=list)
     #: The type declarations a type in its scope names (:class:`_Scope`).
     types: list[str] = field(default_factory=list)
+    #: Whether a ``State`` or ``Exn`` in it, a ``where`` helper's included,
+    #: is of one of its type variables.  Its instances are then as many as
+    #: the cells it names, so they are told apart by the whole type argument.
+    names_cell: bool = False
 
 
 @dataclass
@@ -203,6 +208,25 @@ def _calls_in(node: object, into: _Scope | Template,
             stack.extend((part, lowered) for part in reversed(item))
 
 
+def _names_cell(decl: ast.FnDecl) -> bool:
+    """Whether *decl* names a cell of one of its own type variables
+    (:attr:`Template.names_cell`)."""
+    variables = frozenset(decl.forall_vars or ())
+    return any(
+        isinstance(part, ast.NamedType) and part.name in variables
+        for node in _walk(decl) for te in _cell_args(node)
+        for part in _walk(te))
+
+
+def _cell_args(node: ast.Node) -> tuple[ast.TypeExpr, ...]:
+    """The type argument of *node* where it is a ``State<T>`` or an
+    ``Exn<T>``, wherever one is written: an effect row, a handler, a
+    contract's ``old`` or ``new``."""
+    if isinstance(node, ast.EffectRef) and node.name in ("State", "Exn"):
+        return node.type_args or ()
+    return ()
+
+
 def _index(decl: ast.FnDecl, origin: tuple[str, ...] | None,
            ancestor: str | None, scope: _Scope | Template,
            templates: dict[str, Template],
@@ -213,7 +237,8 @@ def _index(decl: ast.FnDecl, origin: tuple[str, ...] | None,
     own: _Scope | Template = scope
     inner: str | None = ancestor
     if decl.forall_vars:
-        template = Template(decl, origin, ancestor)
+        template = Template(decl, origin, ancestor,
+                            names_cell=_names_cell(decl))
         templates[decl.name] = template
         own, inner = template, decl.name
     _calls_in(replace_where(decl), own, recorded, library, types)
@@ -269,17 +294,24 @@ def _programs(
 class Instance:
     """One instantiation of a generic declaration the program needs.
 
-    *key* is the declaration's link name and *args* the canonical names of
-    its type arguments in its declared order.  A ``where`` helper of a
-    generic declaration is instantiated under an instance of that one, its
-    *parent*.  *sigma* is the substitution its body is read under: its own
+    *key* is the declaration's link name and *args* the names its type
+    arguments are told apart by, in its declared order: *spelled*, and for a
+    template that names a cell of its variable (:attr:`Template.names_cell`)
+    :func:`~vera.types.structural_type_key`, the key the cell has.
+    *spelled* is each argument as the clone's text spells it
+    (:func:`type_arg_name`).  A ``where`` helper of a generic declaration
+    is instantiated under an instance of that one, its *parent*.  *sigma* is the substitution its body is read under: its own
     variables and its ancestors', by the names the checker's types give
-    them."""
+    them.  *whole* is that substitution with each refinement kept
+    (:func:`whole_type`), which a cell is named by
+    (:attr:`TypedProgram.cells`)."""
 
     key: str
     args: tuple[str, ...]
     parent: Instance | None
     origin: tuple[str, ...] | None
+    spelled: tuple[str, ...]
+    whole: dict[str, Type]
     sigma: dict[str, Type]
     #: The instance each recorded call in the instance's scope calls, by
     #: the call's identity in the template.
@@ -357,6 +389,22 @@ def ground(ty: Type) -> Type:
     return PHANTOM_TYPE
 
 
+def whole_type(ty: Type, whole: Mapping[str, Type]) -> Type:
+    """*ty* under the substitution *whole*, its refinements kept and its
+    holes filled as :func:`ground` fills them: the type the checker holds a
+    cell at, where :func:`ground` gives the one a value is held at."""
+    def fill(ty: Type) -> Type:
+        if isinstance(ty, RefinedType):
+            return RefinedType(fill(ty.base), ty.predicate)
+        if isinstance(ty, AdtType):
+            return AdtType(ty.name, tuple(fill(a) for a in ty.type_args))
+        if isinstance(ty, FunctionType):
+            return FunctionType(tuple(fill(p) for p in ty.params),
+                                fill(ty.return_type), ty.effect)
+        return ground(ty)
+    return fill(substitute(ty, dict(whole)))
+
+
 def _recorded_names(template: Template,
                     record: Instantiation) -> dict[str, str]:
     """Each of *template*'s variables by the name *record* gives it.
@@ -373,16 +421,16 @@ def _recorded_names(template: Template,
 
 
 def _own_args(template: Template, record: Instantiation,
-              sigma: Mapping[str, Type]) -> list[Type]:
-    """The type arguments *record* fixes for *template*'s variables, read
-    under *sigma*, in the declaration's order.  A variable no argument
+              whole: Mapping[str, Type]) -> list[Type]:
+    """The whole type arguments *record* fixes for *template*'s variables,
+    read under *whole*, in the declaration's order.  A variable no argument
     fixes is instantiated at :data:`PHANTOM_TYPE`."""
     recorded_as = _recorded_names(template, record)
     types: list[Type] = []
     for var in template.decl.forall_vars or ():
         ty = record.mapping.get(recorded_as.get(var, ""))
         types.append(PHANTOM_TYPE if ty is None
-                     else ground(substitute(ty, dict(sigma))))
+                     else whole_type(ty, whole))
     return types
 
 
@@ -717,8 +765,8 @@ def derive_instances(
             template = templates.get(record.callee)
             if template is None:
                 return None
-            sigma: dict[str, Type] = dict(within.sigma) if within else {}
-            types = _own_args(template, record, sigma)
+            types = _own_args(template, record,
+                              within.whole if within is not None else {})
             own = dict(zip(template.decl.forall_vars or (), types))
             parent: Instance | None = None
             if template.ancestor is not None:
@@ -727,14 +775,18 @@ def derive_instances(
                     parent = parent.parent
                 if parent is None:
                     return None
-            args = tuple(type_arg_name(t) for t in types)
+            spelled = tuple(type_arg_name(ground(t)) for t in types)
+            args = (tuple(structural_type_key(t) for t in types)
+                    if template.names_cell else spelled)
             ident = (record.callee, args,
                      parent.ident if parent is not None else None)
             found = by_ident.get(ident)
             if found is None:
-                base = dict(parent.sigma) if parent is not None else {}
+                whole = {**(parent.whole if parent is not None else {}),
+                         **own}
                 found = Instance(record.callee, args, parent, template.origin,
-                                 {**base, **own})
+                                 spelled, whole,
+                                 {v: ground(t) for v, t in whole.items()})
                 by_ident[ident] = found
                 instances.append(found)
             return found
@@ -2013,8 +2065,11 @@ class TypedProgram:
     holds the type each pattern matches and the type each type expression
     resolves to (#1525).  *call_targets*
     maps every generic call of a body the program compiles, a clone's
-    included, to the instance it calls; *origin* each clone node to the
-    template node it was built from.  The verifier and code generation read
+    included, to the instance it calls; *cells* each type argument of a
+    clone's ``State`` or ``Exn`` to its whole type, which the clone's text
+    does not spell and :func:`vera.naming.family_name` names the cell by;
+    *origin* each clone node to the template node it was built from.  The
+    verifier and code generation read
     this, and derive no type and no instantiation of their own."""
 
     program: ast.Program
@@ -2025,6 +2080,7 @@ class TypedProgram:
     semantic: dict[int, Type]
     target: dict[int, Type]
     call_targets: dict[int, Instance]
+    cells: dict[int, Type]
     origin: dict[int, int]
     #: The instances a body that is not generic calls, each once, in the
     #: order the bodies are read.
@@ -2110,6 +2166,11 @@ class TypedProgram:
         """The instance the generic call *call* calls, or ``None`` for a call
         that is not generic."""
         return None if call.node_id is None else self.call_targets.get(call.node_id)
+
+    def cell_type(self, te: ast.TypeExpr) -> Type | None:
+        """The whole type of *te*, a clone's ``State`` or ``Exn`` argument
+        its text does not spell whole (*cells*), or ``None``."""
+        return None if te.node_id is None else self.cells.get(te.node_id)
 
     def field_types_at(self, ctor: str, ty: Type | None,
                        ) -> tuple[Type, ...] | None:
@@ -2304,6 +2365,7 @@ def build(program: ast.Program, modules: Sequence[ResolvedModule],
     semantic = dict(checked_semantic)
     target = dict(checked_target)
     call_targets: dict[int, Instance] = dict(seed_targets)
+    cells: dict[int, Type] = {}
     origin: dict[int, int] = {}
     envs: dict[tuple[str, ...] | None, AliasEnv] = {
         None: alias_env_from_program(replace(
@@ -2319,7 +2381,7 @@ def build(program: ast.Program, modules: Sequence[ResolvedModule],
             assert inst.parent.clone is not None  # noqa: S101
             template = _helper_in(inst.parent.clone, inst.key)
         assert template is not None, inst.key  # noqa: S101
-        clone = mono.monomorphize_fn(template, inst.args, envs[inst.origin])
+        clone = mono.monomorphize_fn(template, inst.spelled, envs[inst.origin])
         clone = _renumber(replace(clone, name=inst.name), origin)
         inst.clone = clone
         for node in _walk(clone):
@@ -2335,12 +2397,27 @@ def build(program: ast.Program, modules: Sequence[ResolvedModule],
                                      ast.ResultRef)):
                     _type_parsed_parts(node, semantic[node.node_id],
                                        semantic)
+            for te in _cell_args(node):
+                assert te.node_id is not None  # noqa: S101
+                cell = checked_semantic.get(origin[te.node_id])
+                if cell is not None:
+                    cells[te.node_id] = whole_type(cell, inst.whole)
             at = checked_target.get(source)
             if at is not None:
                 target[node.node_id] = substitute(at, inst.sigma)
             callee = inst.calls.get(source)
             if callee is not None:
                 call_targets[node.node_id] = callee
+    if cells:
+        # A cell a function that is not generic names is named from the
+        # linked program's text, so a predicate is read as linked here too.
+        from vera.binding import linked_twins
+        from vera.verifier import _with_linked_predicates
+        twins = linked_twins(program, linked.program)
+        for mod, lmod in zip(modules, linked.modules, strict=True):
+            linked_twins(mod.program, lmod.program, twins)
+        cells = {node_id: _with_linked_predicates(cell, twins)
+                 for node_id, cell in cells.items()}
     seeds: list[Instance] = []
     for inst in seed_targets.values():
         if all(inst is not seen for seen in seeds):
@@ -2348,7 +2425,7 @@ def build(program: ast.Program, modules: Sequence[ResolvedModule],
     derivation.typed = TypedProgram(
         program=program, modules=list(modules), linked=linked,
         templates=templates, instances=instances, semantic=semantic,
-        target=target, call_targets=call_targets, origin=origin,
+        target=target, call_targets=call_targets, cells=cells, origin=origin,
         seeds=seeds, library=derivation.library,
         handler=derivation.handler)
     return derivation.typed

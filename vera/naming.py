@@ -1110,6 +1110,7 @@ def predicate_binder_key(predicate: ast.Expr, env: AliasEnv) -> str | None:
 
 def family_name(
     te: ast.TypeExpr | None, env: AliasEnv, fallback: str,
+    whole: Type | None = None,
 ) -> str:
     """The State/Exn cell FAMILY name for an effect type argument (#1209).
 
@@ -1151,6 +1152,11 @@ def family_name(
     a callee that wrote the two had a cell each, and the callee read one
     nothing had set.
 
+    *whole* is the type itself where the caller holds it and *te* does not
+    spell it: a clone's text writes its type argument without a refinement
+    or an effect row, so the typed program gives the argument
+    (:meth:`vera.typed.TypedProgram.cell_type`), and *te* is not resolved.
+
     *fallback* is returned when there is no type expression and when the
     type expression does not resolve (a removed alias, an alias applied at
     the wrong arity).  The second is refused where the cell is declared
@@ -1171,7 +1177,7 @@ def family_name(
     """
     if te is None:
         return fallback
-    ty = resolve_type_expr(te, env)
+    ty = resolve_type_expr(te, env) if whole is None else whole
     if isinstance(base_type(ty), UnknownType):
         return fallback
     return structural_type_key(ty)
@@ -1179,6 +1185,7 @@ def family_name(
 
 def family_base_name(
     te: ast.TypeExpr | None, env: AliasEnv, fallback: str,
+    whole: Type | None = None,
 ) -> str:
     """A cell's REPRESENTATION name — :func:`family_name`'s base (#1218).
 
@@ -1205,7 +1212,7 @@ def family_base_name(
     """
     if te is None:
         return fallback
-    ty = base_type(resolve_type_expr(te, env))
+    ty = base_type(resolve_type_expr(te, env) if whole is None else whole)
     if isinstance(ty, UnknownType):
         return fallback
     return pretty_type(ty)

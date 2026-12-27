@@ -775,7 +775,8 @@ class CodeGenerator(
         parameterised alias joins the family its resolution names instead of
         minting a second one beside it (#1209)."""
         return naming.family_name(
-            te, self._alias_env, family_fallback_name(te))
+            te, self._alias_env, family_fallback_name(te),
+            self._typed.cell_type(te))
 
     def _family_base_te(self, te: ast.TypeExpr) -> str:
         """The same cell's REPRESENTATION name (#1218) — the
@@ -787,7 +788,8 @@ class CodeGenerator(
         see the function's own docstring for why the two names are separate.
         """
         return naming.family_base_name(
-            te, self._alias_env, family_fallback_name(te))
+            te, self._alias_env, family_fallback_name(te),
+            self._typed.cell_type(te))
 
     # -----------------------------------------------------------------
     # Diagnostics
