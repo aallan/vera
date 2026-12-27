@@ -766,9 +766,9 @@ def prelude_data_decls() -> Mapping[str, ast.DataDecl]:
 def prelude_adt_names() -> frozenset[str]:
     """Every ADT name the prelude can provide (#1277).
 
-    The checker registers all of them in every ``TypeEnv``
-    unconditionally (:mod:`vera.environment`), so they are data types in
-    every namespace whatever a program declares — and codegen's
+    The checker registers every one a program can write in every
+    ``TypeEnv`` unconditionally (:mod:`vera.environment`), so they are data
+    types in every namespace whatever a program declares — and codegen's
     per-namespace ADT membership (#1253) has to say the same, or the two
     sides disagree about what a NAME MEANS.  Its Pass-0.5 built-in
     snapshot covers only ``_register_builtin_adts``, which is taken
@@ -778,8 +778,13 @@ def prelude_adt_names() -> frozenset[str]:
     Unconditional, deliberately: whether a given program DEMANDS a block
     is `inject_prelude`'s question, and membership must not condition on
     it where the checker does not.  No declaration can take one of these
-    names (:func:`reserved_type_names`, E158, #1469), so a name here never
-    describes a user's layout.  Cached like :func:`prelude_data_decls`
+    names, so a name here never describes a user's layout: E158 refuses a
+    name a program can write (:func:`reserved_type_names`, #1469), and E154
+    refuses a name in the library's reserved namespace
+    (:func:`in_library_namespace`).  A data type the library declares for
+    its own use has such a name.  The checker registers it only in a
+    program that takes its file, and no program can mention it.  Cached
+    like :func:`prelude_data_decls`
     beneath it, and for the same reason: the files are the package's, so
     the answer is constant; ``_adt_members_in_scope`` reads it once per namespace.
     """

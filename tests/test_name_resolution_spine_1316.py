@@ -100,10 +100,16 @@ def _check(source: str) -> list[object]:
 
 def _reserved(source: str, name: str) -> None:
     """*source* is refused at check, at *name*: a built-in or prelude type's
-    name is reserved (E158, #1469), so no stage after the check runs on it."""
+    name is reserved (E158, #1469), so no stage after the check runs on it.
+    A data type the library declares for its own use has a name in the
+    reserved namespace, and E154 refuses that name as it does any name
+    there."""
+    from vera.prelude import in_library_namespace
+
+    code = "E154" if in_library_namespace(name) else "E158"
     errors = [d for d in _check(source)
               if getattr(d, "severity", "error") == "error"]
-    reserved = [d for d in errors if d.error_code == "E158"]
+    reserved = [d for d in errors if d.error_code == code]
     assert reserved and f"{name!r}" in reserved[0].description, [
         (d.error_code, d.description) for d in errors]
 
@@ -401,7 +407,9 @@ _EXPECTED_RESERVED_CTORS = ("Future", "Tuple")
 
 
 def _declarable_type_names() -> list[str]:
-    """:func:`_builtin_type_names` minus the names E158 refuses.
+    """:func:`_builtin_type_names` minus the names E158 refuses, and minus
+    the library's own data types, whose names are in the reserved namespace
+    and so are refused by E154 as any name there is.
 
     Empty since #1469: the prelude's type names and the built-in data types'
     are reserved beside the built-in containers', so no ``data`` declaration
@@ -409,9 +417,25 @@ def _declarable_type_names() -> list[str]:
     name is refused at check instead (:class:`TestSpecialCasedBuiltinAdtsAreRefused`
     and tests/test_resolver_1694.py).
     """
-    from vera.prelude import reserved_type_names
+    from vera.prelude import in_library_namespace, reserved_type_names
 
-    return [n for n in _builtin_type_names() if n not in reserved_type_names()]
+    return [n for n in _builtin_type_names()
+            if n not in reserved_type_names() and not in_library_namespace(n)]
+
+
+def test_repro_a_library_data_type_name_is_refused_by_its_namespace() -> None:
+    """A data type the library declares for its own use is in the reserved
+    namespace: a program's ``data`` declaration of that name is E154, and
+    the name is in no battery of declarable names."""
+    from vera.prelude import in_library_namespace
+
+    library = sorted(n for n in _builtin_type_names() if in_library_namespace(n))
+    assert library, "the library declares no data type of its own"
+    assert not set(library) & set(_declarable_type_names())
+    for name in library:
+        _reserved(_shadow_program(name), name)
+        codes = {d.error_code for d in _check(_shadow_program(name))}
+        assert "E154" in codes and "E158" not in codes, (name, codes)
 
 
 def _builtin_type_names() -> list[str]:
