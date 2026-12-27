@@ -30,7 +30,11 @@ from vera import ast
 from vera.builtin_domains import clause_calls
 from vera.errors import span_bounds, span_text
 from vera.abilities import SHOWN_BY
-from vera.naming import alias_env_from_program, declared_adt_name
+from vera.naming import (
+    alias_env_from_program,
+    declared_adt_name,
+    with_type_params,
+)
 from vera.prelude import HOST_CALLED, library_operations
 from vera.types import (
     AdtType,
@@ -561,19 +565,63 @@ def _path_back(flow: _Flow,
     return paths.get(goal, ())
 
 
-def _has_handler(program: ast.Program) -> bool:
-    """Whether *program* exports a ``handle`` a host can serve, a
-    ``Request -> Response``: what ``validate_handler``
-    (``vera/runtime/server.py``) asks of the compiled module."""
+@dataclass(frozen=True)
+class Handler:
+    """The program's public ``handle``, and whether a host can serve it: the
+    one place that decides it (spec section 9.5.6).
+
+    :func:`find_handler` makes it once, from the linked program.  The
+    library functions the module holds and exports for a host follow it
+    (:func:`derive_checked`), and so does what serves the module:
+    ``CompileResult.handler`` carries it to ``validate_handler``
+    (``vera/runtime/server.py``), which ``vera serve`` and the wasi:http
+    component ask.
+
+    The positions are read as Vera types, since the lowered ABI cannot tell
+    a ``Request`` from any other ``i32`` (#1442).  Each is the name of the
+    data type written there, or ``None`` for a type that is not one.  The
+    name is enough: a program cannot declare a ``Request`` or a ``Response``
+    of its own (E158).  Type parameters are no fault, as section 9.5.6 asks
+    nothing of them."""
+
+    params: tuple[str | None, ...]
+    returns: str | None
+
+    @property
+    def faults(self) -> tuple[str, ...]:
+        """Why no host can serve it, a clause for each position that is
+        wrong: empty for a handler."""
+        found: list[str] = []
+        if len(self.params) != 1:
+            found.append(f"it takes {len(self.params)} parameter(s), "
+                         "not exactly one @Request")
+        elif self.params[0] != "Request":
+            found.append(_not_the_type(
+                "its parameter is", self.params[0], "Request"))
+        if self.returns != "Response":
+            found.append(_not_the_type("it returns", self.returns, "Response"))
+        return tuple(found)
+
+
+def _not_the_type(position: str, actual: str | None, want: str) -> str:
+    if actual is None:
+        return f"{position} not a data type, so it cannot be @{want}"
+    return f"{position} @{actual}, not the prelude @{want}"
+
+
+def find_handler(program: ast.Program) -> Handler | None:
+    """The :class:`Handler` of the linked *program*, or ``None`` where it
+    declares no public ``handle``."""
     for tld in program.declarations:
         decl = tld.decl
         if (isinstance(decl, ast.FnDecl) and decl.name == "handle"
-                and tld.visibility == "public" and not decl.forall_vars
-                and len(decl.params) == 1):
-            env = alias_env_from_program(program)
-            return (declared_adt_name(decl.params[0], env) == "Request"
-                    and declared_adt_name(decl.return_type, env) == "Response")
-    return False
+                and tld.visibility == "public"):
+            env = with_type_params(
+                alias_env_from_program(program), decl.forall_vars or ())
+            return Handler(
+                tuple(declared_adt_name(param, env) for param in decl.params),
+                declared_adt_name(decl.return_type, env))
+    return None
 
 
 def derive_instances(
@@ -581,6 +629,7 @@ def derive_instances(
     modules: Sequence[tuple[tuple[str, ...], ast.Program]],
     prelude: Sequence[ast.TopLevelDecl],
     recorded: Mapping[int, Instantiation],
+    handler: Handler | None,
 ) -> tuple[dict[str, Template], list[Instance], dict[int, Instance],
            list[Growth], frozenset[str]]:
     """The templates of the linked program, the instances it needs, in the
@@ -607,7 +656,7 @@ def derive_instances(
     reaches it, a type name reaches its declaration, and a reached
     declaration's text reaches what it names in turn.  A handler's host
     calls two of the library's functions (``HOST_CALLED``), so a program
-    with a handler reaches them.  A generic library
+    whose *handler* a host can serve reaches them.  A generic library
     function is reached through its instances.  A library body nobody
     reaches seeds no instance.  The library functions reached are its
     functions that are not generic and the generic ones with an instance
@@ -642,7 +691,7 @@ def derive_instances(
         if key not in library_templates:
             program_scope.library.extend(template.library)
             program_scope.types.extend(template.types)
-    if _has_handler(linked_program):
+    if handler is not None and not handler.faults:
         program_scope.library.extend(HOST_CALLED)
     type_scopes: dict[str, _Scope] = {}
     for name, tdecl in type_decls.items():
@@ -789,6 +838,8 @@ class Derivation:
     growing: list[Growth] = field(default_factory=list)
     #: The library functions the program reaches (:func:`derive_instances`).
     library: frozenset[str] = frozenset()
+    #: The program's ``handle`` (:func:`find_handler`).
+    handler: Handler | None = None
 
 
 def derive_checked(program: ast.Program, modules: Sequence[ResolvedModule],
@@ -798,11 +849,12 @@ def derive_checked(program: ast.Program, modules: Sequence[ResolvedModule],
     """The :class:`Derivation` of a checked *program*: its one link, and
     the instances its *recorded* instantiations reach."""
     linked = link_checked(program, modules, binding, prelude, prelude_source)
+    handler = find_handler(linked.program)
     templates, instances, seed_targets, growing, library = derive_instances(
         linked.program, [(m.path, m.program) for m in linked.modules],
-        linked.prelude, recorded)
+        linked.prelude, recorded, handler)
     return Derivation(linked, templates, instances, seed_targets,
-                      growing=growing, library=library)
+                      growing=growing, library=library, handler=handler)
 
 
 # =====================================================================
@@ -1982,6 +2034,8 @@ class TypedProgram:
     #: one answer to "which of the library's functions does this module
     #: contain", read through :attr:`prelude`.
     library: frozenset[str] = frozenset()
+    #: The program's ``handle``, and whether a host can serve it.
+    handler: Handler | None = None
     _by_ident: dict[tuple[object, ...], Instance] | None = field(
         default=None, repr=False)
     _by_name: dict[str, Instance] | None = field(default=None, repr=False)
@@ -2295,5 +2349,6 @@ def build(program: ast.Program, modules: Sequence[ResolvedModule],
         program=program, modules=list(modules), linked=linked,
         templates=templates, instances=instances, semantic=semantic,
         target=target, call_targets=call_targets, origin=origin,
-        seeds=seeds, library=derivation.library)
+        seeds=seeds, library=derivation.library,
+        handler=derivation.handler)
     return derivation.typed
