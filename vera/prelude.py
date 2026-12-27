@@ -85,12 +85,18 @@ PRELUDE_NAMESPACE: tuple[str, ...] = (PRELUDE_FILE,)
 #: (``[tool.setuptools.package-data]`` in ``pyproject.toml``).
 LIBRARY_DIR = Path(__file__).parent / "library"
 
+#: The library functions a handler's host calls (``serve.vera``, spec
+#: section 9.5.6).  No call in the program reaches them: the typed program
+#: holds them when ``handle`` is a handler, and the module exports them.
+HOST_CALLED: tuple[str, ...] = ("vera_request", "vera_response")
+
 #: The library's files, by name, in the order they are injected: the
 #: order of the text their declarations' spans index into
 #: (:func:`_library_text`).
 LIBRARY_FILES: tuple[str, ...] = (
     "core", "option", "result", "array", "string", "unicode", "io", "math",
     "json", "html", "markdown", "decimal", "regex", "request", "response",
+    "serve",
 )
 
 #: The files every program is compiled with.  A program takes any other when
@@ -868,6 +874,9 @@ def prelude_declarations(
             for http_type in _HTTP_SERVER_TYPE_NAMES
         },
     }
+    # What a handler's host asks names both types, and no program can name
+    # what the file declares (E154), so its demand is theirs.
+    demanded["serve"] = demanded["request"] and demanded["response"]
 
     def takes(name: str) -> bool:
         if name in EVERY_PROGRAM:

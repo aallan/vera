@@ -19,6 +19,7 @@ import re
 import wasmtime
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -223,7 +224,8 @@ MAP_INSERT_SKIP = (
 
 @pytest.fixture
 def skip_map_inserts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Make code generation drop every function holding a `map_insert`.
+    """Make code generation drop every function of the program holding a
+    `map_insert`; the library's own bodies compile.
 
     A Map or Set over an Array key, value or element, the drop these
     fixtures were written with, is refused at check (E135, #1680).  So the
@@ -235,8 +237,12 @@ def skip_map_inserts(monkeypatch: pytest.MonkeyPatch) -> None:
     from vera.skip import CodegenSkip
     from vera.wasm.calls_containers import CallsContainersMixin
 
-    def skip(self: object, call: object, env: object) -> None:
-        raise CodegenSkip(call, MAP_INSERT_SKIP)  # type: ignore[arg-type]
+    translate = CallsContainersMixin._translate_map_insert
+
+    def skip(self: Any, call: Any, env: Any) -> list[str] | None:
+        if self.library_fn is not None:
+            return translate(self, call, env)
+        raise CodegenSkip(call, MAP_INSERT_SKIP)
 
     monkeypatch.setattr(CallsContainersMixin, "_translate_map_insert", skip)
 

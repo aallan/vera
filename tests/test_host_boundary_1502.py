@@ -223,10 +223,11 @@ def test_a_runtime_invariant_inside_a_host_import_stops_the_program(
 
 
 def test_every_runtime_state_raise_in_the_heap_is_the_invariant_type() -> None:
-    """A `raise` in `vera/runtime/heap.py` is the runtime's own state, and is
-    a `RuntimeInvariantError`, bar two named here: the out-of-bounds
-    containment, a `wasmtime.WasmtimeError`; and the serve driver's two
-    layout checks, which run outside any host import.  The shadow-stack window's overflow (#692) went
+    """A `raise` in `vera/runtime/heap.py` is the runtime's own state, and
+    would be a `RuntimeInvariantError` (`runtime_item` raises it for a
+    missing export), bar the two there are: the out-of-bounds containment, a
+    `wasmtime.WasmtimeError`; and the serve driver's one layout check, which
+    runs outside any host import.  The shadow-stack window's overflow (#692) went
     with the window (#1719): the host pushes through the module's push."""
     import ast
 
@@ -237,8 +238,8 @@ def test_every_runtime_state_raise_in_the_heap_is_the_invariant_type() -> None:
             func = node.exc.func
             name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "?")
             raised[name] = raised.get(name, 0) + 1
-    assert set(raised) == {"RuntimeInvariantError", "WasmtimeError", "ValueError"}, raised
-    assert raised["ValueError"] == 2, "only build_request_adt's and decode_response_adt's layout checks"
+    assert set(raised) == {"WasmtimeError", "ValueError"}, raised
+    assert raised["ValueError"] == 1, "only call_vera_response's layout check"
 
 
 # ---------------------------------------------------------------------------
