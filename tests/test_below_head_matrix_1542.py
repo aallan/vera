@@ -725,7 +725,10 @@ def test_a_provable_component_is_proved(cell: Cell, variant: str) -> None:
                     if o.line == _line(source, position)}
         assert not {d.error_code for d in verified.errors} - {"E541"}, why
         assert "violated" not in statuses, why
-        _tracked(_reconciles_apart(cell) and "E541" in reported, why)
+        # The tracked outcome is E541 alone, or beside the disclosure: any
+        # other code fails the cell and is not read as the expected one.
+        _tracked(_reconciles_apart(cell) and "E541" in reported
+                 and reported <= {"E541", "E506"}, why)
         assert reported <= {"E506"}, why
         assert not reported or statuses & {"tier3", "tier3_unguarded"}, why
         return
