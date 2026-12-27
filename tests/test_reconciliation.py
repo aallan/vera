@@ -421,7 +421,8 @@ _RULE_CASES = [
     ("tests/conformance/ch05_closure_nat_return.vera", "nat_bind", 25),
     #                                          value: a join's arms
     ("<binders>", "nat_bind", 21),                                    # binder
-    ("examples/http.vera", "call_pre", 32),        # clause: callee prologue
+    ("tests/conformance/ch09_inference.vera", "call_pre", 18),
+    #                                          clause: callee prologue
     ("tests/conformance/ch05_decreases_guard.vera", "decreases", 8),  # clause
     ("tests/conformance/ch02_byte_refinement.vera", "refine_bind", 55),
     #                                                         parameter
@@ -519,13 +520,13 @@ def test_a_prologue_check_is_also_its_own_requires_record() -> None:
     """A precondition's prologue check answers its function's `requires`
     record as well as every caller's `call_pre`: without the call site's
     record it is still accounted for."""
-    run, pairs = _pair("examples/http.vera", "call_pre", 32)
+    run, pairs = _pair("tests/conformance/ch09_inference.vera", "call_pre", 18)
     record, check = pairs[0]
     records = [r for r in run.verify_result.obligations  # type: ignore[union-attr]
                if r is not record]
     result = _rejoin(run, records=records)
     assert not any(m.kind == "guarded_unrecorded" for m in result.mismatches)
-    # `fetch_title`'s own `requires` is Tier 3 (E521), so it is a pair too.
+    # `classify`'s own `requires` is Tier 3 (E521), so it is a pair too.
     assert any(r.kind == "requires" for r, c in result.pairs if c is check)
 
 

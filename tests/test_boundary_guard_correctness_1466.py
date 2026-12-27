@@ -216,6 +216,11 @@ private fn produce(@Unit -> @Byte)
 }}
 """
 
+#: A `String` literal's length is known (spec §6.4.2), so a refinement over
+#: one is decided where it is written.  A call's result is not, so the
+#: position's own guard, or its disclosure, is what the row reads.
+_STRING_PRODUCER = _BYTE_PRODUCER.replace("@Byte", "@String")
+
 _REPRS: dict[str, _Repr] = {
     "int": _Repr(
         decls=_R % ("Int", "@Int.0 > 0"), base="Int",
@@ -245,7 +250,7 @@ _REPRS: dict[str, _Repr] = {
     "string": _Repr(
         decls=_R % ("String", "string_length(@String.0) > 0"), base="String",
         good='"x"', bad='""', repr_class="pair", safe='"x"',
-        witness="string_length(@String.0) > 0",
+        witness="string_length(@String.0) > 0", producer=_STRING_PRODUCER,
     ),
     "array": _Repr(
         decls=_R % ("Array<Int>", "array_length(@Array<Int>.0) > 0"),
