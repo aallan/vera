@@ -1285,8 +1285,15 @@ def execute(
             # have ended before its issued requests completed.  A
             # KeyboardInterrupt re-raises after the shutdown, landing
             # in the exit-130 handler below.
-            if _async_executor is not None:
-                _async_executor.shutdown(wait=True, cancel_futures=True)
+            try:
+                if _async_executor is not None:
+                    _async_executor.shutdown(wait=True, cancel_futures=True)
+            finally:
+                # #1731: the run has written its last byte.  Inside the
+                # boundary, as a live write is, so a stream that fails here
+                # is reported as one that failed there.
+                live_stdout.finish()
+                live_stderr.finish()
     except KeyboardInterrupt:
         # Ctrl-C arriving while a host import is on the stack (e.g.
         # ``IO.sleep``'s ``time.sleep`` or ``IO.read_char``'s blocking

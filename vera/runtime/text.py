@@ -16,15 +16,14 @@ per site.  The two WASM-memory string readers in ``vera/runtime/heap.py``,
 ``data_ptr`` and slices the region.  What a program writes with ``IO.print``
 and ``IO.stderr`` is captured as bytes and never decoded on its way to a
 stream (``vera/runtime/output.py``); :func:`safe_utf8_decode` is what makes
-the captured bytes the text a caller reads, and :func:`chunk_decoder` makes
-the same text of them a piece at a time, for a live stream that takes only
-text (#1731).
+the captured bytes the text a caller reads.  Where the last whole character
+of a piece of that output ends is :func:`whole_characters`'s to say, by the
+same decoder (#1731).
 """
 
 from __future__ import annotations
 
 import codecs
-from collections.abc import Callable
 
 
 def safe_utf8_decode(data: bytes | bytearray) -> str:
@@ -37,8 +36,13 @@ def safe_utf8_decode(data: bytes | bytearray) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def chunk_decoder() -> Callable[[bytes], str]:
-    """:func:`safe_utf8_decode` for bytes that arrive in pieces: each call
-    returns the text its piece completes, and keeps the bytes of a character
-    the piece ends inside for the next call."""
-    return codecs.getincrementaldecoder("utf-8")(errors="replace").decode
+def whole_characters(data: bytes) -> int:
+    """How many bytes of *data* come before a character it ends inside.
+
+    All of them, unless *data* ends with the first bytes of a well-formed
+    character: the count Python's decoder consumes when more may follow.
+    Bytes that no later byte can make well formed are counted, so at most
+    three are not.  Reading the counted bytes and then the rest with
+    :func:`safe_utf8_decode` gives the text of the whole.
+    """
+    return codecs.utf_8_decode(data, "replace", False)[1]

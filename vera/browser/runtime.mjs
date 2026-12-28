@@ -55,8 +55,9 @@ class CapturedOutput {
   }
 
   /** Keep `bytes`, which must be the caller's own copy: linear memory
-   *  changes under a view of it. */
+   *  changes under a view of it.  A write of no bytes changes nothing. */
   write(bytes) {
+    if (bytes.length === 0) return;
     this.chunks.push(bytes);
     this.size += bytes.length;
     this.read = null;

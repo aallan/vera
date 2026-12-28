@@ -21,6 +21,11 @@ The text stream over bytes is opened with `newline="\\r\\n"`, and as Latin-1
 where the test hands it over itself, so it shows on any machine what a
 Windows stream does to text.  The oracle is Python's own UTF-8 encoding of
 the text the program is written with.
+
+A second matrix holds `LiveOutput` to handing over whole characters: a write
+may end inside one, as the WASI adapter's 4096-byte writes do.  It crosses
+characters of one to four bytes, and bytes that are not UTF-8, with every
+split into two and three writes and with both kinds of stream.
 """
 
 from __future__ import annotations
@@ -29,10 +34,12 @@ import contextlib
 import dataclasses
 import functools
 import io
+import itertools
 import json
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
@@ -42,9 +49,12 @@ from typing import TextIO
 import pytest
 
 from tests import pipeline
-from tests.node_helpers import needs_node, run_harness
+from tests.node_helpers import (
+    EXNREF_FLAG, HARNESS, needs_node, node_command, run_harness)
 from vera.codegen import CompileResult
+from vera.runtime.output import LiveOutput
 from vera.runtime.server import make_server
+from vera.runtime.text import safe_utf8_decode
 from vera.runtime.traps import WasmTrapError
 from vera.runtime.wasi_host import execute_wasi_p2
 
@@ -83,10 +93,11 @@ OPERATIONS = ("print", "stderr")
 Written = tuple[bytes, bytes]
 
 
-def _program(expression: str, *, trap: bool = False) -> str:
-    """`main` writes the text to both streams, and then breaks a
-    precondition when *trap*."""
-    last = "positive(0 - string_length(\"a\"))" if trap else "()"
+def _program(expression: str, *, trap: bool = False, last: str = "()") -> str:
+    """`main` writes the text to both streams, and then ends with *last*, or
+    breaks a precondition when *trap*."""
+    if trap:
+        last = "positive(0 - string_length(\"a\"))"
     return f"""\
 private fn positive(@Int -> @Unit)
   requires(@Int.0 > 0)
@@ -449,3 +460,255 @@ def test_repro_589_a_corrupt_string_is_no_python_error() -> None:
     assert ran.trap is None, ran.trap
     assert raw.getvalue() == b"\xffz\xc3"
     assert (ran.stdout, ran.stderr) == ("\ufffdz\ufffd", "\ufffdz\ufffd")
+
+
+class _TakesNothing(io.RawIOBase):
+    """A raw binary layer that answers every write with *count*.  The third
+    write fails the test, which would otherwise not end."""
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.writes = 0
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: object) -> int:
+        self.writes += 1
+        assert self.writes < 3, "written again after an impossible count"
+        return self.count
+
+
+@pytest.mark.parametrize("count", (0, -1, 4))
+def test_repro_1731_an_impossible_count_is_an_error(count: int) -> None:
+    """A stream given three bytes takes one, two or three of them."""
+    raw = _TakesNothing(count)
+    stream = io.TextIOWrapper(raw, encoding="utf-8")  # type: ignore[type-var]
+    with pytest.raises(OSError, match=f"took {count} of the 3 bytes"):
+        LiveOutput(lambda: stream).write(b"abc")
+    assert raw.writes == 1
+
+
+# =====================================================================
+# A stream is handed whole characters
+# =====================================================================
+
+
+class _Device(io.RawIOBase):
+    """A binary layer that keeps each write it receives apart."""
+
+    def __init__(self) -> None:
+        self.writes: list[bytes] = []
+
+    def writable(self) -> bool:
+        return True
+
+    def write(self, data: object) -> int:
+        self.writes.append(bytes(data))  # type: ignore[call-overload]
+        return len(self.writes[-1])
+
+
+def _device_stream() -> tuple[_Device, TextIO]:
+    device = _Device()
+    return device, io.TextIOWrapper(  # type: ignore[type-var]
+        device, encoding="latin-1", newline="\r\n")
+
+
+#: What is written: characters of one to four bytes, and bytes no `String`
+#: holds, which only a defect upstream can hand the host (#589).
+PIECES: dict[str, bytes] = {
+    "one_byte": b"ab",
+    "two_byte": "é".encode(),
+    "three_byte": "€".encode(),
+    "four_byte": "\U0001f600".encode(),
+    "every_length": "aé€\U0001f600\n".encode(),
+    "lone_lead": b"a\xe2",
+    "lone_continuation": b"a\x80b",
+    "lead_then_ascii": b"\xe2\x82ab",
+    "unfinished_four": b"a\xf0\x9f\x98",
+    "surrogate": b"\xed\xa0\x80",
+}
+ILL_FORMED = ("lone_lead", "lone_continuation", "lead_then_ascii",
+              "unfinished_four", "surrogate")
+
+
+def _splits(data: bytes) -> list[tuple[bytes, ...]]:
+    """*data* as two writes and as three, cut at every offset."""
+    places = range(len(data) + 1)
+    return [(data[:i], data[i:]) for i in places] + [
+        (data[:i], data[i:j], data[j:])
+        for i, j in itertools.combinations_with_replacement(places, 2)]
+
+
+def _whole_characters(text: str, given: int) -> bytes:
+    """The characters of *text* whose last byte is among the first *given*
+    bytes: counted a character at a time, by Python's encoder."""
+    whole = b""
+    for character in text:
+        encoded = character.encode()
+        if len(whole) + len(encoded) > given:
+            break
+        whole += encoded
+    return whole
+
+
+@pytest.mark.parametrize("name", PIECES)
+def test_repro_1731_a_binary_layer_is_handed_whole_characters(name: str) -> None:
+    data = PIECES[name]
+    for writes in _splits(data):
+        device, stream = _device_stream()
+        live = LiveOutput(lambda stream=stream: stream)  # type: ignore[misc]
+        given = 0
+        for piece in writes:
+            live.write(piece)
+            given += len(piece)
+            if name not in ILL_FORMED:
+                for received in device.writes:
+                    received.decode("utf-8")
+                assert b"".join(device.writes) == _whole_characters(
+                    data.decode(), given), writes
+        live.finish()
+        assert b"".join(device.writes) == data, writes
+
+
+@pytest.mark.parametrize("name", PIECES)
+def test_repro_1731_a_text_only_stream_is_handed_the_one_reading(name: str) -> None:
+    data = PIECES[name]
+    for writes in _splits(data):
+        stream = io.StringIO(newline="")
+        live = LiveOutput(lambda stream=stream: stream)  # type: ignore[misc]
+        given = 0
+        for piece in writes:
+            live.write(piece)
+            given += len(piece)
+            if name not in ILL_FORMED:
+                assert stream.getvalue().encode() == _whole_characters(
+                    data.decode(), given), writes
+        live.finish()
+        assert stream.getvalue() == safe_utf8_decode(data), writes
+
+
+def test_repro_1731_what_is_held_is_handed_over_once() -> None:
+    device, stream = _device_stream()
+    live = LiveOutput(lambda: stream)
+    live.write(b"a\xc3")
+    live.finish()
+    live.finish()
+    assert device.writes == [b"a", b"\xc3"]
+
+
+def test_repro_1731_a_wasi_write_that_ends_inside_a_character() -> None:
+    """The adapter's 4096-byte writes cut characters of the 64 KiB text in
+    two; the stream's binary layer receives none of the halves."""
+    text, expression = TEXTS["64_kib"]
+    device, stream = _device_stream()
+    with contextlib.redirect_stdout(stream):
+        execute_wasi_p2(_compiled(_program(expression)), tee_stdout=True)
+    halves = []
+    for written in device.writes:
+        try:
+            written.decode("utf-8")
+        except UnicodeDecodeError:
+            halves.append(written[-4:])
+    assert not halves, (len(halves), len(device.writes), halves[0])
+    assert len(device.writes) > 1
+    same = b"".join(device.writes) == text.encode()
+    assert same
+
+
+#: How a run ends, as the program's last expression.
+ENDINGS = {
+    "return": "()",
+    "exit": "IO.exit(3)",
+    "trap": 'positive(0 - string_length("a"))',
+    "interrupt": "IO.sleep(1)",
+}
+
+
+def _half_written(ending: str) -> CompileResult:
+    """A module that writes `zz` and the first byte of `é` to both streams.
+    No program can: the String is spoilt in the compiled module."""
+    module = _compiled(_program('"qzq"', last=ENDINGS[ending]))
+    spoilt = dataclasses.replace(
+        module, wat=module.wat.replace("qzq", r"zz\c3"))
+    assert spoilt.wat != module.wat
+    return spoilt
+
+
+def _interrupted(_seconds: float) -> None:
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("ending", ENDINGS)
+def test_repro_1731_a_native_run_ends_with_nothing_held(
+    ending: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    module = _half_written(ending)
+    if ending == "interrupt":
+        monkeypatch.setattr(time, "sleep", _interrupted)
+    (out_raw, out), (err_raw, err) = _windows_stream(), _windows_stream()
+    with _streams(out, err):
+        ran = pipeline.run(module, tee_stdout=True, capture_stderr=False)
+    assert (ran.trap is not None) == (ending == "trap"), ran.trap
+    assert (out_raw.getvalue(), err_raw.getvalue()) == (b"zz\xc3", b"zz\xc3")
+
+    out_text, err_text = io.StringIO(), io.StringIO()
+    with _streams(out_text, err_text):
+        ran = pipeline.run(module, tee_stdout=True, capture_stderr=False)
+    assert ran.stdout == "zz\ufffd"
+    assert (out_text.getvalue(), err_text.getvalue()) == (
+        "zz\ufffd", "zz\ufffd")
+
+
+@pytest.mark.parametrize("ending", ("return", "exit", "trap"))
+def test_repro_1731_a_wasi_run_ends_with_nothing_held(ending: str) -> None:
+    module = _half_written(ending)
+
+    def run(stream: TextIO) -> str:
+        with contextlib.redirect_stdout(stream):
+            if ending != "trap":
+                return execute_wasi_p2(module, tee_stdout=True).stdout
+            with pytest.raises(WasmTrapError) as stopped:
+                execute_wasi_p2(module, tee_stdout=True)
+            return stopped.value.stdout
+
+    raw, stream = _windows_stream()
+    run(stream)
+    assert raw.getvalue() == b"zz\xc3"
+    text = io.StringIO()
+    captured = run(text)
+    assert (captured, text.getvalue()) == ("zz\ufffd", "zz\ufffd")
+
+
+#: Runs a module on a copy of the browser runtime that exports its capture,
+#: and prints the text captured and the number of pieces it was kept in.
+_PIECES_KEPT = """\
+import { readFileSync } from 'fs';
+import { initFromBytes, call, getStdout, stdoutCapture } from './runtime.mjs';
+await initFromBytes(readFileSync(process.argv[2]), {});
+call('main');
+const kept = stdoutCapture.chunks.length;
+process.stdout.write(JSON.stringify([kept, getStdout()]));
+"""
+
+
+@needs_node
+def test_repro_1731_the_browser_keeps_nothing_for_an_empty_write(
+    tmp_path: Path,
+) -> None:
+    """The runtime exports only the text, which an empty piece does not
+    change, so the copy under test exports the capture too."""
+    runtime = HARNESS.with_name("runtime.mjs").read_text(encoding="utf-8")
+    (tmp_path / "runtime.mjs").write_text(
+        runtime + "\nexport { stdoutCapture };\n", encoding="utf-8")
+    script = tmp_path / "kept.mjs"
+    script.write_text(_PIECES_KEPT, encoding="utf-8")
+    wasm = tmp_path / "output.wasm"
+    wasm.write_bytes(_compiled(_program(
+        '""', last='IO.print("a"); IO.print(""); IO.print("b")')).wasm_bytes)
+    ran = subprocess.run(
+        node_command(script, str(wasm), flags=(EXNREF_FLAG,)),
+        capture_output=True, text=True, encoding="utf-8", timeout=60,
+        check=False)
+    assert ran.returncode == 0, ran.stderr
+    assert json.loads(ran.stdout) == [2, "ab"]
