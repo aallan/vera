@@ -946,6 +946,9 @@ DEAD = 'if string_upper("a") == "B" then {{ {} }} else {{ 0 }}'
     'let @String = "abcd"; string_char_code(@String.0, @Nat.0 + 4)',
     "assert(@Nat.0 > 5); string_char_code(\"abcd\", @Nat.0)",
     'let @Nat = past(@Nat.0); string_char_code("abcd", @Nat.0)',
+    # And one a plain condition already shows never to run.
+    'if false then { string_char_code("abcd", @Nat.0 + 4) } else { 0 }',
+    'if @Nat.0 < 0 then { string_char_code("abcd", @Nat.0 + 4) } else { 0 }',
 ])
 def test_repro_a_call_wrong_for_every_input_of_a_dead_branch_is_refused(
     call: str,
@@ -965,12 +968,11 @@ def test_repro_a_call_wrong_for_every_input_of_a_dead_branch_is_refused(
     'string_char_code("abcd", 3)',
     'string_length(string_slice("é x", 0, 2))',
     'if @Nat.0 < 4 then { string_char_code("abcd", @Nat.0) } else { 0 }',
-    'if @Nat.0 < 0 then { string_char_code("abcd", @Nat.0 + 4) } else { 0 }',
-    'if false then { string_char_code("abcd", @Nat.0 + 4) } else { 0 }',
+    'if @Nat.0 < 0 then { string_char_code("abcd", @Nat.0 + 3) } else { 0 }',
+    'if false then { string_char_code("abcd", @Nat.0 + 3) } else { 0 }',
 ])
 def test_repro_a_right_call_in_a_dead_branch_is_proved(call: str) -> None:
-    """Also one a plain condition already shows never to run, which proves
-    every goal with or without a known call around it."""
+    """Some value of its arguments meets the precondition of each."""
     rows = _rows(_one(DEAD.format(call), "Nat", "Nat"))
     assert [r for r in rows if r[0] == "call_pre"] == [
         ("call_pre", "verified", None)]

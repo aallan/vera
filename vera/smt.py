@@ -372,6 +372,20 @@ def float_rem_apps(terms: Iterable[z3.ExprRef]) -> list[z3.ExprRef]:
     return found
 
 
+def _holds_a_quantifier(term: z3.ExprRef) -> bool:
+    """Whether a quantifier stands anywhere in *term*."""
+    seen: set[int] = set()
+    stack: list[z3.ExprRef] = [term]
+    while stack:
+        t = stack.pop()
+        if z3.is_quantifier(t):
+            return True
+        if t.get_id() not in seen:
+            seen.add(t.get_id())
+            stack.extend(t.children())
+    return False
+
+
 def _fp_float(value: z3.ExprRef) -> float:
     """The Python float a `Float64` model value is, bit for bit (a NaN's
     payload aside, which no model fixes)."""
@@ -1470,6 +1484,13 @@ class SmtContext:
         #: the known values, what holds in every run (`_never_reached`).
         self._entered: list[z3.ExprRef] = []
         self._required: list[z3.ExprRef] = []
+        #: What its type states of a value, by the id of its term, each fact
+        #: by its own (`note_type_facts`), and whether no value meets each
+        #: precondition asked about, by the id of the precondition
+        #: (`_no_value_meets`).  Each holds the term the id is of.
+        self._facts_of_type: dict[
+            int, tuple[z3.ExprRef, dict[int, z3.ExprRef]]] = {}
+        self._unmeetable: dict[int, tuple[z3.ExprRef, bool]] = {}
         #: Whether the function holds an `assume` (`note_assumed`).
         self._holds_an_assume = False
         #: The ast ids of the path conditions that are BRANCH premises: an
@@ -1797,6 +1818,7 @@ class SmtContext:
         # translation, from which the value has its type (`assume`).
         self.assume(v >= 0)
         self.assume(v <= _NAT_MAX)
+        self.note_type_facts(v, [v >= 0, v <= _NAT_MAX])
         return v
 
     def declare_string(self, name: str) -> z3.SeqRef:
@@ -3882,24 +3904,26 @@ class SmtContext:
         that is not a proof is the answer.
 
         A proof the values make is a proof where the premises hold together.
-        Where they contradict each other, every goal is proved, so the
-        question asked without the values decides: a goal it refutes, as it
-        is written and with the known values put in, is refused.  Whether
-        the premises hold together may be left unanswered, and the goal is
-        then neither.
+        Where they contradict each other, every goal is proved, and the
+        proof stands only where no run reaches the goal (`_never_reached`)
+        and the goal is not wrong whatever the known calls return: a goal
+        the question asked without the values refutes, as it is written and
+        with the known values put in, is refused there.  Where a run may
+        reach it, the answer is the one the question asked without the
+        values gives.  Whether the premises hold together may be left
+        unanswered, and the goal is then neither.
 
-        The precondition of a built-in's call (*builtin_call*) is held to
-        more.  One that is false at the call's known arguments is refused
-        wherever the call is written, and no premise is read for that.  And
-        it is asked about with the known values put in alone: what it would
-        be for some other value of its arguments excuses nothing."""
+        The precondition of a built-in's call (*builtin_call*) is asked one
+        question before these.  One that no value of the call's arguments
+        meets is refused wherever the call is written
+        (`_no_value_meets`)."""
         def ask(of: z3.ExprRef) -> SmtResult:
             return self._offered_verdict(of, assumptions, in_range=in_range)
 
         if not self._known_values and not builtin_call:
             return ask(goal)
         at_values = self._with_known_values(goal)
-        if builtin_call and z3.is_false(z3.simplify(at_values)):
+        if builtin_call and self._no_value_meets(at_values):
             stated = ask(goal)
             return (stated if stated.status == "violated"
                     else self._wrong_in_dead_code())
@@ -3925,27 +3949,79 @@ class SmtContext:
         if together == z3.sat:
             return stated
 
-        wrong = withheld.status == "violated"
         with self._values_withheld():
-            # At the values as well where the goal reads one, and there
-            # alone for a built-in's precondition.
-            if not at_values.eq(goal) and (wrong or builtin_call):
-                wrong = self._withheld_verdict(
+            wrong = withheld.status == "violated" and (
+                at_values.eq(goal) or self._withheld_verdict(
                     at_values, assumptions,
-                    in_range=in_range).status == "violated"
-            if not wrong:
+                    in_range=in_range).status == "violated")
+            if wrong:
+                with self._premises(at_values, assumptions,
+                                    Offered.ESTABLISHED, in_range=in_range):
+                    self.solver.add(at_values)
+                    never_right = self.solver.check() == z3.unsat
+        if not wrong:
+            if self._never_reached():
                 return stated
-            with self._premises(at_values, assumptions, Offered.ESTABLISHED,
-                                in_range=in_range):
-                self.solver.add(at_values)
-                never_right = self.solver.check() == z3.unsat
-        if never_right:
-            return self._wrong_in_dead_code()
-        # Right for some input, were the code to run.  A goal refuted as it
-        # is written is refused, with no text that says none makes it right,
-        # and no input shown, since none gets there.
-        return (SmtResult(status="violated")
-                if withheld.status == "violated" else stated)
+            # Refuted as it is written alone, it is right at the known
+            # values for some input, so no text says that none makes it so.
+            return (SmtResult(status="violated")
+                    if withheld.status == "violated" else withheld)
+        # Right for some input, were the code to run, it is refused with no
+        # text that says none makes it right, and no input shown, since none
+        # gets there.
+        return (self._wrong_in_dead_code() if never_right
+                else SmtResult(status="violated"))
+
+    def _no_value_meets(self, precondition: z3.ExprRef) -> bool:
+        """Whether no value of a call's arguments meets *precondition*, a
+        built-in's over them with the known values in place.
+
+        The precondition is asked with what the types of the values it reads
+        state (`note_type_facts`) and nothing else: no `requires`, branch,
+        `assume` or contract, so the answer is the same wherever the call is
+        written.  A question with no answer is no."""
+        asked = self._unmeetable.get(precondition.get_id())
+        if asked is None:
+            simple = z3.simplify(precondition)
+            none_does = z3.is_false(simple)
+            if not (none_does or z3.is_true(simple)):
+                run = z3.Solver()
+                run.set("timeout", self._timeout_ms)
+                run.add(precondition, *self._facts_of_types(precondition))
+                none_does = run.check() == z3.unsat
+            asked = (precondition, none_does)
+            self._unmeetable[precondition.get_id()] = asked
+        return asked[1]
+
+    def note_type_facts(
+        self, term: z3.ExprRef, facts: Iterable[z3.ExprRef],
+    ) -> None:
+        """Record *facts* as what its type states of *term*, for
+        `_no_value_meets`: of a parameter, all its declared type does, and
+        of a value the program computes, what the base of its type does.  A
+        refinement in a function's return type is that function's contract.
+        None is recorded of what a pattern binds, whose term may be read
+        where another binder gives it another type.  A fact that is not
+        recorded refuses no call."""
+        self._facts_of_type.setdefault(term.get_id(), (term, {}))[1].update(
+            (fact.get_id(), fact) for fact in facts)
+
+    def _facts_of_types(self, term: z3.ExprRef) -> list[z3.ExprRef]:
+        """The facts recorded of the values *term* reads, and of those the
+        facts read, with the known values in place.  One over every element
+        of a value is left out: a question that holds one is seldom
+        answered."""
+        facts: list[z3.ExprRef] = []
+        read: set[int] = set()
+        terms = [term]
+        while terms:
+            more = self._ids_in(terms, set(self._facts_of_type)) - read
+            read |= more
+            terms = [self._with_known_values(fact) for at in sorted(more)
+                     for fact in self._facts_of_type[at][1].values()
+                     if not _holds_a_quantifier(fact)]
+            facts += terms
+        return facts
 
     def _withheld_verdict(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef], *,
@@ -4046,6 +4122,7 @@ class SmtContext:
                 length_fn = self._get_length_fn(arg.sort())
                 result = length_fn(arg)
                 self.assume_everywhere(result >= 0)
+                self.note_type_facts(result, [result >= 0])
                 return result
             return None  # pragma: no cover
 
@@ -4058,6 +4135,7 @@ class SmtContext:
                 )
                 result = size_fn(arg)
                 self.assume_everywhere(result >= 0)
+                self.note_type_facts(result, [result >= 0])
                 return result
             return None  # pragma: no cover
 
@@ -4074,6 +4152,7 @@ class SmtContext:
                 )
                 result = size_fn(arg)
                 self.assume_everywhere(result >= 0)
+                self.note_type_facts(result, [result >= 0])
                 return result
             return None  # pragma: no cover
 
@@ -5429,6 +5508,7 @@ class SmtContext:
             self._tainted_facts.extend(
                 (f, stamp) for f in facts if f.get_id() not in stated_ids)
             facts = [f for f in facts if f.get_id() in stated_ids]
+        self.note_type_facts(const, self._base_facts(const, ty))
         for stated in facts:
             self.assume(stated)
         return const
@@ -7613,6 +7693,8 @@ class SmtContext:
         self._known_in_base.clear()
         self._known_only.clear()
         self._entered.clear()
+        self._facts_of_type.clear()
+        self._unmeetable.clear()
         self._required.clear()
         self._holds_an_assume = False
         self._key_terms.clear()  # with the terms their keys name

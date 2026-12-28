@@ -2997,6 +2997,7 @@ class ContractVerifier:
         # exported function's entry guard, establish it before the body runs.
         facts.extend(self._established_facts(
             list(premise.invariant), source=None, term=var, smt=smt))
+        smt.note_type_facts(var, [f for f in facts if z3.is_expr(f)])
         return facts
 
     def _parameter_premise(
