@@ -21,13 +21,14 @@ import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, TypeAlias, cast
 
 import z3
 
 from vera import ast, fold, naming, narrowing, patterns
 from vera.monomorphize import mangle_type_name
 from vera import carriers
+from vera.crossing import CarriedModel, Crossing
 from vera.regularity import RegularityIndex, adt_names_in
 from vera.builtin_domains import CallContract, call_contract, contract_owed
 from vera.lowering import compare_desugar, handled_body_runs_to_its_end
@@ -234,33 +235,57 @@ class Counterexample:
 
 
 #: #1785: the counterexample block's one line when the fresh context did
-#: not reproduce the refutation (a timeout there, or a translation Z3
-#: refused).  The verdict, code, location and status stand as found.
+#: not reproduce the refutation (a timeout there, or a query that cannot be
+#: carried).  The verdict, code, location and status stand as found.
 WITHHELD_COUNTEREXAMPLE = (
     "A counterexample was found; its values are withheld because they "
     "could not be reproduced.")
 
 
-def solver_in_fresh_context(solver: z3.Solver, timeout_ms: int) -> z3.Solver:
-    """A solver in a new `z3.Context` holding *solver*'s assertions,
-    translated, with the budget *timeout_ms* (#1785).
+class FreshSolver(z3.Solver):  # type: ignore[misc]
+    """A solver in a context of its own, and the crossing its assertions came
+    by, which reads a model it finds in the context they came from."""
+
+    crossing: Crossing
+
+    def model_here(self, model: z3.ModelRef) -> CarriedModel:
+        """*model*, one of this solver's, read at the source's terms."""
+        return CarriedModel(self.crossing, model)
+
+
+def solver_in_fresh_context(
+    solver: z3.Solver, timeout_ms: int,
+) -> FreshSolver:
+    """A solver in a new `z3.Context` holding *solver*'s assertions, each
+    built again there, with the budget *timeout_ms* (#1785).
 
     Z3 numbers each term from its context's id generator, which hands
     freed ids back first, so in the shared context the ids a query's terms
     take, and with them the model Z3 picks among the satisfying ones,
     depend on every term the process freed before.  A new context has
-    freed none: its ids, and the model, are a function of the query.  So
+    freed none.  It also holds nothing but the query's own parts, which is
+    why the assertions cross by `vera.crossing.Crossing` and not by Z3's
+    ``translate``: that copies every data type the process ever declared,
+    and the search took another path for them (#2098).  Its ids, and the
+    model, are then a function of the query.  An assertion that cannot be
+    built raises `vera.crossing.CannotCarry`, a `z3.Z3Exception`, and no
+    solver is returned; each caller then answers that it does not know.  So
     every model a user is shown is read here: a refutation's
     (`SmtContext._check_refutation`) and the tester's input search
     (`vera.tester._generate_inputs_and_search`).  The `Float64` remainder
     search runs here too, verdict and all, since its rounds follow the
     model (`SmtContext._refined_in_fresh_context`, #2013)."""
     ctx = z3.Context()
-    fresh = z3.Solver(ctx=ctx)
+    fresh = FreshSolver(ctx=ctx)
     fresh.set("timeout", timeout_ms)
-    for assertion in solver.assertions():
-        fresh.add(assertion.translate(ctx))
+    fresh.crossing = Crossing(solver.ctx, ctx)
+    fresh.add(*fresh.crossing.there(solver.assertions()))
     return fresh
+
+
+#: A model of the shared context, or one found in a fresh context and read
+#: from the shared one.
+AnyModel: TypeAlias = "z3.ModelRef | CarriedModel"
 
 
 #: The uninterpreted symbol a `Float64` `%` over an operand the solver
@@ -450,6 +475,46 @@ def float_rem_band(
     return z3.Implies(in_band, rem == value)
 
 
+class _Met(NamedTuple):
+    """An application of ``vera_f64_rem`` at the arguments a model gave it.
+    The values are Python's: a term made during the search would move the
+    ids Z3 gives the search's own, and with them its path."""
+
+    app: z3.ExprRef
+    a: float
+    b: float
+    #: Whether `float_rem_term` reads the symbol there.
+    reads: bool
+
+
+def _model_at_a_met_point(
+    solver: z3.Solver, met: Sequence[Sequence[_Met]],
+) -> tuple[z3.CheckSatResult, z3.ModelRef | None]:
+    """The answer of a search that ran out (`refined_check`): `sat` with a
+    model of *solver*'s assertions at one of the points it *met*, else
+    `unknown`.
+
+    Each application's arguments are held at the values a model gave them,
+    and its value at the operator's own there (#2098).  So a model found
+    agrees with the definition, and is one of the query with premises to
+    spare.  No model there says nothing of the query, so nothing but `sat` is
+    read of the answer, and each point is asked in a scope of its own."""
+    for point in met:
+        solver.push()
+        try:
+            for app, at_a, at_b, reads in point:
+                a, b = (
+                    z3.FPVal(v, app.sort(), ctx=app.ctx) for v in (at_a, at_b))
+                solver.add(app.arg(0) == a, app.arg(1) == b)
+                if reads:
+                    solver.add(app == float_euclidean_rem(a, b))
+            if solver.check() == z3.sat:
+                return z3.sat, solver.model()
+        finally:
+            solver.pop()
+    return z3.unknown, None
+
+
 def refined_check(
     solver: z3.Solver, result: z3.CheckSatResult,
     apps: Sequence[z3.ExprRef] | None = None,
@@ -465,8 +530,10 @@ def refined_check(
     (`float_rem_band`), true of the operator, is added to the solver's
     current scope, and the solver asked again: `unsat` then is a proof,
     since every fact added is true.  Only a model that agrees everywhere it
-    reads the symbol is returned `sat`; past `_FLOAT_REM_ROUNDS` rounds the
-    answer is `unknown`.
+    reads the symbol is returned `sat`.  Where the solver cannot say, or past
+    `_FLOAT_REM_ROUNDS` rounds, the solver is asked for a model at the
+    arguments met on the way, with the true value at each
+    (`_model_at_a_met_point`): the answer is `unknown` where there is none.
 
     *apps* is every application the solver's assertions hold
     (`float_rem_apps`), for a caller that asks many times of one solver
@@ -483,14 +550,18 @@ def refined_check(
         apps = float_rem_apps(solver.assertions())
     if not apps:
         return z3.sat, model
+    met: list[list[_Met]] = []
     for _ in range(_FLOAT_REM_ROUNDS):
         wrong: list[z3.BoolRef] = []
+        point: list[_Met] = []
         for app in apps:
             a = model.eval(app.arg(0), model_completion=True)
             b = model.eval(app.arg(1), model_completion=True)
             va, vb = _fp_float(a), _fp_float(b)
-            if not (math.isfinite(va) and math.isfinite(vb) and vb != 0
-                    and abs(va) >= abs(vb)):
+            reads = (math.isfinite(va) and math.isfinite(vb) and vb != 0
+                     and abs(va) >= abs(vb))
+            point.append(_Met(app, va, vb, reads))
+            if not reads:
                 continue  # `float_rem_term` reads another branch there
             want = z3.simplify(float_euclidean_rem(a, b))
             got = model.eval(app, model_completion=True)
@@ -501,12 +572,15 @@ def refined_check(
                          else app.decl()(a, b) == want)
         if not wrong:
             return z3.sat, model
+        met.append(point)
         solver.add(*wrong)
         result = solver.check()
-        if result != z3.sat:
+        if result == z3.unsat:
             return result, None
+        if result != z3.sat:
+            break
         model = solver.model()
-    return z3.unknown, None
+    return _model_at_a_met_point(solver, met)
 
 
 class Point(NamedTuple):
@@ -6694,7 +6768,7 @@ class SmtContext:
         offered: Offered,
         keep_premises: bool = False,
     ) -> tuple[SmtResult,
-               tuple[z3.AstVector, z3.ModelRef, frozenset[str]] | None]:
+               tuple[z3.AstVector, AnyModel, frozenset[str]] | None]:
         """The refutation asked of the solver (`_check_refutation` gives the
         rest), and where *keep_premises* asks for it and the answer is a
         refutation its model alone decides, its basis (#2013): the
@@ -6733,7 +6807,7 @@ class SmtContext:
             # `@Int.0 >= 0`).  Affects E502 / E503 / call-site precondition
             # diagnostics alike.
             ce: Counterexample | None = None
-            model: z3.ModelRef | None = None
+            model: AnyModel | None = None
             # #1978: a refutation whose model `vera_f64_rem` never agreed
             # with is undecided, Tier 3 behind the operation's guard.
             unrefined = False
@@ -6911,7 +6985,7 @@ class SmtContext:
                 or const.decl().name().startswith("_opaque_"))
 
     def _model_stand_ins(
-        self, model: z3.ModelRef,
+        self, model: AnyModel,
     ) -> list[tuple[z3.ExprRef, z3.ExprRef]]:
         """The stand-ins *model* gives a value, with the value."""
         if not self._opaque_tainted:
@@ -6922,7 +6996,8 @@ class SmtContext:
                 continue
             const = decl()
             if self._is_stand_in_const(const):
-                out.append((const, model.eval(const, model_completion=True)))
+                out.append((const, model.evaluate(
+                    const, model_completion=True)))
         return out
 
     @contextlib.contextmanager
@@ -6999,7 +7074,7 @@ class SmtContext:
 
     def _chosen_for_a_stand_in(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
-        offered: Offered, model: z3.ModelRef, *, in_range: bool,
+        offered: Offered, model: AnyModel, *, in_range: bool,
     ) -> tuple[Literal["free", "pinned", "chosen"], frozenset[str]]:
         """Whether the refutation *model* witnesses rests on a value the
         solver CHOSE for a term no refutation may rest on (#1696, R4): a
@@ -7074,7 +7149,7 @@ class SmtContext:
 
     def _refined_in_fresh_context(
         self,
-    ) -> tuple[z3.CheckSatResult, z3.ModelRef | None, Counterexample | None]:
+    ) -> tuple[z3.CheckSatResult, CarriedModel | None, Counterexample | None]:
         """The `Float64` remainder search (`refined_check`) over the
         refutation on the solver now, run in a fresh context (#2013).
 
@@ -7083,49 +7158,45 @@ class SmtContext:
         rounds, each longer than the last, depend on the model: the same
         query took four rounds in one process and ran out of its budget in
         another.  In a fresh context they are a function of the query.  The
-        verdict, the model the stand-in test reads (translated into the
-        shared context) and the counterexample shown all come from this one
-        search.  Where Z3 refuses the translation, the search runs in the
-        shared context as it did before, its counterexample read as
-        `_reproduced_counterexample` reads one."""
+        verdict, the model the stand-in test reads (through the crossing,
+        `CarriedModel`) and the counterexample shown all come from this one
+        search.  A query that cannot be carried there is `unknown`, so its
+        obligation is Tier 3: a search in the shared context would answer
+        for the process's history (#2098)."""
         try:
             fresh = solver_in_fresh_context(self.solver, self._timeout_ms)
             found, fresh_model = refined_check(fresh, fresh.check())
-            model = (fresh_model.translate(self.solver.ctx)
-                     if found == z3.sat and fresh_model is not None
-                     else None)
+            if found != z3.sat or fresh_model is None:
+                return found, None, None
+            model = fresh.model_here(fresh_model)
+            # Every value read of the model later is read here first: one
+            # that cannot come back makes the answer `unknown` too.
+            self._model_stand_ins(model)
+            return found, model, self._extract_counterexample(model)
         except z3.Z3Exception:
-            found, model = refined_check(self.solver, z3.sat)
-            ce = (self._reproduced_counterexample()
-                  if found == z3.sat else None)
-            return found, model, ce
-        if model is None:
-            return found, None, None
-        return found, model, self._extract_counterexample(model)
+            return z3.unknown, None, None
 
     def _reproduced_counterexample(self) -> Counterexample:
         """The counterexample of the refutation on the solver now, read
         from a model found in a fresh context (#1785), so a function of the
         query and not of the process's history.  The shared context's
         model decided the verdict and is never shown: where the fresh check
-        is not `sat` or Z3 refuses the translation, the values are
+        is not `sat` or the query cannot be carried, the values are
         withheld (:data:`WITHHELD_COUNTEREXAMPLE`)."""
         try:
             fresh = solver_in_fresh_context(self.solver, self._timeout_ms)
             # #1978: the fresh model is checked against `vera_f64_rem`'s
             # definition as the shared one was.
             found, fresh_model = refined_check(fresh, fresh.check())
-            model = (fresh_model.translate(self.solver.ctx)
-                     if found == z3.sat and fresh_model is not None
-                     else None)
+            if found == z3.sat and fresh_model is not None:
+                return self._extract_counterexample(
+                    fresh.model_here(fresh_model))
         except z3.Z3Exception:
-            model = None
-        if model is None:
-            return Counterexample(values={}, shown=(), withheld=True)
-        return self._extract_counterexample(model)
+            pass
+        return Counterexample(values={}, shown=(), withheld=True)
 
     def _extract_counterexample(
-        self, model: z3.ModelRef
+        self, model: AnyModel
     ) -> Counterexample:
         """The refutation *model* read at this context's inputs (#1871).
 
@@ -7158,7 +7229,7 @@ class SmtContext:
             values=values, shown=tuple(sorted(shown)), result=result)
 
     def _input_text(
-        self, model: z3.ModelRef, value: z3.ExprRef, ty: Type,
+        self, model: AnyModel, value: z3.ExprRef, ty: Type,
     ) -> str:
         """*value*, an input of type *ty*, as its literal, or the no-literal
         note: a type whose values the solver models by a sort of their own
@@ -7185,7 +7256,7 @@ class SmtContext:
             text = None
         return text if text is not None else NO_LITERAL
 
-    def _array_reader(self, model: z3.ModelRef) -> literals.ArrayReader:
+    def _array_reader(self, model: AnyModel) -> literals.ArrayReader:
         """How :func:`vera.literals.z3_text` reads an `Array` value in
         *model*: its length and first elements, through the observer
         functions this context minted for its sort.  A function the context

@@ -115,11 +115,17 @@ def library_source(name: str) -> str:
     return read_source(LIBRARY_DIR / f"{name}.vera")
 
 
+@functools.lru_cache(maxsize=None)
 def _library_text() -> str:
     """Every library file, in :data:`LIBRARY_FILES` order, joined into the
     one text a library declaration's span indexes into.  It is the whole
     library whichever files a program takes, so a declaration has one
-    position in every program, and no two files share a line."""
+    position in every program, and no two files share a line.
+
+    Cached, as each file's text is (:func:`library_source`): every program's
+    link holds this buffer (:func:`prelude_declarations`), so one joined for
+    each program is a copy of the whole library in each result a process
+    keeps."""
     return "\n".join(map(library_source, LIBRARY_FILES))
 
 
@@ -166,9 +172,11 @@ def _library_file(name: str) -> _LibraryFile:
 
 
 def clear_parsed_library() -> None:
-    """Forget what was read of every library file (:func:`_library_file`),
-    so the next program reads it afresh.  For tests."""
+    """Forget what was read of every library file (:func:`_library_file`)
+    and the text the files join into (:func:`_library_text`), so the next
+    program reads the library afresh.  For tests."""
     _library_file.cache_clear()
+    _library_text.cache_clear()
 
 
 def _library_heads() -> Iterator[Head]:
