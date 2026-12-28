@@ -193,8 +193,7 @@ def _find_frames_in_exception_chain(
     backtrace data; if we only inspect the outer exception we lose
     the frames silently.  Walks ``exc.frames`` first, then
     ``__cause__`` / ``__context__`` recursively until a frame
-    sequence is found or the chain terminates.  Mirrors the
-    ``_VeraExit`` chain walk pattern already used in ``execute()``.
+    sequence is found or the chain terminates.
 
     Returns the first non-empty ``.frames`` attribute encountered,
     or ``None``.
@@ -252,8 +251,7 @@ def _resolve_trap_frames(
     find the first frame-bearing exception.  Some wasmtime call
     paths wrap a ``Trap`` (which carries ``frames``) inside a
     ``WasmtimeError`` (which doesn't); without the chain walk we'd
-    silently lose the backtrace whenever wrapping happens.  Mirrors
-    the ``_VeraExit`` chain walk in ``execute()``.
+    silently lose the backtrace whenever wrapping happens.
     """
     raw_frames = _find_frames_in_exception_chain(exc)
     if not raw_frames:

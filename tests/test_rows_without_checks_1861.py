@@ -1054,6 +1054,10 @@ WRITTEN_SITES: dict[str, tuple[str, str]] = {
         "public fn go(@Float64 -> @Int)\n" + PLAIN
         + "{\n  let @Map<R, Int> = map_insert(map_new(), V, 1);\n"
         "  map_size(@Map<R, Int>.0)\n}\n", "map key insert"),
+    "async_value": (
+        "public fn go(@Float64 -> @Int)\n"
+        + PLAIN.replace("effects(pure)", "effects(<Async>)")
+        + "{\n  let @Future<R> = async(V);\n  0\n}\n", "async value"),
     # The boundary: a tuple built at the call is stored by the construction
     # store that predates this pull request (issue 1892's).
     "call_tuple_built": (
@@ -1068,8 +1072,8 @@ WRITTEN_SITES: dict[str, tuple[str, str]] = {
 WRITTEN_DISCLOSED: dict[tuple[str, str], str] = {
     **{("nested", s): "a refinement over a refinement has no guard"
        for s in WRITTEN_SITES},
-    **{(b, "call_tuple_built"): "a construction store guards only a "
-                                "scalar-based refinement"
+    **{(b, s): "a construction store guards only a scalar-based refinement"
+       for s in ("call_tuple_built", "async_value")
        for b in ("data", "alias_data", "fn_alias", "alias_array",
                  "param_array", "generic_reads_array")},
     **{(b, s): "the check has no written type to bind: the refinement is "
@@ -1077,7 +1081,7 @@ WRITTEN_DISCLOSED: dict[tuple[str, str], str] = {
                "nowhere"
        for b, sites in (
            ("generic_reads", ("call_head", "call_join", "call_tuple",
-                              "set_elem", "map_key")),
+                              "set_elem", "map_key", "async_value")),
            ("generic_reads_array", ("call_head", "call_join", "call_tuple")))
        for s in sites},
 }
@@ -1095,7 +1099,8 @@ WRITTEN_REFUTED = frozenset(
         "alias_app_alias", "alias_app_nat", "alias_app_f64", "alias_app_bool",
         "alias_prim_f64", "pred_call", "nested", "generic_unread")}
     | {(b, s) for b in ("alias_app_f64", "alias_app_bool", "alias_prim_f64")
-       for s in ("call_head", "call_join", "set_elem", "map_key")})
+       for s in ("call_head", "call_join", "set_elem", "map_key",
+                 "async_value")})
 
 #: A `Set` element or a `Map` key of a type no collection is keyed by, a data
 #: type, an `Array` or a function: refused at check (#1732).
@@ -1155,7 +1160,8 @@ def test_a_written_base_is_checked_or_disclosed_at_every_site(
         # The solver refutes the value where it is written, the argument of
         # the `apply_fn` or the insert (`E505`), and the check stands beside
         # the refusal.
-        anchor = {"set_elem": "set_add(", "map_key": "map_insert("}.get(
+        anchor = {"set_elem": "set_add(", "map_key": "map_insert(",
+                  "async_value": "async("}.get(
             site, "apply_fn(")
         call = next(n for n, text in enumerate(source.splitlines(), 1)
                     if anchor in text)

@@ -21,13 +21,14 @@ import sys
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Callable, Literal, NamedTuple, TypeAlias, cast
 
 import z3
 
 from vera import ast, fold, naming, narrowing, patterns
 from vera.monomorphize import mangle_type_name
 from vera import carriers
+from vera.crossing import CarriedModel, Crossing
 from vera.regularity import RegularityIndex, adt_names_in
 from vera.builtin_domains import CallContract, call_contract
 from vera.lowering import compare_desugar, handled_body_runs_to_its_end
@@ -41,6 +42,7 @@ from vera.heap_layout import (
 from vera.types import (
     AdtType,
     PrimitiveType,
+    PureEffectRow,
     RefinedType,
     Type,
     TypeVar,
@@ -162,6 +164,12 @@ class SlotEnv:
             return stack[pos]
         return None
 
+    def bindings(self) -> Iterator[tuple[str, z3.ExprRef]]:
+        """Every binding in scope, by name and then oldest first."""
+        for name in sorted(self._stacks):
+            for term in self._stacks[name]:
+                yield name, term
+
     def push(self, type_name: str, expr: z3.ExprRef) -> SlotEnv:
         """Return a new environment with *expr* pushed for *type_name*."""
         new_stacks = {k: list(v) for k, v in self._stacks.items()}
@@ -227,33 +235,57 @@ class Counterexample:
 
 
 #: #1785: the counterexample block's one line when the fresh context did
-#: not reproduce the refutation (a timeout there, or a translation Z3
-#: refused).  The verdict, code, location and status stand as found.
+#: not reproduce the refutation (a timeout there, or a query that cannot be
+#: carried).  The verdict, code, location and status stand as found.
 WITHHELD_COUNTEREXAMPLE = (
     "A counterexample was found; its values are withheld because they "
     "could not be reproduced.")
 
 
-def solver_in_fresh_context(solver: z3.Solver, timeout_ms: int) -> z3.Solver:
-    """A solver in a new `z3.Context` holding *solver*'s assertions,
-    translated, with the budget *timeout_ms* (#1785).
+class FreshSolver(z3.Solver):  # type: ignore[misc]
+    """A solver in a context of its own, and the crossing its assertions came
+    by, which reads a model it finds in the context they came from."""
+
+    crossing: Crossing
+
+    def model_here(self, model: z3.ModelRef) -> CarriedModel:
+        """*model*, one of this solver's, read at the source's terms."""
+        return CarriedModel(self.crossing, model)
+
+
+def solver_in_fresh_context(
+    solver: z3.Solver, timeout_ms: int,
+) -> FreshSolver:
+    """A solver in a new `z3.Context` holding *solver*'s assertions, each
+    built again there, with the budget *timeout_ms* (#1785).
 
     Z3 numbers each term from its context's id generator, which hands
     freed ids back first, so in the shared context the ids a query's terms
     take, and with them the model Z3 picks among the satisfying ones,
     depend on every term the process freed before.  A new context has
-    freed none: its ids, and the model, are a function of the query.  So
+    freed none.  It also holds nothing but the query's own parts, which is
+    why the assertions cross by `vera.crossing.Crossing` and not by Z3's
+    ``translate``: that copies every data type the process ever declared,
+    and the search took another path for them (#2098).  Its ids, and the
+    model, are then a function of the query.  An assertion that cannot be
+    built raises `vera.crossing.CannotCarry`, a `z3.Z3Exception`, and no
+    solver is returned; each caller then answers that it does not know.  So
     every model a user is shown is read here: a refutation's
     (`SmtContext._check_refutation`) and the tester's input search
     (`vera.tester._generate_inputs_and_search`).  The `Float64` remainder
     search runs here too, verdict and all, since its rounds follow the
     model (`SmtContext._refined_in_fresh_context`, #2013)."""
     ctx = z3.Context()
-    fresh = z3.Solver(ctx=ctx)
+    fresh = FreshSolver(ctx=ctx)
     fresh.set("timeout", timeout_ms)
-    for assertion in solver.assertions():
-        fresh.add(assertion.translate(ctx))
+    fresh.crossing = Crossing(solver.ctx, ctx)
+    fresh.add(*fresh.crossing.there(solver.assertions()))
     return fresh
+
+
+#: A model of the shared context, or one found in a fresh context and read
+#: from the shared one.
+AnyModel: TypeAlias = "z3.ModelRef | CarriedModel"
 
 
 #: The uninterpreted symbol a `Float64` `%` over an operand the solver
@@ -443,6 +475,46 @@ def float_rem_band(
     return z3.Implies(in_band, rem == value)
 
 
+class _Met(NamedTuple):
+    """An application of ``vera_f64_rem`` at the arguments a model gave it.
+    The values are Python's: a term made during the search would move the
+    ids Z3 gives the search's own, and with them its path."""
+
+    app: z3.ExprRef
+    a: float
+    b: float
+    #: Whether `float_rem_term` reads the symbol there.
+    reads: bool
+
+
+def _model_at_a_met_point(
+    solver: z3.Solver, met: Sequence[Sequence[_Met]],
+) -> tuple[z3.CheckSatResult, z3.ModelRef | None]:
+    """The answer of a search that ran out (`refined_check`): `sat` with a
+    model of *solver*'s assertions at one of the points it *met*, else
+    `unknown`.
+
+    Each application's arguments are held at the values a model gave them,
+    and its value at the operator's own there (#2098).  So a model found
+    agrees with the definition, and is one of the query with premises to
+    spare.  No model there says nothing of the query, so nothing but `sat` is
+    read of the answer, and each point is asked in a scope of its own."""
+    for point in met:
+        solver.push()
+        try:
+            for app, at_a, at_b, reads in point:
+                a, b = (
+                    z3.FPVal(v, app.sort(), ctx=app.ctx) for v in (at_a, at_b))
+                solver.add(app.arg(0) == a, app.arg(1) == b)
+                if reads:
+                    solver.add(app == float_euclidean_rem(a, b))
+            if solver.check() == z3.sat:
+                return z3.sat, solver.model()
+        finally:
+            solver.pop()
+    return z3.unknown, None
+
+
 def refined_check(
     solver: z3.Solver, result: z3.CheckSatResult,
     apps: Sequence[z3.ExprRef] | None = None,
@@ -458,8 +530,10 @@ def refined_check(
     (`float_rem_band`), true of the operator, is added to the solver's
     current scope, and the solver asked again: `unsat` then is a proof,
     since every fact added is true.  Only a model that agrees everywhere it
-    reads the symbol is returned `sat`; past `_FLOAT_REM_ROUNDS` rounds the
-    answer is `unknown`.
+    reads the symbol is returned `sat`.  Where the solver cannot say, or past
+    `_FLOAT_REM_ROUNDS` rounds, the solver is asked for a model at the
+    arguments met on the way, with the true value at each
+    (`_model_at_a_met_point`): the answer is `unknown` where there is none.
 
     *apps* is every application the solver's assertions hold
     (`float_rem_apps`), for a caller that asks many times of one solver
@@ -476,14 +550,18 @@ def refined_check(
         apps = float_rem_apps(solver.assertions())
     if not apps:
         return z3.sat, model
+    met: list[list[_Met]] = []
     for _ in range(_FLOAT_REM_ROUNDS):
         wrong: list[z3.BoolRef] = []
+        point: list[_Met] = []
         for app in apps:
             a = model.eval(app.arg(0), model_completion=True)
             b = model.eval(app.arg(1), model_completion=True)
             va, vb = _fp_float(a), _fp_float(b)
-            if not (math.isfinite(va) and math.isfinite(vb) and vb != 0
-                    and abs(va) >= abs(vb)):
+            reads = (math.isfinite(va) and math.isfinite(vb) and vb != 0
+                     and abs(va) >= abs(vb))
+            point.append(_Met(app, va, vb, reads))
+            if not reads:
                 continue  # `float_rem_term` reads another branch there
             want = z3.simplify(float_euclidean_rem(a, b))
             got = model.eval(app, model_completion=True)
@@ -494,12 +572,15 @@ def refined_check(
                          else app.decl()(a, b) == want)
         if not wrong:
             return z3.sat, model
+        met.append(point)
         solver.add(*wrong)
         result = solver.check()
-        if result != z3.sat:
+        if result == z3.unsat:
             return result, None
+        if result != z3.sat:
+            break
         model = solver.model()
-    return z3.unknown, None
+    return _model_at_a_met_point(solver, met)
 
 
 class Point(NamedTuple):
@@ -865,6 +946,19 @@ class QuantifiedAxiom:
     symbol: str
 
 
+class CallKey(NamedTuple):
+    """Which call a result, or a reading of a callee's contract, belongs to
+    (:meth:`SmtContext._call_key`, #2097)."""
+
+    #: The call's node (:func:`_identity`).
+    node: Any
+    #: The id of each argument's term, one for each argument the translation
+    #: kept (`_translate_call_args`).
+    args: tuple[int, ...]
+    #: All there is to read, for a call in a contract that reads state.
+    state: tuple[Any, ...] | None
+
+
 @dataclass(frozen=True)
 class CalleeScope:
     """How a callee's OWN contract has to be read (#1208, #1225).
@@ -879,7 +973,7 @@ class CalleeScope:
     program whose run traps on the real precondition (#1225).
 
     Applied and restored as a pair by
-    :meth:`SmtContext._callee_contract_scope`, whose saved record is also the
+    :meth:`SmtContext._callee_namespace`, whose saved record is also the
     fallback for a callee nothing pins — so an unpinned callee reads in the
     scope currently in force, never in a mix of two.
 
@@ -1388,19 +1482,30 @@ class SmtContext:
         self._call_violations: list[CallViolation] = []
         # #1696: the stand-ins this function's model holds, one per node the
         # translation has no term for (`_stand_in`), keyed by the node's
-        # identity, the terms it reads and its sort, so every pass over the
-        # node sees one term.  The names given out are counted per spelling
-        # (`_named`), so a second key at one span takes a suffix rather than
-        # the first key's constant; a call's result and a literal's constant
-        # are named through the same table.
+        # identity, what it reads (`_reads_digest`) and its sort, so every
+        # pass over the node sees one term.  The names given out are counted
+        # per spelling (`_named`), so a second key at one span takes a suffix
+        # rather than the first key's constant; a call's result and a
+        # literal's constant are named through the same table.
         # Each is held with every point its type's facts are stated at.
         self._stand_ins: dict[
             tuple[Any, ...], tuple[z3.ExprRef, list[Point]]] = {}
         self._names: dict[str, dict[Any, str]] = {}
+        #: The call whose contract is being read, set by
+        #: :meth:`_callee_contract_scope` alone; None while the function
+        #: reads its own contract or its body (#2097).
+        self._contract_call: CallKey | None = None
+        #: Every term a key names by its id, held beside the id: Z3 gives a
+        #: collected term's id to a later one, which would then answer to
+        #: the first one's key (:meth:`_key_id`, #2097).
+        self._key_terms: dict[int, z3.ExprRef] = {}
         #: The ast ids of the terms a refutation may not rest on (#1696, R4):
         #: every stand-in, a call result or literal built on one, and a
         #: declared value whose refinement holds one (`declared_facts`).
         self._tainted_ids: set[int] = set()
+        #: Those of them a stand-in reaches only through the `ensures` of a
+        #: call's callee (`_taint`, #2097).
+        self._by_ensures_ids: set[int] = set()
         #: The ast ids of the path conditions that are BRANCH premises: an
         #: `if`'s condition, a `match` arm's pattern and the earlier arms'
         #: negations, a short-circuit operand's premise (:meth:`branch`).
@@ -3384,7 +3489,7 @@ class SmtContext:
         # Named by the literal and its elements' terms (#1696, R1), so every
         # pass over one literal reads one constant.
         lit_name = self._named(
-            "_lit", expr, tuple(e.get_id() for e in element_z3s))
+            "_lit", expr, tuple(self._key_id(e) for e in element_z3s))
         lit_const = z3.Const(lit_name, array_sort)
         self._vars[lit_name] = lit_const
         self.literal_elements[lit_const.get_id()] = (
@@ -3395,7 +3500,7 @@ class SmtContext:
             # elements rests on the stand-in as a refutation over the element
             # would (R4).  Its length is the literal's own, so a goal over
             # the length alone still proves (R3).
-            self._taint(lit_const)
+            self._taint(lit_const, element_z3s)
         # Length axiom: `length(lit) == N`.  This and the element axioms are
         # stamped at the literal's point, where its value is made (#1925).
         length_fn = self._get_length_fn(array_sort)
@@ -4155,7 +4260,7 @@ class SmtContext:
         scopes, and the two sides would then pair argument *i* with formal
         *i+1*.
         """
-        with self._callee_contract_scope(callee_info):
+        with self._callee_namespace(callee_info):
             return tuple(
                 erases_to_unit(naming.resolve_type_expr(pte, self._alias_env))
                 for pte in callee_info.param_type_exprs
@@ -4193,8 +4298,31 @@ class SmtContext:
         return z3_args
 
     @contextlib.contextmanager
-    def _callee_contract_scope(self, callee_info: Any) -> Iterator[None]:
-        """Read *callee_info*'s own contract in ITS module (#1208, #1225).
+    def _callee_contract_scope(
+        self, callee_info: Any, call: CallKey,
+    ) -> Iterator[None]:
+        """Read *callee_info*'s contract for *call*, a call as
+        :meth:`_call_key` names it (#2097): in the callee's module
+        (:meth:`_callee_namespace`), and as that call's reading.
+
+        `old(State<T>)` and `new(State<T>)` name the state around one call,
+        so a clause of the callee's read for two calls is two values, and
+        the text of the clause cannot say which.  This scope does, for every
+        clause read in it, and :meth:`_reads_digest` is its one reader.  A
+        function reading its own contract is in no such scope, so a
+        recursive call's state is never the function's own.
+        """
+        saved = self._contract_call
+        self._contract_call = call
+        try:
+            with self._callee_namespace(callee_info):
+                yield
+        finally:
+            self._contract_call = saved
+
+    @contextlib.contextmanager
+    def _callee_namespace(self, callee_info: Any) -> Iterator[None]:
+        """Read what *callee_info* wrote in ITS module (#1208, #1225).
 
         A callee's parameter list and its ``requires`` / ``ensures`` are written
         against the declarations of the module that DECLARED it (spec §8.4.1),
@@ -4248,7 +4376,7 @@ class SmtContext:
         in declaration order (#882 helper).
 
         The parameter names are rendered in the CALLEE's namespace (#1208, see
-        :meth:`_callee_contract_scope`) — they key the stack every reference in
+        :meth:`_callee_namespace`) — they key the stack every reference in
         the callee's contract resolves against.
 
         *zero_size* is :meth:`_zero_size_params`' mask, and the formals it
@@ -4267,7 +4395,7 @@ class SmtContext:
             pte for i, pte in enumerate(callee_info.param_type_exprs)
             if not (i < len(zero_size) and zero_size[i])
         ]
-        with self._callee_contract_scope(callee_info):
+        with self._callee_namespace(callee_info):
             for param_te, z3_arg in zip(informative, z3_args):
                 slot_name = self._type_expr_to_slot_name(param_te)
                 if slot_name is None:  # pragma: no cover
@@ -4282,8 +4410,8 @@ class SmtContext:
         z3_args: list[z3.ExprRef],
         call_node: ast.FnCall | ast.ModuleCall,
         zero_size: tuple[bool, ...],
+        env: SlotEnv,
         shown: Mapping[int, ast.Requires] | None = None,
-        env: SlotEnv | None = None,
     ) -> bool:
         """Check each of the callee's preconditions at this call site.
 
@@ -4314,6 +4442,7 @@ class SmtContext:
         callee_env = self._build_callee_env(callee_info, z3_args, zero_size)
         if callee_env is None:  # pragma: no cover
             return False
+        call = self._call_key(call_node, z3_args, env)
 
         binding: z3.ExprRef | None = None
         bound = False
@@ -4332,7 +4461,7 @@ class SmtContext:
             # #1208: the precondition is the CALLEE's expression, so its
             # `@T.n` references resolve in the callee's namespace — the same
             # one `_build_callee_env` keyed the stack under.
-            with self._callee_contract_scope(callee_info), \
+            with self._callee_contract_scope(callee_info, call), \
                     self._call_bound(binding):
                 z3_pre = self.translate_expr(contract.expr, callee_env)
             if z3_pre is None:
@@ -4582,9 +4711,8 @@ class SmtContext:
         # `assume` over the `let` it is bound by (#1601) — is a fact every
         # later query reads; a contract's call translated at two sites under
         # two argument lists reads two results.
-        fresh = self._named(
-            f"_call_{callee_name}", call_node,
-            tuple(a.get_id() for a in z3_args))
+        call = self._call_key(call_node, z3_args, env)
+        fresh = self._named(f"_call_{callee_name}", call_node, call)
         # Mirror the parameter-declaration dispatch in
         # `vera/verifier.py::_verify_decl`: each Vera type gets a
         # typed Z3 variable.  Pre-#667 follow-up this branch only
@@ -4661,7 +4789,7 @@ class SmtContext:
         # stand-in decides, so a refutation over the result rests on it as
         # one over the argument would.
         if any(self._mentions_stand_in(a) for a in z3_args):
-            self._taint(ret_var)
+            self._taint(ret_var, z3_args)
 
         # #1706: every fact below is assumed under what the arguments owe the
         # callee's parameters — the call's own facts, and the arm facts a
@@ -4670,7 +4798,8 @@ class SmtContext:
             callee_info, call_node, args, z3_args, zero_size)
         with self._call_bound(binding):
             self._assume_callee_facts(
-                callee_info, call_node, callee_env, ret_var, refined_chain)
+                callee_info, call_node, call, callee_env, ret_var,
+                refined_chain)
         return ret_var
 
     @contextlib.contextmanager
@@ -4804,13 +4933,18 @@ class SmtContext:
         An implication keeps its antecedent (a constructor's recognizer) and
         is stripped in its consequent.
 
+        A value that a stand-in reaches only through a callee's `ensures`
+        (`_taint`) keeps its conjuncts.  The facts about it can prove what it
+        owes, and without the conjunct the callee's facts would be stated
+        under less than they were proved from (#2097).
+
         Applied to the binding hook's first list alone (what the arguments
         owe the parameters' refinements); the second list, the ranges, is
         never stripped (#1928, :meth:`_call_binding`).
         """
         if z3.is_and(fact):
             kept = [c for c in fact.children()
-                    if not self._mentions_stand_in(c)]
+                    if not self._mentions_stand_in(c, by_ensures=False)]
             if not kept:
                 return None
             return kept[0] if len(kept) == 1 else z3.And(*kept)
@@ -4818,12 +4952,14 @@ class SmtContext:
             antecedent, consequent = fact.children()
             body = self._statable_part(consequent)
             return None if body is None else z3.Implies(antecedent, body)
-        return None if self._mentions_stand_in(fact) else fact
+        return (None if self._mentions_stand_in(fact, by_ensures=False)
+                else fact)
 
     def _assume_callee_facts(
         self,
         callee_info: Any,
         call_node: ast.FnCall | ast.ModuleCall,
+        call: CallKey,
         callee_env: SlotEnv,
         ret_var: z3.ExprRef,
         refined_chain: tuple[Type, list[ast.Expr]] | None,
@@ -4849,6 +4985,11 @@ class SmtContext:
         held = owners if owners & self._unestablished_ids else None
 
         def take(fact: z3.ExprRef) -> None:
+            # What the callee promises of the result is not stated whole
+            # where a part of it is a stand-in, so no refutation rests on
+            # the result (R4, #2097).
+            if self._mentions_stand_in(fact):
+                self._taint(ret_var, by_ensures=True)
             if held is None:
                 self.assume(self._guard_fact(fact))
             else:
@@ -4866,7 +5007,7 @@ class SmtContext:
                 continue
             # #1208: the postcondition is the CALLEE's expression too — same
             # namespace as the precondition above and the stack it reads.
-            with self._callee_contract_scope(callee_info):
+            with self._callee_contract_scope(callee_info, call):
                 z3_post = self.translate_expr(contract.expr, callee_env)
             if z3_post is not None:
                 take(z3_post)
@@ -4904,12 +5045,12 @@ class SmtContext:
             # no term for states its translatable part, the rest standing in;
             # the result is then a value whose type is not fully stated, and
             # no refutation rests on it (R4; #1470 at a refined return).
-            with self._callee_contract_scope(callee_info):
+            with self._callee_contract_scope(callee_info, call):
                 facts = self._type_facts(ret_var, callee_info.return_type)
             for fact in facts:
                 take(fact)
             if any(self._mentions_stand_in(fact) for fact in facts):
-                self._taint(ret_var)
+                self._taint(ret_var, facts)
 
         # #1706: and the refinements written INSIDE the return type, which
         # the callee's return position was obligated for as it was for the
@@ -4955,12 +5096,12 @@ class SmtContext:
         every caller's conservative bail: a closure, a `Unit`, a pure-SMT
         test with no verifier driving.
 
-        ONE TERM PER NODE: keyed by the node's identity, by the terms the
-        slot references under it resolve to in *env* (`_reads_digest`) and
-        by its sort, so every pass over the node — the body's translation,
-        the obligation walks, an `assume` the block threads — reads one
-        constant, while a contract node translated at two call sites under
-        two argument lists reads two.  Named ``_opaque_<tag>_<line>_<col>``
+        ONE TERM PER NODE: keyed by the node's identity, by what its value
+        depends on beside its text (`_reads_digest`) and by its sort, so
+        every pass over the node — the body's translation, the obligation
+        walks, an `assume` the block threads — reads one constant, while a
+        contract node translated at two call sites under two argument lists
+        reads two.  Named ``_opaque_<tag>_<line>_<col>``
         after the span, since a cold ``verify()`` and the warm session must
         mint identical names for one program (the warm==cold differential
         compares diagnostic text); a second key at one span takes a suffix
@@ -5205,21 +5346,105 @@ class SmtContext:
             taken[key] = name
         return name
 
-    def _reads_digest(self, node: ast.Node, env: SlotEnv) -> tuple[int, ...]:
-        """The ids of the terms the slot and result references under *node*
-        resolve to in *env*, in traversal order (-1 for one that does not),
-        the part of a stand-in's key that tells one contract node translated
-        under two argument lists apart."""
-        ids: list[int] = []
-        for sub in fold.walk(node):
+    def _reads_digest(self, node: ast.Node, env: SlotEnv) -> tuple[Any, ...]:
+        """What *node*'s value depends on beside its own text, in traversal
+        order: the part of a stand-in's key that tells one node read twice
+        apart (#2097).  The one place that says so.
+
+        * A slot reference no binder inside *node* holds is the term *env*
+          binds it to.  The scope walk (`vera.fold.scoped`) says which those
+          are and what each names outside *node*; a reference a binder
+          inside *node* holds is part of its text.
+        * A slot reference *env* does not resolve could be any of its
+          bindings, so it is all of them: a value the key cannot name splits
+          two readings and never joins them.
+        * A result reference is the result in force.
+        * An `old` or a `new` is the call whose contract is being read
+          (:meth:`_callee_contract_scope`), or None for the function's own.
+        * An argument of the built-in's call whose clause is being read is
+          the term it was translated to (`_translate_clause`).
+        * A call that reads state in a contract (:meth:`_reads_state`) is
+          all there is to read where it stands (:meth:`_all_read`).
+
+        Nothing else can differ between two readings.  A contract and a
+        refinement predicate are pure (E187), so the one state read in them
+        beside these is a `handle`'s own; the body is read for one run; and
+        an instance of a generic has nodes of its own (`_identity`).
+        """
+        reads: list[Any] = []
+        for sub, inner in fold.scoped(node, self._type_expr_to_slot_name):
+            if id(sub) in self._clause_arguments:
+                argument = self._clause_arguments[id(sub)]
+                reads.append(None if argument is None
+                             else self._key_id(argument))
             if isinstance(sub, ast.SlotRef):
-                term = env.resolve(
-                    naming.slot_ref_key(sub, self._alias_env), sub.index)
-                ids.append(-1 if term is None else term.get_id())
+                name = naming.slot_ref_key(sub, self._alias_env)
+                index = inner.outer_index(name, sub.index)
+                if index is None:
+                    continue
+                term = env.resolve(name, index)
+                reads.append(self._bindings_read(env) if term is None
+                             else self._key_id(term))
             elif isinstance(sub, ast.ResultRef):
-                ids.append(-1 if self._result_var is None
-                           else self._result_var.get_id())
-        return tuple(ids)
+                reads.append(None if self._result_var is None
+                             else self._key_id(self._result_var))
+            elif isinstance(sub, (ast.OldExpr, ast.NewExpr)):
+                reads.append(self._contract_call)
+            elif (isinstance(sub, (ast.FnCall, ast.ModuleCall,
+                                   ast.QualifiedCall))
+                    and self._reads_state(sub)):
+                reads.append(self._all_read(env))
+        return tuple(reads)
+
+    def _call_key(
+        self, call_node: ast.Node, z3_args: list[z3.ExprRef], env: SlotEnv,
+    ) -> CallKey:
+        """Which call *call_node* is, read with the arguments *z3_args* in
+        *env* (#2097): what tells its result, and the state its callee's
+        contract names, from another call's.
+
+        The node and its arguments.  A node of the body is one call, and a
+        node of a contract is one for each reading of the contract, which
+        the arguments tell apart where the callee is pure; a callee that
+        reads state is told apart by all there is to read."""
+        return CallKey(
+            _identity(call_node),
+            tuple(self._key_id(a) for a in z3_args),
+            self._all_read(env) if self._reads_state(call_node) else None)
+
+    def _reads_state(self, call: ast.Node) -> bool:
+        """Whether *call* reads state that no node beside it names (#2097):
+        an operation, or a function whose row is not pure, in a contract, a
+        measure or a refinement's predicate.  Such a call is under a
+        `handle` there, whose cell depends on what the contract is read of,
+        and the contract is read more than once.  In the body, read for one
+        run, the call's node says which it is."""
+        if self._point_of(call) is not None:
+            return False
+        info = (self._fn_lookup(call.name)
+                if isinstance(call, ast.FnCall) and self._fn_lookup is not None
+                else None)
+        return info is None or not isinstance(info.effect, PureEffectRow)
+
+    def _all_read(self, env: SlotEnv) -> tuple[Any, ...]:
+        """All that anything read in *env* can depend on: every binding, the
+        result in force and the call whose contract is being read."""
+        return (self._bindings_read(env),
+                None if self._result_var is None
+                else self._key_id(self._result_var),
+                self._contract_call)
+
+    def _bindings_read(self, env: SlotEnv) -> tuple[tuple[str, int], ...]:
+        """Every binding of *env*, as a key names it."""
+        return tuple(
+            (name, self._key_id(term)) for name, term in env.bindings())
+
+    def _key_id(self, term: z3.ExprRef) -> int:
+        """*term*'s id, for a key that outlives this reading: the term is
+        held, so no later one is given its id (#2097)."""
+        ident: int = term.get_id()
+        self._key_terms[ident] = term
+        return ident
 
     def _value_sort(self, ty: Type) -> z3.SortRef | None:
         """The sort a value of *ty* is modelled at: its base's for a
@@ -5313,12 +5538,30 @@ class SmtContext:
         """
         facts = list(head)
         if any(self._mentions_stand_in(f) for f in (*facts, *nested)):
-            self._taint(term)
+            self._taint(term, (*facts, *nested))
         return facts
 
-    def _taint(self, term: z3.ExprRef) -> None:
-        """Register *term* as one no refutation may rest on (#1696, R4)."""
-        self._tainted_ids.add(term.get_id())
+    def _taint(
+        self, term: z3.ExprRef, by: Iterable[z3.ExprRef] | None = None,
+        *, by_ensures: bool = False,
+    ) -> None:
+        """Register *term* as one no refutation may rest on (#1696, R4).
+
+        *by* is what it was built on, where that is what taints it.  A call's
+        result whose callee's `ensures` holds a stand-in (*by_ensures*), and
+        a value built on nothing but such results, is recorded so as well:
+        no refutation rests on it either, and :meth:`_statable_part` keeps
+        what it owes (#2097).  A stand-in that decides the value outweighs
+        that."""
+        ident = term.get_id()
+        if by is not None:
+            by_ensures = not any(
+                self._mentions_stand_in(t, by_ensures=False) for t in by)
+        if not by_ensures:
+            self._by_ensures_ids.discard(ident)
+        elif ident not in self._tainted_ids:
+            self._by_ensures_ids.add(ident)
+        self._tainted_ids.add(ident)
         self._id_holders.append(term)
         self._opaque_tainted = True
 
@@ -5413,10 +5656,13 @@ class SmtContext:
             stack.extend(t.children())
         return False
 
-    def _mentions_stand_in(self, term: z3.ExprRef) -> bool:
+    def _mentions_stand_in(
+        self, term: z3.ExprRef, *, by_ensures: bool = True,
+    ) -> bool:
         """Whether *term* holds a term no refutation may rest on (#1696,
         R4): a stand-in or a value built on one, by `_taint`'s ids, or any
-        ``_opaque_``-named constant.  Iterative with an id-keyed seen-set
+        ``_opaque_``-named constant.  Without *by_ensures*, a value tainted
+        only through a callee's `ensures` is not one.  Iterative with an id-keyed seen-set
         (shared subterms are common in translated goals)."""
         seen: set[int] = set()
         stack: list[z3.ExprRef] = [term]
@@ -5426,7 +5672,8 @@ class SmtContext:
             if tid in seen:
                 continue
             seen.add(tid)
-            if tid in self._tainted_ids:
+            if tid in self._tainted_ids and (
+                    by_ensures or tid not in self._by_ensures_ids):
                 return True
             if (z3.is_app(t) and t.num_args() == 0
                     and t.decl().name().startswith("_opaque_")):
@@ -6506,7 +6753,7 @@ class SmtContext:
         offered: Offered,
         keep_premises: bool = False,
     ) -> tuple[SmtResult,
-               tuple[z3.AstVector, z3.ModelRef, frozenset[str]] | None]:
+               tuple[z3.AstVector, AnyModel, frozenset[str]] | None]:
         """The refutation asked of the solver (`_check_refutation` gives the
         rest), and where *keep_premises* asks for it and the answer is a
         refutation its model alone decides, its basis (#2013): the
@@ -6545,7 +6792,7 @@ class SmtContext:
             # `@Int.0 >= 0`).  Affects E502 / E503 / call-site precondition
             # diagnostics alike.
             ce: Counterexample | None = None
-            model: z3.ModelRef | None = None
+            model: AnyModel | None = None
             # #1978: a refutation whose model `vera_f64_rem` never agreed
             # with is undecided, Tier 3 behind the operation's guard.
             unrefined = False
@@ -6723,7 +6970,7 @@ class SmtContext:
                 or const.decl().name().startswith("_opaque_"))
 
     def _model_stand_ins(
-        self, model: z3.ModelRef,
+        self, model: AnyModel,
     ) -> list[tuple[z3.ExprRef, z3.ExprRef]]:
         """The stand-ins *model* gives a value, with the value."""
         if not self._opaque_tainted:
@@ -6734,7 +6981,8 @@ class SmtContext:
                 continue
             const = decl()
             if self._is_stand_in_const(const):
-                out.append((const, model.eval(const, model_completion=True)))
+                out.append((const, model.evaluate(
+                    const, model_completion=True)))
         return out
 
     @contextlib.contextmanager
@@ -6811,7 +7059,7 @@ class SmtContext:
 
     def _chosen_for_a_stand_in(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
-        offered: Offered, model: z3.ModelRef, *, in_range: bool,
+        offered: Offered, model: AnyModel, *, in_range: bool,
     ) -> tuple[Literal["free", "pinned", "chosen"], frozenset[str]]:
         """Whether the refutation *model* witnesses rests on a value the
         solver CHOSE for a term no refutation may rest on (#1696, R4): a
@@ -6886,7 +7134,7 @@ class SmtContext:
 
     def _refined_in_fresh_context(
         self,
-    ) -> tuple[z3.CheckSatResult, z3.ModelRef | None, Counterexample | None]:
+    ) -> tuple[z3.CheckSatResult, CarriedModel | None, Counterexample | None]:
         """The `Float64` remainder search (`refined_check`) over the
         refutation on the solver now, run in a fresh context (#2013).
 
@@ -6895,49 +7143,45 @@ class SmtContext:
         rounds, each longer than the last, depend on the model: the same
         query took four rounds in one process and ran out of its budget in
         another.  In a fresh context they are a function of the query.  The
-        verdict, the model the stand-in test reads (translated into the
-        shared context) and the counterexample shown all come from this one
-        search.  Where Z3 refuses the translation, the search runs in the
-        shared context as it did before, its counterexample read as
-        `_reproduced_counterexample` reads one."""
+        verdict, the model the stand-in test reads (through the crossing,
+        `CarriedModel`) and the counterexample shown all come from this one
+        search.  A query that cannot be carried there is `unknown`, so its
+        obligation is Tier 3: a search in the shared context would answer
+        for the process's history (#2098)."""
         try:
             fresh = solver_in_fresh_context(self.solver, self._timeout_ms)
             found, fresh_model = refined_check(fresh, fresh.check())
-            model = (fresh_model.translate(self.solver.ctx)
-                     if found == z3.sat and fresh_model is not None
-                     else None)
+            if found != z3.sat or fresh_model is None:
+                return found, None, None
+            model = fresh.model_here(fresh_model)
+            # Every value read of the model later is read here first: one
+            # that cannot come back makes the answer `unknown` too.
+            self._model_stand_ins(model)
+            return found, model, self._extract_counterexample(model)
         except z3.Z3Exception:
-            found, model = refined_check(self.solver, z3.sat)
-            ce = (self._reproduced_counterexample()
-                  if found == z3.sat else None)
-            return found, model, ce
-        if model is None:
-            return found, None, None
-        return found, model, self._extract_counterexample(model)
+            return z3.unknown, None, None
 
     def _reproduced_counterexample(self) -> Counterexample:
         """The counterexample of the refutation on the solver now, read
         from a model found in a fresh context (#1785), so a function of the
         query and not of the process's history.  The shared context's
         model decided the verdict and is never shown: where the fresh check
-        is not `sat` or Z3 refuses the translation, the values are
+        is not `sat` or the query cannot be carried, the values are
         withheld (:data:`WITHHELD_COUNTEREXAMPLE`)."""
         try:
             fresh = solver_in_fresh_context(self.solver, self._timeout_ms)
             # #1978: the fresh model is checked against `vera_f64_rem`'s
             # definition as the shared one was.
             found, fresh_model = refined_check(fresh, fresh.check())
-            model = (fresh_model.translate(self.solver.ctx)
-                     if found == z3.sat and fresh_model is not None
-                     else None)
+            if found == z3.sat and fresh_model is not None:
+                return self._extract_counterexample(
+                    fresh.model_here(fresh_model))
         except z3.Z3Exception:
-            model = None
-        if model is None:
-            return Counterexample(values={}, shown=(), withheld=True)
-        return self._extract_counterexample(model)
+            pass
+        return Counterexample(values={}, shown=(), withheld=True)
 
     def _extract_counterexample(
-        self, model: z3.ModelRef
+        self, model: AnyModel
     ) -> Counterexample:
         """The refutation *model* read at this context's inputs (#1871).
 
@@ -6970,7 +7214,7 @@ class SmtContext:
             values=values, shown=tuple(sorted(shown)), result=result)
 
     def _input_text(
-        self, model: z3.ModelRef, value: z3.ExprRef, ty: Type,
+        self, model: AnyModel, value: z3.ExprRef, ty: Type,
     ) -> str:
         """*value*, an input of type *ty*, as its literal, or the no-literal
         note: a type whose values the solver models by a sort of their own
@@ -6997,7 +7241,7 @@ class SmtContext:
             text = None
         return text if text is not None else NO_LITERAL
 
-    def _array_reader(self, model: z3.ModelRef) -> literals.ArrayReader:
+    def _array_reader(self, model: AnyModel) -> literals.ArrayReader:
         """How :func:`vera.literals.z3_text` reads an `Array` value in
         *model*: its length and first elements, through the observer
         functions this context minted for its sort.  A function the context
@@ -7086,7 +7330,9 @@ class SmtContext:
         self._float_rem_used = False
         self._stand_ins.clear()  # #1696: per function, as the solver is
         self._names.clear()
+        self._key_terms.clear()  # with the terms their keys name
         self._tainted_ids.clear()
+        self._by_ensures_ids.clear()
         self._branch_premise_ids.clear()
         self._unstated.clear()
         self._id_holders.clear()
