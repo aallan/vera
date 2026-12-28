@@ -1,6 +1,7 @@
 -- Conformance: Random effect (Chapter 7, #465)
--- Tests: built-in Random effect's three ops:
---   random_int(Int, Int) -> Int  (inclusive range)
+-- Tests: built-in Random effect's four ops:
+--   random_bits(Unit) -> Int      (64 random bits)
+--   random_int(Int, Int) -> Int  (inclusive range; requires low <= high)
 --   random_float(Unit) -> Float64  (uniform [0.0, 1.0))
 --   random_bool(Unit) -> Bool      (coin flip)
 -- Verified at "verify" level — no run assertion because randomness
@@ -12,6 +13,7 @@ public fn main(@Unit -> @Unit)
   ensures(true)
   effects(<Random>)
 {
+  let @Int = Random.random_bits(());
   let @Int = Random.random_int(1, 10);
   let @Float64 = Random.random_float(());
   let @Bool = Random.random_bool(());

@@ -322,8 +322,8 @@ class TestHostMirrored:
         "HOST_IMPORTS: tuple[HostImport, ...] = (\n"
         "    _md('md_parse', _I32_PAIR, ('i32',), wasi=(WASI_SERVER,)),\n"
         "    _scalar('math', 'log', ('f64',), ('f64',)),\n"
-        "    _scalar('random', 'random_int', ('i64', 'i64'), ('i64',),"
-        " 'Random.random_int', wasi=_BOTH),\n"
+        "    _scalar('random', 'random_bits', (), ('i64',),"
+        " 'Random.random_bits', wasi=_BOTH),\n"
         ")\n"
     )
 

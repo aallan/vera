@@ -718,12 +718,12 @@ def _counted_run(
     from vera.codegen.api import HOST_BINDERS
 
     for imported in module.imports:
-        if imported.module == "probe" or (imported.module, imported.name) == ("vera", "hash_key"):
+        if imported.module == "probe" or (imported.module, imported.name) == ("vera", "random_bits"):
             continue
         assert isinstance(imported.type, wasmtime.FuncType), imported.name
         linker.define_func(imported.module, imported.name or "",
                            imported.type, refuse)
-    HOST_BINDERS["hash"](linker, {"hash_key"}, None)  # type: ignore[arg-type]
+    HOST_BINDERS["random"](linker, {"random_bits"}, None)  # type: ignore[arg-type]
     exports = linker.instantiate(store, module).exports(store)
     value = exports["main"](store)
     counted = {name: exports[name].value(store) for name in _COUNTERS}

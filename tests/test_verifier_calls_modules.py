@@ -785,12 +785,15 @@ private fn caller(@Unit -> @Int)
 # =====================================================================
 
 def _assert_e532(source: str) -> None:
-    """The one call precondition of *source* is obligated and undecided:
-    `tier3`/E532 with its warning, no error (#1696, R4)."""
+    """The call precondition of *source*'s own function is obligated and
+    undecided: `tier3`/E532 with its warning, no error (#1696, R4).  Each
+    `random_int` draw owes a precondition too, over literals, and proves it
+    (#1502)."""
     result = _verify(source)
     pres = [(o.status, o.error_code) for o in result.obligations
             if o.kind == "call_pre"]
-    assert pres == [("tier3", "E532")], pres
+    draws = source.count("Random.random_int(")
+    assert pres == [("verified", "")] * draws + [("tier3", "E532")], pres
     assert [d.error_code for d in result.diagnostics] == ["E532"], [
         (d.error_code, d.description[:60]) for d in result.diagnostics]
 

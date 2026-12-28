@@ -539,8 +539,12 @@ _CONTRADICTORY = {
 ])
 def test_repro_facts_that_contradict_prove_nothing(
         contradicts: str, row: str, kind: str, stops: str) -> None:
-    """From facts no value meets, every goal follows.  Such a row is a
-    runtime check, whose run stops there, and never `verified`."""
+    """From facts no value meets, every goal follows, so a row read under
+    them is never `verified`, and its run stops there.
+
+    Under the branch's own contradiction it is a runtime check.  Of the two
+    calls the second never returns past the first (#2083): nothing is learned
+    of it, no contradiction is left, and each false row is refused."""
     source = _CONTRADICTORY[contradicts].replace("<row>", row)
     assert stops in _trap(source + (
         "\npublic fn main_t(@Int -> @Int)\n  requires(true)\n"
@@ -550,7 +554,9 @@ def test_repro_facts_that_contradict_prove_nothing(
     assert verified.ran, [d.format() for d in verified.checked.errors]
     rows = [str(o.status) for o in verified.obligations
             if o.fn_name == "t" and o.kind == kind]
-    assert rows.count("tier3") >= 1 and "violated" not in rows, rows
+    refused = contradicts == "the_facts" and kind != "int_overflow"
+    assert ("violated" in rows) == refused, rows
+    assert refused or "tier3" in rows, rows
     if kind != "int_overflow":  # its other subtractions are in range
         assert "verified" not in rows
 

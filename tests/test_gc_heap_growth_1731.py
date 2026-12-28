@@ -398,8 +398,8 @@ def _instantiate(wat: str, store: wasmtime.Store, engine: wasmtime.Engine):
 
     for imported in module.imports:
         assert isinstance(imported.type, wasmtime.FuncType), imported.name
-        if (imported.module, imported.name) == ("vera", "hash_key"):
-            linker.define_func("vera", "hash_key", imported.type, lambda: _HASH_KEY)
+        if (imported.module, imported.name) == ("vera", "random_bits"):
+            linker.define_func("vera", "random_bits", imported.type, lambda: _HASH_KEY)
         else:
             linker.define_func(imported.module, imported.name or "", imported.type, refuse)
     return linker.instantiate(store, module).exports(store)

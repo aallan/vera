@@ -40,7 +40,8 @@ import pytest
 from tests import pipeline
 from tests.kept import kept
 from vera import ast
-from vera.builtin_domains import CallContract, call_contract
+from vera.builtin_domains import (
+    CallContract, _library_contract, call_contract, contract_owed)
 from vera.builtins import BUILTINS, Prelude
 from vera.fold import walk
 from vera.formatter import format_expr_canonical
@@ -179,17 +180,19 @@ def test_a_second_clause_is_refused_where_it_is_read(
     monkeypatch.setattr(
         "vera.prelude.library_declaration", lambda name: (twice, aliases))
     with pytest.raises(ValueError, match="more than one `requires`"):
-        call_contract.__wrapped__("md_has_heading")
+        _library_contract.__wrapped__("md_has_heading")
 
 
-def test_no_operation_the_library_defines_writes_a_clause() -> None:
-    """`IO.op(...)` is a call of `io_op` written as no `FnCall`, so nothing
-    asks the reader about it.  An operation given a `requires` needs its
-    qualified call obligated first."""
-    defined = set(library_operations().values())
-    assert defined
-    assert not [fn.name for fn in _library_fns()
-                if fn.name in defined and _nontrivial(fn)]
+def test_an_operations_clause_is_read_from_its_definition() -> None:
+    """`IO.op(...)` is a call of `io_op` written as no `FnCall`: the reader
+    asked about the qualified call gives the definition's clause, and its
+    own matrix is `tests/test_random_in_module_1502.py`."""
+    fns = {fn.name: fn for fn in _library_fns()}
+    assert library_operations()
+    for (effect, op), definition in library_operations().items():
+        written = _nontrivial(fns[definition])
+        read = contract_owed(ast.QualifiedCall(effect, op, ()))
+        assert (() if read is None else (read.requires,)) == written, definition
 
 
 # ---------------------------------------------------------------------------

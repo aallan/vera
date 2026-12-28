@@ -1081,23 +1081,28 @@ def test_e800_s_text_wraps_its_kind_s_fix_at_72_columns(tmp_path: Path) -> None:
         "    " + line for line in textwrap.fill(found["fix"], width=72).splitlines()]
 
 
-#: A host binding's refusal (`random_int` on bounds the wrong way round): a
-#: `host_error` whose backtrace holds no frame of the program's own.
+#: A program whose one host call after its first fails where a test makes the
+#: host's random source fail: a `host_error` whose backtrace holds no frame of
+#: the program's own.
 _HOST_ERROR = """\
 public fn main(@Unit -> @Unit)
   requires(true) ensures(true) effects(<IO, Random>)
 {
   IO.print("before");
-  IO.print(int_to_string(Random.random_int(5, 1)))
+  IO.print(int_to_string(Random.random_int(1, 5)))
 }
 """
 
 
 def test_e800_with_no_frame_of_the_program_s_is_located_at_the_file(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A trap whose backtrace names no function of the program's own is
     located at the file the command ran, in the envelope and in the text."""
+    def refuse(_size: int) -> bytes:
+        raise OSError("no random source")
+
+    monkeypatch.setattr("os.urandom", refuse)
     path = tmp_path / "hosterr.vera"
     path.write_text(_HOST_ERROR, encoding="utf-8")
     found = _coded(_envelope(pipeline.cli("run", "--json", path)), "E800")

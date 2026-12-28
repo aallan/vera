@@ -869,6 +869,12 @@ class HostImport:
     #: :data:`HOST_BYTE_RESULT` makes the operation's ``Result<Byte,
     #: String>`` from (#1731).
     byte_result: bool = False
+    #: The precondition of the operation the import serves (``serves``),
+    #: as a built-in's record states its own (:attr:`BuiltinSpec.domain`):
+    #: proved, refused or checked at each call, before the host is handed
+    #: the argument (#1502).  An operation the standard library defines
+    #: writes its `requires` there and has no row.
+    domain: Domain | None = None
 
 
 #: The module function every call of a :attr:`HostImport.byte_result`
@@ -897,7 +903,6 @@ HOST_FAMILIES: tuple[HostFamily, ...] = (
     HostFamily("inference", Style.GROUPED, Gate.NAMES),
     HostFamily("db", Style.GROUPED, Gate.NAMES),
     HostFamily("random", Style.GROUPED, Gate.NAMES),
-    HostFamily("hash", Style.GROUPED, Gate.NAMES),
     HostFamily("contract", Style.GROUPED, Gate.FLAG),
     HostFamily("trap", Style.GROUPED, Gate.FLAG),
     HostFamily("state", Style.GROUPED, Gate.CELL),
@@ -906,13 +911,13 @@ HOST_FAMILIES: tuple[HostFamily, ...] = (
 
 def _io(name: str, params: tuple[str, ...], results: tuple[str, ...],
         *, alloc: bool = False, server: bool = False,
-        byte_result: bool = False) -> HostImport:
+        byte_result: bool = False, domain: Domain | None = None) -> HostImport:
     """An IO operation: the cli world's adapter implements every one, and
     the server world's the four a request handler can use."""
     return HostImport(name, "io", params, results, serves=f"IO.{name}",
                       needs_alloc=alloc,
                       wasi=_BOTH if server else (WASI_CLI,),
-                      byte_result=byte_result)
+                      byte_result=byte_result, domain=domain)
 
 
 def _heap(family: str, name: str, params: tuple[str, ...],
@@ -936,7 +941,9 @@ _I32_PAIR = ("i32", "i32")
 HOST_IMPORTS: tuple[HostImport, ...] = (
     # --- IO effect operations (#463, #618) ------------------------------
     _io("args", (), _I32_PAIR, alloc=True),
-    _io("exit", ("i64",), ()),
+    # An exit status is what every process host can report exactly: POSIX
+    # gives a waiting parent the low 8 bits (spec §12.4.1.6).
+    _io("exit", ("i64",), (), domain=Domain("0 <= @Int.0 && @Int.0 <= 255")),
     _io("get_env", _I32_PAIR, ("i32",), alloc=True),
     _io("print", _I32_PAIR, (), server=True),
     _io("read_bytes", _I32_PAIR, ("i32",), alloc=True),
@@ -965,13 +972,10 @@ HOST_IMPORTS: tuple[HostImport, ...] = (
           "Inference.complete"),
     _heap("db", "db_query", ("i32", "i32", "i32", "i32"), ("i32",), "DB.query"),
     _heap("db", "db_execute", ("i32", "i32", "i32", "i32"), ("i32",), "DB.execute"),
-    # --- Random effect operations (#465): scalars, nothing allocated --------
-    _scalar("random", "random_int", ("i64", "i64"), ("i64",), "Random.random_int", wasi=_BOTH),
-    _scalar("random", "random_float", (), ("f64",), "Random.random_float", wasi=_BOTH),
-    _scalar("random", "random_bool", (), ("i32",), "Random.random_bool", wasi=_BOTH),
-    # --- The key a `Map`'s or `Set`'s `String` hash draws, one 64-bit word
-    # a call, twice per instantiation (#1736) ----------------------------------
-    HostImport("hash_key", "hash", (), ("i64",), wasi=_BOTH),
+    # --- 64 random bits a call (#1502): the library defines the other
+    # `Random` operations over them, and a `Map`'s or `Set`'s `String` hash
+    # draws its key from them, two words per instantiation (#1736) ------------
+    _scalar("random", "random_bits", (), ("i64",), "Random.random_bits", wasi=_BOTH),
     # --- The two signals a failing check calls before it traps (#1479) -----
     HostImport(CONTRACT_SIGNAL, "contract", ("i32", "i32"), wasi=_BOTH),
     HostImport(TRAP_SIGNAL, "trap", line=TRAP_IMPORT_WAT, wasi=_BOTH),

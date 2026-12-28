@@ -1140,14 +1140,14 @@ def _run_pure(result: CompileResult) -> tuple[object, bytes]:
     module = wasmtime.Module(engine, result.wat)
     linker = wasmtime.Linker(engine)
     for imported in module.imports:
-        if (imported.module, imported.name) == ("vera", "hash_key"):
+        if (imported.module, imported.name) == ("vera", "random_bits"):
             continue
 
         def refuse(*args: object, _name: str = imported.name) -> None:
             raise AssertionError(f"the module called the host import {_name} {args}")
         assert isinstance(imported.type, wasmtime.FuncType), imported.name
         linker.define_func(imported.module, imported.name, imported.type, refuse)
-    HOST_BINDERS["hash"](linker, {"hash_key"}, None)  # type: ignore[arg-type]
+    HOST_BINDERS["random"](linker, {"random_bits"}, None)  # type: ignore[arg-type]
     exports = linker.instantiate(store, module).exports(store)
     main = exports["main"]
     assert isinstance(main, wasmtime.Func)
