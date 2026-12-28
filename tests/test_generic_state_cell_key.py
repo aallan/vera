@@ -154,6 +154,106 @@ def test_repro_one_generic_throws_at_a_type_and_at_its_refinement() -> None:
                         "int_to_string(caught(false)))")) == (None, "141251")
 
 
+_WRAPPED = """\
+type P = { @Int | @Int.0 > 0 };
+
+private fn boom(@Unit -> @Int)
+  requires(true)
+  ensures(true)
+  effects(<Exn<Int>>)
+{
+  throw(7)
+}
+
+private forall<T> fn f(@T -> @Int)
+  requires(true)
+  ensures(true)
+  effects(<Exn<Int>>)
+{
+  handle[Exn<T>] { throw(@T) -> { 100 } } in { boom(()) }
+}
+
+private forall<U> fn g(@U -> @Int)
+  requires(true)
+  ensures(true)
+  effects(<Exn<Int>>)
+{
+  f(@U.0)
+}
+
+private fn direct(@Bool -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[Exn<Int>] { throw(@Int) -> { 200 } } in {
+    let @P = 41; let @Int = 51;
+    if @Bool.0 then { f(@P.0) } else { f(@Int.0) }
+  }
+}
+
+private fn wrapped(@Bool -> @Int)
+  requires(true)
+  ensures(true)
+  effects(pure)
+{
+  handle[Exn<Int>] { throw(@Int) -> { 200 } } in {
+    let @P = 41; let @Int = 51;
+    if @Bool.0 then { g(@P.0) } else { g(@Int.0) }
+  }
+}
+
+public fn main(@Unit -> @Unit)
+  requires(true)
+  ensures(true)
+  effects(<IO>)
+{
+  IO.print(string_concat(string_concat(int_to_string(direct(true)), int_to_string(direct(false))), string_concat(int_to_string(wrapped(true)), int_to_string(wrapped(false)))))
+}
+"""
+
+
+def test_repro_a_call_through_a_generic_that_names_no_cell() -> None:
+    """a88080c0 prints 200100100100: `g` at `P` and at `Int` was one copy,
+    which called `f` at `Int` for both."""
+    assert _ran(_WRAPPED) == (None, "200100200100")
+
+
+def test_repro_a_cells_generic_that_grows_by_a_refinement_is_refused(
+) -> None:
+    """a88080c0 stops in the check with E699: `f` at each refinement of `T`
+    is another instance, so the instances never end."""
+    source = _growing("state_handler", "alias", "direct")
+    call = "f(@R<T>.0, @Nat.0 - 1)"
+    (found,) = pipeline.check(source).errors
+    assert found.error_code == "E139"
+    line = source.splitlines()[found.location.line - 1]
+    assert line[found.location.column - 1:].startswith(call)
+    assert found.fix == ("Call 'f' at the caller's type variable itself, "
+                         "not at a refinement of it.")
+
+
+def test_a_variable_that_reaches_no_cell_may_grow_beside_one_that_does(
+) -> None:
+    """`U` is no cell's type, so a refinement of it is the same instance."""
+    source = ("type R<T> = { @T | true };\n\n" + _TOSS
+              + "private forall<T, U> fn f(@T, @U, @Nat -> @Int)\n"
+              "  requires(true)\n  ensures(true)\n  decreases(@Nat.0)\n"
+              "  effects(<Exn<T>>)\n{\n  if @Nat.0 == 0 then {\n"
+              "    throw(@T.0)\n  } else {\n    let @R<U> = @U.0;\n"
+              "    f(@T.0, @R<U>.0, @Nat.0 - 1)\n  }\n}\n\n" + _main(
+                  "int_to_string(handle[Exn<Int>] { throw(@Int) -> "
+                  "{ @Int.0 } } in { f(41, true, 3) })"))
+    assert _ran(source) == (None, "41")
+
+
+@pytest.mark.parametrize("recursion", ["direct", "mutual"])
+def test_a_generic_that_names_no_cell_may_grow_by_a_refinement(
+        recursion: str) -> None:
+    """Its instance at a refinement of `T` is its instance at `T`."""
+    assert _ran(_growing("none", "alias", recursion)) == (None, "103")
+
+
 @pytest.mark.parametrize("helper", ["", "forall<U> "])
 def test_repro_a_helpers_handler_is_of_the_enclosing_type(helper: str) -> None:
     """The cell is named in a `where` helper alone, plain or generic, and
@@ -351,3 +451,237 @@ def test_a_generics_cell_is_the_one_written_out_by_hand(
         return
     want = "".join(kind.shows) if effect == "State" else kind.shows[0]
     assert (got, hand) == (want, want)
+
+
+# =====================================================================
+# A generic that calls itself at a larger type
+# =====================================================================
+
+#: What a call passes for `@T.0`: the binding before it, the argument, and
+#: the argument's type as a cell names it.
+SHAPES: dict[str, tuple[str, str, str]] = {
+    "same": ("", "@T.0", "T"),
+    "alias": ("let @R<T> = @T.0; ", "@R<T>.0", "R<T>"),
+    "inline": ("", "refine(@T.0)", "R<T>"),
+    "twice": ("let @RR<T> = @T.0; ", "@RR<T>.0", "RR<T>"),
+    "option": ("let @Option<T> = Some(@T.0); ", "@Option<T>.0", "Option<T>"),
+    "inside": ("let @Option<R<T>> = Some(@T.0); ", "@Option<R<T>>.0",
+               "Option<R<T>>"),
+}
+#: Where the recursive generic names the cell, or that it names none.
+NAMED = ("state_row", "state_handler", "state_old_new", "exn_row",
+         "exn_handler", "none")
+#: `f` calls itself; `f` and `g` name the cell; `g` has it in its row alone;
+#: `g` names none but calls `f`, which does, and `f` or `g` makes the larger
+#: call.
+RECURSIONS = ("direct", "mutual", "row_only", "through", "into")
+
+
+def _under(named: str, ty: str, initial: str, body: str) -> str:
+    """*body* under a handler of the cell of *ty*."""
+    if named.startswith("state"):
+        return _state(ty, initial, body)
+    return f"handle[Exn<{ty}>] {{ throw(@{ty}) -> {{ 100 }} }} in {{ {body} }}"
+
+
+def _growing(named: str, shape: str, recursion: str) -> str:
+    """A recursion of three steps, each of which adds one to the 100 its
+    last gives, and passes its argument on in *shape*."""
+    effect = "State" if named.startswith("state") else "Exn"
+    row = "pure" if named in ("none", "state_handler", "exn_handler") else (
+        f"<{effect}<T>>")
+    use = {"State": "put(@T.0); 100", "Exn": "throw(@T.0)"}[effect]
+
+    def step(name: str, callee: str, passed: str, effects: str, base: str,
+             handled: bool) -> str:
+        bound, arg, ty = SHAPES[passed]
+        call = f"{callee}({arg}, @Nat.0 - 1)"
+        if handled:
+            call = _under(named, ty, arg, call)
+        ensures = ("same(old(State<T>), new(State<T>))"
+                   if named == "state_old_new" and effects != "pure"
+                   and base != "100" else "true")
+        return (f"private forall<T> fn {name}(@T, @Nat -> @Int)\n"
+                f"  requires(true)\n  ensures({ensures})\n"
+                f"  decreases(@Nat.0)\n  effects({effects})\n{{\n"
+                f"  if @Nat.0 == 0 then {{\n    {base}\n  }} else {{\n"
+                f"    {bound}let @Int = {call};\n    @Int.0 + 1\n  }}\n}}\n\n")
+
+    base = "100" if named == "none" else (
+        use if row != "pure" else _under(named, "T", "@T.0", use))
+    handled = row != "pure"
+    if recursion == "direct":
+        fns = step("f", "f", shape, row, base, handled)
+    elif recursion == "mutual":
+        fns = (step("f", "g", shape, row, base, handled)
+               + step("g", "f", "same", row, base, handled))
+    elif recursion == "row_only":
+        fns = (step("f", "g", shape, row, base, True)
+               + step("g", "f", "same", f"<{effect}<T>>", "100", False))
+    else:
+        first, second = ((shape, "same") if recursion == "through"
+                         else ("same", shape))
+        fns = (step("f", "g", first, row, base, handled)
+               + step("g", "f", second, "pure", "100", False))
+    call = "f(7, 3)"
+    if handled:
+        call = _under(named, "Int", "7", call)
+    return ("type R<T> = { @T | true };\n\n"
+            "type RR<T> = { @R<T> | true };\n\n"
+            + _fn("refine", "@T -> @{ @T | true }", "pure", "@T.0",
+                  forall="forall<T> ")
+            + _fn("same", "@T, @T -> @Bool", "pure", "true",
+                  forall="forall<T> ")
+            + fns + _main(f"int_to_string({call})"))
+
+
+def _growths() -> Iterator[Any]:
+    for named in NAMED:
+        for recursion in RECURSIONS:
+            if recursion in ("through", "into") and not named.endswith("_handler"):
+                continue  # `g` would name the cell, or it is `mutual`.
+            if recursion == "row_only" and named == "none":
+                continue
+            for shape in SHAPES:
+                yield pytest.param(named, shape, recursion,
+                                   id=f"{named}-{shape}-{recursion}")
+
+
+@pytest.mark.parametrize(("named", "shape", "recursion"), list(_growths()))
+def test_a_recursion_is_refused_where_its_instances_never_end(
+        named: str, shape: str, recursion: str) -> None:
+    """A call at a larger type is refused, a refinement of `T` being larger
+    where the cycle reaches a cell; every other program runs to its
+    value."""
+    ends = shape == "same" or (named == "none"
+                               and shape in ("alias", "inline", "twice"))
+    got = _outcome(_growing(named, shape, recursion))
+    assert got == ("103" if ends else "refused E139")
+
+
+# =====================================================================
+# A cell's generic called through others
+# =====================================================================
+
+#: How a wrapper passes its `@U.0`: as itself, in an `Option`, or beside
+#: another variable the callers fix at `Bool`.
+PASSES = ("itself", "option", "beside")
+#: The wrapper: a function, or a function and the `where` helper that calls.
+WRAPPERS = ("function", "helper")
+
+
+def _wrapped(effect: str, place: str, passed: str, wrapper: str,
+             depth: int) -> str:
+    """A probe at `P` and one at `Int`, each under a handler of `Int`'s cell
+    (and, where the generic has the cell in its row, one of `P`'s), of the
+    cell's generic `f` through *depth* wrappers."""
+    option = passed == "option"
+
+    def held(ty: str) -> str:
+        return f"Option<{ty}>" if option else ty
+
+    def value(ty: str, slot: str) -> str:
+        return (f"match {slot} {{ Some(@{ty}) -> @{ty}.0, None -> 0 }}"
+                if option else slot)
+
+    y, yp = held("Int"), held("P")
+    some = "Some({})" if option else "{}"
+    handled = place == "handler"
+
+    def row(ty: str) -> str:
+        return f"<{effect}<{y if handled else ty}>>"
+
+    if effect == "Exn":
+        out = _fn("out", "@Unit -> @Int", f"<Exn<{y}>>",
+                  f"throw({some.format(7)})")
+        use = ("handle[Exn<T>] { throw(@T) -> { 100 } } in { out(()) }"
+               if handled else "throw(@T.0)")
+    else:
+        out = _fn("out", "@Unit -> @Int", f"<State<{y}>>",
+                  f"put({some.format(9)}); 0")
+        use = _state("T", "@T.0", "out(())") if handled else "put(@T.0); 0"
+    fns = _fn("f", "@T -> @Int", row("T"), use, forall="forall<T> ")
+    called = "f"
+    beside = passed == "beside"
+    for level in range(depth):
+        name = f"g{level}"
+        # The wrapper next to `f` passes in the form *passed* names; the one
+        # outside it passes on what it is given.
+        first = level == 0
+        cell = held("U")
+        arg = some.format("@U.0") if first else (
+            "@U.0, @V.0" if beside else "@U.0")
+        call = f"{called}({arg})"
+        variables, sig = (("U, V", "@U, @V -> @Int") if beside
+                          else ("U", "@U -> @Int"))
+        if wrapper == "helper" and first:
+            passed_on = "@U.0, @V.0" if beside else "@U.0"
+            fns += (f"private forall<{variables}> fn {name}({sig})\n"
+                    f"  requires(true)\n  ensures(true)\n"
+                    f"  effects({row(cell)})\n{{\n  inside({passed_on})\n}}\n"
+                    f"where {{\n  forall<{variables.replace('U', 'W').replace('V', 'X')}>"
+                    f" fn inside({sig.replace('@U', '@W').replace('@V', '@X')})\n"
+                    f"    requires(true)\n    ensures(true)\n"
+                    f"    effects({row(cell.replace('U', 'W'))})\n  {{\n"
+                    f"    {call.replace('@U', '@W')}\n  }}\n}}\n\n")
+        else:
+            fns += _fn(name, sig, row(cell), call,
+                       forall=f"forall<{variables}> ")
+        called = name
+
+    def at(ty: str) -> str:
+        if depth == 0:
+            return f"let @{held(ty)} = {some.format(f'@{ty}.0')}; f(@{held(ty)}.0)"
+        return f"{called}(@{ty}.0{', true' if beside else ''})"
+
+    inner = (f"let @P = 41; let @Int = 51; "
+             f"if @Bool.0 then {{ {at('P')} }} else {{ {at('Int')} }}")
+    reads = ""
+    if effect == "Exn":
+        if not handled:
+            inner = f"handle[Exn<{yp}>] {{ throw(@{yp}) -> {{ 100 }} }} in {{ {inner} }}"
+        body = (f"int_to_string(handle[Exn<{y}>] {{ throw(@{y}) -> {{ 200 }} }}"
+                f" in {{ {inner} }})")
+    else:
+        for name, ty, base in (("read_int", y, "Int"), ("read_p", yp, "P")):
+            reads += _fn(name, "@Unit -> @Int", f"<State<{ty}>>",
+                         f"let @{ty} = get(()); {value(base, f'@{ty}.0')}")
+        shown = "int_to_string(read_int(()))"
+        if handled:
+            body = _state(y, some.format(1), f"let @Int = {{ {inner} }}; {shown}")
+        else:
+            body = _state(y, some.format(1), _state(
+                yp, some.format(2), f"let @Int = {{ {inner} }}; "
+                f"string_concat({shown}, int_to_string(read_p(())))"))
+    return ("type P = { @Int | @Int.0 > 0 };\n\n" + out + fns + reads
+            + _fn("probe", "@Bool -> @String", "pure", body)
+            + _main("string_concat(probe(true), probe(false))"))
+
+
+#: At `P` and then at `Int`: whose handler answered, or what the cells hold.
+_ANSWERS = {("Exn", "handler"): "200100", ("Exn", "row"): "100200",
+            ("State", "handler"): "91", ("State", "row"): "141512"}
+
+
+def _wrappings() -> Iterator[Any]:
+    for effect in EFFECTS:
+        for place in ("handler", "row"):
+            for depth in (0, 1, 2):
+                for passed in PASSES:
+                    for wrapper in WRAPPERS:
+                        if depth == 0 and (passed == "beside"
+                                           or wrapper == "helper"):
+                            continue  # No wrapper to pass it or to be one.
+                        yield pytest.param(
+                            effect, place, passed, wrapper, depth,
+                            id=f"{effect}-{place}-{passed}-{wrapper}-{depth}")
+
+
+@pytest.mark.parametrize(("effect", "place", "passed", "wrapper", "depth"),
+                         list(_wrappings()))
+def test_a_wrapped_call_reaches_the_cell_the_direct_call_does(
+        effect: str, place: str, passed: str, wrapper: str,
+        depth: int) -> None:
+    direct = _outcome(_wrapped(effect, place, passed, wrapper, 0))
+    wrapped = _outcome(_wrapped(effect, place, passed, wrapper, depth))
+    assert (wrapped, direct) == (_ANSWERS[effect, place],) * 2
