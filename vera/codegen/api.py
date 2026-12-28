@@ -23,9 +23,9 @@ from typing import TYPE_CHECKING, Any
 import wasmtime
 
 from vera.builtins import HOST_FAMILIES, host_import
-from vera.runtime import runtime_export
+from vera.runtime import STATE_EXPORT, runtime_export
 from vera.runtime.async_http import register_async
-from vera.wasm.helpers import WORK_COUNTERS, CellNames
+from vera.wasm.helpers import WORK_COUNTERS
 from vera.runtime.heap import (
     HostArgument,
     InstanceCaller,
@@ -51,7 +51,6 @@ from vera.runtime.inference import register_inference
 from vera.runtime.random import register_random
 from vera.envflags import flag_enabled
 from vera.runtime.output import LiveOutput
-from vera.runtime.state import register_state
 from vera.runtime.text import safe_utf8_decode
 from vera.runtime.traps import (
     WasmTrapError as WasmTrapError,  # re-export: part of execute()'s contract
@@ -81,8 +80,6 @@ class CompileResult:
     wasm_bytes: bytes
     exports: list[str]
     diagnostics: list["Diagnostic"] = field(default_factory=list)
-    state_types: list[tuple[CellNames, str]] = field(
-        default_factory=list)
     fn_param_types: dict[str, list[str]] = field(default_factory=dict)
     # Parallel to `fn_param_types`: whether each lowered parameter is a
     # `@Nat` (through aliases and refinements), so `execute` holds a raw
@@ -418,9 +415,6 @@ class HostEnv:
     """
 
     own: dict[str, tuple[wasmtime.FuncType, Callable[..., Any]]]
-    state_types: list[tuple[CellNames, str]]
-    initial_state: dict[str, int | float] | None
-    state_store: dict[str, list[int | float]]
     env_vars: dict[str, str] | None
     future_store: dict[int, "Future[tuple[bool, str]]"]
     host_store_refs: dict[str, dict[int, object]]
@@ -480,8 +474,6 @@ HOST_BINDERS: Mapping[str, Binder] = {
     "random": lambda linker, names, env: register_random(linker),
     "contract": _bind_own,
     "trap": _bind_own,
-    "state": lambda linker, names, env: register_state(
-        linker, env.state_types, env.initial_state, env.state_store),
 }
 
 
@@ -551,6 +543,11 @@ def execute(
     raw_args : list[str] | None
         Unparsed CLI string arguments to type-parse using ``result.fn_param_types``.
         Takes precedence over ``args`` when provided.
+    initial_state : dict[str, int | float] | None
+        The value each named ``State<T>`` cell starts at, by the name
+        ``ExecuteResult.state`` reports it under (spec §12.4.2).  A key that
+        names no cell raises ``ValueError``, and a value that is not of the
+        cell's type ``TypeError``, both before the program runs.
     stdin : str | bytes | None
         The standard input ``IO.read_stdin_byte`` and ``IO.read_key_byte``
         read, a ``str`` as its UTF-8 bytes (one holding a lone surrogate,
@@ -673,8 +670,7 @@ def execute(
     # were extracted to vera/runtime/ because
     # each is a pluggable WASM<->library adapter whose coupling to execute()
     # is minimal: most are stateless and bound for a module that imports their
-    # family's rows; the two
-    # stateful ones (Async, State) thread a single Python-side store,
+    # family's rows; the stateful one (Async) threads a Python-side store,
     # passed as one explicit parameter, that execute() reads back.  IO is
     # different in DEGREE -- it is execute()'s OBSERVATION
     # CHANNEL.  Its callbacks write into state that *becomes the return
@@ -1050,8 +1046,7 @@ def execute(
 
     # The stores the family binders populate, created here so the shared
     # `host_decref_handle` below closes over them and ExecuteResult reads
-    # them back: State's cell stacks and the fused-async futures (#841).
-    state_store: dict[str, list[int | float]] = {}
+    # them back: the fused-async futures (#841).
     _future_store: dict[int, "Future[tuple[bool, str]]"] = {}
 
     # The module's own imports, by the family of the registry row each is
@@ -1088,14 +1083,40 @@ def execute(
     # row's family (#735); an import no row declares, or one no binder
     # defines, is a HostBindingError naming the row.
     env = HostEnv(
-        own=own, state_types=result.state_types,
-        initial_state=initial_state, state_store=state_store,
-        env_vars=env_vars,
+        own=own, env_vars=env_vars,
         future_store=_future_store, host_store_refs=_host_store_refs,
     )
     bind_host_imports(linker, imports, env)
     _async_executor = env.executor
     instance = linker.instantiate(store, module)
+
+    # The module's State cells: each exported global whose name says it is
+    # one, by the cell's type, which the rest of the name spells (#2105).
+    # The globals are the only store, so the final state is read from them.
+    cell_prefix = runtime_export(STATE_EXPORT)
+    cells: dict[str, wasmtime.Global] = {
+        name.removeprefix(cell_prefix): export
+        for name, export in instance.exports(store).items()
+        if name is not None and name.startswith(cell_prefix)
+        and isinstance(export, wasmtime.Global)
+    }
+    for key, initial in (initial_state or {}).items():
+        if key not in cells:
+            raise ValueError(
+                f"initial_state names {key!r}, which is no State cell of the "
+                f"module: its cells are {sorted(cells)}")
+        try:
+            cells[key].set_value(store, initial)
+        except TypeError as exc:
+            holds = type(cells[key].value(store)).__name__
+            raise TypeError(
+                f"initial_state sets the State cell {key!r} to {initial!r}, "
+                f"which is {type(initial).__name__}: the cell holds {holds}"
+            ) from exc
+
+    def _final_state() -> dict[str, int | float]:
+        """Each State cell's value, by the cell's type."""
+        return {key: cell.value(store) for key, cell in cells.items()}
 
     def _peak_heap_bytes() -> int:
         """Read the exported ``$heap_ptr`` global (bump high-water mark).
@@ -1272,7 +1293,7 @@ def execute(
             value=None,
             stdout=_stdout_text(),
             stderr=_stderr_text(),
-            state={k: v[-1] for k, v in state_store.items()},
+            state=_final_state(),
             exit_code=exit_code,
             host_store_sizes={
                 k: len(v) for k, v in _host_store_refs.items()
@@ -1486,7 +1507,7 @@ def execute(
         value=value,
         stdout=_stdout_text(),
         stderr=_stderr_text(),
-        state={k: v[-1] for k, v in state_store.items()},
+        state=_final_state(),
         host_store_sizes={k: len(v) for k, v in _host_store_refs.items()},
         peak_heap_bytes=_peak_heap_bytes(),
         work=_work_counts(),

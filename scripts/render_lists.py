@@ -697,33 +697,29 @@ def limitation_blocks(root: Path) -> tuple[list[Rendered], list[str]]:
 ROSTER = "vera/browser/runtime.mjs"
 
 
-def host_import_rows() -> list[tuple[str, str, str]]:
-    """Every row of the registry's ``HOST_IMPORTS``, in its order: its name,
-    its family, and how a declared import names an instance of it.  The
-    caller puts the tree's root first on `sys.path`."""
+def host_import_rows() -> list[tuple[str, str]]:
+    """Every row of the registry's ``HOST_IMPORTS``, in its order: its name
+    and its family.  The caller puts the tree's root first on `sys.path`."""
     from vera.builtins import HOST_IMPORTS
 
-    return [(row.name, row.family, row.instance) for row in HOST_IMPORTS]
+    return [(row.name, row.family) for row in HOST_IMPORTS]
 
 
-def render_roster(rows: Sequence[tuple[str, str, str]]) -> str:
+def render_roster(rows: Sequence[tuple[str, str]]) -> str:
     """The roster, as it belongs between its markers."""
     lines = [
         "// The host imports a module can declare: one row of HOST_IMPORTS in",
-        "// vera/builtins.py each, its name, its family, and how a declared",
-        "// import names an instance of it (\"\" for none; \"k\", \"v\", \"kv\" or",
-        "// \"e\" for a Map or Set row named by its key, value or element tag, as",
-        "// `map_insert$ks_vi`; \"cell\" for a State row named by its cell, as",
-        "// `state_get_Int`).  scripts/render_lists.py writes this block.",
+        "// vera/builtins.py each, its name and its family.",
+        "// scripts/render_lists.py writes this block.",
         "const HOST_IMPORT_ROWS = new Map([",
     ]
-    lines += [f'  ["{name}", "{family}", "{instance}"],' for name, family, instance in rows]
-    lines.append("].map(([name, family, instance]) => [name, { name, family, instance }]));")
+    lines += [f'  ["{name}", "{family}"],' for name, family in rows]
+    lines.append("].map(([name, family]) => [name, { name, family }]));")
     return "".join(f"{line}\n" for line in lines)
 
 
 def roster_blocks(
-    root: Path, rows: Sequence[tuple[str, str, str]]
+    root: Path, rows: Sequence[tuple[str, str]]
 ) -> tuple[list[Rendered], list[str]]:
     """The roster as it is and as the registry's `rows` render it, and every
     reason it cannot be rendered."""

@@ -1252,7 +1252,7 @@ private fn run(@Unit -> @Int) requires(true) ensures(true) effects(pure)
         assert [e.error_code for e in errs] == ["E340"], errs
 
     def test_bare_state_ops_accepted_unhandled(self) -> None:
-        # Clause 1: State (and Exn) bare ops route to host cells even without an
+        # Clause 1: State (and Exn) bare ops reach the module's cell or tag even without an
         # enclosing handle — get/put/throw must stay accepted, or the fix would
         # break every State helper (e.g. maximum_syntax's increment helper).
         _check_ok("""

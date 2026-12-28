@@ -2763,7 +2763,6 @@ class TestRuntimePackageImportHygiene421:
         modules = [
             "heap", "traps", "random",
             "http", "inference",
-            "state",
         ]
         for mod in modules:
             result = subprocess.run(

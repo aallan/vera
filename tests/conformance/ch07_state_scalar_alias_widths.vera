@@ -1,7 +1,7 @@
 -- Conformance: non-Int scalar alias cells keep their WASM width (Chapter 7,
 -- Section 7.5).  Tests: `Bool`, `Byte` and `Float64` behind aliases as the
 -- State<T> cell — the family NAME and the cell's WASM type resolve together,
--- so an i32 Byte cell is not fed by an i64 host binding named after the
+-- so an i32 Byte cell is not held in an i64 global named after the
 -- alias (#1205).
 type Flag = Bool;
 

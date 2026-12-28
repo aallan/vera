@@ -104,7 +104,7 @@ public fn main(@Unit -> @Int)
 # `get(())` as Int on some seeds and Bool on others, so the identical source
 # was check-clean or E121 depending on the interpreter start.  Codegen
 # meanwhile took the LAST instantiation in the row, so even once the checker
-# settled the two disagreed — `state_get_Bool` (i32) for a call the checker
+# settled the two disagreed — the `Bool` cell (i32) for a call the checker
 # typed Int (i64).  Both sides now take the FIRST in source order.
 #   outer Bool cell = true, inner Int cell = 33; probe reads the Int cell
 _TWO_INSTANTIATIONS = """\

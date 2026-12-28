@@ -24,7 +24,6 @@ from vera.builtins import (
     HOST_BYTE_RESULT,
     HOST_FAMILIES,
     Gate,
-    cell_lines,
     declaration_lines,
     family_rows,
     host_import,
@@ -735,15 +734,10 @@ class AssemblyMixin:
         """Declare the host imports the module calls, from the registry.
 
         ``_host_imports_used`` holds the import name of every call the
-        module's emitted code makes, each emitter's: an effect operation's
-        import, a host-imported built-in's name, and an instance's
-        (``map_insert$ks_vi``) for a ``Map`` or ``Set`` call, so a call
+        module's emitted code makes, each emitter's, so a call
         code generation never emits declares nothing and raises no flag.
         A family the module calls by name declares its rows among them.
-        The wrap table's helpers and the two signals are declared by flag,
-        and the four imports of a `State` cell once per cell, which a
-        handler or a declared effect row registers before the function is
-        emitted (the `old()` snapshot reads the cells while it is).
+        The wrap table's helpers and the two signals are declared by flag.
 
         Every flag an import in use sets is set before anything is declared:
         the wrap table's helpers come before the fused-async imports,
@@ -776,17 +770,10 @@ class AssemblyMixin:
         for family in HOST_FAMILIES:
             if family.gate is Gate.NAMES:
                 parts.extend(declaration_lines(family.name, named.get(family.name, ())))
-            elif family.gate is Gate.FLAG:
-                if flagged[family.name]:
-                    parts.extend(declaration_lines(
-                        family.name,
-                        [row.name for row in family_rows(family.name)]))
-            else:
-                # #914: a composite cell type is mangled (#775) for the
-                # field string and the `$vera.…` identifier alike, as the
-                # host registration and the handler-body calls mangle it.
-                for cell, wasm_t in self._state_types:
-                    parts.extend(cell_lines(mangle_type_name(cell.family), wasm_t))
+            elif flagged[family.name]:
+                parts.extend(declaration_lines(
+                    family.name,
+                    [row.name for row in family_rows(family.name)]))
 
     @staticmethod
     def _assert_unique_func_names(wat: str) -> None:
@@ -835,6 +822,14 @@ class AssemblyMixin:
             parts.append(
                 f"  (tag $exn_{mangle_type_name(type_name)} (param {wasm_t}))"
             )
+
+        # State cells (#2105): each is one global, which the module alone
+        # holds and every host reads through its export (spec §12.4.2).
+        for cell in self._state_cells:
+            parts.append(
+                f"  (global {cell.symbol} "
+                f'(export "{self._escape_wat_string(cell.export)}") '
+                f"(mut {cell.wasm_type}) ({cell.wasm_type}.const 0))")
 
         # Memory: declared below, once the module's text is assembled, at
         # this position (before the data segments that need it).
@@ -2442,8 +2437,10 @@ class AssemblyMixin:
           1. Clear all mark bits in the heap, recording every block as an
              object base; 1b. (#1718) take each block on the free list back
              out of the base set (``_emit_gc_unbase_free``).
-          2. Mark from shadow-stack roots (iterative, conservative):
-             seed the worklist from the roots, drain it, and — when a
+          2. Mark from the roots (iterative, conservative), which are the
+             shadow stack's slots and the global of each State cell that
+             holds a heap pointer (#2105): seed the worklist from the
+             roots, drain it, and — when a
              full worklist dropped a push (#1510) — rescan the dirty
              objects and drain again, until a drain drops nothing.
           2c. (#573) Walk the wrap table: fire ``host_decref_handle``
@@ -2461,6 +2458,16 @@ class AssemblyMixin:
             if wrap_enabled
             else ""
         )
+        cell_seeds = "".join(
+            f"    global.get {cell.symbol}\n"
+            "    local.get $wl_ptr\n"
+            "    call $gc_seed\n"
+            "    local.set $wl_ptr\n"
+            for cell in self._state_cells if cell.pointer)
+        if cell_seeds:
+            cell_seeds = (
+                "    ;; The State cells whose values are heap pointers.\n"
+                + cell_seeds)
         # Worklist region sits right after shadow stack, sized to match
         return (
             "  (func $gc_collect\n"
@@ -2667,7 +2674,8 @@ class AssemblyMixin:
             "      br $s_chunk\n"
             "    end\n"
             "    end\n"
-            "\n"
+            + cell_seeds
+            + "\n"
             "    ;; === Phase 2b: Mark — drain, then rescan the drops ===\n"
             "    ;; #1510: a child push that finds the worklist full is\n"
             "    ;; dropped and the object being scanned recorded as dirty\n"

@@ -54,7 +54,7 @@ from vera.trap_registry import (
 from vera.wasm import StringPool
 from vera.wasm.closures import CLOSURE_INDEX_RE
 from vera.types import FunctionType
-from vera.wasm.helpers import CellNames
+from vera.wasm.helpers import StateCell
 from vera.wasm.inference import _N
 from vera.codegen.modules import CrossModuleMixin
 from vera.codegen.registration import RegistrationMixin
@@ -141,8 +141,7 @@ class DeclarationRecord:
     needs_memory: bool = False
     needs_trap: bool = False
     needs_contract_fail: bool = False
-    state_types: list[tuple[CellNames, str]] = dataclasses.field(
-        default_factory=list)
+    state_cells: list[StateCell] = dataclasses.field(default_factory=list)
     exn_types: list[tuple[str, str]] = dataclasses.field(
         default_factory=list)
     adt_eq_helpers: dict[str, str] = dataclasses.field(default_factory=dict)
@@ -316,13 +315,9 @@ class CodeGenerator(
         #: holds.  An instruction needs no flag: assembly reads the
         #: module's text for them (#1900).
         self._needs_memory: bool = False
-        # (cell, wasm_type).  `CellNames` rather than a bare family
-        # (#1238 review F2): the wasi target names the unsupported
-        # families in a user-facing error, and since #1218 a refined
-        # cell's IDENTITY carries its whole predicate — a
-        # discriminator, not something to read.  The base travels
-        # with it so a message can say `state (Byte)`.
-        self._state_types: list[tuple[CellNames, str]] = []
+        # The State cells the emitted code uses, each one global of the
+        # module, in the order of first use (`_declare_used`).
+        self._state_cells: list[StateCell] = []
         self._exn_types: list[tuple[str, str]] = []  # (type_name, wasm_type)
         # #1210: State cell types and Exn payload types the handler walk
         # found and refuses (E607 / E612).  Reset by
@@ -780,7 +775,8 @@ class CodeGenerator(
         parameterised alias joins the family its resolution names instead of
         minting a second one beside it (#1209)."""
         return naming.family_name(
-            te, self._alias_env, family_fallback_name(te))
+            te, self._alias_env, family_fallback_name(te),
+            self._typed.cell_type(te))
 
     def _family_base_te(self, te: ast.TypeExpr) -> str:
         """The same cell's REPRESENTATION name (#1218) — the
@@ -792,7 +788,8 @@ class CodeGenerator(
         see the function's own docstring for why the two names are separate.
         """
         return naming.family_base_name(
-            te, self._alias_env, family_fallback_name(te))
+            te, self._alias_env, family_fallback_name(te),
+            self._typed.cell_type(te))
 
     # -----------------------------------------------------------------
     # Diagnostics
@@ -1597,9 +1594,9 @@ class CodeGenerator(
             self._needs_trap = self._needs_trap or rec.needs_trap
             self._needs_contract_fail = (
                 self._needs_contract_fail or rec.needs_contract_fail)
-            for cell in rec.state_types:
-                if cell not in self._state_types:
-                    self._state_types.append(cell)
+            for cell in rec.state_cells:
+                if cell not in self._state_cells:
+                    self._state_cells.append(cell)
             for tag in rec.exn_types:
                 if tag not in self._exn_types:
                     self._exn_types.append(tag)
@@ -2097,7 +2094,6 @@ class CodeGenerator(
                 wasm_bytes=b"",
                 exports=[],
                 diagnostics=self.diagnostics,
-                state_types=[],
             )
 
         # The link step (#1694): every declaration under its link name and
@@ -2417,7 +2413,6 @@ class CodeGenerator(
                 wasm_bytes=b"",
                 exports=[],
                 diagnostics=self.diagnostics,
-                state_types=list(self._state_types),
             )
 
         # Pass 2: compile function bodies
@@ -2809,7 +2804,6 @@ class CodeGenerator(
                 wasm_bytes=b"",
                 exports=exports,
                 diagnostics=self.diagnostics,
-                state_types=list(self._state_types),
             )
 
         fn_param_types = {
@@ -2844,7 +2838,6 @@ class CodeGenerator(
             wasm_bytes=bytes(wasm_bytes),
             exports=exports,
             diagnostics=self.diagnostics,
-            state_types=list(self._state_types),
             fn_param_types=fn_param_types,
             fn_param_nat=fn_param_nat,
             fn_param_byte=fn_param_byte,

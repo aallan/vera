@@ -906,7 +906,7 @@ class CallsMixin:
         # call site the way this resolution read it.  Code generation asks
         # `bare_call_denotes_user_fn` over its own scoped table, which the
         # link step names by the same binding: a `fn get` called under a
-        # `handle[State<T>]` once lowered to the host cell intrinsic — a
+        # `handle[State<T>]` once lowered to the cell's own operation — a
         # silently wrong value, a module WASM validation rejected, or a
         # spurious [E602] naming a State operation the user never wrote.
         if name in self._refused_builtin_fn_names:
@@ -929,8 +929,8 @@ class CallsMixin:
         op_info = self.env.lookup_effect_op(name)
         if op_info:
             # #1148: a BARE (unqualified) op call is codegen-routable only for
-            # the built-in State/Exn ops get/put/throw (which route to host
-            # cells / a host tag even unhandled) or when the effect is handled by
+            # the built-in State/Exn ops get/put/throw (which reach the
+            # module's cell or tag even unhandled) or when the effect is handled by
             # an enclosing `handle` block (rewritten to the clause).  Every other
             # bare op — IO / DB / Http / Inference / Random and user effects —
             # fails `vera compile` with a confusing "Function '<op>' is not

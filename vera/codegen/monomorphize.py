@@ -161,7 +161,7 @@ class MonomorphizationMixin:
             mono_fn = inst.clone
             produced.append(mono_fn)
             self._record_clone_origin(fn_name, mono_fn.name)
-            self._clone_type_args[mono_fn.name] = concrete_types
+            self._clone_type_args[mono_fn.name] = inst.spelled
             # #1002: this clone's concrete-FREE chain base, which keys a
             # generic-under-generic helper's `_emitted_instances` entry.
             self._clone_base_chain[mono_fn.name] = fn_name
@@ -300,7 +300,7 @@ class MonomorphizationMixin:
                     self._mono_clone_origins[clone.name] = origin
                 self._clone_type_args[clone.name] = (
                     *self._clone_type_args.get(parent_clone_name, ()),
-                    *inst.args,
+                    *inst.spelled,
                 )
                 # Chain the deeper base so a generic sub-helper of `gen`
                 # keys concrete-free too.

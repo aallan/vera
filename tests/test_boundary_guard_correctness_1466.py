@@ -2196,9 +2196,8 @@ def test_a_pair_state_cell_is_refused_and_says_so(
 ) -> None:
     """The rows the matrix cannot measure still pin something.
 
-    A `State` cell's value crosses four host imports carrying ONE word
-    (`state_get_X (result W)`, `state_put_X (param W)`), so a `(ptr, len)`
-    pair has no way through whatever the write guard could bind.  Code
+    A `State` cell is one global of the module, which holds ONE word, so a
+    `(ptr, len)` pair is no cell whatever the write guard could bind.  Code
     generation refuses the cell at registration and drops the function; the
     matrix's three readings cannot run, because there is no artifact to run.
 

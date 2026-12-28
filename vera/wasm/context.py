@@ -51,6 +51,7 @@ if TYPE_CHECKING:
 from vera.wasm.helpers import (  # noqa: F401 — re-exported for consumers
     _INLINE_I32_TYPES,
     CellNames,
+    StateCell,
     StateClauseEntry,
     StringPool,
     WasmSlotEnv,
@@ -123,9 +124,8 @@ class WasmContext(
     def __init__(
         self,
         string_pool: StringPool,
-        effect_ops: dict[str, tuple[str, bool]] | None = None,
         effect_op_cells: dict[str, CellNames] | None = None,
-        state_getters: dict[str, str] | None = None,
+        row_cells: dict[str, CellNames] | None = None,
         ctor_layouts: dict[str, ConstructorLayout] | None = None,
         adt_ctor_layouts: (
             dict[str, dict[str, ConstructorLayout]] | None
@@ -164,45 +164,36 @@ class WasmContext(
         self._next_local: int = 0
         self._locals: list[tuple[str, str]] = []  # (name, wat_type)
         self._result_local: int | None = None
-        # Effect operation mapping: op_name -> (wasm_call_target, is_void)
-        # e.g. {"get": ("$vera.state_get_Int", False),
-        #        "put": ("$vera.state_put_Int", True)}
-        self._effect_ops = effect_ops or {}
         # #1218: op_name -> the CELL that op dispatches to, as the canonical
-        # pair :class:`CellNames` (identity + representation).  The registry
-        # in lock-step with `_effect_ops`, populated at the same two injection
-        # sites and saved/restored the same way.  It exists so a call site
-        # can ask "which cell is this?" from the canonical side: the answers
-        # used to be recovered by slicing the mangled family back out of the
-        # op's own `$vera.state_put_…` dispatch target, which is a SECOND
-        # derivation of the family — and re-mangling an already-mangled name
-        # is the exact non-idempotence trap #1233's round-5 review found.
-        # Only State get/put have entries; `throw` and user-effect ops reach
-        # no host cell and are absent.
+        # pair :class:`CellNames` (identity + representation): the State cell
+        # a `get` or `put` reads or writes, the `Exn` tag a `throw` throws.
+        # The one registry of the operations a bare call can lower to,
+        # populated by the declared row and by each handler, which saves and
+        # restores it around its body.
         self._effect_op_cells: dict[str, CellNames] = effect_op_cells or {}
-        # #1285: cell FAMILY -> that cell's `$vera.state_get_<T>` import.
-        # The registries above are keyed by op NAME, which is the right
+        # #1285: cell FAMILY -> that cell, for every State in the declared row.
+        # The registry above is keyed by op NAME, which is the right
         # key for a call site (`get(())` names no family, so it means
         # whichever cell the row or the enclosing handler binds) and the
         # wrong key for a contract: `new(State<Bool>)` names its family
         # explicitly, exactly as `old(State<Bool>)` does.  Reading the
-        # name-keyed registry gave `new()` whichever family's getter was
+        # name-keyed registry gave `new()` whichever family's cell was
         # installed LAST, so under `effects(<State<Int>, State<Bool>>)` a
-        # `new(State<Bool>)` read `state_get_Int` — an i64 into the Bool
+        # `new(State<Bool>)` read the `Int` cell — an i64 into the Bool
         # comparison's `i32.eq`, check-green and verify-green, dead at load.
         # Keyed and populated so `new()` resolves the way `old()` already
         # did (`_state_effect_family` on both sides), and NOT filtered by
         # bare-call ownership (#1284): a contract form names the effect, so
         # a user `fn get` cannot shadow it.
-        self._state_getters: dict[str, str] = state_getters or {}
+        self._row_cells: dict[str, CellNames] = row_cells or {}
         # #976 option C: op_name -> :class:`StateClauseEntry` for the
         # innermost enclosing ``handle[State<T>]``.  When a get/put call site
         # has an entry here, the clause BODY is inlined at the site
         # (intrinsic-hybrid semantics: intrinsic store/read, clause executes,
         # ``resume(v)`` is the op's result, ``with`` overrides the store).
         # Empty for a declared-``effects(<State<T>>)`` function with no
-        # handler — those keep the bare host-cell call.  Saved/restored
-        # around each handler body exactly like ``_effect_ops`` (nested
+        # handler — those read and write the cell alone.  Saved/restored
+        # around each handler body exactly like ``_effect_op_cells`` (nested
         # handlers).  The entry carries the handler-DECLARATION scope the
         # clause compiles in: see :class:`StateClauseEntry`.
         self._state_clause_ops: dict[str, StateClauseEntry] = {}
@@ -215,9 +206,9 @@ class WasmContext(
         # op's i32 result).  The BASE rather than the family (#1218): a
         # refined `Byte` cell has its own family and the same i32 width.
         self._state_clause_family_base: str | None = None
-        # #1233: the host cell stack, as FAMILIES, at the current emission
-        # point — one entry per enclosing `handle[State<T>]` whose
-        # `state_push_T` has run, innermost last.  Maintained by
+        # #1233: the enclosing handlers' cells, as FAMILIES, at the current
+        # emission point — one entry per enclosing `handle[State<T>]` whose
+        # cell its global holds or an inner handler saved, innermost last.  Maintained by
         # `_translate_handle_state` around its handled body.
         self._pushed_cell_families: list[str] = []
         # The index into `_pushed_cell_families` from which the cells are
@@ -226,7 +217,7 @@ class WasmContext(
         # reaches the innermost cell, which is its own handler's); rolled back
         # to the handler's DECLARATION-time value while an inlined clause body
         # is translated, because a bare op there resolves into that
-        # declaration scope (#1211) while the intrinsics still address the
+        # declaration scope (#1211) while `get` and `put` still address the
         # innermost cell of the family.  A family occurring in
         # `_pushed_cell_families[_addressable_from:]` is therefore
         # unreachable — refused loudly rather than compiled to hybrid
@@ -312,15 +303,15 @@ class WasmContext(
         # the ones it calls, propagated to codegen core, which declares them
         # from the registry's rows.
         self._host_imports_used: set[str] = set()
-        # #1744: the State cells and Exn tags the emitted code uses, by the
-        # family their calls are named by, with the type expression each was
-        # written at, in the order of first use.  Each emitter of a cell's
-        # call (a handler's push, put and pop, a `get` or `put`, an inlined
+        # #1744: the State cells and Exn tags the emitted code uses, by
+        # family, each cell as its :class:`StateCell` and each tag with the
+        # type expression it was written at, in the order of first use.  Each
+        # emitter of a cell's use (a handler, a `get` or `put`, an inlined
         # clause, an `old` snapshot, a `new` read) and of a tag's use (a
         # `throw`, a handler's `catch`) adds its own; codegen core declares
         # them at the same merges as the host imports, so a function
         # dropped before its merge declares none.
-        self._cells_used: dict[str, ast.TypeExpr] = {}
+        self._cells_used: dict[str, StateCell] = {}
         self._tags_used: dict[str, ast.TypeExpr] = {}
         # #573: wrap-table flag — set where a host handle is wrapped
         # as an ADT, so the GC sweep can reclaim host-side store
@@ -745,11 +736,27 @@ class WasmContext(
         """Get the local index holding the old() snapshot for a State type."""
         return self._old_state_locals.get(type_name)
 
-    def _use_cell(self, cell: CellNames | None) -> None:
-        """Record the State cell *cell*, which the code being emitted calls,
-        for its declaration (#1744): the first use keeps its place."""
-        cell, type_expr = self._cell_type(cell)
-        self._cells_used.setdefault(cell.family, type_expr)
+    def _use_cell(self, names: CellNames | None) -> StateCell:
+        """The State cell *names* names, recorded for its declaration
+        (#1744): the first use keeps its place.
+
+        The one place a :class:`StateCell` is built, and so the one place a
+        cell is said to hold a heap pointer: its width and its pointer-ness
+        are its checked type's (#1525), as an alias, a refinement or a
+        `Future` of it resolves, never its name's (#1685, #2105)."""
+        names, type_expr = self._cell_type(names)
+        cell = self._cells_used.get(names.family)
+        if cell is None:
+            ty = self._type_of(type_expr)
+            width = self._width_of(ty)
+            if width is None or width == "i32_pair":
+                raise CodegenInvariantError(
+                    f"a State<{names.base}> cell holds no single value: the "
+                    "checker refuses a pair or zero-size cell (E340, E607)",
+                    type_expr)
+            cell = StateCell(names.family, width, self._holds_pointer(ty))
+            self._cells_used[names.family] = cell
+        return cell
 
     def _use_tag(self, cell: CellNames | None) -> None:
         """Record the Exn tag *cell*, which the code being emitted throws or
@@ -763,10 +770,9 @@ class WasmContext(
     ) -> tuple[CellNames, ast.TypeExpr]:
         """*cell*, with the type expression it was written at, which its
         declaration derives the cell's width from.  Every producer of an
-        op's cell (the declared row and each handler) records the cell
-        beside the op's dispatch target, with its type expression, so an
-        op with no cell, or a cell without one, has no declaration to be
-        derived."""
+        op's cell (the declared row and each handler) records it with its
+        type expression, so an op with no cell, or a cell without one, has
+        no declaration to be derived."""
         if cell is None or cell.type_expr is None:  # pragma: no cover — every producer threads both
             raise CodegenInvariantError(
                 "an emitted State or Exn operation has no cell with a type "
@@ -783,7 +789,7 @@ class WasmContext(
         Every bare-call site that consults an op registry asks this first,
         so a name the checker resolved to a user declaration is lowered as
         the ordinary call the checker typed: the clause-inline dispatch, the
-        host-cell intrinsics, the #1233 addressability gate, and the three
+        cell's read and store, the #1233 addressability gate, and the three
         result-type inference sites.
 
         Not for the QUALIFIED spelling: ``State.get(())`` names the effect,

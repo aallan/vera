@@ -201,7 +201,7 @@ public fn main(@Unit -> @Int)
 # to the cell would name `pick$Nat`, the function names `pick$Int`.
 #
 # This case previously expected `pick$Nat`, pinning codegen's unconditional
-# `_effect_ops` overwrite in `_translate_handle_state` as the oracle — a
+# `_effect_op_cells` overwrite in `_translate_handle_state` as the oracle — a
 # value the checker never agreed with, and the disagreement #1284 is.
 _USER_GET_UNDER_HANDLER = """
 private fn get(@Unit -> @Int)
@@ -306,7 +306,7 @@ def _clone_names(wat: str) -> set[str]:
 def test_user_fn_named_get_still_wins_in_the_effect_row() -> None:
     """A same-named user function is NOT an effect op in the declared row.
 
-    ``codegen/functions.py`` keeps an op out of ``_effect_ops`` when
+    ``codegen/functions.py`` keeps an op out of ``_effect_op_cells`` when
     ``_fn_sigs`` already owns the name, so the rewrite resolves such a call
     through the ordinary function path.  Discovery has to make the same
     call, or the alignment this module pins would move the desync rather

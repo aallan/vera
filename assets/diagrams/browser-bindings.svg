@@ -1,5 +1,5 @@
 <svg width="920" height="384" viewBox="0 0 920 384" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title">
-  <title id="title">The browser runtime's dynamic import introspection: at initialisation it calls WebAssembly.Module.imports on the compiled module to discover which host functions it needs, builds an import object containing only those bindings, and instantiates, so one runtime file works with every compiled Vera program, and State bindings are pattern-matched from import names like state_get_Int.</title>
+  <title id="title">The browser runtime's dynamic import introspection: at initialisation it calls WebAssembly.Module.imports on the compiled module to discover which host functions it needs, builds an import object containing only those bindings, and instantiates, so one runtime file works with every compiled Vera program, and each State cell is read from the module's own exported global.</title>
   <!-- Design system: see architecture.svg. Grounded in spec/12 §12.9.1–12.9.2. -->
   <defs>
     <marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -54,10 +54,10 @@
   <g>
     <rect class="card" x="36" y="158" width="494" height="76" rx="10"/>
     <rect x="36.5" y="158.5" width="4" height="75" rx="2" fill="#8b6cad"/>
-    <text class="f t" x="54" y="180">State&lt;T&gt; is recognised by name</text>
-    <text class="f d" x="54" y="198">import names are pattern-matched: <tspan class="m" font-size="10px">state_get_Int</tspan> and <tspan class="m" font-size="10px">state_put_Int</tspan></text>
-    <text class="f d" x="54" y="212">are paired dynamically as the <tspan class="m" font-size="10px">State&lt;Int&gt;</tspan> operations, with no generated</text>
-    <text class="f d" x="54" y="226">glue per program, no bindings manifest</text>
+    <text class="f t" x="54" y="180">State&lt;T&gt; needs no binding</text>
+    <text class="f d" x="54" y="198">a cell is the module's own global, exported as <tspan class="m" font-size="10px">vera.state.Int</tspan></text>
+    <text class="f d" x="54" y="212">for <tspan class="m" font-size="10px">State&lt;Int&gt;</tspan>: getState() reads it and resetState() sets it</text>
+    <text class="f d" x="54" y="226">to zero, so no host holds a cell</text>
   </g>
 
   <!-- public API -->

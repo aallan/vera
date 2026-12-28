@@ -35,7 +35,7 @@ import re
 import pytest
 
 from tests import pipeline
-from tests.codegen_helpers import wat_calls, wat_fn_names
+from tests.codegen_helpers import wat_cell, wat_fn_names
 from tests.pipeline import checks
 from vera.codegen.api import CompileResult
 
@@ -2763,14 +2763,14 @@ public fn go(@Nat -> @Int)
             hard = [(d.error_code, d.description) for d in result.diagnostics
                     if d.severity == "error"]
             assert not hard, hard
-            assert '(import "vera" "state_get_Nat"' in result.wat, (
+            assert "(global $state_Nat " in result.wat, (
                 "the chain must join the base family, not mint its own: "
                 f"{result.wat[:400]}"
             )
             # JOINED, not merely present alongside: a renderer that minted the
             # chain's own family would satisfy the positive above while still
             # splitting the cell in two (PR #1224 review).
-            assert "state_get_A33" not in result.wat, (
+            assert "$state_A33" not in result.wat, (
                 "the chain minted its own family beside the base one: "
                 f"{result.wat[:400]}"
             )
@@ -2815,7 +2815,7 @@ public fn go(@Int -> @Int)
                 file=path,
             )
             assert result.ok, [d.description for d in result.diagnostics]
-            assert wat_calls(result.wat, "vera.state_put_Int")
+            assert wat_cell(result.wat, "set", "Int")
             # The user's own `put` is still emitted and still callable — it
             # is simply not what the qualified site denotes.  Exact
             # membership, not a substring: `"(func $:put " in wat` depends on
@@ -2919,7 +2919,7 @@ public fn go(@Int -> @Int) requires(true) ensures(true) effects(pure)
 
         Asserted as a CLEAN compile with the `Nat` snapshot read emitted:
         a spelling that resolved to its own key would either skip the
-        function or emit a `state_get_A33` the module never imports.
+        function or emit a read of an `A33` cell the module never declares.
         """
         chain = "type A0 = Nat;\n" + "".join(
             f"type A{i} = A{i - 1};\n" for i in range(1, 34))
@@ -2941,5 +2941,5 @@ public fn bump(@Nat -> @Int)
         hard = [(d.error_code, d.description) for d in result.diagnostics
                 if d.severity == "error"]
         assert not hard, hard
-        assert "call $vera.state_get_Nat" in result.wat, result.wat[:400]
-        assert "state_get_A33" not in result.wat, result.wat[:400]
+        assert "global.get $state_Nat" in result.wat, result.wat[:400]
+        assert "$state_A33" not in result.wat, result.wat[:400]

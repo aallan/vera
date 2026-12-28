@@ -5,7 +5,7 @@
 Vera programs compile to WebAssembly (WASM) modules and execute in a host runtime. The reference implementation uses [wasmtime](https://wasmtime.dev/) as the WASM engine. The runtime is responsible for:
 
 - Instantiating compiled WASM modules
-- Providing host function implementations for effects (`IO`, `State<T>`)
+- Providing host function implementations for the host-backed effects (`IO`, `Http`, `Random` and the others of Section 12.2.2)
 - Managing linear memory (for string constants, heap-allocated ADTs, and arrays)
 - Capturing output and state for the caller
 - Handling traps and runtime errors
@@ -26,9 +26,11 @@ Every compilable `public` top-level function is exported by name; a `private` fu
 
 Functions the backend cannot compile are dropped with an E6xx warning and do not appear in the module's exports: an unsupported parameter or return type, body expression, effect, or `State`/`Exn` type argument, or a call to a function that was itself dropped (E620). `Array<T>` parameters and return values are supported, as `(ptr, len)` pairs. Functions with `String` parameters are supported: the compiler emits a bump allocator and the host CLI allocates string arguments in linear memory before calling the function.
 
+A module also exports what its hosts need of the runtime, under names that start with `vera.`, which no Vera identifier can spell: its memory, allocator and shadow stack (Sections 12.2.3 and 12.5.4), and the global of each `State<T>` cell it uses, `vera.state.` and the name of the cell's type (Section 12.4.2).
+
 ### 12.2.2 Imports
 
-The module imports host functions from the runtime for effect operations: `IO.print`, `Http.get`, `State.put`, and so on bind to host-provided implementations. No host computes a built-in function: the logarithms and the trigonometric functions (Chapter 9, Section 9.6.10), the regular expressions (Chapter 9, Section 9.6.20) and the `Decimal` functions (Chapter 9, Section 9.7.2) are the standard library's code, compiled into the module, and import nothing. The remaining imports are the runtime's own: the two trap signals, the key of a `String` hash, and what a pending `Future` holds. Each entry in the table below lists its condition; a module only imports what it uses.
+The module imports host functions from the runtime for effect operations: `IO.print`, `Http.get`, `Random.random_bits`, and so on bind to host-provided implementations. `State<T>` is not among them: its cells are the module's own globals (Section 12.4.2). No host computes a built-in function: the logarithms and the trigonometric functions (Chapter 9, Section 9.6.10), the regular expressions (Chapter 9, Section 9.6.20) and the `Decimal` functions (Chapter 9, Section 9.7.2) are the standard library's code, compiled into the module, and import nothing. The remaining imports are the runtime's own: the two trap signals, the key of a `String` hash, and what a pending `Future` holds. Each entry in the table below lists its condition; a module only imports what it uses.
 
 | Import | Signature | Condition |
 |--------|-----------|-----------|
@@ -44,10 +46,6 @@ The module imports host functions from the runtime for effect operations: `IO.pr
 | `vera.time` | `() -> (i64)` | Program uses `IO.time` |
 | `vera.stderr` | `(i32, i32) -> ()` | Program uses `IO.stderr` |
 | `vera.random_bits` | `() -> (i64)` | Program uses a `Random` operation (Section 12.4.5), or hashes a `String` key in a `Map` or `Set` (Section 12.4.7) |
-| `vera.state_get_{T}` | `() -> {wasm_t}` | Program uses `State<T>.get` |
-| `vera.state_put_{T}` | `({wasm_t}) -> ()` | Program uses `State<T>.put` |
-| `vera.state_push_{T}` | `() -> ()` | Program uses `State<T>` |
-| `vera.state_pop_{T}` | `() -> ()` | Program uses `State<T>` |
 | `vera.contract_fail` | `(i32, i32) -> ()` | Program has runtime contracts |
 | `vera.trap` | `(i32, i32, i32) -> ()` | Program has a named runtime check (Section 12.4.6), or allocates |
 | `vera.host_decref_handle` | `(i32, i32) -> ()` | Program holds a host handle (a `Future`) |
@@ -60,7 +58,7 @@ The module imports host functions from the runtime for effect operations: `IO.pr
 | `vera.db_query` | `(i32, i32, i32, i32) -> (i32)` | Program uses `DB.query` |
 | `vera.db_execute` | `(i32, i32, i32, i32) -> (i32)` | Program uses `DB.execute` |
 
-Imports are only emitted when the program uses the corresponding effect operation (`IO.*`, `Http.*`, `State.*`, `Random.*`, …). A pure program (`pi()`, `sign`, `clamp`, `sin`, `log`, `regex_match`, arithmetic operators, `Decimal`, `Map` and `Set` operations) imports no effect operation; the only imports it can carry are the two trap signals, `vera.contract_fail` and `vera.trap`, each only when a runtime check calls it (an arithmetic operator the verifier cannot prove in range, for instance, has an overflow check that signals through `vera.trap`), and `vera.random_bits`, when it hashes a `String` key in a `Map` or `Set`.
+Imports are only emitted when the program uses the corresponding effect operation (`IO.*`, `Http.*`, `Random.*`, …). A pure program (`pi()`, `sign`, `clamp`, `sin`, `log`, `regex_match`, arithmetic operators, `Decimal`, `Map` and `Set` operations), and one whose only effect is `State<T>`, imports no effect operation; the only imports it can carry are the two trap signals, `vera.contract_fail` and `vera.trap`, each only when a runtime check calls it (an arithmetic operator the verifier cannot prove in range, for instance, has an overflow check that signals through `vera.trap`), and `vera.random_bits`, when it hashes a `String` key in a `Map` or `Set`.
 
 ### 12.2.3 Linear Memory
 
@@ -109,8 +107,7 @@ The linker resolves all imports before instantiation. If the module imports a ho
 
 The linker registers host functions before instantiation:
 1. IO host functions, registered for each IO operation the module imports (`vera.print`, `vera.read_stdin_byte`, `vera.read_key_byte`, `vera.read_bytes`, `vera.write_bytes`, `vera.args`, `vera.exit`, `vera.get_env`, `vera.sleep`, `vera.time`, `vera.stderr`).
-2. `vera.state_get_{T}` / `vera.state_put_{T}` / `vera.state_push_{T}` / `vera.state_pop_{T}`, registered for each concrete `State<T>` type used by the program.
-3. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; `Http`, the fused `Async` requests, `Inference` and `DB`; and the wrapper table's handle imports. Each binder defines only the imports of its family the module declares.
+2. Every other host family the module imports, each bound by its own binder (`HOST_BINDERS` in `vera/codegen/api.py`, keyed by the families of `HOST_FAMILIES` in `vera/builtins.py`): the trap signals `vera.contract_fail` and `vera.trap`; `Random`; `Http`, the fused `Async` requests, `Inference` and `DB`; and the wrapper table's handle imports. Each binder defines only the imports of its family the module declares.
 
 ### 12.3.3 Entry Point Resolution
 
@@ -301,16 +298,13 @@ A byte held from a console key is returned before the console is read again, by 
 
 ### 12.4.2 State\<T\>
 
-**Imports:** Four per concrete state type:
+**Imports:** None. **Export:** one mutable global per concrete state type:
 
 ```wat
-(import "vera" "state_get_Int" (func $vera.state_get_Int (result i64)))
-(import "vera" "state_put_Int" (func $vera.state_put_Int (param i64)))
-(import "vera" "state_push_Int" (func $vera.state_push_Int))
-(import "vera" "state_pop_Int" (func $vera.state_pop_Int))
+(global $state_Int (export "vera.state.Int") (mut i64) (i64.const 0))
 ```
 
-**State cells:** The host runtime maintains a stack of cells per concrete `State<T>` type; `get` and `put` act on the top cell. Cells are initialised to zero (0 for integers, 0.0 for floats). The `execute()` function accepts an optional `initial_state` parameter to override initial values for testing.
+**State cells:** The module holds one mutable global per concrete `State<T>` type, and no host holds a cell. The global is the current cell: `get` reads it and `put` writes it. It starts at zero (0 for integers, 0.0 for floats). A host reads the final state from the global after a call and sets the global to start a call at another value.
 
 **Type mapping:**
 | Vera State Type | WASM Type | Default |
@@ -320,17 +314,25 @@ A byte held from a console key is returned before the console is read again, by 
 | `State<Bool>` | `i32` | `0` |
 | `State<Byte>` | `i32` | `0` |
 | `State<Float64>` | `f64` | `0.0` |
-| `State<T>`, `T` a compound type (`Option<Int>`, `Tuple<Int, Int>`), a `data` type or a `Map` | `i32` (heap pointer) | `0` |
+| `State<T>`, `T` a compound type (`Option<Int>`, `Tuple<Int, Int>`), a `data` type, a `Map` or a function type | `i32` (heap pointer) | `0` |
 
-The import names carry the cell type's mangled name: `State<Option<Int>>` imports `state_get_Option_LInt_R`. A cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`) or has no representation (`Unit`, `Never`) is refused at check (`E340`, Chapter 7, Section 7.5.1).
+The export's name is `vera.state.` and the compiler's name for the cell's type:
 
-**get:** Returns the current value of the state cell.
+| Cell type | Name | Example |
+|-----------|------|---------|
+| A type with no alias, refinement or imported declaration in it | The type as Vera writes it | `State<Option<Int>>` exports `vera.state.Option<Int>` |
+| An alias | The name of the type it resolves to, whose cell it shares | with `type Count = Int`, `State<Count>` exports `vera.state.Int` |
+| An alias of a refinement | The base type and the predicate, in braces | with `type Pos = { @Int \| @Int.0 > 0 }`, `State<Pos>` exports `vera.state.{Int\|@Int.0 > 0}` |
+| A function type | Its parameters, result and effects | with `type F = fn(Int -> Int) effects(pure)`, `State<F>` exports `vera.state.fn(Int -> Int) effects(pure)` |
+| A `data` type that an imported module declares | `mod$`, the module's path and the declaration's name, joined by `$` | the type `Box` of module `box` exports `vera.state.mod$box$Box` |
 
-**put:** Replaces the value of the state cell with the argument.
+A host reads the names from the module's exports and never builds one. What follows `vera.state.` is the key a host reports the cell under, and no host adds to it: `ExecuteResult.state` and the `initial_state` of the reference runtime's `execute()`, and the browser runtime's `getState()`, all use it. An `initial_state` key that names no cell of the module is an error. A cell whose value is a `(ptr, len)` pair (`String`, `Array<T>`) or has no representation (`Unit`, `Never`) is refused at check (`E340`, Chapter 7, Section 7.5.1).
 
-**push / pop:** A `handle[State<T>]` calls `state_push_{T}` on entry, which pushes a fresh default cell, and `state_pop_{T}` on exit, which removes it. A nested handler of the same type therefore has its own cell.
+**Handlers:** A `handle[State<T>]` saves the global's value on entry, sets the global to its own initial value, and puts the saved value back on each way out of its body (Chapter 11, Section 11.11.1). A nested handler of the same type therefore has its own cell, and after a call whose every cell was handled each global holds what it held before it. A cell keeps another value after a call in two cases: the function called declares `State<T>` itself, and the program ended at `IO.exit` or at a trap inside a handler.
 
-Multiple independent state types can coexist; each has its own cell stack and its own host functions.
+Multiple independent state types can coexist; each has its own global.
+
+**Garbage collection:** The global of a cell that holds a heap pointer is a root of the collector, and the value a handler saved is rooted by a shadow-stack slot (Section 12.5.4). A host that sets such a cell sets it to an address the module's `"vera.alloc"` returned, or to `0`.
 
 ### 12.4.3 Contract Violations
 
@@ -507,7 +509,7 @@ The runtime implements a conservative mark-sweep garbage collector entirely in W
 
 **Shadow stack.** WASM does not support stack scanning, so the compiler maintains an explicit shadow stack in linear memory, a chain of chunks (Section 12.5.1). The compiler pushes live heap pointers onto it at function entry (pointer-type parameters), after each `call $alloc` (newly allocated objects), and manages save/restore at function exit. A push tests `$gc_sp`'s offset in its chunk before it stores: at a chunk's end it calls `$gc_push_slow`, which moves into the next chunk, allocating and linking one when none is linked yet. **A push never runs a collection**: `$gc_push_slow` allocates a chunk through `$alloc_with` with its `collect` argument 0, so the allocation takes a free block or grows memory, and `$alloc` is `$alloc_with` with `collect` 1. The choice is an argument, not module state, so a trap inside the allocation leaves nothing that a later call on the same instance reads. A run of pushes is therefore atomic with respect to the collector.
 
-**The rooting rule.** A heap value must be reachable from a root at every collection that runs between its creation and its last use. A root is a shadow-stack slot below `$gc_sp`, or a word of an object reachable from one; a WASM local or a host's own variable is not a root. Only an allocation can run a collection, and a push never does, so a value held only in a local is safe until the next allocation, and pushing it before that allocation roots it from then on. Its slot roots it until `$gc_sp` is restored to an address at or below the slot. Code may restore `$gc_sp` (to pop) only where no value pushed above the restored address is used after the next allocation, unless something else roots it: a slot below the restored address, an object that is itself rooted and holds it, or a caller that pushes it before it allocates. The compiler keeps the rule this way: an allocation's result is pushed before anything else allocates, a caller's frame roots the arguments of an ordinary or indirect call until the callee returns, the arguments of a `return_call`, whose caller has restored `$gc_sp` before the call and whose callee's pushes overwrite the slots that held them, are held only in the callee's locals until its prologue has pushed them all, which no collection can interrupt, and a function's epilogue restores `$gc_sp` and pushes its result back before it returns. A host applies it the same way (Section 12.3): it pushes each value it allocates before its next allocation, and restores the `$gc_sp` it saved only once the values it pushed are stored in a rooted object, returned, or dead.
+**The rooting rule.** A heap value must be reachable from a root at every collection that runs between its creation and its last use. A root is a shadow-stack slot below `$gc_sp`, the global of a `State<T>` cell that holds a heap pointer (Section 12.4.2), or a word of an object reachable from either; a WASM local or a host's own variable is not a root. Only an allocation can run a collection, and a push never does, so a value held only in a local is safe until the next allocation, and pushing it before that allocation roots it from then on. Its slot roots it until `$gc_sp` is restored to an address at or below the slot. Code may restore `$gc_sp` (to pop) only where no value pushed above the restored address is used after the next allocation, unless something else roots it: a slot below the restored address, an object that is itself rooted and holds it, or a caller that pushes it before it allocates. The compiler keeps the rule this way: an allocation's result is pushed before anything else allocates, a `State` handler pushes the value of the enclosing cell, which it holds in a local while its body runs, an operation that a `State` clause is inlined at pushes its argument, the state the clause's slot holds, and the value a `get` clause resumes with, each before the clause's next code runs, a function whose `ensures` reads `old(State<T>)` pushes its snapshot where it takes it, a caller's frame roots the arguments of an ordinary or indirect call until the callee returns, the arguments of a `return_call`, whose caller has restored `$gc_sp` before the call and whose callee's pushes overwrite the slots that held them, are held only in the callee's locals until its prologue has pushed them all, which no collection can interrupt, and a function's epilogue restores `$gc_sp` and pushes its result back before it returns. A host applies it the same way (Section 12.3): it pushes each value it allocates before its next allocation, and restores the `$gc_sp` it saved only once the values it pushed are stored in a rooted object, returned, or dead.
 
 The cost of a push that never collects is at the memory's limit: a chunk the heap has no free block for grows memory where a collection might have made room, and a push that cannot grow it stops as `heap_exhausted`. Nothing else bounds the shadow stack, so a deep recursion stops only where the engine's call stack ends, as `stack_exhausted`, at a depth that is the host's (it depends on the engine and on the machine's frame sizes, and no program may rely on it), or where memory cannot grow, as `heap_exhausted`. A pop restores a `$gc_sp` saved before the pushes it undoes, never subtracts from it, so it may move back into an earlier chunk. The module holds the one push and exports it as `"vera.gc_push"`: the hosts' own pushes (Section 12.3) and a WASI component's adapter (Chapter 13) call it, and restore the exported `"vera.gc_sp"` to pop. Fifteen globals track the shadow stack and GC state:
 
@@ -529,12 +531,14 @@ The cost of a push that never collects is at the memory's limit: a chunk the hea
 | `$gc_rs_stop_off` | `mut i32` | Word offset in that object at which the walk stopped |
 | `$gc_rs_below` | `mut i32` | Header of the highest object below that one whose child a full mark worklist dropped since the walk stopped |
 
+The globals of the `State<T>` cells that hold heap pointers (`$state_Option_LInt_R`, for one) are roots beside the shadow stack; a cell of any other type holds no address and is no root.
+
 A program with the wrapper table also has `$gc_wrap_base`, `$gc_wrap_ptr` and `$gc_wrap_end`, all `mut i32`: the table's start, the end of its entries and its end, which start at the region of Section 12.5.1 and move to each heap block the table grows into.
 
 **Collection phases.** The `$gc_collect` function performs these phases:
 
 1. **Clear marks:** Walk the heap linearly from `$gc_heap_start` to `$heap_ptr`, clearing the mark bit in each object header and recording each object's base address in a transient bitmap placed just above `$heap_ptr` (one bit per 8-byte granule, in the room the allocator keeps for it: see "A collection allocates no memory" below), then walk the free list and clear the bit of each block on it: a free block holds no object, so no word that names it, such as an integer equal to its address, marks it or the free chain its first word links on to.
-2. **Mark:** Mark the heap block of each chunk on the shadow stack's chain without scanning it, so the sweep keeps it and the drain never scans it. Seed a worklist from the shadow stack's entries that point into the heap: every slot of each chunk before the one `$gc_sp` is in, and that chunk's slots below `$gc_sp`. Drain the worklist iteratively: for each object, set its mark bit, then conservatively scan every i32-aligned word in the payload, in an extendable block (Section 12.5.2) only the words wholly inside its used length, so no byte of its spare capacity or of its used length is ever read as part of a pointer and neither needs clearing. A value's pointer is a whole word at a word offset below its length, so the words left out hold none. Any word that looks like a valid heap pointer (correct range and alignment, and recorded in the bitmap as an object base) is pushed onto the worklist. The worklist's size bounds the collector's memory, not the heap it can mark: a push that finds the worklist full is dropped and the object being scanned recorded, and once the worklist empties the recorded objects are scanned again, until a drain drops nothing. A rescan that fills the worklist stops there, and the next resumes the object it stopped in at the word it stopped at, however far below it a later drop moves the recorded range's start; the stretch between the highest such drop and that object holds nothing recorded and is not walked. A root the seed finds no room for is marked where it is and recorded as a dropped push is, so the rescan scans it. Marking therefore completes for any heap the program can allocate, and for any number of roots. A rescan scans every marked object in the recorded range, a chunk's block among them, and there a slot above `$gc_sp` still holding an address an earlier push left, or a word of the block outside its chunk, keeps the object it names, and what that object reaches, for that collection. That only keeps more than it must: a word is taken for a pointer only when it is an object base the bitmap recorded, so nothing live is freed and the mark bit is set only in a real object's header. It happens only in a collection whose worklist filled and whose recorded range covers the chunk's block, and the object is reclaimed by the first later collection that does not rescan that block, or once a push overwrites the slot.
+2. **Mark:** Mark the heap block of each chunk on the shadow stack's chain without scanning it, so the sweep keeps it and the drain never scans it. Seed a worklist from the shadow stack's entries that point into the heap: every slot of each chunk before the one `$gc_sp` is in, and that chunk's slots below `$gc_sp`; and from the global of each `State<T>` cell that holds a heap pointer, by the same test. Drain the worklist iteratively: for each object, set its mark bit, then conservatively scan every i32-aligned word in the payload, in an extendable block (Section 12.5.2) only the words wholly inside its used length, so no byte of its spare capacity or of its used length is ever read as part of a pointer and neither needs clearing. A value's pointer is a whole word at a word offset below its length, so the words left out hold none. Any word that looks like a valid heap pointer (correct range and alignment, and recorded in the bitmap as an object base) is pushed onto the worklist. The worklist's size bounds the collector's memory, not the heap it can mark: a push that finds the worklist full is dropped and the object being scanned recorded, and once the worklist empties the recorded objects are scanned again, until a drain drops nothing. A rescan that fills the worklist stops there, and the next resumes the object it stopped in at the word it stopped at, however far below it a later drop moves the recorded range's start; the stretch between the highest such drop and that object holds nothing recorded and is not walked. A root the seed finds no room for is marked where it is and recorded as a dropped push is, so the rescan scans it. Marking therefore completes for any heap the program can allocate, and for any number of roots. A rescan scans every marked object in the recorded range, a chunk's block among them, and there a slot above `$gc_sp` still holding an address an earlier push left, or a word of the block outside its chunk, keeps the object it names, and what that object reaches, for that collection. That only keeps more than it must: a word is taken for a pointer only when it is an object base the bitmap recorded, so nothing live is freed and the mark bit is set only in a real object's header. It happens only in a collection whose worklist filled and whose recorded range covers the chunk's block, and the object is reclaimed by the first later collection that does not rescan that block, or once a push overwrites the slot.
 3. **Wrapper table** (only with the wrapper table): when the table is in a heap block, mark that block without scanning it, so the sweep keeps it and its entries mark nothing; then release the host resource of each unmarked wrapper and compact the table. An entry holds the wrapper's header address and its host handle with bit 31 set, so no word of the table is a value step 2 would take for a pointer.
 4. **Sweep:** Walk the heap again, linking unmarked objects into the free list for reuse by `$alloc`. A run of adjacent unmarked blocks becomes one free block, whose header states the run's whole payload (a lone unmarked block's header is rewritten the same way, since its object may have asked for up to 7 bytes less than its span), so the pieces step 2 of `$alloc` splits off join their freed neighbours and a larger request fits them again. The free list is in address order, and the sweep sets the starting point of step 2 of `$alloc` back to its head, so after each collection the searches move up the heap from its lowest free block. The sweep also sums the spans of the blocks it keeps, headers included, into `$gc_live`.
 
@@ -654,9 +658,9 @@ The browser runtime (`vera/browser/runtime.mjs`) is a self-contained JavaScript 
 
 The runtime uses **dynamic import introspection** to work with any compiled Vera program. At initialisation, it calls `WebAssembly.Module.imports(module)` to discover which host functions the module requires, then builds the import object containing only those bindings. This means the same runtime file works with every compiled Vera program, from a hello-world (1 import: `print`) to a markdown-heavy program (15+ imports).
 
-![Dynamic import introspection: the browser runtime asks the compiled module which host functions it needs via WebAssembly.Module.imports, builds an import object with only those bindings, and instantiates: one runtime file for every program, with State bindings pattern-matched from import names.](../assets/diagrams/browser-bindings.svg)
+![Dynamic import introspection: the browser runtime asks the compiled module which host functions it needs via WebAssembly.Module.imports, builds an import object with only those bindings, and instantiates: one runtime file for every program, with each State cell read from the module's own exported global.](../assets/diagrams/browser-bindings.svg)
 
-State\<T\> bindings are pattern-matched from import names: `state_get_Int`, `state_put_Int`, `state_push_Int` and `state_pop_Int` are recognised as `State<Int>` operations and bound to one cell stack.
+A `State<T>` cell needs no binding, since it is the module's own global (Section 12.4.2). `getState()` returns the current value of each exported cell under its type's name, and `resetState()` sets each to zero.
 
 ### 12.9.2 Public API
 

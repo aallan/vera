@@ -42,7 +42,7 @@ from vera.trap_registry import NATIVE_TRAPPING_INSTRUCTIONS
 
 # Characters that may continue a WAT symbol name in emitted Vera output:
 # identifiers, the `$` of a mangled clone suffix, and the `.` of a host
-# import (`$vera.state_get_Int`).
+# import (`$vera.http_get`).
 _WAT_NAME_TAIL = r"(?![0-9A-Za-z_$.])"
 
 
@@ -63,6 +63,14 @@ def wat_calls(wat: str, symbol: str) -> bool:
     """
     return re.search(
         rf"call \$:?{re.escape(symbol)}{_WAT_NAME_TAIL}", wat,
+    ) is not None
+
+
+def wat_cell(wat: str, access: str, symbol: str) -> bool:
+    """Does *wat* read (*access* ``get``) or store (``set``) the State cell
+    whose global is EXACTLY ``$state_<symbol>``?"""
+    return re.search(
+        rf"global\.{access} \$state_{re.escape(symbol)}{_WAT_NAME_TAIL}", wat,
     ) is not None
 
 
@@ -380,7 +388,7 @@ def _run_checked_trap(source: str, fn: str, args: list[int]) -> None:
 
 
 # =====================================================================
-# 6d: State<T> host imports
+# 6d: State<T> cells
 # =====================================================================
 
 def _run_state(

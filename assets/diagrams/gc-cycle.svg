@@ -1,5 +1,5 @@
 <svg width="920" height="560" viewBox="0 0 920 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="title">
-  <title id="title">Allocation and collection: $alloc aligns the request, tries the free list, bumps the heap pointer if there is room, and otherwise runs the mark-sweep collector (clear the marks and record every block as an object base; mark from shadow-stack roots, scanning conservatively for object bases and rescanning when a full worklist dropped a push; sweep unmarked blocks onto the free list) before retrying and finally growing memory.</title>
+  <title id="title">Allocation and collection: $alloc aligns the request, tries the free list, bumps the heap pointer if there is room, and otherwise runs the mark-sweep collector (clear the marks and record every block as an object base; mark from the shadow-stack roots and the State cells that hold pointers, scanning conservatively for object bases and rescanning when a full worklist dropped a push; sweep unmarked blocks onto the free list) before retrying and finally growing memory.</title>
   <!-- Design system: see architecture.svg. Grounded in spec/12 §12.5.2 + §12.5.4. -->
   <defs>
     <marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -110,7 +110,7 @@
   <g>
     <rect class="card" x="560" y="108" width="324" height="30" rx="10"/>
     <rect x="560.5" y="108.5" width="4" height="29" rx="2" fill="#8b6cad"/>
-    <text class="f d" x="576" y="127"><tspan class="t">roots:</tspan> shadow-stack entries that point into the heap</text>
+    <text class="f d" x="576" y="127"><tspan class="t">roots:</tspan> shadow-stack entries and pointer State cells</text>
   </g>
   <line class="edge" x1="742" y1="138" x2="742" y2="156" marker-end="url(#arr)"/>
 

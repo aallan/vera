@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 
 from vera import ast
 from vera.envflags import flag_enabled
+from vera.monomorphize import mangle_type_name
+from vera.runtime import STATE_EXPORT, runtime_export
 from vera.skip import CodegenInvariantError
 from vera.types import (
     Type,
@@ -138,7 +140,7 @@ class CellNames:
     """A State cell's IDENTITY and its REPRESENTATION, carried together.
 
     *family* is :func:`vera.naming.family_name` — what the checker's cell
-    type renders to, what the host symbol is mangled from, and the ONLY
+    type renders to, what the cell's symbol is mangled from, and the ONLY
     thing two cells are ever compared on.  *base* is
     :func:`vera.naming.family_base_name` — the same type with its
     refinements stripped, which decides the WASM value type, pointer-ness,
@@ -151,13 +153,11 @@ class CellNames:
     `"Int"` / `"Byte"` / `"Bool"` / `"String"` — the guards would stop being
     emitted while the verifier went on recording them as `tier3_runtime`.
 
-    Recorded per OP NAME in ``WasmContext._effect_op_cells``, in lock-step
-    with ``_effect_ops``, so a `get`/`put` call site can ask what cell it
-    dispatches to WITHOUT parsing the mangled import name back out of its
-    own dispatch target.  That parse was a second, independent derivation of
-    the family — the seam #1233's round-5 review found re-mangling an
-    already-mangled name at — and it is gone: one canonical family is
-    threaded to both consumers.
+    Recorded per OP NAME in ``WasmContext._effect_op_cells``, which is the
+    whole of what a `get`, `put` or `throw` call site is lowered from: the
+    instruction's symbol is mangled from the family there, and no other
+    table names it (#1233's round-5 review found a mangled name being
+    unpicked and mangled again).
 
     *type_expr* is the cell type as it was WRITTEN, carried for the one
     question neither name can answer: a refined cell's PREDICATE (#1268).
@@ -174,6 +174,49 @@ class CellNames:
     base: str
     type_expr: ast.TypeExpr | None = field(default=None, compare=False)
 
+    @property
+    def tag(self) -> str:
+        """The WAT identifier of an ``Exn<E>`` payload's tag."""
+        return f"$exn_{mangle_type_name(self.family)}"
+
+
+@dataclass(frozen=True)
+class StateCell:
+    """One ``State<T>`` cell of a module: the mutable global that holds the
+    current value, and the only place the value is held (spec §11.7.2,
+    #2105).
+
+    Built once per cell from its checked type (``WasmContext._use_cell``),
+    and read by everything that needs to know about the global: the
+    instructions that read and write it, its declaration, the two locals
+    that hold a cell's value on the shadow stack's account (a handler's
+    saved value and an ``old()`` snapshot), and the collector.
+
+    Fields:
+        family: the cell's identity (:class:`CellNames`), which names the
+            symbol and the export.
+        wasm_type: the global's value type.
+        pointer: whether the value is a heap pointer, so that the global is
+            a root of the collector and a local that holds a value of the
+            cell needs a shadow-stack slot (spec §12.5.4).
+    """
+
+    family: str
+    wasm_type: str
+    pointer: bool
+
+    @property
+    def symbol(self) -> str:
+        """The global's WAT identifier, whose characters a type's text need
+        not have (#775)."""
+        return f"$state_{mangle_type_name(self.family)}"
+
+    @property
+    def export(self) -> str:
+        """The global's export name, whose suffix is the family and the key
+        each host reports the cell under (spec §12.4.2)."""
+        return runtime_export(STATE_EXPORT + self.family)
+
 
 # =====================================================================
 # State handler clause registry entry (#976 / #1211)
@@ -187,7 +230,7 @@ class StateClauseEntry:
     ``_translate_state_clause_op``, which inlines the clause body at each
     get/put call site in the handled body (#976 intrinsic-hybrid semantics).
 
-    Everything after ``put_import`` is the handler-DECLARATION scope — the
+    ``decl_env`` and the fields after it are the handler-DECLARATION scope — the
     context that existed at the ``handle`` expression, before this handler
     installed its own bindings and op registries.  The checker checks clause
     bodies THERE (§7.5.2): a clause is not part of the body it refines, so
@@ -202,47 +245,42 @@ class StateClauseEntry:
     effect argument's alias-opaque source spelling, which nothing unpacking
     it ever read):
         clause: the ``HandlerClause`` to inline.
-        family: the resolved cell family — the cell's IDENTITY, so import
-            naming and every comparison against another cell (#1218).
+        family: the resolved cell family — the cell's IDENTITY, so every
+            comparison against another cell (#1218).
         family_type_expr: the cell's DECLARED type expression, refinement
             intact (#1439).  `family_base` deliberately strips it, because
             every #1203 decision is a width; the §2.6.5 predicate guard is
             the one consumer that needs the predicate itself, and no
             derived name can reconstruct it.
         family_base: the same family with its refinements stripped — the
-            cell's REPRESENTATION, so WASM value type, pointer-ness, and
-            which #1203 write guard applies.  Both are carried because a
+            cell's REPRESENTATION, so which #1203 write guard applies.  Both are carried because a
             refined cell needs both and they differ: `State<Pos>` is its own
             cell (identity) and is an i64 taking the plain `Int` guards
             (representation).
         state_slot_name: the state annotation's slot name; ``None`` for a
             stateless handler, which binds no state slot in the checker.
         decl_env: the declaration scope's slot environment.
-        get_import / put_import: this handler's own host-cell imports — the
-            intrinsic read/store the clause refines, not a declaration-time
-            value.
-        decl_effect_ops / decl_effect_op_cells:
-            the two op registries as they stood at the declaration.
+        cell: this handler's own cell — the global whose intrinsic read or
+            store the clause refines, not a declaration-time value.
+        decl_effect_op_cells: the op registry as it stood at the declaration.
         decl_state_clause_ops: the clause registry as it stood at the
             declaration — the ENCLOSING handlers' clauses, never this
             handler's own, so re-entering an op from inside a clause body
             walks strictly outwards and terminates.
-        decl_addressable_from: how many host cells were pushed at the
+        decl_addressable_from: how many handlers' cells stood at the
             declaration — the index into ``_pushed_cell_families`` from which
             this clause body's cells are SHADOWS.  A bare op in the clause
-            body resolves into the declaration scope, but the host intrinsics
-            address only the innermost cell of a family, so an op whose family
-            appears at or after this index cannot reach its cell (#1233).
+            body resolves into the declaration scope, but a family's global
+            holds only its innermost cell, so an op whose family appears at or
+            after this index cannot reach its cell (#1233).
     """
 
     clause: ast.HandlerClause
     family: str
     family_base: str
+    cell: StateCell
     state_slot_name: str | None
     decl_env: WasmSlotEnv
-    get_import: str
-    put_import: str
-    decl_effect_ops: dict[str, tuple[str, bool]]
     decl_effect_op_cells: dict[str, CellNames]
     decl_state_clause_ops: dict[str, "StateClauseEntry"]
     decl_addressable_from: int

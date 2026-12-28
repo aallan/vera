@@ -141,7 +141,8 @@ def test_handled_body_user_get_emits_the_user_call() -> None:
     result = _compile(_HANDLED_BODY)
     assert result.wat is not None
     assert wat_calls(result.wat, "get")
-    assert not wat_calls(result.wat, "vera.state_get_Int")
+    # The one read is the handler's save of the enclosing value.
+    assert result.wat.count("global.get $state_Int") == 1
 
 
 # --- shape 2: handled body, Bool result (module fails validation) ------
@@ -175,7 +176,7 @@ public fn main(@Unit -> @Int)
 
 
 def test_handled_body_user_get_bool_result_loads() -> None:
-    """pre_fix: `state_get_Int`'s i64 into the `if`'s i32 — the module was
+    """pre_fix: the `Int` cell's i64 into the `if`'s i32 — the module was
     rejected at load with wasmtime's raw `type mismatch: expected i32,
     found i64`.  get(3) is 3 > 0, so the checker's answer is 1."""
     _check_ok(_HANDLED_BODY_BOOL)
@@ -252,7 +253,7 @@ public fn main(@Unit -> @Int)
 
 
 def test_different_family_nesting_loads_and_calls_the_user_fn() -> None:
-    """pre_fix: `call $vera.state_get_Bool` emitted for the user's `get`,
+    """pre_fix: the `Bool` cell's read emitted for the user's `get`,
     and the module was rejected at load (`expected i64, found i32`)."""
     _check_ok(_NEST_DIFF_FAMILY)
     result = _compile(_NEST_DIFF_FAMILY)
@@ -281,7 +282,7 @@ public fn main(@Unit -> @Int)
 
 def test_user_put_is_not_hijacked_by_the_handler() -> None:
     """`put` is the void op; the user's returns a @Nat.  pre_fix the call
-    lowered to `state_put_Int` and the value-position use had nothing on
+    lowered to the `Int` cell's store and the value-position use had nothing on
     the stack.  The checker's answer is put(3) = 6."""
     _check_ok(_USER_PUT_BODY)
     result = _compile(_USER_PUT_BODY)
@@ -352,9 +353,12 @@ def test_unshadowed_bare_ops_still_route_to_the_intrinsics() -> None:
     """The control the fix must not move: with no user declaration owning
     the name, `get`/`put` are the handler's ops exactly as before."""
     result = _compile(_UNSHADOWED)
-    assert result.wat is not None
-    assert wat_calls(result.wat, "vera.state_get_Int")
-    assert wat_calls(result.wat, "vera.state_put_Int")
+    # The handler itself saves, sets and restores the cell, so the two ops
+    # are what the module does beyond a body with neither.
+    idle = _compile(_UNSHADOWED.replace("put(7);\n    get(())", "7"))
+    assert result.wat is not None and idle.wat is not None
+    for access in ("global.get $state_Int", "global.set $state_Int"):
+        assert result.wat.count(access) > idle.wat.count(access) > 0
     assert _run(_UNSHADOWED) == 7
 
 
