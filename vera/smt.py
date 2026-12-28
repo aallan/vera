@@ -620,12 +620,12 @@ class Offered(enum.IntEnum):
 
 #: What refutes a goal: some ``input`` (the counterexample's); every input,
 #: ``always``, where the goal is false whatever anything else is (R4,
-#: `SmtContext._check_refutation`); or every input, though the premises prove
-#: it since they contradict each other (`SmtContext._known_wrong`, #509): in
-#: code ``unreached`` by any run, or in code a run may reach, where what
-#: contradicts a known value is only ``assumed``.  A diagnostic for each but
-#: the first says that no input makes the code right, and for ``unreached``
-#: alone that the code never runs.
+#: `SmtContext._check_refutation`), or is wrong in code the known values make
+#: contradictory (`SmtContext._known_verdict`, #509).  Such code is
+#: ``unreached`` where what every run establishes says so (`_never_reached`),
+#: and the refutation is ``assumed`` where it does not and the function holds
+#: an `assume`.  A diagnostic for each but the first says that no input makes
+#: the code right, and for ``unreached`` alone that the code never runs.
 Refuted = Literal["input", "always", "unreached", "assumed"]
 
 
@@ -1441,31 +1441,37 @@ class SmtContext:
         #: the first one's key (:meth:`_key_id`, #2097).
         self._key_terms: dict[int, z3.ExprRef] = {}
         #: The ast ids of the terms a refutation may not rest on (#1696, R4):
-        #: every stand-in, a call result or literal built on one, a
-        #: declared value whose refinement holds one (`declared_facts`), and
-        #: a built-in's known value (`_known_call`).
+        #: every stand-in, a call result or literal built on one, and a
+        #: declared value whose refinement holds one (`declared_facts`).
         self._tainted_ids: set[int] = set()
         #: Those of them a stand-in reaches only through the `ensures` of a
         #: call's callee (`_taint`, #2097).
         self._by_ensures_ids: set[int] = set()
-        #: The constant that stands for each pure built-in's call on known
-        #: arguments (`_known_call`, #509), by the built-in and the
-        #: arguments' values; None where the call has no value to state.
-        self._known_calls: dict[
-            tuple[str, tuple[tuple[type, evaluate.Value], ...]],
-            z3.ExprRef | None] = {}
         #: The text of each string term whose value is known, by the term's
         #: id (`_key_id` holds the term): a literal's, and a known call's.
         #: Read here, not back out of the solver, which spells a string one
         #: character at a time.
         self._known_texts: dict[int, str] = {}
-        #: Each known call's constant, with the value it is stated to have
-        #: where a query reads it (`known_facts`).
-        self._known_values: list[tuple[z3.ExprRef, z3.ExprRef]] = []
-        #: The ids of those stated in the base context (`assume`).
+        #: The stand-in of each pure built-in's call on known arguments, with
+        #: the value the built-in returns, by the stand-in's id
+        #: (`_known_call`, #509).
+        self._known_values: dict[int, tuple[z3.ExprRef, z3.ExprRef]] = {}
+        #: The ids of those a fact of the base context reads (`assume`).
         self._known_in_base: set[int] = set()
-        #: The ids of the predicates of `assume`s (`note_assumed`, #509).
-        self._assumed_ids: set[int] = set()
+        #: Whether a query is being asked with no known value stated
+        #: (`_values_withheld`).
+        self._withholding = False
+        #: The ids of those that have a term only because the value is known
+        #: (`_known_call`): with it withheld, a query that reads one cannot
+        #: be stated.
+        self._known_only: set[int] = set()
+        #: The conditions of the branches entered, innermost last
+        #: (`branch`), and the function's `requires` (`note_required`): with
+        #: the known values, what holds in every run (`_never_reached`).
+        self._entered: list[z3.ExprRef] = []
+        self._required: list[z3.ExprRef] = []
+        #: Whether the function holds an `assume` (`note_assumed`).
+        self._holds_an_assume = False
         #: The ast ids of the path conditions that are BRANCH premises: an
         #: `if`'s condition, a `match` arm's pattern and the earlier arms'
         #: negations, a short-circuit operand's premise (:meth:`branch`).
@@ -2185,9 +2191,11 @@ class SmtContext:
         self._path_conditions.append(condition)
         self._branch_premise_ids.add(condition.get_id())
         self._id_holders.append(condition)
+        self._entered.append(condition)
         try:
             yield
         finally:
+            self._entered.pop()
             del self._path_conditions[depth:]
 
     def stated(self, condition: z3.ExprRef | None) -> z3.ExprRef:
@@ -3719,8 +3727,9 @@ class SmtContext:
         user callee's `requires` is.  The value is translated after it
         exactly as before: the check adds an obligation, not a model.
 
-        A built-in's call the model has no term for (`_modelled_call`) is
-        its known value where its arguments are known (`_known_call`).
+        A built-in's call the model has no term for (`_modelled_call`) is a
+        stand-in, and has a known value where its arguments are known
+        (`_known_call`).
         """
         builtin = self._resolves_to_builtin(call.name)
         contract = call_contract(call.name) if builtin else None
@@ -3735,64 +3744,54 @@ class SmtContext:
         self, call: ast.FnCall, env: SlotEnv,
         arguments: Mapping[int, z3.ExprRef | None],
     ) -> z3.ExprRef | None:
-        """The value of a pure built-in's call on known arguments (#509,
-        spec §6.4.2), or None where one is not known or the call has no
-        value (`vera.evaluate.value`).
+        """The stand-in of a pure built-in's call on known arguments, with
+        its value recorded (#509, spec §6.4.2), or None where an argument is
+        not known or the call has no value (`vera.evaluate.value`).
 
-        One constant for each built-in and argument VALUES, stated equal to
-        what the compiled built-in returns for them in each query that reads
-        it (`known_facts`).  The fact is true at every point of every run, so
-        nothing guards it.  The constant is
-        tainted: it proves a goal as any fact does, and a goal that reads it
-        is refused only where it is false whatever anything else is (R4,
-        `_check_refutation`).  Two calls that differ in an argument never
-        share a constant, whatever node or scope they are read in.
+        The term is the one every call the model cannot read has
+        (`_stand_in`), so a query is built alike whether the value is known
+        or not, and what is stated of a call whose value is withheld is what
+        is stated of any stand-in.  The value is one fact beside it,
+        `stand-in == value`, which `known_facts` alone gives a query.  It is
+        true at every point of every run, so nothing guards it.
 
         *arguments* are the terms the call's clause was read with, by
         argument node, so an argument is not translated a second time."""
         known = evaluate.signature(call.name)
         if known is None or len(known[0]) != len(call.args):
             return None
+        term = self._stand_in(call, env)
+        # A call the checker's types do not reach has no stand-in, and would
+        # have no term if its value were not known.
+        known_only = term is None
+        if term is None:
+            term = self._stand_in(call, env, ty=PRIMITIVES[known[1]])
+        if term is None or term.get_id() in self._known_values:
+            return term
         values: list[evaluate.Value] = []
         for arg in call.args:
             found = self._known_value(arg, env, arguments)
             if found is None:
                 return None
             values.append(found)
-        key = (call.name, tuple((type(v), v) for v in values))
-        if key in self._known_calls:
-            return self._known_calls[key]
-        term = self._state_known(call.name, tuple(values))
-        self._known_calls[key] = term
-        return term
-
-    def _state_known(
-        self, name: str, values: tuple[evaluate.Value, ...],
-    ) -> z3.ExprRef | None:
-        """The constant that stands for *name* called on *values*, recorded
-        with its value; None where it has none, or one the solver's strings
-        cannot hold."""
-        result = evaluate.value(name, values)
+        result = evaluate.value(call.name, tuple(values))
+        stated: z3.ExprRef | None
         if result is None:
             return None
-        stated: z3.ExprRef | None
         if isinstance(result, bool):
             stated = z3.BoolVal(result)
         elif isinstance(result, int):
             stated = z3.IntVal(result)
         else:
             stated = literals.string_term(result)
-        if stated is None:
+        if stated is None or stated.sort() != term.sort():
             return None
-        # Named by the arguments, so every pass over a program, warm or
-        # cold, gives one call one name.
-        digest = hashlib.sha256(repr(values).encode("utf-8")).hexdigest()
-        const = z3.Const(f"known:{name}:{digest}", stated.sort())
-        self._taint(const)
-        self._known_values.append((const, stated))
+        self._known_values[term.get_id()] = (term, stated)
+        if known_only:
+            self._known_only.add(term.get_id())
         if isinstance(result, str):
-            self.note_text(const, result)
-        return const
+            self.note_text(term, result)
+        return term
 
     def note_text(self, term: z3.ExprRef, text: str) -> None:
         """Record that the string *term* is *text* (`_known_texts`)."""
@@ -3834,107 +3833,162 @@ class SmtContext:
         return None
 
     def known_facts(self, terms: Sequence[z3.ExprRef]) -> list[z3.ExprRef]:
-        """What is stated of the known calls *terms* read, less what the
-        base context states already.
+        """What is stated of the known calls that *terms*, or a fact of the
+        base context, read; nothing where the values are withheld
+        (`_values_withheld`).
 
-        THE one way a known value reaches the solver: with the first
-        assertion that reads its constant, in the base context (`assume`) or
-        in a query (`_premises`).  The fact is an equation of that constant
-        and a value, so a query that does not read the constant has the same
+        THE one way a known value reaches the solver, and THE one answer to
+        whether a query reads one.  The fact is an equation of a constant and
+        a value, so a query that does not read the constant has the same
         answer without it.  Each text a program holds, stated to every
         query, made the cost of verifying it the product of the two."""
-        unstated = {const.get_id(): const == value
-                    for const, value in self._known_values
-                    if const.get_id() not in self._known_in_base}
-        if not unstated:
+        if self._withholding or not self._known_values:
             return []
-        read = self._ids_in(list(terms), set(unstated))
-        return [fact for at, fact in unstated.items() if at in read]
+        read = self._ids_in(list(terms), set(self._known_values))
+        return [term == value for at, (term, value)
+                in self._known_values.items()
+                if at in read or at in self._known_in_base]
+
+    @contextlib.contextmanager
+    def _values_withheld(self) -> Iterator[None]:
+        """Ask every query in the block with no known value stated: the
+        query that is built where no value is known (`_known_call`)."""
+        saved = self._withholding
+        self._withholding = True
+        try:
+            yield
+        finally:
+            self._withholding = saved
 
     def _with_known_values(self, term: z3.ExprRef) -> z3.ExprRef:
-        """*term* with each known call's constant replaced by its value."""
-        return z3.substitute(term, *self._known_values)
+        """*term* with the value of each known call in its place."""
+        return z3.substitute(term, *self._known_values.values())
 
     def reads_unknown(self, term: z3.ExprRef) -> bool:
         """Whether *term* reads a stand-in that no known value is stated of,
         so that a model of it says nothing about a run."""
         return self._mentions_stand_in(self._with_known_values(term))
 
-    def _known_wrong(
+    def _known_verdict(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef], *,
         in_range: bool, builtin_call: bool,
-    ) -> bool:
-        """Whether *goal*, which the premises prove, is refused all the same:
-        THE one place that is asked (#509, spec §6.4.2).
+    ) -> SmtResult:
+        """`check_valid`'s answer: THE one place that says what a known
+        call's value may change (#509, spec §6.4.2).
 
-        A known call's value can prove a goal; it cannot excuse a wrong one
-        by making its code unreachable.  So the goal is refused where the
-        premises refute it, as R4 asks (`_check_refutation`), with nothing
-        stated of the known calls they read: what the verifier would answer
-        if it could not see that the code never runs.  They must refute it
-        as it is written and with the known values put in.  A goal right for
-        some value its call could have is one a guard on that call makes
-        right, and one right at the value it does have is not wrong.
+        *goal* is asked with the values withheld first (`_values_withheld`),
+        by the path every goal takes, and what is proved so is proved.
+        Anything else is asked again with the values stated, and an answer
+        that is not a proof is the answer.
+
+        A proof the values make is a proof where the premises hold together.
+        Where they contradict each other, every goal is proved, so the
+        question asked without the values decides: a goal it refutes, as it
+        is written and with the known values put in, is refused.  Whether
+        the premises hold together may be left unanswered, and the goal is
+        then neither.
 
         The precondition of a built-in's call (*builtin_call*) is held to
-        more: a call that is wrong at its known arguments is refused
-        whatever guards it, so the known values alone may make it false, and
-        the premises are asked of it with those values put in.
+        more.  One that is false at the call's known arguments is refused
+        wherever the call is written, and no premise is read for that.  And
+        it is asked about with the known values put in alone: what it would
+        be for some other value of its arguments excuses nothing."""
+        def ask(of: z3.ExprRef) -> SmtResult:
+            return self._offered_verdict(of, assumptions, in_range=in_range)
 
-        Asked only where a premise reads a known call, a branch the goal
-        stands in or a fact before it, or where a built-in's call does.
-        Without one the premises are what they always were, and the proof
-        stands as it did."""
-        if not self._known_values:
-            return False
-        known = self._with_known_values(goal)
-        if (builtin_call and not known.eq(goal)
-                and z3.is_false(z3.simplify(known))):
-            return True
-        if all(self._with_known_values(premise).eq(premise)
-               for premise in (*assumptions, *self._path_conditions)):
-            return False
-        with self._premises(
-                goal, assumptions, Offered.ESTABLISHED, in_range=in_range):
-            asserted = list(self.solver.assertions())
-        stated = [const == value for const, value in self._known_values]
-        ids = {fact.get_id() for fact in stated}
-        unread = z3.Solver()
-        unread.set("timeout", self._timeout_ms)
-        unread.add(*(a for a in asserted if a.get_id() not in ids))
-        return all(
-            unread.check(form) == z3.unsat
-            and unread.check(z3.Not(form), *self._unstated) == z3.sat
-            for form in ((known,) if builtin_call else (known, goal)))
+        if not self._known_values and not builtin_call:
+            return ask(goal)
+        at_values = self._with_known_values(goal)
+        if builtin_call and z3.is_false(z3.simplify(at_values)):
+            stated = ask(goal)
+            return (stated if stated.status == "violated"
+                    else self._wrong_in_dead_code())
+        with self._premises(goal, assumptions, Offered.DISCLOSED,
+                            in_range=in_range) as values:
+            pass
+        if not values:
+            return ask(goal)
 
-    def note_assumed(self, fact: z3.ExprRef) -> None:
-        """Record that *fact* is an `assume`'s predicate, which no run
-        checks (`_never_reached`)."""
-        if not z3.is_true(fact):  # one term, which any premise may hold
-            self._assumed_ids.add(fact.get_id())
-            self._id_holders.append(fact)
+        with self._values_withheld():
+            withheld = self._withheld_verdict(
+                goal, assumptions, in_range=in_range)
+        if withheld.status == "verified":
+            return withheld
+        stated = ask(goal)
+        if stated.status != "verified":
+            return stated
+        with self._premises(goal, assumptions, Offered.ESTABLISHED,
+                            in_range=in_range):
+            together = self.solver.check()
+        if together == z3.unknown:
+            return SmtResult(status="unknown")
+        if together == z3.sat:
+            return stated
 
-    def _never_reached(
+        wrong = withheld.status == "violated"
+        with self._values_withheld():
+            # At the values as well where the goal reads one, and there
+            # alone for a built-in's precondition.
+            if not at_values.eq(goal) and (wrong or builtin_call):
+                wrong = self._withheld_verdict(
+                    at_values, assumptions,
+                    in_range=in_range).status == "violated"
+            if not wrong:
+                return stated
+            with self._premises(at_values, assumptions, Offered.ESTABLISHED,
+                                in_range=in_range):
+                self.solver.add(at_values)
+                never_right = self.solver.check() == z3.unsat
+        if never_right:
+            return self._wrong_in_dead_code()
+        # Right for some input, were the code to run.  A goal refuted as it
+        # is written is refused, with no text that says none makes it right,
+        # and no input shown, since none gets there.
+        return (SmtResult(status="violated")
+                if withheld.status == "violated" else stated)
+
+    def _withheld_verdict(
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef], *,
         in_range: bool,
-    ) -> bool:
-        """Whether no run reaches the point *goal* is asked at, whose
-        premises contradict each other: whether those a run establishes do
-        (#509).
+    ) -> SmtResult:
+        """What `_values_withheld` answers of *goal*: the answer where no
+        value is known.  A query that reads a term it would not have then
+        (`_known_only`) is undecided."""
+        if self._ids_in([goal, *assumptions, *self._path_conditions],
+                        self._known_only):
+            return SmtResult(status="opaque")
+        return self._offered_verdict(goal, assumptions, in_range=in_range)
 
-        A branch is entered and an `assert`, a `requires` or an `ensures`
-        passed only where it holds.  An `assume` is checked by nothing, so
-        the code after a false one runs."""
-        def assumed(fact: z3.ExprRef) -> bool:
-            return fact.get_id() in self._assumed_ids or (
-                z3.is_and(fact) and any(map(assumed, fact.children())))
+    def _wrong_in_dead_code(self) -> SmtResult:
+        """The refusal of a goal no input makes right, which the premises
+        prove since they contradict each other, with what its text may say
+        of the code."""
+        return SmtResult(status="violated", refuted=(
+            "unreached" if self._never_reached()
+            else "assumed" if self._holds_an_assume else "always"))
 
-        with self._premises(
-                goal, assumptions, Offered.ESTABLISHED, in_range=in_range):
-            asserted = self.solver.assertions()
+    def note_assumed(self) -> None:
+        """Record that the function holds an `assume`, whose predicate no
+        run checks: a refutation beside one asks its author to read it."""
+        self._holds_an_assume = True
+
+    def note_required(self, clause: z3.ExprRef) -> None:
+        """Record *clause*, a `requires` of the function being verified,
+        which every run that enters the body meets (`_never_reached`)."""
+        self._required.append(clause)
+
+    def _never_reached(self) -> bool:
+        """Whether no run reaches the point a query is asked at (#509): the
+        branches entered there, the function's `requires` and the known
+        values contradict one another.
+
+        Those hold in every run that is there.  Nothing else is read: a fact
+        may rest on an `assume`, which no run checks, and one proved from
+        such a fact says no more of a run than it does."""
+        held = [*self._entered, *self._required]
         run = z3.Solver()
         run.set("timeout", self._timeout_ms)
-        run.add(*(fact for fact in asserted if not assumed(fact)))
+        run.add(*held, *self.known_facts(held))
         return bool(run.check() == z3.unsat)
 
     def _may_be_known(self, node: ast.Node) -> bool:
@@ -5932,7 +5986,7 @@ class SmtContext:
                         fact = self.translate_expr(stmt.expr.expr, current_env)
                         if fact is not None:
                             if isinstance(stmt.expr, ast.AssumeExpr):
-                                self.note_assumed(fact)
+                                self.note_assumed()
                             self._path_conditions.append(fact)
                 elif isinstance(stmt, ast.LetDestruct):
                     # #764: model the destructure instead of truncating the
@@ -6251,9 +6305,9 @@ class SmtContext:
         stamped at the entry wherever it is learned, and every query reads
         from the entry, so a fact stamped there needs no tracker."""
         fact = self.over_projections(fact)
-        for known in self.known_facts([fact]):
-            self._known_in_base.add(known.arg(0).get_id())
-            self.solver.add(known)
+        if self._known_values:
+            self._known_in_base |= self._ids_in(
+                [fact], set(self._known_values))
         stamp = ENTRY if everywhere else self._current_stamp()
         if stamp == ENTRY:
             self.solver.add(fact)
@@ -6524,9 +6578,7 @@ class SmtContext:
         Uses refutation: assert assumptions and ¬goal.
         Also includes any accumulated ``_path_conditions`` from
         if/match branches so branch-guarded preconditions verify.
-        - unsat → goal always holds (verified), unless it is wrong all the
-          same in code a known value makes unreachable (`_known_wrong`:
-          violated)
+        - unsat → goal always holds (verified)
         - sat → counterexample found (violated), unless the query rests on a
           stand-in and the goal holds for some value of it (opaque, #1696)
         - unknown → solver timeout or incomplete (unknown)
@@ -6545,6 +6597,7 @@ class SmtContext:
         does not stand beside them is ``opaque`` in the same way: a withheld
         fact learned in a branch nothing says is entered proves nothing
         after it, and the program is not refused for that (#2072).
+        What a known call's value may change is `_known_verdict`'s to say.
         Asking in that order is what distinguishes "proved" from "proved from
         something we admitted we could not establish", which asserting them
         into the base context makes indistinguishable.
@@ -6557,7 +6610,7 @@ class SmtContext:
         parameter's range is not evidence of the argument's.
 
         *builtin_call*: the goal is the precondition of a built-in's call,
-        which `_known_wrong` holds to more than any other.
+        which `_known_verdict` holds to more than any other.
         """
         saved = self._own_excluded
         if own is not None:
@@ -6572,32 +6625,34 @@ class SmtContext:
                 self._made_from(own_id) if own_id in self._narrowed_ids
                 else frozenset())
         try:
-            result = self._check_refutation(
+            return self._known_verdict(
                 goal, assumptions, in_range=in_range,
-                offered=Offered.ESTABLISHED)
-            if result.status == "verified":
-                if self._known_wrong(
-                        goal, assumptions, in_range=in_range,
-                        builtin_call=builtin_call):
-                    return SmtResult(
-                        status="violated",
-                        refuted=("unreached" if self._never_reached(
-                            goal, assumptions, in_range=in_range)
-                            else "assumed"))
-                return result
-            for offered, present in (
-                    (Offered.ENDED, self._any_ended()),
-                    (Offered.DISCLOSED, bool(self._tainted_facts))):
-                if not present:
-                    continue
-                again = self._check_refutation(
-                    goal, assumptions, in_range=in_range, offered=offered)
-                if again.status == "verified":
-                    return SmtResult(status=offered.name.lower())
-                if (again.status, result.status) == ("opaque", "violated"):
-                    result = again
+                builtin_call=builtin_call)
         finally:
             self._own_excluded = saved
+
+    def _offered_verdict(
+        self, goal: z3.ExprRef, assumptions: list[z3.ExprRef], *,
+        in_range: bool,
+    ) -> SmtResult:
+        """*goal* asked from the established facts, then with those withheld
+        from them, in the order `check_valid` gives."""
+        result = self._check_refutation(
+            goal, assumptions, in_range=in_range,
+            offered=Offered.ESTABLISHED)
+        if result.status == "verified":
+            return result
+        for offered, present in (
+                (Offered.ENDED, self._any_ended()),
+                (Offered.DISCLOSED, bool(self._tainted_facts))):
+            if not present:
+                continue
+            again = self._check_refutation(
+                goal, assumptions, in_range=in_range, offered=offered)
+            if again.status == "verified":
+                return SmtResult(status=offered.name.lower())
+            if (again.status, result.status) == ("opaque", "violated"):
+                result = again
         return result
 
     def _made_from(self, own_id: int) -> frozenset[int]:
@@ -7201,13 +7256,14 @@ class SmtContext:
         self, goal: z3.ExprRef, assumptions: list[z3.ExprRef],
         offered: Offered,
         *, in_range: bool,
-    ) -> Iterator[None]:
+    ) -> Iterator[list[z3.ExprRef]]:
         """A solver scope holding one refutation's premises: *assumptions*,
         the path conditions, the withheld facts *offered*, and the
         recorded facts of every placeholder the query reads, and the call
         bindings' range premise fixed by the query's kind, *in_range*
         (`check_valid`'s, #1928).  With them, what is known of each
-        built-in's call that they or the *goal* read (`known_facts`).
+        built-in's call that they or the *goal* read (`known_facts`), which
+        is what the scope yields.
 
         Of the facts learned in the body, only those learned before the
         query's point (`_query_limit`) are read: their trackers enabled, and
@@ -7244,8 +7300,9 @@ class SmtContext:
                     goal, assumptions, offered):
                 self.solver.add(vf)
                 read.append(vf)
-            self.solver.add(*self.known_facts(read))
-            yield
+            known = self.known_facts(read)
+            self.solver.add(*known)
+            yield known
         finally:
             self.solver.pop()
 
@@ -7551,11 +7608,13 @@ class SmtContext:
         self._float_rem_used = False
         self._stand_ins.clear()  # #1696: per function, as the solver is
         self._names.clear()
-        self._known_calls.clear()  # #509: with the facts just reset
-        self._known_texts.clear()
+        self._known_texts.clear()  # #509: with the facts just reset
         self._known_values.clear()
         self._known_in_base.clear()
-        self._assumed_ids.clear()
+        self._known_only.clear()
+        self._entered.clear()
+        self._required.clear()
+        self._holds_an_assume = False
         self._key_terms.clear()  # with the terms their keys name
         self._tainted_ids.clear()
         self._by_ensures_ids.clear()

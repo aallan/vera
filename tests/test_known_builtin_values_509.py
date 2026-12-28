@@ -1,9 +1,9 @@
 """The class instrument for #509's known values: what the verifier states of a
 pure built-in's call on known arguments is what the program computes.
 
-`SmtContext._known_call` states one constant for a built-in and the VALUES
-of its arguments, equal to what the compiled built-in returns for them
-(`vera.evaluate`, spec §6.4.2).  The class is every way that fact could reach
+`SmtContext._known_call` gives such a call the stand-in any call has, and
+records what the compiled built-in returns for its arguments
+(`vera.evaluate`, spec §6.4.2), which `known_facts` states of it.  The class is every way that fact could reach
 a verdict it does not decide.  The enumeration:
 
 - which call asks (:data:`CALLS`): a precondition alone, an `assert`, a call
@@ -771,35 +771,52 @@ def test_repro_the_tester_generates_from_a_known_value() -> None:
 
 def _facts_in_each_query(
     source: str, monkeypatch: pytest.MonkeyPatch,
-) -> list[tuple[set[str], set[str]]]:
-    """For each query of a verification, the known calls whose value it is
-    given, and those the rest of it reads, by their constants' names."""
+) -> list[tuple[set[str], set[str], set[str]]]:
+    """For each query of a verification: the known calls whose value it is
+    given, those the rest of it reads, by their stand-ins' names, and the
+    texts among the values."""
     import z3
 
-    queries: list[tuple[set[str], set[str]]] = []
-    check = z3.Solver.check
-
-    def known(term: Any) -> set[str]:
-        if term.num_args() == 0:
-            name = term.decl().name()
-            return {name} if name.startswith("known:") else set()
-        return {n for kid in term.children() for n in known(kid)}
+    asked: list[list[Any]] = []
+    known: dict[str, Any] = {}
+    check, facts = z3.Solver.check, SmtContext.known_facts
 
     def counted(self: Any, *extra: Any) -> Any:
-        stated: set[str] = set()
-        read: set[str] = set()
-        for term in (*self.assertions(), *extra):
-            if (z3.is_eq(term) and known(term.arg(0))
-                    and term.arg(0).num_args() == 0
-                    and not known(term.arg(1))):
-                stated |= known(term.arg(0))
-            else:
-                read |= known(term)
-        queries.append((stated, read))
+        asked.append([*self.assertions(), *extra])
         return check(self, *extra)
 
+    def noted(self: SmtContext, terms: Any) -> Any:
+        known.update({term.decl().name(): value
+                      for term, value in self._known_values.values()})
+        return facts(self, terms)
+
     monkeypatch.setattr(z3.Solver, "check", counted)
+    monkeypatch.setattr(SmtContext, "known_facts", noted)
     assert not pipeline.verify(source).errors
+
+    def names(term: Any) -> set[str]:
+        if term.num_args() == 0:
+            return {term.decl().name()} & known.keys()
+        return {n for kid in term.children() for n in names(kid)}
+
+    queries = []
+    for terms in asked:
+        stated: set[str] = set()
+        read: set[str] = set()
+        for term in terms:
+            # The fact `stand-in == value`, which Z3 may hold turned round.
+            sides = term.children() if z3.is_eq(term) else []
+            of = {side.decl().name() for side, other in zip(
+                      sides, sides[::-1], strict=True)
+                  if side.num_args() == 0
+                  and side.decl().name() in known
+                  and other.eq(known[side.decl().name()])}
+            if of:
+                stated |= of
+            else:
+                read |= names(term)
+        queries.append(
+            (stated, read, {n for n in stated if z3.is_string(known[n])}))
     return queries
 
 
@@ -813,10 +830,11 @@ def test_repro_a_query_is_given_the_known_values_it_reads_alone(
         for n in range(3, 23)) + "true")
     queries = _facts_in_each_query(source, monkeypatch)
     assert len(queries) > 20
-    assert any(read for _, read in queries)
-    for stated, read in queries:
+    assert any(stated for stated, _, _ in queries)
+    assert any(read and not stated for stated, read, _ in queries)  # withheld
+    for stated, read, texts in queries:
         assert stated <= read
-        assert not any("string_repeat" in name for name in stated)
+        assert not texts
 
 
 @pytest.mark.parametrize("claim", [
@@ -861,8 +879,8 @@ def test_repro_a_fact_held_apart_brings_the_known_value_it_reads(
     import z3
 
     smt = SmtContext()
-    known, value = z3.Int("known:a call"), z3.Int("value")
-    smt._known_values.append((known, z3.IntVal(3)))
+    known, value = z3.Int("a call"), z3.Int("value")
+    smt._known_values[known.get_id()] = (known, z3.IntVal(3))
     hold(smt, value == known)
     assert smt.check_valid(value == 3, []).status == status
 
@@ -924,6 +942,8 @@ DEAD = 'if string_upper("a") == "B" then {{ {} }} else {{ 0 }}'
 
 @pytest.mark.parametrize("call", [
     'string_char_code("abcd", @Nat.0 + 4)',
+    # Named by a `let`, the text's length has no term but its known value.
+    'let @String = "abcd"; string_char_code(@String.0, @Nat.0 + 4)',
     "assert(@Nat.0 > 5); string_char_code(\"abcd\", @Nat.0)",
     'let @Nat = past(@Nat.0); string_char_code("abcd", @Nat.0)',
 ])

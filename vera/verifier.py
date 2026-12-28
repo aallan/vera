@@ -1505,11 +1505,11 @@ def _no_input_fix(
     correct: str,
 ) -> str:
     """The two ways out of a *what* no input makes right: *correct* it, or
-    delete the code that holds it (#509).  Where only an `assume` says that
-    the code does not run, it is no dead code to delete."""
+    delete the code that holds it (#509).  Where an `assume` may be what says
+    that the code does not run, it is no dead code to delete."""
     if refuted == "assumed":
         return (f"Correct {correct}, and check each `assume` before it: "
-                f"what is assumed contradicts a value the program computes.")
+                f"one may contradict a value the program computes.")
     if refuted == "unreached":
         return (f"Delete the branch that holds this {what}, which never runs, "
                 f"or correct {correct}.")
@@ -5357,6 +5357,7 @@ class ContractVerifier:
                     # read of it, since the prologue checks the whole clause
                     # before the body runs.
                     assumptions.append(z3_pre)
+                    smt.note_required(z3_pre)
                 if z3_pre is None or smt._mentions_stand_in(z3_pre):
                     # No term, or a term holding a stand-in for a construct
                     # outside the fragment (#1696): the clause is one the
@@ -8228,7 +8229,7 @@ class ContractVerifier:
         ):
             fact = smt.translate_expr(stmt.expr.expr, slot_env)
             if fact is not None and isinstance(stmt.expr, ast.AssumeExpr):
-                smt.note_assumed(fact)
+                smt.note_assumed()
             return fact
         return None
 

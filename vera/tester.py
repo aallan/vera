@@ -2204,6 +2204,10 @@ def _generate_inputs_and_search(
         # silently is what let the generator manufacture inputs the
         # precondition forbids and score the resulting trap as a failure.
 
+    # What the constraints above read of a built-in's call on known values
+    # (#509), which the search below, a solver of its own, is given with them.
+    smt.solver.add(*smt.known_facts([]))
+
     # 5. Collect inputs: boundary seeding + diversity loop
     inputs: list[list[int | float | str]] = []
     seen: set[tuple[int | float | str, ...]] = set()

@@ -11,23 +11,34 @@ making its code unreachable.  The class is every goal such code holds:
   at the value they do return;
 - the guard it stands under (:data:`GUARDS`);
 - where the guard's value comes from (:data:`SOURCES`), and so whether the
-  code is reached, is unreachable through a known call, or is unreachable
-  through a literal.
+  code is reached, or what shows that it is not: a known call, a premise
+  that reads one (a callee's `ensures`, a refined result, a field, a
+  narrowing, an `assert`, a `requires`), a literal, or a type alone, whatever a known call
+  beside it returns.
 
 What each cell is, the generator knows as it writes it.  :func:`_expected`
 is the rule's table over those facts, and nothing asks the verifier, or an
 earlier one, what to expect.  A run is the second oracle: a cell that is
 reached stops exactly where the table refuses it, and nothing a run breaks
 is proved.
+
+Two more properties are held apart.  :data:`SAID` holds what a diagnostic
+says of the code to a run that marks whether it gets there.  And the verdict
+asked with the values withheld is the verdict where no built-in's call has a
+value (:func:`test_a_withheld_value_is_no_value`), so a value adds one fact
+to a query and nothing else.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, NamedTuple
 
 import pytest
 
 from tests import pipeline
+from vera.smt import SmtContext, SmtResult
 
 pytestmark = pytest.mark.matrix(decides=["vera/smt.py", "vera/evaluate.py"])
 
@@ -35,6 +46,12 @@ HELPERS = '''\
 type Pos = { @Int | @Int.0 > 0 };
 private fn needs_pos(@Int -> @Int) requires(@Int.0 > 0) ensures(true) effects(pure) { @Int.0 }
 private fn take(@Nat -> @Int) requires(true) ensures(true) effects(pure) { nat_to_int(@Nat.0) }
+type Zero = { @Nat | @Nat.0 == string_length(string_lower("")) };
+private data Box { Box(Zero) }
+private fn width(@Unit -> @Nat) requires(true) ensures(@Nat.result == string_length(string_lower(""))) effects(pure) { 0 }
+private fn is_none(@Nat -> @Bool) requires(true) ensures(@Bool.result == (@Nat.0 == string_length(string_lower("")))) effects(pure) { @Nat.0 == 0 }
+private fn zero(@Unit -> @Zero) requires(true) ensures(true) effects(pure) { 0 }
+private fn box(@Unit -> @Box) requires(true) ensures(true) effects(pure) { Box(0) }
 '''
 
 
@@ -94,20 +111,53 @@ KINDS: dict[str, tuple[str, str, dict[str, Goal]]] = {
             'string_char_code("abcdefgh", 0 - @Int.0)', True, False)}),
 }
 
-#: Each source by the `let` of the value the guard reads, and what shows
-#: that the guard fails: nothing (it holds), a known call, or a literal.
-SOURCES: dict[str, tuple[str, str]] = {
-    "text_let": ('let @String = ""; let @Nat = string_length(@String.0);',
-                 "known"),
-    "one_call": ('let @Nat = string_length(string_lower(""));', "known"),
-    "call_of_call": (
+HOLDS = "@Int.0 > 0 && @Int.0 < 9"
+
+
+class Source(NamedTuple):
+    """The `let` of the value the guard reads; what shows that the guard
+    fails (*shown_by*); the function's `requires`, over its `@Nat`
+    parameter; the guard; and what a run passes for that parameter."""
+
+    let: str
+    shown_by: str
+    requires: str = "true"
+    holds: str = HOLDS
+    given: int = 0
+
+
+#: `@Nat.1` in a `let` is the function's parameter: `@Nat.0` is 1 there.
+SOURCES: dict[str, Source] = {
+    "text_let": Source(
+        'let @String = ""; let @Nat = string_length(@String.0);', "known"),
+    "one_call": Source('let @Nat = string_length(string_lower(""));', "known"),
+    "call_of_call": Source(
         'let @Nat = string_length(string_concat(string_lower(""), ""));',
         "known"),
-    "literal": ("let @Nat = 0;", "literal"),
-    "reached": ('let @Nat = string_length(string_lower("abc"));', "reached"),
+    "ensures": Source("let @Nat = width(());", "premise"),
+    "bool_ensures": Source(
+        "let @Nat = @Nat.1; assert(is_none(@Nat.0));", "premise",
+        "is_none(@Nat.0)"),
+    "refined_return": Source("let @Nat = zero(());", "premise"),
+    "field": Source(
+        "let @Nat = match box(()) { Box(@Zero) -> @Zero.0 };", "premise"),
+    "narrowed": Source(
+        "let @Zero = @Nat.1; let @Nat = @Zero.0;", "premise"),
+    "assert": Source(
+        'let @Nat = @Nat.1; assert(@Nat.0 == string_length(string_lower("")));',
+        "premise", '@Nat.0 == string_length(string_lower(""))'),
+    "requires": Source("let @Nat = @Nat.1;", "premise",
+                       '@Nat.0 == string_length(string_lower(""))'),
+    "literal": Source("let @Nat = 0;", "literal"),
+    "type": Source('let @Nat = string_length(string_lower(""));', "type",
+                   holds="@Nat.0 < 0"),
+    "type_over": Source(
+        "let @Nat = @Nat.1;", "type",
+        '@Nat.0 > string_length(string_lower("abc"))', "@Int.0 <= 0", 4),
+    "reached": Source(
+        'let @Nat = string_length(string_lower("abc"));', "reached"),
 }
 
-HOLDS = "@Int.0 > 0 && @Int.0 < 9"
 GUARDS: dict[str, str] = {
     "if": "if {g} then {{ {e} }} else {{ 1 }}",
     "match": "match {g} {{ true -> {e}, false -> 1 }}",
@@ -129,31 +179,36 @@ def _cells(kind: str) -> list[Cell]:
 def _program(cells: list[Cell]) -> str:
     lines = []
     for k, (kind, goal, source, guard) in enumerate(cells):
-        body = GUARDS[guard].format(g=HOLDS, e=KINDS[kind][2][goal].text)
+        at = SOURCES[source]
+        body = GUARDS[guard].format(g=at.holds, e=KINDS[kind][2][goal].text)
         lines.append(
-            f"public fn f{k}(@Bool -> @Int) requires(true) ensures(true) "
-            "effects(pure) { let @Array<Int> = [1, 2, 3, 4, 5, 6, 7, 8]; "
-            "let @Nat = 1; "
-            f"{SOURCES[source][0]} let @Int = nat_to_int(@Nat.0); {body} }}\n")
+            f"public fn f{k}(@Bool, @Nat -> @Int) requires({at.requires}) "
+            "ensures(true) effects(pure) { "
+            "let @Array<Int> = [1, 2, 3, 4, 5, 6, 7, 8]; let @Nat = 1; "
+            f"{at.let} let @Int = nat_to_int(@Nat.0); {body} }}\n")
     return HELPERS + "".join(lines)
 
 
-def _expected(kind: str, goal: Goal, shown_by: str) -> bool:
+def _expected(kind: str, goal: Goal, source: str) -> bool:
     """The rule's table: whether the goal is refused.
 
     Many it refuses return on every input: no run reaches them.  The rule is
     that a goal wrong whatever the known calls return is refused there too,
-    and so is a built-in's call that is wrong at the values it is given."""
+    and so, wherever it is written, is a built-in's call that is wrong at
+    the values it is given."""
+    shown_by = SOURCES[source].shown_by
     if shown_by == "reached":
         # The guard holds, so a goal wrong under the guard is wrong.
         return goal.whatever
-    if shown_by == "literal":
-        # No known call shows the code unreachable: the proof stands, as it
-        # does over any plain condition.
-        return False
-    if kind == "built_in":
-        return goal.at_value
-    return goal.whatever and goal.at_value
+    if kind == "built_in" and shown_by != "premise" and source != "type_over":
+        return goal.at_value  # the call's arguments are known
+    if shown_by == "known":
+        return goal.whatever and goal.at_value
+    # A premise gives the value, and no goal reads one: it is wrong wherever
+    # the guard holds, or it is not.  A literal or a type shows the code
+    # unreachable with no known value, and the proof stands as it does over
+    # any plain condition.
+    return shown_by == "premise" and goal.whatever
 
 
 def _status_of(cell: Cell, rows: list[tuple[str, str, str]]) -> str:
@@ -162,8 +217,8 @@ def _status_of(cell: Cell, rows: list[tuple[str, str, str]]) -> str:
     own = [r for r in rows if r[0] == KINDS[cell[0]][0]]
     if cell[0] == "overflow":
         own = [r for r in own if r[2].startswith(LARGEST)]
-    if cell[0] == "assert":
-        own = [r for r in own if "&&" not in r[2]]
+    if cell[0] in ("assert", "narrow"):  # the source may hold one too
+        own = [r for r in own if r[2] in KINDS[cell[0]][2][cell[1]].text]
     assert len({r[1] for r in own}) == 1, (cell, rows)
     return own[0][1]
 
@@ -184,21 +239,180 @@ def test_a_goal_no_run_reaches_is_judged_by_the_rule(kind: str) -> None:
         codes.setdefault(d.location.line - first, set()).add(d.error_code)
     broken = []
     for k, cell in enumerate(cells):
-        goal, shown_by = KINDS[kind][2][cell[1]], SOURCES[cell[2]][1]
+        goal, at = KINDS[kind][2][cell[1]], SOURCES[cell[2]]
         status = _status_of(cell, rows[k])
-        refused = _expected(kind, goal, shown_by)
+        refused = _expected(kind, goal, cell[2])
         if status != ("violated" if refused else "verified"):
             broken.append(f"{cell}: {status}, and refused is {refused}")
         elif (refused != (KINDS[kind][1] in codes.get(k, set()))
               and (kind, cell[3]) != ("assert", "assert")):
             # (That guard is an `assert` itself, refused where it fails.)
             broken.append(f"{cell}: codes {codes.get(k)}")
-        stops = pipeline.run(module, f"f{k}", [1]).trap is not None
-        if shown_by == "reached" and stops != goal.whatever:
+        stops = pipeline.run(module, f"f{k}", [1, at.given]).trap is not None
+        if at.shown_by == "reached" and stops != goal.whatever:
             broken.append(f"{cell}: the generator is wrong of the run")
         if stops and not codes.get(k):
             broken.append(f"{cell}: a run stops, and nothing is refused")
     assert not broken, f"{len(broken)} of {len(cells)}:\n" + "\n".join(broken)
+
+
+# =====================================================================
+# A value withheld is no value
+# =====================================================================
+
+#: Shapes where a premise reaches a known value through a narrowing whose
+#: predicate only an `assume` supports, and a term the checker's types do
+#: not reach.
+BIG = '''\
+type Big = { @Nat | @Nat.0 > 5 };
+private data Wrap<T> { Wrap(T) }
+private forall<T> fn unwrap(@Wrap<T> -> @T) requires(true) ensures(true) effects(pure) { match @Wrap<T>.0 { Wrap(@T) -> @T.0 } }
+private fn wrapped(@Wrap<Nat> -> @Wrap<Big>) requires(true) ensures(true) effects(pure) { assume(match @Wrap<Nat>.0 { Wrap(@Nat) -> @Nat.0 > 5 }); @Wrap<Nat>.0 }
+'''
+FOUR = 'string_length(string_lower("abcd"))'
+ASSUMED = "assume(@Nat.0 > 5); "
+IN_ARRAY = "let @Array<Nat> = [@Nat.0]; let @Array<Big> = @Array<Nat>.0; "
+IN_WRAP = "let @Wrap<Nat> = Wrap(@Nat.0); let @Wrap<Big> = @Wrap<Nat>.0; "
+
+#: Each by the text before the goal and after it.  A run gets to the goal in
+#: every one: no run checks an `assume`.
+THROUGH_AN_ASSUME: dict[str, tuple[str, str]] = {
+    "direct": (ASSUMED, ""),
+    "implied": ("assume(@Nat.0 > 2 ==> @Nat.0 > 5); ", ""),
+    "by_a_let": ("let @Bool = @Nat.0 > 5; assume(@Bool.0); ", ""),
+    "false": ("assume(false); ", ""),
+    "in_array": (ASSUMED + IN_ARRAY, ""),
+    "unwrapped": (ASSUMED + IN_WRAP + "let @Big = unwrap(@Wrap<Big>.0); ", ""),
+    # The branch denies the narrowed value's type at a known value alone.
+    "callee_known": ("match wrapped(Wrap(@Nat.0)) { Wrap(@Big) -> "
+                     f"if @Big.0 < {FOUR} then {{ ", " } else { 0 } }"),
+    "unwrap_known": (ASSUMED + IN_WRAP + "let @Big = unwrap(@Wrap<Big>.0); "
+                     f"if @Big.0 < {FOUR} then {{ ", " } else { 0 }"),
+    "element": (ASSUMED + IN_ARRAY + "if @Array<Big>.0[0] == 3 then { ",
+                " } else { 0 }"),
+    "element_let": (ASSUMED + IN_ARRAY + "let @Big = @Array<Big>.0[0]; "
+                    "if @Big.0 < 5 then { ", " } else { 0 }"),
+    "callee": ("match wrapped(Wrap(@Nat.0)) { Wrap(@Big) -> "
+               "if @Big.0 < 5 then { ", " } else { 0 } }"),
+    "unwrap": (ASSUMED + IN_WRAP + "let @Big = unwrap(@Wrap<Big>.0); "
+               "if @Big.0 < 5 then { ", " } else { 0 }"),
+    "field": (ASSUMED + IN_WRAP + "match @Wrap<Big>.0 { Wrap(@Big) -> "
+              "if @Big.0 < 5 then { ", " } else { 0 } }"),
+    "field_wide": (ASSUMED + IN_WRAP + "match @Wrap<Big>.0 { Wrap(@Nat) -> "
+                   "if @Nat.0 < 5 then { ", " } else { 0 } }"),
+}
+
+#: Those whose premises contradict each other with no known value: an
+#: `assume` is false, or a branch denies what one gave.  An `assume` is taken
+#: on trust (W003), so what it proves stays proved.
+WITH_NO_VALUE = ("false", "element", "element_let", "callee", "unwrap",
+                 "field", "field_wide", "literal")
+
+#: And the code no run gets to.
+NEVER_RUN: dict[str, tuple[str, str]] = {
+    "branch": ("if @Nat.0 > 5 then { ", " } else { 0 }"),
+    "after_an_assume": ("assume(@Nat.0 > 2); if @Nat.0 > 5 then { ",
+                        " } else { 0 }"),
+    "arm": ("match @Nat.0 > 5 { true -> ", ", false -> 0 }"),
+    "literal": ("if 1 > 2 then { ", " } else { 0 }"),
+    "nested": ("if @Nat.0 > 2 then { if @Nat.0 > 5 then { ",
+               " } else { 0 } } else { 0 }"),
+}
+
+#: Goals wrong whatever anything is, by code.  `@Nat.0` is a known call.
+WRONG: dict[str, str] = {
+    "built_in": "string_char_code(@String.0, 4)",
+    "user_call": "needs_pos(0 - 1)",
+    "narrow": "{ let @Pos = 0 - 1; 1 }",
+}
+
+
+def _through(shape: tuple[str, str], goal: str) -> str:
+    return (HELPERS + BIG + "public fn f(@Unit -> @Int) requires(true) "
+            'ensures(true) effects(pure) { let @String = "abc"; let @Nat = '
+            f'string_length(string_lower("abc")); {goal.join(shape)} }}\n')
+
+
+@contextmanager
+def _asked(*, value: bool) -> Iterator[None]:
+    """Verify by the question asked with the known values withheld alone,
+    each call having its value (*value*) or none having one."""
+    def withheld(self: SmtContext, goal: Any, assumptions: Any, *,
+                 in_range: bool, builtin_call: bool) -> SmtResult:
+        with self._values_withheld():
+            return self._withheld_verdict(
+                goal, assumptions, in_range=in_range)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(SmtContext, "_known_verdict", withheld)
+        patch.setattr(SmtContext, "known_facts", lambda self, terms: [])
+        if not value:
+            patch.setattr(SmtContext, "_known_call", lambda *a, **k: None)
+        yield
+
+
+def _differs(source: str) -> list[str]:
+    """Each row the values change where none is stated."""
+    rows = []
+    for value in (True, False):
+        with _asked(value=value):
+            rows.append([
+                (o["location"]["line"], o["kind"], o["description"],
+                 o["status"], o.get("error_code"))
+                for o in pipeline.verify(source).envelope()["obligations"]])
+    withheld, none = rows
+    assert len(withheld) == len(none)
+    return [f"{a} -> {b}" for a, b in zip(none, withheld, strict=True)
+            if a != b]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_withheld_value_is_no_value(kind: str) -> None:
+    assert not _differs(_program(_cells(kind)))
+
+
+@pytest.mark.parametrize("shape", [*THROUGH_AN_ASSUME, *NEVER_RUN])
+def test_repro_a_withheld_value_is_no_value_through_an_assume(
+    shape: str,
+) -> None:
+    """With no value, the call's precondition in some of these has no term
+    for the text's length, and is checked when it runs (Tier 3)."""
+    around = (THROUGH_AN_ASSUME | NEVER_RUN)[shape]
+    for goal in WRONG.values():
+        assert not _differs(_through(around, goal))
+
+
+# =====================================================================
+# What a diagnostic says of the code, held to a run
+# =====================================================================
+
+NEVER_RUNS = "It stands in code that never runs."
+
+
+@pytest.mark.parametrize("goal", WRONG)
+@pytest.mark.parametrize("shape", [*THROUGH_AN_ASSUME, *NEVER_RUN])
+def test_repro_the_text_says_the_code_never_runs_where_it_does_not(
+    shape: str, goal: str,
+) -> None:
+    """The oracle is a run with `assert(false)` where the goal stands.
+    Where the premises contradict each other with no known value, the proof
+    of any goal but a built-in's call stands, and there is no text."""
+    around = (THROUGH_AN_ASSUME | NEVER_RUN)[shape]
+    source = _through(around, WRONG[goal])
+    marked = pipeline.run(
+        _through(around, "{ assert(false); 1 }"), "f", []).trap
+    gets_there = marked is not None
+    assert gets_there == (shape in THROUGH_AN_ASSUME), marked
+    code = {"built_in": "E501", "user_call": "E501", "narrow": "E505"}[goal]
+    errors = [e for e in pipeline.verify(source).errors
+              if e.error_code == code]
+    if shape in WITH_NO_VALUE and goal != "built_in":
+        assert not errors
+        return
+    (error,) = errors
+    assert (NEVER_RUNS in error.description) == (not gets_there)
+    assert ("never runs" in error.fix) == (not gets_there)
+    assert (pipeline.run(source, "f", []).trap is not None) == gets_there
 
 
 # =====================================================================
@@ -345,8 +559,8 @@ def test_repro_the_texts_of_a_call_no_input_makes_right() -> None:
          "correct the call so that the precondition holds."),
         (violates,
          "Correct the call so that the precondition holds, and check each "
-         "`assume` before it: what is assumed contradicts a value the "
-         "program computes."),
+         "`assume` before it: one may contradict a value the program "
+         "computes."),
     ]
 
 
@@ -360,3 +574,134 @@ def test_repro_a_built_in_call_keeps_the_stricter_rule() -> None:
     assert ("No input makes this call right. It stands in code that never "
             "runs.\n") in error.description
     assert pipeline.run(source, "f", []).value == 0
+
+
+@pytest.mark.parametrize("call", [
+    'string_char_code("abc", 4)',
+    'let @Nat = 4; string_char_code("abc", @Nat.0)',
+    'string_char_code(string_lower("ABC"), string_length("abcd"))',
+])
+@pytest.mark.parametrize("dead", [
+    "1 > 2", "false", "@Int.0 > 5 && @Int.0 < 3",
+    'string_length(string_lower("abc")) > 5',
+])
+def test_repro_a_wrong_built_in_call_is_refused_however_its_code_is_dead(
+    dead: str, call: str,
+) -> None:
+    """The call alone decides, and no premise is read for it.  A user
+    function's call in the same code keeps the proof its condition gives."""
+    source = _fn(f"if {dead} then {{ {call} }} else {{ 0 }}", "Int")
+    (error,) = _errors(source)
+    assert error.error_code == "E501"
+    assert "No input makes this call right. " + NEVER_RUNS in error.description
+    assert pipeline.run(source, "f", [4]).value == 0
+    assert not _errors(_fn(f"if {dead} then {{ needs_pos(string_length("
+                           'string_lower(""))) } else { 0 }', "Int"))
+
+
+def test_repro_a_built_in_call_a_parameter_breaks_is_judged_by_its_code() -> None:
+    """Its arguments are not known.  A known value shows the code never to
+    run and does not excuse it, a literal does, and the text holds."""
+    call = "{ string_char_code(\"abcd\", @Nat.0 + @Nat.1 + 1) }"
+    prelude = 'let @Nat = string_length(string_lower("abc")); '
+    (error,) = _errors(_fn(
+        f"{prelude}if @Nat.0 > 5 then {call} else {{ 0 }}", "Nat"))
+    assert error.error_code == "E501"
+    assert NEVER_RUNS in error.description
+    assert not _errors(_fn(f"{prelude}if 1 > 2 then {call} else {{ 0 }}", "Nat"))
+
+
+def test_repro_a_value_a_narrowing_gives_excuses_no_wrong_goal() -> None:
+    """What the type states of a value checked when it is narrowed is held
+    apart from the base context, and is read as any premise is."""
+    program = ('type Three = { @Nat | @Nat.0 == string_length(string_lower('
+               '"abc")) };\n' + NEEDS
+               + "public fn f(@Int, @Nat -> @Int) requires(true) ensures(true) "
+               "effects(pure) { let @Three = @Nat.0; "
+               "if @Three.0 > 5 && @Int.0 < 0 then { BODY } else { 0 } }\n")
+    (error,) = _errors(program.replace("BODY", "needs_pos(@Int.0 + 1)"))
+    assert error.error_code == "E501"
+    assert not _errors(program.replace("BODY", "needs_pos(0 - @Int.0)"))
+
+
+def test_repro_a_built_in_call_no_question_refutes_is_proved() -> None:
+    """Right for some value of the known call it reads, and at its value for
+    some input, so nothing says that it is wrong.  With no input that makes
+    it right it is refused, though another value of the known call would."""
+    program = (
+        "public fn f(@Nat, @Nat -> @Int) requires(@Nat.0 == "
+        'string_length(string_lower("abc"))) ensures(true) effects(pure) '
+        "{ if @Nat.0 > 5 then { string_char_code(\"abcd\", "
+        "string_length(string_lower(TEXT)) + @Nat.1) } else { 0 } }\n")
+    assert not _errors(program.replace("TEXT", '"ab"'))
+    (error,) = _errors(program.replace("TEXT", '"abcd"'))
+    assert "No input makes this call right. " + NEVER_RUNS in error.description
+
+
+def test_repro_a_call_some_input_makes_right_is_not_said_to_have_none() -> None:
+    """Refused, since the premises refute it with the length unknown, though
+    `f(5, _)` would pass were the branch to run.  The guard is the way out."""
+    program = NEEDS + (
+        "public fn f(@Int, @Nat -> @Int) requires(@Nat.0 == "
+        'string_length(string_lower("abc"))) ensures(true) effects(pure) '
+        "{ if @Nat.0 > 5 then { BODY } else { 0 } }\n")
+    (error,) = _errors(program.replace("BODY", "needs_pos(@Int.0)"))
+    assert error.error_code == "E501"
+    assert "may violate" in error.description
+    assert "No input" not in error.description
+    assert "Counterexample" not in error.description
+    assert error.fix.startswith("Guard the call")
+    assert not _errors(program.replace(
+        "BODY", "if @Int.0 > 0 then { needs_pos(@Int.0) } else { 0 }"))
+    (error,) = _errors(program.replace(
+        "BODY", "if @Int.0 < 0 then { needs_pos(@Int.0) } else { 0 }"))
+    assert "No input makes this call right. " + NEVER_RUNS in error.description
+
+
+@pytest.mark.parametrize("body", [
+    # The type alone shows the branch unreachable, whatever the call returns.
+    "if @Int.0 <= 0 then { needs_pos(@Int.0) } else { 1 }",
+    # The run gets here, and the premises that prove it hold together.
+    "100 / (@Int.0 - 3)",
+    "needs_pos(@Int.0 - 3)",
+    "if @Int.0 > 5 then { needs_pos(@Int.0 - 3) } else { 1 }",
+])
+def test_repro_correct_code_a_known_value_bounds_is_proved(body: str) -> None:
+    source = NEEDS + (
+        "public fn f(@Int -> @Int) requires(@Int.0 > "
+        'nat_to_int(string_length(string_lower("abc")))) ensures(true) '
+        f"effects(pure) {{ {body} }}\n")
+    result = pipeline.verify(source)
+    assert not result.errors
+    assert {o.status for o in result.obligations
+            if o.kind in ("call_pre", "div_zero")} == {"verified"}
+    assert all(pipeline.run(source, "f", [n]).trap is None for n in (4, 9))
+
+
+def test_repro_premises_the_solver_does_not_settle_decide_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whether they hold together is one question, and a goal proved with the
+    values alone is neither proved nor refused where it has no answer."""
+    import sys
+
+    import z3
+
+    check = z3.Solver.check
+    asked = []
+
+    def unanswered(self: Any, *extra: Any) -> Any:
+        if sys._getframe(1).f_code.co_name == "_known_verdict":
+            asked.append(extra)
+            return z3.unknown
+        return check(self, *extra)
+
+    monkeypatch.setattr(z3.Solver, "check", unanswered)
+    source = ("public fn f(@Int -> @Int) requires(@Int.0 > "
+              'nat_to_int(string_length(string_lower("abc")))) ensures(true) '
+              "effects(pure) { 100 / (@Int.0 - 3) }\n")
+    result = pipeline.verify(source)
+    assert not result.errors
+    assert {o.status for o in result.obligations if o.kind == "div_zero"} == {
+        "timeout"}
+    assert asked
