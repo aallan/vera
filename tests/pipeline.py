@@ -1248,7 +1248,7 @@ def _stream(newline: str | None = None) -> tuple[io.BytesIO, io.TextIOWrapper]:
         raw, encoding="utf-8", newline=newline, write_through=True)
 
 
-def written_text(written: bytes) -> str:
+def written_text(written: bytes, newline: str | None = None) -> str:
     """The text a text-mode stream was handed, from the bytes it wrote: a
     :func:`_stream`'s, or a ``vera`` process's stdout or stderr, which a
     test that crosses the process boundary reads through this.  Each
@@ -1256,9 +1256,11 @@ def written_text(written: bytes) -> str:
     separator back to a newline is the text exactly, a carriage return the
     command wrote included.  What a Vera program writes does not go through
     a text-mode stream: a test of a program that prints ``\\r\\n`` compares
-    bytes, since on Windows this would read each as a newline."""
-    text = written.decode("utf-8")
-    return text if os.linesep == "\n" else text.replace(os.linesep, "\n")
+    bytes, since on Windows this would read each as a newline.  *newline* is
+    the one the stream was opened with, and names the separator as it does
+    there: ``None`` is the platform's, and ``""`` is the newline itself."""
+    separator = os.linesep if newline is None else newline or "\n"
+    return written.decode("utf-8").replace(separator, "\n")
 
 
 @contextlib.contextmanager
@@ -1375,7 +1377,8 @@ def cli(
     err.flush()
     stdout, stderr = out_bytes.getvalue(), err_bytes.getvalue()
     return CliResult(
-        tuple(argv[1:]), status, written_text(stdout), written_text(stderr), stdout, stderr)
+        tuple(argv[1:]), status, written_text(stdout, newline),
+        written_text(stderr, newline), stdout, stderr)
 
 
 # =====================================================================
