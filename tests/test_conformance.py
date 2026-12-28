@@ -819,11 +819,11 @@ class TestRunComparison:
         return golden.RunOutcome(exit=exit, stdout=stdout, stderr=stderr)
 
     def test_the_declared_run_matches(self) -> None:
-        assert golden.run_mismatch(self.PINNED, self._outcome(b"42\n"), linesep="\n") is None
+        assert golden.run_mismatch(self.PINNED, self._outcome(b"42\n")) is None
 
     def test_a_wrong_value_reports_the_program_and_both_outputs_in_full(self) -> None:
         mismatch = golden.run_mismatch(
-            self.PINNED, self._outcome(b"41\n", stderr=b"a note\n"), linesep="\n",
+            self.PINNED, self._outcome(b"41\n", stderr=b"a note\n"),
         )
         assert mismatch is not None
         assert mismatch.startswith("ch99_probe: ")
@@ -831,16 +831,16 @@ class TestRunComparison:
         assert "a note" in mismatch
 
     def test_printing_nothing_is_a_mismatch(self) -> None:
-        assert golden.run_mismatch(self.PINNED, self._outcome(b""), linesep="\n") is not None
+        assert golden.run_mismatch(self.PINNED, self._outcome(b"")) is not None
 
     def test_a_long_output_is_shown_whole(self) -> None:
         long = "x" * 5000 + "\n"
         entry = _entry(expected_stdout=long, expected_exit=0)
-        mismatch = golden.run_mismatch(entry, self._outcome(b"y\n"), linesep="\n")
+        mismatch = golden.run_mismatch(entry, self._outcome(b"y\n"))
         assert mismatch is not None and repr(long) in mismatch
 
     def test_a_different_exit_status_is_a_mismatch(self) -> None:
-        mismatch = golden.run_mismatch(self.PINNED, self._outcome(b"42\n", exit=3), linesep="\n")
+        mismatch = golden.run_mismatch(self.PINNED, self._outcome(b"42\n", exit=3))
         assert mismatch is not None
         assert "expected 0" in mismatch and "got 3" in mismatch
 
@@ -849,17 +849,15 @@ class TestRunComparison:
         ``a\\rb`` would compare equal to ``a\\nb``; the comparison is on the
         bytes, where it does not."""
         entry = _entry(expected_stdout="a\nb\n", expected_exit=0)
-        assert golden.run_mismatch(entry, self._outcome(b"a\rb\n"), linesep="\n") is not None
-        assert golden.run_mismatch(entry, self._outcome(b"a\r\nb\n"), linesep="\n") is not None
+        assert golden.run_mismatch(entry, self._outcome(b"a\rb\n")) is not None
+        assert golden.run_mismatch(entry, self._outcome(b"a\r\nb\n")) is not None
 
-    def test_each_newline_reaches_a_windows_pipe_as_crlf(self) -> None:
-        """The CLI prints through a text-mode stdout, which writes the line
-        separator for each newline: the same entry holds on both platforms,
-        exactly."""
+    def test_a_translated_newline_is_a_mismatch_on_every_platform(self) -> None:
+        """`vera run` writes the program's bytes (#1731), so a `\\r\\n` is
+        output that holds one, on Windows as elsewhere."""
         entry = _entry(expected_stdout="a\r\nb\n", expected_exit=0)
-        assert golden.run_mismatch(entry, self._outcome(b"a\r\r\nb\r\n"), linesep="\r\n") is None
-        assert golden.run_mismatch(entry, self._outcome(b"a\r\nb\r\n"), linesep="\r\n") is not None
-        assert golden.run_mismatch(entry, self._outcome(b"a\r\r\nb\r\n"), linesep="\n") is not None
+        assert golden.run_mismatch(entry, self._outcome(b"a\r\nb\n")) is None
+        assert golden.run_mismatch(entry, self._outcome(b"a\r\r\nb\r\n")) is not None
 
     def test_a_run_that_did_not_exit_is_a_mismatch_whatever_it_declares(self) -> None:
         """A stopped run has no exit status, so no declared one can match it:
@@ -868,7 +866,7 @@ class TestRunComparison:
         declared status; ``None`` cannot."""
         escaped = _entry(nondeterministic_stdout="prints the wall clock", expected_exit=0)
         for entry in (self.PINNED, escaped):
-            mismatch = golden.run_mismatch(entry, self._outcome(b"42\n", exit=None), linesep="\n")
+            mismatch = golden.run_mismatch(entry, self._outcome(b"42\n", exit=None))
             assert mismatch is not None and "did not exit" in mismatch, mismatch
 
     def test_a_run_past_its_budget_is_stopped_and_has_no_exit_status(self) -> None:
@@ -879,8 +877,8 @@ class TestRunComparison:
 
     def test_an_unpinned_output_still_has_its_exit_status_compared(self) -> None:
         entry = _entry(nondeterministic_stdout="prints the wall clock", expected_exit=0)
-        assert golden.run_mismatch(entry, self._outcome(b"1791580123501\n"), linesep="\n") is None
-        assert golden.run_mismatch(entry, self._outcome(b"", exit=1), linesep="\n") is not None
+        assert golden.run_mismatch(entry, self._outcome(b"1791580123501\n")) is None
+        assert golden.run_mismatch(entry, self._outcome(b"", exit=1)) is not None
 
     def test_the_run_environment_drops_what_changes_a_program_and_keeps_eager_gc(self) -> None:
         """The eager-GC lane sets VERA_EAGER_GC for this very comparison, so

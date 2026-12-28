@@ -41,7 +41,6 @@ threads while the interpreter shuts down aborts the process the same way.
 
 from __future__ import annotations
 
-import codecs
 import os
 import re
 import sys
@@ -60,6 +59,7 @@ from vera.codegen.wasi import (
     TRAP_KIND_FUNCTION_PREFIX,
     emit_wasi_component,
 )
+from vera.runtime.output import LiveOutput
 from vera.runtime.text import safe_utf8_decode
 from vera.runtime.traps import _classify_trap
 from vera.trap_registry import NATIVE_TRAP_OPCODES, TRAP_KINDS
@@ -194,22 +194,12 @@ def execute_wasi_p2(
     # (`message_start`, #1479).
     err_writes: list[tuple[int, int]] = []
 
-    if tee_stdout:
-        # Incremental decoder: the 4096-byte write cap can split a
-        # multibyte UTF-8 sequence across chunks; decoding each chunk
-        # independently would corrupt it at the boundary.
-        tee_decoder = codecs.getincrementaldecoder("utf-8")(
-            errors="replace",
-        )
+    live_stdout = LiveOutput(lambda: sys.stdout)
 
-        def _on_stdout(chunk: bytes) -> None:
-            out_buf.extend(chunk)
-            sys.stdout.write(tee_decoder.decode(chunk))
-            sys.stdout.flush()
-    else:
-
-        def _on_stdout(chunk: bytes) -> None:
-            out_buf.extend(chunk)
+    def _on_stdout(chunk: bytes) -> None:
+        out_buf.extend(chunk)
+        if tee_stdout:
+            live_stdout.write(chunk)
 
     def _on_stderr(chunk: bytes) -> None:
         err_writes.append((len(err_buf), len(chunk)))
@@ -244,8 +234,12 @@ def execute_wasi_p2(
         # A config the store never took still owns the callbacks.
         config.close()
         _release_store(store, released)
-        if stdin_path is not None:
-            os.unlink(stdin_path)
+        try:
+            # The store is gone, so the run has written its last byte.
+            live_stdout.finish()
+        finally:
+            if stdin_path is not None:
+                os.unlink(stdin_path)
 
 
 def _run_component(
@@ -321,9 +315,9 @@ def _run_component(
 
     return ExecuteResult(
         value=value,
-        stdout=safe_utf8_decode(bytes(out_buf)),
+        stdout=safe_utf8_decode(out_buf),
         exit_code=exit_code,
-        stderr=safe_utf8_decode(bytes(err_buf)),
+        stderr=safe_utf8_decode(err_buf),
     )
 
 
@@ -379,16 +373,16 @@ def _component_trap_error(
     which restores the core path's stream separation.
     """
     msg = str(trap)
-    stdout = safe_utf8_decode(bytes(out_buf))
-    stderr = safe_utf8_decode(bytes(err_buf))
+    stdout = safe_utf8_decode(out_buf)
+    stderr = safe_utf8_decode(err_buf)
 
     def _take_message(fallback: str) -> str:
         nonlocal stderr
         if mark is None:
             return fallback
-        stderr = safe_utf8_decode(bytes(err_buf[:mark]))
+        stderr = safe_utf8_decode(err_buf[:mark])
         text = err_buf[mark + len(MESSAGE_START_MARK):]
-        return safe_utf8_decode(bytes(text)) or fallback
+        return safe_utf8_decode(text) or fallback
 
     frame = _innermost_frame(msg)
     frame_name = frame[1] if frame is not None else ""
