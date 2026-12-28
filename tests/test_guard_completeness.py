@@ -610,7 +610,7 @@ public fn f(@Unit -> @Unit)
 class TestEffectOperationArgumentsAreGuarded754:
     """An operation's argument is guarded from its FORMAL, like any call's.
 
-    `_effect_ops` carries a dispatch target and nothing about types, so an
+    a user effect's operation reaches no cell in `_effect_op_cells`, so an
     operation argument was the one narrowing site with no formal to guard
     against.  The registry is built from the same table the checker typed the
     call against — `TypeEnv.effects` for the built-ins, the program's own

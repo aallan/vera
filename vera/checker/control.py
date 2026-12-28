@@ -2639,7 +2639,7 @@ class ControlFlowMixin:
         # #973: the handled body does NOT get a state slot.  State is reached
         # only through the typed get(())/put(...) operations — spec §7.5 scopes
         # state to handler CLAUSES, and both backends agree (codegen routes
-        # state through host-side cells and gives the body no local; the
+        # state through the cell's global and gives the body no local; the
         # verifier consumes no body-scope state ref).  Binding state here
         # implied a scope the backends never provide, so a body @T.n slot read
         # passed check + verify then crashed compile with a dangling-slot E699.
@@ -2805,7 +2805,7 @@ class ControlFlowMixin:
             rationale=(
                 "A handler resumes the handled body from its clauses, which "
                 "needs each operation's continuation.  Code generation builds "
-                "that for State<T>, through the host's cell imports, and for "
+                "that for State<T>, through a global of the module, and for "
                 "Exn<E>, through WebAssembly exception handling, and for no "
                 f"other effect: {why}."
             ),
@@ -2890,8 +2890,8 @@ class ControlFlowMixin:
             return
         if effect == "State" and not state_cell_type_lowerable(cell):
             if is_pair_represented(cell):
-                what = ("its value is a (ptr, len) pair, and a cell's host "
-                        "imports carry one word")
+                what = ("its value is a (ptr, len) pair, and a cell holds "
+                        "one word")
                 box, ctor = (("Text", "T") if shown == "String"
                              else ("Wrapped", "W"))
                 fix = (
@@ -2913,10 +2913,10 @@ class ControlFlowMixin:
                 f"Code generation cannot lower a State<{shown}> cell: "
                 f"{what}.",
                 rationale=(
-                    "A State<T> cell's value crosses four host imports whose "
-                    "signatures carry one word, so a cell whose value is a "
-                    "(ptr, len) pair — String, Array<T> — or has no "
-                    "representation — Unit, Never — cannot be stored.  "
+                    "A State<T> cell is one global of the module, which holds "
+                    "one word, so a cell whose value is a (ptr, len) pair — "
+                    "String, Array<T> — or has no representation — Unit, "
+                    "Never — cannot be stored.  "
                     "Scalar, compound, data and Map cells are lowered."
                 ),
                 fix=fix,
@@ -3000,9 +3000,9 @@ class ControlFlowMixin:
         lowered, and each used to pass check and verify and then skip the
         function at compile (E602, and its callers after it, E620):
 
-        * **The cell is shadowed** (#1233).  The host intrinsics address only
-          the INNERMOST pushed cell of a State family, so when a cell of the
-          operation's own family was pushed between its cell and the point
+        * **The cell is shadowed** (#1233).  A family's global holds only
+          its INNERMOST cell, so when a handler of the
+          operation's own family was entered between its cell and the point
           where the clause is inlined — ``handle[State<Int>]`` nested in
           ``handle[State<Int>]``, a ``handle[State<Int>]`` in a function
           declaring ``effects(<State<Int>>)``, or deeper, through another
@@ -3069,9 +3069,9 @@ class ControlFlowMixin:
                             "the ENCLOSING context's (spec §7.5.2), so it "
                             "reaches a State<" + cell.base + "> cell outside "
                             "this handler.  Code generation lowers it where "
-                            "the clause is inlined, and its State intrinsics "
-                            "address only the innermost cell of one State "
-                            "type.  A cell named by a type parameter is that "
+                            "the clause is inlined, where get and put reach "
+                            "only the innermost cell of one State type.  A "
+                            "cell named by a type parameter is that "
                             "family at the instantiations that bind it so — "
                             "here " + at + " — and the checker does not hold "
                             "the instantiations a program makes, so the "
@@ -3097,8 +3097,8 @@ class ControlFlowMixin:
                             "the ENCLOSING context's (spec §7.5.2), so it reaches "
                             "a State<" + cell.base + "> cell outside this "
                             "handler.  Code generation lowers it where the "
-                            "clause is inlined, and its State intrinsics address "
-                            "only the innermost cell of one State type — here a "
+                            "clause is inlined, where get and put reach only "
+                            "the innermost cell of one State type — here a "
                             "State<" + cell.base + "> cell nested inside the "
                             "one the operation means.  Outward cell addressing "
                             "is not implemented yet (#1233)."

@@ -9,9 +9,8 @@ the class were measured:
 
 * a cell or tag declared for a function code generation drops (E602): with
   a `handle[State<Int>]` or an `effects(<State<Int>>)` row in it, the module
-  declares `state_get_Int`, `state_put_Int`, `state_push_Int` and
-  `state_pop_Int`, nothing calls them, and `--target wasi-p2` refuses the
-  module (`state (Int)`);
+  declared the cell (four host imports, until #2105 made a cell a global of
+  the module) and nothing used it;
 * an `Exn` handler whose handled body and `throw` clause each hold a `State`
   handler compiles to a module that does not load: the handler's block took
   its result from code generation's own reading of the two arms, which has
@@ -38,8 +37,7 @@ makes code generation refuse: E602).  Each cell asserts that the module
 declares exactly
 the cells and tags its code uses, the kept function's being its handlers'
 (the premise), that `vera run` runs `main` and the kept function to its
-value, and that `--target wasi-p2` builds the module exactly when it
-declares no cell, refusing it naming the cell otherwise.  `vera run` and
+value, and that `--target wasi-p2` builds the module.  `vera run` and
 the WASI build run in process, through `tests/pipeline.py`'s `cli`: a
 module that does not load is an exit status there.
 
@@ -71,15 +69,15 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/wasm/inference.py",
 ])
 
-_STATE_DECL = re.compile(r'\(import "vera" "state_(?:get|put|push|pop)_([^"]+)"')
-_STATE_CALL = re.compile(r"call \$vera\.state_(?:get|put|push|pop)_([^\s)]+)")
+_STATE_DECL = re.compile(r"\(global \$state_([^\s)]+) \(export")
+_STATE_USE = re.compile(r"global\.[gs]et \$state_([^\s)]+)")
 _TAG_DECL = re.compile(r"\(tag \$exn_([^\s)]+)")
 _TAG_USE = re.compile(r"(?:catch|throw) \$exn_([^\s)]+)")
 
 
 def _cells(wat: str) -> tuple[set[str], set[str]]:
-    """The cells *wat* declares, and the cells its code calls."""
-    return set(_STATE_DECL.findall(wat)), set(_STATE_CALL.findall(wat))
+    """The cells *wat* declares, and the cells its code uses."""
+    return set(_STATE_DECL.findall(wat)), set(_STATE_USE.findall(wat))
 
 
 def _tags(wat: str) -> tuple[set[str], set[str]]:
@@ -206,9 +204,8 @@ def _wasi(tmp_path: Path, path: Path) -> pipeline.CliResult:
 def test_the_module_declares_what_its_code_uses(
         shape: str, position: str, dropped: bool, tmp_path: Path,
         request: pytest.FixtureRequest) -> None:
-    """The module declares the cells and tags its code calls, `vera run`
-    runs it, and the WASI target builds it exactly when it declares no
-    cell."""
+    """The module declares the cells and tags its code uses, `vera run`
+    runs it, and the WASI target builds it."""
     if dropped:
         request.getfixturevalue("skip_map_inserts")
     source = _program(shape, position, dropped)
@@ -232,11 +229,7 @@ def test_the_module_declares_what_its_code_uses(
         assert (ran_f.returncode, ran_f.stdout.strip()) == (
             0, str(value if returned is None else returned)), ran_f.stderr
     wasi = _wasi(tmp_path, path)
-    if declared:
-        assert wasi.returncode == 1, wasi.stdout
-        assert "state (Int)" in wasi.stderr, wasi.stderr
-    else:
-        assert wasi.returncode == 0, wasi.stderr
+    assert wasi.returncode == 0, wasi.stderr
 
 
 # ---------------------------------------------------------------------
@@ -263,7 +256,6 @@ def test_repro_a_dropped_handler_declares_no_cell(tmp_path: Path) -> None:
     assert "E602" in {d.error_code for d in compiled.warnings}
     assert compiled.exports == ["main"]
     assert _cells(compiled.wat) == (set(), set())
-    assert compiled.result.state_types == []
     path = _write(tmp_path, _DEAD_HANDLER)
     assert _wasi(tmp_path, path).returncode == 0
     ran = pipeline.cli("run", "--target", "wasi-p2", path)
@@ -279,7 +271,6 @@ def test_repro_a_dropped_state_row_declares_no_cell(tmp_path: Path) -> None:
     assert "E602" in {d.error_code for d in compiled.warnings}
     assert compiled.exports == ["main"]
     assert _cells(compiled.wat) == (set(), set())
-    assert compiled.result.state_types == []
     path = _write(tmp_path, _DEAD_ROW)
     assert _wasi(tmp_path, path).returncode == 0
     ran = pipeline.cli("run", "--target", "wasi-p2", path)
@@ -317,7 +308,7 @@ def test_repro_an_exn_handler_with_state_handlers_in_both_arms_loads() -> None:
 
 def test_repro_the_io_pre_scan_is_gone() -> None:
     """The issue's third member: `_scan_io_ops` is deleted, and of the
-    compilability checks only the two declarations touch the module's cells
+    compilability checks only the declarations touch the module's cells
     and tags, which the per-function and closure merges call with what the
     emitted code used."""
     import ast as pyast
@@ -330,9 +321,9 @@ def test_repro_the_io_pre_scan_is_gone() -> None:
         node.name for node in pyast.walk(tree)
         if isinstance(node, pyast.FunctionDef)
         and any(isinstance(sub, pyast.Attribute)
-                and sub.attr in ("_state_types", "_exn_types")
+                and sub.attr in ("_state_cells", "_exn_types")
                 for sub in pyast.walk(node))}
-    assert touching == {"_declare_state_cell", "_declare_exn_tag"}, touching
+    assert touching == {"_declare_used", "_declare_exn_tag"}, touching
 
 
 # ---------------------------------------------------------------------

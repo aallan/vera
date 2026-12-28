@@ -497,22 +497,17 @@ class FunctionCompilationMixin:
         if not self._is_compilable(decl):
             return None
 
-        # Build effect_ops mapping for State<T> and Exn<E> operations.
-        # Composite type args (`Tuple<Int, Int>`, `Option<Int>`) are routed
-        # through the injective `mangle_type_name` escaper (#775/#914 B) so
-        # the `state_*`/`exn_*` WAT identifiers stay legal — raw `<`, `>`,
-        # `,`, ` ` are illegal in a WAT identifier.  Shadowing is NOT
-        # filtered into these registries (#1284): they record which cell
-        # each op name reaches, and whether a given call site IS the op is
+        # The cell each State<T> and Exn<E> operation of the row reaches.
+        # Shadowing is NOT filtered into these registries (#1284): they record
+        # which cell each op name reaches, and whether a given call site IS the op is
         # asked at that site, through `_bare_call_denotes_op`.  Withholding
         # the entry here answered both questions with one table and made the
         # second answer unavailable — `State.get(())` in a function that
         # also declares `fn get` compiled to `call $vera.get` and failed to
         # link.
-        effect_ops: dict[str, tuple[str, bool]] = {}
         effect_op_cells: dict[str, CellNames] = {}
-        # #1285: cell family -> getter import, for `new(State<T>)`.
-        state_getters: dict[str, str] = {}
+        # #1285: cell family -> cell, for `new(State<T>)`.
+        row_cells: dict[str, CellNames] = {}
         if isinstance(decl.effect, ast.EffectSet):
             # SOURCE ORDER, first wins — the checker's rule for a bare op
             # (spec §7.4) and for its type arguments, so the two agree on
@@ -520,7 +515,7 @@ class FunctionCompilationMixin:
             # carry two instantiations of one effect (§7.3.3:
             # `effects(<State<Int>, State<Bool>>)` is two independent
             # cells); this loop used to let the LAST one overwrite the
-            # first, emitting `state_get_Bool` (i32) where the checker had
+            # first, reading the `Bool` cell (i32) where the checker had
             # typed the call `Int` (i64) — invalid WASM from a check-green
             # program.  Every assignment below is therefore guarded on the
             # op name not already being mapped.
@@ -531,45 +526,32 @@ class FunctionCompilationMixin:
                     # role: the nameability gate.
                     type_name = type_expr_slot_name(eff.type_args[0])
                     if type_name:
-                        # The import NAME keys on the resolved cell FAMILY
-                        # (the family the handler lowering names, #1205
-                        # / #1209).
-                        # IDENTITY names the import; REPRESENTATION is
-                        # recorded beside it so a `put` call site can
-                        # pick its #1203 write guard without slicing
-                        # the family back out of the mangled name
+                        # The resolved cell FAMILY (the one the handler
+                        # lowering names, #1205 / #1209) is its IDENTITY;
+                        # its REPRESENTATION is recorded beside it so a
+                        # `put` call site can pick its #1203 write guard
                         # (#1218).
                         cell = CellNames(
                             family=self._family_name_te(eff.type_args[0]),
                             base=self._family_base_te(eff.type_args[0]),
                             type_expr=eff.type_args[0],
                         )
-                        mangled = mangle_type_name(cell.family)
-                        # #1285: the family-keyed getter, recorded for EVERY
+                        # #1285: the family-keyed cell, recorded for EVERY
                         # State in the row rather than only the first.  A
                         # `new(State<T>)` in a postcondition names its family
                         # the way `old(State<T>)` does, so it reads this
-                        # table; the name-keyed `effect_ops["get"]` beside it
+                        # table; the name-keyed `effect_op_cells["get"]`
                         # stays source-order-first-wins, which is the right
                         # rule for a bare `get(())` that names no family and
                         # the wrong one for a contract that does.
-                        state_getters.setdefault(
-                            cell.family, f"$vera.state_get_{mangled}")
-                        if "get" not in effect_ops:
-                            effect_ops["get"] = (
-                                f"$vera.state_get_{mangled}", False
-                            )
-                            effect_op_cells["get"] = cell
-                        if "put" not in effect_ops:
-                            effect_ops["put"] = (
-                                f"$vera.state_put_{mangled}", True
-                            )
-                            effect_op_cells["put"] = cell
+                        row_cells.setdefault(cell.family, cell)
+                        effect_op_cells.setdefault("get", cell)
+                        effect_op_cells.setdefault("put", cell)
                 elif (isinstance(eff, ast.EffectRef) and eff.name == "Exn"
                         and eff.type_args and len(eff.type_args) == 1):
                     type_name = type_expr_slot_name(eff.type_args[0])
-                    if type_name and "throw" not in effect_ops:
-                        # The tag name resolves like the State import
+                    if type_name and "throw" not in effect_op_cells:
+                        # The tag name resolves like the State cell's
                         # family (matching `_check_exn_type`, #1205/#1209).
                         # IDENTITY names the tag; REPRESENTATION rides
                         # beside it in `effect_op_cells` exactly as the
@@ -581,16 +563,11 @@ class FunctionCompilationMixin:
                         # The payload's TYPE EXPRESSION rides along (#1268):
                         # the throw call site guards a refined payload by
                         # lowering its predicate, which neither name carries.
-                        exn_cell = CellNames(
+                        effect_op_cells["throw"] = CellNames(
                             family=self._family_name_te(eff.type_args[0]),
                             base=self._family_base_te(eff.type_args[0]),
                             type_expr=eff.type_args[0],
                         )
-                        effect_ops["throw"] = (
-                            f"$exn_{mangle_type_name(exn_cell.family)}",
-                            False,
-                        )
-                        effect_op_cells["throw"] = exn_cell
 
         # #1436: the by-name projections, scoped to the namespace whose
         # body is compiling.  Flattening `_adt_layouts` across every
@@ -612,9 +589,8 @@ class FunctionCompilationMixin:
             checks=self._emitted_checks,
             # #1695: the one obligation table every guard site reads.
             obligations=self._obligations,
-            effect_ops=effect_ops,
             effect_op_cells=effect_op_cells,
-            state_getters=state_getters,
+            row_cells=row_cells,
             ctor_layouts=ctor_layouts,
             # #1414: the LIVE nested map, not a copy of it — the flat
             # `ctor_layouts` above is already derived from it, and a

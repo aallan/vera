@@ -8,7 +8,8 @@ WASI 0.2 interfaces.  The artefact runs under any stock wasip2 host
 (`wasmtime run`, wasmtime-py's `component.Linker.add_wasip2()`) with no
 Vera-specific host bindings.
 
-A program that handles an exception (`handle[Exn<E>]`, Section 7.7.2)
+A program with an effect handler (`handle[Exn<E>]` or `handle[State<T>]`,
+Section 7.7.2)
 compiles to WebAssembly's exception-handling instructions, in both
 worlds.  The `wasmtime` command leaves them off by default (measured on
 46.0.1) and refuses the component at load with `exceptions proposal not
@@ -24,9 +25,10 @@ vera run --target wasi-p2 program.vera       # execute under the built-in wasip2
 
 **Status: Partially implemented.**  The target covers the **IO and Random host
 families** (Section 13.4).  It is not a blanket "WASI 0.2 compliant"
-mode: a program using any other host family (Http, Inference, DB, State, Async) is rejected with a diagnostic
+mode: a program using any other host family (Http, Inference, DB, Async) is rejected with a diagnostic
 naming the unsupported family, never silently compiled against the core
-target instead.  `Map` and `Set` are the module's own code (Section 9.4.3)
+target instead.  A `State<T>` cell is a global of the module (Section 12.4.2)
+and needs no host, so a program with `State` runs in both worlds.  `Map` and `Set` are the module's own code (Section 9.4.3)
 and run in both worlds at every instance, and so are `json_parse` and
 `json_stringify` (Section 9.7.1), the regular expressions (Section 9.6.20), the
 `Decimal` functions (Section 9.7.2), the five Markdown functions (Section 9.7.3), the logarithms and trigonometric functions

@@ -1,5 +1,5 @@
 -- The `with` type and State<T>'s T are not cross-checked: declare the cell as
--- @Int while the effect's T (and the host cell) is Nat.
+-- @Int while the effect's T (and the cell) is Nat.
 public fn t(@Int -> @Bool)
   requires(true)
   ensures(true)

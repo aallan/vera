@@ -622,7 +622,7 @@ class TestEffects:
         assert "syntax keyword veraAdtType GammaType\n" in vim
         assert "syntax keyword veraConstructor MkGamma\n" in vim
         roster = (root / RL.ROSTER).read_text(encoding="utf-8")
-        assert '["gamma_op", "gamma", ""],' in roster
+        assert '["gamma_op", "gamma"],' in roster
         spec = (root / RL.SPEC).read_text(encoding="utf-8")
         assert "| `abs` | `Gamma -> Gamma` |" in spec
         assert "- `Eq`: `Gamma`.\n" in spec and "- `Delta`.\n" in spec
@@ -637,8 +637,8 @@ class TestEffects:
 #: built-in and each signature table's effect with one operation.
 _PLANTED_BUILTINS = """\
 class _Row:
-    def __init__(self, name, family, instance=""):
-        self.name, self.family, self.instance = name, family, instance
+    def __init__(self, name, family):
+        self.name, self.family = name, family
 
 
 class _Signature:
@@ -1182,18 +1182,18 @@ class TestRegistryBlocks:
 
     def test_the_roster_renders_each_row(self, tmp_path: Path) -> None:
         root = _tree(tmp_path)
-        rows = [("print", "io", ""), ("map_get", "map", "kv"), ("state_get", "state", "cell")]
+        rows = [("print", "io"), ("http_get", "http")]
         blocks, errors = RL.plan(root, host_rows=rows)
         assert errors == []
         roster = _rendered(blocks)[(RL.ROSTER, "host-imports")]
         assert re.findall(r'^  \[(.*)\],$', roster, re.MULTILINE) == [
-            '"print", "io", ""', '"map_get", "map", "kv"', '"state_get", "state", "cell"']
+            '"print", "io"', '"http_get", "http"']
 
     def test_one_more_row_changes_only_the_roster(self, tmp_path: Path) -> None:
         root = _tree(tmp_path)
-        rows = [("print", "io", "")]
+        rows = [("print", "io")]
         before, _ = RL.plan(root, host_rows=rows)
-        after, _ = RL.plan(root, host_rows=[*rows, ("gamma", "gamma", "")])
+        after, _ = RL.plan(root, host_rows=[*rows, ("gamma", "gamma")])
         moved = [b.name for b, c in zip(before, after) if b.new != c.new]
         assert moved == ["host-imports"]
 

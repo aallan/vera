@@ -49,7 +49,7 @@ from typing import Any, ClassVar
 
 import pytest
 
-from tests.codegen_helpers import wat_calls, wat_fn_body, wat_fn_names
+from tests.codegen_helpers import wat_calls, wat_cell, wat_fn_body, wat_fn_names
 from tests.module_fixture_helpers import build_multi_module, module_value
 from vera import ast
 from vera.codegen.core import CodeGenerator
@@ -237,7 +237,8 @@ class TestPrivateImportRoute:
             {"lib.vera": _lib("private"), "main.vera": _main("(touch)")},
         )
         main_body = wat_fn_body(result.wat, "main")
-        assert wat_calls(main_body, "vera.state_get_Int")
+        # The first read is the handler's save of the enclosing value.
+        assert main_body.count("global.get $state_Int") > 1
         assert not wat_calls(main_body, "get")
         # The module's own body is the control: its private helper is still
         # in ITS scope, so that call must survive, naming the helper's link
@@ -1078,7 +1079,7 @@ public fn touch(@Unit -> @Int)
         template = wat_fn_body(result.wat, "holder")
         # The helper under its link name (#1694).
         assert wat_calls(template, "holder$where$get")
-        assert not wat_calls(template, "vera.state_get_Int")
+        assert not wat_cell(template, "get", "Int")
         # And the clone the call site actually reaches answers the same.
         assert module_value(result) == ("ok", LIB)
 
@@ -1116,7 +1117,7 @@ where {{
         assert not cg_errors, f"codegen errors: {cg_errors}"
         helper = wat_fn_body(result.wat, "holder$where$a")
         assert wat_calls(helper, "holder$where$get")
-        assert not wat_calls(helper, "vera.state_get_Int")
+        assert not wat_cell(helper, "get", "Int")
         assert module_value(result) == ("ok", LIB)
 
     def test_an_imported_generic_is_emitted_only_as_clones(
@@ -1137,7 +1138,7 @@ where {{
         )
         clone = wat_fn_body(result.wat, "mod$lib$holder$Bool")
         assert wat_calls(clone, "mod$lib$holder$Bool$where$get")
-        assert not wat_calls(clone, "vera.state_get_Int")
+        assert not wat_cell(clone, "get", "Int")
         assert module_value(result) == ("ok", LIB)
 
     def test_importer_bare_get_is_still_the_cell(

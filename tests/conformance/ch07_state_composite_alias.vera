@@ -2,7 +2,7 @@
 -- Section 7.5).  Tests: `State<MaybeInt>` with `type MaybeInt = Option<Int>`
 -- names the `Option<Int>` cell family — the family is the cell the CHECKER
 -- typed, which resolves an effect instance's type arguments in full, so one
--- host cell and one set of `state_*_Option_LInt_R` imports serve both
+-- global, `vera.state.Option<Int>`, serves both
 -- spellings (#1209).  Covers the get/put roundtrip and a `match get(())`
 -- scrutinee, whose i64 result has to arrive through that same family.
 type MaybeInt = Option<Int>;

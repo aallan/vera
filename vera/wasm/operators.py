@@ -13,7 +13,6 @@ from vera.obligations.table import Evaluation, Row, return_leaves
 from vera.types import STRING, TO_STRING_BUILTINS
 from vera.skip import CodegenInvariantError, CodegenSkip
 from vera.wasm.helpers import (
-    CellNames,
     WasmSlotEnv,
     field_layout,
     state_type_arg,
@@ -2153,33 +2152,29 @@ class OperatorsMixin:
         return [f"local.get {local_idx}"]
 
     def _translate_new_expr(self, expr: ast.NewExpr) -> list[str] | None:
-        """Translate new(State<T>) → call state_get to read current value."""
+        """Translate new(State<T>) → a read of the cell's current value."""
         state_type_arg(expr.effect_ref)  # shape validation; raises otherwise
         # Keyed by the cell FAMILY, exactly as `_translate_old_expr` above
         # keys the snapshot map — one derivation, `_state_effect_family`, on
         # both sides of the same `ensures` clause (#1285).  This used to read
-        # the name-keyed `_effect_ops["get"]`, which holds whichever family
+        # the name-keyed `_effect_op_cells["get"]`, which holds whichever family
         # the ROW registered first: under `effects(<State<Int>, State<Bool>>)`
-        # a `new(State<Bool>)` took `state_get_Int`, feeding an i64 into the
+        # a `new(State<Bool>)` read the `Int` cell, feeding an i64 into the
         # Bool comparison's `i32.eq` — check-green, verify-green, and dead at
         # load with wasmtime's raw type mismatch.  A bare `get(())` names no
         # family and so is right to read the name-keyed registry; a contract
         # names one and must not.
         family = self._state_effect_family(expr.effect_ref)
-        call_target = self._state_getters.get(family)
-        if call_target is None:
+        cell = self._row_cells.get(family)
+        if cell is None:
             # The `old()` twin above, reached the same way and pinned beside
             # it: a contract naming a family the row does not declare has no
             # cell to read.  Pre-#1285 this branch could not fire, because
-            # the name-keyed lookup found SOME getter and read the wrong
+            # the name-keyed lookup found SOME cell and read the wrong
             # cell — the defect, in its purest form.
             raise CodegenInvariantError(
-                f"new(State<{family}>) has no registered state getter", expr)
-        # The read calls the cell, so it records it (#1744).
-        self._use_cell(CellNames(
-            family=family, base=self._state_effect_family_base(expr.effect_ref),
-            type_expr=state_type_arg(expr.effect_ref)))
-        return [f"call {call_target}"]
+                f"new(State<{family}>) names no cell of the function's row", expr)
+        return [f"global.get {self._use_cell(cell).symbol}"]
 
     # -----------------------------------------------------------------
     # @Nat subtraction underflow guard (#520)

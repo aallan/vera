@@ -44,7 +44,7 @@ private fn unchanged(@Unit -> @Int)
 }
 
 -- The alias hop: State<Count> resolves to the Nat family, which is the key both
--- the import registry and the old() snapshot map use.
+-- the module's cells and the old() snapshot map use.
 private fn through_alias(@Unit -> @Int)
   requires(true)
   ensures(new(State<Count>) == 9)

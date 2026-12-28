@@ -265,7 +265,7 @@ def _resolve_trap_frames(
     }
     _BUILTIN_PREFIXES = (
         "exn_",        # generated exception throwers ($exn_String etc.)
-        "vera.",       # host imports ($vera.print, $vera.state_get_*, ...)
+        "vera.",       # host imports ($vera.print, $vera.http_get, ...)
         "closure_sig_",  # synthetic closure signatures
     )
 

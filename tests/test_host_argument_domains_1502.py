@@ -49,7 +49,6 @@ pytestmark = pytest.mark.matrix(decides=[
     "vera/builtin_domains.py",
     "vera/obligations/table.py",
     "vera/codegen/api.py",
-    "vera/runtime/state.py",
 ])
 
 MIN, MAX = -(1 << 63), (1 << 63) - 1
@@ -78,17 +77,6 @@ class Operation:
     #: the domain.
     refused: str
     admits: Callable[[int], bool]
-    #: The host families a WASI component implements the operation for.
-    wasi: bool = True
-
-
-def _state(cell: str) -> Callable[[str], str]:
-    return lambda n: _main(
-        f"  let @{cell} = handle[State<{cell}>](@{cell} = 7) {{\n"
-        f"    get(@Unit) -> {{ resume(@{cell}.0) }},\n"
-        f"    put(@{cell}) -> {{ resume(()) }}\n"
-        f"  }} in {{\n    put({n});\n    get(())\n  }};\n"
-        f"  IO.print(int_to_string(@{cell}.0))")
 
 
 OPERATIONS = {
@@ -97,14 +85,11 @@ OPERATIONS = {
     "IO.sleep": Operation(
         lambda n: _main(f'  IO.sleep({n});\n  IO.print("woke")'),
         "E503", lambda n: n >= 0),
-    "State.put": Operation(
-        _state("Int"), "", lambda n: True, wasi=False),
 }
 
 #: The families whose rows serve nothing a program calls: a check's two
-#: signals, the handles a host issued and the module gives back, and the
-#: scope of a `State` handler.
-INTERNAL_FAMILIES = {"contract", "trap", "wrap", "state"}
+#: signals, and the handles a host issued and the module gives back.
+INTERNAL_FAMILIES = {"contract", "trap", "wrap"}
 
 NUMERIC = (INT, NAT, BYTE, FLOAT64)
 
@@ -112,7 +97,7 @@ NUMERIC = (INT, NAT, BYTE, FLOAT64)
 def test_every_numeric_host_operation_is_listed() -> None:
     """Read two ways, so neither a declared type nor a WAT type alone lets a
     row by: the operations whose declared parameters hold a number, and the
-    imports that take a 64-bit word or a cell's."""
+    imports that take a 64-bit word."""
     defined = set(library_operations())
     declared = {
         f"{effect.name}.{op.name}"
@@ -121,7 +106,7 @@ def test_every_numeric_host_operation_is_listed() -> None:
         if (effect.name, op.name) not in defined
         and any(base_type(p) in NUMERIC for p in op.param_types)}
     words = {row.serves for row in HOST_IMPORTS
-             if {"i64", "f64", "C"} & set(row.params)}
+             if {"i64", "f64"} & set(row.params)}
     assert declared | words == set(OPERATIONS)
 
 
@@ -131,7 +116,7 @@ def test_every_import_that_serves_nothing_is_internal() -> None:
     unserved = [row for row in HOST_IMPORTS if not row.serves]
     assert {row.family for row in unserved} == INTERNAL_FAMILIES
     assert not [row.name for row in unserved
-                if {"i64", "f64", "C"} & set(row.params)]
+                if {"i64", "f64"} & set(row.params)]
 
 
 # =====================================================================
@@ -269,16 +254,10 @@ def test_every_host_does_the_same(
         monkeypatch: pytest.MonkeyPatch) -> None:
     op, n = OPERATIONS[operation], VALUES[value]
     source = op.program(_literal(n))
-    if host == "wasi" and not op.wasi:
-        with pytest.raises(ValueError, match="host family: state"):
-            _wasi(source, tmp_path, monkeypatch)
-        return
     did = _RUN[host](source, tmp_path, monkeypatch)
     if operation == "IO.exit":
         # A WASI 0.2 host is told ok or err (spec §13.6).
         assert did.status == (min(n, 1) if host == "wasi" else n)
-    elif operation == "State.put":
-        assert did.stdout == str(n)
     else:
         if host == "browser":  # its clock doubles until the deadline is past
             assert (did.slept is None) if n == 0 else float(n) <= did.slept < 2 * n + 2

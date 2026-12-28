@@ -19,8 +19,8 @@
 // Architecture:
 //   init() introspects the WASM module's imports via WebAssembly.Module.imports()
 //   and dynamically builds the import object.  Only bindings for imports the
-//   module actually declares are registered.  State<T> types are pattern-matched
-//   from state_get_*/state_put_* import names.
+//   module actually declares are registered.  A State<T> cell needs none: it
+//   is a global the module exports, which getState() reads.
 //
 // CRITICAL: Never cache TypedArray views across WASM calls — memory.buffer
 // can detach on memory.grow.  Always re-read memory.buffer before each access.
@@ -221,13 +221,6 @@ const TRAP_TABLE = {
 // scripts/render_lists.py writes this block.
 const PAIR_BYTES = 8;
 // render_lists:end element-sizes
-const stateCells = {}; // State<T> stacks: { TypeName: [value, ...] } — top is [-1]
-// #920: the WASM value type (`i32`/`i64`/`f64`) of each State<T> cell, keyed
-// by the mangled type suffix — the SAME key as `stateCells`.  Populated from
-// the module's own `state_*` import declarations in `buildImportObject`, this
-// is the authoritative scalar-vs-pointer distinction the default cell value
-// must respect (see `stateDefaultFor`).
-const stateWasmTypes = {};
 let stdinGiven = false;              // Whether init() was given stdin (#1731)
 let stdinBytes = new Uint8Array(0);  // Standard input not yet read, as bytes
 let stdinAt = 0;                     // The next of them to read
@@ -744,217 +737,44 @@ const IO_BINDINGS = {
   stderr: hostStderr,
 };
 
-// #920: WASM value types, as encoded in the type section.
-const _WASM_I32 = 0x7f;
-const _WASM_I64 = 0x7e;
-const _WASM_F64 = 0x7c;
-
-/**
- * The correct initial value for a fresh State<T> cell, keyed on the WASM value
- * type of the cell's `state_*` host imports (#920).
- *
- * Node/browser WASM boundary coercion is strict and type-specific: an `i64`
- * result MUST be a JS BigInt (a plain number throws), while `i32`/`f64` results
- * MUST be plain numbers (a BigInt throws).  So the default is NOT "float vs
- * everything else" — it is exactly what `vera/runtime/state.py`'s
- * `_DEFAULT_STATE[wasm_t]` picks natively:
- *   - f64  → 0.0   (bare `State<Float64>`)
- *   - i64  → 0n    (bare `State<Int>` / `State<Nat>`)
- *   - i32  → 0     (heap pointers: every composite/ADT `State<T>`, and
- *                   `State<Bool>` / `State<Byte>`) — a NULL pointer, as number.
- * The pre-#920 `key.includes('Float')` heuristic mis-seeded composite pointer
- * cells whose mangled suffix lacked `Float` (e.g. `State<Option<Int>>`) with a
- * BigInt, which threw on the `i32` import the moment the default was read.
- *
- * @param {string} key Mangled type suffix (the `stateCells` / `stateWasmTypes`
- *   key), e.g. `Int`, `Tuple_LFloat64_CInt_R`.
- * @returns {number|bigint}
- */
-function stateDefaultFor(key) {
-  const wt = stateWasmTypes[key];
-  if (wt === _WASM_F64) return 0.0;
-  if (wt === _WASM_I64) return BigInt(0);
-  // i32 (heap pointer / Bool / Byte) — and the defensive fallback for a key
-  // whose type was never recorded — take the plain-number null/zero default.
-  return 0;
-}
-
-/**
- * Record the WASM value type of every `state_*` host import into
- * `stateWasmTypes`, keyed by mangled type suffix (#920).
- *
- * The compiled `WebAssembly.Module` does not expose function signatures via
- * `WebAssembly.Module.imports()` (only `{module, name, kind}`), so this reads
- * the type + import sections of the raw module bytes directly.  Each
- * `state_get_<suffix>` import is `() -> wt` and `state_put_<suffix>` is
- * `(wt) -> ()`; both carry the same `wt`, which is the authoritative
- * scalar-vs-pointer type the cell default must match.
- *
- * A parse failure (truncated / unexpected bytes) leaves `stateWasmTypes`
- * as-is; unrecorded keys then fall back to the `i32`/number default in
- * `stateDefaultFor`, which is correct for every pointer-typed composite.
- *
- * @param {Uint8Array} bytes Raw WASM module bytes.
- */
-function recordStateWasmTypes(bytes) {
-  try {
-    let off = 8; // skip 4-byte magic + 4-byte version
-
-    const readU32 = () => {
-      let result = 0, shift = 0, byte;
-      do {
-        byte = bytes[off++];
-        result |= (byte & 0x7f) << shift;
-        shift += 7;
-      } while (byte & 0x80);
-      return result >>> 0;
-    };
-
-    // funcTypes[i] = the sole result/param value type of type i, or null if it
-    // is not a single-value 0->1 / 1->0 signature (state imports only use those).
-    const funcTypes = [];
-    const readValType = () => bytes[off++]; // single-byte numeric value type
-
-    while (off < bytes.byteLength) {
-      const sectionId = bytes[off++];
-      const sectionLen = readU32();
-      const sectionEnd = off + sectionLen;
-      if (sectionId === 1) {
-        // Type section
-        const count = readU32();
-        for (let i = 0; i < count; i++) {
-          const form = bytes[off++]; // 0x60 = func
-          if (form !== 0x60) { off = sectionEnd; break; }
-          const nParams = readU32();
-          const params = [];
-          for (let p = 0; p < nParams; p++) params.push(readValType());
-          const nResults = readU32();
-          const results = [];
-          for (let r = 0; r < nResults; r++) results.push(readValType());
-          // state_get: 0 params, 1 result; state_put: 1 param, 0 results.
-          if (nParams === 0 && nResults === 1) funcTypes.push(results[0]);
-          else if (nParams === 1 && nResults === 0) funcTypes.push(params[0]);
-          else funcTypes.push(null);
-        }
-      } else if (sectionId === 2) {
-        // Import section
-        const count = readU32();
-        for (let i = 0; i < count; i++) {
-          const modLen = readU32();
-          const modName = decoder.decode(bytes.subarray(off, off + modLen));
-          off += modLen;
-          const nmLen = readU32();
-          const name = decoder.decode(bytes.subarray(off, off + nmLen));
-          off += nmLen;
-          const kind = bytes[off++];
-          if (kind === 0x00) {
-            // function import: typeidx follows
-            const typeIdx = readU32();
-            if (modName === 'vera') {
-              const m = name.match(/^state_(?:get|put)_(.+)$/);
-              if (m && funcTypes[typeIdx] != null) {
-                stateWasmTypes[m[1]] = funcTypes[typeIdx];
-              }
-            }
-          } else if (kind === 0x01) {
-            // table: reftype + limits
-            off++; // reftype
-            const flags = bytes[off++];
-            readU32(); // min
-            if (flags & 0x01) readU32(); // max
-          } else if (kind === 0x02) {
-            // memory: limits
-            const flags = bytes[off++];
-            readU32(); // min
-            if (flags & 0x01) readU32(); // max
-          } else if (kind === 0x03) {
-            // global: valtype + mutability
-            off++; // valtype
-            off++; // mutability
-          } else if (kind === 0x04) {
-            // tag: attribute + typeidx
-            off++; // attribute
-            readU32(); // typeidx
-          }
-        }
-        // Imports parsed — no later section matters for state types.
-        return;
-      }
-      off = sectionEnd;
-    }
-  } catch {
-    // Leave stateWasmTypes as-is; stateDefaultFor's i32 fallback is safe.
-  }
-}
-
 // render_lists:begin host-imports
 // The host imports a module can declare: one row of HOST_IMPORTS in
-// vera/builtins.py each, its name, its family, and how a declared
-// import names an instance of it ("" for none; "k", "v", "kv" or
-// "e" for a Map or Set row named by its key, value or element tag, as
-// `map_insert$ks_vi`; "cell" for a State row named by its cell, as
-// `state_get_Int`).  scripts/render_lists.py writes this block.
+// vera/builtins.py each, its name and its family.
+// scripts/render_lists.py writes this block.
 const HOST_IMPORT_ROWS = new Map([
-  ["args", "io", ""],
-  ["exit", "io", ""],
-  ["get_env", "io", ""],
-  ["print", "io", ""],
-  ["read_bytes", "io", ""],
-  ["read_key_byte", "io", ""],
-  ["read_stdin_byte", "io", ""],
-  ["sleep", "io", ""],
-  ["stderr", "io", ""],
-  ["time", "io", ""],
-  ["write_bytes", "io", ""],
-  ["host_decref_handle", "wrap", ""],
-  ["http_get", "http", ""],
-  ["http_post", "http", ""],
-  ["async_http_get", "async", ""],
-  ["async_http_post", "async", ""],
-  ["async_await", "async", ""],
-  ["inference_complete", "inference", ""],
-  ["db_query", "db", ""],
-  ["db_execute", "db", ""],
-  ["random_bits", "random", ""],
-  ["contract_fail", "contract", ""],
-  ["trap", "trap", ""],
-  ["state_get", "state", "cell"],
-  ["state_put", "state", "cell"],
-  ["state_push", "state", "cell"],
-  ["state_pop", "state", "cell"],
-].map(([name, family, instance]) => [name, { name, family, instance }]));
+  ["args", "io"],
+  ["exit", "io"],
+  ["get_env", "io"],
+  ["print", "io"],
+  ["read_bytes", "io"],
+  ["read_key_byte", "io"],
+  ["read_stdin_byte", "io"],
+  ["sleep", "io"],
+  ["stderr", "io"],
+  ["time", "io"],
+  ["write_bytes", "io"],
+  ["host_decref_handle", "wrap"],
+  ["http_get", "http"],
+  ["http_post", "http"],
+  ["async_http_get", "async"],
+  ["async_http_post", "async"],
+  ["async_await", "async"],
+  ["inference_complete", "inference"],
+  ["db_query", "db"],
+  ["db_execute", "db"],
+  ["random_bits", "random"],
+  ["contract_fail", "contract"],
+  ["trap", "trap"],
+].map(([name, family]) => [name, { name, family }]));
 // render_lists:end host-imports
 
-/**
- * The registry row a declared import is an instance of, or undefined: the
- * row's own name, an instance's (`map_insert$ks_vi`), or a State cell's, the
- * row's name and the cell's type (`state_get_Int`), as `host_import` reads
- * them in vera/builtins.py.
- *
- * @param {string} name A `vera` import's name.
- */
-function hostImportRow(name) {
-  const row = HOST_IMPORT_ROWS.get(name.split('$')[0]);
-  if (row !== undefined) return row;
-  for (const candidate of HOST_IMPORT_ROWS.values()) {
-    if (candidate.instance === 'cell' && name.startsWith(`${candidate.name}_`)) {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
-function buildImportObject(module, moduleBytes) {
+function buildImportObject(module) {
   const imports = { vera: {} };
   const needed = new Set();
 
   for (const imp of WebAssembly.Module.imports(module)) {
     if (imp.module === 'vera') needed.add(imp.name);
   }
-
-  // #920: learn each State<T> cell's WASM value type from the module's own
-  // import declarations, so the default cell value matches the native host.
-  if (moduleBytes) recordStateWasmTypes(moduleBytes);
 
   // IO bindings
   for (const [name, fn] of Object.entries(IO_BINDINGS)) {
@@ -974,44 +794,6 @@ function buildImportObject(module, moduleBytes) {
   // The Random effect's bits, and the String hash's key
   if (needed.has('random_bits')) {
     imports.vera.random_bits = hostRandomBits;
-  }
-
-  // State<T> bindings — dynamically created from import names.
-  // stateCells[key] is a stack; top is the active cell for the current handler.
-  for (const name of needed) {
-    const getMatch = name.match(/^state_get_(.+)$/);
-    if (getMatch) {
-      const key = getMatch[1];
-      if (!(key in stateCells)) {
-        stateCells[key] = [stateDefaultFor(key)];
-      }
-      imports.vera[name] = () => stateCells[key][stateCells[key].length - 1];
-    }
-    const putMatch = name.match(/^state_put_(.+)$/);
-    if (putMatch) {
-      const key = putMatch[1];
-      if (!(key in stateCells)) {
-        stateCells[key] = [stateDefaultFor(key)];
-      }
-      imports.vera[name] = (val) => { stateCells[key][stateCells[key].length - 1] = val; };
-    }
-    const pushMatch = name.match(/^state_push_(.+)$/);
-    if (pushMatch) {
-      const key = pushMatch[1];
-      const def = stateDefaultFor(key);
-      if (!(key in stateCells)) {
-        stateCells[key] = [def];
-      }
-      imports.vera[name] = () => { stateCells[key].push(def); };
-    }
-    const popMatch = name.match(/^state_pop_(.+)$/);
-    if (popMatch) {
-      const key = popMatch[1];
-      if (!(key in stateCells)) {
-        stateCells[key] = [stateDefaultFor(key)];
-      }
-      imports.vera[name] = () => { if (stateCells[key].length > 1) stateCells[key].pop(); };
-    }
   }
 
   // #573: host_decref_handle is called from Phase 2c of $gc_collect for
@@ -1196,7 +978,7 @@ function buildImportObject(module, moduleBytes) {
   // #735: every import the module declares is a row of the built-in
   // registry, and is bound.
   for (const name of needed) {
-    const row = hostImportRow(name);
+    const row = HOST_IMPORT_ROWS.get(name);
     if (row === undefined) {
       throw new Error(
         `the module imports vera.${name}, which no row of the built-in registry`
@@ -1243,23 +1025,18 @@ export async function init(wasmSource, options = {}) {
   if (options.env) envVars = { ...options.env };
 
   let module;
-  let moduleBytes; // #920: raw bytes, for state-import type reflection
   if (wasmSource instanceof ArrayBuffer || ArrayBuffer.isView(wasmSource)) {
     // Node.js path: raw bytes
-    moduleBytes = ArrayBuffer.isView(wasmSource)
-      ? new Uint8Array(wasmSource.buffer, wasmSource.byteOffset, wasmSource.byteLength)
-      : new Uint8Array(wasmSource);
     module = await WebAssembly.compile(wasmSource);
   } else {
     // Browser path: URL or Response
     const url = wasmSource ?? new URL('./module.wasm', import.meta.url);
     const response = url instanceof Response ? url : await fetch(url);
     const bytes = await response.arrayBuffer();
-    moduleBytes = new Uint8Array(bytes);
     module = await WebAssembly.compile(bytes);
   }
 
-  const importObject = buildImportObject(module, moduleBytes);
+  const importObject = buildImportObject(module);
   const instance = await WebAssembly.instantiate(module, importObject);
   wasm = instance.exports;
 }
@@ -1318,20 +1095,32 @@ export function clearStderr() {
   stderrCapture.clear();
 }
 
-/** Return current State<T> top-of-stack values. */
+// What the runtime's name for a State<T> cell's exported global starts with:
+// the name of the cell's type follows (spec §12.4.2).  Mirrors
+// `vera.runtime.STATE_EXPORT`.
+const STATE_EXPORT = 'state.';
+
+/** The module's State<T> cells: each exported global, with its type's name. */
+function* exportedCells() {
+  const prefix = RUNTIME_EXPORT_PREFIX + STATE_EXPORT;
+  for (const [name, cell] of Object.entries(wasm ?? {})) {
+    if (name.startsWith(prefix)) yield [name.slice(prefix.length), cell];
+  }
+}
+
+/** Return the current value of each State<T> cell, by the cell's type. */
 export function getState() {
   const result = {};
-  for (const [k, v] of Object.entries(stateCells)) {
-    const top = v[v.length - 1];
-    result[k] = typeof top === 'bigint' ? Number(top) : top;
+  for (const [type, { value }] of exportedCells()) {
+    result[type] = typeof value === 'bigint' ? Number(value) : value;
   }
   return result;
 }
 
-/** Reset all State<T> stacks to a single default cell. */
+/** Set every State<T> cell to zero, the value a module starts it at. */
 export function resetState() {
-  for (const key of Object.keys(stateCells)) {
-    stateCells[key] = [stateDefaultFor(key)];
+  for (const [, cell] of exportedCells()) {
+    cell.value = typeof cell.value === 'bigint' ? 0n : 0;
   }
 }
 

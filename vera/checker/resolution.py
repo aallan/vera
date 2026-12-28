@@ -992,7 +992,7 @@ class ResolutionMixin:
                 f"'{ref.name}' without a type argument: {ref.name}<T> names "
                 f"the type of its {cell}.",
                 rationale=(
-                    "State<T> is lowered as a host cell holding a T, and "
+                    "State<T> is lowered as a global that holds a T, and "
                     "Exn<E> as a WebAssembly exception tag carrying an E.  "
                     "The type argument is the cell's type or the payload's, "
                     "so an entry without one gives code generation nothing "

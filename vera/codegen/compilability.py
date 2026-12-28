@@ -21,13 +21,12 @@ from vera.lowering import (
 from vera.narrowing import MEMORY_EFFECTS
 from vera.monomorphize import mangle_type_name
 from vera.wasm import WasmContext
-from vera.wasm.helpers import CellNames
 
 MAX_CELL_FAMILY_SYMBOL = 4096
 """Longest mangled State/Exn cell family symbol the compiler will emit.
 
-A State cell family becomes the module AND field string of four WASM
-imports, and the binary format caps a single name string at 100,000
+A State cell family becomes the name of the global the module exports for
+the cell, and the binary format caps a single name string at 100,000
 bytes -- wasmparser rejects the module with ``string size out of
 bounds`` before any host sees it.  Nothing bounded the family, so a
 refinement predicate could produce one past that: check, verify and
@@ -42,15 +41,15 @@ the reviewer's 44-conjunct shape mangles to 1,578 characters, against
 backstop for the residue, not the fix.
 
 Why 4,096 and not the hard limit.  The binding constraint is on the
-FIELD string, ``state_get_`` plus the symbol, so ~99,990 is what the
-format actually permits.  Refusing two dozen times earlier is deliberate:
+export's name, ``vera.state.`` plus the family's text, which is never longer
+than the symbol, so ~99,980 is what the format actually permits.  Refusing two
+dozen times earlier is deliberate:
 
 * the compiler's own diagnostic should be what a user meets, not a
   host's parse error, and only a margin makes that true across the
   encoder, the three runtimes, and whatever a future one adds;
-* the symbol appears about a dozen times in the emitted text (four
-  imports, each a module/field pair, plus the identifiers and every call
-  site), so the cap bounds the WAT roughly a dozen times over.
+* the symbol appears at the global and at every read and store of the
+  cell, so the cap bounds the WAT at each of them.
 
 The measured band this can fire in is narrow and entirely pathological.
 100 left-nested conjuncts mangle to 3,594 and pass; 200 reach 7,294 and
@@ -227,8 +226,8 @@ class CompilabilityMixin:
         """Refuse a State<T> effect whose cell has no lowering (E607).
 
         Returns True if compilable, False otherwise.  The row declares
-        nothing: the cell is declared by the code that calls it
-        (`_declare_state_cell`), so a function code generation drops
+        nothing: the cell is declared by the code that uses it
+        (`_declare_used`), so a function code generation drops
         declares none (#1744).
         """
         # One type argument: rule 6 (`effect_row_entry_refusal`) is asked
@@ -254,7 +253,7 @@ class CompilabilityMixin:
         function lowers calls to a cell no gate refused (#1210:
         `handle[State<String>]` was check-green invalid WASM).
 
-        The import FAMILY is the cell the CHECKER typed (#1209), so every
+        The FAMILY is the cell the CHECKER typed (#1209), so every
         alias spelling that resolves to it — scalar (#1205), composite,
         parameterised — is ONE family, and the length the symbol cap is held
         to is the mangled family's.
@@ -264,9 +263,9 @@ class CompilabilityMixin:
                 representable=wt is not None and wt != "unsupported",
                 pair=wt == "i32_pair"):
             # THE rule (`vera.lowering.state_cell_lowerable`), read by the
-            # checker and the verifier too: a cell's value crosses host
-            # imports that carry one word, so a `(ptr, len)` pair has no way
-            # through whatever the write guard could bind.  The checker
+            # checker and the verifier too: a cell is one global, which holds
+            # one word, so a `(ptr, len)` pair is no cell whatever the write
+            # guard could bind.  The checker
             # refuses a cell written in the source (E340, #1512); what
             # reaches here is a `State<T>` clone instantiated at such a type
             # (#1679).  Sharing the rule is what stops the obligation stream
@@ -274,25 +273,6 @@ class CompilabilityMixin:
             # refusal drops (#1439).
             return UNSUPPORTED_CELL_TYPE
         return _oversized_family_reason(self._family_name_te(type_arg))
-
-    def _declare_state_cell(
-        self, family: str, type_arg: ast.TypeExpr,
-    ) -> None:
-        """Declare the cell *family*, which emitted code calls (#1744).
-
-        Each emitter of a cell's call records the cell on its function's
-        context, under the family its calls are named by and the type
-        expression it was written at; the record joins the module's here,
-        at the per-function and the closure merge, as the host imports'
-        does (#735).  The cell's four imports are declared in the order the
-        cells are first used, at the width `wt`, derived from the RESOLVED
-        type, so every alias spelling of one cell is one declaration
-        (#1205), and its representation name `base` beside it (#1218).
-        """
-        cell = CellNames(family=family, base=self._family_base_te(type_arg))
-        wt = self._type_expr_to_wasm_type(type_arg)
-        if cell.family and (cell, wt) not in self._state_types:
-            self._state_types.append((cell, wt))
 
     def _warn_unsupported_state_cell(
         self, node: ast.Node, fn_name: str,
@@ -311,9 +291,9 @@ class CompilabilityMixin:
                 node,
                 f"Function '{fn_name}' uses State with {reason} — skipped.",
                 rationale=(
-                    "A State<T> cell family becomes the module and field "
-                    "string of its four WASM imports, and the binary format "
-                    "caps a name string at 100,000 bytes; the compiler "
+                    "A State<T> cell family names the global the module "
+                    "exports for the cell, and the binary format caps a name "
+                    "string at 100,000 bytes; the compiler "
                     f"refuses past {MAX_CELL_FAMILY_SYMBOL:,} characters so "
                     "the module is never emitted in a form a host cannot "
                     "load.  A refined cell type carries its predicate into "
@@ -330,7 +310,7 @@ class CompilabilityMixin:
             f"Function '{fn_name}' uses State with "
             "unsupported type — skipped.",
             rationale=(
-                "A State<T> cell's value crosses host imports that carry one "
+                "A State<T> cell is one global of the module, which holds one "
                 "word, so a cell whose value is a (ptr, len) pair (String, "
                 "Array<T>) or has no representation (Unit, Never) is not "
                 "lowered; scalar, compound, data and Map cells are.  The "
@@ -440,9 +420,9 @@ class CompilabilityMixin:
         """Declare the tag *family*, which emitted code throws or catches
         (#1744).
 
-        The State twin (`_declare_state_cell`): each `throw`, each handler's
-        `catch` and each export's boundary records the tag it names, and the
-        record joins the module's at the merges.  The tag FAMILY is the
+        Each `throw`, each handler's `catch` and each export's boundary
+        records the tag it names, and the record joins the module's at the
+        merges, as a State cell's does.  The tag FAMILY is the
         payload the checker typed, so `Exn<Code>` with `type Code = Int` and
         `Exn<Payload>` with `type Payload = Option<Int>` are one tag with
         their resolved spelling's (#1209), at the width derived from the
@@ -458,8 +438,9 @@ class CompilabilityMixin:
         order it first used them (#1744): the per-function merge and the
         closure merge each call this once, beside the host imports' own
         merge (#735)."""
-        for family, type_arg in ctx._cells_used.items():
-            self._declare_state_cell(family, type_arg)
+        for cell in ctx._cells_used.values():
+            if cell not in self._state_cells:
+                self._state_cells.append(cell)
         for family, type_arg in ctx._tags_used.items():
             self._declare_exn_tag(family, type_arg)
 
@@ -485,15 +466,15 @@ class CompilabilityMixin:
         like any other code, so a ``handle[State<Nat>]`` written in a
         ``requires`` predicate (#1210 round 2), in a parameter type's
         ``{ @Int | … }`` refinement (round 5), in a tuple COMPONENT's
-        refinement, or in a closure formal's (round 7) emits ``call
-        $vera.state_push_Nat``, so its cell is judged with the body's.
+        refinement, or in a closure formal's (round 7) emits a use of the
+        ``Nat`` cell, so its cell is judged with the body's.
 
         Returns ``False`` when a ``handle[State<T>]`` / ``handle[Exn<E>]``
         reached from *node* names a cell or payload type the backend cannot
         compile, having emitted the same ``E607`` / ``E612`` the
         declared-effect gate emits; the caller drops the function.  Both used
-        to be skipped in SILENCE while the lowering emitted ``state_push_…``
-        / ``throw $exn_…`` for them regardless.
+        to be skipped in SILENCE while the lowering emitted the cell's
+        instructions / ``throw $exn_…`` for them regardless.
         """
         self._unregistrable_state_cells: list[tuple[ast.TypeExpr, str]] = []
         self._unregistrable_exn_tags: list[tuple[ast.TypeExpr, str]] = []

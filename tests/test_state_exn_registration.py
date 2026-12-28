@@ -1,7 +1,8 @@
-"""#1210: State/Exn host-import registration must cover the whole handler.
+"""#1210: State/Exn registration must cover the whole handler.
 
-Codegen registers a `State<T>` host-cell import quadruple and an `Exn<E>`
-WASM tag by walking each function for `handle` expressions.  The walk
+Codegen registered a `State<T>` cell (four host imports, until #2105 made it
+a global of the module) and an `Exn<E>` WASM tag by walking each function
+for `handle` expressions.  The walk
 descended a `HandleExpr`'s BODY only — not its clause bodies, not a clause's
 `with` state-update expression, and not the handler's own state-init
 expression.  A family reached only through one of those went unregistered
@@ -610,7 +611,7 @@ def test_a_closure_tuple_formal_registers_what_it_now_lowers() -> None:
     Component decomposition was a `FnDecl`-only leg of the derivation because
     it was a `FnDecl`-only leg of the EMITTERS: enumerating a closure's tuple
     components while nothing lowered them would have declared a `State<Nat>`
-    import quadruple that no instruction in the module ever calls.  #1235
+    cell that no instruction in the module ever uses.  #1235
     made `_compile_lifted_closure` consume the same
     `_tuple_component_guard_sites` decomposition the named path consumes, so
     the leg is unconditional and this fixture pins the OTHER direction of the
@@ -622,12 +623,7 @@ def test_a_closure_tuple_formal_registers_what_it_now_lowers() -> None:
     _check_ok(program)
     assert _run(program) == 1
     wat = _compile(program).wat or ""
-    assert sorted(set(_STATE_DECL.findall(wat))) == [
-        "$vera.state_get_Nat",
-        "$vera.state_pop_Nat",
-        "$vera.state_push_Nat",
-        "$vera.state_put_Nat",
-    ], (
+    assert _STATE_DECL.findall(wat) == ["$state_Nat"], (
         "the closure's component guard lowers `Big`'s predicate, so its "
         "State family must be declared: "
         f"{sorted(set(_STATE_DECL.findall(wat)))}"
@@ -643,7 +639,7 @@ def test_the_nested_refinement_bail_registers_nothing() -> None:
         f"expected the nested-refinement rejection, got: {result.diagnostics}"
     )
     assert not _STATE_DECL.findall(result.wat or ""), (
-        "a rejected guard emits no calls, so it must declare no imports"
+        "a rejected guard emits no code, so it must declare no cell"
     )
 
 
@@ -1061,14 +1057,10 @@ def test_handler_in_a_contract_predicate_is_registered(
 
 _CORPUS_DIRS = ("examples", "tests/conformance")
 
-# `call $vera.state_get_Int`, `call $vera.state_push_Option$LT$Int$GT$`, …
-_STATE_REF = re.compile(r"call\s+(\$vera\.state_(?:get|put|push|pop)_[^\s)]+)")
-# `(import "vera" "state_push_Int" (func $vera.state_push_Int))` — the
-# zero-argument push/pop imports close immediately after the name, so the
-# terminator is whitespace OR the closing paren.
-_STATE_DECL = re.compile(
-    r"\(import\s+\"vera\"\s+\"state_[^\"]+\"\s+\(func\s+"
-    r"(\$vera\.state_[^\s)]+)")
+# `global.get $state_Int`, `global.set $state_Option_LInt_R`, …
+_STATE_REF = re.compile(r"global\.[gs]et\s+(\$state_[^\s)]+)")
+# `(global $state_Int (export "vera.state.Int") (mut i64) (i64.const 0))`
+_STATE_DECL = re.compile(r"\(global\s+(\$state_[^\s)]+)\s+\(export")
 # `catch $exn_Int $hc_0` / `throw $exn_Int`
 _EXN_REF = re.compile(r"(?:catch|throw)\s+(\$exn_[^\s)]+)")
 # `(tag $exn_Int (param i64))`
@@ -1116,7 +1108,7 @@ def _corpus_programs() -> list[Path]:
 def test_every_referenced_state_exn_symbol_is_declared() -> None:
     """The cross-component invariant: registration ⊇ lowering, and TYPED.
 
-    Codegen decided which host-cell imports and exception tags a module
+    Codegen decided which State cells and exception tags a module
     declares in one pass (the handler walk and the declared-effect gate)
     and which ones it CALLS in another (the handler lowering).  A unit test
     on either pass cannot see them drift apart; only running both over real
@@ -1128,11 +1120,11 @@ def test_every_referenced_state_exn_symbol_is_declared() -> None:
     Two legs, because the name comparison alone is not the invariant.  The
     symbol-set leg catches an UNDECLARED symbol, over every program in the
     sweep.  The validation leg — handing the HANDLER-BEARING modules (the
-    ones that reference a `state_*` / `exn_*` symbol at all; the distinct-symbol
+    ones that reference a `$state_*` / `$exn_*` symbol at all; the distinct-symbol
     floor below counts SYMBOLS, not modules) to
     `wasmtime.Module`, which type-checks the whole thing — catches a symbol
     declared at the WRONG TYPE, which the name comparison reports as
-    perfectly balanced: the #1231 shape declared `state_get_Bool` (i32) for a
+    perfectly balanced: the #1231 shape read the `Bool` cell (i32) for a
     call the checker had typed `Int` (i64), and a Byte-literal-into-an-`Int`-
     cell shape declared the right names with mismatched value types.  Both
     passed a name-only differential while being invalid WASM.  The engine is
@@ -1225,7 +1217,7 @@ def test_every_referenced_state_exn_symbol_is_declared() -> None:
     )
     assert not invalid, (
         "emitted WAT declares its State/Exn symbols but does not "
-        "validate — a declared-at-the-wrong-type import the name "
+        "validate — a declared-at-the-wrong-type symbol the name "
         "comparison cannot see:\n" + "\n".join(invalid)
     )
     # Floors, so corpus decay or a silent emptying of the regexes cannot
@@ -1243,12 +1235,12 @@ def test_every_referenced_state_exn_symbol_is_declared() -> None:
     # its own live value in the failure message, which is where a reader who
     # needs the number is already looking.
     assert swept >= 150, f"only {swept} programs compiled — sweep too small"
-    assert symbol_refs >= 90, (
+    assert symbol_refs >= 45, (
         f"only {symbol_refs} state/exn symbol references summed across "
         "programs — the extraction regexes are probably no longer matching "
         "the emitted WAT"
     )
-    assert len(distinct_symbols) >= 22, (
+    assert len(distinct_symbols) >= 14, (
         f"only {len(distinct_symbols)} globally distinct state/exn symbols "
         "— the corpus has stopped covering the families"
     )
@@ -1263,7 +1255,7 @@ def test_every_referenced_state_exn_symbol_is_declared() -> None:
     [
         pytest.param(
             _HANDLE_IN_STATE_INIT, _STATE_REF, _STATE_DECL,
-            '(import "vera" "state_', id="state",
+            "(global $state_", id="state",
         ),
         pytest.param(
             _EXN_IN_CLAUSE_BODY, _EXN_REF, _EXN_DECL, "(tag $exn_", id="exn",
@@ -1279,7 +1271,7 @@ def test_the_differential_can_go_red(
     Without this, a regex that silently stopped matching would leave the
     sweep above green forever.  A handler program's WAT with its declaration
     lines stripped must be reported as missing exactly those symbols — run
-    for BOTH halves, because the `state_*` imports and the `exn_*` tags are
+    for BOTH halves, because the `state_*` globals and the `exn_*` tags are
     extracted by different regexes and either could rot alone.
     """
     result = _compile(source + _MAIN)
@@ -1300,7 +1292,7 @@ def test_the_validation_leg_can_go_red() -> None:
 
     The symbol-set comparison sees only names, so a module that declares
     every symbol it calls — but declares one of them with the wrong value
-    type — is reported as balanced.  Retyping one `state_get_*` import from
+    type — is reported as balanced.  Retyping one cell's global from
     i64 to i32 in an otherwise-good module must fail the new leg while the
     name comparison stays green.
 
@@ -1314,13 +1306,11 @@ def test_the_validation_leg_can_go_red() -> None:
     wasmtime.Module(engine, wat)  # the unmutated fixture validates
 
     mutated = wat.replace(
-        '(import "vera" "state_get_Int" (func $vera.state_get_Int '
-        '(result i64)))',
-        '(import "vera" "state_get_Int" (func $vera.state_get_Int '
-        '(result i32)))',
+        '(export "vera.state.Int") (mut i64) (i64.const 0))',
+        '(export "vera.state.Int") (mut i32) (i32.const 0))',
     )
     assert mutated != wat, (
-        "the planted mutation did not apply — the import spelling changed"
+        "the planted mutation did not apply — the declaration's spelling changed"
     )
     # The NAME comparison still sees a perfectly balanced module …
     referenced = set(_STATE_REF.findall(mutated))

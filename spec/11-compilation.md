@@ -29,7 +29,8 @@ Source (.vera)
 The compilation target is a standalone WASM module containing:
 - Exported functions (callable from the host or other modules)
 - A linear memory segment (for string constants and heap-allocated ADTs)
-- Imported host functions (for IO and State\<T\> operations)
+- Imported host functions (for IO and the other host-backed effects)
+- One exported mutable global for each `State<T>` cell the program uses (Section 11.7.2)
 - An optional data section (for string literals)
 
 This core module is the canonical compilation target and the default
@@ -219,7 +220,7 @@ Generic (`forall<T>`) functions are compiled via monomorphization: for each inst
 
 A call's type arguments are what its arguments' types fix.  A position an argument's type leaves open fixes nothing and is nobody's: an empty array literal's element type, and a type variable a nested call left unresolved, which leaves that call as a fresh variable, under no name a caller can share.  The arguments beside it fill the position (`pick_first([], 5000000000)` is `pick_first$Int`), and a type variable no argument fixes, and that the type the call's result is expected at gives no type (Section 5.9), is instantiated at a phantom type, `Bool`, which no value of the call's arguments holds: `same(empty(()), empty(()))` is `same` at `Option<Bool>`, in any function, however its type variables are named.  Every other type variable in an argument's type is the enclosing function's own, whatever its name: in `forall<T> fn wrapped(@T -> @Bool)`, the call `same(Some(@T.0), Some(@T.0))` instantiates `same`'s `T` at the caller's `Option<T>`.
 
-A program whose instances would never end is refused at check (`E139`).  Each generic call in a generic's body instantiates its callee's type parameters at types over the caller's.  Where one of those types is larger than the caller's parameter it holds (`Option<T>` for `T`), and the calls lead back to the caller, every instance needs one at a larger type.  For `f<T>` calling `g` at `Option<T>` and `g<U>` calling `f` at `Option<U>`, `f<Int>` needs `g<Option<Int>>`, which needs `f<Option<Option<Int>>>`, and so on.  Each call that grows such a cycle is refused at the call, whether or not anything instantiates the cycle, as a data declaration whose recursion is not regular is (Section 2.4, `E129`).
+A program whose instances would never end is refused at check (`E139`).  Each generic call in a generic's body instantiates its callee's type parameters at types over the caller's.  Where one of those types is larger than the caller's parameter it holds (`Option<T>` for `T`), and the calls lead back to the caller, every instance needs one at a larger type.  For `f<T>` calling `g` at `Option<T>` and `g<U>` calling `f` at `Option<U>`, `f<Int>` needs `g<Option<Int>>`, which needs `f<Option<Option<Int>>>`, and so on.  A type parameter reaches a cell where its generic names a `State<T>` or `Exn<T>` of it, or calls a generic whose own parameter reaches one at a type that holds it.  Such a parameter has an instance for each whole type, since a refinement is part of a cell's type (Section 7.5.1), so a refinement of it is a larger type too: `{ @T | true }` for `T`.  Any other parameter has one instance for a type and its refinements.  Each call that grows such a cycle is refused at the call, whether or not anything instantiates the cycle, as a data declaration whose recursion is not regular is (Section 2.4, `E129`).
 
 A function that passes the check and fails any of these criteria is skipped with a diagnostic warning; the check refuses the rows, operations and handlers items 3 and 4 name (`E340`), so they never reach the skip. This is analogous to the verifier's Tier 3 classification: the compiler degrades gracefully rather than failing.
 
@@ -299,14 +300,18 @@ Only the operations the program uses are imported. Operations that return host-a
 
 ### 11.7.2 State\<T\>
 
-The `State<T>` effect compiles to typed host imports for `get` and `put`, beside the `state_push_T` / `state_pop_T` pair a handler calls (Section 11.11.1):
+A `State<T>` cell is a mutable global of the module, one for each cell type the program uses, and its value is held nowhere else. `State<T>` imports nothing: `get` reads the global and `put` writes it.
 
 ```wat
-(import "vera" "state_get_Int" (func $vera.state_get_Int (result i64)))
-(import "vera" "state_put_Int" (func $vera.state_put_Int (param i64)))
+(global $state_Int (export "vera.state.Int") (mut i64) (i64.const 0))
+
+global.get $state_Int   ;; get(())
+global.set $state_Int   ;; put(x), with x on the stack
 ```
 
-Each concrete `State<T>` type generates a separate set of imports: a scalar cell (`State<Int>`, `State<Nat>`, `State<Bool>`, `State<Byte>`, `State<Float64>`) at its own WASM type, and a compound, `data` or `Map` cell (`State<Option<Int>>`, `State<Map<String, Int>>`) at `i32`, a heap pointer (Chapter 12, Section 12.4.2). The host runtime maintains mutable state cells per type, initialised to zero. Mixed effects (e.g. `effects(<State<Int>, IO>)`) are supported; both sets of imports are emitted.
+The global holds the current cell, the innermost handler's. A handler keeps the value it replaces in a local of its own function and puts it back when it ends (Section 11.11.1). A function that declares `State<T>` in its effect row reads and writes the same global, whichever function's handler set it.
+
+A scalar cell (`State<Int>`, `State<Nat>`, `State<Bool>`, `State<Byte>`, `State<Float64>`) has its own WASM type, and a compound, `data`, `Map` or function-valued cell (`State<Option<Int>>`, `State<Map<String, Int>>`) is an `i32`, a heap pointer, whose global is a root of the garbage collector (Chapter 12, Section 12.5.4). A global starts at zero. Its export is named `vera.state.` and the name of the cell's type, and Chapter 12, Section 12.4.2 states that name and how a host reads and sets the global. A row with several effects (`effects(<State<Int>, IO>)`) uses the globals of its cells beside the imports of its other effects.
 
 ## 11.8 Runtime Contract Insertion
 
@@ -390,13 +395,13 @@ For a function with `ensures(new(State<Int>) == old(State<Int>) + 1)`:
 
 ```wat
 ;; Snapshot old state at function entry (after preconditions)
-call $vera.state_get_Int
+global.get $state_Int
 local.set $old_state    ;; save pre-execution value
 
-;; [function body — may call state_get/state_put]
+;; [function body — may read and write the cell]
 
 ;; Postcondition check
-call $vera.state_get_Int   ;; new(State<Int>) — reads current value
+global.get $state_Int      ;; new(State<Int>) — reads current value
 local.get $old_state       ;; old(State<Int>) — reads snapshot
 i64.const 1
 i64.add
@@ -410,7 +415,7 @@ if
 end
 ```
 
-`old(State<T>)` resolves to a `local.get` of the saved snapshot. `new(State<T>)` resolves to a fresh `call $vera.state_get_<Type>` that reads the current value. The snapshot local is allocated only when the function's ensures clauses reference `old()`. In a function compiled as an entry and a body (Section 11.8.3), the entry takes the snapshot before it calls the body and reads `new(State<T>)` after the body returns, so `old` is the state when the caller called and `new` the state when the function returns to it.
+`old(State<T>)` resolves to a `local.get` of the saved snapshot. `new(State<T>)` resolves to a fresh `global.get` of the cell, which reads the current value. The snapshot local is allocated only when the function's ensures clauses reference `old()`. The snapshot of a cell that holds a heap pointer is also pushed onto the shadow stack where it is taken (Chapter 12, Section 12.5.4): a `put` in the body replaces the cell's own reference to that value, and a local is not a root. In a function compiled as an entry and a body (Section 11.8.3), the entry takes the snapshot before it calls the body and reads `new(State<T>)` after the body returns, so `old` is the state when the caller called and `new` the state when the function returns to it.
 
 ### 11.8.5 Trap Handling
 
@@ -534,49 +539,52 @@ call_indirect (type $closure_sig_N)    ;; indirect call
 
 ## 11.11 Effect Handler Compilation
 
-The `handle[Effect<T>]` expression compiles effect handlers to WASM. `State<T>` handlers use host imports (Section 11.7.2), with WASM exception handling around the handled body (Section 11.11.1), and `Exn<E>` handlers use WASM exception handling (Section 11.11.4). A handler for any other effect is refused at check (`E340`).
+The `handle[Effect<T>]` expression compiles effect handlers to WASM. `State<T>` handlers save, set and restore the cell's global (Section 11.7.2), with WASM exception handling around the handled body (Section 11.11.1), and `Exn<E>` handlers use WASM exception handling (Section 11.11.4). A handler for any other effect is refused at check (`E340`).
 
 ### 11.11.1 State Handler Compilation
 
 A `handle[State<T>](@T = init) { clauses } in { body }` expression compiles to:
 
-1. **Push a cell**: compile the `init` expression, then call `$vera.state_push_T`, which gives this handler its own cell
-2. **Initialise state**: call `$vera.state_put_T` with the `init` value
-3. **Compile body**: with `get`/`put` mapped to `$vera.state_get_T`/`$vera.state_put_T` host imports, and each operation's clause inlined at its call (Section 11.11.2)
-4. **Pop the cell**: call `$vera.state_pop_T` on each way out of the body. At the body's end, the handle expression evaluates to the body's final expression. An exception that leaves the body is caught by a `try_table` around it, whose one clause is `catch_all_ref`: the handler pops its cell and throws the same exception on with `throw_ref`
+1. **Save the enclosing cell**: compile the `init` expression, which belongs to the enclosing scope, then read the cell's global into a local, the enclosing handler's value. Where the cell holds a heap pointer, push the local onto the shadow stack (Chapter 12, Section 12.5.4)
+2. **Initialise state**: set the global to the `init` value, or to zero for a handler with no state
+3. **Compile body**: with `get`/`put` mapped to `global.get`/`global.set` of the cell, and each operation's clause inlined at its call (Section 11.11.2)
+4. **Restore the enclosing cell**: set the global back to the saved local on each way out of the body. At the body's end, the handle expression evaluates to the body's final expression. An exception that leaves the body is caught by a `try_table` around it, whose one clause is `catch_all_ref`: the handler restores the cell and throws the same exception on with `throw_ref`
 
-The handler alone removes its cell, so an `Exn<E>` handler that catches the exception further out does nothing for it, and neither does the host. The body is always wrapped, whether or not it can throw. A trap and `IO.exit` are not ways out of the body: they end the program.
+Nested handlers of one cell type therefore have separate cells, and the stack of them is the WebAssembly call stack: each handler's frame holds the one value it replaced. The handler alone restores its cell, so an `Exn<E>` handler that catches the exception further out does nothing for it, and neither does the host. The body is always wrapped, whether or not it can throw. A trap and `IO.exit` are not ways out of the body: they end the program, and the global keeps the innermost cell's value.
 
 ```wat
 ;; handle[State<Int>](@Int = 42) { ... } in { put(get(()) + 1); get(()) }
 ;; (the overflow check on + is omitted)
 i64.const 42                ;; init expr
-call $vera.state_push_Int   ;; this handler's cell
-call $vera.state_put_Int    ;; initialize state
+global.get $state_Int
+local.set $saved            ;; the enclosing cell's value
+global.set $state_Int       ;; this handler's cell
 block $done (result i64)
   block $unwind (result exnref)
     try_table (result i64) (catch_all_ref $unwind)
-      call $vera.state_get_Int    ;; get(())
+      global.get $state_Int       ;; get(())
       i64.const 1
       i64.add
-      call $vera.state_put_Int    ;; put(get(()) + 1)
-      call $vera.state_get_Int    ;; get(()) — body result
+      global.set $state_Int       ;; put(get(()) + 1)
+      global.get $state_Int       ;; get(()) — body result
     end
-    call $vera.state_pop_Int      ;; the body ended: drop this handler's cell
+    local.get $saved              ;; the body ended: restore the enclosing cell
+    global.set $state_Int
     br $done
   end
-  call $vera.state_pop_Int        ;; an exception left the body: drop it too
+  local.get $saved                ;; an exception left the body: restore it too
+  global.set $state_Int
   throw_ref                       ;; and throw the exception on
 end
 ```
 
 ### 11.11.2 Handler Clause Compilation
 
-Code generation compiles a `State<T>` handler's clauses by inlining each at every `get` or `put` the handled body performs. The operation acts on the cell first (`put(x)` stores `x`, `get` reads it), and the clause's state slot holds the cell's value as it was before that store. The clause body then runs with the operation's parameters bound before the state, and its one `resume(v)`, in tail position, gives the operation's result at that site. A clause's `with @T = expr` stores `expr` in the cell after the body, in place of the operation's own store. So in `handle[State<Int>](@Int = 2) { get(@Unit) -> { resume(@Int.0 * 3) }, put(@Int) -> { resume(()) } with @Int = @Int.1 + 100 } in { put(5); get(()) }` the `put` leaves 105 in the cell and the `get` returns 315. A `State` clause whose body does not end in exactly one `resume(...)` is refused at check (`E340`). An `Exn<E>` handler's clause is compiled as the body of its `catch` (Section 11.11.4).
+Code generation compiles a `State<T>` handler's clauses by inlining each at every `get` or `put` the handled body performs. The operation acts on the cell first (`put(x)` stores `x`, `get` reads it), and the clause's state slot holds the cell's value as it was before that store. The clause body then runs with the operation's parameters bound before the state, and its one `resume(v)`, in tail position, gives the operation's result at that site. A clause's `with @T = expr` stores `expr` in the cell after the body, in place of the operation's own store. The value a `get` clause resumed with is the operation's result, so where the cell holds a heap pointer it is pushed onto the shadow stack before `expr` runs, as the operation's argument and the state slot's value are before the clause body runs (Chapter 12, Section 12.5.4). So in `handle[State<Int>](@Int = 2) { get(@Unit) -> { resume(@Int.0 * 3) }, put(@Int) -> { resume(()) } with @Int = @Int.1 + 100 } in { put(5); get(()) }` the `put` leaves 105 in the cell and the `get` returns 315. A `State` clause whose body does not end in exactly one `resume(...)` is refused at check (`E340`). An `Exn<E>` handler's clause is compiled as the body of its `catch` (Section 11.11.4).
 
 ### 11.11.3 Effect Discharge
 
-A `handle[State<T>]` expression discharges the `State<T>` effect. This means a function can be declared `effects(pure)` and still use `get`/`put` operations within a handler body. The compiler registers the State<T> host imports by scanning the function body for handle expressions as well as the function's declared effects.
+A `handle[State<T>]` expression discharges the `State<T>` effect. This means a function can be declared `effects(pure)` and still use `get`/`put` operations within a handler body. The module declares the global of each cell its emitted code uses, whether a handler or a declared effect row names it.
 
 ### 11.11.4 Exn\<E\> Exception Handlers
 
@@ -693,7 +701,7 @@ This resolution applies uniformly to parameter types, return types, let bindings
 
 ## 11.16 Cross-Module Compilation
 
-When a program imports functions from other modules (see Chapter 8 for the module system), the compiler uses a **flattening** strategy: imported function bodies are compiled into the same WASM module as the importing program. This produces a single self-contained `.wasm` binary with no external dependencies beyond host imports (IO, State).
+When a program imports functions from other modules (see Chapter 8 for the module system), the compiler uses a **flattening** strategy: imported function bodies are compiled into the same WASM module as the importing program. This produces a single self-contained `.wasm` binary with no external dependencies beyond host imports (IO and the other host-backed effects).
 
 The compilation process:
 

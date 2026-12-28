@@ -35,7 +35,6 @@ from vera.wasm.helpers import (
     CellNames,
     StateClauseEntry,
     WasmSlotEnv,
-    _is_host_handle_type,
     bind_slot_value_from_stack,
     gc_shadow_push,
     gc_shadow_push_slot,
@@ -81,9 +80,8 @@ class CallsHandlersMixin:
     # mypy reaches first — `_state_clause_family_base` is optional (None
     # outside a clause), and inferring it as `str` from an assignment here
     # contradicted the context's own declaration (#1211).
-    _effect_ops: dict[str, tuple[str, bool]]
     _effect_op_cells: dict[str, CellNames]
-    _state_getters: dict[str, str]
+    _row_cells: dict[str, CellNames]
     _state_clause_ops: dict[str, StateClauseEntry]
     _state_clause_family_base: str | None
     _in_state_clause: bool
@@ -1406,7 +1404,7 @@ class CallsHandlersMixin:
     ) -> list[str] | None:
         """Translate a handle expression to WASM.
 
-        Supports State<T> handlers via host imports and Exn<E>
+        Supports State<T> handlers over the cell's global and Exn<E>
         handlers via WASM exception handling (try_table/catch/throw).
         Other handler types cause the function to be skipped.
         """
@@ -1443,27 +1441,38 @@ class CallsHandlersMixin:
         """Translate handle[State<T>](@T = init) { ... } in { body }.
 
         Compiles by:
-        1. Evaluating init_expr, pushing the handler's own cell with
-           state_push_T and storing the value in it with state_put_T
+        1. Evaluating init_expr, saving the enclosing cell's value in a
+           local and setting the cell's global to the initial value
         2. Temporarily injecting get/put effect ops for the body
         3. Compiling the body with these ops active
         4. Restoring the previous effect ops
-        5. Popping the cell with state_pop_T on each way out of the body
+        5. Setting the global back to the saved value on each way out of the
+           body
 
         The handler owns its cell on every way out, so no other handler and
-        no host removes it (#2096):
+        no host restores it (#2096):
 
+          <init>
+          global.get $state_T
+          local.set $saved
+          global.set $state_T
           block $done (result T)
             block $unwind (result exnref)
               try_table (result T) (catch_all_ref $unwind)
                 <body>
               end
-              call $vera.state_pop_T
+              local.get $saved
+              global.set $state_T
               br $done
             end
-            call $vera.state_pop_T
+            local.get $saved
+            global.set $state_T
             throw_ref
           end
+
+        While the body runs, ``$saved`` is the one reference to the enclosing
+        cell's value, so it is pushed onto the shadow stack where the value
+        is a heap pointer (#2105).
 
         An exception is the one way out of the body but its end.
         ``throw_ref`` throws the caught exception on, unchanged, to the
@@ -1481,12 +1490,6 @@ class CallsHandlersMixin:
                 "vera.lowering.cell_type_spelling_lowerable refuses it, and "
                 "the checker refuses it at the cell type (E340)", expr)
         assert isinstance(type_arg, ast.NamedType)  # noqa: S101
-        # #914: use the FULL canonical slot name (`Tuple<Int, Int>`, not the
-        # base `Tuple`) so the handler-body get/put/push/pop calls match the
-        # `(import …)` decls emitted from `_state_types` (also full names) —
-        # pre-fix the two diverged for composite T (`state_push_Option` vs
-        # `state_push_Option<Int>`).  Then route through the injective
-        # `mangle_type_name` (#775) so the WAT identifier is legal.
         # `type_name` is the alias-OPAQUE source spelling, and it survives
         # for exactly one role: the NAMEABILITY gate below.
         type_name = type_expr_slot_name(type_arg)
@@ -1494,12 +1497,9 @@ class CallsHandlersMixin:
             raise CodegenSkip(
                 expr, "State<T> type argument has no slot name"
             )
-        # The import FAMILY (names + WASM types) is the CELL the checker
-        # typed (#1209), the family its declaration names.
-        # `State<Count>` with `type Count = Nat` joins the `state_*_Nat`
-        # family every host already binds, instead of minting a
-        # `state_*_Count` family whose derived WT (i32, the unknown-name
-        # default) contradicts its registered i64 (#1205); `State<MaybeInt>`
+        # The FAMILY is the CELL the checker typed (#1209), the one its
+        # declaration names.  `State<Count>` with `type Count = Nat` is the
+        # `Nat` cell (#1205); `State<MaybeInt>`
         # with `type MaybeInt = Option<Int>` joins the `Option<Int>` family
         # a `State<Option<Int>>` sibling site targets, instead of splitting
         # the cell in two behind a check that typed them as one (#1209).
@@ -1511,8 +1511,8 @@ class CallsHandlersMixin:
         # `State<Pos>` and `State<Neg>` over one base are two cells to the
         # checker and so two here — and is what the symbols, the pushed-cell
         # stack and the addressability gate use.  `family_base` strips it,
-        # and is what every width / pointer-ness / write-guard decision
-        # below uses, because all three refinements of one base share those.
+        # and is what every write-guard decision below uses, because all
+        # three refinements of one base share those.
         family = self._family_name(type_arg)
         # The boundary's REPRESENTATION base, matching the bare-`put` path
         # (PR #1238 review): both dispatch paths must classify one cell the
@@ -1521,20 +1521,13 @@ class CallsHandlersMixin:
         # two-hop composition, named once (#1256) rather than spelled out
         # at each of the sites that need it.
         family_base = self._boundary_base(type_arg)
-        mangled = mangle_type_name(family)
-
-        put_import = f"$vera.state_put_{mangled}"
-        get_import = f"$vera.state_get_{mangled}"
-        push_import = f"$vera.state_push_{mangled}"
-        pop_import = f"$vera.state_pop_{mangled}"
-        # The cell this handler pushes, stores, reads and pops, recorded
-        # where the handler is met and before its state is evaluated, so a
-        # cell nested in the state comes after it (#1744): the module
-        # declares the cells its code calls, in the order they are first
-        # used, and a handler in a function code generation drops never
-        # reaches here.
-        cell = CellNames(family=family, base=family_base, type_expr=type_arg)
-        self._use_cell(cell)
+        # The cell this handler sets, reads and restores, recorded where the
+        # handler is met and before its state is evaluated, so a cell nested
+        # in the state comes after it (#1744): the module declares the cells
+        # its code uses, in the order they are first used, and a handler in a
+        # function code generation drops never reaches here.
+        names = CellNames(family=family, base=family_base, type_expr=type_arg)
+        cell = self._use_cell(names)
 
         # The clause-scope STATE slot name — the `with` ANNOTATION's own
         # slot name under the CHECKER's rule (top name syntactic,
@@ -1551,15 +1544,16 @@ class CallsHandlersMixin:
 
         instructions: list[str] = []
 
-        # 1. Evaluate the initial-state expression BEFORE pushing the new
-        #    cell: the init expr belongs to the ENCLOSING scope, so a
-        #    get/put inside it (an outer handler's op) must observe the
-        #    OUTER cell — pushing first made the host's top-of-stack read
-        #    hit the fresh inner cell's default 0 instead (PR #1003 panel;
-        #    pre-existing).  The init value rides the operand stack across
-        #    the zero-arg push call below.
-        init_instrs: list[str] | None = None
-        if expr.state is not None:
+        # 1. Evaluate the initial-state expression BEFORE the enclosing
+        #    cell's value is saved: the init expr belongs to the ENCLOSING
+        #    scope, so a get/put inside it (an outer handler's op) must
+        #    observe the OUTER cell (PR #1003 panel), and a put must be in
+        #    the value saved.  The init value rides the operand stack across
+        #    the save below, whose push never collects.  With no state
+        #    clause, the cell starts at zero.
+        if expr.state is None:
+            instructions.append(f"{cell.wasm_type}.const 0")
+        else:
             # #865/#1212: mark a Byte cell's literal init (or the literal
             # leaves of an `if` / `match` init) BEFORE translating, so the
             # value lowers at the cell's i32 width in one pass.
@@ -1584,53 +1578,45 @@ class CallsHandlersMixin:
                 init_instrs, expr.state.init_expr)
             instructions.extend(init_instrs)
 
-        # 2. Push a fresh state cell (isolates this handler from any outer
-        #    handler of the same type — fixes #417), then store the init
-        #    value into it.  If no state clause, the cell starts at the
-        #    default (0).
-        instructions.append(f"call {push_import}")
-        if init_instrs is not None:
-            instructions.append(f"call {put_import}")
+        # 2. Save the enclosing cell's value, which isolates this handler
+        #    from any outer handler of the same type (#417), and set the
+        #    global to this handler's.
+        saved_value = self.alloc_local(cell.wasm_type)
+        instructions.append(f"global.get {cell.symbol}")
+        instructions.append(f"local.set {saved_value}")
+        if cell.pointer:
+            self.needs_alloc = True
+            instructions.extend(gc_shadow_push(saved_value))
+        instructions.append(f"global.set {cell.symbol}")
 
-        # 3. Save current effect_ops and inject handler ops (a `get(())`'s
+        # 3. Save the op registry and inject handler ops (a `get(())`'s
         #    result is typed by the checker, #1525).
         # The registries are SAVED BY REFERENCE and REPLACED with fresh
         # copies, so this handler's `get`/`put` never land in a dict some
         # enclosing scope (or a `StateClauseEntry` from an outer handler)
-        # still holds — the in-place `self._effect_ops["get"] = …` this
-        # replaces mutated exactly such a shared object and relied on the
-        # rebinding below to hide it.  The restore is in a `finally` for the
+        # still holds.  The restore is in a `finally` for the
         # same reason its twin `_translate_state_clause_op` has one: the body
         # translation raises `CodegenSkip` on any unsupported shape, and a
         # non-local exit past the restore would leak this handler's op
         # registry into whatever catches it.
-        saved_ops = self._effect_ops
         saved_cells = self._effect_op_cells
         saved_clause_ops = self._state_clause_ops
         # The DECLARATION-time snapshot the clause entries carry (#1211) —
         # private copies, so nothing that runs later can alter what a clause
         # body's bare op resolves against.  `decl_addressable_from` is the
-        # same idea for the host CELL stack (#1233): how many cells were
-        # pushed here, i.e. how far back a clause body's outward-routed op has
-        # to reach past cells the intrinsics cannot skip.
-        decl_ops = dict(saved_ops)
+        # same idea for the handlers' CELLS (#1233): how many stood here, i.e.
+        # how far back a clause body's outward-routed op has to reach past
+        # cells whose value the global holds in place of its own.
         decl_cells = dict(saved_cells)
         decl_clause_ops = dict(saved_clause_ops)
         decl_addressable_from = self._addressable_from
-        self._effect_ops = {
-            **saved_ops,
-            "get": (get_import, False),
-            "put": (put_import, True),
-        }
-        # The registry in lock-step with `_effect_ops` (#1218): which CELL
-        # a bare `get`/`put` under this handler dispatches to, named
-        # canonically instead of being recoverable only by unpicking
-        # the mangled import name above.
+        # Which CELL a bare `get`/`put` under this handler dispatches to
+        # (#1218).
         self._effect_op_cells = {
-            **saved_cells, "get": cell, "put": cell,
+            **saved_cells, "get": names, "put": names,
         }
-        # No shadow guard at either of these replacements, matching the
-        # declared-row site (#1284): they record which cell this handler's
+        # No shadow guard at this replacement, matching the
+        # declared-row site (#1284): it records which cell this handler's
         # op names reach, which is true whatever the program's declarations
         # are called, and every consumer that has to know whether a given
         # bare call IS the op asks `_bare_call_denotes_op` at the call site.
@@ -1638,8 +1624,8 @@ class CallsHandlersMixin:
         # say, and it is not the language's rule — the checker resolves a
         # bare `get` to a user declaration of that name anywhere it is in
         # scope, handler body included.
-        # No `_state_getters` (#1285) replacement rides along here, and that
-        # is deliberate: the family-keyed getter table exists for
+        # No `_row_cells` (#1285) replacement rides along here, and that
+        # is deliberate: the family-keyed table exists for
         # `new(State<T>)`, which is legal only in an `ensures` clause, and a
         # contract is compiled outside the handled body this restores around
         # — so a handler-scoped entry would be unreachable.  The declared
@@ -1647,9 +1633,9 @@ class CallsHandlersMixin:
         # population.
         # #976 option C: register the clauses so each get/put CALL SITE in
         # the body inlines its clause body (intrinsic-hybrid semantics)
-        # instead of the bare host-cell call.  Start from an EMPTY registry:
+        # instead of the cell's read or store alone.  Start from an EMPTY registry:
         # the innermost handler owns the get/put op NAMES within its body
-        # (matching the `_effect_ops` overwrite above), so an op this
+        # (matching the replacement above), so an op this
         # handler declares no clause for is the bare intrinsic op — never an
         # OUTER handler's clause (PR #1003 review: a nested handler with
         # only a put clause inherited the outer get transform).
@@ -1678,30 +1664,28 @@ class CallsHandlersMixin:
             # own semantics.
             #
             # #1211: the entry carries the WHOLE declaration-time scope — the
-            # env AND the three op registries and the clause registry as they
+            # env AND the op registry and the clause registry as they
             # stood before this handler installed its own (the `decl_*`
             # snapshots above, taken before the replacements).  A bare
             # `get`/`put` in a clause body belongs to the ENCLOSING context,
             # the same rule as an outer slot reference in a clause body;
-            # threading only the env left the op registries at THIS handler's,
+            # threading only the env left the op registry at THIS handler's,
             # so such a call read and wrote the inner cell while the checker
             # typed it against the outer one.
             self._state_clause_ops[clause.op_name] = StateClauseEntry(
                 clause=clause,
                 family=family,
                 family_base=family_base,
+                cell=cell,
                 family_type_expr=type_arg,
                 state_slot_name=state_slot_name,
                 decl_env=env,
-                get_import=get_import,
-                put_import=put_import,
-                decl_effect_ops=decl_ops,
                 decl_effect_op_cells=decl_cells,
                 decl_state_clause_ops=decl_clause_ops,
                 decl_addressable_from=decl_addressable_from,
             )
 
-        # 4. Compile handler body.  This handler's `state_push_T` has run, so
+        # 4. Compile handler body.  The global holds this handler's cell, so
         #    its cell is now the innermost of family `family` — and an op in
         #    the BODY targets exactly that handler, so nothing is shadowed for
         #    it (`_addressable_from` moves to the top of the stack).  An op in
@@ -1723,10 +1707,9 @@ class CallsHandlersMixin:
             self._scoped_expr_shape[id(expr)] = (
                 self._compute_stack_shape(expr))
         finally:
-            # 5. Restore effect_ops (and the clause registry — nested
+            # 5. Restore the op registry (and the clause registry — nested
             #    handlers).  In a `finally` because the body translation
             #    raises `CodegenSkip` for any unsupported shape.
-            self._effect_ops = saved_ops
             self._effect_op_cells = saved_cells
             self._state_clause_ops = saved_clause_ops
             self._pushed_cell_families = saved_pushed
@@ -1735,9 +1718,10 @@ class CallsHandlersMixin:
         if body_instrs is None:
             return None
 
-        # 6. Pop the state cell on each way out of the body.  The pop is
-        #    stack-neutral, so the body's value, or the exception, stays on
-        #    the WASM value stack below it.
+        # 6. Restore the enclosing cell on each way out of the body.  The
+        #    restore is stack-neutral, so the body's value, or the exception,
+        #    stays on the WASM value stack below it.
+        restore = [f"local.get {saved_value}", f"global.set {cell.symbol}"]
         hid = self._next_handle_id
         self._next_handle_id += 1
         done_label = f"$hd_{hid}"
@@ -1749,10 +1733,10 @@ class CallsHandlersMixin:
             f"    try_table{result_spec} (catch_all_ref {unwind_label})")
         instructions.extend(f"      {i}" for i in body_instrs)
         instructions.append("    end")
-        instructions.append(f"    call {pop_import}")
+        instructions.extend(f"    {i}" for i in restore)
         instructions.append(f"    br {done_label}")
         instructions.append("  end")
-        instructions.append(f"  call {pop_import}")
+        instructions.extend(f"  {i}" for i in restore)
         instructions.append("  throw_ref")
         instructions.append("end")
         return instructions
@@ -1763,8 +1747,9 @@ class CallsHandlersMixin:
         §7.5.2 routes a bare ``get``/``put`` written in a clause body to the
         ENCLOSING context.  Codegen implements the routing half exactly — the
         call resolves against the handler's declaration-time registries — but
-        the ADDRESSING half belongs to the host, and `state_get_T` /
-        `state_put_T` reach only the INNERMOST pushed cell of family ``T``.
+        the ADDRESSING half is the global's, which holds only the INNERMOST
+        cell of family ``T``: an outer cell's value is in a local of the
+        inner handler's function until that handler ends.
         The two halves agree exactly when the handler the op resolves to owns
         that innermost cell — i.e. when no cell of the target's family sits
         between the emission point and it.
@@ -1777,13 +1762,13 @@ class CallsHandlersMixin:
         says the outer one (the probe returns 5100 where the rule says 5042).
         The shadowing cell need not be the immediately enclosing one: with an
         `Int`/`Nat`/`Int`/`Nat` nest, the third level's clause routes to the
-        second but its `state_put_Nat` addresses the fourth's cell.
+        second but the `Nat` global holds the fourth's cell.
 
         Different-family nesting has no such conflict, so it lowers exactly as
         specified — which is what the spec sentence now claims.  The
         unaddressable case is refused loudly here instead of compiling to
-        hybrid semantics; true outward addressing needs depth-indexed host
-        access across all three runtimes and is tracked as #1233.
+        hybrid semantics; true outward addressing needs an address for a cell
+        that is not the innermost and is tracked as #1233.
 
         Both spellings reach this gate: `State.put(x)` is routed through
         `_translate_call` like the bare `put(x)`, so the refusal is one gate
@@ -1792,7 +1777,7 @@ class CallsHandlersMixin:
         shadowed = self._pushed_cell_families[self._addressable_from:]
         if not shadowed:
             return
-        # The refusal is about the State HOST INTRINSICS, which address only
+        # The refusal is about a State cell's global, which holds only
         # the innermost cell — so the gate asks whether this is a State op,
         # not whether the op happens to have a cell recorded.  Those were
         # the same question only by accident: `_effect_op_cells` held State
@@ -1800,33 +1785,31 @@ class CallsHandlersMixin:
         # `_pushed_cell_families` carries FAMILY names, so `throw` under
         # `Exn<Int>` inside a `State<Int>` clause body compared equal and
         # the gate refused a program that has no addressing problem at all
-        # (`throw` is a WASM tag, not a host cell).
+        # (`throw` is a WASM tag, not a cell).
         if call.name not in _STATE_OP_NAMES:
             return
         # ONE canonical family on both sides, and no mangling anywhere in the
         # comparison (#1218).  Round 5 of #1233 had the two sides in two
         # REPRESENTATIONS — `_pushed_cell_families` and a clause entry carry
-        # the canonical family (`Option<Int>`), an import name carries the
+        # the canonical family (`Option<Int>`), a symbol carries the
         # mangled one (`Option_LInt_R`) — and reconciled them by mangling
         # both.  Mangling is not idempotent (`mangle_type_name` of
         # `Option_LInt_R` is `Option__LInt__R`), so re-mangling the
         # already-mangled side made every COMPOSITE family compare unequal to
         # itself and the gate returned instead of refusing:
         # `handle[State<Option<Int>>]` nested in itself, with the outer
-        # declaring no `put` clause — the branch that read the import name —
+        # declaring no `put` clause — the branch that read the symbol —
         # compiled and ran 5100 where the enclosing-context rule says 5042.
         # The class is now gone rather than repaired: the op registry carries
-        # the canonical family beside the dispatch target
-        # (`_effect_op_cells`), so there is one derivation and nothing to
-        # unpick.
+        # the canonical family itself (`_effect_op_cells`), so there is one
+        # derivation and nothing to unpick.
         entry = self._state_clause_ops.get(call.name)
         if entry is not None:
             target_family = entry.family
             target_base = entry.family_base
         else:
             cell = self._effect_op_cells.get(call.name)
-            # Absent for anything that reaches no host State cell — a user
-            # effect's op, `throw`, an ability op.
+            # Absent for a name no State row or handler gives a cell.
             if cell is None:
                 return
             target_family = cell.family
@@ -1854,7 +1837,7 @@ class CallsHandlersMixin:
             f"clause body resolves to a "
             f"State<{target_base}> handler (or a declared State<"
             f"{target_base}> row) that an enclosing State<{target_base}> "
-            "handler shadows: the host cell intrinsics address only the "
+            "handler shadows: get and put reach only the "
             "innermost cell of a family, so the enclosing-context rule of "
             "spec 7.5.2 cannot be honoured when the same cell family is "
             "nested (see https://github.com/aallan/vera/issues/1233); the "
@@ -1877,17 +1860,16 @@ class CallsHandlersMixin:
         4. The clause's ``@T.0`` is captured BEFORE the intrinsic store, so
            ``with @T = @T.0`` means *keep the old state*.
 
-        Emission per site (all over the existing host-cell imports — no host
-        changes): eval put's argument to a local; ``call get`` into a capture
-        local (the clause's ``@T.0``); for put, ``call put`` with the
-        argument (intrinsic store); inline the clause body with the op param
+        Emission per site: eval put's argument to a local; read the cell's
+        global into a capture local (the clause's ``@T.0``); for put, set the
+        global to the argument (intrinsic store); inline the clause body with the op param
         bound FIRST and the captured state LAST (checker binding order:
         ``@T.0`` = state, ``@T.1`` = put's argument); then, if the clause
-        carries ``with``, eval the override in the same scope and ``call
-        put``.  Stack discipline: the body's net effect is exactly resume's
+        carries ``with``, eval the override in the same scope and store it.
+        Stack discipline: the body's net effect is exactly resume's
         value (``[]`` for put — ``resume(())`` is a ``UnitLit``; one ``T``
-        for get), and the override's value is consumed by its own put, so
-        the site's net stack effect equals the bare host-call it replaces.
+        for get), and the override's value is consumed by its own store, so
+        the site's net stack effect equals the bare read or store it replaces.
 
         A get clause's ``@Unit`` op param carries no value and gets no env
         binding — a body referencing it fails slot resolution loudly rather
@@ -1900,15 +1882,13 @@ class CallsHandlersMixin:
         # its `with` update) reads its own, under the site's evaluation,
         # while the operation's own argument stays the caller's.
         site = self._clause_evaluation(call)
-        # Only the cell's REPRESENTATION is needed here (#1218): every
-        # decision below is a width, a pointer-ness, or a write guard,
-        # and all of those are the base's.  The IDENTITY (`entry.family`)
-        # is read by the addressability gate, which compares cells.
+        # Only the cell's REPRESENTATION is needed for the write guards
+        # (#1218).  The IDENTITY (`entry.family`) is read by the
+        # addressability gate, which compares cells.
         family_base = self._resolve_base_type_name(entry.family_base)
         state_slot_name = entry.state_slot_name
         decl_env = entry.decl_env
-        get_import = entry.get_import
-        put_import = entry.put_import
+        cell = entry.cell
         # The rule is `vera.lowering.state_clause_refusal`, which the checker
         # applies at each clause an operation reaches (E340), so no
         # check-green program reaches either raise.  A resume inside the
@@ -1935,8 +1915,8 @@ class CallsHandlersMixin:
         # cap where its operation is written (E339), so this is a backstop.
         #
         # CHECK BEFORE MUTATE (round-5 review): this used to sit below the
-        # six registry replacements, so its own raise left `_effect_ops`,
-        # the two result-type maps, `_state_clause_ops`, `_in_state_clause`
+        # registry replacements, so its own raise left `_effect_op_cells`,
+        # `_state_clause_ops`, `_in_state_clause`
         # and `_state_clause_family_base` at THIS clause's values — the
         # `CodegenSkip` path out of this method that did not restore them.
         # Unobservable today (the skip unwinds to a per-function boundary
@@ -1955,31 +1935,12 @@ class CallsHandlersMixin:
                 call,
             )
 
-        # The cell's WASM type and pointer-ness are its checked type's, the
-        # `State<T>` argument as the checker resolved it (#1525): a
-        # `Future<Int>` cell is the i64 its host imports take, where the
-        # family name's spelling read as a pointer (#1685), never the
-        # source alias spelling (#1205/#1209).
-        cell_type = self._type_of(entry.family_type_expr) if (
-            entry.family_type_expr is not None) else None
-        state_wt = self._width_of(cell_type)
-        if state_wt is None or state_wt == "i32_pair":
-            raise CodegenInvariantError(
-                "a State cell with no single-value checked type reached a "
-                "clause; the checker refuses a pair or zero-size cell "
-                "(E340)", call)
-        # Composite state is a heap pointer (i32, excluding the non-pointer
-        # i32 scalars) — root the capture/argument locals on the GC shadow
-        # stack so an allocating clause body (or `with` expr) cannot free or
-        # move them: after the intrinsic store, the captured PRE-store value
-        # is unreachable from the host cell, so these locals are its only
-        # root.  Same pointer predicate as the closure GC prologue (#347:
-        # host handles are i32 indices, not heap pointers).  The pushes are
-        # reclaimed by the function's epilogue $gc_sp restore.
-        state_is_ptr = (
-            self._holds_pointer(cell_type)
-            and not _is_host_handle_type(family_base)
-        )
+        # Where the cell holds a heap pointer, the capture and argument
+        # locals are pushed onto the shadow stack, so an allocating clause
+        # body (or `with` expr) cannot free them: after the intrinsic store
+        # the captured PRE-store value is in no cell, so its local is its
+        # only reference.  A `get` clause's `resume` value is pushed below,
+        # where the body leaves it, for the same reason.
         instructions: list[str] = []
 
         # put's argument — the op param, bound under the clause PATTERN's
@@ -1998,10 +1959,10 @@ class CallsHandlersMixin:
                 arg_instrs, entry.family_type_expr, call.args[0],
                 "State put(…) write", env)
             arg_instrs = self._guard_nat_narrowing(arg_instrs, call.args[0])
-            arg_local = self.alloc_local(state_wt)
+            arg_local = self.alloc_local(cell.wasm_type)
             instructions.extend(arg_instrs)
             instructions.append(f"local.set {arg_local}")
-            if state_is_ptr:
+            if cell.pointer:
                 self.needs_alloc = True
                 instructions.extend(gc_shadow_push(arg_local))
 
@@ -2014,17 +1975,17 @@ class CallsHandlersMixin:
         # where the types align, a trap where a guard caught it).
         state_local: int | None = None
         if state_slot_name is not None:
-            state_local = self.alloc_local(state_wt)
-            instructions.append(f"call {get_import}")
+            state_local = self.alloc_local(cell.wasm_type)
+            instructions.append(f"global.get {cell.symbol}")
             instructions.append(f"local.set {state_local}")
-            if state_is_ptr:
+            if cell.pointer:
                 self.needs_alloc = True
                 instructions.extend(gc_shadow_push(state_local))
 
         # Intrinsic store: put stores its argument regardless of the clause.
         if call.name == "put":
             instructions.append(f"local.get {arg_local}")
-            instructions.append(f"call {put_import}")
+            instructions.append(f"global.set {cell.symbol}")
 
         # The clause scope mirrors the checker exactly: it is based on
         # the HANDLER-DECLARATION env (threaded from the handle site, F3
@@ -2059,7 +2020,6 @@ class CallsHandlersMixin:
             clause_env = clause_env.push(state_slot_name, state_local)
 
         saved_in_clause = self._in_state_clause
-        saved_ops = self._effect_ops
         saved_cells = self._effect_op_cells
         saved_clause_ops = self._state_clause_ops
         saved_clause_family = self._state_clause_family_base
@@ -2076,8 +2036,8 @@ class CallsHandlersMixin:
         # the same rule `decl_env` already gives outer slot references.
         # Restoring the declaration-time registries routes such a call
         # to the ENCLOSING handler: its clause if it declares one, otherwise
-        # its bare intrinsic import.  Previously only `_state_clause_ops` was
-        # cleared, leaving `_effect_ops` at THIS handler's imports, so a
+        # its bare read or store.  Previously only `_state_clause_ops` was
+        # cleared, leaving the op registry at THIS handler's cell, so a
         # nested handler's clause body read and wrote the INNER cell while
         # the checker typed it against the outer one — check-green, valid
         # WASM, silently wrong value.
@@ -2088,7 +2048,6 @@ class CallsHandlersMixin:
         # finite nesting, and the outermost restores an empty registry.  A
         # nested handle-expr inside a clause body still works — it installs
         # and restores its own registries around its own body.
-        self._effect_ops = dict(entry.decl_effect_ops)
         self._effect_op_cells = dict(entry.decl_effect_op_cells)
         self._state_clause_ops = dict(entry.decl_state_clause_ops)
         # #1233: the clause body resolves into the DECLARATION scope, so every
@@ -2106,7 +2065,6 @@ class CallsHandlersMixin:
                 )
         finally:
             self._in_state_clause = saved_in_clause
-            self._effect_ops = saved_ops
             self._effect_op_cells = saved_cells
             self._state_clause_ops = saved_clause_ops
             self._state_clause_family_base = saved_clause_family
@@ -2123,6 +2081,20 @@ class CallsHandlersMixin:
         # whose row the table lists at the argument (#1542), then the sign.
         with self._evaluating(site):
             if call.name == "get":
+                if cell.pointer:
+                    # The value is the operation's result, and it stays on
+                    # the operand stack while its own guard and the `with`
+                    # expression run (spec §7.5.2).  The checker types the
+                    # `resume` that left it `Unit`, so the scope that ends
+                    # the clause body re-roots nothing (#2105).
+                    result_local = self.alloc_local(cell.wasm_type)
+                    self.needs_alloc = True
+                    body_instrs = [
+                        *body_instrs,
+                        f"local.set {result_local}",
+                        *gc_shadow_push(result_local),
+                        f"local.get {result_local}",
+                    ]
                 resume_arg = self._tail_resume_arg(clause.body)
                 if resume_arg is not None:
                     body_instrs = self._emit_state_write_refine_guard(
@@ -2142,7 +2114,7 @@ class CallsHandlersMixin:
                 upd_instrs = self._guard_nat_narrowing(
                     upd_instrs, clause.state_update[1])
                 instructions.extend(upd_instrs)
-                instructions.append(f"call {put_import}")
+                instructions.append(f"global.set {cell.symbol}")
         return instructions
 
     def _emit_state_write_refine_guard(
@@ -2435,11 +2407,14 @@ class CallsHandlersMixin:
         # clause pattern's own name).
         family = self._family_name(type_arg)
         family_base = self._boundary_base(type_arg)
-        tag_name = f"$exn_{mangle_type_name(family)}"
+        # `type_arg` rides along (#1268): a `throw` in this body guards a
+        # refined payload by lowering the predicate, which only the type
+        # expression carries.
+        payload = CellNames(
+            family=family, base=family_base, type_expr=type_arg)
         # The handler catches the tag, so it records it, where the handler
         # is met (#1744).
-        self._use_tag(CellNames(family=family, base=family_base,
-                                type_expr=type_arg))
+        self._use_tag(payload)
         # Pair-ness is the BASE's question (#1218): `Exn<Short>` under
         # `type Short = {@String | ...}` is its own tag and still carries a
         # (ptr, len) pair.  The payload's width is its checked type's, the
@@ -2473,27 +2448,12 @@ class CallsHandlersMixin:
         # Save/inject throw as an effect op for the body
         # Saved by reference, replaced with a fresh copy, restored in a
         # `finally` — the same discipline as the State twin: the body
-        # translation raises `CodegenSkip` for any unsupported shape, and an
-        # in-place `self._effect_ops["throw"] = …` would leave that entry in
-        # a dict an enclosing scope still holds.
-        #
-        # The cell rides in lock-step (#1218's discipline, #1269's need): a
-        # `throw` written INSIDE the handled body takes its dispatch target
-        # from HERE rather than from the enclosing declaration's effect row,
-        # so the payload's REPRESENTATION has to arrive by the same route
-        # or the write boundary at the call site has nothing to ask.
-        saved_ops = self._effect_ops
+        # translation raises `CodegenSkip` for any unsupported shape.  A
+        # `throw` written INSIDE the handled body takes its tag and its
+        # payload's representation from HERE rather than from the enclosing
+        # declaration's effect row (#1269).
         saved_cells = self._effect_op_cells
-        self._effect_ops = {**saved_ops, "throw": (tag_name, False)}
-        self._effect_op_cells = {
-            **saved_cells,
-            # `type_arg` rides along for the same reason the two names do
-            # (#1268): a `throw` in this body guards a refined payload by
-            # lowering the predicate, which only the type expression carries.
-            "throw": CellNames(
-                family=family, base=family_base, type_expr=type_arg,
-            ),
-        }
+        self._effect_op_cells = {**saved_cells, "throw": payload}
 
         # Compile body
         try:
@@ -2508,8 +2468,7 @@ class CallsHandlersMixin:
             self._scoped_expr_shape[id(expr)] = (
                 self._compute_stack_shape(expr))
         finally:
-            # Restore effect_ops
-            self._effect_ops = saved_ops
+            # Restore the op registry
             self._effect_op_cells = saved_cells
 
         if body_instrs is None:
@@ -2578,7 +2537,7 @@ class CallsHandlersMixin:
         instructions.append(f"  block {catch_label}{thrown_spec}")
         instructions.append(
             f"    try_table{result_spec}"
-            f" (catch {tag_name} {catch_label})"
+            f" (catch {payload.tag} {catch_label})"
         )
         instructions.extend(f"      {i}" for i in body_instrs)
         instructions.append("    end")

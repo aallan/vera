@@ -638,13 +638,6 @@ def _gate_families(result: CompileResult) -> None:
         f"{family} ({', '.join(declared[family])})"
         for family in _CLI_REFUSED if family in declared
     ]
-    if result.state_types:
-        # The cell's BASE, never its identity (#1238 review F2): a
-        # refined family carries the whole predicate as a
-        # discriminator, and this string is read by a person.
-        types = ", ".join(
-            sorted({c.base for c, _ in result.state_types}))
-        offending.append(f"state ({types})")
     if offending:
         raise ValueError(
             "--target wasi-p2 does not support the following host "
@@ -2619,13 +2612,6 @@ def _gate_families_server(result: CompileResult) -> None:
         f"{family} ({', '.join(declared[family])})"
         for family in _SERVER_REFUSED if family in declared
     ]
-    if result.state_types:
-        # The cell's BASE, never its identity (#1238 review F2): a
-        # refined family carries the whole predicate as a
-        # discriminator, and this string is read by a person.
-        types = ", ".join(
-            sorted({c.base for c, _ in result.state_types}))
-        offending.append(f"state ({types})")
     if offending:
         raise ValueError(
             "--target wasi-p2 --world server does not support the "
