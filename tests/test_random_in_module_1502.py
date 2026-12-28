@@ -264,13 +264,35 @@ def test_a_draw_reads_at_most_128_words(
     host: Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A source that never gives a word the rule accepts ends at the low
-    bound: 128 words, then `low` (spec §12.4.5.1)."""
+    bound: 128 words, then `low` (spec §12.4.5.2)."""
     width = (1 << 62) + 1
     wide = f"int_to_string(Random.random_int({_literal(MIN)}, -1))"
     narrow = f"int_to_string(Random.random_int(7, {7 + width - 1}))"
     words = [0] * DRAWS + [(1 << 63) - 1] * DRAWS
     assert host(_main([wide, narrow]), words, tmp_path, monkeypatch).split() == [
         str(MIN), "7"]
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_repro_the_128th_word_can_be_accepted(
+    host: Host, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The last word a draw reads is tested as the rest are (spec
+    §12.4.5.2): after 127 rejected words, one the rule accepts is the value
+    it makes, not the low bound a draw that rejects all 128 ends at."""
+    lines, words, want = [], [], []
+    for low, high, rejected, accepted in (
+            (MIN, -1, 0, (1 << 64) - 12345),  # the word itself, read as an Int
+            (7, 7 + (1 << 62), (1 << 63) - 1, 54321)):  # `low` and the word
+        draw = [rejected] * (DRAWS - 1) + [accepted]
+        supply = iter(draw)
+        want.append(draw_int(low, high, lambda: next(supply)))
+        assert not list(supply), "the oracle left a word unread"
+        lines.append(f"int_to_string(Random.random_int({_literal(low)}, {_literal(high)}))")
+        words += draw
+    assert want == [-12345, 7 + 54321]
+    assert host(_main(lines), words, tmp_path, monkeypatch).split() == [
+        str(n) for n in want]
 
 
 def test_every_accepted_word_is_in_a_whole_run() -> None:
