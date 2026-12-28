@@ -733,6 +733,24 @@ def test_repro_what_a_type_states_is_one_function_s() -> None:
     assert not smt._no_value_meets(size < 3)
 
 
+@pytest.mark.parametrize("assume", ["assume", "assume_everywhere"])
+def test_repro_a_type_fact_is_recorded_where_it_is_assumed(
+    assume: str,
+) -> None:
+    """One statement asserts the fact and records it.  A fact that is not
+    said to be a type's is asserted alone."""
+    import z3
+
+    smt = SmtContext()
+    size, other = z3.Ints("size other")
+    getattr(smt, assume)(size > 5, of_type=size)
+    getattr(smt, assume)(other > 5)
+    assert smt._no_value_meets(size < 4)
+    assert not smt._no_value_meets(other < 4)
+    assert smt.check_valid(size > 4, []).status == "verified"
+    assert smt.check_valid(other > 4, []).status == "verified"
+
+
 @pytest.mark.parametrize("body", [
     "match @Int.0 { 3 -> { assume(@Nat.0 != 3); GOAL }, _ -> 5 }",
     "if @Int.0 > 2 then { assume(@Nat.0 > 5); GOAL } else { 0 }",

@@ -1816,9 +1816,8 @@ class SmtContext:
         self._vars[name] = v
         # #1925: stamped at the point the value is made, the node under
         # translation, from which the value has its type (`assume`).
-        self.assume(v >= 0)
-        self.assume(v <= _NAT_MAX)
-        self.note_type_facts(v, [v >= 0, v <= _NAT_MAX])
+        self.assume(v >= 0, of_type=v)
+        self.assume(v <= _NAT_MAX, of_type=v)
         return v
 
     def declare_string(self, name: str) -> z3.SeqRef:
@@ -4000,6 +3999,10 @@ class SmtContext:
         `_no_value_meets`: of a parameter, all its declared type does, and
         of a value the program computes, what the base of its type does.  A
         refinement in a function's return type is that function's contract.
+        THE one writer of the record.  A fact written where it is assumed is
+        recorded there (`assume`'s *of_type*); a stand-in's and a
+        parameter's are recorded as the one function that states them gives
+        them (`_base_facts`, `ContractVerifier._declared_type_facts`).
         None is recorded of what a pattern binds, whose term may be read
         where another binder gives it another type.  A fact that is not
         recorded refuses no call."""
@@ -4121,8 +4124,7 @@ class SmtContext:
             if arg is not None:
                 length_fn = self._get_length_fn(arg.sort())
                 result = length_fn(arg)
-                self.assume_everywhere(result >= 0)
-                self.note_type_facts(result, [result >= 0])
+                self.assume_everywhere(result >= 0, of_type=result)
                 return result
             return None  # pragma: no cover
 
@@ -4134,8 +4136,7 @@ class SmtContext:
                     "map_size", arg.sort(), z3.IntSort(),
                 )
                 result = size_fn(arg)
-                self.assume_everywhere(result >= 0)
-                self.note_type_facts(result, [result >= 0])
+                self.assume_everywhere(result >= 0, of_type=result)
                 return result
             return None  # pragma: no cover
 
@@ -4151,8 +4152,7 @@ class SmtContext:
                     "set_size", arg.sort(), z3.IntSort(),
                 )
                 result = size_fn(arg)
-                self.assume_everywhere(result >= 0)
-                self.note_type_facts(result, [result >= 0])
+                self.assume_everywhere(result >= 0, of_type=result)
                 return result
             return None  # pragma: no cover
 
@@ -6373,7 +6373,10 @@ class SmtContext:
             term = z3.substitute(term, *(pairs[i] for i in found))
         return term  # pragma: no cover — a projection never embeds itself
 
-    def assume(self, fact: z3.ExprRef, *, everywhere: bool = False) -> None:
+    def assume(
+        self, fact: z3.ExprRef, *, everywhere: bool = False,
+        of_type: z3.ExprRef | None = None,
+    ) -> None:
         """Assert *fact* into the solver's base context, stated over the
         projections of any guarded binder it reads (`over_projections`).
         Every assertion outside a query's own push/pop goes through here.
@@ -6383,7 +6386,13 @@ class SmtContext:
         which does not enable the tracker, does not read it (#1925).  A fact
         that holds at every point (*everywhere*: `assume_everywhere`) is
         stamped at the entry wherever it is learned, and every query reads
-        from the entry, so a fact stamped there needs no tracker."""
+        from the entry, so a fact stamped there needs no tracker.
+
+        *of_type* is the value whose type states the fact, where one does:
+        the fact is recorded of it as given, so it is stated here alone and
+        `_no_value_meets` reads it too (`note_type_facts`)."""
+        if of_type is not None:
+            self.note_type_facts(of_type, [fact])
         fact = self.over_projections(fact)
         if self._known_values:
             self._known_in_base |= self._ids_in(
@@ -6398,12 +6407,15 @@ class SmtContext:
             self._trackers[stamp] = tracker
         self.solver.add(z3.Implies(tracker, fact))
 
-    def assume_everywhere(self, fact: z3.ExprRef) -> None:
+    def assume_everywhere(
+        self, fact: z3.ExprRef, *, of_type: z3.ExprRef | None = None,
+    ) -> None:
         """Assert *fact*, which holds at every point (an axiom of a
         function, a size's `>= 0`, a parameter's type), wherever it is
         learned.  THE one way to say so: a fact assumed any other way is
-        read only between the points it was learned at and holds to."""
-        self.assume(fact, everywhere=True)
+        read only between the points it was learned at and holds to.
+        *of_type* is `assume`'s."""
+        self.assume(fact, everywhere=True, of_type=of_type)
 
     def _find_ctor_index(
         self, sort: z3.SortRef, ctor_name: str,
