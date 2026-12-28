@@ -58,6 +58,10 @@ EXEMPT: dict[str, tuple[int, str]] = {
         2560,
         "a sum with too many digits for the heap fills a program's memory "
         "before it stops: one test holds 1.6 GiB while it runs, and frees it"),
+    "tests/test_checked_sizes_1502.py": (
+        2560,
+        "each of its stress tests fills a program's heap until the heap is "
+        "exhausted: one test holds 2.1 GiB while it runs, and frees it"),
 }
 
 #: How many files the summary names.
