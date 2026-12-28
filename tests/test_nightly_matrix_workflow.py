@@ -276,7 +276,7 @@ def test_the_watched_images_run_on_the_nightly_alone_and_block_nothing() -> None
     image no pinned cell runs, at Python 3.12; it runs on the nightly run
     alone, and each cell may fail without failing the run."""
     job = _load(CI)["jobs"]["watch"]
-    assert set(_runners(job)) == WATCHED and len(_runners(job)) == len(WATCHED)
+    assert set(_runners(job)) == WATCHED
     assert {cell["matrix.python-version"] for cell in _matrix_cells(job)} == {"3.12"}
     assert not WATCHED & PINNED
     assert {event for event in EVENTS if _runs(job, event)} == set(NIGHTLY_EVENTS)
@@ -317,10 +317,73 @@ def test_every_cell_records_the_image_it_ran_on() -> None:
     assert record["name"] == "Record the runner image"
     assert "$ImageOS" in record["run"] and "$ImageVersion" in record["run"]
     assert keep["uses"].startswith("actions/upload-artifact@")
-    assert keep["with"]["name"] == "runner-image-${{ github.job }}-${{ matrix.os }}-${{ matrix.python-version }}"
     assert keep["with"]["overwrite"] is True
     assert keep["continue-on-error"] is True
     assert {"test", "watch"} <= set(jobs["matrix-gate"]["needs"])
+
+
+def test_no_two_cells_keep_a_record_under_one_name() -> None:
+    """The records are artifacts of one run, uploaded with `overwrite`, and
+    matrix-issue downloads them into one folder: two parts of an image and
+    Python version sharing an artifact's name, or a file's, would leave one
+    record for both, and an issue naming the wrong build.  Each name is one
+    upload-artifact and Windows accept, and the pattern matrix-issue fetches."""
+    jobs = _load(CI)["jobs"]
+    artifacts, files, cells = [], [], []
+    for job_id in ("test", "watch"):
+        record, keep = jobs[job_id]["steps"][:2]
+        for cell in _matrix_cells(jobs[job_id]):
+            context = {"github.job": job_id, **cell}
+            artifacts.append(render(str(keep["with"]["name"]), context))
+            files.append(render(str(record["env"]["RECORD"]), context))
+            cells.append((render(str(record["env"]["CELL"]), context), render(str(jobs[job_id]["name"]), context)))
+    assert len(set(artifacts)) == len(artifacts) == 34 + 13, sorted(artifacts)
+    assert len(set(files)) == len(files), sorted(files)
+    for name in [*artifacts, *files]:
+        assert re.fullmatch(r"[\w.-]+", name), name
+    assert all(name.startswith("runner-image-") for name in artifacts)
+    assert all(recorded == listed for recorded, listed in cells), cells
+
+
+def test_the_two_matrices_run_their_parts_alike() -> None:
+    """The full matrix and the watched images each state how many parts an
+    image and Python version runs in; the suite and the runners are the same,
+    so the numbers are too."""
+    counts = {
+        job_id: {(_is_macos(cell), cell["matrix.shards"]) for cell in _matrix_cells(_load(CI)["jobs"][job_id])}
+        for job_id in ("test", "watch")
+    }
+    assert counts["test"] == counts["watch"] and len(counts["test"]) == 2, counts
+
+
+def test_the_full_matrix_is_the_platforms_the_readme_supports() -> None:
+    """README § Supported platforms names each image and its Python versions
+    for a reader; the `test` job's matrix is what runs."""
+    section = (ROOT / "README.md").read_text(encoding="utf-8").split("Supported platforms\n", 1)[1]
+    bullets = [line for line in section.split("These are the supported images", 1)[0].splitlines()
+               if line.startswith("- ")]
+    images = {
+        "macOS 15": "macos-15", "macOS 26": "macos-26",
+        "Windows Server 2025": "windows-2025-vs2026",
+    }
+    named = set()
+    for line in bullets:
+        found = {image for words, image in images.items() if words in line}
+        if "Ubuntu 24.04 LTS" in line:
+            found.add("ubuntu-24.04-arm" if "aarch64" in line else "ubuntu-24.04")
+        assert found, line
+        named |= {(image, python) for image in found for python in re.findall(r"\b3\.\d+\b", line)}
+    cells = {(cell["matrix.os"], cell["matrix.python-version"]) for cell in _matrix_cells(_load(CI)["jobs"]["test"])}
+    assert cells == named, cells ^ named
+
+
+def test_the_watched_images_leave_runners_to_the_cells_that_gate() -> None:
+    """The account runs about twenty jobs at once, and the nightly run starts
+    more: the watched images, which block nothing, take three runners at a
+    time, and no limit holds back a cell the gate reads."""
+    jobs = _load(CI)["jobs"]
+    assert jobs["watch"]["strategy"]["max-parallel"] == 3
+    assert "max-parallel" not in jobs["test"]["strategy"]
 
 
 # ---------------------------------------------------------------------------

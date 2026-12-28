@@ -814,16 +814,19 @@ class TestThePreCommitHookIsFast:
 
 def _matrix_cells(job: dict[str, Any]) -> list[dict[str, object]]:
     """The cells a job's `strategy.matrix` runs, by GitHub's rules: the
-    product of the axes, with each `include` entry added to every cell whose
-    axis values it matches, or run as a cell of its own when it matches
-    none (an `include`-only matrix is its entries)."""
+    product of the axes less each cell an `exclude` entry matches, with each
+    `include` entry added to every cell whose axis values it matches, or run
+    as a cell of its own when it matches none (an `include`-only matrix is
+    its entries)."""
     matrix = job["strategy"]["matrix"]
-    assert "exclude" not in matrix, "the cell arithmetic here ignores exclude"
     axes = {k: v for k, v in matrix.items() if k not in ("include", "exclude")}
     base = [
         dict(zip(axes, values, strict=True))
         for values in itertools.product(*axes.values())
     ] if axes else []
+    for left_out in matrix.get("exclude", []):
+        assert set(left_out) <= set(axes), left_out
+        base = [cell for cell in base if any(cell[k] != v for k, v in left_out.items())]
     cells = [dict(cell) for cell in base]
     for extra in matrix.get("include", []):
         fits = [

@@ -31,7 +31,10 @@ jobs, ``gh run view $GITHUB_RUN_ID --attempt $GITHUB_RUN_ATTEMPT --json
 jobs`` with the job's ``GH_TOKEN``, and passes only when that listing holds
 as many cells as the matrix runs, ``MATRIX_CELLS`` (the ``test`` job's
 ``cells`` output, ``strategy.job-total``), and every one of them, the
-advisory cell apart, concluded ``success``.  A re-run attempt lists every
+advisory cells apart, concluded ``success``.  Each image and Python version
+runs in parts, each part a cell whose name says which it is and of how many,
+``test (<os>, <python>, part K/N)``, and the listing must hold parts 1 to N
+of each, once each.  A re-run attempt lists every
 job of the run: the ones it ran again, and a copy of each other job with the
 conclusion it had (tests/fixtures/matrix_gate/ holds the two attempts of a
 run whose second re-ran its one failed cell).  A listing the gate cannot
@@ -56,10 +59,10 @@ whose jobs carry no steps names no cell as never started.
 
 The nightly run is a run of ``nightly-matrix.yml``, which calls ci.yml, and
 a call's run lists every job of the called workflow under the calling job's
-name: ``CI / test (ubuntu-24.04, 3.11)``.  The gate reads a cell's name
+name: ``CI / test (ubuntu-24.04, 3.11, part 1/4)``.  The gate reads a cell's name
 through that prefix, so the nightly run's listing holds the cells a push
 run's does, and names them as ci.yml does.  On the nightly run the listing
-also holds the ``watch`` job's cells, ``watch (<os>, <python>)``, on the
+also holds the ``watch`` job's cells, ``watch (<os>, <python>, part K/N)``, on the
 floating ``-latest`` labels and the newest image no cell of the matrix
 runs.  They are advisory and no cell of the full matrix: the verdict reads
 none of them, and the ones whose conclusion is ``failure`` go to the
@@ -89,21 +92,25 @@ _RAN = frozenset({"success", "failure", "cancelled", "abandoned"})
 LAST_ATTEMPT = 3
 
 #: A cell of the full matrix as ci.yml names it: the ``test`` job's name,
-#: ``test (<os>, <python>)``.  A shard of a pull request's suite,
-#: ``test (<os>, 3.12, shard K/N)``, has a third part and is no cell.
-CELL = re.compile(r"test \([^,()]+, [^,()]+\)")
+#: ``test (<os>, <python>, part K/N)``.  A shard of a pull request's suite,
+#: ``test (<os>, 3.12, shard K/N)``, is no cell.
+CELL = re.compile(r"test \([^,()]+, [^,()]+, part [1-9][0-9]*/[1-9][0-9]*\)")
 
 #: A cell of the watched images as ci.yml names it: the ``watch`` job's
-#: name, ``watch (<os>, <python>)``, on the nightly run alone.
-WATCHED = re.compile(r"watch \([^,()]+, [^,()]+\)")
+#: name, ``watch (<os>, <python>, part K/N)``, on the nightly run alone.
+WATCHED = re.compile(r"watch \([^,()]+, [^,()]+, part [1-9][0-9]*/[1-9][0-9]*\)")
+
+#: The part a cell's name ends with.
+_PART = re.compile(r", part ([1-9][0-9]*)/([1-9][0-9]*)\)")
 
 #: The calling job's name before a job's own, as a call's run lists the
-#: called workflow's jobs: ``CI / ``.  A shard's ``K/N`` has no space
+#: called workflow's jobs: ``CI / ``.  A part's or shard's ``K/N`` has no space
 #: around its slash, so no name ci.yml gives a job holds one.
 _CALLER = re.compile(r"[^/]+ / ")
 
-#: The cells allowed to fail: the matrix's ``advisory`` entries, which ci.yml
-#: runs with ``continue-on-error`` (README § Supported platforms).
+#: The image and Python version whose every part is allowed to fail: the
+#: matrix's ``advisory`` entries, which ci.yml runs with ``continue-on-error``
+#: (README § Supported platforms).  Each is a cell's name without its part.
 ADVISORY = frozenset({"test (ubuntu-24.04-arm, 3.12)"})
 
 #: How long ``gh run view`` has to answer, in seconds.
@@ -256,9 +263,30 @@ def failed_watched(jobs: Sequence[Job]) -> tuple[str, ...]:
     return tuple(sorted(job.name for job in watched_cells(jobs) if job.conclusion == "failure"))
 
 
+def whole(name: str) -> str:
+    """A cell's name without its part: the image and Python version it runs
+    a part of the suite on."""
+    return _PART.sub(")", name)
+
+
+def part_faults(cells: Sequence[Job]) -> tuple[str, ...]:
+    """The images and Python versions a listing does not hold parts 1 to N
+    of, once each, and the parts it does hold.  The number of cells alone
+    would let one part listed twice stand in for another."""
+    parts: dict[str, list[tuple[int, int]]] = {}
+    for job in cells:
+        for part, count in _PART.findall(job.name):
+            parts.setdefault(whole(job.name), []).append((int(count), int(part)))
+    return tuple(
+        f"{name} has parts {', '.join(f'{part}/{count}' for count, part in sorted(held))}"
+        for name, held in sorted(parts.items())
+        if sorted(held) != [(held[0][0], part) for part in range(1, held[0][0] + 1)]
+    )
+
+
 def blocking_cells(jobs: Sequence[Job]) -> list[Job]:
     """The cells of the full matrix in a listing, the advisory ones apart."""
-    return [job for job in cells_of(jobs) if job.name not in ADVISORY]
+    return [job for job in cells_of(jobs) if whole(job.name) not in ADVISORY]
 
 
 def failed_cells(jobs: Sequence[Job]) -> tuple[str, ...]:
@@ -280,8 +308,10 @@ def never_started(jobs: Sequence[Job]) -> tuple[str, ...]:
 
 def judge(jobs: Sequence[Job], size: int) -> Verdict:
     """Whether a listing holds the `size` cells the matrix runs, and every
-    blocking one of them concluded `success`."""
+    blocking one of them concluded `success`, with no part of an image and
+    Python version missing or listed twice."""
     cells = cells_of(jobs)
+    faults = part_faults(cells)
     blocking = blocking_cells(jobs)
     failed = failed_cells(jobs)
     unstarted = never_started(jobs)
@@ -289,13 +319,15 @@ def judge(jobs: Sequence[Job], size: int) -> Verdict:
         return Verdict(False, (
             f"the run's job listing has no cell of the full test matrix, which runs {size}"
         ), failed)
-    if len(cells) != size:
+    if len(cells) != size or faults:
         # A cell that never started is still handed on: a listing short of
         # a cell on the last attempt must not lose the one matrix-issue files.
         why = (
             f"the run's job listing has {len(cells)} cells of the full test matrix, and"
             f" the matrix runs {size}"
         )
+        if faults:
+            why += f"; not every part is listed once: {', '.join(faults)}"
         if unstarted:
             why += (
                 f"; of those, these never started in this attempt: {', '.join(unstarted)}"
@@ -325,7 +357,7 @@ def judge(jobs: Sequence[Job], size: int) -> Verdict:
         return Verdict(False, "the run's job listing has no blocking cell of the full test matrix", failed)
     return Verdict(True, (
         "the full test matrix ran and every blocking cell passed in this attempt"
-        f" of the run: {len(blocking)} cells, the advisory cell apart"
+        f" of the run: {len(blocking)} cells, the advisory ones apart"
     ), failed)
 
 

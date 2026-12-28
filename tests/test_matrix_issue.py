@@ -114,7 +114,7 @@ new AsyncFunction("github", "context", "core", "require", script)(github, contex
 """
 
 # What matrix-gate hands on for a run whose two cells failed.
-_FAILED = json.dumps(["test (windows-latest, 3.13)", "test (macos-15, 3.11)"])
+_FAILED = json.dumps(["test (windows-latest, 3.13, part 1/1)", "test (macos-15, 3.11, part 1/1)"])
 
 
 def _issue(number: int, title: str, **extra: Any) -> dict[str, Any]:
@@ -175,7 +175,7 @@ class TestTheScript:
         body = created["body"]
         assert RUN_URL in body
         assert "0123456" in body
-        assert "Failed cells: `test (macos-15, 3.11)`, `test (windows-latest, 3.13)`." in body
+        assert "Failed cells: `test (macos-15, 3.11, part 1/1)`, `test (windows-latest, 3.13, part 1/1)`." in body
 
     def test_a_repeat_comments_on_the_open_issue(self, tmp_path: Path) -> None:
         calls = _file(tmp_path, open_items=[_issue(5, "Something else"), _issue(77, TITLE)])
@@ -251,12 +251,12 @@ class TestTheScript:
         """A cell's record names its image; a cell with no record is named
         alone, and a line that is no record names nothing."""
         calls = _file(tmp_path, records={
-            "test-windows-latest-3.13.tsv": "test (windows-latest, 3.13)\twin25\t20261026.1.0\n",
-            "test-macos-26-3.12.tsv": "test (macos-26, 3.12)\tmacos26\t20261020.3\n",
-            "stray.tsv": "test (macos-15, 3.11)\tmacos15\n",
+            "test-windows-latest-3.13.tsv": "test (windows-latest, 3.13, part 1/1)\twin25\t20261026.1.0\n",
+            "test-macos-26-3.12.tsv": "test (macos-26, 3.12, part 1/1)\tmacos26\t20261020.3\n",
+            "stray.tsv": "test (macos-15, 3.11, part 1/1)\tmacos15\n",
         })
         (created,) = _named(calls, "create")
-        assert ("Failed cells: `test (macos-15, 3.11)`, `test (windows-latest, 3.13)` on win25 20261026.1.0."
+        assert ("Failed cells: `test (macos-15, 3.11, part 1/1)`, `test (windows-latest, 3.13, part 1/1)` on win25 20261026.1.0."
                 in created["body"]), created["body"]
 
     @pytest.mark.parametrize("missing", ["no directory", "no variable"])
@@ -266,7 +266,7 @@ class TestTheScript:
         images = tmp_path / "absent" if missing == "no directory" else None
         calls = _file(tmp_path, images=images)
         (created,) = _named(calls, "create")
-        assert "Failed cells: `test (macos-15, 3.11)`, `test (windows-latest, 3.13)`." in created["body"]
+        assert "Failed cells: `test (macos-15, 3.11, part 1/1)`, `test (windows-latest, 3.13, part 1/1)`." in created["body"]
         assert any("no runner image records" in str(message) for message in _named(calls, "info"))
 
     def test_a_watched_image_alone_files_and_says_so(self, tmp_path: Path) -> None:
@@ -275,36 +275,36 @@ class TestTheScript:
         its image, and blocks nothing."""
         calls = _file(
             tmp_path, event="schedule", workflow="Nightly matrix", failed=None, test_result="success",
-            watched='["watch (ubuntu-latest, 3.12)"]',
-            records={"watch-ubuntu-latest-3.12.tsv": "watch (ubuntu-latest, 3.12)\tubuntu26\t20261026.2\n"},
+            watched='["watch (ubuntu-latest, 3.12, part 1/4)"]',
+            records={"watch-ubuntu-latest-3.12.tsv": "watch (ubuntu-latest, 3.12, part 1/4)\tubuntu26\t20261026.2\n"},
         )
         (created,) = _named(calls, "create")
         body = created["body"]
         assert created["title"] == NIGHTLY_TITLE
         assert body.startswith("A watched runner image failed in the nightly run of Nightly matrix"), body
-        assert ("Failed watched cells, which block nothing: `watch (ubuntu-latest, 3.12)` on ubuntu26 20261026.2."
+        assert ("Failed watched cells, which block nothing: `watch (ubuntu-latest, 3.12, part 1/4)` on ubuntu26 20261026.2."
                 in body), body
         assert "Failed cells:" not in body
         assert "The run's page lists" not in body
 
     def test_a_failed_cell_beside_a_failed_watched_cell_names_both(self, tmp_path: Path) -> None:
         calls = _file(tmp_path, event="schedule", workflow="Nightly matrix",
-                      watched='["watch (windows-latest, 3.12)"]')
+                      watched='["watch (windows-latest, 3.12, part 1/4)"]')
         body = _named(calls, "create")[0]["body"]
         assert body.startswith("The full test matrix failed"), body
-        assert "Failed cells: `test (macos-15, 3.11)`, `test (windows-latest, 3.13)`." in body
-        assert "Failed watched cells, which block nothing: `watch (windows-latest, 3.12)`." in body
+        assert "Failed cells: `test (macos-15, 3.11, part 1/1)`, `test (windows-latest, 3.13, part 1/1)`." in body
+        assert "Failed watched cells, which block nothing: `watch (windows-latest, 3.12, part 1/4)`." in body
 
     def test_a_failed_matrix_the_gate_named_no_cell_of_leads(self, tmp_path: Path) -> None:
         """The matrix failed and the gate named no cell of it (a cancelled
         cell, say) while a watched cell failed: the matrix's failure leads,
         and the run's page is where its cells are."""
         calls = _file(tmp_path, event="schedule", workflow="Nightly matrix", failed=None,
-                      test_result="failure", watched='["watch (macos-latest, 3.12)"]')
+                      test_result="failure", watched='["watch (macos-latest, 3.12, part 1/1)"]')
         body = _named(calls, "create")[0]["body"]
         assert body.startswith("The full test matrix failed"), body
         assert "The run's page lists the failed cells." in body
-        assert "Failed watched cells, which block nothing: `watch (macos-latest, 3.12)`." in body
+        assert "Failed watched cells, which block nothing: `watch (macos-latest, 3.12, part 1/1)`." in body
 
     def test_a_night_still_red_after_its_last_rerun_files_and_says_the_cell_never_started(
         self, tmp_path: Path,
@@ -314,22 +314,22 @@ class TestTheScript:
         one that never started.  The issue names it, says it never started,
         and says nothing failed."""
         calls = _file(tmp_path, event="schedule", workflow="Nightly matrix", failed=None,
-                      test_result="abandoned", dropped='["test (macos-15, 3.12)"]',
-                      records={"test-macos-26-3.12.tsv": "test (macos-26, 3.12)\tmacos26\t20261020.3\n"})
+                      test_result="abandoned", dropped='["test (macos-15, 3.12, part 1/1)"]',
+                      records={"test-macos-26-3.12.tsv": "test (macos-26, 3.12, part 1/1)\tmacos26\t20261020.3\n"})
         (created,) = _named(calls, "create")
         body = created["body"]
         assert created["title"] == NIGHTLY_TITLE
         assert body.startswith("The full test matrix did not finish in the nightly run"), body
-        assert "`test (macos-15, 3.12)`" in body and "never started" in body, body
+        assert "`test (macos-15, 3.12, part 1/1)`" in body and "never started" in body, body
         assert "Failed cells" not in body and "failed cells" not in body, body
         assert RUN_URL in body
 
 
 @pytest.mark.parametrize("event", ["push", "schedule", "pull_request", "workflow_dispatch"])
 @pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped", "abandoned"])
-@pytest.mark.parametrize("failed", ["", '["test (macos-15, 3.11)"]'])
-@pytest.mark.parametrize("watched", ["", '["watch (ubuntu-latest, 3.12)"]'])
-@pytest.mark.parametrize("dropped", ["", '["test (macos-15, 3.12)"]'])
+@pytest.mark.parametrize("failed", ["", '["test (macos-15, 3.11, part 1/1)"]'])
+@pytest.mark.parametrize("watched", ["", '["watch (ubuntu-latest, 3.12, part 1/4)"]'])
+@pytest.mark.parametrize("dropped", ["", '["test (macos-15, 3.12, part 1/1)"]'])
 def test_it_files_where_a_cell_failed_on_a_push_or_nightly_run(
     event: str, result: str, failed: str, watched: str, dropped: str,
 ) -> None:
@@ -395,7 +395,8 @@ def test_the_record_a_cell_keeps_is_the_one_the_issue_reads(tmp_path: Path, job_
 
     step = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"][job_id]["steps"][0]
     assert step["name"] == "Record the runner image" and step["shell"] == "bash"
-    cell = {"github.job": job_id, "matrix.os": os_label, "matrix.python-version": "3.12"}
+    cell = {"github.job": job_id, "matrix.os": os_label, "matrix.python-version": "3.12",
+            "matrix.shard": 3, "matrix.shards": 4}
     temp = tmp_path / "runner-temp"
     temp.mkdir()
     summary = tmp_path / "summary.md"
@@ -410,7 +411,7 @@ def test_the_record_a_cell_keeps_is_the_one_the_issue_reads(tmp_path: Path, job_
     assert proc.returncode == 0, proc.stderr
     assert "Runner image: image26 20261026.7" in proc.stdout
     assert summary.read_text(encoding="utf-8") == "Runner image: image26 20261026.7\n"
-    name = f"{job_id} ({os_label}, 3.12)"
+    name = f"{job_id} ({os_label}, 3.12, part 3/4)"
     issue = tmp_path / "issue"
     issue.mkdir()
     kind = "failed" if job_id == "test" else "watched"

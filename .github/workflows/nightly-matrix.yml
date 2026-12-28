@@ -14,8 +14,8 @@ name: Nightly matrix
 # runs: a called workflow's jobs run inside its caller's run, which carries
 # the caller's name and event, so a run of this workflow is no run of CI,
 # and its completion starts no release.  The run lists ci.yml's jobs under
-# this job's name (`CI / test (ubuntu-24.04, 3.11)`), which matrix-gate
-# reads through.
+# this job's name (`CI / test (ubuntu-24.04, 3.11, part 1/4)`), which
+# matrix-gate reads through.
 #
 # A failed cell of a scheduled run files or updates one issue (ci.yml's
 # matrix-issue, which names the image the cell ran on); a dispatched run is

@@ -219,11 +219,26 @@ jobs:
   # matrix-gate is, and passes only when the matrix ran and passed wherever
   # the version rises.  A cell that fails on a push or scheduled nightly
   # run files an issue (matrix-issue).
+  #
+  # GitHub stops a job at six hours, and the suite with every matrix cell in
+  # it (--matrix=full) takes longer than that on one Windows or slow Linux
+  # runner, so each image and Python version runs in parts, each a job, a
+  # cell of this matrix, of its own: part K of N runs `--shard=K/N`
+  # (tests/shard.py), and the parts are the suite between them.  The matrix
+  # below is the one place that says which images and Python versions run
+  # and in how many parts; each cell's name, `--shard`, image record and
+  # concurrency group, and the number of cells matrix-gate expects, are read
+  # from it.  Four parts are meant to keep the slowest near three hours at
+  # the suite's size in December 2026.  A macOS cell runs whole, as part 1 of 1: the
+  # slot below holds two cells, so halves would need six slots, and the five
+  # macOS runners leave four beside the watched macOS image.  It is "part"
+  # and not "shard" because a pull request that raises the version runs both
+  # jobs, and the shard job's names are required checks.
   test:
-    name: test (${{ matrix.os }}, ${{ matrix.python-version }})
+    name: test (${{ matrix.os }}, ${{ matrix.python-version }}, part ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
     if: inputs.nightly || needs.plan.outputs.release == 'true'
-    # The advisory cell may fail without failing the job, so neither the
+    # The advisory cells may fail without failing the job, so neither the
     # run, nor matrix-gate, nor matrix-issue turns on it.
     continue-on-error: ${{ matrix.advisory }}
     # The number of cells the matrix runs, which every cell states alike:
@@ -241,20 +256,21 @@ jobs:
     # the other back inside the workflow, where nothing drops it.  Three
     # macOS cells run at once, the watched `macos-latest` takes a fourth
     # runner, and the fifth is spare.  A cell of any other system is alone
-    # in its group and starts with the run.  The group is the run's own,
-    # so a cell waits for a cell of its own run alone, and it holds no
-    # more than two cells: a third arrival would take the waiting one's
-    # place and cancel it (tests/test_nightly_matrix_workflow.py).  GitHub
+    # in its group, whose name holds its part, and waits for no other.  The
+    # group is the run's own, so a cell waits for a cell of its own run
+    # alone, and it holds no more than two cells: a third arrival would take
+    # the waiting one's place and cancel it
+    # (tests/test_nightly_matrix_workflow.py).  GitHub
     # still drops a cell now and then however long it has waited; on the
     # nightly run and a push run, matrix-rerun.yml re-runs a run whose only
     # failures are such cells and the gate (scripts/matrix_rerun.py).
     concurrency:
-      group: ${{ github.run_id }}-test-${{ matrix.slot || matrix.os }}-${{ matrix.python-version }}
+      group: ${{ github.run_id }}-test-${{ matrix.slot || matrix.os }}-${{ matrix.python-version }}-${{ matrix.shard }}
       cancel-in-progress: false
     permissions:
       contents: read
     strategy:
-      # #848: don't let one failed combo cancel the other 12 — a single
+      # #848: don't let one failed combo cancel the others — a single
       # flaky test cancelled two otherwise-green matrices on PR #846.
       # Full per-run results also make real cross-platform breakage
       # (one OS red, others green) legible at a glance.
@@ -274,23 +290,31 @@ jobs:
         # name: GitHub moved `windows-latest` and `windows-2025` to it from
         # the Visual Studio 2022 image in June 2026
         # (actions/runner-images#14017).
-        os: [ubuntu-24.04, macos-15, macos-26, windows-2025-vs2026]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025-vs2026]
         python-version: ["3.11", "3.12", "3.13"]
-        advisory: [false]
-        include:
+        # Parts 1 to N, and N (tests/test_shard.py holds the two together).
+        shard: [1, 2, 3, 4]
+        shards: [4]
+        exclude:
           # #702: real end-to-end Linux aarch64 coverage — platform
-          # coverage, not python-version coverage, so one job only.
-          # Advisory (README § Supported platforms).
-          - os: ubuntu-24.04-arm
-            python-version: "3.12"
-            advisory: true
-          # The macOS cells' concurrency slot (`concurrency` above).  An
-          # entry that names an image alone adds its key to each of that
-          # image's cells and makes no cell of its own.
-          - os: macos-15
-            slot: macos
-          - os: macos-26
-            slot: macos
+          # coverage, not python-version coverage, so Python 3.12 only.
+          - { os: ubuntu-24.04-arm, python-version: "3.11" }
+          - { os: ubuntu-24.04-arm, python-version: "3.13" }
+        include:
+          # An entry that names an image alone adds its key to each of that
+          # image's cells and makes no cell of its own.  aarch64 is advisory
+          # (README § Supported platforms).
+          - { os: ubuntu-24.04, advisory: false }
+          - { os: ubuntu-24.04-arm, advisory: true }
+          - { os: windows-2025-vs2026, advisory: false }
+          # The macOS cells, whole, each in its concurrency slot
+          # (`concurrency` above).
+          - { os: macos-15, python-version: "3.11", shard: 1, shards: 1, advisory: false, slot: macos }
+          - { os: macos-15, python-version: "3.12", shard: 1, shards: 1, advisory: false, slot: macos }
+          - { os: macos-15, python-version: "3.13", shard: 1, shards: 1, advisory: false, slot: macos }
+          - { os: macos-26, python-version: "3.11", shard: 1, shards: 1, advisory: false, slot: macos }
+          - { os: macos-26, python-version: "3.12", shard: 1, shards: 1, advisory: false, slot: macos }
+          - { os: macos-26, python-version: "3.13", shard: 1, shards: 1, advisory: false, slot: macos }
 
     runs-on: ${{ matrix.os }}
     # No PYTHONUTF8 env: #645 made text I/O UTF-8 without the PEP-540 backstop
@@ -307,12 +331,14 @@ jobs:
       # changes every week.  The job's summary shows it, and a record of it
       # goes up for matrix-issue, so the issue a failed cell files says
       # which build broke.  The watch job runs these same steps, and the
-      # job's id names the cell.
+      # job's id names the cell.  CELL is the job's own name, which the
+      # record is looked up by; RECORD names the part too, so no two cells
+      # of a run write one record.
       - name: Record the runner image
         shell: bash
         env:
-          CELL: ${{ github.job }} (${{ matrix.os }}, ${{ matrix.python-version }})
-          RECORD: ${{ github.job }}-${{ matrix.os }}-${{ matrix.python-version }}
+          CELL: ${{ github.job }} (${{ matrix.os }}, ${{ matrix.python-version }}, part ${{ matrix.shard }}/${{ matrix.shards }})
+          RECORD: ${{ github.job }}-${{ matrix.os }}-${{ matrix.python-version }}-${{ matrix.shard }}-of-${{ matrix.shards }}
         run: |
           mkdir -p "$RUNNER_TEMP/runner-image"
           printf '%s\t%s\t%s\n' "$CELL" "$ImageOS" "$ImageVersion" > "$RUNNER_TEMP/runner-image/$RECORD.tsv"
@@ -328,7 +354,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: runner-image-${{ github.job }}-${{ matrix.os }}-${{ matrix.python-version }}
+          name: runner-image-${{ github.job }}-${{ matrix.os }}-${{ matrix.python-version }}-${{ matrix.shard }}-of-${{ matrix.shards }}
           path: ${{ runner.temp }}/runner-image/
           retention-days: 7
           overwrite: true
@@ -366,8 +392,9 @@ jobs:
         shell: bash
         env:
           VERA_MATRIX_CHANGED: ${{ needs.plan.outputs.changed }}
+          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
           MATRIX_ARGS: ${{ github.event_name != 'pull_request' && '--matrix=full' || '' }}
-        run: pytest -v -n auto $MATRIX_ARGS
+        run: pytest -v -n auto --shard="$SHARD" $MATRIX_ARGS
 
   # The watched images, on the nightly run alone (`inputs.nightly`): the
   # floating `-latest` labels, which GitHub moves to a new OS release on a
@@ -381,9 +408,11 @@ jobs:
   # release image.  Each cell is advisory: a failed one fails neither the
   # run nor matrix-gate, and on a scheduled night matrix-issue files it,
   # naming the image it ran on.  Its steps are the test job's, comments apart
-  # (tests/test_nightly_matrix_workflow.py holds them equal).
+  # (tests/test_nightly_matrix_workflow.py holds them equal), and its images
+  # run in as many parts, for the same reason: this matrix states the
+  # watched images' own, and the same tests hold the two numbers equal.
   watch:
-    name: watch (${{ matrix.os }}, ${{ matrix.python-version }})
+    name: watch (${{ matrix.os }}, ${{ matrix.python-version }}, part ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
     if: inputs.nightly
     continue-on-error: true
@@ -391,16 +420,24 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
+      # The account runs about twenty jobs at once, and a nightly run starts
+      # more than that.  Three watched cells at a time leaves the other
+      # runners to the test job's cells, which gate.
+      max-parallel: 3
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest, ubuntu-26.04]
+        os: [ubuntu-latest, windows-latest, ubuntu-26.04]
         python-version: ["3.12"]
+        shard: [1, 2, 3, 4]
+        shards: [4]
+        include:
+          - { os: macos-latest, python-version: "3.12", shard: 1, shards: 1 }
     runs-on: ${{ matrix.os }}
     steps:
       - name: Record the runner image
         shell: bash
         env:
-          CELL: ${{ github.job }} (${{ matrix.os }}, ${{ matrix.python-version }})
-          RECORD: ${{ github.job }}-${{ matrix.os }}-${{ matrix.python-version }}
+          CELL: ${{ github.job }} (${{ matrix.os }}, ${{ matrix.python-version }}, part ${{ matrix.shard }}/${{ matrix.shards }})
+          RECORD: ${{ github.job }}-${{ matrix.os }}-${{ matrix.python-version }}-${{ matrix.shard }}-of-${{ matrix.shards }}
         run: |
           mkdir -p "$RUNNER_TEMP/runner-image"
           printf '%s\t%s\t%s\n' "$CELL" "$ImageOS" "$ImageVersion" > "$RUNNER_TEMP/runner-image/$RECORD.tsv"
@@ -411,7 +448,7 @@ jobs:
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
-          name: runner-image-${{ github.job }}-${{ matrix.os }}-${{ matrix.python-version }}
+          name: runner-image-${{ github.job }}-${{ matrix.os }}-${{ matrix.python-version }}-${{ matrix.shard }}-of-${{ matrix.shards }}
           path: ${{ runner.temp }}/runner-image/
           retention-days: 7
           overwrite: true
@@ -437,8 +474,9 @@ jobs:
         shell: bash
         env:
           VERA_MATRIX_CHANGED: ${{ needs.plan.outputs.changed }}
+          SHARD: ${{ matrix.shard }}/${{ matrix.shards }}
           MATRIX_ARGS: ${{ github.event_name != 'pull_request' && '--matrix=full' || '' }}
-        run: pytest -v -n auto $MATRIX_ARGS
+        run: pytest -v -n auto --shard="$SHARD" $MATRIX_ARGS
 
   # The required check for the full matrix (scripts/matrix_gate.py).  It runs
   # whatever the plan and the matrix did, and passes when the plan succeeded
@@ -448,7 +486,8 @@ jobs:
   # the matrix ran it reads every cell's conclusion from the run's job
   # listing, not from the matrix's result alone, which reads `success` once
   # one of two failed cells is re-run on its own and passes (#1659), and
-  # holds the listing to the matrix's size; the cells that failed are its
+  # holds the listing to the matrix's size and each image and Python
+  # version to every one of its parts; the cells that failed are its
   # `failed` output, for matrix-issue.  On the nightly run it waits for the
   # watched images too, and names the ones that failed in its `watched`
   # output, which its verdict does not read.  A cell GitHub dropped unrun
@@ -456,7 +495,8 @@ jobs:
   # one that failed; on the attempt matrix-rerun.yml leaves as it ends, the
   # third, those cells are its `dropped` output, for matrix-issue.  A run of
   # the nightly workflow lists every job of this one under the calling job's
-  # name (`CI / test (ubuntu-24.04, 3.11)`), which the script reads through.
+  # name (`CI / test (ubuntu-24.04, 3.11, part 1/4)`), which the script reads
+  # through.
   matrix-gate:
     name: matrix-gate
     needs: [plan, test, watch]
