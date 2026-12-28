@@ -373,7 +373,7 @@ A **word** below is one result of `vera.random_bits`. Its **low `k` bits** are t
 
 No import. `Random.random_int(low, high)` is the library function `random_int`, which declares `requires(@Int.1 <= @Int.0)` (`low <= high`) and `ensures(@Int.result >= @Int.1 && @Int.result <= @Int.0)`. A call whose bounds are the wrong way round stops the program with the precondition's own message, on every host.
 
-**Behaviour:** The value is uniform over the `n = high - low + 1` integers of the range, by rejection:
+**Behaviour:** With a uniform source, a word that is accepted gives each of the `n = high - low + 1` integers of the range with the same chance, and a draw that accepts no word gives `low`. Words are accepted by these rules:
 
 1. When `n` is at least `2^63`, words are drawn until one, read as an `Int`, is between `low` and `high`. That word is the result.
 2. Otherwise the low 63 bits of each word drawn, `w`, are tested against the greatest multiple of `n` that is at most `2^63`. The first `w` below it gives the result, `low + (w mod n)`. A `w` at or above it is rejected, because the values it would give would be more likely than the rest.

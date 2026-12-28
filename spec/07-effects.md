@@ -422,7 +422,7 @@ The `Random` effect models non-deterministic value generation. Functions that dr
 | Operation | Signature | Description |
 |-----------|-----------|-------------|
 | `random_bits` | `Unit -> Int` | 64 random bits, as the `Int` they are: any `Int`, each as likely as every other |
-| `random_int` | `Int, Int -> Int` | An integer drawn uniformly from the inclusive range `[low, high]`; `requires(@Int.1 <= @Int.0)`, that is `low <= high` |
+| `random_int` | `Int, Int -> Int` | An integer drawn uniformly from the inclusive range `[low, high]`, as Chapter 12, Section 12.4.5.2 states; `requires(@Int.1 <= @Int.0)`, that is `low <= high` |
 | `random_float` | `Unit -> Float64` | A multiple of `2^-53` drawn uniformly from `[0.0, 1.0)` |
 | `random_bool` | `Unit -> Bool` | A coin flip |
 
