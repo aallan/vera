@@ -377,9 +377,11 @@ jobs:
   # without running ("The job was not acquired by Runner of type hosted even
   # after multiple attempts"), which fails matrix-gate: the nightly runs of
   # 30 November and 1 December 2026 each lost the cell that had waited 82 and
-  # 85 minutes.  So three cells of this job run at once and two of the watch
-  # job's, which may both be macOS ones: five between them, and
-  # tests/test_nightly_matrix_workflow.py holds the two numbers to it.  The
+  # 85 minutes.  So on the nightly run three cells of this job run at once
+  # beside two of the watch job's, which may both be macOS ones, and on any
+  # other run, where the watch job does not run, five of this job's do: five
+  # either way (tests/test_nightly_matrix_workflow.py).  The limit is each
+  # run's own, so two runs at once can still ask for more than five.  The
   # rest wait inside the workflow, most of them for longer than those 82 and
   # 85 minutes, and whether GitHub drops a job `max-parallel` holds back that
   # long is not known.  GitHub drops a cell now and then however long it has
@@ -397,7 +399,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: ${{ inputs.nightly && 3 || 5 }}
       matrix:
         # `macos-15` (Sequoia) is the most common single non-current version
         # among real users (~24% of macOS install base per

@@ -394,10 +394,6 @@ def test_the_full_matrix_is_the_platforms_the_readme_supports() -> None:
 #: attempts", and matrix-gate failed on a cell that never ran.
 MACOS_RUNNERS = 5
 
-#: How many cells of the full matrix's macOS job, and how many watched cells,
-#: any of which may be macOS ones, run at once.
-MACOS_TESTED, WATCHED_AT_ONCE = 3, 2
-
 
 def _is_macos(cell: dict[str, object]) -> bool:
     return str(cell["matrix.os"]).startswith("macos")
@@ -411,19 +407,28 @@ def test_the_macos_cells_are_in_the_job_that_holds_them_back() -> None:
     assert not any(map(_is_macos, _matrix_cells(jobs["test"])))
     macos = _matrix_cells(jobs["test-macos"])
     assert len(macos) == 24 and all(map(_is_macos, macos))
-    assert jobs["test-macos"]["strategy"]["max-parallel"] == MACOS_TESTED
+    assert "max-parallel" in jobs["test-macos"]["strategy"]
 
 
-def test_a_run_asks_for_no_more_macos_runners_than_run_at_once() -> None:
-    """`max-parallel` holds a job's other cells back inside the workflow.
-    The watched cells that run together may all be macOS ones, so the two
-    limits between them are no more than the runners."""
-    jobs = _load(CI)["jobs"]
-    limits = [jobs[job_id]["strategy"]["max-parallel"] for job_id in jobs
-              if "strategy" in jobs[job_id] and any(_is_macos(cell) for cell in _matrix_cells(jobs[job_id])
-                                                    if "matrix.os" in cell)]
-    assert limits == [MACOS_TESTED, WATCHED_AT_ONCE]
-    assert sum(limits) <= MACOS_RUNNERS
+@pytest.mark.parametrize("event", EVENTS)
+def test_a_run_asks_for_the_macos_runners_there_are_and_no_more(event: str) -> None:
+    """`max-parallel` holds a job's other cells back inside the workflow.  On
+    the nightly run three tested cells run beside two watched ones, which
+    may both be macOS ones; on any other run the watch job does not run, and
+    the macOS cells of the full matrix, where they run, take all five."""
+    limits = {
+        job_id: evaluate(str(job["strategy"]["max-parallel"]), EVENTS[event])
+        for job_id, job in _load(CI)["jobs"].items()
+        if "strategy" in job and any(str(cell.get("matrix.os")).startswith("macos") for cell in _matrix_cells(job))
+        and _runs(job, event)
+    }
+    if event in NIGHTLY_EVENTS:
+        assert limits == {"test-macos": 3, "watch": 2}
+    elif _runs(_load(CI)["jobs"]["test"], event):
+        assert limits == {"test-macos": 5}
+    else:
+        assert limits == {}
+    assert not limits or sum(limits.values()) == MACOS_RUNNERS
 
 
 def test_no_cell_waits_in_a_concurrency_group() -> None:

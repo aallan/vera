@@ -166,7 +166,7 @@ _STATUS_FUNCTIONS = {
 
 _TOKEN = re.compile(
     r"\s*(?:(?P<op>==|!=|&&|\|\||!|\(|\))|'(?P<str>(?:[^']|'')*)'"
-    r"|(?P<name>[A-Za-z_][\w.\-]*))"
+    r"|(?P<name>[A-Za-z_][\w.\-]*)|(?P<int>[0-9]+)(?![\w.]))"
 )
 
 
@@ -235,6 +235,8 @@ def evaluate(
         pos += 1
         if kind == "str":
             return text
+        if kind == "int":
+            return int(text)
         if kind == "name":
             if peek() == ("op", "("):
                 if text in _STATUS_FUNCTIONS and tokens[pos + 1: pos + 2] == [("op", ")")]:
@@ -654,6 +656,9 @@ class TestTheEvaluator:
             ("a == 'x' && '--release' || ''", {"a": "x"}, "--release"),
             ("a == 'x' && '--release' || ''", {"a": "q"}, ""),
             ("(a == 'x' || b == 'y') && 'on' || 'off'", {"a": "q", "b": "y"}, "on"),
+            ("a && 3 || 5", {"a": True}, 3),
+            ("a && 3 || 5", {"a": ""}, 5),
+            ("a && 0 || 5", {"a": True}, 5),
             ("always()", {}, True),
             ("success() && a == 'x'", {"a": "x"}, True),
             ("failure() || cancelled()", {}, False),
@@ -669,7 +674,7 @@ class TestTheEvaluator:
 
     @pytest.mark.parametrize(
         "expr",
-        ["contains(a, 'x')", "always(a)", "a ==", "a b", "a > 'x'", "missing"],
+        ["contains(a, 'x')", "always(a)", "a ==", "a b", "a > 'x'", "missing", "3x", "3.5"],
     )
     def test_what_it_cannot_read_is_an_error(self, expr: str) -> None:
         with pytest.raises(SyntaxError):
