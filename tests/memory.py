@@ -182,12 +182,15 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 # after a module's last test, that of the module's fixtures.
 @pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, Any, Any]:
+    rises, file = _rises(item.config), _file(item)
     try:
         result = yield
     finally:
+        # A teardown that raises has its rise read too, or the next file would
+        # be charged with it.  Its own exception is the one reported.
         gc.collect(1)
-    rises, file = _rises(item.config), _file(item)
-    if rises.read(file):
+        crossed = rises.read(file)
+    if crossed:
         pytest.fail(
             f"{file} has raised this process's peak memory by "
             f"{rises.by_file[file]:,.0f} MiB, over the budget of "

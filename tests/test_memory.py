@@ -183,6 +183,31 @@ def test_runs(n):
 '''
 
 
+# A fixture whose finaliser keeps 200 MiB and then raises.
+_FINALISER_RAISES = '''
+import pytest
+
+_kept = []
+
+
+@pytest.fixture
+def takes():
+    yield
+    _kept.append(b"x" * (200 << 20))
+    raise RuntimeError("the finaliser's own error")
+
+
+def test_takes(takes):
+    pass
+'''
+
+_LATER = '''
+
+def test_later():
+    pass
+'''
+
+
 # A process that holds 512 MiB while it runs the command it is given.
 _LARGER = '''
 import json
@@ -256,6 +281,34 @@ def test_the_same_file_passes_under_a_budget_it_keeps_to(tmp_path: Path) -> None
 def test_a_file_that_drops_its_results_passes(tmp_path: Path) -> None:
     result = _pytest(tmp_path, _DROPS, "--memory-budget=100", "-n", "0")
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@_needs_a_peak
+def test_a_teardown_that_raises_is_charged_to_its_own_file(tmp_path: Path) -> None:
+    """The first file's only test takes 200 MiB in a finaliser that raises.
+    The next file takes nothing, so it passes, and the finaliser's exception
+    is the one reported."""
+    (tmp_path / "test_next.py").write_text(_LATER, encoding="utf-8")
+    result = _pytest(tmp_path, _FINALISER_RAISES, "--memory-budget=100", "-n", "0")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "RuntimeError: the finaliser's own error" in result.stdout, result.stdout
+    assert "has raised this process's peak memory" not in result.stdout, result.stdout
+    last = result.stdout.splitlines()[-1]
+    assert "2 passed" in last and "1 error" in last, last
+    table = result.stdout.partition("raised a process's peak memory the most")[2]
+    assert "MiB  test_it.py" in table, result.stdout
+    assert "test_next.py" not in table, result.stdout
+
+
+@_needs_a_peak
+def test_a_teardown_that_raises_still_marks_its_file_over_budget(tmp_path: Path) -> None:
+    result = _pytest(
+        tmp_path, _FINALISER_RAISES + _LATER, "--memory-budget=100", "-n", "0")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "RuntimeError: the finaliser's own error" in result.stdout, result.stdout
+    assert "has raised this process's peak memory" not in result.stdout, result.stdout
+    last = result.stdout.splitlines()[-1]
+    assert "1 passed" in last and "1 skipped" in last and "1 error" in last, last
 
 
 @_needs_a_peak
