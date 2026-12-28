@@ -3002,9 +3002,11 @@ def _serve_handle(
     library allocates with the headers alone rooted, and the body is
     written after it returns.  The stack is cut back to ``$sp0`` before
     that push, so that root is the adapter's own and not what ``handle``'s
-    epilogue happens to leave.  A pointer handed
-    straight on needs none: ``vera_request``'s and ``handle``'s own GC
-    prologues root the buffer and the ``Request``.
+    epilogue happens to leave.  The ``Request`` is rooted until ``handle``
+    returns: the adapter is its calling frame, and a function that allocates
+    nothing in its own frame roots no parameter (spec §12.5.4, #2100).  The
+    body buffer needs no root across ``vera_request``, whose own GC prologue
+    roots it: the library's function builds the ``Request`` in its frame.
     """
     s = {k: lay.slab(k) for k in _SERVER_SLAB}
     slash_ptr = statics_base + sum(len(m) for m in _METHOD_NAMES)
@@ -3203,6 +3205,9 @@ def _serve_handle(
       return
     end
     ;; ---- the verified handler ----
+    local.get $res
+    i32.load offset=4
+    call $shadow_push ;; root: request
     local.get $res
     i32.load offset=4
     call $vera_handle
